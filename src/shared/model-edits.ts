@@ -72,13 +72,13 @@ export function isUnset(model: Partial<ProviderModel>, field: ModelEditField): b
  * The marks of a model. Earlier versions marked the model as a whole, so each of its fields may
  * have been edited until it is compared with what the provider says.
  */
-export function modelEdits(model: ProviderModel): ModelEdits {
+export function modelEdits(model: Partial<ProviderModel>): ModelEdits {
   // Config sync with 0.1.99 and earlier brought this one alone.
   if (model.priceCleared && !model.edits?.price) return { ...ownMarks(model), price: true }
   return ownMarks(model)
 }
 
-function ownMarks(model: ProviderModel): ModelEdits {
+function ownMarks(model: Partial<ProviderModel>): ModelEdits {
   if (model.edits) return model.edits
   if (!model.userModified || model.onlyTicked) return {}
   const edits: ModelEdits = {}
@@ -86,7 +86,7 @@ function ownMarks(model: ProviderModel): ModelEdits {
   return edits
 }
 
-export function isFieldEdited(model: ProviderModel, field: ModelEditField): boolean {
+export function isFieldEdited(model: Partial<ProviderModel>, field: ModelEditField): boolean {
   return Boolean(modelEdits(model)[field])
 }
 

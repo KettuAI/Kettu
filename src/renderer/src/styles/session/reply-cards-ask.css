@@ -396,7 +396,7 @@ button.rc-chip[aria-checked='true']:not(:disabled):hover {
 .rc-todo > li {
   padding-block: calc(10 * var(--rc-px)) calc(11 * var(--rc-px));
 }
-.rc-todo > li + li {
+.rc-todo > li:where(:not(:first-child)) {
   border-top: var(--hairline) solid var(--border-subtle);
 }
 .rc-todo > li > :not(.rc-todo-press) {

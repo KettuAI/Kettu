@@ -386,7 +386,7 @@
   line-height: calc(18px * var(--ui-scale));
   color: var(--shell-text);
 }
-.ksi-how p + p {
+.ksi-how p:where(:last-child) {
   color: var(--shell-muted);
 }
 .ksi-onesite {
@@ -450,7 +450,7 @@
 .ksi-kc p:first-of-type {
   font-weight: 600;
 }
-.ksi-kc p + p {
+.ksi-kc p:where(:not(:first-of-type)) {
   color: var(--keychain-prompt-muted);
 }
 .ksi-kc__field {

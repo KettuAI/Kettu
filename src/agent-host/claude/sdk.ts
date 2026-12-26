@@ -443,6 +443,8 @@ export interface ModelRefusalFallbackMessage extends SystemMessage {
   api_refusal_explanation?: string | null
   /** What Claude Code tells the user about it. */
   content: string
+  /** The replies it takes back, by the `uuid` their messages came with. */
+  retracted_message_uuids?: string[]
 }
 
 export interface ToolUseSummaryMessage {

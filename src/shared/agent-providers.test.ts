@@ -24,6 +24,7 @@ import {
   routeUpstreamProtocol,
   type SelectConfigOption,
 } from './agent-providers'
+import type { ModelEdits, ModelReasoningLevel } from './providers'
 import type { ConfigOption } from './thread'
 
 describe('isProviderConversionEnabled', () => {
@@ -1006,6 +1007,29 @@ describe('resolveProviderEffortOption and resolvePickerEffortOption', () => {
       expect(resolved?.value).toBe('medium')
       expect(resolved?.choices.map((c) => c.value)).toEqual(['low', 'medium', 'high', 'xhigh'])
     }
+
+    // Codex's own modes join the levels the provider lists, never the ones the user set (#11973).
+    const own = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
+    const codexLevels = (reasoningLevels: ModelReasoningLevel[], edits?: ModelEdits) =>
+      resolveProviderEffortOption({
+        harnessId: 'codex',
+        providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-6.3-astra' },
+        providerRecord: {
+          models: [{ ...customProvider.models[0]!, reasoning: true, reasoningLevels, edits }],
+        },
+        knownLevels: { 'gpt-6.3-astra': makeEffortOption('reasoning_effort', 'medium', own) },
+        fallbackOption: undefined,
+        pickedValue: undefined,
+      })?.choices.map((c) => c.value)
+    expect(codexLevels(['low', 'high', 'max'])).toEqual([
+      'low',
+      'high',
+      'max',
+      'ultra',
+      'persistent',
+    ])
+    expect(codexLevels(['low', 'high'])).toEqual(['low', 'high'])
+    expect(codexLevels(['low', 'high', 'max'], { reasoning: true })).toEqual(['low', 'high', 'max'])
 
     // Claude Code also falls back to its default levels when cached levels only contain none.
     const claudeResolved = resolveProviderEffortOption({

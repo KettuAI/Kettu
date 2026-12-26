@@ -560,6 +560,7 @@ export class JsonFile<T> {
 
 export interface ProjectRecord {
   path: string
+  drivePath?: string
   name: string
   /** Set when `name` was chosen by the user rather than derived from the folder basename. */
   customName?: true
@@ -654,6 +655,7 @@ export interface SessionRecord {
   agentId: AgentId
   acpSessionId: string
   projectPath: string
+  drivePath?: string
   /** 标记该会话属于无项目（Scratch）会话，便于自定义根目录变更或重启后持续兼容识别。 */
   scratch?: true
   /** Primary path of the owning project when `projectPath` is an additional source folder. */
@@ -1333,6 +1335,11 @@ const isNullable =
   (value: unknown): value is V | null =>
     value === null || guard(value)
 
+function projectPaths(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return [...new Set(value.filter((entry): entry is string => isString(entry) && entry !== ''))]
+}
+
 export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile | string {
   if (!Array.isArray(data.projects)) return 'projects is not a list'
   const projectGroups = parseProjectGroups(data.projectGroups)
@@ -1348,40 +1355,16 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
     ) {
       return `project ${index} is malformed`
     }
-    const folders = Array.isArray(item.folders)
-      ? [
-          ...new Set(
-            item.folders.filter(
-              (folder): folder is string =>
-                isString(folder) && folder !== '' && folder !== item.path,
-            ),
-          ),
-        ]
-      : []
-    const ignoreRepositories = Array.isArray(item.ignoreRepositories)
-      ? [
-          ...new Set(
-            item.ignoreRepositories.filter(
-              (entry): entry is string => isString(entry) && entry !== '',
-            ),
-          ),
-        ]
-      : []
-    const rememberedRepositories = Array.isArray(item.rememberedRepositories)
-      ? [
-          ...new Set(
-            item.rememberedRepositories.filter(
-              (entry): entry is string => isString(entry) && entry !== '',
-            ),
-          ),
-        ]
-      : []
+    const folders = projectPaths(item.folders).filter((folder) => folder !== item.path)
+    const ignoreRepositories = projectPaths(item.ignoreRepositories)
+    const rememberedRepositories = projectPaths(item.rememberedRepositories)
     const icon = parseProjectIcon(item.icon)
     const scripts = parseProjectScripts(item.scripts)
     const sessionOrder = parseSessionOrder(item.sessionOrder)
     const groupId = sanitizeProjectGroupId(item.groupId, validGroupIds)
     projects.push({
       path: item.path,
+      ...(isString(item.drivePath) ? { drivePath: item.drivePath } : {}),
       name: item.name,
       ...(item.customName === true ? { customName: true as const } : {}),
       ...(icon ? { icon } : {}),
@@ -2187,6 +2170,7 @@ export function parseSessionsFile(
       agentId: item.agentId as AgentId,
       acpSessionId: item.acpSessionId,
       projectPath: item.projectPath,
+      ...(isString(item.drivePath) ? { drivePath: item.drivePath } : {}),
       ...(item.scratch === true ? { scratch: true as const } : {}),
       ...(isString(item.projectOwner) && item.projectOwner !== ''
         ? { projectOwner: item.projectOwner }

@@ -6,7 +6,7 @@ import {
   type ModelOriginItem,
   type ModelOrigin,
 } from '@shared/provider-model-display'
-import { offeredProviderModels, type ModelProvider } from '@shared/providers'
+import { offeredProviderModels, type ModelProvider, type ProviderModel } from '@shared/providers'
 import type { AgentAccount } from '@shared/agent-host'
 import {
   decodeProviderModelChoice,
@@ -16,7 +16,7 @@ import {
   type PendingProviderSwitch,
 } from '@shared/agent-providers'
 import { canonicalClaudeModel } from '@shared/agents'
-import type { ConfigOption, SessionProviderView } from '@shared/thread'
+import type { ConfigOption, HarnessId, SessionProviderView } from '@shared/thread'
 import type { PickerModel } from '@renderer/components/affect/model-picker'
 import {
   modelLists,
@@ -161,6 +161,15 @@ export function gatewayContext(read: ModelRead, account: AgentAccount | null | u
   const size =
     account?.kind === 'gateway' && /\[(\d+[km])\]$/i.exec(rawChoiceModelId(read.choice))?.[1]
   return size ? size.toUpperCase() : contextWindow ? formatContextTokens(contextWindow) : ''
+}
+
+/** The context length of a provider's model, for its line in an agent's menu; empty if not known. */
+export function providerModelEnds(
+  { contextWindow, codexKeepsWindow }: Pick<ProviderModel, 'contextWindow' | 'codexKeepsWindow'>,
+  harnessId: HarnessId | null | undefined,
+): string {
+  if (!contextWindow || (codexKeepsWindow && harnessId === 'codex')) return ''
+  return formatContextTokens(contextWindow)
 }
 
 /** What such a model's line ends with: its qualifier and its context length. */

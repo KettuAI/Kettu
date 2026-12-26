@@ -16,7 +16,7 @@
 }
 .kbf :is(.kbf__glow, .kbf__pose, .kbf__loop, .kbf__p, .kbf__a, .kbf__look, .kbf__eye),
 .kbf :is(.kbf__dot, .kbf__closed, .kbf__happy, .kbf-mark, .kbf-mark__ping),
-.kbf-mark--z span {
+.kbf-mark__z {
   position: absolute;
   display: block;
 }
@@ -241,16 +241,16 @@
 .kbf-mark--done svg circle {
   fill: var(--success);
 }
-.kbf-mark--z span {
+.kbf-mark__z {
   font: 800 0.6em / 1 var(--ui-face);
   color: var(--text-tertiary);
   animation: kbf-z calc(3s * var(--motion-scale)) ease-out infinite;
 }
-.kbf-mark--z span:first-child {
+.kbf-mark__z:first-child {
   left: 0;
   top: 40%;
 }
-.kbf-mark--z span:last-child {
+.kbf-mark__z:last-child {
   left: 45%;
   top: 0;
   font-size: 0.45em;
@@ -264,7 +264,7 @@
   animation-iteration-count: 1 !important;
 }
 /* It would end faded out and then be back at once. */
-.kbf[data-quiet] .kbf-mark--z span {
+.kbf[data-quiet] .kbf-mark__z {
   animation: none;
 }
 /* A figure at rest replays its motions when it is its turn (rest-turns.ts); data-rest drops them
@@ -274,7 +274,19 @@
 .kba-pack-live[data-rest] .kba-pack-live__img {
   animation-name: none !important;
 }
-:root:is([data-page-hidden], [data-window-blurred]) .kbf * {
+/* Names what moves, since a rule for `*` would restyle the whole page each time the window's focus
+   changes. */
+:root:is([data-page-hidden], [data-window-blurred])
+  :is(
+    .kbf__glow,
+    .kbf__loop,
+    .kbf__a,
+    .kbf__look,
+    .kbf__dot,
+    .kbf-mark,
+    .kbf-mark__ping,
+    .kbf-mark__z
+  ) {
   animation-play-state: paused !important;
 }
 @media (prefers-reduced-motion: reduce) {

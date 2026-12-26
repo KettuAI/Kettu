@@ -53,6 +53,8 @@ asarUnpack:
 # The postinstall step (tools/install/app-deps.mjs) already readied node-pty for Electron: its
 # prebuilt binaries on Windows, a build from source on macOS and Linux.
 npmRebuild: false
+# Gives the programs beside the app on Windows a name, a publisher, a version and an icon.
+afterPack: ./tools/workflow/win-program-info.mjs
 # Without this, --inspect and SIGUSR1 would open a Node.js inspector in main that nothing shows;
 # debug mode (--debug) opens its inspectors from code instead, which the fuse leaves working.
 electronFuses:

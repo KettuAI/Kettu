@@ -64,7 +64,7 @@ import {
 } from '@shared/workflow-step-title'
 import type { HostParams, KettuRole, SessionSummary } from '@shared/agent-host'
 import type { WorktreeInspection } from '@shared/git'
-import { moveProviderRefs } from '@shared/agent-providers'
+import { moveProviderRefs, type ProviderMoved } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
 import type { FromSession } from '@shared/thread'
 import { carriedEffort } from '@shared/effort'
@@ -1276,17 +1276,17 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   /**
-   * Points tasks' picks at a provider's new id. An id of another computer names its own providers,
-   * so steps that run there stay as they are.
+   * Points tasks' picks at the new ids of a provider and its models. An id of another computer
+   * names its own providers, so steps that run there stay as they are.
    */
-  moveProvider(fromId: string, toId: string): Promise<void> {
+  moveProvider({ fromId, toId, models }: ProviderMoved): Promise<void> {
     return this.locked(() => {
       for (const task of this.tasks.values()) {
         let moved = false
         // In place: a step that is starting holds on to these objects.
         const repoint = (target: object | null | undefined): void => {
           if (!target || ('host' in target && target.host)) return
-          const next = moveProviderRefs(target, fromId, toId)
+          const next = moveProviderRefs(target, fromId, toId, models)
           if (next === target) return
           Object.assign(target, next)
           moved = true

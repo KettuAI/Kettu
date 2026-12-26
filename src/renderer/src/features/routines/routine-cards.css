@@ -3,12 +3,6 @@
    part lines up across the row and a row is only as tall as its longest name. Colors come from
    the shell's variables and the theme's tokens. */
 
-@property --k-rstrip-ax {
-  syntax: '<length>';
-  inherits: true;
-  initial-value: 0px;
-}
-
 .k-rk-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

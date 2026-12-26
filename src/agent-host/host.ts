@@ -2132,6 +2132,7 @@ export class AgentHost {
       userAgent: options.userAgent,
       canUseDownloadService: () => this.settings.downloadService,
       log: (level, message) => writeLog(level, 'providers', message),
+      codex: { platform, agents: () => this.agents },
     })
     this.providers = this.providerLibrary
     this.agentProvidersStore = agentProvidersFile(options.userDataPath, log)
@@ -2141,6 +2142,9 @@ export class AgentHost {
       this.hub.broadcast({ type: 'providers.changed' })
     })
     this.providerLibrary.onModelsChecked(() => this.hub.broadcast({ type: 'providers.changed' }))
+    this.providerLibrary.onModelsRenamed(
+      (id, models) => void this.providerReferences.moved({ fromId: id, toId: id, models }),
+    )
     this.providerModelWatch = new ProviderModelWatch(this.providerLibrary)
     this.star = new GitHubStar({
       file: gitHubStarFile(options.userDataPath, log),
@@ -3463,6 +3467,16 @@ export class AgentHost {
           (config?.bindings ?? []).map((binding) => binding.providerId),
         ),
       unbind: (providerId) => this.agentProviders.handleProviderRemoved(providerId),
+      updates: [
+        (moved) => this.agentProviders.handleProviderMoved(moved),
+        (moved) => this.sessions.moveProvider(moved),
+        (moved) => this.agentOptions.moveProvider(moved),
+        (moved) => this.bots.moveProvider(moved),
+        (moved) => this.routines.moveProvider(moved),
+        (moved) => this.tasks.moveProvider(moved),
+        // Clients keep a list of recent models themselves.
+        (moved) => this.hub.broadcast({ type: 'providers.changed', moved }),
+      ],
       log: (message) => this.diagnostics.log('warn', message),
     })
     const claudeTranscriptCache = createClaudeTranscriptPathCache()
@@ -5239,16 +5253,9 @@ export class AgentHost {
         }
       },
       moveProvider: (fromId, toId) =>
-        this.providerReferences.moved(fromId, toId, () => this.providerLibrary.move(fromId, toId), [
-          () => this.agentProviders.handleProviderMoved(fromId, toId),
-          () => this.sessions.moveProvider(fromId, toId),
-          () => this.agentOptions.moveProvider(fromId, toId),
-          () => this.bots.moveProvider(fromId, toId),
-          () => this.routines.moveProvider(fromId, toId),
-          () => this.tasks.moveProvider(fromId, toId),
-          // Clients keep a list of recent models themselves.
-          () => this.hub.broadcast({ type: 'providers.changed', moved: { fromId, toId } }),
-        ]),
+        this.providerReferences.moved({ fromId, toId }, () =>
+          this.providerLibrary.move(fromId, toId),
+        ),
       onProviderRemoved: (providerId) => this.providerReferences.removed(providerId),
       onCustomSkillsChanged: async () => {
         await this.skillTerminal.sync()
@@ -5384,6 +5391,7 @@ export class AgentHost {
       onError: notReady('OpenCode provider injection cache'),
     })
     void host.agentProviders.refreshAddedCodexConfigs().catch(notReady('Codex configurations'))
+    void host.providerLibrary.codexModels.refresh()
     void host.marketSkills.sync()
     void host.skillUsage.syncInstalled(host.settings.marketplace.skills)
     const finishPlugins = async (): Promise<void> => {
@@ -6218,6 +6226,7 @@ export class AgentHost {
       })
     }
     const removed = await this.agents.settingsChanged(previous, next)
+    void this.providerLibrary.codexModels.refresh()
     if (addedChanged || foldersChanged) {
       void this.agentProviders.refreshAddedCodexConfigs().catch(() => {})
     }
@@ -8385,6 +8394,7 @@ export class AgentHost {
   private sendOptions(agentId: AgentId, kept?: AgentOptions): void {
     const options = this.optionsShown(agentId, kept)
     if (options) this.hub.broadcast({ type: 'agent.options', options })
+    if (harnessOf(agentId) === 'codex') void this.providerLibrary.codexModels.refresh()
   }
 
   /**

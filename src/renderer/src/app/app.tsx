@@ -28,6 +28,7 @@ import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { ThemeReplaceHost } from '@renderer/features/settings/theme-replace-dialog'
 import { useViewerStore } from '@renderer/stores/viewer'
 import { useTimeAsk } from '@renderer/features/reminders/model'
+import { useCoverGuard } from '@renderer/lib/covered'
 import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
 import { HostBanner } from '@renderer/features/shell/host-banner'
 import { useHostNoticeShift } from '@renderer/features/shell/host-notice'
@@ -279,6 +280,8 @@ function useMountedOnce(active: boolean): boolean {
 
 export function App() {
   const settingsOpen = useViewStore((s) => s.settings.open)
+  const workbench = useRef<HTMLDivElement>(null)
+  useCoverGuard(workbench, settingsOpen)
   const launchCoverShown = useLaunchCoverShown()
   // A browser shows another computer's host, whose own app ran its onboarding.
   const onboarding = useSettingsStore((s) => !isWeb && s.loaded && !s.settings.onboarding.done)
@@ -422,7 +425,9 @@ export function App() {
           <div className="relative min-h-0 flex-1">
             {/* The workbench stays in view under Settings, which opens over it. */}
             <div
-              inert={settingsOpen}
+              ref={workbench}
+              data-covered={settingsOpen ? '' : undefined}
+              data-protected-suppressed={settingsOpen ? '' : undefined}
               data-arriving={arriving ? '' : undefined}
               // The main area is the last to settle.
               onAnimationEnd={(event) => {

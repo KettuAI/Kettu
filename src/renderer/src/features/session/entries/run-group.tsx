@@ -159,6 +159,7 @@ const OpenedStep = memo(function OpenedStep({
   late: boolean
   /** A step just arrived after it, which its rail draws down to. */
   leads: boolean
+  asked: number
 }) {
   const entry = useThreadsStore((s) => s.replicas[sessionId]?.state?.byId[entryId])
   if (!entry) return null
@@ -254,6 +255,14 @@ export const RunGroup = memo(function RunGroup({
       startTransition(() => setShownSteps(Number.POSITIVE_INFINITY))
     }
   }, [shownSteps])
+
+  // The step whose error was asked for from its picture's place, and how often one was.
+  const [asked, setAsked] = useState<{ id: string | null; times: number }>({ id: null, times: 0 })
+  const showError = (id: string): void => {
+    const hide = groupOpen && asked.id === id
+    open(!hide)
+    setAsked({ id: hide ? null : id, times: asked.times + 1 })
+  }
 
   const [windowed, setWindowed] = useState(false)
   const [wasOpened, setWasOpened] = useState(false)
@@ -405,6 +414,7 @@ export const RunGroup = memo(function RunGroup({
         note={toolNote(item.id)}
         rail={grouped}
         late={late}
+        asked={asked.id === item.id ? asked.times : 0}
         leads={
           index + 1 < snapshot.items.length && isFresh(sessionId, snapshot.items[index + 1]!.id)
         }
@@ -480,7 +490,7 @@ export const RunGroup = memo(function RunGroup({
           steps.at(-1) === snapshot.items.length - 1 ||
           steps.some((index) => {
             const { id } = snapshot.items[index]!
-            return id === revealedId || matched.has(id)
+            return id === revealedId || id === asked.id || matched.has(id)
           })
         }
       >
@@ -528,7 +538,12 @@ export const RunGroup = memo(function RunGroup({
         {children}
       </ToolCallGroup>
       {snapshot.drawn.length > 0 && (
-        <DrawnGallery sessionId={sessionId} tiles={snapshot.drawn} className={animation} />
+        <DrawnGallery
+          sessionId={sessionId}
+          tiles={snapshot.drawn}
+          className={animation}
+          onShowError={showError}
+        />
       )}
     </>
   )

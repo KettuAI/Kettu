@@ -1990,7 +1990,7 @@ export class ClaudeConnection implements AgentConnection {
       versionAtLeast(this.cliVersion, CLAUDE_PROMPT_SUGGESTIONS_MIN_VERSION)
     session.suggestionsEnabled = promptSuggestions
     const queryOptions: QueryOptions = {
-      cwd,
+      cwd: options.resolveClaudeCwd ? await options.resolveClaudeCwd(cwd) : cwd,
       ...(!bare && options.additionalDirectories?.length
         ? { additionalDirectories: [...options.additionalDirectories] }
         : {}),

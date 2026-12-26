@@ -98,13 +98,7 @@ import { Artifacts, disableDnsPrefetching } from './artifacts'
 import { artifactsHostBridge } from './artifacts/host-bridge'
 import { artifactScheme } from './artifacts/protocol'
 import { RemoteArtifacts } from './artifacts/remote'
-import {
-  GenUiFrames,
-  genUiHost,
-  genUiScheme,
-  guardGenUiFrames,
-  serveGenUiFrames,
-} from './genui/frames'
+import { GenUiFrames, genUiScheme, guardGenUiFrames, serveGenUiFrames } from './genui/frames'
 import { renderDecisionHtmlPng } from './genui/render-png'
 import { appPageUrl, appScheme, serveAppPage } from './app-page'
 import { AppStateStore } from './app-state'
@@ -3782,7 +3776,6 @@ async function start(): Promise<void> {
     watchSubframes(contents, {
       isOpenedArtifact: (url) => artifacts.origins.isOpenedIn(contents, url),
       isOpenedIsolatedFrame: (url) => genUiFrames.isOpenedIn(contents, url),
-      mayHoldFrames: (url) => genUiFrames.kindOf(genUiHost(url) ?? '') === 'plugin',
       onRevoked: () => {
         browserViews.hideWindow(window)
         agentHost.revoke(contents)

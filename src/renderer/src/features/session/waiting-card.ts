@@ -1,5 +1,6 @@
 import type { ThreadEntry } from '@shared/thread'
 import type { AnswerPause } from '@renderer/lib/answer-pause'
+import { isOutOfReach } from '@renderer/lib/covered'
 import { queryProtectedEntryControl } from '@renderer/lib/protected-surface'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSuggestion } from './entries/workflow-tools'
@@ -88,8 +89,9 @@ export function pressWaitingCard(sessionId: string, key: CardKey, repeat: boolea
           : `:is([data-answer-option="${key}"], [data-review-row="${key - 1}"], .ui-xcc__rows > .ui-xcc__row:nth-child(${key}))`
   const selector = `${scope} ${controlSelector}`
   const target =
-    [...document.querySelectorAll<HTMLElement>(selector)].find((el) => !el.closest('[inert]')) ??
-    queryProtectedEntryControl(id, controlSelector)
+    [...document.querySelectorAll<HTMLElement>(selector)].find(
+      (el) => !isOutOfReach(el) && el.checkVisibility(),
+    ) ?? queryProtectedEntryControl(id, controlSelector)
   if (!target) return false
   // A card busy with an answer takes the key and does nothing more.
   if (

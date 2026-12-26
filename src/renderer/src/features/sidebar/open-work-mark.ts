@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { isOutOfReach } from '@renderer/lib/covered'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useViewStore } from '@renderer/stores/view'
 import { sessionContainerKeys } from './reveal-session'
@@ -26,7 +27,7 @@ export function shownWork(): { sessionId: string; botId: string } | null {
   return { sessionId: summary.id, botId: summary.bot.botId }
 }
 
-const inSight = (row: Element): boolean => !row.closest('[inert]')
+const inSight = (row: Element): boolean => !isOutOfReach(row)
 
 /** The rows that mark themselves; a folder, a group and a Bot's row only stand for a session. */
 const OWN_ROW = '[aria-current="page"]:not([data-sidebar-group], [data-bot-row])'

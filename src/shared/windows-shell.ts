@@ -20,6 +20,16 @@ const CMD_BASENAME_RE = /^(?:cmd|git-cmd)(?:\.exe)?$/i
 const WINDOWS_DRIVE_OR_UNC_RE = /^(?:[A-Za-z]:[\\/]|\\\\)/
 const WINDOWS_EXE_PREFIX_RE = /^(.+?\.(?:exe|com|cmd|bat))(?=$|\s)/i
 
+/**
+ * The arguments that run `script` in Windows PowerShell, without the user's profile. The script goes
+ * in as text anyone can read, never through `-EncodedCommand`: security software takes an encoded
+ * command from an app for malware hiding what it runs, and may stop and remove the app (#11266).
+ * Node.js quotes it as one argument, so quotes and line breaks in it arrive unchanged.
+ */
+export function powerShellScriptArgs(script: string): string[] {
+  return ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script]
+}
+
 /** Removes surrounding whitespace and one matching pair of double or single quotes. */
 export function stripOuterQuotes(value: string): string {
   const trimmed = value.trim()

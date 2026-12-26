@@ -2,7 +2,7 @@
 // maximum Codex knows, and one it does not know counts as 272,000 tokens. A `model_catalog_json`
 // file replaces all of Codex's models for a thread, so it holds those too.
 
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { stringify as stringifyToml } from '@decimalturn/toml-patch'
 import type { Platform } from '@shared/platform'
@@ -85,18 +85,25 @@ export function knownModel(slug: string, models: readonly CatalogModel[]): Catal
   return longestPrefix(slug, models) ?? (suffix ? longestPrefix(suffix, models) : null)
 }
 
+/** Whether the window of a model Codex knows stands: public data knows Codex's models less well. */
+export function keepsOwnWindow(
+  models: readonly CatalogModel[] | null,
+  slug: string,
+  window: CodexWindow,
+): boolean {
+  return window.guessed && models !== null && knownModel(slug, models) !== null
+}
+
 /** `models` with `slug` at `window`, or null where `model_context_window` does as much alone. */
 export function modelsWithWindow(
   models: readonly CatalogModel[],
   slug: string,
   window: CodexWindow,
 ): CatalogModel[] | null {
+  if (keepsOwnWindow(models, slug, window)) return null
   const known = knownModel(slug, models)
-  if (known) {
-    const max = known.max_context_window
-    // Codex knows its own models better than public data does.
-    if (window.guessed || typeof max !== 'number' || window.tokens <= max) return null
-  }
+  const max = known?.max_context_window
+  if (known && (typeof max !== 'number' || window.tokens <= max)) return null
   const entry: CatalogModel = {
     ...(known ?? unknownModel(slug)),
     slug,
@@ -127,6 +134,11 @@ export function parseCatalog(text: string): CatalogModel[] | null {
   } catch {
     return null
   }
+}
+
+/** The models of the catalog at `file`, which replace Codex's own; null for none that is valid. */
+export async function readCatalog(file: string | null): Promise<CatalogModel[] | null> {
+  return file ? parseCatalog(await readFile(file, 'utf8').catch(() => '')) : null
 }
 
 /** `codex debug models` in a home of its own, which has none of the user's configuration. */

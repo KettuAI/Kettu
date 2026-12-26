@@ -23,7 +23,6 @@ import {
 } from '@shared/agent-host'
 import {
   encodeProviderModelChoice,
-  formatContextTokens,
   resolveProviderRoute,
   supportsModelProviders,
 } from '@shared/agent-providers'
@@ -51,8 +50,13 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ChooseModelsRows } from '@renderer/components/providers/choose-models'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { listedOrigins, ownModelEnds } from '@renderer/features/agents/model-origins'
+import {
+  listedOrigins,
+  ownModelEnds,
+  providerModelEnds,
+} from '@renderer/features/agents/model-origins'
 import { useModelRefresh } from '@renderer/features/agents/use-model-refresh'
+import { useModelsWithheld } from '@renderer/features/agents/use-models-withheld'
 import {
   keptAs,
   modelLists,
@@ -93,7 +97,7 @@ import {
   SettingSwitch,
   Skel,
 } from './controls'
-import { FAVORITE_MODELS_ROW } from './host-sections'
+import { FAVORITE_MODELS_ROW, openHostSettingsRow } from './host-sections'
 import { GroupLabel, RowGroup, RowShell } from './rows'
 import { useApply } from './use-apply'
 
@@ -122,6 +126,25 @@ const DEFERRED_MODEL_ROW_CLASS =
   'k-row shrink-0 [contain-intrinsic-size:auto_48px] [content-visibility:auto] focus-within:[content-visibility:visible] hover:[content-visibility:visible]'
 
 const JUST_NOW_MS = 60_000
+
+/** Why whole vendors are missing from the agent's models, with the way to its proxy. */
+function WithheldNote({ status }: { status: AgentStatus }) {
+  const { t } = useTranslation('composer')
+  const { hostId } = useHostScope()
+  if (!useModelsWithheld(hostId, status)) return null
+  return (
+    <p className="k-models-full pt-1.5">
+      {t('agentPicker.withheld.hint', { agent: status.harnessName })}{' '}
+      <button
+        type="button"
+        className="k-link"
+        onClick={() => openHostSettingsRow(hostId, 'agents', status.id, 'proxy')}
+      >
+        {t('agentPicker.withheld.open')}
+      </button>
+    </p>
+  )
+}
 
 /** Reads the agent's own models again, and says when they were read. */
 function ReadModelsAgain({ status, readAt }: { status: AgentStatus; readAt: number | undefined }) {
@@ -279,7 +302,7 @@ export const FavoriteModelsGroup = memo(
         }
         for (const model of candidates) {
           const displayName = resolveProviderModelName(model.id, model.name, lists?.all)
-          const ctx = model.contextWindow ? formatContextTokens(model.contextWindow) : ''
+          const ctx = providerModelEnds(model, status.harnessId)
           const value = encodeProviderModelChoice(provider.id, model.id)
           items.push({
             value,
@@ -552,6 +575,7 @@ export const FavoriteModelsGroup = memo(
               {full && fullText}
             </p>
           )}
+          {!officialDisabled && <WithheldNote status={status} />}
         </div>
         <RowGroup>
           {(showPinColumn || showCompactCol) && (

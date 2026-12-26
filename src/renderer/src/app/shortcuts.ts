@@ -20,6 +20,7 @@ import {
 } from '@shared/shortcuts'
 import { recordAction } from '@renderer/lib/action-log'
 import { deepActiveElement, eventOriginTarget } from '@renderer/lib/affect-popover'
+import { isOutOfReach } from '@renderer/lib/covered'
 import { errorMessage } from '@renderer/lib/host'
 import { isMac, isMod, platform } from '@renderer/lib/platform'
 import { dialogOpen, hasVisibleOverlay, layerOpen, popupOpen } from '@renderer/lib/overlay-layers'
@@ -691,7 +692,7 @@ export function useKeyboardShortcuts(): void {
           closestElement(document.activeElement, '[data-diff-tab]')
         const diffTab =
           focusedDiff instanceof HTMLElement &&
-          !focusedDiff.closest('[inert]') &&
+          !isOutOfReach(focusedDiff) &&
           focusedDiff.checkVisibility({ visibilityProperty: true })
             ? focusedDiff
             : !layerOpen() && sidePanelUsed()
@@ -972,14 +973,14 @@ function inCodeEditor(target: EventTarget | null): boolean {
 function visibleFilesPanel(projectPath: string): HTMLElement | null {
   for (const el of document.querySelectorAll<HTMLElement>('[data-files-panel]')) {
     if (el.dataset.filesPanel !== projectPath) continue
-    if (!el.closest('[inert]') && el.checkVisibility({ visibilityProperty: true })) return el
+    if (!isOutOfReach(el) && el.checkVisibility({ visibilityProperty: true })) return el
   }
   return null
 }
 
 function visibleMarkdownReader(filesPanel: Element): HTMLElement | null {
   for (const el of filesPanel.querySelectorAll<HTMLElement>('[data-markdown-reader]')) {
-    if (!el.closest('[inert]') && el.checkVisibility({ visibilityProperty: true })) return el
+    if (!isOutOfReach(el) && el.checkVisibility({ visibilityProperty: true })) return el
   }
   return null
 }
@@ -988,7 +989,7 @@ function visibleDiffTab(): HTMLElement | null {
   for (const el of document.querySelectorAll<HTMLElement>(
     '[data-side-panel] [data-diff-tab][data-diff-find-target]',
   )) {
-    if (!el.closest('[inert]') && el.checkVisibility({ visibilityProperty: true })) return el
+    if (!isOutOfReach(el) && el.checkVisibility({ visibilityProperty: true })) return el
   }
   return null
 }

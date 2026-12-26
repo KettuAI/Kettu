@@ -184,7 +184,7 @@
   color: var(--text-tertiary);
   overflow-wrap: anywhere;
 }
-.mkt-under code + * {
+p.mkt-under > button {
   margin-left: 6px;
   vertical-align: middle;
 }

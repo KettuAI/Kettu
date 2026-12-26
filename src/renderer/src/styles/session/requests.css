@@ -729,7 +729,7 @@
 .ks-settings-line__open:active {
   scale: none;
 }
-.ks-settings-line:has(.ks-settings-line__open) > button:not(.ks-settings-line__open) {
+.ks-settings-line > button:not(.ks-settings-line__open) {
   position: relative;
   z-index: 1;
 }

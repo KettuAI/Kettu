@@ -7,6 +7,7 @@ import { Trans } from '@renderer/components/trans'
 import type { AgentStatus } from '@shared/agent-host'
 import { DEFAULT_AGENT_PROXY, DEFAULT_SETTINGS, type AgentProxyMode } from '@shared/settings'
 import { wrongBypassRanges } from '@shared/proxy-bypass'
+import { refusesProxy } from '@shared/socks-support'
 import {
   agentProxyStatusNotice,
   chooseAgentProxyMode,
@@ -74,6 +75,10 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
 
   const openGlobalProxy = () => openSettingsRow('advanced', null, 'proxy')
 
+  const customRefused = !invalid && refusesProxy(status.id, draft.url)
+  const globalRefused = globalProxy.mode === 'custom' && refusesProxy(status.id, globalProxy.url)
+  const refusedNote = t('agents.proxy.socksRefused', { agent: status.harnessName })
+
   const customNoteKey =
     notice.kind === 'custom-socks-credentials'
       ? 'agents.proxy.socksCredentials'
@@ -128,6 +133,11 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
             )}
           </p>
         )}
+        {shownMode === 'follow' && globalRefused && (
+          <p role="status" className="k-block-note" data-invalid="">
+            {refusedNote}
+          </p>
+        )}
 
         {shownMode === 'direct' && <p className="k-block-note">{t('agents.proxy.directNote')}</p>}
 
@@ -177,8 +187,13 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
               disabled={!draft.url.trim() || invalid}
               resetKey={`agent:${status.id}:${draft.url.trim()}`}
             />
-            <p id={noteId} role="status" className="k-subnote" data-invalid={invalid || undefined}>
-              {t(customNoteKey)}
+            <p
+              id={noteId}
+              role="status"
+              className="k-subnote"
+              data-invalid={invalid || customRefused || undefined}
+            >
+              {customRefused ? refusedNote : t(customNoteKey)}
             </p>
           </div>
         )}

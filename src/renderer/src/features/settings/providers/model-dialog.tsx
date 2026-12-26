@@ -152,6 +152,7 @@ function ModelForm({
       next.contextWindow = model.contextWindow
     } else {
       delete next.contextFilled
+      delete next.codexKeepsWindow
       // The host sees no change where the length is fixed at what the provider says now.
       if (contextWindow !== context) {
         next.edits = { ...model?.edits, contextWindow: contextWindow !== null }
@@ -176,11 +177,13 @@ function ModelForm({
   }
 
   const automatic = model && context === null ? model.contextWindow : null
+  // One number beside Automatic would be wrong for one agent or the other.
+  const codexDiffers = automatic !== null && model?.codexKeepsWindow === true
   const contextOptions = [
     {
       value: AUTO,
       label: t('providers.dialogs.contextAuto'),
-      ...(automatic ? { meta: formatContextWindow(automatic) } : {}),
+      ...(automatic && !codexDiffers ? { meta: formatContextWindow(automatic) } : {}),
     },
     ...CONTEXT_WINDOW_PRESETS.map((size) => ({
       value: String(size),
@@ -249,7 +252,14 @@ function ModelForm({
           />
         </SettingsField>
         <div className="kmp-row2">
-          <SettingsField label={t('providers.dialogs.contextLengthLabel')}>
+          <SettingsField
+            label={t('providers.dialogs.contextLengthLabel')}
+            hint={
+              codexDiffers &&
+              contextChoice === AUTO &&
+              t('providers.dialogs.contextCodexHint', { size: formatContextWindow(automatic) })
+            }
+          >
             <SettingSelect
               label={t('providers.dialogs.contextLengthLabel')}
               value={contextChoice}

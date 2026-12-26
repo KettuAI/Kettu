@@ -27,6 +27,7 @@ import { createRedactor } from '@shared/log/redact'
 import { hostFetch } from '../network'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
+import { listedModelId, realModelId } from './disguised-ids'
 import { readModelPages } from './model-list-pages'
 
 const PROBE_TIMEOUT_MS = 15_000
@@ -308,11 +309,12 @@ function extractDiscoveredModels(body: unknown): ProviderDiscoveredModel[] | nul
             ? item.thinking
             : undefined
     let reasoningLevels: ModelReasoningLevel[] | undefined
-    if (
-      Array.isArray(item.reasoning_levels) &&
-      item.reasoning_levels.every(isModelReasoningLevel)
-    ) {
-      reasoningLevels = [...new Set(item.reasoning_levels)]
+    if (Array.isArray(item.reasoning_levels)) {
+      const known = item.reasoning_levels.filter(isModelReasoningLevel)
+      // A level Kettu does not know leaves the others; only such levels tell nothing.
+      if (known.length > 0 || item.reasoning_levels.length === 0) {
+        reasoningLevels = [...new Set(known)]
+      }
     }
     let protocols: ProviderProtocol[] | undefined
     if (Array.isArray(item.protocols) && item.protocols.every(isProviderProtocol)) {
@@ -337,6 +339,19 @@ function extractDiscoveredModels(body: unknown): ProviderDiscoveredModel[] | nul
 const INSUFFICIENT_BALANCE_BODY_RE =
   /insufficient[_\s-]?(?:account[_\s-]?)?(?:balance|quota|credit)|quota[_\s-]?exceeded|out of credits|pre-?deduct.*quota|余额不足|额度不足|预扣费额度失败/i
 
+const REGION_BLOCKED_BODY_RE =
+  /\bregion_unavailable\b|\bunsupported_country|\bunsupported_location\b|\blocation is not supported\b|\b(?:unavailable|unsupported|not\s+(?:currently\s+)?(?:available|supported|allowed))\s+(?:in|from)\s+(?:your|unsupported)\s+(?:current\s+)?(?:countr|region|location|territor)|(?:当前|所在|您的|你的)的?(?:国家|地区)[^\n。！？；;]{0,16}(?:不可用|不支持|无法使用|未开放|受限)|不支持[^\n。！？；;]{0,8}所在的?(?:国家|地区)/i
+
+/**
+ * Whether the server refused where the request came from, usually the exit of a proxy. It answers so
+ * before it looks at the key; Google does it with 400.
+ */
+function isRegionRefusal(status: number, bodyText: string): boolean {
+  return (
+    (status === 400 || status === 403 || status === 451) && REGION_BLOCKED_BODY_RE.test(bodyText)
+  )
+}
+
 function classifyHttpError(
   status: number,
   bodyText: string,
@@ -344,6 +359,7 @@ function classifyHttpError(
   outcome: ProviderTestOutcome
   errorKind: ProviderErrorKind
 } {
+  if (isRegionRefusal(status, bodyText)) return { outcome: 'error', errorKind: 'region_blocked' }
   if (status === 401) return { outcome: 'auth_error', errorKind: 'auth_invalid' }
   if (status === 402) return { outcome: 'error', errorKind: 'insufficient_balance' }
   if (status === 403) {
@@ -723,7 +739,8 @@ async function runMinimalProbe(
       response.status === 401 ||
       response.status === 403 ||
       response.status === 402 ||
-      response.status === 429
+      response.status === 429 ||
+      isRegionRefusal(response.status, bodyText)
     ) {
       const classified = classifyHttpError(response.status, bodyText)
       return {
@@ -812,6 +829,16 @@ async function runMinimalProbe(
   }
 }
 
+/** Of two refusals the one to report: the region explains more than a bare 403. */
+function clearerRefusal(
+  first: ProviderProtocolTestResult | null,
+  next: ProviderProtocolTestResult,
+): ProviderProtocolTestResult {
+  return first && (first.errorKind === 'region_blocked' || next.errorKind !== 'region_blocked')
+    ? first
+    : next
+}
+
 interface SingleProbeOutcome {
   result: ProviderProtocolTestResult
   models: ProviderDiscoveredModel[]
@@ -888,13 +915,14 @@ async function probeInferenceRoute(
       response.status === 401 ||
       response.status === 403 ||
       response.status === 402 ||
-      response.status === 429
+      response.status === 429 ||
+      isRegionRefusal(response.status, bodyText)
     ) {
       const classified = classifyHttpError(response.status, bodyText)
       return {
         models: [],
         ...(response.status === 403 &&
-        classified.errorKind === 'auth_forbidden' &&
+        (classified.errorKind === 'auth_forbidden' || classified.errorKind === 'region_blocked') &&
         probeModelId &&
         looksModelSpecificProbeError(bodyText)
           ? { modelRejected: true }
@@ -1066,9 +1094,22 @@ async function probeModelsRoute(
   isLocal: boolean,
 ): Promise<SingleProbeOutcome> {
   const signal = AbortSignal.timeout(options.timeoutMs ?? PROBE_TIMEOUT_MS)
-  return readModelPages(modelsEndpointUrl(baseUrl, protocol), protocol, (url) =>
-    probeModelsPage(protocol, baseUrl, url, options, isLocal, signal),
-  )
+  const listUrl = modelsEndpointUrl(baseUrl, protocol)
+  const readAs = (asked: ProviderProtocol) =>
+    readModelPages(listUrl, asked, (url) =>
+      probeModelsPage(asked, baseUrl, url, options, isLocal, signal),
+    )
+  const list = await readAs(protocol)
+  if (protocol !== 'anthropic' || !list.models.some((model) => realModelId(model.id) !== null)) {
+    return list
+  }
+  // The gateway says itself which ids it made up: it lists the real ones to other clients.
+  const plain = new Set((await readAs('chat')).models.map((model) => model.id))
+  const models = list.models.map((model) => ({
+    ...model,
+    id: listedModelId(model.id, (id) => plain.has(id)),
+  }))
+  return { ...list, models }
 }
 
 async function probeModelsPage(
@@ -1338,7 +1379,7 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
   // Step 2: Probe each of the 3 inference routes with a zero-token POST to detect support.
   let abortive: ProviderProtocolTestResult | null = null
   let firstAuthInvalid: ProviderProtocolTestResult | null = null
-  let firstForbidden: ProviderProtocolTestResult | null = null
+  let refusal: ProviderProtocolTestResult | null = null
   let firstError: ProviderProtocolTestResult | null = null
   let anyNetworkFailed = false
 
@@ -1367,8 +1408,11 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
     } else if (probe.result.errorKind === 'auth_invalid') {
       if (!firstAuthInvalid) firstAuthInvalid = probe.result
       if (!firstError) firstError = probe.result
-    } else if (probe.result.errorKind === 'auth_forbidden') {
-      if (!firstForbidden) firstForbidden = probe.result
+    } else if (
+      probe.result.errorKind === 'auth_forbidden' ||
+      probe.result.errorKind === 'region_blocked'
+    ) {
+      refusal = clearerRefusal(refusal, probe.result)
       if (!firstError) firstError = probe.result
     } else if (probe.networkFailed) {
       anyNetworkFailed = true
@@ -1416,15 +1460,15 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
     }
   }
 
-  if (firstForbidden) {
+  if (refusal) {
     return {
-      outcome: 'auth_error',
-      errorKind: 'auth_forbidden',
+      outcome: refusal.errorKind === 'region_blocked' ? 'error' : 'auth_error',
+      errorKind: refusal.errorKind ?? 'auth_forbidden',
       isLocal,
-      latencyMs: firstForbidden.latencyMs,
+      latencyMs: refusal.latencyMs,
       models: modelsOk ? models : [],
-      httpStatus: firstForbidden.httpStatus ?? 403,
-      message: firstForbidden.error ?? null,
+      httpStatus: refusal.httpStatus ?? 403,
+      message: refusal.error ?? null,
       protocols,
       detectedEndpoints,
     }
@@ -1487,7 +1531,7 @@ export async function testProviderConnection(
   let models: ProviderDiscoveredModel[] = []
   let abortive: ProviderProtocolTestResult | null = null
   let firstAuthInvalid: ProviderProtocolTestResult | null = null
-  let firstForbidden: ProviderProtocolTestResult | null = null
+  let refusal: ProviderProtocolTestResult | null = null
   let firstNetworkError: ProviderProtocolTestResult | null = null
   let firstError: ProviderProtocolTestResult | null = null
   let firstUnsupported: ProviderProtocolTestResult | null = null
@@ -1625,6 +1669,7 @@ export async function testProviderConnection(
       } else if (
         probe.noModelsEndpoint ||
         probe.result.errorKind === 'auth_forbidden' ||
+        probe.result.errorKind === 'region_blocked' ||
         probe.result.errorKind === 'auth_invalid'
       ) {
         // Endpoints may omit or restrict `/v1/models` (returning 404/405/501/HTML, 403, or 401)
@@ -1641,7 +1686,8 @@ export async function testProviderConnection(
           fallback.result.status === 'unsupported' ||
           fallback.result.errorKind === 'insufficient_balance' ||
           fallback.result.errorKind === 'auth_invalid' ||
-          fallback.result.errorKind === 'auth_forbidden'
+          fallback.result.errorKind === 'auth_forbidden' ||
+          fallback.result.errorKind === 'region_blocked'
         ) {
           probe = fallback
         }
@@ -1658,8 +1704,11 @@ export async function testProviderConnection(
       // so keep probing the remaining protocols instead of short-circuiting them.
       if (!firstAuthInvalid) firstAuthInvalid = probe.result
       if (!firstError) firstError = probe.result
-    } else if (probe.result.errorKind === 'auth_forbidden') {
-      if (!firstForbidden) firstForbidden = probe.result
+    } else if (
+      probe.result.errorKind === 'auth_forbidden' ||
+      probe.result.errorKind === 'region_blocked'
+    ) {
+      refusal = clearerRefusal(refusal, probe.result)
       if (!firstError) firstError = probe.result
     } else if (probe.networkFailed) {
       anyNetworkFailed = true
@@ -1711,15 +1760,15 @@ export async function testProviderConnection(
     }
   }
 
-  if (firstForbidden) {
+  if (refusal) {
     return {
-      outcome: 'auth_error',
-      errorKind: 'auth_forbidden',
+      outcome: refusal.errorKind === 'region_blocked' ? 'error' : 'auth_error',
+      errorKind: refusal.errorKind ?? 'auth_forbidden',
       isLocal,
-      latencyMs: firstForbidden.latencyMs,
+      latencyMs: refusal.latencyMs,
       models: anyModelsOk ? models : [],
-      httpStatus: firstForbidden.httpStatus ?? 403,
-      message: firstForbidden.error ?? null,
+      httpStatus: refusal.httpStatus ?? 403,
+      message: refusal.error ?? null,
       protocols,
     }
   }
@@ -1751,6 +1800,24 @@ export async function testProviderConnection(
       (anyModelsOk ? 'No supported protocol endpoint was detected at this address.' : null),
     protocols,
   }
+}
+
+/**
+ * The order to ask the endpoints for their models in. Anthropic goes last where another protocol
+ * has the same `/v1/models`: some gateways refuse `anthropic-version` there, and CLIProxyAPI
+ * answers it with made-up ids. A connection test asks a shared list the same way, since the models
+ * one of them lists and the other does not would be marked as gone and come back in turn.
+ */
+function modelsAskOrder(endpoints: ProviderEndpoints): readonly ProviderProtocol[] {
+  const listOf = (proto: ProviderProtocol): string | null => {
+    const rawUrl = endpoints[proto]?.trim()
+    return rawUrl ? modelsEndpointUrl(rawUrl, proto) : null
+  }
+  const others = PROVIDER_PROTOCOLS.filter((proto) => proto !== 'anthropic')
+  const anthropicList = listOf('anthropic')
+  return anthropicList !== null && others.some((proto) => listOf(proto) === anthropicList)
+    ? [...others, 'anthropic']
+    : PROVIDER_PROTOCOLS
 }
 
 /**
@@ -1804,11 +1871,15 @@ export async function fetchProviderModels(
     modelsUrlCounts.set(modelsUrl, (modelsUrlCounts.get(modelsUrl) ?? 0) + 1)
   }
 
-  for (const proto of PROVIDER_PROTOCOLS) {
+  for (const proto of modelsAskOrder(endpoints)) {
     const rawUrl = endpoints[proto]?.trim()
     if (!rawUrl) continue
     const modelsUrl = modelsEndpointUrl(rawUrl, proto)
-    if (succeededUrls.has(modelsUrl) || unreachableUrls.has(modelsUrl)) continue
+    // Only Anthropic can page through a shared list that the others got a part of.
+    const listed =
+      succeededUrls.has(modelsUrl) &&
+      (proto !== 'anthropic' || modelsUrlStates.get(modelsUrl) === 'ok')
+    if (listed || unreachableUrls.has(modelsUrl)) continue
     const requestHeaders = buildProviderAuthHeaders(
       proto,
       effectiveAuthKind,

@@ -100,6 +100,14 @@ describe('agy-auto-policy: 路径与敏感目标判定', () => {
       isSensitiveWritePath('~/.gemini/antigravity-cli/settings.json', CWD, 'darwin', HOME)
         .sensitive,
     ).toBe(true)
+    for (const shellOrClient of ['bash', 'zsh', 'python', 'node_repl', 'psql']) {
+      const file = `.${shellOrClient}_history`
+      expect(isSensitiveWritePath(`~/${file}`, CWD, 'darwin', HOME), file).toEqual({
+        sensitive: true,
+        label: `~/${file}`,
+      })
+      expect(isSensitiveWritePath(file, CWD, 'darwin', HOME).sensitive, file).toBe(false)
+    }
     expect(isSensitiveWritePath('/etc/hosts', CWD, 'darwin', HOME).sensitive).toBe(true)
     expect(isSensitiveWritePath('src/index.ts', CWD, 'darwin', HOME).sensitive).toBe(false)
 

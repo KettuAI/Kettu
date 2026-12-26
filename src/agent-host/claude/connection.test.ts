@@ -3619,6 +3619,19 @@ describe('a turn', () => {
       )
     })
 
+    it('takes the replies back that Claude Code takes back (#6090)', async () => {
+      s.sdk.script = (query) => {
+        query.running()
+        query.emit(half(query, 'half_1'), ...retry(query), half(query, 'half_2'))
+        query.emit(fallback(query, { retracted_message_uuids: ['uuid-half_2', 'unknown', 7] }))
+        query.finish()
+      }
+      await ask()
+      expect(target.effects.filter((effect) => effect.kind === 'retract')).toEqual([
+        { kind: 'retract', entryIds: ['m:half_2'] },
+      ])
+    })
+
     it('keeps the session model when only one answer came from another model', async () => {
       const before = model()
       s.sdk.script = (query) => {
