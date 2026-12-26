@@ -1,4 +1,4 @@
-import { useCallback, useContext, useLayoutEffect, useMemo, useSyncExternalStore } from 'react'
+import { useMemo } from 'react'
 import type { TFunction } from 'i18next'
 import {
   mayHoldReplyCards,
@@ -8,7 +8,6 @@ import {
   type ReplyCard,
 } from '@shared/reply-cards'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { ReplyMarkdownContext } from '../markdown/live'
 
 interface DraftFence {
   source: string
@@ -120,103 +119,28 @@ export function draftAnswerOf(
     : null
 }
 
-// Fallback registry for drafts mounted directly under the same EntryIdContext without Markdown or
-// stored agent markdown (such as isolated block mounts).
-interface MountedDraft {
-  id: string
-  card: ReplyCard
-}
-
-const mountedByReply = new Map<string, readonly MountedDraft[]>()
-const listenersByReply = new Map<string, Set<() => void>>()
-const NO_MOUNTED: readonly MountedDraft[] = []
-
-function emitReply(group: string): void {
-  const listeners = listenersByReply.get(group)
-  if (!listeners) return
-  for (const listener of listeners) listener()
-}
-
-function subscribeReply(group: string | null, listener: () => void): () => void {
-  if (group === null) return () => {}
-  let listeners = listenersByReply.get(group)
-  if (!listeners) listenersByReply.set(group, (listeners = new Set()))
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-    if (listeners.size === 0) listenersByReply.delete(group)
-  }
-}
-
-function readMounted(group: string | null): readonly MountedDraft[] {
-  return group === null ? NO_MOUNTED : (mountedByReply.get(group) ?? NO_MOUNTED)
-}
-
 /**
  * The distinguishing name of a draft card within its reply, or null when it is the only draft in
- * the reply. Call only for `card.type === 'draft'`.
+ * the reply or when the reply entry is unavailable (e.g. read-only previews).
  */
 export function useDraftName(
-  card: ReplyCard,
   source: string,
   sessionId: string | null,
   entryId: string | null,
-  instanceId: string,
   t: TFunction<'session'>,
 ): string | null {
-  const contextMarkdown = useContext(ReplyMarkdownContext)
-  const storedMarkdown = useThreadsStore((s) => {
+  const markdown = useThreadsStore((s) => {
     if (sessionId === null || entryId === null) return null
     const entry = s.replicas[sessionId]?.state?.byId[entryId]
     return entry?.kind === 'agent' ? entry.markdown : null
   })
-  const markdown = contextMarkdown ?? storedMarkdown
   const fences = useMemo(() => draftFencesOf(markdown), [markdown])
-  const fallbackGroup =
-    fences.length === 0 && entryId !== null ? `${sessionId ?? ''}\0${entryId}` : null
-
-  useLayoutEffect(() => {
-    if (fallbackGroup === null) return
-    const current = mountedByReply.get(fallbackGroup) ?? NO_MOUNTED
-    const next = [...current.filter((item) => item.id !== instanceId), { id: instanceId, card }]
-    mountedByReply.set(fallbackGroup, next)
-    emitReply(fallbackGroup)
-    return () => {
-      const latest = mountedByReply.get(fallbackGroup)
-      if (!latest) return
-      const kept = latest.filter((item) => item.id !== instanceId)
-      if (kept.length === 0) mountedByReply.delete(fallbackGroup)
-      else mountedByReply.set(fallbackGroup, kept)
-      emitReply(fallbackGroup)
-    }
-  }, [fallbackGroup, instanceId, card])
-
-  const subscribe = useCallback(
-    (listener: () => void) => subscribeReply(fallbackGroup, listener),
-    [fallbackGroup],
+  if (fences.length <= 1) return null
+  const normalized = normalizeSource(source)
+  const index = fences.findIndex((fence) => fence.source === normalized)
+  return draftLabelFor(
+    fences.map((fence) => fence.card),
+    index,
+    t,
   )
-  const mounted = useSyncExternalStore(
-    subscribe,
-    () => readMounted(fallbackGroup),
-    () => NO_MOUNTED,
-  )
-
-  if (fences.length > 0) {
-    const normalized = normalizeSource(source)
-    const index = fences.findIndex((fence) => fence.source === normalized)
-    return draftLabelFor(
-      fences.map((fence) => fence.card),
-      index,
-      t,
-    )
-  }
-  if (mounted.length > 1) {
-    const index = mounted.findIndex((item) => item.id === instanceId)
-    return draftLabelFor(
-      mounted.map((item) => item.card),
-      index,
-      t,
-    )
-  }
-  return null
 }

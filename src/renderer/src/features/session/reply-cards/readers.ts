@@ -3,29 +3,85 @@ import { isStateColumn, type ColumnKind } from './series'
 
 // What the cards read out of the tables agents write, whose columns seldom are quite as asked for.
 
-const MANY_PHRASE =
-  '(?:可?多选|複数(?:選択)?可?|multiple(?:\\s+(?:choices?|selections?|allowed))?|pick many|select all(?:\\s+that\\s+apply)?)'
-const MANY_ONLY = new RegExp(`^\\s*[（(]?\\s*${MANY_PHRASE}\\s*[.。]?\\s*[)）]?\\s*$`, 'i')
-const MANY_PAREN = new RegExp(`\\s*[（(]\\s*${MANY_PHRASE}\\s*[.。]?\\s*[)）]`, 'i')
-const MANY_AFTER_SENTENCE = new RegExp(`([?？.。!！])\\s*${MANY_PHRASE}\\s*[.。]?\\s*$`, 'i')
-const MANY_AFTER_PUNCT = new RegExp(`\\s*[,，;；:：—–-]\\s*${MANY_PHRASE}\\s*[.。]?\\s*$`, 'i')
-const MANY_LEADING_SENTENCE = new RegExp(`^\\s*${MANY_PHRASE}\\s*[.。!！]\\s+`, 'i')
+const MANY_CLAUSE = new RegExp(
+  '^(?:' +
+    '(?:(?:可(?:以)?|支持|允许|请)\\s*)?多选(?:项)?' +
+    '|複数(?:選択)?(?:可|可能|できます|OK)?' +
+    '|(?:(?:(?:you\\s+)?can|please)\\s+)?(?:(?:pick|choose|select)\\s+)?' +
+    '(?:multiple|pick\\s+many|select\\s+all(?:\\s+that\\s+apply)?)' +
+    '(?:\\s+(?:answers?|options?|choices?|selections?))?(?:\\s+(?:allowed|ok))?' +
+    ')$',
+  'i',
+)
+const CLAUSE_SPLIT = /[，,；;。.？?！!：:、—–-]+/
+const CLAUSE_PARTS = /([^，,；;。.？?！!：:、—–-]+)([，,；;。.？?！!：:、—–-]*)/g
+const PAREN_GROUP = /\s*[（(]([^()（）]*)[)）]/g
+const TRAILING_AFTER_SENTENCE = /([?？.。!！])\s*([^，,；;。.？?！!：:、—–-]+?)\s*[.。!！]?$/
+const TRAILING_AFTER_PUNCT = /\s*[，,；;：:、—–-]\s*([^，,；;。.？?！!：:、—–-]+?)\s*[.。!！]?$/
+const LEADING_SENTENCE = /^\s*([^，,；;。.？?！!：:、—–-]+?)\s*[.。!！]\s+/
 const RECOMMENDED = /\s*[（(](?:推荐|建议|おすすめ|recommended)[)）]/i
 
-function readManyHint(text: string, allowWhole: boolean): { text: string; many: boolean } {
-  const trimmed = text.trim()
-  if (MANY_ONLY.test(trimmed)) return { text: allowWhole ? '' : trimmed, many: true }
-  for (const [pattern, replacement] of [
-    [MANY_PAREN, ''],
-    [MANY_AFTER_SENTENCE, '$1'],
-    [MANY_AFTER_PUNCT, ''],
-    [MANY_LEADING_SENTENCE, ''],
-  ] as const) {
-    if (pattern.test(trimmed)) {
-      return { text: trimmed.replace(pattern, replacement).trim(), many: true }
+function isManyClause(clause: string): boolean {
+  const clean = clause.trim()
+  return clean !== '' && MANY_CLAUSE.test(clean)
+}
+
+function readManyHint(raw: string, clearWhole: boolean): { text: string; many: boolean } {
+  const trimmed = raw.trim()
+  if (trimmed === '') return { text: '', many: false }
+
+  let many = false
+  let text = trimmed.replace(PAREN_GROUP, (full, inner: string) => {
+    const clauses = inner
+      .split(CLAUSE_SPLIT)
+      .map((part) => part.trim())
+      .filter(Boolean)
+    if (clauses.length === 0 || !clauses.some(isManyClause)) return full
+    many = true
+    return clauses.every(isManyClause) ? '' : full
+  })
+
+  const outside = trimmed.replace(PAREN_GROUP, ' ')
+  let outsideMany = false
+  for (const [, segment = '', punct = ''] of outside.matchAll(CLAUSE_PARTS)) {
+    if (/[?？]/.test(punct)) continue
+    if (isManyClause(segment)) {
+      many = true
+      outsideMany = true
     }
   }
-  return { text: trimmed, many: false }
+
+  if (!many) return { text: trimmed, many: false }
+
+  if (clearWhole) {
+    const allClauses = trimmed
+      .replace(/[()（）]/g, ' ')
+      .split(CLAUSE_SPLIT)
+      .map((part) => part.trim())
+      .filter(Boolean)
+    if (allClauses.length > 0 && allClauses.every(isManyClause)) return { text: '', many: true }
+    return { text: trimmed, many: true }
+  }
+
+  text = text.trim()
+  if (outsideMany) {
+    const afterSentence = TRAILING_AFTER_SENTENCE.exec(text)
+    if (afterSentence && isManyClause(afterSentence[2]!)) {
+      text = text.replace(TRAILING_AFTER_SENTENCE, '$1').trim()
+    } else {
+      const afterPunct = TRAILING_AFTER_PUNCT.exec(text)
+      if (afterPunct && isManyClause(afterPunct[1]!)) {
+        text = text.replace(TRAILING_AFTER_PUNCT, '').trim()
+      } else {
+        const leading = LEADING_SENTENCE.exec(text)
+        if (leading && isManyClause(leading[1]!)) {
+          text = text.replace(LEADING_SENTENCE, '').trim()
+        }
+      }
+    }
+  }
+
+  return { text: text || trimmed, many: true }
 }
 
 /** The options of a question, split at the strongest separator the cell uses. */

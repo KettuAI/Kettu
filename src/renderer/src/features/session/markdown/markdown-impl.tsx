@@ -93,7 +93,7 @@ import { cjkPlugin, remarkDocumentPlugins, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
 import { MarkdownTable } from './markdown-table'
 import { SessionRef } from './session-ref'
-import { InsideLink, LiveContext, ReplyMarkdownContext } from './live'
+import { InsideLink, LiveContext } from './live'
 import type { MarkdownProps } from './index'
 
 // KaTeX, its styles and fonts load with the first formula, not with every reply.
@@ -853,39 +853,37 @@ function MarkdownImpl({
       className={cn('markdown', className)}
       data-bare-json={json === null ? undefined : ''}
     >
-      <ReplyMarkdownContext value={live ? null : preprocessed.output}>
-        <NamedMediaContext value={named}>
-          {visibleChunks.map((chunk, i) => {
-            const isTail = i === chunks.length - 1
-            const space = away.get(i)
-            if (space !== undefined) {
-              return (
-                <div
-                  key={`away-${i}`}
-                  className="markdown-chunk"
-                  data-chunk-away=""
-                  style={{ height: space }}
-                />
-              )
-            }
+      <NamedMediaContext value={named}>
+        {visibleChunks.map((chunk, i) => {
+          const isTail = i === chunks.length - 1
+          const space = away.get(i)
+          if (space !== undefined) {
             return (
-              // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
-              // Disable per-word span wrapping at high TPS, with reduced motion, or during concurrent splits.
-              <Chunk
-                key={json === null ? i : `json-${i}`}
-                markdown={chunk.text}
-                continued={chunk.continued}
-                live={live && isTail}
-                reveal={allowReveal && isTail}
-                plugins={plugins}
-                components={customComponents}
-                remarkPlugins={customRemarkPlugins}
-                hardBreaks={hardBreaks}
+              <div
+                key={`away-${i}`}
+                className="markdown-chunk"
+                data-chunk-away=""
+                style={{ height: space }}
               />
             )
-          })}
-        </NamedMediaContext>
-      </ReplyMarkdownContext>
+          }
+          return (
+            // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
+            // Disable per-word span wrapping at high TPS, with reduced motion, or during concurrent splits.
+            <Chunk
+              key={json === null ? i : `json-${i}`}
+              markdown={chunk.text}
+              continued={chunk.continued}
+              live={live && isTail}
+              reveal={allowReveal && isTail}
+              plugins={plugins}
+              components={customComponents}
+              remarkPlugins={customRemarkPlugins}
+              hardBreaks={hardBreaks}
+            />
+          )
+        })}
+      </NamedMediaContext>
     </div>
   )
 }

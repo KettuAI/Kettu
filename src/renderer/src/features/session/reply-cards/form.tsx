@@ -11,6 +11,7 @@ import { CardButton, CardFooter, Icon, WaitRows } from './parts'
 import {
   formLines,
   outputsOf,
+  rangeWidthValues,
   readFields,
   valueOf,
   written,
@@ -32,9 +33,14 @@ export function Form({ card }: { card: ReplyCard }) {
     Math.ceil(
       Math.max(
         0,
-        ...fields.flatMap(({ control, unit }) =>
-          control.type === 'range' ? [measure(withUnit(written(control.max), unit), 13, 600)] : [],
-        ),
+        ...fields.flatMap((field) => {
+          if (field.control.type !== 'range') return []
+          const current = valueOf(field, memory)
+          return rangeWidthValues(
+            field.control,
+            typeof current === 'number' ? current : undefined,
+          ).map((value) => measure(withUnit(written(value), field.unit), 13, 600))
+        }),
       ),
     ) + 6
   const submit = () => {

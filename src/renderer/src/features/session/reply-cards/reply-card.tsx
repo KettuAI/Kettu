@@ -127,7 +127,6 @@ export default function ReplyCardView({
         <DraftCardSection
           card={card}
           source={source}
-          ownId={ownId}
           memoryKey={key}
           sessionId={sessionId}
           entryId={entryId}
@@ -200,7 +199,6 @@ function usePlace(
 function DraftCardSection({
   card,
   source,
-  ownId,
   memoryKey,
   sessionId,
   entryId,
@@ -210,7 +208,6 @@ function DraftCardSection({
 }: {
   card: ReplyCard
   source: string
-  ownId: string
   memoryKey: string
   sessionId: string | null
   entryId: string | null
@@ -219,7 +216,7 @@ function DraftCardSection({
   page?: string
 }) {
   const { t } = useTranslation('session')
-  const draftName = useDraftName(card, source, sessionId, entryId, ownId, t)
+  const draftName = useDraftName(source, sessionId, entryId, t)
   return (
     <CardSection
       card={card}

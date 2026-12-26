@@ -6,7 +6,12 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { Markdown } from '@renderer/features/session/markdown'
 import { EntryIdContext } from '@renderer/features/session/media/grants'
 import { ReplyContext } from '@renderer/features/session/markdown/live'
-import { outputsOf, readFields, written } from '@renderer/features/session/reply-cards/read-fields'
+import {
+  outputsOf,
+  rangeWidthValues,
+  readFields,
+  written,
+} from '@renderer/features/session/reply-cards/read-fields'
 import { readQuestions } from '@renderer/features/session/reply-cards/readers'
 import ReplyCardView from '@renderer/features/session/reply-cards/reply-card'
 import { seriesOf } from '@renderer/features/session/reply-cards/series'
@@ -306,7 +311,7 @@ describe('#12341 two drafts in one reply', () => {
     followUp.unmount()
   })
 
-  it('works in zh-CN and when sibling draft cards mount directly under the same entry', async () => {
+  it('works in zh-CN and keeps legacy wording when no thread entry is available', async () => {
     await applyLanguage('zh-CN')
     const zhDrafts = [
       '```ui draft\ntitle: 客户通知\nto: 客户团队\nsubject: 发货\n---\n包裹明天送达。\n```',
@@ -335,27 +340,6 @@ describe('#12341 two drafts in one reply', () => {
     expect(legacyCards[0]!.hasAttribute('data-folded')).toBe(false)
     expect(legacyCards[1]!.hasAttribute('data-folded')).toBe(false)
     legacy.unmount()
-
-    // Direct sibling mount without Markdown or stored agent markdown still distinguishes drafts.
-    await applyLanguage('en')
-    prompts = []
-    useReplyCardsStore.setState({ byKey: {} })
-    useThreadsStore.setState({ replicas: {} })
-    const direct = render(
-      <TooltipProvider>
-        <EntryIdContext value={AGENT_ENTRY}>
-          <ReplyCardView name="draft" source={CUSTOMER} done sessionId={SESSION} />
-          <ReplyCardView name="draft" source={WAREHOUSE} done sessionId={SESSION} />
-        </EntryIdContext>
-      </TooltipProvider>,
-      guard.rootOptions,
-    )
-    await settle()
-    act(() => screen.getAllByRole('button', { name: 'Send' })[1]!.click())
-    await settle()
-    expect(prompts).toHaveLength(1)
-    expect(prompts[0]!.text).toBe('Send it (Warehouse update)')
-    direct.unmount()
   })
 })
 
@@ -413,87 +397,115 @@ describe('#12342 ordinary words in ask questions are not multi-select', () => {
     expect(cardEl.textContent).toContain('No · Yes')
   })
 
-  it('recognizes explicit hints while ignoring mid-sentence words', () => {
+  it('recognizes explicit hint clauses while keeping ordinary questions single-select', () => {
     const card = parseReplyCard(
       'ask',
       [
         '| Question | Options | Suggested | Note |',
         '|---|---|---|---|',
         '| Allow multiple devices? | Yes, No | Yes | |',
-        '| Should the button select all items? | Yes, No | Yes | |',
-        '| Should it select all? | Yes, No | Yes | |',
-        '| 支持多选功能吗？ | 是, 否 | 是 | |',
-        '| Which fruits? (select all that apply) | Apple, Pear, Kiwi | Apple, Kiwi | |',
-        '| Which fruits (select all that apply)? | Apple, Pear, Kiwi | Apple, Kiwi | |',
-        '| Which ways? (pick many) | Email, Passkey | Email, Passkey | |',
-        '| Which platforms? Pick many. | macOS, Linux, Windows | macOS, Linux | |',
-        '| Select all that apply. Which fruits? | Apple, Pear | Apple, Pear | |',
-        '| Which regions — multiple | US, EU | US, EU | |',
-        '| 选哪些功能？（可多选） | 日志, 备份 | 日志, 备份 | |',
-        '| 选哪些平台？可多选。 | macOS, Linux | macOS, Linux | |',
+        '| Do you want to select all files by default? | Yes, No | Yes | |',
+        '| Is one server enough, or multiple? | One, Multiple | One | |',
+        '| 是否支持多选功能？ | 是, 否 | 是 | |',
+        '| Sync sessions? | Yes, No | Yes | Supports multiple devices |',
+        '| 要哪些平台？（可以多选） | macOS, Linux, Windows | macOS, Linux | |',
+        '| 要哪些平台（可多选，最多 3 个） | macOS, Linux, Windows, iOS | macOS, Linux | |',
+        '| 支持哪些系统？可以多选 | macOS, Linux | macOS, Linux | |',
+        '| 允许多选 | A, B | A, B | |',
+        '| 选择目标 | Web, Mobile, Desktop | Web, Mobile | 可多选，建议至少两个 |',
+        '| Which platforms? (select all that apply, up to 3) | macOS, Linux, Windows, iOS | macOS, Linux | |',
+        '| Which platforms (pick multiple)? | macOS, Linux | macOS, Linux | |',
+        '| Which ones? Pick multiple | A, B | A, B | |',
+        '| Which ones? You can choose multiple | A, B | A, B | |',
+        '| Multiple answers allowed | A, B | A, B | |',
+        '| 複数選択できます | A, B | A, B | |',
         '| Which targets? | Web, Mobile | Web, Mobile | multiple |',
-        '| Sync sessions? | Yes, No | Yes | Allows multiple devices to stay signed in. |',
+        '| Which ways to sign in? (pick any) | Email, Passkey | Email, Passkey | |',
       ].join('\n'),
       true,
     )
     const questions = readQuestions(card)
     expect(questions[0]).toMatchObject({ text: 'Allow multiple devices?', many: false })
     expect(questions[1]).toMatchObject({
-      text: 'Should the button select all items?',
+      text: 'Do you want to select all files by default?',
       many: false,
     })
-    expect(questions[2]).toMatchObject({ text: 'Should it select all?', many: false })
-    expect(questions[3]).toMatchObject({ text: '支持多选功能吗？', many: false })
+    expect(questions[2]).toMatchObject({
+      text: 'Is one server enough, or multiple?',
+      many: false,
+    })
+    expect(questions[3]).toMatchObject({ text: '是否支持多选功能？', many: false })
     expect(questions[4]).toMatchObject({
-      text: 'Which fruits?',
-      many: true,
-      suggested: ['Apple', 'Kiwi'],
+      text: 'Sync sessions?',
+      many: false,
+      detail: 'Supports multiple devices',
     })
     expect(questions[5]).toMatchObject({
-      text: 'Which fruits?',
+      text: '要哪些平台？',
       many: true,
-      suggested: ['Apple', 'Kiwi'],
+      suggested: ['macOS', 'Linux'],
     })
     expect(questions[6]).toMatchObject({
-      text: 'Which ways?',
+      text: '要哪些平台（可多选，最多 3 个）',
       many: true,
-      suggested: ['Email', 'Passkey'],
+      suggested: ['macOS', 'Linux'],
     })
     expect(questions[7]).toMatchObject({
-      text: 'Which platforms?',
+      text: '支持哪些系统？',
       many: true,
       suggested: ['macOS', 'Linux'],
     })
     expect(questions[8]).toMatchObject({
-      text: 'Which fruits?',
+      text: '允许多选',
       many: true,
-      suggested: ['Apple', 'Pear'],
+      suggested: ['A', 'B'],
     })
     expect(questions[9]).toMatchObject({
-      text: 'Which regions',
+      text: '选择目标',
       many: true,
-      suggested: ['US', 'EU'],
+      detail: '可多选，建议至少两个',
+      suggested: ['Web', 'Mobile'],
     })
     expect(questions[10]).toMatchObject({
-      text: '选哪些功能？',
+      text: 'Which platforms? (select all that apply, up to 3)',
       many: true,
-      suggested: ['日志', '备份'],
+      suggested: ['macOS', 'Linux'],
     })
     expect(questions[11]).toMatchObject({
-      text: '选哪些平台？',
+      text: 'Which platforms?',
       many: true,
       suggested: ['macOS', 'Linux'],
     })
     expect(questions[12]).toMatchObject({
+      text: 'Which ones?',
+      many: true,
+      suggested: ['A', 'B'],
+    })
+    expect(questions[13]).toMatchObject({
+      text: 'Which ones?',
+      many: true,
+      suggested: ['A', 'B'],
+    })
+    expect(questions[14]).toMatchObject({
+      text: 'Multiple answers allowed',
+      many: true,
+      suggested: ['A', 'B'],
+    })
+    expect(questions[15]).toMatchObject({
+      text: '複数選択できます',
+      many: true,
+      suggested: ['A', 'B'],
+    })
+    expect(questions[16]).toMatchObject({
       text: 'Which targets?',
       many: true,
       detail: '',
       suggested: ['Web', 'Mobile'],
     })
-    expect(questions[13]).toMatchObject({
-      text: 'Sync sessions?',
+    // #12085 (pick any) is intentionally out of scope for this PR.
+    expect(questions[17]).toMatchObject({
+      text: 'Which ways to sign in? (pick any)',
       many: false,
-      detail: 'Allows multiple devices to stay signed in.',
     })
   })
 })
@@ -570,13 +582,22 @@ describe('#12079 form preserves decimal precision matching outputs', () => {
     )
   })
 
-  it('groups large numbers, strips float tails, and keeps outputs compact', () => {
+  it('groups large numbers, keeps 15 significant digits, strips float tails, measures range widths, and keeps outputs compact', () => {
     expect(written(0.004)).toBe('0.004')
     expect(written(0.0041)).toBe('0.0041')
     expect(written(123.45)).toBe('123.45')
     expect(written(1234567.89)).toBe('1,234,567.89')
+    expect(written(123456789.1234)).toBe('123,456,789.1234')
     expect(written(0.1 + 0.2)).toBe('0.3')
     expect(written(0.004 + 0.0001 + 0.0001)).toBe('0.0042')
+
+    const decimalSlider = rangeWidthValues({ min: 0, max: 1, step: 0.001 }, 0.125).map(written)
+    expect(decimalSlider).toContain('0.999')
+    expect(decimalSlider).toContain('0.125')
+
+    const signedSlider = rangeWidthValues({ min: -100, max: 10, step: 0.25 }).map(written)
+    expect(signedSlider).toContain('-99.75')
+    expect(signedSlider).toContain('-100')
 
     const card = parseReplyCard(
       'form',
