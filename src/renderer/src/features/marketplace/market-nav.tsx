@@ -237,8 +237,10 @@ export function MarketNav({
   }
   return (
     <TopBar className="pr-2.5">
-      <div className="mkt-top" data-find={finding || undefined}>
-        {row}
+      <div className="@container/top-bar min-w-0 flex-1">
+        <div className="mkt-top" data-find={finding || undefined}>
+          {row}
+        </div>
       </div>
     </TopBar>
   )
