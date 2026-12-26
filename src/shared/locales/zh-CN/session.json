@@ -165,7 +165,7 @@
     "switch_session_agent": "切换会话智能体",
     "stop_session": "停止会话",
     "request_decision": "请你选方案",
-    "post_inbox": "发送总览评审",
+    "post_inbox": "发送到收件箱",
     "save_card": "做卡片",
     "request_file_access": "请求文件访问权限",
     "set_plan": "更新计划",
@@ -982,10 +982,10 @@
     },
     "decisionUndo": "撤回了上一次选择",
     "inboxAnswer": {
-      "withLabel": "来自总览的回复：{{label}}",
-      "withLabelAndNote": "来自总览的回复：{{label}} — {{note}}",
-      "withNote": "来自总览的回复：{{note}}",
-      "bare": "来自总览的回复"
+      "withLabel": "来自收件箱的回复：{{label}}",
+      "withLabelAndNote": "来自收件箱的回复：{{label}} — {{note}}",
+      "withNote": "来自收件箱的回复：{{note}}",
+      "bare": "来自收件箱的回复"
     },
     "fileAccessReopened": "Kettu 已获得完全磁盘访问权限并重新打开 · 接着刚才的任务",
     "fileAccessAllowed": "已允许读取 {{label}}，接着刚才的任务"

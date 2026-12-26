@@ -1942,11 +1942,17 @@ export class BotManager {
     return fresh
   }
 
+  /** Clears a Bot's unread dot (e.g. when its Inbox sender is muted). */
+  clearUnread(botId: string): void {
+    void this.setBotUnread(botId, false)
+  }
+
   private async setBotUnread(
     botId: string,
     unread: boolean,
     options: { emit?: boolean } = {},
   ): Promise<void> {
+    if (unread && this.deps.isBotMuted?.(botId)) return
     const current = this.bots.get(botId)
     if (!current || Boolean(current.unread) === unread) return
     const next: Bot = unread ? { ...current, unread: true } : { ...current }

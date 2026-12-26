@@ -189,7 +189,7 @@
     "switch_session_agent": "Switch session agent",
     "stop_session": "Stop session",
     "request_decision": "Ask to pick an option",
-    "post_inbox": "Post to Overview",
+    "post_inbox": "Post to Inbox",
     "save_card": "Make a card",
     "request_file_access": "Request file access",
     "set_plan": "Update plan",
@@ -1027,10 +1027,10 @@
     },
     "decisionUndo": "Undid the last choice",
     "inboxAnswer": {
-      "withLabel": "Replied from Overview: {{label}}",
-      "withLabelAndNote": "Replied from Overview: {{label}} — {{note}}",
-      "withNote": "Replied from Overview: {{note}}",
-      "bare": "Replied from Overview"
+      "withLabel": "Replied from Inbox: {{label}}",
+      "withLabelAndNote": "Replied from Inbox: {{label}} — {{note}}",
+      "withNote": "Replied from Inbox: {{note}}",
+      "bare": "Replied from Inbox"
     },
     "fileAccessReopened": "Kettu reopened with Full Disk Access · continuing the task",
     "fileAccessAllowed": "Allowed reading {{label}}, continue the task"
