@@ -103,6 +103,7 @@ export function MarketButton({
 export function CardButton({
   deed,
   busy = false,
+  busyText,
   label,
   ariaLabel,
   disabled = false,
@@ -110,6 +111,8 @@ export function CardButton({
 }: {
   deed: MarketDeed
   busy?: boolean
+  /** Compact progress label shown beside the spinner while busy. */
+  busyText?: string
   label: string
   ariaLabel: string
   disabled?: boolean
@@ -129,7 +132,14 @@ export function CardButton({
         onClick()
       }}
     >
-      {busy ? <MarketRing /> : <span>{label}</span>}
+      {busy ? (
+        <>
+          <MarketRing />
+          {busyText && <span className="tabular-nums">{busyText}</span>}
+        </>
+      ) : (
+        <span>{label}</span>
+      )}
     </button>
   )
 }

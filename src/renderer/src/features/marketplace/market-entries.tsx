@@ -677,15 +677,14 @@ function PluginCard({ item, view }: { item: CommunityItem; view: EntryView }) {
   if (hasMultipleComputers && needsDesktopApp(item) && chosen.desktop === false) {
     action = <NotThere platform={chosen.platform} />
   } else if (!plugin) {
-    const busyLabel =
-      progress && progress.total > 0
-        ? t('plugin.download.compact', progress)
-        : t('market.is.installing')
+    const progressText =
+      progress && progress.total > 0 ? t('plugin.download.compact', progress) : undefined
     action = (
       <CardButton
         deed="get"
         busy={reading}
-        label={reading ? busyLabel : t('market.do.install')}
+        busyText={reading ? progressText : undefined}
+        label={reading ? (progressText ?? t('market.is.installing')) : t('market.do.install')}
         ariaLabel={
           reading && progress && progress.total > 0
             ? label(t('plugin.download.filesRead', progress))
