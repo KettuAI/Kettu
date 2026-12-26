@@ -1,13 +1,19 @@
 // What the model menu says under the last of its models: a newer version of the agent that may bring
-// more of them, new models only a session would list, and when the models Kettu reads were read.
+// more of them, new models only a session would list, models left out for where the agent connects
+// from, and when the models Kettu reads were read.
 
 import { useCallback, useMemo, type ReactNode } from 'react'
 import type { AgentStatus } from '@shared/agent-host'
 import { updateOffer } from '@shared/agent-update-offer'
 import type { ModelProvider } from '@shared/providers'
-import { ModelsNeedSession, ModelsNeedUpdate } from '@renderer/features/agents/model-refresh'
+import {
+  ModelsNeedSession,
+  ModelsNeedUpdate,
+  ModelsWithheld,
+} from '@renderer/features/agents/model-refresh'
 import { MoreModelsFoot } from '@renderer/features/agents/provider-menu'
 import { useModelsNeedSession } from '@renderer/features/agents/use-models-need-session'
+import { useModelsWithheld } from '@renderer/features/agents/use-models-withheld'
 
 /** The newer version of the agent that may list more models, or null. */
 function versionWithModels(status: AgentStatus | undefined): string | null {
@@ -38,12 +44,21 @@ export function useModelNotes({
 } {
   const version = versionWithModels(status)
   const needSession = useModelsNeedSession(hostId, status)
+  const withheld = useModelsWithheld(hostId, status)
   const newerNote = useCallback(
     (className?: string) =>
       status ? (
         <>
           {needSession && (
             <ModelsNeedSession
+              hostId={hostId}
+              status={status}
+              onLeave={() => changeOpen(false)}
+              className={className}
+            />
+          )}
+          {withheld && (
+            <ModelsWithheld
               hostId={hostId}
               status={status}
               onLeave={() => changeOpen(false)}
@@ -61,12 +76,12 @@ export function useModelNotes({
           )}
         </>
       ) : null,
-    [hostId, status, needSession, version, changeOpen],
+    [hostId, status, needSession, withheld, version, changeOpen],
   )
   const moreNote = useMemo(() => {
     const gatewayOf = status?.gateway ? status : undefined
     const readByKettu = providers.length > 0 || gatewayOf !== undefined
-    return needSession || version !== null || readByKettu ? (
+    return needSession || withheld || version !== null || readByKettu ? (
       <>
         {newerNote()}
         {readByKettu && (
@@ -74,6 +89,6 @@ export function useModelNotes({
         )}
       </>
     ) : undefined
-  }, [hostId, status, providers, needSession, version, newerNote])
+  }, [hostId, status, providers, needSession, withheld, version, newerNote])
   return { moreNote, newerNote }
 }

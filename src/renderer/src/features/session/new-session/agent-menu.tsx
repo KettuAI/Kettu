@@ -64,7 +64,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/u
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { effortUnavailableNote } from '@renderer/features/agents/effort-note'
 import type { ListedOrigin } from '@renderer/features/agents/model-origins'
-import { ModelsNeedSession } from '@renderer/features/agents/model-refresh'
+import { ModelsNeedSession, ModelsWithheld } from '@renderer/features/agents/model-refresh'
 import { ModelWords, UpstreamWord } from '@renderer/features/agents/model-words'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import {
@@ -1748,12 +1748,20 @@ function Pane({
         </div>
       )}
       {!searching && !officialDisabled && (
-        <ModelsNeedSession
-          hostId={hostId}
-          status={status}
-          onLeave={onLeave}
-          className="mx-0.5 my-1 h-7 px-2 text-small"
-        />
+        <>
+          <ModelsNeedSession
+            hostId={hostId}
+            status={status}
+            onLeave={onLeave}
+            className="mx-0.5 my-1 h-7 px-2 text-small"
+          />
+          <ModelsWithheld
+            hostId={hostId}
+            status={status}
+            onLeave={onLeave}
+            className="mx-0.5 my-1 h-7 px-2 text-small"
+          />
+        </>
       )}
       {!searching && <ChooseModelsRows providers={cleared} hostId={hostId} onLeave={onLeave} />}
       {searching && groups.length === 0 && (

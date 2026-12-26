@@ -191,6 +191,9 @@
   line-height: calc(16px * var(--ui-scale));
   color: var(--muted);
 }
+:is(.kettu-settings, .kettu-sd) .k-block-note[data-invalid] {
+  color: var(--danger);
+}
 :is(.kettu-settings, .kettu-sd) .k-input.k-mono {
   font-family: var(--code-face);
   font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));

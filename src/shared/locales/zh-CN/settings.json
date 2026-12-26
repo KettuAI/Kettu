@@ -1921,6 +1921,7 @@
       "invalid": "请输入 URL，例如 http://proxy.example.com:8080",
       "pathQueryFragment": "代理地址不能包含路径、查询参数或片段。请只填写协议、主机和端口，例如 http://proxy.example.com:8080。",
       "socksCredentials": "不支持带用户名密码的 SOCKS 代理。请改用 HTTP/HTTPS 代理、「跟随全局」/「不使用代理」，或本地无认证 SOCKS 桥接。",
+      "socksRefused": "{{agent}} 无法通过 SOCKS 代理联网，请改用 HTTP 代理地址。",
       "draftNote": "填入有效代理 URL 后保存，在该智能体下次启动时生效。",
       "customActiveNote": "仅作用于这个智能体，在下次启动时生效；本机回环地址始终保持直连。",
       "directNote": "这个智能体将始终直连网络，忽略全局代理与环境变量代理，在下次启动时生效。",

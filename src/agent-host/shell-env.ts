@@ -17,6 +17,7 @@ import {
   type ProxySettings,
 } from '@shared/settings'
 import { harnessOf, type AgentId } from '@shared/agents'
+import { readsSocksProxy } from '@shared/socks-support'
 import { powerShellScriptArgs } from '@shared/windows-shell'
 import {
   deleteEnv,
@@ -112,12 +113,6 @@ export function parseProbeOutput(stdout: string, mark: string): Env | null {
     return null
   }
 }
-
-/**
- * Agents known to connect through a SOCKS address in their variables. Claude Code refuses to
- * connect at all with one, so the others go on without the system's when it is a SOCKS proxy.
- */
-const SOCKS_HARNESSES = new Set<string>(['codex'])
 
 /**
  * Harnesses whose subprocess sanitizer strips variables with `KEY` in their name. Injecting git's
@@ -302,6 +297,30 @@ function applyCustomProxy(
 }
 
 /**
+ * `env` with an HTTP proxy it names in one letter case named in the other too. Some programs read
+ * only the uppercase names and connect directly without them, as Cursor's CLI does, while what
+ * proxy apps offer to copy into a shell is in lowercase. A SOCKS address stays where it is, since
+ * some programs stop at one instead of ignoring it.
+ */
+function withBothProxyCases(env: Env, platform: Platform): Env {
+  if (platform === 'win32') return env
+  const added: Env = {}
+  for (const upper of ['HTTPS_PROXY', 'HTTP_PROXY']) {
+    const lower = upper.toLowerCase()
+    const value = env[upper] ?? env[lower]
+    if (!value?.trim() || /^\s*socks/i.test(value)) continue
+    if (env[upper] === undefined) added[upper] = value
+    if (env[lower] === undefined) added[lower] = value
+  }
+  return Object.keys(added).length > 0 ? { ...env, ...added } : env
+}
+
+/** The environment's own proxy, in both letter cases and around this computer. */
+function applyEnvironmentProxy(env: Env, platform: Platform, extraHosts: readonly string[]): Env {
+  return ensureLoopbackNoProxy(withBothProxyCases(env, platform), platform, extraHosts)
+}
+
+/**
  * 应用 Kettu 代理设置并确保代理生效时本机回环地址与自建中继始终绕过代理：
  * - `off` 模式清除所有代理环境变量以强制直连；
  * - 自定义代理覆盖大小写代理变量（Windows 仅写大写键防止冲突）；
@@ -315,7 +334,7 @@ export function applyProxy(
 ): Env {
   if (proxy.mode === 'off') return stripProxyEnv(env)
   const extra = extraNoProxyHosts(options)
-  if (proxy.mode !== 'custom') return ensureLoopbackNoProxy(env, platform, extra)
+  if (proxy.mode !== 'custom') return applyEnvironmentProxy(env, platform, extra)
   return applyCustomProxy(env, proxy.url, proxy.noProxy, platform, extra)
 }
 
@@ -338,7 +357,7 @@ export function applyAgentProxy(
   if (effective.kind === 'custom') {
     return applyCustomProxy(env, effective.url, effective.noProxy, platform, extra)
   }
-  return ensureLoopbackNoProxy(env, platform, extra)
+  return applyEnvironmentProxy(env, platform, extra)
 }
 
 /** An agent's own configuration folder, which wins over the same variable from the shell. */
@@ -972,9 +991,10 @@ export class EnvironmentService {
    * The environment for agents, MCP servers, git and every other program the host starts:
    * resolved, without Electron's variables, with the proxy, the system's among them. An agent's
    * own adds its per-agent proxy override and configuration folder; the rest use the global proxy.
+   * A system proxy that is a SOCKS one goes only to the agents known to read it.
    */
   agentEnv(agentId?: AgentId): Env {
-    const socks = agentId === undefined || SOCKS_HARNESSES.has(harnessOf(agentId))
+    const socks = agentId === undefined || readsSocksProxy(agentId)
     return this.withFolder(this.childEnv(agentId, socks), agentId)
   }
 

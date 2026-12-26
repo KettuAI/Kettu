@@ -204,6 +204,11 @@
     "needSession": {
       "text": "打开一个 {{agent}} 会话后会出现新模型",
       "open": "打开会话"
+    },
+    "withheld": {
+      "text": "没有 Claude、GPT 等模型",
+      "hint": "{{agent}} 会按联网所在的地区决定是否列出 Claude、GPT 和 Gemini。请检查它使用的代理，再打开一个新会话重新读取模型。",
+      "open": "检查代理"
     }
   },
   "heldOutside": {
