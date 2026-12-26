@@ -102,14 +102,14 @@
     var(--elevation-card);
 }
 .kettu-queue__card > * {
-  opacity: var(--c);
+  opacity: var(--lit, var(--c));
   transition: opacity 160ms ease;
 }
 .kettu-queue__card[data-row] > * {
   transition-delay: 90ms;
 }
-.kettu-queue[data-open]:not([data-scrolling]) .kettu-queue__card:is(:hover, :focus-visible) > * {
-  opacity: 1;
+.kettu-queue[data-open]:not([data-scrolling]) .kettu-queue__card:is(:hover, :focus-visible) {
+  --lit: 1;
 }
 .kettu-queue[data-scrolling] .kettu-queue__card,
 .kettu-queue[data-scrolling] .kettu-queue__card > * {
@@ -233,7 +233,7 @@
   overflow: hidden;
   white-space: nowrap;
   font-size: calc(12px * var(--ui-scale));
-  opacity: calc(var(--c) * var(--count));
+  opacity: var(--lit, calc(var(--c) * var(--count)));
 }
 .kettu-queue__count svg {
   transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);

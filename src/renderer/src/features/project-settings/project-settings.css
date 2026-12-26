@@ -322,7 +322,7 @@
 .kettu-ps__stack > * {
   box-shadow: 0 0 0 1.5px var(--bg-surface);
 }
-.kettu-ps__stack > * + * {
+.kettu-ps__stack > :where(:not(:first-child)) {
   margin-left: -4px;
 }
 

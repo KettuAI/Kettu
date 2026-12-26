@@ -50,7 +50,7 @@
   line-height: 1.35;
   list-style: disc;
 }
-.slide-bullets > li + li {
+.slide-bullets > li:where(:not(:first-child)) {
   margin-top: 0.45em;
 }
 .slide-bullets li::marker {

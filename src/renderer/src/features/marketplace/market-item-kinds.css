@@ -89,7 +89,7 @@
   gap: 2px;
   color: var(--control-on);
 }
-.mkt-in-said > :is(span, a) + a {
+.mkt-in-said > a:where(:not(:first-child)) {
   margin-left: 6px;
 }
 .mkt-fields {
@@ -325,7 +325,7 @@ div + .mkt-lines--next {
   height: 18px;
   border-radius: 4px;
 }
-.mkt-dotted > * + *::before {
+.mkt-dotted > :where(:not(:first-child))::before {
   content: '·';
   margin: 0 5px;
   font-family: var(--font-sans);

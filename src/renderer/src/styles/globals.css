@@ -932,31 +932,18 @@ span[data-slot='spinner'] {
   & .shimmer,
   & [data-caret],
   & [data-jump-dots] circle,
-  &
-    .ks-answer
-    .ui-ansc[data-phase='writing']
-    .markdown-chunk[data-chunk-last]
-    > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
-  &
-    .ks-answer
-    .ui-ansc[data-phase='writing']
-    .markdown-chunk[data-chunk-last]
-    > :is(ul, ol):last-child
-    > li:last-child::after,
   & .ui-ansc__glint,
   & .ui-ansc__glint::after,
   & .ui-ansc__mark-big,
   & .ui-ansc__mark-small,
   & .ui-ansc__caret,
   & .ui-tcc__glint,
-  & .ui-tcc__glint > span,
   & .ui-thinkc__glint,
   & .ui-thinkc__glint::after,
   & .ui-thinkc__dot,
   & .ui-stc__glint,
   & .ui-stc__glint::after,
   & .ui-stc__pulse::after,
-  & .ui-stc__step-icon[data-status='active'] svg,
   & .ui-cwc__glint,
   & .ui-cwc__glint::after,
   & .ui-cwc__spinner,
@@ -965,9 +952,7 @@ span[data-slot='spinner'] {
   & .ui-shm::after,
   & .ui-shm-text__glint,
   & .ui-shm-text__glint::after,
-  & .ui-shm-text__glint > span,
   & .ui-atrc__status-glint,
-  & .ui-atrc__status-glint > span,
   & .ui-atrc__sub[data-state='running'] .ui-atrc__dot::after,
   & .ui-atrc__slice,
   & .ui-agc__face[data-here]::before,
@@ -979,7 +964,6 @@ span[data-slot='spinner'] {
   & .ui-alc__flag,
   & .ui-crsc__pulse,
   & .ui-crsc__shimmer-glint,
-  & .ui-crsc__shimmer-glint > span,
   & .ui-mac__btn[data-busy] .ui-mac__spin,
   & .ui-mac__eq[data-on] i,
   & .ui-buttonc[data-loading] .ui-buttonc__label::after,
@@ -1009,7 +993,6 @@ span[data-slot='spinner'] {
   & .rn-sk i,
   & .ksi-kc__btn[data-pick]::after,
   & .kco-tuck__dot,
-  & .kob-wires path,
   & .k-vt-save__dot,
   & .k-art:hover .k-art__glow i,
   & .k-vs-band::after,
@@ -1018,6 +1001,25 @@ span[data-slot='spinner'] {
   & .ui-gf-bleed {
     animation-play-state: paused !important;
   }
+  /* What loops here is told by its tag alone. Naming the tag would restyle every one of them on the
+     page each time the window's focus changes, so it takes the state from around it. */
+  & .ks-answer .ui-ansc[data-phase='writing'] .markdown-chunk[data-chunk-last],
+  & .ui-tcc__glint,
+  & .ui-shm-text__glint,
+  & .ui-atrc__status-glint,
+  & .ui-crsc__shimmer-glint,
+  & .ui-stc__step-icon[data-status='active'],
+  & .kob-wires {
+    --loop-play: paused;
+  }
+}
+.ui-tcc__glint > span,
+.ui-shm-text__glint > span,
+.ui-atrc__status-glint > span,
+.ui-crsc__shimmer-glint > span,
+.ui-stc__step-icon[data-status='active'] svg,
+.kob-wires path {
+  animation-play-state: var(--loop-play, running) !important;
 }
 /* The small marks of a running task go on in a visible window without the focus, or the task looks
    stuck on a second display; hidden, they pause too. A shared spinner or pulse that is such a mark
@@ -1834,7 +1836,7 @@ span[data-slot='spinner'] {
     color: var(--text-primary);
     text-align: center;
     & > * {
-      grid-column: 2;
+      grid-column: var(--formula-column, 2);
     }
     & .katex-display {
       margin: 0;
@@ -1862,9 +1864,7 @@ span[data-slot='spinner'] {
      auto equation counter and lay out .tag in-flow so wide equations never collide with it. */
   & [data-math-block]:has(.katex-display > .katex > .katex-html > .tag) {
     counter-increment: none;
-    & > :not(.math-copy) {
-      grid-column: 1 / -1;
-    }
+    --formula-column: 1 / -1;
     &::after {
       content: none;
     }
@@ -1886,6 +1886,9 @@ span[data-slot='spinner'] {
       padding-left: 1.5em;
       text-align: right;
     }
+  }
+  & [data-math-block] > .math-copy {
+    grid-column: 2;
   }
   & .math-copy {
     position: absolute;

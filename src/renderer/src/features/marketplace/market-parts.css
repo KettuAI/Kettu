@@ -366,7 +366,7 @@
 .mkt-inbox h3 span {
   flex: 1;
 }
-.mkt-inbox section + section {
+.mkt-inbox section:where(:not(:first-child)) {
   margin-top: 4px;
 }
 .mkt-needs {
@@ -812,7 +812,7 @@
   gap: 14px;
   min-height: calc(36px * var(--ui-scale));
 }
-.mkt-facts > div + div {
+.mkt-facts > div:where(:not(:first-child)) {
   border-top: 1px solid var(--border-subtle);
 }
 .mkt-facts dt {
@@ -1474,7 +1474,7 @@
   stroke-width: 2;
   opacity: 0.2;
 }
-.mkt-ring circle + circle {
+.mkt-ring circle:where(:not(:first-child)) {
   opacity: 1;
   stroke-dasharray: 1;
   stroke-dashoffset: 0.68;
@@ -1483,7 +1483,7 @@
 .mkt-ring:not([data-known]) {
   animation: mkt-turn 900ms linear infinite;
 }
-.mkt-ring[data-known] circle + circle {
+.mkt-ring[data-known] circle:where(:not(:first-child)) {
   stroke-dashoffset: calc(1 - var(--done));
   transition: stroke-dashoffset 240ms ease;
 }
@@ -1874,14 +1874,15 @@
   gap: 8px;
   font-weight: 600;
 }
+.mkt-told small,
+.mkt-told > span {
+  color: color-mix(in srgb, var(--tooltip-fg) 68%, transparent);
+}
 .mkt-told small {
   font-size: calc(11px * var(--ui-scale));
   font-weight: 400;
 }
-.mkt-told :is(small, b + span) {
-  color: color-mix(in srgb, var(--tooltip-fg) 68%, transparent);
-}
-.mkt-told > b + span {
+.mkt-told > span {
   display: block;
 }
 /* A face stands on the ground of its pack, not on a tile of its own. */
