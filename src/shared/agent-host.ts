@@ -3265,8 +3265,13 @@ export interface HostContract
   /** The user's answer on a delivery card. */
   'bots.deliveryAction': {
     // `expected` is what the user was shown before `discard`; without it, a worktree whose work
-    // would be lost stays.
-    params: { requestId: string; action: BotDeliveryAction; expected?: WorktreeInspection }
+    // would be lost stays. `note` travels with actions that message the Bot work session.
+    params: {
+      requestId: string
+      action: BotDeliveryAction
+      expected?: WorktreeInspection
+      note?: string
+    }
     result: BotRequest
   }
   // Moves work waiting for its computer to another computer, null for this one.

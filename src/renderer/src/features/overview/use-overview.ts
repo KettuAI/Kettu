@@ -435,6 +435,7 @@ interface OverviewUiStore {
   /** Puts a request at the end of the queue until a time. */
   deferBlocking(key: string, until: number): void
   recordDoneBlocking(item: DoneBlockingItem): void
+  updateDoneBlockingNote(key: string, note: string): void
   dismissAlert(key: string): void
   resetSessionView(): void
 }
@@ -485,6 +486,12 @@ export const useOverviewUiStore = create<OverviewUiStore>()((set) => ({
         item,
         ...s.recentDoneBlocking.filter((existing) => existing.key !== item.key),
       ].slice(0, MAX_RECENT_DONE_BLOCKING),
+    })),
+  updateDoneBlockingNote: (key, note) =>
+    set((s) => ({
+      recentDoneBlocking: s.recentDoneBlocking.map((item) =>
+        item.key === key ? { ...item, note } : item,
+      ),
     })),
   dismissAlert: (key) =>
     set((s) =>

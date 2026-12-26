@@ -848,6 +848,14 @@
   font-weight: 600;
   color: var(--danger);
 }
+.k-ov-callout-danger[data-tone='warning'] {
+  border-color: var(--tone-amber-edge);
+  background: var(--warning-tint);
+}
+.k-ov-callout-danger[data-tone='warning'] > svg,
+.k-ov-callout-danger[data-tone='warning'] strong {
+  color: var(--warning);
+}
 
 /* Flat Command Block */
 .k-ov-cmd {

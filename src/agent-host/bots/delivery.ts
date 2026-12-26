@@ -379,7 +379,15 @@ export function deliveryNextText(delivery: BotDelivery): string {
 export function deliveryActionText(
   action: BotDeliveryAction,
   delivery: BotDelivery,
+  note?: string,
 ): string | null {
+  const text = baseDeliveryActionText(action, delivery)
+  if (!text) return null
+  const trimmed = note?.trim()
+  return trimmed ? `${text}\n\nUser note: ${trimmed}` : text
+}
+
+function baseDeliveryActionText(action: BotDeliveryAction, delivery: BotDelivery): string | null {
   const base = delivery.base ?? 'the base branch'
   switch (action) {
     case 'push_pr':
