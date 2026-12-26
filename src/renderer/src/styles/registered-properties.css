@@ -1,0 +1,128 @@
+/* Custom properties of the parts whose own styles load with them. Registering one restyles every
+   element on the page, so they are all registered here at the start instead of when a part first
+   shows. */
+
+/* The segmented control: the equal segment width and the soft edges glide too. */
+@property --ui-segc-min {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+@property --ui-segc-fade-l {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@property --ui-segc-fade-r {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+/* The board's layout and motion variables on .ks-session-stage and the cards' frames. Not
+   inherited: each is handed down only to the frames that read it, so a change never restyles the
+   whole conversation. */
+@property --kb-rail-width {
+  syntax: '*';
+  inherits: false;
+}
+@property --kb-scrollbar-gutter {
+  syntax: '*';
+  inherits: false;
+}
+@property --kb-gutter {
+  syntax: '*';
+  inherits: false;
+}
+@property --kb-composer-h {
+  syntax: '*';
+  inherits: false;
+}
+@property --kb-sec-max-h {
+  syntax: '*';
+  inherits: false;
+}
+@property --kb-rail-from-x {
+  syntax: '*';
+  inherits: false;
+}
+@property --kb-rail-to-x {
+  syntax: '*';
+  inherits: false;
+}
+@property --kb-rail-from-opacity {
+  syntax: '*';
+  inherits: false;
+}
+@property --kb-content-from-x {
+  syntax: '*';
+  inherits: false;
+}
+@property --kb-clip-from {
+  syntax: '*';
+  inherits: false;
+}
+@property --kb-scroller-from-x {
+  syntax: '*';
+  inherits: false;
+}
+@property --kb-find-from-x {
+  syntax: '*';
+  inherits: false;
+}
+@property --kb-card-from-x {
+  syntax: '*';
+  inherits: false;
+}
+@property --kb-card-from-opacity {
+  syntax: '*';
+  inherits: false;
+}
+@property --kb-card-delay {
+  syntax: '*';
+  inherits: false;
+}
+
+/* Not inherited, so dragging the contents card's edge restyles only what reads them instead of the
+   whole document, canvas, deck or spreadsheet. */
+@property --avs-left-w {
+  syntax: '*';
+  inherits: false;
+}
+@property --avs-content-r {
+  syntax: '*';
+  inherits: false;
+}
+
+/* The slide of the Bot's column, handed only to its direct children, never down to the messages. */
+@property --kbp-glide-w {
+  syntax: '*';
+  inherits: false;
+}
+@property --kbp-glide-open-x {
+  syntax: '*';
+  inherits: false;
+}
+@property --kbp-glide-from-x {
+  syntax: '*';
+  inherits: false;
+}
+/* Set on the column's body itself when a glide turns round before its fade ends. */
+@property --kbp-glide-from-opacity {
+  syntax: '*';
+  inherits: false;
+}
+
+/* The arrow of the card that a routine's run strip opens. */
+@property --k-rstrip-ax {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
+/* Keep the TOC width non-inherited so resize drags restyle only the docked TOC card instead of
+   the entire Markdown document subtree. */
+@property --k-toc-width {
+  syntax: '*';
+  inherits: false;
+}

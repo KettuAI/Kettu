@@ -39,4 +39,14 @@ describe('global stylesheet invalidation safety', () => {
     )
     expect(hits.map((file) => path.relative(source, file))).toEqual([])
   })
+  it('registers custom properties at the start, since a later one restyles every element', () => {
+    // Put it in styles/registered-properties.css.
+    const hits = [...listFiles(source, '.css'), ...listFiles(source, '.tsx')].filter(
+      (file) =>
+        !file.startsWith(path.join(source, 'styles') + path.sep) &&
+        !file.endsWith('.test.tsx') &&
+        /@property\s+--/.test(stripCssComments(readFileSync(file, 'utf8'))),
+    )
+    expect(hits.map((file) => path.relative(source, file))).toEqual([])
+  })
 })

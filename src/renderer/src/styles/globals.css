@@ -23,6 +23,7 @@
 @import './sync-settings.css';
 @import './session-import.css';
 @import './theme.css';
+@import './registered-properties.css';
 
 /* Streamdown and its code plugin style their elements with Tailwind classes. */
 @source '../../../../node_modules/streamdown/dist/*.js';

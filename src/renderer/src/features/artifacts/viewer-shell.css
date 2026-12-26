@@ -4,16 +4,6 @@
    the edges, and none of them moves for another; only --avs-content-r, the room a web page's or a
    spreadsheet's frame gives the right card, follows a card. */
 
-/* Not inherited, so dragging the contents card's edge restyles only what reads them instead of the
-   whole document, canvas, deck or spreadsheet. */
-@property --avs-left-w {
-  syntax: '*';
-  inherits: false;
-}
-@property --avs-content-r {
-  syntax: '*';
-  inherits: false;
-}
 .avs > .avs-body {
   --avs-left-w: inherit;
   --avs-content-r: inherit;

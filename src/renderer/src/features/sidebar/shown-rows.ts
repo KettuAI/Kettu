@@ -1,4 +1,5 @@
 import { useLayoutEffect, type RefObject } from 'react'
+import { isOutOfReach } from '@renderer/lib/covered'
 import { retainSelected } from '@renderer/stores/session-selection'
 import { syncOpenWorkMark, useOpenWorkMark, watchShownWork } from './open-work-mark'
 import { resolveSidebarTabStop, useIsGroupTabStop } from './tab-stop-store'
@@ -9,7 +10,7 @@ import { resolveSidebarTabStop, useIsGroupTabStop } from './tab-stop-store'
 /** The rows of a list that can be picked, without those in a group that is folding shut. */
 function shownRows(list: HTMLElement): HTMLElement[] {
   return Array.from(list.querySelectorAll<HTMLElement>('[data-pick-id]')).filter(
-    (row) => !row.closest('[inert]'),
+    (row) => !isOutOfReach(row),
   )
 }
 

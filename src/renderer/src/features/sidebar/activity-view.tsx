@@ -21,6 +21,7 @@ import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { setTaskArchived, updateTask } from '@renderer/features/tasks/actions'
 import { deepActiveElement, eventOriginTarget } from '@renderer/lib/affect-popover'
+import { isOutOfReach } from '@renderer/lib/covered'
 import { errorMessage } from '@renderer/lib/host'
 import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { useBotChatOfSession } from '@renderer/stores/bot-pages'
@@ -91,7 +92,7 @@ function escapeTaken(event: KeyboardEvent): boolean {
   return [
     ...document.querySelectorAll(OPEN_POPUP_SELECTOR),
     ...queryProtectedOverlayLayers(OPEN_POPUP_SELECTOR),
-  ].some((el) => !el.closest('[inert]') && el.checkVisibility({ visibilityProperty: true }))
+  ].some((el) => !isOutOfReach(el) && el.checkVisibility({ visibilityProperty: true }))
 }
 
 function useStableSlice<T>(next: T[]): T[] {
