@@ -1056,7 +1056,7 @@ export default function OverviewPage() {
   })
 
   const handleLaterSelected = useCallback(() => {
-    if (!selectedReview || answeredHold || messageSentHold) return
+    if (!selectedReview || answeredHold || messageSentHold || pinnedReview) return
     const { key } = selectedReview
     const goOn = () => setPicked('review', nextReviewKeyAfter(key))
     const anchor = detailRef.current?.querySelector('[aria-keyshortcuts="L"]') ?? null
@@ -1104,6 +1104,7 @@ export default function OverviewPage() {
     selectedReview,
     answeredHold,
     messageSentHold,
+    pinnedReview,
     nextReviewKeyAfter,
     deferredBlocking,
     deferBlocking,
@@ -1117,6 +1118,7 @@ export default function OverviewPage() {
       setMsgBusyId(item.id)
       try {
         await useAgentInboxStore.getState().reopen(item.id)
+        setPinnedReview(null)
         setDrafts((prev) => ({ ...prev, [item.id]: initialDraftForMessage(item) }))
         setQueueFilter('all')
         setTab('review', true)
@@ -2734,14 +2736,16 @@ export default function OverviewPage() {
                           approvalPin.pinBlocking(selectedReview.item as InboxEntryItem)
                         }
                         onUnpinReview={() => setPinnedReview(null)}
-                        onCompleteActed={(hint, note) =>
+                        onCompleteActed={(hint, note, background) =>
                           approvalPin.finishBlocking(selectedReview.item as InboxEntryItem, hint, {
                             note,
+                            background,
                           })
                         }
-                        onRecordPartial={(hint) =>
+                        onRecordPartial={(hint, failure) =>
                           approvalPin.finishBlocking(selectedReview.item as InboxEntryItem, hint, {
                             partial: true,
+                            ...failure,
                           })
                         }
                         onPartialNoteDelivered={approvalPin.finishPartialNote}
@@ -2791,19 +2795,26 @@ export default function OverviewPage() {
                       contextChips={contextChipsNode}
                       replyRef={replyRef}
                       onLater={() => handleLaterSelected()}
-                      onActed={(action, note) =>
-                        approvalPin.finishBotDelivery(selectedReview.request, action, note)
+                      onActed={(action, note, background) =>
+                        approvalPin.finishBotDelivery(
+                          selectedReview.request,
+                          action,
+                          note,
+                          false,
+                          background ? { background: true } : undefined,
+                        )
                       }
                       onPinReview={() =>
                         setPinnedReview({ kind: 'bot_delivery', request: selectedReview.request })
                       }
                       onUnpinReview={() => setPinnedReview(null)}
-                      onRecordPartial={(action) =>
+                      onRecordPartial={(action, failure) =>
                         approvalPin.finishBotDelivery(
                           selectedReview.request,
                           action,
                           undefined,
                           true,
+                          failure,
                         )
                       }
                       onPartialNoteDelivered={approvalPin.finishPartialNote}

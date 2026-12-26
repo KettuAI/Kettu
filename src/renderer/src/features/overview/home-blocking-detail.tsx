@@ -2,7 +2,7 @@
 // native Permission / Plan confirmations (wrapped in ProtectedSurface, zero card-in-card),
 // Bot worktree pending deliveries, and safe-permission batch approval.
 
-import { useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
   Alert02Icon,
   Cancel01Icon,
@@ -268,8 +268,11 @@ export function HomeBlockingEntryBody({
   onMarkActed: (hint?: 'allowed' | 'denied', note?: string) => void
   onPinReview?: () => void
   onUnpinReview?: () => void
-  onCompleteActed?: (hint: 'allowed' | 'denied', note?: string) => void
-  onRecordPartial?: (hint: 'allowed' | 'denied') => void
+  onCompleteActed?: (hint: 'allowed' | 'denied', note?: string, background?: boolean) => void
+  onRecordPartial?: (
+    hint: 'allowed' | 'denied',
+    failure?: { background?: boolean; warningTitle?: string; note?: string },
+  ) => void
   onPartialNoteDelivered?: (note: string) => void
   onDismissPartial?: () => void
   onLater: () => void
@@ -296,6 +299,14 @@ export function HomeBlockingEntryBody({
   const [settledOutcome, setSettledOutcome] = useState<'allowed' | 'denied' | null>(null)
   const [noteDeliveryError, setNoteDeliveryError] = useState<string | null>(null)
   const [cardIme] = useState(createImeCompositionGuard)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     void focusSession(item.sessionId)
@@ -365,7 +376,20 @@ export function HomeBlockingEntryBody({
   const [planChoiceId, setPlanChoiceId] = useState('')
   const effectivePlanChoice = planChoiceId || planOptions?.defaultId || ''
 
-  const noteArrived = (sent: string) => setNoteText((now) => (now.trim() === sent ? '' : now))
+  const noteArrived = (sent: string) => {
+    if (mountedRef.current) setNoteText((now) => (now.trim() === sent ? '' : now))
+  }
+
+  const noteFailedTitle = (hint: 'allowed' | 'denied') =>
+    isNativePlan
+      ? hint === 'denied'
+        ? t('workbench.stage.noteNotDeliveredPlanChanges')
+        : t('workbench.stage.noteNotDeliveredPlanApproved')
+      : hint === 'denied'
+        ? t('workbench.stage.noteNotDeliveredDenied')
+        : t('workbench.stage.noteNotDeliveredApproved')
+
+  const noteFailed = settledOutcome !== null && noteDeliveryError !== null
 
   const submitDecision = async (option: PermissionOption | null, hint: 'allowed' | 'denied') => {
     if (!option || busy || settledOutcome !== null || !permission) return
@@ -383,30 +407,40 @@ export function HomeBlockingEntryBody({
         option.id,
         noteInResponse ? note : undefined,
       )
-      setSettledOutcome(hint)
+      if (mountedRef.current) setSettledOutcome(hint)
     } catch (caught) {
-      onUnpinReview?.()
-      if (answeredBy(caught) === undefined) setActionError(errorMessage(caught))
-      setBusy(false)
+      if (mountedRef.current) {
+        onUnpinReview?.()
+        if (answeredBy(caught) === undefined) setActionError(errorMessage(caught))
+        setBusy(false)
+      }
       return
     }
     if (!needsFollowUp) {
-      setNoteText('')
-      setBusy(false)
-      if (onCompleteActed) onCompleteActed(hint, noteInResponse ? note : undefined)
+      const background = !mountedRef.current
+      if (!background) {
+        setNoteText('')
+        setBusy(false)
+      }
+      if (onCompleteActed) onCompleteActed(hint, noteInResponse ? note : undefined, background)
       else onMarkActed(hint, noteInResponse ? note : undefined)
       return
     }
     try {
       await sendNote(item.sessionId, note, noteArrived)
-      setNoteText('')
-      if (onCompleteActed) onCompleteActed(hint, note)
+      const background = !mountedRef.current
+      if (!background) setNoteText('')
+      if (onCompleteActed) onCompleteActed(hint, note, background)
       else onMarkActed(hint, note)
     } catch (caught) {
+      if (!mountedRef.current) {
+        onRecordPartial?.(hint, { background: true, warningTitle: noteFailedTitle(hint), note })
+        return
+      }
       setNoteDeliveryError(sendErrorMessage(caught))
       onRecordPartial?.(hint)
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 
@@ -417,29 +451,29 @@ export function HomeBlockingEntryBody({
     setBusy(true)
     try {
       await sendNote(item.sessionId, trimmed, noteArrived)
+      if (!mountedRef.current) return
       setNoteText('')
       setNoteDeliveryError(null)
       onPartialNoteDelivered?.(trimmed)
     } catch (caught) {
-      setNoteDeliveryError(sendErrorMessage(caught))
+      if (mountedRef.current) setNoteDeliveryError(sendErrorMessage(caught))
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 
-  const settledDockActions =
-    settledOutcome !== null ? (
-      <NoteFailedDockButtons
-        busy={busy}
-        canRetry
-        hasText={Boolean(noteText.trim())}
-        shortcut={shortcut}
-        doneLabel={t('workbench.stage.doneAfterNoteFailure')}
-        retryLabel={t('workbench.stage.retryNote')}
-        onDone={() => onDismissPartial?.()}
-        onRetry={() => void retryFollowUpNote()}
-      />
-    ) : undefined
+  const settledDockActions = noteFailed ? (
+    <NoteFailedDockButtons
+      busy={busy}
+      canRetry
+      hasText={Boolean(noteText.trim())}
+      shortcut={shortcut}
+      doneLabel={t('workbench.stage.doneAfterNoteFailure')}
+      retryLabel={t('workbench.stage.retryNote')}
+      onDone={() => onDismissPartial?.()}
+      onRetry={() => void retryFollowUpNote()}
+    />
+  ) : undefined
 
   // ---- Native single-layer Permission view (safe / risky / destructive) ----
   if (isNativePermission && toolLike && permission) {
@@ -567,7 +601,7 @@ export function HomeBlockingEntryBody({
               </div>
             )}
 
-            {settledOutcome === null && extraAllow && extraAllowLabel && (
+            {!noteFailed && extraAllow && extraAllowLabel && (
               <div className="k-ov-inline-extra">
                 <Button
                   variant="ghost"
@@ -612,7 +646,7 @@ export function HomeBlockingEntryBody({
               noteDisabled={busy}
               onNoteChange={setNoteText}
               onNoteEnter={() =>
-                void (settledOutcome !== null ? retryFollowUpNote() : respond(allowOnce, 'allowed'))
+                void (noteFailed ? retryFollowUpNote() : respond(allowOnce, 'allowed'))
               }
               overrideActions={settledDockActions}
             >
@@ -703,7 +737,7 @@ export function HomeBlockingEntryBody({
               <Markdown markdown={plan.markdown} className="markdown-compact" />
             </div>
 
-            {settledOutcome === null && planOptions.choices.length > 1 && (
+            {!noteFailed && planOptions.choices.length > 1 && (
               <div className="k-ov-plan-modes">
                 <SegmentedControl
                   size="small"
@@ -748,7 +782,7 @@ export function HomeBlockingEntryBody({
               noteDisabled={busy}
               onNoteChange={setNoteText}
               onNoteEnter={() =>
-                void (settledOutcome !== null
+                void (noteFailed
                   ? retryFollowUpNote()
                   : submitPlan(
                       noteText.trim() && planOptions.keepOption
@@ -1059,10 +1093,13 @@ export function NativeBotDeliveryDetail({
   contextChips?: ReactNode
   replyRef: RefObject<HTMLInputElement | HTMLTextAreaElement | null>
   onLater: () => void
-  onActed: (action: BotDeliveryAction, note?: string) => void
+  onActed: (action: BotDeliveryAction, note?: string, background?: boolean) => void
   onPinReview?: () => void
   onUnpinReview?: () => void
-  onRecordPartial?: (action: BotDeliveryAction) => void
+  onRecordPartial?: (
+    action: BotDeliveryAction,
+    failure?: { background?: boolean; warningTitle?: string; note?: string },
+  ) => void
   onPartialNoteDelivered?: (note: string) => void
   onDismissPartial?: () => void
 }) {
@@ -1072,6 +1109,13 @@ export function NativeBotDeliveryDetail({
   const [noteText, setNoteText] = useState('')
   const [settledAction, setSettledAction] = useState<BotDeliveryAction | null>(null)
   const [noteDeliveryError, setNoteDeliveryError] = useState<string | null>(null)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const botHomeHost = useBotsStore((s) => s.homes[request.botId] ?? null) ?? botHost(request.botId)
   const botHomeVersion = useProjectHostVersion(botHomeHost)
   const supportsDeliveryNote = hostSupportsBotDeliveryActionNote(
@@ -1082,8 +1126,13 @@ export function NativeBotDeliveryDetail({
   const stuck = botDeliveryStuck(delivery)
   const waits = botDeliveryWaits(delivery)
   const shortcut = formatShortcut('Mod+Enter')
+  const noteFailed = settledAction !== null && noteDeliveryError !== null
   const canRetryNote =
     settledAction !== null && settledAction !== 'discard' && Boolean(request.sessionId)
+  const deliveryFailedTitle = (action: BotDeliveryAction) =>
+    action === 'discard'
+      ? t('workbench.stage.noteNotDeliveredDiscard')
+      : t('workbench.stage.noteNotDeliveredDelivery')
 
   const runAction = async (action: BotDeliveryAction) => {
     if (busy || settledAction !== null) return
@@ -1096,17 +1145,21 @@ export function NativeBotDeliveryDetail({
     try {
       answered = await answerDelivery(request, action, noteInAction ? note : undefined)
     } catch (caught) {
-      if (note) onUnpinReview?.()
+      if (mountedRef.current) {
+        if (note) onUnpinReview?.()
+        setBusy(false)
+      }
       toast(errorMessage(caught), undefined, { tone: 'warning' })
-      setBusy(false)
       return
     }
     if (!answered) {
-      if (note) onUnpinReview?.()
-      setBusy(false)
+      if (mountedRef.current) {
+        if (note) onUnpinReview?.()
+        setBusy(false)
+      }
       return
     }
-    setSettledAction(action)
+    if (mountedRef.current) setSettledAction(action)
     const updated = useBotsStore.getState().requestsById[request.id]
     const deliveredWithAction = Boolean(
       noteInAction &&
@@ -1114,13 +1167,24 @@ export function NativeBotDeliveryDetail({
       !(updated?.delivery && botDeliveryMerged(updated.delivery)),
     )
     if (!note || deliveredWithAction) {
-      setNoteText('')
-      onUnpinReview?.()
-      setBusy(false)
-      onActed(action, note || undefined)
+      const background = !mountedRef.current
+      if (!background) {
+        setNoteText('')
+        onUnpinReview?.()
+        setBusy(false)
+      }
+      onActed(action, note || undefined, background)
       return
     }
     if (action === 'discard' || !request.sessionId) {
+      if (!mountedRef.current) {
+        onRecordPartial?.(action, {
+          background: true,
+          warningTitle: deliveryFailedTitle(action),
+          note,
+        })
+        return
+      }
       setNoteDeliveryError(
         action === 'discard'
           ? t('workbench.stage.noteDiscardUnsupportedReason')
@@ -1132,14 +1196,25 @@ export function NativeBotDeliveryDetail({
     }
     try {
       await sendNote(request.sessionId, note)
-      setNoteText('')
-      onUnpinReview?.()
-      onActed(action, note)
+      const background = !mountedRef.current
+      if (!background) {
+        setNoteText('')
+        onUnpinReview?.()
+      }
+      onActed(action, note, background)
     } catch (caught) {
+      if (!mountedRef.current) {
+        onRecordPartial?.(action, {
+          background: true,
+          warningTitle: deliveryFailedTitle(action),
+          note,
+        })
+        return
+      }
       setNoteDeliveryError(sendErrorMessage(caught))
       onRecordPartial?.(action)
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 
@@ -1150,13 +1225,14 @@ export function NativeBotDeliveryDetail({
     setBusy(true)
     try {
       await sendNote(request.sessionId, trimmed)
+      if (!mountedRef.current) return
       setNoteText('')
       setNoteDeliveryError(null)
       onPartialNoteDelivered?.(trimmed)
     } catch (caught) {
-      setNoteDeliveryError(sendErrorMessage(caught))
+      if (mountedRef.current) setNoteDeliveryError(sendErrorMessage(caught))
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 
@@ -1244,7 +1320,7 @@ export function NativeBotDeliveryDetail({
 
           {facts.length > 0 && <HomeFacts facts={facts} />}
 
-          {settledAction === null && waits && delivery.base && (
+          {!noteFailed && waits && delivery.base && (
             <div className="k-ov-inline-extra">
               <Button
                 variant="outline"
@@ -1280,14 +1356,14 @@ export function NativeBotDeliveryDetail({
         noteDisabled={busy}
         onNoteChange={setNoteText}
         onNoteEnter={
-          settledAction !== null
+          noteFailed
             ? canRetryNote
               ? () => void retryDeliveryNote()
               : undefined
             : () => void runAction(primaryAction)
         }
         overrideActions={
-          settledAction !== null ? (
+          noteFailed ? (
             <NoteFailedDockButtons
               busy={busy}
               canRetry={canRetryNote}

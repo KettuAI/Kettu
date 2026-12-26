@@ -23,6 +23,12 @@ export type PinnedReview =
   | { kind: 'blocking'; item: InboxEntryItem; index: number; doneKey?: string }
   | { kind: 'bot_delivery'; request: BotRequest; doneKey?: string }
 
+export interface PartialNoteFailure {
+  background?: boolean
+  warningTitle?: string
+  note?: string
+}
+
 export function messageKey(id: string): string {
   return `msg:${id}`
 }
@@ -239,7 +245,12 @@ export function useOverviewApprovalPin(opts: {
     (
       item: InboxEntryItem,
       hint: 'allowed' | 'denied',
-      flags?: { note?: string; partial?: boolean },
+      flags?: {
+        note?: string
+        partial?: boolean
+        background?: boolean
+        warningTitle?: string
+      },
     ) => {
       const idx =
         pinned?.kind === 'blocking' && pinned.item.key === item.key
@@ -260,10 +271,17 @@ export function useOverviewApprovalPin(opts: {
       })
       recordDoneBlocking(done)
       if (flags?.partial) {
+        if (flags.background) {
+          if (flags.warningTitle) {
+            toast(flags.warningTitle, undefined, { tone: 'warning', description: flags.note })
+          }
+          return
+        }
         setPinned({ kind: 'blocking', item, index: idx, doneKey: done.key })
         return
       }
       clearLastActed()
+      if (flags?.background) return
       setPinned(null)
       startBlockingHold(
         makeBlockingAnsweredHold({
@@ -292,7 +310,13 @@ export function useOverviewApprovalPin(opts: {
   )
 
   const finishBotDelivery = useCallback(
-    (req: BotRequest, action: BotDeliveryAction, note?: string, partial?: boolean) => {
+    (
+      req: BotRequest,
+      action: BotDeliveryAction,
+      note?: string,
+      partial?: boolean,
+      failure?: PartialNoteFailure,
+    ) => {
       const done = buildBotDeliveryDoneItem({
         request: req,
         action,
@@ -301,12 +325,19 @@ export function useOverviewApprovalPin(opts: {
       })
       recordDoneBlocking(done)
       if (partial) {
+        if (failure?.background) {
+          if (failure.warningTitle) {
+            toast(failure.warningTitle, undefined, { tone: 'warning', description: failure.note })
+          }
+          return
+        }
         setPinned({ kind: 'bot_delivery', request: req, doneKey: done.key })
         return
       }
+      toast(botDeliveryAnswerLabel(req, action, t))
+      if (failure?.background) return
       const nextKey = nextReviewKeyAfter(botDeliveryKey(req.id))
       setPinned(null)
-      toast(botDeliveryAnswerLabel(req, action, t))
       if (nextKey) setPicked('review', nextKey)
     },
     [nextReviewKeyAfter, recordDoneBlocking, setPicked, setPinned, t],

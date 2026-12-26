@@ -1,10 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AgentInboxItem } from '@shared/agent-inbox'
 import type { SessionSummary } from '@shared/agent-host'
 import type { BotDelivery } from '@shared/bot-delivery'
 import type { BotRequest, BotView } from '@shared/bots'
 import type { AgentId, PermissionOption, ToolEntry } from '@shared/thread'
+import * as toastMod from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import OverviewPage from '@renderer/features/overview/overview-page'
 import {
@@ -945,5 +947,424 @@ describe('Overview approval follow-up notes (#12188)', () => {
     )
     expect(screen.queryByRole('button', { name: /Merge into dev/i })).toBeNull()
     expect(useOverviewUiStore.getState().recentDoneBlocking[0]?.note).toBeUndefined()
+  })
+
+  it('permission card: keeps original disabled buttons while first send is in-flight, and warns with raw note without pulling back if user switched cards before failure', async () => {
+    const secondSessionId = 'sess-second-perm'
+    const secondEntry: ToolEntry = {
+      kind: 'tool',
+      id: 'tool-perm-2',
+      title: 'Install dependencies',
+      toolKind: 'execute',
+      status: 'pending',
+      content: [],
+      locations: [],
+      rawInput: JSON.stringify({ command: 'pnpm install' }),
+      permission: {
+        requestId: 'req-perm-2',
+        options: PERM_OPTIONS,
+      },
+      permissionResult: null,
+    }
+    const firstEntry = makePermissionEntry()
+    seedBlockingEntry(firstEntry)
+    const secondSummary = makeSummary(secondSessionId, { title: 'Second session' })
+    useSessionsStore.setState((s) => ({
+      byId: { ...s.byId, [secondSessionId]: secondSummary },
+    }))
+    useThreadsStore.setState((s) => ({
+      replicas: {
+        ...s.replicas,
+        [secondSessionId]: {
+          status: 'ready',
+          error: null,
+          gap: null,
+          older: 0,
+          state: {
+            order: [secondEntry.id],
+            byId: { [secondEntry.id]: secondEntry },
+            session: {
+              id: secondSessionId,
+              agentId: 'claude-code' as AgentId,
+              projectPath: PROJECT,
+              status: 'awaiting_permission',
+              origin: 'user',
+              parentId: null,
+              title: secondSummary.title,
+              commands: [],
+              config: [],
+              queue: [],
+            },
+          },
+        } as never,
+      },
+    }))
+    useInboxRequestsStore.setState((s) => ({
+      bySession: {
+        ...s.bySession,
+        [secondSessionId]: {
+          signature: `1:0:${secondEntry.id}`,
+          entries: [secondEntry],
+          askedAt: { [secondEntry.id]: NOW - 2_000 },
+          suggestions: [],
+          loaded: true,
+          error: null,
+        },
+      },
+      versions: { ...s.versions, [secondSessionId]: 1 },
+    }))
+
+    let rejectQueue!: (err: Error) => void
+    const queuePending = new Promise<void>((_, reject) => {
+      rejectQueue = reject
+    })
+    const toastSpy = vi.spyOn(toastMod, 'toast')
+
+    installHostMock(async (method, params) => {
+      if (method === 'sessions.requests') {
+        const sid = String(params.sessionId)
+        const entryId = sid === SESSION_ID ? PERM_ENTRY_ID : secondEntry.id
+        const entry = useThreadsStore.getState().replicas[sid]?.state?.byId[entryId]
+        const waiting = entry?.kind === 'tool' && entry.permission !== null
+        return {
+          entries: waiting ? [entry] : [],
+          askedAt: waiting ? { [entryId]: sid === SESSION_ID ? NOW - 5_000 : NOW - 2_000 } : {},
+          suggestions: [],
+        }
+      }
+      if (method === 'permissions.respond') {
+        settlePermissionInStores(PERM_ENTRY_ID, String(params.optionId))
+        return undefined
+      }
+      if (method === 'sessions.queue') {
+        await queuePending
+        return { itemId: 'q-1' }
+      }
+      return undefined
+    })
+
+    try {
+      render(
+        <TooltipProvider>
+          <OverviewPage />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      // Explicitly select the first permission card so ordering assumptions cannot drift.
+      await act(async () => {
+        screen.getAllByText(/npm test/)[0]!.click()
+      })
+
+      const input = await screen.findByPlaceholderText('Optional note or revision feedback…')
+      fireEvent.change(input, { target: { value: 'keep tests targeted' } })
+
+      await act(async () => {
+        screen.getByRole('button', { name: /Allow once/i }).click()
+      })
+
+      // While first follow-up send is still in-flight: do NOT flash Retry/Done; keep original Allow button disabled.
+      await waitFor(() => {
+        expect(calls.some((c) => c.method === 'sessions.queue')).toBe(true)
+      })
+      expect(screen.queryByRole('button', { name: /Retry sending note/i })).toBeNull()
+      expect(screen.queryByRole('button', { name: /^Done$/i })).toBeNull()
+      expect(
+        (screen.getByRole('button', { name: /Allow once/i }) as HTMLButtonElement).disabled,
+      ).toBe(true)
+
+      // Switch to the second card while the first follow-up note is still in-flight.
+      await act(async () => {
+        screen.getAllByText(/pnpm install/)[0]!.click()
+      })
+      await waitFor(() => {
+        expect(screen.getAllByText(/pnpm install/).length).toBeGreaterThanOrEqual(2)
+      })
+
+      // Now fail the in-flight note send.
+      await act(async () => {
+        rejectQueue(new Error('Session closed'))
+        await Promise.resolve()
+      })
+
+      await waitFor(() => {
+        expect(toastSpy).toHaveBeenCalledWith(
+          expect.stringMatching(/approved.*note could not be delivered/i),
+          undefined,
+          expect.objectContaining({ tone: 'warning', description: 'keep tests targeted' }),
+        )
+      })
+
+      // Current card remains the second card; not pulled back to the settled first card.
+      expect(screen.getAllByText(/pnpm install/).length).toBeGreaterThanOrEqual(2)
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(calls.filter((c) => c.method === 'permissions.respond')).toHaveLength(1)
+      expect(useOverviewUiStore.getState().recentDoneBlocking[0]?.note).toBeUndefined()
+    } finally {
+      toastSpy.mockRestore()
+    }
+  })
+
+  it('bot delivery card: keeps original disabled buttons while fallback send is in-flight, and warns with raw note without pulling back if user switched cards before failure', async () => {
+    const req = makeBotDeliveryRequest()
+    seedBotDelivery(req)
+    // Add a second review card (a permission request) so the user can switch to it while in-flight.
+    const secondEntry: ToolEntry = {
+      kind: 'tool',
+      id: 'tool-perm-other',
+      title: 'Inspect build output',
+      toolKind: 'execute',
+      status: 'pending',
+      content: [],
+      locations: [],
+      rawInput: JSON.stringify({ command: 'ls -la dist' }),
+      permission: {
+        requestId: 'req-perm-other',
+        options: PERM_OPTIONS,
+      },
+      permissionResult: null,
+    }
+    const secondSummary = makeSummary('sess-other-for-bot', { title: 'Other session' })
+    useSessionsStore.setState((s) => ({
+      byId: { ...s.byId, [secondSummary.id]: secondSummary },
+    }))
+    useThreadsStore.setState((s) => ({
+      replicas: {
+        ...s.replicas,
+        [secondSummary.id]: {
+          status: 'ready',
+          error: null,
+          gap: null,
+          older: 0,
+          state: {
+            order: [secondEntry.id],
+            byId: { [secondEntry.id]: secondEntry },
+            session: {
+              id: secondSummary.id,
+              agentId: 'claude-code' as AgentId,
+              projectPath: PROJECT,
+              status: 'awaiting_permission',
+              origin: 'user',
+              parentId: null,
+              title: secondSummary.title,
+              commands: [],
+              config: [],
+              queue: [],
+            },
+          },
+        } as never,
+      },
+    }))
+    useInboxRequestsStore.setState({
+      bySession: {
+        [secondSummary.id]: {
+          signature: `1:0:${secondEntry.id}`,
+          entries: [secondEntry],
+          askedAt: { [secondEntry.id]: NOW - 1_000 },
+          suggestions: [],
+          loaded: true,
+          error: null,
+        },
+      },
+      versions: { [secondSummary.id]: 1 },
+    })
+
+    let rejectQueue!: (err: Error) => void
+    const queuePending = new Promise<void>((_, reject) => {
+      rejectQueue = reject
+    })
+    const toastSpy = vi.spyOn(toastMod, 'toast')
+
+    installHostMock(async (method, params) => {
+      if (method === 'sessions.requests') {
+        const sid = String(params.sessionId)
+        if (sid === secondSummary.id) {
+          return {
+            entries: [secondEntry],
+            askedAt: { [secondEntry.id]: NOW - 1_000 },
+            suggestions: [],
+          }
+        }
+        return { entries: [], askedAt: {}, suggestions: [] }
+      }
+      if (method === 'bots.deliveryAction') {
+        // Converged merge -> skips work-session message, triggering fallback sendNote.
+        return {
+          ...req,
+          delivery: {
+            ...req.delivery!,
+            choice: 'merge',
+            steps: [
+              { kind: 'merge', state: 'done', into: 'dev' },
+              { kind: 'cleanup', state: 'done' },
+            ],
+            cleanedAt: NOW,
+          },
+        }
+      }
+      if (method === 'sessions.queue') {
+        await queuePending
+        return { itemId: 'q-1' }
+      }
+      return undefined
+    })
+
+    try {
+      render(
+        <TooltipProvider>
+          <OverviewPage />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      // Pick the Bot delivery card explicitly (permission items sort ahead of deliveries).
+      await act(async () => {
+        screen.getByText(/Fix overview approval note/i).click()
+      })
+      const mergeBtn = await screen.findByRole('button', { name: /Merge into dev/i })
+      const input = screen.getByPlaceholderText('Optional note or revision feedback…')
+      fireEvent.change(input, { target: { value: 'do not squash commits' } })
+
+      await act(async () => {
+        mergeBtn.click()
+      })
+
+      // While fallback sendNote is still in-flight: do NOT flash Retry/Done; keep Merge button disabled.
+      await waitFor(() => {
+        expect(calls.some((c) => c.method === 'sessions.queue')).toBe(true)
+      })
+      expect(screen.queryByRole('button', { name: /Retry sending note/i })).toBeNull()
+      expect(screen.queryByRole('button', { name: /^Done$/i })).toBeNull()
+      expect(
+        (screen.getByRole('button', { name: /Merge into dev/i }) as HTMLButtonElement).disabled,
+      ).toBe(true)
+
+      // Switch to the other card while fallback sendNote is still in-flight.
+      await act(async () => {
+        screen.getAllByText(/ls -la dist/)[0]!.click()
+      })
+      await waitFor(() => {
+        expect(screen.getAllByText(/ls -la dist/).length).toBeGreaterThanOrEqual(2)
+      })
+
+      // Fail the in-flight fallback sendNote.
+      await act(async () => {
+        rejectQueue(
+          Object.assign(new Error('Bot work sessions are read-only'), { code: 'restricted' }),
+        )
+        await Promise.resolve()
+      })
+
+      await waitFor(() => {
+        expect(toastSpy).toHaveBeenCalledWith(
+          expect.stringMatching(/delivery action submitted.*note could not be delivered/i),
+          undefined,
+          expect.objectContaining({ tone: 'warning', description: 'do not squash commits' }),
+        )
+      })
+
+      // Current card remains the permission card; not pulled back to the settled delivery card.
+      expect(screen.getAllByText(/ls -la dist/).length).toBeGreaterThanOrEqual(2)
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(calls.filter((c) => c.method === 'bots.deliveryAction')).toHaveLength(1)
+      expect(useOverviewUiStore.getState().recentDoneBlocking[0]?.note).toBeUndefined()
+    } finally {
+      toastSpy.mockRestore()
+    }
+  })
+
+  it('pinned note-failed card: L shortcut does not mark Later, and reopening a resolved message clears the pin', async () => {
+    seedBlockingEntry(makePermissionEntry())
+    const doneMsg: AgentInboxItem = {
+      id: 'msg-done-1',
+      sessionId: SESSION_ID,
+      projectPath: PROJECT,
+      kind: 'hand_off',
+      renderKind: 'question',
+      title: 'Check staging config',
+      context: 'Should we keep the staging feature flag enabled?',
+      taskTitle: 'App',
+      unread: false,
+      status: 'done',
+      done: { answer: { text: 'Yes' }, at: NOW - 10_000 },
+      createdAt: NOW - 30_000,
+      updatedAt: NOW - 10_000,
+    }
+    useAgentInboxStore.setState({
+      byId: { [doneMsg.id]: doneMsg },
+      hosts: { [doneMsg.id]: null },
+      loaded: true,
+    })
+
+    installHostMock(async (method, params) => {
+      if (method === 'sessions.requests') {
+        const entry = useThreadsStore.getState().replicas[SESSION_ID]?.state?.byId[PERM_ENTRY_ID]
+        const waiting = entry?.kind === 'tool' && entry.permission !== null
+        return {
+          entries: waiting ? [entry] : [],
+          askedAt: waiting ? { [PERM_ENTRY_ID]: NOW - 5_000 } : {},
+          suggestions: [],
+        }
+      }
+      if (method === 'permissions.respond') {
+        settlePermissionInStores(PERM_ENTRY_ID, String(params.optionId))
+        return undefined
+      }
+      if (method === 'sessions.queue') {
+        throw new Error('Session closed')
+      }
+      if (method === 'agentInbox.reopen') {
+        return {
+          item: {
+            ...doneMsg,
+            status: 'open',
+            done: undefined,
+            updatedAt: NOW,
+          },
+        }
+      }
+      return undefined
+    })
+
+    render(
+      <TooltipProvider>
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    const input = await screen.findByPlaceholderText('Optional note or revision feedback…')
+    fireEvent.change(input, { target: { value: 'recheck env vars' } })
+
+    await act(async () => {
+      screen.getByRole('button', { name: /Allow once/i }).click()
+    })
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toMatch(
+        /approved.*note could not be delivered/i,
+      )
+    })
+
+    // Pressing L while pinned in note-failed state must not open Later or defer the settled entry.
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'l' })
+    })
+    expect(useOverviewUiStore.getState().deferredBlocking).toEqual({})
+    expect(screen.getByRole('alert').textContent).toMatch(/approved.*note could not be delivered/i)
+
+    // Switch to Resolved view and reopen the resolved message; pin must clear so the reopened message takes focus.
+    await act(async () => {
+      screen.getByRole('button', { name: /Resolved/i }).click()
+    })
+    const reopenBtn = await screen.findByRole('button', { name: /^Reopen$/i })
+    await act(async () => {
+      reopenBtn.click()
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText(/Should we keep the staging feature flag enabled/i)).toBeTruthy()
+    })
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 })
