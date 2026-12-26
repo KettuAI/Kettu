@@ -806,6 +806,9 @@
     },
     "toast": {
       "inspectFailed": "无法读取插件：{{error}}",
+      "confirmReady": "{{name}} 等待确认安装",
+      "confirmReadyMore_other": "{{name}} 及另外 {{count}} 个插件等待确认安装",
+      "review": "查看",
       "reloaded": "已重新载入 {{name}}",
       "reloadFailed": "无法重新载入 {{name}}：{{error}}",
       "updateCheckFailed": "无法检查 {{name}} 的更新：{{error}}",

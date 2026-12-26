@@ -22,6 +22,7 @@ import { launchTarget } from '@renderer/app/restore'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
 import { allPanes, focusedPane, MAX_PANES, readLayout } from '@renderer/features/split/layout'
 import { pluginForgotMemory } from '@renderer/features/marketplace/plugin-forgot-memory'
+import { pluginInstallHostClosed } from '@renderer/features/marketplace/plugin-hooks'
 import { openCatalogRow } from '@renderer/features/marketplace/plugin-landing'
 import { frameTold } from '@renderer/lib/plugin-frame/told'
 import { pluginViewChanged } from '@renderer/features/plugin-views/view-changes'
@@ -1102,6 +1103,7 @@ export function bootstrap(): Promise<unknown> {
       remindersHostLost()
       clearHostSessionBrowserTabs(null)
       clearHostPluginProjectAdds(null)
+      pluginInstallHostClosed(null)
       return
     }
     if (!wasDisconnected) {
@@ -1265,6 +1267,7 @@ export function bootstrap(): Promise<unknown> {
         draftReportHostClosed(hostId)
         clearHostSessionBrowserTabs(hostId)
         clearHostPluginProjectAdds(hostId)
+        pluginInstallHostClosed(hostId)
         hostRequestsClosed(hostId)
         artifactsHostClosed(hostId)
         routinesHostClosed(hostId)

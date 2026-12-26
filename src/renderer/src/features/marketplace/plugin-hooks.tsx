@@ -3,30 +3,39 @@
 
 import { lazySoon } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useSyncExternalStore, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { inAppToastDurationMs } from '@shared/attention-toast'
 import {
   createPluginRetryQueue,
-  executePluginInspect,
+  reconcileMarketplaceComputerPick,
+  resolveMarketplaceComputer,
   type PluginInstallStay,
 } from '@shared/marketplace-computers'
 import type { MarketServer } from '@shared/marketplace'
+import { createPluginInstallCoordinator } from '@shared/plugin-install-queue'
 import type { InstalledKettuPlugin, PluginPlan, PluginSource } from '@shared/plugins'
 import { pluginItem } from '@shared/plugins'
-import { emptyGetQueue, enqueueGets, settleGet, type GetQueue } from '@shared/marketplace-get'
-import { toast } from '@renderer/components/ui/toast'
+import type { ToastId } from '@renderer/components/affect/toaster'
+import { dismissToast, eventToast, toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
+import { isWeb } from '@renderer/lib/platform'
 import {
   HostScopeContext,
   scopeOfHost,
   useHostScope,
   type HostScope,
 } from '@renderer/stores/host-scope'
+import { isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { setBusy as markBusy } from '@renderer/stores/marketplace'
-import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
+import { useSettingsStore } from '@renderer/stores/settings'
+import { openMarketplace, useViewStore, type MarketplaceTab } from '@renderer/stores/view'
+import { useWebHostStore } from '@renderer/stores/web-host'
+import { windowHostIds } from '@renderer/stores/window-host'
 import { registerPluginRetryHost } from './computer-failures'
 import { useBusy } from './hooks'
+import { useMarketplaceComputerStore } from './marketplace-computer'
 import { itemKey } from './model'
 import type { PluginInstall, PluginMeta } from './plugin-install'
 import { discardPlan, inspectPlugin, pluginBusy, sourceKey } from './plugin-actions'
@@ -39,202 +48,259 @@ const PluginConsent = lazySoon(() =>
 // Bound to the namespace only: each call reads the language shown at the time.
 const tm = i18n.getFixedT(null, 'marketplace')
 
-interface Waiting {
-  plan: PluginPlan
+interface WaitingContext {
   meta: PluginMeta
   scope: HostScope
   /** Keeps the current page open instead of opening the plugin's page after installing. */
   stay?: PluginInstallStay
   onInstalled?: (plugin: InstalledKettuPlugin) => void
-  onClose?: () => void
 }
 
-interface ActivePlanState {
-  token: string
-  scope: HostScope
-  /** True once `token` has been consumed by install or explicitly discarded. */
-  settled: boolean
-  /** True while an install attempt on this sheet is awaiting host RPCs. */
-  inFlight: boolean
+function isInMarketplace(): boolean {
+  const view = useViewStore.getState()
+  return !view.settings.open && view.main.kind === 'marketplace'
+}
+
+let waitingToastId: ToastId | null = null
+let pendingUnmountDiscard: ReturnType<typeof setTimeout> | null = null
+
+const pluginInstallCoordinator = createPluginInstallCoordinator<PluginPlan, WaitingContext>({
+  isInMarketplace,
+  discard: (context, token) => discardPlan(context.scope, token),
+  onError: (error) => {
+    toast(tm('plugin.toast.inspectFailed', { error: errorMessage(error) }), undefined, {
+      tone: 'warning',
+    })
+  },
+  onWaitingAway: (entries, reason) => {
+    if (reason === 'updated' && waitingToastId === null) return
+    const first = entries[0]
+    if (!first) return
+    const name = pluginTitle(first.plan.contents, currentLocale())
+    const extra = entries.length - 1
+    const title =
+      extra > 0
+        ? tm('plugin.toast.confirmReadyMore', { name, count: extra })
+        : tm('plugin.toast.confirmReady', { name })
+    const duration = inAppToastDurationMs(
+      useSettingsStore.getState().settings.notifications.toastDuration,
+    )
+    const id = eventToast(
+      { title },
+      {
+        label: tm('plugin.toast.review'),
+        onClick: () => pluginInstallCoordinator.present(),
+      },
+      {
+        ...(waitingToastId !== null && { id: waitingToastId }),
+        duration,
+        onClose: () => {
+          if (waitingToastId === id) waitingToastId = null
+        },
+      },
+    )
+    waitingToastId = id
+  },
+  dismissWaitingToast: () => {
+    if (waitingToastId === null) return
+    const id = waitingToastId
+    waitingToastId = null
+    dismissToast(id)
+  },
+})
+
+function startPluginInstall(
+  defaultScope: HostScope,
+  source: PluginSource,
+  options: {
+    scope?: HostScope
+    meta?: PluginMeta
+    stay?: PluginInstallStay
+    onInstalled?: (plugin: InstalledKettuPlugin) => void
+    onClose?: () => void
+  } = {},
+): Promise<boolean> {
+  const targetScope = options.scope ?? defaultScope
+  const key = sourceKey(source)
+  const readKey = `${targetScope.hostId ?? ''}|${key}`
+  const market = targetScope.useMarketplaceStore
+  return pluginInstallCoordinator.start(
+    readKey,
+    targetScope.hostId,
+    {
+      meta: options.meta ?? {},
+      scope: targetScope,
+      stay: options.stay,
+      onInstalled: options.onInstalled,
+    },
+    {
+      beginBusy: () => markBusy(market, pluginBusy(key), true),
+      endBusy: () => markBusy(market, pluginBusy(key), false),
+      inspect: () => inspectPlugin(targetScope, source),
+      onClose: options.onClose,
+    },
+  )
+}
+
+/** Releases staged plugin plans and invalidates in-flight inspections for a disconnected host. */
+export function pluginInstallHostClosed(hostId: string | null): void {
+  pluginInstallCoordinator.releaseHost(hostId)
 }
 
 /**
- * Starts the install of a source: the host reads the package, then the consent card shows what it
- * holds. `dialogs` is the card, which the caller draws once. `start` answers whether the card
- * is showing, and says why on a toast when it is not.
+ * Starts the install of a source: the host reads the package, then the single app-level consent
+ * host shows what it holds (or notifies the user when they have moved away from the Marketplace).
  */
 export function usePluginInstall(): PluginInstall {
   const defaultScope = useHostScope()
-  // Every package read while a card is open waits behind it, so adding several at once asks for
-  // each in turn and none is dropped.
-  const [queue, setQueue] = useState<GetQueue<Waiting>>(emptyGetQueue)
-  // How many cards of the batch on screen were answered, for "Item 2 of 3".
-  const [answered, setAnswered] = useState(0)
-  const queueRef = useRef(queue)
-  const updateQueue = (next: GetQueue<Waiting>) => {
-    queueRef.current = next
-    setQueue(next)
-  }
-  const activePlans = useRef(new Map<string, ActivePlanState>())
-  const mountedRef = useRef(true)
-  const pendingUnmountDiscard = useRef<ReturnType<typeof setTimeout> | null>(null)
-  // The sources being read, since a second tap must not start a second read.
-  const reading = useRef(new Set<string>())
-
-  useEffect(() => {
-    mountedRef.current = true
-    if (pendingUnmountDiscard.current !== null) {
-      clearTimeout(pendingUnmountDiscard.current)
-      pendingUnmountDiscard.current = null
-    }
-    const plans = activePlans.current
-    return () => {
-      mountedRef.current = false
-      // Defer discard by one tick so React StrictMode's synchronous cleanup/remount cycle cancels
-      // it, while a real unmount releases every staged plan token that was not installed.
-      pendingUnmountDiscard.current = setTimeout(() => {
-        pendingUnmountDiscard.current = null
-        if (mountedRef.current) return
-        for (const active of plans.values()) {
-          if (active.settled || active.inFlight) continue
-          active.settled = true
-          discardPlan(active.scope, active.token)
-        }
-        plans.clear()
-      }, 0)
-    }
-  }, [])
-
-  const planKey = (waiting: Waiting) => `${waiting.scope.hostId ?? 'local'}:${waiting.plan.token}`
-
-  const close = (waiting: Waiting) => {
-    const key = planKey(waiting)
-    const active = activePlans.current.get(key)
-    if (active && !active.settled && !active.inFlight) {
-      active.settled = true
-      discardPlan(active.scope, active.token)
-    }
-    activePlans.current.delete(key)
-    const next = settleGet(queueRef.current, waiting)
-    if (next === queueRef.current) return
-    updateQueue(next)
-    setAnswered((count) => (next.entries.length === 0 ? 0 : count + 1))
-    waiting.onClose?.()
-  }
-
-  const start = async (
-    source: PluginSource,
-    options: {
-      scope?: HostScope
-      meta?: PluginMeta
-      stay?: PluginInstallStay
-      onInstalled?: (plugin: InstalledKettuPlugin) => void
-      onClose?: () => void
-    } = {},
-  ): Promise<boolean> => {
-    const targetScope = options.scope ?? defaultScope
-    const key = sourceKey(source)
-    const readKey = `${targetScope.hostId ?? ''}|${key}`
-    const market = targetScope.useMarketplaceStore
-    return executePluginInspect(readKey, {
-      isMounted: () => mountedRef.current,
-      beginRead: (id) => {
-        if (reading.current.has(id)) return false
-        reading.current.add(id)
-        markBusy(market, pluginBusy(key), true)
-        return true
-      },
-      endRead: (id) => {
-        reading.current.delete(id)
-        markBusy(market, pluginBusy(key), false)
-      },
-      inspect: () => inspectPlugin(targetScope, source),
-      adopt: (plan) => {
-        if (!mountedRef.current) return false
-        const waiting: Waiting = {
-          plan,
-          meta: options.meta ?? {},
-          scope: targetScope,
-          stay: options.stay,
-          onInstalled: options.onInstalled,
-          onClose: options.onClose,
-        }
-        activePlans.current.set(planKey(waiting), {
-          token: plan.token,
-          scope: targetScope,
-          settled: false,
-          inFlight: false,
-        })
-        updateQueue(enqueueGets(queueRef.current, [waiting], planKey))
-        return true
-      },
-      discard: (token) => discardPlan(targetScope, token),
-      onError: (error) => {
-        toast(tm('plugin.toast.inspectFailed', { error: errorMessage(error) }), undefined, {
-          tone: 'warning',
-        })
-      },
-    })
-  }
-  const head = queue.entries[0]
-  const total = answered + queue.entries.length
-  return {
-    start,
-    dialogs: head && (
-      <HostScopeContext.Provider value={head.scope}>
-        <PartBoundary>
-          <PluginConsent
-            key={planKey(head)}
-            plan={head.plan}
-            meta={head.meta}
-            stay={head.stay}
-            onInstalled={head.onInstalled}
-            queued={total > 1 ? { index: answered + 1, total } : undefined}
-            onCancelRest={
-              queue.entries.length > 1
-                ? () => queue.entries.slice(1).forEach((waiting) => close(waiting))
-                : undefined
-            }
-            onSettled={() => {
-              const active = activePlans.current.get(planKey(head))
-              if (active) active.settled = true
-            }}
-            onInFlightChange={(inFlight) => {
-              const active = activePlans.current.get(planKey(head))
-              if (active) active.inFlight = inFlight
-            }}
-            onClose={() => close(head)}
-          />
-        </PartBoundary>
-      </HostScopeContext.Provider>
-    ),
-  }
+  const start = useCallback<PluginInstall['start']>(
+    (source, options) => startPluginInstall(defaultScope, source, options),
+    [defaultScope],
+  )
+  return { start, dialogs: null }
 }
 
-/** Registers a live Marketplace-level plugin-install host for cross-page install failure retries. */
+/**
+ * Hosts the single app-level plugin confirmation queue and cross-page retry handler so in-flight
+ * inspections survive navigating away from the originating Marketplace card or page.
+ */
 export function usePluginRetryHost(): ReactNode {
-  const install = usePluginInstall()
-  const startRef = useRef(install.start)
+  const snapshot = useSyncExternalStore(
+    pluginInstallCoordinator.subscribe,
+    pluginInstallCoordinator.getSnapshot,
+  )
+
   useEffect(() => {
-    startRef.current = install.start
-  }, [install.start])
-  useEffect(() => {
-    const queue = createPluginRetryQueue((target, { stay, onClose }) =>
-      startRef.current(target.source, {
+    if (pendingUnmountDiscard !== null) {
+      clearTimeout(pendingUnmountDiscard)
+      pendingUnmountDiscard = null
+    }
+    pluginInstallCoordinator.mount()
+
+    const retryQueue = createPluginRetryQueue((target, { stay, onClose }) =>
+      startPluginInstall(scopeOfHost(target.hostId), target.source, {
         scope: scopeOfHost(target.hostId),
         meta: target.meta,
         stay,
         onClose,
       }),
     )
-    const unregister = registerPluginRetryHost((retry) => queue.enqueue(retry))
+    const unregisterRetry = registerPluginRetryHost((retry) => retryQueue.enqueue(retry))
+
+    const onPageHide = () => {
+      if (pendingUnmountDiscard !== null) {
+        clearTimeout(pendingUnmountDiscard)
+        pendingUnmountDiscard = null
+      }
+      retryQueue.dispose()
+      pluginInstallCoordinator.unmount()
+    }
+    window.addEventListener('pagehide', onPageHide)
+
+    const unsubView = useViewStore.subscribe((state, prev) => {
+      if (state.hostFilter !== prev.hostFilter) {
+        const others = otherHosts(useHostsStore.getState())
+        const knownHostIds = others.map((host) => host.id)
+        const workspaces = useSettingsStore.getState().settings.hostWorkspaces
+        const pick = useMarketplaceComputerStore.getState().pick
+        const prevVisible = windowHostIds(others, prev.hostFilter, workspaces)
+        const prevChosen = resolveMarketplaceComputer({
+          pick,
+          sidebarHostFilter: prev.hostFilter,
+          sidebarVisibleHostIds: prevVisible,
+          knownHostIds,
+        })
+        const nextVisible = windowHostIds(others, state.hostFilter, workspaces)
+        const nextChosen = resolveMarketplaceComputer({
+          pick: reconcileMarketplaceComputerPick(pick, state.hostFilter),
+          sidebarHostFilter: state.hostFilter,
+          sidebarVisibleHostIds: nextVisible,
+          knownHostIds,
+        })
+        const keep = new Set<string | null>(nextChosen !== prevChosen ? [nextChosen] : nextVisible)
+        pluginInstallCoordinator.releaseHostsExcept(keep)
+      }
+      if (state.main !== prev.main || state.settings.open !== prev.settings.open) {
+        pluginInstallCoordinator.onViewChange()
+      }
+    })
+
+    let onlineRemoteIds = new Set(
+      otherHosts(useHostsStore.getState())
+        .filter((host) => isHostOnline(host.connection))
+        .map((host) => host.id),
+    )
+    const unsubHosts = useHostsStore.subscribe((state) => {
+      if (state.status === null) return
+      const nextOnline = new Set(
+        otherHosts(state)
+          .filter((host) => isHostOnline(host.connection))
+          .map((host) => host.id),
+      )
+      for (const hostId of onlineRemoteIds) {
+        if (!nextOnline.has(hostId)) pluginInstallCoordinator.releaseHost(hostId)
+      }
+      onlineRemoteIds = nextOnline
+    })
+
+    const unsubWebHost = isWeb
+      ? useWebHostStore.subscribe((state, prev) => {
+          const prevId = prev.host?.id ?? null
+          const nextId = state.host?.id ?? null
+          const switched = prevId !== null && nextId !== prevId
+          const dropped =
+            prev.host?.connection.state === 'online' && state.host?.connection.state !== 'online'
+          if (switched || dropped) pluginInstallCoordinator.releaseHost(null)
+        })
+      : null
+
     return () => {
-      unregister()
-      queue.dispose()
+      window.removeEventListener('pagehide', onPageHide)
+      unsubView()
+      unsubHosts()
+      unsubWebHost?.()
+      unregisterRetry()
+      retryQueue.dispose()
+      // Defer teardown by one tick so React StrictMode's synchronous cleanup/remount cycle cancels
+      // it, while a real unmount releases every staged plan token that was not installed.
+      pendingUnmountDiscard = setTimeout(() => {
+        pendingUnmountDiscard = null
+        pluginInstallCoordinator.unmount()
+      }, 0)
     }
   }, [])
-  return install.dialogs
+
+  const head = snapshot.presenting ? snapshot.queue.entries[0] : undefined
+  if (!head) return null
+  const total = snapshot.answered + snapshot.queue.entries.length
+  const headKey = `${head.hostId ?? 'local'}:${head.plan.token}`
+  return (
+    <HostScopeContext.Provider value={head.context.scope}>
+      <PartBoundary>
+        <PluginConsent
+          key={headKey}
+          plan={head.plan}
+          meta={head.context.meta}
+          stay={head.context.stay}
+          onInstalled={head.context.onInstalled}
+          queued={total > 1 ? { index: snapshot.answered + 1, total } : undefined}
+          onCancelRest={
+            snapshot.queue.entries.length > 1
+              ? () =>
+                  snapshot.queue.entries
+                    .slice(1)
+                    .forEach((waiting) => pluginInstallCoordinator.close(waiting))
+              : undefined
+          }
+          onSettled={() => pluginInstallCoordinator.markSettled(head)}
+          onInFlightChange={(inFlight) => pluginInstallCoordinator.setInFlight(head, inFlight)}
+          onClose={() => pluginInstallCoordinator.close(head)}
+        />
+      </PartBoundary>
+    </HostScopeContext.Provider>
+  )
 }
+
 /** Whether a source's package is being read, for the control that asked. */
 export function useSourceReading(source: PluginSource): boolean {
   return useBusy(pluginBusy(sourceKey(source)))
