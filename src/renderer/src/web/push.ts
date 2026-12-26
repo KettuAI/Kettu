@@ -18,6 +18,7 @@ import {
 import { decodeRelayBytes, encodeRelayBytes, relayHostId } from '@shared/remote/relay'
 import { parseWithdrawn, WEB_PUSH_FEATURE, type WebPushSubscription } from '@shared/remote/web-push'
 import type { SettingsFile } from '@shared/settings'
+import { isAppleMobile } from './device-name'
 import {
   loadPushRecord,
   savePushRecord,
@@ -32,14 +33,6 @@ export type PushProblem = 'insecure' | 'home-screen' | 'unsupported' | 'denied'
 /** How long the page waits for its service worker before it subscribes without one: not at all. */
 const WORKER_WAIT_MS = 10_000
 
-function isAppleMobile(): boolean {
-  // iPadOS asks for desktop pages, so it tells itself apart only by its touch points.
-  return (
-    /\b(iPhone|iPad|iPod)\b/.test(navigator.userAgent) ||
-    (/\bMacintosh\b/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
-  )
-}
-
 function standalone(): boolean {
   return (
     (navigator as Navigator & { standalone?: boolean }).standalone === true ||
@@ -51,7 +44,9 @@ function standalone(): boolean {
 export function pushProblem(): PushProblem | null {
   if (!window.isSecureContext || !('serviceWorker' in navigator)) return 'insecure'
   // Safari on iPhone and iPad gives push only to a page opened from the Home Screen.
-  if (isAppleMobile() && !standalone()) return 'home-screen'
+  if (isAppleMobile(navigator.userAgent, navigator.maxTouchPoints) && !standalone()) {
+    return 'home-screen'
+  }
   if (!('PushManager' in window) || !('Notification' in window)) return 'unsupported'
   return Notification.permission === 'denied' ? 'denied' : null
 }
@@ -268,9 +263,14 @@ export class WebPush {
     return this.subscribed
   }
 
+  /** The host's id on the relay once known, as Web Push names it; null until known. */
+  get host(): string | null {
+    return this.hostId ?? this.options.hostId
+  }
+
   /** The browser forgets the host: pushes it still sends are no longer shown. */
   async forget(): Promise<void> {
-    const id = this.hostId ?? this.options.hostId
+    const id = this.host
     if (id) await forgetPushHost(id)
   }
 
@@ -309,12 +309,17 @@ export class WebPush {
   }
 
   private clicked(click: PushClick): void {
+    if (click.host === undefined) {
+      for (const listener of this.opens) listener(click.command)
+      return
+    }
     const elsewhere = this.options.others?.(click.host, click.command)
-    if (!elsewhere && this.hostId === null) {
+    const own = this.host
+    if (!elsewhere && own === null) {
       this.held = click
       return
     }
-    if (!elsewhere && click.host !== this.hostId) return
+    if (!elsewhere && click.host !== own) return
     for (const listener of this.opens) listener(elsewhere ?? click.command)
   }
 }

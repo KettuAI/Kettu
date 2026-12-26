@@ -5,7 +5,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type { ExternalConversation, ExternalState } from '@shared/external-bots'
-import type { ConfigOption, FromSession } from '@shared/thread'
+import type { ConfigOption, FromSession, Patch, ThreadState } from '@shared/thread'
 import {
   AgentRequestError,
   optionAnswer,
@@ -20,7 +20,7 @@ import {
   type SessionTarget,
 } from '../connection'
 import type { MapperOutput } from '../session-updates'
-import type { ExternalChat, ExternalChats, PendingEcho } from './chats'
+import { PENDING_ECHO_MS, type ExternalChat, type ExternalChats, type PendingEcho } from './chats'
 import { entryIdOf, externalChanges, externalEntry } from './entries'
 import { holds, lastSent, lostMessages } from './lost-entries'
 import {
@@ -142,6 +142,90 @@ const unsupported = (): Promise<never> =>
   Promise.reject(new AgentRequestError('agent_error', 'An external account does not do this'))
 
 const plain = (text: string): string => text.replace(/\s+/g, ' ').trim()
+
+type FirstReadItem = { kind: 'patch'; patch: Patch } | { kind: 'existing'; entryId: string }
+
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted()
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(signal.reason as Error)
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
+/**
+ * Places a conversation's initial history ahead of entries already added locally in the thread
+ * while keeping any recognized local entry at its spot in the history so it appears once and
+ * later replies follow it. Returns patches for one atomic `target.apply` batch.
+ */
+function mergeFirstReadPatches(thread: ThreadState, items: readonly FirstReadItem[]): Patch[] {
+  const existingOrder = thread.order
+  if (existingOrder.length === 0) {
+    return items.flatMap((item) => (item.kind === 'patch' ? [item.patch] : []))
+  }
+  const existingIndex = new Map<string, number>()
+  for (let i = 0; i < existingOrder.length; i++) existingIndex.set(existingOrder[i]!, i)
+
+  const merged: ({ kind: 'kept'; id: string } | { kind: 'patch'; patch: Patch })[] = []
+  let cursor = 0
+  const emitKeptThrough = (idx: number): void => {
+    while (cursor <= idx) {
+      merged.push({ kind: 'kept', id: existingOrder[cursor++]! })
+    }
+  }
+  for (const item of items) {
+    if (item.kind === 'existing') {
+      const idx = existingIndex.get(item.entryId)
+      if (idx !== undefined && idx >= cursor) emitKeptThrough(idx)
+      continue
+    }
+    if (item.patch.op === 'entry.add') {
+      const idx = existingIndex.get(item.patch.entry.id)
+      if (idx !== undefined) {
+        if (idx >= cursor) emitKeptThrough(idx)
+        continue
+      }
+    }
+    merged.push({ kind: 'patch', patch: item.patch })
+  }
+  emitKeptThrough(existingOrder.length - 1)
+
+  let matchedPrefix = 0
+  while (
+    matchedPrefix < existingOrder.length &&
+    matchedPrefix < merged.length &&
+    merged[matchedPrefix]!.kind === 'kept' &&
+    (merged[matchedPrefix] as { kind: 'kept'; id: string }).id === existingOrder[matchedPrefix]
+  ) {
+    matchedPrefix++
+  }
+
+  const rest = merged.slice(matchedPrefix)
+  if (matchedPrefix === existingOrder.length) {
+    return rest.flatMap((item) => (item.kind === 'patch' ? [item.patch] : []))
+  }
+
+  const patches: Patch[] = [{ op: 'thread.truncate', id: existingOrder[matchedPrefix]! }]
+  for (const item of rest) {
+    if (item.kind === 'patch') {
+      patches.push(item.patch)
+    } else {
+      const entry = thread.byId[item.id]
+      if (entry) patches.push({ op: 'entry.add', entry })
+    }
+  }
+  return patches
+}
 
 export class ExternalConnection implements AgentConnection {
   readonly closed: Promise<void>
@@ -303,14 +387,17 @@ export class ExternalConnection implements AgentConnection {
     const entryId = lastSent(open.target.context().thread)
     client.watch?.(true)
     try {
-      await this.identify()
+      await raceAbort(this.identify(), turn.abort.signal)
       const wanted = this.conversationFor(sessionId, open)
       if (wanted === undefined) throw new ExternalError('refused', 'It has no conversation yet')
       if (wanted !== null) {
         // What was said over there meanwhile comes first, so that it is not taken for an answer.
-        await this.sync(sessionId, open, null).catch((error: unknown) => {
-          if (externalErrorKind(error) === 'signed_out') throw error
-        })
+        await raceAbort(
+          this.sync(sessionId, open, null, turn.abort.signal).catch((error: unknown) => {
+            if (externalErrorKind(error) === 'signed_out') throw error
+          }),
+          turn.abort.signal,
+        )
       }
       turn.abort.signal.throwIfAborted()
       await this.send(sessionId, open, turn, wanted, { text, images }, entryId)
@@ -474,10 +561,17 @@ export class ExternalConnection implements AgentConnection {
   }
 
   /** Reads a conversation and puts what is new into its thread. */
-  private sync(sessionId: string, open: Open, turn: Turn | null): Promise<ExternalRead> {
+  private sync(
+    sessionId: string,
+    open: Open,
+    turn: Turn | null,
+    signal?: AbortSignal,
+  ): Promise<ExternalRead> {
     const run = async (): Promise<ExternalRead> => {
       const none: ExternalRead = { messages: [], working: null, asks: [] }
+      if (signal?.aborted) return none
       await this.identify()
+      if (signal?.aborted) return none
       if (!this.conversationFor(sessionId, open)) return none
       const chat = this.options.chats.get(sessionId)
       if (!chat) return none
@@ -492,7 +586,7 @@ export class ExternalConnection implements AgentConnection {
       this.reached()
       if (this.open.get(sessionId) !== open) return read
       const kettu = open.target.context().sessionIdFor(sessionId)
-      const added = await this.take(open, chat, read, turn, kettu)
+      const added = await this.take(sessionId, open, chat, read, turn, kettu)
       if (added.changed) open.changedAt = this.now()
       if (turn) {
         if (added.changed) turn.changedAt = this.now()
@@ -525,6 +619,7 @@ export class ExternalConnection implements AgentConnection {
   }
 
   private async take(
+    sessionId: string,
     open: Open,
     chat: ExternalChat,
     read: ExternalRead,
@@ -548,9 +643,14 @@ export class ExternalConnection implements AgentConnection {
     open.compared = true
     const ids = new Set(read.messages.map((message) => message.id))
     const out: MapperOutput = { patches: [], effects: [] }
+    const items: FirstReadItem[] = []
     let proactive = false
     // Whether the user's latest message up to here had an answer before this read.
     let answered = false
+    // On a first read recovered during an active turn (after an earlier read failed), replies
+    // before the sent message appeared in history belong to older turns, not the active one.
+    const hasLocalUser = first && turn !== null && lastSent(target.context().thread) !== undefined
+    let passedLocalUser = false
     let files = read.messages.length - (first ? FIRST_FILES : Infinity)
     for (const message of read.messages) {
       files--
@@ -562,9 +662,19 @@ export class ExternalConnection implements AgentConnection {
         if (echo) added.echoed = true
         if (echo && (!echo.entryId || holds(target, echo.entryId, true))) {
           chats.see(chat, message.id, echo.entryId)
+          if (first && echo.entryId) {
+            items.push({ kind: 'existing', entryId: echo.entryId })
+            passedLocalUser = true
+          }
           continue
         }
         sent = echo !== null || chat.entries.has(message.id)
+      } else if (first && message.kind === 'user' && seen) {
+        const existingId = chat.entries.get(message.id)
+        if (existingId && holds(target, existingId, true)) {
+          items.push({ kind: 'existing', entryId: existingId })
+          passedLocalUser = true
+        }
       }
       const context = target.context()
       const entryId = this.entryFor(open, chat, message, ids)
@@ -575,17 +685,20 @@ export class ExternalConnection implements AgentConnection {
         if (message.text.trim()) added.words.push(message.text.trim())
       }
       if (entry) {
+        if (first) items.push({ kind: 'existing', entryId })
         const changes = externalChanges(entry, message)
         if (changes) {
-          out.patches.push({ op: 'entry.update', id: entryId, changes })
+          const patch: Patch = { op: 'entry.update', id: entryId, changes }
+          if (first) items.push({ kind: 'patch', patch })
+          else out.patches.push(patch)
           added.changed = true
-          if (message.kind === 'agent') added.replied = true
+          if (message.kind === 'agent' && (!hasLocalUser || passedLocalUser)) added.replied = true
         }
       } else if (!seen && !context.hasEntry?.(entryId)) {
         const own =
           message.kind === 'agent' &&
           (message.proactive || (answered && !turn && !first && !chat.asking))
-        out.patches.push({
+        const patch: Patch = {
           op: 'entry.add',
           entry: await externalEntry(client, client.provider, message, {
             now: this.now(),
@@ -595,9 +708,16 @@ export class ExternalConnection implements AgentConnection {
               ? { sent: { from: this.options.sentFor?.(kettu ?? '', message.text) ?? null } }
               : {}),
           }),
-        })
+        }
+        if (first) items.push({ kind: 'patch', patch })
+        else out.patches.push(patch)
         added.changed = true
-        if (message.kind === 'agent' || message.kind === 'error') added.replied = true
+        if (
+          (message.kind === 'agent' || message.kind === 'error') &&
+          (!hasLocalUser || passedLocalUser)
+        ) {
+          added.replied = true
+        }
         if (own) proactive = true
       }
       if (message.kind === 'agent') {
@@ -609,6 +729,10 @@ export class ExternalConnection implements AgentConnection {
       }
       if (sent) chat.entries.set(message.id, entryId)
       chats.see(chat, message.id, entryId === entryIdOf(message.id) ? undefined : entryId)
+    }
+    if (this.ended || this.open.get(sessionId) !== open) return added
+    if (first) {
+      out.patches = mergeFirstReadPatches(target.context().thread, items)
     }
     // One the assistant sent on its own is a turn of its own, which marks it unread and tells the
     // user as the Bot's notifications say; so does an answer whose turn ended with Kettu. While
@@ -661,15 +785,19 @@ export class ExternalConnection implements AgentConnection {
     chat: ExternalChat,
     message: ExternalMessage & { kind: 'user' },
   ): PendingEcho | null {
+    const cutoff = this.now() - PENDING_ECHO_MS
+    const active = chat.pending.filter((one) => one.at > cutoff)
+    if (active.length !== chat.pending.length) {
+      chat.pending = active
+      this.options.chats.save()
+    }
     const said = plain(message.text)
-    const index = chat.pending.findIndex((one) =>
-      one.ref && message.ref
-        ? one.ref === message.ref
-        : one.text === said || (one.text !== '' && said.startsWith(one.text)),
+    const index = active.findIndex((one) =>
+      one.ref && message.ref ? one.ref === message.ref : one.text === said,
     )
-    const echo = chat.pending[index]
+    const echo = active[index]
     if (!echo) return null
-    chat.pending = chat.pending.filter((one) => one !== echo)
+    chat.pending = active.filter((one) => one !== echo)
     return echo
   }
 

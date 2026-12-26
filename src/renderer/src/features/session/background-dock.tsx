@@ -2,20 +2,31 @@ import type { ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
+  Clock01Icon,
   InformationCircleIcon,
   Message01Icon,
+  RefreshIcon,
   StopIcon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import { backgroundTaskStopCapability, type BackgroundTaskView } from '@shared/thread'
+import {
+  isScheduledOnlyBackground,
+  isScheduledTask,
+  resolveScheduledFireAt,
+} from '@shared/scheduled-tasks'
+import type { BackgroundTaskView } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import {
+  translateTaskGuidance,
+  useTaskStopAction,
+} from '@renderer/features/board/scheduled-task-control'
 import { taskIcon } from '@renderer/features/board/task-icon'
 import { useStopAgent, useStopTask } from '@renderer/features/board/use-stop-task'
-import { clock, countdown } from '@renderer/lib/format'
+import { clock, countdown, fullTime, scheduledTime } from '@renderer/lib/format'
 import { rowGlide } from '@renderer/lib/row-glide'
-import { useSeconds } from '@renderer/lib/use-now'
+import { useNow, useSeconds } from '@renderer/lib/use-now'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
@@ -54,15 +65,34 @@ function Elapsed({ since, prefix, note }: { since: number; prefix?: string; note
 }
 
 function TimeLeft({ until }: { until: number }) {
-  return <span className="ks-task-time">{countdown(Math.max(0, until - useSeconds()))}</span>
+  return (
+    <span className="ks-task-time" title={fullTime(until)}>
+      {countdown(Math.max(0, until - useSeconds()))}
+    </span>
+  )
+}
+
+function ScheduledItemTime({ task }: { task: BackgroundTaskView }) {
+  const now = useNow()
+  const fireAt = resolveScheduledFireAt(task.schedule, now)
+  if (fireAt !== null) {
+    if (fireAt > now && fireAt - now < 60_000) return <TimeLeft until={fireAt} />
+    return (
+      <span className="ks-task-time" title={fullTime(fireAt)}>
+        {scheduledTime(fireAt, now)}
+      </span>
+    )
+  }
+  return task.schedule?.cron ? <span className="ks-task-time">{task.schedule.cron}</span> : null
 }
 
 function ItemTime({ item, note }: { item: BackgroundItem; note?: boolean }) {
   const since = runningSince(item)
   if (since !== null) return <Elapsed since={since} note={note} />
-  const schedule = item.kind === 'task' ? item.task.schedule : undefined
-  if (schedule?.fireAt !== undefined) return <TimeLeft until={schedule.fireAt} />
-  return schedule?.cron ? <span className="ks-task-time">{schedule.cron}</span> : null
+  if (item.kind === 'task' && isScheduledTask(item.task)) {
+    return <ScheduledItemTime task={item.task} />
+  }
+  return null
 }
 
 interface ItemProps {
@@ -147,6 +177,7 @@ function StopButton({
   title,
   name,
   icon,
+  stops,
   busy,
   disabled,
   onClick,
@@ -155,6 +186,8 @@ function StopButton({
   title: string
   name?: string
   icon: typeof StopIcon
+  /** Ends the work itself, in the red of every other stop; a request or a dead end stays gray. */
+  stops?: boolean
   busy?: boolean
   disabled?: boolean
   onClick?: () => void
@@ -162,7 +195,7 @@ function StopButton({
   const button = (
     <button
       type="button"
-      className="ks-tray-btn ks-tray-btn--quiet"
+      className={`ks-tray-btn ks-tray-btn--${stops ? 'danger' : 'quiet'}`}
       title={title}
       aria-label={name}
       disabled={disabled || busy}
@@ -184,14 +217,90 @@ function TaskItem({ task, ...props }: ItemProps & { task: BackgroundTaskView }) 
   const { t } = useTranslation('session')
   const { t: tBoard } = useTranslation('board')
   const { stop, stopping, requested, error } = useStopTask(props.sessionId, task.id)
-  const capability = backgroundTaskStopCapability(task)
-  const mode = task.schedule?.mode
+  const stopAction = useTaskStopAction(props.sessionId, task)
+  const { mode, capability, isScheduled, guidanceShort, guidanceFull, restarting, onRestart } =
+    stopAction
+  const scheduleMode = task.schedule?.mode
   const kind =
-    mode === 'timer' || mode === 'cron'
-      ? mode
+    scheduleMode === 'timer' || scheduleMode === 'cron'
+      ? scheduleMode
       : task.kind === 'monitor' || task.kind === 'workflow'
         ? task.kind
         : 'command'
+
+  let stopControl: ReactNode
+  if (mode === 'stop') {
+    stopControl = (
+      <StopButton
+        label={tBoard(
+          stopping
+            ? isScheduled
+              ? 'actions.cancelling'
+              : 'actions.stopping'
+            : isScheduled
+              ? 'actions.cancel'
+              : 'actions.stop',
+        )}
+        title={
+          capability === 'process_tree'
+            ? tBoard('actions.stopProcessTreeHint')
+            : tBoard(isScheduled ? 'actions.cancelTitle' : 'actions.stopTitle', {
+                title: task.title,
+              })
+        }
+        name={tBoard(isScheduled ? 'actions.cancelTitle' : 'actions.stopTitle', {
+          title: task.title,
+        })}
+        icon={StopIcon}
+        stops
+        busy={stopping}
+        onClick={stop}
+      />
+    )
+  } else if (mode === 'ask_agent') {
+    stopControl = (
+      <StopButton
+        label={tBoard(
+          stopping
+            ? 'actions.requestingCancel'
+            : requested
+              ? 'actions.cancelRequested'
+              : 'actions.requestCancel',
+        )}
+        title={tBoard('actions.requestCancelHint')}
+        name={tBoard('actions.requestCancelTitle', { title: task.title })}
+        icon={Message01Icon}
+        busy={stopping}
+        onClick={stop}
+      />
+    )
+  } else if (mode === 'restart') {
+    stopControl = (
+      <StopButton
+        label={tBoard(restarting ? 'actions.restarting' : 'actions.restartToStop')}
+        title={tBoard('actions.restartToStopHint')}
+        icon={RefreshIcon}
+        busy={restarting}
+        onClick={onRestart}
+      />
+    )
+  } else if (mode === 'guidance') {
+    stopControl = (
+      <span className="ks-task-note" title={translateTaskGuidance(tBoard, guidanceFull)}>
+        {translateTaskGuidance(tBoard, guidanceShort)}
+      </span>
+    )
+  } else {
+    stopControl = (
+      <StopButton
+        label={tBoard('actions.cannotStop')}
+        title={tBoard('actions.cannotStopHint')}
+        icon={InformationCircleIcon}
+        disabled
+      />
+    )
+  }
+
   return (
     <ItemView
       {...props}
@@ -199,44 +308,7 @@ function TaskItem({ task, ...props }: ItemProps & { task: BackgroundTaskView }) 
       name={task.title}
       kind={t(`stillRunning.kind.${kind}`)}
       error={error}
-      stop={
-        capability === 'none' ? (
-          <StopButton
-            label={tBoard('actions.cannotStop')}
-            title={tBoard('actions.cannotStopHint')}
-            icon={InformationCircleIcon}
-            disabled
-          />
-        ) : capability === 'ask_agent' ? (
-          <StopButton
-            label={tBoard(
-              stopping
-                ? 'actions.requestingCancel'
-                : requested
-                  ? 'actions.cancelRequested'
-                  : 'actions.requestCancel',
-            )}
-            title={tBoard('actions.requestCancelHint')}
-            name={tBoard('actions.requestCancelTitle', { title: task.title })}
-            icon={Message01Icon}
-            busy={stopping}
-            onClick={stop}
-          />
-        ) : (
-          <StopButton
-            label={tBoard(stopping ? 'actions.stopping' : 'actions.stop')}
-            title={
-              capability === 'process_tree'
-                ? tBoard('actions.stopProcessTreeHint')
-                : tBoard('actions.stopTitle', { title: task.title })
-            }
-            name={tBoard('actions.stopTitle', { title: task.title })}
-            icon={StopIcon}
-            busy={stopping}
-            onClick={stop}
-          />
-        )
-      }
+      stop={stopControl}
     />
   )
 }
@@ -270,6 +342,7 @@ function AgentItem({ child, ...props }: ItemProps & { child: SessionSummary }) {
             title={tBoard('actions.stopTitle', { title })}
             name={tBoard('actions.stopTitle', { title })}
             icon={StopIcon}
+            stops
             busy={stopping}
             onClick={stop}
           />
@@ -324,6 +397,7 @@ export function BackgroundRow({
   entry,
   scheduleHint,
   onOpenBoard,
+  openBoardLabel,
   more,
   item: listed,
   expanded,
@@ -333,13 +407,16 @@ export function BackgroundRow({
   entry: Extract<DockEntry, { kind: 'background' }>
   scheduleHint: ScheduleHint
   onOpenBoard?: OpenBoard
+  openBoardLabel?: string
   more?: ReactNode
   item?: boolean
   expanded?: boolean
   onToggle?: () => void
 }) {
   const { t } = useTranslation('session')
+  const now = useNow()
   const { work, items } = entry
+  const scheduledOnly = isScheduledOnlyBackground(work)
   const sole = soleBackgroundItem(entry)
   if (sole) {
     return (
@@ -353,12 +430,15 @@ export function BackgroundRow({
       />
     )
   }
-  if (items.length === 0 && work.scheduled === 1 && scheduleHint.fireAt !== null) {
+  const nextAt = scheduleHint.fireAt ?? work.nextScheduledAt ?? null
+  if (items.length === 0 && nextAt !== null && nextAt > now && nextAt - now < 60_000) {
     return (
       <CountdownRow
         work={work}
         hint={scheduleHint}
+        scheduledOnly={scheduledOnly}
         onOpenBoard={onOpenBoard}
+        openBoardLabel={openBoardLabel}
         more={more}
         listed={listed}
       />
@@ -368,7 +448,8 @@ export function BackgroundRow({
   const { headline, hint } = formatBackgroundDisplay(
     t,
     work,
-    items.length === 0 ? scheduleHint : NO_HINT,
+    items.length === 0 || scheduledOnly ? scheduleHint : NO_HINT,
+    now,
   )
   const since = items.reduce<number | null>((first, item) => {
     const at = runningSince(item)
@@ -379,7 +460,9 @@ export function BackgroundRow({
       <CountsRow
         headline={headline}
         hint={hint}
+        scheduledOnly={scheduledOnly}
         onOpenBoard={onOpenBoard}
+        openBoardLabel={openBoardLabel}
         more={more}
         listed={listed}
       />
@@ -388,10 +471,20 @@ export function BackgroundRow({
   const inner = (
     <>
       <span className="ks-row__mark" aria-hidden>
-        <TurnDots phase="working" slower={1.5} className="ks-row__dots" />
+        {scheduledOnly ? (
+          <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.9} className="size-3.5 text-secondary" />
+        ) : (
+          <TurnDots phase="working" slower={1.5} className="ks-row__dots" />
+        )}
       </span>
       <span className="ks-row__text" title={hint ? `${headline} · ${hint}` : headline}>
         <b>{headline}</b>
+        {scheduledOnly && hint && (
+          <>
+            <i aria-hidden>·</i>
+            <span className="ks-row__sub">{hint}</span>
+          </>
+        )}
       </span>
       {since !== null && <Elapsed since={since} prefix={t('stillRunning.longest')} note />}
     </>
@@ -437,7 +530,9 @@ function CountdownRow({
 }: {
   work: BackgroundWork
   hint: ScheduleHint
+  scheduledOnly?: boolean
   onOpenBoard?: OpenBoard
+  openBoardLabel?: string
   more?: ReactNode
   listed?: boolean
 }) {
@@ -449,13 +544,17 @@ function CountdownRow({
 function CountsRow({
   headline,
   hint,
+  scheduledOnly,
   onOpenBoard,
+  openBoardLabel,
   more,
   listed,
 }: {
   headline: string
   hint: string | null
+  scheduledOnly?: boolean
   onOpenBoard?: OpenBoard
+  openBoardLabel?: string
   more?: ReactNode
   listed?: boolean
 }) {
@@ -465,10 +564,15 @@ function CountsRow({
       className="ks-row"
       data-entry-key="background"
       data-tone="neutral"
+      data-scheduled-only={scheduledOnly ? '' : undefined}
       data-item={listed ? '' : undefined}
     >
       <span className="ks-row__mark" aria-hidden>
-        <TurnDots phase="working" slower={1.5} className="ks-row__dots" />
+        {scheduledOnly ? (
+          <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.9} className="size-3.5 text-secondary" />
+        ) : (
+          <TurnDots phase="working" slower={1.5} className="ks-row__dots" />
+        )}
       </span>
       <span
         className="ks-row__text"
@@ -492,7 +596,7 @@ function CountsRow({
               className="ks-tray-btn ks-tray-btn--quiet"
               onClick={() => onOpenBoard()}
             >
-              {t('stillRunning.openBoard')}
+              {openBoardLabel ?? t('stillRunning.openBoard')}
               <HugeiconsIcon
                 icon={ArrowRight01Icon}
                 strokeWidth={2}

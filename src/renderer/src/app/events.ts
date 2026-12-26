@@ -64,10 +64,14 @@ export type AppEvent =
     }
   // Scrolls the thread to a specific entry (e.g. an escalated Bot work request card).
   | { kind: 'reveal-entry'; sessionId: string; entryId: string }
+  // Opens and focuses a specific comment thread inside an artifact viewer.
+  | { kind: 'focus-artifact-thread'; artifactId: string; threadId: string }
   // Written from outside its composer, which reloads it, and with `focus` takes the focus.
   | { kind: 'draft-written'; draft: string; focus?: true }
   // The draft's message had arrived after all, though no answer to it came in time.
   | { kind: 'send-arrived'; draft: string }
+  // The draft's unanswered send changed state (still checking, gave up unconfirmed, or dismissed).
+  | { kind: 'send-state'; draft: string; state: 'checking' | 'unconfirmed' | null }
   | { kind: 'add-attachments' } // Mod+U: the composer's Add files or photos…
   // A captured area of the screen: the composer in use passes `take` what it does with it.
   | { kind: 'attach-capture'; file: File; take: (decide: () => CaptureAnswer) => void }

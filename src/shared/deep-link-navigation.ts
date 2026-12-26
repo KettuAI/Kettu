@@ -4,10 +4,12 @@
 // navigation, and latest-command superseding before reporting missing/unavailable targets.
 
 import type { Project, SessionSummary } from './agent-host'
+import type { ArtifactPlace } from './artifact-links'
+import type { BotRequest } from './bots'
 import type { HostConnection } from './remote/hosts'
 import {
   pickProjectNavigationSession,
-  resolveExistingSessionTarget,
+  resolveExistingSessionTargetMatch,
   resolveRegisteredProjectTarget,
 } from './deep-links'
 
@@ -19,6 +21,9 @@ export const DEEP_LINK_REMOTE_TIMEOUT_MS = 15_000
 
 export type DeepLinkFailureReason =
   | 'session_not_found'
+  | 'session_ambiguous'
+  | 'artifact_not_found'
+  | 'request_not_found'
   | 'project_not_found'
   | 'project_archived'
   | 'project_ambiguous'
@@ -41,6 +46,18 @@ export type DeepLinkNavigationCommand =
       hostId?: string
     }
   | {
+      kind: 'open-artifact'
+      artifactId: string
+      place?: ArtifactPlace | null
+      fromDeepLink?: boolean
+    }
+  | {
+      kind: 'open-request'
+      requestId: string
+      hostId?: string
+      fromDeepLink?: boolean
+    }
+  | {
       kind: 'open-task'
       taskId: string
     }
@@ -58,9 +75,22 @@ export type DeepLinkSessionLike = Pick<
 
 export type DeepLinkProjectLike = Pick<Project, 'path' | 'name' | 'folders' | 'archivedAt'>
 
+export interface DeepLinkArtifactLike {
+  id: string
+  version: number
+  deletedAt?: number | null
+}
+
+export type DeepLinkRequestLike = Pick<
+  BotRequest,
+  'id' | 'botId' | 'sessionId' | 'targetHostId' | 'projectPath' | 'status'
+>
+
 export interface DeepLinkHydrationSnapshot<
   S extends DeepLinkSessionLike = SessionSummary,
   P extends DeepLinkProjectLike = Project,
+  A extends DeepLinkArtifactLike = DeepLinkArtifactLike,
+  R extends DeepLinkRequestLike = DeepLinkRequestLike,
 > {
   sessionsById: Readonly<Record<string, S>>
   sessionsLoaded: boolean
@@ -68,6 +98,13 @@ export interface DeepLinkHydrationSnapshot<
   projects: readonly P[]
   projectsLoaded: boolean
   projectsError: string | null
+  artifactsById?: Readonly<Record<string, A>>
+  hiddenArtifactIds?: ReadonlySet<string>
+  artifactsLoaded?: boolean
+  artifactsError?: string | null
+  requestsById?: Readonly<Record<string, R>>
+  botsLoaded?: boolean
+  botsError?: string | null
   taskIds?: Readonly<Record<string, unknown>>
   tasksLoaded?: boolean
   tasksError?: string | null
@@ -85,6 +122,14 @@ export interface DeepLinkHydrationSnapshot<
   isRemoteHostListed(hostId: string): boolean
   /** Whether a paired remote host's latest open-connection list sync failed. */
   isRemoteHostListsFailed(hostId: string): boolean
+  /** Whether a paired remote host's artifact lists have been read since launch. */
+  isRemoteHostArtifactsRead?(hostId: string): boolean
+  /** Whether a paired remote host's latest artifact list read failed. */
+  isRemoteHostArtifactsFailed?(hostId: string): boolean
+  /** Whether a paired remote host's Bot list and requests have been loaded since launch. */
+  isRemoteHostBotsLoaded?(hostId: string): boolean
+  /** Whether a paired remote host's latest Bot list load failed. */
+  isRemoteHostBotsFailed?(hostId: string): boolean
   /** Whether a paired remote host's task list has settled (loaded or failed) since launch. */
   isRemoteHostTasksSettled?(hostId: string): boolean
   /** Whether a paired remote host's task list failed to load, so a task it lacks may still exist. */
@@ -96,9 +141,19 @@ export interface DeepLinkHydrationSnapshot<
 export type DeepLinkSessionHydrationResult<S> =
   { status: 'found'; summary: S } | { status: 'not_found' } | { status: 'error' }
 
-export type DeepLinkResolution<S, P> =
+export type DeepLinkArtifactHydrationResult<A> =
+  { status: 'found'; artifact: A } | { status: 'not_found' } | { status: 'error' }
+
+export type DeepLinkResolution<
+  S,
+  P,
+  A extends DeepLinkArtifactLike = DeepLinkArtifactLike,
+  R extends DeepLinkRequestLike = DeepLinkRequestLike,
+> =
   | { kind: 'open-session'; summary: S; entryId: string | null }
   | { kind: 'open-project'; project: P; session: S | null }
+  | { kind: 'open-artifact'; artifact: A; place: ArtifactPlace | null }
+  | { kind: 'open-request'; request: R; session: S | null }
   | { kind: 'open-task'; taskId: string }
   | { kind: 'failed'; reason: DeepLinkFailureReason; notify: boolean }
 
@@ -114,15 +169,29 @@ export function normalizeDeepLinkHostScope(hostId: string | undefined): DeepLink
 
 type RemoteHostWaitState = 'pending' | 'ready' | 'unavailable' | 'failed'
 
-function classifyRemoteHostState<S extends DeepLinkSessionLike, P extends DeepLinkProjectLike>(
-  snapshot: DeepLinkHydrationSnapshot<S, P>,
+function classifyRemoteHostState<
+  S extends DeepLinkSessionLike,
+  P extends DeepLinkProjectLike,
+  A extends DeepLinkArtifactLike,
+  R extends DeepLinkRequestLike,
+>(
+  snapshot: DeepLinkHydrationSnapshot<S, P, A, R>,
   hostId: string,
+  mode: 'lists' | 'bots' = 'lists',
 ): RemoteHostWaitState {
+  const isReady = (id: string) =>
+    mode === 'bots'
+      ? (snapshot.isRemoteHostBotsLoaded?.(id) ?? snapshot.isRemoteHostListed(id))
+      : snapshot.isRemoteHostListed(id)
+  const isFailed = (id: string) =>
+    mode === 'bots'
+      ? (snapshot.isRemoteHostBotsFailed?.(id) ?? snapshot.isRemoteHostListsFailed(id))
+      : snapshot.isRemoteHostListsFailed(id)
   if (snapshot.remoteHostsDisabled || snapshot.remoteHostsKeyFailed) {
-    return snapshot.isRemoteHostListed(hostId) ? 'ready' : 'unavailable'
+    return isReady(hostId) ? 'ready' : 'unavailable'
   }
   if (snapshot.remoteHosts === null) {
-    return snapshot.isRemoteHostListed(hostId) ? 'ready' : 'pending'
+    return isReady(hostId) ? 'ready' : 'pending'
   }
   const host = snapshot.remoteHosts.find((entry) => entry.id === hostId)
   if (
@@ -136,14 +205,19 @@ function classifyRemoteHostState<S extends DeepLinkSessionLike, P extends DeepLi
   if (host.connection.state === 'connecting') {
     return 'pending'
   }
-  if (snapshot.isRemoteHostListed(hostId)) return 'ready'
-  if (snapshot.isRemoteHostListsFailed(hostId)) return 'failed'
+  if (isReady(hostId)) return 'ready'
+  if (isFailed(hostId)) return 'failed'
   return 'pending'
 }
 
-function hasAnyPendingRemoteHosts<S extends DeepLinkSessionLike, P extends DeepLinkProjectLike>(
-  snapshot: DeepLinkHydrationSnapshot<S, P>,
-  mode: 'lists' | 'tasks',
+function hasAnyPendingRemoteHosts<
+  S extends DeepLinkSessionLike,
+  P extends DeepLinkProjectLike,
+  A extends DeepLinkArtifactLike,
+  R extends DeepLinkRequestLike,
+>(
+  snapshot: DeepLinkHydrationSnapshot<S, P, A, R>,
+  mode: 'lists' | 'tasks' | 'artifacts' | 'bots',
 ): boolean {
   if (snapshot.remoteHostsDisabled || snapshot.remoteHostsKeyFailed) return false
   if (snapshot.remoteHosts === null) return true
@@ -155,6 +229,20 @@ function hasAnyPendingRemoteHosts<S extends DeepLinkSessionLike, P extends DeepL
         if (snapshot.isRemoteHostTasksSettled && !snapshot.isRemoteHostTasksSettled(host.id)) {
           return true
         }
+      } else if (mode === 'artifacts') {
+        if (
+          snapshot.isRemoteHostArtifactsRead &&
+          !snapshot.isRemoteHostArtifactsRead(host.id) &&
+          !snapshot.isRemoteHostArtifactsFailed?.(host.id)
+        ) {
+          return true
+        }
+      } else if (mode === 'bots') {
+        const loaded =
+          snapshot.isRemoteHostBotsLoaded?.(host.id) ?? snapshot.isRemoteHostListed(host.id)
+        const failed =
+          snapshot.isRemoteHostBotsFailed?.(host.id) ?? snapshot.isRemoteHostListsFailed(host.id)
+        if (!loaded && !failed) return true
       } else if (
         !snapshot.isRemoteHostListed(host.id) &&
         !snapshot.isRemoteHostListsFailed(host.id)
@@ -166,12 +254,27 @@ function hasAnyPendingRemoteHosts<S extends DeepLinkSessionLike, P extends DeepL
   return false
 }
 
-function anyRemoteTasksFailed<S extends DeepLinkSessionLike, P extends DeepLinkProjectLike>(
-  snapshot: DeepLinkHydrationSnapshot<S, P>,
-): boolean {
+function anyRemoteTasksFailed<
+  S extends DeepLinkSessionLike,
+  P extends DeepLinkProjectLike,
+  A extends DeepLinkArtifactLike,
+  R extends DeepLinkRequestLike,
+>(snapshot: DeepLinkHydrationSnapshot<S, P, A, R>): boolean {
   if (snapshot.remoteHostsDisabled) return false
   return (snapshot.remoteHosts ?? []).some(
     (host) => !host.removed && snapshot.isRemoteHostTasksFailed?.(host.id) === true,
+  )
+}
+
+function anyRemoteArtifactsFailed<
+  S extends DeepLinkSessionLike,
+  P extends DeepLinkProjectLike,
+  A extends DeepLinkArtifactLike,
+  R extends DeepLinkRequestLike,
+>(snapshot: DeepLinkHydrationSnapshot<S, P, A, R>): boolean {
+  if (snapshot.remoteHostsDisabled) return false
+  return (snapshot.remoteHosts ?? []).some(
+    (host) => !host.removed && snapshot.isRemoteHostArtifactsFailed?.(host.id) === true,
   )
 }
 
@@ -190,19 +293,24 @@ function hostKeyOf(hostId: string | null): string {
 export interface DeepLinkNavigationCoordinatorOptions<
   S extends DeepLinkSessionLike = SessionSummary,
   P extends DeepLinkProjectLike = Project,
+  A extends DeepLinkArtifactLike = DeepLinkArtifactLike,
+  R extends DeepLinkRequestLike = DeepLinkRequestLike,
 > {
-  getSnapshot(): DeepLinkHydrationSnapshot<S, P>
+  getSnapshot(): DeepLinkHydrationSnapshot<S, P, A, R>
   projectPathHelpers: {
     hostOfPath: (qualifiedPath: string) => string | null
     rawPath: (qualifiedPath: string) => string
   }
   sessionHostOf: (session: S) => string | null
   knownSessionHost?: (sessionId: string) => string | null
+  requestHostsOf?: (request: R) => readonly (string | null)[]
   hydrateSession?: (
     sessionId: string,
     hostId: string | null,
   ) => Promise<DeepLinkSessionHydrationResult<S>>
-  onResolve(resolution: DeepLinkResolution<S, P>): void
+  /** One-shot read-only refresh when an artifact link is missing from the cached lists. */
+  hydrateArtifact?: (artifactId: string) => Promise<DeepLinkArtifactHydrationResult<A>>
+  onResolve(resolution: DeepLinkResolution<S, P, A, R>): void
   onPendingChange?(pending: boolean): void
   localTimeoutMs?: number
   remoteTimeoutMs?: number
@@ -221,12 +329,14 @@ export interface DeepLinkNavigationCoordinator {
   dispose(): void
 }
 
-interface PendingNavigation<S> {
+interface PendingNavigation<S, A extends DeepLinkArtifactLike> {
   token: number
   command: DeepLinkNavigationCommand
   timer: ReturnType<typeof setTimeout> | null
   hydratingHosts: Set<string>
   hydratedResults: Map<string, DeepLinkSessionHydrationResult<S>>
+  hydratingArtifact: boolean
+  hydratedArtifactResult: DeepLinkArtifactHydrationResult<A> | null
 }
 
 /**
@@ -239,11 +349,13 @@ interface PendingNavigation<S> {
 export function createDeepLinkNavigationCoordinator<
   S extends DeepLinkSessionLike = SessionSummary,
   P extends DeepLinkProjectLike = Project,
->(options: DeepLinkNavigationCoordinatorOptions<S, P>): DeepLinkNavigationCoordinator {
+  A extends DeepLinkArtifactLike = DeepLinkArtifactLike,
+  R extends DeepLinkRequestLike = DeepLinkRequestLike,
+>(options: DeepLinkNavigationCoordinatorOptions<S, P, A, R>): DeepLinkNavigationCoordinator {
   const localTimeoutMs = options.localTimeoutMs ?? DEEP_LINK_LOCAL_TIMEOUT_MS
   const remoteTimeoutMs = options.remoteTimeoutMs ?? DEEP_LINK_REMOTE_TIMEOUT_MS
   let nextToken = 0
-  let active: PendingNavigation<S> | null = null
+  let active: PendingNavigation<S, A> | null = null
   let pendingReported = false
 
   const setPendingState = (next: boolean): void => {
@@ -262,7 +374,7 @@ export function createDeepLinkNavigationCoordinator<
     setPendingState(false)
   }
 
-  const finish = (resolution: DeepLinkResolution<S, P>): void => {
+  const finish = (resolution: DeepLinkResolution<S, P, A, R>): void => {
     clearActive()
     options.onResolve(resolution)
   }
@@ -279,7 +391,7 @@ export function createDeepLinkNavigationCoordinator<
   }
 
   const startSessionHydration = (
-    pending: PendingNavigation<S>,
+    pending: PendingNavigation<S, A>,
     sessionId: string,
     hostId: string | null,
   ): void => {
@@ -317,14 +429,46 @@ export function createDeepLinkNavigationCoordinator<
       })
   }
 
+  const startArtifactHydration = (pending: PendingNavigation<S, A>, artifactId: string): void => {
+    const hydrate = options.hydrateArtifact
+    if (!hydrate || pending.hydratingArtifact || pending.hydratedArtifactResult !== null) return
+    pending.hydratingArtifact = true
+    const { token } = pending
+    let request: Promise<DeepLinkArtifactHydrationResult<A>>
+    try {
+      request = hydrate(artifactId)
+    } catch {
+      request = Promise.resolve({ status: 'error' })
+    }
+    void request
+      .then(
+        (result) => result,
+        (): DeepLinkArtifactHydrationResult<A> => ({ status: 'error' }),
+      )
+      .then((result) => {
+        if (!active || active.token !== token) return
+        active.hydratingArtifact = false
+        active.hydratedArtifactResult = result
+        if (result.status === 'found' && active.command.kind === 'open-artifact') {
+          finish({
+            kind: 'open-artifact',
+            artifact: result.artifact,
+            place: active.command.place ?? null,
+          })
+          return
+        }
+        evaluateActive(false)
+      })
+  }
+
   const evaluateSession = (
-    pending: PendingNavigation<S>,
+    pending: PendingNavigation<S, A>,
     command: Extract<DeepLinkNavigationCommand, { kind: 'open-session' }>,
-    snapshot: DeepLinkHydrationSnapshot<S, P>,
+    snapshot: DeepLinkHydrationSnapshot<S, P, A, R>,
     timedOut: boolean,
-  ): DeepLinkResolution<S, P> | 'wait' => {
+  ): DeepLinkResolution<S, P, A, R> | 'wait' => {
     const hostId = targetHostId(command.hostId)
-    const found = resolveExistingSessionTarget(
+    const match = resolveExistingSessionTargetMatch(
       snapshot.sessionsById,
       {
         sessionId: command.sessionId,
@@ -332,11 +476,14 @@ export function createDeepLinkNavigationCoordinator<
       },
       options.sessionHostOf,
     )
-    if (found) {
-      return { kind: 'open-session', summary: found, entryId: command.entryId ?? null }
+    if (match.status === 'found') {
+      return { kind: 'open-session', summary: match.session, entryId: command.entryId ?? null }
+    }
+    const notify = Boolean(command.fromDeepLink)
+    if (match.status === 'ambiguous') {
+      return { kind: 'failed', reason: 'session_ambiguous', notify }
     }
 
-    const notify = Boolean(command.fromDeepLink)
     if (timedOut) {
       return { kind: 'failed', reason: 'timed_out', notify }
     }
@@ -415,13 +562,13 @@ export function createDeepLinkNavigationCoordinator<
 
   const evaluateProject = (
     command: Extract<DeepLinkNavigationCommand, { kind: 'open-project-target' }>,
-    snapshot: DeepLinkHydrationSnapshot<S, P>,
+    snapshot: DeepLinkHydrationSnapshot<S, P, A, R>,
     timedOut: boolean,
-  ): DeepLinkResolution<S, P> | 'wait' => {
+  ): DeepLinkResolution<S, P, A, R> | 'wait' => {
     const resolveNow = () =>
       resolveRegisteredProjectTarget(snapshot.projects, command, options.projectPathHelpers)
 
-    const openResolved = (project: P): DeepLinkResolution<S, P> => ({
+    const openResolved = (project: P): DeepLinkResolution<S, P, A, R> => ({
       kind: 'open-project',
       project,
       session: pickProjectNavigationSession(
@@ -482,11 +629,112 @@ export function createDeepLinkNavigationCoordinator<
     }
   }
 
+  const evaluateArtifact = (
+    pending: PendingNavigation<S, A>,
+    command: Extract<DeepLinkNavigationCommand, { kind: 'open-artifact' }>,
+    snapshot: DeepLinkHydrationSnapshot<S, P, A, R>,
+    timedOut: boolean,
+  ): DeepLinkResolution<S, P, A, R> | 'wait' => {
+    const notify = Boolean(command.fromDeepLink)
+    if (snapshot.hiddenArtifactIds?.has(command.artifactId)) {
+      return { kind: 'failed', reason: 'artifact_not_found', notify }
+    }
+    const found =
+      snapshot.artifactsById && Object.hasOwn(snapshot.artifactsById, command.artifactId)
+        ? snapshot.artifactsById[command.artifactId]!
+        : null
+    if (found) {
+      return { kind: 'open-artifact', artifact: found, place: command.place ?? null }
+    }
+    if (timedOut) {
+      return { kind: 'failed', reason: 'timed_out', notify }
+    }
+    const localReady = snapshot.artifactsLoaded ?? true
+    const localFailed =
+      !localReady && ((snapshot.artifactsError ?? null) !== null || snapshot.localHostFailed)
+    if (!localReady && !localFailed) return 'wait'
+    if (hasAnyPendingRemoteHosts(snapshot, 'artifacts')) return 'wait'
+
+    if (options.hydrateArtifact && !localFailed) {
+      if (pending.hydratingArtifact) return 'wait'
+      if (pending.hydratedArtifactResult === null) {
+        startArtifactHydration(pending, command.artifactId)
+        return 'wait'
+      }
+      if (pending.hydratedArtifactResult.status === 'error') {
+        return { kind: 'failed', reason: 'load_failed', notify }
+      }
+    }
+
+    if (localFailed || anyRemoteArtifactsFailed(snapshot)) {
+      return { kind: 'failed', reason: 'load_failed', notify }
+    }
+    return { kind: 'failed', reason: 'artifact_not_found', notify }
+  }
+
+  const evaluateRequest = (
+    command: Extract<DeepLinkNavigationCommand, { kind: 'open-request' }>,
+    snapshot: DeepLinkHydrationSnapshot<S, P, A, R>,
+    timedOut: boolean,
+  ): DeepLinkResolution<S, P, A, R> | 'wait' => {
+    const notify = Boolean(command.fromDeepLink)
+    const hostId = targetHostId(command.hostId)
+    const scope = normalizeDeepLinkHostScope(hostId)
+    const request =
+      snapshot.requestsById && Object.hasOwn(snapshot.requestsById, command.requestId)
+        ? snapshot.requestsById[command.requestId]!
+        : null
+    const matchesScope = (req: R): boolean => {
+      if (scope.kind === 'any') return true
+      const hosts = options.requestHostsOf ? options.requestHostsOf(req) : [req.targetHostId]
+      return scope.kind === 'local' ? hosts.includes(null) : hosts.includes(scope.hostId)
+    }
+    if (request && matchesScope(request)) {
+      const session =
+        request.sessionId && Object.hasOwn(snapshot.sessionsById, request.sessionId)
+          ? snapshot.sessionsById[request.sessionId]!
+          : null
+      return { kind: 'open-request', request, session }
+    }
+    if (timedOut) {
+      return { kind: 'failed', reason: 'timed_out', notify }
+    }
+
+    if (scope.kind === 'local') {
+      const localReady = snapshot.botsLoaded ?? true
+      const localFailed =
+        !localReady && ((snapshot.botsError ?? null) !== null || snapshot.localHostFailed)
+      if (!localReady && !localFailed) return 'wait'
+      if (localFailed) return { kind: 'failed', reason: 'load_failed', notify }
+      return { kind: 'failed', reason: 'request_not_found', notify }
+    }
+
+    if (scope.kind === 'remote') {
+      const hostState = classifyRemoteHostState(snapshot, scope.hostId, 'bots')
+      if (hostState === 'pending') return 'wait'
+      if (hostState === 'unavailable') {
+        return { kind: 'failed', reason: 'host_unavailable', notify }
+      }
+      if (hostState === 'failed') {
+        return { kind: 'failed', reason: 'load_failed', notify }
+      }
+      return { kind: 'failed', reason: 'request_not_found', notify }
+    }
+
+    const localReady = snapshot.botsLoaded ?? true
+    const localFailed =
+      !localReady && ((snapshot.botsError ?? null) !== null || snapshot.localHostFailed)
+    if (!localReady && !localFailed) return 'wait'
+    if (hasAnyPendingRemoteHosts(snapshot, 'bots')) return 'wait'
+    if (localFailed) return { kind: 'failed', reason: 'load_failed', notify }
+    return { kind: 'failed', reason: 'request_not_found', notify }
+  }
+
   const evaluateTask = (
     command: Extract<DeepLinkNavigationCommand, { kind: 'open-task' }>,
-    snapshot: DeepLinkHydrationSnapshot<S, P>,
+    snapshot: DeepLinkHydrationSnapshot<S, P, A, R>,
     timedOut: boolean,
-  ): DeepLinkResolution<S, P> | 'wait' => {
+  ): DeepLinkResolution<S, P, A, R> | 'wait' => {
     if (snapshot.taskIds && command.taskId in snapshot.taskIds) {
       return { kind: 'open-task', taskId: command.taskId }
     }
@@ -508,7 +756,7 @@ export function createDeepLinkNavigationCoordinator<
 
   const timeoutFor = (
     command: DeepLinkNavigationCommand,
-    snapshot: DeepLinkHydrationSnapshot<S, P>,
+    snapshot: DeepLinkHydrationSnapshot<S, P, A, R>,
   ): number => {
     if (command.kind === 'open-project-target') {
       const isLocal =
@@ -521,6 +769,15 @@ export function createDeepLinkNavigationCoordinator<
       if (scope.kind === 'remote') return remoteTimeoutMs
       return hasAnyPendingRemoteHosts(snapshot, 'lists') ? remoteTimeoutMs : localTimeoutMs
     }
+    if (command.kind === 'open-request') {
+      const scope = normalizeDeepLinkHostScope(command.hostId)
+      if (scope.kind === 'local') return localTimeoutMs
+      if (scope.kind === 'remote') return remoteTimeoutMs
+      return hasAnyPendingRemoteHosts(snapshot, 'bots') ? remoteTimeoutMs : localTimeoutMs
+    }
+    if (command.kind === 'open-artifact') {
+      return hasAnyPendingRemoteHosts(snapshot, 'artifacts') ? remoteTimeoutMs : localTimeoutMs
+    }
     return hasAnyPendingRemoteHosts(snapshot, 'tasks') ? remoteTimeoutMs : localTimeoutMs
   }
 
@@ -528,13 +785,19 @@ export function createDeepLinkNavigationCoordinator<
     const pending = active
     if (!pending) return
     const snapshot = options.getSnapshot()
-    let outcome: DeepLinkResolution<S, P> | 'wait'
+    let outcome: DeepLinkResolution<S, P, A, R> | 'wait'
     switch (pending.command.kind) {
       case 'open-session':
         outcome = evaluateSession(pending, pending.command, snapshot, timedOut)
         break
       case 'open-project-target':
         outcome = evaluateProject(pending.command, snapshot, timedOut)
+        break
+      case 'open-artifact':
+        outcome = evaluateArtifact(pending, pending.command, snapshot, timedOut)
+        break
+      case 'open-request':
+        outcome = evaluateRequest(pending.command, snapshot, timedOut)
         break
       case 'open-task':
         outcome = evaluateTask(pending.command, snapshot, timedOut)
@@ -567,6 +830,8 @@ export function createDeepLinkNavigationCoordinator<
         timer: null,
         hydratingHosts: new Set(),
         hydratedResults: new Map(),
+        hydratingArtifact: false,
+        hydratedArtifactResult: null,
       }
       evaluateActive(false)
     },

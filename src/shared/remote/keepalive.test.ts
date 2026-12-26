@@ -152,4 +152,103 @@ describe('two-tier waiting-request keepalive', () => {
     expect(pings).toBe(1)
     keepalive.stop()
   })
+
+  it('probes immediately via pingNow() once the previous ping was answered by heard()', () => {
+    let pings = 0
+    let silents = 0
+    const keepalive = new Keepalive({
+      quietMs: 10_000,
+      answerMs: 5_000,
+      ping: () => pings++,
+      silent: () => silents++,
+    })
+
+    // First idle ping goes at 10s and is answered 50ms later.
+    vi.advanceTimersByTime(10_000)
+    expect(pings).toBe(1)
+    expect(keepalive.pingPending).toBe(true)
+
+    vi.advanceTimersByTime(50)
+    keepalive.heard()
+    expect(keepalive.pingPending).toBe(false)
+
+    // Network switch / wake happens 50ms later (well inside the old 5s answer window).
+    vi.advanceTimersByTime(50)
+    keepalive.pingNow()
+    expect(pings).toBe(2)
+    expect(keepalive.pingPending).toBe(true)
+
+    // Repeated pingNow() calls while that probe is unanswered must not spam pings.
+    keepalive.pingNow()
+    vi.advanceTimersByTime(1_000)
+    keepalive.pingNow()
+    expect(pings).toBe(2)
+
+    // Silence is detected answerMs after the new probe, not delayed to the next idle cycle.
+    vi.advanceTimersByTime(3_999)
+    expect(silents).toBe(0)
+    vi.advanceTimersByTime(1)
+    expect(silents).toBe(1)
+    keepalive.stop()
+  })
+
+  it('tracks pingPending and prevents spam even when heard() and pingNow() occur in the same ms', () => {
+    let pings = 0
+    let silents = 0
+    const keepalive = new Keepalive({
+      quietMs: 10_000,
+      answerMs: 5_000,
+      ping: () => pings++,
+      silent: () => silents++,
+    })
+
+    vi.advanceTimersByTime(10_000)
+    expect(pings).toBe(1)
+    keepalive.heard()
+    expect(keepalive.pingPending).toBe(false)
+
+    // Same millisecond as heard(): first pingNow sends, second does not, and silence still fires.
+    keepalive.pingNow()
+    expect(pings).toBe(2)
+    expect(keepalive.pingPending).toBe(true)
+    keepalive.pingNow()
+    expect(pings).toBe(2)
+
+    vi.advanceTimersByTime(5_000)
+    expect(silents).toBe(1)
+    keepalive.stop()
+  })
+
+  it('switches to waitingQuietMs promptly when setWaiting(true) follows an answered ping', () => {
+    let pings = 0
+    let silents = 0
+    const keepalive = new Keepalive({
+      ...DEVICE_KEEPALIVE,
+      ping: () => pings++,
+      silent: () => silents++,
+    })
+
+    // Idle ping at 10s, answered immediately at 10.05s.
+    vi.advanceTimersByTime(10_000)
+    expect(pings).toBe(1)
+    vi.advanceTimersByTime(50)
+    keepalive.heard()
+    expect(keepalive.pingPending).toBe(false)
+
+    // A request starts at 10.1s: waiting ping must fire after waitingQuietMs (2s), not wait
+    // until the stale 15s idle answer check runs.
+    vi.advanceTimersByTime(50)
+    keepalive.setWaiting(true)
+    vi.advanceTimersByTime(1_999)
+    expect(pings).toBe(1)
+    vi.advanceTimersByTime(1)
+    expect(pings).toBe(2)
+
+    // Silence follows waitingAnswerMs (3s) later.
+    vi.advanceTimersByTime(2_999)
+    expect(silents).toBe(0)
+    vi.advanceTimersByTime(1)
+    expect(silents).toBe(1)
+    keepalive.stop()
+  })
 })

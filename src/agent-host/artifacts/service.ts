@@ -3,33 +3,18 @@
 // HTTP with JSON responses, stateful sessions for push notifications, and a stateless fallback for
 // direct requests without a session id.
 
-import {
-  DEVICE_AUTO_MODE_TOOLS,
-  DEVICE_READ_TOOLS,
-  DEVICE_TOOLS,
-  DeviceTools,
-  isDeviceToolName,
-  type DeviceToolDeps,
-} from '../devices/tools'
+import { DeviceTools, isDeviceToolName, type DeviceToolDeps } from '../devices/tools'
 import {
   callGuide,
   GUIDE_TOOL,
   guidePrompt,
   guideTool,
   guideTopics,
-  isGuideGroupEnabled,
   serviceInstructions,
   type GuideFlags,
   type GuideTopic,
 } from '../guide/guide'
-import {
-  isTerminalToolName,
-  TERMINAL_AUTO_MODE_TOOLS,
-  TERMINAL_READ_TOOLS,
-  TERMINAL_TOOLS,
-  TerminalTools,
-  type TerminalToolDeps,
-} from '../terminals/tools'
+import { isTerminalToolName, TerminalTools, type TerminalToolDeps } from '../terminals/tools'
 import { addLogSecret } from '@shared/log/process-log'
 import { CLI_AGENTS_PATH, type CliAgentsSettings } from '@shared/cli-agents'
 import {
@@ -70,15 +55,7 @@ import {
   type KettuBuiltinGroup,
 } from '@shared/kettu-builtin'
 import type { MarketServer } from '@shared/marketplace'
-import {
-  isMarketToolName,
-  MARKET_AUTO_ALLOW,
-  MARKET_DELETE,
-  MARKET_PUBLISH,
-  MARKET_TOOLS,
-  MARKET_UNLIST,
-  type MarketTools,
-} from '../marketplace/publish-tools'
+import { isMarketToolName, MARKET_TOOLS, type MarketTools } from '../marketplace/publish-tools'
 import { isGeminiSchemaClient, toGeminiCompatibleTool } from '../mcp-schema'
 import { SERVICE_NAME } from '../service-name'
 import {
@@ -99,73 +76,28 @@ import {
   withArguments,
   withTextFallback,
 } from '../tool-gateway'
+import { isSettingsToolName, SETTINGS_TOOLS, type SettingsTools } from '../settings/tools'
+import { isRoutineToolName, ROUTINE_TOOLS, type RoutineTools } from '../routines/tools'
+import { isMcpToolName, MCP_TOOLS, type McpTools } from '../marketplace/mcp-tools'
 import {
-  CHANGE_SETTINGS,
-  isSettingsToolName,
-  SETTINGS_TOOL_NAMES,
-  SETTINGS_TOOLS,
-  type SettingsTools,
-} from '../settings/tools'
-import {
-  isRoutineToolName,
-  ROUTINE_ASKING_TOOLS,
-  ROUTINE_TOOL_NAMES,
-  ROUTINE_TOOLS,
-  type RoutineTools,
-} from '../routines/tools'
-import {
-  isMcpToolName,
-  MCP_ASKING_TOOLS,
-  MCP_TOOL_NAMES,
-  MCP_TOOLS,
-  type McpTools,
-} from '../marketplace/mcp-tools'
-import {
-  EXTENSION_ASKING_TOOLS,
-  EXTENSION_TOOL_NAMES,
   EXTENSION_TOOLS,
   isExtensionToolName,
   type ExtensionTools,
 } from '../marketplace/extension-tools'
 import { REPORT_DELIVERY } from '../bots/delivery'
-import { ATTACH_REPLY_FILES } from '../bots/reply-file-tools'
 import {
-  BOT_ASKING_TOOLS,
-  BOT_AUTO_ALLOW_TOOLS,
   BOT_TOOLS,
-  LIST_BOT_CHANNEL_TARGETS,
-  OPEN_BOT_CHAT,
-  SEND_BOT_CHANNEL_MESSAGE,
   botToolsForRole,
   isBotToolAllowedForRole,
   isBotToolName,
   type BotTools,
 } from '../bots/tools'
-import { GENUI_TOOL_NAMES, GENUI_TOOLS, isGenUiToolName, type GenUiTools } from '../genui/tools'
-import {
-  DECISION_TOOL_NAMES,
-  DECISION_TOOLS,
-  isDecisionToolName,
-  type DecisionTools,
-} from '../decision/tools'
-import { INBOX_TOOL_NAMES, INBOX_TOOLS, isInboxToolName, type InboxTools } from '../inbox/tools'
-import {
-  FILE_ACCESS_TOOL,
-  FILE_ACCESS_TOOL_NAMES,
-  FILE_ACCESS_TOOLS,
-  type FileAccessTools,
-} from '../file-access/service'
+import { GENUI_TOOLS, isGenUiToolName, type GenUiTools } from '../genui/tools'
+import { DECISION_TOOLS, isDecisionToolName, type DecisionTools } from '../decision/tools'
+import { INBOX_TOOLS, isInboxToolName, type InboxTools } from '../inbox/tools'
+import { FILE_ACCESS_TOOLS, type FileAccessTools } from '../file-access/service'
 import { isFileAccessToolName } from '@shared/file-access'
-import {
-  isSshToolName,
-  SSH_EXEC,
-  SSH_FORWARD_PORT,
-  SSH_LIST_PORTS,
-  SSH_REQUEST_ACCESS,
-  SSH_STOP_FORWARD,
-  SSH_TOOL_NAMES,
-  type SshTools,
-} from '../ssh/tools'
+import { isSshToolName, type SshTools } from '../ssh/tools'
 import type { LogFn } from '../storage'
 import { CliAgentsService, type CliSessionEvent } from '../cli-agents'
 import { SessionTools } from '../session-tools'
@@ -177,61 +109,36 @@ import {
   sessionToolsForRole,
 } from '../session-tools/schema'
 import type { SessionToolsDeps, ToolSessionOrigin } from '../session-tools/types'
-import {
-  BrowserTools,
-  BROWSER_ASKING_TOOLS,
-  BROWSER_AUTO_MODE_TOOLS,
-  BROWSER_READ_TOOLS,
-  BROWSER_TOOLS,
-  isBrowserToolName,
-  type BrowserAccessDeps,
-} from './browser-tools'
-import {
-  isPlanToolName,
-  PlanTools,
-  PLAN_PROMPT,
-  PLAN_TOOL,
-  PLAN_TOOLS,
-  type PlanToolsDeps,
-} from '../plan-tool'
+import { BrowserTools, isBrowserToolName, type BrowserAccessDeps } from './browser-tools'
+import { isPlanToolName, PlanTools, PLAN_PROMPT, PLAN_TOOL, type PlanToolsDeps } from '../plan-tool'
 import {
   isSuggestToolName,
   SUGGEST_MARKER_PROMPT,
   SUGGEST_PROMPT,
-  SUGGEST_TOOL,
   SUGGEST_TOOLS,
   SuggestTools,
   type SuggestToolsDeps,
 } from '../next-message'
 import { DEFAULT_REPORT_TIMEOUT_MS } from '../workflow/engine'
 import {
-  GET_TASK_TOOL,
   isWorkflowToolName,
-  LIST_TASKS_TOOL,
   REPORT_TOOL as WORKFLOW_REPORT_TOOL,
-  REVOKE_WORKFLOW_SUGGESTION_TOOL,
   STEP_TOOL_NAMES,
-  WORKFLOW_TOOL_NAMES,
   WORKFLOW_TOOLS,
   WorkflowTools,
   type WorkflowToolsDeps,
 } from '../workflow/tools'
 import { pathKey } from '../paths'
 import type { Platform } from '@shared/platform'
-import {
-  isReportToolName,
-  REPORT_TOOL,
-  REPORT_TOOLS,
-  ReportTools,
-  type ReportToolsDeps,
-} from '../report-tool'
-import { COMPUTER_AUTO_MODE_TOOLS, COMPUTER_READ_TOOLS, COMPUTER_TOOLS } from '../computer/tools'
+import { replyCardsPrompt, type ReplyCardMode, type ReplyCardOffer } from '@shared/reply-cards'
+import { CARD_TOOLS, isCardToolName, type CardTools } from '../reply-cards/tools'
+import { isReportToolName, REPORT_TOOL, ReportTools, type ReportToolsDeps } from '../report-tool'
+import { COMPUTER_TOOLS } from '../computer/tools'
 import {
   ENTRY_MEMORY_TOOLS,
   FORGET_MEMORY_TOOL,
   isMemoryToolName,
   LIST_MEMORIES_TOOL,
-  MEMORY_TOOL_NAMES,
   MEMORY_TOOLS,
   memoryToolsFor,
   MemoryTools,
@@ -243,25 +150,29 @@ import {
 import type { MemoryToolAccess } from '../memory/index-text'
 import {
   isSkillToolName,
-  SKILL_TOOL_NAMES,
   SKILL_TOOLS,
   SkillTools,
   type SkillToolsDeps,
 } from '../marketplace/skill-tools'
 import { isPluginToolName } from '@shared/plugins'
 import type { PluginTools } from '../plugin-runtime/tools'
+import { refusedAside } from './aside'
+import { ExternalHttpListener } from './external-http'
 import { artifactWrite, type ArtifactWrite } from './entries'
-import type { ArtifactData } from './runtime/data'
-import { DATA_READ_TOOLS, DATA_TOOLS, DataTools, isDataToolName } from './runtime/data-tools'
+import { SessionBridgePool } from './session-bridge'
 import {
-  ARTIFACT_AUTO_MODE_TOOLS,
-  ARTIFACT_READ_TOOLS,
-  ArtifactTools,
-  isToolName,
-  TOOLS,
-  type ArtifactToolsDeps,
-  type Caller,
-} from './tools'
+  ASKING_TOOLS,
+  EXTERNAL_EXCLUDED_TOOLS,
+  externalInstructions,
+  INFRA_TOOLS,
+  SERVICE_TOOLS,
+  serviceEntry,
+  TIERED_TOOLS,
+  TOPIC_GROUPS,
+} from './service-catalog'
+import type { ArtifactData } from './runtime/data'
+import { DataTools, isDataToolName } from './runtime/data-tools'
+import { ArtifactTools, isToolName, type ArtifactToolsDeps, type Caller } from './tools'
 import { TOOL_GROUPS } from './tool-groups'
 
 export { SERVICE_NAME }
@@ -278,161 +189,8 @@ const SUMMARY_CHARS = 200
 /** Where OpenCode names the calling session on each `tools/call`, a subagent's own included. */
 const SESSION_META = 'ai.opencode/sessionID'
 
-/** The tools `tools/list` always answers: the artifact tools, the session tools and the browser's. */
-const SERVICE_TOOLS: Tool[] = [
-  ...TOOLS,
-  ...DATA_TOOLS,
-  ...SESSION_TOOLS,
-  ...PLAN_TOOLS,
-  ...REPORT_TOOLS,
-  ...BROWSER_TOOLS,
-  ...DEVICE_TOOLS,
-  ...TERMINAL_TOOLS,
-]
-
-/** 协议基础设施工具：随上层功能开关或剩余主题自动显隐，不接受用户手动禁用以免破坏基础能力。 */
-const INFRA_TOOLS: ReadonlySet<string> = new Set([
-  GUIDE_TOOL,
-  ...SKILL_TOOL_NAMES,
-  SUGGEST_TOOL,
-  FILE_ACCESS_TOOL,
-])
-
-/**
- * The tools a tiered list holds behind the gateway: those of Bots, Routines, the Marketplace, MCP
- * servers and settings, which act only when the user asks. Each already runs without the agent's
- * own ask, since each that changes something waits for Kettu's card, so the gateway does too.
- */
-const TIERED_TOOLS: ReadonlySet<string> = new Set([
-  ...MARKET_AUTO_ALLOW,
-  ...EXTENSION_TOOL_NAMES,
-  ...SETTINGS_TOOL_NAMES,
-  ...ROUTINE_TOOL_NAMES,
-  ...MCP_TOOL_NAMES,
-  // Attaching files is part of a reply to a channel, not something the user asks for by name.
-  ...BOT_AUTO_ALLOW_TOOLS.filter((name) => name !== ATTACH_REPLY_FILES),
-])
-/** The group of tools each guide topic is about, for the tools it lists to call by the gateway. */
-const TOPIC_GROUPS: Partial<Record<GuideTopic, McpToolGroup>> = {
-  artifacts: 'artifacts',
-  sessions: 'sessions',
-  workflows: 'workflows',
-  browser: 'browser',
-  devices: 'devices',
-  terminals: 'terminal',
-  computer: 'computer',
-  marketplace: 'marketplace',
-  settings: 'settings',
-  routines: 'routines',
-  mcp: 'mcp',
-  bots: 'bots',
-  genui: 'genui',
-  ssh: 'ssh',
-}
-/** The tools that wait for the user's answer in the session before they act. */
-const ASKING_TOOLS: ReadonlySet<string> = new Set([
-  MARKET_PUBLISH,
-  MARKET_UNLIST,
-  MARKET_DELETE,
-  ...EXTENSION_ASKING_TOOLS,
-  CHANGE_SETTINGS,
-  ...ROUTINE_ASKING_TOOLS,
-  ...MCP_ASKING_TOOLS,
-  ...BOT_ASKING_TOOLS,
-  ...BROWSER_ASKING_TOOLS,
-  SSH_REQUEST_ACCESS,
-  SSH_EXEC,
-  FILE_ACCESS_TOOL,
-])
-
-/**
- * 对外开放给本机外部 Agent 时必须屏蔽的工具集合：
- * 包括强绑定 Kettu 会话审批卡片的 `ASKING_TOOLS`、纯会话内 UI 工具、工作流步骤工具、
- * Bot 内部专用工具、无审批租约的 SSH 读取以及依赖用户活跃回合的桌面操控工具。
- */
-const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
-  ...ASKING_TOOLS,
-  PLAN_TOOL,
-  SUGGEST_TOOL,
-  REPORT_TOOL,
-  ...GENUI_TOOL_NAMES,
-  ...DECISION_TOOL_NAMES,
-  ...INBOX_TOOL_NAMES,
-  'open_settings',
-  'browser_ask_user',
-  'suggest_workflow',
-  REVOKE_WORKFLOW_SUGGESTION_TOOL,
-  'create_workflow',
-  LIST_TASKS_TOOL,
-  GET_TASK_TOOL,
-  ...STEP_TOOL_NAMES,
-  'answer_work_request',
-  'escalate_work_request',
-  'report_delivery',
-  'handoff_to_bot',
-  OPEN_BOT_CHAT,
-  LIST_BOT_CHANNEL_TARGETS,
-  SEND_BOT_CHANNEL_MESSAGE,
-  ATTACH_REPLY_FILES,
-  'ssh_read_file',
-  SSH_LIST_PORTS,
-  SSH_FORWARD_PORT,
-  SSH_STOP_FORWARD,
-  ...COMPUTER_TOOLS.map((tool) => tool.name),
-])
-
 /** 单个外部 HTTP MCP 端点允许同时保留的有状态会话数上限。 */
 const EXTERNAL_HTTP_SESSIONS_LIMIT = 32
-
-/** 外部 MCP 协议的简明能力与安全边界说明，写入 initialize instructions（随内置能力组开关同步裁剪）。 */
-function externalInstructions(flags: GuideFlags): string {
-  const sessionsOn = isGuideGroupEnabled('sessions', flags)
-  const artifactsOn = isGuideGroupEnabled('artifacts', flags)
-  const memoryOn = isGuideGroupEnabled('memory', flags)
-  const surfaces: string[] = []
-  if (isGuideGroupEnabled('browser', flags)) surfaces.push('browser')
-  if (isGuideGroupEnabled('devices', flags)) surfaces.push('devices')
-  if (isGuideGroupEnabled('terminal', flags)) surfaces.push('terminals')
-
-  const capabilities: string[] = []
-  if (sessionsOn) {
-    capabilities.push(
-      'orchestrate coding agents on this computer and paired hosts (list_targets, list_agents, start_session, send_message, switch_session_agent, get_session, read_session_history, list_sessions, stop_session, rename_session, archive_session, archive_completed_subsessions, unarchive_session)',
-    )
-  }
-  if (artifactsOn && memoryOn) {
-    capabilities.push('read/write artifacts and project memory')
-  } else if (artifactsOn) {
-    capabilities.push('read/write artifacts')
-  } else if (memoryOn) {
-    capabilities.push('read/write project memory')
-  }
-  if (surfaces.length > 0) {
-    capabilities.push(`drive Kettu ${surfaces.join('/')} when available`)
-  }
-
-  const notes = ['You are connected to Kettu over its local external MCP server.']
-  if (capabilities.length > 0) {
-    const joined =
-      capabilities.length === 1
-        ? capabilities[0]!
-        : `${capabilities.slice(0, -1).join(', ')}, and ${capabilities.at(-1)}`
-    notes.push(`You can ${joined}.`)
-  }
-  if (sessionsOn) {
-    notes.push(
-      'Ownership boundary: send_message, switch_session_agent, stop_session, rename_session, archive_session, archive_completed_subsessions, and unarchive_session apply only to sessions started through external MCP — never to existing user sessions.',
-      'External MCP callers do not receive push completion callbacks; poll progress with get_session or read_session_history.',
-    )
-  }
-  if (guideTopics(flags).length > 0) {
-    notes.push('Call read_kettu_guide with a topic name before using specialized tools.')
-  }
-  if (!flags.memory && !flags.disabledGroups?.includes('memory')) {
-    notes.push('Memory is currently turned off in Kettu settings.')
-  }
-  return notes.join(' ')
-}
 
 /** Serves the computer use tools, on a host that carries the driver. */
 export interface ComputerCalls {
@@ -526,6 +284,10 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   bots?: BotTools
   /** In-session Generative Interactive UI (`render_ui`) tool group. */
   genui?: GenUiTools
+  /** The tool a card for replies is made with (`save_card`). */
+  cards?: CardTools
+  /** Whether agents draw cards in their replies; without it they are told of none. */
+  replyCards?: () => { mode: ReplyCardMode; offers: readonly ReplyCardOffer[] }
   /** Visual decision (`request_decision`) tool group. */
   decision?: DecisionTools
   /** Non-blocking Agent inbox (`post_inbox`) tool group. */
@@ -557,6 +319,10 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
     resolveContext(rawDir: string | null): { project: string; folder: string }
     /** 外部连接关闭时回收该连接创建的浏览器标签、设备租约与终端。 */
     onDisconnect?(connId: string): void | Promise<void>
+    /** Called when a background `EADDRINUSE` retry binds the external HTTP port. */
+    onHttpListening?(): void
+    /** Backoff delays (ms) for retrying transient `EADDRINUSE` binds; defaults to `PORT_IN_USE_RETRY_DELAYS_MS`. */
+    retryDelaysMs?: readonly number[]
   }
   /** 主机全局的内置 MCP 裁剪配置（按能力组与按单工具关闭）。 */
   builtinFilter?(): BuiltinMcpFilter | undefined
@@ -690,75 +456,6 @@ function newToken(): string {
   return token
 }
 
-function entry(
-  url: string,
-  token: string,
-  prompt: string,
-  plan = true,
-  suggestMode: 'none' | 'tool' | 'marker' = 'none',
-  tiered = false,
-  toolsRevision = 0,
-  isDisabled?: (name: string) => boolean,
-): McpServer[] {
-  const keep = (name: string): boolean => !isDisabled?.(name)
-  return [
-    {
-      type: 'http',
-      name: SERVICE_NAME,
-      url,
-      headers: [
-        { name: 'Authorization', value: `Bearer ${token}` },
-        // 目录授权工具集合变化时附带修订请求头，促使按目录缓存 MCP 配置的客户端重新拉取 tools/list，同时保持原 token 不断流。
-        ...(toolsRevision > 0
-          ? [{ name: 'X-Kettu-Tools-Revision', value: String(toolsRevision) }]
-          : []),
-      ],
-      // Kettu 内置安全只读及自带内部确认卡的工具：在所有模式下自动放行，不重复弹出 Agent 权限卡。
-      autoAllow: [
-        ...(plan ? [PLAN_TOOL] : []),
-        ...(suggestMode === 'marker' ? [] : [SUGGEST_TOOL]),
-        ...ARTIFACT_READ_TOOLS,
-        ...DATA_READ_TOOLS,
-        ...TERMINAL_READ_TOOLS,
-        ...BROWSER_READ_TOOLS,
-        ...BROWSER_ASKING_TOOLS,
-        ...DEVICE_READ_TOOLS,
-        ...COMPUTER_READ_TOOLS,
-        REPORT_TOOL,
-        GUIDE_TOOL,
-        FIND_TOOL,
-        ...SKILL_TOOL_NAMES,
-        ...MEMORY_TOOL_NAMES,
-        ...SESSION_TOOLS.map((tool) => tool.name),
-        ...WORKFLOW_TOOL_NAMES,
-        ...MARKET_AUTO_ALLOW,
-        ...EXTENSION_TOOL_NAMES,
-        ...SETTINGS_TOOL_NAMES,
-        ...ROUTINE_TOOL_NAMES,
-        ...MCP_TOOL_NAMES,
-        ...BOT_AUTO_ALLOW_TOOLS,
-        ...GENUI_TOOL_NAMES,
-        ...DECISION_TOOL_NAMES,
-        ...INBOX_TOOL_NAMES,
-        ...FILE_ACCESS_TOOL_NAMES,
-        ...SSH_TOOL_NAMES,
-        // A tiered list's gateway runs only TIERED_TOOLS, every one of which is listed above.
-        ...(tiered ? [GATEWAY_TOOL] : []),
-      ].filter(keep),
-      // 仅在 Auto 权限模式下自动放行的可回滚内置工具（不可逆删除、高危终端命令、桌面点击/键入与插件工具仍需确认）。
-      autoModeAllow: [
-        ...ARTIFACT_AUTO_MODE_TOOLS,
-        ...BROWSER_AUTO_MODE_TOOLS,
-        ...DEVICE_AUTO_MODE_TOOLS,
-        ...TERMINAL_AUTO_MODE_TOOLS,
-        ...COMPUTER_AUTO_MODE_TOOLS,
-      ].filter(keep),
-      prompt,
-      secret: true,
-    },
-  ]
-}
-
 function digest(token: string): string {
   return createHash('sha256').update(token).digest('hex')
 }
@@ -800,12 +497,11 @@ export class ArtifactService {
   private readonly folders = new Map<AgentProcess, Map<string, string>>()
   /** Live stateful MCP sessions by `mcp-session-id`, for server-initiated notifications. */
   private readonly mcpSessions = new Map<string, McpHttpSession>()
+  private readonly sessionBridges = new SessionBridgePool()
   /** 对外开放 Kettu MCP 配置、独立 HTTP 服务与连接状态。 */
   private externalConfig: ExternalMcpSettings = { ...DEFAULT_EXTERNAL_MCP_SETTINGS }
   private externalToken: string | null = null
-  private externalServer: http.Server | null = null
-  private externalPort: number | null = null
-  private externalHttpError: string | null = null
+  private readonly externalHttp: ExternalHttpListener
   private readonly externalHttpSessions = new Map<string, ExternalHttpSession>()
   private readonly externalBridges = new Map<string, ExternalBridgeConnection>()
   /** 外部连接 ID 对应的工作目录与项目路径，供浏览器/设备/终端工具读取。 */
@@ -837,6 +533,22 @@ export class ArtifactService {
 
   constructor(private readonly deps: ArtifactServiceDeps) {
     this.platform = deps.platform ?? (process.platform as Platform)
+    this.externalHttp = new ExternalHttpListener({
+      log: deps.log,
+      handle: (req, res) => this.handleExternalHttp(req, res),
+      refuse,
+      schedule: (fn) => {
+        const task = this.externalConfigureChain.then(fn)
+        this.externalConfigureChain = task.then(
+          () => undefined,
+          () => undefined,
+        )
+      },
+      ...(deps.external?.onHttpListening
+        ? { onRecovered: () => deps.external?.onHttpListening?.() }
+        : {}),
+      ...(deps.external?.retryDelaysMs ? { retryDelaysMs: deps.external.retryDelaysMs } : {}),
+    })
     this.tools = new ArtifactTools(deps)
     this.dataTools = deps.data ? new DataTools({ data: deps.data }) : null
     this.sessionTools = new SessionTools(deps.sessions)
@@ -945,10 +657,11 @@ export class ArtifactService {
 
   /** Kettu's own tools as a plugin may see them: what this host has now and the user left on. */
   toolsForPlugins(): Tool[] {
-    const { genui, decision, inbox } = this.deps
+    const { genui, cards, decision, inbox } = this.deps
     const tools = [
       ...this.hostTools(),
       ...(genui ? GENUI_TOOLS : []),
+      ...(cards?.on() ? CARD_TOOLS : []),
       ...(decision ? DECISION_TOOLS : []),
       ...(inbox ? INBOX_TOOLS : []),
     ]
@@ -994,6 +707,7 @@ export class ArtifactService {
 
   /** Listens on a port the system picks; without it, sessions attach with no service. */
   async start(): Promise<void> {
+    this.externalHttp.reset()
     if (this.server) return
     const server = http.createServer((req, res) => {
       this.handle(req, res).catch((error: unknown) => {
@@ -1034,8 +748,9 @@ export class ArtifactService {
     const server = this.server
     this.server = null
     this.port = null
-    await this.stopExternalServer()
+    await this.externalHttp.shutdown()
     await this.closeAllExternalConnections()
+    await this.sessionBridges.closeAll()
     const live = [...this.mcpSessions.values()]
     this.mcpSessions.clear()
     await Promise.allSettled(live.map((session) => this.closeMcpSession(session)))
@@ -1061,7 +776,10 @@ export class ArtifactService {
     settings: ExternalMcpSettings,
     token: string | null,
   ): Promise<{ port: number | null; error: string | null }> {
-    const task = this.externalConfigureChain.then(() => this.applyExternalConfig(settings, token))
+    const generation = this.externalHttp.beginGeneration()
+    const task = this.externalConfigureChain.then(() =>
+      this.applyExternalConfig(settings, token, generation),
+    )
     this.externalConfigureChain = task.then(
       () => undefined,
       () => undefined,
@@ -1072,16 +790,20 @@ export class ArtifactService {
   private async applyExternalConfig(
     settings: ExternalMcpSettings,
     token: string | null,
+    generation: number,
   ): Promise<{ port: number | null; error: string | null }> {
+    if (this.externalHttp.isStale(generation)) {
+      return { port: this.externalHttp.port, error: this.externalHttp.error }
+    }
     const prev = this.externalConfig
     const prevToken = this.externalToken
     this.externalConfig = { ...settings }
     this.externalToken = token
 
     if (!settings.enabled) {
-      await this.stopExternalServer()
+      await this.externalHttp.stop()
       await this.closeAllExternalConnections()
-      this.externalHttpError = null
+      this.externalHttp.clearError()
       return { port: null, error: null }
     }
 
@@ -1090,81 +812,41 @@ export class ArtifactService {
     }
 
     if (!settings.httpEnabled) {
-      await this.stopExternalServer()
+      await this.externalHttp.stop()
       await this.closeExternalHttpSessions()
-      this.externalHttpError = null
+      this.externalHttp.clearError()
       return { port: null, error: null }
     }
 
     const needRestart =
-      !this.externalServer || prev.port !== settings.port || !prev.enabled || !prev.httpEnabled
+      !this.externalHttp.active || prev.port !== settings.port || !prev.enabled || !prev.httpEnabled
     if (needRestart) {
-      await this.stopExternalServer()
+      await this.externalHttp.stop()
       await this.closeExternalHttpSessions()
-      await this.startExternalServer(settings.port)
+      await this.externalHttp.listen(
+        settings.port,
+        generation,
+        () => this.externalConfig.enabled && this.externalConfig.httpEnabled,
+      )
     }
-    return { port: this.externalPort, error: this.externalHttpError }
-  }
-
-  private async startExternalServer(port: number): Promise<void> {
-    const server = http.createServer((req, res) => {
-      this.handleExternalHttp(req, res).catch((error: unknown) => {
-        this.deps.log('error', `The external MCP service failed: ${(error as Error).message}`)
-        if (!res.headersSent) refuse(res, 500, 'The external MCP service failed')
-        else res.destroy()
-      })
-    })
-    try {
-      await new Promise<void>((resolve, reject) => {
-        server.once('error', reject)
-        server.listen(port, '127.0.0.1', () => {
-          server.off('error', reject)
-          resolve()
-        })
-      })
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      this.externalHttpError =
-        code === 'EADDRINUSE' && port > 0
-          ? `Port ${port} is already in use on 127.0.0.1`
-          : (error as Error).message
-      this.externalPort = null
-      this.deps.log('warn', `External MCP HTTP server cannot listen: ${this.externalHttpError}`)
-      return
-    }
-    this.externalHttpError = null
-    server.on('error', (error) => {
-      this.deps.log('error', `The external MCP service: ${error.message}`)
-    })
-    server.unref()
-    this.externalServer = server
-    this.externalPort = (server.address() as AddressInfo).port
-  }
-
-  private async stopExternalServer(): Promise<void> {
-    const server = this.externalServer
-    this.externalServer = null
-    this.externalPort = null
-    if (!server) return
-    server.closeAllConnections()
-    await new Promise<void>((resolve) => server.close(() => resolve()))
+    return { port: this.externalHttp.port, error: this.externalHttp.error }
   }
 
   /** 外部 MCP HTTP 端点当前监听端口；未启动时为 null。 */
   get externalListeningPort(): number | null {
-    return this.externalPort
+    return this.externalHttp.port
   }
 
   /** 外部 MCP HTTP 端点完整 URL；未启动时为 null。 */
   get externalHttpUrl(): string | null {
-    return this.externalPort === null
+    return this.externalHttp.port === null
       ? null
-      : `http://127.0.0.1:${this.externalPort}${SERVICE_PATH}`
+      : `http://127.0.0.1:${this.externalHttp.port}${SERVICE_PATH}`
   }
 
   /** 外部 MCP HTTP 端点最近一次启动失败原因。 */
   get externalError(): string | null {
-    return this.externalHttpError
+    return this.externalHttp.error
   }
 
   /** 当前活跃的外部连接数（含 stdio 桥接与有状态 HTTP 会话）。 */
@@ -1208,6 +890,7 @@ export class ArtifactService {
    */
   async notifyToolsChanged(): Promise<void> {
     await this.notifyMcpSessions([...this.mcpSessions.values()])
+    await this.sessionBridges.notifyAll(this.deps.log)
     const externalServers = [
       ...[...this.externalHttpSessions.values()].map((session) => session.server),
       ...[...this.externalBridges.values()].map((conn) => conn.server),
@@ -1260,6 +943,7 @@ export class ArtifactService {
       (session) => session.grantKey === grantKey,
     )
     await this.notifyMcpSessions(targets)
+    await this.sessionBridges.notifyGrant(grantKey, this.deps.log)
   }
 
   private async notifyMcpSessions(live: readonly McpHttpSession[]): Promise<void> {
@@ -1556,10 +1240,12 @@ export class ArtifactService {
       (resolvedSessionId !== null
         ? Boolean(this.skillTools?.listed(resolvedSessionId))
         : this.skillTools !== null)
+    const cards = this.deps.replyCards?.()
     const text = guidePrompt(flags, skills, listing, {
       hasTools,
       hasGatewayTools,
       hasSkillsTool,
+      replyCards: cards ? replyCardsPrompt(cards.mode, cards.offers) : '',
     })
     if (!hasTools) return text
     // set_plan 的描述不再携带规则，所以凡是列出它的会话都在这里收到完整的 plan 规则（plan 组或 set_plan 关闭时同步省略）。
@@ -1683,6 +1369,7 @@ export class ArtifactService {
     const info =
       typeof this.deps.sessions?.info === 'function' ? this.deps.sessions.info(sessionId) : null
     if (!info) return { origin: null, isDerived: false }
+    if (info.sideOf) return this.sessionRoleOf(info.sideOf)
     return {
       origin: info.origin ?? 'user',
       isDerived: info.startedBy != null,
@@ -1705,6 +1392,21 @@ export class ArtifactService {
   }
 
   /**
+   * The session whose tools a list shows: the caller's or the token's, and for a side chat the one
+   * it belongs to, so that the start of its prompt is the one that session's cache holds.
+   */
+  private listedFor(grant?: Grant, callerSessionId?: string | null): string | null {
+    const own = grant && 'sessionId' in grant ? grant.sessionId : null
+    const id = callerSessionId === undefined ? own : callerSessionId
+    return id === null ? null : (this.deps.sessions?.info?.(id)?.sideOf ?? id)
+  }
+
+  private refusedAside(sessionId: string, name: string): CallToolResult | null {
+    if (!this.deps.sessions?.looksOnly?.(sessionId)) return null
+    return refusedAside(name, this.allTools(undefined, sessionId))
+  }
+
+  /**
    * 返回当前主机与会话角色在应用用户禁用配置前的全量可用工具；
    * `includeGuide` 为 false 时跳过 `guideTool`（避免 `effectiveDisabledGroups` 计算 `guideFlags` 递归）。
    */
@@ -1713,12 +1415,7 @@ export class ArtifactService {
     callerSessionId?: string | null,
     includeGuide = true,
   ): Tool[] {
-    const sessionId =
-      callerSessionId !== undefined
-        ? callerSessionId
-        : grant && 'sessionId' in grant
-          ? grant.sessionId
-          : null
+    const sessionId = this.listedFor(grant, callerSessionId)
     const folderSessions =
       callerSessionId === undefined && grant && 'sessions' in grant ? grant.sessions : null
     const role = this.sessionRoleOf(sessionId)
@@ -1784,6 +1481,7 @@ export class ArtifactService {
       ...(this.deps.mcp ? MCP_TOOLS : []),
       ...botTools,
       ...(this.deps.genui ? GENUI_TOOLS : []),
+      ...(this.deps.cards?.on() ? CARD_TOOLS : []),
       ...(this.deps.decision ? DECISION_TOOLS : []),
       ...(this.deps.inbox ? INBOX_TOOLS : []),
       ...(this.deps.fileAccess ? FILE_ACCESS_TOOLS : []),
@@ -1798,12 +1496,7 @@ export class ArtifactService {
    * 共享目录授权（`FolderGrant`）在 `tools/list` 阶段无调用方会话 ID，则按目录内全部活跃会话汇总工作流工具。
    */
   private allTools(grant?: Grant, callerSessionId?: string | null): Tool[] {
-    const sessionId =
-      callerSessionId !== undefined
-        ? callerSessionId
-        : grant && 'sessionId' in grant
-          ? grant.sessionId
-          : null
+    const sessionId = this.listedFor(grant, callerSessionId)
     const folderSessions =
       callerSessionId === undefined && grant && 'sessions' in grant ? grant.sessions : null
     const flags = this.guideFlagsFor(sessionId)
@@ -1873,11 +1566,12 @@ export class ArtifactService {
     plan = true,
     skills = false,
     geminiSchema = false,
+    bridge?: string | null,
   ): McpServer[] {
     const url = this.url
     if (!url) return []
     const grant = this.sessionGrant(sessionId, project, true)
-    return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema)
+    return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema, bridge)
   }
 
   /** Sets what the grant lists and how, and gives the server's entry for it. */
@@ -1889,6 +1583,7 @@ export class ArtifactService {
     plan: boolean,
     skills: boolean,
     geminiSchema = false,
+    bridge?: string | null,
   ): McpServer[] {
     const mode = normalizeSuggestMode(suggests)
     grant.gateway = listing === 'core'
@@ -1909,15 +1604,16 @@ export class ArtifactService {
         ? `${url}?scope=${isStepSession ? 'step' : 'session'}&session=${encodeURIComponent(grantSessionId)}`
         : url
     const effectivePlan = plan && !this.isToolDisabledForSession(PLAN_TOOL, grantSessionId)
-    const flags = this.guideFlagsFor(grantSessionId)
+    const listedId = this.listedFor(grant)
+    const flags = this.guideFlagsFor(listedId)
     const hasGuideTopics = guideTopics(flags).length > 0
     const hasTieredHeld =
       grant.tiered &&
       this.allTools(grant).some((tool) => this.heldBack(grant, tool.name, grantSessionId))
-    return entry(
+    return serviceEntry(
       serverUrl,
       grant.token,
-      this.guidePrompt(skills, listing, mode, effectivePlan, grantSessionId ?? undefined),
+      this.guidePrompt(skills, listing, mode, effectivePlan, listedId ?? undefined),
       effectivePlan,
       mode,
       hasTieredHeld,
@@ -1931,6 +1627,9 @@ export class ArtifactService {
         (grantSessionId !== null
           ? this.isToolDisabledForSession(name, grantSessionId)
           : !STEP_TOOL_NAMES.includes(name) && this.isToolDisabledForSession(name, null)),
+      bridge && this.port !== null
+        ? { command: bridge, origin: `http://127.0.0.1:${this.port}` }
+        : null,
     )
   }
 
@@ -2020,11 +1719,12 @@ export class ArtifactService {
     plan = true,
     skills = false,
     geminiSchema = false,
+    bridge?: string | null,
   ): McpServer[] {
     const url = this.url
     if (!url) return []
     const grant = this.folderGrant(process, folder, sessionId, true)
-    return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema)
+    return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema, bridge)
   }
 
   private folderGrant(
@@ -2183,6 +1883,7 @@ export class ArtifactService {
 
   /** Closes and removes every stateful MCP session bound to `grantKey`. */
   private closeGrantSessions(grantKey: string): void {
+    void this.sessionBridges.closeGrant(grantKey)
     for (const [id, session] of [...this.mcpSessions]) {
       if (session.grantKey !== grantKey) continue
       this.mcpSessions.delete(id)
@@ -2339,6 +2040,22 @@ export class ArtifactService {
       if (!caller) return router.upgradeEmpty(socket, head, name, { agent, session, kettu })
       return router.upgrade(socket, head, caller, name, kettu)
     }
+    if (name === SERVICE_NAME && req.headers[BRIDGE_AGENT_HEADER] === undefined) {
+      const entry = this.grantEntryOf(req.headers.authorization)
+      if (!entry) return deny(401, 'Kettu does not know this token; reconnect the server')
+      if (!entry.grant.own) return deny(403, "Kettu's own server is off for this agent")
+      entry.grant.connected = true
+      void this.sessionBridges.open({
+        socket,
+        head,
+        grantKey: entry.key,
+        createServer: async () => this.mcpServer(await this.loadedSdk(), entry.grant),
+        isGrantAlive: () => this.grants.get(entry.key) === entry.grant,
+        log: this.deps.log,
+        maxPerGrant: SESSIONS_PER_GRANT,
+      })
+      return
+    }
     const router = this.deps.router
     if (!router) return deny(404, 'Not found')
     const caller = this.routerCaller(req.headers.authorization)
@@ -2413,8 +2130,9 @@ export class ArtifactService {
     }
     const host = req.headers.host
     if (
-      this.externalPort === null ||
-      (host !== `127.0.0.1:${this.externalPort}` && host !== `localhost:${this.externalPort}`)
+      this.externalHttp.port === null ||
+      (host !== `127.0.0.1:${this.externalHttp.port}` &&
+        host !== `localhost:${this.externalHttp.port}`)
     ) {
       return refuse(res, 403, 'Unknown host')
     }
@@ -2950,7 +2668,7 @@ export class ArtifactService {
   /** A server for a session or a stateless fallback request under `grant`. */
   private mcpServer(sdk: Sdk, grant: Grant): Server {
     const { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } = sdk
-    const grantSessionId = 'sessionId' in grant ? grant.sessionId : null
+    const grantSessionId = this.listedFor(grant)
     const flags = this.guideFlagsFor(grantSessionId)
     const effectivePlan = grant.plan && !this.isToolDisabledForSession(PLAN_TOOL, grantSessionId)
     const sessionScopeNote = sessionRoleRestrictionNote(this.sessionRoleOf(grantSessionId))
@@ -3036,7 +2754,12 @@ export class ArtifactService {
     if ('error' in call) {
       return { content: [{ type: 'text', text: call.error }], isError: true }
     }
-    if (call.server !== undefined) return this.callGated(grant, call)
+    if (call.server !== undefined) {
+      return (
+        this.refusedAside(caller.sessionId, `${call.server}/${call.tool}`) ??
+        this.callGated(grant, call)
+      )
+    }
     const all = this.allTools(grant, caller.sessionId)
     // 分层列表的网关仅运行其收起的工具（其余工具保留智能体自带权限弹窗），
     // 同时对活跃工作流步骤会话放行已属自动允许的 `report_step` / `pick_step_agents`，
@@ -3191,6 +2914,8 @@ export class ArtifactService {
   ): Promise<CallToolResult> {
     const { ErrorCode, McpError } = sdk
     if (name === GUIDE_TOOL) return this.guideCall(grant, caller.sessionId, input, flags)
+    const refused = this.refusedAside(caller.sessionId, name)
+    if (refused) return refused
     if (this.isToolDisabledForSession(name, caller.sessionId)) {
       return {
         content: [
@@ -3384,6 +3109,15 @@ export class ArtifactService {
     if (genui && isGenUiToolName(name)) {
       try {
         return await genui.call(caller, name, input)
+      } catch (error) {
+        this.deps.log('error', `${name} failed: ${(error as Error).message}`)
+        throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
+      }
+    }
+    const cards = this.deps.cards
+    if (cards?.on() && isCardToolName(name)) {
+      try {
+        return await cards.call(caller, name, input)
       } catch (error) {
         this.deps.log('error', `${name} failed: ${(error as Error).message}`)
         throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)

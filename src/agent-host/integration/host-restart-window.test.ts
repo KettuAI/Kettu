@@ -8,6 +8,7 @@ import type { FromHosts } from '@shared/host-sessions'
 import type { HostResetEvent } from '@shared/ipc'
 import type { FromPort, PortConnectionState } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
+import { sessionKey } from '@shared/session-keys'
 import type { PatchBatch, SessionSnapshot, ThreadState } from '@shared/thread'
 import { HostsClient } from '../../preload/hosts-client'
 import { PortClient, type ClientPort } from '../../preload/port-client'
@@ -286,18 +287,19 @@ describe.each<[Via, string, boolean]>([
     }
     const before = await start()
     const port = before.connect()
-    const { id } = await port.request('sessions.create', {
+    const { id: rawId } = await port.request('sessions.create', {
       agentId: 'fake-agent',
       projectPath: before.project,
     })
-    await port.open(id)
+    await port.open(rawId)
     await port.request('sessions.prompt', {
-      sessionId: id,
+      sessionId: rawId,
       content: [{ type: 'text', text: 'hi' }],
     })
-    await port.untilStatus(id, 'ready')
+    await port.untilStatus(rawId, 'ready')
     await before.stop()
 
+    const id = via === 'paired computer' ? sessionKey(HOST_ID, rawId) : rawId
     const window = await openPage(via, strip, id)
     const replica = () => window.threads.useThreadsStore.getState().replicas[id]
     const first = await start()

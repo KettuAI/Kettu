@@ -8,9 +8,8 @@ import type { DocBlock, DocCommand, DocMark } from '@shared/artifact-runtime/doc
 export interface CommandUi {
   link: () => void
   maths: (pos: number) => void
+  diagram: () => void
 }
-
-const DIAGRAM = 'flowchart LR\n  A[Start] --> B[Finish]'
 
 export function runCommand(editor: Editor, command: DocCommand, ui: CommandUi): void {
   const chain = editor.chain().focus()
@@ -64,13 +63,7 @@ export function runCommand(editor: Editor, command: DocCommand, ui: CommandUi): 
       return
     }
     case 'diagram':
-      chain
-        .insertContent({
-          type: 'codeBlock',
-          attrs: { language: 'mermaid' },
-          content: [{ type: 'text', text: DIAGRAM }],
-        })
-        .run()
+      ui.diagram()
       return
     case 'bold':
       chain.toggleBold().run()

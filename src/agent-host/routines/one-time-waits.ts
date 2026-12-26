@@ -22,10 +22,13 @@ export interface OneTimeWaitsHost {
   botLimit(botId: string): Promise<RoutineWaitReason | null>
   /** Stores the routine and shows it. */
   store(routine: Routine): void
-  /** Resolves once what was stored is on the disk. */
-  flush(): Promise<void>
+  /** Flushes pending routine writes and resolves to whether the write reached disk. */
+  flushWritten(): Promise<boolean>
   start(routine: Routine, wait: RoutineWait): void
 }
+
+/** Result of claiming a one-time routine's owed run on disk before starting its session. */
+export type TakeWaitResult = 'taken' | 'gone' | 'unwritten'
 
 /** Why a skipped run did not start, when that passes by itself; null for any other end. */
 export function waitReasonOf(
@@ -35,6 +38,26 @@ export function waitReasonOf(
   if (run.status !== 'skipped') return null
   if (run.reason === 'plan_limit' || run.reason === 'overlap') return run.reason
   return run.reason === 'bot_limit' ? (botLimit ?? 'bot_slots') : null
+}
+
+/** Builds the ended run record for a launch whose wait-clearing write did not reach disk. */
+export function deferredUnwrittenRun(
+  run: RoutineRun,
+  now: number,
+  scheduled: boolean,
+  intent: 'timed_out' | 'cancelled' | null,
+): RoutineRun {
+  return {
+    ...run,
+    status: intent ?? (scheduled ? 'skipped' : 'failed'),
+    reason: null,
+    sessionId: null,
+    startedAt: scheduled ? null : run.startedAt,
+    endedAt: now,
+    workingMs: 0,
+    error: intent ? null : { message: 'Could not save routine state before starting run' },
+    seen: false,
+  }
 }
 
 export class OneTimeWaits {
@@ -58,14 +81,31 @@ export class OneTimeWaits {
   /**
    * A run is about to start its session. `owed` is the time of the run the routine owed when this
    * one was launched: the run takes its place, on the disk first, so no restart runs it again.
-   * False when that was given up or done meanwhile.
+   * Returns `'gone'` if the owed run was already given up or taken, or `'unwritten'` (restoring
+   * `waiting` if the routine was not changed, disabled, or deleted meanwhile) when disk flush fails.
    */
-  async take(routineId: string, owed: number): Promise<boolean> {
+  async take(routineId: string, owed: number): Promise<TakeWaitResult> {
     const routine = this.owing(routineId)
-    if (routine?.waiting?.at !== owed) return false
+    if (routine?.waiting?.at !== owed) return 'gone'
+    const waiting = routine.waiting
+    const triggerKey = JSON.stringify(routine.trigger)
+    const checkedThrough = routine.checkedThrough
     this.host.store(withoutWait(routine))
-    await this.host.flush()
-    return true
+    const written = await this.host.flushWritten().catch(() => false)
+    if (written) return 'taken'
+    // Put `waiting` back only if the routine was not deleted, disabled, or rescheduled while
+    // flushing, so stale wait state never overwrites newer changes and pending retries match it.
+    const current = this.host.routines().find((each) => each.id === routineId)
+    if (
+      current?.enabled &&
+      current.waiting === undefined &&
+      current.trigger.schedule.kind === 'once' &&
+      current.checkedThrough === checkedThrough &&
+      JSON.stringify(current.trigger) === triggerKey
+    ) {
+      this.host.store({ ...current, waiting })
+    }
+    return 'unwritten'
   }
 
   private async check(routineId: string): Promise<void> {

@@ -516,6 +516,29 @@ describe('createValidators', () => {
     rejects(() => posix['sessions.sideClear']({ sessionId: 's', undo: 'yes' }))
   })
 
+  it('takes what a side chat may do and the passage it was asked about', () => {
+    expect(posix['sessions.sideAccess']({ sessionId: 's', access: 'follow', x: 1 })).toEqual({
+      sessionId: 's',
+      access: 'follow',
+    })
+    rejects(() => posix['sessions.sideAccess']({ sessionId: 's', access: 'all' }))
+    rejects(() => posix['sessions.sideAccess']({ sessionId: 's' }))
+    const passage = { entryId: 'e1', start: 0, end: 4 }
+    expect(posix['sessions.sideMark']({ sessionId: 's', passage: { ...passage, x: 1 } })).toEqual({
+      sessionId: 's',
+      passage,
+    })
+    rejects(() => posix['sessions.sideMark']({ sessionId: 's' }))
+    rejects(() => posix['sessions.sideMark']({ sessionId: 's', passage: { ...passage, end: 0 } }))
+    rejects(() =>
+      posix['sessions.sideMark']({ sessionId: 's', passage: { ...passage, start: -1 } }),
+    )
+    expect(posix['sessions.sideDigest']({ sessionId: 's', language: 'zh-CN' })).toEqual({
+      sessionId: 's',
+      language: 'zh-CN',
+    })
+  })
+
   it('takes an auto-compact change of a whole number or null, for all models or one', () => {
     const change = { model: 'openai/gpt-6', value: 272000 }
     expect(posix['agents.setAutoCompact']({ agentId: 'pi', change, x: 1 })).toEqual({
@@ -886,6 +909,7 @@ describe('createValidators', () => {
     for (const subject of [
       { kind: 'draft', text: '' },
       { kind: 'draft', text: 'a', cut: true },
+      { kind: 'draft', text: 'a', projectPath: '/home/me/notes' },
       { kind: 'session', id: 's1' },
       { kind: 'project', path: '/home/me/notes' },
       { kind: 'item' },
@@ -896,6 +920,7 @@ describe('createValidators', () => {
       expect(run({ ...subject, junk: 1 })).toEqual(subject)
     }
     rejects(() => run({ kind: 'draft', text: 'x'.repeat(150_001) }))
+    rejects(() => run({ kind: 'draft', text: 'a', projectPath: 'notes' }))
     rejects(() => run({ kind: 'draft' }))
     rejects(() => run({ kind: 'session' }))
     rejects(() => run({ kind: 'project', path: 'notes' }))
@@ -1506,6 +1531,23 @@ describe('createValidators', () => {
     rejects(() => windows['paths.mkdir']({ parent: 'C:\\Users\\me', name: 'CON' }))
     rejects(() => windows['paths.mkdir']({ parent: 'C:\\Users\\me', name: 'bad:name' }))
     rejects(() => windows['paths.mkdir']({ parent: 'C:\\Users\\me', name: 'trailing.' }))
+
+    const linux = createValidators('linux')
+    expect(linux['paths.mkdir']({ parent: '/home/me', name: '\u6f22'.repeat(85) })).toEqual({
+      parent: '/home/me',
+      name: '\u6f22'.repeat(85),
+    })
+    rejects(() => linux['paths.mkdir']({ parent: '/home/me', name: '\u6f22'.repeat(86) }))
+    expect(posix['paths.mkdir']({ parent: '/Users/me', name: '\u6f22'.repeat(200) })).toEqual({
+      parent: '/Users/me',
+      name: '\u6f22'.repeat(200),
+    })
+    expect(windows['paths.mkdir']({ parent: 'C:\\Users\\me', name: '\u6f22'.repeat(200) })).toEqual(
+      {
+        parent: 'C:\\Users\\me',
+        name: '\u6f22'.repeat(200),
+      },
+    )
   })
 
   it('requires an absolute project path to archive or unarchive a project', () => {
@@ -1547,8 +1589,15 @@ describe('createValidators', () => {
 
     const pinGroup = posix['projects.pinGroup']
     expect(pinGroup({ id: 'grp-1', pinned: true })).toEqual({ id: 'grp-1', pinned: true })
+    expect(pinGroup({ id: 'grp-1', pinned: true, pinnedAt: 12345 })).toEqual({
+      id: 'grp-1',
+      pinned: true,
+      pinnedAt: 12345,
+    })
     rejects(() => pinGroup({ id: 'bad id', pinned: true }))
     rejects(() => pinGroup({ id: 'grp-1', pinned: 'yes' }))
+    rejects(() => pinGroup({ id: 'grp-1', pinned: true, pinnedAt: -1 }))
+    rejects(() => pinGroup({ id: 'grp-1', pinned: true, pinnedAt: '12345' }))
   })
 
   it('requires absolute project paths, or null for the end, to move a project', () => {
@@ -1845,6 +1894,11 @@ describe('createValidators', () => {
     expect(posix['projects.rescan']({ path: '/a', extra: 1 })).toEqual({ path: '/a' })
     rejects(() => posix['projects.rescan']({ path: 'relative' }))
     rejects(() => windows['projects.rescan']({ path: '/posix' }))
+    expect(posix['projects.refreshMissing'](undefined)).toBeUndefined()
+    expect(posix['projects.refreshMissing']({})).toEqual({})
+    expect(posix['projects.refreshMissing']({ path: '/a', extra: 1 })).toEqual({ path: '/a' })
+    rejects(() => posix['projects.refreshMissing']({ path: 'relative' }))
+    rejects(() => windows['projects.refreshMissing']({ path: '/posix' }))
 
     expect(posix['projects.detectIcons']({ path: '/a', extra: 1 })).toEqual({ path: '/a' })
     rejects(() => posix['projects.detectIcons']({ path: 'relative' }))
@@ -3214,6 +3268,87 @@ describe('comment and direct edit requests', () => {
         sentComments: [{ threadId: t1, comments: [{ n: 0, createdAt: 1.5 }] }],
       }),
     )
+
+    // Validates comment batch RPCs and normalized point/area/quote anchors.
+    const bat = 'bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    expect(posix['artifacts.commentBatches']({ id })).toEqual({ id })
+    expect(
+      posix['artifacts.startCommentBatch']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        note: 'Keep layout tight',
+        batchId: bat,
+      }),
+    ).toEqual({
+      id,
+      threadIds: [t1],
+      sessionId: 's',
+      note: 'Keep layout tight',
+      batchId: bat,
+    })
+    rejects(() =>
+      posix['artifacts.startCommentBatch']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        batchId: 'bad',
+      }),
+    )
+    expect(posix['artifacts.stopCommentBatch']({ id, batchId: bat })).toEqual({ id, batchId: bat })
+    expect(
+      posix['artifacts.reconcileCommentBatch']({ id, batchId: bat, requestId: 'req-1' }),
+    ).toEqual({ id, batchId: bat, requestId: 'req-1' })
+    expect(posix['artifacts.dismissCommentBatch']({ id, batchId: bat })).toEqual({
+      id,
+      batchId: bat,
+    })
+    expect(
+      posix['artifacts.editCommentMessage']({ id, threadId: t1, commentN: 0, body: 'Reworded' }),
+    ).toEqual({ id, threadId: t1, commentN: 0, body: 'Reworded' })
+    rejects(() =>
+      posix['artifacts.editCommentMessage']({ id, threadId: t1, commentN: -1, body: 'x' }),
+    )
+    expect(
+      posix['artifacts.comment']({
+        id,
+        anchor: {
+          version: 1,
+          path: 'index.html',
+          page: null,
+          offset: 0,
+          tag: 'p',
+          text: 'Hi',
+          missing: false,
+          point: { x: 0.25, y: 0.75 },
+          area: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 },
+          quote: 'Hi',
+        },
+        body: 'Note',
+      }),
+    ).toMatchObject({
+      anchor: {
+        point: { x: 0.25, y: 0.75 },
+        area: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 },
+        quote: 'Hi',
+      },
+    })
+    rejects(() =>
+      posix['artifacts.comment']({
+        id,
+        anchor: {
+          version: 1,
+          path: 'index.html',
+          page: null,
+          offset: 0,
+          tag: 'p',
+          text: 'Hi',
+          missing: false,
+          point: { x: 2, y: 0.5 },
+        },
+        body: 'Bad point',
+      }),
+    )
   })
 
   it('takes a seen version and the versions to compare as version numbers only', () => {
@@ -3477,6 +3612,10 @@ describe('computer use requests', () => {
     rejects(() => posix['projects.mcp']({ path: 'relative/path' }))
     rejects(() => posix['projects.mcp']({ path: '/bad\0path' }))
     rejects(() => windows['projects.mcp']({ path: '/posix' }))
+    expect(posix['projects.skills']({ path: '/repo/web-app' })).toEqual({ path: '/repo/web-app' })
+    rejects(() => posix['projects.skills']({}))
+    rejects(() => posix['projects.skills']({ path: 'relative/path' }))
+    rejects(() => posix['projects.skills']({ path: '/bad\0path' }))
     for (const method of ['projectConfig.allow', 'projectConfig.reset'] as const) {
       rejects(() => posix[method]({}))
       rejects(() => posix[method]({ folder: '' }))
@@ -7148,6 +7287,94 @@ describe('artifact export requests', () => {
       rejects(() => posix['artifacts.export']({ id, version: 2, format: 'xlsx', results: bad }))
     }
   })
+
+  it('validates embedded diagram RPCs and enforces picture payload size and count limits', () => {
+    const id = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    expect(posix['artifacts.embeddedDiagrams']({ id })).toEqual({ id })
+    expect(posix['artifacts.embeddedDiagrams']({ id, version: 3 })).toEqual({ id, version: 3 })
+    rejects(() => posix['artifacts.embeddedDiagrams']({ id: 'bad-id' }))
+    rejects(() => posix['artifacts.embeddedDiagrams']({ id, version: 0 }))
+
+    expect(
+      posix['artifacts.createDiagram']({ fromId: id, title: 'Refund flow', starter: 'lane' }),
+    ).toEqual({ fromId: id, title: 'Refund flow', starter: 'lane' })
+    expect(
+      posix['artifacts.createDiagram']({
+        fromId: id,
+        title: '退款流程',
+        starter: 'flow',
+        locale: 'zh-CN',
+      }),
+    ).toEqual({ fromId: id, title: '退款流程', starter: 'flow', locale: 'zh-CN' })
+    rejects(() =>
+      posix['artifacts.createDiagram']({
+        fromId: id,
+        title: 'Flow',
+        starter: 'flow',
+        locale: 'fr',
+      }),
+    )
+    rejects(() =>
+      posix['artifacts.createDiagram']({ fromId: 'bad', title: 'Flow', starter: 'flow' }),
+    )
+    rejects(() => posix['artifacts.createDiagram']({ fromId: id, title: '   ', starter: 'flow' }))
+    rejects(() =>
+      posix['artifacts.createDiagram']({ fromId: id, title: 'Flow', starter: 'unknown' }),
+    )
+
+    const validPicture = {
+      pngBase64: 'iVBORw0KGgo=',
+      width: 640,
+      height: 320,
+      title: 'Refund flow',
+    }
+    expect(
+      posix['artifacts.export']({
+        id,
+        version: 1,
+        format: 'docx',
+        diagrams: { [`${id}/refund`]: validPicture },
+      }),
+    ).toMatchObject({ id, version: 1, format: 'docx' })
+
+    // Rejects >40 entries, invalid dimensions, bad base64, and oversized payloads.
+    const tooMany = Object.fromEntries(
+      Array.from({ length: 41 }, (_, i) => [`k${i}`, validPicture]),
+    )
+    rejects(() => posix['artifacts.export']({ id, version: 1, format: 'docx', diagrams: tooMany }))
+    rejects(() =>
+      posix['artifacts.export']({
+        id,
+        version: 1,
+        format: 'docx',
+        diagrams: { k: { ...validPicture, width: 0 } },
+      }),
+    )
+    rejects(() =>
+      posix['artifacts.export']({
+        id,
+        version: 1,
+        format: 'docx',
+        diagrams: { k: { ...validPicture, height: 9000 } },
+      }),
+    )
+    rejects(() =>
+      posix['artifacts.export']({
+        id,
+        version: 1,
+        format: 'docx',
+        diagrams: { k: { ...validPicture, pngBase64: 'not base64!!!' } },
+      }),
+    )
+    rejects(() =>
+      posix['artifacts.export']({
+        id,
+        version: 1,
+        format: 'docx',
+        diagrams: { k: { ...validPicture, pngBase64: 'A'.repeat(8_000_004) } },
+      }),
+    )
+  })
 })
 
 describe('static model provider requests', () => {
@@ -8014,9 +8241,18 @@ describe('static model provider requests', () => {
       }).login,
     ).toEqual({ kind: 'typed', authType: 'ssh_agent', agentProvider: '1password' })
 
+    expect(probe({ ...base, host: '::1' }).host).toBe('::1')
+    expect(probe({ ...base, host: 'fe80::1%en0' }).host).toBe('fe80::1%en0')
+    expect(probe({ ...base, host: 'exa_mple.invalid' }).host).toBe('exa_mple.invalid')
+
     rejects(() => probe({ ...base, host: '-oProxyCommand=x' }))
+    rejects(() => probe({ ...base, host: 'ssh://example.invalid' }))
+    rejects(() => probe({ ...base, host: 'example.invalid:22:33' }))
+    rejects(() => probe({ ...base, host: 'a b' }))
+    rejects(() => probe({ ...base, host: 'fe80::1%en0 -oProxyCommand=x' }))
     rejects(() => probe({ ...base, username: '-x' }))
     rejects(() => probe({ ...base, port: 0 }))
+    rejects(() => probe({ ...base, port: 99999 }))
     rejects(() => probe({ ...base, port: '22' }))
     rejects(() => probe({ ...base, requestId: 'r'.repeat(129) }))
     rejects(() => probe({ ...base, login: { kind: 'other' } }))

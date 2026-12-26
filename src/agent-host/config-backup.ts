@@ -275,6 +275,7 @@ export class SealedConfigBackups {
   private readonly blobs: SealedBlobStore
   private readonly maxBackups: number
   private ledger: SealedConfigBackupLedger | null = null
+  private ledgerUnreadable = false
   private queue: Promise<unknown> = Promise.resolve()
 
   constructor(private readonly deps: SealedConfigBackupsDeps) {
@@ -289,17 +290,64 @@ export class SealedConfigBackups {
   }
 
   private async load(): Promise<SealedConfigBackupLedger> {
-    this.ledger ??= await this.deps.ledger.load().catch((error: unknown) => {
+    if (this.ledger) return this.ledger
+    try {
+      this.ledger = await this.deps.ledger.load()
+      this.ledgerUnreadable = false
+    } catch (error: unknown) {
+      this.ledgerUnreadable = true
       this.deps.log('warn', `Could not read the config backup record: ${(error as Error).message}`)
       return { version: 1 as const, agents: {} }
-    })
+    }
     return this.ledger
   }
 
-  private async save(ledger: SealedConfigBackupLedger): Promise<void> {
-    this.ledger = ledger
-    this.deps.ledger.save(ledger)
-    await this.deps.ledger.flush()
+  private assertWritableLedger(): void {
+    if (this.deps.ledger.readOnly) {
+      throw new Error('The config backup record is from a newer version of Kettu and is read-only')
+    }
+    if (this.ledgerUnreadable) {
+      throw new Error('Could not read the config backup record; refusing to modify config')
+    }
+  }
+
+  private async save(
+    nextLedger: SealedConfigBackupLedger,
+    previousLedger: SealedConfigBackupLedger,
+  ): Promise<boolean> {
+    if (this.deps.ledger.readOnly) return false
+    this.deps.ledger.save(nextLedger)
+    const written = await this.deps.ledger.flushWritten()
+    if (!written) {
+      // Replace the queued retry snapshot so a later retry cannot persist the rolled-back record.
+      this.deps.ledger.save(previousLedger)
+      return false
+    }
+    this.ledger = nextLedger
+    return true
+  }
+
+  private async revertFileIfUnchanged(
+    file: string,
+    expected: string | null,
+    previous: string | null,
+    claudeLock = false,
+  ): Promise<'reverted' | 'changed' | 'failed'> {
+    const attempt = async (): Promise<'reverted' | 'changed' | 'failed'> => {
+      try {
+        const current = await readTextIfExists(file)
+        if (current !== expected) return 'changed'
+        if (previous !== null) {
+          await writeInPlace(file, previous)
+        } else {
+          await rm(file, { force: true })
+        }
+        return 'reverted'
+      } catch {
+        return 'failed'
+      }
+    }
+    return claudeLock ? withClaudeLock(file, attempt).catch(() => 'failed' as const) : attempt()
   }
 
   private async requireKey(): Promise<void> {
@@ -323,6 +371,8 @@ export class SealedConfigBackups {
   }): Promise<{ written: boolean; backupId: string | null }> {
     return this.run(async () => {
       await this.requireKey()
+      const ledger = await this.load()
+      this.assertWritableLedger()
       const before = await readTextIfExists(params.file)
       const after = await params.nextText(before)
       if (after === null || after === before) {
@@ -338,7 +388,6 @@ export class SealedConfigBackups {
         throw error
       }
 
-      const ledger = await this.load()
       const existing = ledger.agents[params.agentId]?.backups ?? []
       const record: SealedConfigBackupRecord = {
         id: randomUUID(),
@@ -348,16 +397,36 @@ export class SealedConfigBackups {
         files: [{ path: params.file, blob }],
       }
       const { kept, dropped } = pruneSealedBackups([...existing, record], this.maxBackups)
-      for (const old of dropped) {
-        for (const entry of old.files) await this.blobs.drop(entry.blob)
-      }
-      await this.save({
+      const nextLedger: SealedConfigBackupLedger = {
         ...ledger,
         agents: {
           ...ledger.agents,
           [params.agentId]: { backups: kept },
         },
-      })
+      }
+      if (!(await this.save(nextLedger, ledger))) {
+        const outcome = await this.revertFileIfUnchanged(
+          params.file,
+          after,
+          before,
+          params.claudeLock,
+        )
+        await this.blobs.drop(blob).catch(() => {})
+        if (outcome === 'changed') {
+          throw new Error(
+            'Could not save the config backup record; config file changed after write so it was left untouched',
+          )
+        }
+        if (outcome === 'failed') {
+          throw new Error(
+            'Could not save the config backup record and could not revert the config change',
+          )
+        }
+        throw new Error('Could not save the config backup record; reverted the config change')
+      }
+      for (const old of dropped) {
+        for (const entry of old.files) await this.blobs.drop(entry.blob)
+      }
       return { written: true, backupId: record.id }
     })
   }
@@ -387,6 +456,7 @@ export class SealedConfigBackups {
     return this.run(async () => {
       await this.requireKey()
       const ledger = await this.load()
+      this.assertWritableLedger()
       const existing = ledger.agents[agentId]?.backups ?? []
       const target = existing.find((item) => item.id === backupId)
       if (!target) throw new Error('No such backup')
@@ -400,12 +470,19 @@ export class SealedConfigBackups {
         })
       }
 
-      const preRestoreFiles: SealedBackupFile[] = []
+      const preRestore: {
+        path: string
+        before: string | null
+        after: string | null
+        blob: string | null
+      }[] = []
       try {
         for (const item of toRestore) {
           const current = await readTextIfExists(item.path)
-          preRestoreFiles.push({
+          preRestore.push({
             path: item.path,
+            before: current,
+            after: item.text,
             blob: current !== null ? await this.blobs.sealText(current) : null,
           })
         }
@@ -417,7 +494,7 @@ export class SealedConfigBackups {
           }
         }
       } catch (error) {
-        for (const file of preRestoreFiles) await this.blobs.drop(file.blob)
+        for (const file of preRestore) await this.blobs.drop(file.blob)
         throw error
       }
 
@@ -426,19 +503,40 @@ export class SealedConfigBackups {
         at: Date.now(),
         reason: 'restore',
         first: false,
-        files: preRestoreFiles,
+        files: preRestore.map(({ path: filePath, blob }) => ({ path: filePath, blob })),
       }
       const { kept, dropped } = pruneSealedBackups([...existing, record], this.maxBackups)
-      for (const old of dropped) {
-        for (const entry of old.files) await this.blobs.drop(entry.blob)
-      }
-      await this.save({
+      const nextLedger: SealedConfigBackupLedger = {
         ...ledger,
         agents: {
           ...ledger.agents,
           [agentId]: { backups: kept },
         },
-      })
+      }
+      if (!(await this.save(nextLedger, ledger))) {
+        let changed = false
+        let failed = false
+        for (const item of preRestore) {
+          const outcome = await this.revertFileIfUnchanged(item.path, item.after, item.before)
+          if (outcome === 'changed') changed = true
+          else if (outcome === 'failed') failed = true
+        }
+        for (const item of preRestore) await this.blobs.drop(item.blob).catch(() => {})
+        if (failed) {
+          throw new Error(
+            'Could not save the config backup record and could not revert the restored config',
+          )
+        }
+        if (changed) {
+          throw new Error(
+            'Could not save the config backup record; restored config file changed after write so it was left untouched',
+          )
+        }
+        throw new Error('Could not save the config backup record; reverted the restored config')
+      }
+      for (const old of dropped) {
+        for (const entry of old.files) await this.blobs.drop(entry.blob)
+      }
     })
   }
 }

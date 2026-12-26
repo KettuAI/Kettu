@@ -25,6 +25,14 @@ const fake = vi.hoisted(() => {
     }>,
     /** While set, a stream does not finish starting. */
     starting: null as Promise<void> | null,
+    /** While set, a driver's stop() waits before finishing. */
+    stopping: null as Promise<void> | null,
+    /** Counts how many times an in-flight agent snapshot action received an abort signal. */
+    abortedActions: 0,
+    /** While set, an aborted snapshot action waits on this gate before settling (child exit). */
+    abortGate: null as Promise<void> | null,
+    /** When set, fake driver send() rejects asynchronously with this error. */
+    sendError: null as Error | null,
     boots: [] as string[],
     shutdowns: [] as string[],
     /** While set, a simulator shutdown waits before finishing. */
@@ -211,7 +219,12 @@ vi.mock('./agent', () => {
         }
         if (action.type !== 'snapshot') return Promise.resolve({ text: `Did ${action.type}.` })
         return new Promise((_resolve, reject) =>
-          signal.addEventListener('abort', () => reject(new ActionError('stopped', 'Stopped'))),
+          signal.addEventListener('abort', () => {
+            fake.abortedActions += 1
+            const finish = (): void => reject(new ActionError('stopped', 'Stopped'))
+            if (fake.abortGate) void fake.abortGate.then(finish)
+            else finish()
+          }),
         )
       }
       probeIosRunner() {
@@ -245,12 +258,13 @@ vi.mock('./android', () => ({
       this.events = events
       await fake.starting
     }
-    stop(): Promise<void> {
+    async stop(): Promise<void> {
       this.stopped = true
-      return Promise.resolve()
+      if (fake.stopping) await fake.stopping
     }
-    send(input: DeviceInput): void {
+    send(input: DeviceInput): void | Promise<void> {
       this.sent.push(input)
+      if (fake.sendError) return Promise.reject(fake.sendError)
     }
     requestKeyframe(): void {}
     screenshot(): Promise<Uint8Array> {
@@ -273,12 +287,13 @@ vi.mock('./ios-device', () => ({
       this.events = events
       await fake.starting
     }
-    stop(): Promise<void> {
+    async stop(): Promise<void> {
       this.stopped = true
-      return Promise.resolve()
+      if (fake.stopping) await fake.stopping
     }
-    send(input: DeviceInput): void {
+    send(input: DeviceInput): void | Promise<void> {
       this.sent.push(input)
+      if (fake.sendError) return Promise.reject(fake.sendError)
     }
     requestKeyframe(): void {}
     screenshot(): Promise<Uint8Array> {
@@ -443,6 +458,10 @@ beforeEach(async () => {
   fake.avds = new Map([[EMULATOR.target, 'Pixel_9']])
   fake.drivers = []
   fake.starting = null
+  fake.stopping = null
+  fake.abortedActions = 0
+  fake.abortGate = null
+  fake.sendError = null
   fake.boots = []
   fake.shutdowns = []
   fake.shuttingDown = null
@@ -753,6 +772,207 @@ describe('device streams', () => {
           sent.event.error === 'connect failed',
       ),
     ).toBe(true)
+  })
+
+  it('allows reopening a physical iOS stream after a start_timeout failure', async () => {
+    const phone: FoundDevice = {
+      id: 'ios:00008150-TIMEOUT-TEST',
+      platform: 'ios',
+      kind: 'physical',
+      name: 'iPhone',
+      osVersion: '18.5',
+      model: 'iPhone17,1',
+      state: 'connected',
+      connection: 'usb',
+      problems: [],
+      target: '00008150-TIMEOUT-TEST',
+    }
+    fake.devices.push(phone)
+    const devices = manager()
+    await devices.open(phone.id, 's1')
+
+    let failFirst!: (error: Error) => void
+    fake.starting = new Promise<void>((_resolve, reject) => (failFirst = reject))
+    const first = devices.watch('p1', phone.id, 's1')
+    const concurrent = devices.watch('p2', phone.id, 's1')
+    for (let i = 0; i < 50 && fake.drivers.length === 0; i++) {
+      await Promise.resolve()
+    }
+    expect(fake.drivers).toHaveLength(1)
+    failFirst(new DriverError('start_timeout', 'The phone screen did not start.'))
+
+    await expect(first).rejects.toMatchObject({
+      code: 'unavailable',
+      data: { reason: 'start_timeout' },
+    })
+    await expect(concurrent).rejects.toMatchObject({
+      code: 'unavailable',
+      data: { reason: 'start_timeout' },
+    })
+    expect(fake.drivers[0]!.stopped).toBe(true)
+    expect(devices.isWatched(phone.id)).toBe(false)
+
+    // Retrying must start a fresh driver rather than reusing the timed-out startup promise.
+    fake.starting = null
+    await expect(devices.watch('p1', phone.id, 's1')).resolves.toEqual({ screen: null })
+    expect(fake.drivers).toHaveLength(2)
+    expect(fake.drivers[1]!.stopped).toBe(false)
+    expect(devices.isWatched(phone.id)).toBe(true)
+  })
+
+  it('cleans up watcher registration and stops the stream when closed during ensureLive() (#11618)', async () => {
+    let releaseEnv!: () => void
+    let holdEnv = false
+    const devices = new DeviceManager({
+      platform: 'darwin',
+      dataDir,
+      env: async () => {
+        if (holdEnv) {
+          holdEnv = false
+          await new Promise<void>((resolve) => {
+            releaseEnv = resolve
+          })
+        }
+        return {}
+      },
+      resourcesPath: null,
+      emit: (port, event) => events.push({ port, event }),
+      log: () => undefined,
+    })
+    managers.push(devices)
+
+    await devices.open(EMULATOR.id, 's1')
+    holdEnv = true
+    const watching = devices.watch('p1', EMULATOR.id, 's1')
+    await vi.waitFor(() => expect(releaseEnv).toBeDefined())
+
+    // Close the device before startLive() registers this.live.
+    await devices.close(EMULATOR.id, 's1', false)
+    releaseEnv()
+
+    await expect(watching).rejects.toMatchObject({ code: 'forbidden' })
+    expect(devices.isWatched(EMULATOR.id)).toBe(false)
+    for (const driver of fake.drivers) {
+      expect(driver.stopped).toBe(true)
+    }
+  })
+
+  it('clears watcher registration and starts idle cleanup when moved during ensureLive() (#11618)', async () => {
+    let releaseEnv!: () => void
+    let holdEnv = false
+    const devices = new DeviceManager({
+      platform: 'darwin',
+      dataDir,
+      env: async () => {
+        if (holdEnv) {
+          holdEnv = false
+          await new Promise<void>((resolve) => {
+            releaseEnv = resolve
+          })
+        }
+        return {}
+      },
+      resourcesPath: null,
+      emit: (port, event) => events.push({ port, event }),
+      log: () => undefined,
+    })
+    managers.push(devices)
+
+    await devices.open(EMULATOR.id, 's1')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      holdEnv = true
+      const watching = devices.watch('p1', EMULATOR.id, 's1')
+      for (let i = 0; i < 50 && !releaseEnv; i++) await Promise.resolve()
+      expect(releaseEnv).toBeDefined()
+
+      // Move to s2 before startLive() inserts into this.live, so dropWatchers cannot arm idle yet.
+      await devices.move(EMULATOR.id, 's2')
+      releaseEnv()
+
+      await expect(watching).rejects.toMatchObject({ code: 'forbidden' })
+      expect(devices.isWatched(EMULATOR.id)).toBe(false)
+      expect(fake.drivers).toHaveLength(1)
+      expect(fake.drivers[0]!.stopped).toBe(false)
+
+      // Because no watcher attached, idle cleanup must stop the driver after IDLE_CAPTURE_MS.
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(fake.drivers[0]!.stopped).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears watcher registration and stops the stream when endSessions() runs during ensureLive() (#11618)', async () => {
+    const devices = manager()
+    await devices.open(EMULATOR.id, 's1')
+    let started!: () => void
+    fake.starting = new Promise<void>((resolve) => (started = resolve))
+
+    const watching = devices.watch('p1', EMULATOR.id, 's1')
+    for (let i = 0; i < 50 && fake.drivers.length === 0; i++) {
+      await Promise.resolve()
+    }
+    expect(fake.drivers).toHaveLength(1)
+
+    await devices.endSessions(['s1'])
+    started()
+
+    await expect(watching).rejects.toMatchObject({ code: 'forbidden' })
+    expect(devices.isWatched(EMULATOR.id)).toBe(false)
+    expect(fake.drivers[0]!.stopped).toBe(true)
+  })
+
+  it('does not leak a second driver when closed and reopened while startLive() awaits env() (#11618)', async () => {
+    const envGates: Array<() => void> = []
+    let holdEnv = false
+    const devices = new DeviceManager({
+      platform: 'darwin',
+      dataDir,
+      env: async () => {
+        if (holdEnv) {
+          await new Promise<void>((resolve) => {
+            envGates.push(resolve)
+          })
+        }
+        return {}
+      },
+      resourcesPath: null,
+      emit: (port, event) => events.push({ port, event }),
+      log: () => undefined,
+    })
+    managers.push(devices)
+
+    // 1. S1 opens and starts watch(); startLive #1 pauses at env().
+    await devices.open(EMULATOR.id, 's1')
+    holdEnv = true
+    const firstWatch = devices.watch('p1', EMULATOR.id, 's1')
+    await vi.waitFor(() => expect(envGates).toHaveLength(1))
+
+    // 2. S1 closes the device before this.live is populated; stopLive clears ensuring.
+    holdEnv = false
+    await devices.close(EMULATOR.id, 's1', false)
+
+    // 3. S2 immediately reopens and watches; startLive #2 pauses at env() too.
+    await devices.open(EMULATOR.id, 's2')
+    holdEnv = true
+    const secondWatch = devices.watch('p2', EMULATOR.id, 's2')
+    await vi.waitFor(() => expect(envGates).toHaveLength(2))
+    holdEnv = false
+
+    // 4. Resume startLive #1 first, then startLive #2.
+    envGates[0]!()
+    await expect(firstWatch).rejects.toMatchObject({ code: 'forbidden' })
+    envGates[1]!()
+    await secondWatch
+
+    // Exactly one active driver may remain running; any earlier driver must not exist or be stopped.
+    const activeDrivers = fake.drivers.filter((driver) => !driver.stopped)
+    expect(activeDrivers).toHaveLength(1)
+    expect(devices.isWatched(EMULATOR.id)).toBe(true)
+
+    await devices.close(EMULATOR.id, 's2', false)
+    expect(fake.drivers.every((driver) => driver.stopped)).toBe(true)
   })
 })
 
@@ -2542,5 +2762,271 @@ describe('DeviceManager orphan lease recovery and atomic reclaim (#6621)', () =>
     control!({ type: 'device-host:allow-devices', allowed: false })
     expect(p2.isClosed()).toBe(true)
     expect(told).toContainEqual({ type: 'device-host:device-port-closed', devicePortId: 12 })
+  })
+})
+
+describe('in-flight agent command abort on lease release (#11619)', () => {
+  const snapshot = (sessionId: string): DeviceCall => ({
+    kind: 'action',
+    sessionId,
+    agentName: 'Agent',
+    deviceId: EMULATOR.id,
+    action: { type: 'snapshot' },
+    projectPath: null,
+  })
+  const tap = (sessionId: string): DeviceCall => ({
+    kind: 'action',
+    sessionId,
+    agentName: 'Agent',
+    deviceId: EMULATOR.id,
+    action: { type: 'tap', x: 10, y: 20 },
+    projectPath: null,
+  })
+
+  it('aborts in-flight commands across close, agent close, reclaim, reclaim_ended, and sessions-ended', async () => {
+    const scenarios: Array<{
+      name: string
+      release: (
+        host: ReturnType<typeof startHost>,
+        port: ReturnType<ReturnType<typeof startHost>['port']>,
+      ) => Promise<void>
+      alreadyOpenInS2?: boolean
+    }> = [
+      {
+        name: 'user devices.close',
+        release: async (_host, port) => {
+          await port.request('devices.close', { deviceId: EMULATOR.id, sessionId: 's1' })
+        },
+      },
+      {
+        name: 'agent close',
+        release: async (host) => {
+          expect(
+            await host.call({
+              kind: 'close',
+              sessionId: 's1',
+              deviceId: EMULATOR.id,
+              shutdown: false,
+            }),
+          ).toHaveProperty('result')
+        },
+      },
+      {
+        name: 'agent open with reclaimFrom',
+        alreadyOpenInS2: true,
+        release: async (host) => {
+          expect(
+            await host.call({
+              kind: 'open',
+              sessionId: 's2',
+              agentName: 'Agent',
+              deviceId: EMULATOR.id,
+              reclaimFrom: { sessionId: 's1', reason: 'ended' },
+            }),
+          ).toMatchObject({ result: { value: { reclaimedFrom: 's1', reclaimReason: 'ended' } } })
+        },
+      },
+      {
+        name: 'agent reclaim_ended',
+        release: async (host) => {
+          expect(await host.call({ kind: 'reclaim_ended', sessionIds: ['s1'] })).toHaveProperty(
+            'result',
+          )
+        },
+      },
+      {
+        name: 'device-host:sessions-ended',
+        release: async (host) => {
+          host.tell({ type: 'device-host:sessions-ended', sessionIds: ['s1'] })
+        },
+      },
+    ]
+
+    for (const scenario of scenarios) {
+      fake.abortedActions = 0
+      let releaseChildExit!: () => void
+      fake.abortGate = new Promise<void>((resolve) => {
+        releaseChildExit = resolve
+      })
+
+      const host = startHost()
+      const port = host.port()
+      await host.call({ kind: 'open', sessionId: 's1', agentName: 'Agent', deviceId: EMULATOR.id })
+      const acting = host.call(snapshot('s1'))
+      await new Promise((resolve) => setTimeout(resolve, 10))
+
+      const releasing = scenario.release(host, port)
+      await vi.waitFor(() => expect(fake.abortedActions, scenario.name).toBe(1))
+
+      // While the aborted child has not exited yet, the device must still report busy.
+      if (!scenario.alreadyOpenInS2 && scenario.name !== 'device-host:sessions-ended') {
+        await host.call({
+          kind: 'open',
+          sessionId: 's2',
+          agentName: 'Agent',
+          deviceId: EMULATOR.id,
+        })
+      } else if (scenario.name === 'device-host:sessions-ended') {
+        await vi.waitFor(async () => {
+          const opened = await host.call({
+            kind: 'open',
+            sessionId: 's2',
+            agentName: 'Agent',
+            deviceId: EMULATOR.id,
+          })
+          expect(opened).toHaveProperty('result')
+        })
+      }
+      expect(await host.call(tap('s2')), `${scenario.name} before child exit`).toMatchObject({
+        error: { code: 'busy' },
+      })
+
+      // Once the child exits, release completes and the next session can act immediately.
+      releaseChildExit()
+      await releasing
+      expect(await acting, scenario.name).toMatchObject({ error: { code: 'stopped' } })
+      expect(await host.call(tap('s2')), `${scenario.name} after child exit`).toMatchObject({
+        result: { text: 'Did tap.' },
+      })
+    }
+  })
+
+  it('does not abort the holder command when another session calls devices.close or devices.shutdown', async () => {
+    const host = startHost()
+    const port = host.port()
+    await host.call({ kind: 'open', sessionId: 's1', agentName: 'Agent', deviceId: EMULATOR.id })
+    const acting = host.call(snapshot('s1'))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    await port.request('devices.close', { deviceId: EMULATOR.id, sessionId: 's2' })
+    await expect(
+      port.request('devices.shutdown', { deviceId: EMULATOR.id, sessionId: 's2' }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+    expect(fake.abortedActions).toBe(0)
+
+    await port.request('devices.close', { deviceId: EMULATOR.id, sessionId: 's1' })
+    expect(await acting).toMatchObject({ error: { code: 'stopped' } })
+  })
+})
+
+describe('async device text input error propagation (#11200)', () => {
+  it('propagates DriverError from async driver.send() through devices.input over the port', async () => {
+    const host = startHost()
+    const port = host.port()
+    await host.call({ kind: 'open', sessionId: 's1', agentName: 'Agent', deviceId: EMULATOR.id })
+    await port.request('devices.watch', { deviceId: EMULATOR.id, sessionId: 's1' })
+
+    fake.sendError = new DriverError('text_input_failed', 'Could not send text to the device')
+    await expect(
+      port.request('devices.input', {
+        deviceId: EMULATOR.id,
+        sessionId: 's1',
+        input: { type: 'text', text: '你好' },
+      }),
+    ).rejects.toMatchObject({
+      code: 'unavailable',
+      message: 'Could not send text to the device',
+      data: { reason: 'text_input_failed' },
+    })
+  })
+})
+
+describe('DeviceManager ended stream cleanup and reopen serialization (#11918)', () => {
+  const PHYSICAL_IPHONE: FoundDevice = {
+    id: 'ios:00008130-REOPEN',
+    platform: 'ios',
+    kind: 'physical',
+    name: 'Test iPhone',
+    osVersion: '27.0',
+    model: 'iPhone',
+    state: 'connected',
+    connection: 'usb',
+    problems: [],
+    target: '00008130-REOPEN',
+  }
+
+  it('waits for an ended helper stop() to finish before starting a new stream for the same device', async () => {
+    fake.devices = [{ ...PHYSICAL_IPHONE }]
+    const devices = manager()
+    await devices.open(PHYSICAL_IPHONE.id, 's1')
+    await devices.watch('p1', PHYSICAL_IPHONE.id, 's1')
+    expect(fake.drivers).toHaveLength(1)
+    const firstDriver = fake.drivers[0]!
+
+    let finishStop!: () => void
+    fake.stopping = new Promise<void>((resolve) => {
+      finishStop = resolve
+    })
+
+    // Helper reports runtime error while its graceful stop/SIGKILL is still in progress.
+    firstDriver.events!.ended('camera in use')
+    expect(firstDriver.stopped).toBe(true)
+
+    // Rewatching the same device must wait until the previous helper has finished stopping.
+    let rewatched = false
+    const rewatching = devices.watch('p1', PHYSICAL_IPHONE.id, 's1').then((res) => {
+      rewatched = true
+      return res
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(rewatched).toBe(false)
+    expect(fake.drivers).toHaveLength(1)
+
+    // Once the old helper finishes stopping, the new driver starts cleanly.
+    fake.stopping = null
+    finishStop()
+    await rewatching
+    expect(rewatched).toBe(true)
+    expect(fake.drivers).toHaveLength(2)
+  })
+
+  it('waits for an ended helper stop() during close() and dispose()', async () => {
+    fake.devices = [{ ...PHYSICAL_IPHONE }]
+    const devices = manager()
+    await devices.open(PHYSICAL_IPHONE.id, 's1')
+    await devices.watch('p1', PHYSICAL_IPHONE.id, 's1')
+    const firstDriver = fake.drivers[0]!
+
+    let finishStop!: () => void
+    fake.stopping = new Promise<void>((resolve) => {
+      finishStop = resolve
+    })
+
+    firstDriver.events!.ended('helper failed')
+    expect(firstDriver.stopped).toBe(true)
+
+    let closed = false
+    const closing = devices.close(PHYSICAL_IPHONE.id, 's1', false).then(() => {
+      closed = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(closed).toBe(false)
+
+    fake.stopping = null
+    finishStop()
+    await closing
+    expect(closed).toBe(true)
+
+    // dispose() also waits for an ended helper whose stop() is still in flight.
+    await devices.open(PHYSICAL_IPHONE.id, 's1')
+    await devices.watch('p1', PHYSICAL_IPHONE.id, 's1')
+    const secondDriver = fake.drivers[1]!
+    let finishSecondStop!: () => void
+    fake.stopping = new Promise<void>((resolve) => {
+      finishSecondStop = resolve
+    })
+    secondDriver.events!.ended('helper failed again')
+
+    let disposed = false
+    const disposing = devices.dispose().then(() => {
+      disposed = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(disposed).toBe(false)
+
+    fake.stopping = null
+    finishSecondStop()
+    await disposing
+    expect(disposed).toBe(true)
   })
 })

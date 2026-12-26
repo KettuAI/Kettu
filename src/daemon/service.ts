@@ -4,9 +4,21 @@
 
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { ensurePrivateFolder } from '@shared/log/make-folder'
 import { DATA_ENV, logPath } from './paths'
+import {
+  findUnforwardedServiceEnvNames,
+  formatBackupNotice,
+  formatUnforwardedEnvNotice,
+  mergeServiceCommandEnv,
+  parseLaunchAgentPlistEnvironment,
+  parseSystemdUnitFileEnvironment,
+  systemdEnvWord,
+  writeServiceBackup,
+} from './service-env'
+import { quoteCliValue } from './terminal-text'
 
 export const LAUNCH_AGENT_LABEL = 'sh.kettu.daemon'
 export const SYSTEMD_UNIT = 'kettu.service'
@@ -160,6 +172,67 @@ export function serviceFile(deps: ServiceDeps): string {
   return path.join(serviceDir(deps), name)
 }
 
+// eslint-disable-next-line no-control-regex -- intentionally rejects C0, DEL and C1 control chars in service files.
+const SERVICE_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/
+
+function assertNoServiceControlChars(value: string, label: string, guidance: string): void {
+  if (SERVICE_CONTROL_CHAR_RE.test(value)) {
+    throw new ServiceError(
+      `Cannot install service: ${label} contains a newline or control character; ${guidance}.`,
+    )
+  }
+}
+
+function assertValidServiceCommand(
+  command: ServiceCommand,
+  options?: { dataPath?: string; log?: string },
+): void {
+  assertNoServiceControlChars(
+    command.program,
+    'program path',
+    'move the executable to a path without control characters',
+  )
+  for (const arg of command.args) {
+    assertNoServiceControlChars(
+      arg,
+      'command argument',
+      'move the installation to a path without control characters',
+    )
+  }
+  if (options?.dataPath !== undefined) {
+    assertNoServiceControlChars(
+      options.dataPath,
+      'data directory path',
+      `choose a different path or ${DATA_ENV} without control characters`,
+    )
+  }
+  if (options?.log !== undefined) {
+    assertNoServiceControlChars(
+      options.log,
+      'log path',
+      `choose a different data directory path or ${DATA_ENV} without control characters`,
+    )
+  }
+  for (const [name, value] of Object.entries(command.env)) {
+    if (SERVICE_CONTROL_CHAR_RE.test(name)) {
+      throw new ServiceError(
+        'Cannot install service: an environment variable name contains a newline or control character; remove or update it before installing the service.',
+      )
+    }
+    if (SERVICE_CONTROL_CHAR_RE.test(value)) {
+      if (name === DATA_ENV) {
+        throw new ServiceError(
+          `Cannot install service: ${DATA_ENV} contains a newline or control character; choose a different data directory path.`,
+        )
+      }
+      // Never include the variable's value in the error message, as preserved env vars may hold secrets.
+      throw new ServiceError(
+        `Cannot install service: environment variable ${quoteCliValue(name)} contains a newline or control character; remove or update it before installing the service.`,
+      )
+    }
+  }
+}
+
 // systemd reads `%` as a specifier and `$` as a variable even inside quotes.
 function systemdWord(value: string): string {
   const escaped = value
@@ -171,9 +244,10 @@ function systemdWord(value: string): string {
 }
 
 export function systemdUnit(command: ServiceCommand): string {
+  assertValidServiceCommand(command)
   const exec = [command.program, ...command.args].map(systemdWord).join(' ')
   const env = Object.entries(command.env)
-    .map(([name, value]) => systemdWord(`${name}=${value}`))
+    .map(([name, value]) => systemdEnvWord(`${name}=${value}`))
     .join(' ')
   return `[Unit]
 Description=Kettu daemon
@@ -205,6 +279,7 @@ function xml(value: string): string {
 }
 
 export function launchAgent(command: ServiceCommand, log: string): string {
+  assertValidServiceCommand(command, { log })
   const args = [command.program, ...command.args]
     .map((arg) => `\t\t<string>${xml(arg)}</string>`)
     .join('\n')
@@ -283,18 +358,18 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
-async function readOptionalFile(file: string): Promise<string | null> {
+async function readOptionalBuffer(file: string): Promise<Buffer | null> {
   try {
-    return await readFile(file, 'utf8')
+    return await readFile(file)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw error
   }
 }
 
-async function readOptionalBuffer(file: string): Promise<Buffer | null> {
+async function readOptionalFileMode(file: string): Promise<number | null> {
   try {
-    return await readFile(file)
+    return (await stat(file)).mode & 0o777
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw error
@@ -308,10 +383,15 @@ function stagedTempPath(file: string): string {
   )
 }
 
-async function writeFileAtomic(file: string, content: string | Buffer): Promise<void> {
+async function writeFileAtomic(
+  file: string,
+  content: string | Buffer,
+  mode = 0o644,
+): Promise<void> {
   const tmp = stagedTempPath(file)
   try {
-    await writeFile(tmp, content, { mode: 0o644 })
+    await writeFile(tmp, content, { mode })
+    await chmod(tmp, mode)
     await rename(tmp, file)
   } catch (error) {
     await rm(tmp, { force: true }).catch(() => {})
@@ -888,6 +968,12 @@ export interface Installed {
   log: string | null
   /** Why the service may stop when the user logs out, if it may. */
   warning: string | null
+  /** Informational notices (backup of unparseable previous file, unforwarded shell env names). */
+  notices?: string[]
+  /** Backup path when an existing service file could not be parsed before rewriting. */
+  backupFile?: string | null
+  /** Sorted names (never values) of KETTU_* and proxy vars in the shell not written to the service. */
+  unforwardedEnv?: string[]
 }
 
 /** Writes the service file and starts the service, replacing one already there. */
@@ -896,6 +982,10 @@ export async function installService(
   command: ServiceCommand,
   dataPath: string,
 ): Promise<Installed> {
+  assertValidServiceCommand(command, {
+    dataPath,
+    ...(deps.platform === 'darwin' ? { log: logPath(dataPath) } : {}),
+  })
   if (deps.platform === 'darwin') {
     const file = serviceFile(deps)
     const domain = `gui/${deps.uid}`
@@ -907,23 +997,34 @@ export async function installService(
       )
     }
     const log = logPath(dataPath)
-    await mkdir(path.dirname(log), { recursive: true, mode: 0o700 })
-    await mkdir(path.dirname(file), { recursive: true })
     const target = `${domain}/${LAUNCH_AGENT_LABEL}`
     const previousPlist = await readOptionalBuffer(file)
+    const previousMode = previousPlist !== null ? await readOptionalFileMode(file) : null
+    const targetMode = previousMode ?? 0o644
+    const parsedPrevious =
+      previousPlist !== null ? parseLaunchAgentPlistEnvironment(previousPlist) : null
+    const effectiveCommand = parsedPrevious?.ok
+      ? mergeServiceCommandEnv(command, parsedPrevious.env)
+      : command
+    // Validate and render the plist before creating folders, backups, or mutating launchd.
+    const nextPlist = Buffer.from(launchAgent(effectiveCommand, log), 'utf8')
+    const needsBackup = previousPlist !== null && parsedPrevious !== null && !parsedPrevious.ok
+    await ensurePrivateFolder(path.dirname(log))
+    await mkdir(path.dirname(file), { recursive: true })
     const wasLoaded = await isLaunchAgentLoaded(deps, target)
-    const nextPlist = Buffer.from(launchAgent(command, log), 'utf8')
     const plistUnchanged =
       previousPlist !== null && previousPlist.equals(nextPlist) && (await isRegularFile(file))
     const stagedFile = stagedTempPath(file)
     let stagedWritten = false
     let stagedReplaced = false
+    let backupFile: string | null = null
     let bootoutAttempted = false
     let bootoutSucceeded = false
     let bootstrapAttempted = false
     try {
       if (!plistUnchanged) {
-        await writeFile(stagedFile, nextPlist, { mode: 0o644 })
+        await writeFile(stagedFile, nextPlist, { mode: targetMode })
+        await chmod(stagedFile, targetMode)
         stagedWritten = true
       }
       const lintTarget = plistUnchanged ? file : stagedFile
@@ -944,6 +1045,9 @@ export async function installService(
         bootoutSucceeded = true
       }
       if (!plistUnchanged) {
+        if (needsBackup && previousPlist !== null) {
+          backupFile = await writeServiceBackup(file, previousPlist)
+        }
         await rename(stagedFile, file)
         stagedReplaced = true
       }
@@ -954,7 +1058,20 @@ export async function installService(
       bootstrapAttempted = true
       const result = await bootstrapLaunchAgent(deps, domain, file, retryDelays)
       if (result.code !== 0) throw failure(`launchctl bootstrap ${domain} ${file}`, result)
-      return { file, log, warning: null }
+      const unforwardedEnv = findUnforwardedServiceEnvNames(deps.env, effectiveCommand.env)
+      const notices: string[] = []
+      if (backupFile) notices.push(formatBackupNotice(backupFile))
+      if (unforwardedEnv.length > 0) {
+        notices.push(formatUnforwardedEnvNotice(file, unforwardedEnv, deps.platform))
+      }
+      return {
+        file,
+        log,
+        warning: null,
+        ...(notices.length > 0 ? { notices } : {}),
+        ...(backupFile ? { backupFile } : {}),
+        ...(unforwardedEnv.length > 0 ? { unforwardedEnv } : {}),
+      }
     } catch (error) {
       // Restore the previous plist and LaunchAgent state if replacement failed after mutating
       // disk or unloading the old service.
@@ -963,8 +1080,11 @@ export async function installService(
           if (previousPlist === null) {
             await rm(file, { force: true })
           } else {
-            await writeFileAtomic(file, previousPlist)
+            await writeFileAtomic(file, previousPlist, targetMode)
           }
+        }
+        if (backupFile) {
+          await rm(backupFile, { force: true }).catch(() => {})
         }
         if (
           wasLoaded &&
@@ -987,10 +1107,21 @@ export async function installService(
 
   const systemctl = await createSystemctlRunner(deps)
   const file = path.join(await resolveSystemdUnitDir(deps, systemctl), SYSTEMD_UNIT)
+  const previousUnit = await readOptionalBuffer(file)
+  const parsedPrevious =
+    previousUnit !== null ? parseSystemdUnitFileEnvironment(previousUnit) : null
+  const effectiveCommand = parsedPrevious?.ok
+    ? mergeServiceCommandEnv(command, parsedPrevious.env)
+    : command
+  // Validate and render the unit before creating directories, backups, or overwriting the file.
+  const nextUnit = systemdUnit(effectiveCommand)
   await mkdir(path.dirname(file), { recursive: true })
-  const previousUnit = await readOptionalFile(file)
+  let backupFile: string | null = null
+  if (previousUnit !== null && parsedPrevious !== null && !parsedPrevious.ok) {
+    backupFile = await writeServiceBackup(file, previousUnit)
+  }
   let reloaded = false
-  await writeFile(file, systemdUnit(command))
+  await writeFile(file, nextUnit)
   try {
     await systemctl.run(['daemon-reload'])
     reloaded = true
@@ -1011,16 +1142,28 @@ export async function installService(
       } else {
         await writeFile(file, previousUnit)
       }
+      if (backupFile) await rm(backupFile, { force: true }).catch(() => {})
       if (reloaded) await systemctl.tryRun(['daemon-reload'])
     } catch {
       // Preserve the original systemctl failure.
     }
     throw error
   }
+  const unforwardedEnv = findUnforwardedServiceEnvNames(deps.env, effectiveCommand.env)
+  const notices: string[] = []
+  if (backupFile) notices.push(formatBackupNotice(backupFile))
+  if (unforwardedEnv.length > 0) {
+    notices.push(formatUnforwardedEnvNotice(file, unforwardedEnv, deps.platform))
+  }
+  const extra = {
+    ...(notices.length > 0 ? { notices } : {}),
+    ...(backupFile ? { backupFile } : {}),
+    ...(unforwardedEnv.length > 0 ? { unforwardedEnv } : {}),
+  }
   // Without linger, systemd stops the user's services when their last session ends.
   const username = systemdUserName(deps)
   if (username && (await isLingerEnabled(deps, username))) {
-    return { file, log: null, warning: null }
+    return { file, log: null, warning: null, ...extra }
   }
   // Pass the username explicitly so loginctl resolves the UID via NSS instead of requiring
   // the caller's process to belong to a systemd-logind session cgroup (e.g. WSL2 terminals).
@@ -1036,6 +1179,7 @@ export async function installService(
         : `${failure(`loginctl ${lingerArgs.join(' ')}`, linger).message}\n` +
           'The service stops when you log out until linger is on: ' +
           `sudo loginctl enable-linger ${userLabel}`,
+    ...extra,
   }
 }
 

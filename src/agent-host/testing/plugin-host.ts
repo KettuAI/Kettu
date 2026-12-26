@@ -1,6 +1,6 @@
 // Test helpers: the plugin host in the test's own process, behind the port the agent host takes.
 
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import type { AgentToPluginHost, PluginHostToAgent } from '@shared/plugin-host'
 import type { PortChannel } from '@shared/port-channel'
@@ -94,6 +94,15 @@ export class TestPluginHost {
       readScript: async (path) => {
         const source = this.scripts.get(path) ?? (await readFile(path, 'utf8'))
         return source
+      },
+      statScript: async (scriptPath) => {
+        if (this.scripts.has(scriptPath)) return null
+        try {
+          const info = await stat(scriptPath)
+          return { mtimeMs: info.mtimeMs, size: info.size }
+        } catch {
+          return null
+        }
       },
       log: (pluginId, level, text) => this.logs.push(`${pluginId} ${level} ${text}`),
       limits: this.limits,

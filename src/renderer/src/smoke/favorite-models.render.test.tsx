@@ -173,3 +173,149 @@ describe('an older host that takes four favorite models', () => {
     expect(newer.host.pinned).toEqual(['a', 'b', 'c', 'd', 'e'])
   })
 })
+
+describe('Antigravity Kettu-triggered idle auto-compact setting (#10199)', () => {
+  it('shows default 85% with Kettu idle description and updates settings without calling agents.autoCompact', async () => {
+    applyLanguage('en')
+    seedStores()
+    const agyStatus = {
+      ...useAgentsStore.getState().byId[AGENT]!,
+      id: 'antigravity' as AgentId,
+      harnessId: 'antigravity' as const,
+      name: 'Antigravity',
+      harnessName: 'Antigravity',
+    }
+    const request = vi.fn(async () => new Promise(() => {})) as unknown as HostRequest
+    const patches: unknown[] = []
+    const baseState = LOCAL_SCOPE.useSettingsStore.getState()
+    const useSettingsStore = create(() => ({
+      ...baseState,
+      update: vi.fn(async (patch: unknown) => {
+        patches.push(patch)
+      }),
+    }))
+
+    render(
+      <HostScopeContext
+        value={{
+          ...LOCAL_SCOPE,
+          request,
+          useSettingsStore: useSettingsStore as unknown as typeof LOCAL_SCOPE.useSettingsStore,
+        }}
+      >
+        <FavoriteModelsGroup status={agyStatus} />
+      </HostScopeContext>,
+    )
+    await settle()
+
+    expect(request).not.toHaveBeenCalledWith('agents.autoCompact', expect.anything())
+    expect(
+      screen.getAllByText(/Kettu sends \/compact while a session is idle/i).length,
+    ).toBeGreaterThan(0)
+    expect(screen.getAllByText(/separate from agy’s own compaction/i).length).toBeGreaterThan(0)
+
+    const trigger = screen.getByRole('combobox', { name: 'Auto-compact: All models' })
+    expect(trigger.textContent).toContain('85%')
+
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole('option', { name: '70%' }))
+    expect(patches).toContainEqual({ agents: { antigravity: { autoCompactThreshold: 70 } } })
+
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole('option', { name: 'Off' }))
+    expect(patches).toContainEqual({ agents: { antigravity: { autoCompactThreshold: false } } })
+  })
+
+  it('disables Antigravity idle auto-compact at 85% with upgrade note on remote hosts older than 0.1.109 (#11457)', async () => {
+    applyLanguage('en')
+    seedStores()
+    const agyStatus = {
+      ...useAgentsStore.getState().byId[AGENT]!,
+      id: 'antigravity' as AgentId,
+      harnessId: 'antigravity' as const,
+      name: 'Antigravity',
+      harnessName: 'Antigravity',
+    }
+    const request = vi.fn(async () => new Promise(() => {})) as unknown as HostRequest
+    const update = vi.fn(async () => {})
+    const baseState = LOCAL_SCOPE.useSettingsStore.getState()
+    const useSettingsStore = create(() => ({
+      ...baseState,
+      settings: {
+        ...baseState.settings,
+        agents: { ...baseState.settings.agents, antigravity: { autoCompactThreshold: 60 } },
+      },
+      update,
+    }))
+    const oldInfo = create(() => ({
+      info: { version: '0.1.108', pinnedModels: true } as HostInfo,
+    }))
+
+    render(
+      <HostScopeContext
+        value={{
+          ...LOCAL_SCOPE,
+          hostId: 'studio',
+          request,
+          useInfoStore: oldInfo,
+          useSettingsStore: useSettingsStore as unknown as typeof LOCAL_SCOPE.useSettingsStore,
+        }}
+      >
+        <FavoriteModelsGroup status={agyStatus} />
+      </HostScopeContext>,
+    )
+    await settle()
+
+    const trigger = screen.getByRole<HTMLButtonElement>('combobox', {
+      name: 'Auto-compact: All models',
+    })
+    expect(trigger.disabled).toBe(true)
+    expect(trigger.textContent).toContain('85%')
+    expect(screen.getByText(/Studio needs Kettu 0\.1\.109 or later/i)).toBeTruthy()
+    expect(update).not.toHaveBeenCalled()
+
+    // Also verify zh-CN copy and that 0.1.109+ remote hosts remain editable.
+    cleanup()
+    applyLanguage('zh-CN')
+    render(
+      <HostScopeContext
+        value={{
+          ...LOCAL_SCOPE,
+          hostId: 'studio',
+          request,
+          useInfoStore: oldInfo,
+          useSettingsStore: useSettingsStore as unknown as typeof LOCAL_SCOPE.useSettingsStore,
+        }}
+      >
+        <FavoriteModelsGroup status={agyStatus} />
+      </HostScopeContext>,
+    )
+    await settle()
+    expect(screen.getByText(/Studio 需要升级到 Kettu 0\.1\.109 或更高版本/)).toBeTruthy()
+
+    cleanup()
+    applyLanguage('en')
+    const newInfo = create(() => ({
+      info: { version: '0.1.109', pinnedModels: true } as HostInfo,
+    }))
+    render(
+      <HostScopeContext
+        value={{
+          ...LOCAL_SCOPE,
+          hostId: 'studio',
+          request,
+          useInfoStore: newInfo,
+          useSettingsStore: useSettingsStore as unknown as typeof LOCAL_SCOPE.useSettingsStore,
+        }}
+      >
+        <FavoriteModelsGroup status={agyStatus} />
+      </HostScopeContext>,
+    )
+    await settle()
+    const enabledTrigger = screen.getByRole<HTMLButtonElement>('combobox', {
+      name: 'Auto-compact: All models',
+    })
+    expect(enabledTrigger.disabled).toBe(false)
+    expect(enabledTrigger.textContent).toContain('60%')
+  })
+})

@@ -8,7 +8,8 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@renderer/components/ui/button'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { onHost } from '@renderer/lib/host-paths'
+import { botHost, resolveRecordTargetHost, sessionKeyForHost } from '@renderer/lib/host'
+import { hostPath, onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { useBotOfChatSession } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -30,6 +31,9 @@ export const BotHandoffEntry = memo(function BotHandoffEntry({
   const entry = useEntry(sessionId, entryId, 'bot_handoff')
   const animation = useEntryAnimation(sessionId, entryId)
   const bot = useBotsStore((s) => (entry ? s.byId[entry.botId] : undefined))
+  const botHome =
+    useBotsStore((s) => (entry ? (s.homes[entry.botId] ?? null) : null)) ??
+    (entry ? botHost(entry.botId) : null)
   const isBotMainSession = useBotOfChatSession(sessionId) !== undefined
 
   if (!entry) return null
@@ -124,14 +128,16 @@ export const BotHandoffEntry = memo(function BotHandoffEntry({
         </div>
       )}
 
-      {dispatches.map((item) =>
-        item.sessionId ? (
+      {dispatches.map((item) => {
+        const itemHostId = resolveRecordTargetHost(botHome, item.targetHostId)
+        const itemSessionId = sessionKeyForHost(item.sessionId, itemHostId)
+        return itemSessionId ? (
           <button
             key={item.requestId}
             type="button"
             className="ks-botrow"
             onClick={() =>
-              openSession(item.sessionId!, onHost(item.targetHostId, item.projectPath))
+              openSession(itemSessionId, onHost(itemHostId, hostPath(item.projectPath)))
             }
           >
             <RequestStatusBadge status={item.status} />
@@ -150,8 +156,8 @@ export const BotHandoffEntry = memo(function BotHandoffEntry({
               <span className="ks-botrow__title">{item.title}</span>
             </span>
           </div>
-        ),
-      )}
+        )
+      })}
     </div>
   )
 })

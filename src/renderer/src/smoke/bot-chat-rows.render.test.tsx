@@ -87,6 +87,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup()
+  useViewStore.setState({ hidePausedBots: false })
   useBotChatListStore.setState({ all: {}, order: {} })
   for (const id of ['other', 'bot-main', `bot:${BOT_ID}:new`]) clearDraft(id)
 })
@@ -195,5 +196,63 @@ describe("a Bot's chat rows", () => {
     expect(titles(container)).toEqual(['main', 'c0', 'c2', 'c1'])
     act(() => sortBotChatsByActivity(BOT_ID))
     expect(titles(container)).toEqual(['main', 'c0', 'c1', 'c2'])
+  })
+
+  it('hides idle paused Bots with a quiet restore row, keeps waiting/finishing paused Bots, and preserves open selection (#9787)', async () => {
+    const base = useBotsStore.getState().byId[BOT_ID]!
+    useBotsStore.setState({
+      byId: {
+        [BOT_ID]: { ...base, id: BOT_ID, name: 'Active Bot', paused: false, status: 'idle' },
+        'paused-idle': {
+          ...base,
+          id: 'paused-idle',
+          name: 'Paused Idle',
+          handle: 'paused-idle',
+          paused: true,
+          status: 'paused',
+          needsYouCount: 0,
+          activeCount: 0,
+          chats: [],
+        },
+        'paused-needs': {
+          ...base,
+          id: 'paused-needs',
+          name: 'Paused Waiting',
+          handle: 'paused-waiting',
+          paused: true,
+          status: 'needs_you',
+          needsYouCount: 1,
+          activeCount: 0,
+          chats: [],
+        },
+      },
+      homes: { [BOT_ID]: null, 'paused-idle': null, 'paused-needs': null },
+    })
+    useViewStore.setState({
+      hidePausedBots: true,
+      main: { kind: 'bot', botId: 'paused-idle' } as never,
+    })
+
+    const { container } = await mount()
+    const botNames = () =>
+      [...container.querySelectorAll('.kettu-bot-row__name')].map((el) => el.textContent)
+    const footer = () => container.querySelector<HTMLElement>('[data-hidden-paused-bots]')
+
+    expect(botNames()).toEqual(['Active Bot', 'Paused Waiting'])
+    expect(footer()?.textContent).toBe('1 paused Bot hidden')
+    expect(footer()?.hasAttribute('data-holds-current')).toBe(true)
+    expect(useViewStore.getState().main).toEqual({ kind: 'bot', botId: 'paused-idle' })
+
+    // Clicking the quiet footer row restores paused Bots and returns selection highlight in place.
+    fireEvent.click(footer()!)
+    await settle()
+    expect(useViewStore.getState().hidePausedBots).toBe(false)
+    expect(botNames()).toEqual(['Active Bot', 'Paused Idle', 'Paused Waiting'])
+    expect(footer()).toBeNull()
+    expect(
+      container
+        .querySelector<HTMLElement>('.kettu-bot-row__item[aria-current="page"]')
+        ?.querySelector('.kettu-bot-row__name')?.textContent,
+    ).toBe('Paused Idle')
   })
 })

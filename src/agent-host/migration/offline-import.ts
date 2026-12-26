@@ -15,7 +15,14 @@ import {
   type BotMoveFile,
 } from '@shared/bots'
 import {
+  MIGRATION_MAX_BOT_HANDLE_CHARS,
+  MIGRATION_MAX_BOT_ID_CHARS,
+  MIGRATION_MAX_BOT_MEMORIES,
+  MIGRATION_MAX_BOT_NAME_CHARS,
+  MIGRATION_MAX_BOT_ROUTINES,
+  MIGRATION_MAX_BOT_SKILL_REFS,
   MIGRATION_MAX_TEXT_CHARS,
+  MIGRATION_MAX_WORKSPACE_FILES,
   MIGRATION_SCHEMA_VERSION,
   validateMigrationPlanV1,
   type MigratedBot,
@@ -38,10 +45,16 @@ import { BOT_ZIP_LIMITS, openZip, ZipLimitError } from './zip-reader'
 const MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 const MAX_BOT_FILE_BYTES = 512 * 1024
 const MAX_SPACE_FILE_BYTES = BOT_ZIP_LIMITS.entryBytes
-const MAX_SPACE_FILES = 200
+const MAX_SPACE_FILES = MIGRATION_MAX_WORKSPACE_FILES
+const MAX_PREVIEW_SPACE_FILES = 10_000
+const MAX_SKIPPED_SPACE_ITEMS = 1_000
 const MAX_SPACE_TOTAL_BYTES = 8 * 1024 * 1024
 const UNIX_FILE_TYPE_MASK = 0o170000
 const UNIX_SYMLINK_MODE = 0o120000
+
+function compareDirentNames(a: Dirent, b: Dirent): number {
+  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+}
 
 /** The folder or `.zip` a Bot was read from, which its `space/` files are restored from later. */
 export interface OfflineBotSource {
@@ -250,9 +263,57 @@ async function listFolderSkillRefs(folderPath: string): Promise<string[]> {
     const full = path.join(skillsDir, entry.name)
     if (!(await isSafeContainedPath(folderPath, full))) continue
     out.push(`.agents/skills/${entry.name}`)
-    if (out.length >= 200) break
+    // Stop one past the contract limit so preview reports overflow instead of truncating.
+    if (out.length > MIGRATION_MAX_BOT_SKILL_REFS) break
   }
   return out
+}
+
+function normalizeOfflineBotIdentity(
+  prefix: 'offline-bot' | 'offline-zip',
+  rawName: string,
+  rawHandle?: string,
+): { id: string; name: string; handle: string } {
+  const name = rawName.slice(0, MIGRATION_MAX_BOT_NAME_CHARS).trim() || 'Imported Bot'
+  const fallbackHandle = slugifyBotHandle(name).slice(0, MIGRATION_MAX_BOT_HANDLE_CHARS) || 'bot'
+  const handle =
+    (rawHandle ?? fallbackHandle).slice(0, MIGRATION_MAX_BOT_HANDLE_CHARS).trim() || fallbackHandle
+  const id = `${prefix}-${handle}`.slice(0, MIGRATION_MAX_BOT_ID_CHARS)
+  return { id, name, handle }
+}
+
+function assertOfflineBotLimits(counts: {
+  memories?: number
+  routines?: number
+  skills?: number
+}): void {
+  if (counts.memories !== undefined && counts.memories > MIGRATION_MAX_BOT_MEMORIES) {
+    throw new Error(t('migration.botTooManyMemories', { max: MIGRATION_MAX_BOT_MEMORIES }))
+  }
+  if (counts.routines !== undefined && counts.routines > MIGRATION_MAX_BOT_ROUTINES) {
+    throw new Error(t('migration.botTooManyRoutines', { max: MIGRATION_MAX_BOT_ROUTINES }))
+  }
+  if (counts.skills !== undefined && counts.skills > MIGRATION_MAX_BOT_SKILL_REFS) {
+    throw new Error(t('migration.botTooManySkills', { max: MIGRATION_MAX_BOT_SKILL_REFS }))
+  }
+}
+
+function finalizeOfflineBotPlan(
+  rawPlan: MigrationPlanV1,
+  sourceLabel: string,
+  sourcePath: string,
+): OfflineImportInspectResult {
+  const sanitized = sanitizeMigrationPlanSecrets(rawPlan)
+  const validated = validateMigrationPlanV1(sanitized)
+  if (!validated.ok) {
+    throw new Error(`Invalid offline Bot package: ${validated.error}`)
+  }
+  const bot = validated.plan.bots[0]
+  return {
+    plan: validated.plan,
+    sourceLabel,
+    botSource: bot ? { botId: bot.id, path: sourcePath } : null,
+  }
 }
 
 async function countFolderSpaceFiles(
@@ -265,13 +326,19 @@ async function countFolderSpaceFiles(
     return { total: 0, markdown: 0, rejected: 0 }
   }
   let total = 0
+  let eligible = 0
   let markdown = 0
   let rejected = 0
+  let skippedSpace = 0
+  const fileTooLarge = (): string =>
+    t('migration.fileTooLarge', { mb: MAX_SPACE_FILE_BYTES / 1024 / 1024 })
+  const tooManyFiles = (): string => t('migration.workspaceTooManyFiles', { max: MAX_SPACE_FILES })
   const walk = async (dir: string, prefix: string): Promise<void> => {
-    if (total >= MAX_SPACE_FILES) return
+    if (total >= MAX_PREVIEW_SPACE_FILES) return
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+    entries.sort(compareDirentNames)
     for (const entry of entries) {
-      if (total >= MAX_SPACE_FILES) break
+      if (total >= MAX_PREVIEW_SPACE_FILES) break
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name
       const full = path.join(dir, entry.name)
       if (isMacosExtra(entry.name, entry.isDirectory())) continue
@@ -300,9 +367,34 @@ async function countFolderSpaceFiles(
       if (!info) continue
       if (info.isDirectory()) {
         await walk(full, rel)
-      } else if (info.isFile() && info.size <= MAX_SPACE_FILE_BYTES) {
+      } else if (info.isFile()) {
+        if (info.size > MAX_SPACE_FILE_BYTES) {
+          if (skippedSpace < MAX_SKIPPED_SPACE_ITEMS) {
+            skippedSpace += 1
+            skipped.push({
+              source: 'orca',
+              category: 'unsupported',
+              label: `${botName}/space/${rel}`,
+              reason: fileTooLarge(),
+              path: rel,
+            })
+          }
+          continue
+        }
         total += 1
         if (entry.name.toLowerCase().endsWith('.md')) markdown += 1
+        if (eligible < MAX_SPACE_FILES) {
+          eligible += 1
+        } else if (skippedSpace < MAX_SKIPPED_SPACE_ITEMS) {
+          skippedSpace += 1
+          skipped.push({
+            source: 'orca',
+            category: 'unsupported',
+            label: `${botName}/space/${rel}`,
+            reason: tooManyFiles(),
+            path: rel,
+          })
+        }
       }
     }
   }
@@ -352,9 +444,13 @@ async function inspectBotFolder(targetFolder: string): Promise<OfflineImportInsp
   }
 
   const meta = parseBotMetaJson(botJsonText)
+  assertOfflineBotLimits({ routines: meta.routines.length })
   const fallbackName = path.basename(folderPath) || 'Imported Bot'
-  const name = meta.name ?? fallbackName
-  const handle = meta.handle ?? slugifyBotHandle(name)
+  const { id, name, handle } = normalizeOfflineBotIdentity(
+    'offline-bot',
+    meta.name ?? fallbackName,
+    meta.handle,
+  )
   const memories: MigratedBotMemory[] = []
 
   if (files.memory !== null) {
@@ -395,6 +491,7 @@ async function inspectBotFolder(targetFolder: string): Promise<OfflineImportInsp
       const content = await readSafeTextFile(folderPath, fullPath)
       if (content === null || isGeneratedMemoryIndex(entry.name, content)) continue
       if (content.trim().length > 0) {
+        assertOfflineBotLimits({ memories: memories.length + 1 })
         memories.push({
           filename: `memory/${entry.name}`,
           content: content.slice(0, MIGRATION_MAX_TEXT_CHARS),
@@ -405,6 +502,7 @@ async function inspectBotFolder(targetFolder: string): Promise<OfflineImportInsp
 
   const discoveredSkills = await listFolderSkillRefs(folderPath)
   const mergedSkills = Array.from(new Set([...meta.skillRefs, ...discoveredSkills]))
+  assertOfflineBotLimits({ skills: mergedSkills.length })
   const spaceStats = files.spaceFolder
     ? await countFolderSpaceFiles(
         folderPath,
@@ -416,7 +514,7 @@ async function inspectBotFolder(targetFolder: string): Promise<OfflineImportInsp
   rejected += spaceStats.rejected
 
   const bot: MigratedBot = {
-    id: `offline-bot-${handle}`,
+    id,
     source: 'orca',
     origin: 'folder',
     roleSource,
@@ -434,20 +532,22 @@ async function inspectBotFolder(targetFolder: string): Promise<OfflineImportInsp
     ...(rejected > 0 ? { zipTraversalRejectedCount: rejected } : {}),
   }
 
-  const plan: MigrationPlanV1 = sanitizeMigrationPlanSecrets({
-    schemaVersion: MIGRATION_SCHEMA_VERSION,
-    migratorVersion: 'offline-folder',
-    generatedAt: new Date().toISOString(),
-    sources: [],
-    projects: [],
-    sessions: [],
-    bots: [bot],
-    repoInitScripts: [],
-    skipped,
-    warnings: [],
-  })
-
-  return { plan, sourceLabel: name, botSource: { botId: bot.id, path: folderPath } }
+  return finalizeOfflineBotPlan(
+    {
+      schemaVersion: MIGRATION_SCHEMA_VERSION,
+      migratorVersion: 'offline-folder',
+      generatedAt: new Date().toISOString(),
+      sources: [],
+      projects: [],
+      sessions: [],
+      bots: [bot],
+      repoInitScripts: [],
+      skipped,
+      warnings: [],
+    },
+    name,
+    folderPath,
+  )
 }
 
 function isSafeZipEntryName(entryName: string): boolean {
@@ -518,9 +618,13 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
   }
 
   const meta = parseBotMetaJson(botJsonText)
+  assertOfflineBotLimits({ routines: meta.routines.length, skills: meta.skillRefs.length })
   const fallbackName = path.basename(zipPath, path.extname(zipPath)) || 'Imported Bot'
-  const name = meta.name ?? fallbackName
-  const handle = meta.handle ?? slugifyBotHandle(name)
+  const { id, name, handle } = normalizeOfflineBotIdentity(
+    'offline-zip',
+    meta.name ?? fallbackName,
+    meta.handle,
+  )
 
   const memories: MigratedBotMemory[] = []
   if (files.memory !== null) {
@@ -531,17 +635,30 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
   }
   let workspaceFileCount = 0
   let workspaceMarkdownCount = 0
+  let skippedSpace = 0
+  const tooManyFiles = (): string => t('migration.workspaceTooManyFiles', { max: MAX_SPACE_FILES })
   for (const file of readable) {
     const spaceRel = spacePath(file, files.spaceFolder)
-    if (spaceRel !== null && workspaceFileCount < MAX_SPACE_FILES) {
+    if (spaceRel !== null) {
       workspaceFileCount += 1
       if (spaceRel.toLowerCase().endsWith('.md')) workspaceMarkdownCount += 1
+      if (workspaceFileCount > MAX_SPACE_FILES && skippedSpace < MAX_SKIPPED_SPACE_ITEMS) {
+        skippedSpace += 1
+        skipped.push({
+          source: 'orca',
+          category: 'unsupported',
+          label: `${name}/space/${spaceRel}`,
+          reason: tooManyFiles(),
+          path: spaceRel,
+        })
+      }
     }
     const inMemory = files.memoryFolder ? pathInside(file.parts, files.memoryFolder) : null
     const base = inMemory?.length === 1 ? inMemory[0]! : null
     if (base === null || !base.toLowerCase().endsWith('.md')) continue
     const content = (await read(file.entry)).toString('utf8')
     if (content.trim().length === 0 || isGeneratedMemoryIndex(base, content)) continue
+    assertOfflineBotLimits({ memories: memories.length + 1 })
     memories.push({
       filename: `memory/${base}`,
       content: content.slice(0, MIGRATION_MAX_TEXT_CHARS),
@@ -549,7 +666,7 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
   }
 
   const bot: MigratedBot = {
-    id: `offline-zip-${handle}`,
+    id,
     source: 'orca',
     origin: 'kettu-zip',
     roleSource,
@@ -569,24 +686,22 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
     ...(rejected > 0 ? { zipTraversalRejectedCount: rejected } : {}),
   }
 
-  const plan = sanitizeMigrationPlanSecrets({
-    schemaVersion: MIGRATION_SCHEMA_VERSION,
-    migratorVersion: 'offline-zip',
-    generatedAt: new Date().toISOString(),
-    sources: [],
-    projects: [],
-    sessions: [],
-    bots: [bot],
-    repoInitScripts: [],
-    skipped,
-    warnings: [],
-  })
-
-  return {
-    plan,
-    sourceLabel: path.basename(zipPath),
-    botSource: { botId: bot.id, path: zipPath },
-  }
+  return finalizeOfflineBotPlan(
+    {
+      schemaVersion: MIGRATION_SCHEMA_VERSION,
+      migratorVersion: 'offline-zip',
+      generatedAt: new Date().toISOString(),
+      sources: [],
+      projects: [],
+      sessions: [],
+      bots: [bot],
+      repoInitScripts: [],
+      skipped,
+      warnings: [],
+    },
+    path.basename(zipPath),
+    zipPath,
+  )
 }
 
 /**
@@ -604,7 +719,10 @@ export async function extractBotWorkspaceFilesFromTarget(
   const skipped: SkippedItem[] = []
   // Counts every file read, those the secret scan drops included, so it bounds the scan as well.
   let totalBytes = 0
+  let skippedSpace = 0
   const skipOversized = (rel: string, reason: string): void => {
+    if (skippedSpace >= MAX_SKIPPED_SPACE_ITEMS) return
+    skippedSpace += 1
     skipped.push({
       source: 'orca',
       category: 'unsupported',
@@ -615,6 +733,7 @@ export async function extractBotWorkspaceFilesFromTarget(
   }
   const fileTooLarge = (): string =>
     t('migration.fileTooLarge', { mb: MAX_SPACE_FILE_BYTES / 1024 / 1024 })
+  const tooManyFiles = (): string => t('migration.workspaceTooManyFiles', { max: MAX_SPACE_FILES })
   const add = (rel: string, data: Buffer): void => {
     const secret = scanMigrationFileForSecrets(data)
     if (secret) {
@@ -636,7 +755,6 @@ export async function extractBotWorkspaceFilesFromTarget(
     append(skipped, checked.rejected)
     const { spaceFolder } = await readBotPackage(zipPackageSource(checked.files, folders, read))
     for (const file of checked.files) {
-      if (files.length >= MAX_SPACE_FILES) break
       const rel = spacePath(file, spaceFolder)
       if (rel === null) continue
       if (isMigrationCredentialPath(rel)) {
@@ -646,6 +764,10 @@ export async function extractBotWorkspaceFilesFromTarget(
           label: `${botName}/space/${rel}`,
           reason: 'Credential file excluded from workspace import',
         })
+        continue
+      }
+      if (files.length >= MAX_SPACE_FILES) {
+        skipOversized(rel, tooManyFiles())
         continue
       }
       let data: Buffer
@@ -676,11 +798,13 @@ export async function extractBotWorkspaceFilesFromTarget(
     const spaceDir = path.join(resolved, spaceFolder)
     if (!(await isSafeContainedPath(resolved, spaceDir))) return { files: [], skipped: [] }
     let spaceFull = false
+    let visitedFiles = 0
     const walk = async (dir: string, prefix: string): Promise<void> => {
-      if (spaceFull || files.length >= MAX_SPACE_FILES) return
+      if (spaceFull || visitedFiles >= MAX_PREVIEW_SPACE_FILES) return
       const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+      entries.sort(compareDirentNames)
       for (const entry of entries) {
-        if (spaceFull || files.length >= MAX_SPACE_FILES) break
+        if (spaceFull || visitedFiles >= MAX_PREVIEW_SPACE_FILES) break
         const rel = prefix ? `${prefix}/${entry.name}` : entry.name
         const full = path.join(dir, entry.name)
         if (isMacosExtra(entry.name, entry.isDirectory())) continue
@@ -709,8 +833,13 @@ export async function extractBotWorkspaceFilesFromTarget(
         if (entryStat.isDirectory()) {
           await walk(full, rel)
         } else if (entryStat.isFile()) {
+          visitedFiles += 1
           if (entryStat.size > MAX_SPACE_FILE_BYTES) {
             skipOversized(rel, fileTooLarge())
+            continue
+          }
+          if (files.length >= MAX_SPACE_FILES) {
+            skipOversized(rel, tooManyFiles())
             continue
           }
           if (totalBytes + entryStat.size > MAX_SPACE_TOTAL_BYTES) {

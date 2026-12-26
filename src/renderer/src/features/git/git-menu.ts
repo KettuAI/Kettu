@@ -93,6 +93,7 @@ export function resolveFrontGitTarget(): FrontGitTarget | null {
     const ownerProject = findProjectForRepoPath(
       projects,
       taskWorktree ? (summary?.projectOwner ?? summary?.projectPath ?? folder) : folder,
+      summary?.projectOwner,
     )
     let repoRoot = folder
     if (taskWorktree?.repositories) {
@@ -134,7 +135,7 @@ export function resolveFrontGitTarget(): FrontGitTarget | null {
   const folder = paneProjectPath(pane, view.projectPath, projects)
   const panel = panelOf(pane, view.projectPath, projects)
   if (!folder || !panel) return null
-  const ownerProject = findProjectForRepoPath(projects, folder)
+  const ownerProject = findProjectForRepoPath(projects, folder, pane.projectOwner)
   let repoRoot = folder
   if (ownerProject && !isSingleRootRepoProject(ownerProject) && isProjectRepository(ownerProject)) {
     repoRoot =

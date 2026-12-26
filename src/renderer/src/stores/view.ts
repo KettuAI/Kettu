@@ -6,7 +6,6 @@ import {
   normalizeArchivedProjectFilter,
   type ArchivedFilterNavigation,
 } from '@shared/archived-filter'
-import { DRAFT_BROWSER_PREFIX } from '@shared/browser'
 import {
   canPanelFloatBoard,
   handoffDraftBoardState,
@@ -89,6 +88,7 @@ import {
   type Place,
 } from '@renderer/features/split/layout'
 import {
+  keptProjectOwner,
   newSessionFolder,
   newSessionPaneDraft,
   newSessionProject,
@@ -112,11 +112,43 @@ import type { ExternalProvider } from '@shared/external-bots'
 import { isNarrowWindow, isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { normalizeOpenSessionId } from '@renderer/lib/host-session-routing'
+import { ensureSessionStorageMigrated } from '@renderer/lib/session-storage-migration'
 import { readJson, writeRaw } from '@renderer/lib/storage'
 import { dropFormDrafts, newBotDraftKey } from '@renderer/stores/form-drafts'
 import { resetArtifactsListState, useArtifactsStore } from '@renderer/stores/artifacts'
 import { detachPendingPane, reconcilePendingPanes } from '@renderer/stores/pending-sessions'
 import { useSettingsStore } from '@renderer/stores/settings-store'
+import {
+  botOfPanel,
+  botPanel,
+  hasPanelProject,
+  isNewSessionNoProjectPanel,
+  isNewSessionPanel,
+  isTaskPanel,
+  newSessionNoProjectPanel,
+  newSessionPanel,
+  newSessionPanelHost,
+  newSessionPanelPath,
+  panelBrowserSession,
+  panelSession,
+  TASK_PANEL,
+} from './view-panel-keys'
+
+export {
+  botOfPanel,
+  botPanel,
+  hasPanelProject,
+  isNewSessionNoProjectPanel,
+  isNewSessionPanel,
+  isTaskPanel,
+  newSessionNoProjectPanel,
+  newSessionPanel,
+  newSessionPanelHost,
+  newSessionPanelPath,
+  panelBrowserSession,
+  panelSession,
+}
 import { guardNavigation, guardSettingsNavigation } from '@renderer/stores/unsaved-guard'
 import {
   defaultRowOfPart,
@@ -149,13 +181,15 @@ type PageView =
   | { kind: 'session'; sessionId: string }
   // The New session screen; the session is created on the first send. With `noProject`, in a
   // scratch folder of its own rather than the selected project; with `hostId`, on the host chosen
-  // before a project (null being this computer); with `scratchFolder`, in that existing scratch
+  // before a project (null being this computer); with `projectOwner`, in a folder of that project,
+  // which others may have too; with `scratchFolder`, in that existing scratch
   // folder instead of one of its own; with `parentId`, as a sub-session of that
   // session, in its project.
   | {
       kind: 'new'
       agentId: AgentId | null
       agentChosen?: boolean
+      projectOwner?: string
       noProject: boolean
       scratchFolder?: string
       hostId?: string | null
@@ -245,27 +279,29 @@ export type RoutinesSectionView = Extract<PageView, { kind: 'routines' | 'routin
 
 /** The Marketplace section rail routes. */
 export type MarketplaceTab =
-  'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes' | 'installed' | 'published'
+  'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'cards' | 'themes' | 'installed' | 'published'
 
 /** Routes of earlier versions that links may still name; each opens its new home. */
 export type MarketplaceTabLink = MarketplaceTab | 'updates' | 'builtin'
 
-/** The kind tabs of Installed, in the order they show. */
+/** What Installed can show: everything, or one kind of its filter row, in the order they stand. */
 export const MARKETPLACE_INSTALLED_TABS = [
-  'plugins',
+  'all',
   'mcp',
   'skills',
   'workflows',
+  'plugins',
   'themes',
-  'avatars',
+  'cards',
   'builtin',
 ] as const
 
-/** One kind tab of Installed. */
+/** Everything that is installed, or one kind of it. */
 export type MarketplaceInstalledTab = (typeof MARKETPLACE_INSTALLED_TABS)[number]
 
 /** Installed tabs of earlier versions that links may still name. */
-export type MarketplaceInstalledTabLink = MarketplaceInstalledTab | 'overview' | 'commands'
+export type MarketplaceInstalledTabLink =
+  MarketplaceInstalledTab | 'overview' | 'commands' | 'avatars'
 
 /** The `item` of the page Kettu's own tools had in earlier versions. */
 const MARKETPLACE_KETTU_TOOLS_ITEM = 'builtin:kettu'
@@ -274,9 +310,19 @@ function isInstalledTab(value: unknown): value is MarketplaceInstalledTab {
   return (MARKETPLACE_INSTALLED_TABS as readonly unknown[]).includes(value)
 }
 
-/** Reads a stored Installed tab, falling back to the first one. */
+/** Reads a stored Installed tab, falling back to everything. */
 export function readMarketplaceInstalledTab(value: unknown): MarketplaceInstalledTab {
-  return isInstalledTab(value) ? value : 'plugins'
+  return isInstalledTab(value) ? value : 'all'
+}
+
+/** The tab of Installed a link names now; null for one that no longer exists. */
+function installedTabOf(
+  link: MarketplaceInstalledTabLink | undefined,
+): MarketplaceInstalledTab | null {
+  // Avatar packs stand with the themes, and the overview is Installed with no filter lit.
+  if (link === 'avatars') return 'themes'
+  if (link === 'overview') return 'all'
+  return isInstalledTab(link) ? link : null
 }
 
 /**
@@ -294,7 +340,7 @@ export function resolveMarketplaceRoute(
   }
   const next: MarketplaceTab | undefined = tab === 'updates' ? 'installed' : tab
   if (next !== 'installed') return { tab: next }
-  return { tab: next, subtab: isInstalledTab(subtab) ? subtab : lastInstalledTab }
+  return { tab: next, subtab: installedTabOf(subtab) ?? lastInstalledTab }
 }
 
 // An artifact in the viewer, which Back leaves for what the main area showed before; `history`
@@ -373,7 +419,6 @@ export type SidePane =
   | 'artifact'
   | 'plugin'
   | 'board'
-  | 'sideChat'
   | 'swarm'
 
 /**
@@ -453,13 +498,14 @@ const RETIRED_PANES: ReadonlySet<string> = new Set([
   'botWorkspace',
   'gitGraph',
   'gitGraph:',
+  'sideChat',
+  'sideChat:',
 ])
 
 const SINGLE_TABS: readonly SidePane[] = [
   'files',
   'git',
   'board',
-  'sideChat',
   'swarm',
   'requests',
   'artifacts',
@@ -475,13 +521,6 @@ const SURFACE_PANES: readonly SidePane[] = ['terminal', 'browser', 'devices', 's
 function isSidePane(pane: SidePane): boolean {
   return isDocKind(pane) || isSingleTab(pane) || SURFACE_PANES.includes(pane)
 }
-
-// No session id takes these forms, so New session's and task pages' panels have keys of their own.
-const NEW_SESSION_PANEL = DRAFT_BROWSER_PREFIX
-const NEW_SESSION_NO_PROJECT_PANEL = `${NEW_SESSION_PANEL}no-project:`
-const LOCAL_PANEL_HOST = 'local'
-const TASK_PANEL = 'task:'
-const BOT_PANEL = 'bot:'
 
 /** How many sessions' open panes a restart brings back; the most recently used win. */
 const REMEMBERED_PANELS = 200
@@ -622,6 +661,8 @@ interface ViewStore {
   globalBotOrder: string[]
   /** Where the user put the merged list's Bot groups, by the keys of their computers' groups. */
   globalBotGroupOrder: string[]
+  /** Whether idle paused Bots are hidden in the Bot list and Bot pickers. */
+  hidePausedBots: boolean
   /** 用户在侧边栏中手动展开子对话列表的 Bot ID 集合。 */
   expandedBots: Record<string, boolean>
   /** Parent sessions the user collapsed or expanded; others follow activity. */
@@ -705,6 +746,7 @@ interface Persisted {
   botOrder?: Record<string, string[]>
   globalBotOrder?: string[]
   globalBotGroupOrder?: string[]
+  hidePausedBots?: boolean
   expandedBots?: Record<string, boolean>
   expandedParents: Record<string, boolean>
   familyFinishedExpanded?: Record<string, boolean>
@@ -731,10 +773,12 @@ interface Persisted {
   layout?: unknown
   /** Under a new name since the page went flat: every run saved the old grouping as it was. */
   artifactsDisplay?: { arrange?: string; group?: string; sort?: string }
-  marketplaceInstalledTab?: MarketplaceInstalledTab
+  /** Under a new name since every kind shows together: earlier runs always saved one kind. */
+  marketplaceInstalledShows?: MarketplaceInstalledTab
 }
 
 const KEY = 'view:v1'
+ensureSessionStorageMigrated()
 const saved = readJson<Partial<Persisted>>(KEY, {})
 
 /** 从持久化存储读取 `hostFilter`，向后兼容旧版 `null`、`THIS_COMPUTER`、远端 ID 与新版 `ONLINE_HOSTS`。 */
@@ -745,12 +789,17 @@ export function readHostFilter(value: unknown): string | null {
 /** A layout stored by an earlier run, as it was written; `restoredLayout` reads it. */
 export const savedLayout: unknown = saved.layout
 /** The session an earlier run showed, for saves made before the split view. */
-export const lastSessionId = saved.lastSessionId ?? null
+export let lastSessionId = saved.lastSessionId ?? null
+
+/** Updates `lastSessionId` in place after Phase 2 migration resolves a bare remote-only session. */
+export function updateMigratedLastSessionId(from: string, to: string): void {
+  if (lastSessionId === from) lastSessionId = to
+}
 
 export const useViewStore = create<ViewStore>()(() => ({
   newSessionDraft: null,
   lastMarketplaceView: null,
-  marketplaceInstalledTab: readMarketplaceInstalledTab(saved.marketplaceInstalledTab),
+  marketplaceInstalledTab: readMarketplaceInstalledTab(saved.marketplaceInstalledShows),
   lastArtifactsView: null,
   lastRoutinesView: null,
   sidebarResetSeq: { overview: 0, usage: 0, routines: 0, artifacts: 0 },
@@ -789,6 +838,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   globalBotGroupOrder: Array.isArray(saved.globalBotGroupOrder)
     ? saved.globalBotGroupOrder.filter((id): id is string => typeof id === 'string')
     : [],
+  hidePausedBots: saved.hidePausedBots === true,
   expandedBots: savedBooleanMap(saved.expandedBots),
   expandedParents: saved.expandedParents ?? {},
   familyFinishedExpanded: savedBooleanMap(saved.familyFinishedExpanded),
@@ -1207,6 +1257,7 @@ function serializePersistedView(state: ViewStore): string {
     botOrder: state.botOrder,
     globalBotOrder: state.globalBotOrder,
     globalBotGroupOrder: state.globalBotGroupOrder,
+    hidePausedBots: state.hidePausedBots,
     expandedBots: state.expandedBots,
     // Limit persisted expanded parents so 500+ parent sessions do not bloat localStorage.
     expandedParents: remembered(state.expandedParents),
@@ -1228,7 +1279,7 @@ function serializePersistedView(state: ViewStore): string {
     floatingBoardOpen: ofKept(state.floatingBoardOpen),
     layout: saveLayout(state.layout),
     artifactsDisplay: state.artifactsView,
-    marketplaceInstalledTab: state.marketplaceInstalledTab,
+    marketplaceInstalledShows: state.marketplaceInstalledTab,
   }
   return JSON.stringify(persisted)
 }
@@ -1271,6 +1322,7 @@ useViewStore.subscribe((state, previous) => {
     state.botOrder === previous.botOrder &&
     state.globalBotOrder === previous.globalBotOrder &&
     state.globalBotGroupOrder === previous.globalBotGroupOrder &&
+    state.hidePausedBots === previous.hidePausedBots &&
     state.expandedBots === previous.expandedBots &&
     state.expandedParents === previous.expandedParents &&
     state.familyFinishedExpanded === previous.familyFinishedExpanded &&
@@ -1451,6 +1503,7 @@ function mirror(s: ViewStore, layout: Layout): Pick<ViewStore, 'main' | 'project
       kind: 'new',
       agentId: view.agentId,
       ...(view.agentChosen ? { agentChosen: true } : {}),
+      ...(view.projectOwner ? { projectOwner: view.projectOwner } : {}),
       noProject: view.noProject,
       ...(view.scratchFolder ? { scratchFolder: view.scratchFolder } : {}),
       ...(view.hostId !== undefined ? { hostId: view.hostId } : {}),
@@ -1482,80 +1535,6 @@ function withLayout(s: ViewStore, layout: Layout, show = false): Partial<ViewSto
     changes.sidePaneMaximized = false
   }
   return changes
-}
-
-/** The key of New session's side panel in a project, which passes to the session it creates. */
-export function newSessionPanel(projectPath: string): string {
-  return `${NEW_SESSION_PANEL}${projectPath}`
-}
-
-/** The key of New session's side panel when no project is chosen on `hostId` (local by default). */
-export function newSessionNoProjectPanel(hostId?: string | null): string {
-  return `${NEW_SESSION_NO_PROJECT_PANEL}${hostId || LOCAL_PANEL_HOST}`
-}
-
-/** Whether `panel` belongs to a New session draft screen rather than an existing session. */
-export function isNewSessionPanel(panel: string): boolean {
-  return panel.startsWith(NEW_SESSION_PANEL)
-}
-
-/** Whether `panel` belongs to a New session draft screen without a selected project folder. */
-export function isNewSessionNoProjectPanel(panel: string): boolean {
-  return panel.startsWith(NEW_SESSION_NO_PROJECT_PANEL)
-}
-
-/** The project path encoded in a New session side panel key, or null for project-less or other panels. */
-export function newSessionPanelPath(panel: string): string | null {
-  if (!panel.startsWith(NEW_SESSION_PANEL) || isNewSessionNoProjectPanel(panel)) return null
-  return panel.slice(NEW_SESSION_PANEL.length)
-}
-
-/** The host id encoded in a New session panel key (null for this computer), or null for other panels. */
-export function newSessionPanelHost(panel: string): string | null {
-  if (isNewSessionNoProjectPanel(panel)) {
-    const host = panel.slice(NEW_SESSION_NO_PROJECT_PANEL.length)
-    return !host || host === LOCAL_PANEL_HOST ? null : host
-  }
-  const path = newSessionPanelPath(panel)
-  return path ? hostOfPath(path) : null
-}
-
-/** Whether `panel` is backed by a project folder (false for project-less New session drafts). */
-export function hasPanelProject(panel: string | null | undefined): boolean {
-  return !!panel && !isNewSessionNoProjectPanel(panel)
-}
-
-/** Whether `panel` belongs to a task page rather than a session or New session screen. */
-export function isTaskPanel(panel: string): boolean {
-  return panel.startsWith(TASK_PANEL)
-}
-
-/** The session a panel belongs to; null for New session's, task pages' and Bot pages' own. */
-export function panelSession(panel: string): string | null {
-  return panel.startsWith(NEW_SESSION_PANEL) ||
-    panel.startsWith(TASK_PANEL) ||
-    panel.startsWith(BOT_PANEL)
-    ? null
-    : panel
-}
-
-/**
- * The browser context key owned by `panel`: a session id for persisted sessions, the draft panel
- * key itself for a New session draft screen, or null for task/Bot pre-session panels.
- */
-export function panelBrowserSession(panel: string | null): string | null {
-  if (!panel) return null
-  return panelSession(panel) ?? (isNewSessionPanel(panel) ? panel : null)
-}
-
-/** The side panel of a Bot's page before its main chat exists; after that it is the chat's own. */
-export function botPanel(botId: string): string {
-  return `${BOT_PANEL}${botId}`
-}
-
-/** The Bot a `botPanel` key belongs to, or null for any other panel. */
-export function botOfPanel(panel: string): string | null {
-  return panel.startsWith(BOT_PANEL) ? panel.slice(BOT_PANEL.length) : null
 }
 
 /**
@@ -2040,10 +2019,11 @@ export function guardViewChange(
 }
 
 export function openSession(
-  sessionId: string,
+  rawId: string,
   projectPath: string,
   options?: { created?: boolean },
 ): void {
+  const sessionId = normalizeOpenSessionId(rawId, projectPath)
   const before = useViewStore.getState()
   const leavesMain = before.main.kind !== 'session' || before.main.sessionId !== sessionId
   guardViewChange(
@@ -2862,6 +2842,14 @@ export function toggleSessionStatusFilter(filter: SidebarStatusFilter): void {
 export function clearSessionStatusFilters(): void {
   if (useViewStore.getState().sessionStatusFilters.length === 0) return
   useViewStore.setState({ sessionStatusFilters: [] })
+  flushPersistedView()
+}
+
+/** Sets whether idle paused Bots are hidden in the sidebar Bot list and Bot pickers. */
+export function setHidePausedBots(hide: boolean): void {
+  const next = Boolean(hide)
+  if (useViewStore.getState().hidePausedBots === next) return
+  useViewStore.setState({ hidePausedBots: next })
   flushPersistedView()
 }
 
@@ -3695,7 +3683,7 @@ export function openNewSession(
 
 /** New session for a sub-session of `parent`, in its project, with the agent the menu chose. */
 export function openNewSubSession(
-  parent: { id: string; projectPath: string },
+  parent: { id: string; projectPath: string; projectOwner?: string },
   agentId: AgentId,
 ): void {
   guardViewChange(() => {
@@ -3703,6 +3691,7 @@ export function openNewSubSession(
       kind: 'new',
       agentId,
       projectPath: parent.projectPath,
+      ...(parent.projectOwner ? { projectOwner: parent.projectOwner } : {}),
       noProject: false,
       parentId: parent.id,
     }
@@ -3792,11 +3781,13 @@ function newSessionView(
   const keepTarget = projectPath === null && !noProject && requestedHostId === undefined
   const botId = target.botId ?? (keepTarget ? draft?.botId : undefined)
   const scratchFolder = target.scratchFolder ?? (keepTarget ? draft?.scratchFolder : undefined)
+  const projectOwner = projectPath === null && keptProjectOwner(draft, s.main, nextProjectPath)
   return {
     kind: 'new',
     ...resolvedAgent,
     noProject: kept,
     projectPath: nextProjectPath,
+    ...(projectOwner ? { projectOwner } : {}),
     ...(hostId !== undefined ? { hostId } : {}),
     ...(kept && scratchFolder ? { scratchFolder } : {}),
     ...(botId ? { botId } : {}),
@@ -3807,6 +3798,7 @@ function chooseNewSession(change: {
   hostId: string | null
   noProject: boolean
   projectPath: string | null
+  projectOwner?: string
 }): void {
   useViewStore.setState((s) => {
     const pane = newSessionPane(s.layout)
@@ -3823,6 +3815,7 @@ function chooseNewSession(change: {
       ...(change.hostId !== prevHost ? { agentId: null } : {}),
     }
     if (change.hostId !== prevHost) delete view.agentChosen
+    if (!change.projectOwner) delete view.projectOwner
     delete view.botId
     delete view.scratchFolder
     const focused = pane.id === s.layout.focus
@@ -3836,13 +3829,18 @@ function chooseNewSession(change: {
   })
 }
 
-/** Chooses where New session starts: a project, or null for No project on `hostId` (local by default). */
-export function chooseNewSessionProject(projectPath: string | null, hostId?: string | null): void {
+/** Chooses where New session starts: a project, a folder of `projectOwner`, or null for No project. */
+export function chooseNewSessionProject(
+  projectPath: string | null,
+  hostId?: string | null,
+  projectOwner?: string,
+): void {
   const pane = newSessionPane(useViewStore.getState().layout)
   chooseNewSession({
     hostId: projectPath === null ? (hostId ?? null) : hostOfPath(projectPath),
     noProject: projectPath === null,
     projectPath: projectPath ?? (pane?.view.kind === 'new' ? pane.view.projectPath : null),
+    ...(projectPath !== null && projectOwner ? { projectOwner } : {}),
   })
 }
 
@@ -4485,11 +4483,6 @@ export function toggleBoard(
   toggleSidePane(sessionId, 'board', open)
 }
 
-/** Selects a session's side chat tab, or closes the panel when it shows the side chat. */
-export function toggleSideChat(sessionId: string, open?: boolean): void {
-  toggleSidePane(sessionId, 'sideChat', open)
-}
-
 /** 切换或打开当前会话的右侧 Swarm 协作面板标签。 */
 export function toggleSwarmPane(panel: string, open?: boolean): void {
   toggleSidePane(panel, 'swarm', open)
@@ -4576,7 +4569,12 @@ export function openDoc(
       return { ...shown, sideDocs: withDocs(s.sideDocs, panel, kept) }
     }
     const added: DocTab = { ...target, preview }
-    const at = preview ? docs.findIndex((tab) => tab.preview) : -1
+    const at = preview
+      ? docs.findIndex(
+          (tab) =>
+            (target.kind === 'file' ? tab.kind === 'file' : tab.kind !== 'file') && tab.preview,
+        )
+      : -1
     if (at >= 0) {
       replaced = docs[at]!
       const from = docKey(replaced)

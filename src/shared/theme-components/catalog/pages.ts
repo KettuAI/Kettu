@@ -316,13 +316,15 @@ export const PAGES_COMPONENTS = {
   },
   'market.card': {
     about:
-      'Something to add, in the Marketplace: a plugin, a skill, an MCP server, a workflow, a theme or an avatar pack. A press on it opens its page, where it has one.',
+      'Something to add, in the Marketplace: a plugin, a skill, an MCP server, a workflow, a theme, an avatar pack or a card for replies. A press on it opens its page, where it has one.',
     fields: {
       place: text(
-        '`row` in the lists of Discover, `card` in a grid and among search hits, `featured` at the top of a page',
+        '`card`; Kettu before 0.1.109 also has `row` in lists and `featured` over a page',
       ),
-      kind: text('`plugin`, `skill`, `mcp`, `workflow`, `theme` or `avatarPack`'),
-      kindName: optional(text('The same in the language of the interface, in a mixed list')),
+      kind: text('`plugin`, `skill`, `mcp`, `workflow`, `theme`, `avatarPack` or `card`'),
+      kindName: optional(
+        text('The same in the language of the interface, in a mixed list, or what is new about it'),
+      ),
       name: text('Its name'),
       publisher: optional(text('Who publishes it')),
       verified: flag('Whether Kettu verified the publisher'),
@@ -330,12 +332,12 @@ export const PAGES_COMPONENTS = {
       fact: optional(text('One more fact, such as how often it was installed')),
       used: flag('Whether it is the theme in use'),
       also: optional(text('On how many of the computers it already is, in words')),
-      why: optional(text('What is good about it, for a featured one')),
+      why: optional(text('What is good about it, for a `featured` one')),
     },
     parts: {
       icon: 'Its picture',
       verified: 'The mark of a verified publisher',
-      picture: 'How a theme looks, or the cover of a featured one',
+      picture: 'How a theme, an avatar pack, a workflow or a card for replies looks',
       action: 'Install, Update, Use or that it is installed, with what each asks',
     },
   },
@@ -456,7 +458,7 @@ export const PAGES_COMPONENTS = {
       'Something installed: a row of the Installed lists, and the top of its own page. Plugins, skills, MCP servers and workflows share it. A press on a row opens its page.',
     fields: {
       place: text('`list` or `page`'),
-      kind: text('`plugin`, `skill`, `mcp`, `workflow`, `theme` or `avatarPack`'),
+      kind: text('`plugin`, `skill`, `mcp`, `workflow`, `theme`, `avatarPack` or `card`'),
       kindName: text('The same in the language of the interface'),
       name: text('Its name'),
       publisher: optional(text('Who publishes it')),

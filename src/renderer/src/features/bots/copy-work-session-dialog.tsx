@@ -50,7 +50,7 @@ export function CopyWorkSessionDialog({
       onCopied?.(copied.id)
       openSession(copied.id, copied.projectPath)
     } catch (error) {
-      toast(errorMessage(error))
+      toast(errorMessage(error), undefined, { tone: 'warning' })
     } finally {
       copyingRef.current = false
     }

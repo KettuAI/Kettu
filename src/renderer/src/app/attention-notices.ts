@@ -5,14 +5,23 @@ import {
   isTaskAttentionNotice,
   type AttentionNotice,
 } from '@shared/attention'
+import {
+  clipMergedTitle,
+  collapseMergedTitles,
+  createAttentionToastController,
+  MAX_MERGED_TITLES,
+  MAX_MERGED_TITLE_WIDTH,
+} from '@shared/attention-toast'
 import { botChatOfSession, botSessionTitle } from '@shared/bots'
 import type { Locale } from '@shared/locale'
-import { eventToast } from '@renderer/components/ui/toast'
+import { sessionKey } from '@shared/session-keys'
+import { dismissToast, eventToast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { noticeOfReminder } from '@renderer/features/reminders/notices'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
-import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { taskGone } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
@@ -23,55 +32,12 @@ import {
   shownTaskId,
   useViewStore,
 } from '@renderer/stores/view'
-import type { ToastId } from '@renderer/components/affect/toaster'
 
 // While the window is in front, a session's turn that ends, fails or waits for the user shows as
 // a toast instead of a notification, unless the session is on screen. Endings that come while the
 // toast shows join it, so several sessions finishing together make one toast, not a pile.
 
-/** Maximum number of session titles named explicitly when several notices merge into one toast. */
-export const MAX_MERGED_TITLES = 3
-
-/**
- * Maximum visual width (narrow character = 1, wide CJK/fullwidth/emoji character = 2) kept per
- * session title inside a merged list so one long title cannot push the rest past the line clamp.
- */
-export const MAX_MERGED_TITLE_WIDTH = 32
-
-let shown: { id: ToastId; notices: Map<string, AttentionNotice> } | null = null
-
-function charWidth(codePoint: number): number {
-  return (codePoint >= 0x1100 && codePoint <= 0x115f) ||
-    (codePoint >= 0x2e80 && codePoint <= 0xa4cf) ||
-    (codePoint >= 0xac00 && codePoint <= 0xd7a3) ||
-    (codePoint >= 0xf900 && codePoint <= 0xfaff) ||
-    (codePoint >= 0xfe10 && codePoint <= 0xfe6f) ||
-    (codePoint >= 0xff00 && codePoint <= 0xff60) ||
-    (codePoint >= 0xffe0 && codePoint <= 0xffe6) ||
-    (codePoint >= 0x1f300 && codePoint <= 0x1faff) ||
-    (codePoint >= 0x20000 && codePoint <= 0x3ffff)
-    ? 2
-    : 1
-}
-
-/** Collapses whitespace and clips a session title for compact display in a merged toast list. */
-export function clipMergedTitle(raw: string, maxWidth = MAX_MERGED_TITLE_WIDTH): string {
-  const normalized = raw.replace(/\s+/g, ' ').trim()
-  if (normalized.length === 0) return ''
-  let total = 0
-  for (const ch of normalized) total += charWidth(ch.codePointAt(0)!)
-  if (total <= maxWidth) return normalized
-  const budget = Math.max(1, maxWidth - 1)
-  let used = 0
-  let out = ''
-  for (const ch of normalized) {
-    const width = charWidth(ch.codePointAt(0)!)
-    if (used + width > budget) break
-    out += ch
-    used += width
-  }
-  return `${out.trimEnd()}…`
-}
+export { clipMergedTitle, MAX_MERGED_TITLES, MAX_MERGED_TITLE_WIDTH }
 
 /**
  * Formats a merged multi-session description, naming up to `MAX_MERGED_TITLES` sessions and
@@ -81,17 +47,15 @@ export function formatMergedNoticeList(
   titles: readonly string[],
   locale: Locale = currentLocale(),
 ): string {
-  const clipped = titles.map((title) => clipMergedTitle(title)).filter(Boolean)
-  if (clipped.length === 0) return ''
-  const visible = clipped.slice(0, MAX_MERGED_TITLES)
-  const rest = Math.max(0, titles.length - visible.length)
-  if (rest === 0) {
+  const { visible, overflowCount } = collapseMergedTitles(titles)
+  if (visible.length === 0) return ''
+  if (overflowCount === 0) {
     return new Intl.ListFormat(locale, { type: 'conjunction' }).format(visible)
   }
   const names = new Intl.ListFormat(locale, { type: 'conjunction', style: 'narrow' }).format(
     visible,
   )
-  return i18n.t('shell:turnNotice.andMore', { lng: locale, names, count: rest })
+  return i18n.t('shell:turnNotice.andMore', { lng: locale, names, count: overflowCount })
 }
 
 /** Builds the title, description and warning flag for one or more merged session notices. */
@@ -124,53 +88,98 @@ export function buildAttentionToastContent(
   }
 }
 
-export function noticeOf(notice: AttentionNotice): void {
-  if (!isTaskAttentionNotice(notice) && notice.reminder) {
-    noticeOfReminder(notice, notice.sessionId, notice.reminder)
-    return
-  }
+function resolveNoticeSessionId(sessionId: string, hostId?: string): string {
+  const byId = useSessionsStore.getState().byId
+  if (!hostId) return sessionId
+  const scoped = sessionKey(hostId, sessionId)
+  if (byId[scoped]) return scoped
+  const bare = byId[sessionId]
+  return bare && hostOfSession(bare) === hostId ? sessionId : scoped
+}
+
+function isNoticeVisible(notice: AttentionNotice): boolean {
   const view = useViewStore.getState()
   if (isTaskAttentionNotice(notice)) {
-    if (shownTaskId(view) === notice.taskId) return
-    if (notice.sessionId && shownLayoutSessions(view).includes(notice.sessionId)) return
-  } else {
-    if (shownLayoutSessions(view).includes(notice.sessionId)) return
-    const activeBotId = shownBotId(view)
-    if (activeBotId && shownBotChatSession(activeBotId) === notice.sessionId) return
+    if (shownTaskId(view) === notice.taskId) return true
+    if (notice.sessionId) {
+      const sid = resolveNoticeSessionId(notice.sessionId, notice.hostId)
+      if (shownLayoutSessions(view).includes(sid)) return true
+    }
+    return false
   }
-  const notices = shown?.notices ?? new Map<string, AttentionNotice>()
-  const key = attentionNoticeKey(notice)
-  // A newer notice for the same session or workflow task replaces its older one and moves last.
-  notices.delete(key)
-  notices.set(key, notice)
+  const sid = resolveNoticeSessionId(notice.sessionId, notice.hostId)
+  if (shownLayoutSessions(view).includes(sid)) return true
+  const activeBotId = shownBotId(view)
+  return Boolean(activeBotId && shownBotChatSession(activeBotId) === sid)
+}
+
+function openNoticeTarget(notice: AttentionNotice): boolean {
   const command = attentionNoticeCommand(notice)
-  const content = buildAttentionToastContent([...notices.values()])
-  const id = eventToast(
-    content,
-    {
-      label: i18n.t('shell:turnNotice.open'),
-      onClick: () => {
-        if (command.kind === 'open-task') {
-          if (!taskGone(command.taskId)) openTask(command.taskId)
-          return
-        }
-        const summary = useSessionsStore.getState().byId[command.sessionId]
-        if (!summary) return
-        if (summary.origin === 'bot_main' && !summary.archivedAt && summary.bot) {
-          openBotChat(summary.bot.botId, summary.id)
-        } else {
-          openSession(summary.id, summary.projectPath)
-        }
+  if (command.kind === 'open-task') {
+    if (taskGone(command.taskId)) return false
+    openTask(command.taskId)
+    return true
+  }
+  const sid = resolveNoticeSessionId(command.sessionId, command.hostId)
+  const summary = useSessionsStore.getState().byId[sid]
+  if (!summary) return false
+  if (summary.origin === 'bot_main' && !summary.archivedAt && summary.bot) {
+    openBotChat(summary.bot.botId, summary.id)
+  } else {
+    openSession(summary.id, summary.projectPath)
+  }
+  return true
+}
+
+const controller = createAttentionToastController({
+  getDuration: () => useSettingsStore.getState().settings.notifications.toastDuration,
+  isVisible: isNoticeVisible,
+  show: (payload, onClosed) =>
+    eventToast(
+      buildAttentionToastContent(payload.notices),
+      {
+        label: i18n.t('shell:turnNotice.open'),
+        keepOpen: payload.hasMultiple,
+        onClick: () => {
+          const opened = openNoticeTarget(payload.latest)
+          if (payload.hasMultiple) {
+            if (opened) controller.pruneVisible()
+            else controller.removeKey(attentionNoticeKey(payload.latest))
+          }
+        },
       },
-    },
-    {
-      ...(shown && { id: shown.id }),
-      onClose: () => {
-        if (shown?.id === id) shown = null
+      {
+        ...(payload.id !== undefined && { id: payload.id }),
+        duration: payload.durationMs,
+        ...(payload.hasMultiple && {
+          secondaryAction: {
+            label: i18n.t('shell:turnNotice.dismissAll'),
+            onClick: () => {
+              controller.dismissAll()
+            },
+          },
+        }),
+        onClose: onClosed,
       },
-    },
-  )
-  shown = { id, notices }
+    ),
+  dismiss: dismissToast,
+})
+
+export function noticeOf(notice: AttentionNotice): void {
+  if (!isTaskAttentionNotice(notice) && notice.reminder) {
+    noticeOfReminder(
+      notice,
+      resolveNoticeSessionId(notice.sessionId, notice.hostId),
+      notice.reminder,
+    )
+    return
+  }
+  controller.push(notice)
+}
+
+/** Dismisses the active attention toast and clears all merged notices at once. */
+export function dismissAllAttentionNotices(): boolean {
+  return controller.dismissAll()
 }
 
 function titleOf(notice: AttentionNotice): string {
@@ -180,7 +189,8 @@ function titleOf(notice: AttentionNotice): string {
       tasks.summaries[notice.taskId]?.title ?? tasks.views[notice.taskId]?.title ?? notice.title
     return raw.replace(/\s+/g, ' ').trim() || notice.title.replace(/\s+/g, ' ').trim()
   }
-  const summary = useSessionsStore.getState().byId[notice.sessionId]
+  const summary =
+    useSessionsStore.getState().byId[resolveNoticeSessionId(notice.sessionId, notice.hostId)]
   const bot = summary?.bot ? useBotsStore.getState().byId[summary.bot.botId] : undefined
   // A Bot's chat reads as the chat strip names it, "Dev · Main chat"; work sessions keep theirs.
   const chat = bot && summary ? botChatOfSession(bot, summary.id) : null
@@ -191,7 +201,23 @@ function titleOf(notice: AttentionNotice): string {
   return raw.replace(/\s+/g, ' ').trim() || notice.title.replace(/\s+/g, ' ').trim()
 }
 
-/** Shows the turns main or the host sends this window while it is in front. */
+/**
+ * Shows the turns main or the host sends this window while it is in front, and clears any tracked
+ * notice as soon as its session or workflow task becomes visible through any route.
+ */
 export function useAttentionNotices(): void {
-  useEffect(() => window.kettu.app.onAttention(noticeOf), [])
+  useEffect(() => {
+    const offAttention = window.kettu.app.onAttention(noticeOf)
+    const offView = useViewStore.subscribe(() => {
+      controller.pruneVisible()
+    })
+    const offBots = useBotsStore.subscribe(() => {
+      controller.pruneVisible()
+    })
+    return () => {
+      offAttention()
+      offView()
+      offBots()
+    }
+  }, [])
 }

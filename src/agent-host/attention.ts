@@ -29,6 +29,7 @@ import {
   type ThreadState,
   type ToolEntry,
 } from '@shared/thread'
+import { withoutReplyCards } from '@shared/reply-cards'
 import { t } from './i18n'
 import type { SessionManager } from './sessions'
 
@@ -380,13 +381,14 @@ function* finishedTurn(thread: ThreadState): Generator<ThreadEntry> {
 export function replySummary(thread: ThreadState): string | null {
   for (const entry of finishedTurn(thread)) {
     if (entry.kind !== 'agent' || !entry.markdown.trim()) continue
-    const paragraphs = entry.markdown
+    const paragraphs = withoutReplyCards(entry.markdown)
       .replace(/```[\s\S]*?(```|$)/g, '')
       .split(/\n\s*\n/)
       .map((part) => part.trim())
       .filter((part) => part !== '')
     // A heading names the reply; the paragraph under it says what happened.
-    const paragraph = paragraphs.find((part) => !/^#{1,6}\s/.test(part)) ?? paragraphs[0] ?? ''
+    const paragraph =
+      paragraphs.find((part) => !/^(?:#{1,6}\s|\|)/.test(part)) ?? paragraphs[0] ?? ''
     const text = plainLine(paragraph)
     return text || null
   }
@@ -500,13 +502,16 @@ export function endStaysQuiet(
   sessionId: string,
   settings: Pick<HostSettings, 'botWorkNotifications' | 'subSessionNotifications'>,
 ): boolean {
+  // The side chat's icon in its session shows that it has answered.
+  const info = sessions.sessionInfo(sessionId)
+  if (kind === 'turn-ended' && info?.sideOf) return true
   const isBotWork = sessions.isBotWork(sessionId) || sessions.botRefOf(sessionId)?.role === 'work'
   return (
     shouldSuppressBotWorkAttention(kind, isBotWork, settings.botWorkNotifications === true) ||
     shouldSuppressSubSessionAttention(
       kind,
       sessions.sessionOrigin(sessionId),
-      sessions.sessionInfo(sessionId)?.startedBy ?? null,
+      info?.startedBy ?? null,
       settings.subSessionNotifications === true,
     )
   )

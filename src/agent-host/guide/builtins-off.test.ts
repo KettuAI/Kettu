@@ -134,6 +134,7 @@ describe('what an agent is told with every built-in tool off', () => {
       `${plain} Before you carry on, give the user a short summary of the earlier conversation, ` +
         'then answer the new message.',
     )
-    expect(header(true, false)).toContain('Read any turn in full with the read_session_history')
+    expect(header(true, false)).toContain('Read earlier turns with the read_session_history tool')
+    expect(header(true, false)).not.toContain('in full')
   })
 })

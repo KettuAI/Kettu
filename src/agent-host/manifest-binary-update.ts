@@ -351,12 +351,10 @@ export async function installManifestBinary(
 
     if (isTarGzUrl(release.url)) {
       options.onOutput?.(`${t('agent.binaryInstall.extracting')}\n`)
-      const found = await extractSingleTarGzEntry(
-        downloadFile,
-        stagedFile,
-        spec.archiveEntry,
-        options.archiveLimits,
-      )
+      const found = await extractSingleTarGzEntry(downloadFile, stagedFile, spec.archiveEntry, {
+        ...options.archiveLimits,
+        platform,
+      })
       if (!found) {
         throw new Error(t('agent.binaryInstall.programMissing', { command: spec.archiveEntry }))
       }

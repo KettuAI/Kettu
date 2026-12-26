@@ -15,6 +15,7 @@ export type GetTrust = 'official' | 'verified' | 'private' | 'community'
 export type GetFacts =
   | { kind: 'theme' }
   | { kind: 'avatar-pack' }
+  | { kind: 'card' }
   | {
       kind: 'skill'
       source: GetSkillSource
@@ -42,7 +43,7 @@ export type GetFacts =
   | { kind: 'workflow' }
 
 /**
- * Whether getting the item waits for a confirmation panel. Themes, avatar packs, trusted skills
+ * Whether getting the item waits for a confirmation panel. Themes, avatar packs, cards, trusted skills
  * without `allowed-tools`, content-only plugins from the Marketplace that let an agent do nothing
  * without asking and MCP servers that need nothing are got at once with Undo; everything else asks first, every native plugin and every
  * workflow included.
@@ -51,6 +52,7 @@ export function asksBeforeGetting(facts: GetFacts): boolean {
   switch (facts.kind) {
     case 'theme':
     case 'avatar-pack':
+    case 'card':
       return false
     case 'workflow':
       return true

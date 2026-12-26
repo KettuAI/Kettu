@@ -21,6 +21,7 @@ import {
   shortcutKeyCapsForPlatform,
   validateGlobalShortcut,
 } from '@shared/shortcuts'
+import { commitHexColorInput, parseLiveHexColor } from '@shared/tray-icon'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Calendar } from '@renderer/components/ui/calendar'
@@ -283,7 +284,6 @@ export function AgentSetting({ setting, value, onCommit }: FieldProps) {
   )
 }
 
-const HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i
 /** How long a color dragged over in the system's picker rests before it is saved. */
 const COLOR_REST_MS = 300
 
@@ -292,29 +292,51 @@ export function ColorSetting({ setting, value, onCommit }: FieldProps) {
   const { t } = useTranslation('marketplace')
   const held = textOf(value)
   const [draft, setDraft] = useState<string | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
   const timer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(timer.current), [])
   const save = (color: string): void => {
     window.clearTimeout(timer.current)
+    setProblem(null)
     if (color === held) return setDraft(null)
     void onCommit(color).then(() => setDraft(null))
   }
+  const commit = (): void => {
+    if (draft === null) return
+    const trimmed = draft.trim()
+    if (trimmed === '') {
+      save('')
+      return
+    }
+    const committed = commitHexColorInput(trimmed)?.toLowerCase()
+    if (!committed) {
+      setDraft(null)
+      setProblem(t('plugin.field.invalidHex'))
+      return
+    }
+    save(committed)
+  }
   const typed = draft ?? held
-  const valid = typed === '' || HEX.test(typed)
+  const liveColor = draft !== null ? parseLiveHexColor(draft) : null
+  const savedColor = held ? commitHexColorInput(held) : null
+  const previewColor = (liveColor ?? savedColor ?? PLUGIN_COLOR_START).toLowerCase()
+  const isEmpty = (draft !== null ? draft.trim() : held) === ''
   const title = settingTitle(setting, currentLocale())
   return (
     <>
+      <ControlError error={problem} />
       {held && <ClearButton setting={setting} onClear={() => save('')} />}
       <span className="k-tray-hex-wrap">
         <input
           type="color"
           className="k-tray-color-wheel k-plug-wheel"
-          data-empty={typed === '' || undefined}
-          value={/^#[0-9a-f]{6}$/i.test(typed) ? typed : PLUGIN_COLOR_START}
+          data-empty={isEmpty || undefined}
+          value={previewColor}
           aria-label={title}
           onChange={(event) => {
             const color = event.target.value
             setDraft(color)
+            setProblem(null)
             window.clearTimeout(timer.current)
             timer.current = window.setTimeout(() => save(color), COLOR_REST_MS)
           }}
@@ -322,20 +344,27 @@ export function ColorSetting({ setting, value, onCommit }: FieldProps) {
         <SetInput
           className="k-input--short k-mono"
           value={typed}
-          maxLength={7}
+          maxLength={16}
           spellCheck={false}
           autoComplete="off"
           placeholder={t('plugin.field.notSet')}
           aria-label={t('plugin.field.hex', { name: title })}
-          aria-invalid={valid ? undefined : true}
-          onChange={(event) => setDraft(event.target.value)}
-          onBlur={() => (valid ? save(typed.toLowerCase()) : setDraft(null))}
+          aria-invalid={problem !== null || undefined}
+          onChange={(event) => {
+            setDraft(event.target.value)
+            if (problem) setProblem(null)
+          }}
+          onBlur={commit}
           onKeyDown={(event) => {
             if (composing(event)) return
-            if (event.key === 'Enter' && valid) save(typed.toLowerCase())
-            else if (event.key === 'Escape' && draft !== null) {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              commit()
+            } else if (event.key === 'Escape' && (draft !== null || problem !== null)) {
+              event.preventDefault()
               event.stopPropagation()
               setDraft(null)
+              setProblem(null)
             }
           }}
         />

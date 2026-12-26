@@ -8,6 +8,8 @@ import {
 } from '@shared/agent-host'
 import type { ModelProvider } from '@shared/providers'
 import type { TokenUnit } from '@shared/settings'
+import { sessionKey } from '@shared/session-keys'
+import { taskNeedKey } from '@shared/task-workbench'
 import {
   canRunWorkflowSteps,
   isLocalHostAlias,
@@ -21,7 +23,6 @@ import {
   type Workflow,
   type StepPick,
   type StuckReason,
-  type TaskNeed,
   type TaskStepSummary,
   type TaskSummary,
   type TaskView,
@@ -380,7 +381,9 @@ export function openStepSession(
   stepHostId?: string | null,
   stepProjectPath?: string | null,
 ): void {
-  const existing = useSessionsStore.getState().byId[sessionId]
+  const targetId = stepHostId ? sessionKey(stepHostId, sessionId) : sessionId
+  const byId = useSessionsStore.getState().byId
+  const existing = byId[targetId] ?? byId[sessionId]
   if (existing) {
     openSession(existing.id, existing.projectPath)
     return
@@ -388,27 +391,14 @@ export function openStepSession(
   if (stepHostId) {
     learnSessionHosts(stepHostId, [sessionId])
     const rawPath = stepProjectPath ? hostPath(stepProjectPath) : ''
-    openSession(sessionId, onHost(stepHostId, rawPath))
+    openSession(targetId, onHost(stepHostId, rawPath))
     return
   }
-  openSession(sessionId, fallbackProjectPath)
+  openSession(targetId, fallbackProjectPath)
 }
 
 /** A key for a need, stable while it waits. */
-export function needKey(need: TaskNeed): string {
-  switch (need.kind) {
-    case 'person':
-    case 'review':
-    case 'asking':
-    case 'stuck':
-      return `${need.kind}:${need.roundId}`
-    case 'blocked':
-    case 'end_merge':
-      return `${need.kind}:${need.stepId}`
-    case 'circuit_breaker':
-      return `circuit_breaker:${need.reason}`
-  }
-}
+export const needKey = taskNeedKey
 
 /** Where the steps after `stepId` lead, by name, for an Approve button: the next steps or the end. */
 export function nextAfter(view: TaskView, round: RoundView): string | null {

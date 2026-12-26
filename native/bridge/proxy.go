@@ -10,7 +10,119 @@ import (
 	"time"
 )
 
-const anthropicVersionHeaderValue = "2023-06-01"
+const (
+	anthropicVersionHeaderValue = "2023-06-01"
+	maxUpstreamRedirects        = 10
+)
+
+func isCredentialHeader(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "authorization", "proxy-authorization", "cookie", "cookie2",
+		"x-api-key", "x-goog-api-key", "api-key":
+		return true
+	default:
+		return false
+	}
+}
+
+func effectivePort(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if port := u.Port(); port != "" {
+		return port
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return ""
+	}
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil || a.Hostname() == "" {
+		return false
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		effectivePort(a) == effectivePort(b)
+}
+
+// sameOrUpgradedOrigin returns true when a redirect stays on the same origin or upgrades the same
+// hostname from default-port http (80) to default-port https (443).
+func sameOrUpgradedOrigin(from, to *url.URL) bool {
+	if sameOrigin(from, to) {
+		return true
+	}
+	if from == nil || to == nil || from.Hostname() == "" {
+		return false
+	}
+	return strings.EqualFold(from.Scheme, "http") &&
+		strings.EqualFold(to.Scheme, "https") &&
+		strings.EqualFold(from.Hostname(), to.Hostname()) &&
+		effectivePort(from) == "80" &&
+		effectivePort(to) == "443"
+}
+
+func allHopsTrusted(via []*http.Request, next *url.URL) bool {
+	if len(via) == 0 || next == nil {
+		return false
+	}
+	prev := via[0]
+	if prev == nil || prev.URL == nil {
+		return false
+	}
+	for _, cur := range via[1:] {
+		if cur == nil || !sameOrUpgradedOrigin(prev.URL, cur.URL) {
+			return false
+		}
+		prev = cur
+	}
+	return sameOrUpgradedOrigin(prev.URL, next)
+}
+
+// makeUpstreamCheckRedirect keeps credentials and request bodies only when every hop stays on the
+// same origin or upgrades the same host from default-port http to https; across hosts, non-default
+// ports, or scheme downgrades, it strips credential and lease headers and refuses to resend a
+// request body.
+func makeUpstreamCheckRedirect(leaseHeaders map[string]string) func(*http.Request, []*http.Request) error {
+	extra := make(map[string]struct{}, len(leaseHeaders))
+	for k := range leaseHeaders {
+		extra[strings.ToLower(strings.TrimSpace(k))] = struct{}{}
+	}
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxUpstreamRedirects {
+			return fmt.Errorf("stopped after %d redirects", maxUpstreamRedirects)
+		}
+		if req.URL == nil {
+			return fmt.Errorf("redirect missing target URL")
+		}
+		scheme := strings.ToLower(req.URL.Scheme)
+		if scheme != "http" && scheme != "https" {
+			return fmt.Errorf("unsupported redirect scheme %q", req.URL.Scheme)
+		}
+		if allHopsTrusted(via, req.URL) {
+			return nil
+		}
+		if (req.Body != nil && req.Body != http.NoBody) || req.ContentLength > 0 {
+			return fmt.Errorf("refusing redirect with request body across hosts, non-default ports, or scheme downgrade")
+		}
+		for k := range req.Header {
+			lower := strings.ToLower(strings.TrimSpace(k))
+			if isCredentialHeader(lower) || lower == "referer" || lower == "content-type" {
+				delete(req.Header, k)
+				continue
+			}
+			if _, ok := extra[lower]; ok {
+				delete(req.Header, k)
+			}
+		}
+		return nil
+	}
+}
 
 type transportPool struct {
 	mu         sync.RWMutex
@@ -50,16 +162,16 @@ func buildTransport(proxyURL *url.URL) *http.Transport {
 	}
 }
 
-func (p *transportPool) Client(proxyRaw string) (*http.Client, error) {
+func (p *transportPool) transportFor(proxyRaw string) (*http.Transport, error) {
 	trimmed := strings.TrimSpace(proxyRaw)
 	if trimmed == "" {
-		return &http.Client{Transport: p.direct}, nil
+		return p.direct, nil
 	}
 	p.mu.RLock()
 	tr, ok := p.byProxyURL[trimmed]
 	p.mu.RUnlock()
 	if ok {
-		return &http.Client{Transport: tr}, nil
+		return tr, nil
 	}
 
 	parsed, err := url.Parse(trimmed)
@@ -75,11 +187,26 @@ func (p *transportPool) Client(proxyRaw string) (*http.Client, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if existing, exists := p.byProxyURL[trimmed]; exists {
-		return &http.Client{Transport: existing}, nil
+		return existing, nil
 	}
 	tr = buildTransport(parsed)
 	p.byProxyURL[trimmed] = tr
-	return &http.Client{Transport: tr}, nil
+	return tr, nil
+}
+
+func (p *transportPool) Client(proxyRaw string, leaseHeaders ...map[string]string) (*http.Client, error) {
+	tr, err := p.transportFor(proxyRaw)
+	if err != nil {
+		return nil, err
+	}
+	var extra map[string]string
+	if len(leaseHeaders) > 0 {
+		extra = leaseHeaders[0]
+	}
+	return &http.Client{
+		Transport:     tr,
+		CheckRedirect: makeUpstreamCheckRedirect(extra),
+	}, nil
 }
 
 func (p *transportPool) CloseIdleConnections() {

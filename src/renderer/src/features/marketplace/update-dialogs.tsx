@@ -5,17 +5,11 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
-import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
-import { SetButton } from '@renderer/features/settings/controls'
-import {
-  SettingsDialogBody,
-  SettingsDialogContent,
-  SettingsDialogFooter,
-  SettingsDialogHeader,
-} from '@renderer/features/settings/settings-dialog'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
+import { MarketDialog, MarketDialogBody, MarketDialogFoot, MarketDialogHead } from './market-dialog'
+import { MarketButton } from './market-ui'
 import { NativePluginIcon } from './native-plugin-icon'
 
 /** Centered dialog guarding an active live session before updating a desktop native plugin. */
@@ -28,7 +22,7 @@ export function NativePluginSessionGuardDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const { t } = useTranslation(['marketplace', 'common'])
+  const { t } = useTranslation('marketplace')
   const locale = currentLocale()
   const [busy, setBusy] = useState<'defer' | 'now' | null>(null)
   const texts = nativePluginLocaleText(plugin.manifest, locale)
@@ -40,12 +34,12 @@ export function NativePluginSessionGuardDialog({
     setBusy('defer')
     try {
       await window.kettu.nativePlugins.deferUpdate(plugin.id, true)
-      toast(t('marketplace:updates.sessionGuard.deferredToast', { name: texts.title }), undefined, {
+      toast(t('updates.sessionGuard.deferredToast', { name: texts.title }), undefined, {
         tone: 'success',
       })
       onOpenChange(false)
     } catch (err) {
-      toast(t('marketplace:nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
+      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
         tone: 'warning',
       })
     } finally {
@@ -60,7 +54,7 @@ export function NativePluginSessionGuardDialog({
       onOpenChange(false)
       const next = await window.kettu.nativePlugins.update(plugin.id)
       toast(
-        t('marketplace:nativePlugins.toast.updated', {
+        t('nativePlugins.toast.updated', {
           name: texts.title,
           version: next.installedVersion ?? next.manifest.version,
         }),
@@ -68,7 +62,7 @@ export function NativePluginSessionGuardDialog({
         { tone: 'success' },
       )
     } catch (err) {
-      toast(t('marketplace:nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
+      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
         tone: 'warning',
       })
     } finally {
@@ -77,65 +71,53 @@ export function NativePluginSessionGuardDialog({
   }
 
   return (
-    <Dialog
-      protected
+    <MarketDialog
       surface="update"
+      width="note"
       open={open}
       onOpenChange={(next) => !busy && onOpenChange(next)}
     >
-      <SettingsDialogContent>
-        <SettingsDialogHeader
-          title={t('marketplace:updates.sessionGuard.title', { name: texts.title })}
+      <MarketDialogHead
+        tile={<NativePluginIcon id={plugin.id} size="row" />}
+        title={t('updates.sessionGuard.title', { name: texts.title })}
+        line={
+          plugin.installedVersion &&
+          plugin.latestVersion &&
+          `${plugin.installedVersion} → ${plugin.latestVersion}`
+        }
+      />
+      <MarketDialogBody>
+        <p>
+          {deviceLabel
+            ? t('updates.sessionGuard.bodyNamed', { device: deviceLabel, name: texts.title })
+            : t('updates.sessionGuard.bodyCount', { count: activeCount, name: texts.title })}
+        </p>
+        <p>{t('updates.sessionGuard.hint')}</p>
+      </MarketDialogBody>
+      <MarketDialogFoot
+        start={
+          <MarketButton look="quiet" disabled={busy !== null} onClick={() => onOpenChange(false)}>
+            {t('market.do.cancel')}
+          </MarketButton>
+        }
+      >
+        <MarketButton
+          busy={busy === 'now'}
+          disabled={busy !== null}
+          onClick={() => void handleDisconnectAndUpdate()}
         >
-          <span className="mx-dialog-lead">
-            <NativePluginIcon id={plugin.id} size="row" />
-            <span>
-              {plugin.installedVersion && plugin.latestVersion && (
-                <span className="mx-ver-bump">
-                  v{plugin.installedVersion} → v{plugin.latestVersion}
-                </span>
-              )}
-            </span>
-          </span>
-        </SettingsDialogHeader>
-        <SettingsDialogBody>
-          <p className="mx-dialog-copy">
-            {deviceLabel
-              ? t('marketplace:updates.sessionGuard.bodyNamed', {
-                  device: deviceLabel,
-                  name: texts.title,
-                })
-              : t('marketplace:updates.sessionGuard.bodyCount', {
-                  count: activeCount,
-                  name: texts.title,
-                })}
-          </p>
-          <p className="mx-dialog-hint">{t('marketplace:updates.sessionGuard.hint')}</p>
-        </SettingsDialogBody>
-        <SettingsDialogFooter>
-          <DialogClose render={<SetButton size="md" variant="ghost" disabled={busy !== null} />}>
-            {t('common:actions.cancel')}
-          </DialogClose>
-          <SetButton
-            size="md"
-            variant="secondary"
-            loading={busy === 'now'}
-            disabled={busy !== null}
-            onClick={() => void handleDisconnectAndUpdate()}
-          >
-            {t('marketplace:updates.sessionGuard.disconnectNow')}
-          </SetButton>
-          <SetButton
-            size="md"
-            variant="primary"
-            loading={busy === 'defer'}
-            disabled={busy !== null}
-            onClick={() => void handleDefer()}
-          >
-            {t('marketplace:updates.sessionGuard.afterDisconnect')}
-          </SetButton>
-        </SettingsDialogFooter>
-      </SettingsDialogContent>
-    </Dialog>
+          {t('updates.sessionGuard.disconnectNow')}
+        </MarketButton>
+        <MarketButton
+          look="main"
+          deed="new"
+          busy={busy === 'defer'}
+          disabled={busy !== null}
+          onClick={() => void handleDefer()}
+        >
+          {t('updates.sessionGuard.afterDisconnect')}
+        </MarketButton>
+      </MarketDialogFoot>
+    </MarketDialog>
   )
 }

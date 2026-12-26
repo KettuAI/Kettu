@@ -1,12 +1,17 @@
-// Read-only `kettu://` navigation deep links (`kettu://session/<id>`, `kettu://session/<host>/<id>`
+// Read-only `kettu://` navigation deep links (`kettu://session/<id>`, `kettu://session/<host>/<id>`,
+// `kettu://request/<id>`, `kettu://request/<host>/<id>`, `kettu://artifact/<id>[/...]`,
 // and `kettu://project?...`).
 // Shared across main, preload, and renderer without Node.js or DOM globals.
-// Security invariant: navigation deep links ONLY focus existing sessions or already-registered
-// projects; they NEVER execute prompts, register new projects, or mutate application state.
+// Security invariant: navigation deep links ONLY focus existing sessions, artifacts, requests,
+// or already-registered projects; they NEVER execute prompts, register new projects, or mutate
+// application state.
 
 import type { Project, SessionSummary } from './agent-host'
+import { ARTIFACT_LINK_PREFIX, parseArtifactLink, type ArtifactPlace } from './artifact-links'
 import { sessionBelongsToProject } from './project-ownership'
 import { isKettuDeepLink } from './provider-links'
+import { hostOfSessionKey, rawSessionId, sessionKey } from './session-keys'
+import { REQUEST_ID_RE } from './thread-refs'
 
 /** Hard cap on navigation deep-link length to reject oversized payloads safely. */
 export const NAVIGATION_DEEP_LINK_MAX_CHARS = 4096
@@ -22,6 +27,22 @@ const PROJECT_ALLOWED_PARAMS: ReadonlySet<string> = new Set(['path', 'id', 'name
 const WINDOWS_ABSOLUTE_RE = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/
 const TRAVERSAL_SEGMENT_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)/
 
+/** Read-only navigation commands sent from main to the renderer for external `kettu://` links. */
+export type DeepLinkAppCommand =
+  | { kind: 'open-project-target'; path?: string; id?: string; hostId?: string }
+  | {
+      kind: 'open-artifact'
+      artifactId: string
+      place?: ArtifactPlace | null
+      fromDeepLink?: boolean
+    }
+  | {
+      kind: 'open-request'
+      requestId: string
+      hostId?: string
+      fromDeepLink?: boolean
+    }
+
 export type NavigationDeepLinkTarget =
   | {
       kind: 'session'
@@ -32,6 +53,16 @@ export type NavigationDeepLinkTarget =
       kind: 'project'
       path?: string
       id?: string
+      hostId?: string
+    }
+  | {
+      kind: 'artifact'
+      artifactId: string
+      place: ArtifactPlace | null
+    }
+  | {
+      kind: 'request'
+      requestId: string
       hostId?: string
     }
 
@@ -115,7 +146,7 @@ export function parseNavigationDeepLink(raw: string): NavigationDeepLinkParseRes
   }
 
   const host = parsed.hostname.toLowerCase()
-  if (host !== 'session' && host !== 'project') {
+  if (host !== 'session' && host !== 'project' && host !== 'artifact' && host !== 'request') {
     return { ok: false, reason: 'not_navigation_link' }
   }
 
@@ -166,6 +197,62 @@ export function parseNavigationDeepLink(raw: string): NavigationDeepLinkParseRes
       target: {
         kind: 'session',
         sessionId: segment,
+        ...(hostId ? { hostId } : {}),
+      },
+    }
+  }
+
+  if (host === 'artifact') {
+    for (const _ of parsed.searchParams.keys()) {
+      return { ok: false, reason: 'invalid_params' }
+    }
+    const trimmedPath = parsed.pathname.replace(/^\/+/, '').replace(/\/+$/, '')
+    if (!trimmedPath) return { ok: false, reason: 'missing_target' }
+    if (trimmedPath.includes('//')) return { ok: false, reason: 'invalid_target' }
+    const location = parseArtifactLink(`${ARTIFACT_LINK_PREFIX}${trimmedPath}`)
+    if (!location) return { ok: false, reason: 'invalid_target' }
+    if (location.place?.kind === 'range' && hasControlChars(location.place.sheet)) {
+      return { ok: false, reason: 'invalid_target' }
+    }
+    return {
+      ok: true,
+      target: {
+        kind: 'artifact',
+        artifactId: location.artifactId,
+        place: location.place,
+      },
+    }
+  }
+
+  if (host === 'request') {
+    for (const key of parsed.searchParams.keys()) {
+      if (!SESSION_ALLOWED_PARAMS.has(key)) {
+        return { ok: false, reason: 'invalid_params' }
+      }
+    }
+    const hostResult = parseOptionalHost(parsed.searchParams)
+    if (!hostResult.ok) return { ok: false, reason: 'invalid_params' }
+
+    const inPath = /^\/+([^/]+)\/([^/]+)\/*$/.exec(parsed.pathname)
+    const pathHost = inPath ? decodeSingleSegment(inPath[1]!) : undefined
+    if (pathHost !== undefined) {
+      if (pathHost === null || !isValidIdentifier(pathHost, MAX_HOST_ID_CHARS)) {
+        return { ok: false, reason: 'invalid_target' }
+      }
+      if (hostResult.hostId) return { ok: false, reason: 'invalid_params' }
+    }
+    const hostId = pathHost ?? hostResult.hostId
+
+    const segment = decodeSingleSegment(inPath ? inPath[2]! : parsed.pathname)
+    if (segment === '') return { ok: false, reason: 'missing_target' }
+    if (segment === null || !REQUEST_ID_RE.test(segment)) {
+      return { ok: false, reason: 'invalid_target' }
+    }
+    return {
+      ok: true,
+      target: {
+        kind: 'request',
+        requestId: segment,
         ...(hostId ? { hostId } : {}),
       },
     }
@@ -344,24 +431,67 @@ export function resolveRegisteredProjectTarget<
   return { ok: false, reason: 'not_found' }
 }
 
+export type ExistingSessionTargetMatch<S> =
+  { status: 'found'; session: S } | { status: 'not_found' } | { status: 'ambiguous' }
+
+/**
+ * Resolves an existing session target strictly within the requested host scope, supporting both
+ * bare keys and `kettu-host:<hostId>:<rawId>` keys. When `hostId` is omitted and multiple hosts
+ * hold a session with the same raw ID, reports `'ambiguous'` instead of silently guessing.
+ */
+export function resolveExistingSessionTargetMatch<
+  S extends Pick<SessionSummary, 'id' | 'projectPath'>,
+>(
+  sessionsById: Readonly<Record<string, S>>,
+  target: { sessionId: string; hostId?: string },
+  sessionHostOf: (session: S) => string | null,
+): ExistingSessionTargetMatch<S> {
+  const embeddedHost = hostOfSessionKey(target.sessionId)
+  const raw = rawSessionId(target.sessionId)
+  const expectedHost =
+    target.hostId !== undefined
+      ? target.hostId === 'local' || target.hostId === 'self'
+        ? null
+        : target.hostId
+      : embeddedHost !== null
+        ? embeddedHost
+        : undefined
+
+  if (expectedHost !== undefined) {
+    const scoped = sessionKey(expectedHost, raw)
+    const direct = Object.hasOwn(sessionsById, scoped) ? sessionsById[scoped] : undefined
+    if (direct && sessionHostOf(direct) === expectedHost) {
+      return { status: 'found', session: direct }
+    }
+    const bare = scoped !== raw && Object.hasOwn(sessionsById, raw) ? sessionsById[raw] : undefined
+    if (bare && sessionHostOf(bare) === expectedHost) {
+      return { status: 'found', session: bare }
+    }
+    return { status: 'not_found' }
+  }
+
+  const matches: S[] = []
+  for (const session of Object.values(sessionsById)) {
+    if (session.id === raw || rawSessionId(session.id) === raw) {
+      matches.push(session)
+    }
+  }
+  if (matches.length === 1) return { status: 'found', session: matches[0]! }
+  if (matches.length > 1) return { status: 'ambiguous' }
+  return { status: 'not_found' }
+}
+
 /**
  * Resolves an existing session target strictly within the requested host scope.
- * Returns null if the session does not exist or belongs to a different host.
+ * Returns null if the session does not exist, belongs to a different host, or is ambiguous.
  */
 export function resolveExistingSessionTarget<S extends Pick<SessionSummary, 'id' | 'projectPath'>>(
   sessionsById: Readonly<Record<string, S>>,
   target: { sessionId: string; hostId?: string },
   sessionHostOf: (session: S) => string | null,
 ): S | null {
-  const session = sessionsById[target.sessionId]
-  if (!session) return null
-  const actualHost = sessionHostOf(session)
-  if (target.hostId !== undefined) {
-    const expectedHost =
-      target.hostId === 'local' || target.hostId === 'self' ? null : target.hostId
-    return actualHost === expectedHost ? session : null
-  }
-  return session
+  const match = resolveExistingSessionTargetMatch(sessionsById, target, sessionHostOf)
+  return match.status === 'found' ? match.session : null
 }
 
 /**

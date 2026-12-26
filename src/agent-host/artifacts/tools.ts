@@ -17,6 +17,7 @@ import {
   INLINE_FILE_BYTES,
   isHtmlPath,
   isTextType,
+  newArtifactPathProblem,
   VERSION_BYTES,
   VERSION_FILES,
 } from '@shared/artifact-files'
@@ -50,8 +51,6 @@ import {
 import { CLI_AGENTS_DEFAULT_LABEL, CLI_AGENTS_STARTER } from '@shared/cli-agents'
 import { isExternalStarter } from '@shared/external-mcp'
 import { pluginOfStarter } from '@shared/plugin-caller'
-import type { OfficeLossKind } from '@shared/artifact-office-file'
-import { SHEET_LIMITS } from '@shared/artifact-sheet'
 import {
   ARTIFACT_TYPES,
   type ArtifactTypeInfo,
@@ -68,8 +67,9 @@ import { CanvasUnsavedError } from './live-canvas'
 import { ArtifactError, type ArtifactStore, type FoundVersion, type SessionTurn } from './store'
 import type { PluginTemplate, PluginTemplates } from './plugin-templates'
 import { ArtifactTypes, ContentError } from './types/registry'
-import { prepareDiagram } from './diagram-files'
-import { readSheetFile, readSlidesFile } from './import'
+import { prepareDiagramFromStore } from './diagram-files'
+import { checkNewDiagramRefs } from './embedded-diagrams'
+import { sheetFromFile, slidesFromFile } from './office-files'
 import { changedPlaces, type Place, placeFields, placesOf, placesText } from './places'
 
 export const NOTE_CHARS = 200
@@ -753,9 +753,11 @@ TOOLS.push(
   },
   {
     name: 'resolve_comment',
-    title: 'Resolve artifact comment',
+    title: 'Mark artifact comment changed',
     description:
-      'Marks a comment thread on an artifact of this project as resolved, once what it asks is done.',
+      'Marks a comment thread on an artifact of this project as changed and ready for the user ' +
+      'to look over, once you have made the requested change. Only the user resolves a thread; ' +
+      'if you need an answer from the user instead, reply with reply_comment and do not call this.',
     inputSchema: object({ id: ID, thread: THREAD }, ['id', 'thread']),
     outputSchema: output({ id: ID, thread: THREAD }),
     annotations: { ...ON_ARTIFACTS, destructiveHint: false, idempotentHint: true },
@@ -920,9 +922,9 @@ type FileSpec =
   | { path: string; source: string }
   | { path: string; remove: true }
 
-function checkedPath(value: unknown, label: string): string {
+function checkedPath(value: unknown, label: string, strict = false): string {
   if (typeof value !== 'string') throw invalid(`${label}: path must be text.`)
-  const problem = artifactPathProblem(value)
+  const problem = strict ? newArtifactPathProblem(value) : artifactPathProblem(value)
   if (problem) throw invalid(`${label}: the path ${JSON.stringify(value)} ${problem}.`)
   return value
 }
@@ -939,7 +941,9 @@ function fileSpecs(o: Args, update: boolean, allowEmptyFiles = false): FileSpec[
     const named = new Set<string>()
     value.forEach((item: unknown, i) => {
       const entry = args(item, keys)
-      const path = checkedPath(entry.path, `files[${i}]`)
+      // New artifacts check every file strictly; updates defer the strict check to `draft` so
+      // legacy files already stored in `base` can still be kept, edited, or removed.
+      const path = checkedPath(entry.path, `files[${i}]`, !update)
       const label = `files[${i}] (${path})`
       if (named.has(path)) throw invalid(`${label}: the path is named twice.`)
       named.add(path)
@@ -1427,7 +1431,9 @@ export class ArtifactTools {
     list: readonly Edit[],
     type: ArtifactTypeInfo | null = null,
     canvas: Buffer | null = null,
+    mergeHead: FoundVersion | null = null,
   ): Promise<Draft> {
+    const existingPaths = new Set(base?.files.map((file) => file.path) ?? [])
     const sizes = new Map(base?.files.map((file) => [file.path, file.size]) ?? [])
     const changed = new Map<string, Buffer | null>()
     const of = base ? ` in version ${base.version.version}` : ''
@@ -1439,6 +1445,10 @@ export class ArtifactTools {
         sizes.delete(spec.path)
         changed.set(spec.path, null)
         continue
+      }
+      if (!existingPaths.has(spec.path)) {
+        const problem = newArtifactPathProblem(spec.path)
+        if (problem) throw invalid(`The path ${JSON.stringify(spec.path)} ${problem}.`)
       }
       const bytes =
         'content' in spec
@@ -1523,10 +1533,14 @@ export class ArtifactTools {
         throw invalid(`${path} is not UTF-8 text; HTML files must be.`)
       }
     }
-    if (type?.name === 'sheet') await sheetFromFile(sizes, changed)
-    if (type?.name === 'slides') await slidesFromFile(sizes, changed)
-    const notes = type?.name === 'diagram' ? await this.diagram(base, sizes, changed) : []
-    if (type) await this.checkType(type, base, sizes, changed)
+    if (type?.name === 'sheet' || type?.name === 'slides') {
+      const convert = type.name === 'sheet' ? sheetFromFile : slidesFromFile
+      const refused = await convert(sizes, changed)
+      if (refused !== null) throw invalid(refused)
+    }
+    const notes =
+      type?.name === 'diagram' ? await this.diagram(base, sizes, changed, mergeHead) : []
+    if (type) await this.checkType(caller, type, base, sizes, changed)
     const entry = changed.get(ARTIFACT_ENTRY)
     return {
       changes: [...changed].map(([path, data]) => ({ path, data })),
@@ -1594,16 +1608,16 @@ export class ArtifactTools {
     base: FoundVersion | null,
     sizes: Map<string, number>,
     changed: Map<string, Buffer | null>,
+    mergeHead: FoundVersion | null = null,
   ): Promise<string[]> {
-    const file = base?.files.find((each) => each.path === CONTENT_ENTRIES.diagram)
-    const before = file && base ? (await this.deps.store.bytes(base, file)).toString('utf8') : null
-    const done = prepareDiagram(sizes, changed, before)
+    const done = await prepareDiagramFromStore(this.deps.store, sizes, changed, base, mergeHead)
     if ('refused' in done) throw invalid(done.refused)
     return done.notes
   }
 
   /** Refuses a typed version whose content does not fit its format, saying what to fix. */
   private async checkType(
+    caller: Caller,
     type: ArtifactTypeInfo,
     base: FoundVersion | null,
     sizes: ReadonlyMap<string, number>,
@@ -1611,22 +1625,32 @@ export class ArtifactTools {
   ): Promise<void> {
     const entryPath = CONTENT_ENTRIES[type.name]
     const stored = base?.files.find((file) => file.path === entryPath)
-    const bytes = changed.has(entryPath)
-      ? changed.get(entryPath)
-      : stored && base
-        ? await this.deps.store.bytes(base, stored)
-        : null
+    const prevBytes = stored && base ? await this.deps.store.bytes(base, stored) : null
+    const bytes = changed.has(entryPath) ? changed.get(entryPath) : prevBytes
+    const nextText = bytes ? utf8(bytes) : null
     const written = new Map<string, Uint8Array>()
     for (const [path, data] of changed) if (data) written.set(path, data)
     try {
       this.types.check(type, {
         paths: new Set(sizes.keys()),
-        entry: bytes ? utf8(bytes) : null,
+        entry: nextText,
         changed: written,
       })
     } catch (error) {
       if (error instanceof ContentError) throw contentRefusal(error)
       throw error
+    }
+    if ((type.name === 'document' || type.name === 'slides') && nextText !== null) {
+      const project = base ? base.artifact.project : this.requireProject(caller)
+      const prevText = prevBytes ? utf8(prevBytes) : null
+      const refProblems = await checkNewDiagramRefs(
+        this.deps.store,
+        project,
+        type.name,
+        nextText,
+        prevText,
+      )
+      if (refProblems.length > 0) throw invalid(refProblems.join(' '))
     }
   }
 
@@ -1915,39 +1939,49 @@ export class ArtifactTools {
     {
       // The latest version: a write lands on it when no file it writes changed since its base,
       // which the store checks.
-      const base = await store.get(artifactId, this.projectReach(caller))
+      let head = await store.get(artifactId, this.projectReach(caller))
+      // A diagram's write is merged with the user's edits, so those a viewer holds land first.
+      if (head.type?.name === 'diagram' && store.edits.has(artifactId)) {
+        await store.edits.settle(artifactId)
+        head = await store.get(artifactId, this.projectReach(caller))
+      }
       // A typed version keeps its format; Kettu moves it to a new one when it is opened.
-      if (base.type && input.html) {
+      if (head.type && input.html) {
         throw invalid(
-          `${artifactId} is a ${base.type.name}, which has no ${ARTIFACT_ENTRY}: change ` +
-            `${CONTENT_ENTRIES[base.type.name]} with files or edits.`,
+          `${artifactId} is a ${head.type.name}, which has no ${ARTIFACT_ENTRY}: change ` +
+            `${CONTENT_ENTRIES[head.type.name]} with files or edits.`,
         )
       }
-      const typed = base.type
+      const typed = head.type
+      const mergeDiagram = typed?.name === 'diagram' && baseVersion < head.artifact.head
+      const base = mergeDiagram
+        ? await store.get(artifactId, { ...this.projectReach(caller), version: baseVersion })
+        : head
       const draft = await this.draft(
         caller,
         base,
         specs,
         // An edit names the typed artifact's content file when it names no file.
         typed
-          ? list.map((edit) =>
-              edit.path === ARTIFACT_ENTRY ? { ...edit, path: CONTENT_ENTRIES[typed.name] } : edit,
+          ? list.map((e) =>
+              e.path === ARTIFACT_ENTRY ? { ...e, path: CONTENT_ENTRIES[typed.name] } : e,
             )
           : list,
         typed,
         canvas?.data ?? null,
+        mergeDiagram ? head : null,
       )
       const editor = this.turn(caller)
       const { version } = await store.write({
         id: artifactId,
-        baseVersion,
+        baseVersion: mergeDiagram ? head.artifact.head : baseVersion,
         changes: draft.changes,
         pages: draft.pages,
         author: caller.external?.starterId ?? caller.sessionId,
         note: versionNote,
         ...this.projectReach(caller),
         ...(declared ? { declaration: declared } : {}),
-        type: base.type,
+        type: head.type,
         ...(canvas ? { unchecked: [CANVAS_FILE] } : {}),
         ...(editor ? { editor, ...pointer(draft.focus, input.ops) } : {}),
       })
@@ -1958,7 +1992,7 @@ export class ArtifactTools {
       const places = await placesOf(store, written)
       const changed = changedPlaces(places, changes)
       return result(
-        `Updated ${artifactId} to version ${version}, ${kindText(base.type, draft, places)}` +
+        `Updated ${artifactId} to version ${version}, ${kindText(head.type, draft, places)}` +
           `${filesText(draft.files)}.` +
           placesText(artifactId, changed, 'The places it changed') +
           notesText(draft.notes),
@@ -2094,10 +2128,11 @@ export class ArtifactTools {
     const threads = shown.map((t: CommentThread) => ({
       thread: t.id,
       resolved: t.resolvedAt !== null,
+      changed: t.resolvedAt === null && t.changedAt != null,
       path: t.anchor.path,
       page: t.anchor.page ? (t.anchor.page.name ?? `Page ${t.anchor.page.number}`) : null,
       element:
-        t.anchor.offset === null && t.anchor.tag === null
+        t.anchor.offset === null && t.anchor.tag === null && !t.anchor.area
           ? null
           : {
               tag: t.anchor.tag,
@@ -2105,6 +2140,7 @@ export class ArtifactTools {
               text: t.anchor.text,
               gone: t.anchor.missing,
               ...(t.anchor.nodes && { nodes: t.anchor.nodes.ids }),
+              ...(t.anchor.area && { area: t.anchor.area }),
             },
       comments: t.comments.map((c) => ({
         author: this.author(c.author),
@@ -2124,7 +2160,8 @@ export class ArtifactTools {
           `${t.element.gone ? ' (gone)' : ''}` +
           `${t.element.text ? ` "${t.element.text.slice(0, 80)}"` : ''}`
         : ''
-      const head = `- ${t.thread} (${t.resolved ? 'resolved' : 'open'}, ${t.path}${t.page ? `, ${t.page}` : ''}${anchor})`
+      const label = t.resolved ? 'resolved' : t.changed ? 'changed, waiting for user' : 'open'
+      const head = `- ${t.thread} (${label}, ${t.path}${t.page ? `, ${t.page}` : ''}${anchor})`
       const notes = t.comments.map((c) => `  [${c.author} at ${c.at}] ${c.text}`)
       return [head, ...notes].join('\n')
     })
@@ -2162,10 +2199,18 @@ export class ArtifactTools {
     const thread = this.threadOf(o)
     await this.limited(caller, () =>
       this.deps.store
-        .resolve(artifactId, thread, true, this.projectReach(caller))
+        .markThreadChanged(
+          artifactId,
+          thread,
+          caller.external?.starterId ?? caller.sessionId,
+          this.projectReach(caller),
+        )
         .catch((error: unknown) => this.noThread(error, artifactId, thread)),
     )
-    return result(`Resolved ${thread}.`, { id: artifactId, thread })
+    return result(`Marked ${thread} as changed and waiting for the user to review.`, {
+      id: artifactId,
+      thread,
+    })
   }
 
   /** A thread the artifact does not have reads as such, not as a missing artifact. */
@@ -2358,80 +2403,4 @@ export class ArtifactTools {
 
 function notesText(notes: readonly string[]): string {
   return notes.length > 0 ? ` Not taken as written: ${notes.join(' ')}` : ''
-}
-
-/** What an agent is told of rather than left without: it can split the file. */
-const PAST_LIMITS: readonly OfficeLossKind[] = ['rows', 'columns', 'cells', 'sheets', 'texts']
-
-/**
- * A sheet given as one .csv or .xlsx file instead of its workbook.json: the file converted in its
- * place, as the type takes its content.
- */
-async function sheetFromFile(
-  sizes: Map<string, number>,
-  changed: Map<string, Buffer | null>,
-): Promise<void> {
-  const entry = CONTENT_ENTRIES.sheet
-  const given = [...changed].filter(([path, bytes]) => bytes && /\.(?:csv|xlsx)$/i.test(path)) as [
-    string,
-    Buffer,
-  ][]
-  if (given.length === 0 || changed.get(entry)) return
-  if (given.length > 1) {
-    throw invalid(`Give one .csv or .xlsx file for a sheet, not ${given.length}.`)
-  }
-  const [path, bytes] = given[0]!
-  const read = await readSheetFile(path, bytes)
-  const over =
-    read && 'failed' in read
-      ? read.failed === 'too_large'
-      : read?.lost?.some(({ kind }) => PAST_LIMITS.includes(kind))
-  if (over) {
-    throw invalid(
-      `${path} is over the most a sheet holds: ${SHEET_LIMITS.sheets} sheets, ${SHEET_LIMITS.rows} rows, ${SHEET_LIMITS.columns} columns, ${SHEET_LIMITS.cells} filled cells and 20 MiB.`,
-    )
-  }
-  if (!read || 'failed' in read) {
-    throw invalid(
-      `${path} could not be read as ${path.toLowerCase().endsWith('.csv') ? 'UTF-8 CSV' : 'an Excel workbook'}.`,
-    )
-  }
-  const data = Buffer.from(read.files[0]!.data)
-  changed.delete(path)
-  sizes.delete(path)
-  changed.set(entry, data)
-  sizes.set(entry, data.length)
-}
-
-/**
- * A deck given as one .pptx file instead of its slides.json: the file converted in its place, its
- * pictures added under images/, as the type takes its content.
- */
-async function slidesFromFile(
-  sizes: Map<string, number>,
-  changed: Map<string, Buffer | null>,
-): Promise<void> {
-  const entry = CONTENT_ENTRIES.slides
-  const given = [...changed].filter(([path, bytes]) => bytes && /\.pptx$/i.test(path)) as [
-    string,
-    Buffer,
-  ][]
-  if (given.length === 0 || changed.get(entry)) return
-  if (given.length > 1) throw invalid(`Give one .pptx file for a deck, not ${given.length}.`)
-  const [path, bytes] = given[0]!
-  const read = await readSlidesFile(path, bytes)
-  if (!read || 'failed' in read) {
-    throw invalid(
-      read && 'failed' in read && read.failed === 'too_large'
-        ? `${path} holds more pictures than a version can.`
-        : `${path} could not be read as a PowerPoint file.`,
-    )
-  }
-  changed.delete(path)
-  sizes.delete(path)
-  for (const file of read.files) {
-    const data = Buffer.from(file.data)
-    changed.set(file.path, data)
-    sizes.set(file.path, data.length)
-  }
 }

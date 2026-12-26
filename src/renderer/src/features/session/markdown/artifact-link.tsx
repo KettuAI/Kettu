@@ -28,17 +28,13 @@ import {
 } from '@renderer/features/files/operations'
 import { useLocalWslDistroForPath } from '@renderer/features/files/wsl-local'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
+import { resolveSessionSidePanel } from '@renderer/features/shell/session-side-panel'
 import { hintArtifactHost, sessionHost } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { landArtifact } from '@renderer/stores/artifact-walk'
 import { artifactListShown, artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
-import {
-  hasSessionSidePanel,
-  MAIN_ARTIFACT_PANEL,
-  openArtifact,
-  openArtifactTab,
-} from '@renderer/stores/view'
+import { MAIN_ARTIFACT_PANEL, openArtifact, openArtifactTab } from '@renderer/stores/view'
 import { InsideLink } from './live'
 
 /** The kind a place belongs to, for a link whose artifact is not listed. */
@@ -116,9 +112,9 @@ export function ArtifactLink({
 
   const open = (): void => {
     if (erased) return
-    const useSide = Boolean(sessionId) && hasSessionSidePanel(sessionId)
-    const panel = useSide && sessionId ? sessionId : MAIN_ARTIFACT_PANEL
-    if (useSide && sessionId) openArtifactTab(sessionId, artifactId, { preview: true })
+    const sidePanel = resolveSessionSidePanel(sessionId)
+    const panel = sidePanel ?? MAIN_ARTIFACT_PANEL
+    if (sidePanel) openArtifactTab(sidePanel, artifactId, { preview: true })
     else openArtifact(artifactId)
     if (place?.kind !== 'slide' || place.slug === null || !summary) {
       landArtifact(panel, artifactId, 'link', { place })

@@ -6,11 +6,11 @@ import { opensOnPress } from '@renderer/features/theme-components/opens-on-press
 import { ThemePart } from '@renderer/features/theme-components/theme-part'
 import { VerifiedBadge } from './verified-badge'
 
-export type MarketCardKind = 'plugin' | 'skill' | 'mcp' | 'workflow' | 'theme' | 'avatarPack'
+export type MarketCardKind =
+  'plugin' | 'skill' | 'mcp' | 'workflow' | 'theme' | 'avatarPack' | 'card'
 
 /** A card of something to add; `children` is Kettu's own drawing of it. */
 export function MarketCardPart({
-  place = 'card',
   kind,
   name,
   verified,
@@ -19,7 +19,6 @@ export function MarketCardPart({
   description,
   fact,
   also,
-  why,
   used = false,
   icon,
   picture,
@@ -27,7 +26,6 @@ export function MarketCardPart({
   onOpen,
   children,
 }: {
-  place?: 'card' | 'row' | 'featured'
   kind: MarketCardKind
   name: string
   verified: boolean
@@ -36,7 +34,6 @@ export function MarketCardPart({
   description: string | null
   fact?: string | null
   also?: string | null
-  why?: string | null
   used?: boolean
   icon?: ReactNode
   picture?: ReactNode
@@ -49,12 +46,12 @@ export function MarketCardPart({
       id="market.card"
       draw={() => ({
         data: {
-          place,
+          place: 'card',
           kind,
           name,
           verified,
           used,
-          ...known({ kindName, publisher, description, fact, also, why }),
+          ...known({ kindName, publisher, description, fact, also }),
         },
         parts: { icon, picture, action, verified: verified && <VerifiedBadge size={12} /> },
         root: {

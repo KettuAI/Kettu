@@ -348,4 +348,100 @@ describe('SessionImportDiscoveryService', () => {
       code: 'restricted',
     })
   })
+
+  it('handles nanosecond, microsecond, and corrupt timestamps without failing discovery', async () => {
+    const home = await realpath(root)
+    const claudeDir = path.join(home, '.claude')
+    const projectDir = path.join(claudeDir, 'projects', 'proj-ts')
+    await mkdir(projectDir, { recursive: true })
+    await writeFile(
+      path.join(projectDir, 'ns-session.jsonl'),
+      `${JSON.stringify({
+        type: 'user',
+        sessionId: 'ns-session',
+        timestamp: 1.7e18,
+        message: { role: 'user', content: 'nanosecond prompt' },
+      })}\n`,
+      'utf8',
+    )
+    await writeFile(
+      path.join(projectDir, 'us-session.jsonl'),
+      `${JSON.stringify({
+        type: 'user',
+        sessionId: 'us-session',
+        timestamp: 1.7e15,
+        message: { role: 'user', content: 'microsecond prompt' },
+      })}\n`,
+      'utf8',
+    )
+    await writeFile(
+      path.join(projectDir, 'corrupt-session.jsonl'),
+      `${JSON.stringify({
+        type: 'user',
+        sessionId: 'corrupt-session',
+        timestamp: 1e25,
+        message: { role: 'user', content: 'corrupt timestamp prompt' },
+      })}\n`,
+      'utf8',
+    )
+
+    const service = new SessionImportDiscoveryService({
+      platform: process.platform as Platform,
+      home,
+      env: async () => ({}),
+      settings: () => ({ agents: {}, addedAgents: [] }),
+      listAgents: () => [],
+      runningRuntime: () => null,
+      isProjectRegistered: () => false,
+      findImported: () => null,
+    })
+
+    const result = await service.discover({
+      harnessIds: ['claude-code'],
+      includeProtocol: false,
+    })
+    const byId = new Map(result.sessions.map((s) => [s.acpSessionId, s]))
+    expect(byId.get('ns-session')?.createdAt).toBe('2023-11-14T22:13:20.000Z')
+    expect(byId.get('us-session')?.createdAt).toBe('2023-11-14T22:13:20.000Z')
+    expect(byId.get('corrupt-session')?.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+  })
+
+  it('skips a single failing session without aborting discovery of sibling sessions', async () => {
+    const home = await realpath(root)
+    const claudeDir = path.join(home, '.claude')
+    const projectDir = path.join(claudeDir, 'projects', 'proj-skip')
+    await mkdir(projectDir, { recursive: true })
+    for (const id of ['broken-session', 'healthy-session']) {
+      await writeFile(
+        path.join(projectDir, `${id}.jsonl`),
+        `${JSON.stringify({
+          type: 'user',
+          sessionId: id,
+          timestamp: '2026-01-01T00:00:00.000Z',
+          message: { role: 'user', content: `hello ${id}` },
+        })}\n`,
+        'utf8',
+      )
+    }
+
+    const service = new SessionImportDiscoveryService({
+      platform: process.platform as Platform,
+      home,
+      env: async () => ({}),
+      settings: () => ({ agents: {}, addedAgents: [] }),
+      listAgents: () => [],
+      runningRuntime: () => null,
+      isProjectRegistered: () => false,
+      findImported: (query) => {
+        if (query.nativeSessionId === 'broken-session') throw new Error('corrupt row')
+        return null
+      },
+    })
+
+    const result = await service.discover({
+      harnessIds: ['claude-code'],
+      includeProtocol: false,
+    })
+    expect(result.sessions.map((s) => s.acpSessionId)).toEqual(['healthy-session'])
+  })
 })

@@ -18,7 +18,13 @@ import {
   moveProviderRefs,
 } from '@shared/agent-providers'
 import { harnessOf, isStartMode } from '@shared/agents'
-import { carriedLevel, modelHasNoLevels } from '@shared/effort'
+import {
+  carriedLevel,
+  migrateRememberedEffortAliases,
+  modelHasNoLevels,
+  rememberedEffortForModel,
+  rememberedEffortModelKey,
+} from '@shared/effort'
 import { modeOptionIdFor } from '@shared/permission-modes'
 import { piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import {
@@ -28,14 +34,24 @@ import {
   speedValueForOption,
   translateSpeedValue,
 } from '@shared/speed-option'
+import { isConfigValue, type AgentId, type ConfigOption, type SlashCommand } from '@shared/thread'
 import {
-  isAgentId,
-  isConfigValue,
-  type AgentId,
-  type ConfigOption,
-  type SlashCommand,
-} from '@shared/thread'
+  dropExternalDefaultEffort,
+  MAX_LEVELS,
+  MAX_NEW_MODELS,
+  parseAgentOptionsFileWith,
+  readCachedCommandsEntry,
+  recordRememberedEffort,
+  rememberedForStartEntry,
+  sanitizeRememberedEfforts,
+  stripKettuToolSkills,
+  THOUGHT_LEVEL_ALIASES,
+  updateCachedCommandsEntry,
+  type AgentOptionsFile,
+  type CachedAgentCommands,
+} from './agent-options-codec'
 import { hasEmptyAgyModelTable, isSuspiciousAgyModelShrink } from './acp/agy-model'
+import { isKiroCollapsedModelList } from './acp/kiro-models'
 import { missingCursorModels } from './acp/cursor-models'
 import { nameDevinModels } from './acp/devin-models'
 import { afterProviderRun, hasAgentOptions } from './agent-manager/provider-run-options'
@@ -46,22 +62,12 @@ import { t } from './i18n'
 import { SYNTHETIC_MODE_ID } from './session-updates'
 import { JsonFile, type LogFn } from './storage'
 
-export interface CachedAgentCommands {
-  /** Last observed agent-native slash commands for this agent (fallback for new/scratch folders). */
-  latest: SlashCommand[]
-  /** Last observed agent-native slash commands by normalized folder key, newest last. */
-  byFolder?: Record<string, SlashCommand[]>
-}
-
-export interface AgentOptionsFile {
-  version: 1
-  agents: Partial<Record<AgentId, AgentOptions>>
-  /** Last observed external config fingerprint per agent (host-only, never broadcast). */
-  configFingerprints?: Partial<Record<AgentId, string>>
-  /** The program, by version and file, each agent's options were read from (host-only). */
-  programs?: Partial<Record<AgentId, string>>
-  /** Last observed agent-native slash commands per agent and folder (host-only, never broadcast). */
-  commands?: Partial<Record<AgentId, CachedAgentCommands>>
+export {
+  readCachedCommandsEntry,
+  stripKettuToolSkills,
+  updateCachedCommandsEntry,
+  type AgentOptionsFile,
+  type CachedAgentCommands,
 }
 
 /** The categories whose values carry over to the next session. */
@@ -81,82 +87,8 @@ const FOLDER_DEFAULT_CATEGORIES: ReadonlySet<ConfigOption['category']> = new Set
   'thought_level',
 ])
 
-// Models whose levels are kept per agent; OpenCode lists dozens.
-const MAX_LEVELS = 200
-const MAX_NEW_MODELS = 100
 // Folders whose own values are kept per agent, the latest first to stay.
 const MAX_FOLDERS = 50
-// Folders whose observed slash commands are kept per agent, newest last.
-const MAX_COMMAND_FOLDERS = 8
-
-/** Removes Kettu-injected `read_skill` tool skills so only agent-native commands are cached. */
-export function stripKettuToolSkills(commands: readonly SlashCommand[]): SlashCommand[] {
-  const out: SlashCommand[] = []
-  for (const command of commands) {
-    if (command.kind === 'skill' && command.source?.kind === 'kettu') continue
-    out.push({
-      name: command.name,
-      description: command.description,
-      ...(command.inputHint !== undefined ? { inputHint: command.inputHint } : {}),
-      ...(command.kind !== undefined ? { kind: command.kind } : {}),
-      ...(command.stackable ? { stackable: true } : {}),
-      ...(command.source !== undefined ? { source: { ...command.source } } : {}),
-    })
-  }
-  return out
-}
-
-/** Updates an agent's cached slash commands map in place; returns true when the entry changed. */
-export function updateCachedCommandsEntry(
-  cache: Map<AgentId, CachedAgentCommands>,
-  agentId: AgentId,
-  commands: readonly SlashCommand[],
-  folderKey?: string,
-  options?: { onlyIfMissing?: boolean },
-): boolean {
-  const native = stripKettuToolSkills(commands)
-  if (native.length === 0) return false
-  const existing = cache.get(agentId)
-  if (options?.onlyIfMissing) {
-    if (folderKey !== undefined && existing?.byFolder?.[folderKey]?.length) return false
-    if (folderKey === undefined && existing && existing.latest.length > 0) return false
-  }
-  const beforeJson = existing ? JSON.stringify(existing) : null
-  const nextByFolder: Record<string, SlashCommand[]> | undefined =
-    folderKey !== undefined
-      ? (() => {
-          const map = { ...(existing?.byFolder ?? {}) }
-          delete map[folderKey]
-          map[folderKey] = native
-          const keys = Object.keys(map)
-          for (const key of keys.slice(0, Math.max(0, keys.length - MAX_COMMAND_FOLDERS))) {
-            delete map[key]
-          }
-          return map
-        })()
-      : existing?.byFolder
-  const next: CachedAgentCommands = {
-    latest: options?.onlyIfMissing && existing?.latest.length ? existing.latest : native,
-    ...(nextByFolder && Object.keys(nextByFolder).length > 0 ? { byFolder: nextByFolder } : {}),
-  }
-  if (beforeJson === JSON.stringify(next)) return false
-  cache.set(agentId, next)
-  return true
-}
-
-/** Reads cached agent-native slash commands for `(agentId, folderKey)`, falling back to `latest`. */
-export function readCachedCommandsEntry(
-  cache: ReadonlyMap<AgentId, CachedAgentCommands>,
-  agentId: AgentId,
-  folderKey?: string,
-): SlashCommand[] | null {
-  const entry = cache.get(agentId)
-  if (!entry) return null
-  const found =
-    (folderKey !== undefined ? entry.byFolder?.[folderKey] : undefined) ?? entry.latest ?? null
-  if (!found || found.length === 0) return null
-  return stripKettuToolSkills(found)
-}
 
 /** The start mode the settings name for the agent, when it takes one. */
 export function startModeIn(
@@ -301,12 +233,6 @@ export function resolveStartOption(
 
   return null
 }
-
-const THOUGHT_LEVEL_ALIASES: ReadonlySet<string> = new Set([
-  'thought_level',
-  'effort',
-  'reasoning_effort',
-])
 
 const PRE_VALIDATE_NAMED_VALUES = 30
 
@@ -703,6 +629,10 @@ export function sanitizeAgentOptionsEntry(entry: AgentOptions): {
     nextRemembered[id] = value
   }
 
+  const sanitizedEfforts = sanitizeRememberedEfforts(entry.rememberedEfforts, isRemovedModel)
+  if (sanitizedEfforts.changed) changed = true
+  const nextRememberedEfforts = sanitizedEfforts.efforts
+
   let nextDefaults: Record<string, Record<string, string | boolean>> | undefined
   if (entry.defaults) {
     const cleanedDefaults: Record<string, Record<string, string | boolean>> = {}
@@ -752,6 +682,7 @@ export function sanitizeAgentOptionsEntry(entry: AgentOptions): {
     ...(nextSpeeds ? { speeds: nextSpeeds } : {}),
     ...(nextNoSpeeds && nextNoSpeeds.length > 0 ? { noSpeeds: nextNoSpeeds } : {}),
     remembered: nextRemembered,
+    ...(nextRememberedEfforts ? { rememberedEfforts: nextRememberedEfforts } : {}),
     ...(nextDefaults ? { defaults: nextDefaults } : {}),
     observedAt: entry.observedAt,
     ...(provisional ? { provisional: true } : {}),
@@ -774,11 +705,27 @@ function holdsNothing(entry: AgentOptions): boolean {
       entry.speeds,
       entry.noSpeeds,
       entry.remembered,
+      entry.rememberedEfforts,
       entry.defaults,
       entry.pinned,
       entry.recent,
     ].every((kept) => Object.keys(kept ?? {}).length === 0)
   )
+}
+
+function preserveCachedOptionValue(
+  existing: ConfigOption | undefined,
+  incoming: ConfigOption,
+): ConfigOption {
+  if (
+    existing &&
+    existing.id === incoming.id &&
+    existing.type === incoming.type &&
+    isValueOf(incoming, existing.value)
+  ) {
+    return { ...incoming, value: existing.value }
+  }
+  return incoming
 }
 
 /** 根据最新会话配置（及可选按模型预上报的思考等级映射）同步更新每个模型的思考等级缓存与无思考等级列表。 */
@@ -787,6 +734,7 @@ function updateModelLevels(
   noLevels: readonly string[] | undefined,
   config: readonly ConfigOption[],
   modelLevels?: Readonly<Record<string, ConfigOption | null>>,
+  preserveExistingValues = false,
 ): { levels: Record<string, ConfigOption>; noLevels: string[] } {
   const nextLevels = { ...levels }
   let nextNoLevels = noLevels ? [...noLevels] : []
@@ -795,8 +743,11 @@ function updateModelLevels(
     for (const [modelValue, option] of Object.entries(modelLevels)) {
       if (isKettuManagedModelValue(modelValue)) continue
       if (option) {
+        const existing = preserveExistingValues ? nextLevels[modelValue] : undefined
         delete nextLevels[modelValue]
-        nextLevels[modelValue] = option
+        nextLevels[modelValue] = preserveExistingValues
+          ? preserveCachedOptionValue(existing, option)
+          : option
         nextNoLevels = nextNoLevels.filter((m) => m !== modelValue)
       } else {
         delete nextLevels[modelValue]
@@ -810,8 +761,11 @@ function updateModelLevels(
     const level = config.find((o) => o.category === 'thought_level' && o.type === 'select')
     if (level) {
       // 最近观测到的模型放至末尾，便于按最久未见顺序淘汰；同时从无思考等级列表中移除。
+      const existing = preserveExistingValues ? nextLevels[model.value] : undefined
       delete nextLevels[model.value]
-      nextLevels[model.value] = level
+      nextLevels[model.value] = preserveExistingValues
+        ? preserveCachedOptionValue(existing, level)
+        : level
       nextNoLevels = nextNoLevels.filter((m) => m !== model.value)
     } else {
       // 当前模型明确不含思考等级：清理旧缓存并记录到 noLevels，防止回退展示默认模型的思考等级。
@@ -833,27 +787,19 @@ function withModelLevels<T extends Pick<AgentOptions, 'levels' | 'noLevels'>>(
   entry: T,
   config: readonly ConfigOption[],
   modelLevels?: Readonly<Record<string, ConfigOption | null>>,
+  preserveExistingValues = false,
 ): T {
-  const { levels, noLevels } = updateModelLevels(entry.levels, entry.noLevels, config, modelLevels)
+  const { levels, noLevels } = updateModelLevels(
+    entry.levels,
+    entry.noLevels,
+    config,
+    modelLevels,
+    preserveExistingValues,
+  )
   const next = { ...entry, levels }
   if (noLevels.length > 0) next.noLevels = noLevels
   else delete next.noLevels
   return next
-}
-
-function preserveCachedSpeedValue(
-  existing: ConfigOption | undefined,
-  incoming: ConfigOption,
-): ConfigOption {
-  if (
-    existing &&
-    existing.id === incoming.id &&
-    existing.type === incoming.type &&
-    isValueOf(incoming, existing.value)
-  ) {
-    return { ...incoming, value: existing.value }
-  }
-  return incoming
 }
 
 /** Updates per-model speed options and no-speed lists from session config and optional catalog map. */
@@ -875,7 +821,7 @@ function updateModelSpeeds(
         const existing = preserveExistingValues ? nextSpeeds[modelValue] : undefined
         delete nextSpeeds[modelValue]
         nextSpeeds[modelValue] = preserveExistingValues
-          ? preserveCachedSpeedValue(existing, option)
+          ? preserveCachedOptionValue(existing, option)
           : option
         nextNoSpeeds = nextNoSpeeds.filter((m) => m !== modelValue)
       } else {
@@ -892,7 +838,7 @@ function updateModelSpeeds(
       const existing = preserveExistingValues ? nextSpeeds[model.value] : undefined
       delete nextSpeeds[model.value]
       nextSpeeds[model.value] = preserveExistingValues
-        ? preserveCachedSpeedValue(existing, speed)
+        ? preserveCachedOptionValue(existing, speed)
         : speed
       nextNoSpeeds = nextNoSpeeds.filter((m) => m !== model.value)
     } else if (Object.keys(nextSpeeds).length > 0 || trackAbsence) {
@@ -1138,6 +1084,7 @@ export class AgentOptionsStore {
     modelSpeeds?: Readonly<Record<string, ConfigOption | null>>,
     options?: {
       allowAgyShrink?: boolean
+      allowKiroShrink?: boolean
       externalConfigChanged?: boolean
       keepChoices?: boolean
       onProvider?: boolean
@@ -1169,6 +1116,14 @@ export class AgentOptionsStore {
       return []
     }
     if (
+      harnessOf(agentId) === 'kiro' &&
+      current &&
+      !options?.allowKiroShrink &&
+      isKiroCollapsedModelList(current.config, config)
+    ) {
+      return []
+    }
+    if (
       (harnessOf(agentId) === 'codebuddy' || harnessOf(agentId) === 'devin') &&
       current &&
       hasModelOption(current.config) &&
@@ -1177,6 +1132,10 @@ export class AgentOptionsStore {
       return []
     }
     const remembered = { ...current?.remembered }
+    const rememberedEfforts = migrateRememberedEffortAliases(
+      current?.rememberedEfforts,
+      current?.config,
+    )
     const replaced: ReplacedValue[] = []
     const before = folderKey === undefined ? undefined : current?.defaults?.[folderKey]
     const checkExternalSpeed = before !== undefined || options?.externalConfigChanged === true
@@ -1214,6 +1173,17 @@ export class AgentOptionsStore {
       delete remembered[id]
       if (wanted !== option.value) replaced.push({ option, wanted })
     }
+    if (!options?.keepChoices) {
+      const dropped = dropExternalDefaultEffort({
+        rememberedEfforts,
+        before,
+        config,
+        activeModel: effortModelKeyInConfig(config),
+      })
+      if (dropped && !replaced.some((r) => r.option.id === dropped.option.id)) {
+        replaced.push(dropped)
+      }
+    }
     const defaults =
       folderKey === undefined
         ? current?.defaults
@@ -1230,6 +1200,9 @@ export class AgentOptionsStore {
             ...(current?.speeds ? { speeds: current.speeds } : {}),
             ...(current?.noSpeeds ? { noSpeeds: current.noSpeeds } : {}),
             remembered,
+            ...(rememberedEfforts && Object.keys(rememberedEfforts).length > 0
+              ? { rememberedEfforts }
+              : {}),
             ...(defaults ? { defaults } : {}),
             ...passedModelsAfter(current, config),
             ...(current?.pinned ? { pinned: current.pinned } : {}),
@@ -1250,6 +1223,24 @@ export class AgentOptionsStore {
   /** The values last chosen for the agent, by option id. */
   rememberedOf(agentId: AgentId): Record<string, string | boolean> {
     return { ...this.byAgent.get(agentId)?.remembered }
+  }
+
+  /** Remembered start options for `agentId`, omitting flat effort keys once per-model efforts exist. */
+  rememberedForStart(agentId: AgentId): Record<string, string | boolean> {
+    return rememberedForStartEntry(this.byAgent.get(agentId))
+  }
+
+  /** Last manually chosen `thought_level` value for `(agentId, modelValue)`, or undefined. */
+  rememberedEffortOf(
+    agentId: AgentId,
+    modelValue: string | null | undefined,
+    modelOption?: Pick<ConfigOption, 'choices'> | null,
+  ): string | undefined {
+    const entry = this.byAgent.get(agentId)
+    if (!entry) return undefined
+    const option =
+      modelOption ?? entry.config.find((o) => o.category === 'model' && o.type === 'select')
+    return rememberedEffortForModel(entry.rememberedEfforts, modelValue, option)
   }
 
   /**
@@ -1287,6 +1278,9 @@ export class AgentOptionsStore {
       ) {
         return
       }
+      if (harnessOf(agentId) === 'kiro' && isKiroCollapsedModelList(current.config, config)) {
+        return
+      }
       if (
         (harnessOf(agentId) === 'codebuddy' || harnessOf(agentId) === 'devin') &&
         hasModelOption(current.config) &&
@@ -1296,6 +1290,10 @@ export class AgentOptionsStore {
       }
       // The models it lists are what the agent offers now; the values stay its own.
       const hadSpeed = Boolean(findSpeedOption(current.config))
+      const migratedEfforts = migrateRememberedEffortAliases(
+        current.rememberedEfforts,
+        current.config,
+      )
       this.put(
         withModelSpeeds(
           withModelLevels(
@@ -1303,10 +1301,12 @@ export class AgentOptionsStore {
               ...withoutNewModels(current),
               ...passedModelsAfter(current, config),
               config: withModels(current.config, config),
+              ...(migratedEfforts ? { rememberedEfforts: migratedEfforts } : {}),
               observedAt: this.now(),
             },
             config,
             modelLevels,
+            true,
           ),
           config,
           modelSpeeds,
@@ -1348,6 +1348,7 @@ export class AgentOptionsStore {
     option: ConfigOption,
     value: string | boolean,
     config: readonly ConfigOption[],
+    meta?: { modelKey?: string | null },
   ): void {
     const current = this.byAgent.get(agentId)
     if (!current) return
@@ -1359,33 +1360,55 @@ export class AgentOptionsStore {
     const remembered = REMEMBERED_CATEGORIES.has(option.category)
       ? { ...current.remembered, [option.id]: value }
       : current.remembered
+    let rememberedEfforts = current.rememberedEfforts
+    const modelOption = config.find((o) => o.category === 'model' && o.type === 'select')
     if (REMEMBERED_CATEGORIES.has(option.category)) {
       const peer = peerSpeedOptionId(option.id)
       if (peer !== null) delete remembered[peer]
-      // agy 1.5.31+ assigns each model family its own server-configured default reasoning effort
-      // (and persists per-family user picks). Drop stale cross-model `thought_level` memory when
-      // switching Antigravity models so the next session respects the new family's default unless
-      // the user explicitly picks an effort afterwards.
-      if (
-        harnessOf(agentId) === 'antigravity' &&
-        option.category === 'model' &&
-        current.remembered[option.id] !== value
-      ) {
+      // Drop stale cross-model flat `thought_level` memory when switching models so the target
+      // model uses its own per-model preference or default rather than leaking across models.
+      if (option.category === 'model' && current.remembered[option.id] !== value) {
         for (const candidate of [...current.config, ...config, ...Object.values(current.levels)]) {
           if (candidate.category === 'thought_level') delete remembered[candidate.id]
         }
         delete remembered.thought_level
       }
+      if (option.category === 'thought_level' && typeof value === 'string' && value.length > 0) {
+        const used = modelInUse(config)
+        const concrete = effortModelKeyInConfig(config)
+        const modelKey =
+          meta?.modelKey !== undefined
+            ? meta.modelKey
+            : concrete && !isSyntheticModelInConfig(modelOption, used ?? concrete)
+              ? concrete
+              : null
+        if (modelKey) {
+          const base =
+            used &&
+            used !== modelKey &&
+            current.rememberedEfforts &&
+            used in current.rememberedEfforts
+              ? Object.fromEntries(
+                  Object.entries(current.rememberedEfforts).filter(([key]) => key !== used),
+                )
+              : current.rememberedEfforts
+          rememberedEfforts = recordRememberedEffort(base, modelKey, value)
+        }
+      }
     }
     const hadSpeed = Boolean(findSpeedOption(current.config))
+    const nextEntry: AgentOptions = {
+      ...current,
+      remembered,
+      ...(rememberedEfforts ? { rememberedEfforts } : {}),
+    }
     const next = withModelSpeeds(
-      withModelLevels({ ...current, remembered }, config),
+      withModelLevels(nextEntry, config, undefined, true),
       config,
       undefined,
       hadSpeed,
       true,
     )
-    const modelOption = config.find((o) => o.category === 'model' && o.type === 'select')
     const model = option.category === 'model' ? modelInUse(config) : null
     this.put(
       model && !isSyntheticModelInConfig(modelOption, model) ? withRecent(next, model) : next,
@@ -1456,7 +1479,15 @@ export class AgentOptionsStore {
     const current = this.byAgent.get(agentId)
     if (current) {
       const hadSpeed = Boolean(findSpeedOption(current.config))
-      this.put(withModelSpeeds(withModelLevels(current, config), config, undefined, hadSpeed, true))
+      this.put(
+        withModelSpeeds(
+          withModelLevels(current, config, undefined, true),
+          config,
+          undefined,
+          hadSpeed,
+          true,
+        ),
+      )
     }
   }
 
@@ -1570,6 +1601,7 @@ const contentOf = (o: AgentOptions): string =>
     o.speeds ?? {},
     o.noSpeeds ?? [],
     o.remembered,
+    o.rememberedEfforts ?? {},
     o.defaults ?? {},
     o.provisional === true,
     o.pinned ?? [],
@@ -1615,6 +1647,13 @@ export function modelInUse(config: readonly ConfigOption[]): string | null {
   const option = config.find((o) => o.category === 'model' && o.type === 'select')
   if (!option || typeof option.value !== 'string') return null
   return option.choices?.find((c) => c.value === option.value)?.shownAs ?? option.value
+}
+
+/** Concrete model key for `rememberedEfforts`, keeping preferences tied to the underlying model id. */
+export function effortModelKeyInConfig(config: readonly ConfigOption[]): string | null {
+  const option = config.find((o) => o.category === 'model' && o.type === 'select')
+  if (!option || typeof option.value !== 'string') return null
+  return rememberedEffortModelKey(option.value, option)
 }
 
 /** The entry with `model` first among its recent models. */
@@ -1766,215 +1805,12 @@ export function withFreshModels(
   return changed ? { config, added } : null
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-const CATEGORIES: readonly string[] = ['mode', 'model', 'model_config', 'thought_level', 'other']
-
-function optionOf(value: unknown): ConfigOption | null {
-  if (!isRecord(value)) return null
-  const { id, name, description, category, type, choices, idleOnly, defaultValue, indicator } =
-    value
-  const v = value.value
-  if (typeof id !== 'string' || typeof name !== 'string') return null
-  if (typeof category !== 'string' || !CATEGORIES.includes(category)) return null
-  if (type !== 'select' && type !== 'boolean') return null
-  const inherits = typeof defaultValue === 'boolean' || defaultValue === null
-  if (
-    type === 'select'
-      ? typeof v !== 'string'
-      : typeof v !== 'boolean' && !(v === 'default' && inherits)
-  )
-    return null
-  const option: ConfigOption = {
-    id,
-    name,
-    category: category as ConfigOption['category'],
-    type,
-    value: v as string | boolean,
-  }
-  if (typeof description === 'string') option.description = description
-  if (idleOnly === true) option.idleOnly = true
-  if (type === 'boolean' && inherits) option.defaultValue = defaultValue
-  if (indicator === true) option.indicator = true
-  if (Array.isArray(choices)) {
-    option.choices = choices.flatMap((c) => {
-      if (!isRecord(c) || typeof c.value !== 'string' || typeof c.name !== 'string') return []
-      return [
-        {
-          value: c.value,
-          name: c.name,
-          ...(typeof c.description === 'string' ? { description: c.description } : {}),
-          ...(typeof c.group === 'string' ? { group: c.group } : {}),
-          ...(c.older === true ? { older: true as const } : {}),
-          ...(c.featured === true ? { featured: true as const } : {}),
-          ...(typeof c.shownAs === 'string' ? { shownAs: c.shownAs } : {}),
-          ...(typeof c.modelId === 'string' ? { modelId: c.modelId } : {}),
-        },
-      ]
-    })
-  }
-  return option
-}
-
-/** A kept list of model values: strings only, each once, at most `max` of them. */
-function modelList(value: unknown, max: number): string[] {
-  if (!Array.isArray(value)) return []
-  const values = value.filter((v): v is string => typeof v === 'string' && v.length > 0)
-  return [...new Set(values)].slice(0, max)
-}
-
-function slashCommandOf(value: unknown): SlashCommand | null {
-  if (!isRecord(value)) return null
-  if (typeof value.name !== 'string' || value.name.length === 0) return null
-  if (typeof value.description !== 'string') return null
-  const kind = value.kind === 'command' || value.kind === 'skill' ? value.kind : undefined
-  let source: SlashCommand['source']
-  if (isRecord(value.source)) {
-    if (value.source.kind === 'user') {
-      source = { kind: 'user' }
-    } else if (
-      value.source.kind === 'plugin' &&
-      typeof value.source.id === 'string' &&
-      typeof value.source.name === 'string' &&
-      typeof value.source.title === 'string'
-    ) {
-      source = {
-        kind: 'plugin',
-        id: value.source.id,
-        name: value.source.name,
-        title: value.source.title,
-      }
-    } else if (value.source.kind === 'kettu') {
-      if (kind === 'skill') return null
-      source = { kind: 'kettu' }
-    }
-  }
-  return {
-    name: value.name,
-    description: value.description,
-    ...(typeof value.inputHint === 'string' ? { inputHint: value.inputHint } : {}),
-    ...(kind !== undefined ? { kind } : {}),
-    ...(value.stackable === true ? { stackable: true } : {}),
-    ...(source !== undefined ? { source } : {}),
-  }
-}
-
-function slashCommandList(value: unknown): SlashCommand[] {
-  if (!Array.isArray(value)) return []
-  return value.map(slashCommandOf).filter((entry): entry is SlashCommand => entry !== null)
-}
-
-function stringsByAgent(data: unknown): Partial<Record<AgentId, string>> {
-  const found: Partial<Record<AgentId, string>> = {}
-  if (!isRecord(data)) return found
-  for (const agentId of Object.keys(data).filter(isAgentId)) {
-    const value = data[agentId]
-    if (typeof value === 'string' && value.length > 0) found[agentId] = value
-  }
-  return found
-}
-
 // A cache of what the agents offered: an entry that does not parse is dropped, not the file.
 export function parseAgentOptionsFile(data: Record<string, unknown>): AgentOptionsFile | string {
-  if (!isRecord(data.agents)) return 'agents is not an object'
-  const agents: AgentOptionsFile['agents'] = {}
-  for (const agentId of Object.keys(data.agents).filter(isAgentId)) {
-    const entry = data.agents[agentId]
-    if (!isRecord(entry) || !Array.isArray(entry.config)) continue
-    const config = entry.config.map(optionOf).filter((o): o is ConfigOption => o !== null)
-    const levels: Record<string, ConfigOption> = {}
-    if (isRecord(entry.levels)) {
-      for (const [model, option] of Object.entries(entry.levels)) {
-        const level = optionOf(option)
-        if (level) levels[model] = level
-      }
-    }
-    const speeds: Record<string, ConfigOption> = {}
-    if (isRecord(entry.speeds)) {
-      for (const [model, option] of Object.entries(entry.speeds)) {
-        const speed = optionOf(option)
-        if (speed) speeds[model] = speed
-      }
-    }
-    const remembered: Record<string, string | boolean> = {}
-    if (isRecord(entry.remembered)) {
-      for (const [id, v] of Object.entries(entry.remembered)) {
-        if (typeof v === 'string' || typeof v === 'boolean') remembered[id] = v
-      }
-    }
-    const observedAt = typeof entry.observedAt === 'number' ? entry.observedAt : 0
-    const defaults: Record<string, Record<string, string | boolean>> = {}
-    if (isRecord(entry.defaults)) {
-      for (const [folder, values] of Object.entries(entry.defaults)) {
-        if (!isRecord(values)) continue
-        const kept: Record<string, string | boolean> = {}
-        for (const [id, v] of Object.entries(values)) {
-          if (typeof v === 'string' || typeof v === 'boolean') kept[id] = v
-        }
-        defaults[folder] = kept
-      }
-    }
-    const pinned = modelList(entry.pinned, MAX_PINNED_MODELS)
-    const recent = modelList(entry.recent, MAX_RECENT_MODELS)
-    const newModels = modelList(entry.newModels, MAX_NEW_MODELS)
-    const passedModels = modelList(entry.passedModels, MAX_NEW_MODELS)
-    // 剔除已出现在 levels / speeds 中的模型，保持持久化数据一致。
-    const noLevels = modelList(entry.noLevels, MAX_LEVELS).filter((m) => !(m in levels))
-    const noSpeeds = modelList(entry.noSpeeds, MAX_LEVELS).filter((m) => !(m in speeds))
-    const rawEntry: AgentOptions = {
-      agentId,
-      config,
-      levels,
-      ...(noLevels.length > 0 ? { noLevels } : {}),
-      ...(Object.keys(speeds).length > 0 ? { speeds } : {}),
-      ...(noSpeeds.length > 0 ? { noSpeeds } : {}),
-      remembered,
-      ...(Object.keys(defaults).length > 0 ? { defaults } : {}),
-      observedAt,
-      ...(entry.provisional === true || config.length === 0 ? { provisional: true } : {}),
-      ...(pinned.length > 0 ? { pinned } : {}),
-      ...(recent.length > 0 ? { recent } : {}),
-      ...(newModels.length > 0 ? { newModels } : {}),
-      ...(passedModels.length > 0 ? { passedModels } : {}),
-    }
+  return parseAgentOptionsFileWith(data, (rawEntry) => {
     const sanitized = sanitizeAgentOptionsEntry(rawEntry).entry
-    if (sanitized && !holdsNothing(sanitized)) agents[agentId] = sanitized
-  }
-  const configFingerprints = stringsByAgent(data.configFingerprints)
-  const programs = stringsByAgent(data.programs)
-  const commands: Partial<Record<AgentId, CachedAgentCommands>> = {}
-  if (isRecord(data.commands)) {
-    for (const agentId of Object.keys(data.commands).filter(isAgentId)) {
-      const entry = data.commands[agentId]
-      if (!isRecord(entry)) continue
-      const latest = slashCommandList(entry.latest)
-      if (latest.length === 0) continue
-      const byFolder: Record<string, SlashCommand[]> = {}
-      if (isRecord(entry.byFolder)) {
-        for (const [folder, rawList] of Object.entries(entry.byFolder)) {
-          const parsed = slashCommandList(rawList)
-          if (parsed.length > 0) byFolder[folder] = parsed
-        }
-      }
-      const folderKeys = Object.keys(byFolder)
-      for (const key of folderKeys.slice(0, Math.max(0, folderKeys.length - MAX_COMMAND_FOLDERS))) {
-        delete byFolder[key]
-      }
-      commands[agentId] = {
-        latest,
-        ...(Object.keys(byFolder).length > 0 ? { byFolder } : {}),
-      }
-    }
-  }
-  return {
-    version: 1,
-    agents,
-    ...(Object.keys(configFingerprints).length > 0 ? { configFingerprints } : {}),
-    ...(Object.keys(programs).length > 0 ? { programs } : {}),
-    ...(Object.keys(commands).length > 0 ? { commands } : {}),
-  }
+    return sanitized && !holdsNothing(sanitized) ? sanitized : null
+  })
 }
 
 export function agentOptionsFile(userDataPath: string, log: LogFn): JsonFile<AgentOptionsFile> {

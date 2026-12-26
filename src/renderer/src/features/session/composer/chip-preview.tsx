@@ -15,6 +15,7 @@ import {
 import { REFERENCE_CARD_CLASS, ReferenceCard } from '@renderer/features/git/gh-reference'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { compactAgo, fileUrlPath, relativePath } from '@renderer/lib/format'
+import { sessionKeyForHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { hostPlatform, isMac } from '@renderer/lib/platform'
 import { useSiteDomains } from '@renderer/lib/site-domain'
@@ -39,7 +40,10 @@ import { useLevelName } from './level-name'
 function SessionChipPreview({ chip }: { chip: Extract<Chip, { kind: 'session' }> }) {
   const { t } = useTranslation('composer')
   const now = useNow()
-  const summary = useSessionsStore((s) => s.byId[chip.session.sessionId])
+  const targetSessionId =
+    sessionKeyForHost(chip.session.sessionId, sessionMentionHost(chip.session)) ??
+    chip.session.sessionId
+  const summary = useSessionsStore((s) => s.byId[targetSessionId])
   const deleted = useSessionMentionDeleted(chip.session)
   const clientHostId =
     summary !== undefined ? hostOfSession(summary) : sessionMentionHost(chip.session)
@@ -50,7 +54,7 @@ function SessionChipPreview({ chip }: { chip: Extract<Chip, { kind: 'session' }>
     chip.session.hostName ||
     (clientHostId ? t('place.unknownHost') : null)
   const { turnCount, lastReply } = useSessionMentionPreview(
-    chip.session.sessionId,
+    targetSessionId,
     clientHostId,
     offline || deleted,
   )
@@ -225,6 +229,7 @@ export function ChipPreview({
   hostId,
   inSession,
   onOpen,
+  onSwitch,
 }: {
   chip: Chip
   item: DraftAttachment | undefined
@@ -237,21 +242,36 @@ export function ChipPreview({
   inSession: boolean
   /** Opens the referenced file/image from the scrollable preview card's header action. */
   onOpen?: (() => void) | null
+  /** Has a side chat's quote hold its summary or the whole of it. */
+  onSwitch?: (id: string) => void
 }) {
   const { t } = useTranslation('composer')
   const thread = useSettingsStore((s) => s.settings.thread)
   useSiteDomains()
   if (chip.kind === 'command') return null
   if (chip.kind === 'quote') {
-    const canJump = Boolean(chip.quote.entryId && onOpen)
+    const { side } = chip.quote
+    const canJump = Boolean((chip.quote.entryId || side) && onOpen)
     return (
       <div className="w-85 max-w-full px-3 py-2.5">
         <div className="mb-1.5 flex items-center justify-between gap-3 text-caption text-tertiary">
           <span className="min-w-0 truncate">
-            {chip.quote.turnNumber != null
-              ? t('chips.quotedTurn', { turn: chip.quote.turnNumber })
-              : t('chips.quotedText')}
+            {side
+              ? chip.label
+              : chip.quote.turnNumber != null
+                ? t('chips.quotedTurn', { turn: chip.quote.turnNumber })
+                : t('chips.quotedText')}
           </span>
+          {side?.other && onSwitch && (
+            <button
+              type="button"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => onSwitch(chip.quote.id)}
+              className="ml-auto shrink-0 cursor-pointer text-caption text-tertiary transition-colors hover:text-primary"
+            >
+              {side.what === 'whole' ? t('chips.side.useSummary') : t('chips.side.useWhole')}
+            </button>
+          )}
           {canJump && (
             <button
               type="button"
@@ -259,7 +279,7 @@ export function ChipPreview({
               onClick={() => onOpen?.()}
               className="shrink-0 cursor-pointer text-caption text-tertiary transition-colors hover:text-primary"
             >
-              {t('chips.clickToJump')}
+              {side ? t('chips.side.open') : t('chips.clickToJump')}
             </button>
           )}
         </div>

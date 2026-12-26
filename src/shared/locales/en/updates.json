@@ -624,6 +624,7 @@
     "skippedNote": "Skipped · you’ll hear about the next version",
     "skippedVersion": "{{version}} is skipped",
     "skippedInstalls": "Skipped, but already prepared: it installs when Kettu quits",
+    "discardedInstalls": "{{version}} was already prepared by macOS and will install when Kettu quits",
     "skippedToast": "Skipped Kettu {{version}}",
     "skippedToastDesc": "You’ll hear about the next version. You can still update in Settings › Updates.",
     "skipFailed": "Couldn’t change the skipped version"

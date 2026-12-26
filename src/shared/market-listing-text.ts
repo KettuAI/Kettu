@@ -207,7 +207,8 @@ export function localesOf(listing: ListingText): ListingLocales {
 
 /** One thing the publish bar's list says is left: a field, and the language it is about. */
 export interface LeftItem {
-  id: 'name' | 'line' | 'too-long' | 'category' | 'checks' | 'readme' | 'readme-original'
+  id:
+    'name' | 'line' | 'too-long' | 'category' | 'license' | 'checks' | 'readme' | 'readme-original'
   language?: string
 }
 
@@ -218,6 +219,9 @@ export interface LeftInput {
   /** Whether the service takes a category and the kind needs one. */
   categoryRequired: boolean
   category: string | null
+  /** Whether it has to say what others may do with it, as a first publish to others has. */
+  licenseRequired?: boolean
+  license?: string | null
   /** How many checks of the files failed. */
   failedChecks: number
   /** The listing's longer text in the original language, which can be empty. */
@@ -236,7 +240,7 @@ export interface LeftInput {
 
 /**
  * What still blocks a publish, and what is only suggested: an empty name or one line, English
- * missing, text too long, a category and failed checks block; a README only in the original, where
+ * missing, text too long, a category, a license and failed checks block; a README only in the original, where
  * each language can have its own, or none, is suggested only. Languages left out are the Marketplace's to machine-translate.
  */
 export function publishLeft(input: LeftInput): { blocking: LeftItem[]; suggested: LeftItem[] } {
@@ -260,6 +264,7 @@ export function publishLeft(input: LeftInput): { blocking: LeftItem[]; suggested
   if (input.categoryRequired && !(input.category && CATEGORY_SLUG.test(input.category))) {
     blocking.push({ id: 'category' })
   }
+  if (input.licenseRequired && !input.license) blocking.push({ id: 'license' })
   if (input.failedChecks > 0) blocking.push({ id: 'checks' })
 
   if (input.readme.trim() === '') suggested.push({ id: 'readme' })

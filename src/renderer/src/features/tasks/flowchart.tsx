@@ -62,15 +62,17 @@ import { useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useChartMorph, type ChartRect } from './chart-morph'
 import {
+  flowLaneEdges,
   headOf,
   intoJoin,
-  laneMiddle,
   layoutFlow,
   pathOf,
   type FlowEdge,
+  type FlowEdgeRef,
   type FlowLayout,
   type FlowMetrics,
 } from './flow-layout'
+import { useEdgeLabelSizes } from './use-edge-label-sizes'
 import {
   latestRound,
   modelTextOf,
@@ -113,6 +115,8 @@ const MIN_FIT = 0.72
 /** Room kept around the chart when it is placed, and above it when the pane has more. */
 const MARGIN = 28
 const TOP = 32
+const EDGE_LABEL_CLASS =
+  'max-w-60 truncate rounded-[5px] px-1.5 text-[calc(11px*var(--ui-scale))] leading-4 whitespace-nowrap'
 
 interface StepFacts {
   id: string
@@ -192,8 +196,28 @@ function besideText(
 }
 
 /** The arrows the task took that an edge stands for, by its outcomes. */
-function arrowsOf(view: TaskView, edge: FlowEdge) {
+function arrowsOf(view: TaskView, edge: Pick<FlowEdgeRef, 'from' | 'outcomes'>) {
   return view.arrows.filter((a) => a.from === edge.from && edge.outcomes.includes(a.outcome))
+}
+
+function laneLabelText(
+  view: TaskView,
+  edge: Pick<FlowEdgeRef, 'from' | 'to' | 'outcomes' | 'back'>,
+  t: TFunction<['tasks', 'session']>,
+): string | null {
+  if (!edge.back && edge.to !== 'end:dropped') return null
+  const arrow = arrowsOf(view, edge)[0]
+  const name = edge.outcomes.map((o) => outcomeTitle(view.workflow, edge.from, o)).join(t('or'))
+  return edge.back
+    ? `${name}${t('separator')}${
+        arrow && arrow.taken > 0
+          ? t('flow.taken', {
+              taken: arrow.taken,
+              limit: arrow.limit ?? view.workflow.sendBackLimit,
+            })
+          : t('flow.upTo', { limit: arrow?.limit ?? view.workflow.sendBackLimit })
+      }`
+    : name
 }
 
 const taken = (view: TaskView, edge: FlowEdge) =>
@@ -297,7 +321,22 @@ function Canvas({
       }),
     ),
   )
-  const layout = useMemo(() => layoutFlow(drawn, METRICS), [drawn])
+  const laneEdges = useMemo(() => flowLaneEdges(drawn), [drawn])
+  const labelEntries = useMemo(
+    () =>
+      laneEdges.flatMap((edge) => {
+        const text = laneLabelText(view, edge, t)
+        return text ? [{ id: edge.id, text }] : []
+      }),
+    [laneEdges, view, t],
+  )
+  const { labelSizeOf, probe: labelProbe } = useEdgeLabelSizes(labelEntries, EDGE_LABEL_CLASS, {
+    fontSize: 11,
+    padX: 12,
+    height: 16,
+    maxWidth: 240,
+  })
+  const layout = useMemo(() => layoutFlow(drawn, METRICS, { labelSizeOf }), [drawn, labelSizeOf])
   const nodes = useMemo<Node[]>(
     () => [
       ...layout.nodes.map((n) => ({
@@ -411,6 +450,7 @@ function Canvas({
       aria-label={view.title}
       className="relative min-h-80 flex-1 origin-top-left overflow-hidden rounded-2xl bg-(--thread-card) shadow-(--thread-card-shadow)"
     >
+      {labelProbe}
       {size && (
         <ReactFlow
           nodes={nodes}
@@ -490,21 +530,8 @@ const FlowArrow = memo(function FlowArrow({ data }: EdgeProps) {
   const { points, dot } = edge.join ? intoJoin(edge.points) : { points: edge.points, dot: null }
   // Only the lanes are named; a forward arrow's gap is too short for words.
   const lane = edge.back || (edge.to === 'end:dropped' && edge.points.length > 4)
-  const arrow = arrowsOf(view, edge)[0]
-  const name = edge.outcomes.map((o) => outcomeTitle(view.workflow, edge.from, o)).join(t('or'))
-  const text = !lane
-    ? null
-    : edge.back
-      ? `${name}${t('separator')}${
-          arrow && arrow.taken > 0
-            ? t('flow.taken', {
-                taken: arrow.taken,
-                limit: arrow.limit ?? view.workflow.sendBackLimit,
-              })
-            : t('flow.upTo', { limit: arrow?.limit ?? view.workflow.sendBackLimit })
-        }`
-      : name
-  const [x, y] = laneMiddle(edge.points)
+  const text = lane ? laneLabelText(view, edge, t) : null
+  const [x, y] = edge.label
   return (
     <>
       <BaseEdge
@@ -535,7 +562,8 @@ const FlowArrow = memo(function FlowArrow({ data }: EdgeProps) {
         <EdgeLabelRenderer>
           <span
             className={cn(
-              'pointer-events-none absolute max-w-60 truncate rounded-[5px] px-1.5 text-[calc(11px*var(--ui-scale))] leading-4 whitespace-nowrap',
+              'pointer-events-none absolute',
+              EDGE_LABEL_CLASS,
               on && edge.back
                 ? 'bg-warning-tint text-warning'
                 : 'bg-(--thread-card) text-(--thread-muted)',

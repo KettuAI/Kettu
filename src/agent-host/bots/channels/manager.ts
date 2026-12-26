@@ -38,6 +38,7 @@ import {
   type PluginBotChannelConnectionDecl,
 } from '@shared/plugin-bot-channels'
 import {
+  BOT_OTHER_ROLE,
   BOT_OWNER_ROLE,
   botChannelRoles,
   type BotRoleAccess,
@@ -66,6 +67,7 @@ import {
   isRecord,
   parseAsk,
   parseInboundFiles,
+  parseInboundText,
   parseQuotedMessage,
   privateChatTitle,
   shortString,
@@ -599,7 +601,7 @@ export class BotChannelManager {
     this.places = new ChannelPlaces(deps.lists ?? NO_CHANNEL_LISTS, parseGroup, parseDmPeer)
   }
 
-  async load(): Promise<void> {
+  async load(options?: { deferSync?: boolean }): Promise<void> {
     try {
       const text = await readFile(this.metaFile, 'utf8')
       // Version 2 predates per-Bot connections: it held the shared configs alone.
@@ -671,7 +673,7 @@ export class BotChannelManager {
     await this.places.restore(this.connections, this.ownerDmChats)
     await this.places.save(this.connections, this.ownerDmChats)
     this.loaded = true
-    await this.syncAll()
+    if (!options?.deferSync) await this.syncAll()
   }
 
   async dispose(): Promise<void> {
@@ -2444,7 +2446,7 @@ export class BotChannelManager {
     const chatId = this.requireString(rawMessage, 'chatId', 200)
     const senderId = this.requireString(rawMessage, 'senderId', 200)
     const senderLabel = this.requireString(rawMessage, 'senderLabel', 120)
-    const text = typeof rawMessage.text === 'string' ? cutText(rawMessage.text, 16_000) : ''
+    const { text, truncated: textTruncated } = parseInboundText(rawMessage.text)
     const isDirect = rawMessage.isDirect === true
     const threadId = shortString(rawMessage.threadId, 200)
     const messageId = shortString(rawMessage.messageId, 200)
@@ -2455,7 +2457,7 @@ export class BotChannelManager {
       ? privateChatTitle(rawMessage.chatTitle)
       : shortString(rawMessage.chatTitle, 200)
     const quoted = parseQuotedMessage(rawMessage.quoted)
-    const files = parseInboundFiles(rawMessage.files)
+    const { files, dropped: droppedFiles } = parseInboundFiles(rawMessage.files)
     // Two Bots in one group would answer each other without end.
     const own = [...this.connections.values()].some(
       (conn) => conn.channelKey === key && conn.identity?.id === senderId,
@@ -2466,6 +2468,8 @@ export class BotChannelManager {
     const fields: InboundFields = {
       ...inboundMarks(rawMessage),
       ...(files.length > 0 ? { files } : {}),
+      ...(textTruncated ? { textTruncated: true } : {}),
+      ...(droppedFiles > 0 ? { droppedFiles } : {}),
       dedupId,
       chatId,
       senderId,
@@ -2615,9 +2619,13 @@ export class BotChannelManager {
         return { accepted: true, action: 'paired', botId: bot.id }
       }
 
+      const roles = botChannelRoles(installed.channel, conn.roles)
       const sender = this.senderOf(installed, bot, conn, m)
       const unknown = { accepted: false, action: 'ignored' as const, botId: bot.id }
       if (sender.access === 'ignore') {
+        if (!roles.some((item) => item.id === sender.role)) {
+          this.warnUnknownRole(key, bot.id, sender.role, roles)
+        }
         commitDedup()
         // Whoever just set the Bot up and has yet to pair hears how; nobody else gets an answer.
         if (usesPairing && m.isDirect && this.ownersOf(conn, spec).length === 0) {
@@ -2665,6 +2673,19 @@ export class BotChannelManager {
       }
       return this.deliver(installed, bot, conn.id, cmd, m, reply, commitDedup)
     })
+  }
+
+  /** Logs when an inbound message is ignored because its role is absent from the channel's declared roles. */
+  private warnUnknownRole(
+    channelKey: string,
+    botId: string | null,
+    role: string,
+    roles: readonly PluginBotChannelRole[],
+  ): void {
+    this.deps.log(
+      'warn',
+      `Inbound channel message ignored due to unrecognized role (channel=${channelKey}${botId ? ` bot=${botId}` : ''} role=${role} declared=${roles.map((item) => item.id).join(',')})`,
+    )
   }
 
   /** Who sent `m` to `bot`, and what the owner lets them do there. */
@@ -2719,7 +2740,7 @@ export class BotChannelManager {
     const command = await this.runCommand(bot, installed.channelKey, cmd, m, reply, commitDedup)
     if (command) return command
     const body = m.text.trim()
-    if (!body && !m.files?.length) {
+    if (!body && !m.files?.length && !m.droppedFiles) {
       commitDedup?.()
       return { accepted: false, action: 'ignored', reason: 'Empty message body' }
     }
@@ -2849,8 +2870,14 @@ export class BotChannelManager {
     if (!join || !ask) return
     const bot = this.deps.botById(botId)
     if (!bot || isBotPrivate(bot) || !this.runningConnections.has(conn.id)) return
+    const roles = botChannelRoles(installed.channel, conn.roles)
     const { role, access } = this.senderOf(installed, bot, conn, ask)
-    if (access === 'ignore') return
+    if (access === 'ignore') {
+      if (!roles.some((item) => item.id === role)) {
+        this.warnUnknownRole(channelKey, bot.id, role, roles)
+      }
+      return
+    }
     await this.deliver(
       installed,
       bot,
@@ -2960,11 +2987,16 @@ export class BotChannelManager {
         return { accepted: true, action: 'paired' }
       }
       const paired = cfg.ownerIds.includes(m.senderId)
+      const sharedRoles = botChannelRoles(installed.channel)
       const answered = this.deps
         .bots()
         .filter((b) => botAllowsSharedChannel(b, key, cfg.defaultBotId))
         .some((b) => this.senderOf(installed, b, null, m, paired).access !== 'ignore')
       if (usesPairing && !paired && !answered) {
+        const role = m.role && m.role !== BOT_OWNER_ROLE ? m.role : BOT_OTHER_ROLE
+        if (!sharedRoles.some((item) => item.id === role)) {
+          this.warnUnknownRole(key, null, role, sharedRoles)
+        }
         commitDedup()
         if (m.isDirect) {
           await this.sendInboundReply(
@@ -3055,6 +3087,9 @@ export class BotChannelManager {
       }
       const { role, access } = this.senderOf(installed, targetBot, null, m, paired)
       if (access === 'ignore') {
+        if (!sharedRoles.some((item) => item.id === role)) {
+          this.warnUnknownRole(key, targetBot.id, role, sharedRoles)
+        }
         commitDedup()
         const reason = 'The sender gets no answer'
         return { accepted: false, action: 'ignored', botId: targetBot.id, reason }
@@ -3070,7 +3105,7 @@ export class BotChannelManager {
         commitDedup,
       )
       if (command) return command
-      if (!cleanedText && !m.files?.length) {
+      if (!cleanedText && !m.files?.length && !m.droppedFiles) {
         commitDedup()
         return { accepted: false, action: 'ignored', reason: 'Empty message body' }
       }
@@ -3194,6 +3229,8 @@ export class BotChannelManager {
       ...(m.chatTitle ? { chatTitle: m.chatTitle } : {}),
       ...(m.quoted ? { quoted: m.quoted } : {}),
       ...(m.files?.length ? { files: m.files } : {}),
+      ...(m.textTruncated ? { textTruncated: true } : {}),
+      ...(m.droppedFiles ? { droppedFiles: m.droppedFiles } : {}),
     }
     let res: { accepted: boolean; reply?: string; reason?: string }
     try {

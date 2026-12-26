@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
 import { parseWorkbook, type Workbook } from '@shared/artifact-sheet'
 import { sheetCsv } from '@shared/sheet-csv'
-import { readSheetFile } from './import'
+import { readImport, readSheetFile } from './import'
 
 const read = (name: string, csv: string) => readSheetFile(name, new TextEncoder().encode(csv))
 
@@ -54,5 +57,54 @@ describe('readSheetFile on a CSV file', () => {
     expect(await name("' 'quoted' '")).toBe('quoted')
     expect(await name(`${'a'.repeat(30)}\u{1F600}`)).toBe('a'.repeat(30))
     expect(await name('History')).toBe('History_')
+  })
+})
+
+describe('readImport folder path validation', () => {
+  const temps: string[] = []
+
+  afterEach(async () => {
+    await Promise.all(temps.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  })
+
+  async function makeFolder(files: Record<string, string>): Promise<string> {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-import-test-'))
+    temps.push(dir)
+    for (const [rel, body] of Object.entries(files)) {
+      const full = path.join(dir, ...rel.split('/'))
+      await mkdir(path.dirname(full), { recursive: true })
+      await writeFile(full, body, 'utf8')
+    }
+    return dir
+  }
+
+  it
+    .skipIf(process.platform === 'win32')
+    .each([
+      'CON.html',
+      'nul.txt',
+      'assets/PRN.png',
+      'COM1/data.json',
+      'aux .txt',
+      'COM\u00b9.txt',
+      'CONIN$.txt',
+    ])('rejects folder containing Windows reserved path %s', async (badPath) => {
+    const dir = await makeFolder({
+      'index.html': '<h1>Hi</h1>',
+      [badPath]: 'x',
+    })
+    expect(await readImport(dir)).toEqual({ failed: 'bad_name' })
+  })
+
+  it('allows normal short non-ASCII file names in imported folders', async () => {
+    const dir = await makeFolder({
+      'index.html': '<h1>Hi</h1>',
+      '说明.txt': 'hello',
+    })
+    const result = await readImport(dir)
+    expect('failed' in result).toBe(false)
+    if (!('failed' in result)) {
+      expect(result.files.map((f) => f.path).sort()).toEqual(['index.html', '说明.txt'])
+    }
   })
 })

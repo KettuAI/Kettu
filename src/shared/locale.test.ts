@@ -237,4 +237,14 @@ describe('locale catalogs and zh-CN CLDR plural rules (#8318)', () => {
     expect(tEn('usage:quota.failure.auth')).toBe('Sign-in expired; sign in again')
     expect(tZh('usage:quota.failure.auth')).toBe('登录已失效，请重新登录')
   })
+
+  it('pluralizes workflow editor error counts properly in en and zh-CN (#11703)', () => {
+    const tEn = createTranslator('en', ['tasks'])
+    const tZh = createTranslator('zh-CN', ['tasks'])
+
+    expect(tEn('tasks:editor.errorCount', { count: 1 })).toBe('1 error')
+    expect(tEn('tasks:editor.errorCount', { count: 2 })).toBe('2 errors')
+    expect(tZh('tasks:editor.errorCount', { count: 1 })).toBe('1 处错误')
+    expect(tZh('tasks:editor.errorCount', { count: 2 })).toBe('2 处错误')
+  })
 })

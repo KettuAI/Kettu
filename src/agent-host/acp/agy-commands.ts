@@ -7,6 +7,7 @@
 //   early cancellation when a matching wakeup arrives.
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
+import { nextRuns } from '@shared/schedule'
 import type { BackgroundTaskSchedule, BackgroundTaskView } from '@shared/thread'
 import type { ProcessId } from '../process-tree'
 import {
@@ -34,7 +35,8 @@ const TASK_ID_IN_TEXT = /task id:\s*([^\s"'`]+)/i
 const TASK_CANCELLED_IN_TEXT = /Task\s+"([^"]+)"\s+(?:cancelled|canceled|killed|stopped)/i
 const ENDED_TEXT = /\b(?:cancel+ed|killed|stopped|fired|expired|not running)\b/i
 const BG_RUNNING_TEXT = /running as a background task/i
-const NO_BG_TASKS_TEXT = /No background tasks are currently running/i
+const NO_BG_TASKS_TEXT = /no (?:active |running )?background tasks(?: are currently running)?/i
+const LOOKUP_ERROR_TEXT = /\b(?:timed?\s*out|timeout|unavailable|failed to list|error:)\b/i
 
 type EntryKind = 'command' | 'schedule'
 
@@ -233,6 +235,8 @@ function parseSchedule(update: acp.ToolCallUpdate, now: number): ParsedSchedule 
   if (cron !== null) {
     const daemon = input.IsDaemon === true
     const maxIterations = finitePositive(input.MaxIterations)
+    const recurring = maxIterations !== null && Math.floor(maxIterations) === 1 ? false : true
+    const fireAt = nextRuns({ kind: 'cron', expression: cron }, now, { count: 1 })[0]?.at
     const command =
       maxIterations !== null ? `Cron: ${cron} (max ${Math.floor(maxIterations)})` : `Cron: ${cron}`
     return {
@@ -242,6 +246,8 @@ function parseSchedule(update: acp.ToolCallUpdate, now: number): ParsedSchedule 
       schedule: {
         mode: 'cron',
         cron,
+        recurring,
+        ...(fireAt !== undefined ? { fireAt } : {}),
         ...(daemon ? { daemon: true } : {}),
         ...(maxIterations !== null ? { maxIterations: Math.floor(maxIterations) } : {}),
       },
@@ -264,6 +270,7 @@ function parseSchedule(update: acp.ToolCallUpdate, now: number): ParsedSchedule 
       mode: 'timer',
       durationSeconds: secs,
       fireAt,
+      recurring: false,
       ...(condition ? { condition } : {}),
     },
   }
@@ -274,13 +281,13 @@ function parseManageTask(update: acp.ToolCallUpdate): ManageTaskCall | null {
   if (name !== 'manage_task' && update.title !== 'Run manage_task') return null
   const input = record(update.rawInput)
   if (!input) return null
-  const action = nonEmptyString(input.Action)
+  const action = nonEmptyString(input.Action) ?? nonEmptyString(input.action)
   if (action !== 'list' && action !== 'status' && action !== 'kill' && action !== 'send_input') {
     return null
   }
   return {
     action,
-    taskId: nonEmptyString(input.TaskId),
+    taskId: nonEmptyString(input.TaskId) ?? nonEmptyString(input.taskId),
   }
 }
 
@@ -298,6 +305,7 @@ function parseListedTasks(text: string): ListedAgyTask[] | null {
   try {
     const parsed = JSON.parse(text.slice(start, end + 1)) as unknown
     if (!Array.isArray(parsed)) return null
+    if (parsed.length === 0) return []
     const items: ListedAgyTask[] = []
     for (const raw of parsed) {
       const obj = record(raw)
@@ -310,7 +318,7 @@ function parseListedTasks(text: string): ListedAgyTask[] | null {
         description: nonEmptyString(obj?.description) ?? undefined,
       })
     }
-    return items
+    return items.length > 0 ? items : null
   } catch {
     return null
   }
@@ -631,6 +639,7 @@ export class AgyCommands {
    * - non-daemon `schedule` timers/crons end when the open prompt finishes (`WaitForConversationFullyIdle`).
    */
   turnEnded(aborted = false, now = this.now()): boolean {
+    const prevScheduled = this.scheduledCount
     this.waiting = false
     this.manageCalls.clear()
     let changed = false
@@ -648,12 +657,14 @@ export class AgyCommands {
         changed = true
       } else {
         this.clearExpiryTimer(task)
-        if (task.shownInWait) changed = true
+        if (task.shownInWait || (task.entryKind === 'schedule' && task.status === 'running')) {
+          changed = true
+        }
         this.calls.delete(id)
       }
     }
     if (this.sweep(now)) changed = true
-    return changed
+    return changed || this.scheduledCount !== prevScheduled
   }
 
   /** Whether a carried or background-wait command/monitor still runs. */
@@ -686,10 +697,15 @@ export class AgyCommands {
     return false
   }
 
-  /** What the session board lists: carried tasks and tasks surfaced during background wait. */
+  /** What the session board lists: carried tasks, background-wait tasks, and armed schedules. */
   tasks(): BackgroundTaskView[] {
     return [...this.calls.values()]
-      .filter((task) => task.carried || task.shownInWait)
+      .filter(
+        (task) =>
+          task.carried ||
+          task.shownInWait ||
+          (task.entryKind === 'schedule' && task.status === 'running'),
+      )
       .map((task) => ({
         id: task.toolCallId,
         kind: task.kind,
@@ -742,6 +758,11 @@ export class AgyCommands {
     const wasVisible = task.carried || task.shownInWait
     const settled = this.applyPendingCompletion(task)
     return settled && (wasVisible || task.entryKind === 'schedule')
+  }
+
+  /** Whether any running background command or scheduled job needs periodic liveness reconciliation. */
+  get hasReconcilableRunningTasks(): boolean {
+    return this.hasRunningBackgroundCommands || this.scheduledCount > 0
   }
 
   /** Whether any running background command needs periodic process-tree or transcript reconciliation. */
@@ -955,17 +976,23 @@ export class AgyCommands {
 
     if (call.action === 'list') {
       if (NO_BG_TASKS_TEXT.test(text)) {
-        let changed = false
         for (const task of this.calls.values()) {
           if (task.status !== 'running') continue
-          const wasVisible = task.carried || task.shownInWait
           this.finishTask(task, 'completed', now, null)
-          if (wasVisible || task.entryKind === 'schedule') changed = true
         }
-        return changed
+        // Always sync on an authoritative empty list so stale scheduled counters converge to 0.
+        return true
       }
+      if (LOOKUP_ERROR_TEXT.test(text)) return false
       const listed = parseListedTasks(text)
       if (!listed) return false
+      if (listed.length === 0) {
+        for (const task of this.calls.values()) {
+          if (task.status !== 'running') continue
+          this.finishTask(task, 'completed', now, null)
+        }
+        return true
+      }
       return this.reconcileListedTasks(listed, now)
     }
 
@@ -990,10 +1017,18 @@ export class AgyCommands {
       liveShortIds.add(shortTaskId(item.taskId))
       this.bindListedTaskId(item)
     }
+    const hasAnyScheduleTool = listed.some((item) => item.toolName === 'schedule')
+    const allNamed = listed.every((item) => item.toolName !== undefined)
     let changed = false
     for (const task of this.calls.values()) {
-      if (task.status !== 'running' || !task.taskId) continue
-      if (liveIds.has(task.taskId) || liveShortIds.has(shortTaskId(task.taskId))) continue
+      if (task.status !== 'running') continue
+      if (task.taskId) {
+        if (liveIds.has(task.taskId) || liveShortIds.has(shortTaskId(task.taskId))) continue
+      } else if (task.entryKind === 'schedule' && allNamed && !hasAnyScheduleTool) {
+        // Authoritative non-empty list with explicit tool names contains no schedules at all.
+      } else {
+        continue
+      }
       const wasVisible = task.carried || task.shownInWait
       this.finishTask(task, 'completed', now, null)
       if (wasVisible || task.entryKind === 'schedule') changed = true

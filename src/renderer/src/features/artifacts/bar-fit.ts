@@ -22,6 +22,8 @@ export interface BarFit {
   back: boolean
   /** "of 8" in the version while an earlier one shows. */
   of: boolean
+  /** Room to expand the version slot to full save text ("Saving…" / "Saved as vN") without shifting siblings. */
+  saveWords: boolean
 }
 
 /** The bar's parts in pixels as they would stand with every word in place. */
@@ -44,6 +46,10 @@ export interface BarSizes {
   of: number
   /** What the time adds to the version. */
   time: number
+  /** Trailing drag-room padding that transient save text can borrow without moving left siblings. */
+  drags?: number
+  /** Extra width full save text adds over the short version label. */
+  save?: number
   /** The title's own words, and all around them; null beside a conversation, whose tab says it. */
   title: { words: number; around: number; mark: number; arrow: number } | null
   /** The place, of which the count is a part. */
@@ -66,6 +72,7 @@ const ALL: BarFit = {
   mark: true,
   back: true,
   of: true,
+  saveWords: true,
 }
 const GAP = 2
 
@@ -83,14 +90,15 @@ export function fitBar(s: BarSizes): BarFit {
   const left = s.centred ? Math.min(half, beside) : beside
   const title = s.title
   const all = s.fixed + s.place + (title ? title.around + title.words : 0)
-  if (all <= left) return { ...ALL, time: all + s.time <= left, words }
+  const saveWords = s.save === undefined || s.save <= Math.max(0, left - all) + (s.drags ?? 0)
+  if (all <= left) return { ...ALL, time: all + s.time <= left, words, saveWords }
   if (title) {
     const spare = left - s.fixed - s.place - title.around
     if (spare >= Math.min(title.words, s.leastTitle)) {
-      return { ...ALL, time: false, words, title: 'cut' }
+      return { ...ALL, time: false, words, title: 'cut', saveWords }
     }
   }
-  const fit: BarFit = { ...ALL, time: false, words, title: 'none' }
+  const fit: BarFit = { ...ALL, time: false, words, title: 'none', saveWords: false }
   // What is over once the place is as short as it gets.
   const least = Math.min(s.leastPlace, s.place - s.count)
   const place = left - s.fixed - (title?.mark ?? 0)
@@ -115,7 +123,7 @@ export function fitBar(s: BarSizes): BarFit {
 /** The room in px at the default size under which Present, Share and Export go into More. */
 const FOLD_PX = 360
 
-const FIRST: BarFit = { ...ALL, time: false, words: false, title: 'cut' }
+const FIRST: BarFit = { ...ALL, time: false, words: false, title: 'cut', saveWords: false }
 
 /** A width as the bar lays it out, on even pixels. */
 const even = (px: number): number => Math.ceil(px / 2 - 0.01) * 2
@@ -129,6 +137,8 @@ export type RulerKey =
   | 'version'
   | 'versionOnly'
   | 'timed'
+  | 'saving'
+  | 'saved'
   | 'present'
   | `share-${string}`
   | 'export'
@@ -180,12 +190,13 @@ export function useBarFit(state: {
     const withWord = (px: number): number => even(8 + 16 + 6 + px + 8)
 
     // The right group: its three buttons with and without their words, the others as they stand.
+    // Presence faces live strictly inside leftover space and never affect button layout or words.
     let rightWords = 0
     let rightIcons = 0
     let shown = 0
     for (const child of right.children) {
       const piece = child as HTMLElement
-      if (piece.offsetWidth === 0) continue
+      if (piece.classList.contains('avs-bar__faces') || piece.offsetWidth === 0) continue
       const word =
         piece.dataset.word ?? piece.querySelector<HTMLElement>('[data-word]')?.dataset.word
       const style = getComputedStyle(piece)
@@ -199,12 +210,10 @@ export function useBarFit(state: {
     const gaps = Math.max(0, shown - 1) * GAP
 
     // The left group: what the title and the place take is worked out, the rest never changes.
-    const { back, title: titled, contents, place: placed, faces } = now.current
+    // Presence faces take only spare room and never shrink or move the title, place, or version.
+    const { back, title: titled, contents, place: placed } = now.current
     const versionPx = of('version') > 0 ? even(12 + of('version')) : 0
-    const facesPx = faces
-      ? (left.querySelector<HTMLElement>(':scope > .avs-bar__faces')?.offsetWidth ?? 0)
-      : 0
-    const others = [back ? control : 0, contents ? control : 0, versionPx, facesPx].filter(Boolean)
+    const others = [back ? control : 0, contents ? control : 0, versionPx].filter(Boolean)
     const parts = others.length + (titled ? 1 : 0) + (placed ? 1 : 0)
     const drags = parseFloat(getComputedStyle(left).paddingRight) || 0
     const fixed = others.reduce((sum, px) => sum + px, drags) + Math.max(0, parts - 1) * GAP
@@ -238,6 +247,11 @@ export function useBarFit(state: {
       back: back ? control + GAP : 0,
       of: of('versionOnly') > 0 ? versionPx - even(12 + of('versionOnly')) : 0,
       time: of('timed') > 0 ? even(12 + of('timed')) - even(12 + of('version')) : 0,
+      drags,
+      save:
+        Math.max(of('saving'), of('saved')) > 0
+          ? Math.max(0, even(12 + 14 + 4 + Math.max(of('saving'), of('saved'))) - versionPx)
+          : 0,
       title: titled
         ? {
             words: even(of('title')),

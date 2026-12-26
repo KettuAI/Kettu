@@ -24,6 +24,10 @@
     "send": "Send",
     "historyFailed": "Could not load earlier input. Press Up to try again.",
     "sendUnsure": "May have arrived. Still checking, so it stays here.",
+    "sendUnsureTitle": "Checking whether this message arrived",
+    "sendUnconfirmedTitle": "Could not confirm delivery",
+    "sendUnconfirmed": "The host did not confirm whether this message arrived. Retry sends safely without duplicating, or dismiss to keep editing.",
+    "sendRetry": "Retry",
     "waitForStart": "Wait for {{agent}} to start",
     "stopTooltip": "Stop <shortcut>{{shortcut}}</shortcut>",
     "queueTooltip": "Queue <shortcut>{{shortcut}}</shortcut>",
@@ -530,6 +534,9 @@
     "screenshot": "Screenshot of the browser",
     "noPage": "No page open",
     "openBrowser": "Open the browser first",
+    "pageLoading": "Page is still loading",
+    "pageUnresponsive": "Page isn’t responding",
+    "pageUnavailable": "Page didn’t load",
     "screenshotFailed": "Couldn't take a screenshot of this session's browser",
     "mentionFile": "Mention a file",
     "slashCommands": "Commands",
@@ -547,9 +554,8 @@
     "theAgent": "The agent",
     "folderOtherHost": "A folder on this computer can't go to a session on another host. Attach the files in it instead.",
     "tooLargeOtherHost": "Over {{limit}}, too large to send to another host.",
-    "sideChat": "Side chat",
-    "btw": "Side chat: ask without interrupting the turn or adding to the conversation",
-    "sideNoAttachments": "A side question takes no attachments"
+    "btw": "Ask in a side chat, without interrupting this one",
+    "sideNoAttachments": "/btw takes text only. Add files in the side chat."
   },
   "areaCapture": {
     "attached": "Screenshot attached to the composer",
@@ -810,7 +816,16 @@
     "sessionOfflineWarning": "{{name}} is offline; the agent can’t read it until it’s back",
     "modelTargetId": "Model ID",
     "modelProvider": "Provider",
-    "modelClickToEdit": "Click to edit"
+    "modelClickToEdit": "Click to edit",
+    "side": {
+      "passage": "Side chat “{{name}}”, a passage",
+      "answer": "Side chat “{{name}}”, an answer",
+      "summary": "Side chat “{{name}}”, summed up",
+      "whole": "Side chat “{{name}}”, all of it",
+      "useSummary": "Use the summary",
+      "useWhole": "Use the whole chat",
+      "open": "Open its side chat"
+    }
   },
   "resize": {
     "label": "Resize the message box"

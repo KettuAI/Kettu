@@ -1,54 +1,63 @@
+// What Kettu adds MCP servers from: the agents' own files, or a URL, command or configuration the
+// user pastes. Each server shows what it runs before it is added.
+
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { Alert02Icon, File01Icon, Key01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { McpDiscovery, McpDiscoveryRow, McpImportChoice } from '@shared/mcp-discovery'
 import { MARKET_NAME } from '@shared/marketplace'
-import { Checkbox } from '@renderer/components/ui/checkbox'
-import { DialogClose } from '@renderer/components/ui/dialog'
-import { Textarea } from '@renderer/components/ui/textarea'
-import { TextField } from '@renderer/components/affect/text-field'
-import { SetButton } from '@renderer/features/settings/controls'
-import {
-  SettingsDialogBody,
-  SettingsDialogFooter,
-} from '@renderer/features/settings/settings-dialog'
 import { toast } from '@renderer/components/ui/toast'
+import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { useAgentName } from './hooks'
+import { LineButton } from './connect-steps'
 import { giveToBot } from './for-bot'
-import { AgentPicker } from './install'
-import { homeShort } from './model'
+import { useAgentName } from './hooks'
+import { MarketDialogBody, MarketDialogError, MarketDialogFoot } from './market-dialog'
+import { MarketButton, Tray, TrayChoice, TrayLine } from './market-ui'
 import { McpConfirmation, McpRunPreview } from './mcp-confirmation'
+import { homeShort } from './model'
+import { ValueField } from './value-field'
+import { AgentsLine } from './who-shelf'
 
-export function SourceLabel({ source }: { source: McpDiscoveryRow['sources'][number] }) {
+type Source = McpDiscoveryRow['sources'][number]
+
+/** Where a server was found: the agent or app whose file names it, and the keys that file holds. */
+function useSourceWords(): (source: Source) => { title: string; line: ReactNode } {
   const { t } = useTranslation('marketplace')
   const agentName = useAgentName()
-  return (
-    <span className="k-mcp-source">
-      <span>{source.agentId ? agentName(source.agentId) : (source.app ?? t('mcp.project'))}</span>
-      <code className="k-mkt-mono">{homeShort(source.path)}</code>
-      {source.keys.length > 0 && (
-        <span>{t('mcp.sourceKeys', { keys: source.keys.join(', ') })}</span>
-      )}
-    </span>
-  )
+  return (source) => ({
+    title: source.agentId ? agentName(source.agentId) : (source.app ?? t('mcp.project')),
+    line: (
+      <>
+        <code>{homeShort(source.path)}</code>
+        {source.keys.length > 0 && ` · ${t('mcp.sourceKeys', { keys: source.keys.join(', ') })}`}
+      </>
+    ),
+  })
 }
 
 export function McpFileErrors({ errors }: { errors: McpDiscovery['errors'] }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  return errors.map(({ reason, source, line }, index) => (
-    <div className="k-mcp-file-error" key={source.path + ':' + index}>
-      <span>
-        {t('mcp.fileError', {
-          path: homeShort(source.path),
-          reason: t(`mcp.files.${reason}`, { line }),
-        })}
-      </span>
-      <SetButton size="sm" variant="ghost" onClick={() => void scope.api.showItem(source.path)}>
-        {t('mcp.showFile')}
-      </SetButton>
-    </div>
-  ))
+  if (errors.length === 0) return null
+  return (
+    <Tray>
+      {errors.map(({ reason, source, line }, index) => (
+        <TrayLine
+          key={`${source.path}:${index}`}
+          icon={Alert02Icon}
+          title={t('mcp.fileError', {
+            path: homeShort(source.path),
+            reason: t(`mcp.files.${reason}`, { line }),
+          })}
+        >
+          <MarketButton onClick={() => void scope.api.showItem(source.path)}>
+            {t('mcp.showFile')}
+          </MarketButton>
+        </TrayLine>
+      ))}
+    </Tray>
+  )
 }
 
 interface ChoiceRow extends McpImportChoice {
@@ -83,71 +92,55 @@ function ReviewRow({
   add: boolean
 }) {
   const { t } = useTranslation('marketplace')
-  const agentName = useAgentName()
   const { forBot } = useHostScope()
+  const words = useSourceWords()
   const conflict = row.differentKeys.length > 0
   const chosen = row.sources.find((source) => source.id === choice.sourceId)
-  const keyCount = row.sources.length
+  const pick = (source: Source) =>
+    change({
+      sourceId: source.id,
+      ...(!choice.copy && !row.nameConflict && (!chosen || choice.name === chosen.name)
+        ? { name: source.name, checked: false }
+        : {}),
+    })
+  const named = add || row.nameConflict || choice.copy || (chosen && chosen.name !== row.name)
   return (
-    <section className="k-mcp-review-row">
-      <header className="k-mcp-review-header">
-        <label>
-          {!add && (
-            <Checkbox
-              checked={choice.checked}
-              disabled={conflict && !choice.sourceId}
-              onCheckedChange={(checked) => change({ checked: checked === true })}
-            />
+    <section className="mkt-found">
+      {!add && (
+        <Tray>
+          <TrayChoice
+            many
+            on={choice.checked}
+            disabled={conflict && !choice.sourceId}
+            title={row.name}
+            line={
+              conflict
+                ? `${t('mcp.differentKeys', { count: row.sources.length })} · ${row.differentKeys.join(', ')}`
+                : undefined
+            }
+            onSelect={() => change({ checked: !choice.checked })}
+          >
+            {addCopy && <LineButton onClick={addCopy}>{t('mcp.another')}</LineButton>}
+          </TrayChoice>
+          {row.sources.map((source) => {
+            const said = words(source)
+            return conflict ? (
+              <TrayChoice
+                key={source.id}
+                on={choice.sourceId === source.id}
+                disabled={source.imported || blockedSources.includes(source.id)}
+                title={said.title}
+                line={said.line}
+                onSelect={() => pick(source)}
+              />
+            ) : (
+              <TrayLine key={source.id} icon={File01Icon} title={said.title} line={said.line} />
+            )
+          })}
+          {row.sources.some(({ keys }) => keys.length > 0) && (
+            <TrayLine icon={Key01Icon} title={t('mcp.movesKeys')} />
           )}
-          <strong>{row.name}</strong>
-        </label>
-        {addCopy && (
-          <SetButton variant="ghost" size="sm" onClick={addCopy}>
-            {t('mcp.another')}
-          </SetButton>
-        )}
-      </header>
-      {conflict && (
-        <p className="k-mcp-warning">
-          {t('mcp.differentKeys', { count: keyCount })} · {row.differentKeys.join(', ')}
-        </p>
-      )}
-      {!add &&
-        (conflict ? (
-          <fieldset className="k-mcp-sources">
-            <legend className="sr-only">{t('mcp.chooseSource')}</legend>
-            {row.sources.map((source) => (
-              <label key={source.id} className="k-mcp-source-option">
-                <input
-                  type="radio"
-                  className="focus-ring accent-primary"
-                  name={row.id + (choice.copy ? '-another' : '')}
-                  checked={choice.sourceId === source.id}
-                  disabled={source.imported || blockedSources.includes(source.id)}
-                  onChange={() =>
-                    change({
-                      sourceId: source.id,
-                      ...(!choice.copy &&
-                      !row.nameConflict &&
-                      (!chosen || choice.name === chosen.name)
-                        ? { name: source.name, checked: false }
-                        : {}),
-                    })
-                  }
-                />
-                <SourceLabel source={source} />
-              </label>
-            ))}
-          </fieldset>
-        ) : (
-          <div className="k-mcp-sources">
-            {row.sources.map((source) => (
-              <SourceLabel key={source.id} source={source} />
-            ))}
-          </div>
-        ))}
-      {row.sources.some(({ keys }) => keys.length > 0) && (
-        <p className="k-mcp-warning">{t('mcp.movesKeys')}</p>
+        </Tray>
       )}
       {(!conflict || chosen) && (
         <McpRunPreview
@@ -155,31 +148,22 @@ function ReviewRow({
           project={chosen?.project ?? row.sources[0]?.project}
         />
       )}
-      {(add || row.nameConflict || choice.copy || (chosen && chosen.name !== row.name)) && (
-        <TextField
-          size="sm"
+      {named && (
+        <ValueField
           label={t(add ? 'mcp.name' : 'mcp.importAs')}
           value={choice.name}
+          error={
+            row.nameConflict && !add && !choice.copy && choice.name === ''
+              ? t('mcp.renameConflict')
+              : undefined
+          }
           onChange={(event) => change({ name: event.target.value })}
         />
       )}
-      {row.nameConflict && !add && !choice.copy && (
-        <p className="k-mcp-warning">{t('mcp.renameConflict')}</p>
-      )}
       {!forBot && (
-        <details className="k-mcp-agent-picker">
-          <summary className="focus-ring">
-            {t('install.useIn')} ·{' '}
-            {choice.agents === 'all'
-              ? t('install.allAgents')
-              : choice.agents.map(agentName).join(', ')}
-          </summary>
-          <AgentPicker
-            value={choice.agents}
-            onChange={(agents) => change({ agents })}
-            label={t('install.useIn')}
-          />
-        </details>
+        <Tray>
+          <AgentsLine value={choice.agents} onChange={(agents) => change({ agents })} />
+        </Tray>
       )}
     </section>
   )
@@ -191,12 +175,14 @@ function ReviewChoices({
   given,
   children,
   onDone,
+  onClose,
 }: {
   rows: McpDiscoveryRow[]
   add: boolean
   given?: string
   children?: ReactNode
-  onDone(): void
+  onDone: () => void
+  onClose: () => void
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -248,8 +234,8 @@ function ReviewChoices({
     }
   }
   return (
-    <form onSubmit={(event) => void submit(event)} className="k-mcp-dialog-form">
-      <SettingsDialogBody>
+    <form onSubmit={(event) => void submit(event)}>
+      <MarketDialogBody>
         {children}
         {picks.map((choice, i) => {
           const row = rows.find(({ id }) => id === choice.id)
@@ -257,7 +243,7 @@ function ReviewChoices({
           const copies = picks.filter((other) => other.id === choice.id)
           return (
             <ReviewRow
-              key={choice.id + ':' + choice.copy}
+              key={`${choice.id}:${choice.copy}`}
               row={row}
               choice={choice}
               add={add}
@@ -278,27 +264,15 @@ function ReviewChoices({
             />
           )
         })}
-        {failed && (
-          <p role="alert" className="kettu-sd__error">
-            {t('mcp.importFailed')}
-          </p>
-        )}
-        {!add && <p className="text-muted-foreground">{t('mcp.keepOriginal')}</p>}
-      </SettingsDialogBody>
-      <SettingsDialogFooter>
-        <DialogClose render={<SetButton size="md" variant="ghost" />}>
-          {t('mcp.notNow')}
-        </DialogClose>
-        <SetButton
-          size="md"
-          variant="primary"
-          type="submit"
-          disabled={!valid || busy}
-          loading={busy}
-        >
+        {!add && <p>{t('mcp.keepOriginal')}</p>}
+        <MarketDialogError>{failed ? t('mcp.importFailed') : null}</MarketDialogError>
+      </MarketDialogBody>
+      <MarketDialogFoot>
+        <MarketButton onClick={onClose}>{t('market.do.cancel')}</MarketButton>
+        <MarketButton look="main" type="submit" busy={busy} disabled={!valid}>
           {add ? t('mcp.addAndCheck') : t('mcp.importCount', { count: selected.length })}
-        </SetButton>
-      </SettingsDialogFooter>
+        </MarketButton>
+      </MarketDialogFoot>
     </form>
   )
 }
@@ -324,20 +298,29 @@ export function McpImportDialog({
       }}
       title={t('mcp.importTitle')}
     >
-      <ReviewChoices rows={rows} given={all ? undefined : target} add={false} onDone={close}>
+      <ReviewChoices
+        rows={rows}
+        given={all ? undefined : target}
+        add={false}
+        onDone={close}
+        onClose={close}
+      >
         {kept.length > 0 && (
-          <section className="k-mcp-existing">
-            <strong>{t('mcp.alreadyKept')}</strong>
-            {kept.map((row) => (
-              <p key={row.id}>{row.name}</p>
-            ))}
-          </section>
+          <Tray>
+            <TrayLine
+              icon={Tick02Icon}
+              title={t('mcp.alreadyKept')}
+              line={kept.map((row) => row.name).join(', ')}
+            />
+          </Tray>
         )}
         {all && <McpFileErrors errors={discovery.errors} />}
       </ReviewChoices>
     </McpConfirmation>
   )
 }
+
+const GENERIC_MCP_PASTE_ERROR = 'Enter a URL, a command, or an MCP configuration.'
 
 function AddInput({
   initialText = '',
@@ -352,17 +335,23 @@ function AddInput({
   const { request } = useHostScope()
   const [text, setText] = useState(initialText)
   const [result, setResult] = useState<{ text: string; rows: McpDiscoveryRow[] }>()
-  const [error, setError] = useState('')
+  const [error, setError] = useState<{ text: string; detail: string | null } | null>(null)
   useEffect(() => {
     if (!text.trim()) return
     let active = true
     const timer = setTimeout(() => {
       void request('market.previewMcp', { text }).then(
         (rows) => {
-          if (active) setResult({ text, rows })
+          if (active) {
+            setError(null)
+            setResult({ text, rows })
+          }
         },
-        () => {
-          if (active) setError(text)
+        (err: unknown) => {
+          if (!active) return
+          const message = errorMessage(err).trim()
+          const detail = message && message !== GENERIC_MCP_PASTE_ERROR ? message : null
+          setError({ text, detail })
         },
       )
     }, 200)
@@ -371,39 +360,51 @@ function AddInput({
       clearTimeout(timer)
     }
   }, [request, text])
+  const said = text && error?.text === text ? (error.detail ?? t('mcp.badInput')) : null
   const field = (
-    <div className="k-mcp-paste">
-      <label htmlFor="mcp-paste">{t('mcp.paste')}</label>
-      <Textarea
-        id="mcp-paste"
-        autoFocus
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        placeholder={t('mcp.pastePlaceholder')}
-        spellCheck={false}
-        className="font-mono"
-      />
-      {text && text === error && (
-        <p role="alert" className="kettu-sd__error">
-          {t('mcp.badInput')}
+    <div>
+      <label className="mkt-box__label" htmlFor="mcp-paste">
+        {t('mcp.paste')}
+      </label>
+      <span className="mkt-in mkt-in--area" data-bad={said ? '' : undefined}>
+        <textarea
+          id="mcp-paste"
+          autoFocus
+          rows={3}
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          placeholder={t('mcp.pastePlaceholder')}
+          spellCheck={false}
+          className="font-mono"
+          aria-invalid={said ? true : undefined}
+          aria-describedby={said ? 'mcp-paste-said' : undefined}
+        />
+      </span>
+      {said && (
+        <p id="mcp-paste-said" className="mkt-in-said" data-bad="" role="alert">
+          {said}
         </p>
       )}
     </div>
   )
   return (
     <>
-      <SettingsDialogBody>{field}</SettingsDialogBody>
+      <MarketDialogBody>{field}</MarketDialogBody>
       {result?.text === text ? (
-        <ReviewChoices key={result.rows[0]?.id} add rows={result.rows} onDone={onAdded} />
+        <ReviewChoices
+          key={result.rows[0]?.id}
+          add
+          rows={result.rows}
+          onDone={onAdded}
+          onClose={close}
+        />
       ) : (
-        <SettingsDialogFooter>
-          <SetButton size="md" variant="ghost" onClick={close}>
-            {t('mcp.notNow')}
-          </SetButton>
-          <SetButton size="md" variant="primary" disabled>
+        <MarketDialogFoot>
+          <MarketButton onClick={close}>{t('market.do.cancel')}</MarketButton>
+          <MarketButton look="main" disabled>
             {t('mcp.addAndCheck')}
-          </SetButton>
-        </SettingsDialogFooter>
+          </MarketButton>
+        </MarketDialogFoot>
       )}
     </>
   )

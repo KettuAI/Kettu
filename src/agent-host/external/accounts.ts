@@ -5,6 +5,7 @@
 
 import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, rename, rm } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import path from 'node:path'
 import {
   EXTERNAL_NAMES,
@@ -27,6 +28,7 @@ import { CueClient } from './cue/client'
 import { DotsClient } from './dots/client'
 import type { LiveSocket } from './dots/live'
 import { CodexSignIn } from './dots/sign-in'
+import { defaultChromium } from './muse/browser'
 import { MuseClient } from './muse/client'
 import { ensureMused, MUSED_VERSION, musedInstalled, musedRunsOn } from './muse/program'
 import {
@@ -86,6 +88,8 @@ export interface ExternalAccountsDeps {
   bots: ExternalAccountsBots
   /** Kettu's own requests, through the user's proxy. */
   fetch: typeof globalThis.fetch
+  /** Public-host-only fetch for unauthenticated attachment downloads (defaults to `fetch`). */
+  fileFetch?: typeof globalThis.fetch
   socket(url: string): Promise<LiveSocket>
   env(): Env
   secrets: {
@@ -241,6 +245,12 @@ export class ExternalAccounts {
     return ensureMused({ ...this.musedOptions, ...(signal ? { signal } : {}) })
   }
 
+  /** The user's default browser when mused can open its sign-in there. */
+  musedBrowser(): Promise<string | null> {
+    const { platform, env } = this.deps
+    return defaultChromium({ platform, env: env(), home: homedir() })
+  }
+
   async hasCodex(): Promise<boolean> {
     return this.deps.fake?.codex !== undefined || (await this.deps.codex()) !== null
   }
@@ -281,13 +291,13 @@ export class ExternalAccounts {
       folder: this.folder(account.agentId),
       env: context.env,
       spawn: context.spawn,
-      program: () => this.mused(),
+      program: (signal) => this.mused(signal),
     })
   }
 
   cueClient(key: () => Promise<string | null>): CueClient {
-    const { fetch, fake } = this.deps
-    return new CueClient(new CueApi({ key, fetch, base: fake?.server ?? null }), fetch)
+    const { fetch, fileFetch, fake } = this.deps
+    return new CueClient(new CueApi({ key, fetch, base: fake?.server ?? null }), fileFetch ?? fetch)
   }
 
   /**

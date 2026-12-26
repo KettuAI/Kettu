@@ -249,12 +249,12 @@ describe('artifact runtime select-pick behavior', () => {
     })
     flushRaf()
 
-    // Clicking the parent element's body (away from the 20x20 pins at top-right) opens its latest open thread.
+    // Clicking the parent element's body (away from the 22x22 pins at top-right) opens its latest open thread.
     postDrive({ v: RUNTIME_VERSION, kind: 'select-pick', x: 110, y: 200 })
     expect(sent.at(-1)).toMatchObject({ kind: 'select', selection: null, pin: 2 })
 
-    // Clicking pin #1's exact corner box (stacked at right-10 = 290, top-10 = 90) still opens pin #1 specifically.
-    postDrive({ v: RUNTIME_VERSION, kind: 'select-pick', x: 295, y: 95 })
+    // Clicking pin #1's exact corner box (right-3 = 297, top-20 = 80) still opens pin #1 specifically.
+    postDrive({ v: RUNTIME_VERSION, kind: 'select-pick', x: 305, y: 90 })
     expect(sent.at(-1)).toMatchObject({ kind: 'select', selection: null, pin: 1 })
 
     // Clicking a distinct child element reports a selection so the user can create a new thread on that child.

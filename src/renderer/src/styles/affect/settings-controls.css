@@ -59,6 +59,25 @@
   font-weight: var(--weight-medium);
   color: var(--ink);
 }
+:is(.kettu-settings, .kettu-sd) .k-mid-path {
+  display: inline-flex;
+  align-items: baseline;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-mid-path__head {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+:is(.kettu-settings, .kettu-sd) .k-mid-path__tail {
+  flex: 0 0 auto;
+  white-space: pre;
+}
 :is(.kettu-settings, .kettu-sd) :is(.ui-sg-row, .k-block, [data-kc='settings.row']) .ui-as-menu {
   min-width: calc(210px * var(--ui-scale));
 }
@@ -89,14 +108,28 @@
 }
 /* Shared select-or-type number field (Settings sizes, zoom, and numeric limits). */
 :is(.kettu-settings, .kettu-sd) .k-numfield {
-  position: relative;
   display: inline-flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   width: calc(124px * var(--ui-scale));
   min-width: 0;
 }
 :is(.kettu-settings, .kettu-sd) .k-numfield--full {
   width: 100%;
+}
+:is(.kettu-settings, .kettu-sd) .k-numfield__control {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-numfield__hint {
+  margin: 4px 0 0;
+  font-size: calc(11px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(15px * var(--ui-scale));
+  color: var(--danger);
+  overflow-wrap: anywhere;
 }
 :is(.kettu-settings, .kettu-sd) .k-numfield .k-input:is(.ui-sg-input, [data-kc]) {
   width: 100%;
@@ -914,7 +947,7 @@
   grid-template-columns: calc(74px * var(--ui-scale)) minmax(0, 1fr) minmax(0, 1fr) calc(
       116px * var(--ui-scale)
     );
-  align-items: center;
+  align-items: start;
   gap: var(--space-2);
   padding: 8px 14px;
 }
@@ -930,6 +963,9 @@
   border-top: var(--border-width) solid var(--line);
 }
 :is(.kettu-settings, .kettu-sd) .k-text-table__role {
+  display: flex;
+  align-items: center;
+  min-height: calc(32px * var(--ui-scale));
   font-size: var(--ui-size);
   font-weight: var(--weight-medium);
   color: var(--ink);
@@ -939,7 +975,9 @@
   min-width: 0;
 }
 :is(.kettu-settings, .kettu-sd) .k-text-table__muted {
-  display: inline-block;
+  display: flex;
+  align-items: center;
+  min-height: calc(32px * var(--ui-scale));
   padding: 0 8px;
   font-size: var(--text-small);
   color: var(--muted);
@@ -958,6 +996,7 @@
   }
   :is(.kettu-settings, .kettu-sd) .k-text-table__role {
     grid-column: 1 / -1;
+    min-height: 0;
   }
 }
 :is(.kettu-settings, .kettu-sd) .k-font-preview-row {

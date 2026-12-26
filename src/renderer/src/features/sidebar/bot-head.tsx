@@ -11,12 +11,18 @@ import {
   type MouseEvent,
   type ReactNode,
 } from 'react'
-import { InboxDownloadIcon, MoreHorizontalIcon, RoboticIcon } from '@hugeicons/core-free-icons'
-import { motion, type Variants } from 'motion/react'
+import {
+  InboxDownloadIcon,
+  MoreHorizontalIcon,
+  RoboticIcon,
+  ViewOffSlashIcon,
+} from '@hugeicons/core-free-icons'
+import { motion, useIsPresent, type Variants } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import type { BotView } from '@shared/bots'
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -24,13 +30,14 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { BotAvatar, type BotAvatarSize } from '@renderer/features/bots/bot-avatar'
+import { useFilteredBotEntries } from '@renderer/features/bots/use-paused-bot-filter'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useBotGroupsStore } from '@renderer/stores/bot-groups'
 import { openImportBotDialog } from '@renderer/stores/import-bot'
 import { hostGroup } from '@renderer/stores/sessions'
 import { uiScale } from '@renderer/lib/ui-scale'
-import { openBot, useViewStore } from '@renderer/stores/view'
+import { openBot, setHidePausedBots, useViewStore } from '@renderer/stores/view'
 import {
   BOT_FOLD_ORDER,
   foldStateRank,
@@ -98,6 +105,7 @@ export function BotHeadMenuItems({
 }) {
   const { t } = useTranslation('bots')
   const groupHost = useNewBotGroupHost(hosts)
+  const hidePausedBots = useViewStore((s) => s.hidePausedBots)
   return (
     <DropdownMenuGroup>
       {groupHost !== undefined && (
@@ -111,6 +119,14 @@ export function BotHeadMenuItems({
           <DropdownMenuSeparator />
         </>
       )}
+      <DropdownMenuCheckboxItem
+        checked={hidePausedBots}
+        onCheckedChange={(checked) => setHidePausedBots(Boolean(checked))}
+      >
+        <MenuGlyph icon={ViewOffSlashIcon} />
+        {t('sidebar.menu.hidePaused')}
+      </DropdownMenuCheckboxItem>
+      <DropdownMenuSeparator />
       {importHost !== undefined && (
         <DropdownMenuItem onClick={() => openImportBotDialog(importHost)}>
           <MenuGlyph icon={InboxDownloadIcon} />
@@ -183,6 +199,17 @@ function FoldBadge({ state }: { state: BotFoldState | null }) {
   return <i className="kettu-bot-fold__badge" data-tone={state} />
 }
 
+function sameFoldEntries(a: readonly FoldEntry[], b: readonly FoldEntry[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.bot !== b[i]!.bot || a[i]!.away !== b[i]!.away || a[i]!.hostId !== b[i]!.hostId) {
+      return false
+    }
+  }
+  return true
+}
+
 /**
  * A row of small avatars in Bot order, each with its state in the corner and the current Bot
  * ringed. Interactive ones open their Bot and turn the last that does not fit into +N, which
@@ -206,30 +233,49 @@ export function BotFoldAvatars({
   onMore?: () => void
 }) {
   const { t } = useTranslation('bots')
+  const isPresent = useIsPresent()
   const ref = useRef<HTMLSpanElement>(null)
   const [room, setRoom] = useState<number | null>(null)
-  const states = useBotFoldStates(entries)
+  const liveLimit = Math.min(max ?? entries.length, (fit ? room : null) ?? entries.length)
+  const liveShownCount = entries.length > liveLimit ? Math.max(0, liveLimit - 1) : entries.length
+  const liveMore = entries.length - liveShownCount
+  // Freeze the rendered items once AnimatePresence starts exiting so shrinking width or store
+  // changes mid-exit never mount a fresh +N chip that keeps the exit from finishing (#11433).
+  const [presentSnapshot, setPresentSnapshot] = useState<{
+    entries: readonly FoldEntry[]
+    shownCount: number
+    more: number
+  }>(() => ({ entries, shownCount: liveShownCount, more: liveMore }))
+  if (
+    isPresent &&
+    (!sameFoldEntries(presentSnapshot.entries, entries) ||
+      presentSnapshot.shownCount !== liveShownCount ||
+      presentSnapshot.more !== liveMore)
+  ) {
+    setPresentSnapshot({ entries, shownCount: liveShownCount, more: liveMore })
+  }
+  const activeEntries = isPresent ? entries : presentSnapshot.entries
+  const shownCount = isPresent ? liveShownCount : presentSnapshot.shownCount
+  const more = isPresent ? liveMore : presentSnapshot.more
+  const states = useBotFoldStates(activeEntries)
   const current = useViewStore((s) =>
     !s.settings.open && (s.main.kind === 'bot' || s.main.kind === 'bot-edit') ? s.main.botId : null,
   )
   const viewingWork = useOpenWorkMark((s) => s.botId)
-  const shown = entries.length > 0
+  const shown = activeEntries.length > 0
 
   useLayoutEffect(() => {
     const el = ref.current
-    if (!el || !shown || !fit || typeof ResizeObserver === 'undefined') return
+    if (!el || !shown || !fit || !isPresent || typeof ResizeObserver === 'undefined') return
     const measure = () =>
       setRoom(Math.max(1, Math.floor((el.clientWidth + FOLD_GAP) / (size * uiScale() + FOLD_GAP))))
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [fit, size, shown])
+  }, [fit, isPresent, size, shown])
 
   if (!shown) return null
-  const limit = Math.min(max ?? entries.length, (fit ? room : null) ?? entries.length)
-  const shownCount = entries.length > limit ? Math.max(0, limit - 1) : entries.length
-  const more = entries.length - shownCount
 
   const stateLabel = (state: BotFoldState | null) => {
     switch (state) {
@@ -267,7 +313,7 @@ export function BotFoldAvatars({
       aria-hidden={interactive ? undefined : true}
       style={{ '--bot-fold-size': `calc(${size}px * var(--ui-scale))` } as CSSProperties}
     >
-      {entries.slice(0, shownCount).map(({ bot, away, hostId }, index) => {
+      {activeEntries.slice(0, shownCount).map(({ bot, away, hostId }, index) => {
         const state = states[index] ?? null
         const label = [bot.name, stateLabel(state)].filter(Boolean).join(' · ')
         return (
@@ -351,7 +397,8 @@ function useHostFoldEntries(hostId: string | null, away: boolean): readonly Fold
         .map((bot) => ({ bot, away, hostId })),
     [bots, botGroupsByHost, away, hostId],
   )
-  return useInGroupOrder(entries, hosts, false)
+  const ordered = useInGroupOrder(entries, hosts, false)
+  return useFilteredBotEntries(ordered).visible
 }
 
 /** A folded computer heading's Bots: small avatars that open their Bot, in the room its name leaves. */

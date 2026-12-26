@@ -44,15 +44,21 @@ export const MAX_IDENTITY_FILE = 1024
 /** The longest WSL distribution name kept. */
 export const MAX_WSL_DISTRO = 255
 
-/** When Kettu automatically wakes and connects a local WSL 2 distribution on Windows. */
-export type WslStartupMode = 'on_launch' | 'on_demand' | 'manual'
+/** When Kettu automatically connects a host (local WSL 2 or SSH). */
+export type HostStartupMode = 'on_launch' | 'on_demand' | 'manual'
 
-const WSL_STARTUP_MODES: readonly string[] = ['on_launch', 'on_demand', 'manual']
+/** When Kettu automatically wakes and connects a local WSL 2 distribution on Windows. */
+export type WslStartupMode = HostStartupMode
+
+const HOST_STARTUP_MODES: readonly string[] = ['on_launch', 'on_demand', 'manual']
+
+/** Whether `value` is a valid host startup mode. */
+export function isHostStartupMode(value: unknown): value is HostStartupMode {
+  return typeof value === 'string' && HOST_STARTUP_MODES.includes(value)
+}
 
 /** Whether `value` is a valid WSL startup mode. */
-export function isWslStartupMode(value: unknown): value is WslStartupMode {
-  return typeof value === 'string' && WSL_STARTUP_MODES.includes(value)
-}
+export const isWslStartupMode = isHostStartupMode
 
 /** How a local WSL 2 host on Windows is reached, and its lifecycle policy. */
 export interface WslRoute {
@@ -99,6 +105,14 @@ export type WslPauseReason = 'idle' | 'disconnected' | 'stopped_externally'
 const WSL_PAUSE_REASONS: readonly string[] = ['idle', 'disconnected', 'stopped_externally']
 
 /**
+ * Why an SSH host is intentionally in standby instead of retrying automatically:
+ * - `'idle'`: configured as `on_demand` or `manual` and waiting for explicit or on-demand connect
+ */
+export type SshPauseReason = 'idle'
+
+const SSH_PAUSE_REASONS: readonly string[] = ['idle']
+
+/**
  * How ssh reaches a machine: the address the user typed or the alias their SSH config names,
  * and, for an address typed by hand, the SSH server's port and the key file ssh is to use alone.
  */
@@ -110,10 +124,80 @@ export interface SshAddress {
   identityFile?: string
 }
 
+/** Minimum and maximum configurable SSH idle auto-disconnect timeout in minutes (`0` = off). */
+export const SSH_IDLE_TIMEOUT_MIN = 0
+export const SSH_IDLE_TIMEOUT_MAX = 1440
+
+/** Default SSH idle auto-disconnect timeout (minutes) when `startup` is `'on_demand'`. */
+export const DEFAULT_SSH_ON_DEMAND_IDLE_MINUTES = 10
+
+/** Preset idle auto-disconnect choices (minutes; `0` disables auto-disconnect). */
+export const SSH_IDLE_TIMEOUT_PRESETS = [0, 5, 10, 15, 30, 60] as const
+
+/** Whether `value` is a valid SSH idle timeout in minutes (`0` for off, or `1..1440`). */
+export function isSshIdleTimeoutMinutes(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= SSH_IDLE_TIMEOUT_MIN &&
+    value <= SSH_IDLE_TIMEOUT_MAX
+  )
+}
+
 /** How a host added over SSH is reached, and the port its daemon takes channels on there. */
 export interface SshRoute extends SshAddress {
   /** On that machine's loopback alone. */
   port: number
+  /** When Kettu automatically connects this SSH host; omitted means `'on_launch'`. */
+  startup?: HostStartupMode
+  /**
+   * Minutes of inactivity before closing `ssh -W` into standby (`0` = off).
+   * Ignored for `'on_launch'`; omitted defaults to `10` for `'on_demand'` and `0` for `'manual'`.
+   */
+  idleTimeoutMinutes?: number
+}
+
+/** Effective startup policy of an SSH host (defaults to `'on_launch'` when omitted). */
+export function sshStartupMode(
+  route: Pick<SshRoute, 'startup'> | null | undefined,
+): HostStartupMode {
+  return route?.startup ?? 'on_launch'
+}
+
+/**
+ * Effective idle auto-disconnect timeout in minutes (`0` means disabled).
+ * Always `0` for `'on_launch'`; defaults to `10` for `'on_demand'` and `0` for `'manual'` when omitted.
+ */
+export function sshIdleTimeoutMinutes(
+  route: Pick<SshRoute, 'startup' | 'idleTimeoutMinutes'> | null | undefined,
+): number {
+  if (!route) return 0
+  const mode = sshStartupMode(route)
+  if (mode === 'on_launch') return 0
+  if (route.idleTimeoutMinutes !== undefined) return route.idleTimeoutMinutes
+  return mode === 'on_demand' ? DEFAULT_SSH_ON_DEMAND_IDLE_MINUTES : 0
+}
+
+/**
+ * Whether a host is configured for `'on_demand'` startup and currently standing by (`idle`)
+ * so user interaction or targeted cross-host dispatch may transparently wake it.
+ * Manually disconnected (`disconnected: true`) and `'manual'` hosts return `false`.
+ */
+export function isHostOnDemandStandby(
+  host: Pick<HostStatus, 'ssh' | 'wsl' | 'connection'> | null | undefined,
+): boolean {
+  if (!host || host.connection.state !== 'offline' || host.connection.disconnected) return false
+  if (
+    host.ssh &&
+    sshStartupMode(host.ssh) === 'on_demand' &&
+    host.connection.sshPaused === 'idle'
+  ) {
+    return true
+  }
+  if (host.wsl?.startup === 'on_demand' && host.connection.wslPaused === 'idle') {
+    return true
+  }
+  return false
 }
 
 /** The most machines Add host lists from the user's SSH config. */
@@ -298,13 +382,16 @@ export type HostConnection =
   /**
    * Not reached; tried again with backoff unless `wslPaused` names why a local WSL host is waiting
    * for an explicit wake, or the user `disconnected` it, which lasts until they reconnect it or
-   * Kettu restarts. `relay` says what the relay answered, if anything.
+   * Kettu restarts. `relay` says what the relay answered, if anything. `retrying` is set while an
+   * explicit reconnect attempt is under way.
    */
   | {
       state: 'offline'
       relay?: RelayProblem
       wslPaused?: WslPauseReason
+      sshPaused?: SshPauseReason
       disconnected?: true
+      retrying?: true
     }
   | { state: 'stopped'; reason: HostStop }
 
@@ -527,6 +614,10 @@ export type SshManageAction =
   | { kind: 'uninstall'; data: boolean }
   /** Tries it at once, not waiting for the next try; settles once the try did. */
   | { kind: 'reconnect' }
+  /** Changes when Kettu automatically connects this SSH host. */
+  | { kind: 'startup'; startup: HostStartupMode }
+  /** Changes the idle auto-disconnect timeout in minutes (`0` disables auto-disconnect). */
+  | { kind: 'idle_timeout'; minutes: number }
 
 /** Why an action on a host added over SSH did not happen. */
 export type SshManageFailure =
@@ -584,9 +675,13 @@ export function parseSshManageResult(value: unknown): SshManageResult | null {
 /** An action as it crosses a process, its address checked, or null when it is not one. */
 export function parseSshManageAction(value: unknown): SshManageAction | null {
   if (typeof value !== 'object' || value === null) return null
-  const { kind, address, data } = value as Record<string, unknown>
+  const { kind, address, data, startup, minutes } = value as Record<string, unknown>
   if (kind === 'update' || kind === 'reconnect') return { kind }
   if (kind === 'uninstall') return typeof data === 'boolean' ? { kind, data } : null
+  if (kind === 'startup') return isHostStartupMode(startup) ? { kind, startup } : null
+  if (kind === 'idle_timeout') {
+    return isSshIdleTimeoutMinutes(minutes) ? { kind, minutes } : null
+  }
   if (kind !== 'address') return null
   const parsed = parseSshAddress(address)
   return parsed ? { kind, address: parsed } : null
@@ -851,8 +946,35 @@ function sshTargetText(value: unknown): string | null {
 }
 
 /**
- * What is wrong with an SSH address as typed: the port of an `ssh://` one, or anything else, such
- * as an empty user or host; null when ssh can take it.
+ * Splits a non-URI bracketed IPv6 SSH target (`[host]` or `user@[host]`, with optional `:port`)
+ * into the bare target OpenSSH accepts and its optional numeric port.
+ */
+function parseBracketedSshTarget(
+  target: string,
+):
+  | { kind: 'plain' }
+  | { kind: 'ok'; target: string; sshPort?: number }
+  | { kind: 'error'; problem: 'port' | 'target' } {
+  const at = target.lastIndexOf('@')
+  const userPrefix = at === -1 ? '' : target.slice(0, at + 1)
+  const host = target.slice(at + 1)
+  if (!host.includes('[') && !host.includes(']')) return { kind: 'plain' }
+  const parts = /^\[([^[\]]+)\](?::([^:]*))?$/.exec(host)
+  if (!parts) return { kind: 'error', problem: 'target' }
+  const inner = parts[1]!
+  // Brackets outside `ssh://` are only for IPv6 literals (which always contain `:`).
+  if (!inner.includes(':') || /[/?#]/.test(inner)) return { kind: 'error', problem: 'target' }
+  const portText = parts[2]
+  if (portText === undefined) return { kind: 'ok', target: `${userPrefix}${inner}` }
+  if (!/^\d+$/.test(portText) || !isPort(Number(portText))) {
+    return { kind: 'error', problem: 'port' }
+  }
+  return { kind: 'ok', target: `${userPrefix}${inner}`, sshPort: Number(portText) }
+}
+
+/**
+ * What is wrong with an SSH address as typed: the port of an `ssh://` or bracketed IPv6 target,
+ * or anything else, such as an empty user or host; null when ssh can take it.
  */
 export function sshTargetProblem(value: unknown): 'port' | 'target' | null {
   const target = sshTargetText(value)
@@ -864,7 +986,12 @@ export function sshTargetProblem(value: unknown): 'port' | 'target' | null {
   const host = address.slice(at + 1)
   if (at === 0) return 'target'
   // `:22` is a port without a host, while `::1` is an IPv6 address.
-  if (!uri) return /^(?:$|\/|\[\]|:(?!:))/.test(host) ? 'target' : null
+  if (!uri) {
+    const bracketed = parseBracketedSshTarget(target)
+    if (bracketed.kind === 'error') return bracketed.problem
+    if (bracketed.kind === 'ok') return null
+    return /^(?:$|\/|\[\]|:(?!:))/.test(host) ? 'target' : null
+  }
   if (/[/?#]/.test(address) || address.slice(0, Math.max(at, 0)).includes(':')) return 'target'
   // In a URI an IPv6 address stands in brackets, so any other colon starts the port.
   const parts = /^(?:\[[^[\]]+\]|[^:[\]]+)(?::([^:]*))?$/.exec(host)
@@ -875,11 +1002,35 @@ export function sshTargetProblem(value: unknown): 'port' | 'target' | null {
 }
 
 /**
+ * Normalizes a typed SSH target into the form OpenSSH accepts (`user@::1` + `sshPort` instead of
+ * non-URI bracketed `user@[::1]:2222`, which OpenSSH passes literally and fails to resolve).
+ */
+export function normalizeSshAddressTarget(
+  value: unknown,
+): { target: string; sshPort?: number } | null {
+  if (sshTargetProblem(value) !== null) return null
+  const target = sshTargetText(value)
+  if (target === null) return null
+  if (/^ssh:\/\//i.test(target)) return { target }
+  const bracketed = parseBracketedSshTarget(target)
+  if (bracketed.kind === 'ok') {
+    return {
+      target: bracketed.target,
+      ...(bracketed.sshPort !== undefined ? { sshPort: bracketed.sshPort } : {}),
+    }
+  }
+  return { target }
+}
+
+/**
  * An SSH address as typed, trimmed: `user@host`, a host, an alias of the user's SSH config or an
- * `ssh://` address; null when something is wrong with it.
+ * `ssh://` address; null when something is wrong with it or when a non-URI bracketed target
+ * carries a port that requires `normalizeSshAddressTarget` / `parseSshAddress`.
  */
 export function parseSshTarget(value: unknown): string | null {
-  return sshTargetProblem(value) === null ? sshTargetText(value) : null
+  const normalized = normalizeSshAddressTarget(value)
+  if (normalized === null || normalized.sshPort !== undefined) return null
+  return normalized.target
 }
 
 /** An SSH server's port as typed or kept, 1 to 65535; null otherwise. */
@@ -903,13 +1054,24 @@ export function parseIdentityFile(value: unknown): string | null {
 }
 
 /**
- * An SSH address with its options, as it crosses a process: the target as typed, trimmed, and
- * each option absent or valid; null when any part is not.
+ * An SSH address with its options, as it crosses a process: the target normalized for OpenSSH,
+ * and each option absent or valid; null when any part is not or when a port is given twice.
  */
 export function parseSshAddress(value: unknown): SshAddress | null {
   if (typeof value !== 'object' || value === null) return null
-  const { target } = value as Record<string, unknown>
-  return parseSshTarget(target) === null ? null : keptSshAddress(value)
+  const { target, sshPort, identityFile } = value as Record<string, unknown>
+  const normalized = normalizeSshAddressTarget(target)
+  if (normalized === null) return null
+  const explicitPort = sshPort === undefined ? undefined : parseSshPort(sshPort)
+  const file = identityFile === undefined ? undefined : parseIdentityFile(identityFile)
+  if (explicitPort === null || file === null) return null
+  if (normalized.sshPort !== undefined && explicitPort !== undefined) return null
+  const port = explicitPort ?? normalized.sshPort
+  return {
+    target: normalized.target,
+    ...(port === undefined ? {} : { sshPort: port }),
+    ...(file === undefined ? {} : { identityFile: file }),
+  }
 }
 
 /** An address kept earlier, which stays even when it would not be taken as a new one. */
@@ -929,10 +1091,17 @@ function keptSshAddress(value: object): SshAddress | null {
 
 function parseSshRoute(value: unknown): SshRoute | null {
   if (typeof value !== 'object' || value === null) return null
-  const { target, port } = value as Record<string, unknown>
+  const { target, port, startup, idleTimeoutMinutes } = value as Record<string, unknown>
   const address = keptSshAddress(value)
   if (address === null || address.target !== target || !isPort(port)) return null
-  return { ...address, port }
+  if (startup !== undefined && !isHostStartupMode(startup)) return null
+  if (idleTimeoutMinutes !== undefined && !isSshIdleTimeoutMinutes(idleTimeoutMinutes)) return null
+  return {
+    ...address,
+    port,
+    ...(startup !== undefined ? { startup } : {}),
+    ...(idleTimeoutMinutes !== undefined ? { idleTimeoutMinutes } : {}),
+  }
 }
 
 /** A WSL distribution name as selected or persisted: non-empty, no leading `-`, no control chars. */
@@ -1054,7 +1223,9 @@ function parseConnection(value: unknown): HostConnection | null {
     terminal,
     features,
     wslPaused,
+    sshPaused,
     disconnected,
+    retrying,
     rtt,
     standbyRelay,
   } = value as Record<string, unknown>
@@ -1063,11 +1234,16 @@ function parseConnection(value: unknown): HostConnection | null {
     const paused = WSL_PAUSE_REASONS.includes(wslPaused as string)
       ? (wslPaused as WslPauseReason)
       : undefined
+    const sshPause = SSH_PAUSE_REASONS.includes(sshPaused as string)
+      ? (sshPaused as SshPauseReason)
+      : undefined
     return {
       state,
       ...(RELAY_PROBLEMS.includes(relay as string) ? { relay: relay as RelayProblem } : {}),
       ...(paused ? { wslPaused: paused } : {}),
+      ...(sshPause ? { sshPaused: sshPause } : {}),
       ...(disconnected === true ? { disconnected } : {}),
+      ...(retrying === true ? { retrying } : {}),
     }
   }
   if (state === 'online') {

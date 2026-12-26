@@ -17,11 +17,12 @@ describe('where direct connections listen', () => {
     for (const text of ['0.0.0.0', '::', '[::]', '0:0::0', '::ffff:0.0.0.0', '224.0.0.1']) {
       expect(parseListenText(text)).toBeNull()
     }
-    for (const text of ['fe80::1', '300.1.1.1', '1.2.3', 'a/b/ipv4', '']) {
+    for (const text of ['fe80::1', '300.1.1.1', '1.2.3', 'a/b/ipv4', '', 'lo,eth0', 'eth0,,lo']) {
       expect(parseListenText(text)).toBeNull()
     }
     expect(typeof checkListen([{ address: '0.0.0.0' }])).toBe('string')
     expect(typeof checkListen([{ interface: 'a' }, { interface: 'a' }])).toBe('string')
+    expect(typeof checkListen([{ interface: 'lo,eth0' }])).toBe('string')
   })
 
   it('reads a missing pick as every address, and a damaged one as none', () => {

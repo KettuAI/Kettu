@@ -172,7 +172,7 @@ export type SearchEntry = EntryBase &
       }
     | { kind: 'artifact'; artifactId: string; artifactKind: ArtifactKind }
     | { kind: 'routine'; routineId: string }
-    | { kind: 'project'; path: string; icon?: ProjectIcon; repo?: boolean }
+    | { kind: 'project'; path: string; icon?: ProjectIcon; repo?: boolean; archived?: boolean }
     | { kind: 'section'; section: SettingsSection }
     | {
         /** A plugin's setting, listed with Settings but on the plugin's page in the Marketplace. */

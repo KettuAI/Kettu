@@ -7,6 +7,7 @@ import { CopyButton } from '@renderer/features/git/copy-button'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { RowFrame, RowText } from '@renderer/features/settings/rows'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { Shelf } from './market-ui'
 import { setPluginListenLan } from './plugin-actions'
 
 /** The address without most of its secret, so a picture of the page does not give it away. */
@@ -27,8 +28,7 @@ export function PluginListenersSection({ plugin }: { plugin: InstalledKettuPlugi
       : [{ name: t('plugin.listen.onNetwork', { name }), address: lanAddress }]),
   ])
   return (
-    <section className="k-plug-sec">
-      <h3>{t('plugin.listen.title')}</h3>
+    <Shelf title={t('plugin.listen.title')}>
       <div className="ui-sg-card">
         {addresses.length === 0 && (
           <RowFrame
@@ -63,6 +63,6 @@ export function PluginListenersSection({ plugin }: { plugin: InstalledKettuPlugi
           />
         </RowFrame>
       </div>
-    </section>
+    </Shelf>
   )
 }

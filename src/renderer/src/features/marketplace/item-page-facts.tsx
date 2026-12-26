@@ -134,19 +134,6 @@ function localeReadme(text: NonNullable<MarketListing['locales']>[string]): stri
   return (text.readme ?? text.about ?? '').trim()
 }
 
-/** The languages a listing's text is written in, its original first. */
-export function listingTextLanguages(listing: ReadmeListing): string[] {
-  const out: string[] = []
-  const original = originalLanguage(listing)
-  if (original) out.push(original)
-  for (const [key, text] of Object.entries(listing.locales ?? {})) {
-    if (!text.title?.trim() && !text.description?.trim() && !localeReadme(text)) continue
-    const tag = languageTag(key)
-    if (tag && !out.includes(tag)) out.push(tag)
-  }
-  return out
-}
-
 /** A listing's README as the README block reads it: the original and its translations. */
 export function listingReadme(
   listing: ReadmeListing,

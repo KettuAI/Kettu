@@ -2,71 +2,41 @@
 // anything is asked of kettu.sh while the catalog is off, then the listing's page in its place, or
 // why there is none. It only ever opens a page: installing stays with that page's own button.
 
-import { useEffect, useState, type ReactNode } from 'react'
-import { RefreshIcon, Store01Icon, UnavailableIcon } from '@hugeicons/core-free-icons'
-import type { IconSvgElement } from '@hugeicons/react'
+import { useEffect, useState } from 'react'
+import { ArrowUp02Icon, Store01Icon, UnavailableIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { MarketSharedListing } from '@shared/market-publish'
-import { marketplaceWebPage } from '@shared/marketplace-links'
-import { Icon } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
+import { marketplaceShareUrl, marketplaceWebPage } from '@shared/marketplace-links'
+import { toast } from '@renderer/components/ui/toast'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { errorCode, errorMessage } from '@renderer/lib/host'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { replaceMarketplaceItem } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
 import { openPage } from './github-need-model'
+import { ItemBones, ItemFrame, ItemGone, ItemUnread, type ItemBack } from './item-frame'
 import { useLinkOpens } from './link-held'
+import { MarketButton } from './market-ui'
 import { itemKey } from './model'
-import { ListingFrame, ListingSkeleton } from './parts'
 import { sharedItem } from './published-keys'
-import { CopyLinkButton, UpdateKettuButton } from './share-link'
 
-export function SharedLinkPage({ address, back }: { address: string; back: () => void }) {
+export function SharedLinkPage({ address, back }: { address: string; back: ItemBack }) {
   const catalogOff = useMarketplaceCatalogOffHere()
   const loaded = useSettingsStore((s) => s.loaded)
   const opens = useLinkOpens((s) => s.count)
   return (
-    <ListingFrame back={back}>
+    <ItemFrame back={back}>
       {!loaded ? (
-        <ListingSkeleton />
+        <ItemBones />
       ) : catalogOff ? (
         <AskFirst address={address} />
       ) : (
-        <Finding key={opens} address={address} back={back} />
+        <Finding key={opens} address={address} back={back.onBack} />
       )}
-    </ListingFrame>
-  )
-}
-
-function LinkCard({
-  icon,
-  title,
-  text,
-  extra,
-  children,
-}: {
-  icon: IconSvgElement
-  title: string
-  text: string
-  extra?: string | null
-  children?: ReactNode
-}) {
-  return (
-    <div className="mk4-catalog-wrap">
-      <div className="mk4-catalog" role="status">
-        <span className="mk4-catalog__ic" aria-hidden="true">
-          <Icon icon={icon} size={18} />
-        </span>
-        <div className="mk4-catalog__b">
-          <b>{title}</b>
-          <p>{text}</p>
-          {extra && <p>{extra}</p>}
-        </div>
-        <span className="mk4-catalog__end mk4-catalog__end--row">{children}</span>
-      </div>
-    </div>
+    </ItemFrame>
   )
 }
 
@@ -76,7 +46,6 @@ function AskFirst({ address }: { address: string }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const turnOn = () => {
-    if (busy) return
     setBusy(true)
     setError(null)
     useSettingsStore
@@ -86,19 +55,14 @@ function AskFirst({ address }: { address: string }) {
       .finally(() => setBusy(false))
   }
   return (
-    <LinkCard
-      icon={Store01Icon}
-      title={t('share.askTitle')}
-      text={t('share.askText')}
-      extra={error}
-    >
-      <Button size="md" variant="secondary" onClick={() => openPage(marketplaceWebPage(address))}>
+    <ItemGone icon={Store01Icon} title={t('share.askTitle')} line={error ?? t('share.askText')}>
+      <MarketButton onClick={() => openPage(marketplaceWebPage(address))}>
         {t('share.openInBrowser')}
-      </Button>
-      <Button size="md" variant="primary" loading={busy} onClick={turnOn}>
+      </MarketButton>
+      <MarketButton look="main" busy={busy} onClick={turnOn}>
         {t('share.turnOn')}
-      </Button>
-    </LinkCard>
+      </MarketButton>
+    </ItemGone>
   )
 }
 
@@ -118,7 +82,7 @@ async function readShared(scope: HostScope, address: string): Promise<MarketShar
 }
 
 function Finding({ address, back }: { address: string; back: () => void }) {
-  const { t } = useTranslation(['marketplace', 'common'])
+  const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const [attempt, setAttempt] = useState(0)
   const [answer, setAnswer] = useState<{
@@ -151,49 +115,56 @@ function Finding({ address, back }: { address: string; back: () => void }) {
   }, [scope, address, attempt])
 
   const now = answer?.attempt === attempt ? answer : null
-  if (!now) return <ListingSkeleton />
-  const toMarket = (
-    <Button size="md" variant="secondary" onClick={back}>
-      {t('share.backToMarket')}
-    </Button>
-  )
+  if (!now) return <ItemBones />
   const { shared } = now
   if (shared === null) {
     return (
-      <LinkCard icon={UnavailableIcon} title={t('community.readFailed')} text={now.error ?? ''}>
-        {toMarket}
-        <Button
-          size="md"
-          variant="primary"
-          icon={<Icon icon={RefreshIcon} size={14} />}
-          onClick={() => setAttempt((n) => n + 1)}
-        >
-          {t('common:actions.retry')}
-        </Button>
-      </LinkCard>
+      <ItemUnread
+        title={t('community.readFailed')}
+        error={now.error ?? ''}
+        retry={() => setAttempt((n) => n + 1)}
+      />
     )
   }
   if (shared.state === 'newer') {
     const by = formatPublisherLabel(shared.handle, shared.official)
+    const link = marketplaceShareUrl(shared.shareUrl)
     return (
-      <LinkCard
-        icon={Store01Icon}
+      <ItemGone
+        icon={ArrowUp02Icon}
         title={shared.name}
-        text={shared.description ? `${by} · ${shared.description}` : by}
-        extra={t('share.needsNewer')}
+        line={
+          <>
+            {[by, shared.description].filter(Boolean).join(' · ')}
+            <br />
+            {t('share.needsNewer')}
+          </>
+        }
       >
-        <UpdateKettuButton />
-        <CopyLinkButton url={shared.shareUrl} />
-      </LinkCard>
+        {link && (
+          <MarketButton
+            onClick={() =>
+              void copyOrTell(link, () =>
+                toast(t('market.do.copied'), undefined, { tone: 'success' }),
+              )
+            }
+          >
+            {t('market.do.copyLink')}
+          </MarketButton>
+        )}
+        <MarketButton look="main" deed="warn" onClick={openUpdatesFromCommand}>
+          {t('share.updateKettu')}
+        </MarketButton>
+      </ItemGone>
     )
   }
   return (
-    <LinkCard
+    <ItemGone
       icon={UnavailableIcon}
       title={t(shared.state === 'taken-down' ? 'share.takenDownTitle' : 'share.goneTitle')}
-      text={t(shared.state === 'taken-down' ? 'share.takenDown' : 'share.gone')}
+      line={t(shared.state === 'taken-down' ? 'share.takenDown' : 'share.gone')}
     >
-      {toMarket}
-    </LinkCard>
+      <MarketButton onClick={back}>{t('share.backToMarket')}</MarketButton>
+    </ItemGone>
   )
 }

@@ -1,34 +1,36 @@
 // A routine's schedule as a card of rows: the kind and its fields, the runs ahead, and what is
 // wrong with it.
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
   Calendar03Icon,
+  Clock01Icon,
   InformationCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { enUS, zhCN } from 'react-day-picker/locale'
+import { parseClockInput } from '@shared/clock-input'
 import {
   SCHEDULE_SEGMENTS,
-  blurScheduleEveryFromText,
+  cancelScheduleClockText,
   chooseScheduleSegment,
+  commitScheduleClockText,
+  committedScheduleClock,
   createScheduleEditorState,
+  displayedScheduleClock,
+  editScheduleClockText,
   editorEditTimeZone,
   editorEffectiveTimeZone,
   editorNow,
-  localClockOfInstant,
   localDateOfInstant,
   localDateTimeInstant,
-  nextWholeHour,
   revalidateScheduleEditor,
   schedulesEqual,
   setScheduleCronExpression,
   setScheduleDate,
-  setScheduleEveryFromText,
   setScheduleEveryMinutes,
-  setScheduleTime,
   syncExternalSchedule,
   syncScheduleEditorClock,
   toggleScheduleWeekday,
@@ -36,6 +38,7 @@ import {
   type ScheduleEditorContext,
   type ScheduleEditorState,
   type ScheduleEditorTransition,
+  type ScheduleSegment,
 } from '@shared/routine-schedule-editor'
 import { localDateString, nextRuns, resolveOnceAt, type ScheduleProblem } from '@shared/schedule'
 import type { Schedule } from '@shared/routines'
@@ -72,11 +75,18 @@ function problemKey(problem: ScheduleProblem | null): string {
 
 function problemText(
   problem: ScheduleProblem,
+  segment: ScheduleSegment,
   t: (key: string, params?: Record<string, string | number>) => string,
 ): string {
-  const field = t(`schedule.field.${problem.field}`)
+  const field =
+    problem.field === 'time' && segment === 'every'
+      ? t('schedule.countedFrom')
+      : t(`schedule.field.${problem.field}`)
   switch (problem.reason) {
     case 'format':
+      if (problem.field === 'time' && problem.detail === 'use HH:mm') {
+        return t('schedule.problem.timeFormat', { field })
+      }
       return t('schedule.problem.format', { field, detail: problem.detail })
     case 'range':
       return t('schedule.problem.range', {
@@ -210,15 +220,23 @@ export function ScheduleField({
   const badField =
     problem && segment === 'cron' ? CRON_FIELDS.findIndex((field) => field === problem.field) : -1
 
-  const clockRow = (
-    <Row title={t('schedule.time')}>
-      <ClockField
-        value={current.time}
-        label={t('schedule.time')}
-        onChange={(next) => apply((context) => setScheduleTime(current, next, context))}
-      />
-    </Row>
+  const clockValue = displayedScheduleClock(current, effectiveNow)
+  const committedClock = committedScheduleClock(current, effectiveNow)
+  const clockInvalid = current.clockInvalid || (problem?.field === 'time' && !ran)
+
+  const renderClockField = (label: string) => (
+    <ClockField
+      value={clockValue}
+      committedValue={committedClock}
+      label={label}
+      invalid={clockInvalid}
+      onChange={(next) => apply((context) => editScheduleClockText(current, next, context))}
+      onCommit={(next) => apply((context) => commitScheduleClockText(current, next, context))}
+      onCancel={() => apply((context) => cancelScheduleClockText(current, context))}
+    />
   )
+
+  const clockRow = <Row title={t('schedule.time')}>{renderClockField(t('schedule.time'))}</Row>
 
   return (
     <div className="ui-sg-card">
@@ -289,25 +307,7 @@ export function ScheduleField({
               }
             />
           </Row>
-          <Row title={t('schedule.countedFrom')}>
-            <ClockField
-              value={
-                current.fromText ?? localClockOfInstant(current.from ?? nextWholeHour(effectiveNow))
-              }
-              label={t('schedule.countedFrom')}
-              onChange={(text) =>
-                apply((context) => setScheduleEveryFromText(current, text, context))
-              }
-              onBlur={() =>
-                setEditor((prev) =>
-                  blurScheduleEveryFromText(prev, {
-                    saved,
-                    ...(timeZone ? { hostTimeZone: timeZone } : {}),
-                  }),
-                )
-              }
-            />
-          </Row>
+          <Row title={t('schedule.countedFrom')}>{renderClockField(t('schedule.countedFrom'))}</Row>
         </>
       )}
       {segment === 'daily' && clockRow}
@@ -377,7 +377,7 @@ export function ScheduleField({
         <div className="k-problem" role="alert">
           <b>
             <Icon icon={Alert02Icon} size={14} />
-            {problemText(problem, translate)}
+            {problemText(problem, segment, translate)}
           </b>
           <span>
             {saved
@@ -438,27 +438,210 @@ export function ScheduleField({
   )
 }
 
-/** A time of day, typed. */
+const HOURS = Array.from({ length: 24 }, (_, hour) => String(hour).padStart(2, '0'))
+const MINUTES = Array.from({ length: 60 }, (_, minute) => String(minute).padStart(2, '0'))
+
+function splitClockParts(clock: string): { hour: string; minute: string } {
+  const parsed = parseClockInput(clock) ?? '09:00'
+  return { hour: parsed.slice(0, 2), minute: parsed.slice(3, 5) }
+}
+
+/**
+ * A 24-hour time of day: directly editable text field (accepting 8:00, 08:00, or 0800 and
+ * normalizing on blur/Enter) paired with a popover picker button. Shared across Once, Every,
+ * Daily, and Weekly schedules.
+ */
 function ClockField({
   value,
+  committedValue,
   label,
+  invalid,
   onChange,
-  onBlur,
+  onCommit,
+  onCancel,
 }: {
   value: string
+  committedValue: string
   label: string
+  invalid: boolean
   onChange: (value: string) => void
-  onBlur?: () => void
+  onCommit: (value: string) => void
+  onCancel: () => void
 }) {
+  const { t } = useTranslation('routines')
+  const [open, setOpen] = useState(false)
+  // Avoid double-committing or clobbering an Escape cancel when Enter/Escape triggers blur.
+  const skipBlurRef = useRef(false)
+  const hourListRef = useRef<HTMLDivElement>(null)
+  const minuteListRef = useRef<HTMLDivElement>(null)
+  const selectedHourRef = useRef<HTMLButtonElement>(null)
+
+  const { hour: pickedHour, minute: pickedMinute } = splitClockParts(
+    parseClockInput(value) ?? committedValue,
+  )
+
+  useEffect(() => {
+    if (!open) return
+    const frame = requestAnimationFrame(() => {
+      for (const list of [hourListRef.current, minuteListRef.current]) {
+        const active = list?.querySelector<HTMLElement>('[aria-selected="true"]')
+        if (!list || !active) continue
+        list.scrollTop = Math.max(
+          0,
+          active.offsetTop - Math.round((list.clientHeight - active.offsetHeight) / 2),
+        )
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [open])
+
+  const handleColumnKeyDown = (
+    column: 'hour' | 'minute',
+    index: number,
+    event: KeyboardEvent<HTMLButtonElement>,
+  ) => {
+    const items = column === 'hour' ? HOURS : MINUTES
+    const ownList = column === 'hour' ? hourListRef.current : minuteListRef.current
+    const otherList = column === 'hour' ? minuteListRef.current : hourListRef.current
+    let targetIndex: number | null = null
+    if (event.key === 'ArrowDown') targetIndex = Math.min(items.length - 1, index + 1)
+    else if (event.key === 'ArrowUp') targetIndex = Math.max(0, index - 1)
+    else if (event.key === 'Home') targetIndex = 0
+    else if (event.key === 'End') targetIndex = items.length - 1
+    else if (
+      (column === 'hour' && event.key === 'ArrowRight') ||
+      (column === 'minute' && event.key === 'ArrowLeft')
+    ) {
+      event.preventDefault()
+      const focusTarget =
+        otherList?.querySelector<HTMLButtonElement>('[aria-selected="true"]') ??
+        otherList?.querySelector<HTMLButtonElement>('button')
+      focusTarget?.focus()
+      return
+    }
+    if (targetIndex === null || targetIndex === index) return
+    event.preventDefault()
+    ownList?.querySelectorAll<HTMLButtonElement>('button')[targetIndex]?.focus()
+  }
+
   return (
-    <SheetInput
-      type="time"
-      className="k-time"
-      value={value}
-      aria-label={label}
-      onChange={(event) => onChange(event.target.value)}
-      onBlur={onBlur}
-    />
+    <div className="k-time-field">
+      <SheetInput
+        type="text"
+        className="k-time"
+        value={value}
+        placeholder="08:00"
+        aria-label={label}
+        aria-invalid={invalid || undefined}
+        autoComplete="off"
+        spellCheck={false}
+        onChange={(event) => onChange(event.target.value)}
+        onBlur={(event) => {
+          if (skipBlurRef.current) {
+            skipBlurRef.current = false
+            return
+          }
+          onCommit(event.currentTarget.value)
+        }}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            const raw = event.currentTarget.value
+            const valid = parseClockInput(raw) !== null
+            onCommit(raw)
+            if (valid) {
+              skipBlurRef.current = true
+              event.currentTarget.blur()
+            }
+          } else if (event.key === 'Escape') {
+            event.preventDefault()
+            skipBlurRef.current = true
+            onCancel()
+            event.currentTarget.blur()
+          }
+        }}
+      />
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger
+          render={
+            <button
+              type="button"
+              className="k-time__pick"
+              aria-label={t('schedule.pickTime')}
+              title={t('schedule.pickTime')}
+            />
+          }
+        >
+          <Icon icon={Clock01Icon} size={15} />
+        </PopoverTrigger>
+        <PopoverContent
+          align="end"
+          initialFocus={selectedHourRef}
+          className="k-time-pop w-auto p-0"
+        >
+          <div className="k-time-pop__cols">
+            <div className="k-time-pop__col">
+              <div className="k-time-pop__head" aria-hidden="true">
+                {t('schedule.hours')}
+              </div>
+              <div
+                ref={hourListRef}
+                role="listbox"
+                aria-label={t('schedule.hours')}
+                className="k-time-pop__list"
+              >
+                {HOURS.map((hour, index) => {
+                  const selected = hour === pickedHour
+                  return (
+                    <button
+                      key={hour}
+                      ref={selected ? selectedHourRef : undefined}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      className="k-time-pop__item k-num"
+                      onClick={() => onCommit(`${hour}:${pickedMinute}`)}
+                      onKeyDown={(event) => handleColumnKeyDown('hour', index, event)}
+                    >
+                      {hour}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+            <div className="k-time-pop__col">
+              <div className="k-time-pop__head" aria-hidden="true">
+                {t('schedule.minutes')}
+              </div>
+              <div
+                ref={minuteListRef}
+                role="listbox"
+                aria-label={t('schedule.minutes')}
+                className="k-time-pop__list"
+              >
+                {MINUTES.map((minute, index) => {
+                  const selected = minute === pickedMinute
+                  return (
+                    <button
+                      key={minute}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      className="k-time-pop__item k-num"
+                      onClick={() => onCommit(`${pickedHour}:${minute}`)}
+                      onKeyDown={(event) => handleColumnKeyDown('minute', index, event)}
+                    >
+                      {minute}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+        </PopoverContent>
+      </Popover>
+    </div>
   )
 }
 

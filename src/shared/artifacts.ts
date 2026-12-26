@@ -122,6 +122,40 @@ export interface ArtifactSummary {
   officeFile?: ArtifactOfficeFile | null
 }
 
+/**
+ * When an artifact's content was last modified: `updatedAt` when present and valid, falling back
+ * to `createdAt` for legacy rows missing `updatedAt`, or `null` when neither timestamp is valid.
+ */
+export function artifactModifiedAt(
+  artifact: Pick<ArtifactSummary, 'updatedAt' | 'createdAt'>,
+): number | null {
+  if (
+    typeof artifact.updatedAt === 'number' &&
+    Number.isFinite(artifact.updatedAt) &&
+    artifact.updatedAt > 0
+  ) {
+    return artifact.updatedAt
+  }
+  if (
+    typeof artifact.createdAt === 'number' &&
+    Number.isFinite(artifact.createdAt) &&
+    artifact.createdAt > 0
+  ) {
+    return artifact.createdAt
+  }
+  return null
+}
+
+/** Compares two artifacts newest content modification first, placing missing timestamps last. */
+export function compareArtifactsByModifiedAt(
+  a: Pick<ArtifactSummary, 'id' | 'updatedAt' | 'createdAt'>,
+  b: Pick<ArtifactSummary, 'id' | 'updatedAt' | 'createdAt'>,
+): number {
+  const aAt = artifactModifiedAt(a) ?? 0
+  const bAt = artifactModifiedAt(b) ?? 0
+  return bAt - aAt || a.id.localeCompare(b.id)
+}
+
 /** A session using an artifact now: its running turn read it, or changed it. */
 export interface ArtifactSession {
   sessionId: string
@@ -137,6 +171,10 @@ export interface ArtifactSession {
   held?: ArtifactPiece[]
   /** Where its call is writing now, or wrote last in this turn; absent from older hosts. */
   writing?: ArtifactWriting
+  /** Comment thread id this session is currently working on, when known with confidence; null when unknown. */
+  activeThreadId?: string | null
+  /** Active comment batch id this session is working through; null when none. */
+  activeBatchId?: string | null
 }
 
 /**
@@ -200,6 +238,8 @@ export interface VersionSummary {
   author: string | null // a session id; null for the user
   note: string | null
   size: number
+  /** Comment batch id when written while addressing a comment batch; null/absent otherwise. */
+  batchId?: string | null
 }
 
 /** A file of an artifact's version: its path, its size in bytes and the type it is served with. */

@@ -6,6 +6,7 @@ import {
   classifySheetPlan,
   closePublishFlowRecord,
   createPublishFlow,
+  createPublishSheetRequestGuard,
   markPublishFlowPublished,
   patchPublishFlow,
   patchPublishFlowEdits,
@@ -602,5 +603,81 @@ describe('multi-package .zip publish flows', () => {
       label: '~/plugin-kettu',
       plan: null,
     })
+  })
+})
+
+describe('PublishSheet request sequence guard', () => {
+  it('drops superseded fetch responses and reports their staging dirs for discard', () => {
+    const guard = createPublishSheetRequestGuard()
+    const seqA = guard.begin()
+    const seqB = guard.begin()
+
+    const planB: TestPlan = {
+      ask: null,
+      problems: [],
+      candidates: [{ kind: 'skill', name: 'Skill B', subpath: 'skills/b' }],
+      github: { owner: 'acme', repo: 'repo-b' },
+    }
+    const planA: TestPlan = {
+      ask: { id: 'ask-a' },
+      problems: [],
+      stagedPath: '/tmp/kettu-publish-staging/repo-a',
+      sourceLabel: 'github.com/acme/repo-a@1111111',
+    }
+
+    // Newer request B arrives first and is adopted.
+    expect(guard.isCurrent(seqB)).toBe(true)
+    expect(guard.settle(seqB, planB)).toEqual({
+      kind: 'github-candidates',
+      source: 'acme/repo-b',
+      items: planB.candidates,
+    })
+
+    // Older request A arrives later: it must NOT open review, and its staging dir must be discarded.
+    expect(guard.isCurrent(seqA)).toBe(false)
+    expect(guard.settle(seqA, planA)).toEqual({
+      kind: 'stale',
+      discardFolder: '/tmp/kettu-publish-staging/repo-a',
+    })
+  })
+
+  it('discards in-flight staged responses on sheet close or tab invalidation, and stays stale across reopen', () => {
+    const guard = createPublishSheetRequestGuard()
+    const seq1 = guard.begin()
+    guard.invalidate()
+    expect(guard.isOpen()).toBe(true)
+    expect(guard.isCurrent(seq1)).toBe(false)
+    expect(
+      guard.settle(seq1, {
+        ask: { id: 'ask-1' },
+        problems: [],
+        stagedPath: '/tmp/kettu-publish-staging/tab-switch',
+      }),
+    ).toEqual({
+      kind: 'stale',
+      discardFolder: '/tmp/kettu-publish-staging/tab-switch',
+    })
+
+    const seq2 = guard.begin()
+    guard.close()
+    expect(guard.isOpen()).toBe(false)
+    expect(guard.isCurrent(seq2)).toBe(false)
+    expect(
+      guard.settle(seq2, {
+        ask: { id: 'ask-2' },
+        problems: [],
+        stagedPath: '/tmp/kettu-publish-staging/closed',
+      }),
+    ).toEqual({
+      kind: 'stale',
+      discardFolder: '/tmp/kettu-publish-staging/closed',
+    })
+
+    // Reopening (e.g. StrictMode remount) restores open state without reviving closed requests.
+    guard.reopen()
+    expect(guard.isOpen()).toBe(true)
+    expect(guard.isCurrent(seq2)).toBe(false)
+    const seq3 = guard.begin()
+    expect(guard.isCurrent(seq3)).toBe(true)
   })
 })

@@ -145,6 +145,8 @@
     "done": "Done",
     "activeHint": "Click an element on the page to reference it in the composer",
     "disabledNoPage": "Annotate · Open a web page first",
+    "disabledLoading": "Annotate · Page is still loading",
+    "disabledUnresponsive": "Annotate · Page is not responding",
     "disabledAgent": "Annotate · Take over the page from {{agent}} first"
   },
   "find": {
@@ -191,6 +193,7 @@
   },
   "notice": {
     "downloadBlocked": "Downloads are blocked in Kettu's browser",
+    "formResubmit": "Allowed {{origin}}. Submit the form again to send your data.",
     "loadFailed": "This page did not load: {{error}}",
     "openWithHttp": "Open with http://",
     "crashed": "This page crashed",
@@ -267,6 +270,10 @@
     "pickTabsTitle": "Share an open Chrome tab with this session",
     "pickTabsEmpty": "No shareable web tabs are open in Chrome.",
     "pickTabsFailed": "Could not read Chrome’s tabs",
+    "shareTabFailed": "Could not share this Chrome tab",
+    "revokeTabFailed": "Could not revoke this Chrome tab",
+    "tabClosed": "That tab is no longer open.",
+    "internalTabNotShareable": "Internal browser pages cannot be shared.",
     "profilesFailed": "Could not read the browser profiles",
     "browserTimeout": "The browser did not answer in time.",
     "searchTabs": "Search tabs by title or address",

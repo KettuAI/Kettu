@@ -43,12 +43,14 @@ function parentSegment(folderPath: string): string | null {
  *   one of the project's registered `folders`) return a single root `[projectPath]`.
  * - Multi-folder projects return the primary root plus every non-missing added folder, with
  *   disambiguating parent hints when two folders share the same basename.
+ * `projectOwner` is the project the session was started from, when others may have the folder too.
  */
 export function resolveWorkspaceRoots(
   projectPath: string,
   projects: readonly Project[],
+  projectOwner?: string,
 ): WorkspaceRoot[] {
-  const owner = findProjectForPath(projects, projectPath)
+  const owner = findProjectForPath(projects, projectPath, projectOwner)
   const fallbackName = repoPathBasename(projectPath)
   const single: WorkspaceRoot[] = [
     { path: projectPath, name: fallbackName, hint: null, label: fallbackName, isPrimary: true },
@@ -84,7 +86,7 @@ export function resolveWorkspaceRoots(
  */
 export function sessionWorkspaceRoots(
   primary: string,
-  summary: Pick<SessionSummary, 'folders' | 'worktree'>,
+  summary: Pick<SessionSummary, 'folders' | 'worktree' | 'projectOwner'>,
   projects: readonly Project[],
 ): string[] {
   const roots: string[] = primary ? [primary] : []
@@ -95,7 +97,9 @@ export function sessionWorkspaceRoots(
     roots.push(candidate)
   }
   if (primary) {
-    for (const root of resolveWorkspaceRoots(primary, projects)) add(root.path)
+    for (const root of resolveWorkspaceRoots(primary, projects, summary.projectOwner)) {
+      add(root.path)
+    }
   }
   if (summary.worktree) {
     add(summary.worktree.path)

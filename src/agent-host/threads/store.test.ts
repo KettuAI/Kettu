@@ -4,6 +4,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ThreadEntry } from '@shared/thread'
+import { SearchIndex } from '../search/index'
 import { inThreadWorker } from '../testing/thread-worker'
 import { ThreadDb } from './db'
 import { EMPTY_SESSION, type ThreadWrite } from './model'
@@ -16,6 +17,7 @@ const dirs: string[] = []
 const stores: ThreadStore[] = []
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   vi.useRealTimers()
   for (const store of stores.splice(0)) await store.close()
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
@@ -988,5 +990,76 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
 
     const found = await store.search(['searchable_repaired_null_entry_token'])
     expect(found.candidates.map((c) => c.sessionId)).toEqual(['s-null-service'])
+  })
+
+  it('suspends the reader worker before damaged-index rebuild, keeps searches safe during lock failure, and resumes after retry (#11753)', async () => {
+    const events: string[] = []
+    const store = open((data) => {
+      const inner = inThreadWorker(data, { startDelayMs: 60_000, retryMs: 40, sliceRestMs: 0 })
+      return {
+        ...inner,
+        postMessage(request) {
+          events.push(`${data.reader ? 'reader' : 'writer'}:${request.op}`)
+          inner.postMessage(request)
+        },
+      }
+    })
+    await store.ready
+    await store.write('s-one', change('store-recovery-alpha'))
+
+    // Wait for the reader worker to attach and open search-*.db read-only.
+    await vi.waitFor(async () => {
+      events.length = 0
+      const res = await store.search(['store-recovery-alpha'])
+      expect(res.candidates.map((c) => c.sessionId)).toEqual(['s-one'])
+      expect(events).toContain('reader:search')
+    })
+    events.length = 0
+
+    // Let the first remove attempt fail with EBUSY and allow the second attempt after we verify
+    // searches during the failed rebuild do not throw or reopen the reader handle.
+    let allowRemove = false
+    let removeCalls = 0
+    const realRemove = SearchIndex.remove.bind(SearchIndex)
+    vi.spyOn(SearchIndex, 'remove').mockImplementation((file: string) => {
+      removeCalls++
+      events.push(`remove:${removeCalls}`)
+      if (!allowRemove) {
+        throw Object.assign(new Error('EBUSY: file locked'), { code: 'EBUSY' })
+      }
+      realRemove(file)
+    })
+    const openReaderSpy = vi.spyOn(SearchIndex, 'openReader')
+
+    vi.spyOn(SearchIndex.prototype, 'apply').mockImplementationOnce(() => {
+      throw Object.assign(new Error('database disk image is malformed'), { errcode: 11 })
+    })
+
+    await store.write('s-two', change('store-recovery-beta'))
+
+    await vi.waitFor(() => expect(removeCalls).toBeGreaterThanOrEqual(1), { timeout: 2_000 })
+    expect(events.indexOf('reader:closeSearchReader')).toBeGreaterThanOrEqual(0)
+    expect(events.indexOf('reader:closeSearchReader')).toBeLessThan(events.indexOf('remove:1'))
+
+    // While rebuild is still pending after the lock failure, searches return empty/indexing
+    // without throwing or reopening the file on the reader.
+    const opensBefore = openReaderSpy.mock.calls.length
+    const during = await store.search(['store-recovery-alpha'])
+    expect(during.candidates).toEqual([])
+    expect(during.indexing).toEqual({ done: 0, total: 2 })
+    expect(openReaderSpy.mock.calls.length).toBe(opensBefore)
+
+    // Release the simulated file lock and verify the next retry restores search across both workers.
+    allowRemove = true
+    await vi.waitFor(
+      async () => {
+        const alpha = await store.search(['store-recovery-alpha'])
+        const beta = await store.search(['store-recovery-beta'])
+        expect(alpha.candidates.map((c) => c.sessionId)).toEqual(['s-one'])
+        expect(beta.candidates.map((c) => c.sessionId)).toEqual(['s-two'])
+      },
+      { timeout: 2_000 },
+    )
+    expect(events).toContain('reader:resumeSearchReader')
   })
 })

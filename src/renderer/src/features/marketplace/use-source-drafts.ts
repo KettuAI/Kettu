@@ -15,7 +15,11 @@ export function draftName(draft: SourceDraft): string {
   return draft.tag ?? draft.commit?.slice(0, 7) ?? ''
 }
 
-export function useSourceDrafts(listing: MineListing) {
+export function useSourceDrafts(
+  listing: MineListing,
+  /** Called with the publish that opened on a waiting version. */
+  onOpened?: (flow: string) => void,
+) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const store = usePublishedStore()
@@ -35,7 +39,7 @@ export function useSourceDrafts(listing: MineListing) {
   const review = async (draft: string) => {
     const plan = await scope.request('market.checkSourceDraft', { id: listing.id, draft })
     const action = classifySheetPlan(plan)
-    if (action.kind === 'review') openPublishReview(action.init)
+    if (action.kind === 'review') onOpened?.(openPublishReview(action.init))
     else {
       const nothing = t('publishFlow.sheet.error.nothingText')
       toast(startReviewFailureMessage(plan, nothing), undefined, { tone: 'warning' })

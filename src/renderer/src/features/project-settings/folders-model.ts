@@ -1,0 +1,174 @@
+import type { Project, ProjectRepository, SuggestedFolder } from '@shared/agent-host'
+import { sameProjectPath } from '@shared/project-ownership'
+import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
+import { isPathWithinRepo, sameRepoPath } from '@renderer/stores/project-repos'
+import { projectOwnsPath } from '@renderer/stores/projects'
+
+export type FolderValidationError =
+  { kind: 'empty' } | { kind: 'notAbsolute' } | { kind: 'duplicate' }
+
+/** Normalizes trailing separators so `/a/b/` and `/a/b` compare as the same folder. */
+export function normalizeFolderInput(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === '' || trimmed === '/' || /^[A-Za-z]:[\\/]?$/.test(trimmed)) return trimmed
+  return trimmed.replace(/[\\/]+$/, '')
+}
+
+/** Whether a path is absolute on POSIX (`/foo`) or Windows (`C:\foo`, `\\host\share`). */
+export function isAbsoluteFolderPath(value: string): boolean {
+  return value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) || /^[\\/]{2}[^\\/]/.test(value)
+}
+
+function compareKey(value: string): string {
+  const normalized = normalizeFolderInput(value)
+  // Windows drive/UNC paths compare case-insensitively.
+  if (/^[A-Za-z]:[\\/]/.test(normalized) || /^[\\/]{2}/.test(normalized)) {
+    return normalized.replace(/\//g, '\\').toLowerCase()
+  }
+  return normalized
+}
+
+/**
+ * Normalizes a relative path stored in `ignoreRepositories`: `/` separators, no leading `./`
+ * or trailing `/`, and null for empty, absolute, or escaping paths.
+ */
+export function normalizeRelativeRepoPath(value: string): string | null {
+  if (value.includes('\0')) return null
+  const slashed = value.replace(/\\/g, '/')
+  if (slashed.startsWith('/') || /^[A-Za-z]:/.test(slashed)) return null
+  const segments = slashed.split('/').filter((segment) => segment !== '' && segment !== '.')
+  if (segments.length === 0 || segments.includes('..')) return null
+  return segments.join('/')
+}
+
+/** Computes the `/`-separated path of a discovered repository relative to `projectPath`. */
+export function relativeRepoPath(projectPath: string, repoPath: string): string | null {
+  if (!isPathWithinRepo(repoPath, projectPath) || sameRepoPath(repoPath, projectPath)) return null
+  const rawProject = hostPath(projectPath).replace(/\\/g, '/').replace(/\/+$/, '')
+  const rawRepo = hostPath(repoPath).replace(/\\/g, '/').replace(/\/+$/, '')
+  const relative = rawRepo.slice(rawProject.length).replace(/^\/+/, '')
+  return normalizeRelativeRepoPath(relative)
+}
+
+function ignoreCompareKey(relativePath: string, projectPath: string): string {
+  const rawProject = hostPath(projectPath)
+  const windows = rawProject.includes('\\') || /^[A-Za-z]:\//.test(rawProject)
+  return windows ? relativePath.toLowerCase() : relativePath
+}
+
+/** Adds `relativePath` to `ignored`, normalizing and deduplicating while keeping existing order. */
+export function ignoreRepositoryPath(
+  ignored: readonly string[],
+  relativePath: string,
+  projectPath: string,
+): string[] {
+  const normalized = normalizeRelativeRepoPath(relativePath)
+  if (!normalized) return [...ignored]
+  const key = ignoreCompareKey(normalized, projectPath)
+  if (ignored.some((entry) => ignoreCompareKey(entry, projectPath) === key)) {
+    return [...ignored]
+  }
+  return [...ignored, normalized]
+}
+
+/** Removes `relativePath` from `ignored` so the repository is found again. */
+export function restoreRepositoryPath(
+  ignored: readonly string[],
+  relativePath: string,
+  projectPath: string,
+): string[] {
+  const normalized = normalizeRelativeRepoPath(relativePath)
+  if (!normalized) return [...ignored]
+  const key = ignoreCompareKey(normalized, projectPath)
+  return ignored.filter((entry) => ignoreCompareKey(entry, projectPath) !== key)
+}
+
+export interface DiscoveredRepoItem {
+  repo: ProjectRepository
+  relativePath: string
+}
+
+/**
+ * Discovered child repositories that are not in `ignored`, which may be ahead of the project while a
+ * change is being saved.
+ */
+export function visibleDiscoveredRepositories(
+  project: Pick<Project, 'path' | 'repositories'>,
+  ignored: readonly string[],
+): DiscoveredRepoItem[] {
+  if (!project.repositories) return []
+  const excluded = new Set(ignored.map((entry) => ignoreCompareKey(entry, project.path)))
+  const items: DiscoveredRepoItem[] = []
+  for (const repo of project.repositories) {
+    if (repo.source !== 'discovered') continue
+    const rel = relativeRepoPath(project.path, repo.path)
+    if (!rel) continue
+    if (excluded.has(ignoreCompareKey(rel, project.path))) continue
+    items.push({ repo, relativePath: rel })
+  }
+  return items
+}
+
+/** Suggested external folders from `.code-workspace` files that are not yet in `currentFolders`. */
+export function availableSuggestedFolders(
+  project: Pick<Project, 'path' | 'suggestedFolders'>,
+  currentFolders: readonly string[],
+): SuggestedFolder[] {
+  if (!project.suggestedFolders?.length) return []
+  const currentKeys = new Set(currentFolders.map((folder) => compareKey(hostPath(folder))))
+  const seen = new Set<string>()
+  return project.suggestedFolders.filter((item) => {
+    const key = compareKey(hostPath(item.path))
+    if (currentKeys.has(key) || seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+/**
+ * Validates a candidate source folder being added to `project`.
+ * Returns the window-qualified folder path when valid, or a typed validation error.
+ */
+export function validateAdditionalFolder(
+  rawInput: string,
+  project: Pick<Project, 'path'>,
+  currentFolders: readonly string[],
+): { ok: true; path: string } | { ok: false; error: FolderValidationError } {
+  const normalized = normalizeFolderInput(rawInput)
+  if (!normalized) return { ok: false, error: { kind: 'empty' } }
+  const hostId = hostOfPath(project.path)
+  const rawHostPath = hostOfPath(normalized) === hostId ? hostPath(normalized) : normalized
+  if (!isAbsoluteFolderPath(rawHostPath)) {
+    return { ok: false, error: { kind: 'notAbsolute' } }
+  }
+  const qualified = hostId === null ? rawHostPath : onHost(hostId, rawHostPath)
+  const targetKey = compareKey(rawHostPath)
+  if (currentFolders.some((existing) => compareKey(hostPath(existing)) === targetKey)) {
+    return { ok: false, error: { kind: 'duplicate' } }
+  }
+  return { ok: true, path: qualified }
+}
+
+/** The other projects that have `folder` too, the one whose own folder it is first. */
+export function projectsSharing(
+  folder: string,
+  project: Pick<Project, 'path'>,
+  allProjects: readonly Project[],
+): { project: Project; own: boolean }[] {
+  const others = allProjects.filter(
+    (other) => other.path !== project.path && projectOwnsPath(other, folder),
+  )
+  return others
+    .map((other) => ({ project: other, own: sameProjectPath(other.path, folder) }))
+    .sort((a, b) => Number(b.own) - Number(a.own))
+}
+
+/** Removes a secondary folder from `folders`, refusing to remove the primary folder or last entry. */
+export function removeSecondaryFolder(
+  folders: readonly string[],
+  primaryPath: string,
+  target: string,
+): string[] {
+  if (folders.length <= 1 || target === primaryPath) return [...folders]
+  return folders.filter((folder) => folder !== target)
+}

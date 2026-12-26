@@ -11,6 +11,7 @@ import {
   buildSessionSearchText,
   buildTaskSearchHaystack,
   HostSearchController,
+  isProjectSearchable,
   isSessionSearchable,
   isTaskSearchable,
   matchesSearchWords,
@@ -21,7 +22,8 @@ import {
 import { isBotWorkProjectVisible } from '@shared/bots'
 import { foldBulk, queryWords } from '@shared/search-fold'
 import { LEGACY_OFFICIAL } from '@shared/workflow'
-import { artifactKind, recency } from '@renderer/features/artifacts/model'
+import { artifactModifiedAt } from '@shared/artifacts'
+import { artifactKind } from '@renderer/features/artifacts/model'
 import { settingRow } from '@renderer/features/marketplace/plugin-model'
 import { workflowDescription, workflowName } from '@renderer/features/marketplace/workflow-model'
 import { languageText, surfaceTitle } from '@renderer/features/plugin-views/plugin-text'
@@ -36,7 +38,6 @@ import { useWindowArtifacts } from '@renderer/features/artifacts/window-artifact
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
 import { artifactHost, errorMessage, hostAt, routineHost } from '@renderer/lib/host'
 import { hostSupportsArchivedLazy, useArchivedStatsStore } from '@renderer/stores/archived-sessions'
-import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore, useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
@@ -156,7 +157,7 @@ function useSessionRule(): (
   const shows = useShowsHost()
   return useCallback(
     (summary, includeArchived, knownArchived = false) => {
-      if (!shows(hostOfSession(summary))) return null
+      if (summary.side || !shows(hostOfSession(summary))) return null
       const archived =
         knownArchived ||
         sessionArchived(byId, summary.id) ||
@@ -190,7 +191,7 @@ export function useSearchEntries(options?: {
   const workflows = useWorkflowEntries()
   const artifacts = useArtifactEntries()
   const routines = useRoutineEntries()
-  const projects = useProjectEntries()
+  const projects = useProjectEntries(includeArchived)
   const actions = useActionEntries()
   const pluginActions = usePluginActionEntries()
   const sections = useSectionEntries()
@@ -795,7 +796,6 @@ function useArtifactEntries(): SearchEntry[] {
   const { t } = useTranslation('artifacts')
   // An away host's artifacts cannot be opened, so they are not offered.
   const { list, away } = useWindowArtifacts()
-  const openedAt = useArtifactsStore((s) => s.openedAt)
   const projectName = useProjectName()
   const hostName = useHostName()
   const namesHosts = useNamesHosts()
@@ -808,21 +808,21 @@ function useArtifactEntries(): SearchEntry[] {
         const kind = artifactKind(artifact)
         const project = projectName(artifact.scratch ? null : artifact.project)
         const label = t(`page.kinds.${kind}`)
-        const at = recency(artifact, openedAt)
+        const modifiedAt = artifactModifiedAt(artifact)
         const host = named ? hostName(artifactHost(artifact.id)) : null
         return {
           kind: 'artifact',
           key: `artifact:${artifact.id}`,
           title: artifact.title,
           meta: [project, host, label, `v${artifact.version}`].filter(Boolean).join(' · '),
-          trailing: shortAgo(at),
+          trailing: modifiedAt !== null ? shortAgo(modifiedAt) : null,
           haystack: haystackOf(artifact.title, project, label, host),
-          at,
+          at: modifiedAt ?? 0,
           artifactId: artifact.id,
           artifactKind: kind,
         }
       }),
-    [list, away, openedAt, projectName, named, hostName, t],
+    [list, away, projectName, named, hostName, t],
   )
 }
 
@@ -856,14 +856,16 @@ function useRoutineEntries(): SearchEntry[] {
   )
 }
 
-function useProjectEntries(): SearchEntry[] {
+function useProjectEntries(includeArchived: boolean): SearchEntry[] {
   const { t } = useTranslation('sidebar')
   const projects = useProjectsStore(useShallow((s) => s.projects))
   const byId = useSessionsStore((s) => s.byId)
-  const others = useOtherHosts()
-  const unknown = t('hosts.unknown')
+  const hostName = useHostName()
+  const namesHosts = useNamesHosts()
+  const only = useOnlyHost()
   const shows = useShowsHost()
   const ruleOf = useSessionRule()
+  const named = namesHosts && only === undefined
 
   return useMemo(() => {
     const counts = new Map<string, number>()
@@ -873,31 +875,67 @@ function useProjectEntries(): SearchEntry[] {
         counts.set(owner, (counts.get(owner) ?? 0) + 1)
       }
     }
+    const archivedTag = t('search.archivedTag')
+    const restoreLabel = t('search.restoreAndOpenProject')
     return projects
-      .filter(
-        (project) =>
-          !project.missing && !isProjectArchived(project) && shows(hostOfPath(project.path)),
-      )
+      .filter((project) => {
+        const archived = isProjectArchived(project)
+        return (
+          isProjectSearchable({ missing: project.missing, archived, includeArchived }) &&
+          shows(hostOfPath(project.path))
+        )
+      })
       .map((project): SearchEntry => {
         const hostId = hostOfPath(project.path)
         const folder = dirname(hostPath(project.path))
-        const host = hostId === null ? null : (others.find((h) => h.id === hostId)?.name ?? unknown)
+        const host = named ? hostName(hostId) : null
+        const archived = isProjectArchived(project)
         const count = counts.get(project.path) ?? 0
         const allPaths = projectFolders(project).map(hostPath).join(' ')
         return {
           kind: 'project',
           key: `project:${project.path}`,
           title: project.name,
-          meta: host ? `${host} · ${folder}` : folder,
-          trailing: count > 0 ? t('search.sessionCount', { count }) : null,
+          meta: archived
+            ? [restoreLabel, host, folder].filter(Boolean).join(' · ')
+            : [host, folder].filter(Boolean).join(' · '),
+          trailing: archived ? archivedTag : count > 0 ? t('search.sessionCount', { count }) : null,
           haystack: haystackOf(project.name, host, allPaths),
+          primary: haystackOf(project.name),
           at: project.lastOpenedAt,
           path: project.path,
+          ...(archived ? { archived: true } : {}),
           ...(project.icon ? { icon: project.icon } : {}),
           ...(isProjectRepository(project) ? { repo: true } : {}),
         }
       })
-  }, [projects, byId, others, unknown, t, shows, ruleOf])
+  }, [projects, byId, includeArchived, named, hostName, t, shows, ruleOf])
+}
+
+/** Counts archived projects matching `query` while the archived filter is off. */
+export function useArchivedProjectMatchCount(query: string, enabled: boolean): number {
+  const projects = useProjectsStore(useShallow((s) => s.projects))
+  const hostName = useHostName()
+  const namesHosts = useNamesHosts()
+  const only = useOnlyHost()
+  const shows = useShowsHost()
+  const named = namesHosts && only === undefined
+
+  return useMemo(() => {
+    if (!enabled) return 0
+    const words = queryWords(query)
+    if (words.length === 0) return 0
+    let matches = 0
+    for (const project of projects) {
+      if (project.missing || !isProjectArchived(project)) continue
+      const hostId = hostOfPath(project.path)
+      if (!shows(hostId)) continue
+      const host = named ? hostName(hostId) : null
+      const allPaths = projectFolders(project).map(hostPath).join(' ')
+      if (matchesSearchWords(haystackOf(project.name, host, allPaths), words)) matches += 1
+    }
+    return matches
+  }, [enabled, query, projects, shows, named, hostName])
 }
 
 /** The one host the window is narrowed to, null being this computer; undefined for every host. */

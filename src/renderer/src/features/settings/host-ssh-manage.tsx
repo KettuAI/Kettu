@@ -14,6 +14,10 @@ import {
 import { isPrereleaseVersion, type UpdateChannel } from '@shared/updates'
 import {
   hostDisplayName,
+  SSH_IDLE_TIMEOUT_PRESETS,
+  sshIdleTimeoutMinutes,
+  sshStartupMode,
+  type HostStartupMode,
   type HostStatus,
   type SshAddFailure,
   type SshAddress,
@@ -21,6 +25,7 @@ import {
   type SshConfigHosts,
   type SshManageFailure,
   type SshManageResult,
+  type SshRoute,
 } from '@shared/remote/hosts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
@@ -49,7 +54,7 @@ import { dismissSshUpdate, useHostsStore } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import { Log } from './agent-parts'
-import { DangerButton, FindField, SetButton } from './controls'
+import { DangerButton, FindField, Segmented, SetButton, SettingSelect } from './controls'
 import { MachineList, SshAddressFields } from './host-add-ssh'
 import { openFleetUpdatesSettings } from './host-sections'
 import { useHostWork } from './host-work'
@@ -73,7 +78,8 @@ import {
 type Failed = Extract<SshManageResult, { ok: false }>
 
 /** What the action was, for the sentence of a failure that names none of its own. */
-type Action = 'update' | 'address' | 'reconnect' | 'uninstall'
+type Action =
+  'update' | 'address' | 'reconnect' | 'disconnect' | 'startup' | 'idleTimeout' | 'uninstall'
 
 /** A list longer than this gets a filter. */
 const FILTER_FROM = 8
@@ -288,32 +294,163 @@ export function KettuUpdateFailure({ host }: { host: HostStatus & { ssh: SshAddr
   )
 }
 
-/** Reconnect now, while the host is offline or reconnecting: it tries at once. */
-export function ReconnectNow({ host }: { host: HostStatus & { ssh: SshAddress } }) {
+/** Connect/reconnect or disconnect controls on the Route row of a host added over SSH. */
+export function SshConnectionActions({ host }: { host: HostStatus & { ssh: SshRoute } }) {
   const { t } = useTranslation('settings')
   const updating = useHostsStore((s) => s.sshUpdates[host.id]?.state === 'updating')
-  const [trying, setTrying] = useState(false)
-  const [failed, setFailed] = useState<Failed | null>(null)
+  const [busy, setBusy] = useState<'connect' | 'disconnect' | null>(null)
+  const [failed, setFailed] = useState<{
+    action: 'reconnect' | 'disconnect'
+    result: Failed
+  } | null>(null)
   const { state } = host.connection
-  if (state !== 'offline' && state !== 'connecting') return null
-  const reconnect = async (): Promise<void> => {
-    setTrying(true)
+  if (state === 'stopped') return null
+  const isOnlineOrConnecting = state === 'online' || state === 'connecting'
+  const retrying = state === 'offline' && host.connection.retrying === true
+  const standbyOrDisconnected =
+    state === 'offline' && (host.connection.sshPaused === 'idle' || host.connection.disconnected)
+
+  const connect = async (): Promise<void> => {
+    setBusy('connect')
     setFailed(null)
     const result = await window.kettu.hosts.reconnect(host.id).catch(thrown)
-    setTrying(false)
-    if (!result.ok) setFailed(result)
+    setBusy(null)
+    if (!result.ok) setFailed({ action: 'reconnect', result })
   }
+
+  const disconnect = async (): Promise<void> => {
+    setBusy('disconnect')
+    setFailed(null)
+    try {
+      const failure = await window.kettu.hosts.disconnect(host.id)
+      if (failure) setFailed({ action: 'disconnect', result: { ok: false, reason: failure } })
+    } catch (error) {
+      setFailed({ action: 'disconnect', result: thrown(error) })
+    } finally {
+      setBusy(null)
+    }
+  }
+
   return (
     <>
       {failed && (
         <span role="alert" className="k-error" data-wrap="">
-          {failureText(t, 'reconnect', failed, host, host.ssh)}
+          {failureText(t, failed.action, failed.result, host, host.ssh)}
         </span>
       )}
-      <SetButton loading={trying} disabled={trying || updating} onClick={() => void reconnect()}>
-        {t('hosts.page.ssh.reconnect')}
-      </SetButton>
+      {isOnlineOrConnecting ? (
+        <SetButton
+          variant="ghost"
+          loading={busy === 'disconnect'}
+          disabled={busy !== null || updating}
+          onClick={() => void disconnect()}
+        >
+          {t('hosts.page.ssh.disconnect')}
+        </SetButton>
+      ) : (
+        <SetButton
+          loading={busy === 'connect' || retrying}
+          disabled={busy !== null || retrying || updating}
+          onClick={() => void connect()}
+        >
+          {t(standbyOrDisconnected ? 'hosts.page.ssh.connect' : 'hosts.page.ssh.reconnect')}
+        </SetButton>
+      )}
     </>
+  )
+}
+
+/** Connection mode row on an SSH host page (`on_launch`, `on_demand`, `manual`). */
+export function SshStartupRow({ host }: { host: HostStatus & { ssh: SshRoute } }) {
+  const { t } = useTranslation('settings')
+  const [saving, setSaving] = useState(false)
+  const [failed, setFailed] = useState<Failed | null>(null)
+  const startup = sshStartupMode(host.ssh)
+  const change = async (next: HostStartupMode): Promise<void> => {
+    if (next === startup || saving) return
+    setSaving(true)
+    setFailed(null)
+    const result = await window.kettu.hosts.setSshStartup(host.id, next).catch(thrown)
+    setSaving(false)
+    if (!result.ok) setFailed(result)
+  }
+  return (
+    <RowFrame
+      text={
+        <RowText
+          name={t('hosts.page.ssh.startup.name')}
+          description={t(`hosts.page.ssh.startup.hint.${startup}`)}
+        />
+      }
+    >
+      {failed && (
+        <span role="alert" className="k-error" data-wrap="">
+          {failureText(t, 'startup', failed, host, host.ssh)}
+        </span>
+      )}
+      <Segmented<HostStartupMode>
+        label={t('hosts.page.ssh.startup.name')}
+        value={startup}
+        onChange={(next) => void change(next)}
+        options={[
+          { value: 'on_launch', label: t('hosts.page.ssh.startup.on_launch') },
+          { value: 'on_demand', label: t('hosts.page.ssh.startup.on_demand') },
+          { value: 'manual', label: t('hosts.page.ssh.startup.manual') },
+        ]}
+      />
+    </RowFrame>
+  )
+}
+
+/** Idle auto-disconnect timeout row shown for `on_demand` and `manual` SSH hosts. */
+export function SshIdleTimeoutRow({ host }: { host: HostStatus & { ssh: SshRoute } }) {
+  const { t } = useTranslation('settings')
+  const [saving, setSaving] = useState(false)
+  const [failed, setFailed] = useState<Failed | null>(null)
+  if (sshStartupMode(host.ssh) === 'on_launch') return null
+  const minutes = sshIdleTimeoutMinutes(host.ssh)
+  const presets: number[] = [...SSH_IDLE_TIMEOUT_PRESETS]
+  if (!presets.includes(minutes)) presets.push(minutes)
+  presets.sort((a, b) => a - b)
+
+  const change = async (raw: string): Promise<void> => {
+    const next = Number(raw)
+    if (!Number.isInteger(next) || next === minutes || saving) return
+    setSaving(true)
+    setFailed(null)
+    const result = await window.kettu.hosts.setSshIdleTimeout(host.id, next).catch(thrown)
+    setSaving(false)
+    if (!result.ok) setFailed(result)
+  }
+
+  return (
+    <RowFrame
+      text={
+        <RowText
+          name={t('hosts.page.ssh.idleTimeout.name')}
+          description={t('hosts.page.ssh.idleTimeout.description')}
+        />
+      }
+    >
+      {failed && (
+        <span role="alert" className="k-error" data-wrap="">
+          {failureText(t, 'idleTimeout', failed, host, host.ssh)}
+        </span>
+      )}
+      <SettingSelect
+        label={t('hosts.page.ssh.idleTimeout.name')}
+        value={String(minutes)}
+        disabled={saving}
+        onChange={(next) => void change(next)}
+        options={presets.map((preset) => ({
+          value: String(preset),
+          label:
+            preset === 0
+              ? t('hosts.page.ssh.idleTimeout.off')
+              : t('hosts.page.ssh.idleTimeout.minutes', { count: preset }),
+        }))}
+      />
+    </RowFrame>
   )
 }
 

@@ -2,6 +2,7 @@
 @import 'katex/dist/katex.min.css';
 @import '../common/viewer.css';
 @import './reader.css';
+@import '../common/embedded-diagram.css';
 
 /* Driven as a sheet, the window scrolls it, so the page is as tall as the document and no taller.
    Use overflow: clip so drag-selection cannot scroll the embedded frame's own viewport out of view. */
@@ -153,6 +154,20 @@ html[data-embed] {
   white-space: nowrap;
   color: var(--artifact-writing-ink, var(--artifact-writing));
   user-select: none;
+}
+.kd-writer-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.kd-writer-mark > svg,
+.kd-writer-mark > img {
+  width: 14px;
+  height: 14px;
+  display: block;
 }
 .kd-writer-dots {
   width: 12px;

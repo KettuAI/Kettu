@@ -3,7 +3,6 @@
 import os from 'node:os'
 import path from 'node:path'
 import { cp, mkdir, rename, rm, stat } from 'node:fs/promises'
-import type { PinnedMigrator } from '@shared/migration-contract'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { HostToMain, NodeRuntime } from '@shared/host-control'
@@ -28,6 +27,7 @@ import type { UsageTimings } from '../usage/manager'
 import type { LogReader } from '../usage/model'
 import type { UsageWorkerFactory } from '../usage/store'
 import type { AgentHost } from '../host'
+import type { StartupHooks } from './startup'
 
 export interface HostOptions {
   userDataPath: string
@@ -105,8 +105,8 @@ export interface HostOptions {
   homeDir?: string
   /** Optional override for `KettuAI/migrate` download base URL (for tests / offline mirrors). */
   migratorReleaseBaseUrl?: string
-  /** The `kettu-migrate.mjs` to run instead of the pinned one (for tests). */
-  migratorPinned?: PinnedMigrator
+  /** The keys a `kettu-migrate.mjs` release may be signed with (for tests). */
+  migratorKeys?: readonly string[]
   /** Optional injectable fetch for `MigratorRunner` (for deterministic tests). */
   migratorFetch?: typeof globalThis.fetch
   /** Where harness packages are installed; `~/.kettu/harnesses` by default, which apps share. */
@@ -141,6 +141,8 @@ export interface HostOptions {
   liveActivityEnabled?: boolean
   /** Invoked as soon as the host instance is constructed, so IPC replies never deadlock startup. */
   onCreated?: (host: AgentHost) => void
+  /** Optional startup timings and cleanup overrides for deterministic tests. */
+  startup?: StartupHooks
 }
 
 /** What the desktop app gives the host for computer use. */

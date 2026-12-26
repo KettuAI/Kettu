@@ -242,4 +242,225 @@ describe('mergeMermaid', () => {
   it('makes a file the format takes', () => {
     expect(parseDiagram(diagramText(base))).toHaveProperty('diagram')
   })
+
+  it('keeps positions, colors, notes, lane widths and edge routes across 100 round-trips with zero drift', () => {
+    const rich: DiagramPage = {
+      id: 'p1',
+      name: 'Release pipeline',
+      direction: 'right',
+      nodes: [
+        {
+          id: 'lane_dev',
+          shape: 'lane',
+          text: 'Engineering',
+          color: 'blue',
+          x: 0,
+          y: 0,
+          w: 1180,
+          h: 168,
+        },
+        { id: 'lane_ops', shape: 'lane', text: 'Release', x: 0, y: 168, w: 1180, h: 168 },
+        {
+          id: 'start',
+          shape: 'start-end',
+          text: 'Open PR',
+          color: 'blue',
+          lane: 'lane_dev',
+          x: 76,
+          y: 62,
+          w: 124,
+          h: 44,
+        },
+        {
+          id: 'check',
+          shape: 'decision',
+          text: 'Checks\npass?',
+          color: 'amber',
+          lane: 'lane_dev',
+          x: 284,
+          y: 42,
+          w: 156,
+          h: 88,
+        },
+        {
+          id: 'db',
+          shape: 'data',
+          text: 'Build cache',
+          color: 'violet',
+          lane: 'lane_ops',
+          x: 520,
+          y: 218,
+          w: 140,
+          h: 72,
+        },
+        {
+          id: 'ship',
+          shape: 'start-end',
+          text: 'Ship beta',
+          color: 'green',
+          lane: 'lane_ops',
+          x: 760,
+          y: 230,
+          w: 124,
+          h: 44,
+        },
+        {
+          id: 'aside',
+          shape: 'note',
+          text: 'Wait 60 min before promotion',
+          color: 'amber',
+          x: 760,
+          y: 360,
+          w: 204,
+          h: 80,
+        },
+        {
+          id: 'caption',
+          shape: 'text',
+          text: 'Automated gate',
+          color: 'red',
+          x: 520,
+          y: 360,
+          w: 130,
+          h: 30,
+        },
+      ],
+      edges: [
+        { from: 'start', to: 'check', fromSide: 'right', toSide: 'left' },
+        {
+          from: 'check',
+          to: 'db',
+          text: 'yes',
+          route: 'curve',
+          color: 'green',
+          fromSide: 'bottom',
+          toSide: 'left',
+        },
+        {
+          from: 'check',
+          to: 'start',
+          text: 'retry',
+          dashed: true,
+          arrow: 'both',
+          route: 'elbow',
+          fromSide: 'top',
+          toSide: 'top',
+        },
+        { from: 'db', to: 'ship', route: 'line', arrow: 'none' },
+        { from: 'aside', to: 'ship', dashed: true, arrow: 'none' },
+      ],
+    }
+
+    let current: DiagramPage = rich
+    const firstSnapshot = diagramText({ pages: [current] })
+    for (let i = 0; i < 100; i++) {
+      const mmd = writeMermaid(current)
+      const parsed = read(mmd)
+      const merged = mergeMermaid(current, parsed.page)
+      current = placeDiagram({ pages: [merged] }, { pages: [current] }).pages[0]!
+    }
+    expect(diagramText({ pages: [current] })).toBe(firstSnapshot)
+  })
+
+  it('matches the same node after renaming its label, renaming its Mermaid id, or reordering lines', () => {
+    const startPage: DiagramPage = {
+      id: 'p1',
+      name: 'Flow',
+      direction: 'right',
+      nodes: [
+        { id: 'lane1', shape: 'lane', text: 'Team', x: 0, y: 0, w: 960, h: 160 },
+        {
+          id: 'n1',
+          shape: 'step',
+          text: 'Draft plan',
+          color: 'blue',
+          lane: 'lane1',
+          x: 80,
+          y: 54,
+          w: 148,
+          h: 52,
+        },
+        {
+          id: 'n2',
+          shape: 'decision',
+          text: 'Ready?',
+          color: 'amber',
+          lane: 'lane1',
+          x: 310,
+          y: 38,
+          w: 148,
+          h: 84,
+        },
+        {
+          id: 'n3',
+          shape: 'step',
+          text: 'Publish',
+          color: 'green',
+          lane: 'lane1',
+          x: 540,
+          y: 54,
+          w: 148,
+          h: 52,
+        },
+        {
+          id: 'note1',
+          shape: 'note',
+          text: 'Keep short',
+          color: 'amber',
+          x: 310,
+          y: 200,
+          w: 168,
+          h: 76,
+        },
+      ],
+      edges: [
+        { from: 'n1', to: 'n2', route: 'curve', fromSide: 'right', toSide: 'left' },
+        { from: 'n2', to: 'n3', text: 'yes', route: 'line' },
+      ],
+    }
+
+    // Reorder lines, rename n1's label, rename n2's Mermaid id (n2 -> gate), and omit note1.
+    const edited = `flowchart LR
+  subgraph lane1["Team"]
+    n3["Publish"]
+    gate{"Ready?"}
+    n1["Write final plan"]
+  end
+  gate -->|"yes"| n3
+  n1 --> gate
+`
+    const parsed = read(edited).page
+    const merged = placeDiagram(
+      { pages: [mergeMermaid(startPage, parsed)] },
+      { pages: [startPage] },
+    ).pages[0]!
+
+    expect(merged.nodes.find((n) => n.id === 'lane1')).toMatchObject({ w: 960, h: 160 })
+    expect(merged.nodes.find((n) => n.id === 'n1')).toMatchObject({
+      text: 'Write final plan',
+      color: 'blue',
+      x: 80,
+      y: 54,
+    })
+    expect(merged.nodes.find((n) => n.id === 'gate')).toMatchObject({
+      text: 'Ready?',
+      color: 'amber',
+      x: 310,
+      y: 38,
+    })
+    expect(merged.nodes.find((n) => n.id === 'note1')).toMatchObject({
+      text: 'Keep short',
+      x: 310,
+      y: 200,
+    })
+    expect(merged.edges.find((e) => e.from === 'n1' && e.to === 'gate')).toMatchObject({
+      route: 'curve',
+      fromSide: 'right',
+      toSide: 'left',
+    })
+    expect(merged.edges.find((e) => e.from === 'gate' && e.to === 'n3')).toMatchObject({
+      route: 'line',
+      text: 'yes',
+    })
+  })
 })

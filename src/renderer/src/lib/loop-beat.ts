@@ -10,6 +10,7 @@ import { isPageHidden, subscribePageVisibility } from './page-visibility'
 const RESTING_MS = 240
 
 const loops = new Set<CSSAnimation>()
+let lookDue = false
 let timer: number | null = null
 let period = 0
 let lastTick = 0
@@ -21,10 +22,22 @@ function isEndless(animation: Animation): animation is CSSAnimation {
   )
 }
 
-function hold(animation: Animation): void {
-  if (loops.has(animation as CSSAnimation) || !isEndless(animation)) return
-  animation.playbackRate = 0
-  loops.add(animation)
+/**
+ * Holds every loop of the page not held yet. `getAnimations()` goes through all animations of the
+ * document, also when asked for those of one element. Asked for each that started, it froze the
+ * window for seconds on a long paragraph, so this looks once for all of a frame.
+ */
+function holdNew(): void {
+  const found: CSSAnimation[] = []
+  // All are read before any is written, so the styles are worked out once.
+  for (const animation of document.getAnimations()) {
+    if (!loops.has(animation as CSSAnimation) && isEndless(animation)) found.push(animation)
+  }
+  for (const loop of found) {
+    loop.playbackRate = 0
+    loops.add(loop)
+  }
+  if (found.length > 0) sync()
 }
 
 function setPeriod(next: number): void {
@@ -56,28 +69,29 @@ function sync(moving = true): void {
 }
 
 function onStart(event: AnimationEvent): void {
-  if (!(event.target instanceof Element)) return
-  const before = loops.size
-  for (const animation of event.target.getAnimations({
-    subtree: event.pseudoElement !== '',
-  })) {
-    hold(animation)
-  }
-  if (loops.size > before) sync()
+  if (lookDue || !(event.target instanceof Element)) return
+  // Most run once, such as each new word of a reply, which their style tells at little cost.
+  const style = getComputedStyle(event.target, event.pseudoElement || null)
+  if (!style.animationIterationCount.includes('infinite')) return
+  lookDue = true
+  // These events come before the callbacks of the same frame.
+  requestAnimationFrame(() => {
+    lookDue = false
+    if (isBeatHeld()) holdNew()
+  })
 }
 
 function follow(held: boolean): void {
   if (held) {
     document.addEventListener('animationstart', onStart, true)
-    document.getAnimations().forEach(hold)
+    holdNew()
   } else {
     document.removeEventListener('animationstart', onStart, true)
-    for (const loop of loops) {
-      if (loop.playState !== 'idle') loop.playbackRate = 1
-    }
+    const left = [...loops].filter((loop) => loop.playState !== 'idle')
+    for (const loop of left) loop.playbackRate = 1
     loops.clear()
+    sync()
   }
-  sync()
 }
 
 /** Keeps the page's endless CSS animations to the beat for as long as something runs. */

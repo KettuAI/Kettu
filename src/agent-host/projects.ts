@@ -65,6 +65,7 @@ import {
   type WatchFolder,
 } from './project-repositories'
 import { detectProjectIcons, prepareProjectIconImage, ProjectIconCache } from './project-icons'
+import { MISSING_FOLDER_STAT_TIMEOUT_MS, MissingFolderRefresher } from './projects-missing'
 import { moveClientPath } from '@shared/client-moves'
 import { KeyedTurns, mergeDuplicateProjects } from './project-duplicates'
 import { folderGone } from './project-move/gone'
@@ -82,6 +83,8 @@ export interface ProjectsDeps {
   now?: () => number
   realpath?: (value: string) => Promise<string>
   isDirectory?: (value: string) => Promise<boolean>
+  /** Per-folder stat timeout (ms) for missing-folder probes; defaults to 2000 ms. */
+  missingCheckTimeoutMs?: number
   /** Whether a folder that is not there is gone, not only out of reach. */
   folderGone?: (value: string) => Promise<boolean>
   /** Runs git, to leave out the found repositories a project's own repository ignores. */
@@ -123,6 +126,8 @@ async function isDirectory(value: string): Promise<boolean> {
   }
 }
 
+type OpenOptions = { name?: string; own?: boolean; asNew?: boolean; within?: string }
+
 export class Projects {
   private records: ProjectRecord[] = []
   private groups: ProjectGroup[] = []
@@ -145,6 +150,7 @@ export class Projects {
   private readonly now: () => number
   private readonly realpath: (value: string) => Promise<string>
   private readonly isDirectory: (value: string) => Promise<boolean>
+  private readonly missingRefresher: MissingFolderRefresher<ProjectRecord>
   private readonly repositories: ProjectRepositoryIndex
   private readonly iconCache: ProjectIconCache | null
   private readonly iconDataUrls = new Map<string, string>()
@@ -189,6 +195,27 @@ export class Projects {
     this.now = deps.now ?? Date.now
     this.realpath = deps.realpath ?? ((value) => fsRealpath(value))
     this.isDirectory = deps.isDirectory ?? isDirectory
+    this.missingRefresher = new MissingFolderRefresher<ProjectRecord>({
+      entries: () =>
+        this.records.flatMap((record) =>
+          this.foldersOf(record).map((folder) => ({ record, folder, key: this.key(folder) })),
+        ),
+      isMissing: (key) => this.missing.get(key) ?? false,
+      setMissing: (key, missing) => this.missing.set(key, missing),
+      isDirectory: this.isDirectory,
+      timeoutMs: deps.missingCheckTimeoutMs ?? MISSING_FOLDER_STAT_TIMEOUT_MS,
+      onChanged: () => this.notify(),
+      onRecovered: (records) => {
+        for (const record of records) {
+          void this.repositories
+            .rescan(record.path, this.scanRequest(record))
+            .then((updated) => {
+              if (updated) this.notify()
+            })
+            .catch(() => {})
+        }
+      },
+    })
     this.repositories = new ProjectRepositoryIndex({
       platform: deps.platform,
       exec: deps.exec,
@@ -411,7 +438,8 @@ export class Projects {
   } {
     const scan = this.repositories.peek(record.path, this.scanRequest(record))
     if (!scan) return {}
-    const suggested = scan.suggestedFolders.filter((item) => this.find(item.path) === undefined)
+    const own = new Set(this.foldersOf(record).map((folder) => this.key(folder)))
+    const suggested = scan.suggestedFolders.filter((item) => !own.has(this.key(item.path)))
     return {
       repositories: this.repositoryList(record, scan),
       ...(suggested.length > 0 ? { suggestedFolders: suggested } : {}),
@@ -508,6 +536,13 @@ export class Projects {
     return this.records.map(({ path, name }) => ({ path, name }))
   }
 
+  /** Unarchived projects' primary folders and names, for Live Activity snapshots. */
+  activeNamed(): { path: string; name: string }[] {
+    return this.records
+      .filter((record) => record.archivedAt === undefined)
+      .map(({ path, name }) => ({ path, name }))
+  }
+
   /** The list with each project's repositories, scanning the projects not scanned yet. */
   async listScanned(): Promise<Project[]> {
     await this.scan(this.records)
@@ -522,6 +557,7 @@ export class Projects {
 
   /** Looks for a project's repositories again now; listeners hear of it when it changed. */
   async rescan(record: ProjectRecord): Promise<Project> {
+    await this.refreshMissing(true, this.missingTargetKeys(record.path))
     if (await this.repositories.rescan(record.path, this.scanRequest(record))) this.notify()
     return this.toProject(record)
   }
@@ -1050,6 +1086,15 @@ export class Projects {
     return owners.sort((a, b) => b.lastOpenedAt - a.lastOpenedAt)
   }
 
+  /** The project whose own folder is `own`, when it has the canonical folder too. */
+  private projectWithin(own: string | undefined, canonical: string): ProjectRecord | undefined {
+    const record = own === undefined ? undefined : this.findPrimary(own)
+    const key = this.key(canonical)
+    return record && this.foldersOf(record).some((folder) => this.key(folder) === key)
+      ? record
+      : undefined
+  }
+
   /** The project a canonical folder opens; of several that share it, one that has its own folder. */
   private async projectToOpen(canonical: string): Promise<ProjectRecord | undefined> {
     const owners = this.extraOwners(canonical)
@@ -1062,11 +1107,13 @@ export class Projects {
   }
 
   /**
-   * Adds a folder, or marks an existing project (primary or additional folder) as opened now. With
-   * `asNew`, a folder that only projects without their own folder have becomes a project too; they
-   * stay as they are.
+   * Adds a folder, or marks the project that has it (as its own or an extra folder) as opened now.
+   * With `own`, as when someone opens the folder as a project, one that is only an extra folder of
+   * others becomes a project too, and they keep it. Those that all lost their own folder still
+   * open instead, unless `asNew`, since the folder may be where theirs went. `within` names the
+   * project to open when several have the folder, by its own.
    */
-  async add(value: string, options?: { name?: string; asNew?: boolean }): Promise<Project> {
+  async add(value: string, options?: OpenOptions): Promise<Project> {
     let trimmedName: string | undefined
     if (options?.name !== undefined) {
       trimmedName = options.name.trim()
@@ -1077,7 +1124,7 @@ export class Projects {
     const canonical = await this.resolveDirectory(value)
     // One at a time for a folder, so the next finds the project this one makes.
     const record = await this.adding.run(this.key(canonical), () =>
-      this.openOrCreate(canonical, trimmedName, options?.asNew === true),
+      this.openOrCreate(canonical, trimmedName, options),
     )
     this.missing.set(this.key(canonical), false)
     await this.scan([record])
@@ -1088,10 +1135,12 @@ export class Projects {
   private async openOrCreate(
     canonical: string,
     trimmedName: string | undefined,
-    wantsNew: boolean,
+    { own, asNew, within }: OpenOptions = {},
   ): Promise<ProjectRecord> {
-    const asNew = wantsNew && (await this.lostOwners(canonical)).length > 0
-    const existing = asNew ? undefined : await this.projectToOpen(canonical)
+    const alone = own && (asNew || (await this.lostOwners(canonical)).length === 0)
+    const existing = alone
+      ? this.findPrimary(canonical)
+      : (this.projectWithin(within, canonical) ?? (await this.projectToOpen(canonical)))
     if (existing) {
       const wasArchived = existing.archivedAt !== undefined
       existing.lastOpenedAt = this.now()
@@ -1172,8 +1221,6 @@ export class Projects {
       (folder) => samePath(target, folder, platform) || isInside(target, folder, platform),
     )
     if (within !== undefined) return { state: 'added', within }
-    const owner = this.find(target)
-    if (owner) return { state: 'other-project', name: owner.name }
     try {
       this.deps.checkFolder?.(target)
     } catch {
@@ -1185,8 +1232,8 @@ export class Projects {
   /**
    * Updates a project's display name and/or associated source folders.
    * Clearing `name` (empty or null) restores the primary folder basename.
-   * `folders` must retain the primary folder, reject duplicates, invalid paths, and folders
-   * already belonging to another project.
+   * `folders` must retain the primary folder and reject duplicates and invalid paths. Other
+   * projects may have the same extra folder, or have it as their own.
    */
   async update(record: ProjectRecord, changes: ProjectUpdate): Promise<Project> {
     const api = this.deps.platform === 'win32' ? path.win32 : path.posix
@@ -1229,11 +1276,6 @@ export class Projects {
         const key = this.key(canonical)
         if (seen.has(key)) {
           throw invalidParams(t('project.duplicateFolder', { path: raw }))
-        }
-        const owner = this.find(canonical)
-        // One it has already stays, also after the folder was opened as a project of its own.
-        if (owner && owner !== record && existing === undefined) {
-          throw invalidParams(t('project.folderInOtherProject', { path: raw, name: owner.name }))
         }
         if (existing === undefined) {
           this.deps.checkFolder?.(canonical)
@@ -1624,13 +1666,14 @@ export class Projects {
   }
 
   /** Pins or unpins a project group globally in the top Pinned section. */
-  pinGroup(id: string, pinned: boolean): ProjectGroup {
+  pinGroup(id: string, pinned: boolean, pinnedAt?: number): ProjectGroup {
     const target = this.groups.find((group) => group.id === id)
     if (!target) throw notFound(t('project.noGroup'))
     const key = projectGroupCollapseKey(null, id)
     if (pinned) {
-      if (target.pinnedAt === undefined) {
-        target.pinnedAt = this.now()
+      const next = pinnedAt ?? this.now()
+      if (target.pinnedAt === undefined || (pinnedAt !== undefined && target.pinnedAt !== next)) {
+        target.pinnedAt = next
         this.appendPinnedProjectOrderEntry(key)
         this.changed()
       }
@@ -1800,22 +1843,36 @@ export class Projects {
     this.changed()
   }
 
+  /** Whether any project (or the named project) currently has a missing folder. */
+  hasMissing(projectPath?: string): boolean {
+    return this.missingRefresher.hasMissing(this.missingTargetKeys(projectPath))
+  }
+
   /** Marks projects whose folders are gone; they stay listed, so an unmounted drive loses nothing. */
-  async refreshMissing(notify = true): Promise<void> {
-    let changed = false
-    await Promise.all(
-      this.records.flatMap((record) =>
-        this.foldersOf(record).map(async (folder) => {
-          const missing = !(await this.isDirectory(folder))
-          const key = this.key(folder)
-          if (this.missing.get(key) !== missing) {
-            this.missing.set(key, missing)
-            changed = true
-          }
-        }),
-      ),
+  refreshMissing(notify = true, targetKeys: Set<string> | null = null): Promise<void> {
+    return this.missingRefresher.run({ onlyMissing: false, targetKeys, notify })
+  }
+
+  /**
+   * Re-probes only currently missing folders (all, or those of `projectPath`), returning the
+   * latest project list without issuing any filesystem stat when nothing is missing.
+   */
+  async recheckMissing(projectPath?: string): Promise<Project[]> {
+    await this.missingRefresher.run({
+      onlyMissing: true,
+      targetKeys: this.missingTargetKeys(projectPath),
+      notify: true,
+    })
+    return this.listScanned()
+  }
+
+  private missingTargetKeys(projectPath?: string): Set<string> | null {
+    if (!projectPath) return null
+    const targetKey = this.key(projectPath)
+    const record = this.records.find((r) =>
+      this.foldersOf(r).some((folder) => this.key(folder) === targetKey),
     )
-    if (changed && notify) this.notify()
+    return record ? new Set(this.foldersOf(record).map((f) => this.key(f))) : new Set<string>()
   }
 
   onChange(

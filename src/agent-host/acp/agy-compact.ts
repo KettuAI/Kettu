@@ -4,6 +4,7 @@
 // Kettu also applies a pure host-side idle-boundary fallback once estimated context usage crosses
 // a conservative threshold.
 
+import { AGY_AUTO_COMPACT_DEFAULT_PERCENT } from '@shared/auto-compact'
 import type { PromptBlock } from '../connection'
 import {
   isContextAtLeast,
@@ -16,7 +17,7 @@ import { compareVersions } from '../versions'
 export const AGY_COMPACT_VERSION = '1.5.9'
 
 /** Context-window usage share (%) at which Kettu proactively triggers `/compact` on idle agy turns. */
-export const AGY_AUTO_COMPACT_THRESHOLD_PERCENT = 85
+export const AGY_AUTO_COMPACT_THRESHOLD_PERCENT = AGY_AUTO_COMPACT_DEFAULT_PERCENT
 
 /** Minimum clean non-compact turns before retrying after a failed or non-reducing compaction. */
 export const AGY_AUTO_COMPACT_RETRY_MIN_TURNS = 3
@@ -27,11 +28,20 @@ export const AGY_AUTO_COMPACT_RETRY_MIN_GROWTH_PERCENT = 5
 export interface AgyAutoCompactAttempt {
   /** `cleanTurnCount` when this attempt was triggered. */
   turnCount: number
-  /** Observed context `used` tokens when this attempt was triggered. */
-  baselineUsed: number
-  /** Observed context `size` tokens when this attempt was triggered. */
+  /** Observed context `used` tokens for anti-loop comparison, or null while post-compact usage is pending. */
+  baselineUsed: number | null
+  /** Observed context `size` tokens when this attempt was recorded. */
   baselineSize: number
   outcome: IdleCompactOutcome
+}
+
+export interface RecordAgyAutoCompactAttemptInput {
+  turnCount: number
+  outcome: IdleCompactOutcome
+  preUsage: Pick<ContextUsageSample, 'used' | 'size'> | null
+  postUsage: Pick<ContextUsageSample, 'used' | 'size'> | null
+  fallbackSize?: number | null
+  thresholdPercent?: number | null
 }
 
 export interface AgyAutoCompactState {
@@ -44,7 +54,8 @@ export interface AgyAutoCompactState {
 }
 
 export interface AgyAutoCompactOptions {
-  thresholdPercent?: number
+  /** Threshold share (%), or `null` when Kettu's idle `/compact` trigger is turned off. */
+  thresholdPercent?: number | null
   retryMinTurns?: number
   retryMinGrowthPercent?: number
 }
@@ -66,8 +77,9 @@ export function createAgyAutoCompactState(): AgyAutoCompactState {
 /** Whether observed Antigravity context usage meets or exceeds the proactive auto-compact threshold. */
 export function isAgyContextAboveAutoCompactThreshold(
   usage: ContextUsageSample | null | undefined,
-  thresholdPercent = AGY_AUTO_COMPACT_THRESHOLD_PERCENT,
+  thresholdPercent: number | null = AGY_AUTO_COMPACT_THRESHOLD_PERCENT,
 ): boolean {
+  if (thresholdPercent === null) return false
   return isContextAtLeast(usage, thresholdPercent)
 }
 
@@ -83,17 +95,106 @@ export function effectiveAgyContextUsage(
 }
 
 /**
+ * Records the result of a proactive or manual Antigravity `/compact` attempt.
+ * Successful compactions use the actual post-compact usage (clearing cooldown once below
+ * threshold, or deferring the baseline while usage is pending); failures retain a baseline so
+ * non-reducing retries cool down without looping.
+ */
+export function recordAgyAutoCompactAttempt(
+  state: AgyAutoCompactState,
+  input: RecordAgyAutoCompactAttemptInput,
+): void {
+  const thresholdPercent =
+    input.thresholdPercent === undefined
+      ? AGY_AUTO_COMPACT_THRESHOLD_PERCENT
+      : input.thresholdPercent
+  const postUsage = isKnownContextUsage(input.postUsage) ? input.postUsage : null
+  const preUsage = isKnownContextUsage(input.preUsage) ? input.preUsage : null
+
+  if (input.outcome === 'aborted') {
+    if (!preUsage) return
+    state.lastAttempt = {
+      turnCount: input.turnCount,
+      baselineUsed: preUsage.used,
+      baselineSize: preUsage.size,
+      outcome: 'aborted',
+    }
+    return
+  }
+
+  if (input.outcome === 'failed') {
+    const baseline = postUsage ?? preUsage
+    if (!baseline) return
+    if (postUsage && !isAgyContextAboveAutoCompactThreshold(postUsage, thresholdPercent)) {
+      state.lastAttempt = null
+      return
+    }
+    state.lastAttempt = {
+      turnCount: input.turnCount,
+      baselineUsed: baseline.used,
+      baselineSize: baseline.size,
+      outcome: 'failed',
+    }
+    return
+  }
+
+  if (postUsage) {
+    if (!isAgyContextAboveAutoCompactThreshold(postUsage, thresholdPercent)) {
+      state.lastAttempt = null
+      return
+    }
+    state.lastAttempt = {
+      turnCount: input.turnCount,
+      baselineUsed: postUsage.used,
+      baselineSize: postUsage.size,
+      outcome: 'succeeded',
+    }
+    return
+  }
+
+  const size =
+    preUsage?.size ??
+    (typeof input.fallbackSize === 'number' &&
+    Number.isFinite(input.fallbackSize) &&
+    input.fallbackSize > 0
+      ? input.fallbackSize
+      : null)
+  if (size === null) {
+    state.lastAttempt = null
+    return
+  }
+  state.lastAttempt = {
+    turnCount: input.turnCount,
+    baselineUsed: null,
+    baselineSize: size,
+    outcome: 'succeeded',
+  }
+}
+
+/**
  * Clears prior anti-loop cooldown once a real non-pending measurement confirms usage dropped
- * below the threshold (e.g. after compaction succeeded or context shrank).
+ * below the threshold (e.g. after compaction succeeded or context shrank), or records the first
+ * real post-compact baseline when a prior successful compaction left usage pending.
  */
 export function observeAgyAutoCompactUsage(
   state: AgyAutoCompactState,
   usage: ContextUsageSample | null | undefined,
-  thresholdPercent = AGY_AUTO_COMPACT_THRESHOLD_PERCENT,
+  thresholdPercent: number | null = AGY_AUTO_COMPACT_THRESHOLD_PERCENT,
 ): void {
   if (!isKnownContextUsage(usage)) return
-  if (!isAgyContextAboveAutoCompactThreshold(usage, thresholdPercent)) {
+  if (
+    thresholdPercent === null ||
+    !isAgyContextAboveAutoCompactThreshold(usage, thresholdPercent)
+  ) {
     state.lastAttempt = null
+    return
+  }
+  const last = state.lastAttempt
+  if (last && last.baselineUsed === null) {
+    state.lastAttempt =
+      last.baselineSize !== usage.size
+        ? null
+        : { ...last, baselineUsed: usage.used, baselineSize: usage.size }
   }
 }
 
@@ -106,7 +207,11 @@ export function shouldTriggerAgyAutoCompact(
   usage: ContextUsageSample | null | undefined,
   options: AgyAutoCompactOptions = {},
 ): boolean {
-  const thresholdPercent = options.thresholdPercent ?? AGY_AUTO_COMPACT_THRESHOLD_PERCENT
+  const thresholdPercent =
+    options.thresholdPercent === undefined
+      ? AGY_AUTO_COMPACT_THRESHOLD_PERCENT
+      : options.thresholdPercent
+  if (thresholdPercent === null) return false
   const retryMinTurns = options.retryMinTurns ?? AGY_AUTO_COMPACT_RETRY_MIN_TURNS
   const retryMinGrowthPercent =
     options.retryMinGrowthPercent ?? AGY_AUTO_COMPACT_RETRY_MIN_GROWTH_PERCENT
@@ -131,6 +236,7 @@ export function shouldTriggerAgyAutoCompact(
   // Previous attempt failed or did not reduce usage below threshold: require both new clean turns
   // and meaningful token growth beyond the prior baseline to prevent retry loops.
   if (turnsSinceAttempt < retryMinTurns) return false
+  if (last.baselineUsed === null) return true
   if (last.baselineUsed >= usage.size) return false
   const minGrowthTokens = Math.max(
     1,

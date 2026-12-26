@@ -383,7 +383,12 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         break
       case 'host:external-mcp-status-request':
         withHost(
-          (h) => void h.externalMcpStatusForHost(message.requestId, message.rotateToken === true),
+          (h) =>
+            void h.externalMcpStatusForHost(
+              message.requestId,
+              message.rotateToken === true,
+              message.retry === true,
+            ),
         )
         break
       case 'host:update-resume-request':
@@ -478,8 +483,12 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
             message.format,
             Number.isSafeInteger(message.sheet) ? message.sheet : undefined,
             message.results,
+            message.diagrams,
           ),
         )
+        break
+      case 'host:artifact-embedded-diagrams-request':
+        withHost((h) => h.artifactEmbeddedDiagrams(message.requestId, message.id, message.version))
         break
       case 'browser-result':
         if (Number.isSafeInteger(message.callId)) {

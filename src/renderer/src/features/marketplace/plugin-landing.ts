@@ -36,12 +36,6 @@ function matchesHost(landing: StoredLanding | undefined, hostId: string | null):
   return landing !== undefined && (landing.hostId === undefined || landing.hostId === hostId)
 }
 
-/** The pending landing for `id` on `hostId`, if one matches; undefined otherwise. */
-export function pluginLandingFor(id: string, hostId: string | null): PluginLanding | undefined {
-  const entry = useLandings.getState().byId[id]
-  return matchesHost(entry, hostId) ? entry : undefined
-}
-
 /** What waits for the plugin's page on `hostId` to take it; undefined once taken. */
 export function usePluginLanding(
   id: string | null,

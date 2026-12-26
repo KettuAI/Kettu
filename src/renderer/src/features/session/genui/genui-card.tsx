@@ -27,11 +27,17 @@ import { copyText } from '@renderer/lib/copy-text'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useFindRevealNonce } from '@renderer/stores/find'
-import { hasSessionSidePanel, openArtifact, openArtifactTab } from '@renderer/stores/view'
+import { resolveSessionSidePanel } from '@renderer/features/shell/session-side-panel'
+import { openArtifact, openArtifactTab } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from '../entries/helpers'
 import { GenUiHtmlFrame } from './genui-html-frame'
-import { GenUiButtonView, GenUiNodeList, type GenUiRenderContext } from './genui-nodes'
+import {
+  GenUiButtonView,
+  GenUiNodeList,
+  type GenUiDraftControls,
+  type GenUiRenderContext,
+} from './genui-nodes'
 
 const SAVE_DEBOUNCE_MS = GENUI_STATE_SAVE_DEBOUNCE_MS
 const genUiStateCoordinator = createGenUiStateCoordinator()
@@ -80,12 +86,14 @@ export const GenUiEntry = memo(function GenUiEntry({
       onDismiss: () => host('genui.dismiss', { sessionId, entryId }),
       onPromote: async (state) => {
         const result = await host('genui.promote', { sessionId, entryId, state })
-        if (hasSessionSidePanel(sessionId)) openArtifactTab(sessionId, result.artifactId)
+        const panel = resolveSessionSidePanel(sessionId)
+        if (panel) openArtifactTab(panel, result.artifactId)
         else openArtifact(result.artifactId)
         return result
       },
       onOpenArtifact: (artifactId) => {
-        if (hasSessionSidePanel(sessionId)) openArtifactTab(sessionId, artifactId)
+        const panel = resolveSessionSidePanel(sessionId)
+        if (panel) openArtifactTab(panel, artifactId)
         else openArtifact(artifactId)
       },
     }),
@@ -157,6 +165,19 @@ export const GenUiCardView = memo(function GenUiCardView({
   const [error, setError] = useState<string | null>(null)
   const [expanded, setExpanded] = useState(forceOpenNonce > 0)
   const [seenForce, setSeenForce] = useState(forceOpenNonce)
+  const draftControlsRef = useRef(new Set<GenUiDraftControls>())
+  const registerDraft = useCallback((controls: GenUiDraftControls) => {
+    draftControlsRef.current.add(controls)
+    return () => {
+      draftControlsRef.current.delete(controls)
+    }
+  }, [])
+  const flushDrafts = useCallback(() => {
+    for (const controls of draftControlsRef.current) controls.commit()
+  }, [])
+  const resetDrafts = useCallback(() => {
+    for (const controls of draftControlsRef.current) controls.reset()
+  }, [])
   if (forceOpenNonce !== seenForce) {
     setSeenForce(forceOpenNonce)
     if (forceOpenNonce > 0) setExpanded(true)
@@ -211,11 +232,12 @@ export const GenUiCardView = memo(function GenUiCardView({
   )
 
   const handleReset = useCallback(() => {
+    resetDrafts()
     const base = entry.initialState ?? entry.state
     const next = saver.replaceState(base)
     if (next !== null) setDraftState(next)
     setError(null)
-  }, [entry.initialState, entry.state, saver])
+  }, [entry.initialState, entry.state, resetDrafts, saver])
 
   const handleDismiss = useCallback(async () => {
     if (busy || !callbacks?.onDismiss) return
@@ -268,6 +290,7 @@ export const GenUiCardView = memo(function GenUiCardView({
     if (promoting || !callbacks?.onPromote) return
     setPromoting(true)
     setError(null)
+    flushDrafts()
     try {
       await saver.commitState(async (latestState) => {
         await callbacks.onPromote!(latestState)
@@ -277,7 +300,7 @@ export const GenUiCardView = memo(function GenUiCardView({
     } finally {
       setPromoting(false)
     }
-  }, [callbacks, entry.artifactId, promoting, saver])
+  }, [callbacks, entry.artifactId, flushDrafts, promoting, saver])
 
   const handleButton = useCallback(
     async (button: GenUiButtonNode) => {
@@ -286,28 +309,30 @@ export const GenUiCardView = memo(function GenUiCardView({
         handleReset()
         return
       }
+      flushDrafts()
+      const latestState = saver.currentDraft()
       if (behavior === 'copy') {
         const text =
           button.copyExpr !== undefined
-            ? String(evalGenUiExpr(button.copyExpr, draftState) ?? '')
+            ? String(evalGenUiExpr(button.copyExpr, latestState) ?? '')
             : button.copyText !== undefined
-              ? interpolateGenUiText(button.copyText, draftState)
-              : JSON.stringify(draftState, null, 2)
+              ? interpolateGenUiText(button.copyText, latestState)
+              : JSON.stringify(latestState, null, 2)
         toast(t((await copyText(text)) ? 'genui.copied' : 'genui.copyFailed'))
         return
       }
       const summarySource = button.summaryTemplate ?? entry.spec?.footer?.summaryTemplate
       const summary = summarySource
-        ? interpolateGenUiText(summarySource, draftState).trim()
+        ? interpolateGenUiText(summarySource, latestState).trim()
         : undefined
       await handleSubmitPayload({
         action: button.actionId,
-        label: interpolateGenUiText(button.label, draftState),
+        label: interpolateGenUiText(button.label, latestState),
         ...(summary ? { summary } : {}),
-        state: draftState,
+        state: latestState,
       })
     },
-    [draftState, entry.spec?.footer?.summaryTemplate, handleReset, handleSubmitPayload, t],
+    [entry.spec?.footer?.summaryTemplate, flushDrafts, handleReset, handleSubmitPayload, saver, t],
   )
 
   const readOnly = entry.status === 'submitted' || entry.status === 'dismissed'
@@ -323,8 +348,9 @@ export const GenUiCardView = memo(function GenUiCardView({
       onButton: (button) => {
         void handleButton(button)
       },
+      registerDraft,
     }),
-    [busy, draftState, handleButton, handleFieldChange, readOnly],
+    [busy, draftState, handleButton, handleFieldChange, readOnly, registerDraft],
   )
 
   const showPromote =

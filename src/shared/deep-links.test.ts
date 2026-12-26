@@ -99,12 +99,92 @@ describe('parseNavigationDeepLink', () => {
     }
   })
 
+  it('parses valid artifact and request navigation links', () => {
+    const artifactId = 'art_01M8YG41KWYR99RSENN8EMKZHW'
+    expect(parseNavigationDeepLink(`kettu://artifact/${artifactId}`)).toEqual({
+      ok: true,
+      target: { kind: 'artifact', artifactId, place: null },
+    })
+    expect(parseNavigationDeepLink(`KETTU://ARTIFACT/${artifactId}/section/plan`)).toEqual({
+      ok: true,
+      target: {
+        kind: 'artifact',
+        artifactId,
+        place: { kind: 'section', slug: 'plan' },
+      },
+    })
+    expect(parseNavigationDeepLink(`kettu://artifact/${artifactId}/range/Sheet%201/A1:B2`)).toEqual(
+      {
+        ok: true,
+        target: {
+          kind: 'artifact',
+          artifactId,
+          place: { kind: 'range', sheet: 'Sheet 1', range: 'A1:B2' },
+        },
+      },
+    )
+    expect(parseNavigationDeepLink(`kettu://artifact/${artifactId}/file/pages/about.html`)).toEqual(
+      {
+        ok: true,
+        target: {
+          kind: 'artifact',
+          artifactId,
+          place: { kind: 'file', path: 'pages/about.html' },
+        },
+      },
+    )
+    expect(parseNavigationDeepLink('kettu://request/req-0123456789ab')).toEqual({
+      ok: true,
+      target: { kind: 'request', requestId: 'req-0123456789ab' },
+    })
+    expect(parseNavigationDeepLink(`KETTU://REQUEST/req-0123456789ab?host=${REMOTE_HOST}`)).toEqual(
+      {
+        ok: true,
+        target: { kind: 'request', requestId: 'req-0123456789ab', hostId: REMOTE_HOST },
+      },
+    )
+    expect(parseNavigationDeepLink(`kettu://request/${REMOTE_HOST}/req-0123456789ab`)).toEqual({
+      ok: true,
+      target: { kind: 'request', requestId: 'req-0123456789ab', hostId: REMOTE_HOST },
+    })
+  })
+
+  it('rejects malformed or parameterized artifact and request deep links', () => {
+    const artifactId = 'art_01M8YG41KWYR99RSENN8EMKZHW'
+    const rejected: Array<[string, string]> = [
+      ['kettu://artifact/', 'missing_target'],
+      ['kettu://artifact/art_123', 'invalid_target'],
+      ['kettu://artifact/not-an-id', 'invalid_target'],
+      [`kettu://artifact/${artifactId}?delete=1`, 'invalid_params'],
+      [`kettu://artifact/${artifactId}?host=local`, 'invalid_params'],
+      [`kettu://artifact/${artifactId}#action`, 'invalid_params'],
+      [`kettu://artifact/${artifactId}/file/../secret.html`, 'invalid_target'],
+      [`kettu://artifact/${artifactId}/file/app.js`, 'invalid_target'],
+      [`kettu://artifact/${artifactId}/range/Sheet%00Name/A1`, 'invalid_target'],
+      [`kettu://artifact/${artifactId}/unknown/foo`, 'invalid_target'],
+      [`kettu://user:pass@artifact/${artifactId}`, 'invalid_url'],
+      ['kettu://request/', 'missing_target'],
+      ['kettu://request/req-short', 'invalid_target'],
+      ['kettu://request/REQ-0123456789AB', 'invalid_target'],
+      ['kettu://request/sess-1', 'invalid_target'],
+      ['kettu://request/req-0123456789ab?action=approve', 'invalid_params'],
+      ['kettu://request/req-0123456789ab#approve', 'invalid_params'],
+      [`kettu://request/${REMOTE_HOST}/req-0123456789ab?host=${REMOTE_HOST}`, 'invalid_params'],
+      ['kettu://request/../req-0123456789ab', 'invalid_target'],
+      ['kettu://request/a/b/req-0123456789ab', 'invalid_target'],
+      ['kettu://request:8080/req-0123456789ab', 'invalid_url'],
+    ]
+    for (const [url, reason] of rejected) {
+      expect(parseNavigationDeepLink(url), url).toEqual({ ok: false, reason })
+    }
+  })
+
   it('returns not_navigation_link for non-navigation schemes or hosts', () => {
     expect(parseNavigationDeepLink('kettu://provider/import?preset=deepseek')).toEqual({
       ok: false,
       reason: 'not_navigation_link',
     })
-    expect(parseNavigationDeepLink('kettu://artifact/art_123')).toEqual({
+    expect(parseNavigationDeepLink('kettu://unknown/foo')).toEqual({
       ok: false,
       reason: 'not_navigation_link',
     })
@@ -285,5 +365,33 @@ describe('read-only registered project and existing session resolvers', () => {
 
     expect(pickProjectNavigationSession(sessions, projectA, projects)?.id).toBe('s-a-extra')
     expect(pickProjectNavigationSession(sessions, projectB, projects)?.id).toBe('s-b-newer')
+  })
+
+  it('resolves host-scoped session keys strictly by hostId and rejects ambiguous unscoped matches', () => {
+    const HOST_B = 'fedcba9876543210fedcba9876543210'
+    const shared = 'same-session-uuid'
+    const byId = {
+      [`kettu-host:${REMOTE_HOST}:${shared}`]: {
+        id: `kettu-host:${REMOTE_HOST}:${shared}`,
+        projectPath: `kettu-host:${REMOTE_HOST}:/srv/a`,
+      },
+      [`kettu-host:${HOST_B}:${shared}`]: {
+        id: `kettu-host:${HOST_B}:${shared}`,
+        projectPath: `kettu-host:${HOST_B}:/srv/b`,
+      },
+    }
+    const hostOf = (s: { projectPath: string }) => hostHelpers.hostOfPath(s.projectPath)
+
+    expect(
+      resolveExistingSessionTarget(byId, { sessionId: shared, hostId: REMOTE_HOST }, hostOf)?.id,
+    ).toBe(`kettu-host:${REMOTE_HOST}:${shared}`)
+    expect(
+      resolveExistingSessionTarget(byId, { sessionId: shared, hostId: HOST_B }, hostOf)?.id,
+    ).toBe(`kettu-host:${HOST_B}:${shared}`)
+    expect(
+      resolveExistingSessionTarget(byId, { sessionId: shared, hostId: 'self' }, hostOf),
+    ).toBeNull()
+    // Without hostId, two remote hosts sharing the same raw sessionId are ambiguous -> never guess.
+    expect(resolveExistingSessionTarget(byId, { sessionId: shared }, hostOf)).toBeNull()
   })
 })

@@ -3,6 +3,7 @@
 import {
   BubbleChatIcon,
   Database01Icon,
+  File02Icon,
   Key01Icon,
   PlugSocketIcon,
   Settings02Icon,
@@ -15,7 +16,7 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { filledSettings } from './plugin-model'
 import type { RemovedRow } from './uninstall-parts'
 
-/** What goes with a plugin: its secrets, settings, items, Bot channels and the memory it keeps. */
+/** What goes with a plugin: its secrets, settings, Bot channels, items, the memory it keeps and its files. */
 export function usePluginRemovedRows(plugin: InstalledKettuPlugin): RemovedRow[] {
   const { t } = useTranslation('marketplace')
   const locale = currentLocale()
@@ -35,8 +36,8 @@ export function usePluginRemovedRows(plugin: InstalledKettuPlugin): RemovedRow[]
     rows.push({
       key: 'settings',
       icon: Settings02Icon,
-      title: t('get.uninstall.settings'),
-      note: t('get.uninstall.settingsNote', { count: others.length }),
+      title: t('market.leave.settings'),
+      note: t('market.leave.settingsLine'),
     })
   }
   if ((plugin.contents.botChannels?.length ?? 0) > 0) {
@@ -74,6 +75,15 @@ export function usePluginRemovedRows(plugin: InstalledKettuPlugin): RemovedRow[]
       icon: Database01Icon,
       title: t('get.uninstall.memory'),
       note: t('get.uninstall.memoryNote'),
+    })
+  }
+  // A folder it is developed in stays where it is; Kettu only stops using it.
+  if (!(plugin.source.kind === 'local' && plugin.development)) {
+    rows.push({
+      key: 'files',
+      icon: File02Icon,
+      title: t('market.leave.files'),
+      note: t('market.leave.filesLine'),
     })
   }
   return rows

@@ -7,10 +7,14 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ArtifactChanges } from '@shared/artifact-changes'
+import type { CommentBatch } from '@shared/artifact-comments'
 import { selectHistoryVersion } from '@shared/artifact-compare'
 import type { VersionSummary } from '@shared/artifacts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { identityOf } from '@renderer/features/account/model'
+import { useAccountStore } from '@renderer/stores/account'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { longAgo } from '@renderer/lib/format'
 import { BoundedMap } from '@renderer/lib/bounded-map'
@@ -31,14 +35,18 @@ const glideVersions = pageGlide('.k-vt-ver', '[aria-current]')
 /** The most rows whose changes are read. */
 const READ_ROWS = 40
 
-/** What a version changed against the one before, read once per artifact and version. */
+/** What a version range changed between `from` and `to`, read once per artifact and pair. */
 const changesRead = new BoundedMap<string, Promise<ArtifactChanges | null>>(64)
 
-function changesOf(id: string, version: number): Promise<ArtifactChanges | null> {
-  const key = `${id}:${version}`
+function changesOf(
+  id: string,
+  version: number,
+  from = version - 1,
+): Promise<ArtifactChanges | null> {
+  const key = `${id}:${from}:${version}`
   let read = changesRead.get(key)
   if (!read) {
-    read = host('artifacts.changes', { id, from: version - 1, to: version }).then(
+    read = host('artifacts.changes', { id, from, to: version }).then(
       ({ changes }) => changes,
       () => null,
     )
@@ -47,13 +55,33 @@ function changesOf(id: string, version: number): Promise<ArtifactChanges | null>
   return read
 }
 
-/** A row: one version, or a run of the user's own edits folded into one. */
-type Row = { kind: 'one'; version: VersionSummary } | { kind: 'run'; versions: VersionSummary[] }
+/** A row: one version, a run of user edits, or all versions written for one comment batch. */
+type Row =
+  | { kind: 'one'; version: VersionSummary }
+  | { kind: 'run'; versions: VersionSummary[] }
+  | { kind: 'batch'; batchId: string; batch: CommentBatch | null; versions: VersionSummary[] }
 
-function rowsOf(versions: readonly VersionSummary[]): Row[] {
+function historyRowsOf(
+  versions: readonly VersionSummary[],
+  batches?: readonly CommentBatch[],
+): Row[] {
+  const batchById = new Map((batches ?? []).map((b) => [b.id, b]))
   const rows: Row[] = []
   for (const v of versions) {
     const last = rows.at(-1)
+    if (v.batchId) {
+      if (last?.kind === 'batch' && last.batchId === v.batchId) {
+        rows[rows.length - 1] = { ...last, versions: [...last.versions, v] }
+        continue
+      }
+      rows.push({
+        kind: 'batch',
+        batchId: v.batchId,
+        batch: batchById.get(v.batchId) ?? null,
+        versions: [v],
+      })
+      continue
+    }
     const mine = v.author === null && v.note === null
     if (mine && last) {
       const lastMine =
@@ -79,6 +107,7 @@ function rowsOf(versions: readonly VersionSummary[]): Row[] {
 export function VersionHistory({
   id,
   versions,
+  batches,
   error,
   shown,
   published,
@@ -89,6 +118,7 @@ export function VersionHistory({
 }: {
   id: string
   versions: VersionSummary[] | null
+  batches?: readonly CommentBatch[]
   error: string | null
   /** The version on screen, or null for the latest. */
   shown: number | null
@@ -103,7 +133,10 @@ export function VersionHistory({
   const { t } = useTranslation('artifacts')
   const head = versions?.[0]?.version ?? null
   const on = shown ?? head
-  const rows = useMemo(() => (versions ? rowsOf(versions) : []), [versions])
+  const rows = useMemo(
+    () => (versions ? historyRowsOf(versions, batches) : []),
+    [versions, batches],
+  )
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set())
   const list = useRef<HTMLDivElement>(null)
   useEffect(() => glideVersions(list.current), [])
@@ -158,6 +191,72 @@ export function VersionHistory({
                   <ChangeSteps walk={walk} onStep={onStep} />
                 )}
               </Fragment>
+            )
+          }
+          if (row.kind === 'batch') {
+            const first = row.versions[0]!
+            const oldest = row.versions.at(-1)!
+            const expanded = open.has(first.version)
+            const inside = row.versions.some((v) => v.version === on)
+            const count = row.batch?.items.length ?? row.versions.length
+            const title = row.batch?.note?.trim() || t('history.addressedComments', { count })
+            const fromVersion = row.batch?.beforeVersion ?? Math.max(1, oldest.version - 1)
+            const range =
+              row.versions.length > 1 ? `v${oldest.version}–v${first.version}` : undefined
+            return (
+              <div
+                key={`batch-${row.batchId}-${first.version}`}
+                role="listitem"
+                className="k-vt-run"
+              >
+                <VersionRow
+                  id={id}
+                  version={first}
+                  title={title}
+                  current={first.version === head}
+                  published={row.versions.some((v) => v.version === published)}
+                  on={first.version === on || (!expanded && inside)}
+                  changes={changes && i < READ_ROWS && walk?.range.to !== first.version}
+                  fromVersion={fromVersion}
+                  range={range}
+                  onPick={onPick}
+                />
+                {walk?.range.to === first.version && <ChangeSteps walk={walk} onStep={onStep} />}
+                {row.versions.length > 1 && (
+                  <button
+                    type="button"
+                    aria-expanded={expanded}
+                    className="k-vt-run__toggle"
+                    onClick={() =>
+                      setOpen((was) => {
+                        const next = new Set(was)
+                        if (next.has(first.version)) next.delete(first.version)
+                        else next.add(first.version)
+                        return next
+                      })
+                    }
+                  >
+                    <Icon icon={ArrowDown01Icon} size={12} />
+                    {expanded
+                      ? t('history.foldBatch')
+                      : t('history.showBatch', { count: row.versions.length })}
+                  </button>
+                )}
+                {expanded &&
+                  row.versions.map((v) => (
+                    <VersionRow
+                      key={v.version}
+                      id={id}
+                      version={v}
+                      nested
+                      current={v.version === head}
+                      published={v.version === published}
+                      on={v.version === on}
+                      changes={changes}
+                      onPick={onPick}
+                    />
+                  ))}
+              </div>
             )
           }
           const first = row.versions[0]!
@@ -270,6 +369,7 @@ function VersionRow({
   published,
   on,
   changes,
+  fromVersion,
   nested = false,
   range,
   onPick,
@@ -281,6 +381,7 @@ function VersionRow({
   published: boolean
   on: boolean
   changes: boolean
+  fromVersion?: number
   nested?: boolean
   range?: string
   onPick: (version: number) => void
@@ -288,20 +389,24 @@ function VersionRow({
   const { t } = useTranslation('artifacts')
   const now = useNow()
   const author = useAuthor(id)
+  const accountStatus = useAccountStore((s) => s.status)
+  const hideAccount = useSettingsStore((s) => s.settings.privacy.hideAccount)
+  const identity = useMemo(() => identityOf(accountStatus), [accountStatus])
   const session = useSessionsStore((s) =>
     version.author === null ? null : (s.byId[version.author] ?? null),
   )
   const [line, setLine] = useState<string | null>(null)
+  const compareFrom = fromVersion ?? version.version - 1
   useEffect(() => {
-    if (!changes || version.version < 2) return
+    if (!changes || version.version < 2 || compareFrom >= version.version) return
     let live = true
-    void changesOf(id, version.version).then((found) => {
+    void changesOf(id, version.version, compareFrom).then((found) => {
       if (live) setLine(found ? changeLine(found) : null)
     })
     return () => {
       live = false
     }
-  }, [id, version.version, changes])
+  }, [id, version.version, compareFrom, changes])
 
   return (
     <button
@@ -317,7 +422,16 @@ function VersionRow({
         {session ? (
           <AgentMark agent={session.agentId} size={16} hostId={hostOfSession(session)} />
         ) : version.author === null ? (
-          <span className="k-vt-you" />
+          identity.avatar && !hideAccount ? (
+            <img
+              src={identity.avatar}
+              alt=""
+              draggable={false}
+              className="size-4 rounded-full object-cover"
+            />
+          ) : (
+            <span className="k-vt-you" />
+          )
         ) : (
           <span className="k-vt-unknown" />
         )}
@@ -352,6 +466,7 @@ function VersionRow({
 export function HistoryCard({
   id,
   versions,
+  batches,
   error,
   shown,
   head,
@@ -360,6 +475,7 @@ export function HistoryCard({
 }: {
   id: string
   versions: VersionSummary[] | null
+  batches?: readonly CommentBatch[]
   error: string | null
   shown: number | null
   head: number | null
@@ -374,6 +490,7 @@ export function HistoryCard({
     <VersionHistory
       id={id}
       versions={versions}
+      batches={batches}
       error={error}
       shown={shown}
       published={published}

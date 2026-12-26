@@ -25,6 +25,12 @@ import {
   type AppIcon,
   type TrayIconStyle,
 } from '@shared/settings'
+import {
+  resolveShortcut,
+  sanitizeToggleWindowShortcut,
+  toElectronAccelerator,
+  type CustomShortcutOverrides,
+} from '@shared/shortcuts'
 import { appIconPath } from './app-icon'
 import { isDebugRun } from './debug-mode'
 import { t } from './i18n'
@@ -233,16 +239,25 @@ function imagesDir(): string {
     : join(app.getAppPath(), 'resources', 'tray')
 }
 
+export interface TrayShortcuts {
+  overrides?: CustomShortcutOverrides
+  toggleWindow?: string
+}
+
 export interface TrayDeps {
   platform?: NodeJS.Platform
   /** Shows the last window, or opens one when none is left. */
   open(): void
   /** Reloads the main window without restarting background hosts (recovery fallback). */
   reloadWindow?(): void
+  /** Runs the restart flow through QuitFlow. */
+  restart?(): void
   /** Runs the quit flow, as `Cmd+Q` does. */
   quit(): void
   /** Brings the window forward on New session. */
   newSession(): void
+  /** Reads shortcut overrides and the optional toggle-window shortcut for tray menu labels. */
+  shortcuts?(): TrayShortcuts
   checkForUpdates(): void
   /** Settings › Advanced, where a debug run lists its ports. */
   openDebugMode(): void
@@ -415,14 +430,24 @@ export class KettuTray {
     // only label the items.
     const key = (accelerator: string) =>
       this.platform === 'darwin' ? { accelerator, registerAccelerator: false } : {}
+    const shortcutConfig = this.deps.shortcuts?.()
+    const openShortcut = sanitizeToggleWindowShortcut(shortcutConfig?.toggleWindow)
+    const newSessionShortcut = toElectronAccelerator(
+      resolveShortcut('newSession', shortcutConfig?.overrides),
+      'darwin',
+    )
     return Menu.buildFromTemplate([
       ...status,
       {
         label: t('tray.open', { name: app.name }),
-        ...key('CmdOrCtrl+O'),
+        ...(openShortcut ? key(toElectronAccelerator(openShortcut, 'darwin')) : {}),
         click: () => this.deps.open(),
       },
-      { label: t('tray.newSession'), ...key('CmdOrCtrl+N'), click: () => this.deps.newSession() },
+      {
+        label: t('tray.newSession'),
+        ...key(newSessionShortcut),
+        click: () => this.deps.newSession(),
+      },
       ...(this.deps.reloadWindow
         ? [{ label: t('tray.reloadWindow'), click: () => this.deps.reloadWindow?.() }]
         : []),
@@ -431,6 +456,15 @@ export class KettuTray {
         ? [{ label: t('tray.debugMode'), click: () => this.deps.openDebugMode() }]
         : []),
       { label: t('tray.checkForUpdates'), click: () => this.deps.checkForUpdates() },
+      ...(this.deps.restart
+        ? [
+            {
+              id: 'tray.restart',
+              label: t('tray.restart', { name: app.name }),
+              click: () => this.deps.restart?.(),
+            },
+          ]
+        : []),
       {
         label: t('tray.quit', { name: app.name }),
         ...key('CmdOrCtrl+Q'),

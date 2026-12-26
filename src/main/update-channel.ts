@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { lstat, readFile, rm, rmdir } from 'node:fs/promises'
 import { basename, join, relative } from 'node:path'
 import type { AppUpdater } from 'electron-updater'
-import type { UpdateChannel } from '@shared/updates'
+import type { UpdateChannel, UpdateState } from '@shared/updates'
 import type { Logger } from './log'
 import { DESKTOP_RESUME_DIR_NAME, partFilePaths, removePartEntry } from './update-range-resume'
 
@@ -157,5 +157,115 @@ async function recordedName(record: string): Promise<string | null> {
     return typeof name === 'string' ? name : null
   } catch {
     return null
+  }
+}
+
+export interface SquirrelEmitter {
+  on(event: 'update-downloaded' | 'error', listener: (...args: unknown[]) => void): unknown
+  off(event: 'update-downloaded' | 'error', listener: (...args: unknown[]) => void): unknown
+  prependListener?: (event: 'error', listener: (...args: unknown[]) => void) => unknown
+}
+
+/**
+ * Tracks the macOS package handed to Squirrel.Mac. Once Squirrel.Mac prepares an update it cannot
+ * be unstaged and installs on the next quit, so switching channels must keep reporting it until
+ * Squirrel fails before preparing it or another update replaces it.
+ */
+export class SquirrelTracker {
+  /** Preparing promise for the active update, or null once done, timed out, or discarded. */
+  preparing: Promise<void> | null = null
+  /** Version Squirrel.Mac was handed (preparing or prepared), which installs on quit. */
+  version: string | null = null
+  /** Last version Squirrel.Mac confirmed prepared; restored if a newer handoff fails. */
+  private prepared: string | null = null
+  private activeCancel: (() => void) | null = null
+  private readonly activeErrors = new WeakSet<object>()
+  private readonly discardedErrors = new WeakSet<object>()
+  private readonly discardedMessages = new Set<string>()
+
+  constructor(
+    private readonly emitter: SquirrelEmitter,
+    private readonly log: Logger,
+    private readonly timeoutMs: number,
+  ) {}
+
+  follow(version: string, onChanged: () => void): void {
+    this.activeCancel?.()
+    let active = true
+    const cancel = (): void => {
+      active = false
+    }
+    this.activeCancel = cancel
+
+    const preparing = new Promise<void>((done) => {
+      const finish = (message: string): void => {
+        clearTimeout(timer)
+        this.emitter.off('update-downloaded', onPrepared)
+        this.emitter.off('error', onFailed)
+        this.log.info(message)
+        if (this.preparing === preparing) this.preparing = null
+        if (this.activeCancel === cancel) this.activeCancel = null
+        done()
+      }
+      const onPrepared = (): void => {
+        this.prepared = version
+        if (active || this.version === null) this.version = version
+        finish(`Squirrel.Mac prepared ${version}`)
+        if (!active) onChanged()
+      }
+      const onFailed = (error?: unknown): void => {
+        if (active) {
+          if (typeof error === 'object' && error !== null) this.activeErrors.add(error)
+        } else if (typeof error === 'object' && error !== null) {
+          this.discardedErrors.add(error)
+        } else if (error !== undefined) {
+          this.discardedMessages.add(String(error))
+        }
+        if (this.version === version) this.version = this.prepared
+        finish(`Squirrel.Mac could not prepare ${version}`)
+        onChanged()
+      }
+      const timer = setTimeout(
+        () => finish(`Squirrel.Mac did not prepare ${version} in ${this.timeoutMs / 1000} s`),
+        this.timeoutMs,
+      )
+      this.emitter.on('update-downloaded', onPrepared)
+      if (typeof this.emitter.prependListener === 'function') {
+        this.emitter.prependListener('error', onFailed)
+      } else {
+        this.emitter.on('error', onFailed)
+      }
+    })
+    this.preparing = preparing
+    this.version = version
+  }
+
+  /** Marks an in-flight handoff as discarded without clearing a version Squirrel already holds. */
+  discardPending(): void {
+    this.activeCancel?.()
+    this.activeCancel = null
+    this.preparing = null
+  }
+
+  isActiveError(error: unknown): boolean {
+    return typeof error === 'object' && error !== null && this.activeErrors.has(error)
+  }
+
+  isDiscardedError(error: unknown): boolean {
+    if (typeof error === 'object' && error !== null) {
+      return this.discardedErrors.has(error)
+    }
+    if (error !== undefined && this.discardedMessages.has(String(error))) {
+      this.discardedMessages.delete(String(error))
+      return true
+    }
+    return false
+  }
+
+  /** Version Squirrel.Mac will still install on quit when it is no longer the active ready update. */
+  discardedVersion(state: UpdateState): string | null {
+    if (!this.version) return null
+    if (state.kind === 'ready' && state.version === this.version) return null
+    return this.version
   }
 }

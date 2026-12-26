@@ -19,6 +19,7 @@ export type PortErrorCode =
   | 'window_revoked' // main revoked this window's IPC access until it reloads
   | 'unavailable' // the host has no such service, as the daemon publishes nothing, or not now
   | 'host_offline' // another host this computer connects to is not connected now
+  | 'host_unknown' // could not determine which computer owns the target session; never falls back to local
   | 'timeout' // the window stopped waiting for an answer; never sent by a host
   | 'internal'
 
@@ -68,6 +69,17 @@ export function isPortError(value: unknown): value is PortError {
     typeof (value as PortError).code === 'string' &&
     typeof (value as PortError).message === 'string'
   )
+}
+
+/**
+ * Rehydrates a plain `PortError` / `PortRejection` object (such as one crossing Electron's
+ * `contextBridge`, where `Error` own properties are stripped) back into a `PortRequestError`
+ * instance so `instanceof Error`, `error.message`, and `String(error)` always work.
+ */
+export function toPortRequestError(error: unknown): unknown {
+  if (error instanceof Error) return error
+  if (isPortError(error)) return new PortRequestError(error)
+  return error
 }
 
 /** The code of a host or port error, if it has one. */

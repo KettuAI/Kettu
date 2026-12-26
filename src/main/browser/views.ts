@@ -4,7 +4,13 @@
 
 import { randomUUID } from 'node:crypto'
 import { BrowserWindow, session as electronSession, shell, WebContentsView } from 'electron'
-import type { HandlerDetails, Input, WebContents, WindowOpenHandlerResponse } from 'electron'
+import type {
+  HandlerDetails,
+  Input,
+  LoadURLOptions,
+  WebContents,
+  WindowOpenHandlerResponse,
+} from 'electron'
 import {
   AGENT_VIEWPORT,
   BROWSER_DIALOG_LIMITS,
@@ -27,6 +33,7 @@ import {
   type BrowserConsoleError,
   type BrowserConsoleErrorsEvent,
   type BrowserDevToolsFreezeResult,
+  type BrowserFreezeResult,
   type BrowserDevToolsMode,
   type BrowserDialogType,
   type BrowserElementAnnotatedEvent,
@@ -74,6 +81,16 @@ import {
   httpsOriginOf,
 } from './cert-exceptions'
 import { appendConsoleError, parseCdpConsoleError } from './console-errors'
+import { deviceCommands, deviceOf, metricsOf } from './emulation'
+import {
+  classifyNavigationGuard,
+  formResubmitMessage,
+  isMainFrameEvent,
+  loadOptionsForPostBody,
+  NavigationReplayTracker,
+  originRefusalMessage,
+  type OriginNavSource,
+} from './navigation-replay'
 import { originOf, BrowserOrigins, type BrowserOriginStore } from './origins'
 import { PageOverlay, type OverlayParent } from './overlay'
 import { encodeNativeImageToDataUrl } from './png-encoder'
@@ -434,6 +451,8 @@ export interface BrowserViewsDeps {
   send(state: BrowserState): void
   /** A tab's page opened a dialog, which was answered at once; the call in flight says so. */
   dialogOpened?(tabId: string, type: string, accepted: boolean): void
+  /** A navigation notice for the agent's current action (for example, an approved form POST that needs resubmission). */
+  navigationNotice?(tabId: string, message: string): void
   /** Who uses a session's browser, which the pane, the label and the overlay draw. */
   control?(sessionId: string): SurfaceControl
   /** Whether an input event a tab's page reports right now is the agent's own. */
@@ -482,74 +501,6 @@ export interface BrowserViewsDeps {
   idleReleaseMs?: number
 }
 
-/** How many device pixels a CSS pixel takes on a phone and a tablet; others take the screen's. */
-const PIXEL_RATIO: Partial<Record<PageSize['name'], number>> = { phone: 3, tablet: 2 }
-
-/** `Emulation.setDeviceMetricsOverride` for a page of `size` that draws at `scale` in its view. */
-function metricsOf(size: PageSize, scale: number): Record<string, unknown> {
-  return {
-    width: size.width,
-    height: size.height,
-    deviceScaleFactor: PIXEL_RATIO[size.name] ?? 0,
-    mobile: size.mobile,
-    scale,
-    // A phone's screen is as large as its page; a desktop page keeps the real screen's.
-    ...(size.mobile ? { screenWidth: size.width, screenHeight: size.height } : {}),
-    // The view keeps the box the pane has for it.
-    dontSetVisibleSize: true,
-  }
-}
-
-/** The device a size lays a page out as, beyond its size; null for a desktop's. */
-function deviceOf(size: PageSize | undefined): PageSize['name'] | null {
-  return size?.mobile ? size.name : null
-}
-
-/**
- * What a page laid out as a phone or a tablet is told beyond its size: touch, and the user agent of
- * Chromium on Android with its client hints, so that pages which ask either take their mobile
- * layout. For any other size, or none, the page's own come back.
- */
-function deviceCommands(size: PageSize | null): [string, Record<string, unknown>][] {
-  if (!size?.mobile) {
-    return [
-      ['Emulation.setTouchEmulationEnabled', { enabled: false }],
-      // An empty user agent ends the override.
-      ['Emulation.setUserAgentOverride', { userAgent: '' }],
-    ]
-  }
-  const phone = size.name === 'phone'
-  const version = process.versions.chrome ?? '144.0.0.0'
-  const major = version.split('.')[0]
-  return [
-    ['Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }],
-    [
-      'Emulation.setUserAgentOverride',
-      {
-        userAgent:
-          `Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) ` +
-          `Chrome/${major}.0.0.0 ${phone ? 'Mobile ' : ''}Safari/537.36`,
-        platform: 'Linux armv8l',
-        userAgentMetadata: {
-          brands: [
-            { brand: 'Chromium', version: major },
-            { brand: 'Not_A Brand', version: '24' },
-          ],
-          fullVersionList: [
-            { brand: 'Chromium', version },
-            { brand: 'Not_A Brand', version: '24.0.0.0' },
-          ],
-          platform: 'Android',
-          platformVersion: '10.0.0',
-          architecture: '',
-          model: '',
-          mobile: phone,
-        },
-      },
-    ],
-  ]
-}
-
 /** 底层页面兜底拦截滚轮时触发胶囊轻弹提示的节流间隔（毫秒）。 */
 const HELD_WHEEL_THROTTLE_MS = 700
 
@@ -589,6 +540,7 @@ export class BrowserViews {
   private schedulingIdleRelease = false
   private readonly idleReleaseMs: number
   private readonly certExceptions = new BrowserCertExceptions()
+  private readonly navReplay = new NavigationReplayTracker()
   private nextDialogId = 1
   private nextCertErrorId = 1
 
@@ -596,8 +548,18 @@ export class BrowserViews {
     this.idleReleaseMs = deps.idleReleaseMs ?? IDLE_TAB_RELEASE_MS
     this.policy = new BrowserPolicy(this.browserSession, {
       downloadBlocked: (contents) => this.downloadBlocked(contents.id),
+      requestObserved: (details) => {
+        const tab = this.tabByContentsId(details.webContentsId)
+        if (tab) this.navReplay.observeBeforeRequest(tab.id, details)
+      },
     })
     this.policy.install()
+    if (typeof this.browserSession.webRequest.onBeforeRedirect === 'function') {
+      this.browserSession.webRequest.onBeforeRedirect((d) => {
+        const tab = this.tabByContentsId(d.webContentsId)
+        if (tab) this.navReplay.observeBeforeRedirect(tab.id, d)
+      })
+    }
     this.origins = new BrowserOrigins(deps.origins, {
       asked: (request) => deps.originAsked?.(request),
       settled: (request) => deps.originAnswered?.(request),
@@ -2199,7 +2161,14 @@ export class BrowserViews {
   }
 
   stop(sessionId: string): void {
-    this.selected(sessionId)?.view?.webContents.stop()
+    const tab = this.selected(sessionId)
+    const contents = this.contentsOf(tab)
+    if (!tab || !contents) return
+    contents.stop()
+    if (tab.loading && !contents.isLoading()) {
+      tab.loading = false
+      this.emitTab(tab)
+    }
   }
 
   openExternal(sessionId: string): void {
@@ -2208,52 +2177,51 @@ export class BrowserViews {
     if (url && isHttp(url)) void shell.openExternal(url)
   }
 
-  /** Captures the shown page and hides the view, so the pane can show the still in its place. */
-  async freeze(sessionId: string): Promise<string | null> {
+  /**
+   * Captures the shown page and hides the view so renderer overlays remain clickable even while a
+   * page is still loading, crashed, or unresponsive. Returns null when no view is frozen.
+   */
+  async freeze(sessionId: string): Promise<BrowserFreezeResult | null> {
     const browser = this.browsers.get(sessionId)
     const tab = browser ? this.selectedTab(browser) : null
     const contents = this.contentsOf(tab)
     if (!browser || !tab?.view || !contents || !browser.shown || browser.pageFrameHidden) {
       return null
     }
-    // 若正在解冻过程中再次收到冻结请求，立即取消在途解冻并复用尚未释放的静态截图。
+    // If another freeze arrives mid-thaw, cancel the pending thaw and reuse the cached still.
     if (browser.frozen) {
       browser.freezeOp += 1
       this.abortPendingThaw(browser)
-      return browser.frozenStill
+      return { still: browser.frozenStill }
     }
     const op = ++browser.freezeOp
     this.abortPendingThaw(browser)
-    const image = await stillOf(contents)
-    if (!image || image.isEmpty()) return null
-    // 截屏异步期间若发生了 thaw / hide / close / tab 切换或页面销毁，直接丢弃本次冻结。
-    if (
+    const isStale = (): boolean =>
       browser.freezeOp !== op ||
       !browser.shown ||
       browser.pageFrameHidden ||
       this.selectedTab(browser) !== tab ||
       this.contentsOf(tab) !== contents
-    ) {
-      return null
-    }
-    const still = await encodeNativeImageToDataUrl(image)
-    // 后台 PNG 编码期间若发生了 thaw / hide / close / tab 切换或页面销毁，同样丢弃本次冻结。
-    if (
-      browser.freezeOp !== op ||
-      !browser.shown ||
-      browser.pageFrameHidden ||
-      this.selectedTab(browser) !== tab ||
-      this.contentsOf(tab) !== contents
-    ) {
-      return null
-    }
+
+    // Skip capturePage when no document has committed yet or the page crashed/hung; still hide the
+    // native view immediately so menus above it are never obscured or blocked.
+    const committedUrl = contents.getURL()
+    const canCapture =
+      !contents.isCrashed() &&
+      tab.notice?.kind !== 'unresponsive' &&
+      Boolean(committedUrl) &&
+      committedUrl !== 'about:blank'
+    const image = canCapture ? await stillOf(contents) : null
+    if (isStale()) return null
+    const still = image && !image.isEmpty() ? await encodeNativeImageToDataUrl(image) : null
+    if (isStale()) return null
     browser.frozen = true
     browser.frozenStill = still
-    // 短暂覆盖冻结期间关闭当前标签的后台节流，减少恢复可见时的合成器唤醒延迟。
+    // Keep the frozen tab unthrottled briefly so resuming visibility wakes the compositor faster.
     this.syncThrottling(browser)
     this.present(browser)
     this.syncOverlay()
-    return still
+    return { still }
   }
 
   /**
@@ -2268,7 +2236,17 @@ export class BrowserViews {
     if (!browser?.shown || browser.frozen || browser.pageFrameHidden || !tab || !contents) {
       return null
     }
-    if (contents.isCrashed() || !contents.getURL() || !contents.debugger.isAttached()) return null
+    const committedUrl = contents.getURL()
+    if (
+      contents.isCrashed() ||
+      tab.loading ||
+      tab.notice?.kind === 'unresponsive' ||
+      !committedUrl ||
+      committedUrl === 'about:blank' ||
+      !contents.debugger.isAttached()
+    ) {
+      return null
+    }
     try {
       const shot = (await this.steady(
         tab.id,
@@ -2299,6 +2277,7 @@ export class BrowserViews {
     const tab = this.selectedTab(browser)
     const contents = this.contentsOf(tab)
     const shouldWarm =
+      browser.frozenStill !== null &&
       browser.shown &&
       browser.framed &&
       !browser.pageFrameHidden &&
@@ -2912,10 +2891,7 @@ export class BrowserViews {
     return {
       ok: false,
       code: 'not_allowed',
-      error:
-        decision === 'deny'
-          ? `The user did not allow ${origin}.`
-          : `${origin} was not opened: the user did not answer in time.`,
+      error: originRefusalMessage(origin, decision === 'deny' ? 'deny' : 'timeout'),
     }
   }
 
@@ -2933,20 +2909,36 @@ export class BrowserViews {
    * A link or a redirect in the tab wants to open `url` while an agent drives: a new origin is
    * asked for, and the navigation waits for the answer.
    */
-  private navigationWanted(tab: Tab, url: string): void {
+  private navigationWanted(
+    tab: Tab,
+    url: string,
+    opts?: { source?: OriginNavSource; loadOptions?: LoadURLOptions },
+  ): void {
     if (!this.agentDrives(tab.sessionId) || !this.origins.needsAsking(tab.sessionId, url)) return
     if (tab.asking) return
     const origin = originOf(url)
     if (origin === null) return
+    const pendingNav = opts?.source
+      ? this.navReplay.beginOriginPrompt(tab.id, opts.source, url)
+      : null
     tab.asking = true
     // Chromium reports the held-up navigation as finished; it settles when the answer comes.
     tab.loading = false
     this.originWaiters(tab.sessionId, true)
     void this.origins.ask(tab.sessionId, origin, tab.id).then((decision) => {
       tab.asking = false
+      if (pendingNav) this.navReplay.endOriginPrompt(tab.id, pendingNav)
       this.originWaiters(tab.sessionId, false)
       if (!this.isTabAlive(tab)) return
       if (decision === 'session' || decision === 'project') {
+        if (pendingNav?.resubmitRequired) {
+          const message = formResubmitMessage(origin)
+          tab.notice = { kind: 'form-resubmit', origin }
+          if (tab.pending) this.endNavigation(tab, { ok: false, error: message })
+          else this.deps.navigationNotice?.(tab.id, message)
+          this.emitTab(tab)
+          return
+        }
         if (!tab.view && !this.hasWindow()) {
           this.endNavigation(tab, { ok: false, code: 'unavailable', error: BROWSER_NO_WINDOW })
           this.emitTab(tab)
@@ -2954,7 +2946,7 @@ export class BrowserViews {
         }
         tab.restartWait?.()
         try {
-          this.open(tab, url)
+          this.open(tab, url, opts?.loadOptions)
         } catch (error) {
           this.endNavigation(tab, {
             ok: false,
@@ -2968,10 +2960,7 @@ export class BrowserViews {
       this.endNavigation(tab, {
         ok: false,
         code: 'not_allowed',
-        error:
-          decision === 'deny'
-            ? `The user did not allow ${origin}.`
-            : `${origin} was not opened: the user did not answer in time.`,
+        error: originRefusalMessage(origin, decision === 'deny' ? 'deny' : 'timeout'),
       })
       this.emitTab(tab)
     })
@@ -3033,15 +3022,23 @@ export class BrowserViews {
     this.dismissPendingDialog(tab, { acceptBeforeUnload: true, emit: false })
     tab.pendingCertError = null
     tab.notice = null
-    if (tab.view) tab.view.webContents.reload()
-    else if (tab.lastUrl) this.open(tab, tab.lastUrl)
+    this.navReplay.clearNavigation(tab.id)
+    const contents = this.contentsOf(tab)
+    const committedUrl = contents?.getURL() ?? ''
+    // webContents.reload() is a no-op before any navigation commits (e.g. Stop on a hanging URL).
+    if (contents && committedUrl && committedUrl !== 'about:blank') {
+      contents.reload()
+    } else if (tab.lastUrl) {
+      this.open(tab, tab.lastUrl)
+    }
     this.emitTab(tab)
   }
 
   /** Loads `url` in the tab, making its page when it has none. */
-  private open(tab: Tab, url: string): void {
+  private open(tab: Tab, url: string, loadOptions?: LoadURLOptions): void {
     void this.disableAnnotate(tab)
     this.dismissPendingDialog(tab, { acceptBeforeUnload: true, emit: false })
+    this.navReplay.clearNavigation(tab.id)
     const hadView = tab.view !== null
     const view = tab.view ?? this.create(tab)
     if (hadView) {
@@ -3059,7 +3056,10 @@ export class BrowserViews {
     tab.loading = true
     this.place(tab)
     this.setVisible(tab, this.isShown(tab))
-    void view.webContents.loadURL(url).catch((error: unknown) => {
+    const loading = loadOptions
+      ? view.webContents.loadURL(url, loadOptions)
+      : view.webContents.loadURL(url)
+    void loading.catch((error: unknown) => {
       log.warn(`Could not load ${url}: ${(error as Error).message}`)
     })
     this.emitTab(tab)
@@ -3841,6 +3841,7 @@ export class BrowserViews {
     tab.hostWindow = null
     tab.loading = false
     tab.asking = false
+    this.navReplay.forget(tab.id)
     tab.told = null
     tab.annotating = false
     tab.annotateToken = null
@@ -3875,10 +3876,11 @@ export class BrowserViews {
     }
     const byAgent = this.agentDrives(opener.sessionId)
     const needsAsking = byAgent && url !== '' && this.origins.needsAsking(opener.sessionId, url)
+    const loadOptions = loadOptionsForPostBody(details.postBody)
     if (browser.strip.size >= MAX_SESSION_TABS) {
       if (url !== '') {
-        if (needsAsking) this.navigationWanted(opener, url)
-        else this.open(opener, url)
+        if (needsAsking) this.navigationWanted(opener, url, { loadOptions })
+        else this.open(opener, url, loadOptions)
       }
       return { action: 'deny' }
     }
@@ -3890,7 +3892,7 @@ export class BrowserViews {
       this.create(tab)
       this.present(browser)
       this.emit(browser)
-      this.navigationWanted(tab, url)
+      this.navigationWanted(tab, url, { loadOptions })
       return { action: 'deny' }
     }
     return {
@@ -3990,6 +3992,7 @@ export class BrowserViews {
       emit()
     })
     contents.on('did-navigate', (_event, url, code) => {
+      this.navReplay.clearNavigation(tab.id)
       // Every document starts at its own size, and one in a new renderer has no limits yet.
       tab.pinchHeld = true
       this.syncPinch(tab, true)
@@ -4124,17 +4127,28 @@ export class BrowserViews {
       tab.notice = null
       emit()
     })
-    const guard = (event: Electron.Event, url: string): void => {
-      if (!isAllowedNavigation(url)) {
-        event.preventDefault()
-        return
-      }
-      if (!this.origins.needsAsking(tab.sessionId, url) || !this.agentDrives(tab.sessionId)) return
+    const guard = (
+      event: Electron.Event,
+      url: string,
+      source: OriginNavSource,
+      isMainFrame: boolean,
+    ): void => {
+      const verdict = classifyNavigationGuard({
+        url,
+        source,
+        isMainFrame,
+        isAllowedScheme: isAllowedNavigation,
+        needsAsking: () => this.origins.needsAsking(tab.sessionId, url),
+        agentDrives: () => this.agentDrives(tab.sessionId),
+      })
+      if (verdict === 'allow') return
       event.preventDefault()
-      this.navigationWanted(tab, url)
+      if (verdict === 'ask-origin') this.navigationWanted(tab, url, { source })
     }
-    contents.on('will-navigate', guard)
-    contents.on('will-redirect', guard)
+    contents.on('will-navigate', (event, url) => guard(event, url, 'will-navigate', true))
+    contents.on('will-redirect', (event, url, _isInPlace, isMainFrame) =>
+      guard(event, url, 'will-redirect', isMainFrameEvent(event, isMainFrame)),
+    )
     contents.on('will-prevent-unload', (event) => {
       event.preventDefault()
       if (tab.dialog?.type === 'beforeunload') {
@@ -4781,6 +4795,10 @@ export class BrowserViews {
         }
         return
       }
+      if (method === 'Page.frameNavigated' || method === 'Page.frameRequestedNavigation') {
+        this.navReplay.observeCdp(tabId, method, (params ?? {}) as Record<string, unknown>)
+        return
+      }
       if (method === 'Page.javascriptDialogClosed') {
         const tab = this.tabs.get(tabId)
         if (tab?.dialog) {
@@ -4806,7 +4824,7 @@ export class BrowserViews {
   private canAnnotate(tab: Tab): boolean {
     const contents = this.contentsOf(tab)
     if (!contents || contents.isCrashed() || !contents.debugger.isAttached()) return false
-    if (tab.dialog !== null) return false
+    if (tab.loading || tab.dialog !== null) return false
     if (
       tab.notice?.kind === 'load-failed' ||
       tab.notice?.kind === 'cert-error' ||
@@ -4815,7 +4833,10 @@ export class BrowserViews {
     ) {
       return false
     }
-    if (!isAnnotatableBrowserUrl(this.urlOf(tab))) return false
+    const committedUrl = contents.getURL()
+    if (!committedUrl || committedUrl === 'about:blank' || !isAnnotatableBrowserUrl(committedUrl)) {
+      return false
+    }
     return !this.holdsInput(tab)
   }
 
@@ -5070,13 +5091,19 @@ export class BrowserViews {
     }, OVERLAY_KEEP_MS)
   }
 
-  private downloadBlocked(contentsId: number): void {
+  private tabByContentsId(contentsId: number | undefined): Tab | null {
+    if (contentsId === undefined) return null
     for (const tab of this.tabs.values()) {
-      if (tab.view?.webContents.id !== contentsId) continue
-      tab.notice = { kind: 'download-blocked' }
-      this.emitTab(tab)
-      return
+      if (tab.view?.webContents.id === contentsId) return tab
     }
+    return null
+  }
+
+  private downloadBlocked(contentsId: number): void {
+    const tab = this.tabByContentsId(contentsId)
+    if (!tab) return
+    tab.notice = { kind: 'download-blocked' }
+    this.emitTab(tab)
   }
 
   private isReusableBlankTab(browser: Browser, tab: Tab | null): tab is Tab {
@@ -5115,6 +5142,12 @@ export class BrowserViews {
     }))
     const selected = this.selectedTab(browser)
     const contents = this.contentsOf(selected)
+    const committedUrl = contents?.getURL() ?? ''
+    const pageReady =
+      Boolean(committedUrl) &&
+      committedUrl !== 'about:blank' &&
+      !committedUrl.startsWith('chrome-error://') &&
+      !contents?.isCrashed()
     const selectedUrl = selected ? this.urlOf(selected) : null
     const selectedOrigin = selectedUrl ? httpsOriginOf(selectedUrl) : null
     const certException =
@@ -5128,6 +5161,7 @@ export class BrowserViews {
       agentTab: browser.strip.agent,
       url: selectedUrl,
       page: contents !== null,
+      pageReady,
       viewport: selected ? this.viewportOf(selected) : null,
       agentUsed: selected?.used ?? false,
       title: selected?.lastTitle ?? null,

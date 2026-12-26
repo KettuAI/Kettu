@@ -1,6 +1,5 @@
 // What a Codex session is called: the name it has in Codex, else its first prompt.
 
-import { open } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { isContextualUserText } from '../codex/context-usage'
@@ -11,6 +10,7 @@ import {
   isRecord,
   MAX_INDEX_JSON_BYTES,
   nonEmptyString,
+  openRegularFileReadOnly,
   readBoundedHeadTail,
   sanitizeSnippet,
   tailLines,
@@ -66,11 +66,14 @@ export function codexPromptOfLine(line: string): string | null {
 }
 
 async function* rolloutChunks(file: string): AsyncIterable<Buffer> {
+  const opened = await openRegularFileReadOnly(file)
+  if (!opened) return
   if (isCompressedRollout(file)) {
+    await opened.handle.close().catch(() => {})
     yield* zstdSource(file).chunks(0)
     return
   }
-  const handle = await open(file, 'r')
+  const { handle } = opened
   try {
     for (let position = 0; ;) {
       const chunk = Buffer.allocUnsafe(CHUNK_BYTES)

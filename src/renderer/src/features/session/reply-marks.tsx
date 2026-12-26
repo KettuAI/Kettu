@@ -1,6 +1,5 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type RefObject } from 'react'
 import { onAppEvent } from '@renderer/app/events'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { usePane } from '@renderer/features/split/pane-context'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
@@ -11,6 +10,7 @@ import {
 import type { ThreadJumps } from './thread'
 import { useJumpToMessage } from './outline/use-jump'
 import { holdWhole } from './markdown/chunk-window'
+import { followColumn, messageOf } from './follow-column'
 import { findPassage } from './passage-range'
 import { letSmoothScroll } from './scroll-steady'
 
@@ -63,12 +63,6 @@ function paint(): void {
     if (nextHover.length === 0) CSS.highlights.delete(MARK_HOVER)
     else CSS.highlights.set(MARK_HOVER, new Highlight(...nextHover))
   }
-}
-
-function messageOf(column: HTMLElement, entryId: string): HTMLElement | null {
-  return column.querySelector<HTMLElement>(
-    `[data-agent-message][data-entry-id="${CSS.escape(entryId)}"]`,
-  )
 }
 
 interface Badge {
@@ -134,25 +128,13 @@ export function ReplyMarks({
       if (marked.delete(key)) paint()
       return
     }
-    const column = layer?.parentElement
-    if (!layer || !column) return
-    let frame = 0
-    // A passage is found by its offsets in the message's whole text.
-    const held = new Map<HTMLElement, () => void>()
-    const place = (): void => {
-      frame = 0
-      for (const [message, release] of held) {
-        if (message.isConnected) continue
-        release()
-        held.delete(message)
-      }
+    if (!layer) return
+    const stop = followColumn(layer, (find, origin) => {
       const all: Range[] = []
       const hover: Range[] = []
       const next: Badge[] = []
-      const origin = column.getBoundingClientRect()
       comments.forEach((comment, index) => {
-        const message = messageOf(column, comment.entryId)
-        if (message && !held.has(message)) held.set(message, holdWhole(message))
+        const message = find(comment.entryId)
         const range = message && findPassage(message, comment)
         if (!range) return
         all.push(range)
@@ -177,28 +159,9 @@ export function ReplyMarks({
         }
       }
       setBadges((current) => (sameBadges(current, next) ? current : next))
-    }
-    const schedule = (): void => {
-      if (!frame) frame = requestAnimationFrame(place)
-    }
-    schedule()
-    // Streaming, a page rendered or a reflow moves or replaces the text the ranges are on.
-    const mutations = new MutationObserver((records) => {
-      if (records.some((r) => !layer.contains(r.target))) schedule()
     })
-    mutations.observe(column, { childList: true, subtree: true, characterData: true })
-    const resizeDefer = createShellResizeDeferrer(column, schedule)
-    const sizes = new ResizeObserver(() => {
-      if (resizeDefer.defer()) return
-      schedule()
-    })
-    sizes.observe(column)
     return () => {
-      cancelAnimationFrame(frame)
-      for (const release of held.values()) release()
-      resizeDefer.dispose()
-      mutations.disconnect()
-      sizes.disconnect()
+      stop()
       if (marked.delete(key)) paint()
     }
   }, [comments, hovered, key, layer])

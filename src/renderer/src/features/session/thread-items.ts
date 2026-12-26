@@ -12,7 +12,8 @@ import { linkSshExecs, NO_SSH_LINKS, sshExecChar, type SshExecLinks } from '@sha
 import type { Item } from '@shared/thread-items'
 import { isArtifactWrite } from './entries/artifact-writes'
 import { isQuietSwarmTool } from './entries/agy-tools'
-import { isCompletedImageGenerationTool } from './entries/row-pictures'
+import { drawnHeight } from './entries/drawn-rows'
+import { drawnTiles } from './entries/row-pictures'
 import { workflowCardOf } from './entries/workflow-tools'
 import { FOLDED_LINES, FOLD_OVER } from './markdown/code-meta'
 
@@ -91,7 +92,8 @@ export function shareSignatureSlot(previous: ThreadState, next: ThreadState): vo
 // groupable lookup, t other tool, w tool waiting for permission, r tool whose request was answered,
 // p compaction, n plan, which the thread leaves out for the top bar, v a message Kettu sent as a
 // card's answer, which the thread leaves out as the card shows it, x a finished write to an
-// artifact, which the thread leaves out as its artifact's card stands for it, e normal turn end,
+// artifact, which the thread leaves out as its artifact's card stands for it, or a call that only
+// waited for another's picture, which shows in that one's place, e normal turn end,
 // E abnormal turn end (cancelled, token limit, refusal), m an agent's direct write to project or
 // Bot memory, which folds as work, i an agent/extension info notice, which folds alongside turn
 // work, k an SSH command that succeeded, K one that runs, failed or was stopped, both for the call
@@ -166,14 +168,16 @@ function charOf(entry: ThreadEntry | undefined): string {
     return 'o'
   }
   if (entry.permission) return 'w'
+  if (entry.drawingOf !== undefined) return 'x'
   // A call of Kettu's workflow tools that ended is a card of its own, like a question.
   if (workflowCardOf(entry)) return 'o'
   // A write to an artifact that succeeded is its card; a failed one stays a step.
   if (entry.status === 'completed' && isArtifactWrite(entry)) return 'x'
-  // An answered request keeps its folded card, so it stands on its own as the request did; a
-  // routine's own answer is the routine's, and folds as work.
+  // An answered request keeps its folded card, so it stands on its own as the request did; one a
+  // routine or a side chat answered by itself was never asked, and folds as work.
   const result = entry.permissionResult
-  if (result && (typeof result !== 'object' || result.by !== 'routine')) return 'r'
+  const by = typeof result === 'object' ? result?.by : undefined
+  if (result && by !== 'routine' && by !== 'side') return 'r'
   if (
     entry.status === 'completed' &&
     (entry.toolKind === 'read' ||
@@ -381,8 +385,7 @@ export function estimateOf(item: Item, byId: Record<string, ThreadEntry> | undef
       hit.ids = item.ids
       return hit.height
     }
-    const hasGeneratedImages = item.ids.some((id) => isCompletedImageGenerationTool(byId[id]))
-    const height = hasGeneratedImages ? base + 172 : base
+    const height = base + drawnHeight(drawnTiles(item.ids.map((id) => byId[id])))
     cache.set(cacheKey, { ids: item.ids, height })
     return height
   }

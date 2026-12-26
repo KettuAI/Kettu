@@ -209,4 +209,182 @@ describe('compressed Codex rollouts (#10105)', () => {
     expect((await codexDiskReader.list(context())).sessions).toHaveLength(400)
     if (process.env.MEASURE) console.log({ first, again: performance.now() - started - first })
   })
+
+  it('excludes Guardian review and subagent rollouts (.jsonl and .zst) while keeping user threads titled Guardian review (#11345)', async () => {
+    const metaHistory = (n: number, meta: Record<string, unknown>, prompt: string): string =>
+      [
+        line('session_meta', { id: idOf(n), cwd: home, timestamp: at, ...meta }),
+        line('event_msg', { type: 'user_message', message: prompt }),
+        line('event_msg', { type: 'agent_message', message: 'ok' }),
+      ].join('')
+
+    const guardianBoth = metaHistory(
+      1,
+      { thread_source: 'guardian_review', source: { subagent: { other: 'guardian' } } },
+      'Review proposed command',
+    )
+    const guardianPath = await write(nameOf(1), guardianBoth)
+    await write(
+      nameOf(2),
+      metaHistory(2, { source: { subagent: { other: 'guardian' } } }, 'Guardian review'),
+    )
+    await write(nameOf(3), metaHistory(3, { thread_source: 'guardian_review' }, 'Guardian review'))
+    await write(
+      `${nameOf(4)}.zst`,
+      zstdCompressSync(
+        metaHistory(
+          4,
+          { thread_source: 'guardian_review', source: { subagent: { other: 'guardian' } } },
+          'Compressed guardian review',
+        ),
+      ),
+    )
+    await write(
+      nameOf(5),
+      metaHistory(
+        5,
+        { source: { subagent: { thread_spawn: { parent_thread_id: idOf(10) } } } },
+        'Spawned child task',
+      ),
+    )
+    await write(nameOf(6), metaHistory(6, { source: { subagent: 'review' } }, 'Internal review'))
+    await write(nameOf(7), metaHistory(7, { source: { subagent: 'compact' } }, 'Compaction'))
+    await write(nameOf(10), metaHistory(10, { source: 'cli' }, 'Guardian review'))
+    await writeFile(
+      path.join(codexDir, 'session_index.jsonl'),
+      `${JSON.stringify({ id: idOf(10), thread_name: 'Guardian review', updated_at: at })}\n`,
+    )
+
+    const listed = await codexDiskReader.list(context())
+    expect(listed.unreadable ?? 0).toBe(0)
+    expect(listed.sessions.map((s) => s.nativeSessionId)).toEqual([idOf(10)])
+    expect(listed.sessions[0]?.title).toBe('Guardian review')
+
+    const discovered = await makeService().discover({ harnessIds: ['codex'] })
+    expect(discovered.total).toBe(1)
+    expect(discovered.sessions.map((s) => s.acpSessionId)).toEqual([idOf(10)])
+    expect(discovered.projects).toEqual([
+      expect.objectContaining({ path: home, sessionCount: 1, importableCount: 1 }),
+    ])
+
+    const searched = await makeService().discover({
+      harnessIds: ['codex'],
+      query: 'Guardian review',
+    })
+    expect(searched.total).toBe(1)
+    expect(searched.sessions.map((s) => s.acpSessionId)).toEqual([idOf(10)])
+
+    // Original rollout file on disk remains untouched.
+    expect(await readFile(guardianPath, 'utf8')).toBe(guardianBoth)
+  })
+
+  it('keeps an older compressed parent when a newer subagent rollout replays its session_meta (#11345)', async () => {
+    const olderAt = '2026-12-20T09:00:00.000Z'
+    const newerAt = '2026-12-20T11:00:00.000Z'
+    const parentId = idOf(20)
+    const childId = idOf(21)
+
+    await write(
+      `${nameOf(20)}.zst`,
+      zstdCompressSync(
+        [
+          line('session_meta', { id: parentId, cwd: home, timestamp: olderAt, source: 'cli' }),
+          line('event_msg', { type: 'user_message', message: 'Parent prompt' }),
+          line('event_msg', { type: 'agent_message', message: 'Parent reply' }),
+        ].join(''),
+      ),
+      olderAt,
+    )
+    await write(
+      nameOf(21),
+      [
+        line('session_meta', {
+          id: childId,
+          cwd: home,
+          timestamp: newerAt,
+          thread_source: 'guardian_review',
+          source: { subagent: { other: 'guardian' } },
+        }),
+        line('session_meta', { id: parentId, cwd: home, timestamp: olderAt, source: 'cli' }),
+        line('event_msg', { type: 'user_message', message: 'Replayed review' }),
+      ].join(''),
+      newerAt,
+    )
+    await writeFile(
+      path.join(codexDir, 'session_index.jsonl'),
+      `${JSON.stringify({ id: parentId, thread_name: 'Parent thread', updated_at: olderAt })}\n`,
+    )
+
+    const listed = await codexDiskReader.list(context())
+    expect(listed.unreadable ?? 0).toBe(0)
+    expect(listed.sessions).toHaveLength(1)
+    expect(listed.sessions[0]).toMatchObject({
+      nativeSessionId: parentId,
+      title: 'Parent thread',
+    })
+  })
+
+  it('keeps both parent and forked user threads with distinct ids when the fork replays parent session_meta (#11345)', async () => {
+    const olderAt = '2026-12-20T09:00:00.000Z'
+    const newerAt = '2026-12-20T11:00:00.000Z'
+    const parentId = idOf(22)
+    const forkId = idOf(23)
+
+    await write(
+      `${nameOf(22)}.zst`,
+      zstdCompressSync(
+        [
+          line('session_meta', { id: parentId, cwd: home, timestamp: olderAt, source: 'cli' }),
+          line('event_msg', { type: 'user_message', message: 'Original prompt' }),
+        ].join(''),
+      ),
+      olderAt,
+    )
+    await write(
+      nameOf(23),
+      [
+        line('session_meta', {
+          id: forkId,
+          cwd: home,
+          timestamp: newerAt,
+          forked_from_id: parentId,
+          source: 'cli',
+        }),
+        line('session_meta', { id: parentId, cwd: home, timestamp: olderAt, source: 'cli' }),
+        line('event_msg', { type: 'user_message', message: 'Forked prompt' }),
+      ].join(''),
+      newerAt,
+    )
+
+    const listed = await codexDiskReader.list(context())
+    const byId = new Map(listed.sessions.map((s) => [s.nativeSessionId, s]))
+    expect([...byId.keys()].sort()).toEqual([parentId, forkId])
+    expect(byId.get(parentId)?.title).toBe('Original prompt')
+    expect(byId.get(forkId)?.title).toBe('Forked prompt')
+  })
+
+  it('keeps a user thread when a later replayed session_meta carries subagent metadata (#11345)', async () => {
+    const userId = idOf(24)
+    await write(
+      nameOf(24),
+      [
+        line('session_meta', { id: userId, cwd: home, timestamp: at, source: 'cli' }),
+        line('session_meta', {
+          id: idOf(25),
+          cwd: home,
+          timestamp: at,
+          thread_source: 'guardian_review',
+          source: { subagent: { other: 'guardian' } },
+        }),
+        line('event_msg', { type: 'user_message', message: 'User thread with replay' }),
+      ].join(''),
+    )
+
+    const listed = await codexDiskReader.list(context())
+    expect(listed.sessions).toHaveLength(1)
+    expect(listed.sessions[0]).toMatchObject({
+      nativeSessionId: userId,
+      title: 'User thread with replay',
+    })
+  })
 })

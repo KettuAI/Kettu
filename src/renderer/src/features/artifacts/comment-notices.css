@@ -1,0 +1,55 @@
+/* Spinning progress indicator and jump link for comment-batch top notices. */
+
+.k-cnotice__spin {
+  position: relative;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  color: var(--ink);
+}
+
+.k-cnotice__spin::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  border-top-color: var(--attention-dot);
+  border-right-color: var(--attention-dot);
+  animation: k-cnotice-rot 900ms linear infinite;
+}
+
+.k-cnotice__jump {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.k-cnotice__jump:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@keyframes k-cnotice-rot {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .k-cnotice__spin::before {
+    animation: none;
+    border-color: var(--attention-dot);
+  }
+}
+:root[data-reduce-motion='always'] .k-cnotice__spin::before {
+  animation: none;
+  border-color: var(--attention-dot);
+}

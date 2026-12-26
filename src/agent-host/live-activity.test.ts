@@ -1,9 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
-import { DEFAULT_CHOICES, LIVE_ACTIVITY_V2, type DevicePush } from '@shared/remote/push'
+import {
+  DEFAULT_CHOICES,
+  LIVE_ACTIVITY_V2,
+  LIVE_ACTIVITY_V4,
+  type DevicePush,
+  type PushFollowTarget,
+  type StoredFollowEnd,
+} from '@shared/remote/push'
 import type { RoundView, TaskStepSummary, TaskView, Workflow } from '@shared/workflow'
 import { parseHostActivity } from '../remote-host/notifications'
-import { Notifier, type PushJob } from '../remote-host/notifier'
+import { FOLLOW_DONE_END_MS, Notifier, type PushJob } from '../remote-host/notifier'
 import {
   buildHostActivitySnapshot,
   HOST_ACTIVITY_ENDED_WINDOW_MS,
@@ -666,6 +673,44 @@ describe('buildHostActivitySnapshot 工作流实时活动聚合', () => {
       expect(snap.background).toMatchObject([{ backgroundTasks: 3, turnOpen: true }])
       expect(parseHostActivity(JSON.parse(JSON.stringify(snap)))).toEqual(snap)
     })
+
+    it('keeps scheduled-only waiting_background sessions out of running and background while forwarding optional scheduled metadata', () => {
+      const nextAt = BASE_NOW + 3 * 60 * 60_000
+      const waitingScheduled = makeSession({
+        id: 'session-scheduled',
+        status: 'running',
+        phase: 'waiting_background',
+        attention: 'none',
+        lastTurn: null,
+        stillRunning: {
+          commands: 0,
+          subagents: 0,
+          scheduled: 1,
+          nextScheduledAt: nextAt,
+          reportsBack: true,
+        },
+      })
+      const snap = buildHostActivitySnapshot({
+        now: BASE_NOW,
+        sessions: [waitingScheduled],
+        tasks: [],
+      })
+      expect(snap.running).toEqual([])
+      expect(snap.background ?? []).toEqual([])
+      expect(snap.follow?.bySession['session-scheduled']).toMatchObject({
+        scheduled: 1,
+        nextScheduledAt: nextAt,
+      })
+      expect(parseHostActivity(JSON.parse(JSON.stringify(snap)))).toEqual(snap)
+
+      // Once the scheduled job actually fires and wakes the turn, it enters running immediately.
+      const fired = buildHostActivitySnapshot({
+        now: nextAt,
+        sessions: [{ ...waitingScheduled, phase: 'thinking' }],
+        tasks: [],
+      })
+      expect(fired.running).toMatchObject([{ sessionId: 'session-scheduled' }])
+    })
   })
 
   it('任务完成进入 ended 2 分钟窗口，超时或已读后自然清空', () => {
@@ -1277,5 +1322,694 @@ describe('buildHostActivitySnapshot 工作流实时活动聚合', () => {
       '[Feature · 01 Design · R2] Draft API schema',
     )
     expect(parseHostActivity(snap)).toEqual(snap)
+  })
+})
+
+describe('buildHostActivitySnapshot follow metadata and entity catalog (#9844)', () => {
+  it('captures local Bot, project, parent, task, and liveness metadata while excluding scratch and bot_main from projectPath', () => {
+    const localBotMain = makeSession({
+      id: 'bot-main-1',
+      origin: 'bot_main',
+      projectPath: '/work/kettu',
+      status: 'running',
+      turnStartedAt: BASE_NOW - 5_000,
+      bot: { botId: 'bot-dev', role: 'main', homeHostId: null, botName: 'Dev' },
+    })
+    const localBotWork = makeSession({
+      id: 'bot-work-1',
+      origin: 'bot_work',
+      projectPath: '/work/kettu',
+      status: 'running',
+      turnStartedAt: BASE_NOW - 4_000,
+      bot: { botId: 'bot-dev', role: 'work', homeHostId: null, botName: 'Dev' },
+    })
+    const remoteBotWork = makeSession({
+      id: 'remote-bot-work-1',
+      origin: 'bot_work',
+      projectPath: '/work/kettu',
+      status: 'running',
+      turnStartedAt: BASE_NOW - 3_000,
+      bot: { botId: 'bot-dev', role: 'work', homeHostId: 'other-host', botName: 'Dev' },
+    })
+    const scratchSession = makeSession({
+      id: 'scratch-1',
+      projectPath: '/tmp/scratch-1',
+      scratch: true,
+      status: 'running',
+      turnStartedAt: BASE_NOW - 2_000,
+    })
+    const subagent = makeSession({
+      id: 'sub-1',
+      origin: 'subagent',
+      parentId: 'parent-1',
+      projectPath: '/work/kettu',
+      status: 'running',
+      turnStartedAt: BASE_NOW - 1_000,
+    })
+    const snap = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [localBotMain, localBotWork, remoteBotWork, scratchSession, subagent],
+      tasks: [makeTask({ projectPath: '/work/kettu' })],
+      bots: [{ id: 'bot-dev', name: 'Dev', mainSessionId: 'bot-main-1', paused: false }],
+      projects: [{ path: '/work/kettu', name: 'Kettu' }],
+      activeSessionIds: [
+        'bot-main-1',
+        'bot-work-1',
+        'remote-bot-work-1',
+        'scratch-1',
+        'sub-1',
+        'idle-old',
+      ],
+      activeTaskIds: ['t-111111111111', 't-older-done'],
+    })
+
+    expect(snap.follow?.bySession['bot-main-1']).toMatchObject({
+      botId: 'bot-dev',
+      botName: 'Dev',
+      botMain: true,
+    })
+    expect(snap.follow?.bySession['bot-main-1']?.projectPath).toBeUndefined()
+
+    expect(snap.follow?.bySession['bot-work-1']).toMatchObject({
+      botId: 'bot-dev',
+      botName: 'Dev',
+      projectPath: '/work/kettu',
+    })
+    // A remote Bot's work on this host does not claim local Bot ownership.
+    expect(snap.follow?.bySession['remote-bot-work-1']?.botId).toBeUndefined()
+    expect(snap.follow?.bySession['remote-bot-work-1']?.projectPath).toBe('/work/kettu')
+
+    expect(snap.follow?.bySession['scratch-1']).toMatchObject({ scratch: true })
+    expect(snap.follow?.bySession['scratch-1']?.projectPath).toBeUndefined()
+
+    expect(snap.follow?.bySession['sub-1']).toMatchObject({
+      parentId: 'parent-1',
+      projectPath: '/work/kettu',
+    })
+    expect(snap.follow?.tasks?.['t-111111111111']).toMatchObject({
+      status: 'running',
+      projectPath: '/work/kettu',
+      steps: ['running', 'not_reached', 'not_reached'],
+      done: 0,
+      total: 3,
+    })
+    expect(snap.follow?.tasks?.['t-older-done']).toEqual({ title: '', status: 'done' })
+    expect(snap.follow?.sessions).toContain('idle-old')
+    expect(snap.follow?.bots).toEqual({
+      'bot-dev': { name: 'Dev', mainSessionId: 'bot-main-1' },
+    })
+    expect(snap.follow?.projects).toEqual({ '/work/kettu': { name: 'Kettu' } })
+    expect(parseHostActivity(snap)).toEqual(snap)
+  })
+
+  it('truncates follow bySession lastLine and task line to 300 UTF-16 units without splitting surrogate pairs', () => {
+    const longWithEmoji = `${'a'.repeat(299)}🚀${'b'.repeat(120)}`
+    const longTaskNote = 'x'.repeat(450)
+    const longErrorText = 'e'.repeat(450)
+    const longRunningDetail = 'r'.repeat(450)
+
+    const doneSession = makeSession({
+      id: 'sess-long-done',
+      status: 'ready',
+      lastTurn: {
+        reason: 'end_turn',
+        endedAt: BASE_NOW - 10_000,
+        summary: `${longWithEmoji}\nsecond line ignored`,
+      },
+    })
+    const errSession = makeSession({
+      id: 'sess-long-err',
+      status: 'ready',
+      attention: 'error',
+      lastTurn: {
+        reason: 'failed',
+        endedAt: BASE_NOW - 5_000,
+        error: longErrorText,
+      },
+    })
+    const runningTask = makeTask({
+      id: 'task-long-run',
+      projectPath: '/work/kettu',
+      rounds: [
+        makeRound({
+          id: 'r-run',
+          stepId: 'design',
+          state: 'working',
+          sessionId: 'step-long-run',
+          queuedAt: BASE_NOW - 5_000,
+          startedAt: BASE_NOW - 4_000,
+        }),
+      ],
+    })
+    const doneTask = makeTask({
+      id: 'task-long-done',
+      status: 'done',
+      endedAt: BASE_NOW - 10_000,
+      rounds: [
+        makeRound({
+          id: 'r-done',
+          stepId: 'design',
+          state: 'done',
+          sessionId: 'step-done',
+          note: longTaskNote,
+          queuedAt: BASE_NOW - 20_000,
+          startedAt: BASE_NOW - 19_000,
+          endedAt: BASE_NOW - 10_000,
+        }),
+      ],
+    })
+    const errTask = makeTask({
+      id: 'task-long-err',
+      status: 'running',
+      rounds: [
+        makeRound({
+          id: 'r-stuck',
+          stepId: 'design',
+          state: 'stuck',
+          sessionId: 'step-stuck',
+          queuedAt: BASE_NOW - 20_000,
+          startedAt: BASE_NOW - 19_000,
+          endedAt: BASE_NOW - 5_000,
+        }),
+      ],
+      needs: [
+        {
+          kind: 'stuck',
+          stepId: 'design',
+          roundId: 'r-stuck',
+          reason: 'no_report',
+          detail: longErrorText,
+        },
+      ],
+    })
+
+    const snap = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [doneSession, errSession],
+      tasks: [runningTask, doneTask, errTask],
+      stepSessionSummary: (sid) =>
+        sid === 'step-long-run'
+          ? makeSession({
+              id: 'step-long-run',
+              status: 'running',
+              activity: {
+                entryId: 'act-1',
+                toolKind: 'execute',
+                title: 'Run',
+                detail: longRunningDetail,
+                startedAt: BASE_NOW - 3_000,
+              },
+            })
+          : null,
+    })
+
+    const doneLine = snap.follow?.bySession['sess-long-done']?.lastLine
+    expect(doneLine).toBe('a'.repeat(299))
+    expect(doneLine?.length).toBeLessThanOrEqual(300)
+    expect(snap.follow?.bySession['sess-long-err']?.lastLine).toBe('e'.repeat(300))
+    expect(snap.follow?.tasks?.['task-long-run']?.line).toBe('r'.repeat(300))
+    expect(snap.follow?.tasks?.['task-long-done']?.line).toBe('x'.repeat(300))
+    expect(snap.follow?.tasks?.['task-long-err']?.line).toBe('e'.repeat(300))
+  })
+
+  it('keeps an explicitly followed session in background after reading the reply on desktop until background tasks finish', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(BASE_NOW)
+      const followToken = '44'.repeat(32)
+      const followSubject: PushFollowTarget['subject'] = {
+        kind: 'session',
+        sessionId: 'sess-bg-read',
+      }
+      const device: { id: string; push: DevicePush } = {
+        id: 'phone-v4',
+        push: {
+          target: {
+            apns: { token: 'a'.repeat(64), environment: 'sandbox' },
+            activity: {
+              start: 'b'.repeat(64),
+              update: 'c'.repeat(64),
+              version: LIVE_ACTIVITY_V4,
+              follows: [{ token: followToken, subject: followSubject }],
+            },
+          },
+          choices: { ...DEFAULT_CHOICES, onlyAway: false },
+        },
+      }
+      const jobs: PushJob[] = []
+      const persistedEnds = new Map<string, StoredFollowEnd>()
+      const notifier = new Notifier({
+        devices: () => [device],
+        showing: () => false,
+        foreground: () => false,
+        send: (job) => jobs.push(job),
+        setFollowEnd: (_id, entry) => persistedEnds.set(entry.token, entry),
+        clearFollowEnd: (_id, token) => persistedEnds.delete(token),
+        mergeMs: 10,
+      })
+
+      const report = new LiveActivityReport()
+      const feed = (sessions: SessionSummary[], activeSessionIds = ['sess-bg-read']) => {
+        const snap = report.next({
+          now: Date.now(),
+          sessions,
+          tasks: [],
+          activeSessionIds,
+        })
+        if (!snap) return null
+        const parsed = parseHostActivity(JSON.parse(JSON.stringify(snap)))
+        expect(parsed).toEqual(snap)
+        notifier.setActivity(parsed!)
+        vi.advanceTimersByTime(20)
+        return parsed!
+      }
+      const followJobs = () =>
+        jobs.filter(
+          (job): job is Extract<PushJob, { type: 'follow' }> =>
+            job.type === 'follow' && job.token === followToken,
+        )
+
+      // 1. Session starts working.
+      feed([
+        makeSession({
+          id: 'sess-bg-read',
+          status: 'running',
+          turnStartedAt: Date.now(),
+        }),
+      ])
+      expect(followJobs().at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'working', count: 1 },
+      })
+
+      // 2. Turn finishes unread with 1 reporting background command still running.
+      vi.advanceTimersByTime(5_000)
+      const turnEndedAt = Date.now()
+      const unreadSnap = feed([
+        makeSession({
+          id: 'sess-bg-read',
+          status: 'ready',
+          attention: 'unread',
+          lastTurn: { reason: 'end_turn', endedAt: turnEndedAt, summary: 'Running test suite' },
+          stillRunning: { commands: 1, subagents: 0, reportsBack: true },
+        }),
+      ])!
+      expect(unreadSnap.background).toHaveLength(1)
+      expect(followJobs().at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'background', count: 1, line: 'Running test suite' },
+      })
+      expect(persistedEnds.size).toBe(0)
+
+      // 3. User marks the reply as read on desktop while the same background command keeps running.
+      vi.advanceTimersByTime(5_000)
+      const readSnap = feed([
+        makeSession({
+          id: 'sess-bg-read',
+          status: 'ready',
+          attention: 'none',
+          lastTurn: { reason: 'end_turn', endedAt: turnEndedAt, summary: 'Running test suite' },
+          stillRunning: { commands: 1, subagents: 0, reportsBack: true },
+        }),
+      ])!
+      // Ordinary notification list still omits read replies.
+      expect(readSnap.background).toEqual([])
+      // Followed card must NOT become done or schedule dismissal.
+      expect(followJobs().some((j) => j.payload?.phase === 'done')).toBe(false)
+      expect(persistedEnds.size).toBe(0)
+
+      // Advancing past the 10-minute dismissal window must NOT end the card while the command runs.
+      vi.advanceTimersByTime(FOLLOW_DONE_END_MS + 60_000)
+      expect(followJobs().some((j) => j.action === 'end')).toBe(false)
+
+      // 4. Command actually finishes while reply stays read -> now transitions to done and ends after 10m.
+      const doneSnap = feed([
+        makeSession({
+          id: 'sess-bg-read',
+          status: 'ready',
+          attention: 'none',
+          lastTurn: { reason: 'end_turn', endedAt: turnEndedAt, summary: 'Running test suite' },
+          stillRunning: null,
+        }),
+      ])
+      expect(doneSnap).not.toBeNull()
+      expect(followJobs().at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'done', count: 0, line: 'Running test suite' },
+      })
+      expect(persistedEnds.has(followToken)).toBe(true)
+
+      vi.advanceTimersByTime(FOLLOW_DONE_END_MS + 50)
+      expect(followJobs().at(-1)).toMatchObject({
+        action: 'end',
+        endPhase: 'done',
+      })
+
+      notifier.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps an explicitly followed older running session working when more than 50 sessions run concurrently', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(BASE_NOW)
+      const followToken = '55'.repeat(32)
+      const followSubject: PushFollowTarget['subject'] = {
+        kind: 'session',
+        sessionId: 'sess-watched',
+      }
+      const device: { id: string; push: DevicePush } = {
+        id: 'phone-v4',
+        push: {
+          target: {
+            apns: { token: 'a'.repeat(64), environment: 'sandbox' },
+            activity: {
+              start: 'b'.repeat(64),
+              update: 'c'.repeat(64),
+              version: LIVE_ACTIVITY_V4,
+              follows: [{ token: followToken, subject: followSubject }],
+            },
+          },
+          choices: { ...DEFAULT_CHOICES, onlyAway: false },
+        },
+      }
+      const jobs: PushJob[] = []
+      const persistedEnds = new Map<string, StoredFollowEnd>()
+      const notifier = new Notifier({
+        devices: () => [device],
+        showing: () => false,
+        foreground: () => false,
+        send: (job) => jobs.push(job),
+        setFollowEnd: (_id, entry) => persistedEnds.set(entry.token, entry),
+        clearFollowEnd: (_id, token) => persistedEnds.delete(token),
+        mergeMs: 10,
+      })
+
+      const report = new LiveActivityReport()
+      const makeRunningSessions = (unrelatedCount: number): SessionSummary[] => {
+        const list: SessionSummary[] = [
+          makeSession({
+            id: 'sess-watched',
+            title: 'Watched session',
+            status: 'running',
+            turnStartedAt: BASE_NOW - 100_000,
+          }),
+        ]
+        for (let i = 1; i <= unrelatedCount; i++) {
+          list.push(
+            makeSession({
+              id: `sess-other-${i}`,
+              title: `Other ${i}`,
+              status: 'running',
+              turnStartedAt: BASE_NOW - 50_000 + i * 100,
+            }),
+          )
+        }
+        return list
+      }
+      const feed = (sessions: SessionSummary[]) => {
+        const snap = report.next({
+          now: Date.now(),
+          sessions,
+          tasks: [],
+          activeSessionIds: sessions.map((s) => s.id),
+        })
+        if (!snap) return null
+        const parsed = parseHostActivity(JSON.parse(JSON.stringify(snap)))
+        expect(parsed).toEqual(snap)
+        notifier.setActivity(parsed!)
+        vi.advanceTimersByTime(20)
+        return parsed!
+      }
+      const followJobs = () =>
+        jobs.filter(
+          (job): job is Extract<PushJob, { type: 'follow' }> =>
+            job.type === 'follow' && job.token === followToken,
+        )
+
+      // 1. 50 total running sessions (watched + 49 newer) -> working.
+      const snap50 = feed(makeRunningSessions(49))!
+      expect(snap50.running).toHaveLength(50)
+      expect(followJobs()).toHaveLength(1)
+      expect(followJobs()[0]).toMatchObject({
+        action: 'update',
+        payload: { phase: 'working', count: 1 },
+      })
+
+      // 2. 51 total running sessions (watched pushed past top-50 cap) -> general list stays at 50,
+      //    but followed card stays working with no done transition or dismissal timer.
+      const snap51 = feed(makeRunningSessions(50))!
+      expect(snap51.running).toHaveLength(50)
+      expect(snap51.running.some((item) => item.sessionId === 'sess-watched')).toBe(false)
+      expect(followJobs().some((j) => j.payload?.phase === 'done')).toBe(false)
+      expect(persistedEnds.size).toBe(0)
+
+      // 3. Holding all 51 active past the 10-minute dismissal deadline must NOT end the card.
+      vi.advanceTimersByTime(FOLLOW_DONE_END_MS + 60_000)
+      expect(followJobs().some((j) => j.action === 'end')).toBe(false)
+
+      // 4. Dropping back to 50 causes no spurious done/working churn.
+      feed(makeRunningSessions(49))
+      expect(followJobs().some((j) => j.payload?.phase === 'done')).toBe(false)
+      expect(persistedEnds.size).toBe(0)
+
+      // 5. Finishing the watched session while 50 unrelated sessions still run -> done, then end in 10m.
+      const finished = makeRunningSessions(50).map((s) =>
+        s.id === 'sess-watched'
+          ? makeSession({
+              id: 'sess-watched',
+              title: 'Watched session',
+              status: 'ready',
+              attention: 'none',
+              lastTurn: { reason: 'end_turn', endedAt: Date.now(), summary: 'Completed work' },
+            })
+          : s,
+      )
+      feed(finished)
+      expect(followJobs().at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'done', count: 0, line: 'Completed work' },
+      })
+      expect(persistedEnds.has(followToken)).toBe(true)
+
+      vi.advanceTimersByTime(FOLLOW_DONE_END_MS + 50)
+      expect(followJobs().at(-1)).toMatchObject({
+        action: 'end',
+        endPhase: 'done',
+      })
+
+      notifier.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('retains bot_work, held-open-with-lastTurn, and >10 overflow background waits in follow.background while excluding failed/limit/cancelled/scheduled-only', () => {
+    const unreadSessions = Array.from({ length: 11 }, (_, i) =>
+      makeSession({
+        id: `bg-unread-${i + 1}`,
+        title: `Unread ${i + 1}`,
+        status: 'ready',
+        attention: 'unread',
+        lastTurn: {
+          reason: 'end_turn',
+          endedAt: BASE_NOW - (i + 1) * 1_000,
+          summary: `Bg ${i + 1}`,
+        },
+        stillRunning: { commands: 1, subagents: 0, reportsBack: true },
+      }),
+    )
+    const botWorkBg = makeSession({
+      id: 'bg-bot-work',
+      origin: 'bot_work',
+      attention: 'unread',
+      bot: { botId: 'bot-dev', role: 'work', homeHostId: null, botName: 'Dev' },
+      lastTurn: { reason: 'end_turn', endedAt: BASE_NOW - 500, summary: 'Bot task running' },
+      stillRunning: { commands: 2, subagents: 0, reportsBack: true },
+    })
+    const heldOpenWithPriorTurn = makeSession({
+      id: 'bg-held-prior',
+      status: 'running',
+      phase: 'waiting_background',
+      attention: 'none',
+      updatedAt: BASE_NOW - 200,
+      lastTurn: { reason: 'end_turn', endedAt: BASE_NOW - 60_000, summary: 'Prior turn' },
+      stillRunning: { commands: 1, subagents: 0, reportsBack: true },
+    })
+    const failedTurn = makeSession({
+      id: 'bg-failed',
+      attention: 'error',
+      lastTurn: { reason: 'failed', endedAt: BASE_NOW - 300, error: 'Boom' },
+      stillRunning: { commands: 1, subagents: 0, reportsBack: true },
+    })
+    const limitTurn = makeSession({
+      id: 'bg-limit',
+      attention: 'none',
+      lastTurn: {
+        reason: 'limit',
+        endedAt: BASE_NOW - 300,
+        limit: {
+          window: 'five_hour',
+          label: '5-hour',
+          account: 'Claude',
+          resetsAt: BASE_NOW + 60_000,
+        },
+      },
+      stillRunning: { commands: 1, subagents: 0, reportsBack: true },
+    })
+    const cancelledTurn = makeSession({
+      id: 'bg-cancelled',
+      attention: 'none',
+      lastTurn: { reason: 'cancelled', endedAt: BASE_NOW - 300 },
+      stillRunning: { commands: 1, subagents: 0, reportsBack: true },
+    })
+    const scheduledOnly = makeSession({
+      id: 'bg-scheduled',
+      attention: 'none',
+      lastTurn: { reason: 'end_turn', endedAt: BASE_NOW - 300, summary: 'Cron armed' },
+      stillRunning: { commands: 0, subagents: 0, scheduled: 1, reportsBack: true },
+    })
+
+    const snap = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [
+        ...unreadSessions,
+        botWorkBg,
+        heldOpenWithPriorTurn,
+        failedTurn,
+        limitTurn,
+        cancelledTurn,
+        scheduledOnly,
+      ],
+      tasks: [],
+    })
+
+    // Ordinary background list stays capped at 10 and keeps notification filtering intact.
+    expect(snap.background?.map((item) => item.sessionId)).toEqual(
+      Array.from({ length: 10 }, (_, i) => `bg-unread-${i + 1}`),
+    )
+    expect(snap.follow?.background?.map((item) => item.sessionId)).toEqual([
+      'bg-held-prior',
+      'bg-bot-work',
+      'bg-unread-11',
+    ])
+    expect(snap.follow?.background?.[0]).toMatchObject({
+      sessionId: 'bg-held-prior',
+      backgroundTasks: 1,
+      turnOpen: true,
+    })
+    expect(snap.follow?.background?.[1]).toMatchObject({
+      sessionId: 'bg-bot-work',
+      backgroundTasks: 2,
+    })
+    expect(parseHostActivity(JSON.parse(JSON.stringify(snap)))).toEqual(snap)
+  })
+
+  it('keeps followed subagents, bots, and projects working when pushed past the 50-item running cap', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(BASE_NOW)
+      const tokSub = '61'.repeat(32)
+      const tokBot = '62'.repeat(32)
+      const tokProj = '63'.repeat(32)
+      const device: { id: string; push: DevicePush } = {
+        id: 'phone-v4',
+        push: {
+          target: {
+            apns: { token: 'a'.repeat(64), environment: 'sandbox' },
+            activity: {
+              start: 'b'.repeat(64),
+              update: 'c'.repeat(64),
+              version: LIVE_ACTIVITY_V4,
+              follows: [
+                { token: tokSub, subject: { kind: 'session', sessionId: 'sess-parent' } },
+                { token: tokBot, subject: { kind: 'bot', botId: 'bot-dev' } },
+                { token: tokProj, subject: { kind: 'project', path: '/work/target' } },
+              ],
+            },
+          },
+          choices: { ...DEFAULT_CHOICES, onlyAway: false },
+        },
+      }
+      const jobs: PushJob[] = []
+      const notifier = new Notifier({
+        devices: () => [device],
+        showing: () => false,
+        foreground: () => false,
+        send: (job) => jobs.push(job),
+        mergeMs: 10,
+      })
+
+      const top50 = Array.from({ length: 50 }, (_, i) =>
+        makeSession({
+          id: `top-${i + 1}`,
+          projectPath: '/work/unrelated',
+          status: 'running',
+          turnStartedAt: BASE_NOW - 10_000 + i * 100,
+        }),
+      )
+      const subagent = makeSession({
+        id: 'sub-watched',
+        origin: 'subagent',
+        parentId: 'sess-parent',
+        projectPath: '/work/unrelated',
+        status: 'running',
+        turnStartedAt: BASE_NOW,
+      })
+      const olderBotWork = makeSession({
+        id: 'bot-work-old',
+        origin: 'bot_work',
+        projectPath: '/work/target',
+        status: 'running',
+        turnStartedAt: BASE_NOW - 90_000,
+        bot: { botId: 'bot-dev', role: 'work', homeHostId: null, botName: 'Dev' },
+      })
+
+      const sessions = [...top50, subagent, olderBotWork]
+      const snap = buildHostActivitySnapshot({
+        now: BASE_NOW,
+        sessions,
+        tasks: [],
+        bots: [{ id: 'bot-dev', name: 'Dev', mainSessionId: null, paused: false }],
+        projects: [{ path: '/work/target', name: 'Target' }],
+        activeSessionIds: ['sess-parent', ...sessions.map((s) => s.id)],
+      })
+      expect(snap.running).toHaveLength(50)
+      expect(snap.follow?.running?.map((item) => item.sessionId)).toEqual([
+        'bot-work-old',
+        'sub-watched',
+      ])
+      const parsed = parseHostActivity(JSON.parse(JSON.stringify(snap)))!
+      expect(parsed).toEqual(snap)
+
+      notifier.setActivity(parsed)
+      vi.advanceTimersByTime(20)
+
+      const lastOf = (token: string) =>
+        jobs
+          .filter(
+            (j): j is Extract<PushJob, { type: 'follow' }> =>
+              j.type === 'follow' && j.token === token,
+          )
+          .at(-1)
+      expect(lastOf(tokSub)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'working', count: 1 },
+      })
+      expect(lastOf(tokBot)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'working', count: 1 },
+      })
+      expect(lastOf(tokProj)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'working', count: 1 },
+      })
+
+      notifier.stop()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

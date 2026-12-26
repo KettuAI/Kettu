@@ -136,6 +136,45 @@ function runsTrigram(db: DatabaseSync): boolean {
 /** An FTS5 phrase that matches `word` as it stands. */
 const phrase = (word: string): string => `"${word.replace(/"/g, '""')}"`
 
+const FINAL_SIGMA = '\u03c2'
+const FINAL_SIGMA_RE = /\u03c2/g
+const MEDIAL_SIGMA = '\u03c3'
+const MAX_FTS_SIGMA_EXPANSION = 4
+
+function normalizeSigma(text: string): string {
+  return text.includes(FINAL_SIGMA) ? text.replace(FINAL_SIGMA_RE, MEDIAL_SIGMA) : text
+}
+
+/**
+ * Expands a folded query word across `σ`/`ς` positions for FTS5 MATCH so pre-existing indexes
+ * written before final-sigma folding still match without rebuilding. Returns null when a word has
+ * too many sigmas to expand cleanly, letting the caller fall back to `instr`.
+ */
+function sigmaFtsVariants(word: string): string[] | null {
+  const positions: number[] = []
+  for (let i = 0; i < word.length; i++) {
+    if (word[i] === MEDIAL_SIGMA) positions.push(i)
+  }
+  if (positions.length === 0) return [word]
+  if (positions.length > MAX_FTS_SIGMA_EXPANSION) return null
+  const out: string[] = []
+  const total = 1 << positions.length
+  for (let mask = 0; mask < total; mask++) {
+    const units = word.split('')
+    for (let bit = 0; bit < positions.length; bit++) {
+      if (mask & (1 << bit)) units[positions[bit]!] = FINAL_SIGMA
+    }
+    out.push(units.join(''))
+  }
+  return out
+}
+
+function foldedInstrCondition(word: string): string {
+  return word.includes(MEDIAL_SIGMA)
+    ? `instr(replace(folded, '${FINAL_SIGMA}', '${MEDIAL_SIGMA}'), ?) > 0`
+    : 'instr(folded, ?) > 0'
+}
+
 export class SearchIndex {
   private readonly statements = new Map<string, StatementSync>()
 
@@ -475,16 +514,29 @@ export class SearchIndex {
    */
   find(words: readonly string[]): Candidate[] {
     if (words.length === 0) return []
-    const long = this.hasFts ? words.filter((word) => Array.from(word).length >= TRIGRAM) : []
-    const short = words.filter((word) => !long.includes(word))
+    const normalized = words.map(normalizeSigma)
+    const ftsClauses: string[] = []
+    const scanWords: string[] = []
+    for (const word of normalized) {
+      if (this.hasFts && Array.from(word).length >= TRIGRAM) {
+        const variants = sigmaFtsVariants(word)
+        if (variants !== null) {
+          ftsClauses.push(
+            variants.length === 1 ? phrase(variants[0]!) : `(${variants.map(phrase).join(' OR ')})`,
+          )
+          continue
+        }
+      }
+      scanWords.push(word)
+    }
     const conditions: string[] = ['global = 1']
     const params: string[] = []
-    if (long.length > 0) {
+    if (ftsClauses.length > 0) {
       conditions.push('id IN (SELECT rowid FROM message_fts WHERE message_fts MATCH ?)')
-      params.push(long.map(phrase).join(' AND '))
+      params.push(ftsClauses.join(' AND '))
     }
-    for (const word of short) {
-      conditions.push('instr(folded, ?) > 0')
+    for (const word of scanWords) {
+      conditions.push(foldedInstrCondition(word))
       params.push(word)
     }
     const rows = this.sql(
@@ -517,9 +569,10 @@ export class SearchIndex {
     among?: ReadonlySet<number>,
   ): { matches: SessionMatch[]; capped: boolean } {
     if (words.length === 0) return { matches: [], capped: false }
-    const conditions = words.map(() => 'instr(folded, ?) > 0')
+    const normalized = words.map(normalizeSigma)
+    const conditions = normalized.map(foldedInstrCondition)
     if (among) conditions.push('pos IN (SELECT value FROM json_each(?))')
-    const params = among ? [...words, JSON.stringify([...among])] : words
+    const params = among ? [...normalized, JSON.stringify([...among])] : normalized
     const rows = this.sql(
       `SELECT pos, entry_id, role, folded FROM message
        WHERE session_id = ? AND ${conditions.join(' AND ')} ORDER BY pos DESC LIMIT ?`,
@@ -531,7 +584,7 @@ export class SearchIndex {
         pos: Number(row.pos),
         entryId: String(row.entry_id),
         role: row.role === 'user' ? 'user' : 'agent',
-        occurrences: Math.max(1, countMatchSpans(String(row.folded), words)),
+        occurrences: Math.max(1, countMatchSpans(normalizeSigma(String(row.folded)), normalized)),
       }))
       .reverse()
     return { matches, capped }

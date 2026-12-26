@@ -42,11 +42,11 @@ import { KeepTrying, timedOut } from '@renderer/lib/keep-trying'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useProjectsStore } from './projects'
 import {
-  findProjectForRepoPath,
   isPathWithinRepo,
   isSingleRootRepoProject,
   needsRepositorySummaries,
   normalizeRepoPathKey,
+  projectsWithRepoPath,
 } from './project-repos'
 import { applyFetchedStatusesToSummaries, isNoRemoteFetchError } from './board-git'
 
@@ -568,9 +568,10 @@ export function refreshShownProject(): void {
   const loadedSummaries = useGitStore.getState().repositories
   const shownSummaryKeys = new Set<string>()
   for (const livePath of livePaths) {
-    const owner = findProjectForRepoPath(projects, livePath)
-    if (owner && needsRepositorySummaries(owner) && owner.path in loadedSummaries) {
-      shownSummaryKeys.add(owner.path)
+    for (const project of projectsWithRepoPath(projects, livePath)) {
+      if (needsRepositorySummaries(project) && project.path in loadedSummaries) {
+        shownSummaryKeys.add(project.path)
+      }
     }
     for (const summaryKey of Object.keys(loadedSummaries)) {
       if (!isPathWithinRepo(livePath, summaryKey)) continue

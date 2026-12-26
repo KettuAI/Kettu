@@ -20,6 +20,26 @@ const log = createLogger('sharing')
 
 export const CLOUDFLARE_API = 'https://api.cloudflare.com/client/v4'
 
+const MIB = 1024 * 1024
+const UPLOAD_EXTRA_MS_PER_MIB = 15_000
+
+/** Default timeout for Cloudflare REST API metadata and control calls. */
+export const CLOUDFLARE_TIMEOUT_MS = 30_000
+/** Base timeout for Cloudflare Worker script writes and asset bucket uploads. */
+export const CLOUDFLARE_UPLOAD_TIMEOUT_MS = 120_000
+/** Upper cap for size-scaled Cloudflare asset bucket uploads. */
+export const CLOUDFLARE_UPLOAD_MAX_TIMEOUT_MS = 10 * 60_000
+
+/** Scales an upload timeout by payload size so large buckets are not cut off prematurely. */
+export function cloudflareUploadTimeoutMs(
+  bytes: number,
+  baseMs = CLOUDFLARE_UPLOAD_TIMEOUT_MS,
+): number {
+  if (bytes <= 0) return baseMs
+  const extra = Math.floor(bytes / MIB) * UPLOAD_EXTRA_MS_PER_MIB
+  return Math.min(Math.max(baseMs, CLOUDFLARE_UPLOAD_MAX_TIMEOUT_MS), baseMs + extra)
+}
+
 /** The runtime behavior the Worker targets; its one-line module needs nothing newer. */
 export const COMPATIBILITY_DATE = '2026-10-01'
 
@@ -42,6 +62,11 @@ const TOO_MANY_WORKERS = 10037
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>
 
+export interface CloudflareRequestOptions {
+  timeoutMs?: number
+  signal?: AbortSignal
+}
+
 export interface CloudflareDeps {
   accountId: string
   /** The account's workers.dev subdomain. */
@@ -49,6 +74,12 @@ export interface CloudflareDeps {
   token: string
   fetch: Fetch
   random?: (size: number) => Buffer
+  /** Timeout for regular Cloudflare API requests; defaults to `CLOUDFLARE_TIMEOUT_MS`. */
+  timeoutMs?: number
+  /** Base timeout for asset uploads and script writes; defaults to `CLOUDFLARE_UPLOAD_TIMEOUT_MS`. */
+  uploadTimeoutMs?: number
+  /** Optional external cancellation signal forwarded to all requests. */
+  signal?: AbortSignal
 }
 
 interface Envelope<T> {
@@ -122,37 +153,107 @@ function errorOf(status: number, body: Envelope<unknown> | null): SharingError {
   return new SharingError('failed', message, detail)
 }
 
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message || error.name : String(error)
+}
+
 async function send<T>(
   fetch: Fetch,
   token: string,
   path: string,
   init: RequestInit,
+  options?: CloudflareRequestOptions,
 ): Promise<Envelope<T>> {
-  let response: Response
-  try {
-    response = await fetch(`${CLOUDFLARE_API}${path}`, {
-      ...init,
-      headers: {
-        ...(init.headers as Record<string, string> | undefined),
-        Authorization: `Bearer ${token}`,
-      },
-    })
-  } catch (error) {
-    throw new SharingError('network', `Could not reach Cloudflare: ${(error as Error).message}`)
+  const timeoutMs = options?.timeoutMs ?? CLOUDFLARE_TIMEOUT_MS
+  const callerSignals = [options?.signal, init.signal].filter(
+    (signal): signal is AbortSignal => signal != null,
+  )
+  for (const signal of callerSignals) {
+    if (signal.aborted) {
+      throw new SharingError(
+        'network',
+        `Could not reach Cloudflare: ${errorText(signal.reason ?? new Error('request aborted'))}`,
+      )
+    }
   }
-  let body: Envelope<T> | null
-  try {
-    body = (await response.json()) as Envelope<T>
-  } catch {
-    body = null
+  const controller = new AbortController()
+  let timedOut = false
+  const listeners: Array<{ signal: AbortSignal; onAbort: () => void }> = []
+  for (const signal of callerSignals) {
+    const onAbort = (): void => {
+      controller.abort(signal.reason ?? new Error('request aborted'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    listeners.push({ signal, onAbort })
   }
-  if (!response.ok || body === null || body.success !== true) throw errorOf(response.status, body)
-  return body
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort(new Error(`request timed out after ${timeoutMs} ms`))
+  }, timeoutMs)
+  timer.unref?.()
+
+  const aborted = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener(
+      'abort',
+      () => reject(controller.signal.reason ?? new Error('request aborted')),
+      { once: true },
+    )
+  })
+  aborted.catch(() => {})
+
+  try {
+    let response: Response
+    try {
+      response = await Promise.race([
+        fetch(`${CLOUDFLARE_API}${path}`, {
+          ...init,
+          signal: controller.signal,
+          headers: {
+            ...(init.headers as Record<string, string> | undefined),
+            Authorization: `Bearer ${token}`,
+          },
+        }),
+        aborted,
+      ])
+    } catch (error) {
+      if (timedOut) {
+        throw new SharingError('network', 'Could not reach Cloudflare: request timed out')
+      }
+      throw new SharingError('network', `Could not reach Cloudflare: ${errorText(error)}`)
+    }
+    let body: Envelope<T> | null
+    try {
+      body = (await Promise.race([response.json(), aborted])) as Envelope<T>
+    } catch (error) {
+      if (timedOut) {
+        void response.body?.cancel().catch(() => {})
+        throw new SharingError('network', 'Could not reach Cloudflare: request timed out')
+      }
+      if (controller.signal.aborted) {
+        void response.body?.cancel().catch(() => {})
+        throw new SharingError('network', `Could not reach Cloudflare: ${errorText(error)}`)
+      }
+      body = null
+    }
+    if (!response.ok || body === null || body.success !== true) throw errorOf(response.status, body)
+    return body
+  } finally {
+    clearTimeout(timer)
+    for (const { signal, onAbort } of listeners) {
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
 }
 
 /** Cloudflare's answer to one call, or the error it stands for. */
-async function call<T>(fetch: Fetch, token: string, path: string, init: RequestInit): Promise<T> {
-  const { result } = await send<T>(fetch, token, path, init)
+async function call<T>(
+  fetch: Fetch,
+  token: string,
+  path: string,
+  init: RequestInit,
+  options?: CloudflareRequestOptions,
+): Promise<T> {
+  const { result } = await send<T>(fetch, token, path, init, options)
   if (result === undefined || result === null) {
     throw new SharingError('failed', `Cloudflare answered ${path} without a result`)
   }
@@ -172,11 +273,16 @@ async function accountPage(
   fetch: Fetch,
   token: string,
   page: number,
+  options?: CloudflareRequestOptions,
 ): Promise<{ accounts: ListedAccount[]; count: number; total: number | null }> {
   const params = new URLSearchParams({ per_page: String(ACCOUNTS_PER_PAGE), page: String(page) })
-  const { result, result_info } = await send<unknown>(fetch, token, `/accounts?${params}`, {
-    method: 'GET',
-  })
+  const { result, result_info } = await send<unknown>(
+    fetch,
+    token,
+    `/accounts?${params}`,
+    { method: 'GET' },
+    options,
+  )
   if (!Array.isArray(result)) {
     throw new SharingError('failed', 'Cloudflare answered with no list of accounts')
   }
@@ -202,11 +308,15 @@ async function accountPage(
 }
 
 /** Every account the token can reach, at most 1,000, in Cloudflare's order. */
-export async function listAccounts(fetch: Fetch, token: string): Promise<ListedAccount[]> {
+export async function listAccounts(
+  fetch: Fetch,
+  token: string,
+  options?: CloudflareRequestOptions,
+): Promise<ListedAccount[]> {
   const accounts: ListedAccount[] = []
   let seen = 0
   for (let page = 1; page <= MAX_ACCOUNT_PAGES; page++) {
-    const found = await accountPage(fetch, token, page)
+    const found = await accountPage(fetch, token, page, options)
     accounts.push(...found.accounts)
     seen += found.count
     if (found.count < ACCOUNTS_PER_PAGE) return accounts
@@ -223,10 +333,17 @@ export async function accountSubdomain(
   fetch: Fetch,
   token: string,
   accountId: string,
+  options?: CloudflareRequestOptions,
 ): Promise<string | null> {
   let found: { subdomain?: unknown }
   try {
-    found = await call(fetch, token, `/accounts/${accountId}/workers/subdomain`, { method: 'GET' })
+    found = await call(
+      fetch,
+      token,
+      `/accounts/${accountId}/workers/subdomain`,
+      { method: 'GET' },
+      options,
+    )
   } catch (error) {
     if (error instanceof SharingError && error.failure === 'not_found') return null
     throw error
@@ -253,24 +370,44 @@ const ACCOUNT_CONCURRENCY = 4
 export async function findAccounts(
   fetch: Fetch,
   token: string,
+  options?: CloudflareRequestOptions,
 ): Promise<CloudflareAccountChoice[]> {
-  const accounts = await listAccounts(fetch, token)
+  const accounts = await listAccounts(fetch, token, options)
   const found: CloudflareAccountChoice[] = []
   let next = 0
   let failure: unknown = null
+  const controller = new AbortController()
+  const onAbort = (): void => controller.abort(options?.signal?.reason)
+  if (options?.signal) {
+    if (options.signal.aborted) onAbort()
+    else options.signal.addEventListener('abort', onAbort, { once: true })
+  }
+  const workerOptions: CloudflareRequestOptions = {
+    ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    signal: controller.signal,
+  }
   const worker = async (): Promise<void> => {
     while (failure === null && next < accounts.length) {
       const account = accounts[next++]!
       try {
-        const subdomain = await accountSubdomain(fetch, token, account.id)
+        const subdomain = await accountSubdomain(fetch, token, account.id, workerOptions)
         found.push({ id: account.id, name: account.name, subdomain })
       } catch (error) {
         if (error instanceof SharingError && error.failure === 'invalid_token') continue
-        failure ??= error
+        if (failure === null) {
+          failure = error
+          controller.abort(error)
+        }
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(ACCOUNT_CONCURRENCY, accounts.length) }, worker))
+  try {
+    await Promise.all(
+      Array.from({ length: Math.min(ACCOUNT_CONCURRENCY, accounts.length) }, worker),
+    )
+  } finally {
+    options?.signal?.removeEventListener('abort', onAbort)
+  }
   if (failure) throw failure
   return found.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
 }
@@ -355,7 +492,13 @@ export class Cloudflare implements SharingProvider {
 
   async unpublish(ref: string): Promise<void> {
     try {
-      await send(this.deps.fetch, this.deps.token, `${this.scripts}/${ref}`, { method: 'DELETE' })
+      await send(
+        this.deps.fetch,
+        this.deps.token,
+        `${this.scripts}/${ref}`,
+        { method: 'DELETE' },
+        this.requestOptions(),
+      )
     } catch (error) {
       if (error instanceof SharingError && error.failure === 'not_found') return
       throw error
@@ -363,9 +506,13 @@ export class Cloudflare implements SharingProvider {
   }
 
   async existing(refs: readonly string[]): Promise<Set<string>> {
-    const listed = await send<{ id?: unknown }[]>(this.deps.fetch, this.deps.token, this.scripts, {
-      method: 'GET',
-    })
+    const listed = await send<{ id?: unknown }[]>(
+      this.deps.fetch,
+      this.deps.token,
+      this.scripts,
+      { method: 'GET' },
+      this.requestOptions(),
+    )
     const pages = listed.result_info?.total_pages
     // A page of the list would miss Workers that are there.
     if (!Array.isArray(listed.result) || (typeof pages === 'number' && pages > 1)) {
@@ -410,11 +557,13 @@ export class Cloudflare implements SharingProvider {
     // With nothing left to upload, the session's token is the completion token already.
     let completion: string | null = buckets.length === 0 ? upload.jwt : null
     for (const bucket of buckets) {
+      let bucketBytes = 0
       const form = new FormData()
       for (const hash of Array.isArray(bucket) ? bucket : []) {
         const file = assets.find((a) => a.hash === hash)
         if (!file)
           throw new SharingError('failed', `Cloudflare asked for a file not in the manifest`)
+        bucketBytes += file.base64.length
         form.append(file.hash, new Blob([file.base64], { type: file.type }), file.hash)
       }
       // Only the answer to the last bucket carries the completion token.
@@ -423,6 +572,7 @@ export class Cloudflare implements SharingProvider {
         upload.jwt,
         `/accounts/${this.deps.accountId}/workers/assets/upload?base64=true`,
         { method: 'POST', body: form },
+        this.requestOptions(cloudflareUploadTimeoutMs(bucketBytes, this.deps.uploadTimeoutMs)),
       )
       if (typeof result?.jwt === 'string') completion = result.jwt
     }
@@ -441,10 +591,21 @@ export class Cloudflare implements SharingProvider {
       'index.js',
     )
     await onBeforeScriptWrite?.()
-    await this.call(`${this.scripts}/${worker}`, { method: 'PUT', body: form })
+    await this.call(
+      `${this.scripts}/${worker}`,
+      { method: 'PUT', body: form },
+      this.deps.uploadTimeoutMs ?? CLOUDFLARE_UPLOAD_TIMEOUT_MS,
+    )
   }
 
-  private call<T>(path: string, init: RequestInit): Promise<T> {
-    return call<T>(this.deps.fetch, this.deps.token, path, init)
+  private requestOptions(timeoutMs?: number): CloudflareRequestOptions {
+    return {
+      timeoutMs: timeoutMs ?? this.deps.timeoutMs ?? CLOUDFLARE_TIMEOUT_MS,
+      ...(this.deps.signal ? { signal: this.deps.signal } : {}),
+    }
+  }
+
+  private call<T>(path: string, init: RequestInit, timeoutMs?: number): Promise<T> {
+    return call<T>(this.deps.fetch, this.deps.token, path, init, this.requestOptions(timeoutMs))
   }
 }

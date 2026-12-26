@@ -57,7 +57,7 @@ export const FULL_ACCESS_RANK: ModeRank = 4
 
 /** Harnesses whose permission modes Kettu ranks on a shared 1..4 scale. */
 export type RankedHarness =
-  'claude-code' | 'codex' | 'deepseek' | 'antigravity' | 'grok' | 'pi' | 'omp'
+  'claude-code' | 'codex' | 'deepseek' | 'codebuddy' | 'antigravity' | 'grok' | 'pi' | 'omp'
 
 /** Collaboration option id used by Codex for plan mode alongside its permission mode. */
 export const CODEX_COLLABORATION_OPTION_ID = 'collaboration_mode'
@@ -85,6 +85,15 @@ const MODE_RANKS: Record<RankedHarness, Readonly<Record<string, ModeRank>>> = {
     'read-only': 1,
     'workspace-write': 2,
     'danger-full-access': 4,
+  },
+  codebuddy: {
+    plan: 1,
+    default: 1,
+    dontAsk: 1,
+    acceptEdits: 2,
+    auto: 3,
+    bypassPermissions: 4,
+    fullAccess: 4,
   },
   antigravity: {
     default: 1,
@@ -119,6 +128,7 @@ const RANKED_MODES: Record<RankedHarness, readonly string[]> = {
   'claude-code': ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'],
   codex: ['read-only', 'workspace-write', 'agent', 'agent-full-access'],
   deepseek: ['plan', 'read-only', 'workspace-write', 'danger-full-access'],
+  codebuddy: ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'],
   antigravity: ['default', 'accept-edits', 'auto', 'plan', ANTIGRAVITY_FULL_ACCESS],
   grok: ['default', 'auto', 'plan', 'bypassPermissions'],
   pi: ['default', 'accept-edits', 'auto', 'plan', 'full-access'],
@@ -138,6 +148,8 @@ export function fullAccessModeId(harness: RankedHarness): string {
       return 'agent-full-access'
     case 'deepseek':
       return 'danger-full-access'
+    case 'codebuddy':
+      return 'bypassPermissions'
     case 'antigravity':
       return ANTIGRAVITY_FULL_ACCESS
     case 'grok':
@@ -168,6 +180,8 @@ const MODE_TIER_ALIASES: Readonly<Record<string, WorkflowPermissionMode>> = {
   'full access': 'full-access',
   fullaccess: 'full-access',
   bypasspermissions: 'full-access',
+  'bypass-permissions': 'full-access',
+  bypass_permissions: 'full-access',
   'always-approve': 'full-access',
   always_approve: 'full-access',
   'agent-full-access': 'full-access',

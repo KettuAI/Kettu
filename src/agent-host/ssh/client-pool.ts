@@ -43,6 +43,7 @@ import {
   isGitOnlySshBanner,
   isSsh2AuthError,
   looksBinary,
+  wrapSshCommandWithCwd,
   parseRemoteOsOutput,
   REMOTE_OS_PROBE_COMMAND,
   SshExecAbortedError,
@@ -1292,9 +1293,7 @@ export class SshClientPool {
       throw error
     }
 
-    const fullCommand = options.cwd
-      ? `cd ${shellSingleQuote(options.cwd)} && (${options.command})`
-      : options.command
+    const fullCommand = wrapSshCommandWithCwd(options.command, options.cwd)
 
     try {
       if (options.signal?.aborted) {
@@ -2065,8 +2064,4 @@ export class SshClientPool {
     streams.delete(stream)
     if (streams.size === 0) this.activeStreams.delete(sessionId)
   }
-}
-
-function shellSingleQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`
 }

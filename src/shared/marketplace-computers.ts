@@ -211,7 +211,7 @@ export function shapeRailRow(
 }
 
 /** The kinds the side-by-side table groups by, in the order it shows them. */
-export const MATRIX_KINDS = ['plugins', 'mcp', 'skills', 'workflows'] as const
+export const MATRIX_KINDS = ['mcp', 'skills', 'workflows', 'plugins'] as const
 export type MatrixKind = (typeof MATRIX_KINDS)[number]
 
 /** One installed thing on one computer. */

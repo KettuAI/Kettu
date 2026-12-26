@@ -4,8 +4,7 @@
     "board": "Board",
     "files": "Files",
     "closePane": "Close pane",
-    "leaveSession": "Leave session",
-    "sideChatNews": "New answer"
+    "leaveSession": "Leave session"
   },
   "hostBanner": {
     "restarting": "Restarting the agent host. Your sessions come back by themselves.",
@@ -38,8 +37,15 @@
       "entries_other": "{{count}} Bot records could not be read",
       "whole": "The Bots' chats and work requests could not be read"
     },
+    "providers": {
+      "entries_one": "{{count}} model provider could not be read",
+      "entries_other": "{{count}} model providers could not be read",
+      "whole": "The model provider list could not be read"
+    },
     "copy": "The original is kept at {{path}}",
     "copyName": "The original is kept as {{name}}",
+    "untouched": "{{path}} was left unchanged and changes are not saved until it can be read",
+    "untouchedName": "{{name}} was left unchanged and changes are not saved until it can be read",
     "show": "Show in folder"
   },
   "unread": {
@@ -110,7 +116,7 @@
       "terminal": "Terminal",
       "git": "Git"
     },
-    "sideChat": "Open, focus or hide the side chat"
+    "sideChat": "Open or hide the side chat"
   },
   "topBar": {
     "showSidebar": "Show sidebar",
@@ -208,7 +214,6 @@
       "git": "Git",
       "board": "Board",
       "swarm": "Swarm",
-      "sideChat": "Side chat",
       "requests": "Requests",
       "computer": "Computer",
       "artifact": "Artifact",
@@ -240,6 +245,7 @@
   },
   "turnNotice": {
     "open": "Open",
+    "dismissAll": "Dismiss all",
     "finished_one": "{{count}} session finished",
     "finished_other": "{{count}} sessions finished",
     "waiting_one": "{{count}} session needs a look",

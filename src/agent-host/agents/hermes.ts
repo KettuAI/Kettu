@@ -1,3 +1,4 @@
+import { HERMES_OPTIONS_FRESHNESS } from '../agent-manager/options-freshness'
 import type { AgentDefinition } from '../catalog'
 
 export const HERMES: AgentDefinition = {
@@ -19,4 +20,5 @@ export const HERMES: AgentDefinition = {
     scriptHome: ['.hermes', 'hermes-agent'],
     order: ['script'],
   },
+  optionsFreshness: HERMES_OPTIONS_FRESHNESS,
 }

@@ -2,12 +2,15 @@
 // where you are (the contents, the place in it, the version), in the middle what a click does, on
 // the right how to take it away.
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import {
+  Alert02Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
+  CheckmarkCircle02Icon,
+  Clock01Icon,
   Comment01Icon,
   Download04Icon,
   LeftToRightListDashIcon,
@@ -16,6 +19,8 @@ import {
   Search01Icon,
   Share08Icon,
   SquareArrowExpand01Icon,
+  Undo02Icon,
+  UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ComponentData } from '@shared/theme-components/catalog'
@@ -47,6 +52,14 @@ import { KIND_ICON } from './kinds'
 import { useArtifactMenu, type MenuOptions, type MenuTarget } from './menu-entries'
 import { ModeSegment, type OpenComments } from './mode-segment'
 import type { ArtifactKind } from './model'
+import { PresenceFaces } from './presence-faces'
+import {
+  buildPresenceEntries,
+  fitPresenceFaces,
+  usePresenceMenuItems,
+  visitorsChipWidth,
+  type ViewerPresence,
+} from './presence-faces-model'
 import { modesOf } from './viewer-modes'
 import { ShareButton, type SharedWith } from './share-popover'
 import { useShell, type FoldedZoom } from './viewer-shell-context'
@@ -111,9 +124,8 @@ export interface BarProps {
   editOff: string | null
   /** Errors a web page reported, for a theme's own bar. */
   problems: number
-  /** Who is here, and the same as menu items for a bar too narrow for faces. */
-  presence: ReactNode
-  presenceItems: MenuItem[]
+  /** Who is here (agents, other devices, published visitors), fitted into spare bar space. */
+  presence: ViewerPresence | null
   /** Goes to the session it is from, for a theme's own bar; More has it among its items. */
   onChat: (() => void) | null
   onPresent: (() => void) | null
@@ -164,9 +176,9 @@ export function ViewerBar(props: BarProps) {
 
 function Bar(props: BarProps) {
   const { where, kind, title, switcher, onBack, place, version, historyOpen, onVersion } = props
-  const { presence, presenceItems, onChat, onPresent, onOpenMain, share, exporting, menu } = props
+  const { presence, onChat, onPresent, onOpenMain, share, exporting, menu } = props
   const { t } = useTranslation(['artifacts', 'common'])
-  const { tier, tight: narrow, leftCard, foldedZoom } = useShell()
+  const { tier, tight: narrow, leftCard, foldedZoom, barSave } = useShell()
   const actions = useSlotActions('artifact.action', props.slot)
   const now = useNow()
   const [sharing, setSharing] = useState(false)
@@ -183,31 +195,38 @@ function Bar(props: BarProps) {
       title: where === 'main',
       contents: !!leftCard,
       place: !!place,
-      faces: tier === 'middle' && !!presence,
+      faces: false,
     },
   })
   const words = fit.words
-  // Faces and plugins' buttons need the room of a bar at least as wide as the middle tier.
+  // Plugins' buttons need the room of a bar at least as wide as the middle tier.
   const roomy = tier !== 'narrow'
   const backLabel = props.backLabel ?? t('page.backToArtifacts')
 
-  const extra: MenuItem[] = [
-    ...(props.onComments
-      ? [
-          {
-            label: t('viewer.modes.list'),
-            icon: Comment01Icon,
-            checked: props.commentsOpen || undefined,
-            onSelect: props.onComments,
-          },
-        ]
-      : []),
-    ...(roomy ? [] : presenceItems),
-    ...(roomy ? [] : slotItems(actions, presenceItems.length > 0)),
-    ...(onOpenMain
-      ? [{ label: t('viewer.openInMain'), icon: SquareArrowExpand01Icon, onSelect: onOpenMain }]
-      : []),
-  ]
+  const entries = useMemo(
+    () =>
+      presence ? buildPresenceEntries(presence.agents, presence.clients, presence.visitors) : [],
+    [presence],
+  )
+  const onOpenShare = useMemo(() => (share ? () => setSharing(true) : null), [share])
+  const presenceMenuItems = usePresenceMenuItems(entries, presence, onOpenShare)
+  const facesBoxRef = useRef<HTMLDivElement>(null)
+  const [facesRoom, setFacesRoom] = useState<{ avail: number; facePx: number }>({
+    avail: 0,
+    facePx: wide ? 24 : 20,
+  })
+  const [yieldVersion, setYieldVersion] = useState(false)
+  const verWidthRef = useRef(36)
+  const yieldedVerWRef = useRef(36)
+  const canYieldVersion =
+    !wide && entries.length > 0 && version !== null && version.of === null && !barSave
+
+  const presenceTier = wide ? 'wide' : narrow ? 'narrow' : 'middle'
+  const presenceFit = useMemo(
+    () => fitPresenceFaces(entries, facesRoom.avail, facesRoom.facePx, presenceTier),
+    [entries, facesRoom, presenceTier],
+  )
+
   const versionShort = version
     ? version.of !== null
       ? t('viewer.versionEarlier', { version: version.number, head: version.of })
@@ -219,9 +238,98 @@ function Bar(props: BarProps) {
     version && version.of === null && version.at !== null
       ? `${versionShort} · ${longAgo(version.at, now)}`
       : null
+  // Outside the wide bar, drop the long timestamp first when faces are present so version and
+  // faces share the spare room cleanly before yielding the version chip entirely into More.
+  const showTime = fit.time && (wide || entries.length === 0)
   const versionWords =
-    fit.time && versionTimed ? versionTimed : !fit.of && versionOnly ? versionOnly : versionShort
+    showTime && versionTimed ? versionTimed : !fit.of && versionOnly ? versionOnly : versionShort
   const versionTone = version?.of != null ? 'earlier' : version?.unseen ? 'new' : null
+
+  useLayoutEffect(() => {
+    const el = facesBoxRef.current
+    if (!el) return
+    const measureFaces = () => {
+      const box = facesBoxRef.current
+      if (!box) return
+      const ctl = box.clientHeight || (wide ? 28 : 24)
+      const facePx = Math.max(16, Math.round((ctl - 4) / 2) * 2)
+      const avail = Math.max(0, Math.floor(box.clientWidth) - 4)
+      setFacesRoom((was) =>
+        was.avail === avail && was.facePx === facePx ? was : { avail, facePx },
+      )
+      const leftEl = bar.current?.querySelector<HTMLElement>('[data-bar="left"]')
+      const verEl = leftEl?.querySelector<HTMLElement>('.avs-ver')
+      if (verEl && verEl.offsetWidth > 0) {
+        verWidthRef.current = verEl.offsetWidth + 2
+      }
+      if (!canYieldVersion) {
+        setYieldVersion(false)
+        return
+      }
+      const first = entries[0]
+      const needed = !first
+        ? 0
+        : first.kind === 'visitors'
+          ? visitorsChipWidth(first.count, facePx)
+          : facePx
+      setYieldVersion((was) => {
+        if (!was) {
+          if (avail >= needed) return false
+          const verW = verWidthRef.current
+          if (avail + verW >= needed) {
+            yieldedVerWRef.current = verW
+            return true
+          }
+          return false
+        }
+        // Restore version only when spare width can hold both the hidden version chip and the
+        // first face plus hysteresis, preventing any frame-to-frame oscillation.
+        return avail - yieldedVerWRef.current < needed + 8
+      })
+    }
+    measureFaces()
+    const observer = new ResizeObserver(measureFaces)
+    observer.observe(el)
+    if (bar.current) observer.observe(bar.current)
+    return () => observer.disconnect()
+  }, [wide, canYieldVersion, entries, bar, versionWords, yieldVersion])
+
+  const whoMenuItem: MenuItem | null =
+    presenceFit.overflowInMore && presenceMenuItems.length > 0
+      ? {
+          label: t('viewer.using'),
+          icon: UserMultiple02Icon,
+          value: String(entries.length),
+          submenu: presenceMenuItems,
+        }
+      : null
+
+  const extra: MenuItem[] = [
+    ...(yieldVersion && version
+      ? [
+          {
+            label: t('viewer.history'),
+            icon: Clock01Icon,
+            value: versionShort ?? undefined,
+            onSelect: onVersion,
+          },
+        ]
+      : []),
+    ...(props.onComments
+      ? [
+          {
+            label: t('viewer.modes.list'),
+            icon: Comment01Icon,
+            checked: props.commentsOpen || undefined,
+            onSelect: props.onComments,
+          },
+        ]
+      : []),
+    ...(roomy ? [] : slotItems(actions, false)),
+    ...(onOpenMain
+      ? [{ label: t('viewer.openInMain'), icon: SquareArrowExpand01Icon, onSelect: onOpenMain }]
+      : []),
+  ]
 
   const said: Array<readonly [RulerKey, string | null | undefined]> = [
     ['title', where === 'main' ? title : null],
@@ -231,6 +339,8 @@ function Bar(props: BarProps) {
     ['version', versionShort],
     ['versionOnly', versionOnly],
     ['timed', versionTimed],
+    ['saving', t('edit.saving')],
+    ['saved', version ? t('edit.saved', { version: version.number }) : null],
     ['present', t('viewer.present')],
     ['export', t('doc.export.button')],
     // The word on Share changes with who can open the page: the longest one sets its room.
@@ -275,12 +385,15 @@ function Bar(props: BarProps) {
         {...share}
         compact={!words}
         onOthers={setSharedWith}
-        {...(tight ? { open: sharing, onOpenChange: setSharing } : {})}
+        open={sharing}
+        onOpenChange={setSharing}
+        showButton={!tight}
       />
     </span>
   )
   const moreProps: MoreProps | null = menu && {
     menu: exporting ? { ...menu, options: { ...menu.options, exportsApart: true } } : menu,
+    who: whoMenuItem,
     extra,
     onPresent: tight ? onPresent : null,
     onShare: tight && share ? () => setSharing(true) : null,
@@ -294,7 +407,16 @@ function Bar(props: BarProps) {
     ) : (
       <MoreMenu {...moreProps} exports={null} />
     ))
-  const faces = roomy ? presence : null
+  const faces =
+    presence && entries.length > 0 ? (
+      <PresenceFaces
+        entries={entries}
+        fit={presenceFit}
+        presence={presence}
+        menuItems={presenceMenuItems}
+        onOpenShare={onOpenShare}
+      />
+    ) : null
   const exportButton = exporting && !tight ? <ExportButton {...exporting} words={words} /> : null
   const plugins = roomy ? (
     <SlotButtons bar={where === 'main' ? 'viewer' : 'viewer-panel'} actions={actions} />
@@ -345,47 +467,107 @@ function Bar(props: BarProps) {
             {said.map(([key, text]) => text && <i key={key} data-key={key} data-said={text} />)}
           </span>
         </span>
-        <div className="avs-bar__left" data-bar="left">
+        <div
+          className="avs-bar__left"
+          data-bar="left"
+          data-tight-ver={yieldVersion && canYieldVersion ? '' : undefined}
+        >
           {onBack && fit.back && (
             <BarButton icon={ArrowLeft01Icon} label={backLabel} onClick={onBack} />
           )}
           {name}
-          {version && versionWords && (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-pressed={historyOpen}
-                    aria-label={
-                      version.unseen
-                        ? `${t('viewer.versionChip', { version: version.number })}, ${version.unseen}`
-                        : t('viewer.versionChip', { version: version.number })
+          {version &&
+            versionWords &&
+            (() => {
+              const activeSave = version.of === null ? barSave : null
+              if (activeSave?.save.state === 'failed') {
+                const failed = activeSave.save
+                return (
+                  <span className="avs-ver-failed" role="alert" title={failed.error}>
+                    <Icon icon={Alert02Icon} size={14} stroke={1.9} />
+                    <span>{failed.text ?? t('edit.notSaved')}</span>
+                    {failed.retry !== false && (
+                      <button
+                        type="button"
+                        className="avs-btn avs-ver-retry"
+                        onClick={activeSave.onRetry}
+                      >
+                        {t('viewer.retry')}
+                      </button>
+                    )}
+                  </span>
+                )
+              }
+              const save = activeSave?.save ?? null
+              const saveFullText =
+                save?.state === 'pending'
+                  ? t('edit.saving')
+                  : save?.state === 'saved'
+                    ? t('edit.saved', { version: save.version })
+                    : save?.state === 'undone'
+                      ? t('edit.undone', { version: save.version })
+                      : null
+              const saveText =
+                save && saveFullText
+                  ? wide && fit.saveWords
+                    ? saveFullText
+                    : save.state === 'pending'
+                      ? versionShort
+                      : t('viewer.version', { version: save.version })
+                  : null
+              return (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        aria-pressed={historyOpen}
+                        aria-label={
+                          saveFullText ??
+                          (version.unseen
+                            ? `${t('viewer.versionChip', { version: version.number })}, ${version.unseen}`
+                            : t('viewer.versionChip', { version: version.number }))
+                        }
+                        data-tone={save ? undefined : (versionTone ?? undefined)}
+                        data-save={save?.state}
+                        onClick={onVersion}
+                        className="avs-btn avs-ver"
+                      />
                     }
-                    data-tone={versionTone ?? undefined}
-                    onClick={onVersion}
-                    className="avs-btn avs-ver"
-                  />
-                }
-              >
-                <span>{versionWords}</span>
-                {version.unseen && <span aria-hidden className="avs-dot" />}
-              </TooltipTrigger>
-              <TooltipContent>
-                {version.unseen ??
-                  (version.at !== null && !fit.time
-                    ? `${t('viewer.history')} · ${longAgo(version.at, now)}`
-                    : t('viewer.history'))}
-              </TooltipContent>
-            </Tooltip>
+                  >
+                    {save?.state === 'pending' && <span aria-hidden className="avs-ver__dot" />}
+                    {save?.state === 'saved' && (
+                      <Icon icon={CheckmarkCircle02Icon} size={14} stroke={1.9} />
+                    )}
+                    {save?.state === 'undone' && <Icon icon={Undo02Icon} size={14} stroke={1.9} />}
+                    <span>{saveText ?? versionWords}</span>
+                    {!save && version.unseen && <span aria-hidden className="avs-dot" />}
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {saveFullText ??
+                      version.unseen ??
+                      (version.at !== null && !fit.time
+                        ? `${t('viewer.history')} · ${longAgo(version.at, now)}`
+                        : t('viewer.history'))}
+                  </TooltipContent>
+                </Tooltip>
+              )
+            })()}
+          {/* Beside the modes when not wide: always mounted with zero intrinsic width so faces
+              fill only spare space and coming or going moves no sibling control. */}
+          {tier !== 'wide' && (
+            <div ref={facesBoxRef} className="avs-bar__faces">
+              {faces}
+            </div>
           )}
-          {/* Beside the modes only where they are not centred, on their far side: who comes and
-              goes then moves neither them nor the tools. */}
-          {tier !== 'wide' && faces && <span className="avs-bar__faces">{faces}</span>}
         </div>
         {segment}
         <div className="avs-bar__right" data-bar="right">
-          {tier === 'wide' && faces}
+          {tier === 'wide' && (
+            <div ref={facesBoxRef} className="avs-bar__faces">
+              {faces}
+            </div>
+          )}
           {onPresent && !tight && (
             <BarButton
               icon={PlayIcon}
@@ -565,6 +747,8 @@ function Switcher({
 
 interface MoreProps {
   menu: { target: MenuTarget; options: MenuOptions }
+  /** Overflowing presence list, placed at the top of More when faces cannot all fit in the bar. */
+  who: MenuItem | null
   /** What the bar has no room for, or no button. */
   extra: MenuItem[]
   /** These lead the menu under 480 px, in the bar's order; null while the bar shows them. */
@@ -580,6 +764,7 @@ function MoreWithExport({ exporting, ...props }: MoreProps & { exporting: Export
 
 function MoreMenu({
   menu,
+  who,
   extra,
   onPresent,
   onShare,
@@ -590,6 +775,7 @@ function MoreMenu({
   const { t } = useTranslation('artifacts')
   const items = useArtifactMenu(menu.target, menu.options)
   const lead: MenuItem[] = [
+    ...(who ? [who] : []),
     ...(onPresent ? [{ label: t('viewer.present'), icon: PlayIcon, onSelect: onPresent }] : []),
     ...(onShare
       ? [

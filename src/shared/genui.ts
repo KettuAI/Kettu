@@ -86,8 +86,11 @@ export const GENUI_SANDBOX_CSP =
   "img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; " +
   "base-uri 'none'; frame-src 'none'; object-src 'none'"
 
-/** Upper bound in UTF-8 bytes for an assembled Tier-2 GenUI HTML document registered with main. */
-export const GENUI_FRAME_MAX_HTML_BYTES = 512 * 1024
+/**
+ * Upper bound in UTF-8 bytes for the assembled document of a card registered with main: a page of
+ * an agent's own, or one from the Marketplace with its pictures and fonts in it.
+ */
+export const GENUI_FRAME_MAX_HTML_BYTES = 4 * 1024 * 1024
 
 export type GenUiScalar = string | number | boolean | null
 export type GenUiValue = GenUiScalar | string[]

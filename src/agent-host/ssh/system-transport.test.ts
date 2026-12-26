@@ -19,6 +19,7 @@ import {
   SshExecAbortedError,
   SshHostKeyMismatchError,
   SshUnverifiedHostError,
+  wrapSshCommandWithCwd,
 } from './transport'
 
 const FAKE_PUBKEY_BUF = Buffer.concat([
@@ -376,7 +377,7 @@ describe('SystemSshTransport and SSH problem classification', () => {
       cwd: "/tmp/a 'b'",
     })
     expect(out1.exitCode).toBe(0)
-    expect(out1.stdout).toContain(`cd '/tmp/a '\\''b'\\''' && (uptime)`)
+    expect(out1.stdout).toContain(`cd '/tmp/a '\\''b'\\''' && (uptime\n)`)
 
     const sock1 = posixTransport.controlPathFor('sess-1', server.id)
     expect(sock1).toBeTruthy()
@@ -508,17 +509,21 @@ describe('SystemSshTransport and SSH problem classification', () => {
       home: dir,
       platform: 'linux',
     })
-    await expect(
-      unverifiedTransport.exec({
-        sessionId: 's4',
-        server,
-        allServers: [server],
-        credentials: [],
-        secrets,
-        command: 'id',
-      }),
-    ).rejects.toBeInstanceOf(SshUnverifiedHostError)
-    unverifiedTransport.disconnectAll()
+    try {
+      await expect(
+        unverifiedTransport.exec({
+          sessionId: 's4',
+          server,
+          allServers: [server],
+          credentials: [],
+          secrets,
+          command: 'id',
+        }),
+      ).rejects.toBeInstanceOf(SshUnverifiedHostError)
+    } finally {
+      unverifiedTransport.disconnectAll()
+      await unverifiedTransport.flushTeardowns()
+    }
 
     const changedTransport = new SystemSshTransport({
       dataPath: dir,
@@ -527,17 +532,21 @@ describe('SystemSshTransport and SSH problem classification', () => {
       home: dir,
       platform: 'linux',
     })
-    await expect(
-      changedTransport.exec({
-        sessionId: 's5',
-        server,
-        allServers: [server],
-        credentials: [],
-        secrets,
-        command: 'id',
-      }),
-    ).rejects.toBeInstanceOf(SshHostKeyMismatchError)
-    changedTransport.disconnectAll()
+    try {
+      await expect(
+        changedTransport.exec({
+          sessionId: 's5',
+          server,
+          allServers: [server],
+          credentials: [],
+          secrets,
+          command: 'id',
+        }),
+      ).rejects.toBeInstanceOf(SshHostKeyMismatchError)
+    } finally {
+      changedTransport.disconnectAll()
+      await changedTransport.flushTeardowns()
+    }
   })
 
   it('probes ready, new host key, host key changed, sign-in failed, unreachable, and git-only states', async () => {
@@ -1476,4 +1485,64 @@ describe('SystemSshTransport and SSH problem classification', () => {
       await fallbackTransport.flushTeardowns()
     }
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'wraps cwd commands with a trailing newline so heredocs and comments run in POSIX sh',
+    async () => {
+      const { execFileSync } = await import('node:child_process')
+      const userKh = path.join(dir, 'user_kh')
+      const server = makeServer()
+      const secrets: SshSecretsPush = { byId: {}, plainText: false }
+      const transport = new SystemSshTransport({
+        dataPath: dir,
+        controlDir: path.join(dir, 'ctl'),
+        program: fakeProgram('ok'),
+        resolve: makeResolver(userKh),
+        home: dir,
+        platform: 'darwin',
+      })
+
+      try {
+        const cases = [
+          { command: "cat <<'EOF'\nhi\nEOF", expected: 'hi\n' },
+          { command: 'cat <<-EOF\n\tindented\n\tEOF', expected: 'indented\n' },
+          { command: 'echo hi # trailing comment', expected: 'hi\n' },
+          { command: 'echo ok\n# final comment', expected: 'ok\n' },
+          { command: "cat <<'EOF'\nline1\nEOF\n", expected: 'line1\n' },
+        ]
+        for (const testCase of cases) {
+          await transport.exec({
+            sessionId: 'sess-cwd-wrap',
+            server,
+            allServers: [server],
+            credentials: [],
+            secrets,
+            command: testCase.command,
+            cwd: dir,
+          })
+          const calls = await readLoggedCalls()
+          const wrapped = calls.at(-1)!.at(-1)!
+          expect(wrapped).toBe(wrapSshCommandWithCwd(testCase.command, dir))
+          const stdout = execFileSync('/bin/sh', ['-c', wrapped], { encoding: 'utf8' })
+          expect(stdout).toBe(testCase.expected)
+        }
+        // Verify pwd runs inside cwd and omitted cwd leaves command unchanged.
+        const pwdOut = execFileSync('/bin/sh', ['-c', wrapSshCommandWithCwd('pwd -P', dir)], {
+          encoding: 'utf8',
+        }).trim()
+        const realDir = execFileSync(
+          '/bin/sh',
+          ['-c', `cd '${dir.replace(/'/g, `'\\''`)}' && pwd -P`],
+          {
+            encoding: 'utf8',
+          },
+        ).trim()
+        expect(pwdOut).toBe(realDir)
+        expect(wrapSshCommandWithCwd('echo raw')).toBe('echo raw')
+      } finally {
+        transport.disconnectAll()
+        await transport.flushTeardowns()
+      }
+    },
+  )
 })

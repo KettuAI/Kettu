@@ -71,6 +71,7 @@ import {
   statsMessage,
   type ParsedCommand,
 } from './commands'
+import { readBefore, writtenBefore, type Before } from './before'
 import { buildPiBranches, readPiSessionEntries, resolveEffectiveLeaf } from './branches'
 import { dialogOf } from './dialogs'
 import { PiExtensionUi } from './extension-ui'
@@ -205,8 +206,6 @@ const PENDING_EVENTS = 2_000
 const STDERR_TAIL = 2_000
 const PAGE_SIZE = 50
 const CHANGELOG_CHARS = 20_000
-/** A file larger than this is not read to show what a `write` replaced. */
-const BEFORE_BYTES = 1024 * 1024
 const RESOURCE_NOT_FOUND = -32002
 const MAX_TIMER_MS = 2 ** 31 - 1
 export const PI_SIGN_IN_METHOD = 'pi_terminal_login'
@@ -357,9 +356,6 @@ interface PendingGate {
   pluginChecked: boolean
   rechecking: boolean
 }
-
-/** The text a file held before a `write` call: null for a new file, undefined when unknown. */
-type Before = string | null | undefined
 
 /** Original payload of a steered message waiting in Pi's steering queue. */
 interface PendingSteer {
@@ -760,6 +756,11 @@ export class PiConnection implements AgentConnection {
   }
 
   // Sessions.
+
+  /** Whether its tools go past the host before they run. */
+  private watchesTools(session: Session): boolean {
+    return session.options.watchTools === true || this.context.toolPlugins?.() === true
+  }
 
   /** Maps `SessionOptions.enforcePermissions` / `enforcedPermissionMode` to Pi's policy tier. */
   private enforcedModeOf(options: SessionOptions): PiMode | null {
@@ -1844,7 +1845,7 @@ export class PiConnection implements AgentConnection {
         extra[PERMISSION_ENFORCED_VARIABLE] = '1'
         if (session.mode !== null) extra[PERMISSION_MODES_VARIABLE] = '1'
         extra[PERMISSION_NONCE_VARIABLE] = nonce
-        if (this.context.toolPlugins?.()) extra[TOOL_CHECK_VARIABLE] = '1'
+        if (this.watchesTools(session)) extra[TOOL_CHECK_VARIABLE] = '1'
         extra[PERMISSION_AUTO_ALLOW_VARIABLE] = JSON.stringify(
           piAutoAllowTools(session.options.mcpServers ?? []),
         )
@@ -1882,11 +1883,7 @@ export class PiConnection implements AgentConnection {
               piAutoAllowTools(session.options.mcpServers ?? []),
             )
           }
-          if (
-            !session.hidden &&
-            this.since(EXTENSION_SINCE) &&
-            this.context.toolPlugins?.() === true
-          ) {
+          if (!session.hidden && this.since(EXTENSION_SINCE) && this.watchesTools(session)) {
             permissionNonce ??= randomBytes(32).toString('hex')
             extra[PERMISSION_NONCE_VARIABLE] = permissionNonce
             extra[TOOL_CHECK_VARIABLE] = '1'
@@ -3175,7 +3172,7 @@ export class PiConnection implements AgentConnection {
     const args = session.mapper.call(callId)?.args
     const file = toolPath(args, session.cwd)
     const content = (args as { content?: unknown } | undefined)?.content
-    const text: Before = name === 'write' && typeof content === 'string' ? content : undefined
+    const text: Before = name === 'write' ? writtenBefore(content) : undefined
     for (const [id, noted] of proc.befores) {
       if (id !== callId && (file === null || noted.file === file)) {
         proc.befores.set(id, { file: noted.file, text: Promise.resolve(text) })
@@ -4663,16 +4660,6 @@ function sameNonce(expected: string, actual: string): boolean {
   const a = Buffer.from(expected, 'utf8')
   const b = Buffer.from(actual, 'utf8')
   return a.length === b.length && timingSafeEqual(a, b)
-}
-
-async function readBefore(file: string): Promise<Before> {
-  try {
-    const info = await stat(file)
-    if (!info.isFile() || info.size > BEFORE_BYTES) return undefined
-    return await readFile(file, 'utf8')
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : undefined
-  }
 }
 
 /** Pi's changelog, in the package the program belongs to; null when it is not found there. */

@@ -9,6 +9,11 @@ import {
 import { DEFAULT_CLI_SETTINGS, type CliAgentsSettings, type CliSettings } from './cli-agents'
 import { DEFAULT_EXTERNAL_MCP_SETTINGS, type ExternalMcpSettings } from './external-mcp'
 import { AUTOFIX_MAX_FAILURES } from './autofix'
+import {
+  AGY_AUTO_COMPACT_DEFAULT_PERCENT,
+  AGY_AUTO_COMPACT_SPEC,
+  inCompactRange,
+} from './auto-compact'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
 import type { IdleArchiveDays } from './idle-archive'
 import type { IdleSessionsSettings } from './idle-release'
@@ -16,6 +21,13 @@ import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { LanguageSetting, Locale } from './locale'
 import type { MarketServer, MarketSkill } from './marketplace'
 import type { ProjectSortMode } from './project-sort'
+import {
+  DEFAULT_IN_APP_TOAST_DURATION,
+  IN_APP_TOAST_DURATIONS,
+  inAppToastDurationMs,
+  isInAppToastDuration,
+  type InAppToastDuration,
+} from './attention-toast'
 import {
   DEFAULT_NOTIFICATION_SOUND_TIMING,
   DEFAULT_NOTIFICATION_SOUNDS,
@@ -31,6 +43,7 @@ import {
   MAX_SAVED_OWN_RELAYS,
   type RelayRoutingMode,
 } from './remote/relay'
+import type { ReplyCardMode } from './reply-cards/types'
 import type { CustomShortcutOverrides } from './shortcuts'
 import type { HostWorkspace } from './host-workspaces'
 
@@ -115,6 +128,13 @@ export {
   resolveTrayIconStyle,
   TRAY_ICON_STYLES,
   type TrayIconStyle,
+}
+export {
+  DEFAULT_IN_APP_TOAST_DURATION,
+  IN_APP_TOAST_DURATIONS,
+  inAppToastDurationMs,
+  isInAppToastDuration,
+  type InAppToastDuration,
 }
 export {
   DEFAULT_REMOTE_DESKTOP_SETTINGS,
@@ -253,6 +273,13 @@ export type IslandStyle = (typeof ISLAND_STYLES)[number]
 
 export type ReduceMotion = 'system' | 'always'
 
+/** What Reduce motion comes to: power saving stops all motion, whatever the user chose there. */
+export function shownReduceMotion(
+  appearance: Pick<SettingsFile['appearance'], 'reduceMotion' | 'powerSaving'>,
+): ReduceMotion {
+  return appearance.powerSaving ? 'always' : appearance.reduceMotion
+}
+
 /** How the model picker presents adjustable thinking effort levels. */
 export const EFFORT_STYLES = ['morph', 'vernier', 'spectrum', 'harmonic', 'classic'] as const
 export type EffortStyle = (typeof EFFORT_STYLES)[number]
@@ -322,6 +349,7 @@ export interface SettingsFile {
     agentPasswords: boolean // agents type passwords and codes the user gave them or the project holds
     strictPermissions: boolean // require confirmation cards for non-dangerous actions (off by default)
     documentProjectFiles: boolean // a document an agent makes in a project is saved there and kept in sync
+    replyCards: ReplyCardMode // whether agents draw cards in their replies by themselves
     lightModel: LightModel // replaced whole
     localizeUpstreamTitles: boolean // localize upstream English session titles for non-English UI
     sessionTitleConstraints: string // optional custom naming constraints appended to session title prompts
@@ -383,6 +411,8 @@ export interface SettingsFile {
     codeBlockExpand: boolean // show long markdown code blocks expanded instead of auto-collapsing
     reduceMotion: ReduceMotion
     backgroundMotion: boolean // keep animations playing in a visible window without the focus
+    // Nothing moves, whatever the two above say, and what an agent writes is drawn in larger steps.
+    powerSaving: boolean
     zoom: ZoomLevel // Chromium's page zoom of the whole window
     alwaysOnTop: boolean // 主窗口是否始终置顶于其他应用窗口之上
     sidebarStyle: SidebarStyle // classic list or Activity bar icon column + explorer panel
@@ -417,6 +447,7 @@ export interface SettingsFile {
     sound: boolean
     soundTiming: NotificationSoundTiming // play only in background or always
     sounds: NotificationSoundMap // per-scenario preset; merged by scenario on update
+    toastDuration: InAppToastDuration // how long in-window attention notices stay before auto-dismissing
     badge: boolean // the Dock icon on macOS, the taskbar button on Windows
     // macOS: the notch island shows what needs the user, in place of the notifications of the
     // kinds it shows, while it runs
@@ -429,6 +460,7 @@ export interface SettingsFile {
   // configDir: 历史遗留的默认 Agent 自定义配置目录。
   // autoUpdate: 设为 false 时不再自动跟随 Registry 更新内置安装。
   // permissionModes: when true, inject Kettu-managed permission modes into interactive Pi sessions (off by default).
+  // autoCompactThreshold: Antigravity only — context share (%) at which Kettu sends `/compact` while idle, or false to disable (defaults to 85 when omitted).
   agents: Partial<
     Record<
       HarnessId,
@@ -441,6 +473,7 @@ export interface SettingsFile {
         uninstalled?: true
         autoUpdate?: false
         permissionModes?: true
+        autoCompactThreshold?: number | false
       }
     >
   >
@@ -520,6 +553,7 @@ export interface SettingsFile {
     sidebar: 'today' | 'cost' | 'limit' | 'off' // what the sidebar's Usage row shows at its end
     limits: 'used' | 'left' // plan limits as the share used or the share left
     tokenUnit: TokenUnit // how compact token and usage counts are abbreviated
+    turnDisplay: TurnUsageDisplay // what the per-turn usage button under a reply shows
     indicators: UsageIndicator[] // live usage indicators shown on the session composer bar; replaced whole
   }
   remote: {
@@ -1045,6 +1079,14 @@ export function isTokenUnit(value: unknown): value is TokenUnit {
   return (TOKEN_UNITS as readonly unknown[]).includes(value)
 }
 
+/** What the per-turn usage button under an assistant reply displays when a price is known. */
+export const TURN_USAGE_DISPLAYS = ['cost', 'tokens', 'both'] as const
+export type TurnUsageDisplay = (typeof TURN_USAGE_DISPLAYS)[number]
+
+export function isTurnUsageDisplay(value: unknown): value is TurnUsageDisplay {
+  return (TURN_USAGE_DISPLAYS as readonly unknown[]).includes(value)
+}
+
 /** Live usage indicators that can appear on the session composer bar. */
 export const USAGE_INDICATORS = ['context', 'quota', 'reset', 'cacheHit'] as const
 export type UsageIndicator = (typeof USAGE_INDICATORS)[number]
@@ -1172,19 +1214,70 @@ export const SOCKS_PROXY_PROTOCOLS = [
   'socks5h:',
 ] as const
 
-/** 自定义代理地址校验失败原因：`invalid` 表示 URL 格式无效，`socks-credentials` 表示 SOCKS 地址携带了不受支持的用户名或密码。 */
-export type CustomProxyUrlIssue = 'invalid' | 'socks-credentials'
+/**
+ * Custom proxy URL validation issues:
+ * - `invalid`: not a supported http/https/socks proxy URL with a host
+ * - `socks-credentials`: SOCKS proxy URL includes an inline username or password
+ * - `path-query-fragment`: proxy URL includes a path, query string, or fragment
+ */
+export type CustomProxyUrlIssue = 'invalid' | 'socks-credentials' | 'path-query-fragment'
 
 /**
- * 校验自定义代理 URL：
- * - 拦截带用户名或密码的 `socks://` / `socks4://` / `socks4a://` / `socks5://` / `socks5h://` 地址（Electron/Chromium 不支持 SOCKS 账密认证）；
- * - 其余地址须满足合法的 HTTP/HTTPS/SOCKS URL 格式。
+ * Whether a parsed proxy URL carries a path (beyond an optional single trailing `/`), query
+ * string, fragment, or backslash separator.
+ */
+export function hasProxyUrlPathQueryOrFragment(raw: string, parsed?: URL | null): boolean {
+  const trimmed = raw.trim()
+  const url = parsed ?? URL.parse(trimmed)
+  if (!url) return false
+  if (url.pathname !== '' && url.pathname !== '/') return true
+  if (url.search !== '' || url.hash !== '') return true
+  const schemeEnd = trimmed.indexOf('://')
+  if (schemeEnd < 0) return false
+  const afterAuthority = trimmed.slice(schemeEnd + 3)
+  const suffixStart = afterAuthority.search(/[\\/?#]/)
+  if (suffixStart < 0) return false
+  return afterAuthority.slice(suffixStart) !== '/'
+}
+
+/**
+ * Whether a raw custom proxy URL with a supported scheme specifies an explicit numeric port
+ * outside the valid TCP/UDP range (1 to 65535), such as `:0`, `:00`, or `:65536`.
+ */
+export function hasInvalidCustomProxyPort(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed || /\s/.test(trimmed)) return false
+  const schemeMatch = /^([a-z][a-z0-9+.-]*):\/\//i.exec(trimmed)
+  if (!schemeMatch) return false
+  const protocol = `${schemeMatch[1]!.toLowerCase()}:`
+  if (!(CUSTOM_PROXY_PROTOCOLS as readonly string[]).includes(protocol)) return false
+  const afterScheme = trimmed.slice(schemeMatch[0].length)
+  const authorityEnd = afterScheme.search(/[\\/?#]/)
+  const authority = authorityEnd < 0 ? afterScheme : afterScheme.slice(0, authorityEnd)
+  const at = authority.lastIndexOf('@')
+  const hostPort = at < 0 ? authority : authority.slice(at + 1)
+  const portMatch = hostPort.startsWith('[')
+    ? /^\[[^\]]+\]:(\d+)$/.exec(hostPort)
+    : /^[^:]+:(\d+)$/.exec(hostPort)
+  if (!portMatch) return false
+  const port = Number(portMatch[1])
+  return !Number.isSafeInteger(port) || port < 1 || port > 65535
+}
+
+/**
+ * Validates a custom proxy URL:
+ * - rejects inline credentials on SOCKS URLs (unsupported by Chromium/Electron)
+ * - requires an explicit supported scheme (`http:`, `https:`, `socks:`, `socks4:`, `socks5:`) with a host
+ * - rejects port 0 (WHATWG URL accepts `:0`, which is not a usable proxy port)
+ * - rejects paths, queries, and fragments (a single trailing `/` is allowed and stripped on save)
  */
 export function checkCustomProxyUrl(raw: string): CustomProxyUrlIssue | null {
   const trimmed = raw.trim()
   if (!trimmed || /\s/.test(trimmed)) return 'invalid'
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return 'invalid'
   const parsed = URL.parse(trimmed)
   if (!parsed || !parsed.hostname) return 'invalid'
+  if (parsed.port === '0') return 'invalid'
   if (
     (SOCKS_PROXY_PROTOCOLS as readonly string[]).includes(parsed.protocol) &&
     (parsed.username !== '' || parsed.password !== '')
@@ -1194,7 +1287,31 @@ export function checkCustomProxyUrl(raw: string): CustomProxyUrlIssue | null {
   if (!(CUSTOM_PROXY_PROTOCOLS as readonly string[]).includes(parsed.protocol)) {
     return 'invalid'
   }
+  if (hasProxyUrlPathQueryOrFragment(trimmed, parsed)) {
+    return 'path-query-fragment'
+  }
   return null
+}
+
+/**
+ * Normalizes a custom proxy URL for storage by trimming whitespace and removing a single trailing
+ * slash when the URL is otherwise valid.
+ */
+export function normalizeCustomProxyUrl(raw: string): string {
+  const trimmed = raw.trim()
+  if (checkCustomProxyUrl(trimmed) !== null) return trimmed
+  return trimmed.endsWith('/') ? trimmed.slice(0, -1) : trimmed
+}
+
+/**
+ * Whether a saved custom proxy URL is unusable (malformed or includes a path, query, or fragment)
+ * and must be ignored at runtime rather than exported or applied.
+ */
+export function isUnusableSavedCustomProxyUrl(raw: string): boolean {
+  const issue = checkCustomProxyUrl(raw)
+  return (
+    issue === 'invalid' || issue === 'path-query-fragment' || hasProxyUrlPathQueryOrFragment(raw)
+  )
 }
 
 /** 判断代理配置是否为带用户名或密码的自定义 SOCKS 代理。 */
@@ -1322,6 +1439,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     agentPasswords: false,
     strictPermissions: false,
     documentProjectFiles: false,
+    replyCards: 'auto',
     lightModel: { mode: 'small' },
     localizeUpstreamTitles: true,
     sessionTitleConstraints: '',
@@ -1376,6 +1494,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     codeBlockExpand: false,
     reduceMotion: 'system',
     backgroundMotion: false,
+    powerSaving: false,
     // 默认 100% 原始缩放，重置（Cmd+0 / 设置页重置）也回到 100%；已保存的自定义缩放（含旧版 110%）保持不变。
     zoom: 1,
     alwaysOnTop: false,
@@ -1410,6 +1529,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sound: false,
     soundTiming: DEFAULT_NOTIFICATION_SOUND_TIMING,
     sounds: { ...DEFAULT_NOTIFICATION_SOUNDS },
+    toastDuration: DEFAULT_IN_APP_TOAST_DURATION,
     badge: true,
     island: true,
     islandStyle: 'auto',
@@ -1455,6 +1575,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebar: 'today',
     limits: 'used',
     tokenUnit: 'locale',
+    turnDisplay: 'cost',
     indicators: [...DEFAULT_USAGE_INDICATORS],
   },
   remote: {
@@ -1485,6 +1606,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     enabled: false,
     allowRemoteAgentAutomation: false,
     allowedApps: [],
+    blockedApps: [],
     pauseOnUse: true,
     stopShortcut: '',
   },
@@ -1556,6 +1678,7 @@ export interface SettingsPatch {
         uninstalled?: boolean
         autoUpdate?: boolean
         permissionModes?: boolean
+        autoCompactThreshold?: number | false | null
       }
     >
   >
@@ -1598,7 +1721,7 @@ export interface SettingsPatch {
   updates?: Partial<SettingsFile['updates']>
   privacy?: Partial<SettingsFile['privacy']>
   diagnostics?: Partial<SettingsFile['diagnostics']>
-  computerUse?: Partial<SettingsFile['computerUse']> // allowedApps is replaced whole
+  computerUse?: Partial<SettingsFile['computerUse']> // allowedApps and blockedApps are replaced whole
   remoteDesktop?: Partial<SettingsFile['remoteDesktop']>
   shortcuts?: Partial<SettingsFile['shortcuts']> // overrides is replaced whole
   hostWorkspaces?: HostWorkspace[] // replaced whole; kept local to this client
@@ -1707,6 +1830,8 @@ export interface HostSettings {
   botWorkNotifications?: boolean
   /** Notify when a session another session's agent started finishes a turn or fails; off by default. */
   subSessionNotifications?: boolean
+  /** Whether agents draw cards in their replies; omitted means `auto`. */
+  replyCards?: ReplyCardMode
   agentPasswords: boolean // agents may type passwords and codes, at a terminal's password prompt too
   /** Require confirmation cards for non-dangerous guardrails; defaults to false when omitted. */
   strictPermissions?: boolean
@@ -1748,11 +1873,57 @@ export function marketplaceCatalogEnabled(
   return cloud.enabled !== false || cloud.marketplaceCatalog === true
 }
 
+/**
+ * Whether the desktop user has chosen Local or Account mode during first-run onboarding (or
+ * already completed onboarding). While false, the desktop app must not contact Kettu's servers
+ * or check for updates.
+ */
+export function isOnboardingModeSelected(
+  onboarding: Partial<OnboardingState> | undefined,
+): boolean {
+  if (!onboarding) return true
+  return onboarding.done === true || onboarding.step === 'sign-in' || onboarding.step === 'agents'
+}
+
+/**
+ * Effective Kettu cloud state for the desktop app: only active once a mode has been selected in
+ * onboarding (or onboarding is done) and `cloud.enabled` is true.
+ */
+export function effectiveDesktopCloudEnabled(
+  settings: Pick<SettingsFile, 'cloud' | 'onboarding'>,
+): boolean {
+  return isOnboardingModeSelected(settings.onboarding) && settings.cloud.enabled
+}
+
+/**
+ * Effective public Marketplace catalog state for the desktop app: stays off until onboarding
+ * selects a mode, then follows `marketplaceCatalogEnabled`.
+ */
+export function effectiveDesktopMarketplaceCatalogEnabled(
+  settings: Pick<SettingsFile, 'cloud' | 'onboarding'>,
+): boolean {
+  return isOnboardingModeSelected(settings.onboarding) && marketplaceCatalogEnabled(settings.cloud)
+}
+
 /** Whether Kettu injects its managed permission modes into interactive Pi sessions (off by default). */
 export function piPermissionModesEnabled(
   settings: Partial<Pick<SettingsFile, 'agents'>> | Partial<Pick<HostSettings, 'agents'>>,
 ): boolean {
   return settings.agents?.pi?.permissionModes === true
+}
+
+/**
+ * Context-window share (%) at which Kettu proactively sends `/compact` on idle Antigravity turns.
+ * Returns `null` when explicitly disabled (`false`), or the default `85` when omitted.
+ */
+export function antigravityAutoCompactThreshold(
+  settings:
+    Partial<Pick<SettingsFile, 'agents'>> | Partial<Pick<HostSettings, 'agents'>> | undefined,
+): number | null {
+  const raw = settings?.agents?.antigravity?.autoCompactThreshold
+  if (raw === false) return null
+  if (typeof raw === 'number' && inCompactRange(AGY_AUTO_COMPACT_SPEC, raw)) return raw
+  return AGY_AUTO_COMPACT_DEFAULT_PERCENT
 }
 
 /** The part of the settings the terminal host receives. */

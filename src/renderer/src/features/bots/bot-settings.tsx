@@ -82,6 +82,7 @@ import {
 import { TIME_LIMITS, type TimeLimitMinutes } from '@shared/routines'
 import type { BotSshAccessDecision } from '@shared/thread'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
+import { Trans } from '@renderer/components/trans'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -136,7 +137,14 @@ import {
 import { AgentModelPicker } from './agent-model-picker'
 import { BotAvatar } from './bot-avatar'
 import { BotDescriptionField } from './bot-description-field'
-import { mergeGrants, useBotChannels, useBotTargets, useSshServers } from './bot-page-model'
+import {
+  mergeGrants,
+  useBotChannels,
+  useBotTargets,
+  useBotTargetsSnapshot,
+  useCachedBotTargets,
+  useSshServers,
+} from './bot-page-model'
 import { formatBotCreator } from './bot-provenance'
 import { BotToolsAdd, BotToolsPage } from './bot-tools-page'
 import { BotSettingsStyles } from './bot-settings-styles'
@@ -214,11 +222,9 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
   const home = useBotsStore((s) => s.homes[botId] ?? null) ?? botHost(botId)
   const homeName = useHomeName(botId)
   const homeInfo = useHostInfo(home)
-  const targets = useBotTargets(home)
-  const targetsHome = useBotsStore((s) => s.targetsHome ?? null)
-  const homePlatform =
-    homeInfo.platform ||
-    (targetsHome === home ? (targets.find((h) => h.hostId === null)?.platform ?? '') : '')
+  const targetsQuery = useBotTargets(home)
+  const { targets } = targetsQuery
+  const homePlatform = homeInfo.platform || (targets.find((h) => h.hostId === null)?.platform ?? '')
   const counts = usePageCounts(bot, home)
 
   // Ensure the home host's routines are loaded so Bot-scoped routines appear immediately.
@@ -348,8 +354,8 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
     role: () => <RoleSection bot={bot} homeName={homeName} homePlatform={homePlatform} />,
     agent: () => <ModelSection bot={bot} home={home} />,
     tools: () => <BotToolsPage bot={bot} home={home} />,
-    projects: () => <ProjectsPage bot={bot} home={home} targets={targets} />,
-    ssh: () => <SshPage bot={bot} home={home} targets={targets} />,
+    projects: () => <ProjectsPage bot={bot} home={home} />,
+    ssh: () => <SshPage bot={bot} home={home} />,
     space: () => <SpacePage bot={bot} home={home} />,
     channels: () => (
       <ChannelsPage
@@ -526,8 +532,8 @@ function useSave(botId: string) {
 function useHomeName(botId: string): string {
   const { t } = useTranslation('bots')
   const home = useBotsStore((s) => s.homes[botId] ?? null) ?? botHost(botId)
-  const targets = useBotsStore((s) => ((s.targetsHome ?? null) === home ? s.targets : null))
-  const local = targets?.find((h) => h.hostId === null)?.name
+  const targets = useCachedBotTargets(home)
+  const local = targets.find((h) => h.hostId === null)?.name
   return useResolvedHostLabel(null, local ?? (home === null ? t('thisComputer') : ''), home)
 }
 
@@ -1269,17 +1275,11 @@ function PendingGrantAsks({ bot, page }: { bot: BotView; page: 'projects' | 'ssh
 }
 
 /** Projects & computers: what waits for you first, then each place granted Read or Write. */
-function ProjectsPage({
-  bot,
-  home,
-  targets,
-}: {
-  bot: BotView
-  home: string | null
-  targets: BotHostTarget[]
-}) {
+function ProjectsPage({ bot, home }: { bot: BotView; home: string | null }) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
+  const targetsQuery = useBotTargetsSnapshot(home)
+  const { targets } = targetsQuery
   const servers = useSshServers(home)
   const grants = Array.isArray(bot.grants) ? bot.grants : []
   const setGrants = (nextGrants: BotGrant[]) => void save({ grants: nextGrants })
@@ -1318,6 +1318,7 @@ function ProjectsPage({
           home={home}
           grants={grants}
           targets={targets}
+          targetsQuery={targetsQuery}
           servers={servers}
           kind="projects"
           label={t('grants.addProjects')}
@@ -1332,17 +1333,10 @@ function ProjectsPage({
  * SSH servers: what waits for you first, then each one granted, which is full access, drawn as
  * Settings › SSH servers draws it.
  */
-function SshPage({
-  bot,
-  home,
-  targets,
-}: {
-  bot: BotView
-  home: string | null
-  targets: BotHostTarget[]
-}) {
+function SshPage({ bot, home }: { bot: BotView; home: string | null }) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
+  const targets = useCachedBotTargets(home)
   const servers = useSshServers(home)
   const grants = Array.isArray(bot.grants) ? bot.grants : []
   const ssh = grants
@@ -1912,8 +1906,8 @@ function ComputerSection({
   const { t } = useTranslation('bots')
   const moveHome = useBotsStore((s) => s.moveHome)
   const updateBot = useBotsStore((s) => s.update)
-  const refreshTargets = useBotsStore((s) => s.refreshTargets)
-  const targets = useBotsStore((s) => s.targets)
+  const targetsQuery = useBotTargetsSnapshot(home)
+  const { targets } = targetsQuery
   const resolveTargetName = useResolveHostLabel(home)
   const target = targets.find((h) => h.hostId === null)
   const homes = useMemo(
@@ -1924,11 +1918,50 @@ function ComputerSection({
     [targets, resolveTargetName],
   )
   const requestsById = useBotsStore((s) => s.requestsById)
+  const routines = useBotRoutines(bot.id, home)
   const [moveTo, setMoveTo] = useState<BotHostTarget | null>(null)
   const [moving, setMoving] = useState(false)
   const [savingSyncMode, setSavingSyncMode] = useState(false)
   const moveToName = moveTo ? resolveTargetName(moveTo.hostId, moveTo.name) : ''
   const currentSyncMode = botSyncMode(bot)
+  const webhookNames = (bot.webhooks ?? []).map((w) => t('delete.webhook', { name: w.name }))
+  const bold = { b: <b /> }
+  const moveStopItems = [
+    ...(webhookNames.length > 0
+      ? [
+          <Trans
+            key="webhooks"
+            t={t}
+            i18nKey="manage.moveLedgerWebhooks"
+            count={webhookNames.length}
+            values={{ names: webhookNames.join(t('delete.sep')), host: moveToName }}
+            components={bold}
+          />,
+        ]
+      : []),
+    ...(routines.length > 0
+      ? [
+          routines.length === 1 ? (
+            <Trans
+              key="routine"
+              t={t}
+              i18nKey="manage.moveLedgerRoutine"
+              values={{ name: routines[0]!.name, host: homeName }}
+              components={bold}
+            />
+          ) : (
+            <Trans
+              key="routines"
+              t={t}
+              i18nKey="manage.moveLedgerRoutines"
+              count={routines.length}
+              values={{ host: homeName }}
+              components={bold}
+            />
+          ),
+        ]
+      : []),
+  ]
 
   const changeSyncMode = async (nextMode: BotSyncMode) => {
     if (savingSyncMode || nextMode === currentSyncMode) return
@@ -1941,10 +1974,6 @@ function ComputerSection({
       setSavingSyncMode(false)
     }
   }
-
-  useEffect(() => {
-    void refreshTargets(home)
-  }, [home, refreshTargets])
 
   const busyWork = Object.values(requestsById).some(
     (r) => r.botId === bot.id && !BOT_TERMINAL_STATUSES.has(r.status),
@@ -1970,11 +1999,16 @@ function ComputerSection({
     }
   }
 
-  const homeLine = [
-    t('manage.homeHolds'),
-    ...(target?.online === false ? [t('manage.homeOffline')] : []),
-    ...(busyWork ? [t('manage.moveHomeBusy')] : []),
-  ].join(t('manage.sentenceSep'))
+  const targetsFailed = targets.length === 0 && targetsQuery.error !== null
+  const homeLine = targetsFailed
+    ? t('manage.targetsLoadFailed')
+    : [
+        t('manage.homeHolds'),
+        ...(target?.online === false ? [t('manage.homeOffline')] : []),
+        ...(busyWork ? [t('manage.moveHomeBusy')] : []),
+      ].join(t('manage.sentenceSep'))
+  const noMoveTitle =
+    targetsQuery.loading && targets.length === 0 ? t('grants.loading') : t('manage.moveHomeNone')
 
   return (
     <>
@@ -1984,27 +2018,31 @@ function ComputerSection({
           name={homeName}
           line={homeLine}
         >
-          <Dropdown
-            align="end"
-            title={t('manage.moveHomeChoose')}
-            items={homes.map((h) => ({
-              label: h.name,
-              logo: <HostIcon platform={h.platform} className="size-4" />,
-              onSelect: () => setMoveTo(h),
-            }))}
-            trigger={({ open, toggle }) => (
-              <SetButton
-                aria-haspopup="menu"
-                aria-expanded={open}
-                disabled={busyWork || moving || homes.length === 0}
-                title={homes.length === 0 ? t('manage.moveHomeNone') : undefined}
-                iconRight={<Icon icon={ArrowDown01Icon} size={13} />}
-                onClick={toggle}
-              >
-                {t('manage.moveHome')}
-              </SetButton>
-            )}
-          />
+          {targetsFailed ? (
+            <SetButton onClick={targetsQuery.retry}>{t('unavailable.retry')}</SetButton>
+          ) : (
+            <Dropdown
+              align="end"
+              title={t('manage.moveHomeChoose')}
+              items={homes.map((h) => ({
+                label: h.name,
+                logo: <HostIcon platform={h.platform} className="size-4" />,
+                onSelect: () => setMoveTo(h),
+              }))}
+              trigger={({ open, toggle }) => (
+                <SetButton
+                  aria-haspopup="menu"
+                  aria-expanded={open}
+                  disabled={busyWork || moving || homes.length === 0}
+                  title={homes.length === 0 ? noMoveTitle : undefined}
+                  iconRight={<Icon icon={ArrowDown01Icon} size={13} />}
+                  onClick={toggle}
+                >
+                  {t('manage.moveHome')}
+                </SetButton>
+              )}
+            />
+          )}
         </PlainRow>
         <PlainRow
           name={t('syncMode.title')}
@@ -2050,6 +2088,11 @@ function ComputerSection({
               {
                 label: t('manage.moveLedgerMove'),
                 items: [t('manage.moveLedgerMoveItem')],
+              },
+              {
+                label: t('manage.moveLedgerStops'),
+                tone: 'gone',
+                items: moveStopItems,
               },
               {
                 label: t('delete.stays'),

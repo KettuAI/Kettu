@@ -510,19 +510,24 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       notifications: browserNotifications(),
       settings: () => currentSettings,
       inFront,
+      hostId,
+      clickHost: hostId === null ? (context.push?.host ?? null) : (pool?.relayIdOf(hostId) ?? null),
       open: (command) => open(hostId === null ? command : commandOn(hostId, command)),
       // The host pushes a page out of view what it pushes any device.
       pushed: () => isPushed,
     }
     if (attentionBackgroundTasks(attention) > 0 && !inFront()) {
-      void import('@renderer/lib/i18n').then(({ i18n }) =>
-        notifyAttention(attention, {
-          ...deps,
-          stillRunning: (count, body) => i18n.t('web:notifications.stillRunning', { count, body }),
-        }),
-      )
+      void import('@renderer/lib/i18n')
+        .then(({ i18n }) =>
+          notifyAttention(attention, {
+            ...deps,
+            stillRunning: (count, body) =>
+              i18n.t('web:notifications.stillRunning', { count, body }),
+          }),
+        )
+        .catch(() => {})
     } else {
-      notifyAttention(attention, deps)
+      void notifyAttention(attention, deps)
     }
     if (!isPushed && currentSettings.notifications[attentionSetting(attention)]) {
       const scenario = attentionSoundScenario(attention)
@@ -537,7 +542,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       }
     }
     // In front, a session's turn shows in the page in place of the browser's notification.
-    const notice = inFront() ? attentionNotice(attention) : null
+    const notice = inFront() ? attentionNotice(attention, attention.title, hostId) : null
     if (notice && currentSettings.notifications[attentionSetting(attention)]) {
       for (const listener of notices) listener(notice)
     }
@@ -582,6 +587,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       // A page cannot read its own pixels.
       captureRect: async () => null,
       respondQuit: async () => {},
+      restart: async () => {},
       onConfirmQuit: never,
       onConfirmQuitResolved: never,
       setUnsaved: () => {},
@@ -942,6 +948,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       chooseAgentFolder: () => askPath('agentFolder', null),
       chooseMcpbFile: () => Promise.resolve(null),
       chooseExtensionFile: () => Promise.resolve(null),
+      droppedPath: () => null,
       choosePublishZip: () => Promise.resolve(null),
       choosePath: (kind, current = null) => askPath(kind, current),
       chooseMigrationFolder: (defaultPath = null) => askPath('folder', defaultPath ?? null),
@@ -1235,6 +1242,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       requestPermission: () => unsupported('use the computer'),
       // The app's icon lies on the host, which the page cannot read; the label shows a generic one.
       appIcon: async () => null,
+      pickApp: () => unsupported('use the computer'),
     },
     fileAccess: {
       status: async () => (await admin('computer.status')).fullDiskAccess ?? 'unknown',

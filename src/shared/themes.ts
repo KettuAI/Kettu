@@ -561,6 +561,13 @@ export const PREVIEW_TOKENS = [
   'primary-foreground',
 ] as const satisfies readonly ThemeToken[]
 
+/** What a listing's summary gives besides, for its picture: the accent, the text and the code. */
+export const LISTING_PREVIEW_TOKENS = [
+  'send',
+  'text-primary',
+  'bg-code-block',
+] as const satisfies readonly ThemeToken[]
+
 /**
  * The text a theme may choose a face for, and the faces Kettu ships for each; `system` is the
  * platform's own. Code takes only fixed-width faces.

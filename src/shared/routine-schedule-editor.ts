@@ -3,6 +3,7 @@
 // local edits, preserves explicit time zones across Every switches, and decouples Weekly/Daily
 // UI mode from the 7-day storage shape.
 
+import { parseClockInput } from './clock-input'
 import type { Schedule } from './routines'
 import {
   localDateString,
@@ -43,9 +44,11 @@ export interface ScheduleEditorState {
   civilTimeZone: string | undefined
   minutes: number
   from: number | null
-  /** Raw clock text while typing into the Every counted-from input. */
-  fromText: string | null
-  /** The counted-from instant when typing into its input began; only read while `fromText` is set. */
+  /** Raw clock text while typing into or showing an invalid value in the clock input. */
+  clockText: string | null
+  /** True after validating a blurred or submitted clock text that failed `parseClockInput`. */
+  clockInvalid: boolean
+  /** The counted-from instant when typing into its input began; only read while editing Every. */
   fromBeforeTyping: number | null
   date: string
   time: string
@@ -248,16 +251,21 @@ export function editorEditTimeZone(
   )
 }
 
-function hasUncommittedFromText(state: Pick<ScheduleEditorState, 'from' | 'fromText'>): boolean {
-  if (state.fromText === null) return false
-  if (!isClockText(state.fromText)) return true
-  if (state.from === null) return true
-  return localClockOfInstant(state.from) !== state.fromText
-}
-
 /** Whether the editor has local edits that must not be overwritten by incoming remote updates. */
 export function isScheduleEditorDirty(state: ScheduleEditorState): boolean {
-  return state.hasLocalDraftEdit || hasUncommittedFromText(state)
+  return state.hasLocalDraftEdit || state.clockText !== null || state.clockInvalid
+}
+
+/** The clock string shown in the time input: live typed/invalid text, else the committed clock. */
+export function displayedScheduleClock(state: ScheduleEditorState, now: number): string {
+  return state.clockText ?? committedScheduleClock(state, now)
+}
+
+/** The last valid committed 'HH:mm' for the active segment (used by the time picker). */
+export function committedScheduleClock(state: ScheduleEditorState, now: number): string {
+  return state.segment === 'every'
+    ? localClockOfInstant(state.from ?? nextWholeHour(now))
+    : state.time
 }
 
 /** Validates `state.draft` at `editorNow(state)` in its effective time zone. */
@@ -267,6 +275,9 @@ export function validateScheduleEditor(
   hostTimeZone?: string,
   systemZone = systemTimeZone(),
 ): ScheduleProblem | null {
+  if (state.clockInvalid) {
+    return { reason: 'format', field: 'time', detail: 'use HH:mm' }
+  }
   return validateSchedule(
     state.draft,
     editorNow(state),
@@ -294,7 +305,8 @@ export function createScheduleEditorState(init: ScheduleEditorInit): ScheduleEdi
     civilTimeZone: copied.kind !== 'every' ? copied.timeZone : undefined,
     minutes: copied.kind === 'every' ? copied.minutes : DEFAULT_EVERY_MINUTES,
     from: copied.kind === 'every' ? copied.from : null,
-    fromText: null,
+    clockText: null,
+    clockInvalid: false,
     fromBeforeTyping: null,
     date:
       copied.kind === 'once' ? copied.at.slice(0, 10) : localDateString(effectiveNow, initialZone),
@@ -366,7 +378,9 @@ function applySyncedSchedule(
     civilTimeZone: copied.kind !== 'every' ? copied.timeZone : undefined,
     minutes: copied.kind === 'every' ? copied.minutes : state.minutes,
     from: copied.kind === 'every' ? copied.from : state.from,
-    fromText: null,
+    clockText: null,
+    clockInvalid: false,
+    fromBeforeTyping: null,
     date:
       copied.kind === 'once'
         ? copied.at.slice(0, 10)
@@ -487,7 +501,10 @@ function commitDraft(
   const actionNow = resolveActionNow(state, liveNow)
   const fallback = fallbackTimeZoneOf(saved, hostTimeZone)
   const effectiveZone = scheduleTimeZone(nextDraft, fallback ?? systemZone)
-  const problem = validateSchedule(nextDraft, actionNow, effectiveZone)
+  const clockInvalid = patch.clockInvalid ?? state.clockInvalid
+  const problem = clockInvalid
+    ? ({ reason: 'format', field: 'time', detail: 'use HH:mm' } satisfies ScheduleProblem)
+    : validateSchedule(nextDraft, actionNow, effectiveZone)
   const nextCivilTimeZone =
     nextDraft.kind !== 'every' && nextDraft.timeZone !== undefined
       ? nextDraft.timeZone
@@ -534,23 +551,19 @@ export function chooseScheduleSegment(
     context.hostTimeZone,
     context.systemZone,
   )
+  const clearClock = { clockText: null, clockInvalid: false, fromBeforeTyping: null } as const
   if (segment === 'once') {
     const nextDraft: Schedule = {
       kind: 'once',
       at: `${state.date}T${state.time}`,
       timeZone: editZone,
     }
-    return commitDraft(state, nextDraft, { segment: 'once', fromText: null }, resolved)
+    return commitDraft(state, nextDraft, { segment: 'once', ...clearClock }, resolved)
   }
   if (segment === 'every') {
     const start = state.from ?? nextWholeHour(actionNow)
     const nextDraft: Schedule = { kind: 'every', minutes: state.minutes, from: start }
-    return commitDraft(
-      state,
-      nextDraft,
-      { segment: 'every', from: start, fromText: null },
-      resolved,
-    )
+    return commitDraft(state, nextDraft, { segment: 'every', from: start, ...clearClock }, resolved)
   }
   if (segment === 'daily') {
     const nextDraft: Schedule = {
@@ -559,7 +572,7 @@ export function chooseScheduleSegment(
       time: state.time,
       timeZone: editZone,
     }
-    return commitDraft(state, nextDraft, { segment: 'daily', fromText: null }, resolved)
+    return commitDraft(state, nextDraft, { segment: 'daily', ...clearClock }, resolved)
   }
   if (segment === 'weekly') {
     const nextDraft: Schedule = {
@@ -568,14 +581,14 @@ export function chooseScheduleSegment(
       time: state.time,
       timeZone: editZone,
     }
-    return commitDraft(state, nextDraft, { segment: 'weekly', fromText: null }, resolved)
+    return commitDraft(state, nextDraft, { segment: 'weekly', ...clearClock }, resolved)
   }
   const nextDraft: Schedule = {
     kind: 'cron',
     expression: state.expression,
     timeZone: editZone,
   }
-  return commitDraft(state, nextDraft, { segment: 'cron', fromText: null }, resolved)
+  return commitDraft(state, nextDraft, { segment: 'cron', ...clearClock }, resolved)
 }
 
 /** Updates the calendar date ('YYYY-MM-DD') of a one-time schedule. */
@@ -610,13 +623,14 @@ export function setScheduleTime(
     context.hostTimeZone,
     context.systemZone,
   )
+  const clearClock = { clockText: null, clockInvalid: false, fromBeforeTyping: null } as const
   if (state.segment === 'once') {
     const nextDraft: Schedule = {
       kind: 'once',
       at: `${state.date}T${nextTime}`,
       timeZone: editZone,
     }
-    return commitDraft(state, nextDraft, { time: nextTime }, context)
+    return commitDraft(state, nextDraft, { time: nextTime, ...clearClock }, context)
   }
   const days = state.segment === 'daily' ? [...EVERY_DAY] : [...state.days]
   const nextDraft: Schedule = {
@@ -625,7 +639,7 @@ export function setScheduleTime(
     time: nextTime,
     timeZone: editZone,
   }
-  return commitDraft(state, nextDraft, { time: nextTime }, context)
+  return commitDraft(state, nextDraft, { time: nextTime, ...clearClock }, context)
 }
 
 /**
@@ -675,19 +689,68 @@ export function setScheduleEveryMinutes(
   )
 }
 
-/** Updates the raw counted-from clock text for an Every schedule, committing when valid. */
-export function setScheduleEveryFromText(
+/**
+ * Updates the raw clock text while the user types, without saving or mutating the committed
+ * schedule until blur or Enter. If a prior invalid error was showing and the text is now valid,
+ * clears the error flag immediately.
+ */
+export function editScheduleClockText(
   state: ScheduleEditorState,
   text: string,
   context: ScheduleEditorContext,
 ): ScheduleEditorTransition {
   const actionNow = resolveActionNow(state, context.liveNow)
-  const before = state.fromText === null ? state.from : state.fromBeforeTyping
-  if (!isClockText(text)) {
+  const fromBeforeTyping =
+    state.segment === 'every'
+      ? state.clockText === null
+        ? state.from
+        : state.fromBeforeTyping
+      : null
+  const clockInvalid = state.clockInvalid && parseClockInput(text) === null
+  const nextState: ScheduleEditorState = {
+    ...state,
+    clockText: text,
+    clockInvalid,
+    fromBeforeTyping,
+    overrideNow: actionNow > state.clockNow ? actionNow : state.overrideNow,
+  }
+  return {
+    state: nextState,
+    problem: validateScheduleEditor(
+      nextState,
+      context.saved,
+      context.hostTimeZone,
+      context.systemZone,
+    ),
+    emitSchedule: null,
+  }
+}
+
+/**
+ * Validates and normalizes `text` on blur, Enter, or time-picker selection across Once, Every,
+ * Daily, and Weekly. Invalid text stays intact with an error and is never saved; valid text
+ * normalizes to `'HH:mm'` and commits.
+ */
+export function commitScheduleClockText(
+  state: ScheduleEditorState,
+  text: string,
+  context: ScheduleEditorContext,
+): ScheduleEditorTransition {
+  const actionNow = resolveActionNow(state, context.liveNow)
+  const resolved = { ...context, liveNow: actionNow }
+  const normalized = parseClockInput(text)
+  if (normalized === null) {
+    const fromBeforeTyping =
+      state.segment === 'every'
+        ? state.clockText === null
+          ? state.from
+          : state.fromBeforeTyping
+        : null
     const nextState: ScheduleEditorState = {
       ...state,
-      fromText: text,
-      fromBeforeTyping: before,
+      clockText: text,
+      clockInvalid: true,
+      fromBeforeTyping,
       overrideNow: actionNow > state.clockNow ? actionNow : state.overrideNow,
     }
     return {
@@ -701,30 +764,65 @@ export function setScheduleEveryFromText(
       emitSchedule: null,
     }
   }
-  // Another day's start shifts the runs of an interval that does not divide a day, so typing the
-  // same time again keeps the start as it was.
-  const start =
-    before !== null && localClockOfInstant(before) === text
-      ? before
-      : todayClockInstant(text, actionNow)
-  const nextDraft: Schedule = { kind: 'every', minutes: state.minutes, from: start }
-  return commitDraft(
-    state,
-    nextDraft,
-    { segment: 'every', from: start, fromText: text, fromBeforeTyping: before },
-    { ...context, liveNow: actionNow },
-  )
+
+  if (state.segment === 'every') {
+    // Another day's start shifts the runs of an interval that does not divide a day, so retyping
+    // the same time keeps the original start instant.
+    const before = state.clockText === null ? state.from : state.fromBeforeTyping
+    const start =
+      before !== null && localClockOfInstant(before) === normalized
+        ? before
+        : state.from !== null && localClockOfInstant(state.from) === normalized
+          ? state.from
+          : todayClockInstant(normalized, actionNow)
+    const nextDraft: Schedule = { kind: 'every', minutes: state.minutes, from: start }
+    return commitDraft(
+      state,
+      nextDraft,
+      {
+        segment: 'every',
+        from: start,
+        clockText: null,
+        clockInvalid: false,
+        fromBeforeTyping: null,
+      },
+      resolved,
+    )
+  }
+
+  return setScheduleTime(state, normalized, resolved)
 }
 
-/** Clears the raw counted-from input text on blur, adopting any deferred remote update if clean. */
-export function blurScheduleEveryFromText(
+/**
+ * Cancels in-progress or invalid clock input (e.g. Escape), restoring the committed clock.
+ * When another field changed while the clock was invalid and the schedule is now valid, emits the
+ * pending schedule so the saved value stays aligned with the preview without double-saving
+ * unchanged or already-emitted schedules.
+ */
+export function cancelScheduleClockText(
   state: ScheduleEditorState,
-  context: Pick<ScheduleEditorContext, 'saved' | 'hostTimeZone' | 'systemZone'>,
-): ScheduleEditorState {
-  if (state.fromText === null) return state
-  const cleared: ScheduleEditorState = { ...state, fromText: null }
+  context: ScheduleEditorContext,
+): ScheduleEditorTransition {
+  if (state.clockText === null && !state.clockInvalid) {
+    return {
+      state,
+      problem: validateScheduleEditor(
+        state,
+        context.saved,
+        context.hostTimeZone,
+        context.systemZone,
+      ),
+      emitSchedule: null,
+    }
+  }
+  const cleared: ScheduleEditorState = {
+    ...state,
+    clockText: null,
+    clockInvalid: false,
+    fromBeforeTyping: null,
+  }
   if (!cleared.hasLocalDraftEdit && cleared.remoteConflict !== null) {
-    return applySyncedSchedule(
+    const adopted = applySyncedSchedule(
       cleared,
       cleared.lastSynced,
       cleared.lastSyncedRef,
@@ -732,8 +830,48 @@ export function blurScheduleEveryFromText(
       context.hostTimeZone,
       context.systemZone,
     )
+    return {
+      state: adopted,
+      problem: validateScheduleEditor(
+        adopted,
+        context.saved,
+        context.hostTimeZone,
+        context.systemZone,
+      ),
+      emitSchedule: null,
+    }
   }
-  return cleared
+  const lastSent =
+    cleared.pendingEmits.length > 0
+      ? cleared.pendingEmits[cleared.pendingEmits.length - 1]!
+      : cleared.lastSynced
+  if (schedulesEqual(cleared.draft, lastSent)) {
+    const actionNow = resolveActionNow(cleared, context.liveNow)
+    const nextState: ScheduleEditorState = {
+      ...cleared,
+      overrideNow: actionNow > cleared.clockNow ? actionNow : cleared.overrideNow,
+    }
+    const problem = validateScheduleEditor(
+      nextState,
+      context.saved,
+      context.hostTimeZone,
+      context.systemZone,
+    )
+    const isNew = context.saved === null
+    return {
+      state: {
+        ...nextState,
+        hasLocalDraftEdit: isNew
+          ? false
+          : problem !== null ||
+            !schedulesEqual(nextState.draft, nextState.lastSynced) ||
+            nextState.pendingEmits.length > 0,
+      },
+      problem,
+      emitSchedule: null,
+    }
+  }
+  return commitDraft(cleared, cleared.draft, {}, context)
 }
 
 /** Updates the Cron expression draft. */

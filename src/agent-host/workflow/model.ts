@@ -11,9 +11,11 @@ import {
   DELIVERABLE_URL_CHARS,
   LEGACY_OFFICIAL,
   MAX_STEP_DELIVERABLES,
+  MAX_WORKFLOW_PARALLEL,
   WORKFLOW_SOURCES,
   isAutoModelPool,
   isPace,
+  isPendingRemoteStop,
   isPickedBy,
   isStepMode,
   isStepOutput,
@@ -27,6 +29,7 @@ import {
   type BlockedReason,
   type LegacyOfficial,
   type Pace,
+  type PendingRemoteStop,
   type PickedBy,
   type PoolCandidateDiagnostic,
   type PoolCandidateIssue,
@@ -158,6 +161,10 @@ export interface RoundRecord {
   generatedTitle?: string | null
   /** True once the user manually renamed this step session's suffix. */
   titleLocked?: boolean
+  /** Named skills or MCP servers the paired computer lacked when this remote round started. */
+  missingTools?: string[]
+  /** Remote-clock turn snapshot observed while this round ran, for safe deferred stops. */
+  remoteTurn?: { startedAt?: number | null; userTurnAt?: number | null }
   /**
    * A used-up plan limit stopped its session's last turn, and when the session carries on; absent
    * from a round stored before.
@@ -222,6 +229,8 @@ export interface TaskRecord {
   ignorePlanLimits?: boolean
   /** Optional global circuit breaker config and pause state; absent on older records. */
   circuitBreaker?: TaskCircuitBreaker | null
+  /** Remote step sessions whose stop failed while offline and wait to retry on reconnect. */
+  pendingRemoteStops?: PendingRemoteStop[]
   pins: Record<string, StepPick>
   status: TaskStatus
   end: TaskEnd | null
@@ -488,6 +497,12 @@ function isRound(value: unknown): value is RoundRecord {
       isStepUserInput(value.userInput)) &&
     (value.generatedTitle === undefined || isNullableString(value.generatedTitle)) &&
     (value.titleLocked === undefined || typeof value.titleLocked === 'boolean') &&
+    (value.missingTools === undefined || isStringList(value.missingTools)) &&
+    (value.remoteTurn === undefined ||
+      (isRecord(value.remoteTurn) &&
+        (value.remoteTurn.startedAt === undefined || isNullableTime(value.remoteTurn.startedAt)) &&
+        (value.remoteTurn.userTurnAt === undefined ||
+          isNullableTime(value.remoteTurn.userTurnAt)))) &&
     (value.limited === undefined ||
       value.limited === null ||
       (isBlocked(value.limited) && value.limited.kind === 'limit'))
@@ -528,6 +543,11 @@ function isLockedWorkflow(value: unknown): value is Workflow {
     isString(value.name) &&
     (value.shortName === undefined || isString(value.shortName)) &&
     Number.isSafeInteger(value.sendBackLimit) &&
+    (value.parallel === undefined ||
+      (typeof value.parallel === 'number' &&
+        Number.isSafeInteger(value.parallel) &&
+        value.parallel >= 1 &&
+        value.parallel <= MAX_WORKFLOW_PARALLEL)) &&
     (value.maxRounds === undefined ||
       (typeof value.maxRounds === 'number' &&
         Number.isSafeInteger(value.maxRounds) &&
@@ -613,6 +633,9 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     (value.circuitBreaker === undefined ||
       value.circuitBreaker === null ||
       isTaskCircuitBreaker(value.circuitBreaker)) &&
+    (value.pendingRemoteStops === undefined ||
+      (Array.isArray(value.pendingRemoteStops) &&
+        value.pendingRemoteStops.every(isPendingRemoteStop))) &&
     isRecord(value.pins) &&
     Object.values(value.pins).every(isStepPick) &&
     STATUSES.has(value.status) &&

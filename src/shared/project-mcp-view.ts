@@ -1,11 +1,16 @@
 // Pure project-centric MCP model: classifies Kettu-managed library servers for one project,
 // reverse-edits per-server `projects` scope rules, and merges them with project-declared servers
-// (`.mcp.json`, etc.) and `#4367` folder consent status.
+// (`.mcp.json`, etc.) and `#4367` folder consent status. The rule itself is in `project-scope`.
 
 import type { MarketServer } from './marketplace'
-import { servedInProject } from './mcp-insight'
-import { switched } from './mcp-switch'
 import type { ProjectConfigConsentStatus } from './project-config-consent'
+import {
+  projectItemState,
+  sortedForProject,
+  toggledForProject,
+  type ProjectItemScope,
+  type ProjectItemState,
+} from './project-scope'
 
 /** Authorization state of a single project-declared MCP server (from `.mcp.json`, etc.). */
 export type ProjectDeclaredMcpConsent = 'allowed' | 'skipped' | 'pending'
@@ -33,26 +38,11 @@ export interface ProjectMcpOverview {
   consentStatus: ProjectConfigConsentStatus | null
 }
 
-/**
- * Effective scope and status of a Kettu-managed library MCP server when viewed from one project:
- * - `global`: active via all-projects (or `except` other projects) scope
- * - `only-this`: active and scoped solely to this project
- * - `only-selected`: active and scoped to a specific project list that includes this project
- * - `disabled-project`: enabled globally, but excluded or not selected for this project
- * - `disabled-global`: disabled globally or by its parent plugin
- */
-export type ProjectManagedMcpScope =
-  'global' | 'only-this' | 'only-selected' | 'disabled-project' | 'disabled-global'
+/** How one project sees a Kettu-managed library server; see `ProjectItemScope`. */
+export type ProjectManagedMcpScope = ProjectItemScope
 
-export interface ProjectManagedMcpItem {
+export interface ProjectManagedMcpItem extends ProjectItemState {
   server: MarketServer
-  /** Whether sessions in this project will receive this server. */
-  active: boolean
-  scope: ProjectManagedMcpScope
-  /** Whether the per-project switch can be toggled without altering global server state. */
-  canToggle: boolean
-  /** True when the server comes from a plugin that is currently turned off. */
-  pluginDisabled: boolean
 }
 
 export interface ProjectMcpSummary {
@@ -70,63 +60,16 @@ export function classifyManagedServerForProject(
   projectPath: string,
   options?: { pluginDisabled?: boolean },
 ): ProjectManagedMcpItem {
-  const pluginDisabled = options?.pluginDisabled === true
-  if (!server.on || pluginDisabled) {
-    return {
-      server,
-      active: false,
-      scope: 'disabled-global',
-      canToggle: false,
-      pluginDisabled,
-    }
-  }
-  const active = servedInProject(server.projects, projectPath)
-  if (!active) {
-    return {
-      server,
-      active: false,
-      scope: 'disabled-project',
-      canToggle: true,
-      pluginDisabled: false,
-    }
-  }
-  if (server.projects?.mode === 'only') {
-    const uniqueCount = new Set(server.projects.paths).size
-    return {
-      server,
-      active: true,
-      scope: uniqueCount === 1 ? 'only-this' : 'only-selected',
-      canToggle: true,
-      pluginDisabled: false,
-    }
-  }
-  return {
-    server,
-    active: true,
-    scope: 'global',
-    canToggle: true,
-    pluginDisabled: false,
-  }
+  return { server, ...projectItemState(server, projectPath, options) }
 }
 
-/**
- * Reverse-edits a Kettu-managed server's `projects` scope rule so it is enabled or disabled for
- * `projectPath`, reusing the canonical `mcp-switch` transition rules:
- * - Global (`undefined`) -> off: `{ mode: 'except', paths: [projectPath] }`
- * - `except` -> on: removes `projectPath` (and drops `projects` when no exclusions remain)
- * - `except` -> off: appends `projectPath`
- * - `only` -> on / off: adds or removes `projectPath`
- *
- * Servers turned off globally (`on: false`) are returned unchanged so toggling inside one project
- * never implicitly activates a globally disabled server for other projects.
- */
+/** Turns a server on or off for one project; one that is off for everyone is returned as it is. */
 export function toggleServerForProject(
   server: MarketServer,
   projectPath: string,
   enabled: boolean,
 ): MarketServer {
-  if (!server.on) return server
-  return switched(server, { kind: 'project', path: projectPath }, enabled, [])
+  return toggledForProject(server, projectPath, enabled)
 }
 
 /** Short label for the primary config file declaring a project MCP server. */
@@ -137,28 +80,10 @@ export function declaredSourceFileLabel(files: readonly string[]): string {
   return normalized.startsWith('./') ? normalized.slice(2) : normalized
 }
 
-const SCOPE_SORT_RANK: Readonly<Record<ProjectManagedMcpScope, number>> = {
-  global: 0,
-  'only-this': 0,
-  'only-selected': 0,
-  'disabled-project': 1,
-  'disabled-global': 2,
-}
-
 const CONSENT_SORT_RANK: Readonly<Record<ProjectDeclaredMcpConsent, number>> = {
   allowed: 0,
   pending: 1,
   skipped: 2,
-}
-
-function compareManagedDefault(a: ProjectManagedMcpItem, b: ProjectManagedMcpItem): number {
-  const rank = SCOPE_SORT_RANK[a.scope] - SCOPE_SORT_RANK[b.scope]
-  if (rank !== 0) return rank
-  const aLabel = (a.server.title || a.server.name).toLocaleLowerCase()
-  const bLabel = (b.server.title || b.server.name).toLocaleLowerCase()
-  const byLabel = aLabel.localeCompare(bLabel)
-  if (byLabel !== 0) return byLabel
-  return a.server.id.localeCompare(b.server.id)
 }
 
 /**
@@ -180,20 +105,11 @@ export function buildProjectMcpSummary(input: {
     }),
   )
 
-  let managed: ProjectManagedMcpItem[]
-  if (pinnedManagedOrder && pinnedManagedOrder.length > 0) {
-    const rank = new Map(pinnedManagedOrder.map((id, index) => [id, index]))
-    managed = [...classified].sort((a, b) => {
-      const aRank = rank.get(a.server.id)
-      const bRank = rank.get(b.server.id)
-      if (aRank !== undefined && bRank !== undefined) return aRank - bRank
-      if (aRank !== undefined) return -1
-      if (bRank !== undefined) return 1
-      return compareManagedDefault(a, b)
-    })
-  } else {
-    managed = [...classified].sort(compareManagedDefault)
-  }
+  const managed = sortedForProject(
+    classified,
+    ({ server }) => ({ id: server.id, title: server.title || server.name }),
+    pinnedManagedOrder,
+  )
 
   const declared = [...input.declared].sort((a, b) => {
     const rank = CONSENT_SORT_RANK[a.consent] - CONSENT_SORT_RANK[b.consent]

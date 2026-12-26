@@ -1,3 +1,4 @@
+import { CLAUDE_OPTIONS_FRESHNESS } from '../agent-manager/options-freshness'
 import { parsePlainVersion } from '../agent-updates'
 import type { AgentDefinition } from '../catalog'
 import { CONFIG_VARIABLES } from '@shared/settings'
@@ -64,6 +65,7 @@ export const CLAUDE_CODE: AgentDefinition = {
   mcpConfig: { project: '.mcp.json' },
   // Claude Code defers MCP tools behind its tool search; those marked alwaysLoad stay listed.
   defersMcpTools: true,
+  optionsFreshness: CLAUDE_OPTIONS_FRESHNESS,
   modelNotes: [
     {
       match: ['claude-haiku-5-5', 'haiku'],

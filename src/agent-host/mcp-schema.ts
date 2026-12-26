@@ -81,6 +81,45 @@ function extractCombinatorBranches(raw: SchemaRecord): SchemaRecord[] | null {
   return null
 }
 
+function mergeObjectBranches(branches: readonly SchemaRecord[]): SchemaRecord {
+  const properties: Record<string, SchemaRecord> = {}
+  let commonRequired: string[] | null = null
+  let allClosed = true
+  for (const branch of branches) {
+    if (branch.additionalProperties !== false) allClosed = false
+    const branchReq = Array.isArray(branch.required)
+      ? branch.required.filter((key): key is string => typeof key === 'string')
+      : []
+    commonRequired =
+      commonRequired === null
+        ? [...branchReq]
+        : commonRequired.filter((key) => branchReq.includes(key))
+    if (!isRecord(branch.properties)) continue
+    for (const [key, prop] of Object.entries(branch.properties)) {
+      if (!isRecord(prop)) continue
+      const existing = properties[key]
+      if (!existing) {
+        properties[key] = cloneValue(prop) as SchemaRecord
+        continue
+      }
+      if (
+        existing.type === 'string' &&
+        prop.type === 'string' &&
+        Array.isArray(existing.enum) &&
+        Array.isArray(prop.enum)
+      ) {
+        const merged = [...new Set([...existing.enum, ...prop.enum])]
+        existing.enum = merged
+      }
+      if (prop.nullable === true) existing.nullable = true
+    }
+  }
+  const out: SchemaRecord = { type: 'object', properties }
+  if (commonRequired && commonRequired.length > 0) out.required = commonRequired
+  if (allClosed) out.additionalProperties = false
+  return out
+}
+
 function pickBranch(
   branches: readonly SchemaRecord[],
   parent: SchemaRecord | null,
@@ -117,7 +156,13 @@ function pickBranch(
 
   const types = new Set(projectedBranches.map((branch) => branch.type as ScalarType))
   let chosen: SchemaRecord
-  if (types.size === 2 && types.has('string') && types.has('array')) {
+  if (
+    types.size === 1 &&
+    types.has('object') &&
+    projectedBranches.every((branch) => isRecord(branch.properties))
+  ) {
+    chosen = mergeObjectBranches(projectedBranches)
+  } else if (types.size === 2 && types.has('string') && types.has('array')) {
     chosen = projectedBranches.find((branch) => branch.type === 'array')!
   } else if (projectedBranches[0]!.type === 'object') {
     chosen = projectedBranches[0]!

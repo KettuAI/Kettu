@@ -23,7 +23,13 @@ import { moveBotToGroup, reorderBotGroups, useBotGroupsStore } from '@renderer/s
 import { resolveHostLabel } from '@renderer/stores/hosts'
 import { hostSupportsSidebarPins, noProjectKey, useProjectsStore } from '@renderer/stores/projects'
 import { hostGroup } from '@renderer/stores/sessions'
-import { openBot, openBotEditor, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
+import {
+  openBot,
+  openBotEditor,
+  setHidePausedBots,
+  THIS_COMPUTER,
+  useViewStore,
+} from '@renderer/stores/view'
 import {
   dissolveBotGroup,
   openNewBotGroup,
@@ -65,11 +71,14 @@ function saveBotOrder(
   shown: readonly string[],
   from: number,
   to: number,
+  seedOrder?: readonly string[],
 ): void {
   useViewStore.setState((s) => {
-    if (merged) return { globalBotOrder: reorderGlobalBotOrder(s.globalBotOrder, shown, from, to) }
+    if (merged) {
+      return { globalBotOrder: reorderGlobalBotOrder(s.globalBotOrder, shown, from, to, seedOrder) }
+    }
     const key = hostId ?? THIS_COMPUTER
-    const order = reorderGlobalBotOrder(s.botOrder[key] ?? [], shown, from, to)
+    const order = reorderGlobalBotOrder(s.botOrder[key] ?? [], shown, from, to, seedOrder)
     return { botOrder: { ...s.botOrder, [key]: order } }
   })
 }
@@ -87,6 +96,9 @@ function saveGroupOrder(rows: readonly BotGroupRow[], ids: readonly string[]): v
 export function SidebarBotList({
   entries,
   hostPinnedEntries = [],
+  allOrderIds,
+  hiddenPausedCount = 0,
+  hiddenPausedHoldsCurrent = false,
   hosts,
   away,
   merged = false,
@@ -95,6 +107,12 @@ export function SidebarBotList({
   entries: readonly GlobalSidebarBotEntry[]
   /** Computer-pinned Bots (By computer arrangement) rendered above the host's Bot groups. */
   hostPinnedEntries?: readonly GlobalSidebarBotEntry[]
+  /** Full unhidden Bot order for preserving hidden paused Bots' slots during drag reorder. */
+  allOrderIds?: readonly string[]
+  /** Number of paused Bots currently hidden by the "Hide paused Bots" option. */
+  hiddenPausedCount?: number
+  /** True when the currently open Bot is among the hidden paused Bots. */
+  hiddenPausedHoldsCurrent?: boolean
   /** The computers listed; just the one without `merged`. */
   hosts: readonly (string | null)[]
   /** Those of them that are offline. */
@@ -102,6 +120,7 @@ export function SidebarBotList({
   merged?: boolean
   renderRow: RenderBotRow
 }) {
+  const { t } = useTranslation('bots')
   const allRows = useBotGroupRows(hosts, merged)
   const rows = useMemo(() => allRows.filter((row) => row.pinnedAt == null), [allRows])
   const scope = useMemo(() => ({ rows: allRows, merged }), [allRows, merged])
@@ -149,6 +168,7 @@ export function SidebarBotList({
         {rows.length > 0 ? (
           <GroupedBots
             entries={entries}
+            allOrderIds={allOrderIds}
             rows={rows}
             hosts={hosts}
             away={away}
@@ -156,32 +176,52 @@ export function SidebarBotList({
             renderRow={renderRow}
           />
         ) : (
-          <SortableList
-            className="kettu-bot-rows"
-            dragPinKind="bot"
-            onMove={(from, to) =>
-              saveBotOrder(
-                hostId,
-                merged,
-                entries.map((entry) => entry.bot.id),
-                from,
-                to,
-              )
-            }
-            onPress={(id) => openBot(id)}
+          entries.length > 0 && (
+            <SortableList
+              className="kettu-bot-rows"
+              dragPinKind="bot"
+              onMove={(from, to) =>
+                saveBotOrder(
+                  hostId,
+                  merged,
+                  entries.map((entry) => entry.bot.id),
+                  from,
+                  to,
+                  allOrderIds,
+                )
+              }
+              onPress={(id) => openBot(id)}
+            >
+              {entries.map((entry, index) => (
+                <SortableGroup
+                  key={entry.bot.id}
+                  id={entry.bot.id}
+                  index={index}
+                  disabled={!movable && !entry.away ? false : !movable}
+                  host={merged ? hostGroup(entry.hostId) : undefined}
+                >
+                  {(handleRef) => renderRow(entry, handleRef)}
+                </SortableGroup>
+              ))}
+            </SortableList>
+          )
+        )}
+        {hiddenPausedCount > 0 && (
+          <button
+            type="button"
+            data-sidebar-row=""
+            data-hidden-paused-bots=""
+            data-holds-current={hiddenPausedHoldsCurrent || undefined}
+            tabIndex={-1}
+            title={t('sidebar.showPaused')}
+            aria-label={`${t('sidebar.hiddenPaused', { count: hiddenPausedCount })} · ${t('sidebar.showPaused')}`}
+            onClick={() => setHidePausedBots(false)}
+            className="kettu-bot-hidden-paused"
           >
-            {entries.map((entry, index) => (
-              <SortableGroup
-                key={entry.bot.id}
-                id={entry.bot.id}
-                index={index}
-                disabled={!movable && !entry.away ? false : !movable}
-                host={merged ? hostGroup(entry.hostId) : undefined}
-              >
-                {(handleRef) => renderRow(entry, handleRef)}
-              </SortableGroup>
-            ))}
-          </SortableList>
+            <span className="truncate">
+              {t('sidebar.hiddenPaused', { count: hiddenPausedCount })}
+            </span>
+          </button>
         )}
       </div>
     </BotGroupScopeContext>
@@ -190,6 +230,7 @@ export function SidebarBotList({
 
 function GroupedBots({
   entries,
+  allOrderIds,
   rows,
   hosts,
   away,
@@ -197,6 +238,7 @@ function GroupedBots({
   renderRow,
 }: {
   entries: readonly GlobalSidebarBotEntry[]
+  allOrderIds?: readonly string[]
   rows: readonly BotGroupRow[]
   hosts: readonly (string | null)[]
   away: readonly string[]
@@ -236,12 +278,12 @@ function GroupedBots({
       const shown = items.map(({ path: id }) => id)
       const rest = shown.filter((id) => id !== path)
       const to = before === null ? rest.length : rest.indexOf(before)
-      saveBotOrder(hostId, merged, shown, shown.indexOf(path), to)
+      saveBotOrder(hostId, merged, shown, shown.indexOf(path), to, allOrderIds)
       if (groupId === (item.groupId ?? null)) return
       const row = rows.find(({ id }) => id === groupId) ?? null
       moveBotToGroup(item.entry.hostId, path, row).catch(warnOf)
     },
-    [hostId, items, merged, rows],
+    [allOrderIds, hostId, items, merged, rows],
   )
 
   const reorderGroups = useCallback(

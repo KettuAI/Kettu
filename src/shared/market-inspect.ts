@@ -6,8 +6,10 @@ import type { ThemeGithubSource, ThemeMode } from './themes'
 
 /** Structured facts attached to an inspected package so UI rows can show concise metadata. */
 export interface MarketInspectSummary {
-  /** Plugin: whether it runs a sandbox script. */
+  /** Plugin: whether it runs a sandbox script. Skill: whether it brings something to run. */
   script?: boolean
+  /** Skill: the tools it lets an agent use without asking, as it names them. */
+  allowedTools?: string[]
   /** Plugin: number of declared agent tools. */
   tools?: number
   /** Plugin: number of declared views / side panels. */
@@ -35,6 +37,11 @@ export interface MarketInspectSummary {
   bytes?: number
 }
 
+const PROGRAM = /\.(?:py|js|mjs|cjs|ts|tsx|sh|bash|zsh|rb|pl|php|ps1|bat|cmd|go|rs|swift|exe|jar)$/i
+
+/** Whether a file is something an agent can run, by its name. */
+export const isProgramFile = (path: string): boolean => PROGRAM.test(path)
+
 /** One valid or partially-valid candidate discovered inside a GitHub repo or local path. */
 export interface MarketInspectItem {
   /** Stable selection key within an inspection result (e.g. `agent-plugin:plugins/jira`). */
@@ -59,6 +66,8 @@ export interface MarketInspectItem {
   isFile?: boolean
   /** Verified YAML contents for local workflow files so the UI can hand off to `workflows.add`. */
   workflowText?: string
+  /** Verified `server.json` contents for MCP servers so SmartAdd opens `McpAddDialog` for confirmation. */
+  mcpConfigText?: string
   summary?: MarketInspectSummary
   /**
    * Skill-only, when `name` is not a valid skill name: the name it installs under, or null when
@@ -156,4 +165,11 @@ export interface ListingOrigins {
   /** The name and one line, and the README, by language. */
   locales?: Record<string, ListingOrigin>
   readmes?: Record<string, ListingOrigin>
+}
+
+/** Combines one or more validated `server.json` texts for `McpAddDialog` confirmation. */
+export function combineMcpConfigTexts(configs: readonly string[]): string {
+  if (configs.length === 0) return ''
+  if (configs.length === 1) return configs[0]!
+  return JSON.stringify({ servers: configs.map((text) => JSON.parse(text) as unknown) }, null, 2)
 }

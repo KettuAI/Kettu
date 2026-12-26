@@ -79,6 +79,19 @@ export interface ArtifactEditsContract {
     }
     result: { version: number }
   }
+  // The user's direct edit of a diagram (`diagram.json`) as a new version; merges cleanly at the
+  // page, node and edge level when another version landed since `baseVersion`, while refusing edits
+  // to any node held by an agent's running turn.
+  'artifacts.writeDiagram': {
+    params: {
+      id: string
+      baseVersion: number
+      text: string
+      /** The window that saves, as `artifacts.edits` names it. */
+      client?: string
+    }
+    result: { version: number; merged: boolean; text: string }
+  }
   // The user's direct edit of one element as a new version; `conflict` when the file changed since
   // `baseVersion`. `style` sets properties of its start tag's style; `text` replaces the text of an
   // element that holds text alone.

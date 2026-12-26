@@ -1,11 +1,16 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
+  MAX_TASK_STEPS,
   WORKFLOW_DESCRIPTION_CHARS,
+  WORKFLOW_PARALLEL_SINCE,
+  effectiveTaskParallelLimit,
+  hostSupportsWorkflowParallel,
   outcomeName,
   stepModeOf,
   stepName,
   stepOutputOf,
   stepPrefixOf,
+  workflowParallelMinKettuVersion,
   workflowShortName,
   workflowText,
 } from '@shared/workflow'
@@ -18,6 +23,11 @@ import {
   serializeWorkflowToYamlV2,
   upgradeWorkflowYamlToV2,
 } from '@shared/workflow-ast'
+import {
+  prepareWorkflowYamlForHost,
+  workflowShareNotice,
+  workflowYamlMinKettuVersion,
+} from '@shared/workflow-parallel'
 import { diffWorkflows } from '@shared/workflow-diff'
 import { parseWorkflow, workflowHash, toolProblems } from './format'
 import { sameFlow } from './graph'
@@ -1025,5 +1035,165 @@ steps:
 `)
     expect(inputWithOptions.workflow).toBeNull()
     expect(inputWithOptions.problems.length).toBeGreaterThan(0)
+  })
+
+  it('parses limits.parallel (1..12), omits default 3 on write, ignores unknown keys inside limits with one log line, and strips parallel for older hosts', () => {
+    const withParallel = parseWorkflow(`format: 2
+name: Parallel workflow
+limits:
+  parallel: 5
+steps:
+  - id: run
+    name: Run
+    prompt: Work.
+    next: done
+`)
+    expect(withParallel.problems).toEqual([])
+    expect(withParallel.workflow!.parallel).toBe(5)
+    expect(effectiveTaskParallelLimit(withParallel.workflow!, 12)).toBe(5)
+    expect(effectiveTaskParallelLimit(withParallel.workflow!, 2)).toBe(2)
+    expect(workflowParallelMinKettuVersion(withParallel.workflow)).toBe(WORKFLOW_PARALLEL_SINCE)
+    expect(WORKFLOW_PARALLEL_SINCE).toBe('0.1.109')
+
+    // Invalid parallel values (0, 13, float, non-number) are rejected.
+    for (const badVal of ['0', '13', '2.5', '"five"']) {
+      const bad = parseWorkflow(`format: 2
+name: Bad parallel
+limits:
+  parallel: ${badVal}
+steps:
+  - id: run
+    name: Run
+    prompt: Work.
+    next: done
+`)
+      expect(bad.workflow).toBeNull()
+      expect(bad.problems.some((p) => p.at === 'limits.parallel')).toBe(true)
+    }
+
+    // Default value (3) is never written into YAML; non-3 values are written and round-trip.
+    const baseYaml = defaultWorkflowYaml()
+    expect(baseYaml).not.toContain('parallel:')
+    expect(workflowYamlMinKettuVersion(baseYaml)).toBeNull()
+
+    const setToFive = patchWorkflowMeta(baseYaml, { parallel: 5 })
+    expect(setToFive).toContain('parallel: 5')
+    expect(inspectWorkflowYaml(setToFive).view!.parallel).toBe(5)
+    expect(workflowYamlMinKettuVersion(setToFive)).toBe('0.1.109')
+
+    const resetToDefault = patchWorkflowMeta(setToFive, { parallel: MAX_TASK_STEPS })
+    expect(resetToDefault).not.toContain('parallel:')
+    expect(resetToDefault).not.toContain('limits:')
+    expect(inspectWorkflowYaml(resetToDefault).view!.parallel).toBeNull()
+    expect(workflowYamlMinKettuVersion(resetToDefault)).toBeNull()
+
+    const serializedDefault = serializeWorkflowToYamlV2({
+      ...withParallel.workflow!,
+      parallel: MAX_TASK_STEPS,
+    })
+    expect(serializedDefault).not.toContain('parallel:')
+    expect(serializedDefault).not.toContain('limits:')
+
+    const serializedFive = serializeWorkflowToYamlV2(withParallel.workflow!)
+    expect(serializedFive).toContain('parallel: 5')
+
+    // diffWorkflows surfaces metadata changes on limits.parallel.
+    const defaultParsed = parseWorkflow(baseYaml).workflow!
+    const fiveParsed = parseWorkflow(setToFive).workflow!
+    expect(diffWorkflows(defaultParsed, fiveParsed).metaChanged).toContain('parallel')
+
+    // Unknown keys inside `limits` are ignored with a single log line; outer unknown keys stay rejected.
+    const log = vi.fn()
+    const withUnknownLimit = parseWorkflow(
+      `format: 2
+name: Future limit
+limits:
+  send_back: 4
+  future_cap: 99
+  another_cap: true
+steps:
+  - id: run
+    name: Run
+    prompt: Work.
+    next: done
+`,
+      log,
+    )
+    expect(withUnknownLimit.problems).toEqual([])
+    expect(withUnknownLimit.workflow?.sendBackLimit).toBe(4)
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(log).toHaveBeenCalledWith('warn', expect.stringContaining('future_cap, another_cap'))
+
+    const cleanLog = vi.fn()
+    parseWorkflow(setToFive, cleanLog)
+    expect(cleanLog).not.toHaveBeenCalled()
+
+    const withUnknownOuter = parseWorkflow(`format: 2
+name: Bad outer
+future_top: 1
+steps:
+  - id: run
+    name: Run
+    prompt: Work.
+    next: done
+`)
+    expect(withUnknownOuter.workflow).toBeNull()
+    expect(withUnknownOuter.problems.some((p) => p.at === 'future_top')).toBe(true)
+
+    // Saving to an older computer (< 0.1.109) strips `limits.parallel` while keeping other limits and comments.
+    expect(hostSupportsWorkflowParallel('0.1.108')).toBe(false)
+    expect(hostSupportsWorkflowParallel('0.1.109')).toBe(true)
+    expect(hostSupportsWorkflowParallel(null)).toBe(true)
+    expect(hostSupportsWorkflowParallel('0.0.0')).toBe(true)
+
+    const withCommentAndSendBack = `# Header comment\n${patchWorkflowMeta(setToFive, { sendBackLimit: 5 })}`
+    const forOldHost = prepareWorkflowYamlForHost(withCommentAndSendBack, '0.1.108')
+    expect(forOldHost.strippedParallel).toBe(true)
+    expect(forOldHost.previousParallel).toBe(5)
+    expect(forOldHost.notice).toEqual({ hostVersion: '0.1.108', fallbackParallel: 3 })
+    expect(forOldHost.text).not.toContain('parallel:')
+    expect(forOldHost.text).toContain('send_back: 5')
+    expect(forOldHost.text).toContain('# Header comment')
+    expect(parseWorkflow(forOldHost.text).problems).toEqual([])
+
+    const onlyParallelForOldHost = prepareWorkflowYamlForHost(setToFive, '0.1.102')
+    expect(onlyParallelForOldHost.strippedParallel).toBe(true)
+    expect(onlyParallelForOldHost.notice).toEqual({ hostVersion: '0.1.102', fallbackParallel: 3 })
+    expect(onlyParallelForOldHost.text).not.toContain('limits:')
+    expect(onlyParallelForOldHost.text).not.toContain('parallel:')
+
+    const forNewHost = prepareWorkflowYamlForHost(setToFive, '0.1.109')
+    expect(forNewHost.strippedParallel).toBe(false)
+    expect(forNewHost.notice).toBeNull()
+    expect(forNewHost.text).toBe(setToFive)
+
+    // Invalid limits.parallel values must NOT be stripped for older hosts so validation reports them.
+    for (const invalidVal of ['typo', '0', '13', '1.5', 'true', '[1]']) {
+      const invalidYaml = `format: 2
+name: Bad parallel
+limits:
+  parallel: ${invalidVal}
+steps:
+  - id: run
+    name: Run
+    prompt: Work.
+    next: done
+`
+      const preparedInvalid = prepareWorkflowYamlForHost(invalidYaml, '0.1.108')
+      expect(preparedInvalid.strippedParallel).toBe(false)
+      expect(preparedInvalid.invalidParallel).toBe(true)
+      expect(preparedInvalid.notice).toBeNull()
+      expect(preparedInvalid.text).toBe(invalidYaml)
+      expect(
+        parseWorkflow(preparedInvalid.text).problems.some((p) => p.at === 'limits.parallel'),
+      ).toBe(true)
+    }
+
+    // Pre-share version notices trigger when limits.parallel or listing minKettuVersion is present.
+    expect(workflowShareNotice(setToFive)).toEqual({ minKettuVersion: '0.1.109' })
+    expect(workflowShareNotice(baseYaml)).toBeNull()
+    expect(workflowShareNotice(baseYaml, '0.1.109')).toEqual({ minKettuVersion: '0.1.109' })
+    expect(workflowShareNotice(fiveParsed)).toEqual({ minKettuVersion: '0.1.109' })
+    expect(workflowShareNotice(defaultParsed)).toBeNull()
   })
 })

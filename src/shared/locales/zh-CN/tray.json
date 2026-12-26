@@ -267,6 +267,8 @@
     "restart": "重启"
   },
   "settings": "设置…",
+  "restart": "重启 Kettu",
+  "restartShort": "重启",
   "quit": "退出 Kettu",
   "quitShort": "退出"
 }

@@ -557,13 +557,13 @@ export class WindowStateStore {
       window.isDestroyed() ||
       !window.isVisible() ||
       window.isMinimized() ||
-      window.isFullScreen() ||
+      isHiddenOnClose(window) ||
       this.restoring.has(window)
     )
   }
 
   private refreshLastNormal(window: BrowserWindow): void {
-    if (!this.canCapture(window) || window.isMaximized()) return
+    if (!this.canCapture(window) || window.isMaximized() || window.isFullScreen()) return
     this.lastNormal.set(window, roundRect(window.getBounds()))
   }
 
@@ -643,7 +643,8 @@ export class WindowStateStore {
     if (!this.canCapture(window)) {
       return
     }
-    if (hadPending && !window.isMaximized()) {
+    const fullScreen = window.isFullScreen()
+    if (hadPending && !window.isMaximized() && !fullScreen) {
       this.lastNormal.set(window, roundRect(window.getBounds()))
     }
     const workAreas = screen.getAllDisplays().map((display) => display.workArea)
@@ -652,6 +653,7 @@ export class WindowStateStore {
       normalBounds: window.getNormalBounds(),
       lastNormalBounds: this.lastNormal.get(window) ?? null,
       maximized: window.isMaximized(),
+      fullScreen,
       workAreas,
       platform: process.platform,
       min: MIN_SIZE,
@@ -675,6 +677,8 @@ export class WindowStateStore {
     window.on('move', saveThrottled)
     window.on('maximize', saveNow)
     window.on('unmaximize', saveNow)
+    window.on('enter-full-screen', saveNow)
+    window.on('leave-full-screen', saveNow)
     // Capture visible bounds before QuitFlow's close listener hides the window on exit.
     window.prependListener('close', saveNow)
     window.once('closed', () => {
@@ -836,7 +840,26 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   // chose 100%. Set here, it applies before the page's first script runs.
   window.webContents.on('did-navigate', () => liveContents(window)?.setZoomFactor(zoom))
   const state = options.state
-  let { bounds, maximized } = placement
+  let { bounds, maximized, fullScreen } = placement
+  let restoreFullScreenTimer: ReturnType<typeof setTimeout> | null = null
+  const finishRestoreAfterFullScreen = (): void => {
+    // Entering native full screen on macOS is asynchronous: hold restoring until the transition
+    // completes (with a bounded fallback) so intermediate resize events do not overwrite normal bounds.
+    const finish = (): void => {
+      if (restoreFullScreenTimer !== null) {
+        clearTimeout(restoreFullScreenTimer)
+        restoreFullScreenTimer = null
+      }
+      if (!window.isDestroyed()) {
+        window.off('enter-full-screen', finish)
+        window.off('closed', finish)
+      }
+      state.finishRestore(window)
+    }
+    window.prependOnceListener('enter-full-screen', finish)
+    window.once('closed', finish)
+    restoreFullScreenTimer = setTimeout(finish, 2_000)
+  }
   const place = (): void => {
     if (bounds.x === undefined || bounds.y === undefined) return
     const workAreas = screen.getAllDisplays().map((display) => display.workArea)
@@ -846,8 +869,8 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   // The displays may have changed while the window waited in the background.
   const refreshPlacement = (): void => {
     const next = state.placement()
-    if (isDeepStrictEqual(next, { bounds, maximized })) return
-    ;({ bounds, maximized } = next)
+    if (isDeepStrictEqual(next, { bounds, maximized, fullScreen })) return
+    ;({ bounds, maximized, fullScreen } = next)
     state.beginRestore(window, bounds)
     window.setBounds(bounds, false)
   }
@@ -855,21 +878,37 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     place,
     show: () => window.show(),
     maximize: () => window.maximize(),
+    fullScreen: () => window.setFullScreen(true),
     minimize: () => window.minimize(),
     focus: () => window.focus(),
   }
   const opening = new WindowOpening(start, (look) => {
     refreshPlacement()
-    for (const step of openingSteps(process.platform, { ...look, maximized })) steps[step]()
-    state.finishRestore(window)
+    const plan = openingSteps(process.platform, {
+      ...look,
+      maximized,
+      fullScreen,
+    })
+    // Arm the restore guard before running steps so synchronous and asynchronous transitions both
+    // finish cleanly without letting intermediate events overwrite the saved full-screen state.
+    const enteringFullScreen = plan.includes('fullScreen')
+    if (enteringFullScreen) finishRestoreAfterFullScreen()
+    for (const step of plan) steps[step]()
+    if (!enteringFullScreen) state.finishRestore(window)
   })
   openings.set(window, opening)
   // Shown some other way, such as from the taskbar, it still takes its place.
   window.once('show', () => {
     if (window.isDestroyed() || !opening.shown()) return
+    refreshPlacement()
     place()
-    if (maximized && !window.isMaximized()) window.maximize()
-    state.finishRestore(window)
+    if (fullScreen && !window.isFullScreen()) {
+      finishRestoreAfterFullScreen()
+      window.setFullScreen(true)
+    } else {
+      if (maximized && !window.isMaximized()) window.maximize()
+      state.finishRestore(window)
+    }
   })
   window.once('ready-to-show', () => {
     if (!window.isDestroyed()) opening.pageDrawn()

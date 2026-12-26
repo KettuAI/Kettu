@@ -15,6 +15,10 @@ type TurnEndedFn = (summary: SessionSummary) => void
 const HIDDEN_SUMMARY_FLUSH_MS = 100
 
 let frameId = 0
+/** The shortest time from one visible flush to the next; 0 is every frame (`setFlushGap`). */
+let flushGap = 0
+let flushedAt = 0
+let gapTimer: ReturnType<typeof setTimeout> | null = null
 let hiddenSummaryTimer: ReturnType<typeof setTimeout> | null = null
 let pendingFallbackCommit: ((summary: SessionSummary) => void) | undefined
 let threadFlush: ThreadFlushFn | null = null
@@ -51,6 +55,7 @@ function ensureVisibilityFlush(): void {
     if (!hidden) {
       if (
         frameId !== 0 ||
+        gapTimer !== null ||
         hiddenSummaryTimer !== null ||
         pendingSummaries.size > 0 ||
         pendingTurnEnded.size > 0
@@ -79,10 +84,39 @@ export function registerSummaryFrameHandlers(
   summaryLookup = lookup
 }
 
+/**
+ * Leaves at least `ms` between two flushes of a visible window, so that a fast stream is drawn a
+ * few times a second instead of on every frame. What comes after a pause still shows at once.
+ */
+export function setFlushGap(ms: number): void {
+  if (ms === flushGap) return
+  flushGap = ms
+  if (clearGapTimer()) scheduleFrameFlush()
+}
+
+function clearGapTimer(): boolean {
+  if (gapTimer === null) return false
+  clearTimeout(gapTimer)
+  gapTimer = null
+  return true
+}
+
 /** Schedules a unified animation-frame flush (visible/pinned/urgent patches plus summaries). */
 export function scheduleFrameFlush(): void {
   ensureVisibilityFlush()
-  if (frameId !== 0) return
+  if (frameId !== 0 || gapTimer !== null) return
+  const wait = flushGap > 0 && !isPageHidden() ? flushedAt + flushGap - performance.now() : 0
+  if (wait > 0) {
+    gapTimer = setTimeout(() => {
+      gapTimer = null
+      requestFlush()
+    }, wait)
+    return
+  }
+  requestFlush()
+}
+
+function requestFlush(): void {
   if (typeof requestAnimationFrame !== 'function') {
     flushFrame('all')
     return
@@ -183,7 +217,9 @@ export function flushFrame(mode: ThreadFlushMode = 'all'): void {
     if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frameId)
     frameId = 0
   }
+  clearGapTimer()
   clearHiddenSummaryTimer()
+  flushedAt = flushGap > 0 ? performance.now() : 0
   threadFlush?.(mode)
   flushSummaries()
 }

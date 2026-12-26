@@ -1,12 +1,7 @@
 // One provider on an agent's page: whether its models are in this agent's menu, and what only
 // this agent does with it. Everything about the provider itself is on the provider's page.
 
-import {
-  ArrowDown01Icon,
-  ArrowRight01Icon,
-  ArrowUpRight01Icon,
-  Exchange01Icon,
-} from '@hugeicons/core-free-icons'
+import { ArrowUpRight01Icon, Exchange01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
 import {
@@ -26,6 +21,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { listedOrigins } from '@renderer/features/agents/model-origins'
 import { ProtocolBridgeRowStatus } from './agent-protocol-bridge-status'
+import { AgentSourceRow } from './agent-source-row'
 import { SettingSelect, SettingSwitch } from './controls'
 import { openHostSettingsItem } from './host-sections'
 import { formatNameList, protocolShortName } from './providers/helpers'
@@ -221,29 +217,11 @@ export function AgentProviderRow({
   const problem = providerProblemOf(provider)
   const count = offeredProviderModels(provider).length
   return (
-    <div
-      className="kmp-arow"
-      data-open={open ? '' : undefined}
-      data-unavail={unavailable ? '' : undefined}
-      data-off={on ? undefined : ''}
-    >
-      <div
-        className="kmp-arow__main"
-        role="button"
-        tabIndex={0}
-        aria-expanded={open}
-        onClick={() => onOpenChange(!open)}
-        onKeyDown={(event) => {
-          if (event.target !== event.currentTarget) return
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault()
-            onOpenChange(!open)
-          }
-        }}
-      >
-        <span className="kmp-arow__chev" aria-hidden="true">
-          <Icon icon={open ? ArrowDown01Icon : ArrowRight01Icon} size={13} />
-        </span>
+    <AgentSourceRow
+      open={open}
+      off={!on}
+      unavailable={unavailable}
+      mark={
         <ProviderMark
           id={provider.icon || provider.presetId || provider.id}
           name={provider.name}
@@ -251,19 +229,23 @@ export function AgentProviderRow({
           size={20}
           boxSize={20}
         />
-        <b>{provider.name}</b>
-        {converts && (
+      }
+      name={provider.name}
+      about={
+        converts && (
           <span className="kmp-via">
             <Icon icon={Exchange01Icon} size={11} />
             {t('agents.modelProviders.convertedBadge')}
           </span>
-        )}
-        <span className="kmp-arow__models">
-          {count > 0
-            ? t('agents.modelProviders.modelCount', { count })
-            : t('providers.list.noneInMenu')}
-        </span>
-        <span className="kmp-arow__end" onClick={(event) => event.stopPropagation()}>
+        )
+      }
+      summary={
+        count > 0
+          ? t('agents.modelProviders.modelCount', { count })
+          : t('providers.list.noneInMenu')
+      }
+      end={
+        <>
           {problem && <ProviderProblemLabel problem={problem} />}
           <SettingSwitch
             label={provider.name}
@@ -271,8 +253,10 @@ export function AgentProviderRow({
             disabled={busy || unavailable}
             onChange={onToggle}
           />
-        </span>
-      </div>
+        </>
+      }
+      onOpenChange={onOpenChange}
+    >
       {on && route.kind === 'convert' && <ProtocolBridgeRowStatus hostId={hostId} />}
       {open && (
         <AgentProviderSettings
@@ -284,6 +268,6 @@ export function AgentProviderRow({
           onPatch={onPatch}
         />
       )}
-    </div>
+    </AgentSourceRow>
   )
 }

@@ -224,8 +224,6 @@
   --bot-rig-felt-3: color-mix(in srgb, var(--ansi-yellow) 42%, var(--canvas));
   --bot-rig-felt-rim: rgb(from var(--bot-rig-felt-0) r g b / 48%);
   --bot-rig-felt-shadow: rgb(from var(--night) r g b / 30%);
-  /* Kettu's own MCP server's tile in Settings, in the fox's orange. */
-  --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
   /* Running work, in the ink's grays: blue is kept for data and code. */
   --info: #48525f;
   /* Amber, dark enough to read at 4.5:1 on the desk and on its tint. */
@@ -471,6 +469,13 @@
   --code-success: #1a7f4b;
   --code-danger: #cf222e;
 
+  /* The picture of a chat with a Bot, on the page of a plugin that adds one. */
+  --brand-chat: #2a9fdc;
+  --brand-chat-room: #dfe8ee;
+  --brand-chat-ink: #17212b;
+  --brand-chat-says: #ffffff;
+  --brand-chat-me: #e3fdd2;
+
   /* The marks of agents and services: with Kettu's and the Marketplace's, the only brand colors. */
   --brand-claude: #d97757;
   --brand-codex-1: #b1a7ff;
@@ -539,6 +544,8 @@
   --brand-mistral-4: #e51300;
   --brand-mistral-5: #c4001d;
   --brand-poolside: #4137ff;
+  --brand-import-tile: #000000;
+  --brand-import-ink: #ffffff;
   --brand-qwen: #082dff;
   --brand-agoragentic: #e8613a;
   --brand-agoragentic-core: #0c1222;
@@ -633,6 +640,29 @@
   --tile-sky: oklch(from var(--limit-ok) min(l, 0.56) c h);
   --tile-amber: oklch(from var(--limit-warn) min(l, 0.68) c h);
   --tile-pink: oklch(from var(--project-icon-pink) min(l, 0.58) c h);
+
+  /* The coin of a tip, as it is painted, the button in its gold, and the glow it falls with. */
+  --brand-coin-ink: #d98a16;
+  --brand-coin: #ffc94f;
+  --brand-coin-hover: #ffd56f;
+  --brand-coin-word: #5a3503;
+  --brand-coin-edge: inset 0 1px 0 rgb(255 255 255 / 45%), inset 0 -1px 0 rgb(150 85 0 / 16%);
+  --brand-coin-shadow: drop-shadow(-1px 1px 0 rgb(120 72 8 / 28%));
+  --brand-coin-back: #b4660a;
+  --brand-glow-core: #fff4ce;
+  --brand-glow: rgb(255 205 100 / 80%);
+  --brand-glow-rim: rgb(255 160 50 / 26%);
+  --brand-glow-out: rgb(255 140 40 / 0%);
+  /* The tip's painting: its sky before the picture is there, the words on it by day and by night, and the
+     button on the snow. The picture is the same in both themes, and so is the button. */
+  --brand-mug-sky: #bcd6fb;
+  --brand-mug-sky-night: #14175c;
+  --brand-mug-word: #17335c;
+  --brand-mug-word-night: #ffffff;
+  --brand-mug-snow: rgb(255 255 255 / 93%);
+  --brand-mug-snow-hover: #ffffff;
+  --brand-mug-snow-word: #2b2350;
+  --brand-mug-snow-shadow: 0 1px 2px rgb(30 20 90 / 18%), 0 6px 16px -8px rgb(30 20 90 / 45%);
 
   /* Artifact kinds: each one's color, as file type icons carry it, and its tint, used only on the
      kind's icon and on the ground of its tile and thumbnail. */
@@ -956,17 +986,9 @@
   );
   --composer-ultra-2: var(--composer-ultra-text);
   --composer-ultra-3: var(--switch-on);
-  /* The effort dial in the model menus: its face and rim, the ticks and names along its arc, the
-     ticks lit up to the level at the mark, and the lens behind the mark. */
-  --dial-face: color-mix(in srgb, var(--composer-strong) 4.5%, transparent);
-  --dial-rim: color-mix(in srgb, var(--composer-strong) 13%, transparent);
+  /* The ticks of the effort control in the model menus. */
   --dial-tick: color-mix(in srgb, var(--composer-strong) 24%, transparent);
   --dial-tick-major: color-mix(in srgb, var(--composer-strong) 52%, transparent);
-  --dial-lit: color-mix(in srgb, var(--control-on) 62%, transparent);
-  --dial-lit-major: color-mix(in srgb, var(--control-on) 95%, transparent);
-  --dial-name: color-mix(in srgb, var(--composer-strong) 50%, transparent);
-  --dial-name-on: color-mix(in srgb, var(--composer-strong) 90%, transparent);
-  --dial-lens: color-mix(in srgb, var(--control-on) 8%, transparent);
   /* Model picker effort controls, spectrum trail, harmonic wave and ambient floor glow. */
   --effort-well: color-mix(in srgb, var(--composer-strong) 4.5%, transparent);
   --effort-accent: var(--control-on);
@@ -1235,6 +1257,12 @@
 
     --attention: #fb8a55;
     --attention-dot: #fa6e28;
+    --brand-coin-ink: #f2b344;
+    --brand-mug-sky: #14175c;
+    --brand-chat-room: #0f1a23;
+    --brand-chat-ink: #e8eef3;
+    --brand-chat-says: #1c2a36;
+    --brand-chat-me: #2b5278;
     --attention-ring-strength: 38%;
     --attention-halo-strength: 0%;
     --danger: #ea8a7d;
@@ -1277,7 +1305,6 @@
     --bot-dock-scrim: rgb(from var(--scrim) r g b / 32%);
     --bot-dock-shadow:
       0 -10px 28px rgb(from var(--scrim) r g b / 48%), 0 -1px 0 var(--border-default);
-    --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
     --info: #aeb6c1;
     --warning: #d9b463;
     --link: #e8ecf1;
@@ -1730,16 +1757,9 @@
     --composer-waiting: var(--attention);
     --composer-ultra-text: #a78bfa;
     --composer-ultra-shine: color-mix(in srgb, var(--composer-ultra-text) 12%, var(--canvas));
-    /* The effort dial and the switch cards, as in the light theme. */
-    --dial-face: color-mix(in srgb, var(--composer-strong) 6%, transparent);
-    --dial-rim: color-mix(in srgb, var(--composer-strong) 16%, transparent);
+    /* The effort control's ticks and the switch cards, as in the light theme. */
     --dial-tick: color-mix(in srgb, var(--composer-strong) 22%, transparent);
     --dial-tick-major: color-mix(in srgb, var(--composer-strong) 56%, transparent);
-    --dial-lit: color-mix(in srgb, var(--control-on) 72%, transparent);
-    --dial-lit-major: var(--control-on);
-    --dial-name: color-mix(in srgb, var(--composer-strong) 50%, transparent);
-    --dial-name-on: color-mix(in srgb, var(--composer-strong) 95%, transparent);
-    --dial-lens: color-mix(in srgb, var(--control-on) 14%, transparent);
     --effort-well: color-mix(in srgb, var(--composer-strong) 6.5%, transparent);
     --effort-glow-1: radial-gradient(
       ellipse at 55% 85%,
@@ -1988,6 +2008,12 @@
 
   --attention: #fb8a55;
   --attention-dot: #fa6e28;
+  --brand-coin-ink: #f2b344;
+  --brand-mug-sky: #14175c;
+  --brand-chat-room: #0f1a23;
+  --brand-chat-ink: #e8eef3;
+  --brand-chat-says: #1c2a36;
+  --brand-chat-me: #2b5278;
   --attention-ring-strength: 38%;
   --attention-halo-strength: 0%;
   --danger: #ea8a7d;
@@ -2030,7 +2056,6 @@
   --bot-dock-scrim: rgb(from var(--scrim) r g b / 32%);
   --bot-dock-shadow:
     0 -10px 28px rgb(from var(--scrim) r g b / 48%), 0 -1px 0 var(--border-default);
-  --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
   --info: #aeb6c1;
   --warning: #d9b463;
   --link: #e8ecf1;
@@ -2481,16 +2506,9 @@
   --composer-waiting: var(--attention);
   --composer-ultra-text: #a78bfa;
   --composer-ultra-shine: color-mix(in srgb, var(--composer-ultra-text) 12%, var(--canvas));
-  /* The effort dial and the switch cards, as in the light theme. */
-  --dial-face: color-mix(in srgb, var(--composer-strong) 6%, transparent);
-  --dial-rim: color-mix(in srgb, var(--composer-strong) 16%, transparent);
+  /* The effort control's ticks and the switch cards, as in the light theme. */
   --dial-tick: color-mix(in srgb, var(--composer-strong) 22%, transparent);
   --dial-tick-major: color-mix(in srgb, var(--composer-strong) 56%, transparent);
-  --dial-lit: color-mix(in srgb, var(--control-on) 72%, transparent);
-  --dial-lit-major: var(--control-on);
-  --dial-name: color-mix(in srgb, var(--composer-strong) 50%, transparent);
-  --dial-name-on: color-mix(in srgb, var(--composer-strong) 95%, transparent);
-  --dial-lens: color-mix(in srgb, var(--control-on) 14%, transparent);
   --effort-well: color-mix(in srgb, var(--composer-strong) 6.5%, transparent);
   --effort-glow-1: radial-gradient(
     ellipse at 55% 85%,

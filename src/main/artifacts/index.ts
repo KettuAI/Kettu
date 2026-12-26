@@ -20,11 +20,16 @@ import { type ArtifactImportResult, parseArtifactRef, parseThumbnailPart } from 
 import type { RuntimeAnswer } from '@shared/artifact-capabilities'
 import { type ArtifactExportFormat, type ExportedFile } from '@shared/artifact-types'
 import { safeName } from '@shared/file-name'
-import type { ArtifactContentResult, ArtifactExportResult } from '@shared/host-control'
+import type { DiagramExportPictures } from '@shared/diagram-embed'
+import type {
+  ArtifactContentResult,
+  ArtifactEmbeddedDiagramsResult,
+  ArtifactExportResult,
+} from '@shared/host-control'
 import type { ArtifactOpenResult } from '@shared/ipc'
 import { PortRequestError } from '@shared/port-rpc'
 import type { CustomShortcutOverrides } from '@shared/shortcuts'
-import { PNG_SCALE, svgSize } from '@shared/diagram/svg'
+import { PNG_EDGE, PNG_SCALE, svgSize } from '@shared/diagram/svg'
 import { sendEvent } from '../events'
 import { writeExportFileAtomic } from '../export-write'
 import { locale, t } from '../i18n'
@@ -104,7 +109,10 @@ export interface ArtifactsDeps {
     format: ArtifactExportFormat,
     sheet?: number,
     results?: unknown,
+    diagrams?: DiagramExportPictures,
   ): Promise<ArtifactExportResult>
+  /** Resolves embedded diagrams for print, thumbnails, and export rasterization. */
+  embeddedDiagrams?(id: string, version: number | null): Promise<ArtifactEmbeddedDiagramsResult>
 }
 
 export class Artifacts {
@@ -148,6 +156,7 @@ export class Artifacts {
       },
       viewers: (this.viewers = new ViewerFiles(deps.viewersDir)),
       locale,
+      ...(deps.embeddedDiagrams && { embeddedDiagrams: deps.embeddedDiagrams }),
     }
     this.thumbnails = new Thumbnails({
       content: (id, version) => deps.content(id, version),
@@ -155,6 +164,7 @@ export class Artifacts {
       source: this.source,
       serve: (id) => this.origins.serve(id),
       strict: (host) => this.isStrict(host),
+      ...(deps.embeddedDiagrams && { embeddedDiagrams: deps.embeddedDiagrams }),
     })
     this.files = new ArtifactFiles({
       content: (id, version) => deps.content(id, version),
@@ -162,6 +172,7 @@ export class Artifacts {
       contentDir: deps.contentDir,
       remoteDir: deps.remoteDir,
       importFile: (path, project) => deps.importFile(path, project),
+      ...(deps.embeddedDiagrams && { embeddedDiagrams: deps.embeddedDiagrams }),
     })
   }
 
@@ -335,14 +346,52 @@ export class Artifacts {
         })
       }
       if (as === 'png') return this.diagramPng(wanted.id, wanted.version, (sheet ?? 0) as number)
+      const diagrams =
+        (type.name === 'document' || type.name === 'slides') &&
+        (as === 'docx' || as === 'pptx' || as === 'md')
+          ? await this.exportDiagrams(wanted.id, wanted.version)
+          : undefined
       return this.converted(
         wanted.id,
         wanted.version,
         as,
         (sheet as number | null) ?? undefined,
         type.name === 'sheet' ? await this.sheetResults(wanted.id, wanted.version) : undefined,
+        diagrams,
       )
     })
+  }
+
+  /** Rasterizes an embedded diagram SVG to 2x PNG bytes in the isolated offscreen renderer. */
+  rasterizeDiagram(svg: string, width: number, height: number): Promise<Uint8Array | null> {
+    const scale = Math.min(PNG_SCALE, PNG_EDGE / Math.max(1, width, height))
+    return rasterizeImageToPng(Buffer.from(svg, 'utf8'), 'image/svg+xml', {
+      width: Math.max(1, Math.round(width * scale)),
+      height: Math.max(1, Math.round(height * scale)),
+    })
+  }
+
+  /** Rasterizes ready embedded diagrams of a document or slide version to 2x PNGs for export. */
+  private async exportDiagrams(
+    id: string,
+    version: number,
+  ): Promise<DiagramExportPictures | undefined> {
+    if (!this.deps.embeddedDiagrams) return undefined
+    const resolved = await this.deps.embeddedDiagrams(id, version).catch(() => null)
+    if (resolved?.kind !== 'resolved' || resolved.resolved.svgs.length === 0) return undefined
+    const pictures: DiagramExportPictures = {}
+    for (const entry of resolved.resolved.svgs) {
+      const png = await this.rasterizeDiagram(entry.svg, entry.width, entry.height)
+      if (png) {
+        pictures[entry.key] = {
+          pngBase64: Buffer.from(png).toString('base64'),
+          width: entry.width,
+          height: entry.height,
+          title: entry.title,
+        }
+      }
+    }
+    return Object.keys(pictures).length > 0 ? pictures : undefined
   }
 
   /** A diagram's page as a PNG, drawn from its SVG in the sealed session pictures are drawn in. */
@@ -386,8 +435,9 @@ export class Artifacts {
     format: ArtifactExportFormat,
     sheet?: number,
     results?: unknown,
+    diagrams?: DiagramExportPictures,
   ): Promise<ExportedFile[]> {
-    const result = await this.deps.exportVersion(id, version, format, sheet, results)
+    const result = await this.deps.exportVersion(id, version, format, sheet, results, diagrams)
     if (result.kind === 'not_found') throw new Error(t('artifacts.notFound'))
     if (result.kind === 'failed')
       throw new Error(t('artifacts.exportFailed', { reason: result.message }))

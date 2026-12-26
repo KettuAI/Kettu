@@ -7,10 +7,12 @@ import {
   ArrowDown01Icon,
   Cancel01Icon,
   Clock01Icon,
+  Copy01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { botChatCount, botHasMoreChats } from '@shared/bot-paging'
 import { botChats, type BotChat, type BotView } from '@shared/bots'
+import { copyableSessionId } from '@shared/copy-session-id'
 import { EXTERNAL_NAMES, externalPlace, type ExternalProvider } from '@shared/external-bots'
 import {
   DropdownMenu,
@@ -26,6 +28,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { copySessionId } from '@renderer/lib/clipboard'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
@@ -57,7 +60,7 @@ export function ExternalChatsMenu({
   states: Record<string, ChatState>
   onArchive: (chat: BotChat) => void
 }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'sidebar'])
   const [open, setOpen] = useState(false)
   const [limit, setLimit] = useState(FIRST_SHOWN)
   const showChat = useBotsStore((s) => s.showChat)
@@ -178,6 +181,12 @@ export function ExternalChatsMenu({
           )}
         </div>
         <DropdownMenuSeparator />
+        {copyableSessionId(shown) !== null && (
+          <DropdownMenuItem onClick={() => copySessionId(shown)}>
+            <MenuGlyph icon={Copy01Icon} />
+            <span className="min-w-0 flex-1 truncate">{t('sidebar:row.copySessionId')}</span>
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem
           disabled={place === 'main' && !shownEmpty}
           onClick={() => onArchive(shown)}

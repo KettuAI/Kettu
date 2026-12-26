@@ -320,6 +320,8 @@ export interface ThreadWrite {
   keepBlobs?: string[]
   /** Requests a passive WAL checkpoint right after commit so main DB stays synced before search indexing. */
   checkpoint?: boolean
+  /** Refuses the write with `conflict` when a non-empty thread is already stored for this session. */
+  expectEmpty?: boolean
 }
 
 export interface StoredBlob {
@@ -366,6 +368,8 @@ export interface OutlineRow {
   title: string | null
   /** When the message was sent, if it was stored with a time. */
   at?: number
+  /** True when steered into a running turn rather than starting a turn of its own. */
+  steered?: true
 }
 
 export interface StoredOutline {
@@ -512,9 +516,11 @@ export function settled(entry: ThreadEntry, now?: number, waits?: string): Threa
         : entry
     case 'tool': {
       const open = entry.status === 'pending' || entry.status === 'in_progress'
-      if (!open && entry.permission === null) return entry
+      const drawing = entry.drawing?.state === 'drawing' ? entry.drawing : null
+      if (!open && entry.permission === null && !drawing) return entry
       return {
         ...entry,
+        ...(drawing ? { drawing: { ...drawing, state: 'left' as const } } : {}),
         ...(open ? { status: 'cancelled' as const } : {}),
         ...(entry.permission ? { permission: null, permissionResult: 'withdrawn' as const } : {}),
         ...(entry.permission && (entry.permission.questions || entry.question !== undefined)

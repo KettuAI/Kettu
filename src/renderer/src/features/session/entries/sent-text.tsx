@@ -82,7 +82,7 @@ function VerbatimChips({
     [text, atStart, context],
   )
   if (chips.length === 0) {
-    return <div className="whitespace-pre-wrap break-words">{text}</div>
+    return <div className="min-w-0 whitespace-pre-wrap wrap-anywhere">{text}</div>
   }
   const nodes: ReactNode[] = []
   let cursor = 0
@@ -98,7 +98,7 @@ function VerbatimChips({
   if (cursor < text.length) {
     nodes.push(<Fragment key={`t:${cursor}`}>{text.slice(cursor)}</Fragment>)
   }
-  return <div className="whitespace-pre-wrap break-words">{nodes}</div>
+  return <div className="min-w-0 whitespace-pre-wrap wrap-anywhere">{nodes}</div>
 }
 
 function UserCodeBlock({ language, meta, code }: { language: string; meta: string; code: string }) {

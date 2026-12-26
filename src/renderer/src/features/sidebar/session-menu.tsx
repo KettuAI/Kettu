@@ -98,7 +98,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
-import { copyWithToast } from '@renderer/lib/clipboard'
+import { copySessionId, copyWithToast } from '@renderer/lib/clipboard'
 import { basename, tokens } from '@renderer/lib/format'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -134,6 +134,7 @@ import {
   sessionTitle,
   useSessionsStore,
 } from '@renderer/stores/sessions'
+import { resolveInlineRenameValue } from '@shared/inline-rename'
 import { extractEditableStepSuffix } from '@shared/workflow-step-title'
 import {
   allPanes,
@@ -701,12 +702,7 @@ export function SessionMenuItems({
                       </DropdownMenuItem>
                     )
                   ) : copyItem === 'copySessionId' ? (
-                    <DropdownMenuItem
-                      key={copyItem}
-                      onClick={() =>
-                        copyWithToast(summary.acpSessionId ?? summary.id, t('row.copiedSessionId'))
-                      }
-                    >
+                    <DropdownMenuItem key={copyItem} onClick={() => copySessionId(summary)}>
                       <MenuGlyph icon={Copy01Icon} />
                       {t('rowMenu.copySessionId')}
                     </DropdownMenuItem>
@@ -875,13 +871,7 @@ export function SessionMenuItems({
         )
       case 'copySessionId':
         return (
-          <DropdownMenuItem
-            key={name}
-            {...props}
-            onClick={() =>
-              copyWithToast(summary.acpSessionId ?? summary.id, t('row.copiedSessionId'))
-            }
-          >
+          <DropdownMenuItem key={name} {...props} onClick={() => copySessionId(summary)}>
             <MenuGlyph icon={Copy01Icon} />
             {t('row.copySessionId')}
           </DropdownMenuItem>
@@ -1541,6 +1531,7 @@ export function SessionTitleField({
 }) {
   const { t } = useTranslation(['sidebar', 'tasks'])
   const current = summary.task ? extractEditableStepSuffix(summary) : sessionTitle(summary)
+  const [openedWith] = useState(current)
   const [error, setError] = useState<string | null>(null)
   const field = useRef<HTMLInputElement>(null)
   useRenameCaret(field, caretAt)
@@ -1550,10 +1541,15 @@ export function SessionTitleField({
   const finish = async (value: string | null, restoreFocus: boolean) => {
     if (settled.current) return
     settled.current = true
-    const title = value?.trim() ?? null
-    if (title === null || title === current) return onDone(restoreFocus)
+    const resolved = resolveInlineRenameValue({
+      value,
+      openedWith,
+      current,
+      allowEmpty: true,
+    })
+    if (!resolved.commit) return onDone(restoreFocus)
     try {
-      await renameSession(summary.id, title || null)
+      await renameSession(summary.id, resolved.value || null)
       onDone(restoreFocus)
     } catch (err) {
       settled.current = false
@@ -1570,7 +1566,7 @@ export function SessionTitleField({
       aria-invalid={error !== null}
       title={error ?? (summary.task ? t('tasks:stepTitle.renameSuffixHint') : undefined)}
       placeholder={summary.task ? t('tasks:stepTitle.renameSuffixHint') : undefined}
-      defaultValue={current}
+      defaultValue={openedWith}
       maxLength={200}
       autoComplete="off"
       spellCheck={false}

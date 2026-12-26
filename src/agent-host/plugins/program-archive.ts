@@ -8,6 +8,7 @@ import { mkdir, open, realpath, symlink, type FileHandle } from 'node:fs/promise
 import path from 'node:path'
 import { Readable, type Transform } from 'node:stream'
 import { crc32, createGunzip, createInflateRaw } from 'node:zlib'
+import { archiveSegmentIssue } from '@shared/file-name'
 import { LocalizedError } from '../localized-error'
 import type { ProgramArchive } from './native-manifest'
 import type { ProgramFile } from './program-files'
@@ -21,7 +22,6 @@ export const UNPACK_LIMITS: UnpackLimits = { bytes: 1024 * 1024 * 1024, entries:
 
 const MAX_NAME = 1_024
 const MAX_LINK = 1_024
-const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
 const TYPE_BITS = 0o170000
 const TYPE_LINK = 0o120000
 const TYPE_FILE = 0o100000
@@ -45,10 +45,7 @@ function inside(name: string): string | null {
   if (plain.length > MAX_NAME || /[\\:]/.test(plain) || /\p{Cc}/u.test(plain)) throw bad(name)
   for (const part of plain.split('/')) {
     if (part === '' || part === '.' || part === '..') throw bad(name)
-    if (
-      process.platform === 'win32' &&
-      (/[. ]$|[<>"|?*]/.test(part) || WINDOWS_RESERVED.test(part))
-    ) {
+    if (archiveSegmentIssue(part, process.platform) !== null) {
       throw bad(name)
     }
   }
@@ -159,7 +156,13 @@ class Folder {
       target.length > MAX_LINK ||
       /[\\:]/.test(target) ||
       /\p{Cc}/u.test(target) ||
-      down.some((part) => part === '' || part === '.' || part === '..') ||
+      down.some(
+        (part) =>
+          part === '' ||
+          part === '.' ||
+          part === '..' ||
+          archiveSegmentIssue(part, process.platform) !== null,
+      ) ||
       (up === -1 ? parts.length : up) > at.split('/').length - 1
     ) {
       throw bad(`${name} -> ${target}`)

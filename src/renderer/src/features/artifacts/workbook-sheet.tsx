@@ -41,18 +41,26 @@ import { Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { dropUnsaved, useArtifactUnsavedStore } from '@renderer/stores/artifact-unsaved'
 import type { ViewerMode } from '@renderer/stores/artifact-viewer'
 import { ArtifactIframe } from './artifact-iframe'
-import { cellSoFar, useFollowScroll, type AgentFollow } from './agent-follow-model'
+import {
+  cellSoFar,
+  useFollowScroll,
+  useFrameFollowStop,
+  type AgentFollow,
+} from './agent-follow-model'
+import { showHeldLockToast } from './held-lock'
+import { WriterBadge } from './row-marks'
 import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { rangeKey, type PlaceAsk, type SheetWalk } from './change-walk'
-import { matchingOpenThread, threadNumbers } from './comment-threads'
+import { CommentPin } from './comment-pin'
+import { useCommentSurface } from './comment-surface-context'
+import { commentPinState, matchingOpenThread, threadNumbers } from './comment-threads'
 import { ListCard, type ContentsRow } from './contents-parts'
 import { FrameLink } from './frame-link'
 import { useModeKeys } from './mode-keys'
 import { Waiting } from './page-frame'
 import { copyFromSheet } from './sheet-copy'
 import { sheetSave } from './sheet-save'
-import { SaveChip } from './tool-parts'
 import { useSheetUnsaved } from './unsaved'
 import { CLIENT } from './viewer-edits'
 import { useFrameKept } from './use-frame-kept'
@@ -66,13 +74,13 @@ import {
   type DockAsk,
   type DockTool,
 } from './viewer-dock'
-import { useShell } from './viewer-shell-context'
+import { useBarSave, useShell } from './viewer-shell-context'
 import './document-sheet.css'
 import './workbook-sheet.css'
 
 /** The sizes the grid can be looked at in. */
 const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2]
-const PIN = 26
+const PIN = 22
 /** The keys the agent's cells, and the cell it is at, are tracked by. */
 const AGENT_RANGE = 'agent'
 const AGENT_CELL = 'agent-cell'
@@ -144,6 +152,8 @@ export function WorkbookSheet({
   asked,
   onAsked,
   focusThread,
+  followThread = null,
+  held = null,
   follow = null,
   onPlaces,
   writerOf,
@@ -169,6 +179,10 @@ export function WorkbookSheet({
   onAsked: (seq: number) => void
   /** A thread chosen in the comments card, to go to and open. */
   focusThread: { thread: string; seq: number } | null
+  /** Active comment thread spot to bring into view while following without opening it. */
+  followThread?: { sheet: number; range: string | null; key: string } | null
+  /** Agent holding the workbook during its running turn (blocks direct edits; comments stay open). */
+  held?: { sessionId: string; name: string; live: boolean; onFollow?: () => void } | null
   /** The agent writing it, for its cursor and Follow. */
   follow?: AgentFollow | null
   /** The sheets and the one shown, for the bar and a CSV export. */
@@ -178,6 +192,12 @@ export function WorkbookSheet({
 }) {
   const { t } = useTranslation('artifacts')
   const { tier } = useShell()
+  const surface = useCommentSurface()
+  const gridRef = useRef<HTMLDivElement>(null)
+  const hitSeq = useRef(0)
+  const pendingHits = useRef(
+    new Map<number, (hit: { sheet: number; cell: string | null }) => void>(),
+  )
   const [zoom, setZoom] = useState(1)
   const version = shown.version
   const [askedSheet, setSheet] = useState(0)
@@ -282,7 +302,7 @@ export function WorkbookSheet({
     return typed && typed.cell === agentCell ? typed.value : null
   }, [follow, agentCell])
 
-  // Pins: the open threads on the sheet shown, numbered as their cards are.
+  // Pins: open threads count on the sheets list; shown pins follow the active tab (open/resolved).
   const numbered = useMemo(() => {
     const all = comments.threads ?? []
     const numbers = threadNumbers(all)
@@ -290,10 +310,19 @@ export function WorkbookSheet({
       .filter((thread) => thread.resolvedAt === null)
       .map((thread) => ({ thread, n: numbers.get(thread.id) ?? 0 }))
   }, [comments.threads])
+  const visibleNumbered = useMemo(() => {
+    const all = comments.threads ?? []
+    const numbers = threadNumbers(all)
+    return all
+      .filter((thread) =>
+        surface.showResolved ? thread.resolvedAt !== null : thread.resolvedAt === null,
+      )
+      .map((thread) => ({ thread, n: numbers.get(thread.id) ?? 0 }))
+  }, [comments.threads, surface.showResolved])
   const pins = useMemo(
     () =>
       comments.shown && latest
-        ? numbered.filter(
+        ? visibleNumbered.filter(
             ({ thread: { anchor } }) =>
               anchor.path === ARTIFACT_ENTRY &&
               anchor.page?.number === sheet + 1 &&
@@ -301,7 +330,7 @@ export function WorkbookSheet({
               parseRange(anchor.text) !== null,
           )
         : [],
-    [comments.shown, latest, numbered, sheet],
+    [comments.shown, latest, visibleNumbered, sheet],
   )
   const [draft, setDraft] = useState<Draft | null>(null)
   const [openThread, setOpenThread] = useState<string | null>(null)
@@ -336,6 +365,7 @@ export function WorkbookSheet({
   const [src] = useState(() => pageUrl(url, shown.version))
   const link = useMemo(() => new FrameLink(origin, () => {}), [origin])
   useModeKeys(link)
+  useFrameFollowStop(link)
   const { reportSaveState, resetUnsaved } = useSheetUnsaved({
     id,
     slot: 'sheet',
@@ -410,6 +440,15 @@ export function WorkbookSheet({
           setSave(report)
           frameKept.report(place, report)
           reportSaveState(report.state)
+          if (held && latest && (report.state === 'refused' || report.state === 'conflict')) {
+            showHeldLockToast(t, {
+              agent: held.name,
+              where: sheetName || null,
+              live: held.live,
+              action: 'edit',
+              onFollow: held.onFollow ?? null,
+            })
+          }
           return
         case 'kept':
           frameKept.long(place, report.seq, report.kept)
@@ -423,6 +462,14 @@ export function WorkbookSheet({
           return
         case 'copy':
           void copyFromSheet(link.shown(), report)
+          return
+        case 'hit': {
+          const resolve = pendingHits.current.get(report.seq)
+          if (resolve) {
+            pendingHits.current.delete(report.seq)
+            resolve({ sheet: report.sheet, cell: report.cell })
+          }
+        }
       }
     }
   })
@@ -436,11 +483,39 @@ export function WorkbookSheet({
     (range: string) => setSelect((was) => ({ range, seq: (was?.seq ?? 0) + 1 })),
     [],
   )
-  const showSheet = useCallback((index: number) => {
+  const walkHomeRef = useRef({ sheet, range: selectedRange })
+  useEffect(() => {
+    walkHomeRef.current = { sheet, range: selectedRange }
+  })
+  const registerWalkHome = surface.registerWalkHome
+  const cancelWalkHome = surface.cancelWalkHome
+  useEffect(() => {
+    registerWalkHome({
+      capture: () => ({ ...walkHomeRef.current }),
+      restore: (snap) => {
+        const saved = snap as { sheet: number; range: string | null } | null
+        if (!saved) return
+        setSheet(saved.sheet)
+        if (saved.range) goTo(saved.range)
+      },
+    })
+    return () => registerWalkHome(null)
+  }, [registerWalkHome, goTo])
+
+  /** Programmatic sheet switch (follow/walk) that preserves walk-home state. */
+  const selectSheet = useCallback((index: number) => {
     setSheet(index)
     setDraft(null)
     setOpenThread(null)
   }, [])
+
+  const showSheet = useCallback(
+    (index: number) => {
+      cancelWalkHome()
+      selectSheet(index)
+    },
+    [cancelWalkHome, selectSheet],
+  )
 
   const namesKey = JSON.stringify(sheets.flatMap((name, i) => (hidden.has(i) ? [] : [[i, name]])))
   useEffect(
@@ -477,9 +552,18 @@ export function WorkbookSheet({
     const { range, sheet: at } = agentAt.current
     if (!revealSeq || !range || at < 0) return
     markRevealed()
-    showSheet(at)
+    selectSheet(at)
     goTo(range)
-  }, [revealSeq, markRevealed, showSheet, goTo])
+  }, [revealSeq, markRevealed, selectSheet, goTo])
+  const [followThreadSeen, setFollowThreadSeen] = useState('')
+  if (followThread && followThreadSeen !== followThread.key) {
+    setFollowThreadSeen(followThread.key)
+    if (followThread.sheet >= 0) selectSheet(followThread.sheet)
+    if (followThread.range && parseRange(followThread.range)) goTo(followThread.range)
+  }
+  useEffect(() => {
+    if (followThreadSeen) markRevealed()
+  }, [followThreadSeen, markRevealed])
   const movedByUser = followScroll.moved
   const lastSheet = useRef(sheet)
   useEffect(() => {
@@ -556,13 +640,24 @@ export function WorkbookSheet({
         : rangeAnchor(version, sheet, sheetName, 'A1'),
     )
   }
-  const format = (value: BookFormat, color?: string) =>
+  const format = (value: BookFormat, color?: string) => {
+    if (held && latest) {
+      showHeldLockToast(t, {
+        agent: held.name,
+        where: sheetName || null,
+        live: held.live,
+        action: 'edit',
+        onFollow: held.onFollow ?? null,
+      })
+      return
+    }
     link.post({
       v: RUNTIME_VERSION,
       kind: 'select-book-format',
       format: value,
       ...(color && { color }),
     })
+  }
 
   // The sheets as the contents card lists them, with what changed and who comments on them.
   const commented = new Map<number, number>()
@@ -584,7 +679,10 @@ export function WorkbookSheet({
         changed: last.length > 0,
         mark: marking && last.length > 0 ? t('pages.version', { version: changedIn }) : null,
         comments: commented.get(i) ?? 0,
-        writer: follow && i === agentSheet ? follow.mark : null,
+        writer:
+          follow && i === agentSheet ? (
+            <WriterBadge agentId={follow.agentId} hostId={follow.hostId} name={follow.name} />
+          ) : null,
       },
     ]
   })
@@ -623,7 +721,7 @@ export function WorkbookSheet({
           }}
           onTooLong={sayTooLong}
         />
-        <div className="awb-grid">
+        <div ref={gridRef} className="awb-grid">
           <ArtifactIframe
             iframeRef={(el) => link.attach(el)}
             src={src}
@@ -650,31 +748,68 @@ export function WorkbookSheet({
             const box = placeOf(`p${i}`)
             if (!box) return null
             const active = openThread === thread.id
+            const dropOnCell = async (cx: number, cy: number): Promise<boolean> => {
+              const rect = gridRef.current?.getBoundingClientRect()
+              if (!rect || cx < rect.left || cx > rect.right || cy < rect.top || cy > rect.bottom) {
+                surface.warnNowhereToPin()
+                return false
+              }
+              const seq = ++hitSeq.current
+              const hit = await new Promise<{ sheet: number; cell: string | null }>((resolve) => {
+                const timer = setTimeout(() => {
+                  pendingHits.current.delete(seq)
+                  resolve({ sheet, cell: null })
+                }, 400)
+                pendingHits.current.set(seq, (value) => {
+                  clearTimeout(timer)
+                  resolve(value)
+                })
+                link.post({
+                  v: RUNTIME_VERSION,
+                  kind: 'select-book-hit',
+                  seq,
+                  x: (cx - rect.left) / zoom,
+                  y: (cy - rect.top) / zoom,
+                })
+              })
+              if (!hit.cell) {
+                surface.warnNowhereToPin()
+                return false
+              }
+              return surface.repin(
+                thread.id,
+                rangeAnchor(version, hit.sheet, sheets[hit.sheet] ?? null, hit.cell),
+              )
+            }
             return (
-              <button
+              <CommentPin
                 key={thread.id}
-                type="button"
-                className="ads-pin"
-                data-active={active || undefined}
-                style={{ left: box.x + box.width - PIN / 2, top: Math.max(0, box.y - PIN / 2) }}
-                aria-label={t('doc.pin', { number: n })}
-                aria-expanded={active}
-                onClick={() => {
+                thread={thread}
+                n={n}
+                state={commentPinState(thread, surface.activeThreadIds)}
+                held={surface.heldIds.has(thread.id)}
+                active={active}
+                hovered={surface.hoveredThreadId === thread.id}
+                draggable={surface.canRepin && latest}
+                style={{ left: box.x + box.width - 3, top: Math.max(0, box.y - PIN + 2) }}
+                onOpen={() => {
                   setDraft(null)
                   setOpenThread(active ? null : thread.id)
                 }}
-              >
-                {n}
-              </button>
+                onHover={(on) => surface.onHoverThread(on ? thread.id : null)}
+                onDragDrop={dropOnCell}
+              />
             )
           })}
           {open &&
             (() => {
               const box = placeOf(`p${pins.indexOf(open)}`)
+              const pinLeft = box ? box.x + box.width - 3 : 8
+              const pinTop = box ? Math.max(8, box.y - PIN + 2) : 40
               return (
                 <div
                   className="ads-pop"
-                  style={{ left: popLeft(box?.x ?? 8), top: box ? box.y + box.height + 8 : 40 }}
+                  style={{ left: popLeft(pinLeft + PIN + 10), top: Math.round(pinTop) }}
                 >
                   {comments.thread(
                     open.thread,
@@ -704,23 +839,25 @@ export function WorkbookSheet({
               writerOf={writerOf}
             />
           )}
-          {draft && draft.sheet === sheet && (
-            <div
-              key={`${draft.sheet}:${draft.range}`}
-              className="ads-pop"
-              style={{
-                left: popLeft((placeOf('draft') ?? draft.box).x),
-                top: (() => {
-                  const box = placeOf('draft') ?? draft.box
-                  return box.y + box.height + 8
-                })(),
-              }}
-            >
-              {comments.draft(rangeAnchor(version, sheet, sheetName, draft.range), () =>
-                setDraft(null),
-              )}
-            </div>
-          )}
+          {draft &&
+            draft.sheet === sheet &&
+            (() => {
+              const box = placeOf('draft') ?? draft.box
+              return (
+                <div
+                  key={`${draft.sheet}:${draft.range}`}
+                  className="ads-pop"
+                  style={{
+                    left: popLeft(box.x + box.width + 12),
+                    top: Math.round(Math.max(8, box.y)),
+                  }}
+                >
+                  {comments.draft(rangeAnchor(version, sheet, sheetName, draft.range), () =>
+                    setDraft(null),
+                  )}
+                </div>
+              )
+            })()}
           {follow &&
             (() => {
               const cells = placeOf(AGENT_RANGE)
@@ -1119,7 +1256,7 @@ function BookTools({
   onUndo: () => void
 }) {
   const { t } = useTranslation('artifacts')
-  const { tier } = useShell()
+  useBarSave(save ? sheetSave(save, t) : null, onRetry)
   const undo = {
     label: t('doc.undo'),
     icon: Undo02Icon,
@@ -1173,17 +1310,6 @@ function BookTools({
           group: 'save',
           node: <DockButton {...undo} onClick={onUndo} />,
           more: [{ ...undo, onSelect: onUndo }],
-        },
-        save && {
-          id: 'save',
-          group: 'save',
-          node: (
-            <SaveChip
-              save={sheetSave(save, t)}
-              compact={tier !== 'wide' && save.state !== 'failed'}
-              onRetry={onRetry}
-            />
-          ),
         },
         ...(editing
           ? [

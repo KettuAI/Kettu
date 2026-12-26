@@ -6,10 +6,18 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { EditableKettuRole } from '@shared/agent-host'
 import {
+  decodeProviderModelChoice,
+  resolveProviderEffortOption,
+  supportsModelProviders,
+} from '@shared/agent-providers'
+import { harnessOf } from '@shared/agents'
+import { modelHasNoLevels } from '@shared/effort'
+import {
   ROLE_DESCRIPTION_CHARS,
   ROLE_FILE_BYTES,
   ROLE_SUGGESTION_CHARS,
   ROLE_TITLE_CHARS,
+  autoRoleSlug,
   buildRolePreviewMarkdown,
   countRoleChars,
   hasRoleSlugConflict,
@@ -20,7 +28,7 @@ import {
   roleDraftFields,
   roleMarkdownBytes,
   roleSaveParams,
-  slugifyRoleTitle,
+  roleSlugError,
   validRoleSlug,
   validateRoleDraft,
   type RoleDraftFields,
@@ -29,6 +37,7 @@ import { settingsPlace } from '@shared/settings-catalog'
 import type { AgentId } from '@shared/thread'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { ChooseModelsItems } from '@renderer/components/providers/choose-models'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -39,28 +48,43 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { SheetTextarea } from '@renderer/components/ui/themed-field'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
-import { listedOrigins } from '@renderer/features/agents/model-origins'
-import { modelLists, nameParts } from '@renderer/features/session/composer/model-list'
+import { UpstreamWord } from '@renderer/features/agents/model-words'
 import { isSelect } from '@renderer/features/session/composer/options'
-import {
-  menuAgents,
-  resolveProviderChoiceLabel,
-} from '@renderer/features/session/new-session/start-options'
+import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
+import { menuAgents } from '@renderer/features/session/new-session/start-options'
 import { errorMessage } from '@renderer/lib/host'
 import { isMod } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
-import { useHostModelProviders } from '@renderer/stores/agent-providers'
-import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
+import { clearedBoundProvidersFor, useHostModelProviders } from '@renderer/stores/agent-providers'
+import { usableAgents } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { runWithoutUnsavedGuard, useUnsavedGuard } from '@renderer/stores/unsaved-guard'
 import { settingsBack, useViewStore } from '@renderer/stores/view'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
-import { ControlError, DangerButton, SetButton, SetInput, SettingSelect } from '../controls'
+import {
+  ControlError,
+  DangerButton,
+  MiddlePath,
+  SelectFace,
+  SetButton,
+  SetInput,
+  SettingSelect,
+} from '../controls'
+import { modelGroups, modelName, rowValue } from '../model-picker-options'
+import { ModelRadioGroups } from '../model-radio-groups'
 import { Group, ItemPageHeader } from '../rows'
 import {
   ROLE_EDITOR_ITEM_COPY_PREFIX,
@@ -72,6 +96,7 @@ import {
 } from './role-templates'
 
 const FALLBACK_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+const SLOT = '\uE001'
 
 function pickUniqueCopySlug(base: string, taken: ReadonlySet<string>): string {
   const cleaned = validRoleSlug(base) ? base : 'custom-role'
@@ -257,48 +282,109 @@ export function RoleEditorPage({
   // Once saved it is a role being edited, though `item` may still name what it was before.
   const mode = persistedSlug === null ? initial.mode : 'edit'
 
-  const agents = useAgentsStore(
-    useShallow((s) => {
-      const { order, byId } = agentsOn(s, hostId)
-      return menuAgents(usableAgents(order, byId), true)
-    }),
+  const agents = scope.useAgentsStore(
+    useShallow((s) => menuAgents(usableAgents(s.order, s.byId), true)),
   )
+  const selectedAgentId = agent ? (agent as AgentId) : null
+  const selectedHarnessId = selectedAgentId ? harnessOf(selectedAgentId) : null
   const selectedAgentOptions = useAgentOptionsStore((s) =>
-    agent ? optionsOn(s, hostId)[agent as AgentId] : undefined,
+    selectedAgentId ? optionsOn(s, hostId)[selectedAgentId] : undefined,
   )
-  const modelChoices = useMemo(() => {
-    const opt = selectedAgentOptions?.config.find((o) => o.category === 'model' && isSelect(o))
-    return (opt?.choices ?? []).filter((c) => !c.shownAs || c.value === model)
-  }, [selectedAgentOptions, model])
-
-  const { providers } = useHostModelProviders(hostId)
-  // A role's file may name a provider's model, which the agent's own list leaves out.
-  const unlisted = resolveProviderChoiceLabel(model, providers)
+  const { providers, configs } = useHostModelProviders(hostId)
+  const selectedProviderConfig = selectedAgentId ? configs[selectedAgentId] : undefined
+  const officialDisabled =
+    selectedHarnessId !== null &&
+    supportsModelProviders(selectedHarnessId) &&
+    selectedProviderConfig?.officialDisabled === true
   const account = agents.find((status) => status.id === agent)?.account
-  const modelItems = useMemo(() => {
-    const lists = modelLists(modelChoices, undefined)
-    const origins = listedOrigins({ lists, account, ownName: '' })
-    return modelChoices.map((choice) => {
-      const read = lists.all.find(({ value }) => value === choice.value)
-      const origin = origins.get(choice.value)
-      return {
-        value: choice.value,
-        label: read ? nameParts(read).name : choice.name,
-        ...(origin?.lead ? { lead: origin.lead } : {}),
-        ...(origin?.line ? { hint: origin.line } : {}),
+  const providerCtx = useMemo(
+    () =>
+      selectedAgentId
+        ? {
+            agentId: selectedAgentId,
+            providers,
+            config: selectedProviderConfig,
+            account,
+            officialLabel: t('agents.modelProviders.officialDefault'),
+          }
+        : undefined,
+    [selectedAgentId, providers, selectedProviderConfig, account, t],
+  )
+  const groups = useMemo(
+    () => (selectedAgentId ? modelGroups(selectedAgentOptions, providerCtx) : []),
+    [selectedAgentId, selectedAgentOptions, providerCtx],
+  )
+  const clearedProviders = useMemo(
+    () =>
+      selectedHarnessId
+        ? clearedBoundProvidersFor(selectedHarnessId, selectedProviderConfig, providers)
+        : [],
+    [selectedHarnessId, selectedProviderConfig, providers],
+  )
+  const listedModels = useMemo(() => groups.flatMap((group) => group.models), [groups])
+  const canonicalModel = useMemo(
+    () => (model ? rowValue(selectedAgentOptions, model) : ''),
+    [selectedAgentOptions, model],
+  )
+  const listedModel = useMemo(
+    () =>
+      canonicalModel ? listedModels.find((choice) => choice.value === canonicalModel) : undefined,
+    [listedModels, canonicalModel],
+  )
+  const chosenModelName = useMemo(
+    () => (model ? modelName(selectedAgentOptions, model, providerCtx) : null),
+    [selectedAgentOptions, model, providerCtx],
+  )
+  const selectedModelRadioValue = listedModel ? listedModel.value : model
+  const unlistedModelChoice =
+    model && !listedModel
+      ? {
+          label: chosenModelName?.name ?? model,
+          origin: chosenModelName?.origin ?? '',
+          title: [chosenModelName?.origin, chosenModelName?.name ?? model]
+            .filter(Boolean)
+            .join(' · '),
+        }
+      : null
+  const selectedModelFace = model
+    ? {
+        lead: chosenModelName?.origin || undefined,
+        value: chosenModelName?.name ?? model,
+        title: [chosenModelName?.origin, chosenModelName?.name ?? model]
+          .filter(Boolean)
+          .join(' · '),
       }
-    })
-  }, [modelChoices, account])
+    : { value: t('roles.editor.followAgentDefault') }
 
   const effortChoices = useMemo<readonly { value: string; name: string }[]>(() => {
-    const byModel = model ? selectedAgentOptions?.levels?.[model] : undefined
+    const decoded = model ? decodeProviderModelChoice(model) : null
+    if (decoded && selectedHarnessId) {
+      const providerRecord = providers.find((provider) => provider.id === decoded.providerId)
+      const resolved = resolveProviderEffortOption({
+        harnessId: selectedHarnessId,
+        providerView: { providerId: decoded.providerId, model: decoded.modelId },
+        providerRecord,
+        knownLevels: selectedAgentOptions?.levels,
+        fallbackOption: undefined,
+        pickedValue: undefined,
+      })
+      return resolved?.choices ?? []
+    }
+    if (model && modelHasNoLevels(selectedAgentOptions?.noLevels, model)) return []
+    const byModel =
+      (model ? selectedAgentOptions?.levels?.[model] : undefined) ??
+      (canonicalModel && canonicalModel !== model
+        ? selectedAgentOptions?.levels?.[canonicalModel]
+        : undefined)
     if (isSelect(byModel) && byModel.choices.length > 0) return byModel.choices
-    const opt = selectedAgentOptions?.config.find(
-      (o) => o.category === 'thought_level' && isSelect(o),
-    )
-    if (isSelect(opt) && opt.choices.length > 0) return opt.choices
+    if (!officialDisabled) {
+      const opt = selectedAgentOptions?.config.find(
+        (o) => o.category === 'thought_level' && isSelect(o),
+      )
+      if (isSelect(opt) && opt.choices.length > 0) return opt.choices
+    }
     return FALLBACK_EFFORTS.map((value) => ({ value, name: value }))
-  }, [selectedAgentOptions, model])
+  }, [selectedAgentOptions, model, canonicalModel, selectedHarnessId, providers, officialDisabled])
 
   const parsedSkills = useMemo(() => parseRoleListInput(skillsText), [skillsText])
   const parsedMcp = useMemo(() => parseRoleListInput(mcpText), [mcpText])
@@ -320,6 +406,11 @@ export function RoleEditorPage({
 
   const previewBytes = useMemo(() => roleMarkdownBytes(preview), [preview])
   const trimmedSlug = slug.trim()
+  const roleFileName = trimmedSlug ? `${trimmedSlug}.md` : null
+  const roleFilePath = roleFileName ? `marketplace/roles/${roleFileName}` : null
+  const [slugHintBefore = '', slugHintAfter = ''] = t('roles.editor.slugHint', {
+    path: SLOT,
+  }).split(SLOT)
   const titleError =
     countRoleChars(normalizeRoleOneLine(title)) > ROLE_TITLE_CHARS
       ? t('roles.editor.titleTooLong', { max: ROLE_TITLE_CHARS })
@@ -329,10 +420,15 @@ export function RoleEditorPage({
       ? t('roles.editor.descriptionTooLong', { max: ROLE_DESCRIPTION_CHARS })
       : null
   const slugConflict = hasRoleSlugConflict(trimmedSlug, existingUserSlugs, effectivePreviousSlug)
+  const slugFormatError = trimmedSlug ? roleSlugError(trimmedSlug) : null
   const slugError = !trimmedSlug
-    ? null
-    : !validRoleSlug(trimmedSlug)
-      ? t('roles.editor.slugInvalid')
+    ? slugTouched
+      ? t('roles.editor.slugRequired')
+      : null
+    : slugFormatError !== null
+      ? slugFormatError === 'slugInvalidStart'
+        ? t('roles.editor.slugInvalidStart')
+        : t('roles.editor.slugInvalid')
       : slugConflict
         ? t('roles.editor.slugExists')
         : null
@@ -577,7 +673,7 @@ export function RoleEditorPage({
                   const next = e.target.value
                   setTitle(next)
                   if (!slugTouched) {
-                    const generated = slugifyRoleTitle(next)
+                    const generated = autoRoleSlug(next, existingUserSlugs)
                     setSlug(generated)
                     patchDraftRef({ title: next, slug: generated })
                     return
@@ -606,13 +702,15 @@ export function RoleEditorPage({
               />
               {slugError ? (
                 <span className="kro-field__error">{slugError}</span>
-              ) : (
-                <span className="kro-field__hint">
-                  {t('roles.editor.slugHint', {
-                    file: `${trimmedSlug || 'my-role'}.md`,
-                  })}
+              ) : roleFilePath ? (
+                <span className="kro-field__hint kro-field__hint--path" title={roleFilePath}>
+                  {slugHintBefore && (
+                    <span className="kro-field__hint-affix">{slugHintBefore}</span>
+                  )}
+                  <MiddlePath path={roleFilePath} />
+                  {slugHintAfter && <span className="kro-field__hint-affix">{slugHintAfter}</span>}
                 </span>
-              )}
+              ) : null}
             </label>
           </div>
 
@@ -657,31 +755,91 @@ export function RoleEditorPage({
               />
             </div>
 
-            {modelChoices.length > 0 ? (
+            {groups.length > 0 || clearedProviders.length > 0 ? (
               <div className="kro-field">
                 <span className="kro-field__label">{t('roles.editor.modelLabel')}</span>
-                <SettingSelect
-                  label={t('roles.editor.modelLabel')}
-                  value={model}
-                  fullWidth
-                  options={[
-                    { value: '', label: t('roles.editor.followAgentDefault') },
-                    ...modelItems,
-                    ...(model && !modelChoices.some((c) => c.value === model)
-                      ? [
-                          {
-                            value: model,
-                            label: unlisted?.modelName ?? model,
-                            ...(unlisted ? { lead: unlisted.origin, hint: unlisted.origin } : {}),
-                          },
-                        ]
-                      : []),
-                  ]}
-                  onChange={(next) => {
-                    setModel(next)
-                    patchDraftRef({ model: next })
+                <DropdownMenu
+                  onOpenChange={(open) => {
+                    if (open && selectedAgentId && !officialDisabled) {
+                      void readFirstOptions(hostId, selectedAgentId)
+                    }
                   }}
-                />
+                >
+                  <DropdownMenuTrigger
+                    data-kettu-slot="select"
+                    className="ui-ss-select k-select k-select--full"
+                    aria-label={t('roles.editor.modelLabel')}
+                  >
+                    <SelectFace
+                      {...(selectedModelFace.lead ? { lead: selectedModelFace.lead } : {})}
+                      value={selectedModelFace.value}
+                      {...(selectedModelFace.title ? { title: selectedModelFace.title } : {})}
+                      chevrons
+                    />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent
+                    align="start"
+                    restOnChecked
+                    className="w-76 min-w-(--anchor-width) max-w-(--available-width)"
+                  >
+                    <DropdownMenuRadioGroup
+                      value={selectedModelRadioValue}
+                      onValueChange={(next: string) => {
+                        setModel(next)
+                        patchDraftRef({ model: next })
+                      }}
+                    >
+                      <DropdownMenuRadioItem
+                        value=""
+                        closeOnClick
+                        onClick={() => {
+                          setModel('')
+                          patchDraftRef({ model: '' })
+                        }}
+                      >
+                        {t('roles.editor.followAgentDefault')}
+                      </DropdownMenuRadioItem>
+                      {groups.length > 0 && (
+                        <>
+                          <DropdownMenuSeparator />
+                          <ModelRadioGroups
+                            groups={groups}
+                            valueOf={(choice) => choice.value}
+                            onPick={(choice) => {
+                              setModel(choice.value)
+                              patchDraftRef({ model: choice.value })
+                            }}
+                          />
+                        </>
+                      )}
+                      {unlistedModelChoice && (
+                        <>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuRadioItem
+                            value={model}
+                            title={unlistedModelChoice.title}
+                            closeOnClick
+                            onClick={() => {
+                              setModel(model)
+                              patchDraftRef({ model })
+                            }}
+                          >
+                            <span className="min-w-0 flex-1 truncate">
+                              {unlistedModelChoice.label}
+                            </span>
+                            <UpstreamWord upstream={unlistedModelChoice.origin} />
+                          </DropdownMenuRadioItem>
+                        </>
+                      )}
+                    </DropdownMenuRadioGroup>
+                    {clearedProviders.length > 0 && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <ChooseModelsItems providers={clearedProviders} hostId={hostId} />
+                      </>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
             ) : (
               <label className="kro-field">
@@ -788,7 +946,9 @@ export function RoleEditorPage({
 
       <Group
         label={t('roles.editor.previewTitle')}
-        actions={<code className="k-code">{`${trimmedSlug || 'my-role'}.md`}</code>}
+        actions={
+          roleFileName ? <MiddlePath as="code" path={roleFileName} className="k-code" /> : undefined
+        }
       >
         <div className="k-row">
           <div className="k-block">

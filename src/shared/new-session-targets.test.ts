@@ -10,6 +10,7 @@ import {
   botItemValue,
   buildProjectGroups,
   collectNewSessionBotTargets,
+  filterNewSessionBotTargets,
   isBotHostAway,
   isMoreBotsValue,
   matchesProjectMenuItem,
@@ -566,5 +567,44 @@ describe('new-session-targets', () => {
   it('defines matching en and zh-CN locale labels for the Pinned project group', () => {
     expect(enSession.newSession.pinned).toBe('Pinned')
     expect(zhSession.newSession.pinned).toBe('已置顶')
+  })
+
+  it('hides idle paused Bots when browsing New session picker, but keeps waiting/finishing Bots and shows all paused Bots while searching', () => {
+    const active = makeBot('active', { status: 'idle', paused: false })
+    const pausedIdle = makeBot('paused-idle', { status: 'paused', paused: true })
+    const pausedWaiting = makeBot('paused-waiting', {
+      status: 'needs_you',
+      paused: true,
+      needsYouCount: 1,
+    })
+    const pausedFinishing = makeBot('paused-finishing', {
+      status: 'running',
+      paused: true,
+      activeCount: 1,
+    })
+    const targets = [active, pausedIdle, pausedWaiting, pausedFinishing].map((bot) => ({
+      bot,
+      homeHostId: null,
+      away: false,
+    }))
+
+    expect(
+      filterNewSessionBotTargets(targets, { hidePaused: false, searching: false }).map(
+        (t) => t.bot.id,
+      ),
+    ).toEqual(['active', 'paused-idle', 'paused-waiting', 'paused-finishing'])
+
+    expect(
+      filterNewSessionBotTargets(targets, { hidePaused: true, searching: false }).map(
+        (t) => t.bot.id,
+      ),
+    ).toEqual(['active', 'paused-waiting', 'paused-finishing'])
+
+    // Searching always finds paused Bots even when hidePaused is enabled.
+    expect(
+      filterNewSessionBotTargets(targets, { hidePaused: true, searching: true }).map(
+        (t) => t.bot.id,
+      ),
+    ).toEqual(['active', 'paused-idle', 'paused-waiting', 'paused-finishing'])
   })
 })

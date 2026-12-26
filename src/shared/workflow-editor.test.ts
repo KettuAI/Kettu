@@ -11,6 +11,7 @@ import {
   patchWorkflowStep,
   planWorkflowStepMove,
 } from './workflow-ast'
+import { prepareWorkflowYamlForHost } from './workflow-parallel'
 import {
   beginWorkflowEditorSave,
   createWorkflowEditorDraftState,
@@ -21,10 +22,12 @@ import {
   isWorkflowEditorDirty,
   isWorkflowEditorDraftDirty,
   isWorkflowEditorReady,
+  mergeWorkflowProblems,
   needsWorkflowEditorSave,
   normalizeWorkflowDraftYaml,
   resolveWorkflowAiPlanProjectPath,
   resolveWorkflowAiRewrite,
+  resolveWorkflowAiRewriteApplication,
   resolveWorkflowEditorInitialYaml,
   resolveWorkflowEditorLoadState,
   resolveWorkflowEditorRead,
@@ -1398,6 +1401,172 @@ steps:
       expect(shownFieldText(typed, 'plan', 'QA')).toBe('QA ')
       expect(shownFieldText(typed, 'review', 'QA')).toBe('QA')
       expect(shownFieldText(typed, 'plan', 'Undone')).toBe('Undone')
+    })
+  })
+
+  describe('saving limits.parallel to an older computer', () => {
+    it('strips limits.parallel for hosts below 0.1.109 and settles the editor cleanly without leaving it dirty', () => {
+      const ready: WorkflowEditorLoadState = { kind: 'ready' }
+      const withParallel = patchWorkflowMeta(defaultWorkflowYaml(), { parallel: 5 })
+      let state = createWorkflowEditorDraftState(null)
+      state = editWorkflowEditorDraft(state, ready, withParallel)
+      const begun = beginWorkflowEditorSave(state, {
+        loadState: ready,
+        workflowId: null,
+        asCopy: false,
+      })
+      expect(begun.allowed).toBe(true)
+      if (!begun.allowed) return
+
+      const prepared = prepareWorkflowYamlForHost(begun.snapshot.yaml, '0.1.108')
+      expect(prepared.strippedParallel).toBe(true)
+      expect(prepared.previousParallel).toBe(5)
+      expect(prepared.text).not.toContain('parallel:')
+
+      const entry = {
+        id: 'wf-old-host',
+        source: 'user' as const,
+        workflow: null,
+        name: 'Default',
+        problems: [],
+        approval: 'approved' as const,
+        hash: 'a'.repeat(64),
+        origin: null,
+        file: '/tmp/wf-old-host.yaml',
+        addedAt: 1,
+        pins: {},
+      }
+      const settled = settleWorkflowEditorSave(begun.state, {
+        loadState: ready,
+        snapshot: begun.snapshot,
+        workflowId: null,
+        entry,
+        problems: [],
+        savedText: prepared.text,
+      })
+      expect(settled.saved).toBe(true)
+      expect(settled.stillDirty).toBe(false)
+      expect(settled.state.yaml).toBe(prepared.text)
+      expect(settled.state.savedYaml).toBe(prepared.text)
+    })
+  })
+
+  describe('AI rewrite concurrent edit guard (#11318)', () => {
+    const READY: WorkflowEditorLoadState = { kind: 'ready' }
+
+    it('applies AI rewrite when workflow did not change while AI was running', () => {
+      const base = createWorkflowEditorDraftState(null)
+      const rewritten = patchWorkflowMeta(base.yaml, { name: 'AI Rewritten' })
+      const snapshot = { epoch: base.epoch, canonicalYaml: base.canonicalYaml }
+
+      expect(
+        resolveWorkflowAiRewriteApplication(base, READY, snapshot, {
+          ok: true,
+          yaml: rewritten,
+          summary: 'Renamed workflow',
+        }),
+      ).toEqual({
+        kind: 'apply',
+        yaml: rewritten,
+        summary: 'Renamed workflow',
+      })
+    })
+
+    it('returns conflict instead of overwriting when user edited YAML or has pending field edits', () => {
+      const base = createWorkflowEditorDraftState(null)
+      const snapshot = { epoch: base.epoch, canonicalYaml: base.canonicalYaml }
+      const userEdited = editWorkflowEditorDraft(
+        base,
+        READY,
+        patchWorkflowMeta(base.yaml, { name: 'Manual Edit' }),
+      )
+      const rewritten = patchWorkflowMeta(base.yaml, { name: 'AI Rewritten' })
+
+      expect(
+        resolveWorkflowAiRewriteApplication(userEdited, READY, snapshot, {
+          ok: true,
+          yaml: rewritten,
+          summary: 'AI summary',
+        }),
+      ).toEqual({
+        kind: 'conflict',
+        yaml: rewritten,
+        summary: 'AI summary',
+      })
+
+      // Uncommitted local field draft (e.g. title or step ID being typed) also triggers conflict.
+      expect(
+        resolveWorkflowAiRewriteApplication(
+          base,
+          READY,
+          snapshot,
+          { ok: true, yaml: rewritten, summary: 'AI summary' },
+          true,
+        ),
+      ).toEqual({
+        kind: 'conflict',
+        yaml: rewritten,
+        summary: 'AI summary',
+      })
+
+      // Reverting manual edits back to the exact sent canonical YAML allows applying cleanly.
+      const reverted = editWorkflowEditorDraft(userEdited, READY, base.yaml)
+      expect(
+        resolveWorkflowAiRewriteApplication(reverted, READY, snapshot, {
+          ok: true,
+          yaml: rewritten,
+          summary: 'AI summary',
+        }),
+      ).toEqual({
+        kind: 'apply',
+        yaml: rewritten,
+        summary: 'AI summary',
+      })
+    })
+
+    it('returns stale when the workflow reloaded or editor is no longer ready', () => {
+      const base = createWorkflowEditorDraftState(null)
+      const snapshot = { epoch: base.epoch, canonicalYaml: base.canonicalYaml }
+      const reloaded = { ...base, epoch: base.epoch + 1 }
+      const rewritten = patchWorkflowMeta(base.yaml, { name: 'AI Rewritten' })
+
+      expect(
+        resolveWorkflowAiRewriteApplication(reloaded, READY, snapshot, {
+          ok: true,
+          yaml: rewritten,
+          summary: 'AI summary',
+        }),
+      ).toEqual({ kind: 'stale' })
+
+      expect(
+        resolveWorkflowAiRewriteApplication(base, { kind: 'loading' }, snapshot, {
+          ok: true,
+          yaml: rewritten,
+          summary: 'AI summary',
+        }),
+      ).toEqual({ kind: 'stale' })
+    })
+  })
+
+  describe('problem deduplication (#11703)', () => {
+    it('deduplicates equivalent local and server problems on the same path while preserving distinct server-only issues', () => {
+      const local = [{ at: 'steps', message: 'must have at least one step' }]
+      const serverSamePath = [{ at: 'steps', message: 'must list at least one step' }]
+      expect(mergeWorkflowProblems(local, serverSamePath)).toEqual(local)
+
+      const serverMixed = [
+        { at: 'steps', message: 'must list at least one step' },
+        { at: 'steps[0].host', message: 'unknown host' },
+      ]
+      expect(mergeWorkflowProblems(local, serverMixed)).toEqual([
+        { at: 'steps', message: 'must have at least one step' },
+        { at: 'steps[0].host', message: 'unknown host' },
+      ])
+
+      const exactDup = [{ at: '', message: 'invalid workflow' }]
+      expect(mergeWorkflowProblems(exactDup, exactDup)).toEqual(exactDup)
+      expect(mergeWorkflowProblems([], serverSamePath)).toEqual(serverSamePath)
+      expect(mergeWorkflowProblems(local, [])).toEqual(local)
     })
   })
 })

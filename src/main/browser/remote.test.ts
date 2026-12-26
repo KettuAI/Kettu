@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { BrowserCallAnswer, BrowserForward } from '@shared/browser'
+import { sessionKey } from '@shared/session-keys'
 import { forwardedUrl, parseDeviceCall, RemoteBrowser, unmapped } from './remote'
 
 const HOST_ID = '0123456789abcdef0123456789abcdef'
+const HOST_B = 'fedcba9876543210fedcba9876543210'
 
 function makeRemote(
   forwardImpl: (
@@ -217,12 +219,14 @@ describe('RemoteBrowser forwarding', () => {
       forward: { host: 'localhost', port: 3100 },
     })
 
-    remote.pageClosed('s1')
+    const scopedS1 = sessionKey(HOST_ID, 's1')
+    remote.pageClosed(scopedS1)
     expect(closeForwards).toHaveBeenCalledWith(HOST_ID, 's1')
-    expect(remote.hostOf('s1')).toBe(HOST_ID)
+    expect(remote.hostOf(scopedS1)).toBe(HOST_ID)
 
-    remote.pageRemoved('s1')
-    expect(remote.hostOf('s1')).toBeNull()
+    remote.pageRemoved(scopedS1)
+    expect(remote.hostOf(scopedS1)).toBe(HOST_ID)
+    expect(remote.sessionsOf(HOST_ID)).toEqual([])
   })
 
   it('forwards allowTarget and isolated flags for browser_select_target calls', async () => {
@@ -240,7 +244,7 @@ describe('RemoteBrowser forwarding', () => {
 
     expect(run).toHaveBeenCalledWith(
       14,
-      'bot-work-1',
+      sessionKey(HOST_ID, 'bot-work-1'),
       'browser_select_target',
       { target: 'test2' },
       expect.any(String),
@@ -314,5 +318,105 @@ describe('RemoteBrowser forwarding', () => {
         },
       },
     })
+  })
+
+  it('isolates duplicate sessionIds across paired remote hosts and strips scope on wire (#11158)', async () => {
+    const answerOrigin = vi.fn()
+    const turnEnded = vi.fn()
+    const askAnswered = vi.fn()
+    const run = vi.fn(
+      async (
+        _callId: number,
+        sessionId: string,
+        _tool: string,
+        args: Record<string, unknown>,
+      ): Promise<BrowserCallAnswer> => ({
+        result: {
+          text: `Opened ${String(args.url ?? '')} for ${sessionId}`,
+          value: { url: String(args.url ?? '') },
+        },
+      }),
+    )
+    const forward = vi.fn(async (hostId: string) => (hostId === HOST_ID ? 61111 : 62222))
+    const closeForwards = vi.fn()
+    const request = vi.fn<(hostId: string, method: string, params: unknown) => boolean>(() => true)
+    const remote = new RemoteBrowser({
+      run,
+      forward,
+      closeForwards,
+      answerOrigin,
+      request,
+      turnEnded,
+      askAnswered,
+      log: vi.fn(),
+    })
+
+    const scopedA = sessionKey(HOST_ID, 'shared-sess-1')
+    const scopedB = sessionKey(HOST_B, 'shared-sess-1')
+
+    // Local + HOST_ID + HOST_B all use identical raw sessionId 'shared-sess-1'.
+    expect(remote.claimLocal('shared-sess-1')).toBe(true)
+
+    await remote.call(HOST_ID, {
+      callId: 101,
+      sessionId: 'shared-sess-1',
+      tool: 'browser_navigate',
+      args: { url: 'http://localhost:3000/' },
+      projectPath: '/repo-a',
+      forward: { host: 'localhost', port: 3000 },
+    })
+    await remote.call(HOST_B, {
+      callId: 102,
+      sessionId: 'shared-sess-1',
+      tool: 'browser_navigate',
+      args: { url: 'http://localhost:4000/' },
+      projectPath: '/repo-b',
+      forward: { host: 'localhost', port: 4000 },
+    })
+
+    // Both remote hosts ran with distinct host-scoped keys and neither collided with local.
+    expect(run.mock.calls[0]?.[1]).toBe(scopedA)
+    expect(run.mock.calls[1]?.[1]).toBe(scopedB)
+    expect(remote.hostOf(scopedA)).toBe(HOST_ID)
+    expect(remote.hostOf(scopedB)).toBe(HOST_B)
+    expect(remote.hostOf('shared-sess-1')).toBeNull()
+
+    // Wire calls back to remote hosts carry raw sessionId without kettu-host prefix.
+    expect(remote.originAsked({ id: 7, sessionId: scopedB, origin: 'https://example.com' })).toBe(
+      true,
+    )
+    expect(request).toHaveBeenLastCalledWith(HOST_B, 'browser.origin', {
+      sessionId: 'shared-sess-1',
+      requestId: 7,
+      origin: 'https://example.com',
+    })
+
+    expect(remote.handedBack(scopedA, 1500)).toBe(true)
+    expect(request).toHaveBeenLastCalledWith(HOST_ID, 'browser.handedBack', {
+      sessionId: 'shared-sess-1',
+      durationMs: 1500,
+    })
+
+    // Inbound host events route strictly to that host's scoped browser page.
+    remote.originDecided(HOST_B, {
+      sessionId: 'shared-sess-1',
+      requestId: 7,
+      decision: 'session',
+    })
+    expect(answerOrigin).toHaveBeenCalledWith(scopedB, 7, 'session')
+
+    remote.browserEvent(HOST_A_OR_ID(), {
+      type: 'browser.turnEnded',
+      sessionId: 'shared-sess-1',
+    })
+    expect(turnEnded).toHaveBeenCalledWith(scopedA)
+
+    remote.pageRemoved(scopedA)
+    expect(closeForwards).toHaveBeenCalledWith(HOST_ID, 'shared-sess-1')
+    expect(remote.hostOf(scopedB)).toBe(HOST_B)
+
+    function HOST_A_OR_ID(): string {
+      return HOST_ID
+    }
   })
 })

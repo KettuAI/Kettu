@@ -147,9 +147,10 @@ describe('dialRelay priority tiered failover and zero token leakage (#5930)', ()
 
     // Silent blackhole on Tier 0 staggers by tierStaggerMs before dialing Tier 1.
     relays.relay(OWN_A).mode = 'silent'
+    vi.useFakeTimers()
     const staggerOrder: { url: string; at: number }[] = []
     const tBlackhole = Date.now()
-    const joinedAfterStagger = await dialRelay({
+    const joiningAfterStagger = dialRelay({
       id: rId,
       token: null,
       timeoutMs: 5_000,
@@ -164,6 +165,11 @@ describe('dialRelay priority tiered failover and zero token leakage (#5930)', ()
         return relays.openSocket(url, pin)
       },
     })
+    await vi.advanceTimersByTimeAsync(79)
+    expect(staggerOrder).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    const joinedAfterStagger = await joiningAfterStagger
+    vi.useRealTimers()
     expect(joinedAfterStagger.kind).toBe('joined')
     if (joinedAfterStagger.kind !== 'joined') return
     joinedAfterStagger.socket.close(1000)

@@ -17,12 +17,13 @@ import {
 import { findProjectForRepoPath, sameRepoPath } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { projectGroupSummaries, useSessionsStore } from '@renderer/stores/sessions'
+import { panelProjectOwner } from '@renderer/stores/panel-owner'
 import {
   hasSessionSidePanel,
   newSessionPanel,
   openSession,
-  paneProjectPath,
   panelOf,
+  paneProjectPath,
   toggleSidePane,
   useViewStore,
 } from '@renderer/stores/view'
@@ -45,8 +46,13 @@ export function openGitPane(projectPath: string, request: OpenGitPane): void {
   const state = useViewStore.getState()
   const projects = useProjectsStore.getState().projects
   const targetRepo = request.repoRoot ?? projectPath
+  const view = focusedPane(state.layout).view
+  const focusedPanel = panelOf(view, state.projectPath, projects)
+  const inPanel = request.panel ?? focusedPanel
+  const startedFrom = inPanel ? panelProjectOwner(inPanel) : undefined
   const targetOwner =
-    findProjectForRepoPath(projects, targetRepo) ?? findProjectForRepoPath(projects, projectPath)
+    findProjectForRepoPath(projects, targetRepo, startedFrom) ??
+    findProjectForRepoPath(projects, projectPath, startedFrom)
   const applyGitRequest = (targetPanel: string) => {
     if (targetOwner && request.repoRoot) {
       selectProjectRepository(targetOwner.path, request.repoRoot)
@@ -97,16 +103,18 @@ export function openGitPane(projectPath: string, request: OpenGitPane): void {
     return
   }
 
-  const view = focusedPane(state.layout).view
   const focusedPath = paneProjectPath(view, state.projectPath, projects)
-  const focusedOwner = findProjectForRepoPath(projects, focusedPath)
+  const focusedOwner = findProjectForRepoPath(
+    projects,
+    focusedPath,
+    focusedPanel ? panelProjectOwner(focusedPanel) : undefined,
+  )
   const matchesFocused =
     sameRepoPath(focusedPath, projectPath) ||
     (targetOwner !== undefined &&
       focusedOwner !== undefined &&
       targetOwner.path === focusedOwner.path)
-  const panel =
-    request.panel ?? (matchesFocused ? panelOf(view, state.projectPath, projects) : null)
+  const panel = request.panel ?? (matchesFocused ? focusedPanel : null)
   if (!panel) return
   applyGitRequest(panel)
 }
@@ -123,15 +131,14 @@ export function openProjectRepoInGitPane(project: Project, repoRoot: string): vo
   const view = focusedPane(state.layout).view
   const showingSplit = state.main.kind === 'session' || state.main.kind === 'new'
   const focusedPath = paneProjectPath(view, state.projectPath, projects)
-  const focusedOwner = findProjectForRepoPath(projects, focusedPath)
+  const panel = panelOf(view, state.projectPath, projects)
+  const startedFrom = panel ? panelProjectOwner(panel) : undefined
+  const focusedOwner = findProjectForRepoPath(projects, focusedPath, startedFrom)
 
-  if (showingSplit && focusedOwner?.path === project.path) {
-    const panel = panelOf(view, state.projectPath, projects)
-    if (panel) {
-      setGitPaneTab(panel, 'changes')
-      toggleSidePane(panel, 'git', true)
-      return
-    }
+  if (panel && showingSplit && focusedOwner?.path === project.path) {
+    setGitPaneTab(panel, 'changes')
+    toggleSidePane(panel, 'git', true)
+    return
   }
 
   const summaries = projectGroupSummaries(useSessionsStore.getState().byId, project, null, projects)
@@ -146,7 +153,7 @@ export function openProjectRepoInGitPane(project: Project, repoRoot: string): vo
   }
 
   newSession(project.path)
-  const panel = newSessionPanel(project.path)
-  setGitPaneTab(panel, 'changes')
-  toggleSidePane(panel, 'git', true)
+  const newPanel = newSessionPanel(project.path)
+  setGitPaneTab(newPanel, 'changes')
+  toggleSidePane(newPanel, 'git', true)
 }

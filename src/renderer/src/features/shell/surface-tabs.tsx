@@ -104,6 +104,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { resolveInlineRenameValue } from '@shared/inline-rename'
 import { pressPoint, useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
@@ -122,16 +123,15 @@ import {
 } from '@renderer/stores/devices'
 import {
   asksBeforeClose,
-  autoSaveFile,
   closeFileDoc,
   closeFileTab,
   notePanel,
-  useFilesStore,
+  requestCloseFileTab,
 } from '@renderer/stores/files'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { usePluginSurfaces } from '@renderer/stores/plugin-surfaces'
-import { useSessionsStore } from '@renderer/stores/sessions'
-import { useSideChatNews } from '@renderer/stores/side-chat'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   arrangeSurfaceKeys,
   foldSurface,
@@ -145,6 +145,7 @@ import {
 import {
   createTerminal,
   forgetTerminal,
+  isRunningTerminal,
   killTerminal,
   renameTerminal,
   showTerminal,
@@ -226,6 +227,8 @@ interface SurfaceItem {
   icon: ReactNode
   /** A mark after the name: new output, a password prompt, a run, a device's state. */
   dot: { tone: Tone; label: string } | null
+  /** Writing agent's own colored mark shown on a background artifact tab. */
+  agentMark?: { agentId: AgentId; hostId: string | null; label: string } | null
   /** A terminal's exit code once its shell exited. */
   code: number | null
   /** How many of the board's sub-agents wait for the user. */
@@ -313,13 +316,28 @@ const NO_DOCS: DocTab[] = []
 
 /** The panel's diff, artifact and plugin tabs; file tabs live inside the Files workspace. */
 function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
-  const { t, i18n } = useTranslation(['shell'])
+  const { t, i18n } = useTranslation(['shell', 'artifacts'])
   const surfaces = usePluginSurfaces(hostId)
   const docs = useViewStore((s) => s.sideDocs[panel] ?? NO_DOCS)
   const shown = useViewStore((s) => (isDocKind(s.sidePane[panel]) ? s.sideDoc[panel] : undefined))
   const artifacts = useArtifactsStore((s) => s.list)
   const sessionId = panelSession(panel)
   const sessionAgent = useSessionsStore((s) => (sessionId ? s.byId[sessionId]?.agentId : null))
+  const editingSessions = useSessionsStore(
+    useShallow((s) => {
+      const out: Record<string, (typeof s.byId)[string] | undefined> = {}
+      if (!artifacts) return out
+      for (const tab of docs) {
+        if (tab.kind !== 'artifact') continue
+        const art = artifacts.find((other) => other.id === tab.id)
+        const firstSid = art?.editing[0]
+        if (!firstSid) continue
+        const sess = s.byId[firstSid]
+        if (sess) out[firstSid] = sess
+      }
+      return out
+    }),
+  )
 
   return useMemo(() => {
     const agent = sessionAgent ? agentName(sessionAgent, hostId) : ''
@@ -353,13 +371,27 @@ function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
         const artifact = artifacts?.find((other) => other.id === tab.id)
         const kind = artifact ? artifactKind(artifact) : null
         const name = artifact?.title || t('shell:surfaces.list.artifact')
+        const writingSid = !item.selected ? (artifact?.editing[0] ?? null) : null
+        const writerSess = writingSid ? (editingSessions[writingSid] ?? null) : null
+        const writerHost = writerSess ? hostOfSession(writerSess) : null
+        const writerName = writerSess ? agentName(writerSess.agentId, writerHost) : null
         return {
           ...item,
           name,
           note: '',
-          title: name,
+          title: writerName
+            ? `${name} · ${t('artifacts:presence.tabWriting', { agent: writerName })}`
+            : name,
           icon: <PaneIcon icon={kind ? KIND_ICON[kind] : ShapesIcon} size={14} />,
           dot: null,
+          agentMark:
+            writerSess && writerName
+              ? {
+                  agentId: writerSess.agentId,
+                  hostId: writerHost,
+                  label: t('artifacts:presence.tabWriting', { agent: writerName }),
+                }
+              : null,
         }
       }
       if (tab.kind === 'plugin') {
@@ -397,7 +429,17 @@ function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
         dot: null,
       }
     })
-  }, [t, i18n.language, docs, shown, artifacts, surfaces.plugins, sessionAgent, hostId])
+  }, [
+    t,
+    i18n.language,
+    docs,
+    shown,
+    artifacts,
+    surfaces.plugins,
+    sessionAgent,
+    hostId,
+    editingSessions,
+  ])
 }
 
 /** The tabs of the kinds a session has one of, in the order they opened. */
@@ -413,7 +455,6 @@ function useSingleItems(
   const tabs = useViewStore((s) => s.sideTabs[panel])
   const activity = useBoardActivity(sessionId ?? '')
   const boardNews = useBoardNews(sessionId)
-  const chatNews = useSideChatNews(sessionId)
   const swarm = useSwarmContext(sessionId)
   const { approvals: swarmApprovals } = useSwarmApprovals(
     swarm.coordinatorSessionId,
@@ -443,14 +484,12 @@ function useSingleItems(
         const dot: SurfaceItem['dot'] =
           kind === 'board' && boardNews === 'news' && activity.needs === 0
             ? { tone: 'fox', label: t('shell:surfaces.news') }
-            : kind === 'sideChat' && chatNews
-              ? { tone: 'fox', label: t('shell:headerTools.sideChatNews') }
-              : kind === 'swarm' && swarmActiveCount > 0 && swarmNeeds === 0
-                ? {
-                    tone: 'live',
-                    label: t('shell:surfaces.swarmLive', { count: swarmActiveCount }),
-                  }
-                : null
+            : kind === 'swarm' && swarmActiveCount > 0 && swarmNeeds === 0
+              ? {
+                  tone: 'live',
+                  label: t('shell:surfaces.swarmLive', { count: swarmActiveCount }),
+                }
+              : null
         const control: SurfaceItem['control'] = kind === 'computer' ? computerControlKind : null
         const needs =
           kind === 'board' && !selected
@@ -494,7 +533,6 @@ function useSingleItems(
     shown,
     activity.needs,
     boardNews,
-    chatNews,
     computerControlKind,
     sessionAgent,
     hostId,
@@ -796,8 +834,7 @@ function selectSurface(panel: string, item: Pick<SurfaceItem, 'kind' | 'id' | 'k
 
 /** Whether closing the tab ends something that runs, which asks first. */
 function endsRun(item: SurfaceItem): boolean {
-  const terminal = item.terminal
-  return !!terminal && !terminal.stale && terminal.busy && terminal.exitCode === null
+  return !!item.terminal && isRunningTerminal(item.terminal)
 }
 
 /**
@@ -1049,19 +1086,7 @@ export function SurfaceTabs({
         if (view.sidePane[panel] === 'files' || view.sidePane[panel] === 'file') {
           const activeFile = shownFileTab(view, panel)
           if (activeFile && projectPath) {
-            const open = useFilesStore
-              .getState()
-              .open[projectPath]?.find((f) => f.path === activeFile.id)
-            if ((open?.dirty || open?.saving) && !open.changedOnDisk && !open.agent) {
-              void autoSaveFile(projectPath, activeFile.id).then((saved) => {
-                if (saved) closeFileTab(panel, projectPath, activeFile.id)
-                else if (!asksBeforeClose(panel, projectPath, activeFile.id)) {
-                  closeFileTab(panel, projectPath, activeFile.id)
-                }
-              })
-            } else if (!asksBeforeClose(panel, projectPath, activeFile.id)) {
-              closeFileTab(panel, projectPath, activeFile.id)
-            }
+            requestCloseFileTab(panel, projectPath, activeFile.id)
             return
           }
         }
@@ -1385,6 +1410,16 @@ function SurfaceTab({
         </span>
       )}
       {item.needs > 0 && <span className="kp-stab__needs">{item.needs}</span>}
+      {item.agentMark && (
+        <span
+          role="img"
+          aria-label={item.agentMark.label}
+          title={item.agentMark.label}
+          className="kp-stab__agent"
+        >
+          <AgentMark agent={item.agentMark.agentId} size={14} hostId={item.agentMark.hostId} />
+        </span>
+      )}
       {item.dot && (
         <span
           role="img"
@@ -1598,13 +1633,20 @@ function TabNameInput({
   onFinish: (value: string | null, restoreFocus: boolean) => void
 }) {
   // Enter unmounts the input, which blurs it in some engines; only the first outcome counts.
+  const [openedWith] = useState(initial)
   const finished = useRef(false)
   const field = useRef<HTMLInputElement>(null)
   useRenameCaret(field, caretAt)
   const finish = (value: string | null, restoreFocus: boolean) => {
     if (finished.current) return
     finished.current = true
-    onFinish(value, restoreFocus)
+    const resolved = resolveInlineRenameValue({
+      value,
+      openedWith,
+      current: initial,
+      allowEmpty: true,
+    })
+    onFinish(resolved.commit ? resolved.value : null, restoreFocus)
   }
   return (
     <div className="kp-stab__rename">
@@ -1612,7 +1654,7 @@ function TabNameInput({
         ref={field}
         autoFocus
         aria-label={label}
-        defaultValue={initial}
+        defaultValue={openedWith}
         autoComplete="off"
         spellCheck={false}
         onBlur={(e) => finish(e.currentTarget.value, false)}
@@ -1667,6 +1709,7 @@ function SurfaceMenu({
         projectPath ? (
           <TerminalFolderSubmenu
             projectPath={projectPath}
+            panel={panel}
             onPick={(option) =>
               onTerminalFolder
                 ? onTerminalFolder(option)

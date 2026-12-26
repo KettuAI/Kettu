@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   Cancel01Icon,
@@ -19,6 +19,7 @@ import {
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import {
+  countCircuitBreakerRounds,
   stepModeOf,
   type AutoModelCandidate,
   type RoundView,
@@ -98,6 +99,7 @@ export function TaskInspector({
   onTabChange,
   onClose,
   overlay,
+  focusNeed = null,
 }: {
   view: TaskView
   selectedStepId: string
@@ -106,8 +108,11 @@ export function TaskInspector({
   onClose: () => void
   /** Whether it lies over the task instead of beside it, and so takes the window's corner. */
   overlay: boolean
+  /** Incremented by the pinned needs banner to scroll to and focus the active waiting card. */
+  focusNeed?: { key: string; nonce: number } | null
 }) {
   const { t } = useTranslation(['tasks', 'common'])
+  const asideRef = useRef<HTMLElement>(null)
   const needCount = view.status === 'running' ? view.needs.length : 0
   const deliverables = view.deliverables ?? []
 
@@ -141,8 +146,37 @@ export function TaskInspector({
   const showEmbeddedConversation =
     tab === 'step' && hasEmbeddedSession && stepPane === 'conversation'
 
+  useEffect(() => {
+    if (!focusNeed) return
+    const frame = requestAnimationFrame(() => {
+      const root = asideRef.current
+      if (!root) return
+      const cards = root.querySelectorAll<HTMLElement>('[data-need-key]')
+      let card: HTMLElement | null = null
+      for (const candidate of cards) {
+        if (candidate.dataset.needKey === focusNeed.key) {
+          card = candidate
+          break
+        }
+      }
+      card ??= cards[0] ?? null
+      if (!card) return
+      card.scrollIntoView({ block: 'nearest' })
+      const target =
+        card.querySelector<HTMLElement>(
+          'textarea:not([disabled]), input:not([type="hidden"]):not([disabled])',
+        ) ?? card.querySelector<HTMLElement>('button:not([disabled])')
+      target?.focus()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [focusNeed])
+
   return (
-    <aside aria-label={t('inspector.label')} className="flex h-full min-h-0 flex-col">
+    <aside
+      ref={asideRef}
+      aria-label={t('inspector.label')}
+      className="flex h-full min-h-0 flex-col"
+    >
       {/* In the title row beside the left sheet's TopBar */}
       <TopBar cornered={overlay} className="gap-1 px-2.5">
         <BarGroup className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
@@ -436,7 +470,7 @@ function StepDetailBody({
   onOpenNeeds: () => void
   onOpenPin: () => void
 }) {
-  const { t } = useTranslation(['tasks', 'session', 'common'])
+  const { t, i18n } = useTranslation(['tasks', 'session', 'common'])
   const now = useNow()
   const step = view.workflow.steps.find((s) => s.id === stepId) ?? view.workflow.steps[0]
   const summary = step ? view.steps.find((s) => s.id === step.id) : undefined
@@ -493,10 +527,12 @@ function StepDetailBody({
           (cb.tripped ? cb.tripped.at : (view.endedAt ?? now)) - view.createdAt - cb.pausedMs,
         )
       : 0
+  const breakerRoundCount =
+    cb?.maxRounds !== null ? countCircuitBreakerRounds(view.rounds).counted : 0
   const breakerParts = cb
     ? [
         cb.maxRounds !== null
-          ? `${view.rounds.length}/${cb.maxRounds} ${t('circuitBreaker.roundsShort', { count: cb.maxRounds }).replace(String(cb.maxRounds), '').trim()}`.trim()
+          ? `${breakerRoundCount}/${cb.maxRounds} ${t('circuitBreaker.roundsShort', { count: cb.maxRounds }).replace(String(cb.maxRounds), '').trim()}`.trim()
           : null,
         cb.maxDurationMinutes !== null
           ? `${runningFor(breakerElapsedMs)} / ${t('circuitBreaker.durationShort', { count: cb.maxDurationMinutes })}`
@@ -730,6 +766,17 @@ function StepDetailBody({
                 {t('inspector.reassign')}
               </Button>
             )}
+          </div>
+        )}
+        {round?.missingTools && round.missingTools.length > 0 && (
+          <div className="rounded-lg bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] px-2.5 py-2 text-small text-(--attention)">
+            {t('inspector.toolsNotCarried', {
+              host: round.hostName ?? remoteHost ?? round.hostId ?? '',
+              names: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(
+                round.missingTools,
+              ),
+              count: round.missingTools.length,
+            })}
           </div>
         )}
         {hasBreaker && breakerParts.length > 0 && (

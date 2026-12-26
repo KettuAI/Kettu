@@ -37,8 +37,14 @@ export interface Marks {
   step: number | null
   focus: number | null
   quote: string | null
-  /** The nodes an agent is writing, from and to, its tag, and its cursor when the window knows. */
-  held: { from: number; to: number; tag: string; cursor: AgentCursor | null } | null
+  /** The nodes an agent is writing, from and to, its tag, optional mark drawer, and its cursor when the window knows. */
+  held: {
+    from: number
+    to: number
+    tag: string
+    mark?: ((into: HTMLElement) => () => void) | null
+    cursor: AgentCursor | null
+  } | null
   room: { index: number; height: number } | null
   byline: readonly string[] | null
 }
@@ -106,6 +112,142 @@ function heldRange(doc: PMNode, marks: Marks): Held | null {
   return from < 0 || to < 0 ? null : { from, to }
 }
 
+interface QuoteSegment {
+  text: string
+  docFrom: number
+  docTo: number
+  atomic: boolean
+  leaf?: boolean
+}
+
+/**
+ * Collects text, leaf-text, and inter-block separator spans inside `node` paired with their
+ * document positions, matching `doc.textBetween(from, to, ' ')` as used when capturing quotes.
+ */
+function quoteSegments(node: PMNode, offset: number, includeLeafText: boolean): QuoteSegment[] {
+  const segments: QuoteSegment[] = []
+  let firstBlock = true
+  node.descendants((child, pos) => {
+    const docFrom = offset + 1 + pos
+    if (child.isText && child.text) {
+      segments.push({
+        text: child.text,
+        docFrom,
+        docTo: docFrom + child.text.length,
+        atomic: false,
+      })
+      return false
+    }
+    const leaf = includeLeafText && child.isLeaf ? child.type.spec.leafText?.(child) : undefined
+    if (child.isBlock && (child.isTextblock || Boolean(leaf))) {
+      if (firstBlock) firstBlock = false
+      else segments.push({ text: ' ', docFrom, docTo: docFrom, atomic: true })
+    }
+    if (child.isLeaf) {
+      if (leaf) {
+        segments.push({
+          text: leaf,
+          docFrom,
+          docTo: docFrom + child.nodeSize,
+          atomic: true,
+          leaf: true,
+        })
+      }
+      return false
+    }
+    return true
+  })
+  return segments
+}
+
+function matchExact(
+  segments: readonly QuoteSegment[],
+  quote: string,
+): { from: number; to: number } | null {
+  if (!quote) return null
+  const full = segments.map((s) => s.text).join('')
+  const at = full.indexOf(quote)
+  if (at < 0) return null
+  const last = at + quote.length
+  let seen = 0
+  let from = -1
+  let to = -1
+  for (const seg of segments) {
+    const start = seen
+    const end = seen + seg.text.length
+    if (from < 0 && at >= start && at < end) {
+      from = seg.atomic ? seg.docFrom : seg.docFrom + (at - start)
+    }
+    if (to < 0 && last > start && last <= end) {
+      to = seg.atomic ? seg.docTo : seg.docFrom + (last - start)
+    }
+    seen = end
+  }
+  return from >= 0 && to > from ? { from, to } : null
+}
+
+function matchCollapsed(
+  segments: readonly QuoteSegment[],
+  quote: string,
+): { from: number; to: number } | null {
+  const needle = quote.replace(/\s+/g, ' ').trim()
+  if (!needle) return null
+  let collapsed = ''
+  const starts: number[] = []
+  const ends: number[] = []
+  let inSpace = false
+  for (const seg of segments) {
+    for (let i = 0; i < seg.text.length; i++) {
+      const ch = seg.text[i]!
+      const from = seg.atomic ? seg.docFrom : seg.docFrom + i
+      const to = seg.atomic ? seg.docTo : seg.docFrom + i + 1
+      if (/\s/.test(ch)) {
+        if (!collapsed) continue
+        if (inSpace) {
+          ends[ends.length - 1] = to
+        } else {
+          collapsed += ' '
+          starts.push(from)
+          ends.push(to)
+          inSpace = true
+        }
+      } else {
+        collapsed += ch
+        starts.push(from)
+        ends.push(to)
+        inSpace = false
+      }
+    }
+  }
+  if (inSpace) {
+    collapsed = collapsed.slice(0, -1)
+    starts.pop()
+    ends.pop()
+  }
+  const at = collapsed.indexOf(needle)
+  if (at < 0) return null
+  const from = starts[at]!
+  const to = ends[at + needle.length - 1]!
+  return to > from ? { from, to } : null
+}
+
+/**
+ * Finds `quote` inside `node` and maps it to ProseMirror document positions, counting leaf nodes
+ * with `leafText` (expanding partial hits on an atomic leaf to wrap the whole leaf) and falling
+ * back to prose without leafText so legacy pre-leafText quotes spanning formulas still highlight.
+ */
+function findQuoteRange(
+  node: PMNode,
+  offset: number,
+  quote: string,
+): { from: number; to: number } | null {
+  const withLeaves = quoteSegments(node, offset, true)
+  const hit = matchExact(withLeaves, quote) ?? matchCollapsed(withLeaves, quote)
+  if (hit || !withLeaves.some((s) => s.leaf)) return hit
+  const textOnly = quoteSegments(node, offset, false)
+  return matchExact(textOnly, quote) ?? matchCollapsed(textOnly, quote)
+}
+
 function build(doc: PMNode, marks: Marks): DecorationSet {
   const out: Decoration[] = []
   const count = doc.childCount
@@ -143,36 +285,34 @@ function build(doc: PMNode, marks: Marks): DecorationSet {
       )
     }
     if (held && index === marks.held!.from && !marks.held!.cursor) {
+      const heldInfo = marks.held!
       out.push(
         Decoration.widget(
           offset,
           () => {
             const pill = el('div', 'kd-writer')
-            pill.append(el('span', 'kd-writer-dots'), el('span', '', marks.held!.tag))
+            if (heldInfo.mark) {
+              const mark = el('span', 'kd-writer-mark')
+              pill.append(mark, el('span', '', heldInfo.tag))
+              const undraw = heldInfo.mark(mark)
+              ;(pill as HTMLElement & { undraw?: () => void }).undraw = undraw
+            } else {
+              pill.append(el('span', 'kd-writer-dots'), el('span', '', heldInfo.tag))
+            }
             return pill
           },
-          { side: -1, key: `writer-${marks.held!.tag}`, ignoreSelection: true },
+          {
+            side: -1,
+            key: `writer-${heldInfo.tag}-${heldInfo.mark ? 'm' : 'd'}`,
+            ignoreSelection: true,
+            destroy: (node) => (node as HTMLElement & { undraw?: () => void }).undraw?.(),
+          },
         ),
       )
     }
     if (marks.focus === index && marks.quote) {
-      const at = node.textContent.indexOf(marks.quote)
-      if (at >= 0) {
-        // The quote's characters, found again in the node's text positions.
-        let seen = 0
-        let from = -1
-        let to = -1
-        node.descendants((child, pos) => {
-          if (!child.isText || !child.text) return
-          const start = seen
-          const end = seen + child.text.length
-          if (from < 0 && at >= start && at < end) from = offset + 1 + pos + (at - start)
-          const last = at + marks.quote!.length
-          if (to < 0 && last > start && last <= end) to = offset + 1 + pos + (last - start)
-          seen = end
-        })
-        if (from >= 0 && to > from) out.push(Decoration.inline(from, to, { class: 'kd-cmark' }))
-      }
+      const range = findQuoteRange(node, offset, marks.quote)
+      if (range) out.push(Decoration.inline(range.from, range.to, { class: 'kd-cmark' }))
     }
     if (marks.room?.index === index) {
       const height = marks.room.height
@@ -327,9 +467,14 @@ export function touchesHeld(state: EditorState, from: number, to: number): boole
 /** A transaction that changes the document from the window's side, such as another version. */
 export const REMOTE = 'kdRemote'
 
-export const DocMarks = Extension.create({
+export const DocMarks = Extension.create<{ onHeld?: () => void }>({
   name: 'kdMarks',
+  addOptions() {
+    return { onHeld: undefined }
+  },
   addProseMirrorPlugins() {
+    let lastHeldAt = 0
+    const onHeld = this.options.onHeld
     return [
       new Plugin({
         key: marksKey,
@@ -371,6 +516,13 @@ export const DocMarks = Extension.create({
             step.getMap().forEach((from, to) => {
               if (from <= held.to && to >= held.from) touches = true
             })
+          }
+          if (touches && onHeld) {
+            const now = Date.now()
+            if (now - lastHeldAt >= 400) {
+              lastHeldAt = now
+              onHeld()
+            }
           }
           return !touches
         },
@@ -727,6 +879,7 @@ export function pictures(
               () => {
                 const box = el('div', 'tiptap-mathematics-render kd-math-block')
                 box.dataset.type = 'block-math'
+                box.dataset.latex = trimmed
                 box.dataset.pos = String(pos)
                 const inner = document.createElement('div')
                 inner.className = 'block-math-inner'
@@ -742,8 +895,21 @@ export function pictures(
         return false
       }
       if (node.type.name === 'image') {
+        const $pos = state.doc.resolve(pos)
+        const parent = $pos.parent
+        const grandParentName = $pos.depth >= 2 ? $pos.node($pos.depth - 1).type.name : ''
+        const inTableCell = grandParentName === 'tableCell' || grandParentName === 'tableHeader'
+        const standalone =
+          !node.isInline ||
+          (!inTableCell &&
+            parent.type.name === 'paragraph' &&
+            parent.childCount === 1 &&
+            node.marks.length === 0)
+        if (node.isInline && standalone) {
+          out.push(Decoration.node(pos, pos + node.nodeSize, { 'data-standalone-image': '' }))
+        }
         const title = String(node.attrs.title ?? '')
-        if (title) {
+        if (title && standalone) {
           out.push(
             Decoration.widget(pos + node.nodeSize, () => el('div', 'kd-caption', title), {
               side: -1,

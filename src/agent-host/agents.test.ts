@@ -1598,11 +1598,12 @@ describe('Cursor CLI --list-models empty-cache discovery', () => {
     let config: ConfigOption[] = [model]
     let observedAt = hours(1)
     let program: string | null = null
+    let known = false
     let named = 0
     const { optionsSeen } = h.agents.hooks
     h.agents.hooks = {
       ...h.agents.hooks,
-      optionsKnown: () => true,
+      optionsKnown: () => known,
       optionsMeta: () => ({ observedAt, configFingerprint: null, config, program }),
       optionsProgramSeen: (_id, mark) => {
         program = mark
@@ -1616,9 +1617,13 @@ describe('Cursor CLI --list-models empty-cache discovery', () => {
       },
     }
     try {
+      // Keep the cache unknown until `noteOptionsObserved` records `program`, so `detectAll()`'s
+      // background version probe does not treat the unseeded `program: null` as a legacy stale
+      // cache and race a background `readOptions('cursor')` against test setup.
       await h.agents.detectAll()
       await h.agents.noteOptionsObserved('cursor')
       expect(program).not.toBeNull()
+      known = true
       await h.agents.readOptions('cursor')
       expect(asked).toBe(0)
 
@@ -6163,7 +6168,7 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     )
 
     // 3. Backend rejecting a turn revokes extraUsage and bumps observedAt.
-    agents.noteCodexLimitRejected('codex', baseNow + 15_000)
+    agents.noteLimitRejected('codex', baseNow + 15_000)
     const afterReject = agents.status('codex').limits.find((l) => l.window === 'seven_day')
     expect(afterReject?.extraUsage).toBeUndefined()
     expect(afterReject?.observedAt).toBe(baseNow + 15_000)
@@ -6262,7 +6267,7 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     expect(covered()).toEqual(['other_models'])
 
     // Money left covers both; a spent team pool stops a member whose own limit is not reached.
-    agents.noteCursorLimitRejected('cursor', start + 3000)
+    agents.noteLimitRejected('cursor', start + 3000)
     expect(covered()).toEqual([])
     read(start + 4000, {
       individualLimit: 5000,
@@ -6276,7 +6281,7 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     expect(covered()).toEqual(['auto', 'other_models'])
 
     // After a refusal the same money left proves nothing; more of it does.
-    agents.noteCursorLimitRejected('cursor', start + 7000)
+    agents.noteLimitRejected('cursor', start + 7000)
     read(start + 8000, { individualLimit: 5000, individualRemaining: 900 })
     expect(covered()).toEqual([])
     read(start + 9000, { individualLimit: 9000, individualRemaining: 4900 })

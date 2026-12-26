@@ -99,4 +99,10 @@ describe('sessionGone', () => {
   ])('keeps it after %s', (error) => {
     expect(sessionGone('omp', ID, error)).toBe(false)
   })
+
+  it('does not treat Antigravity session/load fallback hints as gone', () => {
+    const err = said(`Failed to read session ${ID}; retry, or load it with session/load`, -32002)
+    expect(resumeFailure('antigravity', ID, err)).toBe('unclear')
+    expect(sessionGone('antigravity', ID, err)).toBe(false)
+  })
 })

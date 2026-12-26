@@ -10,18 +10,25 @@ import { WORKFLOW_FILE_BYTES, type WireWorkflowEntry } from '@shared/workflow'
 import { toast } from '@renderer/components/ui/toast'
 import { downloadToastActions } from '@renderer/features/settings/proxy-action'
 import { errorMessage } from '@renderer/lib/host'
+import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { otherHosts, resolveHostLabel, useHostsStore } from '@renderer/stores/hosts'
 import { busyKey, setBusy } from '@renderer/stores/marketplace'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
+import { create } from 'zustand'
 import { itemKey, updateFor } from './model'
 import { choosesVersion, listingOrigin, WORKFLOW_FILE_KB } from './workflow-model'
 import { workflowReady } from './ready'
 
 // Bound to the namespace only: each call reads the language shown at the time.
 const tm = i18n.getFixedT(null, 'marketplace')
+
+/** The workflow whose page opens with its approval, for a button elsewhere that means it. */
+export const useAskedReview = create<{ id: string | null }>(() => ({ id: null }))
+
+const askReview = (id: string): void => useAskedReview.setState({ id })
 
 /** The workflows of the host the page shows, as last read. */
 export function useWorkflows() {
@@ -98,6 +105,7 @@ export async function reviewWorkflowVersion(
     if (outcome !== 'updated') return outcome
   }
   if (!how.stay) {
+    askReview(entry.id)
     openMarketplace({
       item: itemKey({ kind: 'workflow', id: entry.id }),
       tab: how.tab ?? 'installed',
@@ -337,10 +345,12 @@ export async function duplicateWorkflow(
           return `name: "${nextName}"`
         })
       : read.text
-    const saved = await scope.request('workflows.save', { text: copiedText, approve: true })
+    const prepared = prepareWorkflowForHostSave(copiedText, scope.hostId)
+    const saved = await scope.request('workflows.save', { text: prepared.text, approve: true })
     await retryWorkflows(scope)
     toast(tm('toast.workflowDuplicated', { name: saved.entry.name }), undefined, {
       tone: 'success',
+      ...(prepared.notice ? { description: prepared.notice } : {}),
     })
     openEditor(saved.entry.id, scope.hostId)
   } catch (error) {
@@ -387,7 +397,13 @@ export async function addWorkflowFile(
   }
   try {
     const text = await file.text()
-    const entry = await scope.request('workflows.add', { kind: 'file', name: file.name, text })
+    const prepared = prepareWorkflowForHostSave(text, scope.hostId)
+    const entry = await scope.request('workflows.add', {
+      kind: 'file',
+      name: file.name,
+      text: prepared.text,
+    })
+    prepared.notifyIfStripped()
     await showAdded(scope, entry)
     return 'added'
   } catch (error) {

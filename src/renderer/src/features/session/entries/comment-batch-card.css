@@ -1,0 +1,126 @@
+/* Collapsible comment-batch card inside a user conversation bubble. Uses only Kettu tokens. */
+
+.ks-cbatch {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ks-cbatch__note {
+  margin: 0;
+  padding: 0 2px 4px;
+  font-size: inherit;
+  line-height: 1.5;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ks-cbatch__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 2px 6px;
+  border-radius: var(--radius-lg);
+  text-align: left;
+  color: var(--text-primary);
+  transition: background-color var(--duration-fast) ease;
+}
+.ks-cbatch__head:hover {
+  background: var(--bg-hover);
+}
+.ks-cbatch__head:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.ks-cbatch__head > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.ks-cbatch__count {
+  flex: none;
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.ks-cbatch__dot {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.ks-cbatch__title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+
+.ks-cbatch__car {
+  display: inline-grid;
+  flex: none;
+  margin-left: auto;
+  padding-left: 4px;
+  place-items: center;
+  color: var(--text-tertiary);
+  transition: transform var(--duration-fast) ease;
+}
+.ks-cbatch__head[aria-expanded='true'] .ks-cbatch__car {
+  transform: rotate(180deg);
+}
+
+.ks-cbatch__list {
+  margin: 2px 0 0;
+  padding: 2px 4px 2px 26px;
+  list-style: decimal;
+}
+.ks-cbatch__list li {
+  padding: 1px 0;
+}
+.ks-cbatch__list li::marker {
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ks-cbatch__item {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 6px;
+  border-radius: var(--radius);
+  text-align: left;
+  color: var(--text-primary);
+  transition: background-color var(--duration-fast) ease;
+}
+.ks-cbatch__item:hover {
+  background: var(--bg-hover);
+}
+.ks-cbatch__item:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.ks-cbatch__text {
+  font-size: var(--text-small);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ks-cbatch__where {
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

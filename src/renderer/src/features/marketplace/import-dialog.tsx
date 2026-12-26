@@ -1,19 +1,11 @@
 // Unified "Import from your agents" dialog: combines unimported MCP servers and external agent
 // skills into one checklist while keeping the advanced MCP conflict review dialog reachable.
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Download04Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { displayTitle } from '@shared/marketplace'
-import { Checkbox } from '@renderer/components/ui/checkbox'
-import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
-import { SetButton } from '@renderer/features/settings/controls'
-import {
-  SettingsDialogBody,
-  SettingsDialogContent,
-  SettingsDialogFooter,
-  SettingsDialogHeader,
-} from '@renderer/features/settings/settings-dialog'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { importExternalSkillAction } from './actions'
@@ -21,16 +13,23 @@ import { useAgentName } from './hooks'
 import {
   buildAgentImportSummary,
   createImportSelectionOverrides,
-  invertImportSelection,
   isImportKeySelected,
   resolveImportSelection,
   toggleAllImportKeys,
   toggleImportKey,
 } from './import-model'
 import { LocalSkillPreviewDialog } from './local-skill-dialog'
+import {
+  DialogPart,
+  GlyphTile,
+  MarketDialog,
+  MarketDialogBody,
+  MarketDialogFoot,
+  MarketDialogHead,
+} from './market-dialog'
+import { MarketButton, Tray, TrayChoice } from './market-ui'
 import { McpFileErrors, McpImportDialog } from './mcp-review'
-import { serverSubject, skillSubject } from './tile-art'
-import { ItemTile } from './tiles'
+import './market-installed.css'
 
 export function ImportFromAgentsDialog({
   open,
@@ -40,11 +39,9 @@ export function ImportFromAgentsDialog({
   onOpenChange: (open: boolean) => void
 }) {
   return (
-    <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
-      <SettingsDialogContent className="mx-import-dialog">
-        {open && <ImportDialogInner onClose={() => onOpenChange(false)} />}
-      </SettingsDialogContent>
-    </Dialog>
+    <MarketDialog open={open} onOpenChange={onOpenChange} surface="install">
+      <ImportDialogInner onClose={() => onOpenChange(false)} />
+    </MarketDialog>
   )
 }
 
@@ -95,8 +92,12 @@ function ImportDialogInner({ onClose }: { onClose: () => void }) {
   }
 
   const { selectedMcp, selectedSkills, selectedCount } = selection
-  const hasReviewItems = summary.mcp.some((item) => item.needsReview)
   const fileErrors = discovery?.errors ?? []
+
+  const toggleAll = () =>
+    setSelectionOverrides((prev) =>
+      toggleAllImportKeys(prev, selection.selectableKeys, selection.defaultSelected),
+    )
 
   const submit = async () => {
     if (selectedCount === 0 || busy) return
@@ -149,182 +150,94 @@ function ImportDialogInner({ onClose }: { onClose: () => void }) {
     }
   }
 
+  const part = (label: string, rows: ReactNode[]) =>
+    rows.length > 0 && (
+      <DialogPart label={label}>
+        <Tray className="mkt-found-list">{rows}</Tray>
+      </DialogPart>
+    )
   return (
     <>
-      <SettingsDialogHeader title={t('marketplace:redesign.import.title')}>
-        {t('marketplace:redesign.import.subtitle')}
-      </SettingsDialogHeader>
-      <SettingsDialogBody>
-        {summary.total === 0 ? (
-          <p className="k-mkt-section-note">{t('marketplace:redesign.import.empty')}</p>
-        ) : (
-          <div className="mx-import-list">
-            {selection.showSelectionBar && (
-              <div
-                className="mx-import-toolbar"
-                role="toolbar"
-                aria-label={t('marketplace:redesign.import.selectionToolbar')}
-              >
-                <span className="mx-import-toolbar__count">
-                  {t('marketplace:redesign.import.selectionSummary', {
-                    selected: selection.selectedCount,
-                    total: selection.selectableCount,
-                  })}
-                </span>
-                <div className="mx-import-toolbar__actions">
-                  <SetButton
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() =>
-                      setSelectionOverrides((prev) =>
-                        toggleAllImportKeys(
-                          prev,
-                          selection.selectableKeys,
-                          selection.defaultSelected,
-                        ),
-                      )
-                    }
-                  >
-                    {t(
-                      selection.allSelected
-                        ? 'marketplace:redesign.import.deselectAll'
-                        : 'marketplace:redesign.import.selectAll',
-                    )}
-                  </SetButton>
-                  <SetButton
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() =>
-                      setSelectionOverrides((prev) =>
-                        invertImportSelection(
-                          prev,
-                          selection.selectableKeys,
-                          selection.defaultSelected,
-                        ),
-                      )
-                    }
-                  >
-                    {t('marketplace:redesign.import.invertSelection')}
-                  </SetButton>
-                </div>
-              </div>
-            )}
-            {summary.mcp.map((item) => {
-              const checked = !item.needsReview && isSelected(item.key)
-              const content = (
-                <>
-                  <Checkbox
-                    checked={checked}
-                    disabled={item.needsReview || busy}
-                    aria-label={item.row.name}
-                    onCheckedChange={(value) => toggleKey(item.key, value === true)}
-                  />
-                  <ItemTile
-                    subject={serverSubject({
-                      id: item.row.id,
-                      name: item.row.name,
-                      spec: item.row.spec,
-                      brand: null,
-                    })}
-                    size="compact"
-                  />
-                  <span className="mx-import-row__text">
-                    <b>{item.row.name}</b>
-                    <small>
-                      {t('marketplace:redesign.import.mcpMeta', {
-                        kind: t('marketplace:kind.mcp'),
-                        sources: item.sourcesLabel,
-                      })}
-                    </small>
-                  </span>
-                </>
-              )
-              if (item.needsReview) {
-                return (
-                  <div key={item.key} className="mx-import-row">
-                    {content}
-                    <SetButton
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => setAdvancedTarget(item.row.id)}
-                    >
-                      {t('marketplace:mcp.review')}
-                    </SetButton>
-                  </div>
-                )
-              }
-              return (
-                <label key={item.key} className="mx-import-row mx-import-row--clickable">
-                  {content}
-                </label>
-              )
-            })}
-            {summary.skills.map((skill) => {
-              const checked = isSelected(skill.key)
-              return (
-                <label key={skill.key} className="mx-import-row mx-import-row--clickable">
-                  <Checkbox
-                    checked={checked}
-                    disabled={busy}
-                    onCheckedChange={(value) => toggleKey(skill.key, value === true)}
-                  />
-                  <ItemTile subject={skillSubject(skill.name)} size="compact" />
-                  <span className="mx-import-row__text">
-                    <b>{displayTitle(skill.name)}</b>
-                    <small>
-                      {t('marketplace:redesign.import.skillMeta', {
-                        kind: t('marketplace:kind.skill'),
-                        folder: skill.folderShort,
-                      })}
-                      {skill.installName !== null &&
-                        skill.installName !== skill.name &&
-                        ` · ${t('marketplace:skills.localPreview.installsAs', {
-                          name: skill.installName,
-                        })}`}
-                    </small>
-                  </span>
-                </label>
-              )
-            })}
-          </div>
+      <MarketDialogHead
+        tile={<GlyphTile icon={Download04Icon} />}
+        title={t('marketplace:redesign.import.title')}
+        line={t('marketplace:redesign.import.subtitle')}
+      />
+      <MarketDialogBody>
+        {summary.total === 0 && <p>{t('marketplace:redesign.import.empty')}</p>}
+        {part(
+          t('marketplace:market.kinds.mcp'),
+          summary.mcp.map((item) => (
+            <TrayChoice
+              key={item.key}
+              many
+              on={!item.needsReview && isSelected(item.key)}
+              disabled={item.needsReview || busy}
+              title={item.row.name}
+              line={item.sourcesLabel}
+              onSelect={() => toggleKey(item.key, !isSelected(item.key))}
+            >
+              {item.needsReview && (
+                <MarketButton onClick={() => setAdvancedTarget(item.row.id)}>
+                  {t('marketplace:mcp.review')}
+                </MarketButton>
+              )}
+            </TrayChoice>
+          )),
         )}
-        {fileErrors.length > 0 && (
-          <div className="mx-import-errors">
-            <McpFileErrors errors={fileErrors} />
-          </div>
+        {part(
+          t('marketplace:market.kinds.skills'),
+          summary.skills.map((skill) => (
+            <TrayChoice
+              key={skill.key}
+              many
+              on={isSelected(skill.key)}
+              disabled={busy}
+              title={displayTitle(skill.name)}
+              line={[
+                skill.folderShort,
+                skill.installName !== null &&
+                  skill.installName !== skill.name &&
+                  t('marketplace:skills.localPreview.installsAs', { name: skill.installName }),
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+              onSelect={() => toggleKey(skill.key, !isSelected(skill.key))}
+            />
+          )),
         )}
-      </SettingsDialogBody>
-      <SettingsDialogFooter
+        <McpFileErrors errors={fileErrors} />
+      </MarketDialogBody>
+      <MarketDialogFoot
         start={
-          <span className="mx-import-foot">
-            <span>{t('marketplace:redesign.import.selected', { count: selectedCount })}</span>
-            {discovery && (hasReviewItems || summary.mcp.length > 0) && (
-              <button
-                type="button"
-                className="mx-inline-link"
-                onClick={() => setAdvancedTarget('all')}
-              >
-                {t('marketplace:redesign.import.advanced')}
-              </button>
+          <>
+            {selection.showSelectionBar && (
+              <MarketButton look="quiet" disabled={busy} onClick={toggleAll}>
+                {t(
+                  selection.allSelected
+                    ? 'marketplace:redesign.import.deselectAll'
+                    : 'marketplace:redesign.import.selectAll',
+                )}
+              </MarketButton>
             )}
-          </span>
+            {discovery && summary.mcp.length > 0 && (
+              <MarketButton look="quiet" onClick={() => setAdvancedTarget('all')}>
+                {t('marketplace:redesign.import.advanced')}
+              </MarketButton>
+            )}
+          </>
         }
       >
-        <DialogClose render={<SetButton size="md" variant="ghost" />}>
-          {t('common:actions.cancel')}
-        </DialogClose>
-        <SetButton
-          size="md"
-          variant="primary"
-          disabled={selectedCount === 0 || busy}
-          loading={busy}
+        <MarketButton onClick={onClose}>{t('marketplace:market.do.cancel')}</MarketButton>
+        <MarketButton
+          look="main"
+          disabled={selectedCount === 0}
+          busy={busy}
           onClick={() => void submit()}
         >
           {t('marketplace:redesign.import.confirm', { count: selectedCount })}
-        </SetButton>
-      </SettingsDialogFooter>
+        </MarketButton>
+      </MarketDialogFoot>
       <LocalSkillPreviewDialog folders={askFolders} onClose={() => setAskFolders([])} />
       {advancedTarget && discovery && (
         <McpImportDialog

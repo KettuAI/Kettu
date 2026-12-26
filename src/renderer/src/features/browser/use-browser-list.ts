@@ -45,12 +45,13 @@ export function useBrowserList<T>(request: () => Promise<readonly T[]>): Browser
 export function useBrowserListReason(): (error: unknown) => string | null {
   const { t } = useTranslation(['browser', 'settings'])
   return (error) => {
-    // Main's tool failures arrive with the name of their class.
+    // Main's IPC and tool failures arrive with Electron's wrapper and class name.
     const raw =
       error == null
         ? ''
         : errorMessage(error)
-            .replace(/^ToolFailure:/, '')
+            .replace(/^Error invoking remote method '[^']+':\s*/i, '')
+            .replace(/^ToolFailure:\s*/i, '')
             .trim()
     if (/external chrome|remote debugging/i.test(raw)) {
       const code = classifyExternalChromeError(raw)
@@ -58,6 +59,10 @@ export function useBrowserListReason(): (error: unknown) => string | null {
     }
     if (/extension is not connected/i.test(raw)) return t('external.extensionOfflineTitle')
     if (/timed out/i.test(raw)) return t('external.browserTimeout')
+    if (/tab is no longer open/i.test(raw)) return t('external.tabClosed')
+    if (/internal browser pages cannot be shared/i.test(raw)) {
+      return t('external.internalTabNotShareable')
+    }
     return raw || null
   }
 }

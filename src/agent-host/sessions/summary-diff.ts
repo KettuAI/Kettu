@@ -12,6 +12,7 @@ export function sameStillRunning(a: StillRunning | null, b: StillRunning | null)
     a.monitors === b.monitors &&
     a.workflows === b.workflows &&
     a.scheduled === b.scheduled &&
+    a.nextScheduledAt === b.nextScheduledAt &&
     a.reportsBack === b.reportsBack &&
     a.unnamed === b.unnamed
   )

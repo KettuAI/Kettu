@@ -1,5 +1,5 @@
 import { prefersReducedMotion } from '@renderer/stores/settings'
-import { createOutlineHoverFollow } from '@shared/outline-hover-follow'
+import { createOutlineHoverFollow, type OutlineListView } from '@shared/outline-hover-follow'
 import {
   memo,
   useCallback,
@@ -48,6 +48,7 @@ import {
   dashOffset,
   findsByRow,
   LIST_EDGE_INSET,
+  LIST_HEAD,
   LIST_PAD,
   LIST_ROW,
   messageAt,
@@ -170,7 +171,7 @@ export const MessageOutline = memo(function MessageOutline({
   jumps: ThreadJumps
 }) {
   const { t } = useTranslation('session')
-  const { rows, opened, refresh } = useOutline(sessionId)
+  const { rows, totalTurns, opened, refresh } = useOutline(sessionId)
   const { height, density } = useRailBox(viewport, content)
   const { jumpTo, waiting } = useJumpToMessage(sessionId, viewport, content, jumps)
   const focused = usePaneFocused()
@@ -251,17 +252,60 @@ export const MessageOutline = memo(function MessageOutline({
   const [listOpen, setListOpen] = useState(false)
   const [place, setPlace] = useState<ListPlace | null>(null)
   const [follow] = useState(() =>
-    createOutlineHoverFollow<HTMLDivElement>({
+    createOutlineHoverFollow<OutlineListView>({
       requestFrame: (cb) => requestAnimationFrame(cb),
       cancelFrame: (id) => cancelAnimationFrame(id),
       prefersReducedMotion,
     }),
   )
-  const setListRef = useCallback(
+  const listFrameRef = useRef<HTMLDivElement | null>(null)
+  const listScrollRef = useRef<HTMLDivElement | null>(null)
+  const listViewRef = useRef<{
+    frame: HTMLDivElement
+    scroller: HTMLDivElement
+    view: OutlineListView
+  } | null>(null)
+  const syncListView = useCallback(() => {
+    const frame = listFrameRef.current
+    const scroller = listScrollRef.current
+    if (!frame || !scroller) {
+      listViewRef.current = null
+      follow.attach(null)
+      return
+    }
+    if (
+      listViewRef.current &&
+      listViewRef.current.frame === frame &&
+      listViewRef.current.scroller === scroller
+    ) {
+      follow.attach(listViewRef.current.view)
+      return
+    }
+    const view: OutlineListView = {
+      get scrollTop() {
+        return scroller.scrollTop
+      },
+      set scrollTop(value: number) {
+        scroller.scrollTop = value
+      },
+      style: frame.style,
+    }
+    listViewRef.current = { frame, scroller, view }
+    follow.attach(view)
+  }, [follow])
+  const setFrameRef = useCallback(
     (node: HTMLDivElement | null) => {
-      follow.attach(node)
+      listFrameRef.current = node
+      syncListView()
     },
-    [follow],
+    [syncListView],
+  )
+  const setScrollRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      listScrollRef.current = node
+      syncListView()
+    },
+    [syncListView],
   )
   const onRail = useRef(false)
   const listTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -563,14 +607,17 @@ export const MessageOutline = memo(function MessageOutline({
     const railEl = rail.current
     if (!railEl || rows.length === 0) return
     const railTop = railEl.getBoundingClientRect().top
-    const total = 2 * LIST_PAD + rows.length * LIST_ROW * uiScale()
+    const scale = uiScale()
+    const headerHeight = totalTurns !== null ? LIST_HEAD * scale : 0
+    const total = headerHeight + 2 * LIST_PAD + rows.length * LIST_ROW * scale
     const listHeight = Math.min(total, maxList)
     const bounds = resolveBounds(railTop, listHeight)
     const targetY = railTop + messageOffset(index, rows.length, dashes, around)
     const aligned = alignOutlineList({
       index,
       rowCount: rows.length,
-      rowHeight: LIST_ROW * uiScale(),
+      rowHeight: LIST_ROW * scale,
+      headerHeight,
       maxList,
       targetY,
       boundTop: bounds.top,
@@ -591,7 +638,9 @@ export const MessageOutline = memo(function MessageOutline({
     if (!railEl || rows.length === 0) return
 
     const railTop = railEl.getBoundingClientRect().top
-    const total = 2 * LIST_PAD + rows.length * LIST_ROW * uiScale()
+    const scale = uiScale()
+    const headerHeight = totalTurns !== null ? LIST_HEAD * scale : 0
+    const total = headerHeight + 2 * LIST_PAD + rows.length * LIST_ROW * scale
     const listHeight = Math.min(total, maxList)
     const bounds = resolveBounds(railTop, listHeight)
     const targetY = railTop + messageOffset(index, rows.length, dashes, around)
@@ -600,7 +649,8 @@ export const MessageOutline = memo(function MessageOutline({
       alignOutlineList({
         index,
         rowCount: rows.length,
-        rowHeight: LIST_ROW * uiScale(),
+        rowHeight: LIST_ROW * scale,
+        headerHeight,
         maxList,
         targetY,
         boundTop: bounds.top,
@@ -621,7 +671,7 @@ export const MessageOutline = memo(function MessageOutline({
       return
     }
     followToRef.current(pointed.current, anchorRef.current)
-  }, [listOpen, maxList, rows.length])
+  }, [listOpen, maxList, rows.length, totalTurns])
 
   const below = (clientY: number): number =>
     clientY - (rail.current?.getBoundingClientRect().top ?? 0)
@@ -732,7 +782,7 @@ export const MessageOutline = memo(function MessageOutline({
           }}
         >
           <HoverCardContent
-            ref={setListRef}
+            ref={setFrameRef}
             anchor={place?.anchor}
             side="right"
             align="start"
@@ -740,7 +790,7 @@ export const MessageOutline = memo(function MessageOutline({
             sideOffset={4}
             collisionPadding={LIST_EDGE_INSET}
             collisionAvoidance={LIST_COLLISION}
-            className="relative w-70 max-w-(--available-width) overflow-y-auto p-1.25"
+            className="flex w-70 max-w-(--available-width) flex-col overflow-hidden p-0"
             style={{ maxHeight: maxList }}
             onPointerEnter={() => {
               onList.current = true
@@ -752,29 +802,38 @@ export const MessageOutline = memo(function MessageOutline({
               if (!menuOpen.current) leaveList()
             }}
           >
-            <GlideHighlight />
-            {rows.map((row, i) => (
-              <button
-                key={row.entryId}
-                type="button"
-                tabIndex={-1}
-                data-highlighted={i === at || undefined}
-                data-reading={i === listReading || undefined}
-                data-hits={finds && finds.counts[i]! > 0 ? '' : undefined}
-                data-quiet={finds?.counts[i] === 0 || undefined}
-                className="ks-outline__item relative flex h-8 w-full cursor-default items-center gap-2.5 rounded-lg text-left outline-hidden select-none"
-                onPointerEnter={() => {
-                  if (!menuOpen.current) point(i)
-                }}
-                onClick={() => choose(i)}
-                onContextMenu={(event) => openPromptMenu(event, row, i)}
-              >
-                <span className="min-w-0 flex-1 truncate">
-                  {row.label || t('thread.outline.noText')}
+            {totalTurns !== null && (
+              <div className="ks-outline__head">
+                <span className="ks-outline__count">
+                  {t('thread.outline.totalTurns', { count: totalTurns })}
                 </span>
-                {rowEnd(row, i)}
-              </button>
-            ))}
+              </div>
+            )}
+            <div ref={setScrollRef} className="relative min-h-0 flex-1 overflow-y-auto p-1.25">
+              <GlideHighlight />
+              {rows.map((row, i) => (
+                <button
+                  key={row.entryId}
+                  type="button"
+                  tabIndex={-1}
+                  data-highlighted={i === at || undefined}
+                  data-reading={i === listReading || undefined}
+                  data-hits={finds && finds.counts[i]! > 0 ? '' : undefined}
+                  data-quiet={finds?.counts[i] === 0 || undefined}
+                  className="ks-outline__item relative flex h-8 w-full cursor-default items-center gap-2.5 rounded-lg text-left outline-hidden select-none"
+                  onPointerEnter={() => {
+                    if (!menuOpen.current) point(i)
+                  }}
+                  onClick={() => choose(i)}
+                  onContextMenu={(event) => openPromptMenu(event, row, i)}
+                >
+                  <span className="min-w-0 flex-1 truncate">
+                    {row.label || t('thread.outline.noText')}
+                  </span>
+                  {rowEnd(row, i)}
+                </button>
+              ))}
+            </div>
           </HoverCardContent>
         </HoverCard>
       )}
@@ -784,6 +843,7 @@ export const MessageOutline = memo(function MessageOutline({
           onOpenChange={onCardOpenChange}
           anchor={cardAnchor}
           rows={rows}
+          totalTurns={totalTurns}
           matches={matches}
           words={words}
           query={query}

@@ -95,7 +95,7 @@ function ModelForm({
   const [levels, setLevels] = useState<readonly ModelReasoningLevel[]>(model?.reasoningLevels ?? [])
   const [input, setInput] = useState(model?.price ? String(model.price.input) : '')
   const [output, setOutput] = useState(model?.price ? String(model.price.output) : '')
-  const [currency, setCurrency] = useState(model?.price?.currency ?? defaultCurrency)
+  const [currency, setCurrency] = useState(model?.price?.currency?.trim() || defaultCurrency)
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState(false)
   const [error, setError] = useState<string | null>(null)

@@ -638,6 +638,7 @@ async function createDesktopDevice(params: {
     log: noopLog,
   })
   await providers.load()
+  providers.trustList()
 
   const memory = params.enableNewDomains
     ? new MemoryService({
@@ -7419,5 +7420,400 @@ describe('DesktopLocalSyncAdapter restoreBackupState outcome propagation and ret
     ])
     expect(memoriesB.get('global:ok')?.body).toBe('ok-v1')
     expect(memoriesB.get('global:retry')?.body).toBe('retry-v1')
+  })
+})
+
+describe('DesktopLocalSyncAdapter market name conflict outcome reporting (#11621)', () => {
+  const makeServer = (id: string, name: string, url: string): MarketServer => ({
+    id,
+    name,
+    title: name,
+    source: 'manual',
+    version: null,
+    spec: {
+      type: 'http',
+      transport: 'streamable-http',
+      url,
+      headers: [],
+    },
+    agents: 'all',
+    on: true,
+  })
+
+  const makeSkillRef = (id: string, name: string, origin: string): MarketSkill => ({
+    id,
+    name,
+    description: `Skill ${origin}`,
+    source: 'kettu',
+    origin,
+    version: '1.0.0',
+    agents: 'all',
+    on: true,
+  })
+
+  it('reports name_conflict for MCP servers without emitting DELETE tombstones and applies once renamed locally', async () => {
+    const dirA = path.join(root, 'mcp-conflict-a')
+    const dirB = path.join(root, 'mcp-conflict-b')
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+    const vault = new FakeSyncVaultServer()
+
+    const idA = 'manual:11111111-1111-4111-8111-111111111111'
+    const idB = 'manual:22222222-2222-4222-8222-222222222222'
+    settingsA.update({
+      marketplace: { mcp: [makeServer(idA, 'shared-mcp', 'https://a.example.com/mcp')] },
+    })
+    settingsB.update({
+      marketplace: { mcp: [makeServer(idB, 'shared-mcp', 'https://b.example.com/mcp')] },
+    })
+
+    let clock = 1_700_000_000_000
+    const nextClock = () => (clock += 1_000)
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-11621-mcp',
+      deviceId: 'desktop-a-11621',
+      dataDir: path.join(dirA, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({ userDataPath: dirA, settings: settingsA }),
+      enabledDomains: ['mcp'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-11621-mcp',
+      deviceId: 'desktop-b-11621',
+      dataDir: path.join(dirB, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({ userDataPath: dirB, settings: settingsB }),
+      enabledDomains: ['mcp'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // Device A uploads server A; Device B pulls it, hits name conflict with server B, and uploads server B.
+    expect((await managerA.sync()).status).toBe('ok')
+    const bRound1 = await managerB.sync()
+    expect(bRound1.status).toBe('ok')
+    expect(bRound1.deleted).toBe(0)
+    expect(settingsB.get().marketplace.mcp.map((m) => m.id)).toEqual([idB])
+
+    // Next scan + upload on Device B must not treat skipped server A as locally deleted.
+    const bRound2 = await managerB.sync()
+    expect(bRound2.status).toBe('ok')
+    expect(bRound2.deleted).toBe(0)
+    const vaultEntryA = vault.store.get(`mcp\0${encodeSyncItemId(`server:${idA}`)}`)
+    expect(vaultEntryA?.deleted).toBe(false)
+
+    // Device A pulls server B, hits name conflict, and keeps server A intact across further syncs.
+    expect((await managerA.sync()).deleted).toBe(0)
+    expect((await managerA.sync()).deleted).toBe(0)
+    expect(settingsA.get().marketplace.mcp.map((m) => m.id)).toEqual([idA])
+    const vaultEntryB = vault.store.get(`mcp\0${encodeSyncItemId(`server:${idB}`)}`)
+    expect(vaultEntryB?.deleted).toBe(false)
+
+    // Resolve the conflict by renaming server B locally -> Device B automatically applies pending server A.
+    settingsB.update({
+      marketplace: { mcp: [makeServer(idB, 'local-mcp-b', 'https://b.example.com/mcp')] },
+    })
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(
+      settingsB
+        .get()
+        .marketplace.mcp.map((m) => ({ id: m.id, name: m.name }))
+        .sort((x, y) => x.id.localeCompare(y.id)),
+    ).toEqual([
+      { id: idA, name: 'shared-mcp' },
+      { id: idB, name: 'local-mcp-b' },
+    ])
+
+    // Device A pulls renamed server B and both devices converge with both servers.
+    expect((await managerA.sync()).status).toBe('ok')
+    expect(
+      settingsA
+        .get()
+        .marketplace.mcp.map((m) => ({ id: m.id, name: m.name }))
+        .sort((x, y) => x.id.localeCompare(y.id)),
+    ).toEqual([
+      { id: idA, name: 'shared-mcp' },
+      { id: idB, name: 'local-mcp-b' },
+    ])
+    expect(await managerB.sync()).toMatchObject({ status: 'ok', pushed: 0, deleted: 0 })
+    expect(await managerA.sync()).toMatchObject({ status: 'ok', pushed: 0, deleted: 0 })
+  })
+
+  it('reports name_conflict for skill refs without emitting DELETE tombstones and applies once local skill is removed', async () => {
+    const dirA = path.join(root, 'skill-ref-conflict-a')
+    const dirB = path.join(root, 'skill-ref-conflict-b')
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+    const vault = new FakeSyncVaultServer()
+
+    const idA = 'kettu:abcdefgh23'
+    const idB = 'kettu:abcdefgh24'
+    settingsA.update({
+      marketplace: { skills: [makeSkillRef(idA, 'shared-skill', '@kettu/skill-a')] },
+    })
+    settingsB.update({
+      marketplace: { skills: [makeSkillRef(idB, 'shared-skill', '@kettu/skill-b')] },
+    })
+
+    let clock = 1_700_000_000_000
+    const nextClock = () => (clock += 1_000)
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-11621-skill-ref',
+      deviceId: 'desktop-a-11621',
+      dataDir: path.join(dirA, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({ userDataPath: dirA, settings: settingsA }),
+      enabledDomains: ['skills'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-11621-skill-ref',
+      deviceId: 'desktop-b-11621',
+      dataDir: path.join(dirB, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({ userDataPath: dirB, settings: settingsB }),
+      enabledDomains: ['skills'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).deleted).toBe(0)
+    expect((await managerB.sync()).deleted).toBe(0)
+    expect(settingsB.get().marketplace.skills.map((s) => s.id)).toEqual([idB])
+    expect(vault.store.get(`skills\0${encodeSyncItemId(`ref:${idA}`)}`)?.deleted).toBe(false)
+
+    // Device A stays intact across syncs.
+    expect((await managerA.sync()).deleted).toBe(0)
+    expect((await managerA.sync()).deleted).toBe(0)
+    expect(settingsA.get().marketplace.skills.map((s) => s.id)).toEqual([idA])
+
+    // Deleting the conflicting local skill on Device B lets the next sync apply Device A's skill.
+    settingsB.update({ marketplace: { skills: [] } })
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(settingsB.get().marketplace.skills.map((s) => ({ id: s.id, name: s.name }))).toEqual([
+      { id: idA, name: 'shared-skill' },
+    ])
+
+    expect((await managerA.sync()).status).toBe('ok')
+    expect(settingsA.get().marketplace.skills.map((s) => ({ id: s.id, name: s.name }))).toEqual([
+      { id: idA, name: 'shared-skill' },
+    ])
+    expect(await managerB.sync()).toMatchObject({ status: 'ok', pushed: 0, deleted: 0 })
+    expect(await managerA.sync()).toMatchObject({ status: 'ok', pushed: 0, deleted: 0 })
+  })
+
+  it('reports name_conflict for custom skills before touching host files and applies once local conflict is cleared', async () => {
+    const dirA = path.join(root, 'custom-skill-conflict-a')
+    const dirB = path.join(root, 'custom-skill-conflict-b')
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+    const vault = new FakeSyncVaultServer()
+
+    const customIdA = 'local:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const refIdB = 'kettu:abcdefgh25'
+    const managedDirA = path.join(dirA, 'skills', 'a', 'shared-custom')
+    const customFilesA = [{ relativePath: 'SKILL.md', content: '# Shared custom skill\n' }]
+
+    settingsA.update({
+      marketplace: {
+        skills: [
+          {
+            id: customIdA,
+            name: 'shared-custom',
+            description: 'Custom skill A',
+            source: 'local',
+            origin: managedDirA,
+            version: null,
+            agents: 'all',
+            on: true,
+          },
+        ],
+      },
+    })
+    settingsB.update({
+      marketplace: { skills: [makeSkillRef(refIdB, 'shared-custom', '@kettu/existing-ref')] },
+    })
+
+    const appliedOnB: string[] = []
+    const customStoreB = new Map<
+      string,
+      {
+        id: string
+        name: string
+        description: string
+        managedDir: string
+        files: typeof customFilesA
+      }
+    >()
+
+    const makeSkillHost = (side: 'a' | 'b', settings: SettingsStore): HostConfigSyncBridge => ({
+      readSnapshot: async () => ({
+        plugins: [],
+        customSkills:
+          side === 'a'
+            ? settings
+                .get()
+                .marketplace.skills.filter((s) => s.source === 'local')
+                .map((s) => ({
+                  id: s.id,
+                  name: s.name,
+                  description: s.description,
+                  agents: s.agents,
+                  on: s.on,
+                  files: customFilesA,
+                }))
+            : [...customStoreB.values()].map((entry) => ({
+                id: entry.id,
+                name: entry.name,
+                description: entry.description,
+                agents: 'all' as const,
+                on: true,
+                files: entry.files,
+              })),
+        botPersonas: [],
+        routines: [],
+        modelProviders: [],
+        unavailableScopes: [],
+        warnings: [],
+      }),
+      applyChanges: async (request) => {
+        const appliedCustomSkills = []
+        const customSkillUpserts: HostSyncApplyItemOutcome[] = []
+        for (const skill of request.customSkillUpserts ?? []) {
+          if (side === 'b') appliedOnB.push(skill.id)
+          const managedDir = path.join(side === 'a' ? dirA : dirB, 'skills', skill.id, skill.name)
+          if (side === 'b') {
+            customStoreB.set(skill.id, {
+              id: skill.id,
+              name: skill.name,
+              description: skill.description,
+              managedDir,
+              files: skill.files,
+            })
+          }
+          appliedCustomSkills.push({
+            originalId: skill.id,
+            id: skill.id,
+            name: skill.name,
+            description: skill.description,
+            managedDir,
+            agents: skill.agents,
+            on: skill.on,
+          })
+          customSkillUpserts.push({ status: 'applied' })
+        }
+        return {
+          appliedCustomSkills,
+          warnings: [],
+          outcomes: {
+            ...(customSkillUpserts.length > 0 ? { customSkillUpserts } : {}),
+          },
+        }
+      },
+    })
+
+    let clock = 1_700_000_000_000
+    const nextClock = () => (clock += 1_000)
+
+    const adapterB = new DesktopLocalSyncAdapter({
+      userDataPath: dirB,
+      settings: settingsB,
+      agentHost: makeSkillHost('b', settingsB),
+    })
+
+    // Direct adapter check: conflicting custom skill reports failed/name_conflict without calling host.
+    const directRes = await adapterB.applyRemoteChanges({
+      settings: {},
+      upserts: [
+        {
+          domain: 'skills',
+          itemId: `custom:${customIdA}`,
+          value: {
+            kind: 'custom',
+            id: customIdA,
+            name: 'shared-custom',
+            description: 'Custom skill A',
+            agents: 'all',
+            on: true,
+            files: customFilesA,
+          },
+        },
+      ],
+      deletes: [],
+    })
+    expect(directRes.upserts).toContainEqual({
+      domain: 'skills',
+      itemId: `custom:${customIdA}`,
+      status: 'failed',
+      reason: 'name_conflict',
+    })
+    expect(appliedOnB).toEqual([])
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-11621-custom-skill',
+      deviceId: 'desktop-a-11621',
+      dataDir: path.join(dirA, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({
+        userDataPath: dirA,
+        settings: settingsA,
+        agentHost: makeSkillHost('a', settingsA),
+      }),
+      enabledDomains: ['skills'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-11621-custom-skill',
+      deviceId: 'desktop-b-11621',
+      dataDir: path.join(dirB, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: adapterB,
+      enabledDomains: ['skills'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).deleted).toBe(0)
+    expect((await managerB.sync()).deleted).toBe(0)
+    expect(appliedOnB).toEqual([])
+    expect(vault.store.get(`skills\0${encodeSyncItemId(`custom:${customIdA}`)}`)?.deleted).toBe(
+      false,
+    )
+
+    // Device A keeps its custom skill across syncs.
+    expect((await managerA.sync()).deleted).toBe(0)
+    expect(settingsA.get().marketplace.skills.map((s) => s.id)).toEqual([customIdA])
+
+    // Once Device B removes the conflicting ref skill, the next sync installs custom skill A.
+    settingsB.update({ marketplace: { skills: [] } })
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(appliedOnB).toEqual([customIdA])
+    expect(settingsB.get().marketplace.skills.map((s) => ({ id: s.id, name: s.name }))).toEqual([
+      { id: customIdA, name: 'shared-custom' },
+    ])
+    expect(await managerB.sync()).toMatchObject({ status: 'ok', pushed: 0, deleted: 0 })
   })
 })

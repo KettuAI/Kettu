@@ -11,6 +11,7 @@ import {
   migrateCodeSize,
   normalizeTextSize,
   normalizeUiSize,
+  shownReduceMotion,
   type SettingsFile,
 } from '@shared/settings'
 import type { ThemeTweak } from '@shared/theme-tweaks'
@@ -53,6 +54,7 @@ type OverlayAppearance = Pick<
   | 'conversationWidth'
   | 'reduceMotion'
   | 'backgroundMotion'
+  | 'powerSaving'
   | 'zoom'
   | 'fonts'
 >
@@ -73,6 +75,7 @@ const FALLBACK_APPEARANCE: OverlayAppearance = {
   conversationWidth: 'standard',
   reduceMotion: 'system',
   backgroundMotion: false,
+  powerSaving: false,
   zoom: 1,
   fonts: {},
 }
@@ -107,17 +110,9 @@ export function useOverlaySettings<T>(selector: (settings: OverlaySettings) => T
 
 function applyOverlayAppearance(appearance: OverlayAppearance, fade = false): void {
   const root = document.documentElement
-  const {
-    theme,
-    uiSize,
-    textSize,
-    codeSize,
-    codeLigatures,
-    conversationWidth,
-    reduceMotion,
-    zoom,
-    fonts,
-  } = appearance
+  const { theme, uiSize, textSize, codeSize, codeLigatures, conversationWidth, zoom, fonts } =
+    appearance
+  const reduceMotion = shownReduceMotion(appearance)
   const dark = theme === 'dark' || (theme === 'system' && (darkQuery?.matches ?? false))
   showColorMode(dark ? 'dark' : 'light', fade)
   const textPx = normalizeTextSize(textSize) ?? DEFAULT_TEXT_SIZE

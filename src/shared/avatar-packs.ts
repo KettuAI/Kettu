@@ -558,7 +558,8 @@ function cleanLine(v: unknown, max: number): string | null {
   return text
 }
 
-function readLocalized(
+/** A line that is one text, or one for each language. */
+export function readLocalizedLine(
   v: unknown,
   max: number,
 ): { text: string | null; locales: Record<string, string> } {
@@ -810,11 +811,11 @@ export function validateAvatarPackFiles(
     problems.push({ path: AVATAR_PACK_MANIFEST, message: 'avatars.json must set `format: 1`.' })
   }
 
-  const nameRead = readLocalized(raw.name, 80)
+  const nameRead = readLocalizedLine(raw.name, 80)
   if (!nameRead.text) {
     problems.push({ path: AVATAR_PACK_MANIFEST, message: 'avatars.json needs a `name`.' })
   }
-  const descRead = readLocalized(raw.description, 120)
+  const descRead = readLocalizedLine(raw.description, 120)
   const version = cleanLine(raw.version, 64) ?? '1.0.0'
   if (options.expectedVersion && version !== options.expectedVersion) {
     problems.push({
@@ -901,7 +902,7 @@ export function validateAvatarPackFiles(
     }
     seenIds.add(avId)
 
-    const avName = readLocalized(entry.name, 48)
+    const avName = readLocalizedLine(entry.name, 48)
     if (!avName.text) {
       problems.push({ path: AVATAR_PACK_MANIFEST, message: `${label} needs a \`name\`.` })
       continue

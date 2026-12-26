@@ -482,7 +482,9 @@ describe('BotManager & BotTools', () => {
 
     // Devices keep an image by its file's name, so another image of the same type has another name.
     const before = (updated.avatar as { file: string }).file
-    const second = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0b]).toString('base64')
+    const second = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]).toString(
+      'base64',
+    )
     const changed = await manager.avatars.upload(bot.id, 'image/png', second)
     const after = (changed.avatar as { file: string }).file
     expect(after).not.toBe(before)
@@ -6175,8 +6177,8 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
           }
         }
         if (call.kind === 'move_bot') {
-          await target!.moveIn(call.bundle, 'macbook')
-          return { ok: true, data: null }
+          const moved = await target!.moveIn(call.bundle, 'macbook')
+          return { ok: true, data: moved }
         }
         return { ok: true, data: null }
       },
@@ -6378,8 +6380,8 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
         }
         if (call.kind === 'move_bot') {
           if (!allowMove) return { ok: false, code: 'failed', message: 'target rejected move' }
-          await target.moveIn(call.bundle, 'macbook')
-          return { ok: true, data: null }
+          const moved = await target.moveIn(call.bundle, 'macbook')
+          return { ok: true, data: moved }
         }
         return { ok: true, data: null }
       },

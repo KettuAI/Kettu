@@ -24,7 +24,7 @@ import {
   type BrowserExtensionReleaseInfo,
   type BrowserExtensionUpdateStatus,
 } from '@shared/browser-extension-updates'
-import type { SettingsFile } from '@shared/settings'
+import { isOnboardingModeSelected, type SettingsFile } from '@shared/settings'
 import type { AppStateStore } from '../app-state'
 import { readBody } from '../read-body'
 import { DOWNLOADS_URL, updaterUserAgent } from '../update-sources'
@@ -43,8 +43,10 @@ export interface BrowserExtensionUpdaterDeps {
   arch: string
   /** HTTP fetcher honoring the app's configured proxy without cookies. */
   fetch: (url: string, init?: RequestInit) => Promise<Response>
-  /** Reads live settings (`updates.source`, `cloud.enabled`). */
-  settings: () => Pick<SettingsFile, 'updates' | 'cloud'>
+  /** Reads live settings (`updates.source`, `cloud.enabled`, and desktop `onboarding` state). */
+  settings: () => Pick<SettingsFile, 'updates' | 'cloud'> & {
+    onboarding?: SettingsFile['onboarding']
+  }
   /** Persisted app state used for `dismissedBrowserExtensionUpdate`. */
   appState: Pick<AppStateStore, 'get' | 'update'>
   /** Synchronously lists currently connected desktop browser extension instances. */
@@ -139,6 +141,7 @@ export class BrowserExtensionUpdater {
   private inFlightDownload: Promise<BrowserExtensionUpdateStatus> | null = null
   private startupTimer: ReturnType<typeof setTimeout> | null = null
   private intervalTimer: ReturnType<typeof setInterval> | null = null
+  private started = false
   private stopped = false
 
   constructor(private readonly deps: BrowserExtensionUpdaterDeps) {
@@ -154,28 +157,19 @@ export class BrowserExtensionUpdater {
 
   /** Starts the restrained background check schedule (aligned with app updater cadence). */
   start(): void {
-    if (this.stopped || this.startupTimer || this.intervalTimer) return
-    this.startupTimer = setTimeout(() => {
-      this.startupTimer = null
-      if (this.stopped) return
-      if (this.hasOfflineExtension()) {
-        void this.check({ manual: false })
-      }
-    }, this.firstCheckMs)
-    this.startupTimer.unref?.()
-
-    this.intervalTimer = setInterval(() => {
-      if (this.stopped) return
-      if (this.hasOfflineExtension()) {
-        void this.check({ manual: false })
-      }
-    }, this.checkIntervalMs)
-    this.intervalTimer.unref?.()
+    if (this.stopped) return
+    this.started = true
+    if (!this.isModeSelected()) return
+    this.scheduleTimers(false)
   }
 
   /** Stops all background timers. */
   stop(): void {
     this.stopped = true
+    this.clearTimers()
+  }
+
+  private clearTimers(): void {
     if (this.startupTimer) {
       clearTimeout(this.startupTimer)
       this.startupTimer = null
@@ -184,6 +178,33 @@ export class BrowserExtensionUpdater {
       clearInterval(this.intervalTimer)
       this.intervalTimer = null
     }
+  }
+
+  private scheduleTimers(immediate: boolean): void {
+    if (this.stopped || this.startupTimer || this.intervalTimer) return
+    if (immediate) {
+      if (this.hasOfflineExtension()) {
+        const stale = this.checkedAt === null || this.now() - this.checkedAt >= this.connectStaleMs
+        if (stale) void this.check({ manual: false })
+      }
+    } else {
+      this.startupTimer = setTimeout(() => {
+        this.startupTimer = null
+        if (this.stopped || !this.isModeSelected()) return
+        if (this.hasOfflineExtension()) {
+          void this.check({ manual: false })
+        }
+      }, this.firstCheckMs)
+      this.startupTimer.unref?.()
+    }
+
+    this.intervalTimer = setInterval(() => {
+      if (this.stopped || !this.isModeSelected()) return
+      if (this.hasOfflineExtension()) {
+        void this.check({ manual: false })
+      }
+    }, this.checkIntervalMs)
+    this.intervalTimer.unref?.()
   }
 
   /** Computes the current snapshot of offline extension update status. */
@@ -228,7 +249,7 @@ export class BrowserExtensionUpdater {
   handleConnectionsChanged(reason: 'connect' | 'disconnect'): void {
     this.reconcileDismissed()
     this.emit()
-    if (reason === 'connect' && this.hasOfflineExtension()) {
+    if (reason === 'connect' && this.isModeSelected() && this.hasOfflineExtension()) {
       const stale = this.checkedAt === null || this.now() - this.checkedAt >= this.connectStaleMs
       if (stale) {
         void this.check({ manual: false })
@@ -236,11 +257,19 @@ export class BrowserExtensionUpdater {
     }
   }
 
-  /** Reconciles cached error/download state when `updates.source` or `cloud.enabled` changes. */
+  /** Reconciles timers and cached error state when `updates`, `cloud`, or `onboarding` changes. */
   settingsChanged(): void {
     if (this.download.state === 'error') {
       this.download = emptyBrowserExtensionDownloadState()
       this.emit()
+    }
+    if (!this.started || this.stopped) return
+    if (!this.isModeSelected()) {
+      this.clearTimers()
+      return
+    }
+    if (!this.startupTimer && !this.intervalTimer) {
+      this.scheduleTimers(true)
     }
   }
 
@@ -253,7 +282,7 @@ export class BrowserExtensionUpdater {
    */
   check(options: { manual?: boolean } = {}): Promise<BrowserExtensionUpdateStatus> {
     const manual = options.manual === true
-    if (!manual && !this.hasOfflineExtension()) {
+    if (!manual && (!this.isModeSelected() || !this.hasOfflineExtension())) {
       return Promise.resolve(this.getStatus())
     }
     if (this.inFlightCheck) return this.inFlightCheck
@@ -305,9 +334,13 @@ export class BrowserExtensionUpdater {
     return this.deps.listInstances().some((inst) => isOfflineUnpackedExtension(inst.extensionId))
   }
 
+  private isModeSelected(): boolean {
+    return isOnboardingModeSelected(this.deps.settings().onboarding)
+  }
+
   private shouldUseMirror(): boolean {
     const current = this.deps.settings()
-    return current.cloud.enabled && current.updates.source === 'auto'
+    return this.isModeSelected() && current.cloud.enabled && current.updates.source === 'auto'
   }
 
   private userAgent(): string {

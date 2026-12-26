@@ -212,7 +212,7 @@ export function RemoveAll() {
   const hasAny = useSessionsStore((s) => {
     if (archivedTotal > 0) return true
     for (const summary of Object.values(s.byId)) {
-      if (hostOfSession(summary) !== hostId) continue
+      if (hostOfSession(summary) !== hostId || summary.side) continue
       if (archivedStats !== null && sessionArchived(s.byId, summary.id)) continue
       return true
     }
@@ -222,7 +222,7 @@ export function RemoveAll() {
     if (!open) return null
     let total = 0
     for (const summary of Object.values(s.byId)) {
-      if (hostOfSession(summary) !== hostId) continue
+      if (hostOfSession(summary) !== hostId || summary.side) continue
       if (archivedStats !== null && sessionArchived(s.byId, summary.id)) continue
       total += 1
     }

@@ -6,7 +6,7 @@ import type { StopReason, SubagentInfo, ThreadEntry, ToolEntry } from '@shared/t
 import { createConcurrencyQueue } from '@renderer/lib/async-queue'
 import { errorMessage, host } from '@renderer/lib/host'
 import { secondsTime, subscribeSeconds } from '@renderer/lib/use-now'
-import { focusSession, registerLiveViewer, useThreadsStore } from '@renderer/stores/threads'
+import { observeSession, registerLiveViewer, useThreadsStore } from '@renderer/stores/threads'
 import { subagentRan, type SubagentRan } from './model'
 
 export { subagentRunning }
@@ -247,7 +247,7 @@ export function useLoadSubagent(child: SessionSummary | undefined, visible: bool
   // turns pushing each other out of the few sessions kept watched.
   useEffect(() => {
     if (!id || !visible || !running) return
-    void focusSession(id)
+    void observeSession(id)
     return registerLiveViewer(id)
   }, [id, visible, running])
 

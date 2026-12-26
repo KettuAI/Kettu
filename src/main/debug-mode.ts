@@ -3,8 +3,8 @@
 // 127.0.0.1, and lists them in the log folder and Settings › Advanced.
 
 import { app, type RelaunchOptions } from 'electron'
-import { stripPageRecoveryFlags, withPageRecoveryFlag } from '@shared/page-recovery'
-import { stripKettuDeepLinksFromArgv } from '@shared/provider-links'
+import { PAGE_RECOVERY_ARG, withPageRecoveryFlag } from '@shared/page-recovery'
+import { isKettuDeepLink } from '@shared/provider-links'
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -23,6 +23,7 @@ import {
 } from '@shared/log/debug-inspector'
 import { broadcast } from './events'
 import { createLogger } from './log'
+import { OPENED_AT_LOGIN_FLAG } from './login-item'
 
 const log = createLogger('debug')
 
@@ -119,21 +120,121 @@ export function hostInspector(name: string, url: string | null): void {
   ports?.setInspector(name, url)
 }
 
+// One-shot flags that belong only to the initial launch (login start, safe theme, installer, macOS PSN).
+const ONE_SHOT_FLAGS = /^(--(?:updated|safe-theme|safe-mode|squirrel-[a-z-]+)(=|$)|-psn_)/i
+
+// Persistent switches that take a following argument when written as `--flag value` instead of
+// `--flag=value`. Keeping them paired avoids stripping their value while still dropping one-shot
+// positional file paths after boolean flags.
+const VALUE_SWITCHES: ReadonlySet<string> = new Set([
+  '--auth-negotiate-delegate-allowlist',
+  '--auth-server-allowlist',
+  '--autoplay-policy',
+  '--blink-settings',
+  '--crash-dumps-dir',
+  '--disable-blink-features',
+  '--disable-features',
+  '--disk-cache-dir',
+  '--dns-over-https-templates',
+  '--enable-blink-features',
+  '--enable-features',
+  '--explicitly-allowed-ports',
+  '--force-color-profile',
+  '--force-device-scale-factor',
+  '--gtk-version',
+  '--host-resolver-rules',
+  '--host-rules',
+  '--ignore-certificate-errors-spki-list',
+  '--inspect',
+  '--inspect-brk',
+  '--inspect-port',
+  '--js-flags',
+  '--lang',
+  '--log-file',
+  '--log-level',
+  '--log-net-log',
+  '--net-log-capture-mode',
+  '--ozone-platform',
+  '--ozone-platform-hint',
+  '--password-store',
+  '--proxy-bypass-list',
+  '--proxy-pac-url',
+  '--proxy-server',
+  '--remote-allow-origins',
+  '--remote-debugging-address',
+  '--remote-debugging-port',
+  '--ssl-key-log-file',
+  '--trace-startup-file',
+  '--unsafely-treat-insecure-origin-as-secure',
+  '--use-angle',
+  '--use-gl',
+  '--use-vulkan',
+  '--user-agent',
+  '--user-data-dir',
+  '--v',
+  '--vmodule',
+  '--window-position',
+  '--window-size',
+])
+
 /**
- * The arguments to start the next run with: this run's, with debugging in or out. A development
- * run has no `--debug`, so it passes the request in the environment, which `app.relaunch` keeps.
+ * The arguments to start the next run with: this run's persistent switches, with debugging in or
+ * out and one-shot launch arguments (opened files, deep links, login-start/recovery/safe-mode
+ * flags) stripped without duplicating existing flags. A development run has no `--debug`, so it
+ * passes the request in the environment, which `app.relaunch` keeps.
  */
 export function prepareRelaunch(
   debug: boolean,
   options?: { pageRecovery?: boolean },
 ): RelaunchOptions {
   // A development run keeps its own debugging port.
-  const switches = app.isPackaged
-    ? /^--(debug|remote-debugging-port|remote-debugging-pipe|updated)(=|$)/
-    : /^--(debug|updated)(=|$)/
-  const baseArgs = stripPageRecoveryFlags(
-    stripKettuDeepLinksFromArgv(process.argv.slice(1)),
-  ).filter((arg) => !switches.test(arg))
+  const debugSwitches = app.isPackaged
+    ? /^--(debug|remote-debugging-port|remote-debugging-pipe)(=|$)/
+    : /^--debug(=|$)/
+  const argv = process.argv.slice(1)
+  const baseArgs: string[] = []
+  const seenFlags = new Set<string>()
+  let keptDevEntry = app.isPackaged
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!
+    // Anything at or after `--` is positional one-shot input (such as opened file paths).
+    if (arg === '--') break
+    if (isKettuDeepLink(arg)) continue
+    if (!arg.startsWith('-')) {
+      // Unpackaged runs carry the Electron entry script (e.g. `out/main/index.js` or `.`) as the
+      // first positional argument; drop any subsequent one-shot file or folder arguments.
+      if (!keptDevEntry) {
+        baseArgs.push(arg)
+        keptDevEntry = true
+      }
+      continue
+    }
+    const takesValue = !arg.includes('=') && VALUE_SWITCHES.has(arg.toLowerCase())
+    const next = takesValue ? argv[i + 1] : undefined
+    const pairValue =
+      next !== undefined && !next.startsWith('-') && !isKettuDeepLink(next) ? next : undefined
+    const isPageRecovery = arg === PAGE_RECOVERY_ARG || arg.startsWith(`${PAGE_RECOVERY_ARG}=`)
+    if (
+      arg === OPENED_AT_LOGIN_FLAG ||
+      isPageRecovery ||
+      ONE_SHOT_FLAGS.test(arg) ||
+      debugSwitches.test(arg)
+    ) {
+      if (pairValue !== undefined) i++
+      continue
+    }
+    if (pairValue !== undefined) {
+      i++
+      const key = `${arg}\0${pairValue}`
+      if (seenFlags.has(key)) continue
+      seenFlags.add(key)
+      baseArgs.push(arg, pairValue)
+      continue
+    }
+    if (seenFlags.has(arg)) continue
+    seenFlags.add(arg)
+    baseArgs.push(arg)
+  }
   if (app.isPackaged) {
     if (debug) baseArgs.push('--debug')
   } else if (debug) {
@@ -141,7 +242,14 @@ export function prepareRelaunch(
   } else {
     delete process.env[DEBUG_ENV]
   }
-  return { args: options?.pageRecovery ? withPageRecoveryFlag(baseArgs) : baseArgs }
+  const args = options?.pageRecovery ? withPageRecoveryFlag(baseArgs) : baseArgs
+  const appImage =
+    app.isPackaged && process.platform === 'linux' ? process.env['APPIMAGE'] : undefined
+  // An AppImage exits and unmounts its temporary FUSE path, so relaunch must target the AppImage file.
+  if (appImage && appImage.trim().length > 0) {
+    return { execPath: appImage, args }
+  }
+  return { args }
 }
 
 /** Chromium writes the port it picked into the data folder once its DevTools server listens. */

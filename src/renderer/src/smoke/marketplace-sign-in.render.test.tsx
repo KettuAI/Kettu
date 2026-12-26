@@ -47,7 +47,7 @@ const view = (scope: HostScope, item = server()) => (
     <McpSignIn server={item} />
   </HostScopeContext.Provider>
 )
-const button = () => screen.getByRole('button', { name: 'Sign in' })
+const button = () => screen.getByRole('button', { name: /^Sign in/ })
 const busy = () => button().getAttribute('aria-busy') === 'true'
 
 // The toasts on the page, less those an earlier test left to time out.

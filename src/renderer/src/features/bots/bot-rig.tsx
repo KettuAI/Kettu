@@ -5,6 +5,7 @@
 import {
   memo,
   useEffect,
+  useEffectEvent,
   useId,
   useMemo,
   useRef,
@@ -23,7 +24,8 @@ import type {
   AvatarRigState,
 } from '@shared/avatar-rig'
 import { AVATAR_RIG_STATES } from '@shared/avatar-rig'
-import { getRigClockSec, isRigMotionPaused, subscribeRigClock } from './rig-clock'
+import { useRestTurns } from './rest-turns'
+import { isRigMotionPaused, subscribeRigClock } from './rig-clock'
 
 const STATE_INDEX: Record<AvatarRigState, number> = {
   idle: 0,
@@ -294,8 +296,16 @@ function setPillRect(
   el.setAttribute('transform', `rotate(${rot.toFixed(2)} ${cx.toFixed(2)} ${cy.toFixed(2)})`)
 }
 
+/** How long a rig at rest moves on its turn, and in how long it starts and comes to a stop. */
+const TURN_SEC = 4.6
+const START_SEC = 0.5
+const STOP_SEC = 0.9
+const BLINK_SEC = 0.16
+
 interface RigAnimState {
   targetIdx: number
+  /** The rig's own time, which stands still while it rests. */
+  clock: number
   weights: [number, number, number, number, number]
   secWeights: [number, number, number, number, number]
   enteredAt: [number, number, number, number, number]
@@ -310,6 +320,8 @@ export interface BotRigProps {
   state: AvatarRigState
   /** Enables continuous 60fps resident motion (`>= 32px`). False renders settled static state. */
   animate: boolean
+  /** Moves for a moment when it starts and on its turn (rest-turns.ts), and stands still between. */
+  rests?: boolean
   /** Resolved data URLs for any `sprite` asset references inside `rig`. */
   assets?: Readonly<Record<string, string>>
   className?: string
@@ -319,6 +331,7 @@ export const BotRig = memo(function BotRig({
   rig,
   state,
   animate,
+  rests = false,
   assets,
   className,
 }: BotRigProps) {
@@ -371,6 +384,7 @@ export const BotRig = memo(function BotRig({
     w[idx] = 1
     animRef.current = {
       targetIdx: idx,
+      clock: 0,
       weights: [...w] as [number, number, number, number, number],
       secWeights: [...w] as [number, number, number, number, number],
       enteredAt: [-10, -10, -10, -10, -10],
@@ -512,7 +526,7 @@ export const BotRig = memo(function BotRig({
 
     // 5. Natural periodic blinking (150ms blink every ~3.8s in idle/needs)
     let blink = 0
-    if (live && st.blinkClock < 0.16) {
+    if (live && st.blinkClock < BLINK_SEC) {
       const u = 1 - Math.abs(st.blinkClock - 0.08) / 0.08
       blink = u * u * (3 - 2 * u)
     }
@@ -878,7 +892,7 @@ export const BotRig = memo(function BotRig({
   useEffect(() => {
     const st = animRef.current!
     const nextIdx = STATE_INDEX[state]
-    const now = getRigClockSec()
+    const now = st.clock
     if (st.targetIdx !== nextIdx) {
       st.targetIdx = nextIdx
       st.enteredAt[nextIdx] = now
@@ -887,20 +901,43 @@ export const BotRig = memo(function BotRig({
     applyFrameRef.current(now, 0, animate && !isRigMotionPaused())
   }, [state, animate])
 
-  // Subscribe to the single shared rAF clock ONLY when animated and visible in viewport
+  // Subscribe to the single shared rAF clock ONLY when animated and visible in viewport, and at
+  // rest for no longer than a turn
+  const live = animate && visible
+  const moving = useRef<(() => void) | null>(null)
+  const move = useEffectEvent((from: 'rest' | 'state') => {
+    moving.current?.()
+    const st = animRef.current!
+    let played = 0
+    const leave = subscribeRigClock((_, dtSec) => {
+      played += dtSec
+      // It slows down to a stop, never in the middle of a blink.
+      const pace = rests
+        ? Math.min(
+            from === 'rest' ? smooth5(played / START_SEC) : 1,
+            smooth5((TURN_SEC - played) / STOP_SEC),
+          )
+        : 1
+      st.clock += dtSec * pace
+      if (st.enteredAt[st.targetIdx]! < 0) st.enteredAt[st.targetIdx] = st.clock - 1
+      applyFrameRef.current(st.clock, dtSec, true)
+      if (rests && played >= TURN_SEC && st.blinkClock >= BLINK_SEC) stop()
+    })
+    const stop = (): void => {
+      leave()
+      if (moving.current === stop) moving.current = null
+    }
+    moving.current = stop
+  })
   useEffect(() => {
-    const live = animate && visible
     if (!live) {
       applyFrameRef.current(0, 0, false)
       return
     }
-    const st = animRef.current!
-    const unsub = subscribeRigClock((nowSec, dtSec) => {
-      if (st.enteredAt[st.targetIdx]! < 0) st.enteredAt[st.targetIdx] = nowSec - 1
-      applyFrameRef.current(nowSec, dtSec, true)
-    })
-    return unsub
-  }, [animate, visible, rig])
+    move('state')
+    return () => moving.current?.()
+  }, [live, rig, rests, state])
+  useRestTurns(wrapRef, live && rests, () => move('rest'))
 
   // Clear wave refs before building shape tree
   waveRefs.current.clear()

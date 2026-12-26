@@ -5,9 +5,9 @@ import { useTranslation } from 'react-i18next'
 import type { NativePluginRecord } from '@shared/native-plugins'
 import type { PluginRecallState } from '@shared/plugin-recalls'
 import { describePermission, settingTitle, type InstalledKettuPlugin } from '@shared/plugins'
-import { Button } from '@renderer/components/affect/button'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useBusy } from './hooks'
+import { MarketButton } from './market-ui'
 import { pluginBusy } from './plugin-actions'
 import { showPluginActivity } from './plugin-activity-read'
 import { RecallNotice } from './plugin-recall'
@@ -43,18 +43,16 @@ export function PluginRecallPanel({
       advice={useRecallAdvice(recall, keys)}
       leftover={mayLeavePrograms(plugin.contents)}
     >
-      <Button size="md" variant="destructive" onClick={() => setRemoving(true)}>
+      <MarketButton look="danger" onClick={() => setRemoving(true)}>
         {t('get.uninstall.confirm')}
-      </Button>
+      </MarketButton>
       {plugin.contents.script && (
-        <Button size="md" variant="secondary" onClick={showPluginActivity}>
-          {t('recall.seeActivity')}
-        </Button>
+        <MarketButton onClick={showPluginActivity}>{t('recall.seeActivity')}</MarketButton>
       )}
       {recall.stopped && (
-        <Button size="md" variant="ghost" loading={busy} onClick={() => setOn(true)}>
+        <MarketButton look="quiet" busy={busy} onClick={() => setOn(true)}>
           {t('recall.turnOn')}
-        </Button>
+        </MarketButton>
       )}
       {dialog}
       <PluginUninstallDialog
@@ -95,13 +93,13 @@ export function NativeRecallPanel({
       advice={useRecallAdvice(recall)}
       leftover
     >
-      <Button size="md" variant="destructive" disabled={busy} onClick={onUninstall}>
+      <MarketButton look="danger" disabled={busy} onClick={onUninstall}>
         {t('get.uninstall.confirm')}
-      </Button>
+      </MarketButton>
       {recall.stopped && (
-        <Button size="md" variant="ghost" disabled={busy} onClick={onTurnOn}>
+        <MarketButton look="quiet" disabled={busy} onClick={onTurnOn}>
           {t('recall.turnOn')}
-        </Button>
+        </MarketButton>
       )}
     </RecallNotice>
   )

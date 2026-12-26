@@ -57,27 +57,6 @@ export function useWhyText(): (why: readonly ComputerWhy[]) => string | null {
 }
 
 /**
- * What a card says under a computer's name when nothing stops it: which computer it is, the relay
- * it is reached through, or its system when the link is direct and says little about it.
- */
-export function useRouteText(): (facts: ComputerFacts) => string {
-  const { t } = useTranslation('marketplace')
-  const { t: ts } = useTranslation('settings')
-  const others = useOtherHosts()
-  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
-  return useCallback(
-    (facts) => {
-      if (facts.thisComputer && !isWeb) return t('computers.sub.thisComputer')
-      const host = others.find((other) => other.id === facts.id)
-      return host && 'relay' in host.connection
-        ? routeName(ts, host, relayNodes)
-        : platformName(facts.platform)
-    },
-    [others, relayNodes, t, ts],
-  )
-}
-
-/**
  * State line matching Settings' host picker:
  * "This computer" for the local machine, "Online · <route>" for an online paired computer,
  * or "Offline · <last seen>" / "Connecting…" when away.
@@ -103,19 +82,5 @@ export function useComputerStateLine(): (facts: ComputerFacts) => string {
         : connectionText(ts, host, now)
     },
     [others, relayNodes, ts, now],
-  )
-}
-
-/** Hardware model (for this computer) or system/server kind (for a paired computer). */
-export function useComputerModelLine(): (facts: ComputerFacts) => string {
-  const { t } = useTranslation('marketplace')
-  const selfModel = useHostsStore((s) => s.status?.self?.model ?? '')
-  return useCallback(
-    (facts) => {
-      if (facts.thisComputer && !isWeb) return selfModel.trim() || platformName(facts.platform)
-      const system = platformName(facts.platform)
-      return facts.desktop === false ? t('computers.sub.server', { system }) : system
-    },
-    [selfModel, t],
   )
 }

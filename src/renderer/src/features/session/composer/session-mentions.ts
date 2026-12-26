@@ -33,6 +33,7 @@ import {
 import { botWorkVisibility, isBotPlaceGrant, type BotView } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import { randomId } from '@shared/random-id'
+import { sessionKey } from '@shared/session-keys'
 import { toast } from '@renderer/components/ui/toast'
 import { botHost, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -233,14 +234,16 @@ export function sessionMentionHost(ref: SessionMentionRef): string | null {
  * the mention as it was.
  */
 export async function resolveSessionMention(ref: SessionMentionRef): Promise<void> {
-  const { sessionId } = ref
-  const result = await hydrateSessionSummaryResult(sessionId, sessionMentionHost(ref))
-  if (result.status === 'not_found') noteSessionMentionDeleted(sessionId)
+  const hostId = sessionMentionHost(ref)
+  const scopedId = sessionKey(hostId, ref.sessionId)
+  const result = await hydrateSessionSummaryResult(scopedId, hostId)
+  if (result.status === 'not_found') noteSessionMentionDeleted(scopedId)
   else if (result.status === 'found') {
     useSessionMentionsStore.setState((s) => {
-      if (!s.deleted[sessionId]) return s
+      if (!s.deleted[scopedId] && !s.deleted[ref.sessionId]) return s
       const deleted = { ...s.deleted }
-      delete deleted[sessionId]
+      delete deleted[scopedId]
+      delete deleted[ref.sessionId]
       return { deleted }
     })
   }
@@ -251,11 +254,13 @@ export async function resolveSessionMention(ref: SessionMentionRef): Promise<voi
  * not in the loaded list. Pass null for a chip that names no session.
  */
 export function useSessionMentionDeleted(ref: SessionMentionRef | null): boolean {
-  const sessionId = ref?.sessionId ?? null
   const hostId = ref ? sessionMentionHost(ref) : null
+  const sessionId = ref ? sessionKey(hostId, ref.sessionId) : null
   const present = useSessionsStore((s) => sessionId !== null && sessionId in s.byId)
   const unlisted = useSessionsStore((s) => s.loaded && sessionId !== null && !(sessionId in s.byId))
-  const deleted = useSessionMentionsStore((s) => sessionId !== null && !!s.deleted[sessionId])
+  const deleted = useSessionMentionsStore(
+    (s) => sessionId !== null && Boolean(s.deleted[sessionId] || (ref && s.deleted[ref.sessionId])),
+  )
   // Asks again once the host can answer.
   const connection = useOtherHost(hostId)?.connection?.state
   const lazy = useHostSupportsArchivedLazy(hostId)
@@ -272,8 +277,11 @@ export function deletedSessionMentionIds(refs: readonly SessionMentionRef[]): Re
   const { byId } = useSessionsStore.getState()
   const { deleted } = useSessionMentionsStore.getState()
   const out = new Set<string>()
-  for (const { sessionId } of refs) {
-    if (deleted[sessionId] && !(sessionId in byId)) out.add(sessionId)
+  for (const ref of refs) {
+    const scopedId = sessionKey(sessionMentionHost(ref), ref.sessionId)
+    if ((deleted[scopedId] || deleted[ref.sessionId]) && !(scopedId in byId)) {
+      out.add(ref.sessionId)
+    }
   }
   return out
 }
@@ -635,6 +643,7 @@ export function useRegularMentionableSessions({
     const maps = { hostNames, hostPlatforms, offlineHosts, projects: projects ?? [] }
     const candidates: BotSessionMentionCandidate[] = []
     for (const summary of Object.values(byId)) {
+      if (summary.side) continue
       candidates.push(summaryToCandidate(summary, maps, byId, botsById))
     }
 
@@ -811,7 +820,8 @@ export function useSessionMentionPreview(
   clientHostId: string | null,
   offline: boolean,
 ): { turnCount: number | null; lastReply: string | null } {
-  const replica = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
+  const scopedSessionId = sessionKey(clientHostId, sessionId)
+  const replica = useThreadsStore((s) => s.replicas[scopedSessionId]?.state ?? null)
   const localDerived = useMemo(() => {
     if (!replica) return null
     let userTurns = 0
@@ -836,21 +846,21 @@ export function useSessionMentionPreview(
     lastReply: string | null
   } | null>(null)
 
-  const cachedNow = PREVIEW_CACHE.get(sessionId) ?? null
+  const cachedNow = PREVIEW_CACHE.get(scopedSessionId) ?? null
 
   useEffect(() => {
     if (offline) return
-    const cached = PREVIEW_CACHE.get(sessionId)
+    const cached = PREVIEW_CACHE.get(scopedSessionId)
     if (cached && Date.now() - cached.fetchedAt < PREVIEW_TTL_MS) return
     let cancelled = false
     const callOutputs =
       clientHostId === null
-        ? host('sessions.outputs', { sessionId })
-        : hostAt(clientHostId, 'sessions.outputs', { sessionId })
+        ? host('sessions.outputs', { sessionId: scopedSessionId })
+        : hostAt(clientHostId, 'sessions.outputs', { sessionId: scopedSessionId })
     const callOutline =
       clientHostId === null
-        ? host('sessions.outline', { sessionId })
-        : hostAt(clientHostId, 'sessions.outline', { sessionId })
+        ? host('sessions.outline', { sessionId: scopedSessionId })
+        : hostAt(clientHostId, 'sessions.outline', { sessionId: scopedSessionId })
     void Promise.allSettled([callOutputs, callOutline]).then(([outRes, outlineRes]) => {
       if (cancelled) return
       const lastReply = outRes.status === 'fulfilled' ? plainReplySnippet(outRes.value.reply) : null
@@ -858,16 +868,16 @@ export function useSessionMentionPreview(
         outlineRes.status === 'fulfilled' && outlineRes.value.entries.length > 0
           ? outlineRes.value.entries.length
           : null
-      PREVIEW_CACHE.set(sessionId, { turnCount, lastReply, fetchedAt: Date.now() })
-      setFetched({ sessionId, turnCount, lastReply })
+      PREVIEW_CACHE.set(scopedSessionId, { turnCount, lastReply, fetchedAt: Date.now() })
+      setFetched({ sessionId: scopedSessionId, turnCount, lastReply })
     })
     return () => {
       cancelled = true
     }
-  }, [sessionId, clientHostId, offline])
+  }, [scopedSessionId, clientHostId, offline])
 
   const remoteData =
-    fetched?.sessionId === sessionId
+    fetched?.sessionId === scopedSessionId
       ? fetched
       : cachedNow
         ? { turnCount: cachedNow.turnCount, lastReply: cachedNow.lastReply }

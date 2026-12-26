@@ -13,7 +13,16 @@ import {
 } from '@shared/agent-host'
 import { ARCHIVED_SESSIONS_LAZY_FEATURE } from '@shared/remote/protocol'
 import type { AgentId } from '@shared/thread'
-import { errorCode, errorMessage, hostAt, learnSessionHosts, sessionHost } from '@renderer/lib/host'
+import { hostOfSessionKey } from '@shared/session-keys'
+import {
+  errorCode,
+  errorMessage,
+  hostAt,
+  learnSessionHosts,
+  probeLocalSessionSummary,
+  resolveSessionHost,
+  sessionHostUnknownError,
+} from '@renderer/lib/host'
 import { isWeb, multiHost } from '@renderer/lib/platform'
 import { loadHosts, useHostsStore } from './hosts'
 import { registerSessionsArchiveBridge, useSessionsStore } from './sessions'
@@ -345,7 +354,7 @@ function isHostLegacyOnline(hostId: string | null): boolean {
 export type SessionSummaryHydrationResult =
   | { status: 'found'; summary: SessionSummary }
   | { status: 'not_found' }
-  | { status: 'error'; error: string }
+  | { status: 'error'; error: string; code?: 'host_unknown' }
 
 const hydratingInFlight = new Map<string, Promise<SessionSummaryHydrationResult>>()
 const missingSummaryCache = new Map<string, number>()
@@ -380,7 +389,35 @@ export function hydrateSessionSummaryResult(
     return Promise.resolve({ status: 'found', summary: existing })
   }
 
-  const targetHostId = hostIdHint !== undefined ? hostIdHint : sessionHost(sessionId)
+  const embeddedHost = hostOfSessionKey(sessionId)
+  const targetHostId =
+    embeddedHost !== null
+      ? embeddedHost
+      : hostIdHint !== undefined
+        ? hostIdHint
+        : resolveSessionHost(sessionId)
+  if (targetHostId === undefined) {
+    return probeLocalSessionSummary(sessionId).then(
+      (probed): Promise<SessionSummaryHydrationResult> | SessionSummaryHydrationResult => {
+        if (!probed) {
+          return {
+            status: 'error',
+            code: 'host_unknown',
+            error: errorMessage(sessionHostUnknownError()),
+          }
+        }
+        if (!includeFamily) {
+          useSessionsStore.getState().upsertMany([probed], { hydrated: true })
+          return { status: 'found', summary: probed }
+        }
+        return hydrateSessionSummaryResult(sessionId, null, options)
+      },
+      (error: unknown): SessionSummaryHydrationResult => ({
+        status: 'error',
+        error: errorMessage(error),
+      }),
+    )
+  }
   if (!hostSupportsArchivedLazy(targetHostId)) {
     if (existing) return Promise.resolve({ status: 'found', summary: existing })
     if (isHostLegacyOnline(targetHostId)) return Promise.resolve({ status: 'not_found' })
@@ -389,7 +426,9 @@ export function hydrateSessionSummaryResult(
 
   const hostKey = archivedHostKey(targetHostId)
   const cacheKey = `${hostKey}\0${sessionId}`
-  if (!options?.force) {
+  if (options?.force) {
+    missingSummaryCache.delete(cacheKey)
+  } else {
     const missedAt = missingSummaryCache.get(cacheKey)
     if (missedAt !== undefined && Date.now() - missedAt < MISSING_TTL_MS) {
       return Promise.resolve({ status: 'not_found' })

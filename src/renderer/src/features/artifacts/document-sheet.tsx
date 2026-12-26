@@ -43,7 +43,11 @@ import type { CommentAnchor, CommentThread } from '@shared/artifact-comments'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import { isImagePath } from '@shared/artifact-document'
 import { ARTIFACT_ENTRY, artifactFileType } from '@shared/artifact-files'
-import type { ArtifactPlace } from '@shared/artifact-links'
+import {
+  parseArtifactLink,
+  type ArtifactLocation,
+  type ArtifactPlace,
+} from '@shared/artifact-links'
 import {
   DOC_TRACKED,
   type DocAsk,
@@ -53,6 +57,9 @@ import {
   type DocState,
   type DocWriting,
 } from '@shared/artifact-runtime/document-sheet'
+import { diagramRefKey, type DiagramRef } from '@shared/diagram-embed'
+import { DARK_PALETTE, LIGHT_PALETTE } from '@shared/diagram/palette'
+import { diagramSvg } from '@shared/diagram/svg'
 import { MIN_TOC_HEADINGS, findActiveHeadingId } from '@shared/markdown-toc'
 import { RUNTIME_VERSION, snippet } from '@shared/artifact-runtime/page-messages'
 import {
@@ -72,14 +79,21 @@ import { formatShortcut } from '@renderer/lib/platform'
 import { DOC_SIZES, setDocSize, useDocSize } from '@renderer/stores/artifact-doc-size'
 import { closeViewer, openViewer, useViewerStore } from '@renderer/stores/viewer'
 import { ArtifactIframe } from './artifact-iframe'
-import { useFollowScroll, type AgentFollow } from './agent-follow-model'
+import {
+  useFollowControl,
+  useFollowScroll,
+  useFrameFollowStop,
+  type AgentFollow,
+} from './agent-follow-model'
 import { dropUnsaved, useArtifactUnsavedStore } from '@renderer/stores/artifact-unsaved'
 import {
   saveArtifactScroll,
   savedArtifactScroll,
   type ViewerMode,
 } from '@renderer/stores/artifact-viewer'
-import { matchingOpenThread, threadNumbers } from './comment-threads'
+import { CommentPin } from './comment-pin'
+import { useCommentSurface } from './comment-surface-context'
+import { commentPinState, matchingOpenThread, threadNumbers } from './comment-threads'
 import { FrameLink } from './frame-link'
 import { useModeKeys } from './mode-keys'
 import { OutlineCard } from './outline-card'
@@ -91,18 +105,19 @@ import { useSheetUnsaved } from './unsaved'
 import { CLIENT } from './viewer-edits'
 import { useFrameKept } from './use-frame-kept'
 import { useDocParagraphs } from './use-doc-paragraphs'
-import { SaveChip } from './tool-parts'
+import { useEmbeddedDiagrams } from './use-embedded-diagrams'
+import { DiagramPicker } from './diagram-picker'
+import { SelectionBar, type DocSelection as Selection } from './doc-selection-bar'
 import { framePageUrl, type ShownVersion } from './use-artifact'
 import {
   DockButton,
   DockMenu,
-  DockRule,
   ViewerDock,
   ViewerZoom,
   type DockAsk,
   type DockTool,
 } from './viewer-dock'
-import { useShell } from './viewer-shell-context'
+import { useBarSave, useShell } from './viewer-shell-context'
 import { columnPlace, useCardGlide } from './card-room'
 import './document-sheet.css'
 
@@ -117,6 +132,8 @@ const HERE_TRACKED = 80
 /** What the caret keeps clear of: a notice at the top and the tools at the foot. */
 const CARET_TOP = 64
 const CARET_BOTTOM = 96
+/** Room under a revealed block, so the line the caret is on after it stays clear of the tools. */
+const REVEAL_BOTTOM = 148
 /** The foot of the sheet the dock and the Follow chip cover. */
 const DOCK_ROOM = 96
 /** The room between two pins on one block. */
@@ -168,7 +185,7 @@ export interface DocOutline {
   go: (index: number) => void
 }
 
-type Selection = Extract<DocReport, { t: 'select' }> & { at: number }
+const EMPTY_DIAGRAM_REFS: readonly DiagramRef[] = []
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = ''
@@ -205,13 +222,19 @@ export function DocumentSheet({
   onAsk,
   onOutline,
   focusThread,
+  followThread = null,
   writing = null,
+  writerMarks = null,
   follow = null,
+  onHeldAttempt,
   byline,
   onComments,
   onTyped,
   onHere,
   skipInitialRestore = false,
+  project = null,
+  onOpenDiagram,
+  onOpenArtifact,
 }: {
   id: string
   /** Session or panel identifier used to isolate saved scroll positions. */
@@ -239,10 +262,16 @@ export function DocumentSheet({
   onOutline: (outline: DocOutline | null) => void
   /** A thread chosen in the comments card, to open under its block and scroll to. */
   focusThread: { thread: string; seq: number } | null
+  /** Active comment thread offset to bring into view while following without opening it. */
+  followThread?: { at: number; key: string } | null
   /** An agent writing it: the section it holds, the tag's words and its cursor. */
   writing?: DocWriting | null
+  /** Section slug -> agent mark badge for the contents outline. */
+  writerMarks?: ReadonlyMap<string, ReactNode> | null
   /** The agent writing it, for Follow. */
   follow?: AgentFollow | null
+  /** Fired when the user tries to edit inside a section held by an agent's turn. */
+  onHeldAttempt?: () => void
   /** The line under the title. */
   byline: string[]
   /** Opens or closes the comments card. */
@@ -253,9 +282,15 @@ export function DocumentSheet({
   onHere?: (place: ArtifactPlace | null) => void
   /** True when an explicit open or anchor request takes precedence over saved scroll restoration. */
   skipInitialRestore?: boolean
+  /** The document's project folder (or scratch folder), used to scope embedded diagrams. */
+  project?: string | null
+  /** Opens a referenced diagram artifact, optionally landing on a specific page. */
+  onOpenDiagram?: (diagramId: string, page?: string) => void
+  onOpenArtifact?: (location: ArtifactLocation) => void
 }) {
   const { t } = useTranslation('artifacts')
   const { tier, leftCard, insets } = useShell()
+  const surface = useCommentSurface()
   const reduce = useReducedMotionConfig()
   const dark = useDark()
   const root = useRef<HTMLDivElement>(null)
@@ -287,6 +322,12 @@ export function DocumentSheet({
   const marking = walked && walk.marking
   const docParagraphs = useDocParagraphs(id, version)
   const paragraphs = docParagraphs?.paragraphs ?? null
+  const embeddedDiagrams = useEmbeddedDiagrams(
+    id,
+    project,
+    docParagraphs?.diagrams ?? EMPTY_DIAGRAM_REFS,
+  )
+  const [diagramPickerOpen, setDiagramPickerOpen] = useState(false)
   const {
     frame: width,
     left: textLeft,
@@ -341,7 +382,9 @@ export function DocumentSheet({
   const origin = url.slice(0, -1)
   const [src] = useState(() => `${framePageUrl(url, shown)}?theme=${dark ? 'dark' : 'light'}`)
   const link = useMemo(() => new FrameLink(origin, () => {}), [origin])
+  const followControl = useFollowControl()
   useModeKeys(link)
+  useFrameFollowStop(link)
   const [prevReloads, setPrevReloads] = useState(reloads)
   if (reloads !== prevReloads) {
     setPrevReloads(reloads)
@@ -350,9 +393,18 @@ export function DocumentSheet({
     setLoaded(false)
   }
   const ask = useCallback(
-    (what: DocAsk) => link.post({ v: RUNTIME_VERSION, kind: 'select-doc-do', do: what }),
+    (what: DocAsk) => {
+      if (what === 'diagram') {
+        setDiagramPickerOpen(true)
+        return
+      }
+      link.post({ v: RUNTIME_VERSION, kind: 'select-doc-do', do: what })
+    },
     [link],
   )
+  useEffect(() => {
+    link.post({ v: RUNTIME_VERSION, kind: 'select-diagrams', diagrams: embeddedDiagrams.snapshots })
+  }, [link, embeddedDiagrams.snapshots])
   const { reportSaveState, resetUnsaved } = useSheetUnsaved({
     id,
     slot: 'document',
@@ -393,20 +445,41 @@ export function DocumentSheet({
     [passages],
   )
 
-  // Pins: the open threads on the document's blocks, numbered as their cards are.
+  // Pins: threads on the document's blocks matching the active tab (open or resolved).
+  const openPins = useMemo(() => {
+    if (!comments.shown || !latest) return []
+    const all = comments.threads ?? []
+    return all.filter(
+      (thread) =>
+        thread.resolvedAt === null &&
+        thread.anchor.path === DOCUMENT_ENTRY &&
+        thread.anchor.offset !== null &&
+        !thread.anchor.missing,
+    )
+  }, [comments.shown, comments.threads, latest])
   const pins = useMemo(() => {
     if (!comments.shown || !latest) return []
     const all = comments.threads ?? []
     const numbers = threadNumbers(all)
     return all
-      .filter((thread) => thread.resolvedAt === null)
-      .map((thread) => ({ thread, n: numbers.get(thread.id) ?? 0 }))
-      .filter(
-        ({ thread: { anchor } }) =>
-          anchor.path === DOCUMENT_ENTRY && anchor.offset !== null && !anchor.missing,
+      .filter((thread) =>
+        surface.showResolved ? thread.resolvedAt !== null : thread.resolvedAt === null,
       )
-  }, [comments.shown, comments.threads, latest])
+      .map((thread) => ({ thread, n: numbers.get(thread.id) ?? 0 }))
+      .filter(({ thread }) => {
+        const { anchor } = thread
+        if (anchor.path !== DOCUMENT_ENTRY || anchor.offset === null) return false
+        return !anchor.missing || commentPinState(thread, surface.activeThreadIds) !== 'gone'
+      })
+  }, [comments.shown, comments.threads, latest, surface.showResolved, surface.activeThreadIds])
+  const [lastPinPlaces, setLastPinPlaces] = useState<Record<string, { y: number; height: number }>>(
+    {},
+  )
   const open = pins.find((p) => p.thread.id === openThread) ?? null
+  const [keptOpenPlace, setKeptOpenPlace] = useState<{
+    id: string
+    place: { y: number; height: number }
+  } | null>(null)
   const focus = draft?.at ?? open?.thread.anchor.offset ?? null
 
   // The comment opened under a block takes room there, which the frame leaves open below it.
@@ -452,16 +525,17 @@ export function DocumentSheet({
     for (const passage of passages) offsets.add(passage.from)
     if (draft) offsets.add(draft.at)
     if (typeof seek === 'number') offsets.add(seek)
+    if (followThread) offsets.add(followThread.at)
     for (const paragraph of screenParagraphs) offsets.add(paragraph.from)
     return [...offsets].slice(0, DOC_TRACKED)
-  }, [pins, passages, draft, seek, screenParagraphs])
+  }, [pins, passages, draft, seek, followThread, screenParagraphs])
 
   const marksFrom = walk?.from ?? 0
   const sectionVersions = useMemo(
     () => (walk && marking ? Object.fromEntries(walk.marks) : undefined),
     [walk, marking],
   )
-  const quote = draft?.quote ?? null
+  const quote = draft ? draft.quote : (open?.thread.anchor.quote ?? null)
   const bylineKey = byline.join('\n')
   useEffect(() => {
     const state: DocState = {
@@ -543,13 +617,14 @@ export function DocumentSheet({
     latestTargetRef.current = scrollTarget
     skipInitialRestoreRef.current = skipInitialRestore
   })
+  const suppressCaretUntilRef = useRef(0)
   const followCaret = useCallback((box: DocBox) => {
     const sc = scroller.current
     const key = `${box.x}:${box.y}`
     if (!sc || key === caretSeen.current) return
     const initial = caretSeen.current === ''
     caretSeen.current = key
-    if (initial || restoreRef.current !== null) return
+    if (initial || restoreRef.current !== null || Date.now() < suppressCaretUntilRef.current) return
     if (box.y < sc.scrollTop + CARET_TOP) sc.scrollTop = Math.max(0, box.y - CARET_TOP)
     else if (box.y + box.height > sc.scrollTop + sc.clientHeight - CARET_BOTTOM) {
       sc.scrollTop = box.y + box.height - sc.clientHeight + CARET_BOTTOM
@@ -575,8 +650,10 @@ export function DocumentSheet({
           setEmbedded(true)
           return
         case 'pick': {
-          // A double click picks words; their own bar offers the comment.
-          if (selectionRef.current) return
+          // A double click picks words; in View/Edit their bar offers commenting, while in
+          // Comment mode document-viewer already ignores non-collapsed selections synchronously.
+          if (mode !== 'comment' && selectionRef.current) return
+          selectionRef.current = null
           const existing = comments.blocks
             ? matchingOpenThread(
                 comments.threads ?? [],
@@ -614,6 +691,28 @@ export function DocumentSheet({
             )
           }
           const next = doc.at === null ? null : (doc as Selection)
+          if (
+            next &&
+            doc.at !== null &&
+            doc.final &&
+            mode === 'comment' &&
+            latest &&
+            comments.blocks
+          ) {
+            // Comment mode: releasing a text selection opens the comment box directly without
+            // needing an extra click on the selection bar, and does not block the next single click.
+            selectionRef.current = null
+            setSelection(null)
+            setOpenThread(null)
+            setDraft({
+              at: next.at,
+              tag: next.tag,
+              text: next.text || snippet(next.quote),
+              box: next.box,
+              quote: snippet(next.quote),
+            })
+            return
+          }
           selectionRef.current = next
           setSelection(next)
           if (next) setDraft((d) => (d && d.quote === null && !d.typed ? null : d))
@@ -701,21 +800,98 @@ export function DocumentSheet({
           const answer = (ok: boolean) =>
             link.post({ v: RUNTIME_VERSION, kind: 'select-doc-copied', id: doc.id, ok })
           void copyOrTell(doc.text).then(answer)
+          return
         }
+        case 'pick-diagram':
+          if (editing) setDiagramPickerOpen(true)
+          return
+        case 'open-diagram':
+          onOpenDiagram?.(doc.id, doc.page)
+          return
+        case 'open-artifact': {
+          const location = parseArtifactLink(doc.href)
+          if (location) onOpenArtifact?.(location)
+          return
+        }
+        case 'expand-diagram': {
+          const key = diagramRefKey({ id: doc.id, ...(doc.page ? { page: doc.page } : {}) })
+          const snap = embeddedDiagrams.snapshots[key]
+          if (snap?.status !== 'ready' || !snap.page) return
+          const req = ++pictureReq.current
+          const { svg } = diagramSvg(snap.page, dark ? DARK_PALETTE : LIGHT_PALETTE)
+          const label = snap.title || t('doc.blocks.diagram')
+          openPicture({
+            key: `doc-embed-diagram:${id}:${doc.id}:${doc.page ?? ''}:${snap.version ?? 0}:${req}`,
+            xml: svg,
+            name: label,
+            alt: label,
+            from: null,
+          })
+          return
+        }
+        case 'restore-diagram':
+          void embeddedDiagrams.restore(doc.id)
+          return
+        case 'retry-diagram':
+          embeddedDiagrams.retry(doc.id)
+          return
+        case 'reveal': {
+          const sc = scroller.current
+          if (!sc) return
+          suppressCaretUntilRef.current = Date.now() + 900
+          const topPad = CARET_TOP
+          const bottomPad = REVEAL_BOTTOM
+          const avail = sc.clientHeight - topPad - bottomPad
+          let nextTop: number | null = null
+          if (doc.box.height > avail) {
+            nextTop = Math.max(0, doc.box.y - topPad)
+          } else if (doc.box.y < sc.scrollTop + topPad) {
+            nextTop = Math.max(0, doc.box.y - topPad)
+          } else if (doc.box.y + doc.box.height > sc.scrollTop + sc.clientHeight - bottomPad) {
+            nextTop = Math.max(0, doc.box.y + doc.box.height - sc.clientHeight + bottomPad)
+          }
+          if (nextTop !== null) {
+            sc.scrollTo({ top: nextTop, behavior: reduce ? 'auto' : 'smooth' })
+          }
+          return
+        }
+        case 'held':
+          onHeldAttempt?.()
+          return
+        case 'moved':
+          if (followControl.following) followControl.stop()
+          return
       }
     }
   })
   const escape = useRef<() => boolean>(() => false)
+  const followStopRef = useRef(followControl)
+  useLayoutEffect(() => {
+    followStopRef.current = followControl
+  })
   useEffect(() => {
     link.open()
     link.docs((doc) => onReport.current(doc))
     link.keys((key) => {
       if (key !== 'Escape') return
       if (useViewerStore.getState().request !== null) closeViewer()
-      else escape.current()
+      else if (!escape.current() && followStopRef.current.following) followStopRef.current.stop()
     })
     return () => link.dispose()
   }, [link])
+
+  // Bring a followed comment thread's block into view without opening the thread or altering mode.
+  const followThreadRevealed = useRef('')
+  useEffect(() => {
+    if (!followThread || followThread.key === followThreadRevealed.current) return
+    const sc = scroller.current
+    const found = layout?.places.find((p) => p.at === followThread.at)
+    if (!sc || !found) return
+    followThreadRevealed.current = followThread.key
+    const targetTop = Math.max(0, found.y - LAND)
+    lastProgrammaticTopRef.current = targetTop
+    sc.scrollTo({ top: targetTop, behavior: reduce ? 'instant' : 'smooth' })
+  }, [followThread, layout, reduce])
 
   const outline = useMemo(() => layout?.headings ?? [], [layout])
   const headingCount = outline.length
@@ -1164,10 +1340,11 @@ export function DocumentSheet({
     setDraft({
       at: target.at,
       tag: target.tag,
-      // The words selected are what the comment is on, as for Ask.
-      text: (words && snippet(words)) || target.text,
+      // Keep the block's leading words in `text` so host re-anchoring across versions matches;
+      // keep the selected words in `quote` for display and prompt context.
+      text: target.text || (words ? snippet(words) : ''),
       box: target.box,
-      quote: words,
+      quote: words ? snippet(words) : null,
     })
   }
 
@@ -1182,6 +1359,31 @@ export function DocumentSheet({
     )
     return () => cancelAnimationFrame(frame)
   }, [shownAt, reduce])
+
+  const registerWalkHome = surface.registerWalkHome
+  const cancelWalkHome = surface.cancelWalkHome
+  useEffect(() => {
+    registerWalkHome({
+      capture: () => scroller.current?.scrollTop ?? 0,
+      restore: (snap) => {
+        if (typeof snap !== 'number') return
+        scroller.current?.scrollTo({ top: snap, behavior: reduce ? 'auto' : 'smooth' })
+      },
+    })
+    return () => registerWalkHome(null)
+  }, [registerWalkHome, reduce])
+
+  const pinPlaceSnapshot: Record<string, { y: number; height: number }> = {}
+  for (const { thread } of pins) {
+    const found = placeOf(thread.anchor.offset!)
+    if (found) pinPlaceSnapshot[thread.id] = { y: found.y, height: found.height }
+  }
+  const hasNewPinPlace = Object.entries(pinPlaceSnapshot).some(
+    ([tid, p]) => lastPinPlaces[tid]?.y !== p.y || lastPinPlaces[tid]?.height !== p.height,
+  )
+  if (hasNewPinPlace) {
+    setLastPinPlaces((prev) => ({ ...prev, ...pinPlaceSnapshot }))
+  }
 
   const sheetHeight = embedded && layout ? layout.height : null
   const pinLeft = compact ? textLeft + textWidth + 3 : textLeft + textWidth + 22
@@ -1217,12 +1419,15 @@ export function DocumentSheet({
           data-embedded={embedded || undefined}
           onScroll={onScroll}
           onWheel={() => {
+            cancelWalkHome()
             if (restoreRef.current) clearPendingRestore(true)
           }}
           onTouchStart={() => {
+            cancelWalkHome()
             if (restoreRef.current) clearPendingRestore(true)
           }}
           onPointerDown={() => {
+            cancelWalkHome()
             if (restoreRef.current) clearPendingRestore(true)
             if (compact && leftCard?.shown) leftCard.setShown(false)
           }}
@@ -1243,34 +1448,117 @@ export function DocumentSheet({
               dataLoaded={loaded}
             />
             {pins.map(({ thread, n }) => {
-              const place = placeOf(thread.anchor.offset!)
+              const livePlace = placeOf(thread.anchor.offset!)
+              const place = livePlace ?? lastPinPlaces[thread.id] ?? null
               if (!place) return null
               const before = pins.filter(
                 (p) => p.thread.anchor.offset === thread.anchor.offset && p.n < n,
               ).length
               const active = openThread === thread.id
               return (
-                <button
+                <CommentPin
                   key={thread.id}
-                  type="button"
-                  className="ads-pin"
-                  data-active={active || undefined}
+                  thread={thread}
+                  n={n}
+                  state={commentPinState(thread, surface.activeThreadIds)}
+                  held={surface.heldIds.has(thread.id)}
+                  active={active}
+                  hovered={surface.hoveredThreadId === thread.id}
+                  draggable={surface.canRepin && latest && comments.blocks}
                   style={{ left: pinLeft, top: place.y + 4 + before * PIN_GAP }}
-                  aria-label={t('doc.pin', { number: n })}
-                  aria-expanded={active}
-                  onClick={() => {
+                  onOpen={() => {
                     setDraft(null)
                     setOpenThread(active ? null : thread.id)
                   }}
-                >
-                  {n}
-                </button>
+                  onHover={(on) => surface.onHoverThread(on ? thread.id : null)}
+                  onDragDrop={async (cx, cy) => {
+                    const rect = content.current?.getBoundingClientRect()
+                    if (
+                      !rect ||
+                      cx < rect.left ||
+                      cx > rect.right ||
+                      cy < rect.top ||
+                      cy > rect.bottom
+                    ) {
+                      surface.warnNowhereToPin()
+                      return false
+                    }
+                    const y = cy - rect.top
+                    const blockByAt = new Map((docParagraphs?.blocks ?? []).map((b) => [b.from, b]))
+                    const candidates: {
+                      at: number
+                      y: number
+                      height: number
+                      tag: string
+                      text: string
+                    }[] = []
+                    for (const h of layout?.headings ?? []) {
+                      const real = blockByAt.get(h.at)
+                      candidates.push({
+                        at: h.at,
+                        y: h.y,
+                        height: 28,
+                        tag: real?.tag ?? 'h2',
+                        text: real?.text || h.text,
+                      })
+                    }
+                    for (const p of layout?.places ?? []) {
+                      if (candidates.some((c) => c.at === p.at)) continue
+                      const real = blockByAt.get(p.at)
+                      if (!real) continue
+                      candidates.push({
+                        at: p.at,
+                        y: p.y,
+                        height: Math.max(20, p.height),
+                        tag: real.tag,
+                        text: real.text,
+                      })
+                    }
+                    const best = candidates.reduce<(typeof candidates)[number] | null>(
+                      (acc, item) => {
+                        const dist =
+                          y < item.y
+                            ? item.y - y
+                            : y > item.y + item.height
+                              ? y - (item.y + item.height)
+                              : 0
+                        if (dist > 64) return acc
+                        if (!acc) return item
+                        const accDist =
+                          y < acc.y
+                            ? acc.y - y
+                            : y > acc.y + acc.height
+                              ? y - (acc.y + acc.height)
+                              : 0
+                        return dist < accDist ? item : acc
+                      },
+                      null,
+                    )
+                    if (!best) {
+                      surface.warnNowhereToPin()
+                      return false
+                    }
+                    return surface.repin(thread.id, anchorAt(best.at, best.tag, snippet(best.text)))
+                  }}
+                />
               )
             })}
             {open &&
               (() => {
-                const place = placeOf(open.thread.anchor.offset!)
-                if (!place) return null
+                const livePlace = placeOf(open.thread.anchor.offset!)
+                if (
+                  livePlace &&
+                  (keptOpenPlace?.id !== open.thread.id ||
+                    keptOpenPlace.place.y !== livePlace.y ||
+                    keptOpenPlace.place.height !== livePlace.height)
+                ) {
+                  setKeptOpenPlace({ id: open.thread.id, place: livePlace })
+                }
+                const place =
+                  livePlace ??
+                  (keptOpenPlace?.id === open.thread.id
+                    ? keptOpenPlace.place
+                    : { y: view.top + LAND, height: 24 })
                 return (
                   <div ref={popRef} className="ads-pop" style={popStyle(place)}>
                     {comments.thread(
@@ -1295,7 +1583,8 @@ export function DocumentSheet({
               })()}
             {draft &&
               (() => {
-                const anchor = anchorAt(draft.at, draft.tag, draft.text)
+                const base = anchorAt(draft.at, draft.tag, draft.text)
+                const anchor = draft.quote ? { ...base, quote: draft.quote } : base
                 const place = placeOf(draft.at) ?? {
                   y: draft.box.y,
                   height: draft.box.height,
@@ -1319,7 +1608,7 @@ export function DocumentSheet({
           {!loaded && <Waiting since={since} id={id} />}
         </div>
       )}
-      {room > 0 && selection && (
+      {room > 0 && selection && mode !== 'comment' && (
         <SelectionBar
           selection={selection}
           width={width}
@@ -1354,10 +1643,10 @@ export function DocumentSheet({
           marks={walked ? walk.marks : undefined}
           comments={sectionComments(
             outline,
-            pins.map((p) => p.thread.anchor.offset!),
+            openPins.map((thread) => thread.anchor.offset!),
           )}
           onPick={goTo}
-          writing={latest ? writing?.section : null}
+          writing={latest ? writerMarks : null}
         />
       )}
       <DocTools
@@ -1393,6 +1682,20 @@ export function DocumentSheet({
           checked: n === size,
           onSelect: () => setDocSize(id, n),
         }))}
+      />
+      <DiagramPicker
+        open={diagramPickerOpen}
+        hostArtifactId={id}
+        project={project}
+        onOpenChange={setDiagramPickerOpen}
+        onPick={(picked) =>
+          ask({
+            op: 'insert-diagram',
+            id: picked.id,
+            ...(picked.page ? { page: picked.page } : {}),
+            alt: picked.title,
+          })
+        }
       />
     </div>
   )
@@ -1462,7 +1765,7 @@ function DocTools({
   onComment: (() => void) | null
 }) {
   const { t } = useTranslation('artifacts')
-  const { tier } = useShell()
+  useBarSave(save ? sheetSave(save, t) : null, () => onCommand('retry'))
   const block = format?.block ?? 'paragraph'
   const marks = format?.marks ?? []
   const label = (key: BlockKey) => t(`doc.blocks.${key}`)
@@ -1545,17 +1848,6 @@ function DocTools({
               }),
             ]
           : []),
-        save && {
-          id: 'saved',
-          group: 'save',
-          node: (
-            <SaveChip
-              save={sheetSave(save, t)}
-              compact={tier !== 'wide' && save.state !== 'failed'}
-              onRetry={() => onCommand('retry')}
-            />
-          ),
-        },
         ...(editing
           ? [
               {
@@ -1589,6 +1881,7 @@ function DocTools({
                 more: [{ label: t('doc.lists'), icon: LeftToRightListBulletIcon, submenu: lists }],
               },
               does('table', 'blocks', label('table'), TableIcon, { pressed: format?.table }),
+              does('diagram', 'blocks', label('diagram'), FlowchartIcon),
               {
                 id: 'insert',
                 group: 'blocks',
@@ -1632,102 +1925,3 @@ function DocTools({
  * The small bar over selected words: while typing, bold, italic, struck, code and a link; then
  * comment on them, or ask the agent about them.
  */
-function SelectionBar({
-  selection,
-  width,
-  scrollTop,
-  viewportHeight,
-  compact,
-  agent,
-  format,
-  onFormat,
-  onComment,
-  onAsk,
-}: {
-  selection: Selection
-  width: number
-  scrollTop: number
-  viewportHeight: number
-  compact: boolean
-  agent: SheetAgent | null
-  /** The marks on the selected words while typing; null while reading. */
-  format: readonly string[] | null
-  onFormat: (ask: DocAsk) => void
-  onComment: (() => void) | null
-  onAsk: (() => void) | null
-}) {
-  const { t } = useTranslation('artifacts')
-  const bar = useRef<HTMLDivElement>(null)
-  const [half, setHalf] = useState(0)
-  const selTop = selection.box.y - scrollTop
-  const selBottom = selTop + selection.box.height
-  const visible = viewportHeight <= 0 || (selBottom > 0 && selTop < viewportHeight)
-  useLayoutEffect(
-    () => setHalf((bar.current?.offsetWidth ?? 0) / 2 + 8),
-    [visible, format, compact, agent],
-  )
-  if (!visible) return null
-  const center = selection.box.x + selection.box.width / 2
-  const above = selTop - 44
-  const top =
-    above >= 8
-      ? above
-      : viewportHeight > 0
-        ? Math.min(Math.max(8, selBottom + 8), Math.max(8, viewportHeight - 96))
-        : Math.max(8, selBottom + 8)
-  const marks = [
-    ['bold', TextBoldIcon],
-    ['italic', TextItalicIcon],
-    ['strike', TextStrikethroughIcon],
-    ['code', CodeIcon],
-    ['link', Link01Icon],
-  ] as const
-  return (
-    <div
-      ref={bar}
-      role="toolbar"
-      aria-label={t('doc.selection')}
-      className="ads-selbar"
-      style={{
-        left: Math.max(half, Math.min(width - half, center)),
-        top,
-      }}
-      onMouseDown={(event) => event.preventDefault()}
-    >
-      {format && (
-        <>
-          {marks.map(([mark, icon]) => (
-            <DockButton
-              key={mark}
-              label={t(`doc.marks.${mark}`)}
-              icon={icon}
-              pressed={format.includes(mark)}
-              onClick={() => onFormat(mark)}
-            />
-          ))}
-          {(onComment || onAsk) && <DockRule />}
-        </>
-      )}
-      {onComment && (
-        <button type="button" className="avs-dock__btn" data-text="" onClick={onComment}>
-          <Icon icon={Comment01Icon} size={16} />
-          {t('doc.comment')}
-        </button>
-      )}
-      {onAsk && agent && (
-        <button
-          type="button"
-          className="avs-dock__btn"
-          data-text=""
-          aria-label={t('sheet.ask', { agent: agent.name })}
-          onClick={onAsk}
-        >
-          <span className="aps-ask__mark" aria-hidden>
-            {agent.mark}
-          </span>
-          {compact ? t('doc.ask') : t('sheet.ask', { agent: agent.name })}
-        </button>
-      )}
-    </div>
-  )
-}

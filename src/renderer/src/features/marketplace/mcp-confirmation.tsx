@@ -1,42 +1,45 @@
+// What an MCP server runs or connects to, as a dialog shows it before it does either, and the frame
+// of the dialogs that ask about one.
+
 import type { ReactNode } from 'react'
+import { ComputerTerminal01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { formatMcpCommand } from '@shared/mcp-command'
 import type { McpSpec } from '@shared/marketplace'
-import { Dialog } from '@renderer/components/ui/dialog'
-import {
-  SettingsDialogContent,
-  SettingsDialogHeader,
-} from '@renderer/features/settings/settings-dialog'
+import { GlyphTile, MarketDialog, MarketDialogHead } from './market-dialog'
 import { homeShort } from './model'
 
-export function McpRunPreview({ spec, project }: { spec: McpSpec; project?: string }) {
+/** Its command or address, with every value that goes along, and none that is a secret. */
+export function McpRunPreview({
+  spec,
+  label,
+  project,
+}: {
+  spec: McpSpec
+  /** What the command or address is shown for; its name by itself when absent. */
+  label?: ReactNode
+  /** The folder it starts in, for a server of one project. */
+  project?: string
+}) {
   const { t } = useTranslation('marketplace')
-  const values = spec.type === 'stdio' ? spec.env : spec.headers
+  const local = spec.type === 'stdio'
+  const values = local ? spec.env : spec.headers
   return (
-    <div className="k-mcp-run">
-      <span>{t(spec.type === 'stdio' ? 'mcp.command' : 'mcp.address')}</span>
-      <code className="k-mkt-mono">
-        {spec.type === 'stdio' ? formatMcpCommand(spec.command, spec.args) : spec.url}
-      </code>
-      {spec.type === 'stdio' && (
-        <span>
-          {t('mcp.runsIn', { folder: project ? homeShort(project) : t('mcp.homeFolder') })}
-        </span>
+    <div>
+      <div className="mkt-box__label">{label ?? t(local ? 'mcp.command' : 'mcp.address')}</div>
+      <pre className="mkt-code" data-selectable="">
+        {local ? formatMcpCommand(spec.command, spec.args) : spec.url}
+        {values.map((item) => (
+          <span key={item.name} className="mkt-code__v">
+            {item.name}
+            {local ? '=' : ': '}
+            {'input' in item ? '••••••' : item.value}
+          </span>
+        ))}
+      </pre>
+      {local && project && (
+        <p className="mkt-in-said">{t('mcp.runsIn', { folder: homeShort(project) })}</p>
       )}
-      {values.length > 0 && (
-        <ul
-          className="k-mcp-values"
-          aria-label={t(spec.type === 'stdio' ? 'mcp.environment' : 'mcp.headers')}
-        >
-          {values.map((item) => (
-            <li key={item.name}>
-              <code className="k-mkt-mono">{item.name}</code>
-              <span>{'input' in item ? t('mcp.masked') : item.value}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-      {spec.type === 'stdio' && <span>{t('mcp.runPermission')}</span>}
     </div>
   )
 }
@@ -45,19 +48,26 @@ export function McpConfirmation({
   open,
   onOpenChange,
   title,
+  line,
+  tile,
   children,
 }: {
   open: boolean
   onOpenChange(open: boolean): void
   title: string
+  line?: ReactNode
+  /** The server's own tile, where the dialog is about one. */
+  tile?: ReactNode
   children: ReactNode
 }) {
   return (
-    <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
-      <SettingsDialogContent className="k-mcp-dialog">
-        <SettingsDialogHeader title={title} />
-        {open && children}
-      </SettingsDialogContent>
-    </Dialog>
+    <MarketDialog surface="install" open={open} onOpenChange={onOpenChange}>
+      <MarketDialogHead
+        tile={tile ?? <GlyphTile icon={ComputerTerminal01Icon} />}
+        title={title}
+        line={line}
+      />
+      {children}
+    </MarketDialog>
   )
 }

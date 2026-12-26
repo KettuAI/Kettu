@@ -1,0 +1,51 @@
+/* Marketplace: cards for replies. A cover is the card itself, drawn smaller. */
+
+.mkt-cover {
+  padding: 16px 16px 0;
+  background: var(--bg-surface);
+  mask-image: linear-gradient(to bottom, var(--night) 82%, transparent 99%);
+}
+.mkt-cover__card {
+  width: calc(100% / var(--cover-scale));
+  transform: scale(var(--cover-scale));
+  transform-origin: 0 0;
+}
+.mkt-cover__wait {
+  height: calc(100% - 16px);
+}
+.mkt-cover__none {
+  display: grid;
+  height: calc(100% - 16px);
+  place-items: center;
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.mkt-sample {
+  margin-top: 22px;
+  padding: 24px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--bg-subtle) 62%, var(--bg-app));
+}
+.mkt-sample__wait {
+  height: calc(180px * var(--ui-scale));
+}
+.mkt-box .mkt-sample {
+  margin-top: 0;
+  overflow-y: auto;
+  max-height: min(56vh, 520px);
+}
+.mkt-kept {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mkt-kept > li {
+  display: flex;
+  align-items: center;
+  height: calc(28px * var(--ui-scale));
+  padding: 0 12px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--text-secondary);
+}

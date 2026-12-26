@@ -257,6 +257,7 @@ describe('the plugin host over its port', () => {
       { type: 'call', requestId: 9005, pluginId: {}, name: 'ping', args: [] },
       { type: 'event', requestId: 9006, pluginId: 'ok', name: 5 },
       { type: 'launch', requestId: 9007 },
+      { type: 'deactivate', requestId: 9008, pluginId: 'ok', forget: 'yes' },
     ]
     for (const message of bad) end.raw(message)
     end.raw({ type: 'call', requestId: 'x', pluginId: 'ok', name: 'ping', args: [] })
@@ -337,6 +338,144 @@ describe('the plugin host over its port', () => {
       crashes: 0,
       reason: null,
     })
+  })
+
+  it('clears crash-disabled state on update, rollback, and reinstall, but not on same-version re-registration', async () => {
+    const scriptsMap = new Map<string, string>([
+      ['/steady.js', `let calls = 0; exports.next = () => ++calls`],
+      ['/wild-bad.js', `exports.run = () => { for (;;) {} }`],
+      ['/wild-v2.js', `exports.run = () => 'v2-ok'`],
+      ['/wild-v1-rollback.js', `exports.run = () => 'v1-rollback-ok'`],
+      ['/wild-v3.js', `exports.run = () => 'v3-reinstall-ok'`],
+    ])
+    const service = createPluginService({
+      engine,
+      readScript: async (scriptPath) => scriptsMap.get(scriptPath)!,
+      log: () => {},
+      limits: { callMs: 100, answerMs: 1000 },
+    })
+    const client = new PluginHostClient({
+      want: () => {},
+      functions: {},
+      log: () => {},
+      timings: { startMs: 1000, idleStopMs: 5000, crashWindowMs: 5000 },
+    })
+    const [agentEnd, hostEnd] = pair()
+    service.connect(hostEnd)
+    const starting = client.start()
+    client.attach(agentEnd)
+    await starting
+
+    const installed = new InstalledScripts(client, (_id, error) => {
+      throw error
+    })
+    const steady = {
+      id: 'steady',
+      scriptPath: '/steady.js',
+      activation: ['command:run'],
+      revision: 'steady-1',
+      permissions: [],
+    }
+    const wildV1 = {
+      id: 'wild',
+      scriptPath: '/wild-bad.js',
+      activation: ['command:run'],
+      revision: 'rev-1',
+      permissions: [],
+    }
+    await installed.sync([steady, wildV1])
+    await client.activate('steady', 'command:run')
+
+    const tripBreaker = async () => {
+      for (let crash = 0; crash < 3; crash++) {
+        await client.activate('wild', 'command:run')
+        expect(await code(client.call('wild', 'run', []))).toBe('crashed')
+      }
+      expect(client.status().find((plugin) => plugin.id === 'wild')?.state).toBe('disabled')
+    }
+
+    await tripBreaker()
+
+    // Re-syncing the same revision or directly re-registering the same version keeps it disabled.
+    await installed.sync([steady, wildV1])
+    expect(await code(client.activate('wild', 'command:run'))).toBe('disabled')
+    client.register({ id: 'wild', scriptPath: '/wild-bad.js', activation: ['command:run'] })
+    expect(await code(client.activate('wild', 'command:run'))).toBe('disabled')
+
+    // Updating to a new revision clears the circuit breaker without manual enable().
+    const wildV2 = {
+      id: 'wild',
+      scriptPath: '/wild-v2.js',
+      activation: ['command:run'],
+      revision: 'rev-2',
+      permissions: [],
+    }
+    await installed.sync([steady, wildV2])
+    await client.activate('wild', 'command:run')
+    expect(await client.call('wild', 'run', [])).toBe('v2-ok')
+    expect(client.status().find((plugin) => plugin.id === 'wild')).toMatchObject({
+      state: 'active',
+      crashes: 0,
+      reason: null,
+    })
+
+    // Trip again on a bad v2.1, then roll back to rev-1: rollback clears the circuit breaker.
+    await installed.sync([
+      steady,
+      {
+        id: 'wild',
+        scriptPath: '/wild-bad.js',
+        activation: ['command:run'],
+        revision: 'rev-2.1',
+        permissions: [],
+      },
+    ])
+    await tripBreaker()
+    await installed.sync([
+      steady,
+      {
+        id: 'wild',
+        scriptPath: '/wild-v1-rollback.js',
+        activation: ['command:run'],
+        revision: 'rev-1',
+        permissions: [],
+      },
+    ])
+    await client.activate('wild', 'command:run')
+    expect(await client.call('wild', 'run', [])).toBe('v1-rollback-ok')
+
+    // Trip again, then uninstall: plugin-host must drop the entry so status updates stay clean,
+    // and reinstalling later activates without manual enable().
+    await installed.sync([
+      steady,
+      {
+        id: 'wild',
+        scriptPath: '/wild-bad.js',
+        activation: ['command:run'],
+        revision: 'rev-2.2',
+        permissions: [],
+      },
+    ])
+    await tripBreaker()
+    await installed.sync([steady])
+    expect(client.status().find((plugin) => plugin.id === 'wild')).toBeUndefined()
+    expect(await client.call('steady', 'next', [])).toBe(1)
+
+    await installed.sync([
+      steady,
+      {
+        id: 'wild',
+        scriptPath: '/wild-v3.js',
+        activation: ['command:run'],
+        revision: 'rev-3',
+        permissions: [],
+      },
+    ])
+    await client.activate('wild', 'command:run')
+    expect(await client.call('wild', 'run', [])).toBe('v3-reinstall-ok')
+
+    service.stop()
+    client.stop()
   })
 
   it('fails what waits when it stops', async () => {
@@ -1523,6 +1662,77 @@ describe('plugin runtime log ring buffer and secret redaction', () => {
     } finally {
       client.stop()
       await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('clears host load-failure backoff on plugin update (unregister/register) and enable()', async () => {
+    let source = `throw new Error('broken v1')`
+    let reads = 0
+    const clock = { now: 1_000_000 }
+    const service = createPluginService({
+      engine,
+      readScript: async (scriptPath) => {
+        if (scriptPath === '/steady.js') return `exports.ok = () => 'steady'`
+        reads++
+        return source
+      },
+      log: () => {},
+      now: () => clock.now,
+      limits: { callMs: 100, answerMs: 1000 },
+    })
+    const client = new PluginHostClient({
+      want: () => {},
+      functions: {},
+      log: () => {},
+      timings: { startMs: 1000, idleStopMs: 5000, crashWindowMs: 5000 },
+    })
+    const [agentEnd, hostEnd] = pair()
+    service.connect(hostEnd)
+    const starting = client.start()
+    client.attach(agentEnd)
+    await starting
+
+    try {
+      const installed = new InstalledScripts(client, (_id, error) => {
+        throw error
+      })
+      const steady = {
+        id: 'steady',
+        scriptPath: '/steady.js',
+        activation: ['command:run'],
+        revision: 'steady-1',
+        permissions: [],
+      }
+      const targetV1 = {
+        id: 'target',
+        scriptPath: '/target.js',
+        activation: ['command:run'],
+        revision: 'v1',
+        permissions: [],
+      }
+      await installed.sync([steady, targetV1])
+      await client.activate('steady', 'command:run')
+
+      await expect(client.activate('target', 'command:run')).rejects.toThrow('broken v1')
+      expect(reads).toBe(1)
+      // Still inside 5s backoff: rejected without re-reading script.
+      await expect(client.activate('target', 'command:run')).rejects.toThrow('broken v1')
+      expect(reads).toBe(1)
+
+      // enable() clears load-failure backoff immediately.
+      await client.enable('target')
+      await expect(client.activate('target', 'command:run')).rejects.toThrow('broken v1')
+      expect(reads).toBe(2)
+
+      // Updating the plugin (same scriptPath, new revision) unregisters and clears backoff immediately.
+      source = `exports.ok = () => 'fixed v2'`
+      await installed.sync([steady, { ...targetV1, revision: 'v2' }])
+      await client.activate('target', 'command:run')
+      expect(reads).toBe(3)
+      expect(await client.call('target', 'ok', [])).toBe('fixed v2')
+    } finally {
+      client.stop()
+      service.stop()
     }
   })
 })

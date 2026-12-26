@@ -527,11 +527,30 @@ export function parseHtmlPictureSources(source: string): string[] {
   return paths
 }
 
+export interface CollectReaderImagesOptions {
+  /** Optional parser for non-HTML `rawBlock` Markdown sources so embedded Markdown images are also collected. */
+  parseRawNodes?: (source: string) => readonly JSONContent[]
+}
+
+function collectMarkdownNodeImages(nodes: readonly JSONContent[], out: string[]): void {
+  for (const node of nodes) {
+    if (node.type === 'image' && typeof node.attrs?.src === 'string') {
+      out.push(node.attrs.src)
+    }
+    if (node.content) collectMarkdownNodeImages(node.content, out)
+  }
+}
+
 /**
- * 收集 `content` 引用的全部本地图片路径，包括标准 Markdown `image` 节点、
- * `rawBlock` 中的本地 HTML `<img>` 以及 `<picture><source srcset>` 候选路径。
+ * Collects every image source referenced by `content`, including standard Markdown `image` nodes,
+ * local HTML `<img>` tags, `<picture><source srcset>` candidates, and Markdown images inside
+ * non-HTML `rawBlock` fallbacks.
  */
-export function collectReaderImages(content: JSONContent, out: string[] = []): string[] {
+export function collectReaderImages(
+  content: JSONContent,
+  out: string[] = [],
+  options?: CollectReaderImagesOptions,
+): string[] {
   if (content.type === 'image' && typeof content.attrs?.src === 'string') {
     out.push(content.attrs.src)
   } else if (content.type === 'rawBlock' && typeof content.attrs?.source === 'string') {
@@ -544,11 +563,20 @@ export function collectReaderImages(content: JSONContent, out: string[] = []): s
       for (const img of parseHtmlImages(text)) {
         if (isLocalImage(img.src)) out.push(img.src)
       }
+      if (kind !== 'HTMLBlock' && options?.parseRawNodes) {
+        try {
+          collectMarkdownNodeImages(options.parseRawNodes(content.attrs.source), out)
+        } catch {
+          // Ignore malformed blocks that cannot be parsed into ProseMirror nodes.
+        }
+      }
     }
   }
-  for (const child of content.content ?? []) collectReaderImages(child, out)
+  for (const child of content.content ?? []) collectReaderImages(child, out, options)
   return out
 }
+
+const INLINE_IMAGE_PARENTS = new Set(['paragraph', 'heading', 'footnoteDefinition'])
 
 /** What stands in for a picture written into the file that is not drawn. */
 export interface InlineImageFallback {
@@ -572,6 +600,7 @@ export function withGrantedReaderImages(
   content: JSONContent,
   granted: ReadonlyMap<string, MediaGrant>,
   fallback: InlineImageFallback = {},
+  inInlineParent = false,
 ): JSONContent {
   if (content.type === 'image') {
     const src = typeof content.attrs?.src === 'string' ? content.attrs.src : ''
@@ -583,14 +612,99 @@ export function withGrantedReaderImages(
         : inline && fallback.failed?.has(inline.url)
           ? alt
           : ''
-    if (text) return { type: 'paragraph', content: [{ type: 'text', text }] }
-    const own = inline && inline !== 'too-large' ? inline.url : null
+    if (text) {
+      return inInlineParent
+        ? { type: 'text', text }
+        : { type: 'paragraph', content: [{ type: 'text', text }] }
+    }
+    const own =
+      inline && inline !== 'too-large' && !fallback.failed?.has(inline.url) ? inline.url : null
     return { ...content, attrs: { ...content.attrs, src: granted.get(src)?.url ?? own } }
   }
   if (!content.content) return content
+  const childInline = INLINE_IMAGE_PARENTS.has(content.type ?? '')
   return {
     ...content,
-    content: content.content.map((child) => withGrantedReaderImages(child, granted, fallback)),
+    content: content.content.map((child) =>
+      withGrantedReaderImages(child, granted, fallback, childInline),
+    ),
+  }
+}
+
+/** Raw Markdown image descriptor captured before serializing a `rawBlock` to DOM. */
+export interface RawMarkdownImage {
+  src: string
+  alt: string
+  title: string
+}
+
+/**
+ * Strips raw `src` values from `image` nodes inside `nodes` before `DOMSerializer` runs so the
+ * browser never fetches relative paths against `kettu-app://` or ungranted remote URLs, returning
+ * the ordered raw image descriptors to hydrate onto the serialized `<img>` elements.
+ */
+export function prepareRawMarkdownNodes(nodes: readonly JSONContent[]): {
+  nodes: JSONContent[]
+  images: RawMarkdownImage[]
+} {
+  const images: RawMarkdownImage[] = []
+  const walk = (node: JSONContent): JSONContent => {
+    if (node.type === 'image') {
+      images.push({
+        src: typeof node.attrs?.src === 'string' ? node.attrs.src : '',
+        alt: typeof node.attrs?.alt === 'string' ? node.attrs.alt : '',
+        title: typeof node.attrs?.title === 'string' ? node.attrs.title : '',
+      })
+      return { ...node, attrs: { ...node.attrs, src: null } }
+    }
+    if (!node.content) return node
+    return { ...node, content: node.content.map(walk) }
+  }
+  return { nodes: nodes.map(walk), images }
+}
+
+/**
+ * Hydrates `<img>` elements produced by `DOMSerializer` for a `rawBlock` using the descriptors
+ * collected by `prepareRawMarkdownNodes`: local images switch to `data-local-src` and granted
+ * `kettu-media://` URLs, inline `data:` images follow `inlineImage()`, and other URLs stay unrequested.
+ */
+export function hydrateRawMarkdownImages(
+  root: HTMLElement,
+  images: readonly RawMarkdownImage[],
+  granted: ReadonlyMap<string, MediaGrant>,
+  tooLarge?: string,
+  doc: Document = document,
+): void {
+  if (images.length === 0) return
+  const elements = Array.from(root.querySelectorAll<HTMLImageElement>('img'))
+  const count = Math.min(elements.length, images.length)
+  for (let i = 0; i < count; i++) {
+    const img = elements[i]!
+    const info = images[i]!
+    const inline = createInlineHtmlImage(
+      { src: info.src, alt: info.alt, title: info.title, width: null, height: null },
+      tooLarge,
+      true,
+      doc,
+    )
+    if (inline) {
+      img.replaceWith(inline)
+      continue
+    }
+    if (isLocalImage(info.src)) {
+      img.dataset.localSrc = info.src
+      img.dataset.rawMarkdownImage = ''
+      img.decoding = 'async'
+      img.loading = 'lazy'
+      img.addEventListener('error', () => {
+        const failed = img.getAttribute('src')
+        if (failed) img.dataset.failedSrc = failed
+        img.removeAttribute('src')
+      })
+      applyGrantedHtmlImage(img, granted.get(info.src))
+      continue
+    }
+    img.removeAttribute('src')
   }
 }
 

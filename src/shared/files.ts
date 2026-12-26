@@ -61,6 +61,7 @@ export type LinkFolderAdd =
   | { state: 'ok' }
   /** `within`, a folder of the project, already is or holds it. */
   | { state: 'added'; within: string }
+  /** From a host that keeps a folder to one project. */
   | { state: 'other-project'; name: string }
   /** A disk root, a home folder or another folder a link must not bring in. */
   | { state: 'restricted' }
@@ -804,6 +805,11 @@ export function isOutsideProjectError(error: unknown): boolean {
 /** Whether a folder was not added because its link no longer leads where the user was shown. */
 export function isLinkChangedError(error: unknown): boolean {
   return errorReason(error) === 'link_changed'
+}
+
+/** Whether a file operation failed because a filename or path exceeded the filesystem limit. */
+export function isNameTooLongError(error: unknown): boolean {
+  return errorReason(error) === 'name_too_long'
 }
 
 /** 主机全盘浏览快速入口目录（主目录、桌面、下载、文档、磁盘根）。 */
@@ -1552,6 +1558,29 @@ export function pruneClipboardPathsForRemoval(
 
 export type TreeEditTarget =
   { kind: 'path'; path: string } | { kind: 'unchanged' } | { kind: 'empty' } | { kind: 'invalid' }
+
+export type TreeEditSession =
+  { kind: 'new'; folder: string; type: 'file' | 'folder' } | { kind: 'rename'; path: string }
+
+/**
+ * Whether an async file-tree edit completion still owns the active inline editor: returns true
+ * only when the tree is still mounted on the same project and the latest edit is the exact same
+ * edit object that started the request, so slow remote responses never close or steal focus from
+ * a newer inline edit or another project.
+ */
+export function isCurrentTreeEditSession(params: {
+  mounted: boolean
+  startedProjectPath: string
+  currentProjectPath: string
+  startedEdit: TreeEditSession
+  currentEdit: TreeEditSession | null
+}): boolean {
+  return (
+    params.mounted &&
+    params.currentProjectPath === params.startedProjectPath &&
+    params.currentEdit === params.startedEdit
+  )
+}
 
 /**
  * Resolves a user-typed name in the project file tree for creating a new entry or renaming an

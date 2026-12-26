@@ -31,7 +31,13 @@ import {
 import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { useDefaultLayout } from 'react-resizable-panels'
-import { DEFAULT_SEND_BACK_LIMIT, type StepMode, type WireWorkflowEntry } from '@shared/workflow'
+import {
+  DEFAULT_SEND_BACK_LIMIT,
+  MAX_TASK_STEPS,
+  MAX_WORKFLOW_PARALLEL,
+  type StepMode,
+  type WireWorkflowEntry,
+} from '@shared/workflow'
 import {
   addParallelSplit,
   addWorkflowStep,
@@ -47,6 +53,7 @@ import {
   type WorkflowAstStep,
   type WorkflowAstView,
 } from '@shared/workflow-ast'
+import { workflowYamlMinKettuVersion } from '@shared/workflow-parallel'
 import {
   beginWorkflowEditorSave,
   createWorkflowEditorDraftState,
@@ -55,9 +62,11 @@ import {
   hydrateWorkflowEditorDraft,
   isWorkflowEditorDraftDirty,
   isWorkflowEditorReady,
+  mergeWorkflowProblems,
   needsWorkflowEditorSave,
   resolveWorkflowAiPlanProjectPath,
   resolveWorkflowAiRewrite,
+  resolveWorkflowAiRewriteApplication,
   resolveWorkflowEditorLoadState,
   resolveWorkflowEditorRead,
   resolveWorkflowEditorReadError,
@@ -71,6 +80,16 @@ import {
 } from '@shared/workflow-editor'
 import { canShow } from '@renderer/app/history'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
@@ -102,7 +121,9 @@ import { RowEndContext } from '@renderer/features/shell/corner'
 import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell/title-name'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
+import { useProjectHostVersion } from '@renderer/features/sidebar/project-menu-model'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
 import { isMod, isWeb } from '@renderer/lib/platform'
 import { placeCaret, pressPoint, type CaretPoint } from '@renderer/lib/rename-caret'
@@ -176,6 +197,8 @@ export default function WorkflowEditorPage({
   const localHostLabel = useLocalHostLabel(t('pin.thisComputer'))
   const projects = useProjectsStore((s) => s.projects)
   const { defaultAgent } = useHostDefaultAgent(hostId)
+  const hostVersion = useProjectHostVersion(hostId)
+  const [shareConfirmVersion, setShareConfirmVersion] = useState<string | null>(null)
 
   const [viewMode, setViewMode] = useState<EditorViewMode>('visual')
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('step')
@@ -379,7 +402,7 @@ export default function WorkflowEditorPage({
     () =>
       inspection.syntaxError !== null
         ? [{ at: 'yaml', message: inspection.syntaxError }]
-        : [...localProblems, ...serverProblems],
+        : mergeWorkflowProblems(localProblems, serverProblems),
     [inspection.syntaxError, localProblems, serverProblems],
   )
   const totalErrors = allIssues.length
@@ -479,11 +502,15 @@ export default function WorkflowEditorPage({
   }, [activeView?.name, titleDraft, updateMeta])
 
   const editingTitleRef = useRef(editingTitle)
+  const titleDraftRef = useRef(titleDraft)
+  const activeViewNameRef = useRef(activeView?.name ?? '')
   const commitTitleEditRef = useRef(commitTitleEdit)
   useLayoutEffect(() => {
     editingTitleRef.current = editingTitle
+    titleDraftRef.current = titleDraft
+    activeViewNameRef.current = activeView?.name ?? ''
     commitTitleEditRef.current = commitTitleEdit
-  }, [editingTitle, commitTitleEdit])
+  }, [editingTitle, titleDraft, activeView?.name, commitTitleEdit])
 
   // Saving by shortcut or from a guard leaves the focus where it is, so fields that commit on
   // blur hand over their text here. Flushed, so a second call finds nothing left to commit.
@@ -526,8 +553,19 @@ export default function WorkflowEditorPage({
       }
 
       const liveInspection = inspectWorkflowYamlCached(draftRef.current.yaml)
-      if (liveInspection.syntaxError) {
-        toast(liveInspection.syntaxError, undefined, { tone: 'warning' })
+      const liveValidationError = resolveWorkflowValidationError(
+        liveInspection,
+        draftRef.current.serverProblems,
+      )
+      if (liveValidationError) {
+        toast(liveValidationError, undefined, { tone: 'warning' })
+        return null
+      }
+      const prepared = prepareWorkflowForHostSave(draftRef.current.yaml, hostId)
+      if (prepared.invalidParallel) {
+        toast(t('editor.parallelLimitRangeError', { max: MAX_WORKFLOW_PARALLEL }), undefined, {
+          tone: 'warning',
+        })
         return null
       }
 
@@ -550,7 +588,7 @@ export default function WorkflowEditorPage({
         try {
           const res = await hostAt(hostId, 'workflows.save', {
             ...(snapshot.targetId ? { workflowId: snapshot.targetId } : {}),
-            text: snapshot.yaml,
+            text: prepared.text,
             approve: true,
           })
           // Saved also when the user has left meanwhile; what they wrote after that stays.
@@ -571,14 +609,21 @@ export default function WorkflowEditorPage({
             entry: res.entry,
             problems: res.problems,
             navigateOnIdChange: saveControl.navigateOnIdChange,
+            ...(prepared.strippedParallel ? { savedText: prepared.text } : {}),
           })
           commitDraft(settled.state)
+          if (prepared.strippedParallel && settled.state.yaml === prepared.text) {
+            syncParsedSelection(prepared.text)
+          }
           if (!settled.applied) return null
           if (!settled.saved) {
             toast(res.problems[0]!.message, undefined, { tone: 'warning' })
             return null
           }
-          toast(t('editor.savedToast', { name: res.entry.name }), undefined, { tone: 'success' })
+          toast(t('editor.savedToast', { name: res.entry.name }), undefined, {
+            tone: 'success',
+            ...(prepared.notice ? { description: prepared.notice } : {}),
+          })
           if (settled.shouldNavigateToEntry) {
             runWithoutUnsavedGuard(() => openWorkflowEditor(res.entry.id, hostId))
           }
@@ -604,7 +649,16 @@ export default function WorkflowEditorPage({
       }
       return promise
     },
-    [commitDraft, commitPendingEdits, discardDraft, draftKey, hostId, t, workflowId],
+    [
+      commitDraft,
+      commitPendingEdits,
+      discardDraft,
+      draftKey,
+      hostId,
+      syncParsedSelection,
+      t,
+      workflowId,
+    ],
   )
 
   // 全局保存、撤销/重做快捷键与窄屏属性面板 Escape 关闭（不抢占输入框与 CodeMirror 原生撤销栈）。
@@ -810,6 +864,7 @@ export default function WorkflowEditorPage({
     if (!isWorkflowEditorReady(loadState) || !isWorkflowEditorReady(loadStateRef.current)) return
     const text = instruction.trim()
     if (!text || aiPlanning) return
+    commitPendingEdits()
     const projectPath = resolveWorkflowAiPlanProjectPath(projects, hostId)
     const agentsState = agentsOn(useAgentsStore.getState(), hostId)
     const available = usableAgents(agentsState.order, agentsState.byId).filter((a) => !a.disabled)
@@ -818,6 +873,10 @@ export default function WorkflowEditorPage({
     if (!pickedAgent) {
       toast(t('editor.noAgentForAi'), undefined, { tone: 'warning' })
       return
+    }
+    const snapshot = {
+      epoch: draftRef.current.epoch,
+      canonicalYaml: draftRef.current.canonicalYaml,
     }
     const planId = `wfedit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
     const requestRef = { planId, hostId, loadKey }
@@ -840,9 +899,42 @@ export default function WorkflowEditorPage({
         })
         return
       }
-      applyYaml(outcome.yaml)
+      const hasPendingLocalEdits =
+        (editingTitleRef.current && titleDraftRef.current.trim() !== activeViewNameRef.current) ||
+        Boolean(inspectorRef.current?.hasPendingDrafts())
+      const decision = resolveWorkflowAiRewriteApplication(
+        draftRef.current,
+        loadStateRef.current,
+        snapshot,
+        outcome,
+        hasPendingLocalEdits,
+      )
+      if (decision.kind === 'stale') return
+      if (decision.kind === 'conflict') {
+        toast(
+          t('editor.aiSkippedEditedToast'),
+          {
+            label: t('editor.aiApplyAnyway'),
+            onClick: () => {
+              if (!mountedRef.current || !isWorkflowEditorReady(loadStateRef.current)) return
+              if (draftRef.current.epoch !== snapshot.epoch) return
+              commitPendingEdits()
+              applyYaml(decision.yaml)
+              setAiPrompt('')
+              toast(decision.summary || t('editor.aiUpdatedToast'), undefined, { tone: 'success' })
+            },
+          },
+          {
+            tone: 'warning',
+            duration: 8000,
+            ...(decision.summary ? { description: decision.summary } : {}),
+          },
+        )
+        return
+      }
+      applyYaml(decision.yaml)
       setAiPrompt('')
-      toast(outcome.summary || t('editor.aiUpdatedToast'), undefined, { tone: 'success' })
+      toast(decision.summary || t('editor.aiUpdatedToast'), undefined, { tone: 'success' })
     } catch (error) {
       if (aiPlanRef.current !== requestRef) return
       toast(errorMessage(error), undefined, { tone: 'warning' })
@@ -854,14 +946,24 @@ export default function WorkflowEditorPage({
     }
   }
 
-  const copyYaml = useCallback(() => {
-    if (!isWorkflowEditorReady(loadStateRef.current)) return
+  const performCopyYaml = useCallback(() => {
     void copyOrTell(draftRef.current.yaml, () => {
       toast(t('editor.copiedYaml'), undefined, { tone: 'success' })
     })
   }, [t])
 
+  const copyYaml = useCallback(() => {
+    if (!isWorkflowEditorReady(loadStateRef.current)) return
+    const minKettu = workflowYamlMinKettuVersion(draftRef.current.yaml)
+    if (minKettu !== null) {
+      setShareConfirmVersion(minKettu)
+      return
+    }
+    performCopyYaml()
+  }, [performCopyYaml])
+
   const sendBackLimit = activeView?.sendBackLimit ?? DEFAULT_SEND_BACK_LIMIT
+  const parallelLimit = activeView?.parallel ?? MAX_TASK_STEPS
   const localesCount = activeView?.localesCount ?? 0
   const hasComments = activeView?.hasComments ?? false
   const workflowTitle = editorReady
@@ -1029,13 +1131,15 @@ export default function WorkflowEditorPage({
             size="sm"
             variant={needsSave ? 'default' : 'outline'}
             className={TIGHT_BUTTON}
-            disabled={saving || !editorReady || !!inspection.syntaxError}
+            disabled={saving || !editorReady || totalErrors > 0}
             title={
               saving
                 ? t('editor.saving')
-                : needsSave
-                  ? t('editor.saveApprove')
-                  : t('editor.savedApproved')
+                : validationError
+                  ? t('editor.saveBlocked', { reason: validationError })
+                  : needsSave
+                    ? t('editor.saveApprove')
+                    : t('editor.savedApproved')
             }
             onClick={() => void saveAndApprove(false)}
           >
@@ -1077,7 +1181,7 @@ export default function WorkflowEditorPage({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem
-                disabled={saving || !editorReady || !!inspection.syntaxError}
+                disabled={saving || !editorReady || totalErrors > 0}
                 onClick={() => void saveAndApprove(true)}
               >
                 <Glyph icon={Copy01Icon} size={14} />
@@ -1247,6 +1351,8 @@ export default function WorkflowEditorPage({
       workflowDescription={activeView?.description ?? ''}
       workflowWhen={activeView?.when ?? ''}
       globalSendBackLimit={sendBackLimit}
+      parallelLimit={parallelLimit}
+      hostVersion={hostVersion}
       maxRounds={activeView?.maxRounds ?? null}
       maxDurationMinutes={activeView?.maxDurationMinutes ?? null}
       localesCount={localesCount}
@@ -1258,6 +1364,7 @@ export default function WorkflowEditorPage({
       otherHosts={otherHosts}
       localHostLabel={localHostLabel}
       disabled={!editorReady || !!inspection.syntaxError}
+      saveDisabled={totalErrors > 0}
       onPatchStep={updateSelectedStep}
       onPatchMeta={updateMeta}
       onUpgradeToV2={handleUpgradeToV2}
@@ -1270,46 +1377,90 @@ export default function WorkflowEditorPage({
     />
   )
 
+  const shareConfirmDialog = (
+    <AlertDialog
+      open={shareConfirmVersion !== null}
+      onOpenChange={(open) => {
+        if (!open) setShareConfirmVersion(null)
+      }}
+    >
+      <AlertDialogContent size="sm">
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {t('editor.shareParallelTitle', { version: shareConfirmVersion ?? '' })}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {t('editor.shareParallelBody', { version: shareConfirmVersion ?? '' })}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+          <AlertDialogAction
+            onClick={() => {
+              setShareConfirmVersion(null)
+              performCopyYaml()
+            }}
+          >
+            {t('editor.shareParallelConfirm')}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+
   if (narrow) {
     return (
-      <div data-kettu-region="workflow-editor" className="relative flex h-full min-h-0 flex-1">
-        {leftSheet}
-        {editorReady && narrowInspectorOpen && (
-          <div className="absolute inset-0 z-20 flex bg-(--bg-desk)">{rightSheet}</div>
-        )}
-      </div>
+      <>
+        <div data-kettu-region="workflow-editor" className="relative flex h-full min-h-0 flex-1">
+          {leftSheet}
+          {editorReady && narrowInspectorOpen && (
+            <div className="absolute inset-0 z-20 flex bg-(--bg-desk)">{rightSheet}</div>
+          )}
+        </div>
+        {shareConfirmDialog}
+      </>
     )
   }
 
-  if (!editorReady || !inspectorOpen) return leftSheet
+  if (!editorReady || !inspectorOpen) {
+    return (
+      <>
+        {leftSheet}
+        {shareConfirmDialog}
+      </>
+    )
+  }
 
   return (
-    <ResizablePanelGroup
-      data-kettu-region="workflow-editor"
-      orientation="horizontal"
-      defaultLayout={defaultLayout}
-      onLayoutChanged={onLayoutChanged}
-      className="h-full min-h-0 flex-1"
-    >
-      <ResizablePanel
-        id="workflow-editor-main"
-        minSize={440}
-        style={SHEET_PANEL}
-        className="flex min-w-0 flex-col"
+    <>
+      <ResizablePanelGroup
+        data-kettu-region="workflow-editor"
+        orientation="horizontal"
+        defaultLayout={defaultLayout}
+        onLayoutChanged={onLayoutChanged}
+        className="h-full min-h-0 flex-1"
       >
-        <RowEndContext value={false}>{leftSheet}</RowEndContext>
-      </ResizablePanel>
-      <ResizableHandle className="app-region-no-drag w-2 bg-transparent after:hidden" />
-      <ResizablePanel
-        id="workflow-editor-props"
-        defaultSize="372px"
-        minSize={312}
-        maxSize="46%"
-        style={SHEET_PANEL}
-        className="flex min-w-0 flex-col"
-      >
-        {rightSheet}
-      </ResizablePanel>
-    </ResizablePanelGroup>
+        <ResizablePanel
+          id="workflow-editor-main"
+          minSize={440}
+          style={SHEET_PANEL}
+          className="flex min-w-0 flex-col"
+        >
+          <RowEndContext value={false}>{leftSheet}</RowEndContext>
+        </ResizablePanel>
+        <ResizableHandle className="app-region-no-drag w-2 bg-transparent after:hidden" />
+        <ResizablePanel
+          id="workflow-editor-props"
+          defaultSize="372px"
+          minSize={312}
+          maxSize="46%"
+          style={SHEET_PANEL}
+          className="flex min-w-0 flex-col"
+        >
+          {rightSheet}
+        </ResizablePanel>
+      </ResizablePanelGroup>
+      {shareConfirmDialog}
+    </>
   )
 }

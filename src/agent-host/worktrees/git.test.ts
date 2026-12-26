@@ -1595,4 +1595,167 @@ describe('createWorktreeGit', () => {
       expect((await make('x', { branch: long })).branch).toBe(`${'b'.repeat(98)}-2`)
     })
   })
+
+  describe('legacy git worktree list without -z', () => {
+    it('falls back to line-based --porcelain when git rejects -z, caches per executable, and recovers after upgrade', async () => {
+      const repo = path.join(dir, 'legacy-list-repo')
+      const wtRoot = path.join(dir, 'legacy-list-root')
+      await mkdir(repo)
+      git(repo, 'init', '-q', '-b', 'main')
+      await commit(repo, 'a.txt', 'a\n')
+
+      let supportsZ = false
+      const listCalls: string[][] = []
+      let fakeNow = 1_000_000
+      const legacyExec: typeof exec = async (file, args, options) => {
+        if (file === 'git' && args[0] === 'worktree' && args[1] === 'list') {
+          listCalls.push([...args])
+          if (!supportsZ && args.includes('-z')) {
+            return {
+              code: 129,
+              stdout: '',
+              stderr: "error: unknown switch `z'\nusage: git worktree list [<options>]\n",
+              failure: null,
+              message: 'Command failed: git worktree list --porcelain -z',
+            }
+          }
+        }
+        return exec(file, args, options)
+      }
+
+      const legacyWorktrees = createWorktreeGit({
+        exec: legacyExec,
+        platform: PLATFORM,
+        homeDir: path.join(dir, 'home'),
+        now: () => fakeNow,
+      })
+
+      const record = await legacyWorktrees.create({
+        projectPath: repo,
+        root: wtRoot,
+        base: 'main',
+        template: 'kettu/{slug}',
+        text: 'legacy git test',
+      })
+      const inspected = await legacyWorktrees.inspect(repo, record)
+      expect(inspected).toMatchObject({ exists: true, branchExists: true, uncommitted: 0 })
+
+      const resolved = await legacyWorktrees.resolveLinkedWorktree(record.path)
+      expect(resolved).toMatchObject({
+        kind: 'linked_worktree',
+        worktreePath: record.path,
+        branch: record.branch,
+      })
+
+      // -z was probed once, then cached so subsequent list calls went straight to --porcelain.
+      const zCallsBefore = listCalls.filter((args) => args.includes('-z'))
+      const plainCallsBefore = listCalls.filter((args) => !args.includes('-z'))
+      expect(zCallsBefore).toHaveLength(1)
+      expect(plainCallsBefore.length).toBeGreaterThanOrEqual(2)
+
+      // Upgrading git in-place (or once cache TTL passes) switches back to -z.
+      supportsZ = true
+      fakeNow += 10 * 60_000
+      const afterUpgrade = await legacyWorktrees.inspect(repo, record)
+      expect(afterUpgrade).toMatchObject({ exists: true, branchExists: true })
+      expect(listCalls.filter((args) => args.includes('-z')).length).toBeGreaterThanOrEqual(2)
+
+      await legacyWorktrees.remove(repo, record, {
+        branch: 'delete',
+        expected: afterUpgrade,
+      })
+    })
+
+    it('detects an in-place upgraded git binary on PATH immediately and rejects newline worktree paths without -z', async () => {
+      if (PLATFORM === 'win32') return
+      const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+      const binDir = path.join(dir, 'fake-git-bin')
+      const logFile = path.join(dir, 'fake-git-calls.log')
+      const repo = path.join(dir, 'legacy-bin-repo')
+      const wtRoot = path.join(dir, 'legacy-bin-root')
+      await mkdir(binDir)
+      await mkdir(repo)
+      git(repo, 'init', '-q', '-b', 'main')
+      await commit(repo, 'a.txt', 'a\n')
+
+      const fakeGit = path.join(binDir, 'git')
+      const oldScript = [
+        '#!/bin/sh',
+        `if [ "$1" = "worktree" ] && [ "$2" = "list" ]; then`,
+        `  echo "$*" >> ${JSON.stringify(logFile)}`,
+        '  for arg in "$@"; do',
+        '    if [ "$arg" = "-z" ]; then',
+        '      printf "error: unknown switch \\140z\x27\\nusage: git worktree list [<options>]\\n" >&2',
+        '      exit 129',
+        '    fi',
+        '  done',
+        'fi',
+        `exec ${JSON.stringify(realGit)} "$@"`,
+        '',
+      ].join('\n')
+      await writeFile(fakeGit, oldScript, { mode: 0o755 })
+
+      const envWithFakeGit = () => ({
+        ...process.env,
+        ...ENV,
+        PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      })
+      const runner = createExec(envWithFakeGit)
+      try {
+        const worktreesWithFake = createWorktreeGit({
+          exec: runner.exec,
+          platform: PLATFORM,
+          homeDir: path.join(dir, 'home'),
+        })
+
+        const record = await worktreesWithFake.create({
+          projectPath: repo,
+          root: wtRoot,
+          base: 'main',
+          template: 'kettu/{slug}',
+          text: 'bin upgrade test',
+        })
+        const firstInspect = await worktreesWithFake.inspect(repo, record)
+        expect(firstInspect).toMatchObject({ exists: true, branchExists: true })
+
+        const callsBeforeUpgrade = (await readFile(logFile, 'utf8')).trim().split('\n')
+        expect(callsBeforeUpgrade.filter((line) => line.includes('-z'))).toHaveLength(1)
+        expect(
+          callsBeforeUpgrade.filter((line) => !line.includes('-z')).length,
+        ).toBeGreaterThanOrEqual(2)
+
+        // Adding a worktree whose path contains a newline must fail safely without -z rather than
+        // returning a truncated path.
+        const newlineWt = path.join(dir, 'wt\nwith-newline')
+        git(repo, 'worktree', 'add', '-q', '-b', 'feat/newline-path', newlineWt)
+        try {
+          await expect(worktreesWithFake.inspect(repo, record)).rejects.toMatchObject({
+            code: 'git_error',
+          })
+
+          // Upgrade the git binary in place (supporting -z): next call immediately returns to -z
+          // and safely parses the newline worktree path too.
+          const newScript = [
+            '#!/bin/sh',
+            `if [ "$1" = "worktree" ] && [ "$2" = "list" ]; then`,
+            `  echo "$*" >> ${JSON.stringify(logFile)}`,
+            'fi',
+            `exec ${JSON.stringify(realGit)} "$@"`,
+            '',
+          ].join('\n')
+          await writeFile(fakeGit, newScript, { mode: 0o755 })
+
+          const afterUpgrade = await worktreesWithFake.inspect(repo, record)
+          expect(afterUpgrade).toMatchObject({ exists: true, branchExists: true })
+          const callsAfterUpgrade = (await readFile(logFile, 'utf8')).trim().split('\n')
+          expect(callsAfterUpgrade[callsAfterUpgrade.length - 1]).toContain('-z')
+        } finally {
+          git(repo, 'worktree', 'remove', '--force', newlineWt)
+          git(repo, 'branch', '-D', 'feat/newline-path')
+        }
+      } finally {
+        await runner.killAll()
+      }
+    })
+  })
 })

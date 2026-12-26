@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -89,4 +89,22 @@ describe('where kettu report saves its zip', () => {
     )
     expect(await readdir(folder)).toEqual(['built.zip', 'mine.zip'])
   })
+
+  it('escapes control characters and newlines in refused output paths', async () => {
+    const weird = path.join(folder, 'missing\x1b[2J\nnext', 'mine.zip')
+    const msg = await refusal(weird)
+    expect(msg).not.toContain('\x1b')
+    expect(msg).not.toContain('\n')
+    expect(msg).toContain('\\x1b[2J\\nnext')
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'restricts the saved report file mode to 0600 on POSIX',
+    async () => {
+      await chmod(built, 0o644)
+      const output = path.join(folder, 'private-report.zip')
+      await saveReport(built, output)
+      expect((await stat(output)).mode & 0o777).toBe(0o600)
+    },
+  )
 })

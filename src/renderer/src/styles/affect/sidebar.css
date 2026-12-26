@@ -699,26 +699,18 @@ li[data-row-exit='dust'] > * {
   visibility: hidden;
 }
 /* Renaming changes neither a row's size nor where its words are: the box has the row's height and
-   corner. The field's height is a length, not a percentage, since only then does Chromium give its
-   text the line height, and the words would sit half a pixel lower. */
+   corner. The field in it keeps the row's line height and gets no height: Chromium drops the line
+   height of an input whose set height differs from it by a fraction of a pixel, as a zoom makes it,
+   and the words would jump a pixel. */
 .ui-as.ui-as .ui-as-chat-row__rename {
   height: var(--sidebar-row-height);
   border-radius: var(--sidebar-item-radius);
-}
-.ui-as-chat-row__rename input {
-  height: var(--sidebar-row-height);
-  line-height: var(--sidebar-row-height);
 }
 .ui-as.ui-as .ui-as-chat-row__rename.kettu-activity-row__rename {
   align-items: flex-start;
   height: auto;
   min-height: calc(44px * var(--ui-scale));
   padding-block: 5px;
-}
-.kettu-activity-row__rename input {
-  height: 1lh;
-  margin-block: -1px;
-  line-height: round(up, 1lh, 1px);
 }
 .ui-as-chat-row__rename:has(input[aria-invalid='true']) {
   box-shadow:
@@ -762,6 +754,19 @@ li[data-row-exit='dust'] > * {
 }
 .ui-as.ui-as .ui-as-side__item.kettu-side-more:hover {
   color: var(--ink);
+}
+.ui-as.ui-as .ui-as-side__item.kettu-side-folder-state {
+  height: auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  cursor: default;
+}
+.ui-as.ui-as .ui-as-side__item.kettu-side-folder-state:hover {
+  background: transparent;
+  color: var(--muted);
 }
 .kettu-side-list {
   --kettu-side-row-gap: calc(2px * var(--spacing-scale));
@@ -1158,10 +1163,8 @@ li[data-row-exit='dust'] > * {
 .kettu-host-body {
   display: flex;
   flex-direction: column;
+  gap: 6px;
   margin-top: var(--kettu-side-row-gap);
-}
-.kettu-host-body > * + * {
-  margin-top: 6px;
 }
 .kettu-host-pins,
 .kettu-host-projects {
@@ -1280,8 +1283,8 @@ li[data-row-exit='dust'] > * {
 .ui-as-app[data-collapsed] .kettu-pg-ungroup-drop {
   display: none;
 }
-.ui-as-app[data-collapsed] .kettu-host-body > * + * {
-  margin-top: 0;
+.ui-as-app[data-collapsed] .kettu-host-body {
+  gap: 0;
 }
 .ui-as-app[data-collapsed] .kettu-pg-body {
   padding-left: 0;

@@ -2,7 +2,7 @@
 // plugin's script, what it gives becomes one file, and the user says where that is saved.
 
 import type { PluginSlotExportResult } from '@shared/plugin-slot-content'
-import { safeName } from '@shared/file-name'
+import { MAX_SAFE_NAME_BYTES, safeName } from '@shared/file-name'
 import { savedVersion, type VersionTaken } from '@renderer/features/artifacts/saved-version'
 import { exportWith } from '@renderer/features/artifacts/menu-entries'
 import { openPluginPage } from '@renderer/features/marketplace/plugin-landing'
@@ -20,12 +20,12 @@ export interface Exported {
   text: () => Promise<string>
 }
 
-/** A name of 100 characters, the most `safeName` keeps, has room for `.txt`. */
-const STEM_CHARS = 96
+/** Leave room for `.txt` so `safeName` stays idempotent when main and web sanitize again. */
+const STEM_MAX_BYTES = MAX_SAFE_NAME_BYTES - 4
 
 /** The file's name when the plugin gives none. */
 function titleName(title: string): string {
-  return `${safeName(Array.from(title).slice(0, STEM_CHARS).join(''), 'export')}.txt`
+  return `${safeName(title, 'export', STEM_MAX_BYTES)}.txt`
 }
 
 /** The pieces of a file in one buffer. */
