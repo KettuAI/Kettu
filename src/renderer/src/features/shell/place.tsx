@@ -2,7 +2,7 @@ import {
   BubbleChatIcon,
   ComputerIcon,
   FlowIcon,
-  KanbanIcon,
+  InboxIcon,
   PencilEdit02Icon,
   PieChartIcon,
   Settings01Icon,
@@ -65,7 +65,7 @@ function PageIcon({ place }: { place: HistoryPlace }) {
     case 'settings':
       return <Glyph icon={Settings01Icon} size={15} />
     case 'overview':
-      return <Glyph icon={KanbanIcon} size={15} />
+      return <Glyph icon={InboxIcon} size={15} />
     case 'usage':
       return <Glyph icon={PieChartIcon} size={15} />
     case 'routines':

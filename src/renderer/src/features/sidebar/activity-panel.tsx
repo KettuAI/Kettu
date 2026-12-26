@@ -124,6 +124,8 @@ import { SortableList } from './sortable-list'
 import { useSidebarStatusMatches } from './use-sidebar-status-matches'
 import { useViewFold } from './view-fold'
 import { UnreadHosts } from './unread-hosts'
+import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
+import { RequestBar } from '@renderer/features/inbox/request-bar'
 
 // Not among the code that every start reads.
 
@@ -847,15 +849,17 @@ export function ActivityPanel() {
     />
   )
 
+  const isInboxOpen = useViewStore((s) => s.main.kind === 'overview')
+
   return (
     <div
       ref={panelRef}
       className="kettu-ab-panel kettu-side-list"
       role="presentation"
-      onKeyDown={moveRowFocus}
+      onKeyDown={isInboxOpen ? undefined : moveRowFocus}
     >
       <AutoFollowActiveSession />
-      {loaded && sidebarView !== 'activity' && (
+      {loaded && sidebarView !== 'activity' && !isInboxOpen && (
         <SidebarTabStopSync
           projects={projects}
           hosts={flatHosts ?? hosts}
@@ -864,312 +868,325 @@ export function ActivityPanel() {
           flat={flat}
         />
       )}
-      {isHosted && (
-        <div className="ui-as-side__ws">
-          <HostSwitcher />
-        </div>
-      )}
-      <HostSwitchBar />
-      {loaded && <UnreadHosts hosts={shownHostList} />}
-
-      {!loaded && (loadError || sessionsError) ? (
-        <div className="ui-as-side__empty mt-4 flex flex-col items-start gap-2">
-          <p>{loadError ? t('nav.unavailable') : t('nav.sessionsUnavailable')}</p>
-          <Button variant="outline" size="xs" onClick={() => void retryHostState()}>
-            {t('common:actions.retry')}
-          </Button>
-        </div>
-      ) : !loaded ? (
-        <div className="ui-as-side__group">
-          <span data-kettu-slot="sidebar-group" className="ui-as-side__label">
-            <Skeleton className="h-3 w-16" />
-          </span>
-          {[0, 1, 2, 3].map((i) => (
-            <div key={i} className="flex h-(--sidebar-row-height) items-center gap-2 px-1.5">
-              <Skeleton className="size-4 rounded-sm" />
-              <Skeleton className="h-3" style={{ width: `${55 + ((i * 17) % 30)}%` }} />
-            </div>
-          ))}
-        </div>
-      ) : sidebarView === 'activity' ? (
-        <div className="kettu-ab-activity-wrap">
-          <ActivityView />
-        </div>
+      {isInboxOpen ? (
+        <InboxSenderList variant="activity" />
       ) : (
-        <div
-          ref={viewsRef}
-          className={cn(
-            'kettu-ab-views',
-            'motion-safe:animate-in motion-safe:fade-in motion-safe:animation-duration-(--duration-base)',
+        <>
+          {isHosted && (
+            <div className="ui-as-side__ws">
+              <HostSwitcher />
+            </div>
           )}
-          role="group"
-          aria-label={t('nav.sessions')}
-        >
-          <HostHover flat={flat} hosts={shownHostList}>
-            {viewLayouts.map((layout, viewIndex) => {
-              const sashDraggable = canDragSash(viewIndex)
-              const sashActive = activeSashIndex === viewIndex
+          <HostSwitchBar />
+          {loaded && <UnreadHosts hosts={shownHostList} />}
 
-              if (layout.id === 'pinned') {
-                const togglePinned = () => setActivityViewCollapsed('pinned', pinnedOpen)
-                const pinnedMenu = (
-                  <PinnedSectionMenuItems open={pinnedOpen} onToggle={togglePinned} />
-                )
-                return (
-                  <ExplorerViewSection
-                    key="pinned"
-                    id="pinned"
-                    name={t('pinned.label')}
-                    headless={pinnedModel.count === 0}
-                    count={pinnedModel.count > 0 ? pinnedModel.count : null}
-                    open={pinnedModel.count > 0 ? pinnedOpen : true}
-                    closing={pinnedModel.count > 0 && !pinnedOpen && listed.has('pinned')}
-                    sizing={layout.mode}
-                    height={layout.height}
-                    sashDraggable={sashDraggable}
-                    sashActive={sashActive}
-                    menuOpen={pinnedMenuOpen}
-                    foldedSummary={
-                      <FoldedViewSignals
-                        hasWaiting={pinnedModel.foldedState === 'waiting'}
-                        hasRunning={pinnedModel.foldedState === 'running'}
-                      />
-                    }
-                    headerContextMenu={pinnedMenu}
-                    tools={
-                      <DropdownMenu
-                        open={pinnedMenuOpen}
-                        onOpenChange={(next) => {
-                          setPinnedMenuOpen(next)
-                          if (next) setPinnedMenuMounted(true)
+          {!loaded && (loadError || sessionsError) ? (
+            <div className="ui-as-side__empty mt-4 flex flex-col items-start gap-2">
+              <p>{loadError ? t('nav.unavailable') : t('nav.sessionsUnavailable')}</p>
+              <Button variant="outline" size="xs" onClick={() => void retryHostState()}>
+                {t('common:actions.retry')}
+              </Button>
+            </div>
+          ) : !loaded ? (
+            <div className="ui-as-side__group">
+              <span data-kettu-slot="sidebar-group" className="ui-as-side__label">
+                <Skeleton className="h-3 w-16" />
+              </span>
+              {[0, 1, 2, 3].map((i) => (
+                <div key={i} className="flex h-(--sidebar-row-height) items-center gap-2 px-1.5">
+                  <Skeleton className="size-4 rounded-sm" />
+                  <Skeleton className="h-3" style={{ width: `${55 + ((i * 17) % 30)}%` }} />
+                </div>
+              ))}
+            </div>
+          ) : sidebarView === 'activity' ? (
+            <div className="kettu-ab-activity-wrap">
+              <ActivityView />
+            </div>
+          ) : (
+            <div
+              ref={viewsRef}
+              className={cn(
+                'kettu-ab-views',
+                'motion-safe:animate-in motion-safe:fade-in motion-safe:animation-duration-(--duration-base)',
+              )}
+              role="group"
+              aria-label={t('nav.sessions')}
+            >
+              <HostHover flat={flat} hosts={shownHostList}>
+                {viewLayouts.map((layout, viewIndex) => {
+                  const sashDraggable = canDragSash(viewIndex)
+                  const sashActive = activeSashIndex === viewIndex
+
+                  if (layout.id === 'pinned') {
+                    const togglePinned = () => setActivityViewCollapsed('pinned', pinnedOpen)
+                    const pinnedMenu = (
+                      <PinnedSectionMenuItems open={pinnedOpen} onToggle={togglePinned} />
+                    )
+                    return (
+                      <ExplorerViewSection
+                        key="pinned"
+                        id="pinned"
+                        name={t('pinned.label')}
+                        headless={pinnedModel.count === 0}
+                        count={pinnedModel.count > 0 ? pinnedModel.count : null}
+                        open={pinnedModel.count > 0 ? pinnedOpen : true}
+                        closing={pinnedModel.count > 0 && !pinnedOpen && listed.has('pinned')}
+                        sizing={layout.mode}
+                        height={layout.height}
+                        sashDraggable={sashDraggable}
+                        sashActive={sashActive}
+                        menuOpen={pinnedMenuOpen}
+                        foldedSummary={
+                          <FoldedViewSignals
+                            hasWaiting={pinnedModel.foldedState === 'waiting'}
+                            hasRunning={pinnedModel.foldedState === 'running'}
+                          />
+                        }
+                        headerContextMenu={pinnedMenu}
+                        tools={
+                          <DropdownMenu
+                            open={pinnedMenuOpen}
+                            onOpenChange={(next) => {
+                              setPinnedMenuOpen(next)
+                              if (next) setPinnedMenuMounted(true)
+                            }}
+                            onOpenChangeComplete={(next) => {
+                              if (!next) setPinnedMenuMounted(false)
+                            }}
+                          >
+                            <DropdownMenuTrigger
+                              render={
+                                <button
+                                  type="button"
+                                  tabIndex={-1}
+                                  aria-label={t('rowMenu.more')}
+                                  title={t('rowMenu.more')}
+                                  className="ui-as-chat-row__tool kettu-ab-tool"
+                                />
+                              }
+                            >
+                              <Glyph icon={MoreHorizontalIcon} size={15} />
+                            </DropdownMenuTrigger>
+                            {pinnedMenuMounted && (
+                              <DropdownMenuContent align="start">{pinnedMenu}</DropdownMenuContent>
+                            )}
+                          </DropdownMenu>
+                        }
+                        sectionRef={(el) => {
+                          viewElsRef.current.pinned = el
                         }}
-                        onOpenChangeComplete={(next) => {
-                          if (!next) setPinnedMenuMounted(false)
-                        }}
+                        onToggle={togglePinned}
+                        onSashPointerDown={(e) => startSashDrag(viewIndex, e)}
+                        onSashDoubleClick={resetSashHeights}
+                        onSashKeyDown={(e) => handleSashKeyDown(viewIndex, e)}
                       >
-                        <DropdownMenuTrigger
-                          render={
-                            <button
-                              type="button"
-                              tabIndex={-1}
-                              aria-label={t('rowMenu.more')}
-                              title={t('rowMenu.more')}
-                              className="ui-as-chat-row__tool kettu-ab-tool"
-                            />
+                        <div
+                          className="ui-as-side__group kettu-pins-section"
+                          data-pins=""
+                          data-drop-hot={
+                            pinnedModel.count > 0 && pinnedModel.dropHot ? '' : undefined
                           }
                         >
-                          <Glyph icon={MoreHorizontalIcon} size={15} />
-                        </DropdownMenuTrigger>
-                        {pinnedMenuMounted && (
-                          <DropdownMenuContent align="start">{pinnedMenu}</DropdownMenuContent>
-                        )}
-                      </DropdownMenu>
-                    }
-                    sectionRef={(el) => {
-                      viewElsRef.current.pinned = el
-                    }}
-                    onToggle={togglePinned}
-                    onSashPointerDown={(e) => startSashDrag(viewIndex, e)}
-                    onSashDoubleClick={resetSashHeights}
-                    onSashKeyDown={(e) => handleSashKeyDown(viewIndex, e)}
-                  >
-                    <div
-                      className="ui-as-side__group kettu-pins-section"
-                      data-pins=""
-                      data-drop-hot={pinnedModel.count > 0 && pinnedModel.dropHot ? '' : undefined}
-                    >
-                      {pinnedModel.showDropSlot && <PinnedDropSlot hot={pinnedModel.dropHot} />}
-                      {pinnedModel.count > 0 && (
-                        <PinnedSectionBody
-                          model={pinnedModel}
-                          allProjects={projects}
-                          away={away}
-                          renderProject={renderPinnedProject}
-                        />
-                      )}
-                    </div>
-                  </ExplorerViewSection>
-                )
-              }
-
-              if (layout.id === 'bots') {
-                return (
-                  <ExplorerViewSection
-                    key="bots"
-                    id="bots"
-                    name={t('bots:sidebar.section')}
-                    count={botsSummary.totalCount > 0 ? botsSummary.totalCount : null}
-                    open={botsOpen}
-                    closing={!botsOpen && listed.has('bots')}
-                    sizing={layout.mode}
-                    height={layout.height}
-                    sashDraggable={sashDraggable}
-                    sashActive={sashActive}
-                    menuOpen={botsHead.menuOpen}
-                    foldedSummary={botsHead.foldedSummary}
-                    headerContextMenu={botsHead.headerContextMenu}
-                    tools={botsHead.tools}
-                    sectionRef={(el) => {
-                      viewElsRef.current.bots = el
-                    }}
-                    onToggle={toggleBots}
-                    onSashPointerDown={(e) => startSashDrag(viewIndex, e)}
-                    onSashDoubleClick={resetSashHeights}
-                    onSashKeyDown={(e) => handleSashKeyDown(viewIndex, e)}
-                  >
-                    <div className="ui-as-side__group">
-                      {flatHosts ? (
-                        <GlobalBotList hosts={flatHosts} away={away} />
-                      ) : (
-                        <BotList hostId={singleHostId} away={singleHostAway} />
-                      )}
-                    </div>
-                  </ExplorerViewSection>
-                )
-              }
-
-              // Projects explorer view (always present; takes remaining space when open).
-              return (
-                <ExplorerViewSection
-                  key="projects"
-                  id="projects"
-                  name={t('nav.projects')}
-                  headless={byHost}
-                  count={shownProjects.length > 0 ? shownProjects.length : null}
-                  open={projectsOpen}
-                  closing={!projectsOpen && listed.has('projects')}
-                  sizing={layout.mode}
-                  height={layout.height}
-                  sashDraggable={sashDraggable}
-                  sashActive={sashActive}
-                  menuOpen={projectsViewOpen}
-                  syncScroll
-                  chip={<FilterChip />}
-                  foldedSummary={
-                    <FoldedViewSignals
-                      hasWaiting={projectsFoldedSignals.hasWaiting}
-                      hasRunning={projectsFoldedSignals.hasRunning}
-                    />
-                  }
-                  headerContextMenu={byHost ? undefined : projectsHeadingMenu()}
-                  headerEnd={
-                    showSingleHostState && singleRemoteHost ? (
-                      <span className="kettu-projects-state ml-auto">
-                        <HostStateText host={singleRemoteHost} />
-                      </span>
-                    ) : undefined
-                  }
-                  tools={
-                    showSingleHostState ? undefined : (
-                      <ProjectsHeadingTools
-                        hosts={projectsOpenHosts}
-                        menu={projectsHeadingMenu}
-                        onOpenChange={setProjectsViewOpen}
-                        toolClassName="kettu-ab-tool"
-                      />
+                          {pinnedModel.showDropSlot && <PinnedDropSlot hot={pinnedModel.dropHot} />}
+                          {pinnedModel.count > 0 && (
+                            <PinnedSectionBody
+                              model={pinnedModel}
+                              allProjects={projects}
+                              away={away}
+                              renderProject={renderPinnedProject}
+                            />
+                          )}
+                        </div>
+                      </ExplorerViewSection>
                     )
                   }
-                  sectionRef={(el) => {
-                    viewElsRef.current.projects = el
-                  }}
-                  onToggle={() => setActivityViewCollapsed('projects', projectsOpen)}
-                  onSashPointerDown={(e) => startSashDrag(viewIndex, e)}
-                  onSashDoubleClick={resetSashHeights}
-                  onSashKeyDown={(e) => handleSashKeyDown(viewIndex, e)}
-                >
-                  {byHost && hosts ? (
-                    <div className="ui-as-side__group">
-                      <SidebarFilterBar className="kettu-filter-bar--multi" />
-                      {!hasProjectsViewMatches && (
-                        <span className="ui-as-side__empty">{t('view.noMatches')}</span>
-                      )}
-                      <SortableList
-                        className="kettu-side-hosts"
-                        onMove={handleMoveHost}
-                        onPress={toggleGroup}
+
+                  if (layout.id === 'bots') {
+                    return (
+                      <ExplorerViewSection
+                        key="bots"
+                        id="bots"
+                        name={t('bots:sidebar.section')}
+                        count={botsSummary.totalCount > 0 ? botsSummary.totalCount : null}
+                        open={botsOpen}
+                        closing={!botsOpen && listed.has('bots')}
+                        sizing={layout.mode}
+                        height={layout.height}
+                        sashDraggable={sashDraggable}
+                        sashActive={sashActive}
+                        menuOpen={botsHead.menuOpen}
+                        foldedSummary={botsHead.foldedSummary}
+                        headerContextMenu={botsHead.headerContextMenu}
+                        tools={botsHead.tools}
+                        sectionRef={(el) => {
+                          viewElsRef.current.bots = el
+                        }}
+                        onToggle={toggleBots}
+                        onSashPointerDown={(e) => startSashDrag(viewIndex, e)}
+                        onSashDoubleClick={resetSashHeights}
+                        onSashKeyDown={(e) => handleSashKeyDown(viewIndex, e)}
                       >
-                        {hosts.map((h, index) => (
-                          <HostSection
-                            key={h ?? THIS_COMPUTER}
-                            hostId={h}
-                            index={index}
-                            projects={visibleProjects}
-                            allProjects={projects}
-                            nameHints={nameHints}
-                            shownBotIds={shownBotIds}
-                            statusMatches={statusMatches}
-                            onImport={importSessions}
-                            onArchive={archiveProject}
-                            onRemove={removeProject}
-                            onCreateGroup={createGroup}
+                        <div className="ui-as-side__group">
+                          {flatHosts ? (
+                            <GlobalBotList hosts={flatHosts} away={away} />
+                          ) : (
+                            <BotList hostId={singleHostId} away={singleHostAway} />
+                          )}
+                        </div>
+                      </ExplorerViewSection>
+                    )
+                  }
+
+                  // Projects explorer view (always present; takes remaining space when open).
+                  return (
+                    <ExplorerViewSection
+                      key="projects"
+                      id="projects"
+                      name={t('nav.projects')}
+                      headless={byHost}
+                      count={shownProjects.length > 0 ? shownProjects.length : null}
+                      open={projectsOpen}
+                      closing={!projectsOpen && listed.has('projects')}
+                      sizing={layout.mode}
+                      height={layout.height}
+                      sashDraggable={sashDraggable}
+                      sashActive={sashActive}
+                      menuOpen={projectsViewOpen}
+                      syncScroll
+                      chip={<FilterChip />}
+                      foldedSummary={
+                        <FoldedViewSignals
+                          hasWaiting={projectsFoldedSignals.hasWaiting}
+                          hasRunning={projectsFoldedSignals.hasRunning}
+                        />
+                      }
+                      headerContextMenu={byHost ? undefined : projectsHeadingMenu()}
+                      headerEnd={
+                        showSingleHostState && singleRemoteHost ? (
+                          <span className="kettu-projects-state ml-auto">
+                            <HostStateText host={singleRemoteHost} />
+                          </span>
+                        ) : undefined
+                      }
+                      tools={
+                        showSingleHostState ? undefined : (
+                          <ProjectsHeadingTools
+                            hosts={projectsOpenHosts}
+                            menu={projectsHeadingMenu}
+                            onOpenChange={setProjectsViewOpen}
+                            toolClassName="kettu-ab-tool"
                           />
-                        ))}
-                      </SortableList>
-                    </div>
-                  ) : (
-                    <div className="ui-as-side__group" role="group" aria-label={t('nav.projects')}>
-                      {flatHosts ? (
-                        <>
+                        )
+                      }
+                      sectionRef={(el) => {
+                        viewElsRef.current.projects = el
+                      }}
+                      onToggle={() => setActivityViewCollapsed('projects', projectsOpen)}
+                      onSashPointerDown={(e) => startSashDrag(viewIndex, e)}
+                      onSashDoubleClick={resetSashHeights}
+                      onSashKeyDown={(e) => handleSashKeyDown(viewIndex, e)}
+                    >
+                      {byHost && hosts ? (
+                        <div className="ui-as-side__group">
+                          <SidebarFilterBar className="kettu-filter-bar--multi" />
                           {!hasProjectsViewMatches && (
                             <span className="ui-as-side__empty">{t('view.noMatches')}</span>
                           )}
-                          {flatHosts.map((h) => (
-                            <FlatHostProjects
-                              key={h ?? THIS_COMPUTER}
-                              hostId={h}
-                              projects={visibleProjects}
-                              nameHints={nameHints}
-                              shownBotIds={shownBotIds}
-                              statusMatches={statusMatches}
-                              onImport={importSessions}
-                              onArchive={archiveProject}
-                              onRemove={removeProject}
-                              onCreateGroup={createGroup}
-                            />
-                          ))}
-                        </>
+                          <SortableList
+                            className="kettu-side-hosts"
+                            onMove={handleMoveHost}
+                            onPress={toggleGroup}
+                          >
+                            {hosts.map((h, index) => (
+                              <HostSection
+                                key={h ?? THIS_COMPUTER}
+                                hostId={h}
+                                index={index}
+                                projects={visibleProjects}
+                                allProjects={projects}
+                                nameHints={nameHints}
+                                shownBotIds={shownBotIds}
+                                statusMatches={statusMatches}
+                                onImport={importSessions}
+                                onArchive={archiveProject}
+                                onRemove={removeProject}
+                                onCreateGroup={createGroup}
+                              />
+                            ))}
+                          </SortableList>
+                        </div>
                       ) : (
-                        <>
-                          {statusMatches
-                            ? !hasProjectsViewMatches && (
+                        <div
+                          className="ui-as-side__group"
+                          role="group"
+                          aria-label={t('nav.projects')}
+                        >
+                          {flatHosts ? (
+                            <>
+                              {!hasProjectsViewMatches && (
                                 <span className="ui-as-side__empty">{t('view.noMatches')}</span>
-                              )
-                            : singleHostProjects.length === 0 &&
-                              singleHostGroups.length === 0 &&
-                              !singleScratch &&
-                              (singleHostId === null ? (
-                                <span className="ui-as-side__empty">{t('nav.empty')}</span>
-                              ) : (
-                                <HostEmpty hostId={singleHostId} />
+                              )}
+                              {flatHosts.map((h) => (
+                                <FlatHostProjects
+                                  key={h ?? THIS_COMPUTER}
+                                  hostId={h}
+                                  projects={visibleProjects}
+                                  nameHints={nameHints}
+                                  shownBotIds={shownBotIds}
+                                  statusMatches={statusMatches}
+                                  onImport={importSessions}
+                                  onArchive={archiveProject}
+                                  onRemove={removeProject}
+                                  onCreateGroup={createGroup}
+                                />
                               ))}
-                          <div data-row-host={hostGroup(singleHostId)}>
-                            <ProjectList
-                              projects={singleHostProjects}
-                              noProjectPinned={singleNoProjPinned}
-                              projectSort={projectSort}
-                              nameHints={nameHints}
-                              shownBotIds={shownBotIds}
-                              statusMatches={statusMatches}
-                              onImport={importSessions}
-                              onArchive={archiveProject}
-                              onRemove={removeProject}
-                              onCreateGroup={createGroup}
-                              hostId={singleHostId}
-                              away={singleHostAway}
-                            />
-                          </div>
-                        </>
+                            </>
+                          ) : (
+                            <>
+                              {statusMatches
+                                ? !hasProjectsViewMatches && (
+                                    <span className="ui-as-side__empty">{t('view.noMatches')}</span>
+                                  )
+                                : singleHostProjects.length === 0 &&
+                                  singleHostGroups.length === 0 &&
+                                  !singleScratch &&
+                                  (singleHostId === null ? (
+                                    <span className="ui-as-side__empty">{t('nav.empty')}</span>
+                                  ) : (
+                                    <HostEmpty hostId={singleHostId} />
+                                  ))}
+                              <div data-row-host={hostGroup(singleHostId)}>
+                                <ProjectList
+                                  projects={singleHostProjects}
+                                  noProjectPinned={singleNoProjPinned}
+                                  projectSort={projectSort}
+                                  nameHints={nameHints}
+                                  shownBotIds={shownBotIds}
+                                  statusMatches={statusMatches}
+                                  onImport={importSessions}
+                                  onArchive={archiveProject}
+                                  onRemove={removeProject}
+                                  onCreateGroup={createGroup}
+                                  hostId={singleHostId}
+                                  away={singleHostAway}
+                                />
+                              </div>
+                            </>
+                          )}
+                        </div>
                       )}
-                    </div>
-                  )}
-                </ExplorerViewSection>
-              )
-            })}
-          </HostHover>
-        </div>
+                    </ExplorerViewSection>
+                  )
+                })}
+              </HostHover>
+            </div>
+          )}
+        </>
       )}
 
       <div className="kettu-ab-panel__foot">
+        <RequestBar variant="activity" />
         <CompletedSelectionBar />
         <SidebarNotices />
         <HostFootBar />

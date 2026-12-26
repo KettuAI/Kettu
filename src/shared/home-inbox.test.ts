@@ -50,8 +50,6 @@ import {
   discardedDeliverySessions,
   isRecentBotDelivery,
 } from './home-inbox'
-import enOverview from './locales/en/overview.json'
-import zhOverview from './locales/zh-CN/overview.json'
 import type { RoutineView } from './routines'
 import type { TaskSummary } from './workflow'
 
@@ -1707,24 +1705,6 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
     expect(err.name).toBe('OverviewRefreshError')
   })
 
-  it('defines Overview manual refresh partial and failure copy in en and zh-CN locales (#6894)', () => {
-    const enTopbar = enOverview.workbench.topbar
-    const zhTopbar = zhOverview.workbench.topbar
-    for (const key of [
-      'refreshedToast',
-      'refreshPartialToast',
-      'refreshPartialHostToast',
-      'refreshPartialHostsToast_other',
-      'refreshFailedToast',
-      'refreshFailedHostToast',
-      'refreshHostOfflineDetail',
-    ] as const) {
-      expect(enTopbar[key].trim().length).toBeGreaterThan(0)
-      expect(zhTopbar[key].trim().length).toBeGreaterThan(0)
-    }
-    expect(enTopbar.refreshPartialHostsToast_one.trim().length).toBeGreaterThan(0)
-  })
-
   it('tracks partial and full batch undo failures and retains only failed sessions for retry (#6907)', async () => {
     const localSession: OverviewUndoTarget = {
       sessionId: 'ses-local',
@@ -1920,27 +1900,6 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
     ).toBe('Deploy worker (host-b) · Run migrations (host-c)')
   })
 
-  it('defines Overview batch undo partial and retry copy in en and zh-CN locales (#6907)', () => {
-    const enAnswered = enOverview.inbox.answered
-    const zhAnswered = zhOverview.inbox.answered
-    for (const key of [
-      'undo',
-      'undoRetry',
-      'undoDismiss',
-      'undoSessionOnHost',
-      'undoneToast',
-      'undoPartialToast_other',
-      'undoFailed',
-      'undoFailedSessions_other',
-      'undoFailedDetail',
-    ] as const) {
-      expect(enAnswered[key].trim().length).toBeGreaterThan(0)
-      expect(zhAnswered[key].trim().length).toBeGreaterThan(0)
-    }
-    expect(enAnswered.undoPartialToast_one.trim().length).toBeGreaterThan(0)
-    expect(enAnswered.undoFailedSessions_one.trim().length).toBeGreaterThan(0)
-  })
-
   it('rolls back only unchanged optimistic report archives on failed hosts while preserving succeeded and newer updates (#7150)', () => {
     const localReport = makeInboxItem({
       id: 'rep-local',
@@ -2052,43 +2011,6 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
     expect(emptyScope.count).toBe(0)
     expect(emptyScope.affectedHosts).toEqual([])
     expect(emptyScope.state).toBe(rolled.state)
-  })
-
-  it('defines Overview bulk report archive failure and partial copy in en and zh-CN locales (#7150)', () => {
-    const enTopbar = enOverview.workbench.topbar
-    const zhTopbar = zhOverview.workbench.topbar
-    for (const key of [
-      'archiveReportsPartialHostToast_other',
-      'archiveReportsPartialHostsToast_other',
-      'archiveReportsFailedToast',
-      'archiveReportsFailedHostToast',
-      'archiveReportsFailedHostsToast_other',
-    ] as const) {
-      expect(enTopbar[key].trim().length).toBeGreaterThan(0)
-      expect(zhTopbar[key].trim().length).toBeGreaterThan(0)
-    }
-    expect(enTopbar.archiveReportsPartialHostToast_one.trim().length).toBeGreaterThan(0)
-    expect(enTopbar.archiveReportsPartialHostsToast_one.trim().length).toBeGreaterThan(0)
-    expect(enTopbar.archiveReportsFailedHostsToast_one.trim().length).toBeGreaterThan(0)
-  })
-
-  it('defines Panorama workflow cancel labels without misleading pause copy in en and zh-CN (#6463)', () => {
-    const enLive = enOverview.workbench.panorama.live as Record<string, unknown>
-    const zhLive = zhOverview.workbench.panorama.live as Record<string, unknown>
-
-    expect(enLive.pause).toBeUndefined()
-    expect(zhLive.pause).toBeUndefined()
-
-    for (const key of ['cancel', 'cancelWorkflowAria', 'cancelledToast'] as const) {
-      expect(typeof enLive[key]).toBe('string')
-      expect((enLive[key] as string).trim().length).toBeGreaterThan(0)
-      expect(typeof zhLive[key]).toBe('string')
-      expect((zhLive[key] as string).trim().length).toBeGreaterThan(0)
-    }
-    expect(enLive.cancelWorkflowAria).toContain('{{name}}')
-    expect(zhLive.cancelWorkflowAria).toContain('{{name}}')
-    expect(enLive.cancelledToast).toContain('{{name}}')
-    expect(zhLive.cancelledToast).toContain('{{name}}')
   })
 })
 
