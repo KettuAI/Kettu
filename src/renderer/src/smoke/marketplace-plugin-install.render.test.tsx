@@ -329,11 +329,121 @@ it('discards staged tokens and late in-flight inspections when the window closes
   expect(discarded).toEqual(['tok-staged', 'tok-late'])
 })
 
-it('releases staged tokens when a host disconnects or the user switches hosts', async () => {
-  const inspect = deferred<PluginPlan>()
+it('keeps inspecting and waiting plans across hostFilter switches and installs to the original computer', async () => {
+  const firstInspect = deferred<PluginPlan>()
+  const secondInspect = deferred<PluginPlan>()
   const discarded: string[] = []
-  const host = makeHost(
-    () => inspect.promise,
+  const installedTokens: string[] = []
+  const miniHost = makeHost(
+    (source) =>
+      source.kind === 'kettu' && source.id === 'theme-widgets'
+        ? firstInspect.promise
+        : secondInspect.promise,
+    (token) => discarded.push(token),
+    'mini',
+  )
+  miniHost.request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+    if (method === 'plugins.inspect') {
+      const source = params.source as PluginSource
+      return source.kind === 'kettu' && source.id === 'theme-widgets'
+        ? firstInspect.promise
+        : secondInspect.promise
+    }
+    if (method === 'plugins.discard') {
+      discarded.push(params.token as string)
+      return undefined
+    }
+    if (method === 'plugins.install') {
+      installedTokens.push(params.token as string)
+      return {
+        id: 'kettu:theme-widgets',
+        source: SOURCE,
+        development: false,
+        enabled: true,
+        installedAt: Date.now(),
+        updatedAt: Date.now(),
+        revision: '1.0.0',
+        origin: '@acme/theme-widgets',
+        contents: makePlan('tok-mini', 'Theme Widgets').contents,
+        kept: { skills: [], servers: [], workflows: [] },
+        previous: null,
+        held: null,
+        updateError: null,
+      }
+    }
+    return undefined
+  })
+
+  useHostsStore.setState({
+    status: {
+      self: { hostId: 'local', name: 'This Mac', platform: 'darwin' },
+      hosts: [
+        {
+          id: 'mini',
+          name: 'Mini',
+          platform: 'darwin',
+          connection: { state: 'online', terminal: true },
+          lastOnlineAt: Date.now(),
+        },
+      ],
+    } as unknown as HostsStatus,
+    kept: [],
+  })
+
+  render(<Harness scope={miniHost.scope} />)
+
+  // Start inspecting on 'mini', then switch hostFilter to 'this-computer' while inspecting.
+  fireEvent.click(screen.getByRole('button', { name: 'Install from list' }))
+  act(() => {
+    useViewStore.setState({ hostFilter: 'this-computer' })
+  })
+
+  // Inspection completes: token is NOT discarded, card opens naming 'Mini', and installs onto 'mini'.
+  await act(async () => {
+    firstInspect.resolve(makePlan('tok-mini', 'Theme Widgets', SOURCE))
+    await firstInspect.promise
+  })
+  expect(discarded).toEqual([])
+  const dialog = await screen.findByRole('dialog')
+  expect(dialog.textContent).toContain('Theme Widgets')
+  expect(dialog.textContent).toContain('Mini')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+  await waitFor(() => expect(installedTokens).toEqual(['tok-mini']))
+  expect(discarded).toEqual([])
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  // Start a second inspect while away on a session, finish so it waits for confirmation, then switch hostFilter.
+  fireEvent.click(screen.getByRole('button', { name: 'Install second' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Leave marketplace' }))
+  await act(async () => {
+    secondInspect.resolve(makePlan('tok-mini-wait', 'Code Notes', SECOND_SOURCE))
+    await secondInspect.promise
+  })
+  const review = await screen.findByRole('button', { name: 'Review' })
+  act(() => {
+    useViewStore.setState({ hostFilter: null })
+  })
+  expect(discarded).toEqual([])
+
+  // Confirmation card still opens on Review and names 'Mini'.
+  fireEvent.click(review)
+  const secondDialog = await screen.findByRole('dialog')
+  expect(secondDialog.textContent).toContain('Code Notes')
+  expect(secondDialog.textContent).toContain('Mini')
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(discarded).toEqual(['tok-mini-wait']))
+})
+
+it('notifies the user in one toast when a host disconnect drops waiting confirmation plans', async () => {
+  const firstInspect = deferred<PluginPlan>()
+  const secondInspect = deferred<PluginPlan>()
+  const discarded: string[] = []
+  const miniHost = makeHost(
+    (source) =>
+      source.kind === 'kettu' && source.id === 'theme-widgets'
+        ? firstInspect.promise
+        : secondInspect.promise,
     (token) => discarded.push(token),
     'mini',
   )
@@ -354,44 +464,28 @@ it('releases staged tokens when a host disconnects or the user switches hosts', 
     kept: [],
   })
 
-  render(<Harness scope={host.scope} />)
+  render(<Harness scope={miniHost.scope} />)
 
   fireEvent.click(screen.getByRole('button', { name: 'Install from list' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Install second' }))
   await act(async () => {
-    inspect.resolve(makePlan('tok-mini', 'Theme Widgets'))
-    await inspect.promise
+    firstInspect.resolve(makePlan('tok-drop-1', 'Theme Widgets', SOURCE))
+    secondInspect.resolve(makePlan('tok-drop-2', 'Code Notes', SECOND_SOURCE))
+    await Promise.all([firstInspect.promise, secondInspect.promise])
   })
   await screen.findByRole('dialog')
 
-  // Disconnecting 'mini' discards the staged token and closes the dialog.
+  // Host disconnects: both staged tokens are discarded, dialog closes, and one combined toast explains why.
   act(() => {
     pluginInstallHostClosed('mini')
   })
-  expect(discarded).toEqual(['tok-mini'])
+  expect(discarded).toEqual(['tok-drop-1', 'tok-drop-2'])
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-
-  // Starting another inspect on 'mini' while viewing All computers, then switching to 'local' releases it.
-  const second = deferred<PluginPlan>()
-  host.request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
-    if (method === 'plugins.inspect') return second.promise
-    if (method === 'plugins.discard') {
-      discarded.push(params.token as string)
-      return undefined
-    }
-    return undefined
+  await waitFor(() => {
+    expect(document.body.textContent).toContain('Theme Widgets')
+    expect(document.body.textContent).toContain('Code Notes')
+    expect(document.body.textContent).toContain('Mini')
   })
-  fireEvent.click(screen.getByRole('button', { name: 'Install from list' }))
-  await act(async () => {
-    second.resolve(makePlan('tok-mini-2', 'Theme Widgets'))
-    await second.promise
-  })
-  await screen.findByRole('dialog')
-
-  act(() => {
-    useViewStore.setState({ hostFilter: 'this-computer' })
-  })
-  expect(discarded).toEqual(['tok-mini', 'tok-mini-2'])
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
 it('calls PluginAsk onDone when the app-level consent card closes', async () => {

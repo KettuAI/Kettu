@@ -6,12 +6,7 @@ import { PartBoundary } from '@renderer/components/part-boundary'
 import { useCallback, useEffect, useSyncExternalStore, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { inAppToastDurationMs } from '@shared/attention-toast'
-import {
-  createPluginRetryQueue,
-  reconcileMarketplaceComputerPick,
-  resolveMarketplaceComputer,
-  type PluginInstallStay,
-} from '@shared/marketplace-computers'
+import { createPluginRetryQueue, type PluginInstallStay } from '@shared/marketplace-computers'
 import type { MarketServer } from '@shared/marketplace'
 import { createPluginInstallCoordinator } from '@shared/plugin-install-queue'
 import type { InstalledKettuPlugin, PluginPlan, PluginSource } from '@shared/plugins'
@@ -20,22 +15,19 @@ import type { ToastId } from '@renderer/components/affect/toaster'
 import { dismissToast, eventToast, toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
-import { isWeb } from '@renderer/lib/platform'
+import { isMac } from '@renderer/lib/platform'
 import {
   HostScopeContext,
   scopeOfHost,
   useHostScope,
   type HostScope,
 } from '@renderer/stores/host-scope'
-import { isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
+import { resolveHostLabel } from '@renderer/stores/hosts'
 import { setBusy as markBusy } from '@renderer/stores/marketplace'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openMarketplace, useViewStore, type MarketplaceTab } from '@renderer/stores/view'
-import { useWebHostStore } from '@renderer/stores/web-host'
-import { windowHostIds } from '@renderer/stores/window-host'
 import { registerPluginRetryHost } from './computer-failures'
 import { useBusy } from './hooks'
-import { useMarketplaceComputerStore } from './marketplace-computer'
 import { itemKey } from './model'
 import type { PluginInstall, PluginMeta } from './plugin-install'
 import { discardPlan, inspectPlugin, pluginBusy, sourceKey } from './plugin-actions'
@@ -106,6 +98,24 @@ const pluginInstallCoordinator = createPluginInstallCoordinator<PluginPlan, Wait
     const id = waitingToastId
     waitingToastId = null
     dismissToast(id)
+  },
+  onHostDisconnected: (hostId, dropped) => {
+    const locale = currentLocale()
+    const computer = resolveHostLabel(
+      hostId,
+      hostId === null
+        ? i18n.t(isMac ? 'shell:windowHost.thisMac' : 'shell:windowHost.thisComputer')
+        : hostId,
+    )
+    const names = dropped.map((entry) => pluginTitle(entry.plan.contents, locale))
+    const text =
+      names.length === 1
+        ? tm('plugin.toast.disconnectedOne', { name: names[0]!, computer })
+        : tm('plugin.toast.disconnectedMany', {
+            names: new Intl.ListFormat(locale, { type: 'conjunction' }).format(names),
+            computer,
+          })
+    toast(text, undefined, { tone: 'warning' })
   },
 })
 
@@ -198,67 +208,14 @@ export function usePluginRetryHost(): ReactNode {
     window.addEventListener('pagehide', onPageHide)
 
     const unsubView = useViewStore.subscribe((state, prev) => {
-      if (state.hostFilter !== prev.hostFilter) {
-        const others = otherHosts(useHostsStore.getState())
-        const knownHostIds = others.map((host) => host.id)
-        const workspaces = useSettingsStore.getState().settings.hostWorkspaces
-        const pick = useMarketplaceComputerStore.getState().pick
-        const prevVisible = windowHostIds(others, prev.hostFilter, workspaces)
-        const prevChosen = resolveMarketplaceComputer({
-          pick,
-          sidebarHostFilter: prev.hostFilter,
-          sidebarVisibleHostIds: prevVisible,
-          knownHostIds,
-        })
-        const nextVisible = windowHostIds(others, state.hostFilter, workspaces)
-        const nextChosen = resolveMarketplaceComputer({
-          pick: reconcileMarketplaceComputerPick(pick, state.hostFilter),
-          sidebarHostFilter: state.hostFilter,
-          sidebarVisibleHostIds: nextVisible,
-          knownHostIds,
-        })
-        const keep = new Set<string | null>(nextChosen !== prevChosen ? [nextChosen] : nextVisible)
-        pluginInstallCoordinator.releaseHostsExcept(keep)
-      }
       if (state.main !== prev.main || state.settings.open !== prev.settings.open) {
         pluginInstallCoordinator.onViewChange()
       }
     })
 
-    let onlineRemoteIds = new Set(
-      otherHosts(useHostsStore.getState())
-        .filter((host) => isHostOnline(host.connection))
-        .map((host) => host.id),
-    )
-    const unsubHosts = useHostsStore.subscribe((state) => {
-      if (state.status === null) return
-      const nextOnline = new Set(
-        otherHosts(state)
-          .filter((host) => isHostOnline(host.connection))
-          .map((host) => host.id),
-      )
-      for (const hostId of onlineRemoteIds) {
-        if (!nextOnline.has(hostId)) pluginInstallCoordinator.releaseHost(hostId)
-      }
-      onlineRemoteIds = nextOnline
-    })
-
-    const unsubWebHost = isWeb
-      ? useWebHostStore.subscribe((state, prev) => {
-          const prevId = prev.host?.id ?? null
-          const nextId = state.host?.id ?? null
-          const switched = prevId !== null && nextId !== prevId
-          const dropped =
-            prev.host?.connection.state === 'online' && state.host?.connection.state !== 'online'
-          if (switched || dropped) pluginInstallCoordinator.releaseHost(null)
-        })
-      : null
-
     return () => {
       window.removeEventListener('pagehide', onPageHide)
       unsubView()
-      unsubHosts()
-      unsubWebHost?.()
       unregisterRetry()
       retryQueue.dispose()
       // Defer teardown by one tick so React StrictMode's synchronous cleanup/remount cycle cancels

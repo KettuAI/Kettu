@@ -1,6 +1,6 @@
 // App-level plugin inspection and confirmation queue coordinator. Keeps in-flight inspections and
 // staged confirmation plans alive across page navigation while releasing staged tokens when a card
-// is closed, a host disconnects or is switched away from, or the window closes.
+// is closed, a host disconnects, or the window closes.
 
 import { executePluginInspect } from './marketplace-computers'
 import { emptyGetQueue, enqueueGets, settleGet, type GetQueue } from './marketplace-get'
@@ -39,6 +39,11 @@ export interface PluginInstallCoordinatorDeps<Plan extends { token: string }, Co
   ) => void
   /** Dismisses any active away-from-Marketplace waiting toast. */
   dismissWaitingToast: () => void
+  /** Notifies the user when waiting confirmation plan(s) are dropped because their host disconnected. */
+  onHostDisconnected?: (
+    hostId: string | null,
+    dropped: readonly PluginInstallWaiting<Plan, Context>[],
+  ) => void
 }
 
 export interface PluginInstallStartHooks<Plan extends { token: string }> {
@@ -78,8 +83,6 @@ export interface PluginInstallCoordinator<Plan extends { token: string }, Contex
   setInFlight: (waiting: PluginInstallWaiting<Plan, Context>, inFlight: boolean) => void
   /** Releases all non-in-flight staged tokens and invalidates in-flight reads for one host. */
   releaseHost: (hostId: string | null) => void
-  /** Releases staged tokens and invalidates in-flight reads for every host outside `keepHostIds`. */
-  releaseHostsExcept: (keepHostIds: ReadonlySet<string | null>) => void
 }
 
 interface ActivePlan<Context> {
@@ -123,7 +126,7 @@ export function createPluginInstallCoordinator<Plan extends { token: string }, C
     deps.discard(active.context, active.token)
   }
 
-  const releaseMatching = (matches: (hostId: string | null) => boolean): void => {
+  const releaseMatching = (matches: (hostId: string | null) => boolean): Waiting[] => {
     const removed: Waiting[] = []
     const kept: Waiting[] = []
     for (const entry of queue.entries) {
@@ -152,7 +155,7 @@ export function createPluginInstallCoordinator<Plan extends { token: string }, C
       }
     }
 
-    if (removed.length === 0) return
+    if (removed.length === 0) return removed
 
     queue = kept.length === 0 ? emptyGetQueue() : { entries: kept }
     if (queue.entries.length === 0) {
@@ -164,6 +167,7 @@ export function createPluginInstallCoordinator<Plan extends { token: string }, C
     }
     emit()
     for (const entry of removed) entry.onClose?.()
+    return removed
   }
 
   const present = (): void => {
@@ -309,20 +313,10 @@ export function createPluginInstallCoordinator<Plan extends { token: string }, C
 
     releaseHost(hostId) {
       hostEpochs.set(hostId, epochOf(hostId) + 1)
-      releaseMatching((candidate) => candidate === hostId)
-    },
-
-    releaseHostsExcept(keepHostIds) {
-      const tracked = new Set<string | null>()
-      for (const hostId of reading.values()) tracked.add(hostId)
-      for (const entry of queue.entries) tracked.add(entry.hostId)
-      for (const active of activePlans.values()) tracked.add(active.hostId)
-      for (const hostId of tracked) {
-        if (!keepHostIds.has(hostId)) {
-          hostEpochs.set(hostId, epochOf(hostId) + 1)
-        }
+      const removed = releaseMatching((candidate) => candidate === hostId)
+      if (removed.length > 0 && mounted) {
+        deps.onHostDisconnected?.(hostId, removed)
       }
-      releaseMatching((candidate) => !keepHostIds.has(candidate))
     },
   }
 }
