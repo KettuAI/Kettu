@@ -4863,6 +4863,15 @@ describe('worktree requests', () => {
       posix['bots.deliveryAction']({ requestId: 'r', action: 'discard', expected: shown }),
     ).toEqual({ requestId: 'r', action: 'discard', expected: shown })
     expect(
+      posix['bots.deliveryAction']({
+        requestId: 'r',
+        action: 'merge',
+        note: 'do not touch config',
+      }),
+    ).toEqual({ requestId: 'r', action: 'merge', note: 'do not touch config' })
+    rejects(() => posix['bots.deliveryAction']({ requestId: 'r', action: 'merge', note: '' }))
+    rejects(() => posix['bots.deliveryAction']({ requestId: 'r', action: 'merge', note: 123 }))
+    expect(
       posix['tasks.removeWorktree']({ taskId: 't-0123456789ab', lane: 'l', expected: shown }),
     ).toEqual({ taskId: 't-0123456789ab', lane: 'l', expected: shown })
     rejects(() => posix['tasks.removeWorktree']({ taskId: 't-0123456789ab', lane: 'l' }))

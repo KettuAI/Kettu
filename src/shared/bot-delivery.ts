@@ -1,3 +1,4 @@
+import { hostIsSince } from './project-menu'
 import { cutText } from './whole-text'
 // How a Bot's code change is delivered: what its work session reports once it checked its change,
 // the steps its role file asks for, and what the user chose when the role file says nothing.
@@ -77,6 +78,22 @@ export const BOT_DELIVERY_SUMMARY_CHARS = 200
 export const BOT_DELIVERY_RULE_CHARS = 300
 export const BOT_DELIVERY_CHECK_CHARS = 60
 export const BOT_DELIVERY_MAX_CHECKS = 8
+
+/** First host version that accepts an optional `note` on `bots.deliveryAction`. */
+export const BOT_DELIVERY_ACTION_NOTE_SINCE = '0.1.111'
+
+/**
+ * Whether a Bot's home host accepts `note` on `bots.deliveryAction`. Local desktop hosts
+ * (`version` absent and `remote = false`), dev/test builds (`0.0.0`), and hosts at or above
+ * `0.1.111` do; `0.1.110` and older hosts drop `note`.
+ */
+export function hostSupportsBotDeliveryActionNote(
+  version: string | null | undefined,
+  remote = false,
+): boolean {
+  if (version) return hostIsSince(version, BOT_DELIVERY_ACTION_NOTE_SINCE)
+  return !remote
+}
 
 const STEP_KINDS: ReadonlySet<string> = new Set(BOT_DELIVERY_STEPS)
 const STEP_STATES: ReadonlySet<string> = new Set(['todo', 'running', 'done', 'failed'])

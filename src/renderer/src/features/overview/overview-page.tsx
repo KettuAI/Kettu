@@ -34,7 +34,6 @@ import {
   type AgentInboxAnswer,
   type AgentInboxItem,
 } from '@shared/agent-inbox'
-import type { BotDeliveryAction } from '@shared/bot-delivery'
 import type { BotRequest } from '@shared/bots'
 import { decisionOptionHeading } from '@shared/decision'
 import {
@@ -76,7 +75,6 @@ import { SegmentedControl } from '@renderer/components/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
-import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
 import { PausedTitle } from '@renderer/components/paused-title'
@@ -119,6 +117,17 @@ import { refreshOpenCodeLimits } from '@renderer/stores/usage'
 import { openSession, openTask, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
+import {
+  botDeliveryKey,
+  buildBlockingDoneItem,
+  makeBlockingAnsweredHold,
+  messageKey,
+  pinnedReviewKey,
+  splicePinnedBlocking,
+  splicePinnedBotDelivery,
+  useOverviewApprovalPin,
+  type PinnedReview,
+} from './blocking-done'
 import { ContextDrawer, ReviewContextChips } from './context-drawer'
 import { HomeAgentMessageBody, HomeEnlargedPick, HomeSentView } from './home-agent-message'
 import {
@@ -129,7 +138,7 @@ import {
   NativeBotDeliveryDetail,
   type AnsweredHold,
 } from './home-blocking-detail'
-import { blockingFactsOf, initialDraftForMessage, type MessageDraft } from './home-helpers'
+import { initialDraftForMessage, type MessageDraft } from './home-helpers'
 import {
   isBatchEligible,
   liveActivityOf,
@@ -235,14 +244,6 @@ function hasBlockingPopup(): boolean {
   )
 }
 
-function messageKey(id: string): string {
-  return `msg:${id}`
-}
-
-function botDeliveryKey(id: string): string {
-  return `bot-delivery:${id}`
-}
-
 function categoryOfBlocking(item: InboxRequestItem): ReviewCategory {
   if (item.requestKind === 'permission' || item.requestKind === 'access') return 'permission'
   return 'plan'
@@ -296,6 +297,7 @@ export default function OverviewPage() {
   const deferBlocking = useOverviewUiStore((s) => s.deferBlocking)
   const recentDoneBlocking = useOverviewUiStore((s) => s.recentDoneBlocking)
   const recordDoneBlocking = useOverviewUiStore((s) => s.recordDoneBlocking)
+  const updateDoneBlockingNote = useOverviewUiStore((s) => s.updateDoneBlockingNote)
   const resetSeq = useViewStore((s) => s.sidebarResetSeq.overview)
 
   // Effective host filter drops stale remote IDs and ignores filtering with one host.
@@ -318,6 +320,7 @@ export default function OverviewPage() {
   const [batchBusy, setBatchBusy] = useState(false)
   const [batchError, setBatchError] = useState<string | null>(null)
   const [answeredHold, setAnsweredHold] = useState<AnsweredHold | null>(null)
+  const [pinnedReview, setPinnedReview] = useState<PinnedReview | null>(null)
   const [messageSentHold, setMessageSentHold] = useState<MessageSentHold | null>(null)
   const [undoing, setUndoing] = useState(false)
   const [narrow, setNarrow] = useState(false)
@@ -431,23 +434,17 @@ export default function OverviewPage() {
     [hostFilteredBlocking, deferredBlocking],
   )
 
-  const blockingList = useMemo(() => {
-    if (!answeredHold?.item) return orderedLiveBlocking
-    if (orderedLiveBlocking.some((item) => item.key === answeredHold.item!.key)) {
-      return orderedLiveBlocking
-    }
-    const next = [...orderedLiveBlocking]
-    const at = Math.max(0, Math.min(answeredHold.index, next.length))
-    next.splice(at, 0, answeredHold.item)
-    return next
-  }, [orderedLiveBlocking, answeredHold])
+  const blockingList = useMemo(
+    () => splicePinnedBlocking(orderedLiveBlocking, answeredHold, pinnedReview),
+    [orderedLiveBlocking, answeredHold, pinnedReview],
+  )
 
   const pendingBotDeliveries = useMemo(() => {
     const all = selectPendingBotWorktreeDeliveries(Object.values(botRequestsById))
     const filtered = all.filter((req) =>
       matchesOverviewHostFilter(req.targetHostId ?? null, effectiveHostFilter),
     )
-    return orderBlockingItems(
+    const list = orderBlockingItems(
       filtered.map((req) => ({
         key: botDeliveryKey(req.id),
         askedAt: req.delivery?.reportedAt ?? req.endedAt ?? req.updatedAt,
@@ -455,7 +452,8 @@ export default function OverviewPage() {
       })),
       deferredBlocking,
     )
-  }, [botRequestsById, effectiveHostFilter, deferredBlocking])
+    return splicePinnedBotDelivery(list, pinnedReview)
+  }, [botRequestsById, effectiveHostFilter, deferredBlocking, pinnedReview])
 
   const openMessagesRaw = useMemo(
     () =>
@@ -624,9 +622,11 @@ export default function OverviewPage() {
   const activeKey = useMemo(() => {
     if (answeredHold) return answeredHold.key
     if (messageSentHold) return messageSentHold.key
+    const pinnedKey = pinnedReviewKey(pinnedReview)
+    if (pinnedKey) return pinnedKey
     if (pickedOpen && visibleKeys.includes(pickedOpen)) return pickedOpen
     return visibleKeys[0] ?? null
-  }, [answeredHold, messageSentHold, pickedOpen, visibleKeys])
+  }, [answeredHold, messageSentHold, pinnedReview, pickedOpen, visibleKeys])
 
   const selectedReview = useMemo(
     () => (activeKey ? (flatVisibleQueue.find((i) => i.key === activeKey) ?? null) : null),
@@ -826,69 +826,28 @@ export default function OverviewPage() {
       deviceName: null,
     }
 
-    const answerLabel =
-      decisionAnswerText ??
-      (resolved.kind === 'denied'
-        ? t('inbox.answered.denied')
-        : resolved.kind === 'allowed'
-          ? t('inbox.answered.allowed')
-          : t('inbox.answered.answered'))
+    recordDoneBlocking(
+      buildBlockingDoneItem({
+        item: acted.item,
+        resolved,
+        decisionAnswerText,
+        note: acted.note,
+        tag: blockingTagOf(acted.item),
+        remoteHost: acted.item.hostId !== null ? hostName(acted.item.hostId) : null,
+        t,
+      }),
+    )
 
-    const tag = blockingTagOf(acted.item)
-    const remoteHost = acted.item.hostId !== null ? hostName(acted.item.hostId) : null
-    const facts =
-      acted.item.source === 'entry' && acted.item.requestKind === 'permission'
-        ? blockingFactsOf(acted.item, remoteHost, {
-            command: t('home.facts.command'),
-            directory: t('home.facts.directory'),
-            target: t('home.facts.target'),
-            host: t('home.facts.host'),
-          })
-        : undefined
-    const botId = acted.item.summary.bot?.botId ?? null
-    recordDoneBlocking({
-      key: `done-blocking:${acted.item.key}:${Date.now()}`,
-      sessionId: acted.item.sessionId,
-      taskId: acted.item.summary.task?.taskId ?? null,
-      projectPath: acted.item.projectPath,
-      hostId: acted.item.hostId,
-      agentId: acted.item.agentId,
-      agentHostId: acted.item.agentHostId,
-      botId,
-      title: acted.item.title,
-      taskTitle: acted.item.subtitleSession,
-      note: acted.note,
-      tagLabel: tag.label,
-      tagTone: tag.tone,
-      askedAt: acted.item.askedAt,
-      answeredAt: Date.now(),
-      answerLabel,
-      declined: resolved.kind === 'denied',
-      facts: facts && facts.length > 0 ? facts : undefined,
-    })
-
-    const nextBlocking = orderedLiveBlocking[acted.index]?.key ?? orderedLiveBlocking[0]?.key
-    const nextBot = pendingBotDeliveries[0]?.key ?? null
-    const nextMessage = openMessagesRaw[0] ? messageKey(openMessagesRaw[0].id) : null
-    const nextKey = nextBlocking ?? nextBot ?? nextMessage ?? null
-
-    const undoTarget: OverviewUndoTarget = {
-      sessionId: acted.item.sessionId,
-      sessionTitle: acted.item.subtitleSession,
-      hostId: acted.item.hostId,
-    }
-    startBlockingHold({
-      key: acted.item.key,
-      item: acted.item,
-      index: acted.index,
-      targets: [undoTarget],
-      initialTargetCount: 1,
-      notifiedSessionIds: [],
-      undoFailure: null,
-      outcome: resolved,
-      nextKey,
-      startedAt: Date.now(),
-    })
+    startBlockingHold(
+      makeBlockingAnsweredHold({
+        item: acted.item,
+        index: acted.index,
+        outcome: resolved,
+        orderedLiveBlocking,
+        pendingBotDeliveries,
+        firstOpenMessageId: openMessagesRaw[0]?.id ?? null,
+      }),
+    )
   }, [
     liveBlocking,
     orderedLiveBlocking,
@@ -907,6 +866,7 @@ export default function OverviewPage() {
     (key: string) => {
       clearBlockingHold()
       clearMessageSentHold()
+      setPinnedReview(null)
       setBatchKeys([])
       setBatchError(null)
       setPicked('review', key)
@@ -1075,49 +1035,28 @@ export default function OverviewPage() {
     [draftFor, finishMessageAction, t],
   )
 
-  const handleBotDeliveryActed = useCallback(
-    (req: BotRequest, action: BotDeliveryAction, note?: string) => {
-      const key = botDeliveryKey(req.id)
-      const nextKey = nextReviewKeyAfter(key)
-      const answerLabel =
-        action === 'merge'
-          ? req.delivery?.base
-            ? t('workbench.stage.botDeliveryMerge', { base: deliveryBaseName(req.delivery.base) })
-            : t('workbench.stage.botDeliveryMergeAny')
-          : action === 'push_pr'
-            ? t('workbench.stage.botDeliveryPushPr')
-            : action === 'discard'
-              ? t('workbench.stage.botDeliveryDiscard')
-              : action === 'continue'
-                ? t('workbench.stage.botDeliveryContinue')
-                : t('workbench.stage.botDeliveryDone')
-      recordDoneBlocking({
-        key: `done-bot-delivery:${req.id}:${Date.now()}`,
-        sessionId: req.sessionId,
-        taskId: null,
-        projectPath: req.projectPath,
-        hostId: req.targetHostId ?? null,
-        agentId: req.agentId,
-        agentHostId: req.targetHostId ?? null,
-        botId: req.botId,
-        title: req.delivery?.summary || req.title,
-        taskTitle: req.projectName,
-        note,
-        tagLabel: t('workbench.stage.botDeliveryTag'),
-        tagTone: 'info',
-        askedAt: req.delivery?.reportedAt ?? req.endedAt ?? req.updatedAt,
-        answeredAt: Date.now(),
-        answerLabel,
-        declined: action === 'discard',
-      })
-      toast(answerLabel)
-      if (nextKey) setPicked('review', nextKey)
-    },
-    [nextReviewKeyAfter, recordDoneBlocking, setPicked, t],
-  )
+  const clearLastActed = useCallback(() => {
+    lastActedRef.current = null
+  }, [])
+  const approvalPin = useOverviewApprovalPin({
+    pinned: pinnedReview,
+    setPinned: setPinnedReview,
+    orderedLiveBlocking,
+    pendingBotDeliveries,
+    firstOpenMessageId: openMessagesRaw[0]?.id ?? null,
+    blockingTagOf,
+    hostName,
+    recordDoneBlocking,
+    updateDoneBlockingNote,
+    startBlockingHold,
+    clearLastActed,
+    nextReviewKeyAfter,
+    setPicked,
+    t,
+  })
 
   const handleLaterSelected = useCallback(() => {
-    if (!selectedReview || answeredHold || messageSentHold) return
+    if (!selectedReview || answeredHold || messageSentHold || pinnedReview) return
     const { key } = selectedReview
     const goOn = () => setPicked('review', nextReviewKeyAfter(key))
     const anchor = detailRef.current?.querySelector('[aria-keyshortcuts="L"]') ?? null
@@ -1165,6 +1104,7 @@ export default function OverviewPage() {
     selectedReview,
     answeredHold,
     messageSentHold,
+    pinnedReview,
     nextReviewKeyAfter,
     deferredBlocking,
     deferBlocking,
@@ -1178,6 +1118,7 @@ export default function OverviewPage() {
       setMsgBusyId(item.id)
       try {
         await useAgentInboxStore.getState().reopen(item.id)
+        setPinnedReview(null)
         setDrafts((prev) => ({ ...prev, [item.id]: initialDraftForMessage(item) }))
         setQueueFilter('all')
         setTab('review', true)
@@ -1761,6 +1702,7 @@ export default function OverviewPage() {
           if (deny) {
             event.preventDefault()
             if (
+              !deny.hasAttribute('data-ov-secondary') &&
               selectedReview?.kind === 'blocking' &&
               (selectedReview.item.source === 'entry' ||
                 selectedReview.item.source === 'suggestion')
@@ -1796,6 +1738,7 @@ export default function OverviewPage() {
           if (primary) {
             event.preventDefault()
             if (
+              !primary.hasAttribute('data-ov-primary') &&
               selectedReview?.kind === 'blocking' &&
               (selectedReview.item.source === 'entry' ||
                 selectedReview.item.source === 'suggestion')
@@ -2026,6 +1969,11 @@ export default function OverviewPage() {
 
   const showList = !narrow || narrowView === 'list'
   const showDetail = !narrow || narrowView === 'detail'
+  useEffect(() => {
+    if (pinnedReview && (tab !== 'review' || picking || !showDetail)) {
+      setPinnedReview(null)
+    }
+  }, [pinnedReview, tab, picking, showDetail])
   const canToggleContext =
     tab === 'review' && !picking && Boolean(selectedReview) && !answeredHold && !messageSentHold
   const canArchiveReports = tab === 'review' && archivableReportsCount > 0
@@ -2789,6 +2737,24 @@ export default function OverviewPage() {
                         onMarkActed={(hint, note) =>
                           markActed(selectedReview.item as InboxEntryItem, hint, note)
                         }
+                        onPinReview={() =>
+                          approvalPin.pinBlocking(selectedReview.item as InboxEntryItem)
+                        }
+                        onUnpinReview={() => setPinnedReview(null)}
+                        onCompleteActed={(hint, note, background) =>
+                          approvalPin.finishBlocking(selectedReview.item as InboxEntryItem, hint, {
+                            note,
+                            background,
+                          })
+                        }
+                        onRecordPartial={(hint, failure) =>
+                          approvalPin.finishBlocking(selectedReview.item as InboxEntryItem, hint, {
+                            partial: true,
+                            ...failure,
+                          })
+                        }
+                        onPartialNoteDelivered={approvalPin.finishPartialNote}
+                        onDismissPartial={() => approvalPin.finishPartialNote()}
                         onLater={() => handleLaterSelected()}
                         onEnlarge={
                           selectedReview.item.entry.kind === 'decision'
@@ -2834,9 +2800,30 @@ export default function OverviewPage() {
                       contextChips={contextChipsNode}
                       replyRef={replyRef}
                       onLater={() => handleLaterSelected()}
-                      onActed={(action, note) =>
-                        handleBotDeliveryActed(selectedReview.request, action, note)
+                      onActed={(action, note, background) =>
+                        approvalPin.finishBotDelivery(
+                          selectedReview.request,
+                          action,
+                          note,
+                          false,
+                          background ? { background: true } : undefined,
+                        )
                       }
+                      onPinReview={() =>
+                        setPinnedReview({ kind: 'bot_delivery', request: selectedReview.request })
+                      }
+                      onUnpinReview={() => setPinnedReview(null)}
+                      onRecordPartial={(action, failure) =>
+                        approvalPin.finishBotDelivery(
+                          selectedReview.request,
+                          action,
+                          undefined,
+                          true,
+                          failure,
+                        )
+                      }
+                      onPartialNoteDelivered={approvalPin.finishPartialNote}
+                      onDismissPartial={() => approvalPin.finishPartialNote()}
                     />
                   ) : selectedReview.kind === 'reminder' ? (
                     <ReminderDetail

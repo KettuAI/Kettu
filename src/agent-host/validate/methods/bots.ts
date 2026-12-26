@@ -445,10 +445,12 @@ export function botsValidators(
     'bots.deliveryAction': (params) => {
       const o = fields(params)
       if (!isBotDeliveryAction(o.action)) throw invalidParams('action is not a delivery action.')
+      const note = optionalString(o, 'note', TEXT_CHARS)
       return {
         requestId: string(o, 'requestId', ID_CHARS),
         action: o.action,
         ...(o.expected === undefined ? {} : { expected: inspection(o.expected, platform) }),
+        ...(note === undefined ? {} : { note }),
       }
     },
     'bots.moveRequest': (params) => {

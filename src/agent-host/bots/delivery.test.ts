@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  BOT_DELIVERY_ACTION_NOTE_SINCE,
   botDeliveryHasSteps,
   botDeliveryMerged,
   botDeliveryStuck,
   botDeliveryWaits,
   hasPendingBotDelivery,
+  hostSupportsBotDeliveryActionNote,
   isBotDeliveryPendingDecision,
   parseBotDelivery,
   type BotDelivery,
@@ -539,6 +541,24 @@ describe('Source base branch persistence, normalization, and merge target (#7492
 
     const afterPr = deliveryAfterAction(reported, 'push_pr')
     expect(deliveryActionText('push_pr', afterPr)).toContain('pull request into dev')
+    expect(deliveryActionText('merge', afterMerge, 'squash commit message')).toContain(
+      '\n\nUser note: squash commit message',
+    )
+    expect(deliveryActionText('push_pr', afterPr, '  keep draft  ')).toContain(
+      '\n\nUser note: keep draft',
+    )
+    expect(deliveryActionText('merge', afterMerge, '   ')).toBe(
+      deliveryActionText('merge', afterMerge),
+    )
+    expect(deliveryActionText('discard', afterMerge, 'ignored on discard')).toBeNull()
+
+    expect(BOT_DELIVERY_ACTION_NOTE_SINCE).toBe('0.1.111')
+    expect(hostSupportsBotDeliveryActionNote('0.1.110', true)).toBe(false)
+    expect(hostSupportsBotDeliveryActionNote('0.1.110', false)).toBe(false)
+    expect(hostSupportsBotDeliveryActionNote('0.1.111', true)).toBe(true)
+    expect(hostSupportsBotDeliveryActionNote('0.0.0', true)).toBe(true)
+    expect(hostSupportsBotDeliveryActionNote(null, false)).toBe(true)
+    expect(hostSupportsBotDeliveryActionNote(null, true)).toBe(false)
 
     // When change reading fails or has HEAD, fallbackBase preserves the recorded source branch.
     const fromFallback = deliveryFromReport(

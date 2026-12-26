@@ -17785,10 +17785,11 @@ export class BotManager {
     requestId: string,
     action: BotDeliveryAction,
     expected?: WorktreeInspection,
+    note?: string,
   ): Promise<BotRequest> {
     await this.load()
     await this.requests.recall([requestId])
-    return this.deliveryActions.deliveryAction(requestId, action, expected)
+    return this.deliveryActions.deliveryAction(requestId, action, expected, note)
   }
 
   /**
