@@ -204,6 +204,11 @@
     "needSession": {
       "text": "Open a {{agent}} session for new models",
       "open": "Open session"
+    },
+    "withheld": {
+      "text": "No Claude or GPT models",
+      "hint": "{{agent}} leaves out Claude, GPT and Gemini depending on the region it connects from. Check the proxy it uses, then open a new session to read the models again.",
+      "open": "Check proxy"
     }
   },
   "heldOutside": {

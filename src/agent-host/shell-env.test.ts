@@ -207,6 +207,38 @@ describe('applyAgentProxy (#3108)', () => {
   })
 })
 
+describe('proxy variables of the environment, for programs that read one letter case', () => {
+  // What proxy apps offer to copy into a shell's startup file.
+  const copied: Env = {
+    https_proxy: 'http://127.0.0.1:7890',
+    http_proxy: 'http://127.0.0.1:7890',
+    all_proxy: 'socks5://127.0.0.1:7890',
+  }
+
+  it('gives an agent lowercase variables in uppercase too', () => {
+    const env = applyAgentProxy(copied, { mode: 'environment' }, undefined, 'darwin')
+    expect(env).toMatchObject({
+      ...copied,
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      HTTP_PROXY: 'http://127.0.0.1:7890',
+    })
+    // A SOCKS address stays under the names the user gave it: some programs stop at one.
+    expect(env.ALL_PROXY).toBeUndefined()
+  })
+
+  it('keeps names that are set, empty ones and SOCKS addresses as they are', () => {
+    const own = { HTTPS_PROXY: 'http://a:1', https_proxy: 'http://b:2', HTTP_PROXY: '' }
+    expect(applyProxy(own, { mode: 'environment' }, 'linux')).toMatchObject(own)
+    const socks = applyProxy({ https_proxy: 'socks5://c:3' }, { mode: 'environment' }, 'linux')
+    expect(socks.HTTPS_PROXY).toBeUndefined()
+  })
+
+  it('adds no second spelling on Windows, whose names have no case', () => {
+    const env = applyProxy({ https_proxy: 'http://b:2' }, { mode: 'environment' }, 'win32')
+    expect(Object.keys(env).filter((name) => /^https_proxy$/i.test(name))).toEqual(['https_proxy'])
+  })
+})
+
 describe('EnvironmentService per-agent proxy isolation (#3108)', () => {
   it('isolates per-agent proxy overrides from global agentEnv() and other agents', async () => {
     const service = createEnvService({
