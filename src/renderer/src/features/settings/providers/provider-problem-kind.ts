@@ -10,6 +10,7 @@ export interface ProviderProblem {
   kind:
     | 'keyUnconfirmed'
     | 'keyInvalid'
+    | 'regionBlocked'
     | 'outOfBalance'
     | 'rateLimited'
     | 'notRunning'
@@ -29,6 +30,8 @@ export function providerProblemOf(
     case 'auth_invalid':
     case 'auth_forbidden':
       return { kind: 'keyInvalid', fix: 'changeKey' }
+    case 'region_blocked':
+      return { kind: 'regionBlocked', fix: 'retry' }
     case 'insufficient_balance':
       return { kind: 'outOfBalance', fix: 'topUp' }
     case 'rate_limited':

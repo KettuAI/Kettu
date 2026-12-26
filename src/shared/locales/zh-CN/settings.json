@@ -5742,6 +5742,8 @@
       "authInvalidDetail": "返回 401 Unauthorized。可能复制时少了几位，或这个 key 已在{{console}}删除。",
       "authForbiddenTitle": "API key 无权限",
       "authForbiddenDetail": "返回 403。key 可能只开了部分模型，或账号还没在{{console}}开通 API 权限。",
+      "regionBlockedTitle": "当前地区不可用",
+      "regionBlockedDetail": "返回 {{status}}，因为{{name}}不接受你当前网络所在的地区，和 API key 无关。换一个代理节点，或在代理设置里让这个地址不走代理。",
       "insufficientBalanceTitle": "余额不足",
       "insufficientBalanceDetail": "key 是对的，但余额不足，调用会被拒绝。可以先添加保存，充值后再重新测试或使用。",
       "rateLimitedTitle": "请求被限流",
@@ -6179,6 +6181,7 @@
     "problem": {
       "keyUnconfirmed": "key 待确认",
       "keyInvalid": "key 异常",
+      "regionBlocked": "地区不可用",
       "outOfBalance": "余额不足",
       "rateLimited": "请求被限流",
       "notRunning": "未运行",

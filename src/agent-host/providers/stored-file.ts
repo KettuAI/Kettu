@@ -45,6 +45,7 @@ const STORED_CURRENCY_RE = /^[A-Z]{3,8}$/
 const VALID_ERROR_KINDS = new Set<ProviderErrorKind>([
   'auth_invalid',
   'auth_forbidden',
+  'region_blocked',
   'insufficient_balance',
   'rate_limited',
   'invalid_address',

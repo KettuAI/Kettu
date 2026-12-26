@@ -203,6 +203,7 @@ export type ProviderConnectionState =
 export type ProviderErrorKind =
   | 'auth_invalid'
   | 'auth_forbidden'
+  | 'region_blocked' // the server refuses where the request comes from, whatever the key
   | 'insufficient_balance'
   | 'rate_limited'
   | 'invalid_address'

@@ -160,6 +160,14 @@ export function ProviderErrorAlert({
             console: consoleInText(consoleLabel),
           }),
         }
+      case 'region_blocked':
+        return {
+          title: t('providers.errors.regionBlockedTitle'),
+          detail: t('providers.errors.regionBlockedDetail', {
+            status: httpStatus ?? 403,
+            name: consoleInText(providerName),
+          }),
+        }
       case 'insufficient_balance':
         return {
           title: t('providers.errors.insufficientBalanceTitle'),
@@ -198,7 +206,9 @@ export function ProviderErrorAlert({
   })()
 
   const serverDetail =
-    errorKind === 'auth_forbidden' ? extractReadableServerError(rawMessage) : null
+    errorKind === 'auth_forbidden' || errorKind === 'region_blocked'
+      ? extractReadableServerError(rawMessage)
+      : null
 
   const consoleHref = consoleUrl || dashboardUrl || null
   const topUpHref = dashboardUrl || consoleUrl || null
@@ -258,7 +268,7 @@ export function ProviderErrorAlert({
               {t('providers.errors.actionEditAddress')}
             </SetButton>
           )}
-        {errorKind === 'timeout' && (
+        {(errorKind === 'timeout' || errorKind === 'region_blocked') && (
           <SetButton
             size="sm"
             variant="ghost"
