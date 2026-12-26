@@ -15,6 +15,7 @@ import {
   decodeProviderModelChoice,
   mergeProviderBindings,
   moveProviderRefs,
+  type ProviderMoved,
   resolveProviderRoute,
   routeModelOf,
   supportsModelProviders,
@@ -57,6 +58,7 @@ import {
 import { noteLightLaunch, runLightLaunch, type LightLaunchParams } from './light-launches'
 import type { ProviderUserContext } from './acp-launch'
 import { managedProviderKey, validateModelId } from './backup'
+import { listedModelId } from './disguised-ids'
 import { geminiProviderHome } from './gemini-home'
 import type { CodexTerminalCatalogs } from './codex-terminal-catalog'
 import { providerGoneError, unconfirmedKeyError } from './library'
@@ -1379,13 +1381,22 @@ export class AgentProviderManager {
     return next
   }
 
-  /** Points bindings, default selections and terminal configs at a provider's new id. */
-  async handleProviderMoved(fromId: string, toId: string): Promise<void> {
+  /** The id the provider lists the model under now, for one a running agent knows by another. */
+  listedModelSync({ providerId, model }: { providerId: string; model: string }): string {
+    const listed = this.port.getProviderSync?.(providerId)?.models ?? []
+    return listedModelId(model, (id) => listed.some((one) => one.id === id))
+  }
+
+  /**
+   * Points bindings, default selections and terminal configs at the new ids of a provider and its
+   * models.
+   */
+  async handleProviderMoved({ fromId, toId, models }: ProviderMoved): Promise<void> {
     for (const id of Object.keys(this.deps.persistence.readAll())) {
       const agentId = id as AgentId
       await this.runConfigMutation(agentId, async () => {
         const current = this.getConfig(agentId)
-        const moved = moveProviderRefs(current, fromId, toId)
+        const moved = moveProviderRefs(current, fromId, toId, models)
         if (moved === current) return
         const next = { ...moved, bindings: mergeProviderBindings(moved.bindings) }
         const terminal = current.bindings.find(
@@ -1393,7 +1404,7 @@ export class AgentProviderManager {
         )
         const harnessId = this.deps.agents.harnessOf(agentId)
         const writesTerminal = terminal && harnessId && supportsModelProviders(harnessId)
-        if (writesTerminal) {
+        if (writesTerminal && fromId !== toId) {
           await this.disableTerminalForBinding(this.terminalContext(agentId), terminal)
         }
         await this.saveConfig(agentId, next)
@@ -1407,6 +1418,7 @@ export class AgentProviderManager {
         )
       })
     }
+    if (fromId === toId) return
     for (const agentId of [...this.openCodeSessionState.keys()]) {
       await this.runOpenCodeCacheTask(agentId, async () => {
         this.clearOpenCodeSessionProvider(agentId, fromId)

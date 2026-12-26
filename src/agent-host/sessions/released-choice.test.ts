@@ -192,6 +192,8 @@ async function launch(
   const threads = options?.wrapThreads ? options.wrapThreads(rawThreads) : rawThreads
   const project = { path: dir, name: 'repo', addedAt: 1, lastOpenedAt: 1 }
   const usable: Record<string, readonly string[]> = { codex: ['deepseek'] }
+  /** What the provider lists models under that the agent knows by another id. */
+  const listedAs: Record<string, string> = {}
   const sessions = new SessionManager({
     platform: 'darwin',
     agents,
@@ -203,6 +205,7 @@ async function launch(
       resolveBoundProviderForModelSync: (id: AgentId, wanted: string, providerId: string) =>
         usable[id]?.includes(providerId) ? { providerId, model: wanted } : null,
       canPassThroughBareModelSync: () => false,
+      listedModelSync: ({ model }: { model: string }) => listedAs[model] ?? model,
       sessionLaunch: async () => undefined,
     } as unknown as AgentProviderManager,
     projects: {
@@ -272,6 +275,7 @@ async function launch(
     (await sessions.open(id)).entries.filter((entry) => entry.kind === 'notice')
   return {
     sessions,
+    listedAs,
     threads: rawThreads,
     prompts,
     promptTexts,
@@ -336,6 +340,23 @@ describe('the model provider of a session', () => {
     expect(await notices(id)).toMatchObject([
       { title: 'Now runs on GLM', runsOn: { providerId: 'glm' } },
     ])
+  })
+
+  it('has the new id of its model, whatever the running agent still calls it', async () => {
+    const { sessions, listedAs, finished } = await launch('claude-code')
+    const id = await finished()
+    await sessions.setProvider(id, provider, true)
+    const shown = async () => (await sessions.open(id)).session.provider
+    expect(await shown()).toMatchObject(provider)
+
+    listedAs.large = 'grand'
+    sessions.moveProvider({ fromId: 'deepseek', toId: 'deepseek', models: listedAs })
+    expect(await shown()).toMatchObject({ providerId: 'deepseek', model: 'grand' })
+
+    await sessions.setConfigOption(id, 'model', 'small')
+    expect(await shown()).toMatchObject({ providerId: 'deepseek', model: 'small' })
+    await sessions.setConfigOption(id, 'model', 'large')
+    expect(await shown()).toMatchObject({ providerId: 'deepseek', model: 'grand' })
   })
 
   it.each([

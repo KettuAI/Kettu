@@ -236,6 +236,28 @@ describe('a model list that Anthropic shares with another protocol', () => {
   })
 })
 
+describe('a gateway that disguises ids to Anthropic clients', () => {
+  const answer = (plain: string[]) =>
+    (async (_input: unknown, init?: RequestInit) =>
+      page(
+        new Headers(init?.headers).has('anthropic-version')
+          ? ['claude-opus-5-6', 'claude-fable-5-dd-o4-tpg']
+          : plain,
+      )) as never
+
+  it('is asked for the real ones where it has only an Anthropic address', async () => {
+    const result = await list(ANTHROPIC, answer(['claude-opus-5-6', 'gpt-4o']))
+    expect(result.models.map((model) => model.id)).toEqual(['claude-opus-5-6', 'gpt-4o'])
+    expect(result.modelsComplete).toBe(true)
+  })
+
+  it('keeps an id that a relay knows by no other name', async () => {
+    const ids = ['claude-opus-5-6', 'claude-fable-5-dd-o4-tpg']
+    const result = await list(ANTHROPIC, answer(ids))
+    expect(result.models.map((model) => model.id)).toEqual(ids)
+  })
+})
+
 describe('stored models', () => {
   let dir: string | null = null
   afterEach(async () => {
@@ -309,5 +331,36 @@ describe('stored models', () => {
     expect((await library.syncModels(id)).missing).toEqual([])
     await library.test({ providerId: id })
     expect(models()).toEqual(all)
+  })
+
+  it('get their real ids, and whoever refers to them is told', async () => {
+    dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-model-pages-'))
+    const fetch = (async (_input: unknown, init?: RequestInit) =>
+      page([
+        new Headers(init?.headers).has('anthropic-version') ? 'claude-fable-5-dd-o4-tpg' : 'gpt-4o',
+      ])) as never
+    const library = new ProviderLibrary({ userDataPath: dir, saveSecretKey: async () => {}, fetch })
+    await library.load()
+    const { id } = await library.create({
+      name: 'Made-up gateway',
+      endpoints: ANTHROPIC,
+      apiKey: 'made-up-key',
+      models: [
+        {
+          id: 'claude-fable-5-dd-o4-tpg',
+          contextWindow: null,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+      ],
+    })
+    const told: unknown[] = []
+    library.onModelsRenamed((providerId, models) => {
+      told.push([providerId, models, library.get(id)!.models.map((model) => model.id)])
+    })
+    await library.refreshModels({ providerIds: [id], force: true })
+    await library.refreshModels({ providerIds: [id], force: true })
+    expect(told).toEqual([[id, { 'claude-fable-5-dd-o4-tpg': 'gpt-4o' }, ['gpt-4o']]])
   })
 })

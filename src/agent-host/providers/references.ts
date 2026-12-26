@@ -1,7 +1,8 @@
 // Keeps what the agents use in step with the list of model providers: one that is gone is taken
-// away from them, and one that gets another id stays theirs. None is ever turned on here: a
-// provider is off for an agent until the user turns it on there.
+// away from them, and one that gets another id stays theirs, as does a model of it. None is ever
+// turned on here: a provider is off for an agent until the user turns it on there.
 
+import type { ProviderMoved } from '@shared/agent-providers'
 import { pluginProvider } from '@shared/plugin-additions'
 import type { ModelProvider } from '@shared/providers'
 
@@ -15,6 +16,8 @@ export interface ProviderReferencesDeps {
   allBound(): readonly string[]
   /** Takes a provider away from every agent. */
   unbind(providerId: string): Promise<void>
+  /** What points each thing that refers to a provider or its models at their new ids, in order. */
+  updates: readonly ((moved: ProviderMoved) => Promise<void> | void)[]
   log(message: string): void
 }
 
@@ -36,24 +39,19 @@ export class ProviderReferences {
   }
 
   /**
-   * Gives a provider another id with `move`, then runs `updates` for what refers to it. No step may
-   * wait for this queue. Rejects when `move` does; the provider and its key are safe after it, so
-   * an update that fails is logged, not undone.
+   * Gives a provider another id with `move`, then updates what refers to it; without `move`, its
+   * models have their new ids already. No step may wait for this queue. Rejects when `move` does;
+   * the provider and its key are safe after it, so an update that fails is logged, not undone.
    */
-  moved(
-    fromId: string,
-    toId: string,
-    move: () => Promise<void>,
-    updates: readonly (() => Promise<void> | void)[],
-  ): Promise<void> {
+  moved(moved: ProviderMoved, move?: () => Promise<void>): Promise<void> {
     return this.enqueue(async () => {
-      await move()
-      for (const update of updates) {
+      await move?.()
+      for (const update of this.deps.updates) {
         try {
-          await update()
+          await update(moved)
         } catch (error) {
           this.deps.log(
-            `Could not update what uses provider ${fromId}, now ${toId}: ${(error as Error).message}`,
+            `Could not update what uses provider ${moved.fromId}, now ${moved.toId}: ${(error as Error).message}`,
           )
         }
       }

@@ -154,6 +154,9 @@ interface ModelsRefreshOutcome {
 
 const UNCHANGED: ModelsRefreshOutcome = { changed: false }
 
+/** Gets the new ids of a provider's models by the old ones. */
+type ModelsRenamedListener = (providerId: string, models: Readonly<Record<string, string>>) => void
+
 interface StoredManifestCache {
   version: 1
   readAt: number
@@ -318,6 +321,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   private keysPlainText = false
   private readonly listeners = new Set<() => void>()
   private readonly checkedListeners = new Set<() => void>()
+  private readonly renamedListeners = new Set<ModelsRenamedListener>()
   private writeQueue: Promise<void> = Promise.resolve()
 
   private getConfigGeneration(providerId: string): number {
@@ -1972,6 +1976,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           input.probeMode !== 'minimal_request' &&
           input.endpoints === undefined &&
           input.baseUrl === undefined
+        let renamed = {}
         if (updatesModels) {
           const merged = mergeUpstreamModels(nextEntry.models, listed, {
             ...this.mergeOptions(nextEntry, checkedAt),
@@ -1981,9 +1986,11 @@ export class ProviderLibrary implements ProviderLibraryService {
             nextEntry.models = merged.models
             nextEntry.updatedAt = checkedAt
           }
+          renamed = merged.renamed
         }
         await this.writeEntriesSnapshot(this.withEntry(existing.id, nextEntry))
         this.entries.set(existing.id, nextEntry)
+        this.tellRenamed(existing.id, renamed)
         if (updatesModels) {
           this.noteModelsAnswer(existing.id, checkedAt)
           if (result.modelsComplete !== false) this.reconnected.delete(existing.id)
@@ -2358,6 +2365,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         this.modelsCheckedAt.set(providerId, checkedAt)
         if (probe.modelsComplete !== false) this.reconnected.delete(providerId)
         this.modelsCheckTold.set(providerId, checkedAt)
+        this.tellRenamed(providerId, merged.renamed)
         return { changed: true, shouldTellChecked: false }
       })
       if (committed.shouldTellChecked) {
@@ -2438,6 +2446,19 @@ export class ProviderLibrary implements ProviderLibraryService {
     return () => {
       this.checkedListeners.delete(listener)
     }
+  }
+
+  /** Hears when models a provider listed under other ids got their own, once that is saved. */
+  onModelsRenamed(listener: ModelsRenamedListener): () => void {
+    this.renamedListeners.add(listener)
+    return () => {
+      this.renamedListeners.delete(listener)
+    }
+  }
+
+  private tellRenamed(providerId: string, models: Readonly<Record<string, string>>): void {
+    if (Object.keys(models).length === 0) return
+    for (const listener of this.renamedListeners) listener(providerId, models)
   }
 
   private notify(): void {

@@ -141,4 +141,24 @@ describe("OpenCode on a provider's model", () => {
     const moved = moveProviderRefs({ levels: known }, 'relay', 'relay-2')
     expect(Object.keys(moved.levels)).toEqual([encodeProviderModelChoice('relay-2', model.id)])
   })
+
+  it('follows the models of one provider to their new ids', () => {
+    const choice = encodeProviderModelChoice
+    const value = {
+      provider: { providerId: 'relay', model: 'old', protocol: 'chat' },
+      binding: { providerId: 'relay', mainModel: 'old', fastModel: 'other', subagentModel: null },
+      other: { providerId: 'relay-2', model: 'old' },
+      official: { model: 'old' },
+      levels: { [choice('relay', 'old')]: 'low', [choice('relay', 'new')]: 'high' },
+      recent: [choice('relay', 'old'), choice('relay-2', 'old')],
+    }
+    expect(moveProviderRefs(value, 'relay', 'relay', { old: 'new' })).toEqual({
+      ...value,
+      provider: { providerId: 'relay', model: 'new', protocol: 'chat' },
+      binding: { providerId: 'relay', mainModel: 'new', fastModel: 'other', subagentModel: null },
+      levels: { [choice('relay', 'new')]: 'high' },
+      recent: [choice('relay', 'new'), choice('relay-2', 'old')],
+    })
+    expect(moveProviderRefs(value, 'relay', 'relay', { gone: 'new' })).toBe(value)
+  })
 })

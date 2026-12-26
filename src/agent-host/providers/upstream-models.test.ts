@@ -91,7 +91,7 @@ describe('mergeUpstreamModels', () => {
     expect(back.get('glm-4')?.enabled).toBe(false)
   })
 
-  it('takes out the disguised ids of a gateway once it lists the real ones', () => {
+  it('gives the disguised models of a gateway their real ids once it lists those', () => {
     const current = [
       stored('claude-opus-5-6'),
       stored('gpt-4o', { enabled: false, missingUpstream: true, missingSince: NOW - DAY }),
@@ -110,6 +110,31 @@ describe('mergeUpstreamModels', () => {
     const byItself = merge(current, real, { picked: true })
     expect([...byItself.keys()]).toEqual(['claude-opus-5-6', 'gpt-4o', 'glm-5'])
     expect(byItself.get('gpt-4o')).toEqual(stored('gpt-4o', { enabled: false }))
+  })
+
+  it('keeps the place, tick, name and edits of a model that gets its real id', () => {
+    const edited = stored('claude-fable-5-dd-5-mlg', {
+      contextWindow: 5000,
+      edits: { contextWindow: true },
+    })
+    const current = [
+      stored('claude-fable-5-dd-o4-tpg', { enabled: false, name: 'GPT-4o' }),
+      stored('claude-opus-5-6'),
+      edited,
+      stored('glm-5', { enabled: false }),
+    ]
+    const { models, renamed } = mergeUpstreamModels(
+      current,
+      listed('claude-opus-5-6', 'glm-5', 'gpt-4o'),
+      { isLocal: true, now: NOW },
+    )
+    expect(models.map((model) => model.id)).toEqual(['gpt-4o', 'claude-opus-5-6', 'glm-5'])
+    expect(models[0]).toEqual(stored('gpt-4o', { enabled: false, name: 'GPT-4o' }))
+    expect(models[2]).toMatchObject({ contextWindow: 5000, enabled: false })
+    expect(renamed).toEqual({
+      'claude-fable-5-dd-o4-tpg': 'gpt-4o',
+      'claude-fable-5-dd-5-mlg': 'glm-5',
+    })
   })
 
   it('keeps disguised ids where the gateway lists nothing else', () => {

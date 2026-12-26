@@ -9,6 +9,7 @@ import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
   moveProviderRefs,
+  type ProviderMoved,
   resolveProviderRoute,
   routeUpstreamProtocol,
   sameSessionProvider,
@@ -12014,8 +12015,12 @@ export class SessionManager {
   ): SessionProviderView | null {
     const current = live.record.provider
     if (!current) return null
-    const nextModel = this.providerModelFromConfig(live.record, config)
-    if (!nextModel || nextModel === current.model) return null
+    const running = this.providerModelFromConfig(live.record, config)
+    if (!running) return null
+    // An agent that started before its model got another id still says the old one.
+    const nextModel =
+      this.deps.agentProviders?.listedModelSync?.({ ...current, model: running }) ?? running
+    if (nextModel === current.model) return null
     const updated: SessionProviderView = { ...current, model: nextModel }
     live.record.provider = updated
     live.record.model = nextModel
@@ -12758,17 +12763,21 @@ export class SessionManager {
     return `{"version":${data.version},"sessions":[${parts.join(',')}]${tail}}`
   }
 
-  /** Points sessions, their queued prompts and earlier agents at a provider's new id. */
-  moveProvider(fromId: string, toId: string): void {
+  /** Points sessions, their queued prompts and earlier agents at the new ids of a provider and its models. */
+  moveProvider({ fromId, toId, models }: ProviderMoved): void {
     const moved: string[] = []
     const lives = new Map([...this.live.values()].map((live) => [live.record, live]))
     for (const record of new Set([...this.records.values(), ...lives.keys()])) {
       const { provider, earlier, queue, pendingInterSession, config, carry, model } = record
       const refs = { provider, earlier, queue, pendingInterSession, config, carry, model }
-      const next = moveProviderRefs(refs, fromId, toId)
+      const next = moveProviderRefs(refs, fromId, toId, models)
+      // The session's own model is kept beside its provider's.
+      if (next.provider && next.provider !== provider && model === provider?.model) {
+        next.model = next.provider.model
+      }
       const live = lives.get(record)
       const waiting = live?.thread.session.queue
-      const nextWaiting = waiting && moveProviderRefs(waiting, fromId, toId)
+      const nextWaiting = waiting && moveProviderRefs(waiting, fromId, toId, models)
       if (next === refs && nextWaiting === waiting) continue
       for (const [key, value] of Object.entries(next)) {
         if (value !== undefined) Object.assign(record, { [key]: value })
