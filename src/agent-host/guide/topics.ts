@@ -243,10 +243,10 @@ Use \`request_decision\` when the user must choose between 2-4 visible options (
   const inboxSection = canInbox
     ? `
 
-## Posting non-blocking items to Overview (\`post_inbox\`)
+## Posting non-blocking messages to Inbox (\`post_inbox\`)
 
-Use \`post_inbox\` to surface a structured, non-blocking item in the review queue of the sidebar's **Overview** page (Chinese UI: "总览"; distinct from Settings › Remote Access › File Inbox / 文件收件箱) without blocking your turn or inflating the approval badge:
-- **Never** call \`post_inbox\` after an ordinary turn to send routine progress recaps ("finished" or "updated N files")—normal completions already surface via the sidebar unread indicator and the Activity feed.
+Use \`post_inbox\` to surface a structured, non-blocking message in the sidebar's **Inbox** page (Chinese UI: "收件箱"; distinct from Settings › Remote Access › File Inbox / 文件收件箱) without blocking your turn or inflating the approval badge:
+- **Never** call \`post_inbox\` after an ordinary turn to send routine progress recaps ("finished" or "updated N files")—normal completions already post to Inbox automatically when needed.
 - Call \`post_inbox\` only when human attention, sign-off, or a decision is genuinely needed:
   - \`hand_off\`: an external step only the user can complete (e.g. submitting a build or confirming a third-party action), with optional \`link\` (\`http://\` or \`https://\`), \`suggestions\` quick replies, and \`context\`.
   - \`default_chosen\`: you chose a sensible default (\`recommended: true\`) and kept working, while offering alternatives (\`options\`, optionally with \`preview\`, \`pros\`, \`cons\`) so the user can keep the default silently or switch.
@@ -822,7 +822,7 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
     description: (flags) => {
       const extras: string[] = []
       if (toolOn(flags, 'sessions', 'post_inbox')) {
-        extras.push('post a non-blocking review item to Overview with post_inbox')
+        extras.push('post a non-blocking message to Inbox with post_inbox')
       }
       if (toolOn(flags, 'sessions', 'request_decision')) {
         extras.push('ask the user to pick between 2-4 visual options with request_decision')

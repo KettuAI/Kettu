@@ -1,0 +1,224 @@
+// Coordinates AgentInboxStore with PortHub, SessionManager, BotManager, and RoutinesManager:
+// per-port `finished: true` filtering for automatic reports, bidirectional read-state sync
+// without feedback loops, sender muting, and sender removal/restoration.
+
+import {
+  defaultAgentInboxAnswerLabel,
+  formatAgentInboxFollowUpPrompt,
+  shouldNotifySessionOnInboxAnswer,
+  type AgentInboxAnswer,
+  type AgentInboxItem,
+  type AgentInboxSender,
+} from '@shared/agent-inbox'
+import type { HostParams } from '@shared/agent-host'
+import type { FromDevice, FromKettuEvent } from '@shared/thread'
+import type { InboxSessionMeta } from '../inbox/auto-report'
+import type { AgentInboxChangedEvent, AgentInboxChangedMeta, AgentInboxStore } from '../inbox/store'
+import type { PostInboxRequest, PostInboxResult } from '../inbox/tools'
+import type { PortHub } from '../rpc'
+import type { StoredBlob } from '../threads/model'
+
+export interface HostInboxSessions {
+  has(sessionId: string): boolean
+  inboxSessionMeta(sessionId: string): InboxSessionMeta | null
+  storeSessionBlobs(sessionId: string, blobs: readonly StoredBlob[]): boolean
+  deliverInboxAnswer(
+    sessionId: string,
+    prompt: string,
+    event: FromKettuEvent,
+    portId?: string,
+    device?: FromDevice,
+  ): Promise<boolean>
+  isMarkedUnread(sessionId: string): boolean
+  markUnread(sessionId: string, unread: boolean, byUser?: boolean): void
+  senderOf(sessionId: string): AgentInboxSender | null
+  touchSenderSessions(sender: AgentInboxSender): void
+}
+
+export interface HostInboxControllerDeps {
+  store: AgentInboxStore
+  hub: () => Pick<PortHub, 'broadcast' | 'send'>
+  sessions: () => HostInboxSessions
+  bots: () => { clearUnread(botId: string): void }
+  routines: () => { markSeen(routineId: string, sessionId?: string): Promise<void> }
+}
+
+export class HostInboxController {
+  /** Ports that requested `agentInbox.list({ finished: true })` and accept automatic reports. */
+  private readonly finishedPorts = new Set<string>()
+  /** Re-entry guard so bidirectional read-state sync never loops or duplicates events. */
+  private syncingReadState = false
+
+  constructor(private readonly deps: HostInboxControllerDeps) {}
+
+  portClosed(portId: string): void {
+    this.finishedPorts.delete(portId)
+  }
+
+  onStoreChanged(event: AgentInboxChangedEvent, meta?: AgentInboxChangedMeta): void {
+    const hub = this.deps.hub()
+    if (meta?.autoReport === true) {
+      // Legacy clients without `finished: true` receive neither list entries nor events for auto reports.
+      if (this.finishedPorts.size > 0) hub.send(this.finishedPorts, event)
+      return
+    }
+    hub.broadcast(event)
+  }
+
+  list(params: HostParams<'agentInbox.list'>, portId: string) {
+    if (params.finished === true) this.finishedPorts.add(portId)
+    return this.deps.store.read(params)
+  }
+
+  isSenderMuted(sender: AgentInboxSender): boolean {
+    return this.deps.store.isMuted(sender)
+  }
+
+  isSessionMuted(sessionId: string): boolean {
+    const sender = this.deps.sessions().senderOf(sessionId)
+    return sender !== null && this.deps.store.isMuted(sender)
+  }
+
+  mute(sender: AgentInboxSender, muted: boolean): { muted: AgentInboxSender[] } {
+    const list = this.deps.store.mute(sender, muted)
+    this.deps.sessions().touchSenderSessions(sender)
+    if (muted) {
+      if (sender.kind === 'bot') this.deps.bots().clearUnread(sender.id)
+      if (sender.kind === 'routine')
+        void this.deps
+          .routines()
+          .markSeen(sender.id)
+          .catch(() => {})
+    }
+    return { muted: list }
+  }
+
+  removeSender(sender: AgentInboxSender): { removedIds: string[]; undoUntil: number } {
+    return this.deps.store.removeSender(sender)
+  }
+
+  restoreSender(sender: AgentInboxSender): { items: AgentInboxItem[] } {
+    return this.deps.store.restoreSender(sender)
+  }
+
+  markRead(id: string, unread = false): { item: AgentInboxItem } {
+    const item = this.deps.store.markRead(id, unread)
+    const sessions = this.deps.sessions()
+    if (!this.syncingReadState && sessions.has(item.sessionId)) {
+      this.syncingReadState = true
+      try {
+        sessions.markUnread(item.sessionId, unread, true)
+      } catch {
+        // Ignore subagent / archived / gone sessions.
+      } finally {
+        this.syncingReadState = false
+      }
+    }
+    return { item }
+  }
+
+  markAllRead(): { count: number } {
+    const sessionIds = this.deps.store.unreadSessionIds()
+    const count = this.deps.store.markAllRead()
+    if (sessionIds.length > 0 && !this.syncingReadState) {
+      const sessions = this.deps.sessions()
+      this.syncingReadState = true
+      try {
+        for (const sessionId of sessionIds) {
+          if (!sessions.has(sessionId)) continue
+          try {
+            sessions.markUnread(sessionId, false, true)
+          } catch {
+            // Ignore subagent / archived / gone sessions.
+          }
+        }
+      } finally {
+        this.syncingReadState = false
+      }
+    }
+    return { count }
+  }
+
+  onSessionSeen(sessionId: string): void {
+    if (this.syncingReadState) return
+    const sessions = this.deps.sessions()
+    // Keep manual unread marks intact when a window merely regains focus without opening the session.
+    if (sessions.has(sessionId) && sessions.isMarkedUnread(sessionId)) return
+    this.syncingReadState = true
+    try {
+      this.deps.store.markReadForSession(sessionId, false)
+    } finally {
+      this.syncingReadState = false
+    }
+  }
+
+  onSessionMarkUnread(sessionId: string, unread: boolean): void {
+    if (this.syncingReadState) return
+    this.syncingReadState = true
+    try {
+      this.deps.store.markReadForSession(sessionId, unread)
+    } finally {
+      this.syncingReadState = false
+    }
+  }
+
+  postFromTool(sessionId: string, req: PostInboxRequest): PostInboxResult | null {
+    const sessions = this.deps.sessions()
+    const meta = sessions.inboxSessionMeta(sessionId)
+    if (!meta) return null
+    if (req.blobs.length > 0) {
+      sessions.storeSessionBlobs(sessionId, req.blobs)
+    }
+    const created = this.deps.store.add({
+      ...meta,
+      kind: req.kind,
+      renderKind: req.renderKind,
+      title: req.title,
+      ...(req.context !== undefined ? { context: req.context } : {}),
+      ...(req.options ? { options: req.options } : {}),
+      ...(req.facts ? { facts: req.facts } : {}),
+      ...(req.suggestions ? { suggestions: req.suggestions } : {}),
+      ...(req.link ? { link: req.link } : {}),
+      ...(req.artifacts ? { artifacts: req.artifacts } : {}),
+      unread: true,
+    })
+    return { id: created.id, title: created.title, status: 'open' }
+  }
+
+  async answer(
+    params: { id: string; answer: AgentInboxAnswer; label?: string },
+    portId?: string,
+    device?: FromDevice,
+  ): Promise<{ item: AgentInboxItem }> {
+    const open = this.deps.store.requireAnswerable(params.id, params.answer)
+    const notify = shouldNotifySessionOnInboxAnswer(open, params.answer)
+    const resolvedLabel = params.label?.trim() || defaultAgentInboxAnswerLabel(open, params.answer)
+    const outcome = notify
+      ? 'Sent follow-up to session'
+      : params.answer === 'archive'
+        ? 'Archived'
+        : open.kind === 'default_chosen' && params.answer !== 'decline'
+          ? 'Kept the default'
+          : params.answer === 'decline'
+            ? 'Declined'
+            : 'Archived'
+    const item = this.deps.store.markAnswered(params.id, params.answer, {
+      label: resolvedLabel,
+      outcome,
+    })
+    if (notify) {
+      const text = typeof params.answer === 'object' ? params.answer.text?.trim() : undefined
+      const prompt = formatAgentInboxFollowUpPrompt(open, params.answer, resolvedLabel)
+      const event: FromKettuEvent = {
+        kind: 'inbox_answer',
+        inboxId: open.id,
+        inboxKind: open.kind,
+        title: open.title,
+        label: resolvedLabel,
+        ...(text ? { note: text } : {}),
+      }
+      await this.deps.sessions().deliverInboxAnswer(open.sessionId, prompt, event, portId, device)
+    }
+    return { item }
+  }
+}

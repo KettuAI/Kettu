@@ -45016,7 +45016,7 @@ describe('multi-compaction forkCut and empty-answer request_user_input reconcili
 })
 
 describe('Bot host inbox suppression, local worktree diff, and inter-session wake (#6062, #6052, #6051)', () => {
-  it('suppresses bot_work auto inbox items by default, respects botWorkNotifications, and resolves residual cards on archive and bot_main continuation (#6062)', async () => {
+  it('enforces Inbox auto-posting rules across bot_work, bot_main, task, routine, and user turns with artifacts and pull requests', async () => {
     const repo = path.join(dir, 'repo-inbox-6062')
     const workspace = path.join(dir, 'bot-space-6062')
     await mkdir(repo, { recursive: true })
@@ -45085,6 +45085,47 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
         const now = Date.now()
         target?.apply({
           patches: [
+            ...(text.includes('WITH_ARTIFACTS_AND_PR')
+              ? [
+                  {
+                    op: 'entry.add' as const,
+                    entry: {
+                      kind: 'tool' as const,
+                      id: `tool-${acpId}-${now}`,
+                      title: 'Run tests',
+                      toolKind: 'execute' as const,
+                      status: 'completed' as const,
+                      locations: [],
+                      content: [],
+                      permission: null,
+                      permissionResult: null,
+                    },
+                  },
+                  {
+                    op: 'entry.add' as const,
+                    entry: {
+                      kind: 'artifact' as const,
+                      id: `art-entry-${acpId}-${now}`,
+                      artifactId: 'art_inbox_spec',
+                      title: 'Inbox Architecture',
+                      action: 'create' as const,
+                      version: 2,
+                      writes: 1,
+                      after: null,
+                    },
+                  },
+                  {
+                    op: 'entry.add' as const,
+                    entry: {
+                      kind: 'git' as const,
+                      id: `git-${acpId}-${now}`,
+                      event: 'pull_request' as const,
+                      url: 'https://github.com/KettuAI/Kettu/pull/12546',
+                      after: null,
+                    },
+                  },
+                ]
+              : []),
             {
               op: 'entry.add',
               entry: {
@@ -45155,7 +45196,7 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     }
 
     const hostSettings: Record<string, unknown> = { botWorkNotifications: false }
-    let reportedWorkIds: string[] = []
+    const reportedWorkIds: string[] = []
     const { sessions } = manager(
       {},
       {
@@ -45193,42 +45234,57 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       title: 'Main chat',
     })
 
-    // 1. Default botWorkNotifications=false: bot_work end_turn & failure emit zero auto inbox items.
-    const { sessionId: silentWorkOk } = await sessions.createBotWorkSession({
-      projectPath: repo,
-      agentId: 'codex',
-      model: null,
-      prompt: 'Do silent work',
-      title: 'Silent work ok',
-      level: 'read',
-      worktree: false,
-      bot: { botId: 'bot-inbox', role: 'work', homeHostId: null, requestId: 'req-ok' },
-    })
-    await vi.waitFor(() => expect(sessions.summary(silentWorkOk).status).toBe('ready'))
+    // 1. Bot work sessions never post automatic Inbox messages of their own, even with botWorkNotifications=true.
+    for (const botWorkNotifications of [false, true]) {
+      hostSettings.botWorkNotifications = botWorkNotifications
+      const { sessionId: workOk } = await sessions.createBotWorkSession({
+        projectPath: repo,
+        agentId: 'codex',
+        model: null,
+        prompt: 'Do silent work',
+        title: 'Silent work ok',
+        level: 'read',
+        worktree: false,
+        bot: {
+          botId: 'bot-inbox',
+          role: 'work',
+          homeHostId: null,
+          requestId: `req-ok-${String(botWorkNotifications)}`,
+        },
+      })
+      await vi.waitFor(() => expect(sessions.summary(workOk).status).toBe('ready'))
 
-    const { sessionId: silentWorkFail } = await sessions.createBotWorkSession({
-      projectPath: repo,
-      agentId: 'codex',
-      model: null,
-      prompt: 'FAIL_TURN',
-      title: 'Silent work fail',
-      level: 'read',
-      worktree: false,
-      bot: { botId: 'bot-inbox', role: 'work', homeHostId: null, requestId: 'req-fail' },
-    })
-    await vi.waitFor(() => expect(sessions.summary(silentWorkFail).lastTurn?.reason).toBe('failed'))
+      const { sessionId: workFail } = await sessions.createBotWorkSession({
+        projectPath: repo,
+        agentId: 'codex',
+        model: null,
+        prompt: 'FAIL_TURN',
+        title: 'Silent work fail',
+        level: 'read',
+        worktree: false,
+        bot: {
+          botId: 'bot-inbox',
+          role: 'work',
+          homeHostId: null,
+          requestId: `req-fail-${String(botWorkNotifications)}`,
+        },
+      })
+      await vi.waitFor(() => expect(sessions.summary(workFail).lastTurn?.reason).toBe('failed'))
+    }
     expect(inbox.list({ status: 'open' })).toEqual([])
 
-    // 2. Interactive bot_main and user sessions emit zero auto report or auto failed cards.
+    // 2. Bot main chat replies post as the Bot sender, and earlier messages stay open across turns.
     await sessions.queue(mainId, [{ type: 'text', text: 'Run main turn' }])
     await vi.waitFor(() => expect(sessions.summary(mainId).status).toBe('ready'))
     await sessions.queue(mainId, [{ type: 'text', text: 'FAIL_TURN' }])
     await vi.waitFor(() => expect(sessions.summary(mainId).lastTurn?.reason).toBe('failed'))
-    expect(inbox.list({ status: 'open' })).toEqual([])
+    const botItems = inbox.list({ status: 'open' }).filter((item) => item.sessionId === mainId)
+    expect(botItems.map((item) => item.kind).sort()).toEqual(['failed', 'report'])
+    expect(
+      botItems.every((item) => item.sender?.kind === 'bot' && item.sender.id === 'bot-inbox'),
+    ).toBe(true)
 
-    // 2b. Unattended workflow step (`task`) and routine (`routine`) failures emit auto `failed` cards
-    // even when botWorkNotifications=false, and a clean follow-up turn resolves the stale failure
-    // without emitting an auto `report`.
+    // 2b. Workflow step (`task`) posts both `failed` and `report` as its task sender, keeping earlier items.
     const taskStep = await sessions.createStep({
       projectPath: repo,
       agentId: 'codex',
@@ -45248,9 +45304,36 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     )
     await sessions.queue(taskStep.id, [{ type: 'text', text: 'Recover step cleanly' }])
     await vi.waitFor(() => expect(sessions.summary(taskStep.id).status).toBe('ready'))
-    expect(inbox.list({ status: 'open' }).filter((item) => item.sessionId === taskStep.id)).toEqual(
-      [],
-    )
+    const taskItems = inbox
+      .list({ status: 'open' })
+      .filter((item) => item.sessionId === taskStep.id)
+    expect(taskItems.map((item) => item.kind).sort()).toEqual(['failed', 'report'])
+    expect(
+      taskItems.every((item) => item.sender?.kind === 'task' && item.sender.id === 'task-1'),
+    ).toBe(true)
+
+    // 2c. Routine run (`routine`) posts `report` on finish and `failed` on failure as its routine sender.
+    const routineOk = await sessions.createRun({
+      projectPath: repo,
+      agentId: 'codex',
+      prompt: 'Run nightly check',
+      routine: { routineId: 'rt-1', runId: 'run-ok', trigger: 'manual', scheduledFor: null },
+      mode: null,
+      scope: { level: 'read', web: false },
+      options: {},
+    })
+    await vi.waitFor(() => expect(sessions.summary(routineOk.id).status).toBe('ready'))
+    expect(
+      inbox
+        .list({ status: 'open' })
+        .some(
+          (item) =>
+            item.sessionId === routineOk.id &&
+            item.kind === 'report' &&
+            item.sender?.kind === 'routine' &&
+            item.sender.id === 'rt-1',
+        ),
+    ).toBe(true)
 
     const routineRun = await sessions.createRun({
       projectPath: repo,
@@ -45265,7 +45348,13 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       expect(
         inbox
           .list({ status: 'open' })
-          .some((item) => item.sessionId === routineRun.id && item.kind === 'failed'),
+          .some(
+            (item) =>
+              item.sessionId === routineRun.id &&
+              item.kind === 'failed' &&
+              item.sender?.kind === 'routine' &&
+              item.sender.id === 'rt-1',
+          ),
       ).toBe(true),
     )
     await sessions.archive(routineRun.id)
@@ -45288,111 +45377,50 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       failedRuns.push(run.id)
       await vi.waitFor(() => expect(inbox.hasOpenFor(run.id)).toBe(true))
     }
-    expect(inbox.list({ status: 'open' }).map((item) => item.sessionId)).toEqual([failedRuns[1]])
-    await sessions.archive(failedRuns[1]!)
-    expect(inbox.list({ status: 'open' })).toEqual([])
-
-    // 3. Opt-in botWorkNotifications=true: bot_work emits zero auto report cards on end_turn,
-    // while failed turns emit auto `failed` cards.
-    hostSettings.botWorkNotifications = true
-    const { sessionId: optedInOk } = await sessions.createBotWorkSession({
-      projectPath: repo,
-      agentId: 'codex',
-      model: null,
-      prompt: 'Opt-in work',
-      title: 'Opted-in ok',
-      level: 'read',
-      worktree: false,
-      bot: { botId: 'bot-inbox', role: 'work', homeHostId: null, requestId: 'req-opt-ok' },
-    })
-    await vi.waitFor(() => expect(sessions.summary(optedInOk).status).toBe('ready'))
-    expect(inbox.list({ status: 'open' }).filter((item) => item.sessionId === optedInOk)).toEqual(
-      [],
-    )
-
-    const { sessionId: optedInFail } = await sessions.createBotWorkSession({
-      projectPath: repo,
-      agentId: 'codex',
-      model: null,
-      prompt: 'FAIL_TURN',
-      title: 'Opted-in fail',
-      level: 'read',
-      worktree: false,
-      bot: { botId: 'bot-inbox', role: 'work', homeHostId: null, requestId: 'req-opt-fail' },
-    })
-    await vi.waitFor(() =>
-      expect(
-        inbox
-          .list({ status: 'open' })
-          .some((item) => item.sessionId === optedInFail && item.kind === 'failed'),
-      ).toBe(true),
-    )
-
-    const { sessionId: optedInFailCont } = await sessions.createBotWorkSession({
-      projectPath: repo,
-      agentId: 'codex',
-      model: null,
-      prompt: 'FAIL_TURN',
-      title: 'Opted-in fail continuation',
-      level: 'read',
-      worktree: false,
-      bot: { botId: 'bot-inbox', role: 'work', homeHostId: null, requestId: 'req-opt-fail-2' },
-    })
-    await vi.waitFor(() =>
-      expect(
-        inbox
-          .list({ status: 'open' })
-          .some((item) => item.sessionId === optedInFailCont && item.kind === 'failed'),
-      ).toBe(true),
-    )
-
-    // Add an explicit hand_off card on optedInFailCont to ensure continuation only resolves auto cards.
-    const explicitDecision = inbox.add({
-      sessionId: optedInFailCont,
-      kind: 'hand_off',
-      title: 'Need approval',
-      taskTitle: 'Opted-in fail continuation',
-      options: [{ id: 'yes', title: 'Yes' }],
-    })
-
-    // 4. Archiving a bot_work session resolves its residual open inbox cards.
-    await sessions.archive(optedInFail)
-    expect(inbox.list({ status: 'open' }).filter((item) => item.sessionId === optedInFail)).toEqual(
-      [],
-    )
-
-    // 5. Automated report waking bot_main must NOT clear opted-in bot_work auto cards before the user responds.
-    reportedWorkIds = [optedInFailCont]
-    await sessions.queue(
-      mainId,
-      [{ type: 'text', text: '[Bot work report]' }],
-      undefined,
-      undefined,
-      undefined,
-      {
-        kettu: true,
-        from: {
-          sessionId: optedInFailCont,
-          title: 'Opted-in fail continuation',
-          ended: { agent: 'Codex', stopReason: 'end_turn', completedAt: Date.now() },
-        },
-      },
-    )
-    await vi.waitFor(() => expect(sessions.summary(mainId).status).toBe('ready'))
-    expect(
-      inbox
-        .list({ status: 'open' })
-        .some((item) => item.sessionId === optedInFailCont && item.kind === 'failed'),
-    ).toBe(true)
-
-    // 6. When the user opens a new turn in bot_main, residual auto report/failed cards on reported bot_work sessions resolve,
-    // while explicit decision cards stay open.
-    await sessions.queue(mainId, [{ type: 'text', text: 'Thanks, next question' }])
-    await vi.waitFor(() => expect(sessions.summary(mainId).status).toBe('ready'))
-    const remainingForWork = inbox
+    const openRoutineFails = inbox
       .list({ status: 'open' })
-      .filter((item) => item.sessionId === optedInFailCont)
-    expect(remainingForWork.map((item) => item.id)).toEqual([explicitDecision.id])
+      .filter((item) => item.routineId === 'rt-1' && item.kind === 'failed')
+    expect(openRoutineFails.map((item) => item.sessionId)).toEqual([failedRuns[1]])
+
+    // 3. Turn with tool call, artifact write, and PR records finished stats and artifacts on the report.
+    await sessions.queue(mainId, [{ type: 'text', text: 'WITH_ARTIFACTS_AND_PR' }])
+    await vi.waitFor(() =>
+      expect(
+        inbox
+          .list({ status: 'open' })
+          .some((item) => item.sessionId === mainId && item.artifacts?.length === 1),
+      ).toBe(true),
+    )
+    const richReport = inbox
+      .list({ status: 'open' })
+      .find((item) => item.sessionId === mainId && item.artifacts?.length === 1)!
+    expect(richReport.artifacts).toEqual([
+      { id: 'art_inbox_spec', title: 'Inbox Architecture', version: 2 },
+    ])
+    expect(richReport.finished).toMatchObject({
+      steps: 1,
+      pullRequests: [
+        {
+          url: 'https://github.com/KettuAI/Kettu/pull/12546',
+          repo: 'KettuAI/Kettu',
+          number: 12546,
+        },
+      ],
+    })
+
+    // 4. Sub-session started by another session (`startedBy`) never posts automatically.
+    const parentUser = await sessions.create({ agentId: 'codex', projectPath: repo })
+    const subSession = await sessions.create({
+      agentId: 'codex',
+      projectPath: repo,
+      parentId: parentUser.id,
+      startedBy: parentUser.id,
+    })
+    await sessions.queue(subSession.id, [{ type: 'text', text: 'Delegated work' }])
+    await vi.waitFor(() => expect(sessions.summary(subSession.id).status).toBe('ready'))
+    expect(inbox.list({ status: 'all' }).some((item) => item.sessionId === subSession.id)).toBe(
+      false,
+    )
 
     await sessions.shutdown()
   })
