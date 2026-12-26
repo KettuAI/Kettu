@@ -48,7 +48,8 @@ export function flight(
 
 /** The element with an item's key: its place in the thread or the composer. */
 export function placeOf(key: string): HTMLElement | null {
-  return document.querySelector<HTMLElement>(`[data-viewer-key="${CSS.escape(key)}"]`)
+  const places = document.querySelectorAll<HTMLElement>(`[data-viewer-key="${CSS.escape(key)}"]`)
+  return [...places].find((place) => place.checkVisibility()) ?? null
 }
 
 /** What a place shows of its picture, and whether it crops it to cover its box. */
