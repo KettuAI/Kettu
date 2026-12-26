@@ -33,9 +33,7 @@ export function Form({ card }: { card: ReplyCard }) {
       Math.max(
         0,
         ...fields.flatMap(({ control, unit }) =>
-          control.type === 'range'
-            ? [measure(withUnit(formatNumber(control.max), unit), 13, 600)]
-            : [],
+          control.type === 'range' ? [measure(withUnit(written(control.max), unit), 13, 600)] : [],
         ),
       ),
     ) + 6
@@ -87,10 +85,12 @@ export function Form({ card }: { card: ReplyCard }) {
 
 function Amount({ text, unit }: { text: string; unit: string }) {
   if (isCurrency(unit)) {
+    const signed = text.startsWith('-') || text.startsWith('−')
     return (
       <>
+        {signed && text[0]}
         <small data-currency="">{unit}</small>
-        {text}
+        {signed ? text.slice(1) : text}
       </>
     )
   }
@@ -151,10 +151,10 @@ function FieldRow({
   const { t } = useTranslation('session')
   const { name, unit, start, control } = field
   const number = typeof value === 'number' ? value : 0
-  const bump = (by: number) =>
-    onChange(
-      +Math.max(typeof start === 'number' && start >= 0 ? 0 : -Infinity, number + by).toFixed(6),
-    )
+  const bump = (by: number) => {
+    const next = Math.max(typeof start === 'number' && start >= 0 ? 0 : -Infinity, number + by)
+    onChange(Number.isInteger(next) ? next : Number(next.toPrecision(12)))
+  }
   const place = (at: number) =>
     control.type === 'range'
       ? `${((at - control.min) / (control.max - control.min || 1)) * 100}%`
@@ -174,7 +174,7 @@ function FieldRow({
             <input
               type="range"
               aria-label={name}
-              aria-valuetext={withUnit(formatNumber(number), unit)}
+              aria-valuetext={withUnit(written(number), unit)}
               min={control.min}
               max={control.max}
               step={control.step}
@@ -184,7 +184,7 @@ function FieldRow({
             />
           </span>
           <b className="rc-field-value">
-            <Amount text={formatNumber(number)} unit={unit} />
+            <Amount text={written(number)} unit={unit} />
           </b>
         </>
       )}

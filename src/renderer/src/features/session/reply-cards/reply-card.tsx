@@ -46,6 +46,7 @@ import { Choice } from './choice'
 import { Code } from './code'
 import { Compare } from './compare'
 import { Draft } from './draft'
+import { useDraftName } from './draft-names'
 import { Facts } from './facts'
 import { Files, FilesTotal } from './files'
 import { Form } from './form'
@@ -122,15 +123,29 @@ export default function ReplyCardView({
       resetKey={source}
       fallback={() => <PlainText lines={source.split('\n')} />}
     >
-      <CardSection
-        card={card}
-        memoryKey={key}
-        sessionId={sessionId}
-        entryId={entryId}
-        live={live}
-        plain={plain}
-        page={page}
-      />
+      {card.type === 'draft' ? (
+        <DraftCardSection
+          card={card}
+          source={source}
+          ownId={ownId}
+          memoryKey={key}
+          sessionId={sessionId}
+          entryId={entryId}
+          live={live}
+          plain={plain}
+          page={page}
+        />
+      ) : (
+        <CardSection
+          card={card}
+          memoryKey={key}
+          sessionId={sessionId}
+          entryId={entryId}
+          live={live}
+          plain={plain}
+          page={page}
+        />
+      )}
     </ErrorBoundary>
   )
 }
@@ -182,6 +197,43 @@ function usePlace(
   )
 }
 
+function DraftCardSection({
+  card,
+  source,
+  ownId,
+  memoryKey,
+  sessionId,
+  entryId,
+  live,
+  plain,
+  page,
+}: {
+  card: ReplyCard
+  source: string
+  ownId: string
+  memoryKey: string
+  sessionId: string | null
+  entryId: string | null
+  live: boolean
+  plain: boolean
+  page?: string
+}) {
+  const { t } = useTranslation('session')
+  const draftName = useDraftName(card, source, sessionId, entryId, ownId, t)
+  return (
+    <CardSection
+      card={card}
+      memoryKey={memoryKey}
+      sessionId={sessionId}
+      entryId={entryId}
+      live={live}
+      plain={plain}
+      page={page}
+      draftName={draftName}
+    />
+  )
+}
+
 function CardSection({
   card,
   memoryKey,
@@ -191,6 +243,7 @@ function CardSection({
   plain,
   large = false,
   page = null,
+  draftName = null,
 }: {
   card: ReplyCard
   memoryKey: string
@@ -201,13 +254,14 @@ function CardSection({
   page?: string | null
   /** In the dialog, where it has the room of the window and no tools of its own. */
   large?: boolean
+  draftName?: string | null
 }) {
   const { t } = useTranslation('session')
   const box = useRef<HTMLElement>(null)
   const place = usePlace(memoryKey, sessionId, entryId, box, large, page)
   const { memory, remember } = place
   const said = useSaidAfter(WAITS.has(card.type) ? sessionId : null, entryId)
-  const answer = memory.sent ?? answerOf(card, said, t)
+  const answer = memory.sent ?? answerOf(card, said, t, draftName)
   const folded = answer !== null && !memory.open && !large && !plain && card.done
   const [enlarged, setEnlarged] = useState(false)
   if (card.text) {
@@ -260,7 +314,7 @@ function CardSection({
                 onEnlarge={() => setEnlarged(true)}
               />
             )}
-            <Body card={card} plain={plain} />
+            <Body card={card} plain={plain} draftName={draftName} />
             {card.set.note && !WAITS.has(type) && (
               <p className="rc-note">
                 <CardText>{card.set.note}</CardText>
@@ -287,6 +341,7 @@ function CardSection({
               live={false}
               plain={plain}
               page={page}
+              draftName={draftName}
               large
             />
           </DialogContent>
@@ -380,7 +435,9 @@ function withUnits(card: ReplyCard): ReplyCard {
   return {
     ...card,
     rows: card.rows.map((row) =>
-      row.map((cell, i) => (i > 0 && /^-?[\d,]*\.?\d+$/.test(cell) ? show(toNumber(cell)) : cell)),
+      row.map((cell, i) =>
+        i > 0 && /^[-−]?[\d,]*\.?\d+$/.test(cell) ? show(toNumber(cell)) : cell,
+      ),
     ),
   }
 }
@@ -457,7 +514,15 @@ function Head({
   )
 }
 
-function Body({ card, plain }: { card: ReplyCard; plain: boolean }) {
+function Body({
+  card,
+  plain,
+  draftName,
+}: {
+  card: ReplyCard
+  plain: boolean
+  draftName: string | null
+}) {
   const { memory } = useCard()
   if (plain) return <DataTable card={card} plain />
   if (card.type.includes('/')) {
@@ -508,7 +573,7 @@ function Body({ card, plain }: { card: ReplyCard; plain: boolean }) {
     case 'todo':
       return <Todo card={card} />
     case 'draft':
-      return <Draft card={card} />
+      return <Draft card={card} draftName={draftName} />
     case 'app':
       return <AppCard card={card} />
     default:

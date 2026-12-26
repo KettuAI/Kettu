@@ -3,8 +3,30 @@ import { isStateColumn, type ColumnKind } from './series'
 
 // What the cards read out of the tables agents write, whose columns seldom are quite as asked for.
 
-const MANY = /多选|複数|multiple|pick many|select all/i
+const MANY_PHRASE =
+  '(?:可?多选|複数(?:選択)?可?|multiple(?:\\s+(?:choices?|selections?|allowed))?|pick many|select all(?:\\s+that\\s+apply)?)'
+const MANY_ONLY = new RegExp(`^\\s*[（(]?\\s*${MANY_PHRASE}\\s*[.。]?\\s*[)）]?\\s*$`, 'i')
+const MANY_PAREN = new RegExp(`\\s*[（(]\\s*${MANY_PHRASE}\\s*[.。]?\\s*[)）]`, 'i')
+const MANY_AFTER_SENTENCE = new RegExp(`([?？.。!！])\\s*${MANY_PHRASE}\\s*[.。]?\\s*$`, 'i')
+const MANY_AFTER_PUNCT = new RegExp(`\\s*[,，;；:：—–-]\\s*${MANY_PHRASE}\\s*[.。]?\\s*$`, 'i')
+const MANY_LEADING_SENTENCE = new RegExp(`^\\s*${MANY_PHRASE}\\s*[.。!！]\\s+`, 'i')
 const RECOMMENDED = /\s*[（(](?:推荐|建议|おすすめ|recommended)[)）]/i
+
+function readManyHint(text: string, allowWhole: boolean): { text: string; many: boolean } {
+  const trimmed = text.trim()
+  if (MANY_ONLY.test(trimmed)) return { text: allowWhole ? '' : trimmed, many: true }
+  for (const [pattern, replacement] of [
+    [MANY_PAREN, ''],
+    [MANY_AFTER_SENTENCE, '$1'],
+    [MANY_AFTER_PUNCT, ''],
+    [MANY_LEADING_SENTENCE, ''],
+  ] as const) {
+    if (pattern.test(trimmed)) {
+      return { text: trimmed.replace(pattern, replacement).trim(), many: true }
+    }
+  }
+  return { text: trimmed, many: false }
+}
 
 /** The options of a question, split at the strongest separator the cell uses. */
 export function optionsOf(cell: string): string[] {
@@ -33,7 +55,9 @@ interface Question {
 
 export function readQuestions(card: ReplyCard): Question[] {
   return card.rows.map(([asked = '', offered = '', suggested = '', detail = '']) => {
-    const many = MANY.test(asked + detail)
+    const askedHint = readManyHint(asked, false)
+    const detailHint = readManyHint(detail, true)
+    const many = askedHint.many || detailHint.many
     const options = optionsOf(offered)
     const plain = options.map((option) => option.replace(RECOMMENDED, ''))
     const said = [
@@ -45,14 +69,11 @@ export function readQuestions(card: ReplyCard): Question[] {
         .map((o) => o.replace(RECOMMENDED, '')),
     ]
     return {
-      text: asked.replace(
-        /\s*[（(]?\s*可?(?:多选|multiple|pick many|select all that apply)\s*[)）]?/i,
-        '',
-      ),
+      text: askedHint.text,
       many,
       options: plain,
       suggested: plain.filter((option) => said.includes(option)).slice(0, many ? undefined : 1),
-      detail: MANY.test(detail) && detail.length < 12 ? '' : detail,
+      detail: detailHint.text,
     }
   })
 }
