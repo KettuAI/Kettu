@@ -56,7 +56,7 @@ export function readFields(card: ReplyCard): Field[] {
         const start = toNumber(value)
         return {
           ...base,
-          unit: base.unit || unitOf(value) || (/^[$¥￥€£]/.exec(value)?.[0] ?? ''),
+          unit: base.unit || unitOf(value),
           start,
           control: { type: 'number', step: stepOf(start) },
         }
@@ -104,9 +104,32 @@ export function readFields(card: ReplyCard): Field[] {
 export const valueOf = (field: Field, memory: CardMemory): CardValue =>
   memory.values?.[field.key] ?? field.start
 
-/** Long numbers are written out here, since the user sets them. */
-export const written = (value: number): string =>
-  Math.abs(value) >= 1e6 ? value.toLocaleString('en-US') : formatNumber(value)
+/** Long and fractional numbers keep their precision here, since the user sets and sends them. */
+export function written(value: number): string {
+  if (!Number.isFinite(value)) return '—'
+  const clean = Number.isInteger(value) ? value : Number(value.toPrecision(15))
+  return (clean === 0 ? 0 : clean).toLocaleString('en-US', { maximumFractionDigits: 20 })
+}
+
+/** Values that cover the widest formatted label a range slider can show. */
+export function rangeWidthValues(
+  control: { min: number; max: number; step: number },
+  current?: number,
+): number[] {
+  const { min, max, step } = control
+  const samples = [min, max]
+  if (current !== undefined) samples.push(current)
+  if (step > 0 && max > min) {
+    const steps = Math.floor((max - min) / step)
+    if (min + step <= max) samples.push(min + step)
+    if (max - step >= min) samples.push(max - step)
+    if (steps > 0) {
+      samples.push(min + steps * step)
+      if (steps > 1) samples.push(min + (steps - 1) * step)
+    }
+  }
+  return samples
+}
 
 /** The values as the user's message states them, one a line. */
 export function formLines(

@@ -3,7 +3,7 @@
 // model says about it. `tools/usage/update-model-facts.mjs` makes the bundled snapshot with it and
 // `model-facts-feed.ts` keeps that fresh, so it runs in plain Node too: only types are imported.
 
-import { MODEL_REASONING_LEVELS, type ModelReasoningLevel } from '@shared/providers'
+import type { ModelReasoningLevel } from '@shared/providers'
 
 /** What a maker says about its own model. */
 export interface MakerEntry {
@@ -60,10 +60,18 @@ const LITELLM_MAKERS = new Set<unknown>([
   'zai',
 ])
 
+const EFFORT_MAP: Record<Exclude<ModelReasoningLevel, 'none'>, true> = {
+  low: true,
+  medium: true,
+  high: true,
+  xhigh: true,
+  max: true,
+  ultra: true,
+  persistent: true,
+}
+
 /** The effort levels the app knows, besides the one for none. */
-const EFFORTS: readonly ModelReasoningLevel[] = MODEL_REASONING_LEVELS.filter(
-  (level) => level !== 'none',
-)
+export const EFFORTS = Object.keys(EFFORT_MAP) as readonly ModelReasoningLevel[]
 
 const CHAT_MODES = new Set<unknown>(['chat', 'responses', 'completion'])
 /** Names of models for something else, which the lists often give a text output all the same. */
