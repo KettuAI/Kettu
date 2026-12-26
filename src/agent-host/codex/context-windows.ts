@@ -3,7 +3,7 @@
 
 import { createHash } from 'node:crypto'
 import { rmSync } from 'node:fs'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { formatContextWindowCompact } from '@shared/provider-model-display'
@@ -14,7 +14,7 @@ import {
   bundledModels,
   keepsOwnWindow,
   modelsWithWindow,
-  parseCatalog,
+  readCatalog,
   usableWindow,
   writeCatalog,
   type CatalogModel,
@@ -156,8 +156,7 @@ export class CodexContextWindows {
   }
 
   private async knownModels(): Promise<CatalogModel[] | null> {
-    const own = await this.userCatalog().catch(() => null)
-    const chosen = own ? parseCatalog(await readFile(own, 'utf8').catch(() => '')) : null
+    const chosen = await readCatalog(await this.userCatalog().catch(() => null))
     if (chosen) return chosen
     const { codex } = this
     if (!codex) return null

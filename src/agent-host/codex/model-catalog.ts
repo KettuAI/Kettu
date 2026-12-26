@@ -2,7 +2,7 @@
 // maximum Codex knows, and one it does not know counts as 272,000 tokens. A `model_catalog_json`
 // file replaces all of Codex's models for a thread, so it holds those too.
 
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { stringify as stringifyToml } from '@decimalturn/toml-patch'
 import type { Platform } from '@shared/platform'
@@ -134,6 +134,11 @@ export function parseCatalog(text: string): CatalogModel[] | null {
   } catch {
     return null
   }
+}
+
+/** The models of the catalog at `file`, which replace Codex's own; null for none that is valid. */
+export async function readCatalog(file: string | null): Promise<CatalogModel[] | null> {
+  return file ? parseCatalog(await readFile(file, 'utf8').catch(() => '')) : null
 }
 
 /** `codex debug models` in a home of its own, which has none of the user's configuration. */

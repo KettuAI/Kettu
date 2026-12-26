@@ -2132,6 +2132,7 @@ export class AgentHost {
       userAgent: options.userAgent,
       canUseDownloadService: () => this.settings.downloadService,
       log: (level, message) => writeLog(level, 'providers', message),
+      codex: { platform, agents: () => this.agents },
     })
     this.providers = this.providerLibrary
     this.agentProvidersStore = agentProvidersFile(options.userDataPath, log)
@@ -5390,6 +5391,7 @@ export class AgentHost {
       onError: notReady('OpenCode provider injection cache'),
     })
     void host.agentProviders.refreshAddedCodexConfigs().catch(notReady('Codex configurations'))
+    void host.providerLibrary.codexModels.refresh()
     void host.marketSkills.sync()
     void host.skillUsage.syncInstalled(host.settings.marketplace.skills)
     const finishPlugins = async (): Promise<void> => {
@@ -6224,6 +6226,7 @@ export class AgentHost {
       })
     }
     const removed = await this.agents.settingsChanged(previous, next)
+    void this.providerLibrary.codexModels.refresh()
     if (addedChanged || foldersChanged) {
       void this.agentProviders.refreshAddedCodexConfigs().catch(() => {})
     }
@@ -8391,6 +8394,7 @@ export class AgentHost {
   private sendOptions(agentId: AgentId, kept?: AgentOptions): void {
     const options = this.optionsShown(agentId, kept)
     if (options) this.hub.broadcast({ type: 'agent.options', options })
+    if (harnessOf(agentId) === 'codex') void this.providerLibrary.codexModels.refresh()
   }
 
   /**
