@@ -1,9 +1,12 @@
 import { splitCommand } from '@shared/mcp-command'
 import { MARKET_NAME, serverName } from '@shared/marketplace'
 import { configuredMcp, object, type ConfiguredMcp } from './mcp-config'
+import { parseServerJson } from './server-json'
+
+export const INVALID_MCP_PASTE = 'Enter a URL, a command, or an MCP configuration.'
 
 function invalid(): never {
-  throw new Error('Enter a URL, a command, or an MCP configuration.')
+  throw new Error(INVALID_MCP_PASTE)
 }
 
 function pair(text: string, separator: string): [string, string] {
@@ -88,13 +91,29 @@ export function parseMcpPaste(input: string): ConfiguredMcp[] {
     } catch {
       return invalid()
     }
-    const servers = object(object(raw)?.mcpServers)
-    if (!servers || Object.keys(servers).length === 0 || Object.keys(servers).length > 100)
-      return invalid()
-    return Object.entries(servers).map(
-      ([name, config]) =>
-        configuredMcp(name, config, source, { emptyAsLiteral: false }) ?? invalid(),
-    )
+    const doc = object(raw)
+    if (!doc) return invalid()
+    const servers = object(doc.mcpServers)
+    if (servers) {
+      if (Object.keys(servers).length === 0 || Object.keys(servers).length > 100) return invalid()
+      return Object.entries(servers).map(
+        ([name, config]) =>
+          configuredMcp(name, config, source, { emptyAsLiteral: false }) ?? invalid(),
+      )
+    }
+    if (Array.isArray(doc.servers) && doc.servers.length > 0 && doc.servers.length <= 100) {
+      return doc.servers.map((entry) => {
+        const parsed = parseServerJson(entry)
+        if (!parsed.ok) throw new Error(parsed.problem)
+        return parsed.configured
+      })
+    }
+    if (typeof doc.name === 'string' || Array.isArray(doc.packages) || Array.isArray(doc.remotes)) {
+      const parsed = parseServerJson(doc)
+      if (!parsed.ok) throw new Error(parsed.problem)
+      return [parsed.configured]
+    }
+    return invalid()
   }
   if (/^https?:\/\//i.test(text)) {
     let url: URL

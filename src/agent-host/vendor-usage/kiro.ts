@@ -10,6 +10,7 @@ import { amountLimit, balance, number, object, time, type VendorUsage } from './
 import {
   askVendor,
   parseSignIn,
+  RenewalDueError,
   UsageReadError,
   variable,
   type SignInPlace,
@@ -90,26 +91,43 @@ function profileOf(value: unknown): { arn: string; region: string } | null {
   return region && REGION.test(region) ? { arn: value, region } : null
 }
 
-/** The bonus credits still to spend, each with the day it ends. */
-function bonuses(value: unknown, now: number): ProviderBalance[] {
-  const found: ProviderBalance[] = []
+interface ActiveBonusPool {
+  used: number
+  total: number
+  expiresAt: number | null
+}
+
+const roundCredits = (value: number): number => Math.round(value * 1e6) / 1e6
+
+/** Active, unexpired bonus grants with remaining credits, summed into one resource pack. */
+function activeBonusPool(value: unknown, now: number): ActiveBonusPool | null {
+  let used = 0
+  let total = 0
+  let remaining = 0
+  let earliestExpiry: number | null = null
   for (const item of Array.isArray(value) ? value : []) {
     const bonus = object(item)
-    const total = number(bonus?.usageLimitWithPrecision ?? bonus?.usageLimit)
-    if (!bonus || total === null) continue
+    const limit = number(bonus?.usageLimitWithPrecision ?? bonus?.usageLimit)
+    if (!bonus || limit === null || limit <= 0) continue
     if (typeof bonus.status === 'string' && bonus.status !== 'ACTIVE') continue
     const until = time(bonus.expiresAt)
-    const left = total - (number(bonus.currentUsageWithPrecision ?? bonus.currentUsage) ?? 0)
-    if (left <= 0 || (until !== null && until <= now)) continue
-    const name =
-      typeof bonus.displayName === 'string' && bonus.displayName.trim()
-        ? bonus.displayName.trim().slice(0, 80)
-        : 'Bonus credits'
-    // A balance is told apart by its name, which two grants may share.
-    const again = found.filter((b) => b.label === name || b.label.startsWith(`${name} (`)).length
-    found.push(balance(again ? `${name} (${again + 1})` : name, left, 'credits', until))
+    if (until !== null && until <= now) continue
+    const spent = Math.max(0, number(bonus.currentUsageWithPrecision ?? bonus.currentUsage) ?? 0)
+    const left = limit - spent
+    if (left <= 0) continue
+    used += spent
+    total += limit
+    remaining += left
+    if (until !== null && (earliestExpiry === null || until < earliestExpiry)) {
+      earliestExpiry = until
+    }
   }
-  return found
+  if (total <= 0 || remaining <= 0) return null
+  return {
+    used: roundCredits(used),
+    total: roundCredits(total),
+    expiresAt: earliestExpiry,
+  }
 }
 
 /** The plan and credits of a `GetUsageLimits` reply; null when it tells no credits. */
@@ -122,16 +140,29 @@ export function parseKiroUsage(value: unknown, now: number): VendorUsage | null 
   const total = number(credits.usageLimitWithPrecision ?? credits.usageLimit)
   if (used === null || total === null) return null
 
-  const extra = bonuses(credits.bonuses, now)
+  const bonusPool = activeBonusPool(credits.bonuses, now)
   const overage = object(root.overageConfiguration)?.overageStatus === 'ENABLED'
   const limits: PlanLimit[] = []
   if (total > 0) {
     const resetsAt = time(credits.nextDateReset ?? root.nextDateReset)
     const limit = amountLimit('monthly', 'Monthly', used, total, 'credits', now, resetsAt)
-    if (limit.state === 'reached' && (overage || extra.length > 0)) limit.extraUsage = true
+    if (limit.state === 'reached' && (overage || bonusPool !== null)) limit.extraUsage = true
     limits.push(limit)
   }
-  const balances = [balance('Balance', Math.max(0, total - used), 'credits'), ...extra]
+  if (bonusPool !== null) {
+    limits.push(
+      amountLimit(
+        'resource_pack',
+        'Resource pack',
+        bonusPool.used,
+        bonusPool.total,
+        'credits',
+        now,
+        bonusPool.expiresAt,
+      ),
+    )
+  }
+  const balances: ProviderBalance[] = [balance('Balance', Math.max(0, total - used), 'credits')]
   if (overage) {
     const currency = typeof credits.currency === 'string' ? credits.currency : 'USD'
     balances.push(balance('Paid overage on', number(credits.overageCharges) ?? 0, currency))
@@ -144,29 +175,66 @@ export function parseKiroUsage(value: unknown, now: number): VendorUsage | null 
   }
 }
 
-/** Reads the credits with the CLI's own sign-in, only from AWS in the region it belongs to. */
-export async function readKiroUsage(place: SignInPlace): Promise<VendorUsage> {
-  const rows = await storedRows(place)
+export type KiroTokenState = 'live' | 'renewal_due' | 'expired' | 'missing' | 'unreadable'
+
+type InspectedKiroTokens =
+  | { kind: 'live'; token: Record<string, unknown>; access: string }
+  | { kind: 'renewal_due' | 'expired' | 'missing' }
+
+/** Classifies stored Kiro tokens without mutating the database or refreshing credentials. */
+function inspectTokens(rows: StoredRows | null, now: number): InspectedKiroTokens {
   let expired = false
-  let token: Record<string, unknown> | null = null
-  let access: string | null = null
+  let renewable = false
   for (const row of rows?.tokens ?? []) {
     const stored = row === null ? null : object(parseSignIn(row))
     const secret = text(stored?.access_token)
-    if (!secret) continue
-    const until = time(stored?.expires_at)
-    if (until !== null && until <= place.now) {
-      expired = true
+    const refresh = text(stored?.refresh_token)
+    const refreshUntil = time(
+      stored?.refresh_expires_at ?? stored?.refresh_token_expires_at ?? stored?.refreshExpiresAt,
+    )
+    const canRenew = Boolean(refresh) && (refreshUntil === null || refreshUntil > now)
+    if (!secret) {
+      if (canRenew) renewable = true
+      else if (refresh) expired = true
       continue
     }
-    token = stored
-    access = secret
-    break
+    const until = time(stored?.expires_at)
+    if (until !== null && until <= now) {
+      if (canRenew) renewable = true
+      else expired = true
+      continue
+    }
+    return { kind: 'live', token: stored!, access: secret }
   }
+  if (renewable) return { kind: 'renewal_due' }
+  if (expired) return { kind: 'expired' }
+  return { kind: 'missing' }
+}
+
+/** Read-only check of whether Kiro's stored token is live, due for renewal, expired, or missing. */
+export async function inspectKiroTokenState(
+  place: Pick<SignInPlace, 'env' | 'home' | 'platform' | 'now'>,
+): Promise<KiroTokenState> {
+  try {
+    const rows = await storedRows(place)
+    return inspectTokens(rows, place.now).kind
+  } catch {
+    return 'unreadable'
+  }
+}
+
+/** Reads the credits with the CLI's own sign-in, only from AWS in the region it belongs to. */
+export async function readKiroUsage(place: SignInPlace): Promise<VendorUsage> {
+  const rows = await storedRows(place)
+  const inspected = inspectTokens(rows, place.now)
   // Told as a failed read and not as signed out, so a wrong guess never stands before a session.
-  if (!token || !access) {
-    throw new UsageReadError(t(expired ? 'usageRead.kiro.expired' : 'usageRead.kiro.notSignedIn'))
+  if (inspected.kind !== 'live') {
+    if (inspected.kind === 'renewal_due') throw new RenewalDueError(VENDOR)
+    throw new UsageReadError(
+      t(inspected.kind === 'expired' ? 'usageRead.kiro.expired' : 'usageRead.kiro.notSignedIn'),
+    )
   }
+  const { token, access } = inspected
 
   const profile =
     profileOf(token.profile_arn) ??

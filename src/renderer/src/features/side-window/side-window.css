@@ -1,0 +1,323 @@
+/* The side chat's window: it lies over the bottom right corner of the session and moves nothing
+   under it. What it holds is a session, one size smaller. */
+
+.ks-side-area {
+  position: absolute;
+  inset: var(--top-bar) 0 0;
+  z-index: 30;
+  pointer-events: none;
+}
+.ks-side-window {
+  --side-prose: calc(var(--thread-prose-size) - 0.5px);
+  --bg-app: var(--bg-raised);
+  --background: var(--bg-raised);
+  --thread-column: 100%;
+  --thread-fox: var(--control-on);
+
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  contain: layout style;
+  border-radius: calc(var(--radius) * 8 / 3);
+  background: var(--bg-raised);
+  box-shadow:
+    0 0 0 1px var(--border-subtle),
+    var(--elevation-dialog);
+  outline: none;
+  pointer-events: auto;
+  transform-origin: 100% 100%;
+  animation: ks-side-in var(--duration-base) var(--ease) backwards;
+}
+.ks-side-window[data-dragging] {
+  user-select: none;
+  cursor: grabbing;
+}
+@keyframes ks-side-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.94);
+  }
+}
+
+/* As high as what it holds, up to the most it may be; then the thread scrolls. The session's root
+   sizes itself from its parent everywhere else. */
+.ks-side-window .ks-session {
+  flex: 1 1 auto;
+  height: auto;
+  contain: layout style;
+}
+.ks-side-window .ks-thread {
+  --prose-size: var(--side-prose);
+  --text-prose: var(--side-prose);
+
+  height: auto;
+}
+.ks-side-window .ks-thread > [data-slot='message-scroller-viewport'] {
+  flex: 1 1 auto;
+  height: auto;
+}
+.ks-side-window .ks-thread .ks-thread__column {
+  gap: 0;
+  max-width: none;
+  padding: 6px calc(18px - var(--scrollbar-size)) 18px 18px;
+}
+.ks-side-window .ks-user__bubble {
+  max-width: 88%;
+}
+/* The row a question shows on hover would keep its room empty the rest of the time. */
+.ks-side-window .ks-user > .ks-user__meta {
+  display: none;
+}
+.ks-side-window .ks-composer-gutter {
+  padding-right: 0;
+}
+.ks-side-window .ks-composer-gutter__inner {
+  padding: 0 10px 10px;
+}
+
+/* The title bar, all of which moves the window. */
+.ks-side__head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: calc(46px * var(--ui-scale));
+  padding: 0 9px 0 8px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.ks-side-window[data-dragging] .ks-side__head,
+.ks-side-window[data-dragging] .ks-side__head button {
+  cursor: grabbing;
+}
+.ks-side__name,
+.ks-side__sum {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  height: calc(28px * var(--ui-scale));
+  padding: 0 8px;
+  gap: 5px;
+  border-radius: var(--radius);
+  font-size: var(--text-ui);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.ks-side__name {
+  font-weight: var(--weight-semibold);
+}
+.ks-side__name > svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+button.ks-side__name:is(:hover, [aria-expanded='true']),
+.ks-side__sum:not(:disabled):hover {
+  background: var(--bg-hover);
+}
+.ks-side__sum {
+  flex: none;
+  gap: 6px;
+  font-weight: var(--weight-medium);
+}
+.ks-side__sum:disabled {
+  opacity: 0.45;
+}
+.ks-side__rename {
+  width: 200px;
+  min-width: 0;
+  height: calc(28px * var(--ui-scale));
+  padding: 0 8px;
+  border-radius: var(--radius);
+  outline: none;
+  background: var(--bg-hover);
+  box-shadow: inset 0 0 0 1px var(--control-on);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.ks-side__dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--attention-dot);
+}
+
+/* Its edges and corners, a little outside it. */
+.ks-side__edge {
+  position: absolute;
+  z-index: 3;
+  touch-action: none;
+}
+.ks-side__edge[data-edge='n'],
+.ks-side__edge[data-edge='s'] {
+  inset-inline: 12px;
+  height: 8px;
+  cursor: ns-resize;
+}
+.ks-side__edge[data-edge='w'],
+.ks-side__edge[data-edge='e'] {
+  inset-block: 12px;
+  width: 8px;
+  cursor: ew-resize;
+}
+.ks-side__edge[data-edge='n'] {
+  top: -4px;
+}
+.ks-side__edge[data-edge='s'] {
+  bottom: -4px;
+}
+.ks-side__edge[data-edge='w'] {
+  left: -4px;
+}
+.ks-side__edge[data-edge='e'] {
+  right: -4px;
+}
+.ks-side__edge:is([data-edge='nw'], [data-edge='ne'], [data-edge='sw'], [data-edge='se']) {
+  width: 16px;
+  height: 16px;
+}
+.ks-side__edge:is([data-edge='nw'], [data-edge='se']) {
+  cursor: nwse-resize;
+}
+.ks-side__edge:is([data-edge='ne'], [data-edge='sw']) {
+  cursor: nesw-resize;
+}
+.ks-side__edge:is([data-edge='nw'], [data-edge='ne']) {
+  top: -5px;
+}
+.ks-side__edge:is([data-edge='sw'], [data-edge='se']) {
+  bottom: -5px;
+}
+.ks-side__edge:is([data-edge='nw'], [data-edge='sw']) {
+  left: -5px;
+}
+.ks-side__edge:is([data-edge='ne'], [data-edge='se']) {
+  right: -5px;
+}
+
+/* Before the first question, and where there can be none. */
+.ks-side__blank,
+.ks-side__cannot,
+.ks-side__note {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  padding: 4px 18px 14px;
+  overflow-y: auto;
+  font-size: var(--text-ui);
+  line-height: 1.55;
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+.ks-side__note {
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 96px;
+}
+.ks-side__try {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 13px;
+}
+.ks-side__cost {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+  font-size: var(--text-small);
+}
+.ks-side__cost > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--attention);
+}
+.ks-side__cannot {
+  gap: 5px;
+  padding-bottom: 20px;
+}
+.ks-side__cannot > h3 {
+  font-size: var(--text-heading);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.ks-side__cannot > blockquote {
+  margin-top: 10px;
+  padding-left: 9px;
+  border-left: 2px solid var(--border-strong);
+  font-size: var(--text-small);
+}
+.ks-side__cannot > button {
+  margin-top: 12px;
+}
+
+/* In the thread: up to when the main conversation was read, and what stands under an answer. */
+.ks-side-read {
+  display: flex;
+  align-self: stretch;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 14px;
+  font-size: var(--text-hint);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.ks-side-read::before,
+.ks-side-read::after {
+  flex: 1;
+  height: 1px;
+  background: var(--border-subtle);
+  content: '';
+}
+.ks-side__error {
+  padding: 6px 12px 7px;
+  font-size: var(--text-small);
+  color: var(--danger);
+}
+.ks-side-held {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 10px;
+  padding: 7px 8px 7px 12px;
+  border-radius: calc(var(--radius) * 1.25);
+  box-shadow: 0 0 0 1px var(--border-subtle);
+  font-size: var(--text-ui);
+  color: var(--text-secondary);
+}
+.ks-side-held > span {
+  flex: 1;
+}
+.ks-side-held > svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.ks-side-put {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: calc(28px * var(--ui-scale));
+  margin-right: 2px;
+  padding: 0 7px;
+  border-radius: var(--radius);
+  color: var(--text-secondary);
+}
+.ks-side-put:hover {
+  background: var(--thread-hover);
+  color: var(--text-primary);
+}
+.kettu-composer .ks-side-model {
+  gap: 6px;
+  padding: 0 6px;
+  border-radius: calc(var(--radius) - 1px);
+  font-weight: var(--weight-medium);
+  color: var(--composer-text);
+}
+.kettu-composer .ks-side-model:is(:hover, [aria-expanded='true'], [data-popup-open]) {
+  background: var(--composer-hover-fill);
+  color: var(--composer-ink);
+}

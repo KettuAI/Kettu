@@ -25,7 +25,8 @@
     "confirmExport": "导出并删除",
     "ledeWebhook": "删除后找不回来，{{webhooks}} 的地址立刻失效。",
     "ledeActiveWebhook_other": "删除后找不回来；在做的 {{count}} 件活会先停掉，{{webhooks}} 的地址立刻失效。",
-    "tools_other": "只有它在用的 <b>{{count}} 个技能和 MCP 服务器</b>会一起卸载"
+    "tools_other": "只有它在用的 <b>{{count}} 个技能和 MCP 服务器</b>会一起卸载",
+    "replicaSynced": "<b>其他开启云同步的电脑上的副本</b>，包括那里的对话、记忆和工作区"
   },
   "paused": "已暂停",
   "pause": "暂停",
@@ -83,8 +84,11 @@
       "delete": "删除 Bot…",
       "importBot": "导入 Bot…",
       "openBotPage": "打开 Bot 页",
-      "sortChatsByActivity": "对话按活动时间排列"
+      "sortChatsByActivity": "对话按活动时间排列",
+      "hidePaused": "隐藏已暂停的 Bot"
     },
+    "hiddenPaused_other": "已隐藏 {{count}} 个已暂停的 Bot",
+    "showPaused": "显示已暂停的 Bot",
     "chatCount_other": "{{count}} 个对话",
     "workCount_other": "{{count}} 件工作",
     "toggleWork_other": "展开或收起 {{name}} 的 {{count}} 件工作",
@@ -119,6 +123,7 @@
     "queued": "排队中",
     "waiting_host": "等待电脑上线",
     "running": "执行中",
+    "waiting_limit": "等额度重置",
     "waiting_user": "待你审批",
     "delivered": "已完成",
     "failed": "执行失败",
@@ -809,6 +814,8 @@
     "newLevel": "新加的给",
     "addCount_other": "添加 {{count}} 个",
     "loading": "正在读取电脑…",
+    "loadFailed": "没能读取电脑和项目列表。",
+    "noComputers": "暂时没有可用电脑",
     "removeNamed": "移除 {{name}}",
     "sshFrom": "{{home}} 上 Kettu 保管的服务器",
     "access": {
@@ -853,6 +860,8 @@
     "footNote": "入口和 Webhook 建好后在它的「设置 › 入口与触发」里加",
     "cancel": "取消",
     "create": "创建",
+    "createdToast": "已创建「{{name}}」",
+    "openCreated": "打开",
     "missingName": "先起个名字",
     "badHandle": "代号只能用小写字母、数字、- 和 _",
     "noAgent": "这台电脑上没有能跑 Bot 的智能体",
@@ -1108,6 +1117,7 @@
     "homeOffline": "现在不在线。",
     "sentenceSep": "",
     "moveHomeNone": "没有别的在线电脑",
+    "targetsLoadFailed": "没能读取可迁移的电脑列表。",
     "notify": "通知",
     "notifyKinds": {
       "waiting": "等你时",
@@ -1241,6 +1251,10 @@
     "webhookRotateOnce": "新密钥只显示一次。",
     "moveLedgerMove": "搬过去",
     "moveLedgerMoveItem": "职责、记忆、工作区、授权和工作记录",
+    "moveLedgerStops": "会停掉",
+    "moveLedgerWebhooks_other": "<b>{{names}}</b> 会被删除、地址立刻失效，需要在 {{host}} 上重新创建",
+    "moveLedgerRoutine": "<b>定时任务「{{name}}」</b>会在 {{host}} 上停用，不会搬过去",
+    "moveLedgerRoutines_other": "<b>{{count}} 个定时任务</b>会在 {{host}} 上停用，不会搬过去",
     "moveLedgerChatsItem": "以前的对话，留在 {{host}} 上，可以在那里查看",
     "moveLedgerStaysItem": "工作会话，仍归「{{name}}」",
     "pages": {
@@ -1334,6 +1348,17 @@
     "takeoverLedgerStaysItem": "{{host}} 上的历史对话",
     "takeoverLedgerReconnect": "要重连",
     "takeoverLedgerReconnectItem": "外部渠道，按需在本机重新连接"
+  },
+  "unavailable": {
+    "title": "暂时找不到这个 Bot",
+    "body": "当前无法打开这个 Bot，可能仍在加载、所在电脑离线，或该 Bot 已不存在。",
+    "loadingTitle": "正在加载 Bot…",
+    "loadingBody": "正在读取本机的 Bot 列表。",
+    "loadingHostBody": "正在读取 {{host}} 上的 Bot 列表。",
+    "offlineTitle": "{{host}} 离线",
+    "offlineBody": "这个 Bot 住在 {{host}} 上，那台电脑重新上线后就能继续打开。",
+    "retry": "重试",
+    "goBack": "返回"
   },
   "syncMode": {
     "title": "跨设备同步模式",
@@ -1448,6 +1473,7 @@
     "working": "在做",
     "replying": "回复中",
     "waitingForYou": "等你",
+    "scheduled": "已安排 {{count}} 个",
     "idle": "空闲",
     "paused": "已暂停",
     "offline": "离线",
@@ -1457,9 +1483,11 @@
     "replyingEmptyHint": "需要后台执行时，{{name}} 会把工作会话列在这里。",
     "barWaiting": "{{count}} 等你",
     "barWorking": "{{count}} 在做",
+    "barScheduled": "{{count}} 已安排",
     "workingTime": "在做 · {{time}}",
     "footToday": "今天 {{count}}",
     "footWorking": "在做 {{count}}",
+    "footScheduled": "已安排 {{count}} 个",
     "footNothingRunning": "没有在做的",
     "allowOnce": "仅这一次",
     "alwaysAllow": "总是允许",
@@ -1484,6 +1512,7 @@
     "groups": {
       "you": "等你",
       "running": "在做",
+      "scheduled": "已安排",
       "queued": "排队",
       "host": "等电脑上线",
       "paused": "暂停时来的",
@@ -1493,6 +1522,8 @@
       "day": "{{date}}"
     },
     "all": "全部 {{count}}",
+    "showAllToday": "显示全部 {{count}} 件",
+    "showLessToday": "收起",
     "doneTitle": "做完",
     "doneSub": "最近 7 天 · {{count}} 件",
     "byChat": "按对话",
@@ -1552,6 +1583,9 @@
     "cleanedOne": "已清理 1 件任务 · 工作记录仍保留",
     "cleanedCount_other": "已清理 {{count}} 件任务 · 工作记录仍保留",
     "interrupted": "中断待恢复",
+    "waitingLimit": "等额度重置",
+    "waitingLimitAt": "{{time}} 重置后继续",
+    "stepWaitingLimit": "等额度重置 · {{time}} 自动继续",
     "interruptedMeta": "中途断开，可继续或清理",
     "interruptedTitle": "执行中途断开 · 等待你决定",
     "interruptedHint": "任务在执行中途暂停。原工作会话上下文仍保留，可继续执行，或直接停止并清理。",
@@ -1629,7 +1663,12 @@
     "pausedWebhook": "Webhook：{{name}}",
     "pausedDirect": "私聊",
     "pausedSep": "：",
-    "moveToFront": "移到最前"
+    "moveToFront": "移到最前",
+    "scheduledWaiting": "等待到点触发",
+    "scheduledNext": "下次 {{time}}",
+    "scheduledInChat": "在「{{chat}}」中",
+    "openScheduledChat": "打开对话",
+    "scheduledCount_other": "{{count}} 个定时任务"
   },
   "space": {
     "filesCount_other": "{{count}} 个文件",
@@ -1680,6 +1719,7 @@
     "open": "在任务里打开",
     "status": {
       "running": "在做",
+      "limit": "等额度重置",
       "queued": "排队",
       "host": "等电脑",
       "needs": "等你",
@@ -1840,6 +1880,9 @@
     "kinds": {
       "waiting": "待审批",
       "interrupted": "中断待恢复",
+      "waitingLimit": "等额度重置",
+      "waitingLimitAt": "{{time}} 重置后继续",
+      "stepWaitingLimit": "等额度重置 · {{time}} 自动继续",
       "delivery": "待确认交付",
       "timeout": "审批超时",
       "failed": "执行失败",
@@ -1902,6 +1945,13 @@
     "memoriesCount": "{{count}} 条干净 Markdown 记忆",
     "workspaceMarkdownCount": "{{count}} 个 Markdown 参考文件",
     "workspaceFilesCount": "{{count}} 个工作区文件",
+    "workspaceFilesCapped": "导入 {{imported}} / 共 {{total}} 个工作区文件",
+    "workspaceOverflowTitle": "部分工作区文件不会导入",
+    "workspaceOverflowBody_other": "最多导入前 {{max}} 个工作区文件，以下 {{count}} 个文件不会带入：{{files}}。",
+    "workspaceOverflowBodyMore_other": "最多导入前 {{max}} 个工作区文件，共有 {{count}} 个文件不会带入，包括 {{files}} 等（另 {{more}} 个）。",
+    "workspaceOverflowUnknown": "共 {{total}} 个工作区文件，仅导入前 {{max}} 个，其余 {{count}} 个不会带入。",
+    "workspaceSkippedBody_other": "以下 {{count}} 个工作区文件超过导入上限，不会带入：{{files}}。",
+    "workspaceSkippedBodyMore_other": "共有 {{count}} 个工作区文件超过导入上限不会带入，包括 {{files}} 等（另 {{more}} 个）。",
     "skillHintsCount": "{{count}} 个 .agents/skills 待关联",
     "routinesPausedBadge": "{{count}} 条 · 默认暂停",
     "projectAccess": "授权给新 Bot 的项目",
@@ -1982,7 +2032,7 @@
     "failed": "没能改好：{{error}}",
     "oldKettu": "这台电脑上的 Kettu 版本太旧",
     "oldKettuHint": "更新以后，才能给「{{name}}」单独加。",
-    "notCarried_other": "{{host}}上没有 {{names}}，这件活没带上",
+    "notCarried_other": "{{host}} 上没有 {{names}}，这件活没带上",
     "card": {
       "field": "技能和 MCP",
       "installed": "电脑里已装的",
@@ -2078,7 +2128,7 @@
       "no_codex": "这台电脑上没有装 Codex，装好以后再连接。",
       "no_dot": "这个 ChatGPT 账号里还没有 dots，请先在 ChatGPT 里打开它。",
       "not_for_computer": "这台电脑暂时不能连接 {{name}}。",
-      "unreachable": "连不上 {{name}}，请检查网络后再试。",
+      "unreachable": "{{name}} 没有回应，请过一会儿再试；还是不行，再检查网络。",
       "failed": "没有连上：{{message}}"
     },
     "riskMuse": "<b>这不是 Muse 官方提供的连接，可能违反它的服务条款。</b>Muse 改版后可能会断开，账号也可能被限制或停用。点「用浏览器登录」就表示你接受。",

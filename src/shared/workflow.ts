@@ -12,6 +12,7 @@ import {
   type TaskPermissionPolicy,
   type WorkflowPermissionMode,
 } from './permission-modes'
+import { hostIsSince } from './project-menu'
 import type { AgentId, HarnessId } from './thread'
 
 /** How a step names an MCP server, a skill or a role. */
@@ -45,12 +46,36 @@ export const MAX_WORKFLOW_DURATION_MINUTES = 10_080
 export const DEFAULT_EXTEND_ROUNDS = 5
 /** Default incremental minutes granted when resuming from a global duration circuit breaker. */
 export const DEFAULT_EXTEND_DURATION_MINUTES = 30
-/** Step sessions working at once in one task, so one task never holds every free session. */
+/** Step sessions working at once in one task by default, so one task never holds every free session. */
 export const MAX_TASK_STEPS = 3
+/** Upper bound for optional per-task `limits.parallel` in workflow definitions. */
+export const MAX_WORKFLOW_PARALLEL = 12
+/** First Kettu version whose workflow parser accepts `limits.parallel`. */
+export const WORKFLOW_PARALLEL_SINCE = '0.1.109'
 /** Step sessions working at once across every task of the host, as the user may set it. */
 export const WORKING_STEP_LIMITS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const
 export type WorkingStepLimit = (typeof WORKING_STEP_LIMITS)[number]
 export const DEFAULT_WORKING_STEPS: WorkingStepLimit = 6
+
+/** Whether a host reporting `version` accepts `limits.parallel` in workflow YAML. */
+export function hostSupportsWorkflowParallel(version: string | null | undefined): boolean {
+  return hostIsSince(version, WORKFLOW_PARALLEL_SINCE)
+}
+
+/** Effective concurrent step cap for one task: workflow `limits.parallel` (default 3) capped by host limit. */
+export function effectiveTaskParallelLimit(
+  workflow: Pick<Workflow, 'parallel'>,
+  globalLimit: number,
+): number {
+  return Math.min(workflow.parallel ?? MAX_TASK_STEPS, globalLimit)
+}
+
+/** Minimum Kettu version required by `workflow`'s `limits.parallel`, or null when not set. */
+export function workflowParallelMinKettuVersion(
+  workflow: Pick<Workflow, 'parallel'> | null | undefined,
+): string | null {
+  return workflow?.parallel !== undefined ? WORKFLOW_PARALLEL_SINCE : null
+}
 
 /** Every harness Kettu supports can run workflow steps. */
 export const WORKFLOW_STEP_HARNESSES: readonly HarnessId[] = HARNESS_IDS.filter(
@@ -265,6 +290,8 @@ export interface Workflow {
   tags?: string[]
   locales: Record<string, WorkflowLocale>
   sendBackLimit: number
+  /** Optional per-task parallel step limit (`limits.parallel`, 1..12); omitted defaults to `MAX_TASK_STEPS` (3). */
+  parallel?: number
   /** Optional global circuit breaker: max total step rounds across a task; omitted = unlimited. */
   maxRounds?: number
   /** Optional global circuit breaker: max total active duration in minutes; omitted = unlimited. */
@@ -657,6 +684,8 @@ export interface RoundView {
   generatedTitle?: string | null
   /** True once the user manually renamed this step session's suffix. */
   titleLocked?: boolean
+  /** Named skills or MCP servers the paired computer lacked when this remote round started. */
+  missingTools?: string[]
   /** Branches still to merge at a join, and the files that conflict. */
   merge: { branches: string[]; conflicts: string[]; error: string | null } | null
 }
@@ -722,8 +751,41 @@ export interface CircuitBreakerTripped {
   kind: CircuitBreakerKind
   at: number
   rounds: number
+  /** Counted non-stopped rounds when the breaker tripped. */
+  effectiveRounds?: number
+  /** Counted stopped rounds (started before stopping) when the breaker tripped. */
+  stoppedRounds?: number
   elapsedMs: number
   limit: number
+}
+
+export interface CircuitBreakerRoundCounts {
+  /** Rounds counted toward `max_rounds` (active, completed, stuck, or stopped after starting). */
+  counted: number
+  /** Non-stopped rounds included in `counted`. */
+  effective: number
+  /** Stopped rounds that had already started (included in `counted` to bound token spend). */
+  stopped: number
+  /** Stopped rounds that never started and are excluded from `max_rounds`. */
+  excluded: number
+}
+
+/** Counts rounds for the global `max_rounds` circuit breaker, excluding never-started stopped rounds. */
+export function countCircuitBreakerRounds(
+  rounds: readonly Pick<RoundView, 'state' | 'startedAt' | 'outcome'>[],
+): CircuitBreakerRoundCounts {
+  let effective = 0
+  let stopped = 0
+  let excluded = 0
+  for (const round of rounds) {
+    if (round.state === 'stopped') {
+      if (round.startedAt !== null || round.outcome !== null) stopped++
+      else excluded++
+    } else {
+      effective++
+    }
+  }
+  return { counted: effective + stopped, effective, stopped, excluded }
 }
 
 export interface TaskCircuitBreaker {
@@ -760,6 +822,8 @@ export type TaskNeed =
       stepId: string
       reason: CircuitBreakerKind
       rounds: number
+      effectiveRounds?: number
+      stoppedRounds?: number
       elapsedMs: number
       limit: number
       maxRounds: number | null
@@ -870,6 +934,52 @@ export interface TaskSummary {
   from?: { sessionId: string } | null
 }
 
+/** Why a remote workflow step stop could not complete yet. */
+export type PendingRemoteStopReason = 'offline' | 'failed'
+
+/** A remote step session whose stop failed and waits to be retried. */
+export interface PendingRemoteStop {
+  hostId: string
+  hostName: string | null
+  sessionId: string
+  roundId: string
+  stepId: string
+  since: number
+  /** Why the stop failed; omitted on records stored before this field (treated as `'offline'`). */
+  reason?: PendingRemoteStopReason
+  /** Remote `turnStartedAt` (remote host clock) of the step's active turn when known. */
+  turnStartedAt?: number | null
+  /** Latest remote `userTurnAt` (remote host clock) observed while this step ran. */
+  userTurnAt?: number | null
+}
+
+function isOptionalNullableFinite(value: unknown): boolean {
+  return (
+    value === undefined || value === null || (typeof value === 'number' && Number.isFinite(value))
+  )
+}
+
+export function isPendingRemoteStop(value: unknown): value is PendingRemoteStop {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  return (
+    typeof o.hostId === 'string' &&
+    o.hostId.length > 0 &&
+    (o.hostName === null || typeof o.hostName === 'string') &&
+    typeof o.sessionId === 'string' &&
+    o.sessionId.length > 0 &&
+    typeof o.roundId === 'string' &&
+    o.roundId.length > 0 &&
+    typeof o.stepId === 'string' &&
+    o.stepId.length > 0 &&
+    typeof o.since === 'number' &&
+    Number.isFinite(o.since) &&
+    (o.reason === undefined || o.reason === 'offline' || o.reason === 'failed') &&
+    isOptionalNullableFinite(o.turnStartedAt) &&
+    isOptionalNullableFinite(o.userTurnAt)
+  )
+}
+
 export interface TaskView extends TaskSummary {
   text: string
   /** Legacy pace hint kept optional for older records; omitted on new tasks. */
@@ -905,6 +1015,8 @@ export interface TaskView extends TaskSummary {
   deliverables?: TaskDeliverable[]
   /** Worktrees of its parallel branches that were not removed; absent when there are none. */
   keptWorktrees?: TaskKeptWorktree[]
+  /** Remote step sessions that could not be stopped while offline and wait to retry on reconnect. */
+  pendingRemoteStops?: PendingRemoteStop[]
 }
 
 /** A parallel branch's worktree that an ended task left on disk, since it holds work. */
@@ -1726,12 +1838,16 @@ export function isTaskCircuitBreaker(value: unknown): value is TaskCircuitBreake
     return false
   }
   const tripped = cb.tripped as Record<string, unknown>
+  const optionalNonNegInt = (v: unknown): boolean =>
+    v === undefined || (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0)
   return (
     (tripped.kind === 'max_rounds' || tripped.kind === 'max_duration') &&
     nonNegFinite(tripped.at) &&
     typeof tripped.rounds === 'number' &&
     Number.isSafeInteger(tripped.rounds) &&
     tripped.rounds >= 0 &&
+    optionalNonNegInt(tripped.effectiveRounds) &&
+    optionalNonNegInt(tripped.stoppedRounds) &&
     nonNegFinite(tripped.elapsedMs) &&
     typeof tripped.limit === 'number' &&
     Number.isSafeInteger(tripped.limit) &&

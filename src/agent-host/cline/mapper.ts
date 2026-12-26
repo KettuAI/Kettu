@@ -222,6 +222,7 @@ export function toolFacts(name: string, raw: unknown, cwd: string): ToolFacts {
             path: absolute(cwd, file),
             oldText: creates ? null : (oldText ?? ''),
             newText,
+            ...(creates ? { beforeUnknown: true as const } : {}),
           },
         ]
       }

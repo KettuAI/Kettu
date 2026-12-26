@@ -15,10 +15,12 @@ import { useIsCodeFenceIncomplete, type ExtraProps } from 'streamdown'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { nextCodeBlockFoldOverride, resolveCodeBlockFold } from '@shared/code-block-fold'
+import { REPLY_CARD_LANGUAGE, replyCardName } from '@shared/reply-cards'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { FenceSlot } from '@renderer/features/slots/fence-slot'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { useSettingsStore } from '@renderer/stores/settings-store'
+import type { ReplyCardProps } from '../reply-cards/reply-card'
 import { TurnDots } from '../turn-dots'
 import { BlockAction, BlockCopy, BlockFrame, BlockSpacer } from './block-frame'
 import { CodeBody } from './code-body'
@@ -41,6 +43,14 @@ function loadMermaidBlock(): Promise<{ default: ComponentType<BlockProps> }> {
 }
 
 const MermaidBlock = lazyPart(loadMermaidBlock)
+
+let loadedReplyCard: ComponentType<ReplyCardProps> | null = null
+const ReplyCardView = lazyPart(() =>
+  import('../reply-cards/reply-card').then((module) => {
+    loadedReplyCard = module.default
+    return module
+  }),
+)
 const MathBlock = lazyPart(() => import('./math').then((m) => ({ default: m.MathBlock })))
 
 function codeOf(children: ReactNode): string {
@@ -57,7 +67,7 @@ export function BlockCode({ node, className, children }: ComponentProps<'code'> 
   const language = /language-(\S+)/.exec(className ?? '')?.[1] ?? ''
   const meta = node?.properties?.metastring
   const code = codeOf(children)
-  if (language === 'math') {
+  if (language === 'math' && code.trim() !== '') {
     return (
       <PartBoundary fallback={<MathSource tex={code} />}>
         <MathBlock tex={code} isIncomplete={isIncomplete} />
@@ -71,6 +81,9 @@ export function BlockCode({ node, className, children }: ComponentProps<'code'> 
     isIncomplete,
   }
   if (language === 'svg') return <SvgBlock {...props} />
+  if (language.toLowerCase() === REPLY_CARD_LANGUAGE) {
+    return <ReplyCardBlock {...props} sessionId={reply} />
+  }
   // Windows takes the most languages, so a block no host runs skips the host lookup.
   if (reply !== null && isCommandLanguage(language, 'win32')) {
     return <ReplyCommand sessionId={reply} {...props} />
@@ -86,6 +99,30 @@ export function BlockCode({ node, className, children }: ComponentProps<'code'> 
   }
   if (reply !== null) return <FenceSlot sessionId={reply} {...props} />
   return <CodeFrame {...props} />
+}
+
+/** A card the agent drew in its reply (reply-cards); while its code loads, the room it will take. */
+function ReplyCardBlock({
+  code,
+  meta,
+  isIncomplete,
+  sessionId,
+}: BlockProps & { sessionId: string | null }) {
+  const off = useSettingsStore((s) => s.settings.general.replyCards === 'off')
+  const props: ReplyCardProps = {
+    name: replyCardName(meta),
+    source: code,
+    done: !isIncomplete,
+    sessionId,
+    plain: off,
+  }
+  const Loaded = loadedReplyCard
+  if (Loaded) return <Loaded {...props} />
+  return (
+    <PartBoundary fallback={<div data-block-frame="" className="rc-loading" />}>
+      <ReplyCardView {...props} />
+    </PartBoundary>
+  )
 }
 
 /** Quiet placeholder shown while the lazy Mermaid renderer chunk loads. */
@@ -151,7 +188,8 @@ export function CodeFrame({
     foldedOverride,
     isIncomplete,
   })
-  const compact = !isIncomplete && !name && !file && !foldable && lineCount <= 3
+  const compact =
+    !isIncomplete && !name && !file && !foldable && lineCount <= 3 && code.trim() !== ''
   const themed = useThemeComponent('thread.code')
   const header = (
     <>

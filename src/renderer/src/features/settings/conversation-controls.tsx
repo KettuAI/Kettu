@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
+import { REPLY_CARD_MODES } from '@shared/reply-cards'
 import {
   AUTO_EXPAND_DEPTHS,
   AUTO_EXPAND_TOOLS,
@@ -112,6 +113,26 @@ export function WebLinkPreviews({ label }: { label: string }) {
         label={label}
         checked={checked}
         onChange={(v) => apply({ thread: { webLinkPreviews: v } })}
+      />
+    </>
+  )
+}
+
+export function ReplyCardsChoice({ label }: { label: string }) {
+  const { t } = useTranslation('settings')
+  const value = useSettings().general.replyCards ?? DEFAULT_SETTINGS.general.replyCards
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <Segmented
+        label={label}
+        value={value}
+        options={REPLY_CARD_MODES.map((mode) => ({
+          value: mode,
+          label: t(`conversation.replyCards.${mode}`),
+        }))}
+        onChange={(v) => apply({ general: { replyCards: v } })}
       />
     </>
   )

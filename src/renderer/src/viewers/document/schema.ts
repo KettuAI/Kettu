@@ -2,15 +2,25 @@
 // it reads from Markdown and writes back. The editor adds its views on top; tests and the
 // round trip use these alone, which need no page.
 
-import { Mark, Node, type AnyExtension, type JSONContent } from '@tiptap/core'
+import {
+  Mark,
+  mergeAttributes,
+  Node,
+  type AnyExtension,
+  type JSONContent,
+  type NodeViewRenderer,
+} from '@tiptap/core'
 import type { DOMOutputSpec, Node as PMNode } from '@tiptap/pm/model'
 import { NodeSelection, Plugin } from '@tiptap/pm/state'
-import { Image } from '@tiptap/extension-image'
-import { TaskItem, TaskList } from '@tiptap/extension-list'
+import { Image, type ImageOptions } from '@tiptap/extension-image'
+import { TaskItem, TaskList, type TaskItemOptions } from '@tiptap/extension-list'
 import { BlockMath, InlineMath } from '@tiptap/extension-mathematics'
 import { TableKit } from '@tiptap/extension-table'
 import { StarterKit } from '@tiptap/starter-kit'
-import { drawTex, KATEX_OPTIONS } from '@renderer/features/session/markdown/tex'
+import { parseArtifactLink } from '@shared/artifact-links'
+import { formatDiagramMarkdown, parseDiagramRef } from '@shared/diagram-embed'
+import { formulaSource } from '@renderer/features/session/markdown/formula-copy'
+import { drawTex, KATEX_OPTIONS, type TexError } from '@renderer/features/session/markdown/tex'
 
 /** The callouts GitHub's Markdown knows, written `> [!NOTE]`. */
 export const CALLOUT_KINDS = ['note', 'tip', 'important', 'warning', 'caution'] as const
@@ -370,10 +380,11 @@ function findInlineMathStart(src: string): number {
   return -1
 }
 
-/** 解析行内 `\(...\)` 或 `\[...\]` 公式（不跨反引号与空行，兼容内部 `\\` 换行）。 */
-function tokenizeBackslashInlineMath(
-  src: string,
-): { type: 'inlineMath'; raw: string; latex: string } | undefined {
+type InlineMathToken =
+  { type: 'inlineMath'; raw: string; latex: string } | { type: 'text'; raw: string; text: string }
+
+/** 解析行内 `\(...\)` 或 `\[...\]` 公式（不跨反引号与空行，兼容内部 `\\` 换行）；空公式按原文保留。 */
+function tokenizeBackslashInlineMath(src: string): InlineMathToken | undefined {
   const opener = src[1]
   if (src[0] !== '\\' || (opener !== '(' && opener !== '[')) return undefined
   const closer = opener === '(' ? ')' : ']'
@@ -384,9 +395,10 @@ function tokenizeBackslashInlineMath(
     if (ch === '\\') {
       const next = src[i + 1]
       if (next === closer) {
+        const raw = src.slice(0, i + 2)
         const latex = src.slice(2, i).trim()
-        if (!latex) return undefined
-        return { type: 'inlineMath', raw: src.slice(0, i + 2), latex }
+        if (!latex) return { type: 'text', raw, text: raw }
+        return { type: 'inlineMath', raw, latex }
       }
       // 连续两个反斜杠（如 LaTeX 换行 `\\`）作为整体跳过，避免误把 `\\)` 识别为闭合。
       if (next === '\\') i++
@@ -395,11 +407,16 @@ function tokenizeBackslashInlineMath(
   return undefined
 }
 
-/** 解析嵌入段落中的行内 `$$...$$` 公式（不跨反引号与空行，兼容内部 `\$`）。 */
-function tokenizeDoubleDollarInlineMath(
-  src: string,
-): { type: 'inlineMath'; raw: string; latex: string } | undefined {
-  if (!src.startsWith('$$') || src[2] === '$') return undefined
+/** 解析嵌入段落中的行内 `$$...$$` 公式（不跨反引号与空行，兼容内部 `\$`）；空公式与连续 3+ `$` 整段按原文保留。 */
+function tokenizeDoubleDollarInlineMath(src: string): InlineMathToken | undefined {
+  if (!src.startsWith('$$')) return undefined
+  // 连续 3 个及以上 `$`（如 `$$$$`）整段作为普通文本消耗，防止尾部 `$$` 被误当成后续公式起点。
+  if (src[2] === '$') {
+    let runEnd = 3
+    while (src[runEnd] === '$') runEnd++
+    const raw = src.slice(0, runEnd)
+    return { type: 'text', raw, text: raw }
+  }
   for (let i = 2; i < src.length; i++) {
     const ch = src[i]
     if (ch === '`') return undefined
@@ -409,16 +426,27 @@ function tokenizeDoubleDollarInlineMath(
       if (next && next !== '\n' && next !== '`') i++
       continue
     }
-    if (ch === '$' && src[i + 1] === '$' && src[i + 2] !== '$') {
-      const latex = src.slice(2, i).trim()
-      if (!latex) return undefined
-      return { type: 'inlineMath', raw: src.slice(0, i + 2), latex }
+    if (ch === '$') {
+      let runEnd = i + 1
+      while (src[runEnd] === '$') runEnd++
+      if (runEnd - i === 2) {
+        const raw = src.slice(0, runEnd)
+        const latex = src.slice(2, i).trim()
+        // 空公式 `$$ $$` 必须整段作为普通文本消耗，防止其闭合 `$$` 与后文另一个 `$$` 配对吞掉正文。
+        if (!latex) return { type: 'text', raw, text: raw }
+        return { type: 'inlineMath', raw, latex }
+      }
+      i = runEnd - 1
     }
   }
   return undefined
 }
 
-/** 解析遵循 Pandoc 规则的单 `$...$` 行内公式（避免误判 `$5 and $10` 价格与跨反引号代码）。 */
+const SHELL_VAR_SEPARATOR = /^[,;:/([{=|+、，；：（【《]$/
+const SHELL_VAR_START = /^[A-Za-z_{]$/
+const SHELL_VAR_BODY = /^(?:[A-Za-z_][A-Za-z0-9_]+|\{[A-Za-z_][A-Za-z0-9_]*\})$/
+
+/** 解析遵循 Pandoc 规则的单 `$...$` 行内公式（避免误判 `$5 and $10` 价格、相邻 shell 变量与跨反引号代码）。 */
 function tokenizeSingleDollarInlineMath(
   src: string,
 ): { type: 'inlineMath'; raw: string; latex: string } | undefined {
@@ -434,10 +462,19 @@ function tokenizeSingleDollarInlineMath(
       continue
     }
     if (ch === '$') {
-      if (isWhitespaceChar(src[i - 1])) return undefined
+      const prev = src[i - 1]
+      if (isWhitespaceChar(prev)) return undefined
       const after = src[i + 1]
       if (after === '$' || (after !== undefined && after >= '0' && after <= '9')) return undefined
-      const latex = src.slice(1, i).trim()
+      const body = src.slice(1, i)
+      if (
+        after !== undefined &&
+        SHELL_VAR_START.test(after) &&
+        ((prev !== undefined && SHELL_VAR_SEPARATOR.test(prev)) || SHELL_VAR_BODY.test(body))
+      ) {
+        return undefined
+      }
+      const latex = body.trim()
       if (!latex) return undefined
       return { type: 'inlineMath', raw: src.slice(0, i + 1), latex }
     }
@@ -555,8 +592,37 @@ export function matchBlockMath(src: string): { raw: string; latex: string } | nu
   return null
 }
 
+/** Writes the formula source with KaTeX's error span marked, never leaving the container blank. */
+function renderMathErrorSource(target: HTMLElement, latex: string, error: TexError): void {
+  const doc = target.ownerDocument
+  const code = doc.createElement('code')
+  code.title = error.message
+  const shown = latex || '$$'
+  const start = latex ? error.start : 0
+  const end = latex ? error.end : shown.length
+  const before = shown.slice(0, start)
+  const bad = shown.slice(start, end)
+  const after = shown.slice(end)
+  if (before) code.append(before)
+  if (bad) {
+    const mark = doc.createElement('mark')
+    mark.textContent = bad
+    code.append(mark)
+  }
+  if (after) code.append(after)
+  target.replaceChildren(code)
+}
+
 // 对齐对话区的行内数学公式识别能力：支持 Pandoc 规则单 `$...$`、`\(...\)`、行内 `\[...\]` 与行内 `$$...$$`。
 const InlineMaths = InlineMath.extend({
+  extendNodeSchema(extension) {
+    return extension.name === InlineMath.name
+      ? { leafText: (node: PMNode) => formulaSource(String(node.attrs.latex ?? ''), false) }
+      : {}
+  },
+  renderText({ node }) {
+    return formulaSource(String(node.attrs.latex ?? ''), false)
+  },
   markdownTokenizer: {
     name: 'inlineMath',
     level: 'inline',
@@ -566,10 +632,47 @@ const InlineMaths = InlineMath.extend({
       tokenizeDoubleDollarInlineMath(src) ??
       tokenizeSingleDollarInlineMath(src),
   },
+  addNodeView() {
+    return ({ node, getPos }) => {
+      const latex = String(node.attrs.latex ?? '')
+      const wrapper = document.createElement('span')
+      wrapper.className = 'tiptap-mathematics-render'
+      if (this.editor.isEditable) wrapper.classList.add('tiptap-mathematics-render--editable')
+      wrapper.dataset.type = 'inline-math'
+      wrapper.setAttribute('data-latex', latex)
+      const error = drawTex(latex, false, wrapper)
+      if (error) {
+        renderMathErrorSource(wrapper, latex, error)
+        wrapper.classList.add('inline-math-error')
+      }
+      const handleClick = (event: MouseEvent) => {
+        event.preventDefault()
+        event.stopPropagation()
+        const pos = getPos()
+        if (pos == null) return
+        this.options.onClick?.(node, pos)
+      }
+      if (this.options.onClick) wrapper.addEventListener('click', handleClick)
+      return {
+        dom: wrapper,
+        destroy() {
+          wrapper.removeEventListener('click', handleClick)
+        },
+      }
+    }
+  },
 })
 
 // 扩展块级数学公式：支持 0–3 空格缩进、内部 `\$`、多行 display 环境及 `\[...\]` 语法。
 const BlockMaths = BlockMath.extend({
+  extendNodeSchema(extension) {
+    return extension.name === BlockMath.name
+      ? { leafText: (node: PMNode) => formulaSource(String(node.attrs.latex ?? ''), true) }
+      : {}
+  },
+  renderText({ node }) {
+    return formulaSource(String(node.attrs.latex ?? ''), true)
+  },
   markdownTokenizer: {
     name: 'blockMath',
     level: 'block',
@@ -582,6 +685,39 @@ const BlockMaths = BlockMath.extend({
       if (!matched) return undefined
       return { type: 'blockMath', raw: matched.raw, latex: matched.latex }
     },
+  },
+  addNodeView() {
+    return ({ node, getPos }) => {
+      const latex = String(node.attrs.latex ?? '')
+      const wrapper = document.createElement('div')
+      const inner = document.createElement('div')
+      wrapper.className = 'tiptap-mathematics-render'
+      if (this.editor.isEditable) wrapper.classList.add('tiptap-mathematics-render--editable')
+      inner.className = 'block-math-inner'
+      wrapper.dataset.type = 'block-math'
+      wrapper.setAttribute('data-latex', latex)
+      const error = drawTex(latex, true, inner)
+      if (error) {
+        renderMathErrorSource(wrapper, latex, error)
+        wrapper.classList.add('block-math-error')
+      } else {
+        wrapper.append(inner)
+      }
+      const handleClick = (event: MouseEvent) => {
+        event.preventDefault()
+        event.stopPropagation()
+        const pos = getPos()
+        if (pos == null) return
+        this.options.onClick?.(node, pos)
+      }
+      if (this.options.onClick) wrapper.addEventListener('click', handleClick)
+      return {
+        dom: wrapper,
+        destroy() {
+          wrapper.removeEventListener('click', handleClick)
+        },
+      }
+    }
   },
 })
 
@@ -599,7 +735,7 @@ export function hydrateRawMath(container: HTMLElement, draw: typeof drawTex = dr
     el.classList.add('tiptap-mathematics-render')
     const error = draw(latex, false, el)
     if (error) {
-      el.textContent = latex
+      renderMathErrorSource(el, latex, error)
       el.classList.add('inline-math-error')
     } else {
       el.classList.remove('inline-math-error')
@@ -614,7 +750,7 @@ export function hydrateRawMath(container: HTMLElement, draw: typeof drawTex = dr
     inner.className = 'block-math-inner'
     const error = draw(latex, true, inner)
     if (error) {
-      el.textContent = latex
+      renderMathErrorSource(el, latex, error)
       el.classList.add('block-math-error')
     } else {
       el.classList.remove('block-math-error')
@@ -631,6 +767,7 @@ export function hydrateRawMath(container: HTMLElement, draw: typeof drawTex = dr
     const wrapper = doc.createElement('div')
     wrapper.className = 'tiptap-mathematics-render kd-math-block'
     wrapper.dataset.type = 'block-math'
+    wrapper.dataset.latex = latex
     const inner = doc.createElement('div')
     inner.className = 'block-math-inner'
     if (draw(latex, true, inner) === null) {
@@ -642,13 +779,248 @@ export function hydrateRawMath(container: HTMLElement, draw: typeof drawTex = dr
 
 // 放宽行内代码 mark 互斥规则（仅排斥自身）并降低优先级使其始终作为最内层 mark，
 // 兼容 GFM 加粗/斜体/删除线/链接与行内代码共存且确保 Markdown 往返序列化层级正确。
-const DocumentStarterKit = StarterKit.extend({
-  addExtensions() {
-    return (this.parent?.() ?? []).map((extension) =>
-      extension.type === 'mark' && extension.name === 'code'
-        ? (extension as Mark).extend({ excludes: 'code', priority: 50 })
-        : extension,
-    )
+// When inlineImages is enabled, keep single-image paragraphs wrapped so inline image nodes remain
+// valid inside block containers (doc, blockquote, callout, listItem, taskItem, tableCell).
+function documentStarterKit(inlineImages: boolean) {
+  return StarterKit.extend({
+    addExtensions() {
+      return (this.parent?.() ?? []).map((extension) => {
+        if (extension.type === 'mark' && extension.name === 'code') {
+          return (extension as Mark).extend({ excludes: 'code', priority: 50 })
+        }
+        if (inlineImages && extension.type === 'node' && extension.name === 'paragraph') {
+          return (extension as Node).extend({
+            parseMarkdown(token, helpers) {
+              const tokens = token.tokens ?? []
+              const content = helpers.parseInline(tokens)
+              if (
+                tokens.length === 1 &&
+                tokens[0]?.type === 'text' &&
+                (tokens[0].raw === '&nbsp;' ||
+                  tokens[0].text === '&nbsp;' ||
+                  tokens[0].raw === '\u00a0' ||
+                  tokens[0].text === '\u00a0') &&
+                content.length === 1 &&
+                content[0]?.type === 'text' &&
+                (content[0].text === '&nbsp;' || content[0].text === '\u00a0')
+              ) {
+                return helpers.createNode('paragraph', undefined, [])
+              }
+              return helpers.createNode('paragraph', undefined, content)
+            },
+          })
+        }
+        return extension
+      })
+    },
+  })
+}
+
+const DocumentStarterKit = documentStarterKit(false)
+const InlineImageDocumentStarterKit = documentStarterKit(true)
+
+const DIAGRAM_EMBED_START = /^ {0,3}!\[[^\r\n\]]*\]\(<?kettu:\/\/artifact\//m
+const DIAGRAM_EMBED_LINE =
+  /^ {0,3}!\[([^\]\r\n]*)\]\(<?(kettu:\/\/artifact\/[^)\s>]+)>?\)[ \t]*(?:\r?\n|$)/
+
+/** A live embedded diagram artifact (`![Title](kettu://artifact/<id>[/page/<pageId>])`). */
+export const DiagramEmbed = Node.create<{ nodeView: NodeViewRenderer | null }>({
+  name: 'diagramEmbed',
+  group: 'block',
+  atom: true,
+  draggable: false,
+  selectable() {
+    return this.editor?.isEditable ?? false
+  },
+
+  addOptions() {
+    return { nodeView: null }
+  },
+
+  addAttributes() {
+    return {
+      id: { default: '' },
+      page: { default: '' },
+      alt: { default: '' },
+    }
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'figure[data-diagram-embed]',
+        getAttrs: (element) => {
+          const el = element as HTMLElement
+          return {
+            id: el.dataset.diagramId ?? '',
+            page: el.dataset.diagramPage ?? '',
+            alt: el.dataset.diagramAlt ?? '',
+          }
+        },
+      },
+    ]
+  },
+
+  renderHTML({ node }) {
+    return [
+      'figure',
+      {
+        'data-diagram-embed': '',
+        'data-diagram-id': String(node.attrs.id ?? ''),
+        'data-diagram-page': String(node.attrs.page ?? ''),
+        'data-diagram-alt': String(node.attrs.alt ?? ''),
+      },
+    ]
+  },
+
+  addNodeView() {
+    return this.options.nodeView ?? null
+  },
+
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        filterTransaction: (tr) => {
+          if (
+            !this.editor.isEditable &&
+            tr.selectionSet &&
+            tr.selection instanceof NodeSelection &&
+            tr.selection.node.type.name === this.name
+          ) {
+            return false
+          }
+          return true
+        },
+      }),
+    ]
+  },
+
+  markdownTokenizer: {
+    name: 'diagramEmbed',
+    level: 'block',
+    start: (src: string) => {
+      const match = DIAGRAM_EMBED_START.exec(src)
+      return match ? match.index : -1
+    },
+    tokenize: (src) => {
+      const match = DIAGRAM_EMBED_LINE.exec(src)
+      if (!match) return undefined
+      const ref = parseDiagramRef(match[2]!)
+      if (!ref) return undefined
+      return {
+        type: 'diagramEmbed',
+        raw: match[0],
+        id: ref.id,
+        page: ref.page ?? '',
+        alt: match[1] ?? '',
+      }
+    },
+  },
+
+  parseMarkdown: (token, helpers) =>
+    helpers.createNode('diagramEmbed', {
+      id: String(token.id ?? ''),
+      page: String(token.page ?? ''),
+      alt: String(token.alt ?? ''),
+    }),
+
+  renderMarkdown: (node: JSONContent) => {
+    const id = String(node.attrs?.id ?? '')
+    const page = String(node.attrs?.page ?? '')
+    const alt = String(node.attrs?.alt ?? '')
+    return formatDiagramMarkdown({ id, ...(page ? { page } : {}) }, alt)
+  },
+})
+
+const DocumentImage = Image.extend<ImageOptions & { nodeView: NodeViewRenderer | null }>({
+  addOptions() {
+    return {
+      ...this.parent?.(),
+      inline: false,
+      allowBase64: false,
+      HTMLAttributes: {},
+      resize: false,
+      nodeView: null,
+    }
+  },
+  addNodeView() {
+    return this.options.nodeView ?? null
+  },
+})
+
+interface DocumentTaskItemOptions extends TaskItemOptions {
+  readOnly: boolean
+}
+
+/**
+ * Task list item whose checkbox becomes non-interactive (`disabled`, non-focusable) whenever the
+ * document is read-only while preserving its native checkbox role, checked state, and label for
+ * assistive technology.
+ */
+const DocumentTaskItem = TaskItem.extend<DocumentTaskItemOptions>({
+  addOptions() {
+    const parent = this.parent?.()
+    return {
+      nested: true,
+      HTMLAttributes: {},
+      taskListTypeName: 'taskList',
+      ...parent,
+      readOnly: false,
+    }
+  },
+  renderHTML({ node, HTMLAttributes }) {
+    return [
+      'li',
+      mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, { 'data-type': this.name }),
+      [
+        'label',
+        [
+          'input',
+          {
+            type: 'checkbox',
+            checked: node.attrs.checked ? 'checked' : null,
+            ...(this.options.readOnly ? { disabled: 'disabled', tabindex: '-1' } : {}),
+          },
+        ],
+        ['span'],
+      ],
+      ['div', 0],
+    ]
+  },
+  addNodeView() {
+    const parentView = this.parent?.()
+    if (!parentView) return null
+    return (props) => {
+      const view = parentView(props)
+      const checkbox = view.dom.querySelector<HTMLInputElement>('input[type="checkbox"]')
+      if (!checkbox) return view
+      const syncReadOnly = () => {
+        const isReadOnly =
+          this.options.readOnly || (!props.editor.isEditable && !this.options.onReadOnlyChecked)
+        checkbox.disabled = isReadOnly
+        if (isReadOnly) checkbox.tabIndex = -1
+        else checkbox.removeAttribute('tabindex')
+      }
+      syncReadOnly()
+      const onUpdate = () => syncReadOnly()
+      props.editor.on('update', onUpdate)
+      const parentUpdate = view.update
+      const parentDestroy = view.destroy
+      return {
+        ...view,
+        update: (updatedNode, decorations, innerDecorations) => {
+          const kept = parentUpdate
+            ? parentUpdate(updatedNode, decorations, innerDecorations)
+            : true
+          if (kept) syncReadOnly()
+          return kept
+        },
+        destroy: () => {
+          props.editor.off('update', onUpdate)
+          parentDestroy?.()
+        },
+      }
+    }
   },
 })
 
@@ -661,6 +1033,14 @@ export interface DocumentViews {
   rawSelectable?: boolean
   /** A formula clicked, to change its LaTeX. */
   onMaths?: (node: PMNode, pos: number) => void
+  /** Renders a live embedded diagram block in the document viewer. */
+  diagramNodeView?: NodeViewRenderer
+  /** Renders a standalone image (used to give baked published diagrams wide/scroll framing). */
+  imageNodeView?: NodeViewRenderer
+  /** Treats Markdown images as inline nodes (used by read-only file previews so inline, linked, list, and table images render natively). */
+  inlineImages?: boolean
+  /** Renders task-list checkboxes as read-only (`disabled`, non-focusable) in static/read-only views. */
+  readOnlyTaskItems?: boolean
 }
 
 /** Every extension the document's schema is made of, with their Markdown. */
@@ -669,24 +1049,36 @@ export function documentExtensions({
   onMaths,
   drawRaw,
   rawSelectable = true,
+  diagramNodeView,
+  imageNodeView,
+  inlineImages = false,
+  readOnlyTaskItems = false,
 }: DocumentViews = {}): AnyExtension[] {
   return [
-    DocumentStarterKit.configure({
+    (inlineImages ? InlineImageDocumentStarterKit : DocumentStarterKit).configure({
       // Markdown has no underline.
       underline: false,
-      // A link opens in the whole frame, where Kettu catches it and offers the browser.
+      // A link opens in the whole frame, where Kettu catches it and offers the browser;
+      // internal `kettu://artifact/...` links are kept here and handed to the host on click.
       link: {
         openOnClick: false,
         autolink: false,
         linkOnPaste: true,
+        isAllowedUri: (url, ctx) => parseArtifactLink(url) !== null || ctx.defaultValidate(url),
         HTMLAttributes: { target: '_self', rel: 'noreferrer', class: null },
       },
       heading: { levels: [1, 2, 3, 4, 5, 6] },
     }),
-    TableKit.configure({ table: { resizable: false } }),
+    TableKit.configure({ table: { resizable: false, renderWrapper: true } }),
     TaskList,
-    TaskItem.configure({ nested: true }),
-    Image.configure({ inline: false, allowBase64: false }),
+    DocumentTaskItem.configure({ nested: true, readOnly: readOnlyTaskItems }),
+    DocumentImage.configure({
+      inline: inlineImages,
+      allowBase64: false,
+      HTMLAttributes: inlineImages ? { 'data-md-image': '' } : {},
+      nodeView: imageNodeView ?? null,
+    }),
+    DiagramEmbed.configure({ nodeView: diagramNodeView ?? null }),
     InlineMaths.configure({ onClick: onMaths, katexOptions: INLINE_KATEX_OPTIONS }),
     BlockMaths.configure({ onClick: onMaths, katexOptions: BLOCK_KATEX_OPTIONS }),
     Callout.configure({ heads }),

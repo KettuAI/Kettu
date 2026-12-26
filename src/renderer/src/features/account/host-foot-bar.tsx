@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { DashboardSquare01Icon, Layers01Icon, UnfoldMoreIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { workspaceFilterOf } from '@shared/host-workspaces'
+import { resolveWorkspaceMemberSummary, workspaceFilterOf } from '@shared/host-workspaces'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { connectionText, routeName } from '@renderer/features/settings/host-text'
@@ -312,16 +312,28 @@ function HostMenu({
           </span>,
         )
       }
+      const memberSummary = resolveWorkspaceMemberSummary(entry.memberNames, memberSep)
+      const endText =
+        memberSummary.kind === 'empty'
+          ? t('account.workspaceEmptyMembers')
+          : memberSummary.kind === 'names'
+            ? memberSummary.text
+            : t('hostBar.count', { count: memberSummary.count })
+      const tooltip =
+        entry.memberNames.length > 0
+          ? t('account.workspaceTooltip', {
+              label: entry.workspace.name,
+              names: entry.memberNames.join(memberSep),
+            })
+          : entry.workspace.name
       rows.push(
         <MenuRow
           key={`ws-${entry.workspace.id}`}
           icon={<Glyph icon={DashboardSquare01Icon} size={15} />}
           name={entry.workspace.name}
-          end={
-            entry.memberNames.length > 0
-              ? entry.memberNames.join(memberSep)
-              : t('account.workspaceEmptyMembers')
-          }
+          end={endText}
+          title={tooltip}
+          truncateEnd
           checked={entry.checked}
           disabled={entry.disabled}
           onSelect={pick(workspaceFilterOf(entry.workspace.id))}
@@ -347,6 +359,8 @@ function MenuRow({
   icon,
   name,
   end,
+  title,
+  truncateEnd = false,
   checked,
   away = false,
   faint = false,
@@ -356,6 +370,8 @@ function MenuRow({
   icon: ReactNode
   name: string
   end?: ReactNode
+  title?: string
+  truncateEnd?: boolean
   checked?: boolean
   away?: boolean
   faint?: boolean
@@ -368,6 +384,7 @@ function MenuRow({
       role={checked === undefined ? 'menuitem' : 'menuitemradio'}
       aria-checked={checked}
       disabled={disabled}
+      title={title}
       data-away={away || undefined}
       data-faint={faint || undefined}
       className="kettu-host-menu__item"
@@ -377,7 +394,17 @@ function MenuRow({
         {icon}
       </span>
       <span className="kettu-host-menu__name">{name}</span>
-      {end && <span className="kettu-host-menu__end">{end}</span>}
+      {end && (
+        <span
+          className={
+            truncateEnd
+              ? 'kettu-host-menu__end kettu-host-menu__end--truncate'
+              : 'kettu-host-menu__end'
+          }
+        >
+          {end}
+        </span>
+      )}
     </button>
   )
 }

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { app, BrowserWindow, dialog, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, type IpcMainEvent, type WebContents } from 'electron'
 import { closeBehavior } from '@shared/close-behavior'
 import type { BusySession, BusyTerminal } from '@shared/host-control'
 import type { QuitRequest, RunningWork, UnsavedFile } from '@shared/ipc'
@@ -26,6 +26,9 @@ import { appWindows, currentWindow, hideOnClose, hidesOnClose, isHiddenOnClose }
 const log = createLogger('quit')
 
 const BUSY_TIMEOUT_MS = 2000
+// Time limit for the renderer page to acknowledge `app:confirm-quit` before falling back to a
+// native dialog when the page is unresponsive.
+export const CONFIRM_ACK_TIMEOUT_MS = 3000
 // Capturing interrupted sessions right before stopping hosts can run under heavy CPU/IO load.
 const UPDATE_RESUME_TIMEOUT_MS = 5000
 // If installing an update does not quit the app, quit anyway: the hosts are already stopped.
@@ -61,7 +64,7 @@ export interface QuitDeps {
    */
   onExitCommitted?(): void
   /** Runs once shutdown is finished and quitting is irreversible, before handing off to quit/update. */
-  onCleanExit?(): void
+  onCleanExit?(reason: QuitReason): void
   installUpdate(): Promise<void>
   /** Update where updates are not installed: moves the app to /Applications; false when it stays. */
   moveApp(): Promise<boolean>
@@ -89,7 +92,7 @@ export interface QuitDeps {
 }
 
 type Phase = 'idle' | 'asking' | 'stopping' | 'done'
-type QuitReason = Exclude<QuitRequest['reason'], 'close'> | 'move'
+export type QuitReason = Exclude<QuitRequest['reason'], 'close'> | 'move'
 
 /**
  * Stop and go on, stay, close the windows and keep the work running in the background, or restart
@@ -107,9 +110,14 @@ interface AskResolution {
 
 interface PendingAnswer {
   request: QuitRequest
+  window: BrowserWindow | null
   contents: WebContents | null
   remoteInitiated: boolean
   updateRequestId: string | null
+  acknowledged: boolean
+  nativeOpen: boolean
+  acknowledge(): void
+  fallBack(): void
   resolve(resolution: AskResolution): void
 }
 
@@ -135,6 +143,14 @@ export class QuitFlow {
   private askingClose = false
   /** Quit/restart/update request queued while `confirmClose()` was open so it is never dropped. */
   private queuedAfterClose: QueuedQuitRequest | null = null
+  /** Local quit request queued while a non-quit confirmation settles so quit is never dropped. */
+  private queuedAfterAsk: QueuedQuitRequest | null = null
+  /** Windows currently reported unresponsive by Electron, cleared when responsive again. */
+  private readonly unresponsiveWindows = new WeakSet<BrowserWindow>()
+  /** Tracks an active native `dialog.showMessageBox` so a second box never stacks on top. */
+  private nativeDialog: Promise<void> | null = null
+  /** Guards each `PendingAnswer` from entering `askNatively()` more than once. */
+  private readonly nativeAsked = new WeakSet<PendingAnswer>()
   private systemShuttingDown = false
   /** Each page's files with unsaved edits, as it last said. */
   private readonly unsaved = new Map<number, UnsavedFile[]>()
@@ -234,14 +250,49 @@ export class QuitFlow {
     options?: QuitRequestOptions,
   ): boolean {
     if (this.phase !== 'idle') {
-      if (this.askingClose && this.queuedAfterClose === null) {
+      if (this.askingClose) {
+        if (this.queuedAfterClose !== null) return false
         this.queuedAfterClose = { reason, confirmed, resumeAfterUpdate, options }
         const pending = this.pending
-        if (pending && pending.request.reason === 'close' && pending.contents !== null) {
+        if (pending && pending.request.reason === 'close' && !pending.nativeOpen) {
           this.dismissRendererPrompt(pending)
           pending.resolve({ answer: false, by: 'host' })
         }
         return true
+      }
+      const pending = this.pending
+      if (this.phase === 'asking' && pending !== null) {
+        if (this.systemShuttingDown) {
+          this.settlePendingForShutdown()
+          return true
+        }
+        const normalizedReason = reason === 'move' ? 'update' : reason
+        if (pending.request.reason === normalizedReason && !pending.remoteInitiated) {
+          if (pending.nativeOpen) return false
+          if (!pending.acknowledged) {
+            pending.fallBack()
+            return true
+          }
+          const win = pending.window
+          if (win && !win.isDestroyed()) {
+            if (win.isMinimized()) win.restore()
+            win.show()
+            win.focus()
+          }
+          return false
+        }
+        if (
+          reason === 'quit' &&
+          pending.request.reason !== 'quit' &&
+          this.queuedAfterAsk === null
+        ) {
+          this.queuedAfterAsk = { reason, confirmed, resumeAfterUpdate, options }
+          if (!pending.nativeOpen) {
+            this.dismissRendererPrompt(pending)
+            pending.resolve({ answer: false, by: 'local', cancelCode: 'user_cancelled' })
+          }
+          return true
+        }
       }
       return false
     }
@@ -253,8 +304,9 @@ export class QuitFlow {
         this.hideWindowsForExit()
       }
       await this.deps.clearUpdateResume?.().catch(() => {})
+      this.relaunch = null
       this.phase = 'done'
-      this.deps.onCleanExit?.()
+      this.deps.onCleanExit?.(reason)
       app.quit()
     })
     return true
@@ -318,12 +370,13 @@ export class QuitFlow {
   /** The page had no listener for `app:confirm-quit`; ask natively instead for local prompts. */
   unhandled(id: number, webContents: WebContents): void {
     if (this.pending?.request.id !== id || this.pending.contents !== webContents) return
-    if (this.pending.remoteInitiated) {
-      // Remote update requests stay pending for the initiating device instead of blocking on a native modal.
-      this.pending.contents = null
-      return
-    }
-    void this.askNatively(this.pending)
+    this.pending.fallBack()
+  }
+
+  /** The page received `app:confirm-quit` and is showing the confirmation dialog. */
+  acknowledged(id: number, webContents: WebContents): void {
+    if (this.pending?.request.id !== id || this.pending.contents !== webContents) return
+    this.pending.acknowledge()
   }
 
   /**
@@ -338,6 +391,9 @@ export class QuitFlow {
     const contents = window.webContents
     // Kept, since the page may be gone by the time the window closes.
     const contentsId = contents.id
+    window.on('unresponsive', () => this.unresponsiveWindows.add(window))
+    window.on('responsive', () => this.unresponsiveWindows.delete(window))
+    window.once('closed', () => this.unresponsiveWindows.delete(window))
     contents.on('render-process-gone', () => {
       this.unsaved.delete(contentsId)
       this.unsavedGuards.delete(contentsId)
@@ -439,6 +495,36 @@ export class QuitFlow {
   /** The system is going down: no question would get an answer in time. */
   systemShutdown(): void {
     this.systemShuttingDown = true
+    this.settlePendingForShutdown()
+  }
+
+  private settlePendingForShutdown(): void {
+    if (this.askingClose) {
+      this.queuedAfterClose ??= {
+        reason: 'quit',
+        confirmed: true,
+        resumeAfterUpdate: false,
+        options: undefined,
+      }
+      const pending = this.pending
+      if (pending) {
+        this.dismissRendererPrompt(pending)
+        pending.resolve({ answer: false, by: 'host' })
+      }
+      return
+    }
+    const pending = this.pending
+    if (!pending) return
+    this.dismissRendererPrompt(pending)
+    pending.resolve({ answer: true, by: 'host' })
+  }
+
+  private drainQueuedAfterAsk(): void {
+    const queued = this.queuedAfterAsk
+    this.queuedAfterAsk = null
+    if (queued) {
+      this.request(queued.reason, queued.confirmed, queued.resumeAfterUpdate, queued.options)
+    }
   }
 
   private async confirmClose(window: BrowserWindow, contentsId: number): Promise<void> {
@@ -524,7 +610,10 @@ export class QuitFlow {
           : [[], []]
       const unsaved = this.unsavedFiles()
       const guardCount = this.unsavedGuardCount()
-      if (sessions.length > 0 || terminals.length > 0 || unsaved.length > 0 || guardCount > 0) {
+      if (
+        !this.systemShuttingDown &&
+        (sessions.length > 0 || terminals.length > 0 || unsaved.length > 0 || guardCount > 0)
+      ) {
         const waitableSessions = sessions.filter(restartWaitsFor).length
         const backgroundTerminals = terminals.filter((terminal) => terminal.background).length
         const terminalDetails = summarizeBusyTerminalDetails(terminals)
@@ -558,6 +647,7 @@ export class QuitFlow {
         let decidedByRemote = false
         try {
           for (const entry of this.unsavedGuardEntries()) {
+            if (this.systemShuttingDown) break
             const liveNames = this.unsavedGuards.get(entry.webContentsId)
             if (!liveNames || liveNames.length === 0) continue
             const target = this.windowFor(entry.webContentsId)
@@ -576,13 +666,13 @@ export class QuitFlow {
               target ?? undefined,
               { remoteInitiated, updateRequestId },
             )
-            if (!resolution.answer) break
+            if (this.systemShuttingDown || !resolution.answer) break
             if (resolution.by === 'remote') {
               decidedByRemote = true
               break
             }
           }
-          if (resolution.answer && !decidedByRemote) {
+          if (!this.systemShuttingDown && resolution.answer && !decidedByRemote) {
             const remainingUnsaved = this.unsavedFiles()
             const remainingGuardCount = this.unsavedGuardCount()
             if (sessions.length > 0 || terminals.length > 0 || remainingUnsaved.length > 0) {
@@ -616,41 +706,60 @@ export class QuitFlow {
           }
         }
         const { answer } = resolution
-        if (answer === 'when-idle') {
-          log.info('Restart to update turned into restarting once the running work finishes')
-          if (runId === this.runSeq) this.phase = 'idle'
-          this.deps.restartWhenIdle(
-            initiator,
-            requestId ?? undefined,
-            initiator.kind === 'remote' ? activeBusy : undefined,
-          )
-          return
-        }
-        if (answer === 'background') {
-          log.info('Quit turned into keeping the work running in the background')
-          if (runId === this.runSeq) this.phase = 'idle'
-          this.keepRunning()
-          return
-        }
-        if (!answer) {
-          if (runId === this.runSeq) this.phase = 'idle'
-          if (resolution.silent) return
-          log.info(`${reason === 'quit' ? 'Quit' : 'Restart'} cancelled`)
-          if (isUpdate) {
-            this.deps.onUpdateCancelled?.({
-              requestId,
-              by: resolution.by,
-              code: resolution.cancelCode ?? 'user_cancelled',
-            })
+        if (!this.systemShuttingDown) {
+          if (answer === 'when-idle') {
+            log.info('Restart to update turned into restarting once the running work finishes')
+            if (runId === this.runSeq) {
+              this.relaunch = null
+              this.phase = 'idle'
+            }
+            this.deps.restartWhenIdle(
+              initiator,
+              requestId ?? undefined,
+              initiator.kind === 'remote' ? activeBusy : undefined,
+            )
+            this.drainQueuedAfterAsk()
+            return
           }
-          return
+          if (answer === 'background') {
+            log.info('Quit turned into keeping the work running in the background')
+            if (runId === this.runSeq) {
+              this.relaunch = null
+              this.phase = 'idle'
+            }
+            this.keepRunning()
+            this.drainQueuedAfterAsk()
+            return
+          }
+          if (!answer) {
+            if (runId === this.runSeq) {
+              this.relaunch = null
+              this.phase = 'idle'
+            }
+            if (resolution.silent) {
+              this.drainQueuedAfterAsk()
+              return
+            }
+            log.info(`${reason === 'quit' ? 'Quit' : 'Restart'} cancelled`)
+            if (isUpdate) {
+              this.deps.onUpdateCancelled?.({
+                requestId,
+                by: resolution.by,
+                code: resolution.cancelCode ?? 'user_cancelled',
+              })
+            }
+            this.drainQueuedAfterAsk()
+            return
+          }
         }
       }
     }
+    this.queuedAfterAsk = null
+    const effectiveReason: QuitReason = this.systemShuttingDown ? 'quit' : reason
     this.phase = 'stopping'
     // Before the hosts stop, so a failed move leaves the app as it was. The move fires before-quit,
     // which is held while this runs, and opens the copy once this process has exited.
-    if (reason === 'move' && !(await this.deps.moveApp())) {
+    if (effectiveReason === 'move' && !(await this.deps.moveApp())) {
       this.phase = 'idle'
       return
     }
@@ -664,7 +773,7 @@ export class QuitFlow {
       this.deps.onExitCommitted?.()
     }
     const shouldResumeAfterUpdate =
-      reason === 'update' && resumeAfterUpdate && !this.systemShuttingDown
+      effectiveReason === 'update' && resumeAfterUpdate && !this.systemShuttingDown
     let capturedUpdateResume = false
     let pendingClearUpdateResume: Promise<void> | null = null
     if (shouldResumeAfterUpdate) {
@@ -674,7 +783,11 @@ export class QuitFlow {
       } catch (error) {
         log.warn(`Could not capture sessions to resume after update: ${String(error)}`)
       }
-    } else if (reason === 'update' && !this.systemShuttingDown && this.deps.onUpdateRestarting) {
+    } else if (
+      effectiveReason === 'update' &&
+      !this.systemShuttingDown &&
+      this.deps.onUpdateRestarting
+    ) {
       // Update restarts without resume can still be aborted by native host confirmation (UAC).
       await this.deps.clearUpdateResume?.().catch(() => {})
     } else {
@@ -684,7 +797,7 @@ export class QuitFlow {
       pendingClearUpdateResume = this.deps.clearUpdateResume?.().catch(() => {}) ?? null
     }
     let prepareResult: UpdateRestartPrepareResult = 'proceed'
-    if (reason === 'update' && !this.systemShuttingDown && this.deps.onUpdateRestarting) {
+    if (effectiveReason === 'update' && !this.systemShuttingDown && this.deps.onUpdateRestarting) {
       const prepared = await this.deps.onUpdateRestarting({
         requestId,
         initiator,
@@ -706,8 +819,8 @@ export class QuitFlow {
     if (shutDownResult.status === 'rejected') throw shutDownResult.reason
     log.info(`Hosts stopped and state flushed in ${(performance.now() - started).toFixed(1)} ms`)
     this.phase = 'done'
-    this.deps.onCleanExit?.()
-    if (reason === 'update') {
+    this.deps.onCleanExit?.(effectiveReason)
+    if (effectiveReason === 'update') {
       if (prepareResult === 'launched') {
         app.quit()
       } else {
@@ -726,7 +839,9 @@ export class QuitFlow {
           .finally(() => app.quit())
       }, INSTALL_FALLBACK_MS).unref()
     } else {
-      if (reason === 'restart') app.relaunch(this.relaunch?.())
+      const relaunch = this.relaunch
+      this.relaunch = null
+      if (effectiveReason === 'restart') app.relaunch(relaunch?.())
       app.quit()
     }
   }
@@ -786,45 +901,87 @@ export class QuitFlow {
       const remoteInitiated = options.remoteInitiated === true
       const window = target ?? shownWindow()
       const webContents = liveContents(window)
-      // A page that goes away mid-question cannot answer; local prompts fall back to a native
-      // dialog, while remote update requests remain open for the initiating device.
-      const fallBack = (): void => {
-        if (this.pending !== pending) return
-        if (remoteInitiated) {
-          pending.contents = null
-          return
-        }
-        void this.askNatively(pending)
-      }
+      let ackTimer: ReturnType<typeof setTimeout> | null = null
       let leavePage = (): void => {}
+      const clearAckTimer = (): void => {
+        if (ackTimer !== null) {
+          clearTimeout(ackTimer)
+          ackTimer = null
+        }
+      }
       const onNavigation = (
         details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
       ): void => {
         if (details.isMainFrame && !details.isSameDocument) fallBack()
       }
+      const onUnresponsive = (): void => {
+        fallBack()
+      }
+      const detachPageListeners = (): void => {
+        clearAckTimer()
+        leavePage()
+        leavePage = () => {}
+        if (webContents && !webContents.isDestroyed()) {
+          webContents.off('did-start-navigation', onNavigation)
+        }
+        if (window && !window.isDestroyed()) {
+          window.off('unresponsive', onUnresponsive)
+        }
+      }
+      // A page that goes away or stops responding mid-question cannot answer; local prompts fall
+      // back to a native dialog once, while remote update requests remain open for the initiating device.
+      const fallBack = (): void => {
+        if (this.pending !== pending || pending.nativeOpen) return
+        detachPageListeners()
+        if (remoteInitiated) {
+          this.dismissRendererPrompt(pending)
+          pending.contents = null
+          return
+        }
+        pending.nativeOpen = true
+        this.dismissRendererPrompt(pending)
+        void this.askNatively(pending)
+      }
       const pending: PendingAnswer = {
         request,
+        window,
         contents: webContents,
         remoteInitiated,
         updateRequestId: options.updateRequestId ?? null,
+        acknowledged: false,
+        nativeOpen: false,
+        acknowledge: () => {
+          if (this.pending !== pending || pending.nativeOpen) return
+          pending.acknowledged = true
+          clearAckTimer()
+        },
+        fallBack,
         resolve: (resolution) => {
           if (this.pending !== pending) return
           this.pending = null
-          leavePage()
-          if (webContents && !webContents.isDestroyed()) {
-            webContents.off('did-start-navigation', onNavigation)
-          }
+          detachPageListeners()
           resolve(resolution)
         },
       }
       this.pending = pending
-      if (!window || !webContents || webContents.isLoadingMainFrame() || webContents.isCrashed()) {
-        if (!remoteInitiated) void this.askNatively(pending)
+      if (
+        !window ||
+        !webContents ||
+        webContents.isLoadingMainFrame() ||
+        webContents.isCrashed() ||
+        this.unresponsiveWindows.has(window)
+      ) {
+        if (!remoteInitiated) {
+          pending.nativeOpen = true
+          void this.askNatively(pending)
+        }
         return
       }
       leavePage = onPageGone(webContents, fallBack)
       webContents.on('did-start-navigation', onNavigation)
+      window.on('unresponsive', onUnresponsive)
       if (!remoteInitiated) {
+        ackTimer = setTimeout(fallBack, CONFIRM_ACK_TIMEOUT_MS)
         if (window.isMinimized()) window.restore()
         window.show()
         window.focus()
@@ -834,7 +991,15 @@ export class QuitFlow {
   }
 
   private async askNatively(pending: PendingAnswer): Promise<void> {
+    if (this.nativeAsked.has(pending)) return
+    this.nativeAsked.add(pending)
     pending.contents = null
+    pending.nativeOpen = true
+    while (this.nativeDialog !== null) {
+      await this.nativeDialog
+      if (this.pending !== pending || this.systemShuttingDown) return
+    }
+    if (this.pending !== pending || this.systemShuttingDown) return
     const {
       reason,
       sessions,
@@ -876,20 +1041,33 @@ export class QuitFlow {
       defaultId: keepRunning || whenIdle ? 2 : 1,
       noLink: true,
     }
-    const { response } = window
-      ? await dialog.showMessageBox(window, options)
-      : await dialog.showMessageBox(options)
-    pending.resolve({
-      answer: response === 2 ? (keepRunning ? 'background' : 'when-idle') : response === 1,
-      by: 'local',
+    let releaseNative!: () => void
+    const active = new Promise<void>((resolve) => {
+      releaseNative = resolve
     })
+    this.nativeDialog = active
+    try {
+      const { response } = window
+        ? await dialog.showMessageBox(window, options)
+        : await dialog.showMessageBox(options)
+      pending.resolve({
+        answer: response === 2 ? (keepRunning ? 'background' : 'when-idle') : response === 1,
+        by: 'local',
+      })
+    } catch (error) {
+      log.error('Native quit confirmation dialog failed', error)
+      pending.resolve({ answer: false, by: 'local' })
+    } finally {
+      if (this.nativeDialog === active) this.nativeDialog = null
+      releaseNative()
+    }
   }
 }
 
 /** The current window, unless closing hid it: then a question asks as with no window. */
 function shownWindow(): BrowserWindow | null {
   const window = currentWindow()
-  return window && !isHiddenOnClose(window) ? window : null
+  return window && !window.isDestroyed() && !isHiddenOnClose(window) ? window : null
 }
 
 function confirmLabel(
@@ -957,4 +1135,22 @@ export function describeWork(
     )
   }
   return lines.join('\n')
+}
+
+type QuitConfirmIpcOn = (
+  channel: 'app:confirm-quit-unhandled' | 'app:confirm-quit-shown',
+  handler: (event: IpcMainEvent, ...args: unknown[]) => void,
+) => void
+
+/** Registers main-process listeners for renderer quit-confirmation lifecycle signals. */
+export function registerQuitConfirmationIpc(
+  on: QuitConfirmIpcOn,
+  quit: Pick<QuitFlow, 'unhandled' | 'acknowledged'>,
+): void {
+  on('app:confirm-quit-unhandled', (event, id) => {
+    if (Number.isSafeInteger(id)) quit.unhandled(id as number, event.sender)
+  })
+  on('app:confirm-quit-shown', (event, id) => {
+    if (Number.isSafeInteger(id)) quit.acknowledged(id as number, event.sender)
+  })
 }

@@ -3,6 +3,11 @@
 import os from 'node:os'
 import type { AgentAccount, AgentStatus, LimitsReason, PlanLimit } from '@shared/agent-host'
 import { DEFAULT_AGY_USAGE_RETRY_DELAYS_MS } from '../antigravity-usage'
+import {
+  DEFAULT_KIRO_REFRESH_WAIT_MS,
+  DEFAULT_KIRO_STARTUP_WINDOW_MS,
+  DEFAULT_KIRO_TOKEN_POLL_MS,
+} from '../acp/kiro-models'
 import type { AgentProcess, NodeRuntime } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
 import type { HostSettings } from '@shared/settings'
@@ -21,6 +26,7 @@ import {
   type SpawnRetryOptions,
   type StopTimings,
 } from '../agent-process'
+import type { AgentGateways } from '../agent-gateway/gateways'
 import type { AgentTrees } from '../agent-trees'
 import type { LatestFound, LatestOptions, ProgramLatestOptions } from '../agent-updates'
 import type { ArchiveInstallOptions, InstalledArchive } from '../archive-install'
@@ -157,6 +163,12 @@ export interface AgentTimings {
   spawnRetryDelaysMs: readonly number[]
   /** Bounded backoff delays (ms) when retrying transient Antigravity usage probe network errors. */
   antigravityUsageRetryDelaysMs: readonly number[]
+  /** How long a hidden Kiro probe waits for a delayed config update or token renewal before retry. */
+  kiroRefreshWaitMs: number
+  /** Startup window during which a freshly started Kiro process may still be loading its model list. */
+  kiroStartupWindowMs: number
+  /** Poll interval (ms) for checking Kiro's read-only token state during a hidden probe wait. */
+  kiroTokenPollMs: number
 }
 
 export const AGENT_TIMINGS: AgentTimings = {
@@ -183,6 +195,9 @@ export const AGENT_TIMINGS: AgentTimings = {
   quitStopMs: QUIT_AGENT_STOP_MS,
   spawnRetryDelaysMs: DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS,
   antigravityUsageRetryDelaysMs: DEFAULT_AGY_USAGE_RETRY_DELAYS_MS,
+  kiroRefreshWaitMs: DEFAULT_KIRO_REFRESH_WAIT_MS,
+  kiroStartupWindowMs: DEFAULT_KIRO_STARTUP_WINDOW_MS,
+  kiroTokenPollMs: DEFAULT_KIRO_TOKEN_POLL_MS,
 }
 
 export interface AgentRuntime {
@@ -245,7 +260,12 @@ export interface AgentSessionHooks {
     folder: string,
     modelLevels?: Record<string, ConfigOption | null>,
     modelSpeeds?: Record<string, ConfigOption | null>,
-    options?: { allowAgyShrink?: boolean; externalConfigChanged?: boolean; keepChoices?: boolean },
+    options?: {
+      allowAgyShrink?: boolean
+      allowKiroShrink?: boolean
+      externalConfigChanged?: boolean
+      keepChoices?: boolean
+    },
   ): void
   /** The ids of all models the agent's program names, while the kept options are a session's. */
   modelsNamed?(agentId: AgentId, ids: readonly string[]): void
@@ -276,6 +296,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   hiddenUsage?(agentId: AgentId, turn: CollectedTurn, sessionId: string): void
   launcher: AgentLauncher
   settings(): HostSettings
+  /** The gateways the agents' own configurations name; a test may leave them out. */
+  gateways?: Pick<AgentGateways, 'offered' | 'view'>
   /** Whether a plugin looks at tools before they run; a test may leave it out. */
   toolPlugins?(): boolean
   /** The folder hidden sessions run in: the reports' and the one that reads the options. */
@@ -290,6 +312,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   claudeSettingsDir?: string
   /** Where the files of a session on a model provider are written, one folder per run. */
   providerRunsDir?: string
+  /** Waits (bounded) for post-ready leftover provider-run recovery before creating a new run. */
+  waitForProviderRunsReady?(): Promise<void>
   /** Optional home directory override (used in tests; defaults to env HOME/USERPROFILE or os.homedir). */
   homeDir?: string
   detect?(def: AgentDefinition, ctx: DetectContext): Promise<Detection>

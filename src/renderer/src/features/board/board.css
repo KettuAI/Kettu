@@ -1664,6 +1664,16 @@
   cursor: not-allowed;
 }
 
+.kb-stop-hint {
+  flex: none;
+  max-width: calc(168px * var(--ui-scale));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+
 /* 停止中状态复用原生 3x3 九点阵 TurnDots，按按钮当前文本色与紧凑尺寸渲染。 */
 .kb-stop-btn .kb-stop-dots,
 .kb-detail__acts .kb-stop-dots {

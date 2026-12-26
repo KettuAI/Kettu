@@ -52,6 +52,18 @@ export type WorkflowAiRewriteOutcome =
       readonly message: string | null
     }
 
+export interface WorkflowAiRewriteSnapshot {
+  /** Buffer epoch captured when the AI rewrite started. */
+  readonly epoch: number
+  /** Canonicalized YAML sent to `workflows.plan`. */
+  readonly canonicalYaml: string
+}
+
+export type WorkflowAiRewriteApplyDecision =
+  | { readonly kind: 'apply'; readonly yaml: string; readonly summary: string }
+  | { readonly kind: 'conflict'; readonly yaml: string; readonly summary: string }
+  | { readonly kind: 'stale' }
+
 export interface WorkflowEditorReadResponse {
   readonly entry: WireWorkflowEntry
   readonly text: string | null
@@ -253,6 +265,26 @@ export function resolveWorkflowAiRewrite(
 }
 
 /**
+ * Decides whether a validated `workflows.plan` rewrite can replace the current buffer directly or
+ * must leave the user's concurrent edits untouched until they choose to apply the AI result.
+ */
+export function resolveWorkflowAiRewriteApplication(
+  state: Pick<WorkflowEditorDraftState, 'epoch' | 'canonicalYaml'>,
+  loadState: WorkflowEditorLoadState,
+  snapshot: WorkflowAiRewriteSnapshot,
+  outcome: Extract<WorkflowAiRewriteOutcome, { readonly ok: true }>,
+  hasPendingLocalEdits = false,
+): WorkflowAiRewriteApplyDecision {
+  if (!isWorkflowEditorReady(loadState) || state.epoch !== snapshot.epoch) {
+    return { kind: 'stale' }
+  }
+  if (hasPendingLocalEdits || state.canonicalYaml !== snapshot.canonicalYaml) {
+    return { kind: 'conflict', yaml: outcome.yaml, summary: outcome.summary }
+  }
+  return { kind: 'apply', yaml: outcome.yaml, summary: outcome.summary }
+}
+
+/**
  * Normalizes a workflow YAML draft via the lossless AST serializer (with LF fallback on syntax
  * errors) so reverting visual or YAML edits back to the loaded values clears dirty state.
  */
@@ -263,6 +295,37 @@ export function normalizeWorkflowDraftYaml(text: string): string {
 /** Whether a workflow YAML draft differs from its loaded/saved baseline after line-ending normalization. */
 export function isWorkflowDraftDirty(currentYaml: string, baselineYaml: string): boolean {
   return normalizeWorkflowDraftYaml(currentYaml) !== normalizeWorkflowDraftYaml(baselineYaml)
+}
+
+/**
+ * Combines client AST validation problems with host-reported problems without double-counting
+ * equivalent issues on the same field path (for example when client and host report the same
+ * empty-steps or missing-field problem with different wording). Distinct server-only problems
+ * on other paths are preserved.
+ */
+export function mergeWorkflowProblems(
+  localProblems: readonly WorkflowProblem[],
+  serverProblems: readonly WorkflowProblem[],
+): readonly WorkflowProblem[] {
+  if (serverProblems.length === 0) return localProblems
+  if (localProblems.length === 0) return serverProblems
+  const localPaths = new Set<string>()
+  const seenExact = new Set<string>()
+  for (const problem of localProblems) {
+    const at = problem.at.trim()
+    if (at) localPaths.add(at)
+    seenExact.add(`${at}\0${problem.message.trim()}`)
+  }
+  const merged: WorkflowProblem[] = [...localProblems]
+  for (const problem of serverProblems) {
+    const at = problem.at.trim()
+    const key = `${at}\0${problem.message.trim()}`
+    if (seenExact.has(key)) continue
+    if (at && localPaths.has(at)) continue
+    seenExact.add(key)
+    merged.push(problem)
+  }
+  return merged
 }
 
 /**
@@ -561,9 +624,11 @@ export function settleWorkflowEditorSave(
     readonly entry: WireWorkflowEntry
     readonly problems: readonly WorkflowProblem[]
     readonly navigateOnIdChange?: boolean
+    /** Actual text written when host-compatibility stripping adjusted the saved YAML. */
+    readonly savedText?: string
   },
 ): SettleWorkflowEditorSaveResult {
-  const { loadState, snapshot, workflowId, entry, problems } = params
+  const { loadState, snapshot, workflowId, entry, problems, savedText } = params
   const remainingInFlight = state.inFlightSaves.filter((s) => s.requestId !== snapshot.requestId)
   const isStale =
     snapshot.epoch !== state.epoch ||
@@ -601,10 +666,16 @@ export function settleWorkflowEditorSave(
     }
   }
 
+  const persistedYaml = savedText ?? snapshot.yaml
+  const persistedCanonical =
+    savedText !== undefined ? canonicalizeWorkflowYaml(savedText) : snapshot.canonicalYaml
   const nextState: WorkflowEditorDraftState = {
     ...state,
-    savedYaml: snapshot.yaml,
-    savedCanonicalYaml: snapshot.canonicalYaml,
+    ...(savedText !== undefined && matchesCurrentDraft
+      ? { yaml: persistedYaml, canonicalYaml: persistedCanonical }
+      : {}),
+    savedYaml: persistedYaml,
+    savedCanonicalYaml: persistedCanonical,
     savedRevision: snapshot.revision,
     lastAppliedSaveId: snapshot.requestId,
     inFlightSaves: remainingInFlight.length > 0 ? remainingInFlight : EMPTY_IN_FLIGHT_SAVES,

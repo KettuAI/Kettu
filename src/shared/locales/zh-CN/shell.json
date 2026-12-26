@@ -4,8 +4,7 @@
     "board": "看板",
     "files": "文件",
     "closePane": "关闭窗格",
-    "leaveSession": "离开会话",
-    "sideChatNews": "有新回答"
+    "leaveSession": "离开会话"
   },
   "hostBanner": {
     "restarting": "正在重启智能体后台进程，会话会自动恢复。",
@@ -34,8 +33,14 @@
       "entries_other": "有 {{count}} 条 Bot 记录没能读出来",
       "whole": "Bot 的对话和工作请求没能读出来"
     },
+    "providers": {
+      "entries_other": "有 {{count}} 个模型服务商没能读出来",
+      "whole": "模型服务商列表没能读出来"
+    },
     "copy": "原文件保留在 {{path}}",
     "copyName": "原文件保留为 {{name}}",
+    "untouched": "{{path}} 没有改动，在能够读取它之前不会保存更改",
+    "untouchedName": "{{name}} 没有改动，在能够读取它之前不会保存更改",
     "show": "在文件夹中显示"
   },
   "unread": {
@@ -106,7 +111,7 @@
       "terminal": "终端",
       "git": "Git"
     },
-    "sideChat": "打开、聚焦或收起侧聊"
+    "sideChat": "打开或收起侧聊"
   },
   "topBar": {
     "showSidebar": "显示侧边栏",
@@ -204,7 +209,6 @@
       "git": "Git",
       "board": "看板",
       "swarm": "Swarm",
-      "sideChat": "侧聊",
       "requests": "请求",
       "computer": "电脑",
       "artifact": "产物",
@@ -236,6 +240,7 @@
   },
   "turnNotice": {
     "open": "打开",
+    "dismissAll": "全部关闭",
     "finished_other": "{{count}} 个会话已结束",
     "waiting_other": "{{count}} 个会话需要你看一下",
     "andMore_other": "{{names}} 等另外 {{count}} 个会话"

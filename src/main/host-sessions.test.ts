@@ -1,8 +1,8 @@
 import { EventEmitter } from 'node:events'
 import type { WebContents } from 'electron'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { HOST_REQUEST_LIMITS } from '@shared/host-request-limits'
-import { isOtherHostMethod } from '@shared/host-sessions'
+import { isOtherHostMethod, REMOTE_HOST_CALL_TIMEOUT_MS } from '@shared/host-sessions'
 import { forbiddenToDevices } from '@shared/remote/allow-list'
 
 vi.mock('electron', () => ({
@@ -44,7 +44,17 @@ function portPair(): [FakePort, FakePort] {
   return [a, b]
 }
 
-const { HostSessions, MAX_CONCURRENT_MEDIA_READS } = await import('./host-sessions')
+const {
+  CALL_TIMEOUT_MS,
+  createOnDemandHostWaker,
+  HostSessions,
+  MAX_CONCURRENT_MEDIA_READS,
+  shouldWakeOnDemandMethod,
+} = await import('./host-sessions')
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const HOST_OFFLINE = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
@@ -600,5 +610,242 @@ describe('HostSessions windows', () => {
       ports[i]!.close()
     }
     expect(page.listenerCount('destroyed')).toBe(0)
+  })
+})
+
+describe('HostSessions on-demand wake', () => {
+  it('wakes standby on_demand hosts for explicit interactive RPCs but not passive reads', async () => {
+    const woke: string[] = []
+    const relay = new HostSessions({
+      holdMs: 2_000,
+      wakeOnDemand: (hostId) => {
+        woke.push(hostId)
+        return true
+      },
+    })
+    const [windowEnd, relayWindowEnd] = portPair()
+    const [remoteEnd, relayRemoteEnd] = portPair()
+    const receivedOnWindow: unknown[] = []
+    windowEnd.on('message', ({ data }) => receivedOnWindow.push(data))
+    windowEnd.start()
+    relay.attach(relayWindowEnd)
+
+    // Passive methods must never wake a standby host.
+    expect(shouldWakeOnDemandMethod('sessions.list')).toBe(false)
+    expect(shouldWakeOnDemandMethod('sessions.open')).toBe(false)
+    expect(shouldWakeOnDemandMethod('host.load.watch')).toBe(false)
+    expect(shouldWakeOnDemandMethod('sessions.create')).toBe(true)
+    expect(shouldWakeOnDemandMethod('terminals.create')).toBe(true)
+
+    windowEnd.postMessage({
+      hostId: HOST_A,
+      message: { type: 'request', id: 1, method: 'sessions.list', params: {} },
+    })
+    expect(woke).toEqual([])
+    expect(receivedOnWindow).toContainEqual({
+      kind: 'message',
+      hostId: HOST_A,
+      message: { type: 'error', id: 1, error: expect.objectContaining({ code: 'host_offline' }) },
+    })
+
+    // Interactive RPC wakes the standby host, holds the request, and delivers it once opened.
+    const forwarded: unknown[] = []
+    remoteEnd.on('message', ({ data }) => {
+      forwarded.push(data)
+      const req = data as { id: number }
+      remoteEnd.postMessage({ type: 'response', id: req.id, result: { id: 'sess-new' } })
+    })
+    windowEnd.postMessage({
+      hostId: HOST_A,
+      message: { type: 'request', id: 2, method: 'sessions.create', params: { agentId: 'codex' } },
+    })
+    expect(woke).toEqual([HOST_A])
+    expect(forwarded).toHaveLength(0)
+
+    relay.opened(HOST_A, relayRemoteEnd)
+    expect(forwarded).toHaveLength(1)
+    expect(receivedOnWindow).toContainEqual({
+      kind: 'message',
+      hostId: HOST_A,
+      message: { type: 'response', id: 2, result: { id: 'sess-new' } },
+    })
+
+    relay.close()
+  })
+
+  it('createOnDemandHostWaker wakes on_demand standby hosts and refuses manual/disconnected hosts', async () => {
+    const relay = new HostSessions({ holdMs: 2_000 })
+    const [, relayRemoteEnd] = portPair()
+    const wakeSsh = vi.fn(async () => {
+      queueMicrotask(() => relay.opened(HOST_A, relayRemoteEnd))
+      return { ok: true }
+    })
+    const wakeWsl = vi.fn(async () => ({ ok: true }))
+    const hosts = [
+      {
+        id: HOST_A,
+        publicKey: 'k1',
+        name: 'Sandbox',
+        platform: 'linux' as const,
+        version: '0.1.90',
+        addresses: [],
+        deviceName: 'Mac',
+        addedAt: 1,
+        lastOnlineAt: null,
+        removed: false,
+        ssh: { target: 'dev@sandbox', port: 47821, startup: 'on_demand' as const },
+        connection: { state: 'offline' as const, sshPaused: 'idle' as const },
+      },
+      {
+        id: HOST_OFFLINE,
+        publicKey: 'k2',
+        name: 'ManualBox',
+        platform: 'linux' as const,
+        version: '0.1.90',
+        addresses: [],
+        deviceName: 'Mac',
+        addedAt: 1,
+        lastOnlineAt: null,
+        removed: false,
+        ssh: { target: 'dev@manual', port: 47821, startup: 'manual' as const },
+        connection: { state: 'offline' as const, sshPaused: 'idle' as const },
+      },
+    ]
+
+    const waker = createOnDemandHostWaker({
+      hosts: () => hosts,
+      sessions: relay,
+      wakeSsh,
+      wakeWsl,
+      timeoutMs: 1_000,
+    })
+
+    expect(await waker.ensureOnline(HOST_OFFLINE)).toBe(false)
+    expect(wakeSsh).not.toHaveBeenCalled()
+
+    expect(await waker.ensureOnline(HOST_A)).toBe(true)
+    expect(wakeSsh).toHaveBeenCalledWith(HOST_A)
+    relay.close()
+  })
+})
+
+describe('HostSessions in-flight RPC timeout (#11836)', () => {
+  it('shares the 15-minute fallback timeout constant with the daemon host pool', () => {
+    expect(CALL_TIMEOUT_MS).toBe(REMOTE_HOST_CALL_TIMEOUT_MS)
+    expect(CALL_TIMEOUT_MS).toBe(15 * 60_000)
+  })
+
+  it('rejects unanswered RPCs after callTimeoutMs, ignores late replies, and releases media.read slots', async () => {
+    vi.useFakeTimers()
+    const relay = new HostSessions({ callTimeoutMs: 5_000 })
+    const [remoteEnd, relayRemoteEnd] = portPair()
+    const receivedIds: number[] = []
+    remoteEnd.on('message', ({ data }) => {
+      receivedIds.push((data as { id: number }).id)
+    })
+    relay.opened(HOST_A, relayRemoteEnd)
+
+    const call = relay.call(HOST_A, 'sessions.list', {})
+    const settled = call.then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({ ok: false as const, error }),
+    )
+    expect(vi.getTimerCount()).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(vi.getTimerCount()).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(1)
+    const outcome = await settled
+    expect(outcome.ok).toBe(false)
+    if (!outcome.ok) expect(outcome.error).toMatchObject({ code: 'timeout' })
+    expect(vi.getTimerCount()).toBe(0)
+
+    // Late reply for timed-out id is ignored safely.
+    remoteEnd.postMessage({ type: 'response', id: receivedIds[0], result: ['late'] })
+
+    // Fill media.read concurrency cap + 1 queued; timing out releases slots and drains the queue.
+    const mediaPromises: Array<Promise<{ ok: boolean; error?: unknown }>> = []
+    for (let i = 0; i < MAX_CONCURRENT_MEDIA_READS + 1; i++) {
+      mediaPromises.push(
+        relay
+          .call(HOST_A, 'media.read', {
+            projectPath: '/p',
+            path: `f${i}.png`,
+            offset: 0,
+            length: 4,
+          })
+          .then(
+            () => ({ ok: true }),
+            (error: unknown) => ({ ok: false, error }),
+          ),
+      )
+    }
+    const beforeTimeoutSent = receivedIds.length
+    expect(beforeTimeoutSent).toBe(1 + MAX_CONCURRENT_MEDIA_READS)
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    // Queued media.read should now have been sent onto the freed slot.
+    expect(receivedIds.length).toBe(beforeTimeoutSent + 1)
+    remoteEnd.postMessage({ type: 'response', id: receivedIds.at(-1), result: { kind: 'ok' } })
+    const results = await Promise.all(mediaPromises)
+    expect(results.slice(0, MAX_CONCURRENT_MEDIA_READS).every((r) => !r.ok)).toBe(true)
+    expect(results.at(-1)).toEqual({ ok: true })
+    expect(vi.getTimerCount()).toBe(0)
+
+    relay.close()
+  })
+
+  it('clears in-flight timers on response, idle disconnect, window detach, and close without waking standby hosts', async () => {
+    vi.useFakeTimers()
+    const woke: string[] = []
+    const relay = new HostSessions({
+      callTimeoutMs: 5_000,
+      wakeOnDemand: (hostId) => {
+        woke.push(hostId)
+        return true
+      },
+    })
+    const [remoteEnd, relayRemoteEnd] = portPair()
+    const [windowEnd, relayWindowEnd] = portPair()
+    const sentToRemote: Array<{ id: number; method: string }> = []
+    remoteEnd.on('message', ({ data }) => {
+      sentToRemote.push(data as { id: number; method: string })
+    })
+    relay.attach(relayWindowEnd)
+    relay.opened(HOST_A, relayRemoteEnd)
+
+    // 1. Normal response clears timer immediately.
+    const okCall = relay.call(HOST_A, 'agents.list', {})
+    expect(vi.getTimerCount()).toBe(1)
+    remoteEnd.postMessage({ type: 'response', id: sentToRemote[0]!.id, result: [] })
+    await expect(okCall).resolves.toEqual([])
+    expect(vi.getTimerCount()).toBe(0)
+
+    // 2. Window detach clears timers for that window's in-flight requests.
+    windowEnd.postMessage({
+      hostId: HOST_A,
+      message: { type: 'request', id: 99, method: 'projects.list', params: undefined },
+    })
+    expect(vi.getTimerCount()).toBe(1)
+    relayWindowEnd.close()
+    expect(vi.getTimerCount()).toBe(0)
+
+    // 3. Idle disconnect (closed) clears timers and fails pending RPCs without waking the host.
+    const dropped = relay.call(HOST_A, 'sessions.list', {})
+    expect(vi.getTimerCount()).toBe(1)
+    relay.closed(HOST_A, relayRemoteEnd)
+    await expect(dropped).rejects.toMatchObject({ code: 'host_restarted' })
+    expect(vi.getTimerCount()).toBe(0)
+    expect(woke).toEqual([])
+
+    // 4. relay.close() clears any remaining in-flight timers.
+    const [, relayRemoteEnd2] = portPair()
+    relay.opened(HOST_A, relayRemoteEnd2)
+    const closing = relay.call(HOST_A, 'sessions.list', {})
+    expect(vi.getTimerCount()).toBe(1)
+    relay.close()
+    await expect(closing).rejects.toMatchObject({ code: 'host_restarted' })
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

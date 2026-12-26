@@ -1,5 +1,7 @@
 // The avatars of Bots that have files: uploaded images, and those copied from an avatar pack.
 
+import { stat } from 'node:fs/promises'
+import path from 'node:path'
 import {
   isValidAvatarPackAvatarId,
   isValidAvatarPackId,
@@ -148,5 +150,67 @@ export class BotAvatars {
       return dataUrl ? { dataUrl } : null
     }
     return null
+  }
+
+  /**
+   * Resolves a synced Bot avatar locally: presets and monograms apply directly, while pack avatars
+   * are copied from this computer's installed pack (or fall back to a preset when the pack is not
+   * installed so Bot records never point to missing image files).
+   */
+  async resolveSynced(
+    botId: string,
+    incoming: BotAvatar | null,
+    current: Bot | undefined,
+  ): Promise<BotAvatar | null> {
+    if (!incoming || incoming.kind === 'image') return null
+    if (incoming.kind === 'preset' || incoming.kind === 'monogram') return incoming
+    const botDir = this.host.storage.botDir(botId)
+    const hasAllFiles = async (avatar: BotAvatar): Promise<boolean> => {
+      for (const file of avatarFiles(avatar)) {
+        const ok = await stat(path.join(botDir, file))
+          .then((info) => info.isFile() && info.size > 0)
+          .catch(() => false)
+        if (!ok) return false
+      }
+      return true
+    }
+    if (
+      current?.avatar.kind === 'pack' &&
+      current.avatar.packId === incoming.packId &&
+      current.avatar.avatarId === incoming.avatarId &&
+      current.avatar.palette === incoming.palette &&
+      (await hasAllFiles(current.avatar))
+    ) {
+      return current.avatar
+    }
+    const loaded = await this.host.packs
+      .readAvatarStateFiles(incoming.packId, incoming.avatarId)
+      .catch(() => null)
+    if (loaded) {
+      const saved = await this.host.storage.savePackAvatarFiles(
+        botId,
+        loaded.files,
+        loaded.rig ? { rig: loaded.rig, assetFiles: loaded.rigAssetFiles } : undefined,
+      )
+      const chosenPalette =
+        loaded.avatar.mode === 'tinted'
+          ? (incoming.palette ?? loaded.avatar.defaultPalette ?? 'fox')
+          : undefined
+      return {
+        kind: 'pack',
+        packId: loaded.packId,
+        avatarId: loaded.avatar.id,
+        mode: loaded.avatar.mode,
+        ...(chosenPalette ? { palette: chosenPalette } : {}),
+        file: saved.file,
+        stateFiles: saved.stateFiles,
+        ...(saved.rigFile ? { rigFile: saved.rigFile } : {}),
+        ...(saved.rigAssets ? { rigAssets: saved.rigAssets } : {}),
+      }
+    }
+    if (current?.avatar.kind === 'image' && (await hasAllFiles(current.avatar))) {
+      return current.avatar
+    }
+    return { kind: 'preset', preset: 'fox', palette: incoming.palette ?? 'fox' }
   }
 }

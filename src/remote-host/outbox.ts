@@ -25,6 +25,8 @@ export interface OutboxLimits {
   queuedBytes: number
   /** Messages waiting or not acknowledged, past which the device cannot keep up at all. */
   kept: number
+  /** Hard ceiling on queued bytes after dropping patches and stale states. */
+  keptBytes: number
   /** Bytes of patches that merge into one batch at most. */
   mergedBytes: number
 }
@@ -37,6 +39,7 @@ export const OUTBOX_LIMITS: OutboxLimits = {
   queued: 1024,
   queuedBytes: 8 * 1024 * 1024,
   kept: 4096,
+  keptBytes: 32 * 1024 * 1024,
   mergedBytes: 256 * 1024,
 }
 
@@ -115,6 +118,8 @@ interface Entry {
   /** A JSON message's length as text, or a bytes message's bytes. */
   size: number
   stream: boolean
+  /** Stream identifier when this entry is a stream header, bytes chunk, or stream terminator. */
+  streamId: number | null
   /** 调度优先级：高优小消息可在遵守会话顺序前提下越过排队的普通/大块消息。 */
   priority: Priority
   /** 所属会话 ID（补丁或作用于某会话的回答），用于禁止同会话补丁越过自身回答。 */
@@ -175,13 +180,15 @@ export class Outbox {
   private readonly flushes = new Set<() => void>()
   /** Without acknowledgements, the latest message given to the channel. */
   private sending: Promise<void> = Promise.resolve()
+  /** Active `response.stream` ids belonging to interactive session reads prioritized ahead of bulk transfers. */
+  private readonly priorityStreams = new Set<number>()
   private closed = false
 
   constructor(private readonly options: OutboxOptions) {
     this.limits = { ...OUTBOX_LIMITS, ...options.limits }
     this.now = options.now ?? Date.now
-    this.overflowAt = this.limits.queued
-    this.overflowBytesAt = this.limits.queuedBytes
+    this.overflowAt = Math.min(this.limits.queued, this.limits.kept)
+    this.overflowBytesAt = Math.min(this.limits.queuedBytes, this.limits.keptBytes)
   }
 
   /**
@@ -258,9 +265,16 @@ export class Outbox {
       this.sending = sent.catch(() => {})
       return sent
     }
-    this.enqueue(
-      entryOf(message, size, trace ?? null, enqueuedAt, aheadBytes, this.limits.smallMessageBytes),
+    const entry = entryOf(
+      message,
+      size,
+      trace ?? null,
+      enqueuedAt,
+      aheadBytes,
+      this.limits.smallMessageBytes,
+      this.priorityStreams,
     )
+    this.enqueue(entry)
     return Promise.resolve()
   }
 
@@ -345,6 +359,7 @@ export class Outbox {
     this.unackedHighBytes = 0
     this.writingBytes = 0
     this.streamBytes = 0
+    this.priorityStreams.clear()
     this.wake()
     this.flushed()
   }
@@ -352,13 +367,32 @@ export class Outbox {
   private enqueue(entry: Entry): void {
     // A merged batch adds its bytes too, so the limits below are checked either way.
     if (!entry.batch || !this.merge(entry.batch, entry.size, entry.trace)) this.append(entry)
-    if (this.queued.length > this.overflowAt || this.queuedBytes > this.overflowBytesAt) {
+    if (
+      this.queued.length > this.overflowAt ||
+      this.queuedBytes > this.overflowBytesAt ||
+      this.queued.length + this.unacked.length > this.limits.kept ||
+      this.exceedsKeptBytes()
+    ) {
       this.overflow()
     }
-    if (this.queued.length + this.unacked.length > this.limits.kept) {
+    if (this.queued.length + this.unacked.length > this.limits.kept || this.exceedsKeptBytes()) {
       return this.options.overflowed()
     }
     this.pump()
+  }
+
+  /**
+   * Whether queued bytes still exceed the hard ceiling after dropping patches and stale states.
+   * A single valid message alone in the queue (at most with a resync marker beside it) stays
+   * deliverable so a large file or session answer up to MAX_MESSAGE is not rejected.
+   */
+  private exceedsKeptBytes(): boolean {
+    if (this.queuedBytes <= this.limits.keptBytes) return false
+    let nonResync = 0
+    for (const entry of this.queued) {
+      if (!entry.resync && ++nonResync > 1) return true
+    }
+    return false
   }
 
   private append(entry: Entry): void {
@@ -411,7 +445,9 @@ export class Outbox {
         waiting.message,
         waiting.size,
         waiting.batch,
+        waiting.trace,
         this.limits.smallMessageBytes,
+        this.priorityStreams,
       )
       this.queuedBytes += size
       return true
@@ -447,6 +483,7 @@ export class Outbox {
           this.now(),
           0,
           this.limits.smallMessageBytes,
+          this.priorityStreams,
         ),
         priority: 'high',
         resync: true,
@@ -455,9 +492,16 @@ export class Outbox {
     this.queuedOther = kept.length
     this.queuedBytes = kept.reduce((sum, item) => sum + item.size, 0)
     if (dropped > 0) this.options.dropped(dropped)
-    // What is left stays until the device reads it, so the next look waits for twice as much.
-    this.overflowAt = Math.max(this.limits.queued, this.queued.length * 2)
-    this.overflowBytesAt = Math.max(this.limits.queuedBytes, this.queuedBytes * 2)
+    // What is left stays until the device reads it, so the next look waits for twice as much,
+    // capped at the hard ceilings so droppable patches still purge before disconnecting.
+    this.overflowAt = Math.min(
+      this.limits.kept,
+      Math.max(this.limits.queued, this.queued.length * 2),
+    )
+    this.overflowBytesAt = Math.min(
+      this.limits.keptBytes,
+      Math.max(this.limits.queuedBytes, this.queuedBytes * 2),
+    )
   }
 
   private pump(): void {
@@ -471,8 +515,10 @@ export class Outbox {
         continue
       }
       if (picked < 0) break
+      const overtakes = this.queued.slice(0, picked).some((e) => listRevision(e.message) !== null)
       const [entry] = this.queued.splice(picked, 1)
       if (!entry) break
+      if (overtakes) entry.message = withoutListRevision(entry.message)
       this.queuedBytes = Math.max(0, this.queuedBytes - entry.size)
       if (entry.batch) this.lastPatches = this.now()
       else this.queuedOther--
@@ -483,8 +529,12 @@ export class Outbox {
       if (entry.priority === 'high') this.unackedHighBytes += entry.size
       this.transmit(connection, entry)
     }
-    if (this.queued.length <= this.limits.queued) this.overflowAt = this.limits.queued
-    if (this.queuedBytes <= this.limits.queuedBytes) this.overflowBytesAt = this.limits.queuedBytes
+    if (this.queued.length <= this.limits.queued) {
+      this.overflowAt = Math.min(this.limits.queued, this.limits.kept)
+    }
+    if (this.queuedBytes <= this.limits.queuedBytes) {
+      this.overflowBytesAt = Math.min(this.limits.queuedBytes, this.limits.keptBytes)
+    }
   }
 
   /**
@@ -508,7 +558,17 @@ export class Outbox {
       return i
     }
 
-    // 2. 没有可立即发出的高优消息时，按队首 FIFO 尝试发送普通/大块消息
+    // 2. Scan normal-priority messages (including interactive session-open answers) ahead of bulk items.
+    for (let i = 0; i < this.queued.length; i++) {
+      const entry = this.queued[i]!
+      if (entry.priority !== 'normal') continue
+      if (entry.batch && paceBlocked) continue
+      if (!this.fitsByteWindow(entry)) continue
+      if (i > 0 && !this.canOvertake(i, entry)) continue
+      return i
+    }
+
+    // 3. Fall back to the oldest queued bulk message in FIFO order.
     const head = this.queued[0]
     if (!head) return -1
     if (head.batch && paceBlocked) return 'pace'
@@ -529,18 +589,22 @@ export class Outbox {
     return false
   }
 
-  /** 检查位于队列 `index` 处的高优消息是否可以安全越过其前面的全部排队消息。 */
+  /** 检查位于队列 `index` 处的消息是否可以安全越过其前面的全部排队消息。 */
   private canOvertake(index: number, entry: Entry): boolean {
     for (let i = 0; i < index; i++) {
       const earlier = this.queued[i]!
+      // Normal-priority messages only overtake bulk entries, preserving FIFO among normal/high items.
+      if (entry.priority === 'normal' && earlier.priority !== 'bulk') return false
+      // Frames of the same byte stream must stay strictly ordered.
+      if (entry.streamId !== null && earlier.streamId === entry.streamId) return false
       // 补丁绝不越过 resync 屏障，也不越过同会话更早的补丁、回答或任何同会话消息
       if (entry.batch) {
         if (earlier.resync) return false
         if (earlier.sessionId !== null && earlier.sessionId === entry.batch.sessionId) return false
       }
-      // 同一会话的回答之间保持 FIFO；同会话回答不越过该会话更早的同状态或回答
+      // Keep answers for the same session behind earlier answers and earlier messages of that session.
       if (entry.isAnswer && entry.sessionId !== null) {
-        if (earlier.isAnswer && earlier.sessionId === entry.sessionId) return false
+        if (earlier.sessionId === entry.sessionId) return false
       }
       // 相同状态键（例如同一会话的两条 session.summary）严格保序，防止旧状态覆盖新状态
       if (entry.key !== null && earlier.key === entry.key) return false
@@ -609,6 +673,29 @@ export class Outbox {
   }
 }
 
+function streamIdOf(message: ChannelMessage): number | null {
+  if (message.kind === 'bytes') return message.stream
+  const value = message.value
+  if (typeof value !== 'object' || value === null) return null
+  const { type, stream } = value as { type?: unknown; stream?: unknown }
+  if (
+    (type === 'response.stream' || type === 'stream.end' || type === 'stream.cancel') &&
+    typeof stream === 'number'
+  ) {
+    return stream
+  }
+  return null
+}
+
+/** Interactive session-read methods whose responses stay ahead of bulk transfers like `files.list`. */
+const INTERACTIVE_SESSION_READ_METHODS: ReadonlySet<string> = new Set([
+  'sessions.open',
+  'sessions.snapshot',
+  'sessions.page',
+  'sessions.pageWindow',
+  'sessions.entry',
+])
+
 function entryOf(
   message: ChannelMessage,
   size: number,
@@ -616,21 +703,33 @@ function entryOf(
   enqueuedAt: number,
   queuedBytes: number,
   smallMessageBytes: number,
+  priorityStreams: Set<number>,
 ): Entry {
   const value = message.kind === 'json' ? message.value : null
   const batch = batchOf(value)
-  const isAnswer =
-    typeof value === 'object' &&
-    value !== null &&
-    ((value as { type?: unknown }).type === 'response' ||
-      (value as { type?: unknown }).type === 'response.stream' ||
-      (value as { type?: unknown }).type === 'error')
+  const type =
+    typeof value === 'object' && value !== null ? (value as { type?: unknown }).type : undefined
+  const streamId = streamIdOf(message)
+  if (
+    type === 'response.stream' &&
+    streamId !== null &&
+    trace?.kind === 'answer' &&
+    INTERACTIVE_SESSION_READ_METHODS.has(trace.method)
+  ) {
+    priorityStreams.add(streamId)
+  }
+  const isAnswer = type === 'response' || type === 'response.stream' || type === 'error'
   const sessionId = batch?.sessionId ?? trace?.sessionId ?? eventSessionId(value)
+  const priority = classifyPriority(message, size, batch, trace, smallMessageBytes, priorityStreams)
+  if ((type === 'stream.end' || type === 'stream.cancel') && streamId !== null) {
+    priorityStreams.delete(streamId)
+  }
   return {
     message,
     size,
     stream: message.kind === 'bytes',
-    priority: classifyPriority(message, size, batch, smallMessageBytes),
+    streamId,
+    priority,
     sessionId,
     isAnswer,
     terminalEvent: terminalOfEvent(value),
@@ -663,17 +762,25 @@ function classifyPriority(
   message: ChannelMessage,
   size: number,
   batch: Batch | null,
+  trace: OutboxTrace | null,
   smallMessageBytes: number,
+  priorityStreams: ReadonlySet<number>,
 ): Priority {
-  if (message.kind === 'bytes') return 'bulk'
+  if (message.kind === 'bytes') return priorityStreams.has(message.stream) ? 'normal' : 'bulk'
   const value = message.value
   if (typeof value !== 'object' || value === null) {
     return size > BULK_MESSAGE_BYTES ? 'bulk' : 'normal'
   }
-  const { type, event } = value as { type?: unknown; event?: unknown }
+  const { type, event, stream } = value as { type?: unknown; event?: unknown; stream?: unknown }
   if (typeof type === 'string' && HIGH_CONTROL_TYPES.has(type)) return 'high'
+  if ((type === 'stream.end' || type === 'stream.cancel') && typeof stream === 'number') {
+    return priorityStreams.has(stream) ? 'normal' : 'bulk'
+  }
   if (type === 'response' || type === 'response.stream' || type === 'error') {
     if (size <= smallMessageBytes) return 'high'
+    if (trace?.kind === 'answer' && INTERACTIVE_SESSION_READ_METHODS.has(trace.method)) {
+      return 'normal'
+    }
     return size > BULK_MESSAGE_BYTES ? 'bulk' : 'normal'
   }
   if (batch !== null) {
@@ -683,7 +790,7 @@ function classifyPriority(
   if (type === 'event' && typeof event === 'object' && event !== null) {
     const ev = event as Record<string, unknown>
     if (ev.type === 'workflows.suggestion' || ev.type === 'session.removed') return 'high'
-    if (ev.type === 'session.summary' && typeof ev.summary === 'object' && ev.summary !== null) {
+    if (isSummaryEvent(ev) && typeof ev.summary === 'object' && ev.summary !== null) {
       const summary = ev.summary as { permissionCount?: unknown; attention?: unknown }
       if (
         (typeof summary.permissionCount === 'number' && summary.permissionCount > 0) ||
@@ -696,6 +803,10 @@ function classifyPriority(
   return size > BULK_MESSAGE_BYTES ? 'bulk' : 'normal'
 }
 
+/** Whether an event carries a session's whole state, listed or in a side chat. */
+const isSummaryEvent = (event: Record<string, unknown>): boolean =>
+  event.type === 'session.summary' || event.type === 'session.side'
+
 /** 提取事件体中绑定的会话 ID（供未显式传入 trace 时兜底保持同会话顺序）。 */
 function eventSessionId(value: unknown): string | null {
   if (typeof value !== 'object' || value === null) return null
@@ -704,7 +815,7 @@ function eventSessionId(value: unknown): string | null {
   const ev = event as Record<string, unknown>
   if (typeof ev.sessionId === 'string') return ev.sessionId
   if (
-    ev.type === 'session.summary' &&
+    isSummaryEvent(ev) &&
     typeof ev.summary === 'object' &&
     ev.summary !== null &&
     typeof (ev.summary as { id?: unknown }).id === 'string'
@@ -712,6 +823,31 @@ function eventSessionId(value: unknown): string | null {
     return (ev.summary as { id: string }).id
   }
   return null
+}
+
+/** The session list revision an event brings the device to, or null when it carries none. */
+function listRevision(message: ChannelMessage): number | null {
+  if (message.kind !== 'json') return null
+  const { type, event } = (message.value ?? {}) as { type?: unknown; event?: unknown }
+  if (type !== 'event' || typeof event !== 'object' || event === null) return null
+  const { type: kind, rev } = event as { type?: unknown; rev?: unknown }
+  if (kind !== 'session.summary' && kind !== 'session.removed') return null
+  return typeof rev === 'number' ? rev : null
+}
+
+/**
+ * The event without its list revision. One sent ahead of earlier changes must not say the device
+ * has the list up to it: should the connection end before those arrive, the device would ask only
+ * for what came after them.
+ */
+function withoutListRevision(message: ChannelMessage): ChannelMessage {
+  if (listRevision(message) === null) return message
+  const value = (message as Extract<ChannelMessage, { kind: 'json' }>).value as {
+    event: Record<string, unknown>
+  }
+  const event = { ...value.event }
+  delete event.rev
+  return { kind: 'json', value: { ...value, event } }
 }
 
 /** The terminal a `terminal.*` event is about. */
@@ -787,6 +923,7 @@ const WHOLE_STATES: ReadonlySet<string> = new Set([
   'protocolBridge.changed',
   'artifacts.changed',
   'memory.changed',
+  'cards.changed',
   'workflows.changed',
   'remote.changed',
   'sharing.changed',
@@ -822,6 +959,7 @@ export function stateKey(value: unknown): string | null {
   const kind = fields.type
   switch (kind) {
     case 'session.summary':
+    case 'session.side':
       return idKey('session', of('summary').id)
     case 'session.removed':
       return idKey('session', fields.sessionId)

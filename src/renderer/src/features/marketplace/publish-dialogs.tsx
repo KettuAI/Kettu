@@ -1,397 +1,198 @@
-// Marketplace > Published's dialogs: the publisher name, a listing's details, unlisting, deleting,
-// withdrawing a version and the files of a version.
+// The dialogs of a listing that is out: who can see it, deleting it, withdrawing a version, and the
+// files a version uploaded.
 
-import { useEffect, useId, useState, type FormEvent } from 'react'
-import {
-  Globe02Icon,
-  SquareLock02Icon,
-  ViewOffSlashIcon,
-  Link01Icon,
-} from '@hugeicons/core-free-icons'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import {
-  HANDLE,
-  LISTING_ABOUT_CHARS,
-  LISTING_LINE_CHARS,
-  LISTING_NAME_CHARS,
-  lineLength,
-  lineProblem,
-  type ListingChange,
-  type ListingVisibility,
-  type MarketVersionFiles,
-  type MineListing,
+import type {
+  ListingVisibility,
+  MarketVersionFiles,
+  MineListing,
+  PublishVisibility,
 } from '@shared/market-publish'
-import { Icon } from '@renderer/components/affect/app-shell'
-import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
-import { SetButton } from '@renderer/features/settings/controls'
-import {
-  DIALOG_FIELD,
-  DIALOG_MONO_FIELD,
-  SettingsDialogBody,
-  SettingsDialogContent,
-  SettingsDialogFooter,
-  SettingsDialogHeader,
-  SettingsField,
-} from '@renderer/features/settings/settings-dialog'
 import { bytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { publishedStore } from '@renderer/stores/market-published'
-import { ConfirmDialog } from './dialogs'
-import './publish-flow.css'
+import { LeaveDialog } from './leave-dialog'
+import {
+  MarketDialog,
+  MarketDialogBody,
+  MarketDialogError,
+  MarketDialogFoot,
+  MarketDialogHead,
+} from './market-dialog'
+import { MarketButton } from './market-ui'
+import { VisibilityPick } from './publish-panel'
+import { useKindName } from './publish-sources'
+import { MineTile } from './publish-tile'
+import { usePublishedStore } from './published-hooks'
+import { mineName } from './published-model'
 
-const DETAILS_VISIBILITY_ICON = {
-  public: Globe02Icon,
-  link: Link01Icon,
-  private: SquareLock02Icon,
-  unlisted: ViewOffSlashIcon,
-} as const satisfies Record<ListingVisibility, unknown>
-
-function useStore() {
-  const { hostId, request } = useHostScope()
-  return publishedStore(hostId, request)
-}
-
-/** A dialog of a listing, or of the publisher, that a page or a row opened. */
+/** A dialog of a listing that its page opened. */
 export type ListingDialog =
-  | { kind: 'profile'; handle: string }
-  | { kind: 'details'; listing: MineListing }
-  | { kind: 'delete'; listing: MineListing; onDeleted?: () => void }
+  | { kind: 'visibility'; listing: MineListing }
+  | { kind: 'delete'; listing: MineListing }
   | { kind: 'withdraw'; listing: MineListing; version: string }
   | { kind: 'files'; listing: MineListing; version: string }
 
 export function ListingDialogs({
   dialog,
   onClose,
+  onDeleted,
 }: {
   dialog: ListingDialog | null
   onClose: () => void
+  /** Leaves the page of a listing that is gone. */
+  onDeleted: () => void
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const store = useStore()
+  const store = usePublishedStore()
+  const kindName = useKindName()
+  if (!dialog) return null
+  const { listing } = dialog
+  const reload = () => void store.getState().load()
   const close = (open: boolean) => {
     if (!open) onClose()
   }
-  const reload = () => void store.getState().load()
-  const listing = dialog && 'listing' in dialog ? dialog.listing : null
-  return (
-    <>
-      <Dialog protected surface="publish" open={dialog?.kind === 'profile'} onOpenChange={close}>
-        <SettingsDialogContent>
-          {dialog?.kind === 'profile' && <ProfileForm handle={dialog.handle} onDone={onClose} />}
-        </SettingsDialogContent>
-      </Dialog>
-      <Dialog protected surface="publish" open={dialog?.kind === 'details'} onOpenChange={close}>
-        <SettingsDialogContent>
-          {dialog?.kind === 'details' && <DetailsForm listing={dialog.listing} onDone={onClose} />}
-        </SettingsDialogContent>
-      </Dialog>
-      <Dialog protected surface="publish" open={dialog?.kind === 'files'} onOpenChange={close}>
-        <SettingsDialogContent>
-          {dialog?.kind === 'files' && (
-            <FilesView listing={dialog.listing} version={dialog.version} />
-          )}
-        </SettingsDialogContent>
-      </Dialog>
-      <ConfirmDialog
-        surface="publish"
-        open={dialog?.kind === 'delete'}
-        onOpenChange={close}
-        title={t('published.dialogs.delete.title', { name: listing?.name ?? '' })}
-        body={t('published.dialogs.delete.body')}
+  const about = {
+    open: true,
+    onOpenChange: close,
+    tile: <MineTile listing={listing} />,
+    name: mineName(listing),
+  }
+  if (dialog.kind === 'visibility') {
+    return <VisibilityDialog listing={listing} onClose={onClose} />
+  }
+  if (dialog.kind === 'files') {
+    return <FilesDialog listing={listing} version={dialog.version} onClose={onClose} />
+  }
+  if (dialog.kind === 'delete') {
+    return (
+      <LeaveDialog
+        {...about}
+        kindLabel={kindName(listing.kind)}
+        title={t('published.dialogs.delete.title', { name: mineName(listing) })}
+        note={t('published.dialogs.delete.body')}
         confirm={t('published.dialogs.delete.confirm')}
         action={async () => {
-          if (dialog?.kind !== 'delete') return
-          await scope.request('market.deleteListing', { id: dialog.listing.id })
-          toast(t('published.toast.deleted', { name: dialog.listing.name }), undefined, {
+          await scope.request('market.deleteListing', { id: listing.id })
+          toast(t('published.toast.deleted', { name: mineName(listing) }), undefined, {
             tone: 'success',
           })
-          dialog.onDeleted?.()
+          onDeleted()
           reload()
         }}
       />
-      <ConfirmDialog
-        surface="publish"
-        open={dialog?.kind === 'withdraw'}
-        onOpenChange={close}
-        title={t('published.dialogs.withdraw.title', {
-          name: listing?.name ?? '',
-          version: dialog?.kind === 'withdraw' ? dialog.version : '',
-        })}
-        body={t('published.dialogs.withdraw.body', { current: listing?.current ?? '' })}
-        confirm={t('published.dialogs.withdraw.confirm')}
-        action={async () => {
-          if (dialog?.kind !== 'withdraw') return
-          await scope.request('market.withdrawVersion', {
-            id: dialog.listing.id,
-            version: dialog.version,
-          })
-          toast(
-            t('published.toast.withdrawn', { name: dialog.listing.name, version: dialog.version }),
-            undefined,
-            { tone: 'success' },
-          )
-          reload()
-        }}
-      />
-    </>
-  )
-}
-
-/** The publisher name, which every listing of the account shows. */
-function ProfileForm({ handle: was, onDone }: { handle: string; onDone: () => void }) {
-  const { t } = useTranslation(['marketplace', 'session', 'common'])
-  const scope = useHostScope()
-  const store = useStore()
-  const id = useId()
-  const [handle, setHandle] = useState(was)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const valid = HANDLE.test(handle.trim())
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    if (!valid) return setError(t('session:marketPublish.handleInvalid'))
-    if (handle.trim() === was) return onDone()
-    setBusy(true)
-    setError(null)
-    try {
-      const publisher = await scope.request('market.setPublisher', { handle: handle.trim() })
-      toast(t('published.toast.profile', { handle: publisher.handle }), undefined, {
-        tone: 'success',
-      })
-      void store.getState().load()
-      onDone()
-    } catch (e) {
-      setError(errorMessage(e))
-    } finally {
-      setBusy(false)
-    }
+    )
   }
+  const { version } = dialog
   return (
-    <form onSubmit={(event) => void submit(event)}>
-      <SettingsDialogHeader title={t('published.dialogs.profile.title')}>
-        {t('published.dialogs.profile.description')}
-      </SettingsDialogHeader>
-      <SettingsDialogBody>
-        <SettingsField
-          label={t('published.dialogs.profile.name')}
-          htmlFor={`${id}-handle`}
-          hint={error ?? t('session:marketPublish.handleInvalid')}
-        >
-          <span className="k-pub-handle-field">
-            <span aria-hidden>@</span>
-            <input
-              id={`${id}-handle`}
-              className={DIALOG_MONO_FIELD}
-              autoFocus
-              autoComplete="off"
-              spellCheck={false}
-              autoCapitalize="off"
-              maxLength={32}
-              aria-invalid={error ? true : undefined}
-              value={handle}
-              onChange={(event) => {
-                setHandle(event.target.value.toLowerCase())
-                setError(null)
-              }}
-            />
-          </span>
-        </SettingsField>
-      </SettingsDialogBody>
-      <SettingsDialogFooter>
-        <DialogClose render={<SetButton size="md" variant="ghost" />}>
-          {t('common:actions.cancel')}
-        </DialogClose>
-        <SetButton size="md" variant="primary" type="submit" loading={busy} disabled={!valid}>
-          {t('published.dialogs.profile.save')}
-        </SetButton>
-      </SettingsDialogFooter>
-    </form>
+    <LeaveDialog
+      {...about}
+      kindLabel={`${kindName(listing.kind)} · ${version}`}
+      title={t('published.dialogs.withdraw.title', { name: mineName(listing), version })}
+      note={
+        listing.current && listing.current !== version
+          ? t('published.dialogs.withdraw.body', { current: listing.current })
+          : t('market.publish.withdrawLine')
+      }
+      confirm={t('published.dialogs.withdraw.confirm')}
+      action={async () => {
+        await scope.request('market.withdrawVersion', { id: listing.id, version })
+        toast(t('published.toast.withdrawn', { name: mineName(listing), version }), undefined, {
+          tone: 'success',
+        })
+        reload()
+      }}
+    />
   )
 }
 
-const oneLine = (text: string, max: number) =>
-  text.trim() !== '' && text.length <= max && !/[\r\n]/.test(text)
+const picksOf = (visibility: ListingVisibility): PublishVisibility =>
+  visibility === 'unlisted' ? 'public' : visibility
 
-/** A listing's name, one line, about and who can see it; its files change only with a version. */
-function DetailsForm({ listing, onDone }: { listing: MineListing; onDone: () => void }) {
-  const { t } = useTranslation(['marketplace', 'common'])
+/** Who can see a listing that is out; its files stay as they are. */
+function VisibilityDialog({ listing, onClose }: { listing: MineListing; onClose: () => void }) {
+  const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const store = useStore()
-  const id = useId()
-  const [name, setName] = useState(listing.name)
-  const [line, setLine] = useState(listing.description)
-  const [about, setAbout] = useState(listing.about ?? '')
-  const [visibility, setVisibility] = useState<ListingVisibility>(listing.visibility)
+  const store = usePublishedStore()
+  const [value, setValue] = useState<PublishVisibility>(picksOf(listing.visibility))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const nameOk = oneLine(name, LISTING_NAME_CHARS)
-  const lineIssue = lineProblem(line, listing.description)
-  const lineOk = lineIssue === null
-  const change: ListingChange = {
-    ...(name.trim() !== listing.name ? { name: name.trim() } : {}),
-    ...(line.trim() !== listing.description ? { description: line.trim() } : {}),
-    ...(about !== (listing.about ?? '') ? { about } : {}),
-    ...(visibility !== listing.visibility ? { visibility } : {}),
-  }
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    if (!nameOk || !lineOk) return
-    if (Object.keys(change).length === 0) return onDone()
+  const save = async () => {
+    if (value === listing.visibility) return onClose()
     setBusy(true)
     setError(null)
     try {
-      const saved = await scope.request('market.updateListing', { id: listing.id, change })
-      const submittedForReview =
-        listing.visibility === 'private' &&
-        saved.visibility === 'public' &&
-        saved.versions.some((version) => version.status === 'held')
+      const saved = await scope.request('market.updateListing', {
+        id: listing.id,
+        change: { visibility: value },
+      })
+      const held = saved.versions.some((version) => version.status === 'held')
       toast(
-        submittedForReview
-          ? t('published.toast.submittedForReview', { name: saved.name })
-          : t('published.toast.saved', { name: saved.name }),
+        t(held ? 'market.publish.sent' : 'published.toast.saved', { name: mineName(saved) }),
         undefined,
-        { tone: submittedForReview ? undefined : 'success' },
+        { tone: 'success' },
       )
       void store.getState().load()
-      onDone()
-    } catch (e) {
-      setError(errorMessage(e))
+      onClose()
+    } catch (failure) {
+      setError(errorMessage(failure))
     } finally {
       setBusy(false)
     }
   }
-  const options: { value: ListingVisibility; label: string }[] = [
-    { value: 'public', label: t('published.visibility.public') },
-    { value: 'link', label: t('published.visibility.link') },
-    { value: 'private', label: t('published.visibility.private') },
-    ...(listing.visibility === 'unlisted'
-      ? [{ value: 'unlisted' as const, label: t('published.visibility.unlisted') }]
-      : []),
-  ]
   return (
-    <form onSubmit={(event) => void submit(event)}>
-      <SettingsDialogHeader title={t('published.dialogs.details.title', { name: listing.name })}>
-        {t('published.dialogs.details.description')}
-      </SettingsDialogHeader>
-      <SettingsDialogBody>
-        <SettingsField
-          label={t('published.dialogs.details.name')}
-          htmlFor={`${id}-name`}
-          hint={
-            nameOk
-              ? undefined
-              : t('published.dialogs.details.lineInvalid', { count: LISTING_NAME_CHARS })
-          }
-        >
-          <input
-            id={`${id}-name`}
-            className={DIALOG_FIELD}
-            autoComplete="off"
-            maxLength={LISTING_NAME_CHARS}
-            aria-invalid={nameOk ? undefined : true}
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-          />
-        </SettingsField>
-        <SettingsField
-          label={t('published.dialogs.details.line')}
-          htmlFor={`${id}-line`}
-          hint={
-            <>
-              {lineLength(line)} / {LISTING_LINE_CHARS}
-              {' · '}
-              {lineOk
-                ? line === listing.description && lineLength(line) > LISTING_LINE_CHARS
-                  ? t('published.dialogs.details.lineKept', { count: LISTING_LINE_CHARS })
-                  : t('publishFlow.review.lineHint')
-                : t('published.dialogs.details.lineInvalid', { count: LISTING_LINE_CHARS })}
-            </>
-          }
-        >
-          <input
-            id={`${id}-line`}
-            className={DIALOG_FIELD}
-            autoComplete="off"
-            aria-invalid={lineOk ? undefined : true}
-            value={line}
-            onChange={(event) => setLine(event.target.value)}
-          />
-        </SettingsField>
-        <SettingsField
-          label={t('published.dialogs.details.about')}
-          htmlFor={`${id}-about`}
-          hint={t('published.dialogs.details.aboutHint')}
-        >
-          <textarea
-            id={`${id}-about`}
-            className={DIALOG_FIELD}
-            rows={4}
-            maxLength={LISTING_ABOUT_CHARS}
-            value={about}
-            onChange={(event) => setAbout(event.target.value)}
-          />
-        </SettingsField>
-        <div className="kettu-sd__field">
-          <span className="k-mkt-values__label">{t('published.dialogs.details.visibleTo')}</span>
-          <div
-            className="pf-vis"
-            role="radiogroup"
-            aria-label={t('published.dialogs.details.visibleTo')}
-          >
-            {options.map((option) => (
-              <button
-                key={option.value}
-                type="button"
-                role="radio"
-                aria-checked={visibility === option.value}
-                className="pf-vis__card"
-                data-on={visibility === option.value || undefined}
-                onClick={() => setVisibility(option.value)}
-              >
-                <Icon icon={DETAILS_VISIBILITY_ICON[option.value]} size={16} />
-                <span>
-                  <b>{option.label}</b>
-                </span>
-              </button>
-            ))}
-          </div>
-          <span className="kettu-sd__hint">
-            {listing.visibility === 'private' && visibility === 'public'
-              ? t('published.dialogs.details.hint.privateToPublic')
-              : t(`published.dialogs.details.hint.${visibility}`)}
-          </span>
-        </div>
-        {error && (
-          <p role="alert" className="k-mkt-error" data-selectable="">
-            {error}
+    <MarketDialog
+      open
+      onOpenChange={(open) => !open && !busy && onClose()}
+      width="wide"
+      surface="publish"
+    >
+      <MarketDialogHead
+        tile={<MineTile listing={listing} />}
+        title={t('market.publish.who')}
+        line={mineName(listing)}
+      />
+      <MarketDialogBody>
+        <VisibilityPick value={value} onPick={setValue} />
+        {/* What changing it brings besides who sees it. */}
+        {(listing.visibility === 'private') !== (value === 'private') && (
+          <p>
+            {t(
+              value === 'private'
+                ? 'published.dialogs.details.hint.private'
+                : 'published.dialogs.details.hint.privateToPublic',
+            )}
           </p>
         )}
-      </SettingsDialogBody>
-      <SettingsDialogFooter>
-        <DialogClose render={<SetButton size="md" variant="ghost" />}>
-          {t('common:actions.cancel')}
-        </DialogClose>
-        <SetButton
-          size="md"
-          variant="primary"
-          type="submit"
-          loading={busy}
-          disabled={!nameOk || !lineOk}
-        >
-          {t('published.dialogs.details.save')}
-        </SetButton>
-      </SettingsDialogFooter>
-    </form>
+        <MarketDialogError>{error}</MarketDialogError>
+      </MarketDialogBody>
+      <MarketDialogFoot>
+        <MarketButton disabled={busy} onClick={onClose}>
+          {t('market.do.cancel')}
+        </MarketButton>
+        <MarketButton look="main" busy={busy} onClick={() => void save()}>
+          {t('market.do.save')}
+        </MarketButton>
+      </MarketDialogFoot>
+    </MarketDialog>
   )
 }
 
 /** The files a version uploaded, or the server it points to. */
-function FilesView({ listing, version }: { listing: MineListing; version: string }) {
-  const { t } = useTranslation(['marketplace', 'common'])
+function FilesDialog({
+  listing,
+  version,
+  onClose,
+}: {
+  listing: MineListing
+  version: string
+  onClose: () => void
+}) {
+  const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const [files, setFiles] = useState<MarketVersionFiles | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -399,53 +200,42 @@ function FilesView({ listing, version }: { listing: MineListing; version: string
     let live = true
     scope.request('market.versionFiles', { id: listing.id, version }).then(
       (next) => live && setFiles(next),
-      (e: unknown) => live && setError(errorMessage(e)),
+      (failure: unknown) => live && setError(errorMessage(failure)),
     )
     return () => {
       live = false
     }
   }, [scope, listing.id, version])
   return (
-    <>
-      <SettingsDialogHeader
-        title={t('published.dialogs.files.title', { name: listing.name, version })}
-      >
-        {t('published.dialogs.files.description')}
-      </SettingsDialogHeader>
-      <SettingsDialogBody>
-        {error ? (
-          <p role="alert" className="k-mkt-error" data-selectable="">
-            {error}
-          </p>
-        ) : !files ? (
-          <Skeleton className="k-pub-skeleton__files" />
-        ) : (
-          <>
-            {files.files.length === 0 ? (
-              <p className="k-mkt-section-note">{t('published.dialogs.files.none')}</p>
-            ) : (
-              <ul className="k-pub-files" data-selectable="">
-                {files.files.map((file) => (
-                  <li key={file.path}>
-                    <span className="k-mkt-mono">{file.path}</span>
-                    <span className="k-pub-faint">{bytes(file.size)}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {files.server && (
-              <pre className="k-pub-server" data-selectable="">
-                {JSON.stringify(files.server, null, 2)}
-              </pre>
-            )}
-          </>
+    <MarketDialog open onOpenChange={(open) => !open && onClose()} width="wide">
+      <MarketDialogHead
+        tile={<MineTile listing={listing} />}
+        title={t('published.dialogs.files.title', { name: mineName(listing), version })}
+        line={t('published.dialogs.files.description')}
+      />
+      <MarketDialogBody>
+        <MarketDialogError>{error}</MarketDialogError>
+        {!files && !error && <Skeleton className="mkt-files-wait" />}
+        {files && files.files.length === 0 && <p>{t('published.dialogs.files.none')}</p>}
+        {files && files.files.length > 0 && (
+          <ul className="mkt-files" data-selectable="">
+            {files.files.map((file) => (
+              <li key={file.path}>
+                <code>{file.path}</code>
+                <small>{bytes(file.size)}</small>
+              </li>
+            ))}
+          </ul>
         )}
-      </SettingsDialogBody>
-      <SettingsDialogFooter>
-        <DialogClose render={<SetButton size="md" variant="secondary" />}>
-          {t('common:actions.close')}
-        </DialogClose>
-      </SettingsDialogFooter>
-    </>
+        {files?.server && (
+          <pre className="mkt-code" data-selectable="">
+            {JSON.stringify(files.server, null, 2)}
+          </pre>
+        )}
+      </MarketDialogBody>
+      <MarketDialogFoot>
+        <MarketButton onClick={onClose}>{t('market.do.close')}</MarketButton>
+      </MarketDialogFoot>
+    </MarketDialog>
   )
 }

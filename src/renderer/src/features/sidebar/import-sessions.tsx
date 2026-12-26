@@ -1,4 +1,12 @@
-import { Fragment, useEffect, useRef, type KeyboardEvent, type MouseEvent } from 'react'
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from 'react'
 import {
   Alert02Icon,
   ArrowRight01Icon,
@@ -67,7 +75,7 @@ const attachSessionsGlide = glideRef({
   resolve: (target) =>
     target.closest('.kettu-imp__row') ??
     (target.closest('.kettu-imp__group-rows') ? undefined : null),
-  ownsFill: (row) => row.matches('[data-active], [data-picked]'),
+  ownsFill: (row) => row.matches('[data-picked]'),
 })
 
 const attachBatchGlide = glideRef({
@@ -104,6 +112,9 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
 
   const { t } = useTranslation(['sidebar', 'common'])
   const searchRef = useRef<HTMLInputElement>(null)
+  const listPointerDownRef = useRef(false)
+  const listId = useId()
+  const [keyboardFocus, setKeyboardFocus] = useState(false)
 
   const state = useImportSessions({
     open,
@@ -134,18 +145,33 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key === 'ArrowDown') {
       event.preventDefault()
+      setKeyboardFocus(true)
       state.moveFocusBy(1)
     } else if (event.key === 'ArrowUp') {
       event.preventDefault()
+      setKeyboardFocus(true)
       state.moveFocusBy(-1)
     } else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
       event.preventDefault()
+      setKeyboardFocus(true)
       state.expandFocused(event.key === 'ArrowRight')
     } else if (event.key === ' ' && event.target === event.currentTarget) {
       event.preventDefault()
+      setKeyboardFocus(true)
       state.toggleFocusedSelection()
     }
   }
+
+  const optionIndexByKey = new Map(
+    state.orderedVisibleSessions.map((session, index) => [session.dedupeKey, index]),
+  )
+  const optionIdFor = (dedupeKey: string): string | undefined => {
+    const index = optionIndexByKey.get(dedupeKey)
+    return index === undefined ? undefined : `${listId}-opt-${index}`
+  }
+  const activeOptionId = state.effectiveFocusedKey
+    ? optionIdFor(state.effectiveFocusedKey)
+    : undefined
 
   const completedBatchCount = state.batchItems.filter(
     (item) => item.status === 'imported' || item.status === 'error' || item.status === 'stopped',
@@ -448,8 +474,29 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
               role="listbox"
               aria-label={t('import.sessionListLabel')}
               aria-multiselectable="true"
+              aria-activedescendant={activeOptionId}
+              data-keyboard-focus={keyboardFocus ? 'true' : undefined}
               tabIndex={0}
               onKeyDown={handleListKeyDown}
+              onPointerDown={() => {
+                listPointerDownRef.current = true
+                setKeyboardFocus(false)
+              }}
+              onFocus={(event) => {
+                const fromPointer = listPointerDownRef.current
+                listPointerDownRef.current = false
+                if (
+                  !fromPointer &&
+                  event.target === event.currentTarget &&
+                  event.currentTarget.matches(':focus-visible')
+                ) {
+                  setKeyboardFocus(true)
+                }
+              }}
+              onBlur={() => {
+                listPointerDownRef.current = false
+                setKeyboardFocus(false)
+              }}
             >
               {state.searchError !== null && (
                 <div className="kettu-imp__notice-card kettu-imp__incomplete" role="alert">
@@ -486,6 +533,7 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
                         return (
                           <SessionCandidateRow
                             key={session.dedupeKey}
+                            id={optionIdFor(session.dedupeKey)}
                             session={session}
                             title={state.sessionTitle(session)}
                             nested={nested}
@@ -665,6 +713,7 @@ function UnreadableNote({ count }: { count: number }) {
 }
 
 function SessionCandidateRow({
+  id,
   session,
   title,
   nested,
@@ -680,6 +729,7 @@ function SessionCandidateRow({
   onFork,
   onOpenImported,
 }: {
+  id?: string
   session: DiscoveredImportSession
   title: string
   /** Shown under the newer version it was folded into. */
@@ -707,6 +757,7 @@ function SessionCandidateRow({
 
   return (
     <div
+      id={id}
       role="option"
       aria-selected={picked}
       data-active={focused ? 'true' : undefined}

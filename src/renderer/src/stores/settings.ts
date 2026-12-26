@@ -7,6 +7,7 @@ import {
   migrateCodeSize,
   normalizeTextSize,
   normalizeUiSize,
+  shownReduceMotion,
   type CodeSize,
   type ConversationWidth,
   type SettingsFile,
@@ -20,6 +21,7 @@ import { setBackgroundMotion } from '@renderer/lib/page-visibility'
 import { invalidateThemeNoMotion, themeNoMotion } from '@renderer/lib/theme-no-motion'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { applyUserFonts } from '@renderer/lib/user-fonts'
+import { setFlushGap } from './frame-batch'
 import {
   applySettings,
   mergeStructural,
@@ -30,6 +32,9 @@ import { setThreadWidth } from './thread-width'
 
 export { useSettingsStore, type SettingsStore }
 export { applyUserFonts }
+
+/** How often what agents write is drawn while power saving is on. */
+const POWER_SAVING_FLUSH_MS = 200
 
 const darkQuery =
   typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -105,11 +110,12 @@ export function applyAppearance(settings: SettingsFile, fade = false): void {
     codeSize,
     codeLigatures,
     conversationWidth,
-    reduceMotion,
     backgroundMotion,
+    powerSaving,
     zoom,
     fonts,
   } = settings.appearance
+  const reduceMotion = shownReduceMotion(settings.appearance)
   const dark = theme === 'dark' || (theme === 'system' && (darkQuery?.matches ?? false))
   showColorMode(dark ? 'dark' : 'light', fade)
   applyUiSize(root, uiSize)
@@ -121,6 +127,7 @@ export function applyAppearance(settings: SettingsFile, fade = false): void {
   syncReduceMotionStyles(reduceMotion)
   invalidateThemeNoMotion()
   setBackgroundMotion(backgroundMotion)
+  setFlushGap(powerSaving ? POWER_SAVING_FLUSH_MS : 0)
   root.style.setProperty('--zoom', String(zoom))
   applyUserFonts(root, fonts)
 }
@@ -139,6 +146,7 @@ function sameAppliedAppearance(
     a.conversationWidth === b.conversationWidth &&
     a.reduceMotion === b.reduceMotion &&
     a.backgroundMotion === b.backgroundMotion &&
+    a.powerSaving === b.powerSaving &&
     a.zoom === b.zoom &&
     mergeStructural(a.fonts, b.fonts) === a.fonts
   )
@@ -180,7 +188,7 @@ export async function initSettings(): Promise<void> {
 /** Whether reduced motion is active via app settings, OS preference, or the active theme. */
 export function prefersReducedMotion(): boolean {
   return (
-    useSettingsStore.getState().settings.appearance.reduceMotion === 'always' ||
+    shownReduceMotion(useSettingsStore.getState().settings.appearance) === 'always' ||
     (typeof document !== 'undefined' &&
       document.documentElement?.dataset?.reduceMotion === 'always') ||
     getOsReducedMotion() ||
@@ -190,7 +198,7 @@ export function prefersReducedMotion(): boolean {
 
 /** Subscribes to reduced motion (app setting, OS prefers-reduced-motion, or theme no-motion). */
 export function usePrefersReducedMotion(): boolean {
-  const always = useSettingsStore((s) => s.settings.appearance.reduceMotion === 'always')
+  const always = useSettingsStore((s) => shownReduceMotion(s.settings.appearance) === 'always')
   const osReduced = useSyncExternalStore(subscribeOsReducedMotion, getOsReducedMotion, () => false)
   const themeReduced = useSyncExternalStore(onThemeStyleChange, themeNoMotion, () => false)
   return always || osReduced || themeReduced

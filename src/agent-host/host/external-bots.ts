@@ -11,6 +11,7 @@ import { ExternalAccounts, type ExternalAccountsDeps } from '../external/account
 import { ExternalConnecting } from '../external/connecting'
 import { MUSED_MANIFEST_ID } from '../external/muse/program'
 import { ruleFor } from '../harness-manifest'
+import { createPublicFetch } from '../marketplace/mcp-fetch'
 import type { HostNetwork } from '../network'
 import type { HostOptions } from './options'
 
@@ -63,6 +64,7 @@ export class HostExternalBots {
         onceOnly: (sessionId) => bots().onceOnly(sessionId),
       },
       fetch: network.fetch,
+      fileFetch: createPublicFetch(network.route()),
       socket: async (url) => {
         const agent = await network.socketAgent(new URL(url))
         // eslint-disable-next-line kettu/one-way-out -- it goes through the agent made for it.
@@ -94,6 +96,7 @@ export class HostExternalBots {
         renewed: (botId) => bots().renewed(botId),
       },
       deps.connecting,
+      (message) => log('warn', message),
     )
   }
 

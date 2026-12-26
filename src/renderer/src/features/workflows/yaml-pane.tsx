@@ -14,6 +14,7 @@ import { CodeIcon, Copy01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { WorkflowProblem } from '@shared/workflow'
 import { locateWorkflowProblem } from '@shared/workflow-ast'
+import { mergeWorkflowProblems } from '@shared/workflow-editor'
 import { Button } from '@renderer/components/ui/button'
 import { editorTheme } from '@renderer/features/files/code-theme'
 import { useCodeThemes } from '@renderer/features/session/markdown/code-themes'
@@ -235,7 +236,7 @@ export function YamlPane({
   const issues =
     syntaxError !== null
       ? [{ at: 'yaml', message: syntaxError }]
-      : [...localProblems, ...serverProblems]
+      : mergeWorkflowProblems(localProblems, serverProblems)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-surface">

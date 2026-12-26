@@ -16,7 +16,7 @@ import type {
 import { asciiKey, DriverError, hidUsage, type DeviceDriver, type DriverEvents } from './driver'
 import { run } from './discovery'
 import { framePlan, type FramePlan } from './frame'
-import { FRAME_TAG, FrameReader, frameJson, taggedJson } from './framing'
+import { FRAME_TAG, FrameReader, FramingError, frameJson, taggedJson } from './framing'
 import { freePort, nodeCommand, packageRoot } from './runtime'
 import { stopOrphanedServeSims } from './serve-sim-orphans'
 
@@ -28,6 +28,10 @@ const INPUT_ADMITTED = 0x83
 const SCREEN_CONFIG = 0x82
 const PASTE = 0x12
 const MAX_FRAME_IMAGE_BYTES = 4 * 1024 * 1024
+const MAX_SCREENSHOT_BYTES = 64 * 1024 * 1024
+const SCREENSHOT_TIMEOUT_MS = 15_000
+const FRAME_TIMEOUT_MS = 5_000
+const MAX_CONSECUTIVE_FRAMING_ERRORS = 3
 const ORIENT_WAIT_MS = 5_000
 const ORIENT_POLL_MS = 100
 
@@ -53,6 +57,9 @@ export interface IosSimulatorDriverDeps {
   createWebSocket?: (url: string, protocols: string[]) => WebSocket
   startTimeoutMs?: number
   stopGraceMs?: number
+  screenshotTimeoutMs?: number
+  frameTimeoutMs?: number
+  maxScreenshotBytes?: number
 }
 
 function serveSimScript(): string {
@@ -67,10 +74,14 @@ function codecOf(description: Uint8Array): string {
 export class IosSimulatorDriver implements DeviceDriver {
   private child: ChildProcess | null = null
   private stopping: Promise<void> | null = null
+  private readonly stopController = new AbortController()
   private abortStart: ((error: Error) => void) | null = null
   private started: Started | null = null
   private events: DriverEvents | null = null
   private video: AbortController | null = null
+  private videoRetryTimer: ReturnType<typeof setTimeout> | null = null
+  private inputRetryTimer: ReturnType<typeof setTimeout> | null = null
+  private consecutiveFramingErrors = 0
   private socket: WebSocket | null = null
   private admitted = false
   private stopped = false
@@ -210,9 +221,16 @@ export class IosSimulatorDriver implements DeviceDriver {
 
   async stop(): Promise<void> {
     this.stopped = true
+    this.stopController.abort()
+    this.framed = null
+    this.clearRetryTimers()
     this.abortStart?.(new DriverError('stopped', 'Stopped'))
-    this.video?.abort()
-    this.socket?.close()
+    const video = this.video
+    this.video = null
+    video?.abort()
+    const socket = this.socket
+    this.socket = null
+    socket?.close()
     if (this.stopping) return this.stopping
     const child = this.child
     if (!child) return
@@ -235,6 +253,7 @@ export class IosSimulatorDriver implements DeviceDriver {
         child.kill('SIGKILL')
         finish()
       }, this.deps.stopGraceMs ?? 3_000)
+      timer.unref?.()
       child.once('exit', finish)
       child.once('error', finish)
       child.kill('SIGTERM')
@@ -248,6 +267,10 @@ export class IosSimulatorDriver implements DeviceDriver {
   requestKeyframe(): void {
     // A new stream starts with a description and a keyframe from the shared encoder.
     if (!this.started || this.stopped) return
+    if (this.videoRetryTimer !== null) {
+      clearTimeout(this.videoRetryTimer)
+      this.videoRetryTimer = null
+    }
     this.video?.abort()
     void this.readVideo()
   }
@@ -302,76 +325,217 @@ export class IosSimulatorDriver implements DeviceDriver {
   async screenshot(): Promise<Uint8Array> {
     const started = this.started
     if (!started) throw new DriverError('not_started', t('devices.simulatorNotStarted'))
-    const response = await fetch(`${started.url}/api/screenshot`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${started.token}` },
-    })
-    if (!response.ok) {
-      throw new DriverError(
-        'screenshot',
-        t('devices.screenshotFailed', { status: response.status }),
-      )
+    if (this.stopped) throw new DriverError('stopped', 'Stopped')
+    const fetchFn = this.deps.fetch ?? fetch
+    const maxBytes = this.deps.maxScreenshotBytes ?? MAX_SCREENSHOT_BYTES
+    const req = this.createRequestAbort(this.deps.screenshotTimeoutMs ?? SCREENSHOT_TIMEOUT_MS)
+    try {
+      const response = await Promise.race([
+        fetchFn(`${started.url}/api/screenshot`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${started.token}` },
+          signal: req.controller.signal,
+        }),
+        req.aborted,
+      ])
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => {})
+        throw new DriverError(
+          'screenshot',
+          t('devices.screenshotFailed', { status: response.status }),
+        )
+      }
+      const declaredLength = Number(response.headers.get('content-length'))
+      if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+        void response.body?.cancel().catch(() => {})
+        this.log(`Simulator screenshot rejected: content-length ${declaredLength} exceeds limit`)
+        throw new DriverError('screenshot', t('devices.screenshotTooLarge'))
+      }
+      if (response.body) {
+        const chunks: Uint8Array[] = []
+        let total = 0
+        const reader = response.body.getReader()
+        try {
+          for (;;) {
+            const next = await Promise.race([reader.read(), req.aborted])
+            if (next.done) break
+            total += next.value.byteLength
+            if (total > maxBytes) {
+              void reader.cancel().catch(() => {})
+              this.log(`Simulator screenshot rejected: ${total} bytes exceeds limit`)
+              throw new DriverError('screenshot', t('devices.screenshotTooLarge'))
+            }
+            chunks.push(next.value)
+          }
+        } finally {
+          reader.releaseLock()
+        }
+        const bytes = new Uint8Array(total)
+        let offset = 0
+        for (const chunk of chunks) {
+          bytes.set(chunk, offset)
+          offset += chunk.byteLength
+        }
+        return bytes
+      }
+      const buffer = await Promise.race([response.arrayBuffer(), req.aborted])
+      if (buffer.byteLength > maxBytes) {
+        this.log(`Simulator screenshot rejected: ${buffer.byteLength} bytes exceeds limit`)
+        throw new DriverError('screenshot', t('devices.screenshotTooLarge'))
+      }
+      return new Uint8Array(buffer)
+    } catch (error) {
+      if (error instanceof DriverError) throw error
+      if (this.stopped) throw new DriverError('stopped', 'Stopped')
+      if (req.isTimedOut()) {
+        this.log('Simulator screenshot timed out')
+        throw new DriverError('screenshot', t('devices.screenshotTimedOut'))
+      }
+      const detail = error instanceof Error ? error.message || error.name : String(error)
+      this.log(`Simulator screenshot failed: ${detail}`)
+      throw new DriverError('screenshot', t('devices.screenshotError'))
+    } finally {
+      req.dispose()
     }
-    return new Uint8Array(await response.arrayBuffer())
   }
 
   frame(): Promise<DeviceFrame | null> {
+    if (!this.started || this.stopped) return Promise.resolve(null)
     // A failed read is tried again by the next client rather than kept.
-    this.framed ??= this.loadFrame().catch((error: unknown) => {
-      this.log(`Simulator frame unavailable: ${String(error)}`)
-      this.framed = null
-      return null
-    })
+    if (!this.framed) {
+      const pending = this.loadFrame().catch((error: unknown) => {
+        if (!this.stopped) this.log(`Simulator frame unavailable: ${String(error)}`)
+        if (this.framed === pending) this.framed = null
+        return null
+      })
+      this.framed = pending
+    }
     return this.framed
   }
 
   private async loadFrame(): Promise<DeviceFrame | null> {
     const started = this.started
-    if (!started) return null
+    if (!started || this.stopped) return null
+    const fetchFn = this.deps.fetch ?? fetch
     const headers = { authorization: `Bearer ${started.token}` }
-    const response = await fetch(`${started.url}/api`, { headers })
-    if (!response.ok) throw new Error(`/api answered ${response.status}`)
-    const plan = framePlan(((await response.json()) as { chrome?: unknown }).chrome)
-    if (!plan) return null
-    const pictures = new Map<string, Promise<ArrayBuffer>>()
-    const picture = (image: string): Promise<ArrayBuffer> => {
-      const query = `chrome=${encodeURIComponent(plan.chrome)}&image=${encodeURIComponent(image)}&v=2`
-      let loading = pictures.get(image)
-      if (!loading) {
-        loading = fetch(`${started.url}/grid/api/devicekit-chrome?${query}`, { headers }).then(
-          async (answer) => {
-            if (!answer.ok) throw new Error(`${image} answered ${answer.status}`)
-            const png = await answer.arrayBuffer()
+    const req = this.createRequestAbort(this.deps.frameTimeoutMs ?? FRAME_TIMEOUT_MS)
+    try {
+      const response = await Promise.race([
+        fetchFn(`${started.url}/api`, { headers, signal: req.controller.signal }),
+        req.aborted,
+      ])
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => {})
+        throw new Error(`/api answered ${response.status}`)
+      }
+      const meta = (await Promise.race([response.json(), req.aborted])) as { chrome?: unknown }
+      const plan = framePlan(meta.chrome)
+      if (!plan) return null
+      const pictures = new Map<string, Promise<ArrayBuffer>>()
+      const picture = (image: string): Promise<ArrayBuffer> => {
+        const query = `chrome=${encodeURIComponent(plan.chrome)}&image=${encodeURIComponent(image)}&v=2`
+        let loading = pictures.get(image)
+        if (!loading) {
+          loading = Promise.race([
+            fetchFn(`${started.url}/grid/api/devicekit-chrome?${query}`, {
+              headers,
+              signal: req.controller.signal,
+            }),
+            req.aborted,
+          ]).then(async (answer) => {
+            if (!answer.ok) {
+              void answer.body?.cancel().catch(() => {})
+              throw new Error(`${image} answered ${answer.status}`)
+            }
+            const png = await Promise.race([answer.arrayBuffer(), req.aborted])
             if (png.byteLength > MAX_FRAME_IMAGE_BYTES) throw new Error(`${image} is too large`)
             return png
-          },
-        )
-        pictures.set(image, loading)
+          })
+          pictures.set(image, loading)
+        }
+        return loading
       }
-      return loading
+      const images = await Promise.all(
+        plan.images.map(async ({ image, button, ...area }) => ({
+          ...area,
+          png: await picture(image),
+          ...(button && {
+            button: {
+              name: button.name,
+              hover: button.hover,
+              // Without its pressed picture the button still presses; clients brighten it.
+              down: button.down
+                ? await picture(button.down).catch((error: unknown) => {
+                    if (req.controller.signal.aborted || this.stopped) throw error
+                    return null
+                  })
+                : null,
+            },
+          }),
+        })),
+      )
+      if (req.controller.signal.aborted || this.stopped) {
+        throw req.controller.signal.reason ?? new Error('aborted')
+      }
+      this.frameButtons = plan.hid
+      return {
+        width: plan.width,
+        height: plan.height,
+        screen: plan.screen,
+        radii: plan.radii,
+        body: plan.body,
+        images,
+      }
+    } finally {
+      req.dispose()
     }
-    const images = await Promise.all(
-      plan.images.map(async ({ image, button, ...area }) => ({
-        ...area,
-        png: await picture(image),
-        ...(button && {
-          button: {
-            name: button.name,
-            hover: button.hover,
-            // Without its pressed picture the button still presses; clients brighten it.
-            down: button.down ? await picture(button.down).catch(() => null) : null,
-          },
-        }),
-      })),
-    )
-    this.frameButtons = plan.hid
+  }
+
+  private createRequestAbort(timeoutMs: number): {
+    controller: AbortController
+    isTimedOut: () => boolean
+    aborted: Promise<never>
+    dispose: () => void
+  } {
+    const controller = new AbortController()
+    let timedOut = false
+    const stopSignal = this.stopController.signal
+    const onStop = (): void => {
+      controller.abort(new DriverError('stopped', 'Stopped'))
+    }
+    if (stopSignal.aborted) {
+      onStop()
+    } else {
+      stopSignal.addEventListener('abort', onStop, { once: true })
+    }
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort(new Error(`Request timed out after ${timeoutMs} ms`))
+    }, timeoutMs)
+    timer.unref?.()
+    const aborted = new Promise<never>((_, reject) => {
+      if (controller.signal.aborted) {
+        reject(controller.signal.reason ?? new Error('aborted'))
+        return
+      }
+      controller.signal.addEventListener(
+        'abort',
+        () => reject(controller.signal.reason ?? new Error('aborted')),
+        { once: true },
+      )
+    })
+    aborted.catch(() => {})
     return {
-      width: plan.width,
-      height: plan.height,
-      screen: plan.screen,
-      radii: plan.radii,
-      body: plan.body,
-      images,
+      controller,
+      isTimedOut: () => timedOut,
+      aborted,
+      dispose: () => {
+        clearTimeout(timer)
+        stopSignal.removeEventListener('abort', onStop)
+        if (!controller.signal.aborted) {
+          controller.abort(new Error('request disposed'))
+        }
+      },
     }
   }
 
@@ -466,7 +630,14 @@ export class IosSimulatorDriver implements DeviceDriver {
     socket.onclose = () => {
       if (this.socket !== socket) return
       this.events?.input(false)
-      if (!this.stopped) setTimeout(() => this.openInput(), 1_000)
+      if (!this.stopped) {
+        if (this.inputRetryTimer !== null) clearTimeout(this.inputRetryTimer)
+        this.inputRetryTimer = setTimeout(() => {
+          this.inputRetryTimer = null
+          this.openInput()
+        }, 1_000)
+        this.inputRetryTimer.unref?.()
+      }
     }
   }
 
@@ -478,7 +649,7 @@ export class IosSimulatorDriver implements DeviceDriver {
 
   private async readVideo(): Promise<void> {
     const started = this.started
-    if (!started) return
+    if (!started || this.stopped) return
     const controller = new AbortController()
     this.video = controller
     try {
@@ -493,6 +664,7 @@ export class IosSimulatorDriver implements DeviceDriver {
       const reader = new FrameReader()
       for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
         for (const frame of reader.push(chunk)) {
+          this.consecutiveFramingErrors = 0
           const kind = KIND_BY_TAG[frame.tag]
           if (!kind) continue
           if (kind === 'description') {
@@ -502,19 +674,46 @@ export class IosSimulatorDriver implements DeviceDriver {
           this.events?.frame(kind, frame.payload)
         }
       }
-      if (!controller.signal.aborted && !this.stopped) setTimeout(() => this.requestKeyframe(), 500)
+      if (!controller.signal.aborted && !this.stopped) this.scheduleVideoRetry(500)
     } catch (error) {
       if (controller.signal.aborted || this.stopped) return
-      this.log(`Simulator video stopped: ${String(error)}`)
-      setTimeout(() => this.requestKeyframe(), 1_000)
+      const message = error instanceof Error ? error.message || error.name : String(error)
+      this.log(`Simulator video stopped: ${message}`)
+      if (error instanceof FramingError) {
+        this.consecutiveFramingErrors += 1
+        if (this.consecutiveFramingErrors >= MAX_CONSECUTIVE_FRAMING_ERRORS) {
+          this.end(t('devices.simulatorStopped', { code: 'protocol' }))
+          return
+        }
+      }
+      this.scheduleVideoRetry(1_000)
+    }
+  }
+
+  private scheduleVideoRetry(delayMs: number): void {
+    if (this.stopped) return
+    if (this.videoRetryTimer !== null) clearTimeout(this.videoRetryTimer)
+    this.videoRetryTimer = setTimeout(() => {
+      this.videoRetryTimer = null
+      this.requestKeyframe()
+    }, delayMs)
+    this.videoRetryTimer.unref?.()
+  }
+
+  private clearRetryTimers(): void {
+    if (this.videoRetryTimer !== null) {
+      clearTimeout(this.videoRetryTimer)
+      this.videoRetryTimer = null
+    }
+    if (this.inputRetryTimer !== null) {
+      clearTimeout(this.inputRetryTimer)
+      this.inputRetryTimer = null
     }
   }
 
   private end(error: string | null): void {
     if (this.stopped) return
-    this.stopped = true
-    this.video?.abort()
-    this.socket?.close()
+    void this.stop()
     this.events?.ended(error)
   }
 }

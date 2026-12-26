@@ -9,6 +9,9 @@
       "failed": "失败",
       "closed": "已关闭"
     },
+    "drawing": {
+      "download": "图片没能下载下来"
+    },
     "busy": "会话当前状态：{{status}}",
     "closing": "会话正在关闭",
     "startedModeFailed": "{{agent}} 没能切到不超过开它的会话的权限模式",
@@ -19,6 +22,8 @@
     "noBackgroundTask": "这个后台任务不在会话中",
     "backgroundTaskEnded": "这个后台任务已结束",
     "backgroundTaskNotStoppable": "{{agent}} 暂不支持直接停止这个后台任务",
+    "backgroundTaskCancelQuotaReached": "模型额度已用完，无法向智能体发送取消指令；可重启会话以停止定时任务",
+    "backgroundTaskCancelQuotaReachedPersisted": "模型额度已用完，暂时无法向智能体发送取消指令；请在额度恢复后再让智能体取消此定时任务",
     "noBackgroundTaskOutput": "{{agent}} 暂不支持读取这个后台任务的输出",
     "backgroundTaskProcessMissing": "未在智能体进程树中找到该后台进程，可能已退出或运行在独立进程中",
     "backgroundTaskProcessAmbiguous": "找到多个匹配该命令的后台进程，为避免误杀未自动终止",
@@ -34,7 +39,12 @@
       "noAnswer": "{{agent}} 没有答上这个问题",
       "noImages": "{{agent}} 暂不支持在侧聊中接收图片附件",
       "imageGone": "附带的图片已不可用，请重新添加",
-      "invalidImage": "不支持或已损坏的图片附件"
+      "invalidImage": "不支持或已损坏的图片附件",
+      "cannotHold": "Kettu 没法让 {{agent}} 只看不改，它的侧聊按主对话的权限来",
+      "nothingYet": "这个侧聊里还没有内容",
+      "noDigest": "没能汇总这个侧聊",
+      "notOne": "这不是侧聊",
+      "unsupported": "{{agent}} 在这里不支持侧聊"
     },
     "delegate": {
       "notUserSession": "只有普通用户会话才能把任务委派给其他智能体",
@@ -68,6 +78,7 @@
     "attachmentUnreadable": "Kettu 无法读取 {{name}}。",
     "attachmentDenied": "Kettu 没有读取 {{name}} 的权限。",
     "otherConfigFolder": "这个会话是在配置目录 {{path}} 下开始的，它的智能体已不再使用这个目录，所以无法在这里继续。",
+    "agyLoadFallbackFailed": "{{agent}} 无法恢复这个会话，自动通过 session/load 重新加载也失败了：{{reason}}",
     "topLevelOnly": "只有顶层会话可以置顶",
     "cannotArchive": "这个会话不能单独归档",
     "archived": "这个会话已归档",
@@ -352,6 +363,11 @@
       "description": "{{reason}} 会话继续使用 {{current}}。",
       "notOffered": "智能体不提供这个选项。"
     },
+    "effortLowered": {
+      "title": "思考强度已从 {{from}} 降至 {{to}}",
+      "titleCleared": "思考强度 {{from}} 当前不可用",
+      "description": "该模型当前不再提供 {{from}} 档位。如果后续恢复提供，Kettu 会自动还原为 {{from}}。"
+    },
     "pendingModelSwitchFailed": {
       "title": "未能切换到预约的模型",
       "description": "{{detail}}。为避免按旧模型继续发送，排队消息已暂停。"
@@ -380,6 +396,10 @@
       "title": "磁盘已满，Kettu 无法保存这个会话",
       "description": "请在这台电脑上腾出空间。在此之前对话保留在内存中，有空间后 Kettu 会自动保存。"
     },
+    "threadNotSaved": {
+      "title": "Kettu 目前无法保存这个会话",
+      "description": "未能读取磁盘上已保存的对话，为避免覆盖旧历史，新消息暂存在内存中；恢复读取后会自动合并保存。"
+    },
     "stopped": {
       "title": "{{agent}} 在本轮对话完成前退出了",
       "diskFull": "磁盘空间不足。请在这台电脑上腾出空间后再继续。",
@@ -402,6 +422,10 @@
     "forkCarried": {
       "title": "已从历史消息点另开会话（上下文延续）",
       "description": "当前 Antigravity CLI 仅原生支持从会话末尾分叉。此分支保留了截至该回复的对话，并在你发送下一条消息时携上述上下文开启新会话。"
+    },
+    "sideApart": {
+      "title": "侧聊已单开会话",
+      "description": "这个智能体不能从正在进行的对话里分出侧聊，所以单开了一个会话。你发下一条消息时，它会把目前的对话当作文字完整读一遍。"
     },
     "lostValues": {
       "fork": {
@@ -1014,6 +1038,7 @@
     "moveIntoItself": "{{path}} 不能移动到它自己里面",
     "copyIntoItself": "{{path}} 不能复制到它自己里面",
     "alreadyExists": "{{path}} 已经存在",
+    "nameTooLong": "名字太长。",
     "pathNul": "路径里有 NUL 字符",
     "pathNotRelative": "路径必须是相对于项目的路径",
     "pathDotDot": "路径里不能有 ..",
@@ -1122,6 +1147,36 @@
   "codebuddy": {
     "model": {
       "syncFailed": "发送前未能将所选模型（{{model}}）同步到 {{agent}}（{{error}}）。请重试发送。"
+    },
+    "mode": {
+      "default": {
+        "name": "始终询问",
+        "description": "首次使用工具前询问权限"
+      },
+      "acceptEdits": {
+        "name": "接受编辑",
+        "description": "自动允许文件编辑；运行命令前仍询问"
+      },
+      "plan": {
+        "name": "计划",
+        "description": "只读取和做计划，不修改文件也不运行命令"
+      },
+      "auto": {
+        "name": "自动",
+        "description": "自动审查并放行安全操作"
+      },
+      "dontAsk": {
+        "name": "不询问",
+        "description": "不弹出询问，未预先允许的操作直接拒绝"
+      },
+      "bypassPermissions": {
+        "name": "跳过权限",
+        "description": "跳过权限询问，请在沙箱或工作树里使用"
+      },
+      "fullAccess": {
+        "name": "完全访问",
+        "description": "跳过全部权限检查，请在沙箱或工作树里使用"
+      }
     }
   },
   "antigravity": {
@@ -1199,7 +1254,14 @@
       "leaveFailed": "没能退出完全访问",
       "waitingPrompt": "请先处理当前的确认或提问卡片，再切换完全访问",
       "backgroundRunning": "请先停止正在运行的后台任务、定时任务或子智能体，再切换完全访问",
-      "cancelling": "请等待当前回合停止后再切换完全访问"
+      "cancelling": "请等待当前回合停止后再切换完全访问",
+      "switchCancelledTitle": "挂起的「{{target}}」切换已取消",
+      "switchCancelledDescription": "回合已停止，但仍有后台命令或子智能体在运行，当前仍为「{{current}}」模式。请在后台任务结束后重新切换。"
+    },
+    "strippedOutput": {
+      "title": "已清理本轮回复中异常的内部标签输出",
+      "emptyDescription": "清理后本轮没有剩余有效回复。上下文可能接近上限，建议运行 /compact 压缩上下文或新开会话。",
+      "largeDescription": "已从本轮回复中清理大量异常的内部标签输出。上下文可能接近上限，建议运行 /compact 压缩上下文或新开会话。"
     },
     "mcpBlocked": {
       "title": "{{agent}} 未加载任何 MCP 工具",
@@ -1387,7 +1449,7 @@
     "account": {
       "none": "未登录",
       "apiKey": "OpenAI API key",
-      "gateway": "自定义模型服务商"
+      "gateway": "自定义模型网关"
     },
     "approval": {
       "allowOnce": "允许一次",
@@ -1612,7 +1674,7 @@
     "account": {
       "account": "DeepSeek 账号",
       "apiKey": "DeepSeek API key",
-      "gateway": "自定义模型服务商"
+      "gateway": "自定义模型网关"
     },
     "balanceExpired": "DeepSeek 账号的登录已过期，在终端里重新登录后才能看到余额。",
     "mode": {
@@ -2223,6 +2285,7 @@
     "tooLarge": "这个版本超过了一个版本的大小上限，所以什么都没装。",
     "otherKind": "这一项是另一种东西。",
     "noWorkflow": "这一项没有 UTF-8 文本的 workflow.yaml，所以什么都没装。",
+    "needsKettu": "这个工作流需要 Kettu {{needed}} 或更新版本，当前是 Kettu {{current}}。请先更新 Kettu 再安装。",
     "notListing": "这不是 Kettu 市场里的条目"
   },
   "plugins": {
@@ -2269,6 +2332,9 @@
     "zipNested": "plugin.json 在文件夹 {{folder}} 里。请单独压缩这个文件夹，再选择新的 .zip。",
     "zipSeveral": "里面有 {{total}} 个插件：{{folders}}。请选择只含一个插件的 .zip。",
     "zipEmpty": "这个 .zip 里没有 Kettu 能添加的内容。插件的 plugin.json 要在 .zip 的顶层，或者在顶层唯一的文件夹里。",
+    "jsonInvalid": "无法将 {{file}} 解析为 JSON（第 {{line}} 行）。",
+    "jsonUnrecognized": "{{file}} 不是可识别的 Kettu 扩展。请选择 theme.json、server.json，或包含 plugin.json 的文件夹或 .zip。",
+    "jsonPluginFile": "请选择包含 {{file}} 的文件夹或 .zip 压缩包，而不是单独选择该文件。",
     "nativePathPublished": "它的程序用 path 指向作者文件夹里的文件。发布的插件只能用 Release 里的文件。",
     "unsafePath": "它写了一个包外面的路径：{{path}}。",
     "link": "{{path}} 是一个链接，插件里不能有链接。",
@@ -2912,7 +2978,6 @@
     "atLeastOneFolder": "项目至少需要保留一个源文件夹",
     "primaryFolderRequired": "主源文件夹无法移除",
     "duplicateFolder": "{{path}} 已在该项目中",
-    "folderInOtherProject": "{{path}} 已属于项目 {{name}}",
     "folderChanging": "正在更换一个项目的文件夹。完成或取消后才能开始新的运行。",
     "folderRefused": "这个项目不能使用该文件夹。",
     "folderInterrupted": "更换中断了，所有内容都已退回原样。可以再试一次。",
@@ -2965,16 +3030,23 @@
     "setupMinutes": "初始化命令的时限只能是这些分钟数之一：{{choices}}"
   },
   "migration": {
-    "helperNotTrusted": "当前版本的 Kettu 没有内置可信的迁移脚本（kettu-migrate.mjs）校验值，因此不会下载或运行它。你仍可以导入标准迁移文件夹或 Bot 导出包（.zip）。",
+    "helperNotTrusted": "下载到的迁移助手没有 Kettu 的签名，所以没有运行。请稍后再试，或换个网络。",
+    "helperTooOld": "只能下载到旧版迁移助手（{{version}}，Kettu 需要 {{min}} 或更新）。请稍后再试。",
+    "helperUnreachable": "迁移助手下载失败：{{reason}}。请检查网络或代理后重试。",
+    "historyMissing": "读不到它的任何消息。",
     "helperAddressNotHttps": "迁移脚本只能从 https 地址下载。请检查 KETTU_MIGRATE_BASE_URL。",
     "packageGone": "Kettu 已无法读取所选的包。请重新选择文件或文件夹，再导入。",
     "severalBots": "这个包里不止一个 Bot，分别在这些文件夹中：{{folders}}。请逐个文件夹导入。",
+    "botTooManyMemories": "这个 Bot 包里的记忆文件太多（上限 {{max}} 个）。请删掉多余的文件后再试。",
+    "botTooManyRoutines": "这个 Bot 包里的定时任务太多（上限 {{max}} 个）。请删掉多余的任务后再试。",
+    "botTooManySkills": "这个 Bot 包里的技能太多（上限 {{max}} 个）。请删掉多余的技能后再试。",
     "isolatedHistoryMissing": "无法从 {{path}} 读取历史记录，Kettu 中没有智能体使用这个目录。请先把该目录添加为智能体，再重新迁移。",
     "folderMissing": "它的文件夹已不存在：{{path}}",
     "noAgent": "Kettu 中没有启用的智能体。请先启用一个，再重新导入。",
     "workspaceNotInPackage": "这个包里没有它的工作区文件。要带上这些文件，请导入它自己的文件夹或 .zip。",
     "workspaceNotRestored": "无法恢复它的工作区文件：{{reason}}",
     "workspaceFull": "工作区文件超过总大小上限，此文件及之后的文件未导入。",
+    "workspaceTooManyFiles": "工作区最多导入 {{max}} 个文件，此文件未导入。",
     "fileTooLarge": "文件超过 {{mb}} MB。",
     "scheduleUnsupported": "Kettu 不支持它的定时规则：{{schedule}}",
     "scriptProjectMissing": "它所属的项目不在 Kettu 中：{{path}}",
@@ -3019,6 +3091,14 @@
       "noReply": "（没有回复）",
       "tooLarge": "这个 Bot 的对话、记忆和工作区加起来超过 {{mb}} MB，一次导出装不下。",
       "tooLargeHere": "这个 Bot 的对话、记忆和工作区加起来超过 {{mb}} MB，从别的电脑导出不了，请在它住的那台电脑上导出。"
+    },
+    "move": {
+      "targetNeedsUpdate": "请先把 {{name}} 上的 Kettu 更新到 {{version}} 或更高版本，再把 Bot 搬过去。两边都没有改动。",
+      "unverifiedKept": "「{{name}}」已搬到 {{host}}，但对方未返回文件核对结果。本机原目录保留在 {{path}}。",
+      "verifyFailedKept": "「{{name}}」已搬到 {{host}}，但文件核对不一致（{{detail}}）。本机原目录保留在 {{path}}。",
+      "unsupportedEntry": "无法搬运不支持的文件类型「{{path}}」，已保留本机原目录。",
+      "symlinkWindowsPermission": "无法在 Windows 上创建符号链接「{{path}}」：权限不足。请开启 Windows 开发者模式或以管理员身份运行后再试。",
+      "symlinkFailed": "无法创建符号链接「{{path}}」：{{reason}}。"
     },
     "work": {
       "resumeNeedsUpdate": "这项工作没有接着做。先把 {{name}} 上的 Kettu 更新到 {{version}} 或更高版本，再重新运行。",
@@ -3100,6 +3180,8 @@
         "notSent": "没发出去。",
         "answered": "这条回帖已经处理过了。",
         "filesUnsent_other": "有 {{count}} 个文件没能发出去。",
+        "inboundFilesDropped_other": "有 {{count}} 个文件没能收到（单条最多 {{maxFiles}} 个文件，单个不超过 {{maxMb}} MB）。",
+        "inboundTextTruncated": "你的消息超过 {{maxChars}} 个字符，后面的内容没能收到。",
         "filesChanged": "{{names}} 找不到了或改过了。再点一次「发出」，就不带它发。",
         "waitingTitle": "回帖等你发出 · {{chat}}",
         "statusTitle": "{{name}} 的状态",
@@ -3128,7 +3210,9 @@
   "modelProviders": {
     "pluginGone": "添加这个模型服务商的插件已关闭或移除。重新开启插件，或选择其他模型。",
     "addressChanged": "这个服务商的地址刚刚又变了，请核对后重试。",
-    "keyUnconfirmed": "{{name}} 的地址变了，已保存的 key 暂不使用。请到「设置 › 模型服务商」确认或重新填写 key。"
+    "keyUnconfirmed": "{{name}} 的地址变了，已保存的 key 暂不使用。请到「设置 › 模型服务商」确认或重新填写 key。",
+    "unreadable": "未能读取 providers.json，在能够读取它之前不会保存模型服务商更改。",
+    "newer": "providers.json 来自更高版本的 Kettu，本次运行不会保存模型服务商更改。"
   },
   "reminders": {
     "title": "该看「{{title}}」了",

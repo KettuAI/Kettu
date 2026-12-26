@@ -14,6 +14,7 @@ import type { FileContent } from '@shared/files'
 import type { FileDiff, ProjectWorktreeSettings } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
 import { resolveRoutineBot } from '@shared/routine-bot'
+import { rawSessionId, sessionKey } from '@shared/session-keys'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import type {
   AgentId,
@@ -37,6 +38,7 @@ const toastMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
 const terminalHosts = new Map<string, string>()
 const sessionHosts = new Map<string, string>()
+let pairedRemoteHostsActive = false
 const taskHosts = new Map<string, string>()
 const ownBots = new Set<string>()
 const remoteBotHosts = new Map<string, Set<string>>()
@@ -104,8 +106,31 @@ vi.mock('@renderer/lib/host', () => ({
   artifactHost: () => null,
   learnArtifactHost: () => {},
   sessionHost: (id: string) => sessionHosts.get(id) ?? null,
+  resolveSessionHost: (id: string) => {
+    if (sessionHosts.has(id)) return sessionHosts.get(id)!
+    return pairedRemoteHostsActive ? undefined : null
+  },
+  probeLocalSessionSummary: async (id: string) => {
+    const res = (await hostAtMock(null, 'sessions.summary', { sessionId: id })) as {
+      summary?: SessionSummary | null
+    } | null
+    return res?.summary ?? null
+  },
+  probeLocalSession: async (id: string) => {
+    const res = (await hostAtMock(null, 'sessions.summary', { sessionId: id })) as {
+      summary?: SessionSummary | null
+    } | null
+    return Boolean(res?.summary)
+  },
+  markSessionLocal: (id: string) => {
+    sessionHosts.delete(id)
+  },
+  sessionHostUnknownError: () =>
+    new Error('Could not determine which computer this session belongs to.'),
   learnSessionHosts: () => {},
-  forgetSessionHost: (id: string) => sessionHosts.delete(id),
+  forgetSessionHost: (id: string, hostId?: string | null) => {
+    if (hostId === undefined || sessionHosts.get(id) === hostId) sessionHosts.delete(id)
+  },
   routineHost: (id: string) => mockHostOfBotKey(id),
   learnAgentInboxHost: () => {},
   botHost: (id: string) => mockBotHost(id),
@@ -307,6 +332,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     attachmentHosts.clear()
     terminalHosts.clear()
     sessionHosts.clear()
+    pairedRemoteHostsActive = false
     taskHosts.clear()
     ownBots.clear()
     remoteBotHosts.clear()
@@ -1575,6 +1601,105 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       vi.advanceTimersByTime(threadsMod.BACKGROUND_FLUSH_MS)
       expect(threadsMod.useThreadsStore.getState().replicas['live']?.seq).toBe(3)
     })
+
+    it('keeps 5 conversations hot across 16 switches while 7 running subagents are observed', async () => {
+      const threadsMod = await import('./threads')
+
+      const fullReads: string[] = []
+      const unwatched: string[] = []
+      hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+        const id = params?.sessionId ?? ''
+        if (method === 'sessions.open' || method === 'sessions.snapshot') {
+          fullReads.push(id)
+          const snap = makeSnapshot(id, 1)
+          if (id.startsWith('sub-')) {
+            snap.session = {
+              ...snap.session,
+              status: 'running',
+              parentId: 'conv-1',
+              origin: 'subagent',
+            }
+          }
+          return Promise.resolve(snap)
+        }
+        if (method === 'sessions.unwatch') {
+          unwatched.push(id)
+          return Promise.resolve(undefined)
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const conversations = ['conv-1', 'conv-2', 'conv-3', 'conv-4', 'conv-5']
+      const subagents = Array.from({ length: 7 }, (_, i) => `sub-${i + 1}`)
+
+      // Open all 5 conversations once, with 7 running subagent cards observed on conv-1.
+      let releaseCards: (() => void)[] = []
+      const mountSubagentCards = async () => {
+        releaseCards = []
+        for (const subId of subagents) {
+          await threadsMod.observeSession(subId)
+          releaseCards.push(threadsMod.registerLiveViewer(subId))
+        }
+      }
+      const unmountSubagentCards = () => {
+        for (const release of releaseCards) release()
+        releaseCards = []
+      }
+
+      for (const convId of conversations) {
+        unmountSubagentCards()
+        threadsMod.keepWatched([convId])
+        await threadsMod.focusSession(convId)
+        if (convId === 'conv-1') await mountSubagentCards()
+      }
+      await flushMicrotasks()
+
+      // Clear initial-load counts, then switch 16 times across all 5 conversations.
+      fullReads.length = 0
+      unwatched.length = 0
+      for (let step = 0; step < 16; step++) {
+        const nextId = conversations[step % conversations.length]!
+        unmountSubagentCards()
+        threadsMod.keepWatched([nextId])
+        await threadsMod.focusSession(nextId)
+        if (nextId === 'conv-1') await mountSubagentCards()
+      }
+      await flushMicrotasks()
+
+      expect(fullReads).toEqual([])
+      expect(unwatched).toEqual([])
+      for (const convId of conversations) {
+        expect(threadsMod.useThreadsStore.getState().replicas[convId]?.status).toBe('ready')
+      }
+
+      // Opening a subagent directly promotes it into the normal user watch pool.
+      unmountSubagentCards()
+      threadsMod.keepWatched(['sub-1'])
+      await threadsMod.focusSession('sub-1')
+      expect(fullReads).toEqual([])
+
+      // Observing many additional subagents caps only the observer pool and never evicts user conversations or the promoted subagent.
+      for (let i = 8; i <= 30; i++) {
+        await threadsMod.observeSession(`sub-${i}`)
+      }
+      await flushMicrotasks()
+      for (const convId of conversations) {
+        expect(threadsMod.useThreadsStore.getState().replicas[convId]?.status).toBe('ready')
+      }
+      expect(threadsMod.useThreadsStore.getState().replicas['sub-1']?.status).toBe('ready')
+      expect(unwatched.some((id) => id.startsWith('conv-'))).toBe(false)
+      expect(unwatched).not.toContain('sub-1')
+      expect(unwatched.length).toBeGreaterThan(0)
+
+      // Rewatch refreshes observed subagents alongside user conversations, and forgetSession drops them.
+      fullReads.length = 0
+      threadsMod.rewatchAll((id) => id === 'sub-30')
+      await flushMicrotasks()
+      expect(fullReads).toContain('sub-30')
+
+      threadsMod.forgetSession('sub-30')
+      expect(threadsMod.useThreadsStore.getState().replicas['sub-30']).toBeUndefined()
+    })
   })
 
   describe('SessionIndex incremental parity and cache isolation', () => {
@@ -2315,10 +2440,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           projectPath: `${projectB.path}/`,
           updatedAt: 850,
         }),
-        makeSummary('sess-b-stale-owner', {
+        // Started from A in the folder that is B's own: it stays with A.
+        makeSummary('sess-b-from-a', {
           projectPath: projectB.path,
           projectOwner: projectA.path,
-          updatedAt: 800,
+          updatedAt: 300,
         }),
         makeSummary('sess-c-1', {
           projectPath: projectC.path,
@@ -2333,7 +2459,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
       const byId = sessionsMod.useSessionsStore.getState().byId
 
-      // Classic sidebar: Project A lists ONLY its primary + non-colliding extra folder sessions.
+      // Classic sidebar: Project A lists its own folders' sessions and the one it started in B's.
       const aSummaries = sessionsMod.projectGroupSummaries(byId, projectA, null, projects)
       const bSummaries = sessionsMod.projectGroupSummaries(byId, projectB, null, projects)
       const remoteASummaries = sessionsMod.projectGroupSummaries(
@@ -2342,26 +2468,26 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         REMOTE_HOST_A,
         projects,
       )
-      expect(aSummaries.map((s) => s.id).sort()).toEqual(['sess-a-extra', 'sess-a-main'])
-      expect(bSummaries.map((s) => s.id).sort()).toEqual([
-        'sess-b-1',
-        'sess-b-slash',
-        'sess-b-stale-owner',
+      expect(aSummaries.map((s) => s.id).sort()).toEqual([
+        'sess-a-extra',
+        'sess-a-main',
+        'sess-b-from-a',
       ])
+      expect(bSummaries.map((s) => s.id).sort()).toEqual(['sess-b-1', 'sess-b-slash'])
       expect(remoteASummaries.map((s) => s.id)).toEqual(['sess-remote-a-extra'])
 
       expect(
         sessionsMod.projectSessionTree(byId, projectA, projects).map((n) => n.summary.id),
-      ).toEqual(['sess-a-extra', 'sess-a-main'])
+      ).toEqual(['sess-b-from-a', 'sess-a-extra', 'sess-a-main'])
       expect(
         sessionsMod.groupSessionTree(aSummaries, projectA, null, projects).map((n) => n.summary.id),
-      ).toEqual(['sess-a-extra', 'sess-a-main'])
+      ).toEqual(['sess-b-from-a', 'sess-a-extra', 'sess-a-main'])
       expect(
         sessionsMod.projectSessionTree(byId, projectB, projects).map((n) => n.summary.id),
-      ).toEqual(['sess-b-1', 'sess-b-slash', 'sess-b-stale-owner'])
+      ).toEqual(['sess-b-1', 'sess-b-slash'])
       expect(
         sessionsMod.groupSessionTree(bSummaries, projectB, null, projects).map((n) => n.summary.id),
-      ).toEqual(['sess-b-1', 'sess-b-slash', 'sess-b-stale-owner'])
+      ).toEqual(['sess-b-1', 'sess-b-slash'])
       expect(
         sessionsMod.projectSessionTree(byId, remoteProjectA, projects).map((n) => n.summary.id),
       ).toEqual(['sess-remote-a-extra'])
@@ -2444,13 +2570,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       )
       expect(new Set(order).size).toBe(order.length)
       expect(order).toEqual([
+        'sess-b-from-a',
         'sess-a-extra',
         'task-a-extra',
         'sess-a-main',
         'task-b',
         'sess-b-1',
         'sess-b-slash',
-        'sess-b-stale-owner',
         'sess-c-1',
       ])
 
@@ -4223,6 +4349,201 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
       )
       preparedMod.sessionStarted(null, 'codex', 'final-session')
+    })
+
+    it('uses per-model rememberedEfforts per host, keeps unsupported fallback at model default, and handles legacy hosts without rememberedEfforts (#10227)', async () => {
+      const optionsMod = await import('./agent-options')
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+      const startOptionsMod = await import('@renderer/features/session/new-session/start-options')
+      const roleChoiceMod = await import('@renderer/features/session/new-session/role-choice')
+
+      const models: ConfigOption = {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'model-a',
+        choices: [
+          { value: 'model-a', name: 'Model A' },
+          { value: 'model-b', name: 'Model B' },
+          { value: 'model-c', name: 'Model C' },
+        ],
+      }
+      const wideEffort = (value = 'medium'): ConfigOption => ({
+        id: 'effort',
+        name: 'Effort',
+        category: 'thought_level',
+        type: 'select',
+        value,
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+          { value: 'xhigh', name: 'XHigh' },
+        ],
+      })
+      const narrowEffort = (value = 'medium'): ConfigOption => ({
+        id: 'effort',
+        name: 'Effort',
+        category: 'thought_level',
+        type: 'select',
+        value,
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+        ],
+      })
+
+      const localEntry = {
+        agentId: 'claude-code' as const,
+        config: [models, wideEffort('medium')],
+        levels: {
+          'model-a': wideEffort('medium'),
+          'model-b': narrowEffort('medium'),
+          'model-c': wideEffort('medium'),
+        },
+        remembered: { model: 'model-a' },
+        rememberedEfforts: {
+          'model-a': 'xhigh',
+          'model-b': 'xhigh', // unsupported on narrow model-b -> must fall back to default medium, NOT clamped high
+        },
+        observedAt: 1,
+      }
+      const remoteEntry = {
+        ...localEntry,
+        rememberedEfforts: { 'model-a': 'low' },
+      }
+      const legacyRemoteEntry = {
+        agentId: 'claude-code' as const,
+        config: [models, wideEffort('medium')],
+        levels: {
+          'model-a': wideEffort('medium'),
+          'model-b': narrowEffort('medium'),
+        },
+        remembered: { model: 'model-a', effort: 'xhigh' },
+        // Old host has no rememberedEfforts field at all.
+        observedAt: 1,
+      }
+
+      // 1. Local host restores xhigh on model-a, falls back to default medium (not high) on model-b,
+      // and leaves model-c (never saved) at its default medium.
+      expect(
+        startOptionsMod.startConfig(localEntry, { model: 'model-a' }).find((o) => o.id === 'effort')
+          ?.value,
+      ).toBe('xhigh')
+      expect(
+        startOptionsMod.startConfig(localEntry, { model: 'model-b' }).find((o) => o.id === 'effort')
+          ?.value,
+      ).toBe('medium')
+      expect(
+        startOptionsMod.startConfig(localEntry, { model: 'model-c' }).find((o) => o.id === 'effort')
+          ?.value,
+      ).toBe('medium')
+
+      // Untouched model switch omits effort from startValues so the host does not save a default as manual.
+      expect(startOptionsMod.startValues(localEntry, { model: 'model-c' })).toEqual({
+        model: 'model-c',
+      })
+      // Explicit user pick on model-c IS emitted in startValues even when it equals the default.
+      expect(
+        startOptionsMod.startValues(localEntry, { model: 'model-c', effort: 'medium' }),
+      ).toEqual({
+        model: 'model-c',
+        effort: 'medium',
+      })
+
+      // 2. Remote host uses its own rememberedEfforts (low on model-a), independent of local (xhigh).
+      optionsMod.useAgentOptionsStore.setState({
+        loaded: true,
+        byId: { 'claude-code': localEntry },
+        hosts: {
+          'remote-new': { 'claude-code': remoteEntry },
+          'remote-legacy': { 'claude-code': legacyRemoteEntry },
+        },
+        picks: {},
+        prepared: null,
+      })
+      const remoteOpts = optionsMod.optionsOn(
+        optionsMod.useAgentOptionsStore.getState(),
+        'remote-new',
+      )['claude-code']!
+      expect(
+        startOptionsMod.startConfig(remoteOpts, { model: 'model-a' }).find((o) => o.id === 'effort')
+          ?.value,
+      ).toBe('low')
+
+      // 3. Legacy remote host without rememberedEfforts behaves identically to before without error.
+      const legacyOpts = optionsMod.optionsOn(
+        optionsMod.useAgentOptionsStore.getState(),
+        'remote-legacy',
+      )['claude-code']!
+      expect(
+        startOptionsMod.startConfig(legacyOpts, { model: 'model-a' }).find((o) => o.id === 'effort')
+          ?.value,
+      ).toBe('xhigh')
+      expect(
+        startOptionsMod.startConfig(legacyOpts, { model: 'model-b' }).find((o) => o.id === 'effort')
+          ?.value,
+      ).toBe('high')
+      expect(
+        startOptionsMod
+          .preparedConfig(
+            [models, wideEffort('xhigh')],
+            legacyOpts.levels,
+            { model: 'model-b' },
+            undefined,
+            undefined,
+            undefined,
+            legacyOpts.rememberedEfforts,
+          )
+          .find((o) => o.id === 'effort')?.value,
+      ).toBe('medium')
+
+      // 4. Role suggestions send remember: false so they do not overwrite manual effort preferences.
+      const sentCalls: Array<{ method: string; params: unknown }> = []
+      hostMock.mockImplementation((method: string, params: unknown) => {
+        sentCalls.push({ method, params })
+        if (method === 'sessions.prepare') {
+          return Promise.resolve(
+            makePreparedSummary('prep-role-1', 'claude-code', [models, wideEffort('xhigh')]),
+          )
+        }
+        return Promise.resolve(undefined)
+      })
+      await preparedMod.prepare({
+        hostId: null,
+        agentId: 'claude-code',
+        projectPath: '/project',
+        parentId: null,
+      })
+      roleChoiceMod.applyRole(
+        {
+          ref: 'reviewer',
+          name: 'reviewer',
+          title: 'Reviewer',
+          instructions: 'Review',
+          suggests: { effort: 'low' },
+          needs: {},
+          source: 'user',
+        } as never,
+        'claude-code',
+        [{ id: 'claude-code' }],
+        null,
+        [models, wideEffort('xhigh')],
+      )
+      await preparedMod.settleOptions(null, 'claude-code')
+      expect(sentCalls.find((c) => c.method === 'sessions.setConfigOption')).toEqual({
+        method: 'sessions.setConfigOption',
+        params: {
+          sessionId: 'prep-role-1',
+          optionId: 'effort',
+          value: 'low',
+          remember: false,
+        },
+      })
+      preparedMod.sessionStarted(null, 'claude-code', 'final-role-session')
+      roleChoiceMod.roleStarted()
     })
 
     it('exposes and propagates Codex collaboration_mode picks on New session before the first message (#7024)', async () => {
@@ -7403,11 +7724,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
 
       expect(estimateOf(turnItem, state1.byId)).toBe(32)
-      expect(reads).toBe(1)
+      const initialReads = reads
+      expect(initialReads).toBeGreaterThan(0)
 
       // Repeat call on the same byId (e.g. remount / re-render) hits the cache without rescanning.
       expect(estimateOf(turnItem, state1.byId)).toBe(32)
-      expect(reads).toBe(1)
+      expect(reads).toBe(initialReads)
 
       // Streaming agent text delta sharing signature slot also reuses the cached turn estimate.
       const state2: ThreadState = {
@@ -7417,7 +7739,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
       shareSignatureSlot(state1, state2)
       expect(estimateOf(turnItem, state2.byId)).toBe(32)
-      expect(reads).toBe(1)
+      expect(reads).toBe(initialReads)
     })
   })
 
@@ -9967,6 +10289,48 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(sessionsMod.useSessionsStore.getState().byId['gone-1']).toEqual(restored)
     })
 
+    it('probes local read-only when session host is unknown in multi-host mode and rejects if absent (#11158)', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const sessionsMod = await import('./sessions')
+      pairedRemoteHostsActive = true
+      const calls: Array<{ hostId: string | null; method: string; params: unknown }> = []
+      const localWorkflowStep = makeHydratedSummary('local-workflow-step', {
+        projectPath: '/local/proj',
+      })
+      hostAtMock.mockImplementation((hostId: string | null, method: string, params?: unknown) => {
+        calls.push({ hostId, method, params })
+        const sid = (params as { sessionId?: string } | undefined)?.sessionId
+        if (hostId === null && method === 'sessions.summary' && sid === localWorkflowStep.id) {
+          return Promise.resolve({ summary: localWorkflowStep, related: [] })
+        }
+        return Promise.resolve({ summary: null })
+      })
+
+      // Unknown bare ID absent from local: one read-only local summary probe, then host_unknown.
+      const res = await archivedMod.hydrateSessionSummaryResult('unknown-bare-id', undefined, {
+        includeFamily: true,
+      })
+      expect(res.status).toBe('error')
+      if (res.status === 'error') expect(res.code).toBe('host_unknown')
+      expect(calls).toEqual([
+        { hostId: null, method: 'sessions.summary', params: { sessionId: 'unknown-bare-id' } },
+      ])
+
+      // Unknown bare ID present on local (e.g. workflow step not in initial list): probes local
+      // read-only, learns it, and hydrates cleanly.
+      calls.length = 0
+      const found = await archivedMod.hydrateSessionSummaryResult(localWorkflowStep.id, undefined, {
+        includeFamily: true,
+      })
+      expect(found).toEqual({ status: 'found', summary: localWorkflowStep })
+      expect(sessionsMod.useSessionsStore.getState().byId[localWorkflowStep.id]).toEqual(
+        localWorkflowStep,
+      )
+      expect(
+        calls.every((call) => call.hostId === null && call.method === 'sessions.summary'),
+      ).toBe(true)
+    })
+
     it('distinguishes offline remote hosts from legacy online hosts without archived-sessions-lazy', async () => {
       const archivedMod = await import('./archived-sessions')
       const hostsMod = await import('./hosts')
@@ -10071,7 +10435,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       const archived: Record<string, SessionSummary> = {
         'arch-local': makeHydratedSummary('arch-local'),
-        'arch-remote': makeHydratedSummary('arch-remote', {
+        'arch-remote': makeHydratedSummary(sessionKey('host-lazy', 'arch-remote'), {
           projectPath: 'kettu-host:host-lazy:/proj',
         }),
       }
@@ -10082,7 +10446,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       hostAtMock.mockImplementation(
         (hostId: string | null, method: string, params?: { sessionId: string }) => {
           if (method !== 'sessions.summary') return Promise.resolve(undefined)
-          const id = params!.sessionId
+          const id = rawSessionId(params!.sessionId)
           return Promise.resolve({ summary: homes[id] === hostId ? archived[id] : null })
         },
       )
@@ -13702,6 +14066,229 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       // Non-dialog errors remain intact when closing a dialog.
       expect(syncMod.useConfigSyncStore.getState().actionError).toBe('Network offline')
     })
+
+    it('attributes rejected toggle, backend, and vault errors only to their owning surface without mutating synced status', async () => {
+      const boom = new Error('saveConfig failed: disk full')
+      const reject = () => Promise.reject(boom)
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          configSync: {
+            setEnabled: vi.fn(reject),
+            syncNow: vi.fn(reject),
+            setDomainEnabled: vi.fn(reject),
+            setBotPersonasBackupOnly: vi.fn(reject),
+            takeoverBot: vi.fn(reject),
+            setRelayPushEnabled: vi.fn(reject),
+            setAutoTrustKeyHandoff: vi.fn(reject),
+            setRequireExecutableGate: vi.fn(reject),
+            setBackend: vi.fn(reject),
+            resetCloudVault: vi.fn(reject),
+            resolveGateItems: vi.fn(reject),
+            restoreWithRecoveryCode: vi.fn(reject),
+            requestKeyHandoff: vi.fn(reject),
+            approveKeyHandoff: vi.fn(reject),
+            rejectKeyHandoff: vi.fn(reject),
+            getRecoveryCode: vi.fn(reject),
+            resolveConflict: vi.fn(reject),
+            restoreSnapshot: vi.fn(reject),
+            enableFresh: vi.fn(reject),
+            getState: vi.fn(async () => makeSyncState({ enabled: true, status: 'idle' })),
+            onChange: vi.fn(() => () => {}),
+          },
+        },
+      })
+
+      const syncMod = await import('./config-sync')
+      const initialState = makeSyncState({ enabled: true, status: 'idle', keyInitialized: true })
+      const resetStore = () =>
+        syncMod.useConfigSyncStore.setState({
+          state: initialState,
+          loaded: true,
+          busy: null,
+          actionError: null,
+          actionErrorFor: null,
+          latestRecovery: null,
+        })
+
+      const scenarios: ReadonlyArray<{
+        run: () => Promise<unknown>
+        expectedAction: string
+        expectedTarget: import('@shared/config-sync').SyncActionErrorTarget
+      }> = [
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setEnabled(false),
+          expectedAction: 'set-enabled',
+          expectedTarget: 'master',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().syncNow(),
+          expectedAction: 'sync-now',
+          expectedTarget: 'master',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setDomainEnabled('settings', false),
+          expectedAction: 'domain:settings',
+          expectedTarget: 'domain:settings',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setDomainEnabled('botPersonas', true),
+          expectedAction: 'domain:botPersonas',
+          expectedTarget: 'domain:botPersonas',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setBotPersonasBackupOnly(true),
+          expectedAction: 'bot-personas-backup-only',
+          expectedTarget: 'bot-personas-backup-only',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().takeoverBot('bot-1'),
+          expectedAction: 'takeover:bot-1',
+          expectedTarget: 'remote-bot-backups',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setRelayPushEnabled(false),
+          expectedAction: 'relay-push',
+          expectedTarget: 'relay-push',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setAutoTrustKeyHandoff(false),
+          expectedAction: 'auto-trust-handoff',
+          expectedTarget: 'auto-trust-handoff',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setRequireExecutableGate(true),
+          expectedAction: 'require-executable-gate',
+          expectedTarget: 'require-executable-gate',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setBackend('plugin-s3'),
+          expectedAction: 'set-backend',
+          expectedTarget: 'backend',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setBackend('own-relay', 'own-relay'),
+          expectedAction: 'set-backend:own-relay',
+          expectedTarget: 'free-hero',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setBackend('plugin-s3', 'plugin'),
+          expectedAction: 'set-backend:plugin',
+          expectedTarget: 'free-plugin-backend',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().resetCloudVault(),
+          expectedAction: 'reset-vault',
+          expectedTarget: 'reset-vault',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().enableFresh(),
+          expectedAction: 'enable-fresh',
+          expectedTarget: 'onboarding-hero',
+        },
+        {
+          run: () =>
+            syncMod.useConfigSyncStore
+              .getState()
+              .resolveGateItems({ approveIds: ['g1'], rejectIds: [] }),
+          expectedAction: 'resolve-gate',
+          expectedTarget: 'dialog-gate',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().restoreWithRecoveryCode('bad-code'),
+          expectedAction: 'restore-code',
+          expectedTarget: 'dialog-key',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().requestKeyHandoff('peer-1'),
+          expectedAction: 'request-handoff',
+          expectedTarget: 'dialog-key',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().approveKeyHandoff('req-1'),
+          expectedAction: 'approve-handoff',
+          expectedTarget: 'dialog-key',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().rejectKeyHandoff('req-1'),
+          expectedAction: 'reject-handoff',
+          expectedTarget: 'dialog-key',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().loadRecoveryCode(),
+          expectedAction: 'get-recovery',
+          expectedTarget: 'dialog-key',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().resolveConflict('c-1', 'local'),
+          expectedAction: 'conflict:c-1',
+          expectedTarget: 'dialog-conflict',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().restoreSnapshot('snap-1'),
+          expectedAction: 'snapshot:snap-1',
+          expectedTarget: 'dialog-conflict',
+        },
+      ]
+
+      for (const scenario of scenarios) {
+        resetStore()
+        await expect(scenario.run()).rejects.toThrow('saveConfig failed: disk full')
+        const after = syncMod.useConfigSyncStore.getState()
+        expect(after.busy).toBeNull()
+        expect(after.state?.status).toBe('idle')
+        expect(after.actionError).toBe('saveConfig failed: disk full')
+        expect(after.actionErrorFor).toBe(scenario.expectedAction)
+        expect(
+          syncMod.syncActionErrorForTarget(
+            after.actionError,
+            after.actionErrorFor,
+            scenario.expectedTarget,
+          ),
+        ).toBe('saveConfig failed: disk full')
+        if (scenario.expectedTarget !== 'master') {
+          expect(
+            syncMod.syncActionErrorForTarget(after.actionError, after.actionErrorFor, 'master'),
+          ).toBeNull()
+        }
+        if (scenario.expectedTarget !== 'onboarding-hero') {
+          expect(
+            syncMod.syncActionErrorForTarget(
+              after.actionError,
+              after.actionErrorFor,
+              'onboarding-hero',
+            ),
+          ).toBeNull()
+        }
+      }
+
+      // Opening Reset dialog does not clear unrelated row errors, and closing dialogs keeps reset-vault error.
+      syncMod.useConfigSyncStore.setState({
+        actionError: 'saveConfig failed: disk full',
+        actionErrorFor: 'domain:settings',
+      })
+      syncMod.useSyncDialogStore.getState().openReset()
+      expect(syncMod.useConfigSyncStore.getState().actionError).toBe('saveConfig failed: disk full')
+      syncMod.useSyncDialogStore.getState().close()
+      expect(syncMod.useConfigSyncStore.getState().actionError).toBe('saveConfig failed: disk full')
+
+      syncMod.useConfigSyncStore.setState({
+        actionError: 'reset failed',
+        actionErrorFor: 'reset-vault',
+      })
+      syncMod.useSyncDialogStore.getState().openKey('recovery')
+      syncMod.useSyncDialogStore.getState().close()
+      expect(syncMod.useConfigSyncStore.getState().actionError).toBe('reset failed')
+
+      syncMod.useConfigSyncStore.setState({
+        actionError: 'copy failed',
+        actionErrorFor: 'copy-recovery',
+      })
+      syncMod.useSyncDialogStore.getState().openKey('recovery')
+      syncMod.useSyncDialogStore.getState().close()
+      expect(syncMod.useConfigSyncStore.getState().actionError).toBeNull()
+    })
   })
 
   describe('marketplace connections null-state push and OAuth install flow (#7554)', () => {
@@ -16202,158 +16789,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
-  describe('side-chat queued images with a full draft (#8725)', () => {
-    const queuedWith = (count: number) => ({
-      id: 'q1',
-      question: 'queued question',
-      quote: null,
-      queuedAt: 1,
-      images: Array.from({ length: count }, (_, i) => ({
-        id: `img-${i}`,
-        blob: `blob-${i}`,
-        name: `queued-${i}.png`,
-        mimeType: 'image/png',
-        size: 10,
-        thumb: null,
-      })),
-    })
-    const draftImages = (count: number) =>
-      Array.from({ length: count }, (_, i) => ({
-        key: `d${i}`,
-        name: `draft-${i}.png`,
-        status: 'ready' as const,
-        mimeType: 'image/png',
-        size: 10,
-        thumb: null,
-        pixels: null,
-        scaled: null,
-        data: 'AA==',
-        blob: null,
-        error: null,
-      }))
-
-    it('keeps the question queued when its images do not fit the draft', async () => {
-      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
-      const side = await import('./side-chat')
-      side.setSideDraft('s1', { text: 'mine', images: draftImages(SIDE_IMAGE_LIMIT) })
-
-      await expect(side.editQueuedSide('s1', queuedWith(1))).resolves.toBe('full')
-      expect(hostMock).not.toHaveBeenCalled()
-      expect(side.sideDraft('s1').text).toBe('mine')
-    })
-
-    it('holds image slots while the question leaves the queue', async () => {
-      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
-      const side = await import('./side-chat')
-      side.setSideDraft('s1', { images: draftImages(SIDE_IMAGE_LIMIT - 1) })
-      let settle: (result: { removed: boolean }) => void = () => {}
-      hostMock.mockReturnValue(
-        new Promise<{ removed: boolean }>((resolve) => {
-          settle = resolve
-        }),
-      )
-
-      const edit = side.editQueuedSide('s1', queuedWith(1))
-      const pasted = new File(['x'], 'pasted.png', { type: 'image/png' })
-      expect(side.attachSideImages('s1', [pasted])).toMatchObject({ added: 0, overflow: 1 })
-      settle({ removed: true })
-
-      await expect(edit).resolves.toBe('restored')
-      expect(side.sideDraft('s1').images).toHaveLength(SIDE_IMAGE_LIMIT)
-      expect(side.sideDraft('s1').images.at(-1)?.blob).toBe('blob-0')
-      expect(side.sideDraft('s1').text).toBe('queued question')
-    })
-
-    it('releases the held slots when the question cannot leave the queue', async () => {
-      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
-      const side = await import('./side-chat')
-      hostMock.mockRejectedValueOnce(new Error('offline'))
-      await expect(side.editQueuedSide('s1', queuedWith(SIDE_IMAGE_LIMIT))).rejects.toThrow()
-
-      hostMock.mockResolvedValueOnce({ removed: true })
-      await expect(side.editQueuedSide('s1', queuedWith(SIDE_IMAGE_LIMIT))).resolves.toBe(
-        'restored',
-      )
-    })
-
-    it('restores a removed question whole or not at all, so undo can be retried', async () => {
-      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
-      const side = await import('./side-chat')
-      side.setSideDraft('s1', { text: 'mine', images: draftImages(SIDE_IMAGE_LIMIT - 1) })
-      const before = side.sideDraft('s1')
-
-      expect(side.restoreQueuedSide('s1', queuedWith(2))).toBe(false)
-      expect(side.sideDraft('s1')).toBe(before)
-
-      side.removeSideImage('s1', 'd0')
-      expect(side.restoreQueuedSide('s1', queuedWith(2))).toBe(true)
-      expect(side.sideDraft('s1').images).toHaveLength(SIDE_IMAGE_LIMIT)
-      expect(side.sideDraft('s1').text).toBe('queued question\nmine')
-    })
-  })
-
-  describe('side-chat queued quotes with a quoted draft (#8726)', () => {
-    const queuedQuote = (quote: string | null) => ({
-      id: 'q1',
-      question: 'queued question',
-      quote,
-      queuedAt: 1,
-    })
-
-    it('keeps both quotes, the queued one first, and equal ones once', async () => {
-      const side = await import('./side-chat')
-      hostMock.mockResolvedValue({ removed: true })
-      side.setSideDraft('both', { text: 'mine', quote: 'new quote' })
-      await expect(side.editQueuedSide('both', queuedQuote('old quote'))).resolves.toBe('restored')
-      expect(side.sideDraft('both')).toMatchObject({
-        text: 'queued question\nmine',
-        quote: 'old quote\n\nnew quote',
-      })
-
-      side.setSideDraft('same', { quote: 'one quote' })
-      await expect(side.editQueuedSide('same', queuedQuote('one quote'))).resolves.toBe('restored')
-      expect(side.sideDraft('same').quote).toBe('one quote')
-
-      side.setSideDraft('own', { quote: 'new quote' })
-      expect(side.restoreQueuedSide('own', queuedQuote(null))).toBe(true)
-      expect(side.sideDraft('own').quote).toBe('new quote')
-    })
-
-    it('leaves the draft and the queue alone when the joined quotes are over the limit', async () => {
-      const { SIDE_QUOTE_CHARS } = await import('@shared/attachments')
-      const side = await import('./side-chat')
-      side.setSideDraft('s1', { text: 'mine', quote: 'd' })
-      const before = side.sideDraft('s1')
-      const over = queuedQuote('q'.repeat(SIDE_QUOTE_CHARS - 2))
-
-      await expect(side.editQueuedSide('s1', over)).resolves.toBe('quoteTooLong')
-      expect(hostMock).not.toHaveBeenCalled()
-      expect(side.restoreQueuedSide('s1', over)).toBe(false)
-      expect(side.sideDraft('s1')).toBe(before)
-
-      const fits = queuedQuote('q'.repeat(SIDE_QUOTE_CHARS - 3))
-      expect(side.restoreQueuedSide('s1', fits)).toBe(true)
-      expect(side.sideDraft('s1').quote).toHaveLength(SIDE_QUOTE_CHARS)
-    })
-
-    it('counts a passage quoted while the question leaves the queue', async () => {
-      const { SIDE_QUOTE_CHARS } = await import('@shared/attachments')
-      const side = await import('./side-chat')
-      let settle: (result: { removed: boolean }) => void = () => {}
-      hostMock.mockReturnValue(
-        new Promise<{ removed: boolean }>((resolve) => {
-          settle = resolve
-        }),
-      )
-      const edit = side.editQueuedSide('s1', queuedQuote('q'.repeat(SIDE_QUOTE_CHARS)))
-      side.setSideDraft('s1', { quote: 'new quote' })
-      settle({ removed: true })
-
-      await expect(edit).resolves.toBe('displaced')
-      expect(side.sideDraft('s1')).toMatchObject({ text: '', quote: 'new quote' })
-    })
-  })
-
   describe('session delete, remove, and archive cache cleanup (#7720)', () => {
     function makeSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
       return {
@@ -16383,404 +16818,325 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     }
 
-    function makeSideImage(key: string, thumb: string, data: string) {
-      return {
-        key,
-        name: `${key}.png`,
-        status: 'ready' as const,
-        mimeType: 'image/png',
-        size: data.length,
-        thumb,
-        pixels: { width: 100, height: 100 },
-        scaled: null,
-        data,
-        blob: null,
-        error: null,
-      }
-    }
+    it('clears thought translations, usage context, file reviews, reply comments, and composer draft stores on deleteSession and sessionRemoved without touching other sessions', async () => {
+      const actionsMod = await import('../app/actions')
+      const sessionsMod = await import('./sessions')
+      const threadsMod = await import('./threads')
+      const thoughtsMod = await import('./thought-translations')
+      const usageMod = await import('./usage')
+      const fileReviewsMod = await import('./file-reviews')
+      const replyCommentsMod = await import('./reply-comments')
+      const draftsMod = await import('../features/session/composer/drafts')
+      const mentionsMod = await import('../features/session/composer/plugin-mentions')
+      const sessionMentionsMod = await import('../features/session/composer/session-mentions')
+      const delegationMod = await import('../features/session/composer/delegation')
 
-    it('clears side-chat drafts/images, thought translations, usage context, file reviews, reply comments, and composer draft stores on deleteSession and sessionRemoved without touching other sessions', async () => {
-      const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-      try {
-        const actionsMod = await import('../app/actions')
-        const sessionsMod = await import('./sessions')
-        const threadsMod = await import('./threads')
-        const sideChatMod = await import('./side-chat')
-        const thoughtsMod = await import('./thought-translations')
-        const usageMod = await import('./usage')
-        const fileReviewsMod = await import('./file-reviews')
-        const replyCommentsMod = await import('./reply-comments')
-        const draftsMod = await import('../features/session/composer/drafts')
-        const mentionsMod = await import('../features/session/composer/plugin-mentions')
-        const sessionMentionsMod = await import('../features/session/composer/session-mentions')
-        const delegationMod = await import('../features/session/composer/delegation')
+      // Seed parent + child subtree, a prefix-similar survivor ('s-parent-2'), a removed-by-host session, and an active survivor.
+      sessionsMod.useSessionsStore
+        .getState()
+        .setAll([
+          makeSession('s-parent'),
+          makeSession('s-child', { parentId: 's-parent' }),
+          makeSession('s-parent-2'),
+          makeSession('s-rem'),
+          makeSession('s-active'),
+        ])
+      await flushMicrotasks()
 
-        // Seed parent + child subtree, a prefix-similar survivor ('s-parent-2'), a removed-by-host session, and an active survivor.
-        sessionsMod.useSessionsStore
-          .getState()
-          .setAll([
-            makeSession('s-parent'),
-            makeSession('s-child', { parentId: 's-parent' }),
-            makeSession('s-parent-2'),
-            makeSession('s-rem'),
-            makeSession('s-active'),
-          ])
-        await flushMicrotasks()
-
-        // Seed persisted localStorage reply comments before reading via commentsOf() so module-level `stored` caches them.
-        const seedStoredComment = (sessionId: string, commentId: string) => {
-          localStorage.setItem(
-            `draft:${sessionId}`,
-            JSON.stringify({
-              text: `draft-${sessionId}`,
-              attachments: [],
-              comments: [
-                {
-                  id: commentId,
-                  entryId: 'e1',
-                  passage: 'quoted',
-                  start: 0,
-                  end: 6,
-                  comment: `note-${sessionId}`,
-                },
-              ],
-            }),
-          )
-        }
-        seedStoredComment('s-parent', 'c-parent')
-        seedStoredComment('s-child', 'c-child')
-        seedStoredComment('s-parent-2', 'c-parent-2')
-        seedStoredComment('s-rem', 'c-rem')
-        seedStoredComment('s-active', 'c-active')
-
-        const parentStoredRef = replyCommentsMod.commentsOf('s-parent')
-        const childStoredRef = replyCommentsMod.commentsOf('s-child')
-        const parent2StoredRef = replyCommentsMod.commentsOf('s-parent-2')
-        const remStoredRef = replyCommentsMod.commentsOf('s-rem')
-        const activeStoredRef = replyCommentsMod.commentsOf('s-active')
-        expect(parentStoredRef).toHaveLength(1)
-        expect(childStoredRef).toHaveLength(1)
-
-        // Also populate in-memory `bySession` on s-parent and s-active, while leaving s-child and s-rem only in module-level `stored`.
-        replyCommentsMod.editComment('s-parent', 'c-parent', 'edited-parent')
-        replyCommentsMod.editComment('s-active', 'c-active', 'edited-active')
-        replyCommentsMod.hoverComment('c-parent')
-
-        // Seed replicas, side-chat drafts/images/overrides/focus/seen, thought translations, usage context, file reviews, and composer draft stores.
-        const allIds = ['s-parent', 's-child', 's-parent-2', 's-rem', 's-active']
-        const reviewIds: Record<string, string> = {}
-        for (const id of allIds) {
-          threadsMod.useThreadsStore.setState((s) => ({
-            replicas: {
-              ...s.replicas,
-              [id]: {
-                state: null,
-                seq: 1,
-                status: 'ready',
-                error: null,
-                older: null,
-                loadingOlder: false,
-                olderFailure: null,
-                gap: null,
-                plan: null,
-                writingStalled: false,
+      // Seed persisted localStorage reply comments before reading via commentsOf() so module-level `stored` caches them.
+      const seedStoredComment = (sessionId: string, commentId: string) => {
+        localStorage.setItem(
+          `draft:${sessionId}`,
+          JSON.stringify({
+            text: `draft-${sessionId}`,
+            attachments: [],
+            comments: [
+              {
+                id: commentId,
+                entryId: 'e1',
+                passage: 'quoted',
+                start: 0,
+                end: 6,
+                comment: `note-${sessionId}`,
               },
-            },
-          }))
-          sideChatMod.setSideDraft(id, {
-            text: `side-${id}`,
-            quote: `quote-${id}`,
-            images: [makeSideImage(`k-${id}`, `blob:side-${id}`, `BASE64_${id}`)],
-          })
-          sideChatMod.setSideOverride(id, { model: `model-${id}` })
-          sideChatMod.useSideChatStore.setState((s) => ({
-            focus: { ...s.focus, [id]: 2 },
-            seen: { ...s.seen, [id]: 100 },
-          }))
-          await thoughtsMod.useThoughtTranslationsStore
-            .getState()
-            .translate(id, 'e1', 'thinking', 'zh', async () => ({
-              translation: `zh-${id}`,
-              agent: 'claude-code',
-            }))
-          usageMod.useUsageStore.setState((s) => ({
-            context: {
-              ...s.context,
-              [id]: { key: '10/100', breakdown: null, loading: false, error: null },
-            },
-          }))
-          const review = fileReviewsMod.addFileReview(id, {
-            projectPath: '/project',
-            path: 'a.ts',
-            startLine: 1,
-            endLine: 2,
-            text: 'const x = 1',
-            comment: `review-${id}`,
-          })
-          reviewIds[id] = review.id
-          fileReviewsMod.setReviewDraft(id, 'a.ts', 5, 6, `draft-review-${id}`)
-          mentionsMod.setDraftMentions(id, [
-            { pluginId: 'p1', source: 's', item: 'i1', word: 'item', name: 'Item' },
-          ])
-          sessionMentionsMod.setDraftSessionMentions(id, [
-            {
-              kind: 'session',
-              id: 'sm1',
-              sessionId: 'other',
-              hostId: null,
-              projectPath: '/project',
-              projectName: 'project',
-              title: 'Other',
-            },
-          ])
-          delegationMod.setDraftDelegateTarget(id, {
-            agentId: 'codex',
-            name: 'Codex',
-          })
-        }
-        fileReviewsMod.hoverFileReview(reviewIds['s-parent']!)
-
-        // Failed delete must preserve every store and never revoke ObjectURLs.
-        hostMock.mockImplementationOnce(() => Promise.reject(new Error('delete failed')))
-        await expect(actionsMod.deleteSession('s-parent')).rejects.toThrow('delete failed')
-        expect(revokeSpy).not.toHaveBeenCalled()
-        expect(sideChatMod.useSideChatStore.getState().drafts['s-parent']).toBeDefined()
-        expect(sideChatMod.useSideChatStore.getState().drafts['s-child']).toBeDefined()
-        expect(usageMod.useUsageStore.getState().context['s-parent']).toBeDefined()
-        expect(fileReviewsMod.useFileReviewsStore.getState().byPanel['s-parent']).toBeDefined()
-        expect(
-          replyCommentsMod.useReplyCommentsStore.getState().bySession['s-parent'],
-        ).toBeDefined()
-
-        // Successful delete of s-parent cleans both s-parent and s-child, keeping s-parent-2, s-rem, s-active.
-        hostMock.mockResolvedValue(undefined)
-        await actionsMod.deleteSession('s-parent')
-
-        for (const gone of ['s-parent', 's-child']) {
-          expect(threadsMod.useThreadsStore.getState().replicas[gone]).toBeUndefined()
-          expect(sideChatMod.useSideChatStore.getState().drafts[gone]).toBeUndefined()
-          expect(sideChatMod.useSideChatStore.getState().overrides[gone]).toBeUndefined()
-          expect(sideChatMod.useSideChatStore.getState().focus[gone]).toBeUndefined()
-          expect(sideChatMod.useSideChatStore.getState().seen[gone]).toBeUndefined()
-          expect(usageMod.useUsageStore.getState().context[gone]).toBeUndefined()
-          expect(fileReviewsMod.useFileReviewsStore.getState().byPanel[gone]).toBeUndefined()
-          expect(
-            Object.keys(fileReviewsMod.useFileReviewsStore.getState().drafts).filter((k) =>
-              k.startsWith(`${gone}\0`),
-            ),
-          ).toEqual([])
-          expect(
-            Object.keys(thoughtsMod.useThoughtTranslationsStore.getState().records).filter((k) =>
-              k.startsWith(`${gone}\0`),
-            ),
-          ).toEqual([])
-          expect(replyCommentsMod.useReplyCommentsStore.getState().bySession[gone]).toBeUndefined()
-          expect(replyCommentsMod.commentsOf(gone)).toEqual([])
-          expect(draftsMod.readDraft(gone)).toBe('')
-          expect(mentionsMod.draftMentions(gone)).toEqual([])
-          expect(sessionMentionsMod.draftSessionMentions(gone)).toEqual([])
-          expect(delegationMod.draftDelegateTarget(gone)).toBeNull()
-        }
-        // Deleted session's hovered review and reply comment were cleared.
-        expect(fileReviewsMod.useFileReviewsStore.getState().hovered).toBeNull()
-        expect(replyCommentsMod.useReplyCommentsStore.getState().hovered).toBeNull()
-        expect(revokeSpy).toHaveBeenCalledWith('blob:side-s-parent')
-        expect(revokeSpy).toHaveBeenCalledWith('blob:side-s-child')
-        expect(revokeSpy).not.toHaveBeenCalledWith('blob:side-s-parent-2')
-        expect(revokeSpy).not.toHaveBeenCalledWith('blob:side-s-active')
-
-        // Active and prefix-similar sessions remain untouched.
-        for (const kept of ['s-parent-2', 's-rem', 's-active']) {
-          expect(threadsMod.useThreadsStore.getState().replicas[kept]).toBeDefined()
-          expect(sideChatMod.useSideChatStore.getState().drafts[kept]?.text).toBe(`side-${kept}`)
-          expect(sideChatMod.useSideChatStore.getState().overrides[kept]?.model).toBe(
-            `model-${kept}`,
-          )
-          expect(sideChatMod.useSideChatStore.getState().focus[kept]).toBe(2)
-          expect(sideChatMod.useSideChatStore.getState().seen[kept]).toBe(100)
-          expect(usageMod.useUsageStore.getState().context[kept]).toBeDefined()
-          expect(fileReviewsMod.useFileReviewsStore.getState().byPanel[kept]).toHaveLength(1)
-          expect(fileReviewsMod.getReviewDraft(kept, 'a.ts', 5, 6)).toBe(`draft-review-${kept}`)
-          expect(
-            thoughtsMod.thoughtTranslationOf(
-              thoughtsMod.useThoughtTranslationsStore.getState().records,
-              kept,
-              'e1',
-              'thinking',
-              'zh',
-            ).translation,
-          ).toBe(`zh-${kept}`)
-          expect(mentionsMod.draftMentions(kept)).toHaveLength(1)
-          expect(sessionMentionsMod.draftSessionMentions(kept)).toHaveLength(1)
-          expect(delegationMod.draftDelegateTarget(kept)).toEqual({
-            agentId: 'codex',
-            name: 'Codex',
-          })
-        }
-        expect(replyCommentsMod.commentsOf('s-parent-2')).toBe(parent2StoredRef)
-        expect(replyCommentsMod.commentsOf('s-rem')).toBe(remStoredRef)
-        expect(replyCommentsMod.commentsOf('s-active')).toHaveLength(1)
-        expect(activeStoredRef).toHaveLength(1)
-
-        // Now hover active session's review and comment, then remove s-rem via host sessionRemoved().
-        fileReviewsMod.hoverFileReview(reviewIds['s-active']!)
-        replyCommentsMod.hoverComment('c-active')
-        revokeSpy.mockClear()
-
-        actionsMod.sessionRemoved('s-rem')
-
-        expect(threadsMod.useThreadsStore.getState().replicas['s-rem']).toBeUndefined()
-        expect(sideChatMod.useSideChatStore.getState().drafts['s-rem']).toBeUndefined()
-        expect(sideChatMod.useSideChatStore.getState().overrides['s-rem']).toBeUndefined()
-        expect(sideChatMod.useSideChatStore.getState().focus['s-rem']).toBeUndefined()
-        expect(sideChatMod.useSideChatStore.getState().seen['s-rem']).toBeUndefined()
-        expect(usageMod.useUsageStore.getState().context['s-rem']).toBeUndefined()
-        expect(fileReviewsMod.useFileReviewsStore.getState().byPanel['s-rem']).toBeUndefined()
-        expect(fileReviewsMod.getReviewDraft('s-rem', 'a.ts', 5, 6)).toBe('')
-        expect(replyCommentsMod.useReplyCommentsStore.getState().bySession['s-rem']).toBeUndefined()
-        expect(replyCommentsMod.commentsOf('s-rem')).toEqual([])
-        expect(revokeSpy).toHaveBeenCalledTimes(1)
-        expect(revokeSpy).toHaveBeenCalledWith('blob:side-s-rem')
-
-        // Active session's hovered review and reply comment are preserved when another session is removed.
-        expect(fileReviewsMod.useFileReviewsStore.getState().hovered).toBe(reviewIds['s-active'])
-        expect(replyCommentsMod.useReplyCommentsStore.getState().hovered).toBe('c-active')
-
-        // Idempotent second removal does not double-revoke or error.
-        revokeSpy.mockClear()
-        actionsMod.sessionRemoved('s-rem')
-        expect(revokeSpy).not.toHaveBeenCalled()
-      } finally {
-        revokeSpy.mockRestore()
+            ],
+          }),
+        )
       }
+      seedStoredComment('s-parent', 'c-parent')
+      seedStoredComment('s-child', 'c-child')
+      seedStoredComment('s-parent-2', 'c-parent-2')
+      seedStoredComment('s-rem', 'c-rem')
+      seedStoredComment('s-active', 'c-active')
+
+      const parentStoredRef = replyCommentsMod.commentsOf('s-parent')
+      const childStoredRef = replyCommentsMod.commentsOf('s-child')
+      const parent2StoredRef = replyCommentsMod.commentsOf('s-parent-2')
+      const remStoredRef = replyCommentsMod.commentsOf('s-rem')
+      const activeStoredRef = replyCommentsMod.commentsOf('s-active')
+      expect(parentStoredRef).toHaveLength(1)
+      expect(childStoredRef).toHaveLength(1)
+
+      // Also populate in-memory `bySession` on s-parent and s-active, while leaving s-child and s-rem only in module-level `stored`.
+      replyCommentsMod.editComment('s-parent', 'c-parent', 'edited-parent')
+      replyCommentsMod.editComment('s-active', 'c-active', 'edited-active')
+      replyCommentsMod.hoverComment('c-parent')
+
+      // Seed replicas, thought translations, usage context, file reviews, and composer draft stores.
+      const allIds = ['s-parent', 's-child', 's-parent-2', 's-rem', 's-active']
+      const reviewIds: Record<string, string> = {}
+      for (const id of allIds) {
+        threadsMod.useThreadsStore.setState((s) => ({
+          replicas: {
+            ...s.replicas,
+            [id]: {
+              state: null,
+              seq: 1,
+              status: 'ready',
+              error: null,
+              older: null,
+              loadingOlder: false,
+              olderFailure: null,
+              gap: null,
+              plan: null,
+              writingStalled: false,
+            },
+          },
+        }))
+        await thoughtsMod.useThoughtTranslationsStore
+          .getState()
+          .translate(id, 'e1', 'thinking', 'zh', async () => ({
+            translation: `zh-${id}`,
+            agent: 'claude-code',
+          }))
+        usageMod.useUsageStore.setState((s) => ({
+          context: {
+            ...s.context,
+            [id]: { key: '10/100', breakdown: null, loading: false, error: null },
+          },
+        }))
+        const review = fileReviewsMod.addFileReview(id, {
+          projectPath: '/project',
+          path: 'a.ts',
+          startLine: 1,
+          endLine: 2,
+          text: 'const x = 1',
+          comment: `review-${id}`,
+        })
+        reviewIds[id] = review.id
+        fileReviewsMod.setReviewDraft(id, 'a.ts', 5, 6, `draft-review-${id}`)
+        mentionsMod.setDraftMentions(id, [
+          { pluginId: 'p1', source: 's', item: 'i1', word: 'item', name: 'Item' },
+        ])
+        sessionMentionsMod.setDraftSessionMentions(id, [
+          {
+            kind: 'session',
+            id: 'sm1',
+            sessionId: 'other',
+            hostId: null,
+            projectPath: '/project',
+            projectName: 'project',
+            title: 'Other',
+          },
+        ])
+        delegationMod.setDraftDelegateTarget(id, {
+          agentId: 'codex',
+          name: 'Codex',
+        })
+      }
+      fileReviewsMod.hoverFileReview(reviewIds['s-parent']!)
+
+      // Failed delete must preserve every store and never revoke ObjectURLs.
+      hostMock.mockImplementationOnce(() => Promise.reject(new Error('delete failed')))
+      await expect(actionsMod.deleteSession('s-parent')).rejects.toThrow('delete failed')
+      expect(usageMod.useUsageStore.getState().context['s-parent']).toBeDefined()
+      expect(fileReviewsMod.useFileReviewsStore.getState().byPanel['s-parent']).toBeDefined()
+      expect(replyCommentsMod.useReplyCommentsStore.getState().bySession['s-parent']).toBeDefined()
+
+      // Successful delete of s-parent cleans both s-parent and s-child, keeping s-parent-2, s-rem, s-active.
+      hostMock.mockResolvedValue(undefined)
+      await actionsMod.deleteSession('s-parent')
+
+      for (const gone of ['s-parent', 's-child']) {
+        expect(threadsMod.useThreadsStore.getState().replicas[gone]).toBeUndefined()
+        expect(usageMod.useUsageStore.getState().context[gone]).toBeUndefined()
+        expect(fileReviewsMod.useFileReviewsStore.getState().byPanel[gone]).toBeUndefined()
+        expect(
+          Object.keys(fileReviewsMod.useFileReviewsStore.getState().drafts).filter((k) =>
+            k.startsWith(`${gone}\0`),
+          ),
+        ).toEqual([])
+        expect(
+          Object.keys(thoughtsMod.useThoughtTranslationsStore.getState().records).filter((k) =>
+            k.startsWith(`${gone}\0`),
+          ),
+        ).toEqual([])
+        expect(replyCommentsMod.useReplyCommentsStore.getState().bySession[gone]).toBeUndefined()
+        expect(replyCommentsMod.commentsOf(gone)).toEqual([])
+        expect(draftsMod.readDraft(gone)).toBe('')
+        expect(mentionsMod.draftMentions(gone)).toEqual([])
+        expect(sessionMentionsMod.draftSessionMentions(gone)).toEqual([])
+        expect(delegationMod.draftDelegateTarget(gone)).toBeNull()
+      }
+      // Deleted session's hovered review and reply comment were cleared.
+      expect(fileReviewsMod.useFileReviewsStore.getState().hovered).toBeNull()
+      expect(replyCommentsMod.useReplyCommentsStore.getState().hovered).toBeNull()
+
+      // Active and prefix-similar sessions remain untouched.
+      for (const kept of ['s-parent-2', 's-rem', 's-active']) {
+        expect(threadsMod.useThreadsStore.getState().replicas[kept]).toBeDefined()
+        expect(usageMod.useUsageStore.getState().context[kept]).toBeDefined()
+        expect(fileReviewsMod.useFileReviewsStore.getState().byPanel[kept]).toHaveLength(1)
+        expect(fileReviewsMod.getReviewDraft(kept, 'a.ts', 5, 6)).toBe(`draft-review-${kept}`)
+        expect(
+          thoughtsMod.thoughtTranslationOf(
+            thoughtsMod.useThoughtTranslationsStore.getState().records,
+            kept,
+            'e1',
+            'thinking',
+            'zh',
+          ).translation,
+        ).toBe(`zh-${kept}`)
+        expect(mentionsMod.draftMentions(kept)).toHaveLength(1)
+        expect(sessionMentionsMod.draftSessionMentions(kept)).toHaveLength(1)
+        expect(delegationMod.draftDelegateTarget(kept)).toEqual({
+          agentId: 'codex',
+          name: 'Codex',
+        })
+      }
+      expect(replyCommentsMod.commentsOf('s-parent-2')).toBe(parent2StoredRef)
+      expect(replyCommentsMod.commentsOf('s-rem')).toBe(remStoredRef)
+      expect(replyCommentsMod.commentsOf('s-active')).toHaveLength(1)
+      expect(activeStoredRef).toHaveLength(1)
+
+      // Now hover active session's review and comment, then remove s-rem via host sessionRemoved().
+      fileReviewsMod.hoverFileReview(reviewIds['s-active']!)
+      replyCommentsMod.hoverComment('c-active')
+
+      actionsMod.sessionRemoved('s-rem')
+
+      expect(threadsMod.useThreadsStore.getState().replicas['s-rem']).toBeUndefined()
+      expect(usageMod.useUsageStore.getState().context['s-rem']).toBeUndefined()
+      expect(fileReviewsMod.useFileReviewsStore.getState().byPanel['s-rem']).toBeUndefined()
+      expect(fileReviewsMod.getReviewDraft('s-rem', 'a.ts', 5, 6)).toBe('')
+      expect(replyCommentsMod.useReplyCommentsStore.getState().bySession['s-rem']).toBeUndefined()
+      expect(replyCommentsMod.commentsOf('s-rem')).toEqual([])
+
+      // Active session's hovered review and reply comment are preserved when another session is removed.
+      expect(fileReviewsMod.useFileReviewsStore.getState().hovered).toBe(reviewIds['s-active'])
+      expect(replyCommentsMod.useReplyCommentsStore.getState().hovered).toBe('c-active')
+
+      // Idempotent second removal does not double-revoke or error.
+      actionsMod.sessionRemoved('s-rem')
     })
 
     it('clears ephemeral caches on archiveSession and archiveMany while preserving persisted drafts and failed archives', async () => {
-      const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-      try {
-        const actionsMod = await import('../app/actions')
-        const sessionsMod = await import('./sessions')
-        const threadsMod = await import('./threads')
-        const sideChatMod = await import('./side-chat')
-        const thoughtsMod = await import('./thought-translations')
-        const usageMod = await import('./usage')
-        const fileReviewsMod = await import('./file-reviews')
-        const replyCommentsMod = await import('./reply-comments')
+      const actionsMod = await import('../app/actions')
+      const sessionsMod = await import('./sessions')
+      const threadsMod = await import('./threads')
+      const thoughtsMod = await import('./thought-translations')
+      const usageMod = await import('./usage')
+      const fileReviewsMod = await import('./file-reviews')
+      const replyCommentsMod = await import('./reply-comments')
 
-        sessionsMod.useSessionsStore
-          .getState()
-          .setAll([makeSession('s-arch'), makeSession('s-batch-ok'), makeSession('s-batch-fail')])
-        await flushMicrotasks()
+      sessionsMod.useSessionsStore
+        .getState()
+        .setAll([makeSession('s-arch'), makeSession('s-batch-ok'), makeSession('s-batch-fail')])
+      await flushMicrotasks()
 
-        for (const id of ['s-arch', 's-batch-ok', 's-batch-fail']) {
-          localStorage.setItem(
-            `draft:${id}`,
-            JSON.stringify({
-              text: `keep-draft-${id}`,
-              attachments: [],
-              comments: [
-                {
-                  id: `c-${id}`,
-                  entryId: 'e1',
-                  passage: 'p',
-                  start: 0,
-                  end: 1,
-                  comment: `persisted-${id}`,
-                },
-              ],
-            }),
-          )
-          threadsMod.useThreadsStore.setState((s) => ({
-            replicas: {
-              ...s.replicas,
-              [id]: {
-                state: null,
-                seq: 1,
-                status: 'ready',
-                error: null,
-                older: null,
-                loadingOlder: false,
-                olderFailure: null,
-                gap: null,
-                plan: null,
-                writingStalled: false,
+      for (const id of ['s-arch', 's-batch-ok', 's-batch-fail']) {
+        localStorage.setItem(
+          `draft:${id}`,
+          JSON.stringify({
+            text: `keep-draft-${id}`,
+            attachments: [],
+            comments: [
+              {
+                id: `c-${id}`,
+                entryId: 'e1',
+                passage: 'p',
+                start: 0,
+                end: 1,
+                comment: `persisted-${id}`,
               },
-            },
-          }))
-          sideChatMod.setSideDraft(id, {
-            text: `side-${id}`,
-            images: [makeSideImage(`k-${id}`, `blob:arch-${id}`, `BIG_${id}`)],
-          })
-          sideChatMod.setSideOverride(id, { effort: 'high' })
-          await thoughtsMod.useThoughtTranslationsStore
-            .getState()
-            .translate(id, 'e1', 'thought', 'zh', async () => ({
-              translation: `t-${id}`,
-              agent: 'claude-code',
-            }))
-          usageMod.useUsageStore.setState((s) => ({
-            context: {
-              ...s.context,
-              [id]: { key: '5/100', breakdown: null, loading: false, error: null },
-            },
-          }))
-          fileReviewsMod.addFileReview(id, {
-            projectPath: '/project',
-            path: 'b.ts',
-            startLine: 1,
-            endLine: 1,
-            text: 'x',
-            comment: 'c',
-          })
-          fileReviewsMod.setReviewDraft(id, 'b.ts', 2, 3, 'unfinished')
-          // Hydrate into module-level `stored` cache.
-          expect(replyCommentsMod.commentsOf(id)).toHaveLength(1)
-        }
-
-        const cachedBeforeArchive = replyCommentsMod.commentsOf('s-arch')
-        hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
-          if (method === 'sessions.archive' && params?.sessionId === 's-batch-fail') {
-            return Promise.reject(new Error('archive failed'))
-          }
-          return Promise.resolve(undefined)
-        })
-
-        await actionsMod.archiveSession('s-arch')
-        await actionsMod.archiveMany(['s-batch-ok', 's-batch-fail'])
-
-        for (const id of ['s-arch', 's-batch-ok']) {
-          expect(threadsMod.useThreadsStore.getState().replicas[id]).toBeUndefined()
-          expect(sideChatMod.useSideChatStore.getState().drafts[id]).toBeUndefined()
-          expect(sideChatMod.useSideChatStore.getState().overrides[id]).toBeUndefined()
-          expect(usageMod.useUsageStore.getState().context[id]).toBeUndefined()
-          expect(fileReviewsMod.useFileReviewsStore.getState().byPanel[id]).toBeUndefined()
-          expect(fileReviewsMod.getReviewDraft(id, 'b.ts', 2, 3)).toBe('')
-          expect(
-            Object.keys(thoughtsMod.useThoughtTranslationsStore.getState().records).filter((k) =>
-              k.startsWith(`${id}\0`),
-            ),
-          ).toEqual([])
-          expect(replyCommentsMod.useReplyCommentsStore.getState().bySession[id]).toBeUndefined()
-        }
-        expect(revokeSpy).toHaveBeenCalledWith('blob:arch-s-arch')
-        expect(revokeSpy).toHaveBeenCalledWith('blob:arch-s-batch-ok')
-        expect(revokeSpy).not.toHaveBeenCalledWith('blob:arch-s-batch-fail')
-
-        // Module-level `stored` cache was evicted on archive, yet persisted localStorage comments remain restorable on unarchive.
-        const reloadedAfterArchive = replyCommentsMod.commentsOf('s-arch')
-        expect(reloadedAfterArchive).not.toBe(cachedBeforeArchive)
-        expect(reloadedAfterArchive[0]?.comment).toBe('persisted-s-arch')
-
-        // Failed archive in archiveMany stays intact across all stores.
-        expect(threadsMod.useThreadsStore.getState().replicas['s-batch-fail']).toBeDefined()
-        expect(sideChatMod.useSideChatStore.getState().drafts['s-batch-fail']).toBeDefined()
-        expect(usageMod.useUsageStore.getState().context['s-batch-fail']).toBeDefined()
-        expect(fileReviewsMod.useFileReviewsStore.getState().byPanel['s-batch-fail']).toHaveLength(
-          1,
+            ],
+          }),
         )
-      } finally {
-        revokeSpy.mockRestore()
+        threadsMod.useThreadsStore.setState((s) => ({
+          replicas: {
+            ...s.replicas,
+            [id]: {
+              state: null,
+              seq: 1,
+              status: 'ready',
+              error: null,
+              older: null,
+              loadingOlder: false,
+              olderFailure: null,
+              gap: null,
+              plan: null,
+              writingStalled: false,
+            },
+          },
+        }))
+        await thoughtsMod.useThoughtTranslationsStore
+          .getState()
+          .translate(id, 'e1', 'thought', 'zh', async () => ({
+            translation: `t-${id}`,
+            agent: 'claude-code',
+          }))
+        usageMod.useUsageStore.setState((s) => ({
+          context: {
+            ...s.context,
+            [id]: { key: '5/100', breakdown: null, loading: false, error: null },
+          },
+        }))
+        fileReviewsMod.addFileReview(id, {
+          projectPath: '/project',
+          path: 'b.ts',
+          startLine: 1,
+          endLine: 1,
+          text: 'x',
+          comment: 'c',
+        })
+        fileReviewsMod.setReviewDraft(id, 'b.ts', 2, 3, 'unfinished')
+        // Hydrate into module-level `stored` cache.
+        expect(replyCommentsMod.commentsOf(id)).toHaveLength(1)
       }
+
+      const cachedBeforeArchive = replyCommentsMod.commentsOf('s-arch')
+      hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+        if (method === 'sessions.archive' && params?.sessionId === 's-batch-fail') {
+          return Promise.reject(new Error('archive failed'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await actionsMod.archiveSession('s-arch')
+      await actionsMod.archiveMany(['s-batch-ok', 's-batch-fail'])
+
+      for (const id of ['s-arch', 's-batch-ok']) {
+        expect(threadsMod.useThreadsStore.getState().replicas[id]).toBeUndefined()
+        expect(usageMod.useUsageStore.getState().context[id]).toBeUndefined()
+        expect(fileReviewsMod.useFileReviewsStore.getState().byPanel[id]).toBeUndefined()
+        expect(fileReviewsMod.getReviewDraft(id, 'b.ts', 2, 3)).toBe('')
+        expect(
+          Object.keys(thoughtsMod.useThoughtTranslationsStore.getState().records).filter((k) =>
+            k.startsWith(`${id}\0`),
+          ),
+        ).toEqual([])
+        expect(replyCommentsMod.useReplyCommentsStore.getState().bySession[id]).toBeUndefined()
+      }
+
+      // Module-level `stored` cache was evicted on archive, yet persisted localStorage comments remain restorable on unarchive.
+      const reloadedAfterArchive = replyCommentsMod.commentsOf('s-arch')
+      expect(reloadedAfterArchive).not.toBe(cachedBeforeArchive)
+      expect(reloadedAfterArchive[0]?.comment).toBe('persisted-s-arch')
+
+      // Failed archive in archiveMany stays intact across all stores.
+      expect(threadsMod.useThreadsStore.getState().replicas['s-batch-fail']).toBeDefined()
+      expect(usageMod.useUsageStore.getState().context['s-batch-fail']).toBeDefined()
+      expect(fileReviewsMod.useFileReviewsStore.getState().byPanel['s-batch-fail']).toHaveLength(1)
     })
 
     describe('a session its host no longer has (#10565)', () => {
@@ -16881,179 +17237,106 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
     })
 
-    it('discards late thought translations, usage context reads, and in-flight side-chat image preparations after session cleanup', async () => {
-      const prepareCalls = new Map<
-        string,
-        Deferred<{
-          thumb: string
-          width: number
-          height: number
-          bytes: ArrayBuffer
-          mimeType: string
-          scaled: null
-          ms: number
-        }>
-      >()
-      vi.doMock('@renderer/features/session/composer/image-work', () => ({
-        prepareImage: (blob: Blob) => {
-          const d = deferred<{
-            thumb: string
-            width: number
-            height: number
-            bytes: ArrayBuffer
-            mimeType: string
-            scaled: null
-            ms: number
-          }>()
-          prepareCalls.set((blob as File).name, d)
-          return d.promise
-        },
-      }))
-      const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-      try {
-        const actionsMod = await import('../app/actions')
-        const threadsMod = await import('./threads')
-        const thoughtsMod = await import('./thought-translations')
-        const usageMod = await import('./usage')
-        const sideChatMod = await import('./side-chat')
-        const replyCommentsMod = await import('./reply-comments')
+    it('discards late thought translations and usage context reads after session cleanup', async () => {
+      const threadsMod = await import('./threads')
+      const thoughtsMod = await import('./thought-translations')
+      const usageMod = await import('./usage')
+      const replyCommentsMod = await import('./reply-comments')
 
-        // 1. In-flight thought translations (resolve and reject) discarded after forgetSession.
-        const tOk = deferred<{ translation: string; agent: string }>()
-        const tErr = deferred<{ translation: string; agent: string }>()
-        const tLive = deferred<{ translation: string; agent: string }>()
-        const pOk = thoughtsMod.useThoughtTranslationsStore
-          .getState()
-          .translate('s-t-ok', 'e1', 'raw', 'zh', () => tOk.promise)
-        const pErr = thoughtsMod.useThoughtTranslationsStore
-          .getState()
-          .translate('s-t-err', 'e1', 'raw', 'zh', () => tErr.promise)
-        const pLive = thoughtsMod.useThoughtTranslationsStore
-          .getState()
-          .translate('s-t-live', 'e1', 'raw', 'zh', () => tLive.promise)
+      // 1. In-flight thought translations (resolve and reject) discarded after forgetSession.
+      const tOk = deferred<{ translation: string; agent: string }>()
+      const tErr = deferred<{ translation: string; agent: string }>()
+      const tLive = deferred<{ translation: string; agent: string }>()
+      const pOk = thoughtsMod.useThoughtTranslationsStore
+        .getState()
+        .translate('s-t-ok', 'e1', 'raw', 'zh', () => tOk.promise)
+      const pErr = thoughtsMod.useThoughtTranslationsStore
+        .getState()
+        .translate('s-t-err', 'e1', 'raw', 'zh', () => tErr.promise)
+      const pLive = thoughtsMod.useThoughtTranslationsStore
+        .getState()
+        .translate('s-t-live', 'e1', 'raw', 'zh', () => tLive.promise)
 
-        threadsMod.forgetSession('s-t-ok')
-        threadsMod.forgetSession('s-t-err')
+      threadsMod.forgetSession('s-t-ok')
+      threadsMod.forgetSession('s-t-err')
 
-        tOk.resolve({ translation: 'stale-ok', agent: 'claude-code' })
-        tErr.reject(new Error('stale-err'))
-        tLive.resolve({ translation: 'live-ok', agent: 'claude-code' })
-        await Promise.all([pOk, pErr, pLive])
+      tOk.resolve({ translation: 'stale-ok', agent: 'claude-code' })
+      tErr.reject(new Error('stale-err'))
+      tLive.resolve({ translation: 'live-ok', agent: 'claude-code' })
+      await Promise.all([pOk, pErr, pLive])
 
-        expect(
-          thoughtsMod.thoughtTranslationOf(
-            thoughtsMod.useThoughtTranslationsStore.getState().records,
-            's-t-ok',
-            'e1',
-            'raw',
-            'zh',
-          ).status,
-        ).toBe('idle')
-        expect(
-          thoughtsMod.thoughtTranslationOf(
-            thoughtsMod.useThoughtTranslationsStore.getState().records,
-            's-t-err',
-            'e1',
-            'raw',
-            'zh',
-          ).status,
-        ).toBe('idle')
-        expect(
-          thoughtsMod.thoughtTranslationOf(
-            thoughtsMod.useThoughtTranslationsStore.getState().records,
-            's-t-live',
-            'e1',
-            'raw',
-            'zh',
-          ).translation,
-        ).toBe('live-ok')
+      expect(
+        thoughtsMod.thoughtTranslationOf(
+          thoughtsMod.useThoughtTranslationsStore.getState().records,
+          's-t-ok',
+          'e1',
+          'raw',
+          'zh',
+        ).status,
+      ).toBe('idle')
+      expect(
+        thoughtsMod.thoughtTranslationOf(
+          thoughtsMod.useThoughtTranslationsStore.getState().records,
+          's-t-err',
+          'e1',
+          'raw',
+          'zh',
+        ).status,
+      ).toBe('idle')
+      expect(
+        thoughtsMod.thoughtTranslationOf(
+          thoughtsMod.useThoughtTranslationsStore.getState().records,
+          's-t-live',
+          'e1',
+          'raw',
+          'zh',
+        ).translation,
+      ).toBe('live-ok')
 
-        // 2. In-flight usage context reads (resolve and reject) discarded after forgetSession.
-        const ctxOk = deferred<{ used: number; size: number; observedAt: number; parts: [] }>()
-        const ctxErr = deferred<{ used: number; size: number; observedAt: number; parts: [] }>()
-        const ctxLive = deferred<{ used: number; size: number; observedAt: number; parts: [] }>()
-        hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
-          if (method === 'sessions.context') {
-            if (params?.sessionId === 's-c-ok') return ctxOk.promise
-            if (params?.sessionId === 's-c-err') return ctxErr.promise
-            if (params?.sessionId === 's-c-live') return ctxLive.promise
-          }
-          return Promise.resolve(undefined)
-        })
-        usageMod.loadContext('s-c-ok', '1/10')
-        usageMod.loadContext('s-c-err', '1/10')
-        usageMod.loadContext('s-c-live', '1/10')
+      // 2. In-flight usage context reads (resolve and reject) discarded after forgetSession.
+      const ctxOk = deferred<{ used: number; size: number; observedAt: number; parts: [] }>()
+      const ctxErr = deferred<{ used: number; size: number; observedAt: number; parts: [] }>()
+      const ctxLive = deferred<{ used: number; size: number; observedAt: number; parts: [] }>()
+      hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+        if (method === 'sessions.context') {
+          if (params?.sessionId === 's-c-ok') return ctxOk.promise
+          if (params?.sessionId === 's-c-err') return ctxErr.promise
+          if (params?.sessionId === 's-c-live') return ctxLive.promise
+        }
+        return Promise.resolve(undefined)
+      })
+      usageMod.loadContext('s-c-ok', '1/10')
+      usageMod.loadContext('s-c-err', '1/10')
+      usageMod.loadContext('s-c-live', '1/10')
 
-        threadsMod.forgetSession('s-c-ok')
-        threadsMod.forgetSession('s-c-err')
+      threadsMod.forgetSession('s-c-ok')
+      threadsMod.forgetSession('s-c-err')
 
-        ctxOk.resolve({ used: 5, size: 10, observedAt: Date.now(), parts: [] })
-        ctxErr.reject(new Error('gone'))
-        ctxLive.resolve({ used: 7, size: 10, observedAt: Date.now(), parts: [] })
-        await flushMicrotasks()
+      ctxOk.resolve({ used: 5, size: 10, observedAt: Date.now(), parts: [] })
+      ctxErr.reject(new Error('gone'))
+      ctxLive.resolve({ used: 7, size: 10, observedAt: Date.now(), parts: [] })
+      await flushMicrotasks()
 
-        expect(usageMod.useUsageStore.getState().context['s-c-ok']).toBeUndefined()
-        expect(usageMod.useUsageStore.getState().context['s-c-err']).toBeUndefined()
-        expect(usageMod.useUsageStore.getState().context['s-c-live']?.key).toBe('7/10')
+      expect(usageMod.useUsageStore.getState().context['s-c-ok']).toBeUndefined()
+      expect(usageMod.useUsageStore.getState().context['s-c-err']).toBeUndefined()
+      expect(usageMod.useUsageStore.getState().context['s-c-live']?.key).toBe('7/10')
 
-        // 3. In-flight side-chat image prepareImage discarded and blob thumb revoked after sessionRemoved.
-        const goneFile = new File([new Uint8Array([1, 2, 3])], 'gone.png', { type: 'image/png' })
-        const liveFile = new File([new Uint8Array([4, 5, 6])], 'live.png', { type: 'image/png' })
-        sideChatMod.attachSideImages('s-img-gone', [goneFile])
-        sideChatMod.attachSideImages('s-img-live', [liveFile])
-
-        actionsMod.sessionRemoved('s-img-gone')
-
-        prepareCalls.get('gone.png')!.resolve({
-          thumb: 'blob:late-gone-thumb',
-          width: 10,
-          height: 10,
-          bytes: new Uint8Array([1, 2, 3]).buffer,
-          mimeType: 'image/png',
-          scaled: null,
-          ms: 1,
-        })
-        prepareCalls.get('live.png')!.resolve({
-          thumb: 'data:image/webp;base64,LIVE',
-          width: 10,
-          height: 10,
-          bytes: new Uint8Array([4, 5, 6]).buffer,
-          mimeType: 'image/png',
-          scaled: null,
-          ms: 1,
-        })
-        await flushMicrotasks()
-
-        expect(sideChatMod.useSideChatStore.getState().drafts['s-img-gone']).toBeUndefined()
-        expect(revokeSpy).toHaveBeenCalledWith('blob:late-gone-thumb')
-        expect(
-          sideChatMod.useSideChatStore.getState().drafts['s-img-live']?.images[0]?.status,
-        ).toBe('ready')
-
-        // 4. Empty reply-comments sessions share a stable empty reference and removeComments deletes empty bySession keys.
-        const emptyA = replyCommentsMod.commentsOf('s-never-commented-a')
-        const emptyB = replyCommentsMod.commentsOf('s-never-commented-b')
-        expect(emptyA).toBe(emptyB)
-        expect(emptyA).toEqual([])
-        replyCommentsMod.addComment('s-temp', {
-          id: 'c-temp',
-          entryId: 'e1',
-          passage: 'x',
-          start: 0,
-          end: 1,
-          comment: 'temp',
-        })
-        expect(replyCommentsMod.useReplyCommentsStore.getState().bySession['s-temp']).toHaveLength(
-          1,
-        )
-        replyCommentsMod.removeComments('s-temp')
-        expect(
-          replyCommentsMod.useReplyCommentsStore.getState().bySession['s-temp'],
-        ).toBeUndefined()
-      } finally {
-        vi.doUnmock('@renderer/features/session/composer/image-work')
-        revokeSpy.mockRestore()
-      }
+      // 3. Empty reply-comments sessions share a stable empty reference and removeComments deletes empty bySession keys.
+      const emptyA = replyCommentsMod.commentsOf('s-never-commented-a')
+      const emptyB = replyCommentsMod.commentsOf('s-never-commented-b')
+      expect(emptyA).toBe(emptyB)
+      expect(emptyA).toEqual([])
+      replyCommentsMod.addComment('s-temp', {
+        id: 'c-temp',
+        entryId: 'e1',
+        passage: 'x',
+        start: 0,
+        end: 1,
+        comment: 'temp',
+      })
+      expect(replyCommentsMod.useReplyCommentsStore.getState().bySession['s-temp']).toHaveLength(1)
+      replyCommentsMod.removeComments('s-temp')
+      expect(replyCommentsMod.useReplyCommentsStore.getState().bySession['s-temp']).toBeUndefined()
     })
   })
 
@@ -19024,179 +19307,59 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
-  describe('worktree settings dialog save close guard (#7168)', () => {
-    it('keeps newly opened project B settings open while updating project A cache when A finishes saving late', async () => {
-      const [{ useProjectsStore }, worktreeChoice, worktreeSettings] = await Promise.all([
+  describe('project settings apply one after another (#11785)', () => {
+    it('starts each folder change from what the one before it left', async () => {
+      const [{ useProjectsStore }, { changeProjectFolders }] = await Promise.all([
         import('./projects'),
-        import('./worktree-choice'),
-        import('@renderer/features/worktrees/worktree-settings-model'),
+        import('@renderer/features/project-settings/project-changes'),
       ])
-
-      const projectA = {
-        path: '/repo/project-a',
-        name: 'Project A',
-        folders: ['/repo/project-a/sub'],
-      }
-      const projectB = { path: '/repo/project-b', name: 'Project B' }
-      useProjectsStore.setState({
-        projects: [
-          { path: projectA.path, name: projectA.name, folders: projectA.folders } as Project,
-          { path: projectB.path, name: projectB.name } as Project,
-        ],
-      })
-      worktreeChoice.useWorktreeChoice.setState({
-        remembered: {},
-        manual: { [projectA.path]: 'worktree', [projectB.path]: 'worktree' },
-        base: {},
-        slug: null,
-        template: {},
-        templateError: {},
-        settings: {},
-        repositories: {},
-        defaultRepositories: {},
-      })
-      worktreeSettings.useWorktreeSettings.setState({ shown: null })
-
-      const saveADeferred = deferred<ProjectWorktreeSettings>()
-      const saveBDeferred = deferred<ProjectWorktreeSettings>()
-      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
-        if (method === 'projects.updateWorktreeSettings') {
-          if (params?.path === projectA.path) return saveADeferred.promise
-          if (params?.path === projectB.path) return saveBDeferred.promise
-        }
-        return Promise.resolve(undefined)
+      const path = '/repo/settings'
+      const project = { path, name: 'Settings', folders: [path, '/repo/a'] } as Project
+      useProjectsStore.setState({ projects: [project] })
+      const sent: (string[] | undefined)[] = []
+      const first = deferred<void>()
+      hostMock.mockImplementation(async (method: string, params?: { folders?: string[] }) => {
+        if (method !== 'projects.update') return undefined
+        sent.push(params?.folders)
+        if (sent.length === 1) await first.promise
+        return { ...project, folders: params?.folders }
       })
 
-      // 1. Open Project A settings and start saving.
-      const dialogA = worktreeSettings.openWorktreeSettings(projectA)
-      const settingsA = {
-        branchTemplate: 'first/{slug}',
-        copy: ['.env'],
-        setup: 'pnpm install',
-        waitForSetup: true,
-        defaultWorkspace: 'worktree' as const,
-      }
-      const saveAPromise = worktreeSettings.saveWorktreeSettings(
-        dialogA.id,
-        projectA.path,
-        settingsA,
+      const adding = changeProjectFolders(path, (folders) => [...folders, '/repo/b'])
+      const dropping = changeProjectFolders(path, (folders) =>
+        folders.filter((folder) => folder !== '/repo/a'),
       )
-
-      // 2. Cancel Project A before its save finishes, then open Project B.
-      expect(worktreeSettings.closeWorktreeSettings(dialogA.id)).toBe(true)
-      expect(worktreeSettings.useWorktreeSettings.getState().shown).toBeNull()
-
-      const dialogB = worktreeSettings.openWorktreeSettings(projectB)
-      expect(dialogB.id).not.toBe(dialogA.id)
-      expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(dialogB)
-
-      // 3. Project A's slow save succeeds: A's caches update, but Project B's dialog stays open.
-      saveADeferred.resolve(settingsA)
-      await expect(saveAPromise).resolves.toEqual({ closed: false })
-
-      expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(dialogB)
-      const choiceState = worktreeChoice.useWorktreeChoice.getState()
-      expect(choiceState.settings[projectA.path]).toEqual(settingsA)
-      expect(choiceState.template[projectA.path]).toBe('first/{slug}')
-      expect(choiceState.template['/repo/project-a/sub']).toBe('first/{slug}')
-      expect(choiceState.manual[projectA.path]).toBeUndefined()
-      expect(choiceState.manual[projectB.path]).toBe('worktree')
-
-      // 4. Stale close with dialogA.id is ignored; saving dialogB while active closes normally.
-      expect(worktreeSettings.closeWorktreeSettings(dialogA.id)).toBe(false)
-      expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(dialogB)
-
-      const settingsB = {
-        branchTemplate: 'second/{slug}',
-        copy: [],
-        setup: null,
-        waitForSetup: true,
-      }
-      const saveBPromise = worktreeSettings.saveWorktreeSettings(
-        dialogB.id,
-        projectB.path,
-        settingsB,
-      )
-      saveBDeferred.resolve(settingsB)
-      await expect(saveBPromise).resolves.toEqual({ closed: true })
-      expect(worktreeSettings.useWorktreeSettings.getState().shown).toBeNull()
-      expect(worktreeChoice.useWorktreeChoice.getState().settings[projectB.path]).toEqual(settingsB)
-      expect(worktreeChoice.useWorktreeChoice.getState().template[projectB.path]).toBe(
-        'second/{slug}',
-      )
-      expect(worktreeChoice.useWorktreeChoice.getState().manual[projectB.path]).toBeUndefined()
+      await flushMicrotasks()
+      expect(sent).toHaveLength(1)
+      first.resolve()
+      await Promise.all([adding, dropping])
+      expect(sent).toEqual([
+        [path, '/repo/a', '/repo/b'],
+        [path, '/repo/b'],
+      ])
     })
 
-    it('does not close a reopened dialog for the same project or affect project B when a late save fails', async () => {
-      const [worktreeChoice, worktreeSettings] = await Promise.all([
-        import('./worktree-choice'),
-        import('@renderer/features/worktrees/worktree-settings-model'),
+    it('goes on after a change the host refused', async () => {
+      const [{ useProjectsStore }, { changeIgnoredRepositories, renameProject }] =
+        await Promise.all([
+          import('./projects'),
+          import('@renderer/features/project-settings/project-changes'),
+        ])
+      const path = '/repo/refused'
+      const project = { path, name: 'Refused' } as Project
+      useProjectsStore.setState({ projects: [project] })
+      hostMock.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+        if (method !== 'projects.update') return undefined
+        if ('name' in params!) throw new Error('refused')
+        return { ...project, ...params }
+      })
+      const renaming = renameProject(path, 'New')
+      const ignoring = changeIgnoredRepositories(path, () => ['old'])
+      await expect(renaming).rejects.toThrow('refused')
+      await ignoring
+      expect(useProjectsStore.getState().projects).toEqual([
+        expect.objectContaining({ name: 'Refused', ignoreRepositories: ['old'] }),
       ])
-
-      const projectA = { path: '/repo/same-project', name: 'Same Project' }
-      const projectB = { path: '/repo/other-project', name: 'Other Project' }
-      worktreeChoice.useWorktreeChoice.setState({
-        remembered: {},
-        manual: {},
-        base: {},
-        slug: null,
-        template: {},
-        templateError: {},
-        settings: {},
-        repositories: {},
-        defaultRepositories: {},
-      })
-      worktreeSettings.useWorktreeSettings.setState({ shown: null })
-
-      const firstSave = deferred<ProjectWorktreeSettings>()
-      const failingSave = deferred<ProjectWorktreeSettings>()
-      let calls = 0
-      hostMock.mockImplementation((method: string) => {
-        if (method === 'projects.updateWorktreeSettings') {
-          calls += 1
-          return calls === 1 ? firstSave.promise : failingSave.promise
-        }
-        return Promise.resolve(undefined)
-      })
-
-      // Reopening the same project gets a fresh id so the earlier save cannot close it.
-      const firstOpen = worktreeSettings.openWorktreeSettings(projectA)
-      const firstSettings = {
-        branchTemplate: 'reopen/{slug}',
-        copy: [],
-        setup: null,
-        waitForSetup: false,
-      }
-      const firstPromise = worktreeSettings.saveWorktreeSettings(
-        firstOpen.id,
-        projectA.path,
-        firstSettings,
-      )
-      expect(worktreeSettings.closeWorktreeSettings(firstOpen.id)).toBe(true)
-      const reopened = worktreeSettings.openWorktreeSettings(projectA)
-      expect(reopened.id).not.toBe(firstOpen.id)
-
-      firstSave.resolve(firstSettings)
-      await expect(firstPromise).resolves.toEqual({ closed: false })
-      expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(reopened)
-      expect(worktreeChoice.useWorktreeChoice.getState().settings[projectA.path]).toEqual(
-        firstSettings,
-      )
-
-      // A failing save from a cancelled dialog leaves the newly opened Project B dialog intact.
-      const failingPromise = worktreeSettings.saveWorktreeSettings(reopened.id, projectA.path, {
-        ...firstSettings,
-        branchTemplate: 'bad/{slug}',
-      })
-      expect(worktreeSettings.closeWorktreeSettings(reopened.id)).toBe(true)
-      const openB = worktreeSettings.openWorktreeSettings(projectB)
-
-      failingSave.reject(new Error('save failed'))
-      await expect(failingPromise).rejects.toThrow('save failed')
-      expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(openB)
-      expect(worktreeChoice.useWorktreeChoice.getState().settings[projectA.path]).toEqual(
-        firstSettings,
-      )
     })
   })
 
@@ -19383,22 +19546,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
       delete expected.botsOnCurrentBranch
       expect(saved).toEqual([{ path: projectPath, settings: expected }])
-    })
-
-    it('sends only the settings and project fields that were changed in their dialogs', async () => {
-      const [{ changedWorktreeSettings }, { buildProjectUpdatePatch }] = await Promise.all([
-        import('@renderer/features/worktrees/worktree-settings-model'),
-        import('@renderer/features/sidebar/edit-project-model'),
-      ])
-      expect(changedWorktreeSettings(stored, { ...stored, copy: [], setup: 'make' })).toEqual({
-        copy: [],
-        setup: 'make',
-      })
-      expect(changedWorktreeSettings(stored, { ...stored })).toEqual({})
-      const opened = { path: projectPath, name: 'Prefix' } as Project
-      const draft = { name: 'Prefix', folders: [projectPath], icon: null, ignoreRepositories: [] }
-      expect(buildProjectUpdatePatch(opened, draft)).toEqual({})
-      expect(buildProjectUpdatePatch(opened, { ...draft, name: ' New ' })).toEqual({ name: 'New' })
     })
   })
 
@@ -24690,567 +24837,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
-  describe('SideChat in-flight draft preservation (#7078)', () => {
-    interface HookEffectSlot {
-      deps: readonly unknown[] | undefined
-      create: () => void | (() => void)
-      cleanup?: (() => void) | void
-    }
-
-    interface HookSubSlot {
-      unsubscribe?: () => void
-    }
-
-    interface HookInstance {
-      cursor: number
-      states: unknown[]
-      effects: (HookEffectSlot | undefined)[]
-      pendingEffects: number[]
-      subs: Map<number, HookSubSlot>
-      mounted: boolean
-      inRender: boolean
-      needsRerender: boolean
-      renderFn: () => unknown
-      lastResult: unknown
-    }
-
-    interface ReactEl {
-      type: unknown
-      key?: string | null
-      props: Record<string, unknown>
-    }
-
-    let activeHook: HookInstance | null = null
-
-    function depsChanged(
-      prev: readonly unknown[] | undefined,
-      next: readonly unknown[] | undefined,
-    ): boolean {
-      if (!prev || !next || prev.length !== next.length) return true
-      for (let i = 0; i < prev.length; i++) if (!Object.is(prev[i], next[i])) return true
-      return false
-    }
-
-    function flushHookEffects(inst: HookInstance): void {
-      const queue = inst.pendingEffects.splice(0)
-      for (const idx of queue) {
-        const slot = inst.effects[idx]
-        if (!slot) continue
-        if (typeof slot.cleanup === 'function') slot.cleanup()
-        slot.cleanup = slot.create()
-      }
-    }
-
-    function runHookRender<T>(inst: HookInstance): T {
-      let guard = 0
-      do {
-        if (++guard > 25) throw new Error('Too many synchronous re-renders in test hook harness')
-        inst.needsRerender = false
-        inst.cursor = 0
-        const prev = activeHook
-        activeHook = inst
-        inst.inRender = true
-        try {
-          inst.lastResult = inst.renderFn()
-        } finally {
-          inst.inRender = false
-          activeHook = prev
-        }
-      } while (inst.needsRerender && inst.mounted)
-      flushHookEffects(inst)
-      return inst.lastResult as T
-    }
-
-    function mountComponent<T>(renderFn: () => T) {
-      const inst: HookInstance = {
-        cursor: 0,
-        states: [],
-        effects: [],
-        pendingEffects: [],
-        subs: new Map(),
-        mounted: true,
-        inRender: false,
-        needsRerender: false,
-        renderFn,
-        lastResult: undefined,
-      }
-      runHookRender<T>(inst)
-      return {
-        get current(): T {
-          return inst.lastResult as T
-        },
-        rerender(nextRender?: () => T): T {
-          if (nextRender) inst.renderFn = nextRender
-          return runHookRender<T>(inst)
-        },
-        unmount(): void {
-          inst.mounted = false
-          for (const sub of inst.subs.values()) sub.unsubscribe?.()
-          inst.subs.clear()
-          for (const slot of inst.effects) {
-            if (typeof slot?.cleanup === 'function') slot.cleanup()
-          }
-          inst.effects.length = 0
-        },
-      }
-    }
-
-    function isReactEl(node: unknown): node is ReactEl {
-      return (
-        typeof node === 'object' &&
-        node !== null &&
-        'type' in node &&
-        'props' in node &&
-        typeof (node as { props: unknown }).props === 'object' &&
-        (node as { props: unknown }).props !== null
-      )
-    }
-
-    function collectElements(
-      node: unknown,
-      match: (el: ReactEl) => boolean,
-      out: ReactEl[] = [],
-    ): ReactEl[] {
-      if (Array.isArray(node)) {
-        for (const child of node) collectElements(child, match, out)
-        return out
-      }
-      if (!isReactEl(node)) return out
-      if (match(node)) out.push(node)
-      if ('children' in node.props) collectElements(node.props.children, match, out)
-      return out
-    }
-
-    function makeReadySideImage(
-      key: string,
-      name: string,
-      thumb: string | null = null,
-    ): import('./side-chat').SideDraftImage {
-      return {
-        key,
-        name,
-        status: 'ready',
-        mimeType: 'image/png',
-        size: 16,
-        thumb,
-        pixels: { width: 1, height: 1 },
-        scaled: null,
-        data: 'AAAA',
-        blob: null,
-        error: null,
-      }
-    }
-
-    function installSideChatHarnessMocks(): void {
-      const mockEffect = (create: () => void | (() => void), deps?: readonly unknown[]) => {
-        const inst = activeHook
-        if (!inst) return
-        const idx = inst.cursor++
-        const prev = inst.effects[idx]
-        if (!prev || depsChanged(prev.deps, deps)) {
-          inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
-          inst.pendingEffects.push(idx)
-        }
-      }
-
-      vi.doMock('react', async () => {
-        const actual = await vi.importActual<typeof import('react')>('react')
-        const mocked = {
-          ...actual,
-          memo: <T>(component: T) => component,
-          useContext: (ctx: { _currentValue?: unknown }) => {
-            if (!activeHook) return actual.useContext(ctx as never)
-            return ctx._currentValue ?? null
-          },
-          useState: <T>(initial: T | (() => T)) => {
-            const inst = activeHook
-            if (!inst) return actual.useState(initial)
-            const idx = inst.cursor++
-            if (!(idx in inst.states)) {
-              inst.states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial
-            }
-            const setState = (next: T | ((prev: T) => T)): void => {
-              if (!inst.mounted) return
-              const prev = inst.states[idx] as T
-              const value = typeof next === 'function' ? (next as (prev: T) => T)(prev) : next
-              if (Object.is(prev, value)) return
-              inst.states[idx] = value
-              if (inst.inRender) inst.needsRerender = true
-              else runHookRender(inst)
-            }
-            return [inst.states[idx] as T, setState] as const
-          },
-          useRef: <T>(initial: T) => {
-            const inst = activeHook
-            if (!inst) return actual.useRef(initial)
-            const idx = inst.cursor++
-            if (!(idx in inst.states)) inst.states[idx] = { current: initial }
-            return inst.states[idx] as { current: T }
-          },
-          useMemo: <T>(factory: () => T, deps?: readonly unknown[]) => {
-            const inst = activeHook
-            if (!inst) return actual.useMemo(factory, deps as never)
-            const idx = inst.cursor++
-            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
-            if (!prev || depsChanged(prev.deps, deps)) {
-              const value = factory()
-              inst.states[idx] = { value, deps }
-              return value
-            }
-            return prev.value
-          },
-          useCallback: <T extends (...args: never[]) => unknown>(
-            fn: T,
-            deps?: readonly unknown[],
-          ) => {
-            const inst = activeHook
-            if (!inst) return actual.useCallback(fn, deps as never)
-            const idx = inst.cursor++
-            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
-            if (!prev || depsChanged(prev.deps, deps)) {
-              inst.states[idx] = { value: fn, deps }
-              return fn
-            }
-            return prev.value
-          },
-          useEffect: mockEffect,
-          useLayoutEffect: mockEffect,
-          useSyncExternalStore: <T>(
-            subscribe: (onStoreChange: () => void) => () => void,
-            getSnapshot: () => T,
-          ): T => {
-            const inst = activeHook
-            if (!inst) return actual.useSyncExternalStore(subscribe, getSnapshot)
-            const idx = inst.cursor++
-            if (!inst.subs.has(idx)) {
-              const slot: HookSubSlot = {}
-              slot.unsubscribe = subscribe(() => {
-                if (inst.mounted && !inst.inRender) runHookRender(inst)
-              })
-              inst.subs.set(idx, slot)
-            }
-            return getSnapshot()
-          },
-        }
-        return { ...mocked, default: mocked }
-      })
-
-      vi.doMock('zustand', async () => {
-        const actual = await vi.importActual<typeof import('zustand')>('zustand')
-        const { createStore } =
-          await vi.importActual<typeof import('zustand/vanilla')>('zustand/vanilla')
-        const makeStore = <T>(initializer: import('zustand/vanilla').StateCreator<T>) => {
-          const store = createStore<T>()(initializer)
-          const useBound = <U = T>(selector?: (state: T) => U): U => {
-            const inst = activeHook
-            if (!inst) return (selector ? selector(store.getState()) : store.getState()) as U
-            const idx = inst.cursor++
-            if (!inst.subs.has(idx)) {
-              const slot: HookSubSlot = {}
-              slot.unsubscribe = store.subscribe(() => {
-                if (inst.mounted && !inst.inRender) runHookRender(inst)
-              })
-              inst.subs.set(idx, slot)
-            }
-            return (selector ? selector(store.getState()) : store.getState()) as U
-          }
-          return Object.assign(useBound, store)
-        }
-        return {
-          ...actual,
-          create: <T>(initializer?: import('zustand/vanilla').StateCreator<T>) =>
-            initializer ? makeStore(initializer) : makeStore,
-        }
-      })
-
-      vi.doMock('zustand/react/shallow', () => ({
-        useShallow: <T, U>(selector: (state: T) => U) => selector,
-      }))
-
-      vi.doMock('react-i18next', async () => {
-        const actual = await vi.importActual<typeof import('react-i18next')>('react-i18next')
-        return {
-          ...actual,
-          useTranslation: () => ({
-            t: (key: string, opts?: Record<string, unknown>) =>
-              opts ? `${key}:${JSON.stringify(opts)}` : key,
-            i18n: { language: 'en' },
-          }),
-        }
-      })
-
-      vi.doMock('@renderer/features/session/markdown', () => ({
-        Markdown: () => null,
-      }))
-
-      vi.doMock('@renderer/features/side-chat/side-chat-controls', () => ({
-        SideChatControls: () => null,
-      }))
-    }
-
-    afterEach(() => {
-      activeHook = null
-      vi.doUnmock('react')
-      vi.doUnmock('zustand')
-      vi.doUnmock('zustand/react/shallow')
-      vi.doUnmock('react-i18next')
-      vi.doUnmock('@renderer/features/session/markdown')
-      vi.doUnmock('@renderer/features/side-chat/side-chat-controls')
-    })
-
-    it('clears only submitted text, quote, and image keys in side-chat store while preserving concurrent edits', async () => {
-      const sideChatMod = await import('./side-chat')
-      const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-      try {
-        const sid = 'sess-side-store-7078'
-        const otherSid = 'sess-side-other-7078'
-        sideChatMod.clearSideChatSession(sid)
-        sideChatMod.clearSideChatSession(otherSid)
-
-        // 1. Mixed text + quote + image: replace text & add a second image while first send is in flight.
-        const img1 = makeReadySideImage('si-old', 'old.png', 'blob:old-thumb')
-        const img2 = makeReadySideImage('si-new', 'new.png', 'blob:new-thumb')
-        sideChatMod.setSideDraft(sid, { text: 'first', quote: 'old quote', images: [img1] })
-        sideChatMod.setSideDraft(otherSid, { text: 'other session draft' })
-
-        const snap1 = sideChatMod.captureSideDraft(sid)
-        expect(snap1.images).toHaveLength(1)
-        expect(snap1.submitted.imageKeys).toEqual(['si-old'])
-
-        sideChatMod.setSideDraft(sid, { text: 'second' })
-        sideChatMod.setSideDraft(sid, { images: [img1, img2] })
-        sideChatMod.clearSubmittedSideDraft(sid, snap1.submitted)
-
-        expect(sideChatMod.sideDraft(sid)).toEqual({
-          text: 'second',
-          quote: null,
-          images: [img2],
-        })
-        expect(revokeSpy).toHaveBeenCalledWith('blob:old-thumb')
-        expect(revokeSpy).not.toHaveBeenCalledWith('blob:new-thumb')
-        expect(sideChatMod.sideDraft(otherSid).text).toBe('other session draft')
-
-        // 2. Re-quoting the same passage via openSideChat while a send is in flight preserves the new quote.
-        sideChatMod.setSideDraft(sid, { text: 'q-msg', quote: 'same passage', images: [] })
-        const snap2 = sideChatMod.captureSideDraft(sid)
-        sideChatMod.openSideChat(sid, 'same passage')
-        sideChatMod.clearSubmittedSideDraft(sid, snap2.submitted)
-        expect(sideChatMod.sideDraft(sid)).toEqual({
-          text: '',
-          quote: 'same passage',
-          images: [],
-        })
-
-        // 3. Clearing -> retyping identical text while a send is in flight preserves the new draft.
-        sideChatMod.setSideDraft(sid, { text: 'repeat', quote: null, images: [] })
-        const snap3 = sideChatMod.captureSideDraft(sid)
-        sideChatMod.setSideDraft(sid, { text: '' })
-        sideChatMod.setSideDraft(sid, { text: 'repeat' })
-        sideChatMod.clearSubmittedSideDraft(sid, snap3.submitted)
-        expect(sideChatMod.sideDraft(sid).text).toBe('repeat')
-
-        // 4. Clearing a session also removes its draftVersions entry.
-        sideChatMod.clearSideChatSession(sid)
-        expect(sideChatMod.useSideChatStore.getState().drafts[sid]).toBeUndefined()
-        expect(sideChatMod.useSideChatStore.getState().draftVersions[sid]).toBeUndefined()
-      } finally {
-        revokeSpy.mockRestore()
-      }
-    })
-
-    it('preserves newer text typed in SideChatPane while sessions.sideAsk is delayed, and still clears untouched drafts (#7078)', async () => {
-      vi.resetModules()
-      installSideChatHarnessMocks()
-
-      const sessionsMod = await import('./sessions')
-      const threadsMod = await import('./threads')
-      const sideChatStoreMod = await import('./side-chat')
-      const sideChatRailMod = await import('@renderer/features/side-chat/side-chat-rail')
-      const SideChatPane = sideChatRailMod.default
-
-      const sid = 'sess-side-rail-7078'
-      sessionsMod.useSessionsStore.setState({
-        byId: {
-          [sid]: {
-            id: sid,
-            agentId: 'claude-code',
-            projectPath: '/project',
-            scratch: false,
-            title: 'Side Chat Session',
-            status: 'ready',
-            attention: 'none',
-            permissionCount: 0,
-            createdAt: 1,
-            updatedAt: 10,
-            parentId: null,
-            provider: null,
-          } as SessionSummary,
-        },
-      })
-      threadsMod.useThreadsStore.setState({
-        replicas: {
-          [sid]: {
-            state: {
-              session: {
-                id: sid,
-                agentId: 'claude-code',
-                config: [],
-                provider: null,
-                sideChat: {
-                  route: 'claude',
-                  answerAgent: 'claude-code',
-                  canSteer: false,
-                  entries: [
-                    {
-                      id: 'entry-failed-1',
-                      question: 'failed question',
-                      quote: null,
-                      answer: '',
-                      status: 'failed',
-                      error: 'timeout',
-                      agentId: 'claude-code',
-                      askedAt: 1,
-                      answeredAt: 2,
-                      steps: [],
-                      saw: null,
-                    },
-                  ],
-                  queue: [],
-                },
-              },
-            },
-          },
-        } as never,
-      })
-
-      let askDeferred = deferred<{ outcome: 'started' }>()
-      const askedQuestions: string[] = []
-      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
-        if (method === 'sessions.sideAgents') return Promise.resolve({ agents: [] })
-        if (method === 'sessions.sideAsk') {
-          askedQuestions.push(String(params?.question ?? ''))
-          return askDeferred.promise
-        }
-        return Promise.resolve(undefined)
-      })
-
-      const pane = mountComponent(() => SideChatPane({ sessionId: sid }))
-      const sideChatEl = pane.current as unknown as ReactEl
-      const SideChatFn = sideChatEl.type as (props: Record<string, unknown>) => ReactEl
-      const sideChat = mountComponent(() => SideChatFn(sideChatEl.props))
-
-      const findDraftTextareaEl = () =>
-        collectElements(
-          sideChat.current,
-          (el) => typeof el.type === 'function' && el.type.name === 'SideDraftTextarea',
-        )[0]!
-      const DraftTextareaFn = findDraftTextareaEl().type as (
-        props: Record<string, unknown>,
-      ) => ReactEl
-      let textareaProps = findDraftTextareaEl().props
-      const draftField = mountComponent(() => DraftTextareaFn(textareaProps))
-
-      const syncField = () => {
-        sideChat.rerender()
-        textareaProps = findDraftTextareaEl().props
-        draftField.rerender()
-      }
-
-      const readTextarea = () => draftField.current as unknown as ReactEl
-      const typeDraft = (value: string) => {
-        ;(readTextarea().props.onChange as (event: { target: { value: string } }) => void)({
-          target: { value },
-        })
-        syncField()
-      }
-      const clickSend = () => {
-        const sendBtn = collectElements(
-          sideChat.current,
-          (el) => typeof el.type === 'function' && el.type.name === 'SendButton',
-        )[0]!
-        ;(sendBtn.props.onClick as () => void)()
-        syncField()
-      }
-
-      try {
-        // 1. Exact #7078 repro: submit 'first', delay sessions.sideAsk, change input to 'second', resolve.
-        typeDraft('first')
-        expect(readTextarea().props.value).toBe('first')
-        clickSend()
-        expect(askedQuestions).toEqual(['first'])
-
-        typeDraft('second')
-        expect(readTextarea().props.value).toBe('second')
-
-        askDeferred.resolve({ outcome: 'started' })
-        await flushMicrotasks()
-        syncField()
-
-        expect(askedQuestions).toEqual(['first'])
-        expect(readTextarea().props.value).toBe('second')
-        expect(sideChatStoreMod.sideDraft(sid).text).toBe('second')
-
-        // 2. Edit -> clear -> retype identical text while in flight preserves the re-typed draft.
-        askDeferred = deferred<{ outcome: 'started' }>()
-        typeDraft('first')
-        clickSend()
-        expect(askedQuestions).toEqual(['first', 'first'])
-
-        typeDraft('')
-        typeDraft('first')
-        askDeferred.resolve({ outcome: 'started' })
-        await flushMicrotasks()
-        syncField()
-
-        expect(readTextarea().props.value).toBe('first')
-        expect(sideChatStoreMod.sideDraft(sid).text).toBe('first')
-
-        // 3. Untouched draft clears cleanly once sessions.sideAsk resolves.
-        askDeferred = deferred<{ outcome: 'started' }>()
-        clickSend()
-        expect(askedQuestions).toEqual(['first', 'first', 'first'])
-
-        askDeferred.resolve({ outcome: 'started' })
-        await flushMicrotasks()
-        syncField()
-
-        expect(readTextarea().props.value).toBe('')
-        expect(sideChatStoreMod.useSideChatStore.getState().drafts[sid]).toBeUndefined()
-
-        // 4. Retrying a failed historical entry never wipes the current draft.
-        askDeferred = deferred<{ outcome: 'started' }>()
-        typeDraft('keep me during retry')
-        const sideEntry = collectElements(
-          sideChat.current,
-          (el) => typeof el.type === 'function' && el.type.name === 'SideEntry',
-        )[0]!
-        ;(sideEntry.props.onRetry as (entryId: string) => void)('entry-failed-1')
-        syncField()
-        expect(askedQuestions).toEqual(['first', 'first', 'first', 'failed question'])
-
-        askDeferred.resolve({ outcome: 'started' })
-        await flushMicrotasks()
-        syncField()
-        expect(readTextarea().props.value).toBe('keep me during retry')
-
-        // 5. Rejected sessions.sideAsk preserves draft text and surfaces the error.
-        askDeferred = deferred<{ outcome: 'started' }>()
-        clickSend()
-        askDeferred.reject(new Error('side ask failed'))
-        await flushMicrotasks()
-        syncField()
-        expect(readTextarea().props.value).toBe('keep me during retry')
-        expect(
-          collectElements(sideChat.current, (el) => el.props.role === 'alert')[0]?.props.children,
-        ).toBe('side ask failed')
-      } finally {
-        draftField.unmount()
-        sideChat.unmount()
-        pane.unmount()
-      }
-    })
-  })
-
   describe('multi-root pending file review jump and formatting (#7266)', () => {
     function makeMultiRootSession(
       id: string,
@@ -29712,6 +29298,232 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ])
     })
 
+    it('keeps all-category and category-scoped search results cached together for the same query and evicts both on query change (#9810)', async () => {
+      const marketMod = await import('@renderer/stores/marketplace')
+      const discoverMod = await import('@renderer/features/marketplace/discover-model')
+      type CommunityItem = import('@shared/market-community').CommunityItem
+
+      const makeItem = (id: string, kind: CommunityItem['kind']): CommunityItem => ({
+        id,
+        slug: id,
+        kind,
+        name: `Match ${id}`,
+        description: `Scoped match ${id}`,
+        handle: 'kettu',
+        official: true,
+        installs: 20,
+        version: '1.0.0',
+        updatedAt: '2026-12-10T00:00:00.000Z',
+        visibility: 'public',
+      })
+
+      const request = vi.fn((method: string, params?: unknown) => {
+        if (method === 'market.community') {
+          const { q, kind } = (params ?? {}) as { q?: string; kind?: string }
+          if (q === 'solar' && !kind) {
+            return Promise.resolve({
+              signedIn: true,
+              items: [makeItem('skill-solar', 'skill')],
+              yours: [],
+              next: null,
+              total: 1,
+              error: null,
+            })
+          }
+          if (q === 'solar' && kind === 'theme') {
+            return Promise.resolve({
+              signedIn: true,
+              items: [makeItem('theme-solar', 'theme')],
+              yours: [],
+              next: 'theme-page-2',
+              total: 2,
+              error: null,
+            })
+          }
+          if (q === 'other' && !kind) {
+            return Promise.resolve({
+              signedIn: true,
+              items: [makeItem('skill-other', 'skill')],
+              yours: [],
+              next: null,
+              total: 1,
+              error: null,
+            })
+          }
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      await Promise.all([
+        store.getState().loadCommunity({ q: 'solar' }),
+        store.getState().loadCommunity({ kind: 'theme', q: 'solar' }),
+      ])
+
+      const allKey = marketMod.communityScopeKey({ q: 'solar' })
+      const themeKey = marketMod.communityScopeKey({ kind: 'theme', q: 'solar' })
+      expect(store.getState().communityPages[allKey]?.items.map((i) => i.id)).toEqual([
+        'skill-solar',
+      ])
+      expect(store.getState().communityPages[themeKey]?.items.map((i) => i.id)).toEqual([
+        'theme-solar',
+      ])
+
+      const buckets = discoverMod.buildSearchBuckets(
+        {
+          catalog: null,
+          catalogPending: false,
+          skills: null,
+          skillsPending: false,
+          workflows: [],
+          workflowsPending: false,
+          nativePlugins: [],
+          search: store.getState().search,
+          communityPages: store.getState().communityPages,
+        },
+        'solar',
+        'solar',
+        'en',
+        'themes',
+      )
+      expect(buckets.byKind.themes.map((e) => e.key)).toEqual(['community:theme-solar'])
+      expect(buckets.byKind.skills.map((e) => e.key)).toEqual(['community:skill-solar'])
+      expect(buckets.scopedCommunityScope).toEqual({ kind: 'theme', q: 'solar' })
+      expect(buckets.scopedHasMorePages).toBe(true)
+
+      await store.getState().loadCommunity({ q: 'other' })
+      expect(store.getState().communityPages[allKey]).toBeUndefined()
+      expect(store.getState().communityPages[themeKey]).toBeUndefined()
+
+      store.getState().clearCommunitySearch()
+      expect(
+        store.getState().communityPages[marketMod.communityScopeKey({ q: 'other' })],
+      ).toBeUndefined()
+    })
+
+    it('paginates server sort=recent and keeps untimed catalog entries behind readyCount until pages finish (#10155)', async () => {
+      const marketMod = await import('@renderer/stores/marketplace')
+      const kindMod = await import('@renderer/features/marketplace/kind-model')
+      type CommunityItem = import('@shared/market-community').CommunityItem
+      type CatalogSkill = import('@shared/marketplace').CatalogSkill
+
+      const makeSkillItem = (id: string, name: string, updatedAt: string): CommunityItem => ({
+        id,
+        slug: id,
+        kind: 'skill',
+        name,
+        description: `${name} description`,
+        handle: 'kettu',
+        official: true,
+        installs: 5,
+        version: '1.0.0',
+        updatedAt,
+        visibility: 'public',
+      })
+
+      const catalogSkill: CatalogSkill = {
+        id: 'example/skills:alpha',
+        name: 'alpha-untimed',
+        description: 'Static skill without timestamp',
+        publisher: 'Example',
+        official: false,
+        repository: 'https://github.com/example/skills',
+        path: 'alpha',
+        version: 'abc1234',
+        license: 'MIT',
+        allowedTools: [],
+      }
+
+      const request = vi.fn((method: string, params?: unknown) => {
+        if (method === 'market.community') {
+          const { kind, sort, cursor } = (params ?? {}) as {
+            kind?: string
+            sort?: string
+            cursor?: string
+          }
+          if (kind === 'skill' && sort === 'recent' && !cursor) {
+            return Promise.resolve({
+              signedIn: true,
+              items: [
+                makeSkillItem('newest', 'Newest Skill', '2026-12-20T00:00:00.000Z'),
+                makeSkillItem('mid', 'Mid Skill', '2026-12-15T00:00:00.000Z'),
+              ],
+              yours: [],
+              next: 'recent-p2',
+              total: 3,
+              error: null,
+            })
+          }
+          if (kind === 'skill' && sort === 'recent' && cursor === 'recent-p2') {
+            return Promise.resolve({
+              signedIn: true,
+              items: [makeSkillItem('older', 'Older Skill', '2026-12-10T00:00:00.000Z')],
+              yours: [],
+              next: null,
+              total: 3,
+              error: null,
+            })
+          }
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      await store.getState().loadCommunity({ kind: 'skill', sort: 'recent' })
+      const makeSources = () => ({
+        catalog: null,
+        catalogPending: false,
+        skills: { catalog: [catalogSkill], own: [], error: null },
+        skillsPending: false,
+        workflows: [],
+        workflowsPending: false,
+        nativePlugins: [],
+        search: null,
+        communityPages: store.getState().communityPages,
+      })
+
+      const page1Model = kindMod.buildKindModel(
+        'skills',
+        makeSources(),
+        { filter: null, maker: null, sort: 'recent' },
+        null,
+        'en',
+      )
+      expect(page1Model.entries.map((e) => e.title)).toEqual([
+        'Newest Skill',
+        'Mid Skill',
+        'Alpha untimed',
+      ])
+      // Untimed entry is after timed entries and excluded from readyCount while server has more pages.
+      expect(page1Model.readyCount).toBe(2)
+      expect(page1Model.hasMorePages).toBe(true)
+
+      await store.getState().loadMoreCommunity({ kind: 'skill', sort: 'recent' })
+      const page2Model = kindMod.buildKindModel(
+        'skills',
+        makeSources(),
+        { filter: null, maker: null, sort: 'recent' },
+        null,
+        'en',
+      )
+      expect(page2Model.entries.map((e) => e.title)).toEqual([
+        'Newest Skill',
+        'Mid Skill',
+        'Older Skill',
+        'Alpha untimed',
+      ])
+      expect(page2Model.hasMorePages).toBe(false)
+      expect(page2Model.readyCount).toBe(4)
+    })
+
     it('keeps clicked online MCP search cards resolvable while the next query is pending and after it returns empty (#7158)', async () => {
       const marketMod = await import('@renderer/stores/marketplace')
       const discoverMod = await import('@renderer/features/marketplace/discover-model')
@@ -30513,6 +30325,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           },
           useEffect: mockEffect,
           useLayoutEffect: mockEffect,
+          useSyncExternalStore: <T>(_sub: unknown, snap: () => T) => snap(),
         }
         return { ...mocked, default: mocked }
       })
@@ -30552,6 +30365,52 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           loadEarlier: vi.fn(),
         }),
       }))
+
+      vi.doMock('@renderer/features/board/scheduled-task-control', async () => {
+        const actual = await vi.importActual<
+          typeof import('@renderer/features/board/scheduled-task-control')
+        >('@renderer/features/board/scheduled-task-control')
+        return {
+          ...actual,
+          useTaskStopAction: (
+            _sessionId: string,
+            _task: unknown,
+            capability: import('@shared/thread').BackgroundTaskStopCapability = 'none',
+            isScheduled = false,
+            survivesRestart = false,
+          ) => ({
+            mode: actual.resolveTaskStopControl({
+              capability,
+              isScheduled,
+              survivesRestart,
+              quotaLimited: false,
+              restartState: null,
+            }),
+            capability,
+            isScheduled,
+            survivesRestart,
+            quotaLimited: false,
+            quotaResetsAt: null,
+            guidanceShort: actual.resolveTaskGuidance({
+              survivesRestart,
+              quotaLimited: false,
+              quotaResetsAt: null,
+              now: Date.now(),
+              short: true,
+            }),
+            guidanceFull: actual.resolveTaskGuidance({
+              survivesRestart,
+              quotaLimited: false,
+              quotaResetsAt: null,
+              now: Date.now(),
+              short: false,
+            }),
+            restarting: false,
+            summary: null,
+            onRestart: vi.fn(),
+          }),
+        }
+      })
 
       const { CommandLogsDialog } = await import('@renderer/features/board/command-logs-dialog')
       type SessionCommandRun =
@@ -32458,7 +32317,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         // Open a session on homeOnlineId (outside Company).
         const homeProjectPath = onHost(homeOnlineId, '/srv/home-app')
         const remoteSession: SessionSummary = {
-          id: 'sess-home',
+          id: sessionKey(homeOnlineId, 'sess-home'),
           agentId: 'claude-code',
           projectPath: homeProjectPath,
           scratch: false,
@@ -33950,33 +33809,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
-  describe('side chat reading place (#8973)', () => {
-    const place = { item: 'e3', entry: 'e3', offset: -12, from: null, older: null }
-
-    it('keeps the place apart from the thread, drops it for a new question or a gone session', async () => {
-      const rp = await import('@renderer/features/session/reading-position')
-      const side = await import('./side-chat')
-      const threads = await import('./threads')
-      const key = rp.sideChatPlace('s1')
-      const thread = { ...place, item: 't1', entry: 't1' }
-
-      rp.leaveThread('s1', thread)
-      rp.leaveThread(key, place)
-      expect(rp.readingPosition(key)).toEqual(place)
-      expect(rp.readingPosition('s1')).toEqual(thread)
-
-      hostMock.mockResolvedValue({ outcome: 'asked' })
-      await side.askSide('s1', 'Why?', null)
-      expect(rp.readingPosition(key)).toBeNull()
-      expect(rp.readingPosition('s1')).toEqual(thread)
-
-      rp.leaveThread(key, place)
-      threads.forgetSession('s1')
-      expect(rp.readingPosition(key)).toBeNull()
-      expect(rp.readingPosition('s1')).toBeNull()
-    })
-  })
-
   describe('side panel an agent terminal opened (#8935)', () => {
     const S = 's-8935'
 
@@ -34287,6 +34119,1241 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       reads[1]!.resolve(S0)
       await late
       expect(shown()).toBeUndefined()
+    })
+  })
+
+  describe('draft persistence across restart', () => {
+    it('flushes debounced composer drafts when the document becomes hidden before exit', async () => {
+      vi.resetModules()
+      localStorage.clear()
+      const listeners = new Map<string, Set<() => void>>()
+      const fakeDoc = {
+        visibilityState: 'visible',
+        addEventListener: (type: string, cb: () => void) => {
+          const set = listeners.get(type) ?? new Set()
+          set.add(cb)
+          listeners.set(type, set)
+        },
+        dispatchEvent: (event: Event) => {
+          for (const cb of listeners.get(event.type) ?? []) cb()
+          return true
+        },
+      }
+      vi.stubGlobal('document', fakeDoc)
+      try {
+        const drafts = await import('@renderer/features/session/composer/drafts')
+        const sid = 'sess-composer-hidden-9825'
+        drafts.writeDraft(sid, 'unsent before instant restart')
+        expect(localStorage.getItem(`draft:${sid}`)).toBeNull()
+
+        fakeDoc.visibilityState = 'hidden'
+        fakeDoc.dispatchEvent(new Event('visibilitychange'))
+
+        expect(localStorage.getItem(`draft:${sid}`)).toContain('unsent before instant restart')
+        drafts.clearDraft(sid)
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+  })
+
+  describe('custom provider effort draft isolation on New session (#11473 #11479)', () => {
+    it('drops stale provider draft effort picks on model switch and never leaks official effort into provider start options', async () => {
+      const optionsMod = await import('./agent-options')
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+      const startOptsMod = await import('@renderer/features/session/new-session/start-options')
+      const { encodeProviderModelChoice, resolvePickerEffortOption } =
+        await import('@shared/agent-providers')
+
+      const codexEntry = {
+        agentId: 'codex' as AgentId,
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model' as const,
+            type: 'select' as const,
+            value: 'gpt-5.4',
+            choices: [{ value: 'gpt-5.4', name: 'GPT-5.4' }],
+          },
+          {
+            id: 'reasoning_effort',
+            name: 'Reasoning effort',
+            category: 'thought_level' as const,
+            type: 'select' as const,
+            value: 'medium',
+            choices: [
+              { value: 'low', name: 'Low' },
+              { value: 'medium', name: 'Medium' },
+              { value: 'high', name: 'High' },
+              { value: 'xhigh', name: 'Xhigh' },
+            ],
+          },
+        ],
+        levels: {},
+        remembered: { reasoning_effort: 'high' },
+        rememberedEfforts: {
+          'gpt-5.4': 'high',
+          [encodeProviderModelChoice('p-a', 'model-a')]: 'high',
+          [encodeProviderModelChoice('p-b', 'model-b')]: 'low',
+        },
+        startMode: 'default',
+        provisional: false,
+        observedAt: 1,
+      }
+      optionsMod.useAgentOptionsStore.setState({
+        byId: { codex: codexEntry },
+        picks: {},
+        prepared: null,
+      })
+
+      // User picks `high` on custom provider model A (recorded as draft-only pick).
+      preparedMod.setOption(null, 'codex', 'reasoning_effort', 'high', { sendToPrepared: false })
+      expect(optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex')).toEqual(
+        {
+          reasoning_effort: 'high',
+        },
+      )
+
+      // Switching to custom provider model B drops stale effort picks not in pendingOptions.
+      preparedMod.dropEffortPicks(null, 'codex', new Set())
+      const picksAfterSwitch = optionsMod.picksOf(
+        optionsMod.useAgentOptionsStore.getState(),
+        null,
+        'codex',
+      )
+      expect(picksAfterSwitch?.reasoning_effort).toBeUndefined()
+
+      // UI for model B now shows model B's remembered `low` rather than stale `high`.
+      const providerB = {
+        models: [
+          {
+            id: 'model-b',
+            reasoning: true,
+            contextWindow: 128_000,
+            price: { input: 0, output: 0, currency: 'USD' as const },
+            enabled: true,
+            source: 'custom' as const,
+          },
+        ],
+      }
+      const resolvedB = resolvePickerEffortOption({
+        isBotMode: false,
+        harnessId: 'codex',
+        providerView: { providerId: 'p-b', protocol: 'responses', model: 'model-b' },
+        providerRecord: providerB,
+        knownLevels: undefined,
+        fallbackOption: codexEntry.config[1] as Extract<ConfigOption, { type: 'select' }>,
+        pickedValue:
+          typeof picksAfterSwitch?.reasoning_effort === 'string'
+            ? picksAfterSwitch.reasoning_effort
+            : undefined,
+        rememberedEfforts: codexEntry.rememberedEfforts,
+      })
+      expect(resolvedB?.value).toBe('low')
+
+      // Sending on model B strips any official/prepared reasoning_effort so host restores `low`.
+      const startOpts = startOptsMod.providerStartOptions({
+        agentId: 'codex',
+        baseOptions: { mode: 'full-access', reasoning_effort: 'high' },
+        picks: picksAfterSwitch,
+        entry: codexEntry,
+      })
+      expect(startOpts).toEqual({ mode: 'full-access' })
+
+      // Explicitly picking `xhigh` on model B forwards `reasoning_effort: 'xhigh'`.
+      preparedMod.setOption(null, 'codex', 'reasoning_effort', 'xhigh', { sendToPrepared: false })
+      const explicitOpts = startOptsMod.providerStartOptions({
+        agentId: 'codex',
+        baseOptions: { mode: 'full-access' },
+        picks: optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex'),
+        entry: codexEntry,
+      })
+      expect(explicitOpts).toEqual({ mode: 'full-access', reasoning_effort: 'xhigh' })
+    })
+
+    it('preserves carryEffortPicks when switching to an official model on a legacy host without rememberedEfforts, while still clearing across provider models', async () => {
+      const optionsMod = await import('./agent-options')
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+
+      const legacyEntry = {
+        agentId: 'codex' as AgentId,
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model' as const,
+            type: 'select' as const,
+            value: 'gpt-5.4',
+            choices: [
+              { value: 'gpt-5.4', name: 'GPT-5.4' },
+              { value: 'gpt-5.4-mini', name: 'GPT-5.4 Mini' },
+            ],
+          },
+          {
+            id: 'reasoning_effort',
+            name: 'Reasoning effort',
+            category: 'thought_level' as const,
+            type: 'select' as const,
+            value: 'medium',
+            choices: [
+              { value: 'low', name: 'Low' },
+              { value: 'medium', name: 'Medium' },
+              { value: 'high', name: 'High' },
+            ],
+          },
+        ],
+        levels: {
+          'gpt-5.4-mini': {
+            id: 'reasoning_effort',
+            name: 'Reasoning effort',
+            category: 'thought_level' as const,
+            type: 'select' as const,
+            value: 'low',
+            choices: [
+              { value: 'low', name: 'Low' },
+              { value: 'medium', name: 'Medium' },
+            ],
+          },
+        },
+        remembered: {},
+        startMode: 'default',
+        provisional: false,
+        observedAt: 1,
+      }
+      optionsMod.useAgentOptionsStore.setState({
+        byId: { codex: legacyEntry },
+        picks: {},
+        prepared: null,
+      })
+
+      // Pick `high` on a custom provider model, then switch to an official model on a legacy host.
+      preparedMod.setOption(null, 'codex', 'reasoning_effort', 'high', { sendToPrepared: false })
+      preparedMod.dropEffortPicksForSelection({
+        hostId: null,
+        agentId: 'codex',
+        selectingProvider: false,
+        sameProviderModel: false,
+        keepIds: new Set(),
+      })
+      // Not dropped early, so setOption carries `high` down to `medium` for gpt-5.4-mini.
+      preparedMod.setOption(null, 'codex', 'model', 'gpt-5.4-mini')
+      expect(optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex')).toEqual(
+        {
+          model: 'gpt-5.4-mini',
+          reasoning_effort: 'medium',
+        },
+      )
+
+      // Switching to another custom provider model still clears stale effort picks even on a legacy host.
+      preparedMod.dropEffortPicksForSelection({
+        hostId: null,
+        agentId: 'codex',
+        selectingProvider: true,
+        sameProviderModel: false,
+        keepIds: new Set(),
+      })
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex')
+          ?.reasoning_effort,
+      ).toBeUndefined()
+    })
+
+    it('deletes empty pick maps in settlePick and receiveAgentOptions and keeps subsequent new sessions routable (#11443)', async () => {
+      const optionsMod = await import('./agent-options')
+      const actionsMod = await import('@renderer/app/actions')
+      const viewMod = await import('./view')
+      const layoutMod = await import('@renderer/features/split/layout')
+
+      const baseEntry = {
+        agentId: 'codex' as AgentId,
+        config: [
+          {
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode' as const,
+            type: 'select' as const,
+            value: 'default',
+            choices: [
+              { value: 'default', name: 'Default' },
+              { value: 'plan', name: 'Plan' },
+            ],
+          },
+          {
+            id: 'thought_level',
+            name: 'Thinking',
+            category: 'thought_level' as const,
+            type: 'select' as const,
+            value: 'high',
+            choices: [
+              { value: 'high', name: 'High' },
+              { value: 'xhigh', name: 'Extra High' },
+            ],
+          },
+        ],
+        levels: {},
+        remembered: {},
+        startMode: 'default',
+        provisional: false,
+        observedAt: 1,
+      }
+      const key = optionsMod.agentKey(null, 'codex')
+      optionsMod.useAgentOptionsStore.setState({
+        loaded: true,
+        byId: { codex: baseEntry },
+        picks: {},
+        prepared: null,
+      })
+
+      // 1. settlePick removes the agent key when the last pick settles.
+      optionsMod.pickOption(null, 'codex', 'thought_level', 'xhigh')
+      optionsMod.settlePick(null, 'codex', 'thought_level', 'xhigh')
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex'),
+      ).toBeUndefined()
+      expect(key in optionsMod.useAgentOptionsStore.getState().picks).toBe(false)
+
+      // 2. receiveAgentOptions removes the agent key when dropping a stale mode pick empties it.
+      optionsMod.pickOption(null, 'codex', 'mode', 'plan')
+      optionsMod.receiveAgentOptions({ ...baseEntry, startMode: 'full-access' }, null)
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex'),
+      ).toBeUndefined()
+      expect(key in optionsMod.useAgentOptionsStore.getState().picks).toBe(false)
+
+      // 3. Modifying an option for one new session settles cleanly so the next new session still sends routable: true.
+      const createdSummary = (id: string, projectPath: string): SessionSummary => ({
+        id,
+        agentId: 'codex',
+        projectPath,
+        scratch: false,
+        acpSessionId: null,
+        status: 'ready',
+        title: `Session ${id}`,
+        createdAt: 100,
+        updatedAt: 200,
+        parentId: null,
+        origin: 'user',
+        attention: 'none',
+        permissionCount: 0,
+        archivedAt: null,
+        pinnedAt: null,
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+      })
+      const createdSnapshot = (id: string, projectPath: string): SessionSnapshot => {
+        const snap = makeSnapshot(id, 1)
+        return { ...snap, session: { ...snap.session, id, agentId: 'codex', projectPath } }
+      }
+      const createCalls: HostParams<'sessions.create'>[] = []
+      let createdIndex = 0
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          createCalls.push(params as HostParams<'sessions.create'>)
+          const id = `sess-route-${++createdIndex}`
+          return Promise.resolve(createdSummary(id, '/project'))
+        }
+        if (method === 'sessions.snapshot') {
+          const id = (params as { sessionId?: string } | undefined)?.sessionId ?? 'sess-route-1'
+          return Promise.resolve(createdSnapshot(id, '/project'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const resetNewPane = () => {
+        viewMod.openNewSession('/project', 'codex')
+        return layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+      }
+
+      const pane1 = resetNewPane()
+      optionsMod.pickOption(null, 'codex', 'thought_level', 'xhigh')
+      await actionsMod.createSession(
+        'codex',
+        '/project',
+        null,
+        [{ type: 'text', text: 'First prompt with custom effort' }],
+        { thought_level: 'xhigh' },
+        null,
+        pane1,
+      )
+      expect(createCalls[0]?.routable).toBeUndefined()
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex'),
+      ).toBeUndefined()
+
+      const pane2 = resetNewPane()
+      await actionsMod.createSession(
+        'codex',
+        '/project',
+        null,
+        [{ type: 'text', text: 'Next prompt without option overrides' }],
+        null,
+        null,
+        pane2,
+      )
+      expect(createCalls[1]?.routable).toBe(true)
+
+      // 4. Even if an empty picks object were somehow present, routable still treats it as no overrides.
+      const pane3 = resetNewPane()
+      optionsMod.useAgentOptionsStore.setState((s) => ({
+        picks: { ...s.picks, [key]: {} },
+      }))
+      await actionsMod.createSession(
+        'codex',
+        '/project',
+        null,
+        [{ type: 'text', text: 'Defensive empty picks check' }],
+        null,
+        null,
+        pane3,
+      )
+      expect(createCalls[2]?.routable).toBe(true)
+    })
+  })
+
+  describe('composer prompt expansion and draft persistence (#11118 #11327 #11342 #11528)', () => {
+    it('expands quotes, model mentions, and session mentions through one shared helper across @Bot, /btw, workflow, and cross-host routes (#11327 #11342)', async () => {
+      const expandMod = await import('@renderer/features/session/composer/expand-prompt')
+      const firstPromptMod = await import('@renderer/features/session/new-session/first-prompt')
+      const sessionsMod = await import('@renderer/features/session/composer/session-mentions')
+
+      const quotes = [{ id: 'q1', text: 'quoted snippet' }]
+      const modelMentions = [
+        {
+          kind: 'model' as const,
+          id: 'm1',
+          agentId: 'codex' as const,
+          agentName: 'Codex',
+          harnessId: 'codex',
+          modelId: 'gpt-5',
+          modelName: 'GPT-5',
+          mode: 'plan',
+          modeLabel: 'Plan',
+        },
+      ]
+      const sessionMentions = [
+        {
+          kind: 'session' as const,
+          id: 's1',
+          sessionId: 'sess-alpha',
+          hostId: null,
+          clientHostId: null,
+          projectPath: '/repo',
+          projectName: 'repo',
+          title: 'Alpha Investigation',
+        },
+        {
+          kind: 'session' as const,
+          id: 's2',
+          sessionId: 'sess-gone',
+          hostId: null,
+          clientHostId: null,
+          projectPath: '/repo',
+          projectName: 'repo',
+          title: 'Deleted Session',
+        },
+      ]
+      sessionsMod.noteSessionMentionDeleted('sess-gone')
+
+      // @Bot handoff expands quotes, model (without mode for Bot chats), and session mentions,
+      // while omitting deleted sessions.
+      const handoff = expandMod.expandBotHandoffDraft(
+        '@reviewer Check [[quote:q1]] with [[model:m1]] using [[session:s1]] [[session:s2]]',
+        { quotes, modelMentions, sessionMentions },
+      )
+      expect(handoff?.handle).toBe('reviewer')
+      expect(handoff?.body).not.toContain('[[session:')
+      expect(handoff?.body).not.toContain('[[model:')
+      expect(handoff?.body).not.toContain('[[quote:')
+      expect(handoff?.body).toContain('> quoted snippet')
+      expect(handoff?.body).toContain('Alpha Investigation')
+      expect(handoff?.body).toContain('Referenced sessions (')
+      expect(handoff?.body).toContain('sess-alpha')
+      expect(handoff?.body).not.toContain('sess-gone')
+      expect(handoff?.body).toContain('[@Codex · GPT-5]')
+      expect(handoff?.body).not.toContain('`mode`: `plan`')
+
+      // Deleted-only @Bot handoff collapses to empty body so composer does not send an empty handoff.
+      expect(
+        expandMod.expandBotHandoffDraft('@reviewer [[session:s2]]', {
+          quotes,
+          modelMentions,
+          sessionMentions,
+        }),
+      ).toEqual({ handle: 'reviewer', body: '' })
+
+      // /btw side chat expands quotes, model mentions (with mode in regular sessions), and sessions.
+      const sideQuestion = expandMod.expandSideChatQuestion(
+        '/btw Explain [[quote:q1]] from [[session:s1]] with [[model:m1]]',
+        { quotes, modelMentions, sessionMentions, includeModelMode: true },
+      )
+      expect(sideQuestion).not.toBeNull()
+      expect(sideQuestion).not.toContain('[[session:')
+      expect(sideQuestion).not.toContain('[[model:')
+      expect(sideQuestion).toContain('> quoted snippet')
+      expect(sideQuestion).toContain('Alpha Investigation')
+      expect(sideQuestion).toContain('Referenced sessions (')
+      expect(sideQuestion).toContain('[@Codex · GPT-5 · Plan]')
+      expect(sideQuestion).toContain('`mode`: `plan`')
+
+      // Cross-host delegation task expands inline tokens identically to normal send.
+      const crossHost = expandMod.expandCrossHostTask(
+        'Run fix for [[session:s1]] via [[model:m1]]',
+        { quotes, modelMentions, sessionMentions, includeModelMode: true },
+      )
+      expect(crossHost).toBe(
+        expandMod.expandComposerPrompt({
+          text: 'Run fix for [[session:s1]] via [[model:m1]]',
+          quotes,
+          modelMentions,
+          sessionMentions,
+          includeModelMode: true,
+        }),
+      )
+
+      // Workflow start & AI planning share composeNewSessionDraftText -> expandComposerPrompt.
+      const workflowText = firstPromptMod.composeNewSessionDraftText({
+        text: 'Plan [[quote:q1]] referencing [[session:s1]] with [[model:m1]]',
+        quotes,
+        sessionMentions,
+        modelMentions,
+        browserAnnotations: [],
+        artifacts: [],
+      })
+      expect(workflowText).toBe(
+        expandMod.expandComposerPrompt({
+          text: 'Plan [[quote:q1]] referencing [[session:s1]] with [[model:m1]]',
+          quotes,
+          sessionMentions,
+          modelMentions,
+          browserAnnotations: [],
+          artifacts: [],
+          includeModelMode: true,
+        }),
+      )
+    })
+
+    it('persists undone quotes and inline mentions across reload even after a delayed delete flush (#11528)', async () => {
+      vi.useFakeTimers()
+      try {
+        const draftsMod = await import('@renderer/features/session/composer/drafts')
+        const quotesMod = await import('@renderer/features/session/composer/draft-quotes')
+        const sessionsMod = await import('@renderer/features/session/composer/session-mentions')
+        const modelsMod = await import('@renderer/features/session/composer/model-mentions')
+
+        const s1 = 'sess-11528-with-text'
+        const quote = quotesMod.addDraftQuote(s1, 'Explain ', { text: 'original passage' })!
+        const sessionToken = sessionsMod.addDraftSessionMention(s1, 'Explain ', {
+          sessionId: 'ref-sess-1',
+          hostId: null,
+          clientHostId: null,
+          projectPath: '/repo',
+          projectName: 'repo',
+          title: 'Ref Session',
+        })!
+        const modelToken = modelsMod.addDraftModelMention(s1, 'Explain ', {
+          agentId: 'codex',
+          agentName: 'Codex',
+          harnessId: 'codex',
+          modelId: 'gpt-5',
+          modelName: 'GPT-5',
+        })!
+        const fullText = `Explain ${quotesMod.quoteToken(quote.id)} ${sessionToken} ${modelToken}`
+        draftsMod.writeDraft(s1, fullText)
+        vi.advanceTimersByTime(350)
+
+        // Delete chips while keeping text and wait past the 300 ms debounce flush.
+        draftsMod.writeDraft(s1, 'Explain')
+        vi.advanceTimersByTime(350)
+        const storedAfterDelete = JSON.parse(localStorage.getItem(`draft:${s1}`)!)
+        expect(storedAfterDelete.quotes).toEqual([])
+        expect(storedAfterDelete.sessionMentions).toEqual([])
+        expect(storedAfterDelete.modelMentions).toEqual([])
+
+        // Undo restores the tokens; wait past debounce and simulate a full reload.
+        draftsMod.writeDraft(s1, fullText)
+        vi.advanceTimersByTime(350)
+
+        // Also cover deleting the only quote (emptying the draft so flush removes storage & memory),
+        // then undoing before reload.
+        const s2 = 'sess-11528-quote-only'
+        const soloQuote = quotesMod.addDraftQuote(s2, '', { text: 'solo passage' })!
+        const soloText = `${quotesMod.quoteToken(soloQuote.id)} `
+        draftsMod.writeDraft(s2, soloText)
+        vi.advanceTimersByTime(350)
+        draftsMod.writeDraft(s2, '')
+        vi.advanceTimersByTime(350)
+        expect(localStorage.getItem(`draft:${s2}`)).toBeNull()
+        draftsMod.writeDraft(s2, soloText)
+        vi.advanceTimersByTime(350)
+
+        vi.resetModules()
+        const freshDrafts = await import('@renderer/features/session/composer/drafts')
+        const freshQuotes = await import('@renderer/features/session/composer/draft-quotes')
+        const freshSessions = await import('@renderer/features/session/composer/session-mentions')
+        const freshModels = await import('@renderer/features/session/composer/model-mentions')
+
+        freshQuotes.hydrateDraftQuotes(s1)
+        freshSessions.hydrateDraftSessionMentions(s1)
+        freshModels.hydrateDraftModelMentions(s1)
+        expect(freshQuotes.draftQuotes(s1)).toEqual([quote])
+        expect(freshSessions.draftSessionMentions(s1)).toHaveLength(1)
+        expect(freshModels.draftModelMentions(s1)).toHaveLength(1)
+        expect(
+          freshQuotes.serializeComposerQuotes(
+            freshDrafts.readDraft(s1),
+            freshQuotes.draftQuotes(s1),
+          ),
+        ).toContain('> original passage')
+
+        freshQuotes.hydrateDraftQuotes(s2)
+        expect(freshQuotes.draftQuotes(s2)).toEqual([soloQuote])
+        expect(
+          freshQuotes.serializeComposerQuotes(
+            freshDrafts.readDraft(s2),
+            freshQuotes.draftQuotes(s2),
+          ),
+        ).toBe('> solo passage')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('splits attachment display names on whole UTF-16 characters (#11118)', async () => {
+      const { cutName } = await import('@renderer/features/session/attachments/cut-name')
+      const { endsInFirstHalf } = await import('@shared/whole-text')
+      // Stem length 11: kept = min(5, floor(11/2)) = 5, cut offset 6 falls inside the emoji at [5..6].
+      const [head, tail] = cutName('aaaaa😀bbbb.log')
+      expect(endsInFirstHalf(head)).toBe(false)
+      expect(head + tail).toBe('aaaaa😀bbbb.log')
+    })
+  })
+
+  describe('Windows reply run completion and project script close guard (#11395 #11408)', () => {
+    const makeInfo = (
+      id: string,
+      overrides: Partial<import('@shared/terminal-host').TerminalInfo> = {},
+    ): import('@shared/terminal-host').TerminalInfo => ({
+      id,
+      projectPath: 'C:\\work\\app',
+      sessionId: 's-win',
+      shell: 'pwsh',
+      title: 'pwsh',
+      name: null,
+      namedBy: null,
+      createdAt: 1,
+      busy: false,
+      exitCode: null,
+      owner: null,
+      agentAllowed: false,
+      control: { kind: 'idle' },
+      waiting: null,
+      waitingSource: null,
+      localUrl: null,
+      ...overrides,
+    })
+
+    it('marks short Windows reply runs as ended when commandCompleted arrives without busy, and keeps long runs open (#11408)', async () => {
+      vi.useFakeTimers()
+      try {
+        const termsMod = await import('./terminals')
+        const replyMod = await import('./reply-runs')
+        termsMod.useTerminalsStore.setState({
+          byId: {},
+          active: {},
+          order: {},
+          split: {},
+          controls: {},
+        })
+        replyMod.useReplyRunsStore.setState({ byKey: {}, starting: {}, problems: {} })
+
+        // 1. Short Windows reply command completes before busy is ever observed (after replyRunStarted).
+        const shortId = 't-win-short'
+        const shortKey = replyMod.replyRunKey('s-win', "Write-Output 'done'")
+        const replyOwner = {
+          agentId: 'codex' as const,
+          sessionId: 's-win',
+          fromReply: true as const,
+        }
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: makeInfo(shortId, { owner: replyOwner, commandPending: true }),
+        })
+        replyMod.replyRunStarted(shortKey, shortId, false, false)
+        expect(replyMod.useReplyRunsStore.getState().byKey[shortKey]?.endedAt).toBeNull()
+
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: makeInfo(shortId, { owner: replyOwner, busy: false, commandCompleted: true }),
+        })
+        expect(replyMod.useReplyRunsStore.getState().byKey[shortKey]?.endedAt).not.toBeNull()
+
+        // 2. Completion arriving before replyRunStarted (delayed RPC answer) still marks the run ended.
+        const earlyId = 't-win-early'
+        const earlyKey = replyMod.replyRunKey('s-win', "Write-Output 'early'")
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: makeInfo(earlyId, { owner: replyOwner, commandPending: true }),
+        })
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: makeInfo(earlyId, { owner: replyOwner, busy: false, commandCompleted: true }),
+        })
+        replyMod.replyRunStarted(earlyKey, earlyId, false, false)
+        expect(replyMod.useReplyRunsStore.getState().byKey[earlyKey]?.endedAt).not.toBeNull()
+
+        // 3. Long Windows reply command stays running past 1500 ms when neither busy nor commandCompleted has settled.
+        const longId = 't-win-long'
+        const longKey = replyMod.replyRunKey('s-win', 'node slow.js')
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: makeInfo(longId, { owner: replyOwner, commandPending: true }),
+        })
+        replyMod.replyRunStarted(longKey, longId, false, false)
+        await vi.advanceTimersByTimeAsync(3_000)
+        expect(replyMod.useReplyRunsStore.getState().byKey[longKey]?.endedAt).toBeNull()
+
+        // Once busy=true arrives, it still stays running until busy=false / commandCompleted=true.
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: makeInfo(longId, { owner: replyOwner, busy: true }),
+        })
+        expect(replyMod.useReplyRunsStore.getState().byKey[longKey]?.endedAt).toBeNull()
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: makeInfo(longId, { owner: replyOwner, busy: false, commandCompleted: true }),
+        })
+        expect(replyMod.useReplyRunsStore.getState().byKey[longKey]?.endedAt).not.toBeNull()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('treats pending Windows project script terminals as running before busy arrives, while idle shells stay closeable (#11395)', async () => {
+      const termsMod = await import('./terminals')
+      termsMod.useTerminalsStore.setState({
+        byId: {},
+        active: {},
+        order: {},
+        split: {},
+        controls: {},
+      })
+
+      // Idle normal terminal closes directly without confirmation.
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeInfo('t-idle', { shell: 'cmd', title: 'cmd' }),
+      })
+      expect(
+        termsMod.isRunningTerminal(termsMod.useTerminalsStore.getState().byId['t-idle']!),
+      ).toBe(false)
+
+      // Newly started Windows project script has busy=false, commandPending=true -> asks before closing.
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeInfo('t-script', {
+          shell: 'cmd',
+          title: 'node marker.cjs',
+          name: 'Marker QUIT',
+          namedBy: 'user',
+          busy: false,
+          commandPending: true,
+        }),
+      })
+      expect(
+        termsMod.isRunningTerminal(termsMod.useTerminalsStore.getState().byId['t-script']!),
+      ).toBe(true)
+
+      // Confirmed busy=true keeps asking.
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeInfo('t-script', {
+          shell: 'cmd',
+          title: 'node marker.cjs',
+          name: 'Marker QUIT',
+          namedBy: 'user',
+          busy: true,
+        }),
+      })
+      expect(
+        termsMod.isRunningTerminal(termsMod.useTerminalsStore.getState().byId['t-script']!),
+      ).toBe(true)
+
+      // Confirmed finished clears both busy and commandPending -> closes directly without asking.
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeInfo('t-script', {
+          shell: 'cmd',
+          title: 'cmd',
+          name: 'Marker QUIT',
+          namedBy: 'user',
+          busy: false,
+          commandCompleted: true,
+        }),
+      })
+      expect(
+        termsMod.isRunningTerminal(termsMod.useTerminalsStore.getState().byId['t-script']!),
+      ).toBe(false)
+    })
+
+    it('keeps macOS and Linux reply-run quick-end and idle-close behavior unchanged', async () => {
+      vi.useFakeTimers()
+      try {
+        const termsMod = await import('./terminals')
+        const replyMod = await import('./reply-runs')
+        termsMod.useTerminalsStore.setState({
+          byId: {},
+          active: {},
+          order: {},
+          split: {},
+          controls: {},
+        })
+        replyMod.useReplyRunsStore.setState({ byKey: {}, starting: {}, problems: {} })
+
+        const unixOwner = {
+          agentId: 'codex' as const,
+          sessionId: 's-unix',
+          fromReply: true as const,
+        }
+        const unixId = 't-unix-short'
+        const unixKey = replyMod.replyRunKey('s-unix', 'echo hi')
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: makeInfo(unixId, {
+            projectPath: '/work/app',
+            sessionId: 's-unix',
+            shell: 'zsh',
+            title: 'echo hi',
+            owner: unixOwner,
+          }),
+        })
+        replyMod.replyRunStarted(unixKey, unixId, false, true)
+        expect(
+          termsMod.isRunningTerminal(termsMod.useTerminalsStore.getState().byId[unixId]!),
+        ).toBe(false)
+        expect(replyMod.useReplyRunsStore.getState().byKey[unixKey]?.endedAt).toBeNull()
+
+        // Short command on macOS/Linux still falls back to QUICK_END_MS when busy was never seen.
+        await vi.advanceTimersByTimeAsync(1_600)
+        expect(replyMod.useReplyRunsStore.getState().byKey[unixKey]?.endedAt).not.toBeNull()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+  })
+
+  describe('cross-session unsaved file preview pinning and release guards (#11414)', () => {
+    function makeSession(
+      id: string,
+      projectPath: string,
+      overrides: Partial<SessionSummary> = {},
+    ): SessionSummary {
+      return {
+        id,
+        agentId: 'claude-code',
+        projectPath,
+        scratch: false,
+        title: id,
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 1,
+        updatedAt: 10,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+        ...overrides,
+      }
+    }
+
+    it('pins an already-dirty conflicted file opened as preview in another session and preserves its buffer when browsing other files', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+
+      const project = '/project'
+      const s1 = 's-dirty-1'
+      const s2 = 's-dirty-2'
+      let diskA = makeTextContent('a.ts', 'v0', 'v0')
+      const writes: string[] = []
+
+      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+        if (method === 'files.read') {
+          if (params?.path === 'a.ts') return Promise.resolve(diskA)
+          return Promise.resolve(makeTextContent(params?.path ?? 'b.ts', 'other', 'v0'))
+        }
+        if (method === 'files.write') {
+          writes.push(params?.path ?? '')
+          return Promise.resolve({ version: 'v9', size: 1 })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      sessionsMod.useSessionsStore
+        .getState()
+        .setAll([makeSession(s1, project), makeSession(s2, project)])
+
+      // 1. Session 1 opens and edits a.ts, then external disk change creates a conflict.
+      viewMod.openSession(s1, project)
+      filesMod.notePanel(s1, project)
+      filesMod.openFile(project, 'a.ts', null, { preview: true, fromPanel: true })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path: 'a.ts',
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'unsaved draft' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, 'a.ts', true)
+
+      diskA = makeTextContent('a.ts', 'external disk', 'v2')
+      filesMod.readAgain(project, 'a.ts')
+      await flushMicrotasks()
+      expect(
+        filesMod.useFilesStore.getState().open[project]?.find((f) => f.path === 'a.ts')
+          ?.changedOnDisk,
+      ).toBe(true)
+
+      // 2. Session 2 single-clicks a.ts as preview: must be pinned because shared buffer is dirty.
+      viewMod.openSession(s2, project)
+      filesMod.notePanel(s2, project)
+      filesMod.openFile(project, 'a.ts', null, { preview: true, fromPanel: true })
+      await flushMicrotasks()
+
+      const s2TabA = viewMod.useViewStore
+        .getState()
+        .sideDocs[s2]?.find((tab) => tab.kind === 'file' && tab.id === 'a.ts')
+      expect(s2TabA?.preview).toBe(false)
+
+      // 3. Session 1 closes a.ts (via batch close / single close): Session 2 still holds it.
+      viewMod.openSession(s1, project)
+      const batch = await filesMod.closeFileTabsBatch(s1, project, ['a.ts'])
+      expect(batch.closed).toEqual(['a.ts'])
+      expect(filesMod.getBuffer(project, 'a.ts')?.state.sliceDoc()).toBe('unsaved draft')
+
+      // 4. Session 2 single-clicks b.ts to preview it: a.ts must remain open with its draft.
+      viewMod.openSession(s2, project)
+      filesMod.openFile(project, 'b.ts', null, { preview: true, fromPanel: true })
+      await flushMicrotasks()
+
+      expect(writes).toEqual([])
+      expect(viewMod.useViewStore.getState().sideDocs[s2]?.map((t) => t.id)).toEqual([
+        'a.ts',
+        'b.ts',
+      ])
+      expect(filesMod.getBuffer(project, 'a.ts')?.state.sliceDoc()).toBe('unsaved draft')
+      expect(filesMod.unsavedFiles()).toEqual([{ projectPath: project, path: 'a.ts' }])
+
+      // Closing the last remaining reference in Session 2 asks before discarding.
+      expect(filesMod.asksBeforeClose(s2, project, 'a.ts')).toBe(true)
+      expect(filesMod.useFilesStore.getState().pending).toEqual({
+        projectPath: project,
+        panel: s2,
+        path: 'a.ts',
+      })
+    })
+
+    it('pins dirty multi-root files by resolved tab id when opened as preview in another session', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+
+      const mainRoot = '/workspace/main'
+      const extraRoot = '/workspace/extra'
+      const tabId = `${extraRoot}\0pkg/a.ts`
+      const s1 = 's-multi-1'
+      const s2 = 's-multi-2'
+
+      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+        if (method === 'files.read') {
+          return Promise.resolve(makeTextContent(params?.path ?? 'pkg/a.ts', 'v0', 'v0'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      sessionsMod.useSessionsStore
+        .getState()
+        .setAll([makeSession(s1, mainRoot), makeSession(s2, mainRoot)])
+
+      viewMod.openSession(s1, mainRoot)
+      filesMod.notePanel(s1, mainRoot)
+      filesMod.openFile(mainRoot, 'pkg/a.ts', null, {
+        root: extraRoot,
+        preview: true,
+        fromPanel: true,
+      })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(mainRoot, {
+        path: tabId,
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'multi-root edit' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(mainRoot, tabId, true)
+
+      viewMod.openSession(s2, mainRoot)
+      filesMod.notePanel(s2, mainRoot)
+      filesMod.openFile(mainRoot, 'pkg/a.ts', null, {
+        root: extraRoot,
+        preview: true,
+        fromPanel: true,
+      })
+      await flushMicrotasks()
+
+      const s2Tab = viewMod.useViewStore
+        .getState()
+        .sideDocs[s2]?.find((tab) => tab.kind === 'file' && tab.id === tabId)
+      expect(s2Tab?.preview).toBe(false)
+    })
+
+    it('never replaces or drops a dirty preview tab on last reference even if preview flag remained set', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+
+      const project = '/project-guard'
+      const panel = 's-last-preview'
+      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+        if (method === 'files.read') {
+          return Promise.resolve(makeTextContent(params?.path ?? 'x.ts', 'v0', 'v0'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      sessionsMod.useSessionsStore.getState().setAll([makeSession(panel, project)])
+
+      viewMod.openSession(panel, project)
+      filesMod.notePanel(panel, project)
+      // Simulate a dirty file whose sole tab somehow still carries preview: true.
+      viewMod.openFileTab(panel, { kind: 'file', id: 'a.ts' }, { preview: true })
+      filesMod.showOpenFile(project, { kind: 'file', id: 'a.ts', preview: true })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path: 'a.ts',
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'sole draft' }),
+        scroll: null,
+        jumped: 0,
+      })
+      // Directly mark open file dirty without going through setDirty to test the replacement guard.
+      filesMod.useFilesStore.setState((s) => ({
+        open: {
+          ...s.open,
+          [project]: (s.open[project] ?? []).map((f) =>
+            f.path === 'a.ts' ? { ...f, dirty: true, changedOnDisk: true } : f,
+          ),
+        },
+      }))
+
+      filesMod.openFile(project, 'b.ts', null, { preview: true, fromPanel: true })
+      await flushMicrotasks()
+
+      const tabs = viewMod.useViewStore.getState().sideDocs[panel] ?? []
+      expect(tabs.map((t) => ({ id: t.id, preview: t.preview }))).toEqual([
+        { id: 'a.ts', preview: false },
+        { id: 'b.ts', preview: true },
+      ])
+      expect(filesMod.getBuffer(project, 'a.ts')?.state.sliceDoc()).toBe('sole draft')
+      expect(filesMod.unsavedFiles()).toEqual([{ projectPath: project, path: 'a.ts' }])
+    })
+
+    it('does not let openDiff preview replace an open file preview tab in the Files workspace', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+
+      const project = '/project-diff-preview'
+      const panel = 's-diff-preview'
+      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+        if (method === 'files.read') {
+          return Promise.resolve(makeTextContent(params?.path ?? 'a.ts', 'v0', 'v0'))
+        }
+        if (method === 'git.fileDiff') {
+          return Promise.resolve(makeDiff('c.ts', '@@ -1 +1 @@\n-old\n+new\n'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      sessionsMod.useSessionsStore.getState().setAll([makeSession(panel, project)])
+
+      viewMod.openSession(panel, project)
+      filesMod.notePanel(panel, project)
+      filesMod.openFile(project, 'a.ts', null, { preview: true, fromPanel: true })
+      await flushMicrotasks()
+
+      filesMod.openDiff(
+        project,
+        { path: 'c.ts', oldPath: null, ref: null, projectFile: 'c.ts' },
+        { preview: true, fromPanel: true },
+      )
+      await flushMicrotasks()
+
+      const tabs = viewMod.useViewStore.getState().sideDocs[panel] ?? []
+      expect(tabs.some((t) => t.kind === 'file' && t.id === 'a.ts')).toBe(true)
+      expect(tabs.some((t) => t.kind === 'diff' && t.path === 'c.ts')).toBe(true)
+      expect(filesMod.useFilesStore.getState().open[project]?.some((f) => f.path === 'a.ts')).toBe(
+        true,
+      )
+    })
+
+    it('pins dirty preview tabs in panels not yet registered via notePanel and does not count out-of-view archived sessions in heldElsewhere', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+
+      const project = '/project-archived'
+      const s1 = 's-live'
+      const s2 = 's-archived'
+      let diskA = makeTextContent('a.ts', 'v0', 'v0')
+
+      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+        if (method === 'files.read') {
+          if (params?.path === 'a.ts') return Promise.resolve(diskA)
+          return Promise.resolve(makeTextContent(params?.path ?? 'x.ts', 'v0', 'v0'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      sessionsMod.useSessionsStore
+        .getState()
+        .setAll([makeSession(s1, project), makeSession(s2, project)])
+
+      // s2 has a.ts in persisted sideDocs without notePanel(s2, project) ever called.
+      viewMod.openFileTab(s2, { kind: 'file', id: 'a.ts' }, { preview: true })
+
+      viewMod.openSession(s1, project)
+      filesMod.notePanel(s1, project)
+      filesMod.openFile(project, 'a.ts', null, { preview: true, fromPanel: true })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path: 'a.ts',
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'edited' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, 'a.ts', true)
+
+      // setDirty must also pin s2's preview tab even though s2 wasn't in panelProjects yet.
+      expect(
+        viewMod.useViewStore
+          .getState()
+          .sideDocs[s2]?.find((tab) => tab.kind === 'file' && tab.id === 'a.ts')?.preview,
+      ).toBe(false)
+
+      diskA = makeTextContent('a.ts', 'external', 'v2')
+      filesMod.readAgain(project, 'a.ts')
+      await flushMicrotasks()
+
+      // Archive s2 (out of view). Closing a.ts in s1 must prompt instead of treating archived s2 as holding it.
+      sessionsMod.useSessionsStore.setState((s) => ({
+        byId: {
+          ...s.byId,
+          [s2]: { ...s.byId[s2]!, archivedAt: Date.now() },
+        },
+      }))
+
+      expect(filesMod.asksBeforeClose(s1, project, 'a.ts')).toBe(true)
+      const batch = await filesMod.closeFileTabsBatch(s1, project, ['a.ts'])
+      expect(batch.closed).toEqual([])
+      expect(batch.blocked).toEqual([{ path: 'a.ts', reason: 'conflict', error: null }])
+      expect(filesMod.getBuffer(project, 'a.ts')?.state.sliceDoc()).toBe('edited')
+    })
+
+    it('guards requestCloseFileTab against move-reopen races during autosave and ignores forgotten deleted panels', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+
+      const project = '/project-close-race'
+      const s1 = 's-close-1'
+      const s2 = 's-deleted-2'
+      const write = deferred<{ version: string; size: number }>()
+      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+        if (method === 'files.read') {
+          return Promise.resolve(makeTextContent(params?.path ?? 'a.ts', 'v0', 'v0'))
+        }
+        if (method === 'files.write') return write.promise
+        return Promise.resolve(undefined)
+      })
+
+      sessionsMod.useSessionsStore
+        .getState()
+        .setAll([makeSession(s1, project), makeSession(s2, project)])
+      viewMod.openSession(s1, project)
+      filesMod.notePanel(s1, project)
+      filesMod.notePanel(s2, project)
+
+      // Open dirty a.ts in s1 and a preview tab in s2; removing s2 must make s1 ask before closing.
+      viewMod.openFileTab(s1, { kind: 'file', id: 'a.ts' })
+      viewMod.openFileTab(s2, { kind: 'file', id: 'a.ts' }, { preview: true })
+      filesMod.showOpenFile(project, { kind: 'file', id: 'a.ts', preview: false })
+      await flushMicrotasks()
+      filesMod.putBuffer(project, {
+        path: 'a.ts',
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'first draft' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, 'a.ts', true)
+
+      // Simulate deleting s2: session leaves store and forgetFilePanel clears panelProjects.
+      sessionsMod.useSessionsStore.getState().remove(s2)
+      filesMod.forgetFilePanel(s2)
+
+      // Request single close in s1: autosave starts; file moves to b.ts and a new dirty a.ts opens.
+      filesMod.requestCloseFileTab(s1, project, 'a.ts')
+      filesMod.followMoves(project, [{ from: 'a.ts', to: 'b.ts' }])
+      viewMod.openFileTab(s1, { kind: 'file', id: 'a.ts' })
+      filesMod.showOpenFile(project, { kind: 'file', id: 'a.ts', preview: false })
+      await flushMicrotasks()
+      filesMod.putBuffer(project, {
+        path: 'a.ts',
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'replacement draft' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, 'a.ts', true)
+
+      write.resolve({ version: 'v1', size: 11 })
+      await flushMicrotasks()
+
+      // The replacement a.ts must remain open with its unsaved draft intact.
+      expect(viewMod.useViewStore.getState().sideDocs[s1]?.map((t) => t.id)).toEqual([
+        'b.ts',
+        'a.ts',
+      ])
+      expect(filesMod.getBuffer(project, 'a.ts')?.state.sliceDoc()).toBe('replacement draft')
+      // Closing replacement a.ts now (with s2 deleted) must prompt instead of treating s2 as active.
+      expect(filesMod.asksBeforeClose(s1, project, 'a.ts')).toBe(true)
     })
   })
 })

@@ -211,6 +211,24 @@
 .avs-pill__in > :is(.avs-pill__text, .ui-buttonc) {
   width: calc-size(max-content, round(up, size, 2px));
 }
+.avs-pill__in > :is(.ui-buttonc, .avs-card__close) {
+  height: var(--avs-ctl);
+}
+.avs-pill__in > .avs-pill__pri {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--control-on) 11%, transparent);
+  color: var(--control-on);
+  box-shadow: none;
+}
+.avs-pill__in > .avs-pill__pri:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--control-on) 17%, transparent);
+  color: var(--control-on);
+}
+.avs-pill__in > .ui-buttonc.ui-buttonc[aria-pressed='true'],
+.avs-pill__in > .ui-buttonc.ui-buttonc[aria-pressed='true']:hover:not(:disabled) {
+  background: var(--artifact-writing-tint);
+  color: var(--artifact-writing-ink);
+}
 /* What it gives up to fit, step by step (viewer-notice.tsx). */
 .avs-pill__in:not([data-level='0']) .avs-pill__rest:not([data-keep]),
 .avs-pill__in:is([data-level='0'], [data-level='1']) .avs-pill__short,
@@ -297,6 +315,13 @@
   height: 16px;
   margin: 0 3.5px;
   background: var(--line-strong);
+}
+.avs-dock__hint {
+  flex: none;
+  padding: 0 8px;
+  font-size: var(--text-small);
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 /* ---------- The cards ---------- */

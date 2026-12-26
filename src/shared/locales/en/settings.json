@@ -1,6 +1,7 @@
 {
   "numberField": {
     "typeRange": "Type {{min}}–{{max}}",
+    "outOfRange": "Enter {{range}}",
     "defaultBadge": "Default",
     "noLimit": "No limit",
     "openOptions": "Choose {{label}}"
@@ -378,6 +379,14 @@
       "description": "Show a reminder row in the tray above the composer when starting a message after the prompt cache has expired, with what sending it reads again. Turn off to hide it; the cache status in the footer stays visible.",
       "keywords": "prompt cache expired expiration reminder notice tray composer quiet mute"
     },
+    "replyCards": {
+      "name": "Cards in replies",
+      "description": "Agents draw charts, tables, checklists and choices as cards in their replies. Auto lets them judge when, On request waits until you ask for one, and Off keeps to text and shows earlier cards as tables.",
+      "keywords": "cards charts tables visual generative ui replies genui",
+      "auto": "Auto",
+      "ask": "On request",
+      "off": "Off"
+    },
     "autoSwitchAccountOnLimit": {
       "name": "Auto-switch to a same-model backup account on limit",
       "description": "Off by default. Before sending or when a plan limit is reached, automatically switches only to a ready account on the same harness with the same model ID if the current account is exhausted, disabled, or needs sign-in, and posts a notice in the thread.",
@@ -588,7 +597,8 @@
         "amber": "Amber",
         "rose": "Rose",
         "wheel": "Color picker",
-        "hex": "Hex color"
+        "hex": "Hex color",
+        "hexInvalid": "Enter a 3- or 6-digit hex color (e.g. #FA5615)."
       },
       "contrast": {
         "low": "Low contrast",
@@ -685,6 +695,11 @@
       "name": "Expand long code blocks by default",
       "description": "Show code blocks longer than 20 lines in full instead of collapsing them. Individual blocks can still be collapsed.",
       "keywords": "code block expand collapse fold unfold long lines show more"
+    },
+    "powerSaving": {
+      "name": "Power saving",
+      "description": "Stops every animation and draws replies in larger steps, so Kettu uses less of the processor and the graphics. For this computer only.",
+      "keywords": "power saving battery saver low power energy performance cpu gpu animation motion slow lag"
     },
     "reduceMotion": {
       "name": "Reduce motion",
@@ -1022,6 +1037,15 @@
       "sound": "Sound",
       "sameSound": "Same as a finished turn"
     },
+    "toastDuration": {
+      "name": "In-app notice duration",
+      "description": "How long in-window notices for finished turns and requests stay on screen while Kettu is in front. Action feedback toasts are unchanged.",
+      "keywords": "in-app notice toast duration timeout stay dismiss manual",
+      "6s": "6 seconds (default)",
+      "15s": "15 seconds",
+      "30s": "30 seconds",
+      "manual": "Until closed"
+    },
     "sound": {
       "name": "Play a sound",
       "description": "Configure subtle per-scenario sounds for approvals, finished turns, Bots, subtasks, and errors, with inline preview.",
@@ -1330,6 +1354,7 @@
       "url": "URL",
       "noProxyFor": "No proxy for",
       "invalid": "Enter a URL such as http://127.0.0.1:8899",
+      "pathQueryFragment": "Proxy URLs cannot include a path, query, or fragment. Use only scheme://host:port, such as http://127.0.0.1:8899.",
       "socksCredentials": "SOCKS proxies with a username or password are not supported by Electron. Use an HTTP/HTTPS proxy, Follow global / No proxy, or a local unauthenticated SOCKS bridge instead.",
       "draftNote": "Takes effect as soon as you enter a valid proxy URL; applies only to the built-in browser.",
       "customActiveNote": "Applies only to the built-in browser partition and takes effect immediately. Local dev servers and loopback addresses stay direct.",
@@ -1377,7 +1402,8 @@
       "permissions": "This computer",
       "permissions_web": "{{host}}",
       "permissionsRemote": "Host",
-      "allowedApps": "Always allowed"
+      "allowedApps": "Always allowed",
+      "blockedApps": "Blocked apps"
     },
     "state": {
       "on": "On",
@@ -1541,6 +1567,25 @@
       "description": "Apps you always allow from a session’s card show here.",
       "keywords": "always allowed apps computer use",
       "remove": "Remove"
+    },
+    "blockedApps": {
+      "none": "No blocked apps yet",
+      "description": "Desktop apps agents are never allowed to read or control.",
+      "pageDescription": "Desktop apps agents are never allowed to read or control. Checked after the built-in blocklist and before Always allowed.",
+      "emptyHint": "Choose an app or enter its identifier to keep agents from reading or controlling it.",
+      "keywords": "blocked apps deny blocklist disallow computer use",
+      "choose": "Choose app…",
+      "add": "Add",
+      "idLabel": "App identifier",
+      "nameLabel": "Display name",
+      "idPlaceholderMac": "Bundle ID (e.g. com.example.bank)",
+      "idPlaceholderWin": "Executable name (e.g. bank.exe)",
+      "idPlaceholderLinux": "Executable name (e.g. bank)",
+      "namePlaceholder": "Display name (optional)",
+      "alreadyBlocked": "This app is already in Blocked apps.",
+      "builtinNote": "Built-in blocked apps (password managers, terminals, system settings, browsers, and Kettu itself) are always blocked and cannot be removed. Blocking an app removes it from Always allowed and stops any active action on it immediately.",
+      "older": "Update Kettu on {{host}} to manage blocked apps.",
+      "olderGeneric": "Update Kettu on this host to manage blocked apps."
     }
   },
   "advanced": {
@@ -1560,6 +1605,7 @@
         "overriddenCustom": "The built-in browser currently uses its own custom proxy ({{url}}), so this toggle is overridden. Change it in <link>Browser proxy</link> below."
       },
       "invalid": "Enter a URL such as http://proxy.example.com:8080",
+      "pathQueryFragment": "Proxy URLs cannot include a path, query, or fragment. Use only scheme://host:port, such as http://proxy.example.com:8080.",
       "socksCredentials": "SOCKS proxies with a username or password are not supported by Electron and break account refresh and remote relay connections. Use Environment & system, an HTTP/HTTPS proxy, or a local unauthenticated SOCKS bridge instead.",
       "environmentNote": "Uses environment proxy variables first, falling back to the system proxy until a URL is in.",
       "browserFollowNote": "The built-in browser follows the system proxy by default. To set or disable a proxy just for the browser, use <link>Browser proxy</link> below.",
@@ -1642,6 +1688,12 @@
         "action": "Restart",
         "warning": "Any program on this computer (including agents in sessions) can control Kettu, answer permission requests for you, and access signed-in sites in the built-in browser."
       }
+    },
+    "restart": {
+      "name": "Restart Kettu",
+      "description": "Quit and start Kettu again. Your windows, sessions, drafts and data stay as they are.",
+      "keywords": "restart relaunch reboot kettu app desktop",
+      "button": "Restart Kettu"
     },
     "scratchRoot": {
       "name": "No-project session folder",
@@ -1876,6 +1928,7 @@
       "url": "URL",
       "noProxyFor": "No proxy for",
       "invalid": "Enter a URL such as http://proxy.example.com:8080",
+      "pathQueryFragment": "Proxy URLs cannot include a path, query, or fragment. Use only scheme://host:port, such as http://proxy.example.com:8080.",
       "socksCredentials": "SOCKS proxies with a username or password are not supported. Use an HTTP/HTTPS proxy, Follow global / No proxy, or a local unauthenticated SOCKS bridge instead.",
       "draftNote": "Enter a valid proxy URL to save. Takes effect on this agent’s next start.",
       "customActiveNote": "Applies only to this agent and takes effect on its next start. Localhost addresses stay direct.",
@@ -1914,8 +1967,12 @@
         "window": "The context size in tokens {{harness}} works within, compacting the conversation as it nears it. Auto lets {{harness}} decide. A project’s own settings win in that project, and a change applies from the next session.",
         "trigger": "How many tokens of a conversation {{harness}} lets build up before it compacts it. Auto lets {{harness}} decide. A project’s own settings win in that project, and a change applies from the next session.",
         "percent": "How full {{harness}} lets the context window get before it compacts the conversation. Auto lets {{harness}} decide. A project’s own settings win in that project, and a change applies from the next session.",
-        "reserve": "How many tokens of the context window {{harness}} keeps free; it compacts the conversation once less is left. Auto lets {{harness}} decide. A project’s own settings win in that project, and a change applies from the next session."
+        "reserve": "How many tokens of the context window {{harness}} keeps free; it compacts the conversation once less is left. Auto lets {{harness}} decide. A project’s own settings win in that project, and a change applies from the next session.",
+        "kettuIdle": "Context usage at which Kettu sends /compact while a session is idle (defaults to 85%). Turn off to stop Kettu from compacting on its own. This is separate from agy’s own compaction."
       },
+      "off": "Off",
+      "older": "{{host}} needs Kettu {{version}} or later to change this.",
+      "olderGeneric": "This computer needs Kettu {{version}} or later to change this.",
       "perModel": "Set one for all models, and a different one for a model if you like.",
       "range": "From {{min}} to {{max}}",
       "use": "Use {{value}}",
@@ -2503,6 +2560,13 @@
       "body": "It shares its sign-in with the Antigravity app and CLI; all three will be signed out.",
       "confirm": "Sign out"
     },
+    "gateway": {
+      "title": "Custom model gateway",
+      "unlisted": "The gateway has not listed its models yet, so the menu shows the ones {{agent}} brings.",
+      "fromFile": "The address and key come from {{file}}.",
+      "fromFileUntouched": "The address and key come from {{file}}, which Kettu leaves as it is.",
+      "fromEnvironment": "The address and key come from environment variables."
+    },
     "modelProviders": {
       "models_one": "{{count}} model",
       "models_other": "{{count}} models",
@@ -2762,7 +2826,8 @@
       "stopSkipping": "Stop skipping",
       "skippedNote": "Skipped · you’ll hear about the next version",
       "skippedVersion": "{{version}} is skipped",
-      "skippedInstalls": "Skipped, but already prepared: it installs when Kettu quits"
+      "skippedInstalls": "Skipped, but already prepared: it installs when Kettu quits",
+      "discardedInstalls": "{{version}} was already prepared by macOS and will install when Kettu quits"
     },
     "channel": {
       "name": "Update mode",
@@ -2840,6 +2905,7 @@
   "pages": {
     "general": "Interface language, how Kettu starts, and window behavior.",
     "conversation": "The composer, how messages show, session titles, the board and questions.",
+    "conversation_web": "The composer, how messages show, session titles, the board and questions. Titles, suggestions, reply cards, thinking translation, and archiving apply to {{host}}.",
     "appearance": "Theme, color mode, zoom and text size. Changes apply at once.",
     "shortcuts": "Customize keyboard shortcuts for frequent actions. Recording pauses global shortcuts, and terminal or form inputs are isolated automatically.",
     "notifications": "When to notify you, how to notify you, and in-session alert banners.",
@@ -3153,6 +3219,7 @@
       "openRemote": "Open Remote control"
     },
     "away": {
+      "connect": "Connect",
       "reconnect": "Reconnect",
       "switchAccount": "Switch account",
       "wakeWsl": "Wake & connect"
@@ -3298,6 +3365,9 @@
         "idle": "Ready to wake",
         "disconnected": "Disconnected",
         "stopped_externally": "Stopped externally"
+      },
+      "ssh": {
+        "idle": "Standby"
       }
     },
     "note": "To reach this computer from a phone or another computer, open <link>Remote control</link>. “Add computer…” is for pairing links and SSH.",
@@ -3477,19 +3547,20 @@
       "channelOwn": "Own relay · {{host}}",
       "channelOwnPinned": "Own relay · {{host}} (pinned)",
       "relayPreference": {
-        "name": "Relay preference",
-        "description": "This computer has both the Kettu relay and its own relay. Choose how to route connections.",
-        "auto": "Auto",
+        "name": "Connection route",
+        "description": "This computer has both the Kettu relay and a self-hosted relay enabled. Choose which route to use when connecting to it.",
+        "auto": "Pick the fastest",
         "official": "Kettu relay only",
-        "noteAuto": "Direct LAN is always tried first. Otherwise Kettu picks the fastest path between Kettu relay and own relays with automatic failover.",
-        "noteOwn": "Prefer {{name}}’s own relay; automatically falls back to the Kettu relay if unreachable (direct LAN always comes first).",
-        "noteOfficial": "Route through the Kettu relay instead of its own relay (follows your region preference under Remote control › Relay region for other computers).",
-        "descriptionMulti": "This computer advertises multiple relays. Choose whether to follow its host priority, pick the fastest path, or prefer a specific relay.",
-        "follow": "Follow host",
-        "prefer": "Prefer",
-        "preferList": "Preferred relay for this computer",
-        "noteFollow": "Follows {{name}}’s configured relay priority and failover order (Direct LAN always comes first).",
-        "notePrefer": "Prioritizes {{target}} when relaying to {{name}}, automatically failing over to other configured relays if unavailable (Direct LAN always comes first)."
+        "noteAuto": "Use this when you move between networks and want the lowest latency. If a relay can’t connect or slows down, Kettu switches to the fastest working relay and keeps retrying if none can connect (local direct connection always comes first).",
+        "noteOwn": "Prefer {{name}}’s self-hosted relay; automatically falls back to the Kettu relay if unreachable (local direct connection always comes first).",
+        "noteOfficial": "Route through the Kettu relay instead of its self-hosted relay (follows your region preference under Remote control › Relay region for other computers).",
+        "descriptionMulti": "This computer enables multiple relays. Follow its setting, pick the fastest route automatically, or prefer a specific relay.",
+        "follow": "Follow that computer’s setting",
+        "prefer": "Prefer a specific relay",
+        "preferList": "Choose a preferred relay",
+        "noteFollow": "Use this to keep the relay order set on {{name}}. If the first relay can’t connect, Kettu switches to {{name}}’s other relays and keeps retrying if none can connect (local direct connection always comes first).",
+        "notePrefer": "Use this to stick to {{target}} for {{name}}. If it can’t connect, Kettu switches to {{name}}’s other relays, switches back when it recovers, and keeps retrying if none can connect (local direct connection always comes first).",
+        "notePreferGeneric": "Use this to stick to one relay for {{name}}. If that relay can’t connect, Kettu switches to {{name}}’s other relays, switches back when it recovers, and keeps retrying if none can connect (local direct connection always comes first)."
       },
       "dualRelayNote": "Even if the Kettu relay is turned off globally, this computer’s own relay stays connected independently.",
       "addresses": "LAN direct address",
@@ -3598,7 +3669,26 @@
         "confirmTerminate": "Update"
       },
       "ssh": {
+        "connect": "Connect",
+        "disconnect": "Disconnect",
         "reconnect": "Reconnect now",
+        "startup": {
+          "name": "Connection mode",
+          "on_launch": "On launch",
+          "on_demand": "On demand",
+          "manual": "Manual",
+          "hint": {
+            "on_launch": "Automatically connects over SSH when Kettu starts and retries if the connection drops.",
+            "on_demand": "Stays in standby at launch without waking the remote host; connects automatically when you interact with it or dispatch work, and returns to standby when idle.",
+            "manual": "Never connects automatically; stays in standby until you explicitly click Connect, and only reconnects mid-task if a turn is running."
+          }
+        },
+        "idleTimeout": {
+          "name": "Idle auto-disconnect",
+          "description": "Closes the SSH tunnel and returns to standby after this long with no active agent turns, running terminal commands, or port forwards.",
+          "off": "Off",
+          "minutes": "{{count}} min"
+        },
         "change": "Change…",
         "targetPort": "{{target}} · port {{port}}",
         "changeTitle": "SSH address of {{name}}",
@@ -3622,6 +3712,9 @@
           "update": "Could not update Kettu on {{name}}.",
           "address": "Could not log in at {{target}}. The address stays as it was.",
           "reconnect": "Could not reach {{name}}.",
+          "disconnect": "Could not disconnect {{name}}.",
+          "startup": "Could not save connection mode for {{name}}.",
+          "idleTimeout": "Could not save idle auto-disconnect for {{name}}.",
           "uninstall": "Could not uninstall Kettu from {{name}}."
         }
       },
@@ -4584,15 +4677,20 @@
         "headingWeb": "When this browser connects"
       },
       "overrides": {
-        "name": "Per-computer overrides",
-        "none": "Available when a paired computer enables multiple relays.",
-        "allFollow_one": "1 computer follows its own relay order.",
-        "allFollow_other": "All {{count}} computers follow their own relay order.",
-        "customized": "{{count}} of {{total}} computers use custom routing.",
+        "name": "Set connection route per computer",
+        "none": "No paired computer has multiple relays enabled yet. Once a paired computer enables two or more relays, you can choose its route here.",
+        "singleRoute": "Each paired computer currently has only one connection route, so there are no other relays to choose from. Enable two or more relays on a paired computer to configure it here.",
+        "hostSingleRoute": "{{name}} currently has only one connection route, so there are no other relays to choose from.",
+        "allFollowSingle": "1 computer uses its own relay setting.",
+        "allFollow_one": "1 computer uses its own relay setting.",
+        "allFollow_other": "All {{count}} computers use their own relay settings.",
+        "customizedSingle": "1 computer uses a custom connection route.",
+        "customized": "{{count}} of {{total}} computers use a custom connection route.",
         "manage_one": "1 computer",
         "manage_other": "{{count}} computers",
-        "dialogTitle": "Per-computer relay overrides",
-        "dialogDescription": "Override how this computer picks a relay when reaching paired computers that have multiple relays enabled."
+        "dialogTitle": "Set connection route per computer",
+        "dialogDescription": "When a paired computer enables multiple relays, choose which route this computer uses to reach it. This only applies on this computer and does not change that computer’s own settings.",
+        "keywords": "per-computer overrides override relay route connection follow host auto prefer fastest"
       }
     },
     "discoverable": {
@@ -5544,6 +5642,7 @@
       "addressPlaceholder": "IP or domain",
       "addressHint": "You can also paste root@1.2.3.4:2222 and it is split for you.",
       "split": "Took the user and port from {{source}}.",
+      "schemeAddress": "Leave out the scheme (such as ssh://). Enter an IP, domain, or user@host:port.",
       "invalidAddress": "That isn't an IP address or a domain.",
       "port": "Port",
       "portError": "The port is between 1 and 65535.",
@@ -6679,7 +6778,7 @@
       },
       "sideChat": {
         "name": "Toggle side chat",
-        "description": "Open, focus or collapse the side chat rail."
+        "description": "Open the side chat window, or hide it."
       },
       "toggleTerminal": {
         "name": "Show or hide terminal",
@@ -6841,10 +6940,10 @@
     },
     "cache": {
       "catalogName": "On-demand migrator cache",
-      "sha256Verified": "SHA-256 verified",
+      "sha256Verified": "Signature verified",
       "cachedDescription": "Downloaded on demand and verified before execution. Automatically cleared after migration finishes.",
       "emptyTitle": "No cached migrator",
-      "emptyDescription": "Downloaded on demand (~30 KB) when you start a migration and cleared automatically when finished.",
+      "emptyDescription": "Downloaded on demand (~50 KB) when you start a migration and cleared automatically when finished.",
       "unavailableDescription": "Nothing is downloaded while migration is not available.",
       "clearButton": "Clear cache",
       "clearedToast": "Migrator cache cleared"
@@ -6856,8 +6955,8 @@
       "preparingSubtitle": "Fetching lightweight read-only script on demand. Kettu bundles zero third-party parsers.",
       "stepDownload": "Downloading kettu-migrate.mjs…",
       "stepDownloadDone": "Downloaded kettu-migrate.mjs v{{version}} ({{size}})",
-      "stepVerify": "Verifying SHA-256 checksum…",
-      "stepVerifyDone": "SHA-256 verified ({{hash}}…)",
+      "stepVerify": "Verifying the signature…",
+      "stepVerifyDone": "Signature verified ({{hash}}…)",
       "stepScan": "Running read-only scan of {{tool}} data in an isolated Node child process…",
       "scanFailedTitle": "Migration scan failed",
       "readOnlyFooterNote": "Read-only mode · source folders untouched",
@@ -6865,6 +6964,8 @@
       "reviewSubtitle": "Read-only scan complete. Source folders, databases, and existing accounts remain untouched.",
       "emptyTitle": "Nothing to migrate from {{tool}}",
       "emptyDescription": "No projects, sessions, Bots, or init scripts were found in the selected directory.",
+      "unreadableTitle": "Could not read the data of {{tool}}",
+      "unreadableDescription": "This version of {{tool}} may store it in a new way. Kettu gets support for that without an update of its own, so try again in a few days. Details: {{reason}}",
       "willMigrateHeading": "Will migrate (switches choose what to bring)",
       "autoDeduplicated": "Auto-deduplicated",
       "projectsCount_one": "{{count}} project",
@@ -6889,7 +6990,7 @@
       "offByDefaultPill": "Off by default",
       "initScriptsDesc": "{{preview}} · Enabling only saves config; never runs commands during migration",
       "initScriptsToggleLabel": "Save repo init scripts",
-      "skippedSensitiveSummary": "Automatically skipped {{count}} sensitive items: {{items}}.",
+      "skippedSensitiveSummary": "Not brought along ({{count}}): {{items}}.",
       "autoClearFooter": "Migrator cache is cleared automatically when finished",
       "autoClearFooterWithSize": "Migrator cache is cleared automatically when finished ({{size}})",
       "confirmMigration": "Confirm migration",
@@ -6904,8 +7005,8 @@
       "receiptBotsPaused": "{{count}} (routines paused)",
       "receiptInitScripts": "Repo init scripts saved",
       "receiptInitScriptsValue": "{{count}} (saved only, not executed)",
-      "receiptSkipped": "Sensitive items skipped",
-      "receiptSkippedValue": "{{count}} (credentials & secret-flagged memories)",
+      "receiptSkipped": "Not brought along",
+      "receiptSkippedValue": "{{count}}",
       "receiptCount": "{{count}}",
       "receiptNotImported": "{{count}} not imported",
       "receiptExisting": "{{count}} already in Kettu",
@@ -6971,8 +7072,9 @@
       "titleTooLong": "Role name must be at most {{max}} characters.",
       "slugLabel": "Slug",
       "slugPlaceholder": "e.g. code-reviewer",
-      "slugHint": "File: marketplace/roles/{{file}}",
+      "slugHint": "File: {{path}}",
       "slugRequired": "Enter a role slug.",
+      "slugInvalidStart": "Slug must start with a letter or digit.",
       "slugInvalid": "Use 1–64 lowercase letters, digits, dots, underscores, or hyphens (no “..”).",
       "slugExists": "A custom role with this slug already exists.",
       "descriptionLabel": "Short description",

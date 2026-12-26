@@ -3,6 +3,7 @@
 // review gates, remote host changes, and which local user step pins survive the upgrade.
 
 import {
+  MAX_TASK_STEPS,
   isLocalHostAlias,
   stepModeOf,
   stepOutputOf,
@@ -20,6 +21,7 @@ export type WorkflowMetaField =
   | 'description'
   | 'when'
   | 'send_back_limit'
+  | 'parallel'
   | 'max_rounds'
   | 'max_duration_minutes'
 
@@ -222,6 +224,9 @@ export function diffWorkflows(
   if (prev.description.trim() !== next.description.trim()) metaChanged.push('description')
   if ((prev.when ?? '').trim() !== (next.when ?? '').trim()) metaChanged.push('when')
   if (prev.sendBackLimit !== next.sendBackLimit) metaChanged.push('send_back_limit')
+  if ((prev.parallel ?? MAX_TASK_STEPS) !== (next.parallel ?? MAX_TASK_STEPS)) {
+    metaChanged.push('parallel')
+  }
   if ((prev.maxRounds ?? null) !== (next.maxRounds ?? null)) metaChanged.push('max_rounds')
   if ((prev.maxDurationMinutes ?? null) !== (next.maxDurationMinutes ?? null)) {
     metaChanged.push('max_duration_minutes')

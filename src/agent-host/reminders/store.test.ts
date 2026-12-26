@@ -243,3 +243,66 @@ it('refuses a new reminder where another was set meanwhile, and not where one ca
   const moved = { sessionId: 's2', at: now + HOUR, expected: { at: now + 2 * HOUR, wall } }
   expect(store.set(moved)).toMatchObject({ at: now + HOUR })
 })
+
+it('reports whether a session has an open (pending or due) reminder', async () => {
+  const { store } = await run()
+  store.start()
+  expect(store.hasOpenFor('s1')).toBe(false)
+
+  const { id } = store.set({ sessionId: 's1', at: START + HOUR })
+  expect(store.hasOpenFor('s1')).toBe(true)
+
+  await later(store, HOUR)
+  expect(store.hasOpenFor('s1')).toBe(true)
+
+  store.complete('s1', id, 'done')
+  expect(store.hasOpenFor('s1')).toBe(false)
+
+  store.set({ sessionId: 's2', at: now + HOUR })
+  expect(store.hasOpenFor('s2')).toBe(true)
+  store.cancel('s2')
+  expect(store.hasOpenFor('s2')).toBe(false)
+})
+
+it('refuses a non-null expected edit after the open reminder was cancelled or completed', async () => {
+  const { store } = await run()
+  store.start()
+
+  // Cancelled elsewhere while another client was editing the pending reminder.
+  const first = store.set({ sessionId: 's1', at: START + HOUR, note: 'Follow up' })
+  store.cancel('s1')
+  expect(
+    refusal(() =>
+      store.set({
+        sessionId: 's1',
+        at: START + 2 * HOUR,
+        note: 'Edited',
+        expected: { at: first.at, note: first.note },
+      }),
+    ),
+  ).toBe(REMINDER_HANDLED)
+  expect(store.list()).toEqual([])
+
+  // Came due and completed elsewhere while another client still held its pending expected snapshot.
+  const second = store.set({ sessionId: 's1', at: START + HOUR, note: 'Check build' })
+  await later(store, HOUR)
+  store.complete('s1', second.id, 'done')
+  expect(
+    refusal(() =>
+      store.set({
+        sessionId: 's1',
+        at: now + 2 * HOUR,
+        note: 'Snoozed',
+        expected: { at: second.at, note: second.note },
+      }),
+    ),
+  ).toBe(REMINDER_HANDLED)
+  expect(store.hasOpenFor('s1')).toBe(false)
+
+  // Null or omitted expected still creates a new reminder when none is open.
+  const createdWithNull = store.set({ sessionId: 's1', at: now + HOUR, expected: null })
+  expect(createdWithNull.status).toBe('pending')
+  store.cancel('s1')
+  const createdUnconditional = store.set({ sessionId: 's1', at: now + HOUR })
+  expect(createdUnconditional.status).toBe('pending')
+})

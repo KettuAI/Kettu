@@ -4,28 +4,39 @@
 import { useCallback, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { BundlePlan } from '@shared/market-community'
-import type { MarketInspectItem } from '@shared/market-inspect'
+import { combineMcpConfigTexts, type MarketInspectItem } from '@shared/market-inspect'
+import {
+  defaultSmartAddTab,
+  type SmartAddKind,
+  type SmartAddTab,
+} from '@shared/marketplace-discover'
 import type { ThemeInstallResult } from '@shared/themes'
 import { toast } from '@renderer/components/ui/toast'
 import type { Conflict } from '@renderer/features/settings/theme-replace-dialog'
 import { useReason } from '@renderer/features/settings/theme-reason'
 import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
 import { useAvatarPacksStore } from '@renderer/stores/avatar-packs'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadLocalThemes } from '@renderer/stores/themes'
 import { openMarketplace, setMarketplaceTab } from '@renderer/stores/view'
 import { installSkill, releaseLocalItems } from './actions'
-import type { SmartAddTab } from './add-dialogs'
 import { MarketAddDialogs } from './market-add-dialogs'
 import { itemKey } from './model'
 import { usePluginInstall } from './plugin-hooks'
-import { avatarPackReady } from './ready'
+import { installCardFolder } from '@renderer/stores/market-cards'
+import { avatarPackReady, readyToast } from './ready'
 import { retryWorkflows } from './workflow-actions'
 
+export interface OpenAddOptions {
+  kind?: SmartAddKind
+  tab?: SmartAddTab
+}
+
 export interface MarketAddController {
-  /** Opens the Add dialog: GitHub, a folder or file, or an MCP server. */
-  openAdd: () => void
+  /** Opens the Add dialog: GitHub, a folder or file, or an MCP server, optionally pre-selecting a category. */
+  openAdd: (options?: OpenAddOptions) => void
   /** Opens the Add dialog on its GitHub tab, as search with no results does. */
   openAddGithub: () => void
   /** Imports what the agents already have, from Installed › Skills › Found elsewhere. */
@@ -39,7 +50,7 @@ export function useMarketAddController(): MarketAddController {
   const themeReason = useReason()
   const pluginInstall = usePluginInstall()
 
-  const [smartAddTab, setSmartAddTab] = useState<SmartAddTab | null>(null)
+  const [smartAdd, setSmartAdd] = useState<{ tab: SmartAddTab; kind: SmartAddKind } | null>(null)
   const [mcpDialog, setMcpDialog] = useState<{ open: boolean; initialText: string }>({
     open: false,
     initialText: '',
@@ -79,6 +90,7 @@ export function useMarketAddController(): MarketAddController {
     (items: MarketInspectItem[], canonicalUrl: string) => {
       void (async () => {
         const single = items.length === 1
+        const mcpConfigs: string[] = []
         for (const item of items) {
           const url = item.githubUrl ?? canonicalUrl
           if (item.kind === 'agent-plugin') {
@@ -124,8 +136,22 @@ export function useMarketAddController(): MarketAddController {
               )
             }
           } else if (item.kind === 'mcp-server') {
-            setMcpDialog({ open: true, initialText: url })
+            if (item.mcpConfigText) {
+              mcpConfigs.push(item.mcpConfigText)
+            } else {
+              toast(
+                t('toast.installFailed', {
+                  name: item.name,
+                  error: item.problem || t('mcp.badInput'),
+                }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
           }
+        }
+        if (mcpConfigs.length > 0) {
+          setMcpDialog({ open: true, initialText: combineMcpConfigTexts(mcpConfigs) })
         }
       })()
     },
@@ -137,6 +163,7 @@ export function useMarketAddController(): MarketAddController {
       void (async () => {
         const single = items.length === 1
         const skills = items.filter((item) => item.kind === 'skill' && item.localPath)
+        const mcpConfigs: string[] = []
         for (const item of items) {
           const target = item.localPath
           if (!target || item.kind === 'skill') continue
@@ -165,14 +192,16 @@ export function useMarketAddController(): MarketAddController {
             }
           } else if (item.kind === 'workflow' && item.workflowText) {
             try {
+              const prepared = prepareWorkflowForHostSave(item.workflowText, scope.hostId)
               const entry = await scope.request('workflows.add', {
                 kind: 'file',
                 name: basename(target) || `${item.slug ?? 'workflow'}.yaml`,
-                text: item.workflowText,
+                text: prepared.text,
               })
               await retryWorkflows(scope)
               toast(t('redesign.smartAdd.workflowAdded', { name: item.name }), undefined, {
                 tone: 'success',
+                ...(prepared.notice ? { description: prepared.notice } : {}),
               })
               if (single) {
                 openMarketplace({
@@ -195,8 +224,8 @@ export function useMarketAddController(): MarketAddController {
                   tone: 'warning',
                 })
               } else {
-                avatarPackReady(scope, res.pack.name)
-                if (single) setMarketplaceTab('installed', 'avatars')
+                avatarPackReady(res.pack.name)
+                if (single) setMarketplaceTab('installed', 'themes')
               }
             } catch (error) {
               toast(
@@ -205,10 +234,17 @@ export function useMarketAddController(): MarketAddController {
                 { tone: 'warning' },
               )
             }
-          } else if (item.kind === 'mcp-server' && target.toLowerCase().endsWith('.mcpb')) {
+          } else if (item.kind === 'card') {
             try {
-              const staged = await scope.request('market.bundlePrepareLocal', { path: target })
-              setLocalBundlePlan(staged)
+              const added = await installCardFolder(scope.hostId, target)
+              if (!added.ok) {
+                toast(added.problems[0]?.message ?? t('cards.failed'), undefined, {
+                  tone: 'warning',
+                })
+              } else {
+                readyToast(t('get.ready.installed', { name: item.name }), t('cards.where'))
+                if (single) setMarketplaceTab('installed', 'cards')
+              }
             } catch (error) {
               toast(
                 t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
@@ -216,7 +252,34 @@ export function useMarketAddController(): MarketAddController {
                 { tone: 'warning' },
               )
             }
+          } else if (item.kind === 'mcp-server') {
+            if (target.toLowerCase().endsWith('.mcpb')) {
+              try {
+                const staged = await scope.request('market.bundlePrepareLocal', { path: target })
+                setLocalBundlePlan(staged)
+              } catch (error) {
+                toast(
+                  t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                  undefined,
+                  { tone: 'warning' },
+                )
+              }
+            } else if (item.mcpConfigText) {
+              mcpConfigs.push(item.mcpConfigText)
+            } else {
+              toast(
+                t('toast.installFailed', {
+                  name: item.name,
+                  error: item.problem || t('mcp.badInput'),
+                }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
           }
+        }
+        if (mcpConfigs.length > 0) {
+          setMcpDialog({ open: true, initialText: combineMcpConfigTexts(mcpConfigs) })
         }
         if (skills.length > 0) setLocalSkills(skills)
       })()
@@ -229,7 +292,12 @@ export function useMarketAddController(): MarketAddController {
     setLocalSkills([])
   }, [localSkills, scope])
 
-  const openAddGithub = useCallback(() => setSmartAddTab('github'), [])
+  const openAdd = useCallback((options?: OpenAddOptions) => {
+    const kind: SmartAddKind = options?.kind ?? 'auto'
+    const tab: SmartAddTab = options?.tab ?? defaultSmartAddTab(kind)
+    setSmartAdd({ tab, kind })
+  }, [])
+  const openAddGithub = useCallback(() => setSmartAdd({ tab: 'github', kind: 'auto' }), [])
   const openImportAgents = useCallback(
     (targetHostId?: string | null) =>
       setImportHostId(targetHostId !== undefined ? targetHostId : scope.hostId),
@@ -238,8 +306,8 @@ export function useMarketAddController(): MarketAddController {
 
   const dialogs = (
     <MarketAddDialogs
-      smartAddTab={smartAddTab}
-      onSmartAddTabChange={setSmartAddTab}
+      smartAdd={smartAdd}
+      onSmartAddChange={setSmartAdd}
       importHostId={importHostId}
       onImportHostIdChange={setImportHostId}
       mcpDialog={mcpDialog}
@@ -258,7 +326,7 @@ export function useMarketAddController(): MarketAddController {
   )
 
   return {
-    openAdd: openAddGithub,
+    openAdd,
     openAddGithub,
     openImportAgents,
     dialogs,

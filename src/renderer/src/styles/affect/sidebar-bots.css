@@ -31,7 +31,7 @@
     pointer-events: auto;
   }
 }
-.kettu-bots-head[data-folded] > .kettu-host-label.kettu-side-label {
+.kettu-bots-head:is([data-folded], :has(> .kettu-bot-fold)) > .kettu-host-label.kettu-side-label {
   flex: 0 1 auto;
   width: auto;
   min-width: 0;
@@ -183,6 +183,34 @@
 }
 .kettu-bot-rows {
   gap: calc(2px * var(--spacing-scale));
+}
+.kettu-bot-hidden-paused {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  height: calc(26px * var(--ui-scale));
+  margin-top: calc(2px * var(--spacing-scale));
+  padding: 0 8px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  font-size: var(--text-caption);
+  color: var(--faint);
+  text-align: left;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-bot-hidden-paused:hover,
+.kettu-bot-hidden-paused:focus-visible {
+  background: var(--hover);
+  color: var(--ink);
+}
+.kettu-bot-hidden-paused[data-holds-current] {
+  background: color-mix(in srgb, var(--select) 55%, transparent);
+  color: var(--ink);
+}
+.ui-as-app[data-collapsed] .kettu-bot-hidden-paused {
+  display: none;
 }
 .kettu-bot-card-wrap {
   display: flex;

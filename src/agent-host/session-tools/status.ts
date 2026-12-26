@@ -105,15 +105,53 @@ export function canStop(
  */
 export type BotReach = 'own' | 'user' | 'none'
 
+/**
+ * Whether `target` is a workflow step session belonging to a task initiated by `botId`.
+ * Local step sessions must carry `origin: 'task'`; remote step sessions are verified against the
+ * coordinator's `workflowStepInitiator(sessionId, hostId)` index.
+ */
+export function isBotOwnedWorkflowStep(
+  target: Pick<ToolSession, 'id' | 'origin' | 'botId'>,
+  botId: string,
+  remoteHostId: string | null,
+  initiatorSessionId: string | null | undefined,
+  lookupBotId: (sessionId: string) => string | null,
+  lookupSession?: (
+    sessionId: string,
+  ) => Pick<ToolSession, 'botId' | 'startedBy' | 'parentId'> | null,
+): boolean {
+  if (target.botId) return false
+  if (remoteHostId === null && target.origin !== 'task') return false
+  if (!initiatorSessionId) return false
+  const direct = lookupBotId(initiatorSessionId)
+  if (direct !== null) return direct === botId
+  if (!lookupSession) return false
+  const seen = new Set<string>()
+  const queue: (string | null | undefined)[] = [initiatorSessionId]
+  while (queue.length > 0) {
+    const id = queue.shift()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const owner = lookupBotId(id)
+    if (owner !== null) return owner === botId
+    const ancestor = lookupSession(id)
+    if (!ancestor) continue
+    if (ancestor.botId) return ancestor.botId === botId
+    queue.push(ancestor.startedBy, ancestor.parentId)
+  }
+  return false
+}
+
 export function botReach(
   target: Pick<ToolSession, 'id' | 'origin' | 'archived' | 'botId' | 'scratch'> &
     Partial<Pick<ToolSession, 'startedBy' | 'parentId'>>,
   botId: string,
   lookup?: (sessionId: string) => Pick<ToolSession, 'botId' | 'startedBy' | 'parentId'> | null,
-  options?: { allowArchivedUser?: boolean },
+  options?: { allowArchivedUser?: boolean; isOwnWorkflowStep?: boolean },
 ): BotReach {
   if (target.botId === botId) return 'own'
   if (target.botId) return 'none'
+  if (options?.isOwnWorkflowStep === true) return 'own'
   // A sub-session one of the Bot's sessions started is the Bot's too.
   if (lookup) {
     const seen = new Set<string>([target.id])

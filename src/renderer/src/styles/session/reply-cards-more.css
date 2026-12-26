@@ -1,0 +1,823 @@
+/* More cards of a reply that show something, and how a card comes in; the frame and the shared parts
+   are in reply-cards.css. */
+/* Side by side. */
+.rc-compare {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(calc(88 * var(--rc-px)), 0.62fr) repeat(
+      var(--rc-options),
+      minmax(0, 1fr)
+    );
+  margin-block: calc(-4 * var(--rc-px)) calc(-8 * var(--rc-px));
+}
+.rc-compare > [role='row'] {
+  display: contents;
+}
+.rc-compare > [role='row'] > span {
+  position: relative;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: calc(40 * var(--rc-px));
+  padding: calc(8 * var(--rc-px)) calc(16 * var(--rc-px));
+  border-bottom: var(--hairline) solid var(--border-subtle);
+}
+.rc-compare > [data-last] > span {
+  border-bottom-color: transparent;
+}
+.rc-compare > [role='row'] > [role='rowheader'] {
+  padding-inline-start: 0;
+  color: var(--text-tertiary);
+}
+.rc-compare [data-head] {
+  min-height: calc(44 * var(--rc-px));
+  font-weight: var(--weight-semibold);
+}
+.rc-no {
+  color: var(--text-tertiary);
+}
+.rc-best {
+  border-radius: calc(12 * var(--rc-r));
+  background: var(--rc-picked);
+  box-shadow: var(--tile-on-ring);
+}
+.rc[data-narrow] .rc-compare {
+  grid-template-columns: calc(72 * var(--rc-px)) repeat(var(--rc-options), minmax(0, 1fr));
+}
+.rc[data-narrow] .rc-compare > [role='row'] > span {
+  padding-inline: calc(10 * var(--rc-px)) calc(6 * var(--rc-px));
+  font-size: calc(12.5 * var(--rc-px));
+}
+.rc[data-narrow] .rc-compare > [role='row'] > [role='rowheader'] {
+  padding-inline-start: 0;
+}
+.rc[data-narrow] .rc-compare [data-head] {
+  flex-wrap: wrap;
+  align-content: center;
+}
+.rc[data-narrow] .rc-compare .rc-pill {
+  margin-inline-start: 0;
+}
+.rc-swipe {
+  position: relative;
+  max-height: calc(420 * var(--rc-px));
+  overflow: hidden;
+  border-radius: calc(11 * var(--rc-r));
+  background: var(--bg-subtle);
+  cursor: ew-resize;
+  touch-action: pan-y;
+  user-select: none;
+}
+.rc-swipe[data-wait] {
+  height: calc(262 * var(--rc-px));
+}
+.rc-swipe::after {
+  position: absolute;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+  content: '';
+  inset: 0;
+  pointer-events: none;
+}
+.rc-swipe > img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  inset: 0;
+  object-fit: contain;
+}
+.rc-swipe > img[data-old] {
+  background: var(--bg-subtle);
+  clip-path: inset(0 calc(100% - var(--rc-at)) 0 0);
+}
+.rc-swipe > span {
+  position: absolute;
+  bottom: calc(10 * var(--rc-px));
+  padding-inline: calc(9 * var(--rc-px));
+  border-radius: calc(7 * var(--rc-r));
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 var(--hairline) var(--border-default);
+  color: var(--text-secondary);
+  font-size: calc(12 * var(--rc-px));
+  line-height: calc(22 * var(--rc-px));
+}
+.rc-swipe > [data-side='old'] {
+  left: calc(10 * var(--rc-px));
+}
+.rc-swipe > [data-side='new'] {
+  right: calc(10 * var(--rc-px));
+}
+.rc-swipe-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--rc-at);
+  width: 2px;
+  margin-left: -1px;
+  background: var(--canvas);
+  box-shadow: 0 0 0 0.5px var(--scrim);
+}
+.rc-swipe-line > span {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  place-items: center;
+  width: calc(30 * var(--rc-px));
+  height: calc(30 * var(--rc-px));
+  border-radius: 50%;
+  background: var(--canvas);
+  box-shadow: var(--elevation-thumb);
+  color: var(--night);
+  translate: -50% -50%;
+}
+.rc-swipe-apart {
+  display: flex;
+  flex-direction: column;
+  gap: calc(12 * var(--rc-px));
+}
+
+/* Links. */
+.rc-links {
+  margin-block: calc(-6 * var(--rc-px)) calc(-8 * var(--rc-px));
+}
+.rc-link {
+  position: relative;
+  display: grid;
+  grid-template-columns: calc(30 * var(--rc-px)) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: calc(12 * var(--rc-px));
+  padding-block: calc(8 * var(--rc-px));
+}
+.rc-link .rc-name {
+  display: flex;
+  align-items: center;
+  gap: calc(4 * var(--rc-px));
+  min-width: 0;
+}
+.rc-link .rc-name > :first-child:not(.rc-icon) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rc-link .rc-name > .rc-icon {
+  color: var(--text-tertiary);
+  opacity: 0;
+}
+.rc-link:is(:hover, :focus-within) .rc-name > .rc-icon {
+  opacity: 1;
+}
+/* The whole row opens the link of its name; links inside the detail stay above it. */
+.rc-link .rc-name a {
+  background: none;
+  color: inherit;
+  text-decoration: none;
+}
+.rc-link .rc-name a::after {
+  position: absolute;
+  z-index: 1;
+  border-radius: calc(9 * var(--rc-r));
+  content: '';
+  inset: 0;
+}
+/* The face at the left says what it points at already. */
+.rc-link .rc-name a > span {
+  display: none;
+}
+.rc-link .rc-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rc-place:not(:last-child)::after {
+  content: ' · ';
+}
+.rc-link-face {
+  display: grid;
+  place-items: center;
+  width: calc(30 * var(--rc-px));
+  height: calc(30 * var(--rc-px));
+  border-radius: calc(9 * var(--rc-r));
+  background: var(--rc-ghost);
+  color: var(--text-secondary);
+}
+.rc-link-face[data-state='merged'] {
+  background: color-mix(in srgb, var(--rc-4) 13%, transparent);
+  color: var(--project-icon-purple);
+}
+.rc-link-face[data-state='open'] {
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--success);
+}
+.rc-link-face[data-state='closed'] {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+
+/* Files. */
+.rc-counts {
+  display: inline-grid;
+  grid-template-columns: auto auto;
+  gap: calc(8 * var(--rc-px));
+  font-size: calc(12.5 * var(--rc-px));
+  text-align: end;
+  white-space: nowrap;
+}
+.rc-counts > b {
+  color: var(--success);
+  font-weight: var(--weight-medium);
+}
+.rc-counts > s {
+  color: var(--danger);
+  font-weight: var(--weight-medium);
+}
+.rc-files {
+  margin-block: calc(-6 * var(--rc-px)) calc(-8 * var(--rc-px));
+}
+.rc-file {
+  display: grid;
+  grid-template-columns: calc(16 * var(--rc-px)) minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: calc(12 * var(--rc-px));
+  min-height: calc(40 * var(--rc-px));
+  padding-block: calc(8 * var(--rc-px));
+}
+.rc-file[role='button'] {
+  cursor: pointer;
+}
+.rc-file > .rc-counts {
+  grid-template-columns: var(--rc-added) var(--rc-removed);
+}
+.rc-file-icon {
+  color: var(--text-tertiary);
+}
+.rc-file[data-change='added'] > .rc-file-icon {
+  color: var(--success);
+}
+.rc-file[data-change='deleted'] > .rc-file-icon {
+  color: var(--danger);
+}
+.rc-file[data-change='deleted'] .rc-file-name > b {
+  text-decoration: line-through var(--text-tertiary);
+}
+.rc-file-name {
+  display: flex;
+  align-items: baseline;
+  gap: calc(8 * var(--rc-px));
+  min-width: 0;
+  white-space: nowrap;
+}
+.rc-file-name > b {
+  font-weight: var(--weight-medium);
+}
+.rc-file-name > span {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: calc(12.5 * var(--rc-px));
+  text-overflow: ellipsis;
+}
+.rc-file .rc-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rc-file-bar {
+  display: flex;
+  gap: 1.5px;
+  width: calc(54 * var(--rc-px));
+  height: calc(6 * var(--rc-px));
+}
+.rc-file-bar > :is(i, u) {
+  height: 100%;
+  border-radius: calc(2 * var(--rc-r));
+  background: var(--rc-3);
+}
+.rc-file-bar > u {
+  background: var(--rc-bad);
+}
+.rc[data-narrow] .rc-file-bar {
+  display: none;
+}
+.rc[data-narrow] .rc-file {
+  grid-template-columns: calc(16 * var(--rc-px)) minmax(0, 1fr) auto;
+}
+.rc[data-narrow] .rc-file .rc-detail {
+  white-space: normal;
+}
+
+/* What happened when. */
+.rc-timeline > li {
+  display: grid;
+  grid-template-columns: var(--rc-name) calc(11 * var(--rc-px)) minmax(0, 1fr);
+  column-gap: calc(14 * var(--rc-px));
+  padding-bottom: calc(16 * var(--rc-px));
+}
+.rc-timeline > li:last-child {
+  padding-bottom: 0;
+}
+:is(.rc-timeline, .rc-agenda) time {
+  color: var(--text-tertiary);
+  font-size: calc(12.5 * var(--rc-px));
+  white-space: nowrap;
+}
+.rc-timeline p {
+  color: var(--text-secondary);
+}
+.rc-timeline > li > i {
+  position: relative;
+}
+.rc-timeline > li > i::before {
+  position: absolute;
+  top: calc(5.5 * var(--rc-px));
+  left: 1px;
+  width: calc(9 * var(--rc-px));
+  height: calc(9 * var(--rc-px));
+  border-radius: 50%;
+  background: var(--rc-ghost-strong);
+  content: '';
+}
+.rc-timeline > li:not(:last-child) > i::after {
+  position: absolute;
+  top: calc(18 * var(--rc-px));
+  bottom: calc(-18 * var(--rc-px));
+  left: calc(1px + calc(3.5 * var(--rc-px)));
+  width: calc(2 * var(--rc-px));
+  border-radius: calc(2 * var(--rc-r));
+  background: var(--rc-ghost);
+  content: '';
+}
+.rc-timeline > li[data-hurt] > i::after {
+  background: color-mix(in srgb, var(--rc-bad) 34%, var(--bg-surface));
+}
+.rc-timeline > li[data-hurt] > i::before {
+  background: color-mix(in srgb, var(--rc-bad) 60%, var(--bg-surface));
+}
+.rc-timeline > li[data-tone='bad'] > i::before {
+  background: var(--rc-bad);
+  box-shadow: 0 0 0 calc(3.5 * var(--rc-px)) color-mix(in srgb, var(--rc-bad) 18%, transparent);
+}
+.rc-timeline > li[data-tone='ok'] > i::before {
+  background: var(--rc-3);
+  box-shadow: 0 0 0 calc(3.5 * var(--rc-px)) color-mix(in srgb, var(--rc-3) 18%, transparent);
+}
+.rc-timeline > li[data-tone='warn'] > i::before {
+  background: var(--rc-warn);
+}
+/* A day. */
+.rc-agenda {
+  display: flex;
+  flex-direction: column;
+  gap: calc(5 * var(--rc-px));
+}
+.rc-agenda > li {
+  display: grid;
+  grid-template-columns: calc(40 * var(--rc-px)) minmax(0, 1fr);
+  column-gap: calc(14 * var(--rc-px));
+}
+.rc-agenda > li:not([class]) > time {
+  padding-top: calc(6 * var(--rc-px));
+  color: var(--text-primary);
+  line-height: calc(18 * var(--rc-px));
+}
+.rc-agenda time > small {
+  display: block;
+  color: var(--text-tertiary);
+  font-size: calc(11.5 * var(--rc-px));
+  line-height: calc(15 * var(--rc-px));
+}
+.rc-slot {
+  position: relative;
+  box-sizing: border-box;
+  padding: calc(6 * var(--rc-px)) calc(14 * var(--rc-px)) calc(7 * var(--rc-px))
+    calc(16 * var(--rc-px));
+  border-radius: calc(10 * var(--rc-r));
+  background: color-mix(in srgb, var(--rc-1) 8%, var(--bg-surface));
+}
+.rc-slot::before {
+  position: absolute;
+  top: calc(7 * var(--rc-px));
+  bottom: calc(7 * var(--rc-px));
+  left: calc(5 * var(--rc-px));
+  width: calc(3 * var(--rc-px));
+  border-radius: calc(3 * var(--rc-r));
+  background: var(--rc-step-2);
+  content: '';
+}
+.rc-slot > p {
+  color: var(--text-secondary);
+  font-size: calc(12.5 * var(--rc-px));
+  line-height: calc(18 * var(--rc-px));
+}
+.rc-slot:has(> em) > .rc-name {
+  display: block;
+  padding-inline-end: calc(110 * var(--rc-px));
+}
+.rc-slot > em {
+  position: absolute;
+  top: calc(7 * var(--rc-px));
+  right: calc(13 * var(--rc-px));
+  display: flex;
+  align-items: center;
+  gap: calc(4 * var(--rc-px));
+  color: var(--rc-blue-ink);
+  font-size: calc(12 * var(--rc-px));
+  line-height: calc(18 * var(--rc-px));
+}
+.rc-slot > em[data-tone='warn'] {
+  color: var(--warning);
+}
+.rc-agenda > [data-when='now'] > .rc-slot {
+  background: color-mix(in srgb, var(--rc-1) 16%, var(--bg-surface));
+}
+.rc-agenda > [data-when='now'] > .rc-slot::before {
+  background: var(--rc-1);
+}
+.rc-agenda > [data-when='past'] > .rc-slot {
+  background: var(--bg-subtle);
+}
+.rc-agenda > [data-when='past'] > .rc-slot::before {
+  background: var(--rc-ghost-strong);
+}
+.rc-agenda > [data-when='past'] :is(time, .rc-name, p) {
+  color: var(--text-tertiary);
+  font-weight: var(--weight-normal);
+}
+.rc-free {
+  align-items: baseline;
+}
+.rc-free > span {
+  padding-block: calc(2 * var(--rc-px));
+  padding-inline-start: calc(16 * var(--rc-px));
+  color: var(--text-tertiary);
+  font-size: calc(12 * var(--rc-px));
+}
+.rc-now {
+  align-items: center;
+  height: calc(14 * var(--rc-px));
+}
+.rc-now > time {
+  color: var(--danger);
+  font-size: calc(12 * var(--rc-px));
+  font-weight: var(--weight-semibold);
+}
+.rc-now > i {
+  position: relative;
+  height: calc(1.5 * var(--rc-px));
+  border-radius: calc(2 * var(--rc-r));
+  background: var(--rc-bad);
+}
+.rc-now > i::before {
+  position: absolute;
+  top: calc(-3 * var(--rc-px));
+  left: calc(-4 * var(--rc-px));
+  width: calc(7.5 * var(--rc-px));
+  height: calc(7.5 * var(--rc-px));
+  border-radius: 50%;
+  background: var(--rc-bad);
+  content: '';
+}
+
+/* Pictures. */
+.rc-gallery {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(14 * var(--rc-px));
+}
+.rc-gallery + .rc-gallery {
+  margin-top: calc(16 * var(--rc-px));
+}
+.rc-gallery[data-slides] {
+  margin-inline: calc(var(--rc-pad) * -1);
+  padding-inline: var(--rc-pad);
+  overflow-x: auto;
+  scroll-padding: var(--rc-pad);
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+}
+.rc-gallery > figure {
+  min-width: 0;
+  scroll-snap-align: start;
+}
+.rc-gallery figcaption {
+  margin-top: calc(9 * var(--rc-px));
+  color: var(--text-secondary);
+  font-size: calc(12.5 * var(--rc-px));
+  line-height: calc(18 * var(--rc-px));
+}
+.rc-gallery figcaption > * {
+  display: block;
+}
+.rc-gallery figcaption > b {
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+}
+.rc-picture {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(6 * var(--rc-px));
+  width: 100%;
+  overflow: hidden;
+  border-radius: calc(10 * var(--rc-r));
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+  font-size: calc(12 * var(--rc-px));
+}
+.rc-picture > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.rc-picture > span:not([class]) {
+  max-width: 90%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button.rc-picture {
+  cursor: zoom-in;
+}
+.rc-picture-wait {
+  height: calc(150 * var(--rc-px));
+  border-radius: calc(10 * var(--rc-r));
+}
+
+/* Code with notes. */
+.rc-code {
+  position: relative;
+}
+.rc-code[data-beside] > .rc-code-lines {
+  margin-inline-end: calc(var(--rc-notes) + calc(18 * var(--rc-px)));
+}
+.rc-code-lines {
+  padding-block: calc(11 * var(--rc-px));
+  overflow: hidden;
+  border-radius: calc(12 * var(--rc-r));
+  background: var(--bg-subtle);
+}
+.rc-code-line {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  min-height: calc(22 * var(--rc-px));
+  padding-inline-end: calc(14 * var(--rc-px));
+}
+.rc-code-line > span {
+  flex: none;
+  width: calc(34 * var(--rc-px));
+  padding-inline-end: calc(14 * var(--rc-px));
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: calc(11.5 * var(--rc-px));
+  line-height: calc(22 * var(--rc-px));
+  text-align: end;
+  user-select: none;
+}
+.rc-code-line > code {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: calc(12.5 * var(--rc-px));
+  line-height: calc(22 * var(--rc-px));
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.rc-code-line[data-mark] {
+  background: color-mix(in srgb, var(--rc-1) 7%, transparent);
+  transition: background-color var(--duration-sm) ease;
+}
+.rc-code-line[data-mark]::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: calc(2.5 * var(--rc-px));
+  background: var(--rc-step-2);
+  content: '';
+}
+.rc-code-line[data-at] {
+  background: color-mix(in srgb, var(--rc-1) 15%, transparent);
+}
+.rc-code em {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(17 * var(--rc-px));
+  height: calc(17 * var(--rc-px));
+  margin-top: calc(2.5 * var(--rc-px));
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--rc-1) 17%, var(--bg-surface));
+  color: var(--rc-blue-ink);
+  font-size: calc(11 * var(--rc-px));
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+}
+.rc-code [data-at] > em {
+  background: var(--control-on);
+  color: var(--on-fill);
+}
+.rc-code-notes {
+  display: flex;
+  flex-direction: column;
+  gap: calc(9 * var(--rc-px));
+  margin-top: calc(14 * var(--rc-px));
+}
+.rc .rc-code-notes {
+  margin-top: calc(14 * var(--rc-px));
+}
+.rc-code-notes > li {
+  display: grid;
+  grid-template-columns: calc(17 * var(--rc-px)) minmax(0, 1fr);
+  gap: calc(9 * var(--rc-px));
+  font-size: calc(12.5 * var(--rc-px));
+  line-height: calc(19 * var(--rc-px));
+  transition: color var(--duration-sm) ease;
+}
+.rc-code-notes em {
+  margin-top: 1px;
+}
+.rc .rc-code[data-beside] > .rc-code-notes {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: var(--rc-notes);
+  height: 100%;
+  margin: 0;
+}
+.rc-code[data-beside] > .rc-code-notes > li {
+  position: absolute;
+  right: 0;
+  left: 0;
+}
+.rc-code[data-beside] > .rc-code-notes > li::before {
+  position: absolute;
+  top: calc(9 * var(--rc-px));
+  left: calc(-18 * var(--rc-px));
+  width: calc(14 * var(--rc-px));
+  height: calc(1.5 * var(--rc-px));
+  background: var(--rc-step-3);
+  content: '';
+}
+.rc-code[data-pointed] > .rc-code-notes > li:not([data-at]) {
+  color: var(--text-tertiary);
+}
+
+/* A page of the agent's own runs to the card's edges. */
+.rc-app {
+  margin: 0 calc(var(--rc-pad) * -1) calc(-19 * var(--rc-px));
+  overflow: hidden;
+  border-top: var(--hairline) solid var(--border-subtle);
+  border-end-start-radius: calc(15 * var(--rc-r));
+  border-end-end-radius: calc(15 * var(--rc-r));
+}
+.rc[data-narrow] .rc-app {
+  margin-bottom: calc(-16 * var(--rc-px));
+}
+.rc:not([data-framed]) .rc-app {
+  margin: 0;
+}
+.rc-app-wait {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(10 * var(--rc-px));
+  height: calc(200 * var(--rc-px));
+  color: var(--text-secondary);
+}
+
+/* A card from the Marketplace: its own page, over the lines that wait for it. */
+.rc-market {
+  position: relative;
+}
+.rc-market > iframe {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+}
+.rc-market:not([data-drawn]) > iframe {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.rc-from {
+  height: calc(26 * var(--rc-px));
+  margin-inline-end: calc(3 * var(--rc-px));
+  padding-inline: calc(8 * var(--rc-px));
+  border-radius: calc(8 * var(--rc-r));
+  color: var(--text-secondary);
+  font-size: calc(12.5 * var(--rc-px));
+  line-height: calc(26 * var(--rc-px));
+  white-space: nowrap;
+}
+.rc-from:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+/* A card of the user's own, before it is kept. */
+.rc-keep__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) calc(280px * var(--ui-scale));
+  gap: calc(24px * var(--ui-scale));
+}
+.rc-keep__sample {
+  align-self: start;
+  max-height: min(56vh, 460px);
+  overflow-y: auto;
+}
+.rc-keep__columns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rc-keep__columns > li {
+  padding: 3px 10px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: calc(12.5px * var(--ui-scale));
+}
+.rc-keep__where {
+  flex: 1;
+  align-self: center;
+  color: var(--text-tertiary);
+  font-size: calc(12.5px * var(--ui-scale));
+}
+@media (max-width: 720px) {
+  .rc-keep__body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.rc-missing > button {
+  margin-inline-start: calc(4 * var(--rc-px));
+  color: var(--link);
+  font-weight: var(--weight-medium);
+}
+.rc-missing > button:disabled {
+  color: var(--text-tertiary);
+}
+
+/* A card seen being written: each row and mark comes in once. One that is only scrolled to stands
+   there at once. */
+.rc[data-live]
+  :is(
+    .rc-bar-in,
+    .rc-row,
+    .rc-table-row,
+    .rc-stat,
+    .rc-steps > li,
+    .rc-points > li,
+    .rc-facts > div,
+    .rc-meter,
+    .rc-timeline > li,
+    .rc-agenda > li,
+    .rc-gallery > figure,
+    .rc-share-parts > div,
+    .rc-option,
+    .rc-questions > fieldset,
+    .rc-todo > li,
+    .rc-field
+  ) {
+  animation: rc-in var(--duration-open) var(--rc-ease);
+}
+@keyframes rc-in {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+  }
+}
+.rc[data-live] .rc-draw {
+  transform-origin: 0 0;
+  animation: rc-draw calc(620ms * var(--motion-scale)) var(--ease-fold);
+}
+@keyframes rc-draw {
+  from {
+    transform: scaleX(0);
+  }
+}
+.rc[data-live] .rc-late {
+  animation: rc-late var(--duration-slow) calc(500ms * var(--motion-scale)) backwards;
+}
+@keyframes rc-late {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rc *,
+  .rc ::after {
+    animation: none !important;
+  }
+}
+:root[data-reduce-motion='always'] .rc :is(*, ::after) {
+  animation: none !important;
+}

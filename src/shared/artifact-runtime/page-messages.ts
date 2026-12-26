@@ -2,6 +2,7 @@
 // it, what the page sends back, and the checks a client makes of it. Everything a page sends is
 // untrusted: only the shapes below pass, each field capped.
 
+import type { CommentPinState } from '../artifact-comments'
 import {
   RUNTIME_MESSAGE_BYTES,
   RUNTIME_PATH,
@@ -13,6 +14,7 @@ import { MAX_ARTIFACT_SCROLL_PX } from '../artifact-scroll'
 import { parseDeckReport, type DeckDrive, type DeckReport } from './deck-sheet'
 import { parseDocReport, type DocDrive, type DocReport } from './document-sheet'
 import { parseBookReport, type BookDrive, type BookReport } from './workbook-sheet'
+import type { EmbeddedDiagramSnapshots } from '../diagram-embed'
 
 export { RUNTIME_PATH, RUNTIME_VERSION, type RuntimeAnswer }
 
@@ -83,6 +85,8 @@ export interface PageSelection {
   ancestors?: string[]
   /** Viewport-relative bounding box of the picked element in iframe CSS pixels. */
   box?: PageBox
+  /** Normalized [0..1] click coordinate when clicking blank space in Comment mode. */
+  point?: { x: number; y: number }
   /** True when the page runtime observed a script modifying this element's text or children. */
   scriptedText?: boolean
   /** Newline-normalized DOM textContent summary for text-only elements, before any Kettu preview. */
@@ -145,6 +149,12 @@ export interface SelectMessage {
   anchor?: AnchorRectReport
   /** Current document scroll offset reported while scroll tracking is active. */
   scroll?: PageScrollReport
+  /** Pin currently under the pointer in comment mode, or null when leaving a pin. */
+  hoverPin?: { n: number; box: PageBox } | null
+  /** Result of dropping a dragged pin onto an element (or null when nothing lies there). */
+  repinned?: { n: number; selection: PageSelection | null }
+  /** User scrolled or dragged inside the frame while `select-follow` was active. */
+  moved?: true
 }
 
 /**
@@ -205,10 +215,16 @@ export function isModeKey(key: string): key is ModeKey {
 export interface Pin {
   n: number
   src: number | null
-  /** The thread has an answer, so the pin goes grey. */
+  /** The thread has an answer, so the pin goes grey (kept for older runtimes). */
   answered: boolean
   /** `lost`: its element is gone, so it waits dashed on the page; `done`: resolved, a hollow check. */
   kind?: 'lost' | 'done'
+  /** Full 7-state comment pin look; optional for backward compatibility with older clients. */
+  state?: CommentPinState
+  /** Unsent draft currently excluded from the send selection (dashed muted look). */
+  held?: boolean
+  /** Normalized 0..1 position fallback when `src` is null (e.g. point or area comments). */
+  point?: { x: number; y: number }
   /** Its thread is open beside it. */
   active?: boolean
 }
@@ -220,6 +236,10 @@ export interface PinColors {
   text: string
   ground: string
   done: string
+  /** Optional accent/status colors for newer comment states; older runtimes ignore them. */
+  attention?: string
+  muted?: string
+  border?: string
 }
 
 /** What a client posts into a frame. The page only receives these. */
@@ -237,6 +257,8 @@ export type DriveMessage =
   | { v: typeof RUNTIME_VERSION; kind: 'select-point'; x: number; y: number }
   | { v: typeof RUNTIME_VERSION; kind: 'select-leave' }
   | { v: typeof RUNTIME_VERSION; kind: 'select-pick'; x: number; y: number }
+  // Resolves the element under (x, y) when dropping a dragged comment pin.
+  | { v: typeof RUNTIME_VERSION; kind: 'select-repin'; n: number; x: number; y: number }
   // Live marquee drag rectangle in iframe viewport CSS pixels (`rect: null` cancels it).
   | { v: typeof RUNTIME_VERSION; kind: 'select-marquee'; rect: PageBox | null; commit?: boolean }
   // Removes one element by index from the active multi-element marquee selection.
@@ -271,6 +293,8 @@ export type DriveMessage =
   | DocDrive
   // Which slide a deck's viewer shows and how, and what it does once.
   | DeckDrive
+  // Live snapshots of diagram artifacts embedded in a document or slide deck.
+  | { v: typeof RUNTIME_VERSION; kind: 'select-diagrams'; diagrams: EmbeddedDiagramSnapshots }
   // Which sheet a workbook's viewer shows and how, and what it does once.
   | BookDrive
   // Scrolls the element whose start tag lies at `src` into view, as a thread's card asks; when
@@ -289,6 +313,8 @@ export type DriveMessage =
   | { v: typeof RUNTIME_VERSION; kind: 'select-scroll'; dx: number; dy: number }
   // Reports the page's document scroll offset as select messages with `scroll`, or stops.
   | { v: typeof RUNTIME_VERSION; kind: 'select-scroll-track'; on: boolean; channel: string }
+  // Reports a user wheel or drag gesture inside the frame as `moved: true` while following.
+  | { v: typeof RUNTIME_VERSION; kind: 'select-follow'; on: boolean; channel: string }
   // Restores the page's document scroll offset for `path` (instant, yielding to anchors/input).
   | {
       v: typeof RUNTIME_VERSION
@@ -431,6 +457,22 @@ function selection(value: unknown): PageSelection | null | undefined {
   if (value.box !== undefined) {
     const box = parseBox(value.box)
     if (box) picked.box = box
+  }
+  if (isRecord(value.point)) {
+    const px = value.point.x
+    const py = value.point.y
+    if (
+      typeof px === 'number' &&
+      Number.isFinite(px) &&
+      px >= 0 &&
+      px <= 1 &&
+      typeof py === 'number' &&
+      Number.isFinite(py) &&
+      py >= 0 &&
+      py <= 1
+    ) {
+      picked.point = { x: px, y: py }
+    }
   }
   if (value.scriptedText === true) picked.scriptedText = true
   if (value.domText !== undefined) {
@@ -611,6 +653,87 @@ export function parseSelectMessage(value: unknown): SelectMessage | null {
       return null
     }
     message.scroll = scroll
+  }
+  if (value.hoverPin !== undefined) {
+    if (
+      picked !== null ||
+      message.selections ||
+      message.located ||
+      message.key ||
+      message.doc ||
+      message.deck ||
+      message.book ||
+      message.pin !== undefined ||
+      message.typed ||
+      message.anchor ||
+      message.scroll
+    ) {
+      return null
+    }
+    if (value.hoverPin === null) {
+      message.hoverPin = null
+    } else if (
+      isRecord(value.hoverPin) &&
+      Number.isSafeInteger(value.hoverPin.n) &&
+      (value.hoverPin.n as number) >= 1 &&
+      (value.hoverPin.n as number) <= MAX_PINS
+    ) {
+      const box = parseBox(value.hoverPin.box)
+      if (!box) return null
+      message.hoverPin = { n: value.hoverPin.n as number, box }
+    } else {
+      return null
+    }
+  }
+  if (value.repinned !== undefined) {
+    if (
+      picked !== null ||
+      message.selections ||
+      message.located ||
+      message.key ||
+      message.doc ||
+      message.deck ||
+      message.book ||
+      message.pin !== undefined ||
+      message.typed ||
+      message.anchor ||
+      message.scroll ||
+      message.hoverPin !== undefined
+    ) {
+      return null
+    }
+    if (
+      !isRecord(value.repinned) ||
+      !Number.isSafeInteger(value.repinned.n) ||
+      (value.repinned.n as number) < 1 ||
+      (value.repinned.n as number) > MAX_PINS
+    ) {
+      return null
+    }
+    const sel = selection(value.repinned.selection)
+    if (sel === undefined) return null
+    message.repinned = { n: value.repinned.n as number, selection: sel }
+  }
+  if (value.moved !== undefined) {
+    if (
+      value.moved !== true ||
+      picked !== null ||
+      message.selections ||
+      message.located ||
+      message.key ||
+      message.doc ||
+      message.deck ||
+      message.book ||
+      message.pin !== undefined ||
+      message.typed ||
+      message.anchor ||
+      message.scroll ||
+      message.hoverPin !== undefined ||
+      message.repinned !== undefined
+    ) {
+      return null
+    }
+    message.moved = true
   }
   return message
 }

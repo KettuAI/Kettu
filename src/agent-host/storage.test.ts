@@ -2283,7 +2283,7 @@ describe('the host files', () => {
     expect(touched.path).toBe('/work/alpha/app')
     expect(first.list()).toHaveLength(2)
 
-    // Reject duplicate folders (including via symlink), empty list, removing primary, missing folder, and folder owned by another project.
+    // Reject duplicate folders (including via symlink), empty list, removing primary, and missing folder.
     await expect(
       first.update(first.matchPrimary('/work/alpha/app'), { folders: [] }),
     ).rejects.toThrow(/at least one/)
@@ -2300,11 +2300,15 @@ describe('the host files', () => {
         folders: ['/work/alpha/app', '/work/missing'],
       }),
     ).rejects.toThrow(/does not exist/)
-    await expect(
-      first.update(first.matchPrimary('/work/alpha/app'), {
-        folders: ['/work/alpha/app', '/work/beta/app'],
-      }),
-    ).rejects.toThrow(/already belongs/)
+    // Another project's own folder may be shared, and that project keeps it.
+    const sharing = await first.update(first.matchPrimary('/work/alpha/app'), {
+      folders: ['/work/alpha/app', '/work/alpha/docs', '/work/beta/app'],
+    })
+    expect(sharing.folders).toEqual(['/work/alpha/app', '/work/alpha/docs', '/work/beta/app'])
+    expect(first.matchPrimary('/work/beta/app').path).toBe('/work/beta/app')
+    await first.update(first.matchPrimary('/work/alpha/app'), {
+      folders: ['/work/alpha/app', '/work/alpha/docs'],
+    })
 
     await first.flush()
 

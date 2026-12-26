@@ -34,10 +34,12 @@ export function SlideThumb({
   artifactId,
   deck,
   slide,
+  diagramKey = '',
 }: {
   artifactId: string
   deck: DeckOutline
   slide: DeckSlide
+  diagramKey?: string
 }) {
   const box = useRef<HTMLSpanElement>(null)
   const inView = useInView(box)
@@ -47,6 +49,7 @@ export function SlideThumb({
     deck.version,
     { slide: slide.number },
     pictures && inView,
+    diagramKey,
   )
   const style = {
     '--adk-sketch-bg': deck.palette.background,
@@ -91,6 +94,7 @@ export function SlidesCard({
   onPick,
   writing,
   editing = null,
+  diagramKey = '',
 }: {
   artifactId: string
   deck: DeckOutline
@@ -106,6 +110,7 @@ export function SlidesCard({
   /** The slides an agent is writing, by number, and its mark. */
   writing?: { slides: readonly number[]; mark: ReactNode } | null
   editing?: RailEditing | null
+  diagramKey?: string
 }) {
   const { t } = useTranslation('artifacts')
   const list = useRef<HTMLDivElement>(null)
@@ -188,6 +193,7 @@ export function SlidesCard({
               held={!!writing?.slides.includes(place)}
               mark={writing?.mark}
               editing={editing}
+              diagramKey={diagramKey}
               onPick={() => onPick(place)}
             />
           )
@@ -222,6 +228,7 @@ function RailItem({
   held,
   mark,
   editing,
+  diagramKey,
   onPick,
 }: {
   artifactId: string
@@ -238,6 +245,7 @@ function RailItem({
   held: boolean
   mark: ReactNode
   editing: RailEditing | null
+  diagramKey: string
   onPick: () => void
 }) {
   const { t } = useTranslation('artifacts')
@@ -267,7 +275,7 @@ function RailItem({
       <span className="adk-rail__n">{place}</span>
       <span className="adk-rail__pic">
         <span className="adk-rail__th">
-          <SlideThumb artifactId={artifactId} deck={deck} slide={slide} />
+          <SlideThumb artifactId={artifactId} deck={deck} slide={slide} diagramKey={diagramKey} />
         </span>
         <RowMarks writer={held ? mark : null} comments={comments} changed={changed} />
       </span>

@@ -1,680 +1,461 @@
-// Unified smart "+ Add" modal replacing nested kind choosers:
-// 4 source tabs (GitHub Repository, Local Folder/File, MCP Server, Import from Agents)
-// with automatic single/multi-package detection across plugins, themes, Skills, workflows, and MCPs.
+// The Add dialog: what a repository on GitHub, a folder or a file has in it, each thing with a tick
+// to install it, or an MCP server written in by hand. Nothing comes in before it was asked for.
 
-import { useEffect, useRef, useState, type FormEvent } from 'react'
-import {
-  Alert02Icon,
-  Folder01Icon,
-  InformationCircleIcon,
-  Tick02Icon,
-} from '@hugeicons/core-free-icons'
+import { useEffect, useRef, useState, type DragEvent } from 'react'
+import { FolderOpenIcon, PlusSignIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type {
   MarketInspectGithubResult,
   MarketInspectItem,
   MarketInspectLocalResult,
 } from '@shared/market-inspect'
-import { Icon } from '@renderer/components/affect/app-shell'
-import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
-import { Input } from '@renderer/components/ui/input'
-import { Textarea } from '@renderer/components/ui/textarea'
-import { TurnDots } from '@renderer/features/session/turn-dots'
-import { SetButton } from '@renderer/features/settings/controls'
 import {
-  SettingsDialogBody,
-  SettingsDialogContent,
-  SettingsDialogFooter,
-  SettingsDialogHeader,
-} from '@renderer/features/settings/settings-dialog'
+  defaultSmartAddTab,
+  preferredInspectKeys,
+  type SmartAddKind,
+  type SmartAddTab,
+} from '@shared/marketplace-discover'
+import { Icon } from '@renderer/components/affect/app-shell'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { errorMessage } from '@renderer/lib/host'
-import { pageGlide } from '@renderer/lib/row-glide'
-import { isWeb } from '@renderer/lib/platform'
+import { currentLocale } from '@renderer/lib/i18n'
+import { isMac, isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { releaseLocalItems } from './actions'
+import { FoundItems } from './market-add-found'
+import { useServerForm } from './market-add-server'
+import {
+  GlyphTile,
+  MarketDialog,
+  MarketDialogBody,
+  MarketDialogError,
+  MarketDialogFoot,
+  MarketDialogHead,
+} from './market-dialog'
+import { MarketButton } from './market-ui'
 import { homeShort } from './model'
-import { kettuPluginSubject, skillSubject, themeSubject, workflowSubject } from './tile-art'
-import { ItemTile } from './tiles'
+import { ValueField } from './value-field'
+import './market-installed.css'
 
-const glideItems = pageGlide('.mx-inspect-row:not(:disabled)')
-
-export type SmartAddTab = 'github' | 'local' | 'mcp'
+export type { SmartAddKind, SmartAddTab }
 
 export interface SmartAddDialogProps {
   open: boolean
   initialTab?: SmartAddTab
+  /** What the user was looking at, which is ticked first in what was found. */
+  initialKind?: SmartAddKind
   onOpenChange: (open: boolean) => void
   onInstallGithubItems: (items: MarketInspectItem[], canonicalUrl: string) => void
   onInstallLocalItems: (items: MarketInspectItem[]) => void
   onOpenMcpPaste: (initialText: string) => void
+  onServerAdded?: () => void
   onPickWebTheme?: () => void
   onPickWebWorkflow?: () => void
 }
 
-function InspectItemTile({ item }: { item: MarketInspectItem }) {
-  if (item.kind === 'theme') {
-    const bg = item.summary?.swatch?.bg
-    const fg = item.summary?.swatch?.fg
-    return (
-      <span
-        className="mx-inspect-swatch"
-        style={bg || fg ? { background: bg, color: fg } : undefined}
-        aria-hidden="true"
-      >
-        Aa
-      </span>
-    )
-  }
-  if (item.kind === 'agent-plugin') {
-    return (
-      <ItemTile subject={kettuPluginSubject({ name: item.slug ?? item.name })} size="compact" />
-    )
-  }
-  if (item.kind === 'skill') {
-    return <ItemTile subject={skillSubject(item.slug ?? item.name)} size="compact" />
-  }
-  if (item.kind === 'workflow') {
-    return (
-      <ItemTile
-        subject={workflowSubject({ id: item.slug ?? item.name, source: 'github' })}
-        size="compact"
-      />
-    )
-  }
-  if (item.kind === 'avatar-pack') {
-    return <ItemTile subject={themeSubject(item.slug ?? item.name)} size="compact" />
-  }
+export function SmartAddDialog(props: SmartAddDialogProps) {
   return (
-    <ItemTile subject={{ kind: 'mcp', id: item.slug ?? item.name, brand: null }} size="compact" />
+    <MarketDialog open={props.open} onOpenChange={props.onOpenChange} surface="install">
+      <AddBody {...props} />
+    </MarketDialog>
   )
 }
 
-function InspectRow({
-  item,
-  checked,
-  selectable,
-  devHint,
-  onToggle,
-}: {
-  item: MarketInspectItem
-  checked: boolean
-  selectable: boolean
-  devHint?: boolean
-  onToggle: () => void
-}) {
+const NONE: ReadonlySet<string> = new Set()
+
+/** Looks into a repository. What was found belongs to the address it was asked for, and to no other. */
+function useRepository(kind: SmartAddKind) {
   const { t } = useTranslation('marketplace')
-  const kindBadge = (() => {
-    if (item.kind === 'agent-plugin') {
-      if (devHint) return t('redesign.smartAdd.kindPluginDev')
-      return item.summary?.script ? t('redesign.smartAdd.kindPluginScript') : t('kind.plugin')
-    }
-    if (item.kind === 'theme') {
-      return item.summary?.format === 2 ? t('redesign.smartAdd.kindThemeV2') : t('kind.theme')
-    }
-    if (item.kind === 'skill') return t('kind.skill')
-    if (item.kind === 'workflow') return t('kind.workflow')
-    if (item.kind === 'avatar-pack') return t('kind.avatarPack')
-    return t('kind.mcp')
-  })()
+  const scope = useHostScope()
+  const [address, setAddress] = useState('')
+  const [looking, setLooking] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [result, setResult] = useState<MarketInspectGithubResult | null>(null)
+  const [chosen, choose] = useState(NONE)
+  const asked = useRef(0)
+  const typed = useRef('')
+  useEffect(
+    () => () => {
+      asked.current += 1
+    },
+    [],
+  )
 
-  const summaryBits: string[] = []
-  if (item.subpath) summaryBits.push(item.subpath)
-  else if (item.localPath) summaryBits.push(homeShort(item.unpackedFrom ?? item.localPath))
-
-  if (item.valid && item.installName) {
-    summaryBits.push(t('skills.localPreview.installsAs', { name: item.installName }))
+  const forget = () => {
+    asked.current += 1
+    setLooking(false)
+    setError(null)
+    setResult(null)
+    choose(NONE)
   }
+  const type = (next: string) => {
+    setAddress(next)
+    if (next.trim() === typed.current) return
+    typed.current = next.trim()
+    forget()
+  }
+  const look = async () => {
+    const url = typed.current
+    if (!url || looking) return
+    forget()
+    const at = asked.current
+    setLooking(true)
+    try {
+      const found = await scope.request('market.inspectGithub', { url })
+      if (at !== asked.current) return
+      setResult(found)
+      choose(new Set(preferredInspectKeys(found.items, kind, false)))
+      if (found.items.length === 0) setError(t('redesign.smartAdd.githubEmpty'))
+    } catch (reason) {
+      if (at === asked.current) setError(errorMessage(reason))
+    } finally {
+      if (at === asked.current) setLooking(false)
+    }
+  }
+  return { address, type, look, looking, error, result, chosen, choose }
+}
 
-  const problem = item.valid ? null : item.problem
-  if (problem) {
-    // Shown in full under the row instead.
-  } else if (item.kind === 'agent-plugin' && item.summary) {
-    if (item.summary.tools) {
-      summaryBits.push(t('redesign.smartAdd.summaryTools', { count: item.summary.tools }))
+/** Looks into a folder or a file. What a check unpacked is let go of unless it is installed. */
+function useFolder(kind: SmartAddKind) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const [looking, setLooking] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [result, setResult] = useState<MarketInspectLocalResult | null>(null)
+  const [chosen, choose] = useState(NONE)
+  const asked = useRef(0)
+  const unpacked = useRef<readonly MarketInspectItem[]>([])
+  useEffect(
+    () => () => {
+      asked.current += 1
+      releaseLocalItems(scope, unpacked.current)
+      unpacked.current = []
+    },
+    [scope],
+  )
+
+  const look = async (path: string) => {
+    const at = ++asked.current
+    setLooking(true)
+    setError(null)
+    setResult(null)
+    choose(NONE)
+    releaseLocalItems(scope, unpacked.current)
+    unpacked.current = []
+    try {
+      const found = await scope.request('market.inspectLocal', { path })
+      if (at !== asked.current) {
+        releaseLocalItems(scope, found.items)
+        return
+      }
+      unpacked.current = found.items
+      setResult(found)
+      choose(new Set(preferredInspectKeys(found.items, kind, true)))
+      if (found.items.length === 0) setError(found.problem ?? t('redesign.smartAdd.localEmpty'))
+    } catch (reason) {
+      if (at === asked.current) setError(errorMessage(reason))
+    } finally {
+      if (at === asked.current) setLooking(false)
     }
-    if (item.summary.views) {
-      summaryBits.push(t('redesign.smartAdd.summaryViews', { count: item.summary.views }))
+  }
+  /** Asks for a path first; one that was not given changes nothing. */
+  const pick = async (ask: () => Promise<string | null>) => {
+    const at = asked.current
+    try {
+      const path = await ask()
+      if (path && at === asked.current) await look(path)
+    } catch (reason) {
+      if (at === asked.current) setError(errorMessage(reason))
     }
-    if (item.summary.permissions && item.summary.permissions.length > 0) {
-      summaryBits.push(
-        t('redesign.smartAdd.summaryPerms', { count: item.summary.permissions.length }),
-      )
-    }
-    if (devHint) {
-      summaryBits.push(t('redesign.smartAdd.devHint'))
-    }
-  } else if (item.kind === 'theme' && item.summary) {
-    if (item.summary.modes?.length === 2) {
-      summaryBits.push(t('themes.modesBoth'))
-    } else if (item.summary.modes?.[0]) {
-      summaryBits.push(t(`themes.modeOnly.${item.summary.modes[0]}`))
-    }
-    if (item.summary.options) {
-      summaryBits.push(t('redesign.smartAdd.summaryOptions', { count: item.summary.options }))
-    }
-    if (item.summary.hasFonts) {
-      summaryBits.push(t('redesign.smartAdd.summaryFonts'))
-    }
-  } else if (item.kind === 'workflow' && item.summary) {
-    if (item.summary.steps) {
-      summaryBits.push(t('redesign.smartAdd.summarySteps', { count: item.summary.steps }))
-    }
-    if (item.summary.waits) {
-      summaryBits.push(t('redesign.smartAdd.summaryWaits', { count: item.summary.waits }))
-    }
-  } else if (item.description) {
-    summaryBits.push(item.description)
+  }
+  /** What is installed keeps its files, so closing the dialog does not take them away. */
+  const keep = () => {
+    unpacked.current = []
+  }
+  return { look, pick, keep, looking, error, setError, result, chosen, choose }
+}
+
+function AddBody({
+  initialTab,
+  initialKind = 'auto',
+  onOpenChange,
+  onInstallGithubItems,
+  onInstallLocalItems,
+  onOpenMcpPaste,
+  onServerAdded,
+  onPickWebTheme,
+  onPickWebWorkflow,
+}: SmartAddDialogProps) {
+  const { t } = useTranslation('marketplace')
+  const [tab, setTab] = useState<SmartAddTab>(initialTab ?? defaultSmartAddTab(initialKind))
+  const close = () => onOpenChange(false)
+  const repository = useRepository(initialKind)
+  const folder = useFolder(initialKind)
+  const server = useServerForm({
+    onAdded: () => {
+      close()
+      onServerAdded?.()
+    },
+    onReview: (text) => {
+      close()
+      onOpenMcpPaste(text)
+    },
+  })
+
+  const cancel = <MarketButton onClick={close}>{t('market.do.cancel')}</MarketButton>
+  const install = (
+    from: typeof repository | typeof folder,
+    run: (list: MarketInspectItem[]) => void,
+  ) => {
+    const list = from.result?.items.filter((item) => item.valid && from.chosen.has(item.key)) ?? []
+    if (!from.result || from.result.items.length === 0) return null
+    return (
+      <MarketButton
+        look="main"
+        disabled={list.length === 0}
+        onClick={() => {
+          run(list)
+        }}
+      >
+        {t('market.add.install', {
+          count: list.length,
+          value: list.length.toLocaleString(currentLocale()),
+        })}
+      </MarketButton>
+    )
   }
 
   return (
     <>
-      <button
-        type="button"
-        className="mx-inspect-row"
-        data-invalid={!item.valid || undefined}
-        disabled={!selectable || !item.valid}
-        onClick={onToggle}
+      <MarketDialogHead
+        tile={<GlyphTile icon={PlusSignIcon} />}
+        title={t('market.nav.add')}
+        line={t('market.nav.addHint')}
+      />
+      {/* One form around the body and the foot, so the return key does what the main button does. */}
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          const field = event.currentTarget.querySelector<HTMLInputElement>('.mkt-in input')
+          // Nothing to look at yet: the button shows where to write it.
+          if (field?.value.trim() === '') field.focus()
+          else if (tab === 'github') void repository.look()
+          else if (tab === 'mcp') void server.add()
+        }}
       >
-        {selectable && (
-          <span
-            className="mx-chk"
-            data-checked={checked && item.valid ? 'true' : undefined}
-            aria-hidden="true"
-          >
-            {checked && item.valid && <Icon icon={Tick02Icon} size={11} />}
-          </span>
+        <MarketDialogBody>
+          <SegmentedControl
+            aria-label={t('market.nav.add')}
+            variant="tray"
+            value={tab}
+            onChange={setTab}
+            options={[
+              { value: 'github', label: t('market.add.github') },
+              { value: 'local', label: t('market.add.folder') },
+              { value: 'mcp', label: t('market.add.server') },
+            ]}
+          />
+          {tab === 'github' && <Repository of={repository} />}
+          {tab === 'local' && (
+            <Folder
+              of={folder}
+              onPickWebTheme={onPickWebTheme}
+              onPickWebWorkflow={onPickWebWorkflow}
+              close={close}
+            />
+          )}
+          {tab === 'mcp' && <Server of={server} />}
+        </MarketDialogBody>
+        {tab === 'github' && (
+          <MarketDialogFoot start={repository.result && <em>{t('market.add.unchecked')}</em>}>
+            {cancel}
+            {install(repository, (list) => {
+              close()
+              onInstallGithubItems(list, repository.result!.canonicalUrl)
+            })}
+          </MarketDialogFoot>
         )}
-        <InspectItemTile item={item} />
-        <span className="mx-inspect-row__body">
-          <span className="mx-inspect-row__title">
-            <b>{item.name}</b>
-            <span className="mx-tag" data-tone={item.kind === 'agent-plugin' ? 'blue' : undefined}>
-              {kindBadge}
-            </span>
-            {item.version && <span className="mx-tag mx-mono">v{item.version}</span>}
-          </span>
-          <span className="mx-inspect-row__sub">{summaryBits.join(' · ')}</span>
-        </span>
-        {!selectable && item.valid && (
-          <span className="mx-tag" data-tone="success">
-            {t('redesign.smartAdd.manifestValid')}
-          </span>
+        {tab === 'local' && (
+          <MarketDialogFoot>
+            {cancel}
+            {install(folder, (list) => {
+              folder.keep()
+              close()
+              onInstallLocalItems(list)
+            })}
+          </MarketDialogFoot>
         )}
-        {!item.valid && (
-          <span className="mx-tag" data-tone="warn">
-            <Icon icon={Alert02Icon} size={12} />
-            {t('redesign.smartAdd.invalid')}
-          </span>
+        {tab === 'mcp' && (
+          <MarketDialogFoot>
+            {cancel}
+            <MarketButton look="main" type="submit" busy={server.busy}>
+              {t('market.nav.add')}
+            </MarketButton>
+          </MarketDialogFoot>
         )}
-      </button>
-      {problem && (
-        <p className="mx-inspect-problem" data-selectable="">
-          {problem}
-        </p>
+      </form>
+    </>
+  )
+}
+
+function Repository({ of }: { of: ReturnType<typeof useRepository> }) {
+  const { t } = useTranslation('marketplace')
+  const { result } = of
+  return (
+    <>
+      <div className="mkt-look">
+        <ValueField
+          autoFocus
+          label={t('market.add.repository')}
+          placeholder={t('market.add.repositoryPlaceholder')}
+          value={of.address}
+          onChange={(event) => of.type(event.target.value)}
+        />
+        <MarketButton
+          type="submit"
+          look={result ? undefined : 'main'}
+          busy={of.looking}
+          aria-label={t('market.add.look')}
+        >
+          {!of.looking && t('market.add.look')}
+        </MarketButton>
+      </div>
+      <MarketDialogError>{of.error}</MarketDialogError>
+      {result && result.items.length > 0 && (
+        <FoundItems
+          items={result.items}
+          at={[result.ref, result.commit?.slice(0, 7)].filter(Boolean).join(' · ')}
+          chosen={of.chosen}
+          onChoose={of.choose}
+        />
       )}
     </>
   )
 }
 
-export function SmartAddDialog(props: SmartAddDialogProps) {
+function Folder({
+  of,
+  close,
+  onPickWebTheme,
+  onPickWebWorkflow,
+}: {
+  of: ReturnType<typeof useFolder>
+  close: () => void
+  onPickWebTheme?: () => void
+  onPickWebWorkflow?: () => void
+}) {
+  const { t } = useTranslation('marketplace')
+  const { api, hostId } = useHostScope()
+  const [over, setOver] = useState(false)
+  // Only a file of this computer can be dropped; another one is asked for a folder of its own.
+  const here = !isWeb && hostId === null
+  const drop = (event: DragEvent) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setOver(false)
+    const [file] = event.dataTransfer.files
+    if (!file) return
+    const path = api.dialogs.droppedPath(file)
+    if (path) void of.look(path)
+    else of.setError(t('market.add.files'))
+  }
+  const button = (label: string, run: () => void) => (
+    <MarketButton key={label} busy={of.looking} onClick={run}>
+      {label}
+    </MarketButton>
+  )
+  const web = (label: string, run: (() => void) | undefined) =>
+    run &&
+    button(label, () => {
+      close()
+      run()
+    })
+  const folder = () => void of.pick(() => api.dialogs.openProject())
+  const file = () => void of.pick(() => api.dialogs.chooseExtensionFile())
+  const said = of.result
+    ? homeShort(of.result.path)
+    : t(here ? 'market.add.drop' : isWeb ? 'market.add.pickFile' : 'market.add.pickFolder')
   return (
-    <Dialog protected surface="install" open={props.open} onOpenChange={props.onOpenChange}>
-      <SettingsDialogContent className="mx-smart-add-dialog">
-        {props.open && <SmartAddBody {...props} />}
-      </SettingsDialogContent>
-    </Dialog>
+    <>
+      <div
+        className="mkt-drop"
+        data-over={over || undefined}
+        {...(here && {
+          onDragOver: (event: DragEvent) => {
+            event.preventDefault()
+            event.stopPropagation()
+            setOver(true)
+          },
+          onDragLeave: () => setOver(false),
+          onDrop: drop,
+        })}
+      >
+        <Icon icon={FolderOpenIcon} size={22} />
+        <span>{said}</span>
+        <div>
+          {isWeb ? (
+            <>
+              {web(t('market.add.chooseTheme'), onPickWebTheme)}
+              {web(t('market.add.chooseWorkflow'), onPickWebWorkflow)}
+            </>
+          ) : here && !isMac ? (
+            <>
+              {button(t('market.add.chooseFolder'), folder)}
+              {button(t('market.add.chooseFile'), file)}
+            </>
+          ) : (
+            // The dialog of macOS takes a folder and a file alike.
+            button(t('market.add.choose'), here ? file : folder)
+          )}
+        </div>
+      </div>
+      <MarketDialogError>{of.error}</MarketDialogError>
+      {of.result && of.result.items.length > 0 && (
+        <FoundItems
+          items={of.result.items}
+          at={homeShort(of.result.path)}
+          chosen={of.chosen}
+          developed
+          onChoose={of.choose}
+        />
+      )}
+    </>
   )
 }
 
-function SmartAddBody({
-  initialTab = 'github',
-  onOpenChange,
-  onInstallGithubItems,
-  onInstallLocalItems,
-  onOpenMcpPaste,
-  onPickWebTheme,
-  onPickWebWorkflow,
-}: SmartAddDialogProps) {
-  const { t } = useTranslation(['marketplace', 'common'])
-  const scope = useHostScope()
-  const [tab, setTab] = useState<SmartAddTab>(initialTab)
-
-  // GitHub scan state
-  const [githubInput, setGithubInput] = useState('')
-  const [githubScanning, setGithubScanning] = useState(false)
-  const [githubError, setGithubError] = useState<string | null>(null)
-  const [githubResult, setGithubResult] = useState<MarketInspectGithubResult | null>(null)
-  const [githubSelected, setGithubSelected] = useState<Set<string>>(() => new Set())
-
-  // Local inspection state
-  const [localScanning, setLocalScanning] = useState(false)
-  const [localError, setLocalError] = useState<string | null>(null)
-  const [localResult, setLocalResult] = useState<MarketInspectLocalResult | null>(null)
-  const [localSelected, setLocalSelected] = useState<Set<string>>(() => new Set())
-  // What the last check unpacked, until it is handed on to be installed.
-  const unpacked = useRef<readonly MarketInspectItem[]>([])
-  const live = useRef(true)
-
-  useEffect(() => {
-    live.current = true
-    return () => {
-      live.current = false
-      releaseLocalItems(scope, unpacked.current)
-      unpacked.current = []
-    }
-  }, [scope])
-
-  // MCP paste state
-  const [mcpText, setMcpText] = useState('')
-
-  const close = () => onOpenChange(false)
-
-  const scanGithub = async (event?: FormEvent) => {
-    event?.preventDefault()
-    const trimmed = githubInput.trim()
-    if (!trimmed || githubScanning) return
-    setGithubScanning(true)
-    setGithubError(null)
-    setGithubResult(null)
-    setGithubSelected(new Set())
-    try {
-      const inspected = await scope.request('market.inspectGithub', { url: trimmed })
-      setGithubResult(inspected)
-      const validKeys = inspected.items.filter((item) => item.valid).map((item) => item.key)
-      // Pre-select all valid items when there is 1, or the first valid item when multi-package.
-      setGithubSelected(new Set(validKeys.length === 1 ? validKeys : validKeys.slice(0, 1)))
-      if (inspected.items.length === 0) {
-        setGithubError(t('marketplace:redesign.smartAdd.githubEmpty'))
-      }
-    } catch (error) {
-      setGithubError(errorMessage(error))
-    } finally {
-      setGithubScanning(false)
-    }
-  }
-
-  const inspectLocalTarget = async (targetPath: string) => {
-    setLocalScanning(true)
-    setLocalError(null)
-    setLocalResult(null)
-    setLocalSelected(new Set())
-    releaseLocalItems(scope, unpacked.current)
-    unpacked.current = []
-    try {
-      const inspected = await scope.request('market.inspectLocal', { path: targetPath })
-      if (!live.current) {
-        releaseLocalItems(scope, inspected.items)
-        return
-      }
-      unpacked.current = inspected.items
-      setLocalResult(inspected)
-      const validKeys = inspected.items.filter((item) => item.valid).map((item) => item.key)
-      setLocalSelected(new Set(validKeys))
-      if (inspected.items.length === 0) {
-        setLocalError(inspected.problem ?? t('marketplace:redesign.smartAdd.localEmpty'))
-      }
-    } catch (error) {
-      setLocalError(errorMessage(error))
-    } finally {
-      setLocalScanning(false)
-    }
-  }
-
-  const pickLocalFolder = async () => {
-    const picked = await scope.api.dialogs.openProject()
-    if (picked) void inspectLocalTarget(picked)
-  }
-
-  const pickLocalFile = async () => {
-    const picked = await scope.api.dialogs.chooseExtensionFile()
-    if (picked) void inspectLocalTarget(picked)
-  }
-
-  const toggleKey = (set: Set<string>, setter: (next: Set<string>) => void, key: string) => {
-    const next = new Set(set)
-    if (next.has(key)) next.delete(key)
-    else next.add(key)
-    setter(next)
-  }
-
-  const githubValidItems = githubResult?.items.filter((item) => item.valid) ?? []
-  const githubChosenItems = githubValidItems.filter((item) => githubSelected.has(item.key))
-  const localValidItems = localResult?.items.filter((item) => item.valid) ?? []
-  const localChosenItems = localValidItems.filter((item) => localSelected.has(item.key))
-
-  const allGithubSelected =
-    githubValidItems.length > 0 && githubChosenItems.length === githubValidItems.length
-  const allLocalSelected =
-    localValidItems.length > 0 && localChosenItems.length === localValidItems.length
-
-  const canSubmit =
-    tab === 'github'
-      ? githubChosenItems.length > 0
-      : tab === 'local'
-        ? localChosenItems.length > 0
-        : mcpText.trim().length > 0
-
-  const submitLabel =
-    tab === 'github'
-      ? githubChosenItems.length > 0
-        ? t('marketplace:redesign.smartAdd.continueCount', { count: githubChosenItems.length })
-        : t('marketplace:redesign.smartAdd.selectAtLeastOne')
-      : tab === 'local'
-        ? localChosenItems.length > 0
-          ? t('marketplace:redesign.smartAdd.continueCount', { count: localChosenItems.length })
-          : t('marketplace:redesign.smartAdd.selectAtLeastOne')
-        : t('marketplace:redesign.smartAdd.parseMcp')
-
-  const handleSubmit = () => {
-    if (!canSubmit) return
-    if (tab === 'github' && githubResult) {
-      close()
-      onInstallGithubItems(githubChosenItems, githubResult.canonicalUrl)
-      return
-    }
-    if (tab === 'local') {
-      unpacked.current = []
-      close()
-      onInstallLocalItems(localChosenItems)
-      return
-    }
-    const raw = mcpText.trim()
-    close()
-    onOpenMcpPaste(raw)
-  }
-
-  const tabs: { id: SmartAddTab; title: string }[] = [
-    { id: 'github', title: t('marketplace:v5.add.tabGithub') },
-    { id: 'local', title: t('marketplace:v5.add.tabLocal') },
-    { id: 'mcp', title: t('marketplace:v5.add.tabMcp') },
-  ]
-
-  const localDesktop = !isWeb && scope.hostId === null
-
+function Server({ of: { address, name, key, failed } }: { of: ReturnType<typeof useServerForm> }) {
+  const { t } = useTranslation('marketplace')
   return (
     <>
-      <SettingsDialogHeader title={t('marketplace:v5.add.title')}>
-        {t('marketplace:v5.add.subtitle')}
-      </SettingsDialogHeader>
-
-      <SettingsDialogBody className="mx-smart-add-body">
-        <div className="mx-smart-tabs" role="tablist" aria-label={t('marketplace:add.button')}>
-          {tabs.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === item.id}
-              className="mx-source-tab"
-              data-active={tab === item.id || undefined}
-              onClick={() => setTab(item.id)}
-            >
-              <b>{item.title}</b>
-            </button>
-          ))}
-        </div>
-
-        {tab === 'github' && (
-          <div className="mx-smart-panel">
-            <form onSubmit={(event) => void scanGithub(event)}>
-              <label className="mx-field__label" htmlFor="mx-smart-gh-input">
-                {t('marketplace:redesign.smartAdd.githubLabel')}
-              </label>
-              <div className="mx-url-row">
-                <Input
-                  id="mx-smart-gh-input"
-                  autoFocus
-                  spellCheck={false}
-                  className="font-mono"
-                  placeholder={t('marketplace:redesign.smartAdd.githubPlaceholder')}
-                  value={githubInput}
-                  onChange={(event) => setGithubInput(event.target.value)}
-                />
-                <SetButton
-                  size="md"
-                  variant="secondary"
-                  type="submit"
-                  loading={githubScanning}
-                  disabled={!githubInput.trim() || githubScanning}
-                >
-                  {t('marketplace:redesign.smartAdd.scanRepo')}
-                </SetButton>
-              </div>
-              <p className="mx-inline-hint">{t('marketplace:redesign.smartAdd.githubHint')}</p>
-            </form>
-
-            {githubScanning && (
-              <p className="mx-scanning-row" role="status">
-                <TurnDots phase="working" />
-                <span>{t('marketplace:redesign.smartAdd.scanning')}</span>
-              </p>
-            )}
-
-            {githubError && (
-              <p className="k-mkt-error" role="alert" data-selectable="">
-                {githubError}
-              </p>
-            )}
-
-            {githubResult && githubResult.items.length > 0 && (
-              <>
-                <div className="mx-inspect-head">
-                  <span>
-                    <b>
-                      {t('marketplace:redesign.smartAdd.foundCount', {
-                        count: githubResult.items.length,
-                      })}
-                    </b>
-                    {(githubResult.ref || githubResult.commit) && (
-                      <small className="mx-mono">
-                        {[
-                          githubResult.ref,
-                          githubResult.commit ? githubResult.commit.slice(0, 7) : null,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </small>
-                    )}
-                  </span>
-                  {githubValidItems.length > 1 && (
-                    <button
-                      type="button"
-                      className="mx-text-link"
-                      onClick={() =>
-                        setGithubSelected(
-                          allGithubSelected
-                            ? new Set()
-                            : new Set(githubValidItems.map((item) => item.key)),
-                        )
-                      }
-                    >
-                      {allGithubSelected
-                        ? t('marketplace:redesign.smartAdd.deselectAll')
-                        : t('marketplace:redesign.smartAdd.selectAll')}
-                    </button>
-                  )}
-                </div>
-
-                <div ref={glideItems} className="mx-inspect-list">
-                  {githubResult.items.map((item) => (
-                    <InspectRow
-                      key={item.key}
-                      item={item}
-                      selectable={githubResult.items.length > 1}
-                      checked={githubSelected.has(item.key)}
-                      onToggle={() => toggleKey(githubSelected, setGithubSelected, item.key)}
-                    />
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
-        )}
-
-        {tab === 'local' && (
-          <div className="mx-smart-panel">
-            <div className="mx-drop-zone">
-              <Icon icon={Folder01Icon} size={22} />
-              <div className="mx-drop-zone__title">
-                {t('marketplace:redesign.smartAdd.localTitle')}
-              </div>
-              <p className="mx-drop-zone__sub">{t('marketplace:redesign.smartAdd.localHint')}</p>
-              <div className="mx-drop-zone__acts">
-                {!isWeb ? (
-                  <>
-                    <SetButton
-                      size="sm"
-                      variant="primary"
-                      loading={localScanning}
-                      onClick={() => void pickLocalFolder()}
-                    >
-                      {t('marketplace:redesign.smartAdd.chooseFolder')}
-                    </SetButton>
-                    {localDesktop && (
-                      <SetButton
-                        size="sm"
-                        variant="secondary"
-                        disabled={localScanning}
-                        onClick={() => void pickLocalFile()}
-                      >
-                        {t('marketplace:redesign.smartAdd.chooseFile')}
-                      </SetButton>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    {onPickWebTheme && (
-                      <SetButton
-                        size="sm"
-                        variant="primary"
-                        onClick={() => {
-                          close()
-                          onPickWebTheme()
-                        }}
-                      >
-                        {t('marketplace:add.themeFile')}
-                      </SetButton>
-                    )}
-                    {onPickWebWorkflow && (
-                      <SetButton
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => {
-                          close()
-                          onPickWebWorkflow()
-                        }}
-                      >
-                        {t('marketplace:add.workflowFile')}
-                      </SetButton>
-                    )}
-                  </>
-                )}
-              </div>
-            </div>
-
-            {localScanning && (
-              <p className="mx-scanning-row" role="status">
-                <TurnDots phase="working" />
-                <span>{t('marketplace:redesign.smartAdd.scanningLocal')}</span>
-              </p>
-            )}
-
-            {localError && (
-              <p className="k-mkt-error" role="alert" data-selectable="">
-                {localError}
-              </p>
-            )}
-
-            {localResult && localResult.items.length > 0 && (
-              <>
-                {localResult.items.length > 1 && (
-                  <div className="mx-inspect-head">
-                    <span>
-                      <b>
-                        {t('marketplace:redesign.smartAdd.foundCount', {
-                          count: localResult.items.length,
-                        })}
-                      </b>
-                      <small className="mx-mono">{homeShort(localResult.path)}</small>
-                    </span>
-                    {localValidItems.length > 1 && (
-                      <button
-                        type="button"
-                        className="mx-text-link"
-                        onClick={() =>
-                          setLocalSelected(
-                            allLocalSelected
-                              ? new Set()
-                              : new Set(localValidItems.map((item) => item.key)),
-                          )
-                        }
-                      >
-                        {allLocalSelected
-                          ? t('marketplace:redesign.smartAdd.deselectAll')
-                          : t('marketplace:redesign.smartAdd.selectAll')}
-                      </button>
-                    )}
-                  </div>
-                )}
-                <div ref={glideItems} className="mx-inspect-list">
-                  {localResult.items.map((item) => (
-                    <InspectRow
-                      key={item.key}
-                      item={item}
-                      selectable={localResult.items.length > 1}
-                      checked={localSelected.has(item.key)}
-                      devHint={item.kind === 'agent-plugin' && !item.isFile}
-                      onToggle={() => toggleKey(localSelected, setLocalSelected, item.key)}
-                    />
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
-        )}
-
-        {tab === 'mcp' && (
-          <div className="mx-smart-panel">
-            <label className="mx-field__label" htmlFor="mx-smart-mcp-input">
-              {t('marketplace:redesign.smartAdd.mcpLabel')}
-            </label>
-            <Textarea
-              id="mx-smart-mcp-input"
-              autoFocus
-              rows={3}
-              spellCheck={false}
-              className="font-mono"
-              placeholder={t('marketplace:mcp.pastePlaceholder')}
-              value={mcpText}
-              onChange={(event) => setMcpText(event.target.value)}
-            />
-            <p className="mx-inline-hint">{t('marketplace:redesign.smartAdd.mcpHint')}</p>
-          </div>
-        )}
-
-        <p className="mx-add-note">
-          <Icon icon={InformationCircleIcon} size={15} />
-          <span>
-            <b>{t('marketplace:v5.add.agentSkillsTitle')}</b>
-            <small>{t('marketplace:v5.add.agentSkillsBody')}</small>
-          </span>
-        </p>
-      </SettingsDialogBody>
-
-      <SettingsDialogFooter
-        start={
-          <span className="mx-smart-foot-hint">
-            {t('marketplace:redesign.smartAdd.safetyFootnote')}
-          </span>
-        }
-      >
-        <DialogClose render={<SetButton size="md" variant="ghost" />}>
-          {t('common:actions.cancel')}
-        </DialogClose>
-        <SetButton size="md" variant="primary" disabled={!canSubmit} onClick={handleSubmit}>
-          {submitLabel}
-        </SetButton>
-      </SettingsDialogFooter>
+      <ValueField
+        autoFocus
+        label={t('market.add.address')}
+        placeholder={t('market.add.addressPlaceholder')}
+        value={address.value}
+        error={address.error}
+        onChange={(event) => address.set(event.target.value)}
+      />
+      <div className="mkt-2">
+        <ValueField
+          label={t('market.add.name')}
+          placeholder={name.found}
+          value={name.value}
+          error={name.error}
+          onChange={(event) => name.set(event.target.value)}
+        />
+        <ValueField
+          secret
+          optional
+          label={t('market.add.key')}
+          placeholder={key.own ? t('market.add.keyOwn') : key.command ? 'API_KEY=' : undefined}
+          disabled={key.own}
+          value={key.own ? '' : key.value}
+          error={key.error}
+          onChange={(event) => key.set(event.target.value)}
+        />
+      </div>
+      <p>{t('market.add.keyLine')}</p>
+      <MarketDialogError>{failed}</MarketDialogError>
     </>
   )
 }

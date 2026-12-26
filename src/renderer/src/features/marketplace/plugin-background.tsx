@@ -9,7 +9,7 @@ import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useNow } from '@renderer/lib/use-now'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { Line } from './plugin-install'
+import { Line, LinesShelf } from './plugin-lines'
 import { Keys } from './plugin-setting-fields'
 
 const MINUTE = 60_000
@@ -41,7 +41,7 @@ function ScheduleLine({ schedule, on }: { schedule: PluginScheduleInfo; on: bool
     <Line
       icon={Clock01Icon}
       title={title}
-      tag={name === DEFAULT_SCHEDULE ? undefined : <span className="k-plug-kind">{name}</span>}
+      tag={name === DEFAULT_SCHEDULE ? undefined : <i className="mkt-tag">{name}</i>}
       note={
         on
           ? t('plugin.background.next', { when: ahead(nextAt, now) })
@@ -69,38 +69,34 @@ export function PluginBackgroundSection({ plugin }: { plugin: InstalledKettuPlug
   const runs = background && (background.start || background.schedules.length > 0)
   if (!runs && shortcuts.length === 0) return null
   return (
-    <section className="k-plug-sec">
-      <h3>
-        {t('plugin.background.heading')}
-        {runs && (
-          <span className="k-plug-sec__note">
-            {background.lastWokeAt === null
-              ? background.schedules.length > 0 && t('plugin.background.notYet')
-              : t('plugin.background.lastWoke', { when: mediumAgo(background.lastWokeAt, now) })}
-          </span>
-        )}
-      </h3>
-      <div className="k-mkt-list">
-        {background?.start && (
-          <Line
-            icon={PlayCircleIcon}
-            title={t('plugin.background.start')}
-            note={t(enabled ? 'plugin.background.startNote' : 'plugin.background.waits')}
-          />
-        )}
-        {background?.schedules.map((schedule) => (
-          <ScheduleLine key={schedule.name} schedule={schedule} on={enabled} />
-        ))}
-        {shortcuts.map((shortcut) => (
-          <Line
-            key={shortcut}
-            icon={KeyboardIcon}
-            title={t('plugin.background.shortcut')}
-            note={t('plugin.background.shortcutNote')}
-            end={<Keys shortcut={shortcut} />}
-          />
-        ))}
-      </div>
-    </section>
+    <LinesShelf
+      title={t('plugin.background.heading')}
+      note={
+        runs &&
+        (background.lastWokeAt === null
+          ? background.schedules.length > 0 && t('plugin.background.notYet')
+          : t('plugin.background.lastWoke', { when: mediumAgo(background.lastWokeAt, now) }))
+      }
+    >
+      {background?.start && (
+        <Line
+          icon={PlayCircleIcon}
+          title={t('plugin.background.start')}
+          note={t(enabled ? 'plugin.background.startNote' : 'plugin.background.waits')}
+        />
+      )}
+      {background?.schedules.map((schedule) => (
+        <ScheduleLine key={schedule.name} schedule={schedule} on={enabled} />
+      ))}
+      {shortcuts.map((shortcut) => (
+        <Line
+          key={shortcut}
+          icon={KeyboardIcon}
+          title={t('plugin.background.shortcut')}
+          note={t('plugin.background.shortcutNote')}
+          end={<Keys shortcut={shortcut} />}
+        />
+      ))}
+    </LinesShelf>
   )
 }

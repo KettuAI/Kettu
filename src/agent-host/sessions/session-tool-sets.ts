@@ -33,6 +33,14 @@ export function botSessionAbove(
   return null
 }
 
+/**
+ * The project whose choice of skills and servers a session follows: the one it belongs to, also
+ * while it works in another folder of that project.
+ */
+export function toolProject(record: Pick<SessionRecord, 'projectPath' | 'projectOwner'>): string {
+  return record.projectOwner ?? record.projectPath
+}
+
 export interface SessionToolSetsDeps {
   library(): BotToolLibrary
   /** A Bot of this computer, undefined for one of another or one that is gone. */
@@ -82,13 +90,32 @@ export class SessionToolSets {
       ...(missing.length > 0 ? { missingBotTools: missing.map(botToolTitle) } : {}),
     }
   }
+
+  /** Resolves arrived tool metadata from either Bot work (`botTools`) or a remote step (`remoteStartedBy.tools`). */
+  arrivedFromCreate(params: {
+    botTools?: BotToolSet
+    remoteStartedBy?: { tools?: BotToolSet }
+  }): Pick<SessionRecord, 'botTools' | 'missingBotTools'> | undefined {
+    if (params.botTools) return this.arrived(params.botTools)
+    const remoteTools = params.remoteStartedBy?.tools
+    if (!remoteTools) return undefined
+    const { missing } = resolveBotTools(remoteTools, this.deps.library())
+    if (missing.length === 0) return undefined
+    return {
+      missingBotTools: missing.map((item) => (item.byName ? item.name : botToolTitle(item))),
+    }
+  }
 }
 
-/** What a work session is told of the items its computer does not have; null when it has all. */
-export function missingToolsNote(missing: readonly string[] | undefined): string | null {
+/** What a work or step session is told of the items its computer does not have; null when it has all. */
+export function missingToolsNote(
+  missing: readonly string[] | undefined,
+  owner: 'bot' | 'step' = 'bot',
+): string | null {
   if (!missing || missing.length === 0) return null
+  const whose = owner === 'step' ? "the step's" : "the Bot's"
   return (
-    `This computer does not have some of the Bot's skills or MCP servers: ${missing.join(', ')}. ` +
+    `This computer does not have some of ${whose} skills or MCP servers: ${missing.join(', ')}. ` +
     'Work without them, and say so in your report if the work needed one.'
   )
 }

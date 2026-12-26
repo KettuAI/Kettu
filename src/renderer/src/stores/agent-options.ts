@@ -182,6 +182,18 @@ export function preparedFor(
   return prepared && prepared.hostId === hostId && prepared.agentId === agentId ? prepared : null
 }
 
+/** Updates `picks[key]`, removing the entry when no option picks remain. */
+function withPicks(
+  picks: Partial<Record<string, OptionValues>>,
+  key: string,
+  next: OptionValues,
+): Partial<Record<string, OptionValues>> {
+  const out = { ...picks }
+  if (Object.keys(next).length === 0) delete out[key]
+  else out[key] = next
+  return out
+}
+
 export function receiveAgentOptions(options: AgentOptions, hostId: string | null = null): void {
   useAgentOptionsStore.setState((s) => {
     const own = hostId === null ? s.byId : s.hosts[hostId]
@@ -198,7 +210,7 @@ export function receiveAgentOptions(options: AgentOptions, hostId: string | null
     if (modeId === undefined || picks?.[modeId] === undefined) return base
     const rest = { ...picks }
     delete rest[modeId]
-    return { ...base, picks: { ...s.picks, [key]: rest } }
+    return { ...base, picks: withPicks(s.picks, key, rest) }
   })
 }
 
@@ -227,7 +239,7 @@ export function settlePick(
     if (picks?.[optionId] !== value) return s
     const rest = { ...picks }
     delete rest[optionId]
-    return { picks: { ...s.picks, [key]: rest } }
+    return { picks: withPicks(s.picks, key, rest) }
   })
 }
 
@@ -269,9 +281,6 @@ export function clearModePick(hostId: string | null, agentId: AgentId): void {
       }
     }
     if (!changed) return s
-    const nextPicks = { ...s.picks }
-    if (Object.keys(rest).length === 0) delete nextPicks[key]
-    else nextPicks[key] = rest
-    return { picks: nextPicks }
+    return { picks: withPicks(s.picks, key, rest) }
   })
 }

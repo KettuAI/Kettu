@@ -100,6 +100,8 @@ export interface OwnRelayDeps {
   changed(): void
   /** Checks the relay from this computer. */
   check(options: Omit<OwnRelayCheckOptions, 'fetchInfo' | 'openSocket'>): Promise<OwnRelayCheck>
+  /** Optional cancellation signal; when aborted, cancels the check and skips settings/key writes. */
+  signal?: AbortSignal
 }
 
 /**
@@ -110,16 +112,24 @@ export async function useOwnRelay(
   input: OwnRelayInput,
   deps: OwnRelayDeps,
 ): Promise<OwnRelayCheck> {
+  if (deps.signal?.aborted) return { ok: false, problem: 'unreachable' }
   const link = parseRelayLink(input.url)
   if (!link || link.key !== null) return { ok: false, problem: 'address' }
   const pin = input.pin === null || input.pin === '' ? null : input.pin
   if (pin !== null && !isRelayPin(pin)) return { ok: false, problem: 'certificate' }
   const key = input.key ?? deps.key()
   if (!isAccessKey(key)) return { ok: false, problem: 'key' }
-  const result = await deps.check({ url: link.url, key, pin })
-  if (!result.ok) return result
+  const result = await deps.check({
+    url: link.url,
+    key,
+    pin,
+    ...(deps.signal ? { signal: deps.signal } : {}),
+  })
+  if (!result.ok || deps.signal?.aborted)
+    return { ok: false, problem: result.ok ? 'unreachable' : result.problem }
   const keyChanged = key !== deps.key()
   if (keyChanged) await deps.saveKey(key)
+  if (deps.signal?.aborted) return { ok: false, problem: 'unreachable' }
   const before = deps.current()
   deps.apply({ url: link.url, pin })
   // The settings stay the same when only the key changed, so the host hears it here.
@@ -159,6 +169,8 @@ export interface MultiOwnRelayDeps {
   changed(): void
   /** Probes connectivity and verifies the access key against the target relay. */
   check(options: Omit<OwnRelayCheckOptions, 'fetchInfo' | 'openSocket'>): Promise<OwnRelayCheck>
+  /** Optional cancellation signal; when aborted, cancels the probe and skips settings/key writes. */
+  signal?: AbortSignal
 }
 
 /**
@@ -169,6 +181,7 @@ export async function addOwnRelay(
   input: AddOwnRelayInput,
   deps: MultiOwnRelayDeps,
 ): Promise<OwnRelayCheck> {
+  if (deps.signal?.aborted) return { ok: false, problem: 'unreachable' }
   const link = parseRelayLink(input.url)
   if (!link) return { ok: false, problem: 'address' }
   const effectiveKey = input.key ?? link.key
@@ -189,8 +202,15 @@ export async function addOwnRelay(
   const enabledCount = existing.filter((entry) => entry.enabled).length
   const shouldEnable = enabledCount < MAX_ENABLED_OWN_RELAYS
 
-  const checked = await deps.check({ url: link.url, key: effectiveKey, pin })
-  if (!checked.ok) return checked
+  const checked = await deps.check({
+    url: link.url,
+    key: effectiveKey,
+    pin,
+    ...(deps.signal ? { signal: deps.signal } : {}),
+  })
+  if (!checked.ok || deps.signal?.aborted) {
+    return { ok: false, problem: checked.ok ? 'unreachable' : checked.problem }
+  }
 
   // Re-check uniqueness & caps after the async network probe to prevent race duplicates.
   const latest = deps.list()
@@ -227,6 +247,7 @@ export async function updateOwnRelay(
   input: UpdateOwnRelayInput,
   deps: MultiOwnRelayDeps,
 ): Promise<OwnRelayCheck> {
+  if (deps.signal?.aborted) return { ok: false, problem: 'unreachable' }
   const existing = deps.list().find((entry) => entry.id === input.id)
   if (!existing) return { ok: false, problem: 'not_found' }
 
@@ -283,12 +304,20 @@ export async function updateOwnRelay(
   }
   if (connectionChanged) {
     if (!isAccessKey(effectiveKey)) return { ok: false, problem: 'key' }
-    const probe = await deps.check({ url: nextUrl, key: effectiveKey, pin: nextPin })
-    if (!probe.ok) return probe
+    const probe = await deps.check({
+      url: nextUrl,
+      key: effectiveKey,
+      pin: nextPin,
+      ...(deps.signal ? { signal: deps.signal } : {}),
+    })
+    if (!probe.ok || deps.signal?.aborted) {
+      return { ok: false, problem: probe.ok ? 'unreachable' : probe.problem }
+    }
     checked = { ...probe, id: existing.id }
   } else if (nextEnabled && !existing.enabled && !isAccessKey(effectiveKey)) {
     return { ok: false, problem: 'key' }
   }
+  if (deps.signal?.aborted) return { ok: false, problem: 'unreachable' }
 
   // Re-check existence, URL uniqueness, and enabled cap against live settings after async steps
   // so concurrent deletes or conflicting edits cannot write orphaned or mismatched access keys.
@@ -334,6 +363,7 @@ export async function updateOwnRelay(
   let target = afterProbe
   if (nextKey !== null) {
     await deps.saveKeyFor(afterProbe.latest.id, nextKey)
+    if (deps.signal?.aborted) return { ok: false, problem: 'unreachable' }
     const afterSave = recheck()
     if (!afterSave.ok) {
       await rollbackKey()

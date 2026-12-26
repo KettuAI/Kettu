@@ -47,6 +47,8 @@ import { BlockLine, RowFrame, RowShell, RowText } from '@renderer/features/setti
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
+import { sentenceGap } from './market-numbers'
+import { MarketButton, Shelf } from './market-ui'
 import { channelText, settingRow } from './plugin-model'
 import {
   AgentSetting,
@@ -158,8 +160,10 @@ export function PluginSettingRow({
           <TextField
             label={title}
             value={typeof stored === 'string' ? stored : ''}
+            invalid={error !== null}
             focus={focus}
-            onCommit={set}
+            onCommit={commit}
+            onCancel={() => setError(null)}
           />
         </RowFrame>
       )
@@ -283,36 +287,61 @@ export function PluginSettingCards({
 function TextField({
   label,
   value,
+  invalid,
   focus,
   onCommit,
+  onCancel,
 }: {
   label: string
   value: string
+  invalid?: boolean
   focus: boolean
-  onCommit: (value: string) => void
+  onCommit: (value: string) => Promise<string | null>
+  onCancel?: () => void
 }) {
   const [draft, setDraft] = useState<string | null>(null)
-  const commit = (): void => {
-    if (draft !== null && draft !== value) onCommit(draft)
-    setDraft(null)
+  const draftRef = useRef<string | null>(null)
+  const cancelling = useRef(false)
+  const updateDraft = (next: string | null): void => {
+    draftRef.current = next
+    setDraft(next)
+  }
+  const commit = async (): Promise<void> => {
+    if (cancelling.current) {
+      cancelling.current = false
+      return
+    }
+    const submitted = draftRef.current
+    if (submitted === null) return
+    if (submitted === value) {
+      updateDraft(null)
+      onCancel?.()
+      return
+    }
+    // Keep what the user typed when the host rejects it so it can be edited without re-entering.
+    if ((await onCommit(submitted)) === null && draftRef.current === submitted) {
+      updateDraft(null)
+    }
   }
   return (
     <SetInput
       aria-label={label}
+      aria-invalid={invalid || undefined}
       value={draft ?? value}
       spellCheck={false}
       autoComplete="off"
       autoFocus={focus}
       className="k-input--wide"
-      onFocus={() => setDraft(value)}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={commit}
+      onChange={(event) => updateDraft(event.target.value)}
+      onBlur={() => void commit()}
       onKeyDown={(event) => {
         if (isComposing(event)) return
         if (event.key === 'Enter') event.currentTarget.blur()
         else if (event.key === 'Escape') {
           event.stopPropagation()
-          setDraft(null)
+          cancelling.current = true
+          updateDraft(null)
+          onCancel?.()
           event.currentTarget.blur()
         }
       }}
@@ -488,32 +517,31 @@ export function PluginChannelSection({
   }
 
   return (
-    <section className="k-plug-sec">
-      <div className="k-plug-sec__head">
-        <h3>
-          {t('plugin.page.notices')}
-          <span className="k-plug-sec__sub">{text.title}</span>
-        </h3>
-        <span role="status" className="sr-only">
-          {copied ? t('plugin.page.noticesMatched') : ''}
-        </span>
-        <SetButton
-          size="sm"
-          className="shrink-0"
-          loading={syncing}
-          disabled={syncing || matchesSystem}
-          icon={copied ? <Icon icon={Tick02Icon} size={14} /> : undefined}
-          title={
-            matchesSystem
-              ? t('plugin.page.noticesMatchesSystem')
-              : t('plugin.page.noticesMatchSystemHint')
-          }
-          onClick={() => void copyFromSystem()}
-        >
-          {t('plugin.page.noticesMatchSystem')}
-        </SetButton>
-      </div>
-      <p className="k-plug-sec__lead">{t('plugin.page.noticesIndependent')}</p>
+    <Shelf
+      title={t('plugin.page.notices')}
+      note={text.title}
+      end={
+        <>
+          <span role="status" className="sr-only">
+            {copied ? t('plugin.page.noticesMatched') : ''}
+          </span>
+          <MarketButton
+            look="quiet"
+            busy={syncing}
+            disabled={matchesSystem}
+            title={
+              matchesSystem
+                ? t('plugin.page.noticesMatchesSystem')
+                : t('plugin.page.noticesMatchSystemHint')
+            }
+            onClick={() => void copyFromSystem()}
+          >
+            {copied && <Icon icon={Tick02Icon} size={14} />}
+            {t('plugin.page.noticesMatchSystem')}
+          </MarketButton>
+        </>
+      }
+    >
       <div className="ui-sg-card">
         <ChannelRows
           plugin={plugin}
@@ -528,8 +556,12 @@ export function PluginChannelSection({
           }}
         />
       </div>
-      <p className="k-plug-sec__hint">{text.description ?? t('plugin.page.noticesHint')}</p>
-    </section>
+      <p className="mkt-under">
+        {text.description ?? t('plugin.page.noticesHint')}
+        {sentenceGap()}
+        {t('plugin.page.noticesIndependent')}
+      </p>
+    </Shelf>
   )
 }
 

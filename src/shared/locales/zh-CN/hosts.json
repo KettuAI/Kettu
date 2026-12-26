@@ -66,7 +66,8 @@
       "control": "里面有控制字符",
       "invisible": "里面有不可见字符"
     },
-    "noMultiline": "{{shell}} 不能把多行代码作为一个整体运行。可以复制后逐行运行。"
+    "noMultiline": "{{shell}} 不能把多行代码作为一个整体运行。可以复制后逐行运行。",
+    "restarted": "命令执行前终端已重启"
   },
   "devices": {
     "notAllowed": "这台电脑不允许设备使用它的移动设备",
@@ -96,7 +97,15 @@
     "simulatorNotStarted": "模拟器的画面还没有启动",
     "simulatorStopped": "模拟器的画面已停止（退出：{{code}}）",
     "screenshotFailed": "截图失败（{{status}}）",
+    "screenshotTimedOut": "截图超时",
+    "screenshotTooLarge": "截图体积过大",
+    "screenshotError": "没能截取设备画面",
+    "deviceStreamSlow": "手机画面一直没有启动。请解锁手机、重新插拔数据线后再试。",
     "deviceStreamStopped": "设备的画面已停止（退出：{{code}}）",
+    "ddiProbeFailed": "无法准备开发者磁盘映像：{{reason}}",
+    "ddiProbeTimedOut": "准备开发者磁盘映像超时",
+    "textInputFailed": "没能把文字输入到设备",
+    "textInputTimedOut": "向设备输入文字超时",
     "androidStreamSlow": "Android 的画面一直没有启动",
     "androidStopped": "Android 的画面已停止（退出：{{code}}）",
     "androidVideoStopped": "Android 的视频已停止",
@@ -110,7 +119,8 @@
       "developer-mode-off": "请在设备上打开开发者模式",
       "ddi-not-mounted": "开发者磁盘映像还没有挂载",
       "not-paired": "请在设备上信任这台电脑",
-      "camera-in-use": "设备上有 App 正在使用摄像头或麦克风"
+      "camera-in-use": "设备上有 App 正在使用摄像头或麦克风",
+      "permission": "请在「系统设置 › 隐私与安全性」中允许摄像头和麦克风"
     }
   },
   "remoteDesktop": {

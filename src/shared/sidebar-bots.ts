@@ -1,4 +1,7 @@
-import type { BotView } from './bots'
+import type { SessionSummary } from './agent-host'
+import { botDeliveryWaits } from './bot-delivery'
+import { BOT_WORKING_STATUSES, type BotRequest, type BotView } from './bots'
+import type { BotLiveSidebarState } from './bot-sidebar-state'
 import { visibleBotsForHost } from './bot-sidebar-dedupe'
 import type { SyncedRemoteBotBackup } from './config-sync'
 import { SIDEBAR_THIS_COMPUTER } from './sidebar-reveal'
@@ -101,13 +104,15 @@ export function collectGlobalSidebarBots(
 
 /**
  * Reorders `visibleBotIds` from `from` to `to` while preserving the relative slots of hidden
- * Bots already tracked in `currentOrder` (e.g. while filtered to online computers).
+ * Bots already tracked in `currentOrder` or `seedOrder` (e.g. while filtered to online computers
+ * or while paused Bots are hidden).
  */
 export function reorderGlobalBotOrder(
   currentOrder: readonly string[],
   visibleBotIds: readonly string[],
   from: number,
   to: number,
+  seedOrder?: readonly string[],
 ): string[] {
   if (
     from === to ||
@@ -121,11 +126,118 @@ export function reorderGlobalBotOrder(
   const reordered = [...visibleBotIds]
   const [moved] = reordered.splice(from, 1)
   reordered.splice(to, 0, moved!)
-  if (currentOrder.length === 0) return reordered
+  const base =
+    seedOrder && seedOrder.length > 0
+      ? [...new Set([...currentOrder, ...seedOrder, ...visibleBotIds])]
+      : currentOrder.length > 0
+        ? [...new Set([...currentOrder, ...visibleBotIds])]
+        : []
+  if (base.length === 0) return reordered
   const visibleSet = new Set(visibleBotIds)
   const nextVisible = reordered.values()
-  const merged = [...new Set([...currentOrder, ...visibleBotIds])]
-  return merged.map((id) => (visibleSet.has(id) ? (nextVisible.next().value ?? id) : id))
+  return base.map((id) => (visibleSet.has(id) ? (nextVisible.next().value ?? id) : id))
+}
+
+/** Optional live client-side signals complementing `BotView` when deciding paused visibility. */
+export interface PausedBotVisibilityContext {
+  /** Live waiting/working counts from `resolveBotLiveSidebarState`. */
+  live?: Pick<BotLiveSidebarState, 'liveWaitingCount' | 'liveWorkingCount'>
+  /** Live Bot requests for this Bot (catches active/waiting state before `bots.changed`). */
+  requests?: readonly BotRequest[]
+  /** Live work session summaries for this Bot (catches direct user permission/folder waits). */
+  workSummaries?: readonly SessionSummary[]
+}
+
+/**
+ * Whether a paused Bot still waits on the user or finishes ongoing work, and must therefore stay
+ * visible even when "Hide paused Bots" is on. Reuses `BotView`'s host-authoritative counts and
+ * `resolveBotLiveSidebarState` / `BOT_WORKING_STATUSES` / `botDeliveryWaits` rather than defining
+ * a second status model.
+ */
+export function pausedBotStaysVisible(
+  bot: Pick<
+    BotView,
+    | 'id'
+    | 'paused'
+    | 'status'
+    | 'needsYouCount'
+    | 'activeCount'
+    | 'pendingHostCount'
+    | 'grantAsks'
+    | 'channelReplies'
+  >,
+  ctx: PausedBotVisibilityContext = {},
+): boolean {
+  if (!bot.paused) return true
+  if (
+    bot.needsYouCount > 0 ||
+    bot.status === 'needs_you' ||
+    (bot.grantAsks?.length ?? 0) > 0 ||
+    (bot.channelReplies?.length ?? 0) > 0 ||
+    (ctx.live?.liveWaitingCount ?? 0) > 0
+  ) {
+    return true
+  }
+  if (
+    bot.activeCount > 0 ||
+    bot.status === 'running' ||
+    bot.pendingHostCount > 0 ||
+    (ctx.live?.liveWorkingCount ?? 0) > 0
+  ) {
+    return true
+  }
+  if (
+    ctx.workSummaries?.some(
+      (summary) =>
+        summary.archivedAt === null &&
+        ((summary.directPermissionCount ?? 0) > 0 || summary.folderAsk !== undefined),
+    )
+  ) {
+    return true
+  }
+  if (
+    ctx.requests?.some(
+      (req) =>
+        req.botId === bot.id &&
+        req.archivedAt === null &&
+        !req.supersededBy &&
+        (BOT_WORKING_STATUSES.has(req.status) ||
+          req.status === 'waiting_host' ||
+          (req.status === 'delivered' && botDeliveryWaits(req.delivery))),
+    )
+  ) {
+    return true
+  }
+  return false
+}
+
+export interface FilterVisibleBotsResult<T> {
+  visible: T[]
+  hidden: T[]
+  hiddenCount: number
+}
+
+/**
+ * Partitions ordered Bot entries into visible and hidden paused entries without mutating any
+ * ordering array. When `hidePaused` is false, every entry stays visible and `hiddenCount` is 0.
+ */
+export function filterVisibleBots<T extends { readonly bot: BotView }>(
+  entries: readonly T[],
+  options: {
+    hidePaused: boolean
+    contextOf?: (entry: T) => PausedBotVisibilityContext | undefined
+  },
+): FilterVisibleBotsResult<T> {
+  if (!options.hidePaused) {
+    return { visible: [...entries], hidden: [], hiddenCount: 0 }
+  }
+  const visible: T[] = []
+  const hidden: T[] = []
+  for (const entry of entries) {
+    if (pausedBotStaysVisible(entry.bot, options.contextOf?.(entry))) visible.push(entry)
+    else hidden.push(entry)
+  }
+  return { visible, hidden, hiddenCount: hidden.length }
 }
 
 export type GlobalNewBotTarget =

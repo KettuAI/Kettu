@@ -247,10 +247,10 @@ export async function latestVersion(deps: Releases) {
 
 /**
  * The latest release, with its verified install script and checksums when it is newer than the one
- * running, from the first place that answers with them. A place whose latest is older than the one
- * running lags behind, so the next is asked, and a place whose files carry no signature that holds
- * is skipped as one that is down; only when every place that answered has nothing newer is there no
- * update.
+ * running, from the first place that answers with them. A place whose latest is not newer than the
+ * one running may lag behind, so the next is asked, and a place whose files carry no signature
+ * that holds is skipped as one that is down; only when every place that answered has nothing newer
+ * is there no update.
  */
 export async function latestRelease(
   deps: Pick<
@@ -267,19 +267,20 @@ export async function latestRelease(
   >,
 ): Promise<{ version: string; release: SignedRelease | null; source: string | null }> {
   let failure: unknown = new UpdateError('No place to download releases from')
-  let stale: string | null = null
+  let notNewer: string | null = null
   for (const [index, releases] of deps.releases.entries()) {
     if (deps.signal?.aborted) throw deps.signal.reason
     try {
       const version = await latestVersion({ ...deps, releases })
-      if (isNewer(deps.version, version)) {
-        stale = version
+      if (!isNewer(version, deps.version)) {
+        if (!notNewer || isNewer(version, notNewer)) notNewer = version
         const next = deps.releases[index + 1]
-        if (next)
-          deps.write(`${releases} offers ${version}, older than ${deps.version}; trying ${next}\n`)
+        if (next) {
+          const relation = isNewer(deps.version, version) ? 'older than' : 'not newer than'
+          deps.write(`${releases} offers ${version}, ${relation} ${deps.version}; trying ${next}\n`)
+        }
         continue
       }
-      if (!isNewer(version, deps.version)) return { version, release: null, source: null }
       return {
         version,
         release: await signedRelease(deps, releases, version),
@@ -292,7 +293,7 @@ export async function latestRelease(
       if (next) deps.write(`${(error as Error).message}; trying ${next}\n`)
     }
   }
-  if (stale) return { version: stale, release: null, source: null }
+  if (notNewer) return { version: notNewer, release: null, source: null }
   throw failure
 }
 

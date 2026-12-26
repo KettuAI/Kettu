@@ -2,12 +2,16 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { PropsWithChildren } from 'react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { EditableKettuRole, SaveKettuRoleParams } from '@shared/agent-host'
+import { encodeProviderModelChoice } from '@shared/agent-providers'
+import type { ModelProvider } from '@shared/providers'
 import { useRolesSection } from '@renderer/features/settings/roles/roles-section'
 import type { HostRequest } from '@renderer/lib/host'
-import { applyLanguage } from '@renderer/lib/i18n'
+import { applyLanguage, i18n } from '@renderer/lib/i18n'
+import { useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { HostScopeContext, useHostScope } from '@renderer/stores/host-scope'
-import { hasDirtyUnsavedGuard } from '@renderer/stores/unsaved-guard'
-import { openSettingsItem, useViewStore } from '@renderer/stores/view'
+import { hasDirtyUnsavedGuard, runWithoutUnsavedGuard } from '@renderer/stores/unsaved-guard'
+import { openSettings, openSettingsItem, useViewStore } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 const role = (slug: string, title: string): EditableKettuRole => ({
@@ -44,6 +48,18 @@ function Page() {
   return item === null ? null : section.itemPage!(item.replace(/^roles:/, ''))
 }
 
+function ListPage() {
+  const section = useRolesSection()
+  return (
+    <>
+      {section.rows.map((row) => (
+        <div key={row.id}>{row.render(null)}</div>
+      ))}
+      {section.footer}
+    </>
+  )
+}
+
 async function open(item: string) {
   act(() => openSettingsItem('roles', item))
   const view = render(
@@ -69,9 +85,13 @@ async function rename() {
   await settle()
 }
 
-beforeEach(() => {
-  applyLanguage('en')
+beforeEach(async () => {
+  await applyLanguage('en')
+  await i18n.changeLanguage('en')
   seedStores()
+  useViewStore.setState({ settings: { open: false, section: null, item: null } })
+  useAgentOptionsStore.setState({ byId: {}, loaded: true, hosts: {}, hostsFailed: {}, error: null })
+  useAgentProvidersStore.setState({ byHost: {} })
   roles = [role('reviewer', 'Reviewer')]
   finishSave = null
   guard = mountGuard()
@@ -112,5 +132,299 @@ describe('The role editor', () => {
     view.unmount()
     const { settings } = useViewStore.getState()
     expect(settings.item).toMatch(/edit:critic$/)
+  })
+
+  it('auto-generates valid slugs for dot-prefixed names, explains bad manual starts, and middle-truncates long paths', async () => {
+    const view = await open('new')
+
+    type(/^Name/, '.NET reviewer')
+    expect(field(/^Slug/).value).toBe('net-reviewer')
+    expect(field(/^Slug/).getAttribute('aria-invalid')).toBeNull()
+
+    type(/^Name/, '../Evil Role!@#')
+    expect(field(/^Slug/).value).toBe('evil-role')
+    expect(field(/^Slug/).getAttribute('aria-invalid')).toBeNull()
+
+    // Long name generates a 64-char slug and renders middle-truncated path previews with full hover title.
+    type(/^Name/, 'a'.repeat(80))
+    const longSlug = 'a'.repeat(64)
+    expect(field(/^Slug/).value).toBe(longSlug)
+    const hintPath = view.container.querySelector('.kro-field__hint .k-mid-path')
+    expect(hintPath?.getAttribute('title')).toBe(`marketplace/roles/${longSlug}.md`)
+    expect(hintPath?.querySelector('.k-mid-path__tail')?.textContent).toMatch(/\.md$/)
+    const headerPath = view.container.querySelector('.k-head-actions .k-mid-path')
+    expect(headerPath?.getAttribute('title')).toBe(`${longSlug}.md`)
+    expect(headerPath?.querySelector('.k-mid-path__tail')?.textContent).toMatch(/\.md$/)
+
+    // Manually typing an invalid starting character shows a start-specific error in English.
+    type(/^Slug/, '.net-reviewer')
+    expect(field(/^Slug/).getAttribute('aria-invalid')).toBe('true')
+    expect(view.container.querySelector('.kro-field__error')?.textContent).toMatch(
+      /start with a letter or digit/i,
+    )
+
+    // Same error in Simplified Chinese.
+    await act(async () => {
+      await applyLanguage('zh-CN')
+    })
+    await settle()
+    expect(view.container.querySelector('.kro-field__error')?.textContent).toContain(
+      '以字母或数字开头',
+    )
+  })
+
+  it('auto-generates deduplicated my-role slugs for non-ASCII names, strips diacritics, and validates manual clear (#11939)', async () => {
+    roles = [role('my-role', 'Existing')]
+    const view = await open('new')
+
+    // Diacritic Latin names normalize to ASCII before slugifying.
+    type(/^Name/, 'Café Über')
+    expect(field(/^Slug/).value).toBe('cafe-uber')
+
+    // Pure Chinese / emoji names fall back to my-role-2 since my-role is taken, and allow saving.
+    type(/^Name/, '代码审查员')
+    expect(field(/^Slug/).value).toBe('my-role-2')
+    expect(
+      view.container.querySelector('.kro-field__hint .k-mid-path')?.getAttribute('title'),
+    ).toBe('marketplace/roles/my-role-2.md')
+    expect(view.container.querySelector('.k-head-actions .k-mid-path')?.getAttribute('title')).toBe(
+      'my-role-2.md',
+    )
+
+    type(/^Role instructions/, 'Review carefully.')
+    expect((screen.getByRole('button', { name: 'Save role' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    )
+
+    // Emoji-only name also produces my-role-2.
+    type(/^Name/, '🦊🚀')
+    expect(field(/^Slug/).value).toBe('my-role-2')
+
+    // Clearing Name back to empty restores an empty slug without showing a fake my-role.md path.
+    type(/^Name/, '')
+    expect(field(/^Slug/).value).toBe('')
+    expect(view.container.querySelector('.kro-field__hint .k-mid-path')).toBeNull()
+    expect(view.container.querySelector('.k-head-actions .k-mid-path')).toBeNull()
+
+    // Manually editing Slug stops automatic updates; manually clearing it shows the required error and hides the file preview.
+    type(/^Name/, '代码审查员')
+    expect(field(/^Slug/).value).toBe('my-role-2')
+    type(/^Slug/, 'custom-slug')
+    type(/^Name/, 'Another Name')
+    expect(field(/^Slug/).value).toBe('custom-slug')
+
+    type(/^Slug/, '')
+    expect(field(/^Slug/).getAttribute('aria-invalid')).toBe('true')
+    expect(view.container.querySelector('.kro-field__error')?.textContent).toMatch(/slug/i)
+    expect(view.container.querySelector('.kro-field__hint .k-mid-path')).toBeNull()
+    expect(view.container.querySelector('.k-head-actions .k-mid-path')).toBeNull()
+    expect((screen.getByRole('button', { name: 'Save role' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+  })
+
+  it('merges custom provider models, respects officialDisabled and managed filters, resolves provider efforts, and shows readable model names in the list (#11725)', async () => {
+    const providerModelValue = encodeProviderModelChoice('prov-acme', 'claude-opus-4-7')
+    const plainProviderModelValue = encodeProviderModelChoice('prov-acme', 'fast-plain')
+    const acmeProvider: ModelProvider = {
+      id: 'prov-acme',
+      name: 'Acme Relay',
+      icon: 'generic',
+      kind: 'custom',
+      presetId: null,
+      followPresetUpdates: false,
+      isLocal: false,
+      endpoints: { anthropic: 'https://relay.example.com' },
+      authKind: 'x-api-key',
+      headers: {},
+      key: { set: true, last4: '1234' },
+      currency: null,
+      balanceSpec: null,
+      balance: null,
+      budget: null,
+      status: { state: 'connected', checkedAt: 1, latencyMs: 10, error: null },
+      models: [
+        {
+          id: 'claude-opus-4-7',
+          name: 'Opus 4.7',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'fast-plain',
+          name: 'Fast Plain',
+          contextWindow: 128_000,
+          reasoning: false,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+    }
+
+    useAgentOptionsStore.setState({
+      byId: {
+        'claude-code': {
+          agentId: 'claude-code',
+          config: [
+            {
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              type: 'select',
+              value: 'claude-sonnet-4-6',
+              choices: [
+                { value: 'claude-sonnet-4-6', name: 'Sonnet 4.6' },
+                { value: 'claude-haiku-4-5', name: 'Haiku 4.5' },
+                { value: 'custom:kettu-tmp', name: 'Managed Temp' },
+              ],
+            },
+            {
+              id: 'reasoning_effort',
+              name: 'Reasoning effort',
+              category: 'thought_level',
+              type: 'select',
+              value: 'medium',
+              choices: [
+                { value: 'low', name: 'Low' },
+                { value: 'medium', name: 'Medium' },
+                { value: 'high', name: 'High' },
+              ],
+            },
+          ],
+          levels: {},
+          remembered: {},
+          observedAt: 1,
+        },
+      },
+      loaded: true,
+    })
+    useAgentProvidersStore.setState({
+      byHost: {
+        __local__: {
+          providers: [acmeProvider],
+          configs: {
+            'claude-code': {
+              officialDisabled: true,
+              bindings: [{ providerId: 'prov-acme' }],
+            },
+          },
+          loaded: true,
+          loading: false,
+          error: null,
+        },
+      },
+    })
+
+    roles = [
+      {
+        ...role('saved-official', 'Saved Official'),
+        suggests: { agent: 'claude-code', model: 'claude-sonnet-4-6', effort: 'high' },
+      },
+      {
+        ...role('saved-provider', 'Saved Provider'),
+        suggests: { agent: 'claude-code', model: providerModelValue, effort: 'xhigh' },
+      },
+    ]
+
+    // 1. Roles list shows human-readable provider model name instead of raw kettu-provider:... ID.
+    act(() => runWithoutUnsavedGuard(() => openSettings('roles')))
+    const listView = render(
+      <Host>
+        <ListPage />
+      </Host>,
+      guard.rootOptions,
+    )
+    await settle()
+    guard.expectNoCrash('roles list')
+    expect(listView.container.textContent).toContain('Acme Relay · Opus 4.7')
+    expect(listView.container.textContent).not.toContain('kettu-provider:prov-acme')
+    listView.unmount()
+
+    // 2. Role editor keeps saved unlisted official model without clearing it, lists bound provider models,
+    //    hides disabled official models and Kettu-managed choices, and resolves provider effort choices.
+    await open('edit:saved-official')
+    const modelTrigger = screen.getByRole('button', { name: 'Suggested model' })
+    expect(modelTrigger.textContent).toContain('Sonnet 4.6')
+
+    act(() => void fireEvent.click(modelTrigger))
+    await settle()
+
+    const menuItems = screen.getAllByRole('menuitemradio').map((el) => el.textContent ?? '')
+    expect(menuItems.some((text) => text.includes('Opus 4.7'))).toBe(true)
+    expect(menuItems.some((text) => text.includes('Fast Plain'))).toBe(true)
+    expect(menuItems.some((text) => text.includes('Haiku 4.5'))).toBe(false)
+    expect(menuItems.some((text) => text.includes('Managed Temp'))).toBe(false)
+    // Saved unlisted official model remains represented so it is never silently dropped.
+    expect(menuItems.some((text) => text.includes('Sonnet 4.6'))).toBe(true)
+
+    // Pick provider model Opus 4.7 -> effort options include Extra high from resolveProviderEffortOption.
+    const opusItem = screen
+      .getAllByRole('menuitemradio')
+      .find((el) => (el.textContent ?? '').includes('Opus 4.7'))
+    expect(opusItem).toBeDefined()
+    act(() => void fireEvent.click(opusItem!))
+    await settle()
+    expect(screen.getByRole('button', { name: 'Suggested model' }).textContent).toContain(
+      'Opus 4.7',
+    )
+
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Reasoning effort' })))
+    await settle()
+    expect(
+      screen.getAllByRole('menuitemradio').some((el) => (el.textContent ?? '').includes('Xhigh')),
+    ).toBe(true)
+
+    // Pick non-reasoning provider model -> official low/medium choices are not offered.
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Suggested model' })))
+    await settle()
+    const plainItem = screen
+      .getAllByRole('menuitemradio')
+      .find((el) => (el.textContent ?? '').includes('Fast Plain'))
+    expect(plainItem).toBeDefined()
+    act(() => void fireEvent.click(plainItem!))
+    await settle()
+
+    // Ensure the editor did not accidentally save raw value as empty.
+    expect(plainProviderModelValue).toContain('fast-plain')
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Reasoning effort' })))
+    await settle()
+    const effortTexts = screen.getAllByRole('menuitemradio').map((el) => el.textContent ?? '')
+    expect(effortTexts.some((text) => text.includes('Low'))).toBe(false)
+    expect(effortTexts.some((text) => text.includes('Medium'))).toBe(false)
+
+    // 3. When official models stay enabled alongside a bound provider, both groups show under source headings.
+    act(() => {
+      useAgentProvidersStore.setState({
+        byHost: {
+          __local__: {
+            providers: [acmeProvider],
+            configs: {
+              'claude-code': {
+                officialDisabled: false,
+                bindings: [{ providerId: 'prov-acme' }],
+              },
+            },
+            loaded: true,
+            loading: false,
+            error: null,
+          },
+        },
+      })
+    })
+    await settle()
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Suggested model' })))
+    await settle()
+    const groupedItems = screen.getAllByRole('menuitemradio').map((el) => el.textContent ?? '')
+    expect(groupedItems.some((text) => text.includes('Sonnet 4.6'))).toBe(true)
+    expect(groupedItems.some((text) => text.includes('Haiku 4.5'))).toBe(true)
+    expect(groupedItems.some((text) => text.includes('Opus 4.7'))).toBe(true)
+    expect(groupedItems.some((text) => text.includes('Managed Temp'))).toBe(false)
+    expect(document.body.textContent).toContain('Acme Relay')
+    guard.expectNoCrash('role editor')
   })
 })

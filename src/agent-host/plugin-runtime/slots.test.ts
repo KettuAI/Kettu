@@ -14,6 +14,7 @@ const SLOTS: PluginSlotDecl[] = [
   { slot: 'composer.action', id: 'draft', title },
   { slot: 'topbar.action', id: 'top', title },
   { slot: 'menu.item', id: 'menu', title, when: { in: ['session', 'project'] } },
+  { slot: 'menu.item', id: 'composer-menu', title, when: { in: ['composer'] } },
   { slot: 'statusbar.item', id: 'line', title },
   { slot: 'board.status', id: 'rows', title },
   { slot: 'tray.widget', id: 'tile', title, icon: 'bug' },
@@ -47,7 +48,14 @@ function slots(
     artifact: async (id) => (id === 'a1' ? { title: 'Report', type: 'document' } : null),
     session: async (id, permissions) =>
       id === 's1' ? ({ ...SESSION, permissions } as never) : null,
-    project: async (path) => (path === '/work' ? { projectKey: 'k1', projectName: 'Work' } : null),
+    project: async (path, permissions) =>
+      path === '/work'
+        ? {
+            projectKey: 'k1',
+            projectName: 'Work',
+            ...(permissions.includes('projects.paths') ? { projectPath: '/work' } : {}),
+          }
+        : null,
     ask,
     board,
     locale: () => 'en',
@@ -179,6 +187,61 @@ describe('what an action does to the draft', () => {
         await slots({ answer: wrong }).run({ entryId: 'draft', subject: draft }),
       ).toMatchObject({ ok: false, error: { code: 'invalid' } })
     }
+  })
+
+  it('tells New session composer actions the chosen project only by permission (#10951)', async () => {
+    const withProject: PluginSlotSubject = {
+      kind: 'draft',
+      text: 'fix it',
+      projectPath: '/work',
+    }
+
+    for (const entryId of ['draft', 'composer-menu'] as const) {
+      // Without workspace.read or sessions.summary (including projects.paths alone), nothing is sent.
+      for (const permissions of [[], ['prompt.attach'], ['projects.paths']]) {
+        const { run, sent } = slots({ permissions })
+        expect(await run({ entryId, subject: withProject })).toEqual({ ok: true })
+        expect(sent(), `${entryId}:${permissions.join(',')}`).not.toHaveProperty('project')
+        expect(JSON.stringify(sent())).not.toContain('projectKey')
+        expect(JSON.stringify(sent())).not.toContain('/work')
+      }
+
+      // With workspace.read or sessions.summary, projectKey and projectName are sent, without projectPath.
+      for (const basePermission of ['workspace.read', 'sessions.summary']) {
+        const withoutPath = slots({ permissions: [basePermission] })
+        expect(await withoutPath.run({ entryId, subject: withProject })).toEqual({ ok: true })
+        expect(withoutPath.sent().project).toEqual({ projectKey: 'k1', projectName: 'Work' })
+        expect(withoutPath.sent().project).not.toHaveProperty('projectPath')
+
+        // Adding projects.paths adds projectPath.
+        const withPath = slots({ permissions: [basePermission, 'projects.paths'] })
+        expect(await withPath.run({ entryId, subject: withProject })).toEqual({ ok: true })
+        expect(withPath.sent().project).toEqual({
+          projectKey: 'k1',
+          projectName: 'Work',
+          projectPath: '/work',
+        })
+      }
+    }
+
+    // No project chosen, unknown path, or an open session: no project field is added, and clicks still run.
+    const allowed = slots({ permissions: ['workspace.read', 'sessions.summary', 'projects.paths'] })
+    expect(await allowed.run({ entryId: 'draft', subject: draft })).toEqual({ ok: true })
+    expect(allowed.sent()).not.toHaveProperty('project')
+
+    expect(
+      await allowed.run({
+        entryId: 'draft',
+        subject: { kind: 'draft', text: 'fix it', projectPath: '/etc' },
+      }),
+    ).toEqual({ ok: true })
+    expect(allowed.sent()).not.toHaveProperty('project')
+
+    expect(await allowed.run({ entryId: 'draft', subject: withProject, sessionId: 's1' })).toEqual({
+      ok: true,
+    })
+    expect(allowed.sent()).not.toHaveProperty('project')
+    expect(allowed.sent().session).toBeDefined()
   })
 })
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   BubbleChatIcon,
   Copy01Icon,
@@ -7,13 +7,18 @@ import {
   StopIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
 import { Trans } from '@renderer/components/trans'
 import type { SessionSummary } from '@shared/agent-host'
+import { resolveBotSessionTargetId } from '@shared/bot-nav'
 import {
   botRequestChatSession,
   isWorkingSessionStatus,
   type BotAvatar as BotAvatarSpec,
 } from '@shared/bots'
+import { modelOptionForValue } from '@shared/plan-limits'
+import { resolveEffectiveProvider } from '@shared/provider-switch-policy'
+import type { ConfigOption } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Badge, badgeVariants } from '@renderer/components/ui/badge'
 import { Button, buttonVariants } from '@renderer/components/ui/button'
@@ -35,20 +40,30 @@ import { revealBotRequest } from '@renderer/features/bots/reveal-request'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { botWorkExecutionLevel, findBotWorkRequest } from '@renderer/lib/bot-ui-state'
 import { basename } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { botRequestHost, errorMessage, host } from '@renderer/lib/host'
+import { sessionFolder } from '@renderer/lib/session-folder'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
+import { agentName, agentsOn, isAgentRemoved, useAgentsStore } from '@renderer/stores/agents'
 import { useBotChatOfSession, useBotWorkRequest } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
+import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
-import { sessionTitle } from '@renderer/stores/sessions'
+import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import {
   formatBotWorkStatusTitle,
   resolveBotWorkBarMode,
   type BotWorkBarMode,
 } from '@shared/bot-work-bar-layout'
+import { ComposerFoot } from './composer/composer-foot'
+import { composerRunState } from './composer/composer-state'
 import { addDraftQuote, quoteToken } from './composer/draft-quotes'
 import { botDraftId, flushDraft, readDraft, writeDraft } from './composer/drafts'
+import type { SelectOption } from './composer/levels'
+import { isSelect } from './composer/options'
+import { useSessionNames } from './subagent/model'
 import { useSessionView } from './use-thread'
+
+const NO_CONFIG: ConfigOption[] = []
 
 /**
  * Replaces the composer inside a Bot-owned work session: the session is watch-only to the user
@@ -58,14 +73,68 @@ import { useSessionView } from './use-thread'
 export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   const { t, i18n } = useTranslation('bots')
   const botRef = summary.bot
-  const knownBot = useBotsStore((s) => (botRef ? s.byId[botRef.botId] : undefined))
+  const hostId = hostOfSession(summary)
   const request = useBotWorkRequest(summary)
+  const hosts = useHostsStore((s) => s.status?.hosts)
+  const targetBotId = botRef
+    ? resolveBotSessionTargetId({
+        bot: botRef,
+        sessionHostId: hostId,
+        requestBotId: request?.botId,
+        requestHostId: botRef.requestId ? botRequestHost(botRef.requestId) : null,
+        isKnownRemoteHost: (id) =>
+          hosts ? otherHosts(useHostsStore.getState()).some((h) => h.id === id) : false,
+      })
+    : null
+  const knownBot = useBotsStore((s) => (targetBotId ? s.byId[targetBotId] : undefined))
   // Here before a button needs to know whether that chat is still open.
   useBotChatOfSession(knownBot, request?.source.sessionId)
   const canShowInProject = useProjectsStore((s) =>
     Boolean(!summary.scratch && findProjectForSession(s.projects, summary)),
   )
   const session = useSessionView(summary.id)
+  const folder = sessionFolder(summary)
+  const agentLabel = agentName(summary.agentId, hostId)
+  const agentInfo = useAgentsStore(
+    useShallow((s) => {
+      const found = agentsOn(s, hostId).byId[summary.agentId]
+      return {
+        unavailable: isAgentRemoved(s, summary.agentId, hostId) || found?.disabled === true,
+        context: found?.capabilities.context ?? false,
+        liveContext: found?.capabilities.liveContext ?? false,
+        contextEstimates: found?.capabilities.contextEstimates,
+        account: found?.account ?? null,
+      }
+    }),
+  )
+  const ran = useSessionNames(summary)
+  const config = session?.config ?? NO_CONFIG
+  const effectiveProvider = resolveEffectiveProvider({
+    optimistic: undefined,
+    pendingProvider: session?.pendingProvider,
+    localSwitch: null,
+    sessionProvider: session?.provider,
+  })
+  const modelOption = config.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
+  const limitAgentId = agentInfo.unavailable ? null : summary.agentId
+  const limitAgentAccount = agentInfo.unavailable ? null : agentInfo.account
+  const limitModel = useMemo(
+    () =>
+      modelOption ??
+      (agentInfo.unavailable ? undefined : modelOptionForValue(undefined, summary.model ?? null)),
+    [modelOption, agentInfo.unavailable, summary.model],
+  )
+  const activeProviderId = effectiveProvider?.providerId ?? null
+  const providerLimitModel = useMemo(
+    () => (effectiveProvider ? modelOptionForValue(undefined, effectiveProvider.model) : undefined),
+    [effectiveProvider],
+  )
+  const sessionStatus = session?.status ?? summary.status
+  const { starting, activeRunning } = composerRunState({
+    status: sessionStatus,
+    waitingBackground: session ? session.waitingBackground : summary.phase === 'waiting_background',
+    heldOutside: session?.heldOutside === true,
+  })
   const [stopping, setStopping] = useState(false)
   const [promoting, setPromoting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -74,7 +143,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   const barRef = useRef<HTMLDivElement>(null)
   const probeRef = useRef<HTMLDivElement>(null)
 
-  const botId = knownBot?.id ?? botRef?.botId ?? null
+  const botId = knownBot?.id ?? targetBotId ?? null
   const botName = knownBot?.name ?? botRef?.botName ?? t('work.botFallback')
   const avatar: BotAvatarSpec = knownBot?.avatar ?? {
     kind: 'monogram',
@@ -331,156 +400,182 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
           />
         </div>
       </div>
-      <div
-        ref={barRef}
-        className="ks-bar"
-        data-running={running ? '' : undefined}
-        data-awaiting-permission={awaitingPermission ? '' : undefined}
-        data-overflow-mode={mode}
-      >
-        <BotAvatar
-          avatar={avatar}
-          name={botName}
-          botId={botId ?? undefined}
-          size={20}
-          className="shrink-0"
-        />
-        {awaitingPermission && mode !== 'badge-in-menu' && (
-          <span className="ks-status__attn" aria-hidden />
-        )}
-        <p className="min-w-0 flex-1 truncate" title={statusTitle}>
-          <Trans
-            t={t}
-            i18nKey={statusKey}
-            values={{ bot: botName }}
-            components={{
-              b: <b />,
-              span: <span className="text-tertiary" />,
-            }}
+      <div className="ks-bar-tray">
+        <div
+          ref={barRef}
+          className="ks-bar"
+          data-running={running ? '' : undefined}
+          data-awaiting-permission={awaitingPermission ? '' : undefined}
+          data-overflow-mode={mode}
+        >
+          <BotAvatar
+            avatar={avatar}
+            name={botName}
+            botId={botId ?? undefined}
+            size={20}
+            className="shrink-0"
           />
-        </p>
-        {showInlineBadge && executionLevel && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Badge
-                  variant={executionLevel === 'full' ? 'error' : 'neutral'}
-                  data-level={executionLevel}
-                />
-              }
+          {awaitingPermission && mode !== 'badge-in-menu' && (
+            <span className="ks-status__attn" aria-hidden />
+          )}
+          <p className="min-w-0 flex-1 truncate" title={statusTitle}>
+            <Trans
+              t={t}
+              i18nKey={statusKey}
+              values={{ bot: botName }}
+              components={{
+                b: <b />,
+                span: <span className="text-tertiary" />,
+              }}
+            />
+          </p>
+          {showInlineBadge && executionLevel && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Badge
+                    variant={executionLevel === 'full' ? 'error' : 'neutral'}
+                    data-level={executionLevel}
+                  />
+                }
+              >
+                {compactBadge ? levelName : fullLevelLabel}
+              </TooltipTrigger>
+              <TooltipContent side="top" className="max-w-[calc(20rem*var(--ui-scale))]">
+                {compactBadge ? (
+                  <div className="flex flex-col gap-0.5">
+                    <div className="font-medium">{fullLevelLabel}</div>
+                    <div>{t('work.barWatchOnlyHint', { bot: botName })}</div>
+                  </div>
+                ) : (
+                  t('work.barWatchOnlyHint', { bot: botName })
+                )}
+              </TooltipContent>
+            </Tooltip>
+          )}
+          {asksInChat && (
+            <Button variant="default" size="dialog" onClick={reviewApproval}>
+              {t('work.goToApproval')}
+            </Button>
+          )}
+          {running && (
+            <Button
+              variant="destructive-tint"
+              size="dialog"
+              disabled={stopping}
+              onClick={() => void stop()}
             >
-              {compactBadge ? levelName : fullLevelLabel}
-            </TooltipTrigger>
-            <TooltipContent side="top" className="max-w-[calc(20rem*var(--ui-scale))]">
-              {compactBadge ? (
-                <div className="flex flex-col gap-0.5">
-                  <div className="font-medium">{fullLevelLabel}</div>
-                  <div>{t('work.barWatchOnlyHint', { bot: botName })}</div>
-                </div>
+              {stopping ? (
+                <Spinner data-icon="inline-start" className="size-3.5" />
               ) : (
-                t('work.barWatchOnlyHint', { bot: botName })
+                <Glyph icon={StopIcon} size={14} data-icon="inline-start" />
               )}
-            </TooltipContent>
-          </Tooltip>
-        )}
-        {asksInChat && (
-          <Button variant="default" size="dialog" onClick={reviewApproval}>
-            {t('work.goToApproval')}
-          </Button>
-        )}
-        {running && (
-          <Button
-            variant="destructive-tint"
-            size="dialog"
-            disabled={stopping}
-            onClick={() => void stop()}
-          >
-            {stopping ? (
-              <Spinner data-icon="inline-start" className="size-3.5" />
-            ) : (
-              <Glyph icon={StopIcon} size={14} data-icon="inline-start" />
-            )}
-            {t('work.stop')}
-          </Button>
-        )}
-        {collapsed ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
+              {t('work.stop')}
+            </Button>
+          )}
+          {collapsed ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    variant="outline"
+                    size="dialog"
+                    className="w-6.5 px-0"
+                    aria-label={t('work.moreActions')}
+                    title={t('work.moreActions')}
+                  />
+                }
+              >
+                <Glyph icon={MoreHorizontalIcon} size={14} />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent side="top" align="end" sideOffset={8} className="max-w-72">
+                {mode === 'badge-in-menu' && fullLevelLabel && (
+                  <>
+                    <DropdownMenuLabel
+                      className="truncate"
+                      title={t('work.barWatchOnlyHint', { bot: botName })}
+                    >
+                      {fullLevelLabel}
+                    </DropdownMenuLabel>
+                    <DropdownMenuSeparator />
+                  </>
+                )}
+                {canShowInProject && (
+                  <DropdownMenuItem disabled={promoting} onClick={() => void showInProject()}>
+                    <Glyph icon={FolderOpenIcon} size={15} />
+                    <span className="min-w-0 flex-1 truncate">{t('work.showInProject')}</span>
+                  </DropdownMenuItem>
+                )}
+                {botId && (
+                  <DropdownMenuItem onClick={tellBot}>
+                    <Glyph icon={BubbleChatIcon} size={15} />
+                    <span className="min-w-0 flex-1 truncate">
+                      {t('work.tellBot', { bot: botName })}
+                    </span>
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem onClick={() => setCopyOpen(true)}>
+                  <Glyph icon={Copy01Icon} size={15} />
+                  <span className="min-w-0 flex-1 truncate">{t('work.copyAsMySession')}</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : (
+            <>
+              {canShowInProject && (
                 <Button
                   variant="outline"
                   size="dialog"
-                  className="w-6.5 px-0"
-                  aria-label={t('work.moreActions')}
-                  title={t('work.moreActions')}
-                />
-              }
-            >
-              <Glyph icon={MoreHorizontalIcon} size={14} />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent side="top" align="end" sideOffset={8} className="max-w-72">
-              {mode === 'badge-in-menu' && fullLevelLabel && (
-                <>
-                  <DropdownMenuLabel
-                    className="truncate"
-                    title={t('work.barWatchOnlyHint', { bot: botName })}
-                  >
-                    {fullLevelLabel}
-                  </DropdownMenuLabel>
-                  <DropdownMenuSeparator />
-                </>
-              )}
-              {canShowInProject && (
-                <DropdownMenuItem disabled={promoting} onClick={() => void showInProject()}>
-                  <Glyph icon={FolderOpenIcon} size={15} />
-                  <span className="min-w-0 flex-1 truncate">{t('work.showInProject')}</span>
-                </DropdownMenuItem>
+                  disabled={promoting}
+                  onClick={() => void showInProject()}
+                >
+                  <Glyph icon={FolderOpenIcon} size={14} data-icon="inline-start" />
+                  {t('work.showInProject')}
+                </Button>
               )}
               {botId && (
-                <DropdownMenuItem onClick={tellBot}>
-                  <Glyph icon={BubbleChatIcon} size={15} />
-                  <span className="min-w-0 flex-1 truncate">
-                    {t('work.tellBot', { bot: botName })}
-                  </span>
-                </DropdownMenuItem>
+                <Button variant="outline" size="dialog" onClick={tellBot}>
+                  <Glyph icon={BubbleChatIcon} size={14} data-icon="inline-start" />
+                  {t('work.tellBot', { bot: botName })}
+                </Button>
               )}
-              <DropdownMenuItem onClick={() => setCopyOpen(true)}>
-                <Glyph icon={Copy01Icon} size={15} />
-                <span className="min-w-0 flex-1 truncate">{t('work.copyAsMySession')}</span>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : (
-          <>
-            {canShowInProject && (
-              <Button
-                variant="outline"
-                size="dialog"
-                disabled={promoting}
-                onClick={() => void showInProject()}
-              >
-                <Glyph icon={FolderOpenIcon} size={14} data-icon="inline-start" />
-                {t('work.showInProject')}
+              <Button variant="outline" size="dialog" onClick={() => setCopyOpen(true)}>
+                <Glyph icon={Copy01Icon} size={14} data-icon="inline-start" />
+                {t('work.copyAsMySession')}
               </Button>
-            )}
-            {botId && (
-              <Button variant="outline" size="dialog" onClick={tellBot}>
-                <Glyph icon={BubbleChatIcon} size={14} data-icon="inline-start" />
-                {t('work.tellBot', { bot: botName })}
-              </Button>
-            )}
-            <Button variant="outline" size="dialog" onClick={() => setCopyOpen(true)}>
-              <Glyph icon={Copy01Icon} size={14} data-icon="inline-start" />
-              {t('work.copyAsMySession')}
-            </Button>
-          </>
-        )}
+            </>
+          )}
+        </div>
+        <ComposerFoot
+          sessionId={summary.id}
+          projectPath={summary.projectPath}
+          folder={folder}
+          isBotMain={false}
+          agentWorktree={summary.agentWorktree ?? null}
+          shownError={error}
+          agentId={summary.agentId}
+          limitAgentId={limitAgentId}
+          agentName={agentLabel}
+          hostId={hostId}
+          config={config}
+          agentAccount={agentInfo.account}
+          limitAgentAccount={limitAgentAccount}
+          activeRunning={activeRunning}
+          starting={starting}
+          closed={sessionStatus === 'closed'}
+          reports={agentInfo.unavailable ? false : agentInfo.context}
+          direct={agentInfo.unavailable ? false : agentInfo.liveContext}
+          live={agentInfo.unavailable ? false : activeRunning && agentInfo.liveContext}
+          estimates={agentInfo.unavailable ? undefined : agentInfo.contextEstimates}
+          limitModel={limitModel}
+          activeProviderId={activeProviderId}
+          providerLimitModel={providerLimitModel}
+          model={ran.model}
+          subagent={false}
+          ran={ran}
+          readOnly
+        />
       </div>
-      {error && (
-        <p role="alert" className="animate-in truncate px-2 pt-1 text-xs text-danger fade-in">
-          {error}
-        </p>
-      )}
       <CopyWorkSessionDialog
         open={copyOpen}
         onOpenChange={setCopyOpen}

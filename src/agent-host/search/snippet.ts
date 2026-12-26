@@ -11,11 +11,13 @@ const SPAN = 160
  * `foldBulk` reads it, with its whitespace made single spaces and an ellipsis at each cut end.
  */
 export function snippetOf(text: string, folded: string, word: string): string {
-  let at = folded.indexOf(word)
+  const target = word.includes('\u03c2') ? word.replace(/\u03c2/g, '\u03c3') : word
+  const haystack = folded.includes('\u03c2') ? folded.replace(/\u03c2/g, '\u03c3') : folded
+  let at = haystack.indexOf(target)
   // Characters that fold to more or fewer units moved the match; map it back exactly.
-  if (folded.length !== text.length) {
+  if (haystack.length !== text.length) {
     const exact = fold(text)
-    const found = exact.text.indexOf(word)
+    const found = exact.text.indexOf(target)
     at = found < 0 ? -1 : (exact.from[found] ?? -1)
   }
   if (at < 0) at = 0

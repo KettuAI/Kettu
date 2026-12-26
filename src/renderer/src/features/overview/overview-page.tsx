@@ -93,7 +93,7 @@ import { SHEET_HEAD } from '@renderer/features/shell/sheet'
 import { CaptionSpace, CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { basename, longAgo } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, resolveRecordTargetHost, sessionKeyForHost } from '@renderer/lib/host'
 import { sendErrorMessage } from '@renderer/lib/send-once'
 import { sendNote } from './send-note'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -1858,7 +1858,10 @@ export default function OverviewPage() {
         sessionId: req.sessionId,
         workSessionId:
           req.source === 'entry' && req.entry.kind === 'bot_work_request'
-            ? req.entry.workSessionId
+            ? sessionKeyForHost(
+                req.entry.workSessionId,
+                resolveRecordTargetHost(req.hostId, req.entry.workHostId),
+              )
             : null,
         taskId: req.summary.task?.taskId ?? null,
         projectPath: req.projectPath,

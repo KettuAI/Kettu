@@ -11,6 +11,7 @@ import type { ComputerUseStatus } from '@shared/computer-use'
 import type { GitTools } from '@shared/git'
 import type { AppInfo, KettuApi } from '@shared/ipc'
 import type { Platform } from '@shared/platform'
+import { toPortRequestError } from '@shared/port-rpc'
 import { normalizeDeviceName } from '@shared/remote/device'
 import {
   hostSettingsPart,
@@ -99,6 +100,7 @@ export interface ScopeApi {
     | 'chooseAgentFolder'
     | 'chooseMcpbFile'
     | 'chooseExtensionFile'
+    | 'droppedPath'
     | 'choosePublishZip'
     | 'choosePath'
     | 'chooseAgentBinary'
@@ -712,7 +714,9 @@ type AdminCall = <M extends HostAdminMethod>(
 
 function adminCall(hostId: string): AdminCall {
   return (method, ...params) =>
-    window.kettu.hosts.request(hostId, method, params[0]) as Promise<HostAdminResult<typeof method>>
+    window.kettu.hosts.request(hostId, method, params[0]).catch((error: unknown) => {
+      throw toPortRequestError(error)
+    }) as Promise<HostAdminResult<typeof method>>
 }
 
 async function done(call: Promise<unknown>): Promise<void> {
@@ -1047,6 +1051,7 @@ function createScope(hostId: string): OtherScope {
         chooseAgentFolder: () => askPath('agentFolder', null),
         chooseMcpbFile: () => Promise.resolve(null),
         chooseExtensionFile: () => Promise.resolve(null),
+        droppedPath: () => null,
         choosePublishZip: () => Promise.resolve(null),
         choosePath: (kind, current = null) => askPath(kind, current),
         openProject: () => askPath('project', null),

@@ -804,9 +804,9 @@ export class UsageLimits {
     const now = Date.now()
     slot.limitsReadAt = now
     this.clearLimitsError(slot)
-    const mergedRaw = throughGateway(slot)
-      ? []
-      : mergeReadLimits([...slot.limits.values()], limits, now)
+    const known = [...slot.limits.values()]
+    const opts = slot.def.id === 'claude-code' ? { monotonic: true } : undefined
+    const mergedRaw = throughGateway(slot) ? [] : mergeReadLimits(known, limits, now, opts)
     const merged =
       slot.def.id === 'codex' && limits.length === 0
         ? pruneStaleCodexSpendLimits(mergedRaw)
@@ -1909,7 +1909,8 @@ export class UsageLimits {
   async releaseAfterAntigravitySwitch(slot: Slot): Promise<void> {
     void this.cancelAntigravityUsage(slot)
     await this.host.hooks().accountChanged(slot.id)
-    if (slot.runtime && liveSessionCount(slot, this.host.hooks()) === 0) {
+    // Only count user sessions: hidden sessions run on the old account.
+    if (slot.runtime && this.host.hooks().liveSessions(slot.id) === 0) {
       await this.host.stopProcess(slot)
     }
   }

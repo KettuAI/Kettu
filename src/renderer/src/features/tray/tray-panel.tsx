@@ -258,6 +258,13 @@ function TrayPanel({ api, controller }: { api: TrayPanelApi; controller: TrayCon
                   <Glyph icon={SlidersHorizontalIcon} size={12} />
                   {t('edit.button')}
                 </button>
+                <button
+                  type="button"
+                  className="tray-footer-btn"
+                  onClick={() => api.tray.restart()}
+                >
+                  {t('restartShort')}
+                </button>
                 <button type="button" className="tray-footer-btn" onClick={() => api.tray.quit()}>
                   {t('quitShort')}
                   <span className="tray-kbd">⌘Q</span>

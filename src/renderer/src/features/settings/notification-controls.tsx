@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { NotificationToggleKey } from '@shared/attention'
+import { IN_APP_TOAST_DURATIONS, type InAppToastDuration } from '@shared/attention-toast'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { BrandIcon } from '@renderer/components/brand'
 import { errorMessage } from '@renderer/lib/host'
@@ -11,7 +12,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { browserDevice } from '@renderer/web/device-name'
 import { browserNotifications, notificationsProblem } from '@renderer/web/notifications'
 import { pushProblem } from '@renderer/web/push'
-import { ControlError, SetButton, SettingSwitch } from './controls'
+import { ControlError, SetButton, SettingSelect, SettingSwitch } from './controls'
 import { GroupNote } from './rows'
 import { useApply } from './use-apply'
 import { useSettings } from './use-settings'
@@ -32,6 +33,26 @@ export function NotificationSwitch({
         label={label}
         checked={checked}
         onChange={(v) => apply({ notifications: { [field]: v } })}
+      />
+    </>
+  )
+}
+
+export function NotificationToastDuration({ label }: { label: string }) {
+  const { t } = useTranslation('settings')
+  const value = useSettings().notifications.toastDuration
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSelect<InAppToastDuration>
+        label={label}
+        value={value}
+        options={IN_APP_TOAST_DURATIONS.map((duration) => ({
+          value: duration,
+          label: t(`notifications.toastDuration.${duration}`),
+        }))}
+        onChange={(next) => apply({ notifications: { toastDuration: next } })}
       />
     </>
   )
@@ -75,7 +96,7 @@ export function WebNotificationsNote() {
   const push = pushProblem()
   // Safari on iPhone and iPad has no notifications in a tab at all, which is no matter of https.
   const problem = push === 'home-screen' ? null : notificationsProblem(browserNotifications())
-  const chrome = browserDevice(navigator.userAgent).browser === 'Chrome'
+  const chrome = browserDevice(navigator.userAgent, navigator.maxTouchPoints).browser === 'Chrome'
   return (
     <>
       {problem && <GroupNote>{t(`notifications.${problem}`)}</GroupNote>}

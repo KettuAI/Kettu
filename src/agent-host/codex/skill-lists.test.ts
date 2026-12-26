@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -104,5 +104,13 @@ describe('SkillLists', () => {
     ])
     const plan = await skills.plan('/p', { skillRoots: [pdf], leaveOwnOut: true })
     expect(plan.off).toEqual(['/home/.codex/skills/mine/SKILL.md'])
+  })
+
+  it("turns off a link of the terminal's that the project is not to get, wherever it leads", async () => {
+    const pdf = path.join(await root('pdf'), 'pdf')
+    const link = path.join(dir, 'link')
+    await symlink(pdf, link, 'junction')
+    const { off } = await lists().skills.plan('/p', { skillRoots: [], skillsOff: [link] })
+    expect(off).toEqual([path.join(link, 'SKILL.md'), path.join(await realpath(pdf), 'SKILL.md')])
   })
 })

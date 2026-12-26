@@ -606,5 +606,20 @@ describe('built-in Kettu MCP tool catalog schema regression guard (#6548)', () =
       nullable: true,
       description: 'The whole document, any JSON.',
     })
+
+    // update_bot.grants uses discriminated anyOf at source and merges all 4 grant kinds for Gemini
+    // without requiring SSH-only serverId.
+    const projectedUpdateBot = toGeminiCompatibleTool(byName.get('update_bot')!)
+    const projectedUpdateProps = projectedUpdateBot.inputSchema.properties as Record<
+      string,
+      SchemaNode
+    >
+    const grantItems = projectedUpdateProps.grants.items as SchemaNode
+    const grantItemProps = grantItems.properties as Record<string, SchemaNode>
+    expect(grantItems.type).toBe('object')
+    expect(grantItems.required).toEqual(['kind', 'level'])
+    expect(grantItemProps.kind.enum).toEqual(['project', 'folder', 'computer', 'ssh'])
+    expect(grantItemProps.level.enum).toEqual(['read', 'write', 'commands', 'full', 'exec'])
+    expect(grantItemProps.hostId.nullable).toBe(true)
   })
 })

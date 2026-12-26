@@ -10,6 +10,8 @@ import type { NodeRuntime } from '@shared/host-control'
 import { withLongPaths } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import {
+  isUnusableSavedCustomProxyUrl,
+  normalizeCustomProxyUrl,
   resolveEffectiveAgentProxy,
   type AgentProxySettings,
   type ProxySettings,
@@ -115,6 +117,13 @@ export function parseProbeOutput(stdout: string, mark: string): Env | null {
  * connect at all with one, so the others go on without the system's when it is a SOCKS proxy.
  */
 const SOCKS_HARNESSES = new Set<string>(['codex'])
+
+/**
+ * Harnesses whose subprocess sanitizer strips variables with `KEY` in their name. Injecting git's
+ * `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0` triplet on Windows leaves
+ * `GIT_CONFIG_COUNT` orphaned without `GIT_CONFIG_KEY_0`, causing every git command to fail.
+ */
+const KEY_SCRUBBING_HARNESSES = new Set<string>(['deepseek', 'codex', 'gemini'])
 
 /** Removes Electron's variables, which would make an agent's Node.js behave like Electron. */
 export function withoutElectronVars(env: Env, platform: Platform): Env {
@@ -276,11 +285,13 @@ function applyCustomProxy(
 ): Env {
   const out = stripProxyEnv(env)
   const url = rawUrl.trim()
-  const values: [string, string][] = []
-  if (url !== '') {
-    values.push(['HTTP_PROXY', url], ['HTTPS_PROXY', url])
-    if (/^socks/i.test(url)) values.push(['ALL_PROXY', url])
-  }
+  if (url === '' || isUnusableSavedCustomProxyUrl(url)) return out
+  const normalized = normalizeCustomProxyUrl(url)
+  const values: [string, string][] = [
+    ['HTTP_PROXY', normalized],
+    ['HTTPS_PROXY', normalized],
+  ]
+  if (/^socks/i.test(normalized)) values.push(['ALL_PROXY', normalized])
   if (rawNoProxy.trim() !== '') values.push(['NO_PROXY', rawNoProxy.trim()])
   for (const [name, value] of values) {
     out[name] = value
@@ -1002,6 +1013,9 @@ export class EnvironmentService {
     const applied = agentId
       ? applyAgentProxy(base, this.proxy, this.agentProxies[agentId], platform, proxyOptions)
       : applyProxy(base, this.proxy, platform, proxyOptions)
+    if (agentId !== undefined && KEY_SCRUBBING_HARNESSES.has(harnessOf(agentId))) {
+      return applied
+    }
     // Worktrees sit a level deeper than their projects, which passes MAX_PATH sooner on Windows.
     return withLongPaths(applied, platform)
   }

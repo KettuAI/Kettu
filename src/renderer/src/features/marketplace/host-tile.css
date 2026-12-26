@@ -1,0 +1,72 @@
+/* A computer's tile, with a dot while it is online */
+.mx-htile {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(34px * var(--ui-scale));
+  height: calc(34px * var(--ui-scale));
+  border-radius: 9px;
+  background: var(--card);
+  color: var(--fill-ink);
+  box-shadow:
+    0 0 0 0.5px var(--border-subtle),
+    0 1px 2px color-mix(in srgb, var(--fill-ink) 12%, transparent);
+}
+
+.mx-htile svg {
+  width: 18px;
+  height: 18px;
+}
+
+.mx-htile[data-os='windows'] svg {
+  width: 15px;
+  height: 15px;
+}
+
+.mx-htile[data-size='sm'] {
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
+  border-radius: 8px;
+}
+
+.mx-htile[data-size='sm'] svg {
+  width: 15px;
+  height: 15px;
+}
+
+.mx-htile[data-size='xs'] {
+  width: calc(22px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
+  border-radius: 6px;
+}
+
+.mx-htile[data-size='xs'] svg {
+  width: 12px;
+  height: 12px;
+}
+
+.mx-htile > i {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--success);
+  box-shadow: 0 0 0 2px var(--card);
+}
+
+.mx-htile[data-size='xs'] > i,
+.mx-htile[data-size='sm'] > i {
+  width: 7px;
+  height: 7px;
+}
+
+.mx-htile[data-off] > svg {
+  opacity: 0.4;
+}
+
+.mx-htile[data-off] > i {
+  background: var(--thread-faint);
+}

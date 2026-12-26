@@ -3,10 +3,11 @@ import {
   CircleIcon,
   DatabaseIcon,
   DiamondIcon,
-  Layout2RowIcon,
+  Layout3RowIcon,
+  PlusSignIcon,
   RectangularIcon,
   Search01Icon,
-  StickyNote02Icon,
+  StickyNote03Icon,
   TextIcon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
@@ -29,8 +30,8 @@ const ICONS: Record<NodeShape, IconSvgElement> = {
   'start-end': CircleIcon,
   data: DatabaseIcon,
   text: TextIcon,
-  note: StickyNote02Icon,
-  lane: Layout2RowIcon,
+  note: StickyNote03Icon,
+  lane: Layout3RowIcon,
 }
 
 /**
@@ -48,6 +49,7 @@ export function DiagramCard({
   writing,
   onPage,
   onNode,
+  onAddPage,
 }: {
   artifactId: string
   diagram: Diagram
@@ -58,9 +60,11 @@ export function DiagramCard({
   /** Whether the changes are marked: until the user has seen them, and while the history is open. */
   marking: boolean
   comments: ReadonlyMap<string, number>
-  writing: { key: string; mark: ReactNode } | null
+  /** Map of held/writing `nodeKey` -> agent mark shown beside those rows. */
+  writing: ReadonlyMap<string, ReactNode> | null
   onPage: (id: string) => void
   onNode: (page: string, id: string) => void
+  onAddPage?: (() => void) | null
 }) {
   const { t } = useTranslation('artifacts')
   const left = useShell().leftCard
@@ -91,6 +95,10 @@ export function DiagramCard({
       const keys = each.nodes.map((n) => nodeKey(each.id, n.id))
       const whole = keys.length > 0 && keys.every((key) => changed.has(key))
       const folded = !narrowed && !expanded.includes(each.id)
+      const pageWriter =
+        writing && keys.length > 0
+          ? (keys.map((key) => writing.get(key)).find((m) => m !== undefined) ?? null)
+          : null
       return [
         {
           id: each.id,
@@ -99,7 +107,7 @@ export function DiagramCard({
           // A page all of whose nodes changed says so itself; folded, it speaks for any of them.
           meta: (
             <RowMarks
-              writer={writing && keys.includes(writing.key) ? writing.mark : null}
+              writer={pageWriter}
               comments={comments.get(each.id)}
               changed={
                 marking && (whole || (folded && keys.some((key) => changed.has(key))))
@@ -118,7 +126,7 @@ export function DiagramCard({
               icon: <HugeiconsIcon icon={ICONS[n.shape]} size={16} strokeWidth={1.9} />,
               meta: (
                 <RowMarks
-                  writer={writing?.key === key ? writing.mark : null}
+                  writer={writing?.get(key) ?? null}
                   comments={comments.get(key)}
                   changed={
                     marking && version !== undefined && !whole
@@ -144,6 +152,17 @@ export function DiagramCard({
   return (
     <>
       <ViewerSlot slot="leftHead">
+        {onAddPage && (
+          <button
+            type="button"
+            className="avs-card__close"
+            aria-label={t('diagram.edit.addPage')}
+            title={t('diagram.edit.addPage')}
+            onClick={onAddPage}
+          >
+            <HugeiconsIcon icon={PlusSignIcon} size={16} strokeWidth={1.9} />
+          </button>
+        )}
         <button
           type="button"
           className="avs-card__close"

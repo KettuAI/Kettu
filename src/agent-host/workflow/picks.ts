@@ -20,6 +20,7 @@ import {
 } from '@shared/workflow'
 import type { AgentId, HarnessId } from '@shared/thread'
 import type { ModelNote } from '../catalog'
+import { t } from '../i18n'
 import type { TaskRecord } from './model'
 
 /** Every harness Kettu supports can run workflow steps. */
@@ -403,6 +404,187 @@ export type CrossReviewPickResult =
   | { kind: 'switched_model'; pick: StepPick; agentName: string; model: string }
   | { kind: 'same_model'; scope: 'pool' | 'auto' }
 
+/** Picks the best usable `(Agent, Model)` from a restricted pool for `step`. */
+export function selectPoolCandidate(params: {
+  pool: readonly AutoModelCandidate[]
+  step: WorkflowStep
+  agents: readonly WorkflowAgent[]
+  allowed: (agent: WorkflowAgent) => boolean
+  now: number
+  ignorePlanLimits: boolean
+  preferred?: StepPick | null
+  exclude?: readonly { agentId: AgentId; model: string | null }[]
+}): StepPick | null {
+  const {
+    pool,
+    step,
+    agents,
+    allowed,
+    now,
+    ignorePlanLimits,
+    preferred = null,
+    exclude = [],
+  } = params
+  const evaluation = evaluateAutoModelPool(pool, step, agents, allowed, now, { ignorePlanLimits })
+  const usable =
+    exclude.length > 0
+      ? evaluation.usable.filter(
+          (entry) => !exclude.some((done) => sameModelTarget(done, entry.pick, agents)),
+        )
+      : evaluation.usable
+  if (usable.length === 0) return null
+  const chosen =
+    (preferred && preferred.model !== null
+      ? usable.find(
+          (u) => u.candidate.agentId === preferred.agentId && u.candidate.model === preferred.model,
+        )
+      : undefined) ??
+    (preferred ? usable.find((u) => u.candidate.agentId === preferred.agentId) : undefined) ??
+    usable.find((u) => !u.agent.apiKey) ??
+    usable[0]!
+  let effort: string | null = null
+  if (
+    preferred &&
+    preferred.effort !== null &&
+    preferred.agentId === chosen.candidate.agentId &&
+    preferred.model === chosen.candidate.model
+  ) {
+    const offered = effortsOf(chosen.agent, chosen.candidate.model)
+    effort =
+      offered !== null
+        ? offered.length > 0
+          ? carriedEffort(offered, preferred.effort)
+          : null
+        : preferred.effort
+  }
+  return {
+    agentId: chosen.candidate.agentId,
+    model: chosen.candidate.model,
+    effort,
+  }
+}
+
+/** Whether `step` enforces cross-review separation for `task` (neither locked nor explicitly shared). */
+export function enforcesCrossReview(task: TaskRecord, step: WorkflowStep): boolean {
+  return (
+    step.reviewOf.length > 0 &&
+    task.stepModel?.mode !== 'locked' &&
+    !task.allowSharedReviewSteps?.includes(step.id)
+  )
+}
+
+/** Whether `pick` collides with any reviewed step's latest execution on `task`. */
+export function collidesWithReviewed(
+  task: TaskRecord,
+  step: WorkflowStep,
+  pick: { agentId: AgentId; model: string | null },
+  agents: readonly WorkflowAgent[],
+): boolean {
+  return (
+    enforcesCrossReview(task, step) &&
+    reviewed(task, step).some((done) => sameModelTarget(done, pick, agents))
+  )
+}
+
+/** Localized reason when cross-review avoidance switches a review step away from `previousAgentId`. */
+export function crossReviewSwitchReason(
+  previousAgentId: AgentId,
+  chosen: StepPick,
+  agents: readonly WorkflowAgent[],
+): string {
+  const agentName = agents.find((a) => a.id === chosen.agentId)?.name ?? chosen.agentId
+  return chosen.agentId !== previousAgentId
+    ? t('tasks.crossReviewSwitched', { agent: agentName })
+    : t('tasks.crossReviewSwitchedModel', { agent: agentName, model: chosen.model ?? '' })
+}
+
+/** Whether a previous/held/retry pick inside an Auto candidate pool remains directly usable. */
+export function isPoolPickUsable(params: {
+  agent: WorkflowAgent | undefined
+  concrete: StepPick
+  step: WorkflowStep
+  pool: readonly AutoModelCandidate[]
+  allowed: boolean
+  now?: number
+  ignorePlanLimits?: boolean
+}): boolean {
+  const { agent, concrete, step, pool, allowed, now, ignorePlanLimits } = params
+  return (
+    agent !== undefined &&
+    !agent.disabled &&
+    !agent.missing &&
+    STEP_HARNESSES.has(agent.harness) &&
+    allowed &&
+    isInAutoModelPool(pool, concrete.agentId, concrete.model) &&
+    (agent.models === null || agent.models.some((m) => m.value === concrete.model)) &&
+    (now === undefined || blockedFor(agent, concrete, step, now, { ignorePlanLimits }) === null)
+  )
+}
+
+/** Whether two picks target the same concrete `(agentId, model)` pair, resolving omitted defaults. */
+export function sameModelTarget(
+  a: { agentId: AgentId; model: string | null },
+  b: { agentId: AgentId; model: string | null },
+  agents: readonly WorkflowAgent[],
+  options?: { conservativeOnUnknownDefault?: boolean },
+): boolean {
+  if (a.agentId !== b.agentId) return false
+  const norm = (value: string | null): string | null => value?.trim() || null
+  const rawA = norm(a.model)
+  const rawB = norm(b.model)
+  if (rawA === rawB) return true
+  const agent = agents.find((entry) => entry.id === a.agentId)
+  const defaultModel =
+    agent?.defaultModel?.trim() ||
+    (agent?.models && agent.models.length === 1 ? agent.models[0]!.value.trim() || null : null)
+  const modelA = rawA ?? defaultModel
+  const modelB = rawB ?? defaultModel
+  if (modelA === null || modelB === null) {
+    return options?.conservativeOnUnknownDefault === true
+  }
+  return modelA === modelB
+}
+
+/**
+ * Whether an automatic plan-limit account handoff to `(agentId, model)` stays inside `task`'s
+ * policy: blocks `locked` tasks, enforces `autoPick` / pool / cross-review for `auto` and `follow`.
+ */
+export function allowsAutoFallbackTarget(params: {
+  task: TaskRecord
+  step: WorkflowStep
+  autoModeTask: boolean
+  agentId: AgentId
+  model: string
+  agents: readonly WorkflowAgent[]
+  allowed: (agent: WorkflowAgent) => boolean
+}): boolean {
+  const { task, step, autoModeTask, agentId, model, agents, allowed } = params
+  if (task.stepModel?.mode === 'locked') return false
+
+  const crossReview = enforcesCrossReview(task, step)
+  const enforcePool = autoModeTask || step.role !== undefined || crossReview
+  const pool = effectiveAutoPool(task)
+  if (enforcePool && pool !== null && !isInAutoModelPool(pool, agentId, model)) return false
+
+  const agent = agents.find((a) => a.id === agentId)
+  if (!agent || agent.disabled || agent.missing || !STEP_HARNESSES.has(agent.harness)) {
+    return false
+  }
+  if (!allowed(agent)) return false
+
+  if (
+    crossReview &&
+    reviewed(task, step).some((done) =>
+      sameModelTarget(done, { agentId, model }, agents, {
+        conservativeOnUnknownDefault: true,
+      }),
+    )
+  ) {
+    return false
+  }
+  return true
+}
+
 /**
  * Picks an alternative reviewer strictly inside Auto's allowed scope when a review step's default
  * pick collides with the model that completed a reviewed step. Uses the task/settings candidate
@@ -421,25 +603,13 @@ export function pickCrossReviewAlternative(params: {
   const { task, step, basePick, inherited, agents, allowed, now, pool } = params
   if (step.reviewOf.length === 0) return { kind: 'keep' }
   const reviewedDone = reviewed(task, step)
-  const sameModelTarget = (
-    a: { agentId: AgentId; model: string | null },
-    b: { agentId: AgentId; model: string | null },
-  ): boolean => {
-    if (a.agentId !== b.agentId) return false
-    if (a.model === b.model) return true
-    const agent = agents.find((entry) => entry.id === a.agentId)
-    const defaultModel = agent?.defaultModel?.trim() || null
-    const modelA = a.model ?? defaultModel
-    const modelB = b.model ?? defaultModel
-    return modelA !== null && modelA === modelB
-  }
-  if (!reviewedDone.some((done) => sameModelTarget(done, basePick))) return { kind: 'keep' }
+  if (!reviewedDone.some((done) => sameModelTarget(done, basePick, agents))) return { kind: 'keep' }
 
   const ignorePlanLimits = task.ignorePlanLimits === true
   if (pool !== null) {
     const evaluation = evaluateAutoModelPool(pool, step, agents, allowed, now, { ignorePlanLimits })
     const distinct = evaluation.usable.filter(
-      (entry) => !reviewedDone.some((done) => sameModelTarget(done, entry.pick)),
+      (entry) => !reviewedDone.some((done) => sameModelTarget(done, entry.pick, agents)),
     )
     const chosen =
       distinct.find((entry) => entry.agent.id !== basePick.agentId && !entry.agent.apiKey) ??
@@ -473,7 +643,7 @@ export function pickCrossReviewAlternative(params: {
       candidate,
     )
     if (
-      !reviewedDone.some((done) => sameModelTarget(done, pick)) &&
+      !reviewedDone.some((done) => sameModelTarget(done, pick, agents)) &&
       blockedFor(candidate, pick, step, now, { ignorePlanLimits }) === null
     ) {
       return { kind: 'switched_agent', pick, agentName: candidate.name }
@@ -484,7 +654,7 @@ export function pickCrossReviewAlternative(params: {
       if (m.byDefault) continue
       const pick: StepPick = { agentId: candidate.id, model: m.value, effort: null }
       if (
-        !reviewedDone.some((done) => sameModelTarget(done, pick)) &&
+        !reviewedDone.some((done) => sameModelTarget(done, pick, agents)) &&
         blockedFor(candidate, pick, step, now, { ignorePlanLimits }) === null
       ) {
         return { kind: 'switched_model', pick, agentName: candidate.name, model: m.value }

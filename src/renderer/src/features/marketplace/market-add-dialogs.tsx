@@ -6,12 +6,12 @@ import { PartBoundary } from '@renderer/components/part-boundary'
 import { collectLocalSkillFolders } from '@shared/local-skill-batch'
 import type { BundlePlan } from '@shared/market-community'
 import type { MarketInspectItem } from '@shared/market-inspect'
+import type { SmartAddKind, SmartAddTab } from '@shared/marketplace-discover'
 import type { ThemeInstallResult } from '@shared/themes'
 import { ReplaceDialog, type Conflict } from '@renderer/features/settings/theme-replace-dialog'
 import { isWeb } from '@renderer/lib/platform'
 import { HostScopeContext, scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
 import { setMarketplaceTab } from '@renderer/stores/view'
-import type { SmartAddTab } from './add-dialogs'
 import { addWorkflowFromFile } from './workflow-actions'
 
 const McpAddDialog = lazyPart(() =>
@@ -31,8 +31,8 @@ const SmartAddDialog = lazyPart(() =>
 )
 
 export interface MarketAddDialogsProps {
-  smartAddTab: SmartAddTab | null
-  onSmartAddTabChange: (next: SmartAddTab | null) => void
+  smartAdd: { tab: SmartAddTab; kind: SmartAddKind } | null
+  onSmartAddChange: (next: { tab: SmartAddTab; kind: SmartAddKind } | null) => void
   importHostId: string | null | undefined
   onImportHostIdChange: (next: string | null | undefined) => void
   mcpDialog: { open: boolean; initialText: string }
@@ -50,8 +50,8 @@ export interface MarketAddDialogsProps {
 }
 
 export function MarketAddDialogs({
-  smartAddTab,
-  onSmartAddTabChange,
+  smartAdd,
+  onSmartAddChange,
   importHostId,
   onImportHostIdChange,
   mcpDialog,
@@ -76,15 +76,17 @@ export function MarketAddDialogs({
 
   return (
     <>
-      {smartAddTab !== null && (
+      {smartAdd !== null && (
         <PartBoundary>
           <SmartAddDialog
             open
-            initialTab={smartAddTab}
-            onOpenChange={(open) => onSmartAddTabChange(open ? smartAddTab : null)}
+            initialTab={smartAdd.tab}
+            initialKind={smartAdd.kind}
+            onOpenChange={(open) => onSmartAddChange(open ? smartAdd : null)}
             onInstallGithubItems={onInstallGithubItems}
             onInstallLocalItems={onInstallLocalItems}
             onOpenMcpPaste={(initialText) => onMcpDialogChange({ open: true, initialText })}
+            onServerAdded={() => setMarketplaceTab('installed', 'mcp')}
             onPickWebTheme={
               isWeb
                 ? () =>

@@ -13,6 +13,7 @@ it.each([
     settings.seed()
     settings.connect()
     expect((await settings.search(WORDS)).limited).toEqual(found)
+    expect((await settings.search(['Restart Kettu'])).all['Restart Kettu']).toEqual([])
   },
   60_000,
 )

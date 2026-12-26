@@ -74,6 +74,7 @@ import {
 } from '@shared/worktree-workspace'
 import { limitsForModel } from '@shared/plan-limits'
 import { startNewSession } from '@renderer/app/actions'
+import { MissingProjectNote } from '@renderer/features/session/new-session/missing-project-note'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { Button } from '@renderer/components/ui/button'
@@ -111,11 +112,13 @@ import { HeaderTools } from '@renderer/features/shell/header-tools'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { BAR_TITLE } from '@renderer/features/shell/top-bar-layout'
 import { ComposerSlot } from '@renderer/features/slots/composer-slot'
+import { chosenProjectOwner } from '@renderer/features/split/new-session-project'
 import { usePane } from '@renderer/features/split/pane-context'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, limitPhrase, longAgo, resetTime } from '@renderer/lib/format'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
+import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMod } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
@@ -194,16 +197,12 @@ import {
 import { DropOverlay } from './attachments/drop-overlay'
 import { useFileDrop } from './attachments/use-file-drop'
 import {
-  formatAttachedArtifactsPrompt,
   keepHostArtifactAttachments,
   useDraftArtifactAttachments,
 } from './composer/artifact-attachments'
 import { attachmentsBlock } from './composer/attachments'
-import {
-  formatBrowserAnnotationsPrompt,
-  useDraftBrowserAnnotations,
-} from './composer/browser-annotations'
-import { draftQuotes, serializeComposerQuotes } from './composer/draft-quotes'
+import { useDraftBrowserAnnotations } from './composer/browser-annotations'
+import { draftInlineRefs, expandComposerPrompt } from './composer/expand-prompt'
 import { clearArrived } from './composer/draft-send'
 import { draftMentions } from './composer/plugin-mentions'
 import { mentionSurfacesOf } from './composer/mention-surfaces'
@@ -219,8 +218,7 @@ import { useAddMenu } from './composer/add-menu'
 import { StartStyles } from './composer/affect-styles'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
-import { draftModelMentions } from './composer/model-mentions'
-import { draftSessionMentions, toastRemovedMentions } from './composer/session-mentions'
+import { toastRemovedMentions } from './composer/session-mentions'
 import { Notice } from './composer/notice'
 import { PromptStashTray } from './composer/prompt-stash-tray'
 import { StartFoot } from './composer/start-foot'
@@ -251,15 +249,16 @@ import { startNewSessionBotChat } from './new-session/send-bot-chat'
 import { SourceFolderMenu } from './new-session/source-folder-menu'
 import {
   clearOptionRefused,
+  dropEffortPicksForSelection,
   dropPick,
   enterNewSession,
   leaveNewSession,
   noteActivity,
-  prepareFor,
   readFirstOptions,
   refreshOnMenu,
   setOption,
   settleOptions,
+  usePrepareFor,
 } from './new-session/prepared'
 import { useArchivedStatsStore } from '@renderer/stores/archived-sessions'
 import {
@@ -282,6 +281,7 @@ import {
   canStart,
   menuAgents,
   noAgentCanStart,
+  providerStartOptions,
   startValues,
   type NoAgentReason,
 } from './new-session/start-options'
@@ -739,6 +739,8 @@ function DraftComposer({
   // A sub-session of a session started with No project shares its parent's scratch folder.
   const inScratch = noProject || !!parent?.scratch
   const projectPath = parent?.projectPath ?? (noProject ? null : (folder ?? project?.path ?? null))
+  // Other projects may have the folder too, so the host is told which one it was chosen in.
+  const projectOwner = parent || noProject ? null : chosenProjectOwner(project, projectPath)
   const folderMissing =
     !inBotMode && !inScratch && !!project && !!projectPath && isFolderMissing(project, projectPath)
   // A sub-session works in its parent's worktree, so only a top-level session in a repository
@@ -1191,8 +1193,17 @@ function DraftComposer({
       knownLevels: cachedEntry?.levels,
       fallbackOption: rawEffort,
       pickedValue: picked,
+      rememberedEfforts: cachedEntry?.rememberedEfforts,
     })
-  }, [agentId, displayProvider, rawEffort, hostProviders, activePicks, cachedEntry?.levels])
+  }, [
+    agentId,
+    displayProvider,
+    rawEffort,
+    hostProviders,
+    activePicks,
+    cachedEntry?.levels,
+    cachedEntry?.rememberedEfforts,
+  ])
   // 供 Workflow 执行蓝图实时展示当前所选 Agent、Model 与思考力度（所见即所得）。
   const sessionPick = useMemo<StepPick | null>(() => {
     if (!agentId) return null
@@ -1278,13 +1289,11 @@ function DraftComposer({
 
   // The session the first message will use opens while it is written, so the menu shows what the
   // agent reports for it and the send only adopts it.
-  useEffect(() => {
-    prepareFor(
-      !inBotMode && agentId && ready && agentsRead && !signIn
-        ? { hostId, agentId, projectPath: projectPath ?? scratchFolder, parentId }
-        : null,
-    )
-  }, [inBotMode, hostId, agentId, ready, agentsRead, signIn, projectPath, scratchFolder, parentId])
+  usePrepareFor(
+    !inBotMode && agentId && ready && agentsRead && !signIn
+      ? { hostId, agentId, projectPath: projectPath ?? scratchFolder, projectOwner, parentId }
+      : null,
+  )
 
   // Without a folder nothing is prepared, so an agent with no options cached reads them once, and
   // the menu lists its models before a project is chosen.
@@ -1366,15 +1375,11 @@ function DraftComposer({
         } as const)
       : ({ mode: 'follow' } as const)
     try {
-      const expandedPrompt = serializeComposerQuotes(taken.prompt, taken.quotes)
       const view = await useTasksStore.getState().start(
         {
           projectPath: taskPath,
           workflowId: entry.id,
-          text: formatAttachedArtifactsPrompt(
-            formatBrowserAnnotationsPrompt(expandedPrompt, taken.browserAnnotations),
-            taken.artifacts,
-          ),
+          text: expandComposerPrompt({ ...taken, text: taken.prompt }),
           agentId,
           autoAgent: usesAutoMode,
           options,
@@ -1490,16 +1495,25 @@ function DraftComposer({
               prepared: preparedList,
             })
           : null
-      const providerEffortPick = providerEffortId ? picks?.[providerEffortId] : undefined
-      const options =
-        providerEffortId && typeof providerEffortPick === 'string'
-          ? { ...(baseOptions ?? {}), [providerEffortId]: providerEffortPick }
-          : baseOptions
+      const options = providerArg
+        ? providerStartOptions({
+            agentId: activeAgentId,
+            baseOptions,
+            picks,
+            entry,
+            preparedConfig: preparedList,
+          })
+        : baseOptions
       // In-place Stage 1 AI planning: generate a format: 2 workflow right inside the planning canvas
       // instead of kicking the user out to a plain chat session.
       if (aiGenerateMode && taskPath) {
         const rawText = editor.current?.text() ?? box.source.text
-        const planPrompt = serializeComposerQuotes(rawText, draftQuotes(draftKey)).trim()
+        const planPrompt = expandComposerPrompt({
+          text: rawText,
+          ...draftInlineRefs(draftKey),
+          browserAnnotations,
+          artifacts,
+        }).trim()
         if (!planPrompt) return
         await runWorkflowAiPlan({
           hostId,
@@ -1553,10 +1567,12 @@ function DraftComposer({
         let targetEntry: WireWorkflowEntry | undefined = workflow
         if (aiDraftReady && aiDraft) {
           try {
+            const prepared = prepareWorkflowForHostSave(aiDraft.yaml, hostId)
             const saved = await hostAt(hostId, 'workflows.save', {
-              text: aiDraft.yaml,
+              text: prepared.text,
               approve: true,
             })
+            prepared.notifyIfStripped()
             targetEntry = saved.entry
             await useWorkflowsStore.getState().load(hostId)
           } catch (error) {
@@ -1581,9 +1597,7 @@ function DraftComposer({
         : null
       const { baseText, content } = buildNewSessionFirstPrompt({
         rawText,
-        quotes: draftQuotes(draftKey),
-        sessionMentions: draftSessionMentions(draftKey),
-        modelMentions: draftModelMentions(draftKey),
+        ...draftInlineRefs(draftKey),
         browserAnnotations,
         artifacts,
         attachments,
@@ -1591,6 +1605,7 @@ function DraftComposer({
         pluginMentions: draftMentions(draftKey),
         aiGenerateHeaderLines,
       })
+      const submitted = { draft: draftKey, text: baseText, ...(projectOwner && { projectOwner }) }
       const structurallyIneligible = !workingPath || inScratch || !!parent || workflowMode
       const knownNonGit =
         project?.repositories !== undefined &&
@@ -1614,7 +1629,7 @@ function DraftComposer({
           role?.ref ?? null,
           hostId,
           paneId,
-          { draft: draftKey, text: baseText },
+          submitted,
           providerArg,
         )
         return
@@ -1789,7 +1804,7 @@ function DraftComposer({
         role?.ref ?? null,
         hostId,
         paneId,
-        { draft: draftKey, text: baseText, ...(scratchFolder ? { scratchFolder } : {}) },
+        { ...submitted, ...(scratchFolder ? { scratchFolder } : {}) },
         providerArg,
       )
     } finally {
@@ -1934,11 +1949,11 @@ function DraftComposer({
     switchTarget(buildHostTargetChange(next, nextPath), () => chooseNewSessionHost(next, nextPath))
   }
 
-  const chooseProject = (nextPath: string | null, nextHost?: string | null) => {
+  const chooseProject = (nextPath: string | null, nextHost?: string | null, chosenIn?: string) => {
     if (sending.current) return
     if (workingPath && nextPath !== workingPath) clearExistingWorktree(workingPath)
     switchTarget(buildProjectTargetChange(nextPath, nextHost), () =>
-      chooseNewSessionProject(nextPath, nextHost),
+      chooseNewSessionProject(nextPath, nextHost, chosenIn),
     )
   }
 
@@ -2086,11 +2101,11 @@ function DraftComposer({
     modelOptionId,
     pendingOptions,
   }: UnifiedModelPick): void => {
-    for (const [optId, optVal] of Object.entries(pendingOptions)) {
-      setOption(hostId, nextAgentId, optId, optVal)
-    }
     if (modelOptionId && modelValue !== null) {
       setOption(hostId, nextAgentId, modelOptionId, modelValue)
+    }
+    for (const [optId, optVal] of Object.entries(pendingOptions)) {
+      setOption(hostId, nextAgentId, optId, optVal)
     }
     if (nextAgentId !== agentId) {
       choose(nextAgentId)
@@ -2103,6 +2118,26 @@ function DraftComposer({
     pendingOptions: Record<string, string | boolean>,
   ): void => {
     const selectingProvider = Boolean(selection.provider && selection.protocol)
+    const targetKey = `${hostId ?? ''}:${targetAgentId}`
+    const currentProvider =
+      targetAgentId === agentId
+        ? displayProvider
+        : draftProviderState?.key === targetKey
+          ? draftProviderState.value
+          : undefined
+    const sameProviderModel =
+      selectingProvider &&
+      currentProvider !== undefined &&
+      currentProvider !== null &&
+      currentProvider.providerId === selection.provider!.id &&
+      currentProvider.model === selection.modelId
+    dropEffortPicksForSelection({
+      hostId,
+      agentId: targetAgentId,
+      selectingProvider,
+      sameProviderModel,
+      keepIds: new Set(Object.keys(pendingOptions)),
+    })
     if (selectingProvider) {
       const effortId = providerEffortOptionId(harnessOf(targetAgentId))
       if (effortId) clearOptionRefused(hostId, targetAgentId, effortId)
@@ -2111,7 +2146,6 @@ function DraftComposer({
       const sendToPrepared = !(selectingProvider && isProviderEffortOption(targetAgentId, optId))
       setOption(hostId, targetAgentId, optId, optVal, { sendToPrepared })
     }
-    const targetKey = `${hostId ?? ''}:${targetAgentId}`
     const targetModelOptId =
       targetAgentId === agentId
         ? model?.id
@@ -2438,7 +2472,9 @@ function DraftComposer({
                       <SourceFolderMenu
                         project={project}
                         folder={projectPath}
-                        onChoose={(nextFolder) => chooseProject(nextFolder)}
+                        onChoose={(nextFolder) =>
+                          chooseProject(nextFolder, undefined, project?.path)
+                        }
                         disabled={submitting}
                       />
                     )}
@@ -2521,9 +2557,7 @@ function DraftComposer({
           </div>
         )}
         {(projectError || folderMissing) && (
-          <p className="kettu-start__error" title={projectError ?? undefined}>
-            {projectError ?? t('newSession.missingLine')}
-          </p>
+          <MissingProjectNote projectError={projectError} projectPath={project?.path ?? null} />
         )}
         {shownError && (
           <p className="kettu-start__error" role="alert">

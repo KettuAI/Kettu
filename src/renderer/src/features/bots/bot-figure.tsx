@@ -2,10 +2,11 @@
 // layer holding that part's SVG, so its loops run on the compositor: CSS animations on SVG
 // children restyle the whole drawing every frame here.
 
-import { memo, useMemo, type CSSProperties, type ReactNode } from 'react'
+import { memo, useMemo, useRef, type CSSProperties, type ReactNode } from 'react'
 import type { BotAvatarPreset } from '@shared/bots'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { BOT_FIGURES, type Figure, type FigureNode } from './bot-figures'
+import { replayMotions, restsIn, useRestTurns } from './rest-turns'
 import './bot-figure.css'
 
 export type FigureState = 'idle' | 'working' | 'needs' | 'paused' | 'done'
@@ -201,17 +202,35 @@ export function BotFigure({
   /** Stationary mode for tiny `<= 24px` avatars and resting picker thumbnails. */
   quiet: boolean
 }) {
+  const ref = useRef<HTMLSpanElement>(null)
+  const rests = restsIn(state)
+  useRestTurns(ref, rests && !quiet, replayMotions)
   return (
     <span
+      ref={ref}
       className="kbf"
       data-fig={preset}
       data-state={state}
-      data-quiet={quiet ? '' : undefined}
+      data-quiet={quiet || rests ? '' : undefined}
       data-marks={marks ? '' : undefined}
     >
       <span className="kbf__glow" />
       <Drawing preset={preset} small={small} />
       {marks && <BotFigureMark state={state} />}
+    </span>
+  )
+}
+
+/** The corner mark on a picture that is no animal. */
+export function BotPictureMark({ state }: { state: FigureState }) {
+  return (
+    <span
+      className="kbf"
+      data-state={state}
+      data-quiet={restsIn(state) ? '' : undefined}
+      data-marks=""
+    >
+      <BotFigureMark state={state} />
     </span>
   )
 }

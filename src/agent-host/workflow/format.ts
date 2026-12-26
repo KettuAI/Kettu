@@ -11,6 +11,7 @@ import {
   MAX_STEP_ALLOWED_PATHS,
   MAX_STEP_INPUT_CHOICES,
   MAX_WORKFLOW_DURATION_MINUTES,
+  MAX_WORKFLOW_PARALLEL,
   MAX_WORKFLOW_ROUNDS,
   MAX_WORKFLOW_STEPS,
   MAX_TOOLS,
@@ -42,6 +43,7 @@ import {
   type StepMode,
   type StepOutput,
   type StepPermissionCap,
+  type StepPick,
   type TaskEnd,
   type Workflow,
   type WorkflowFormat,
@@ -53,6 +55,7 @@ import {
 import { languageTag } from '@shared/listing-locale'
 import { LISTING_METADATA_LIMITS } from '@shared/listing-manifest'
 import { translate, translateEnglish, type HostKey, type HostMessage } from '../i18n'
+import type { LogFn } from '../storage'
 
 // The words to translate for a problem, kept apart so its `message` stays English and plain data.
 const words = new WeakMap<WorkflowProblem, HostMessage>()
@@ -907,7 +910,9 @@ function checkGraph(workflow: Workflow, p: Problems): void {
   })
 }
 
-function readWorkflow(value: unknown, p: Problems): Workflow | null {
+const KNOWN_LIMIT_KEYS: readonly string[] = ['send_back', 'max_rounds', 'max_minutes', 'parallel']
+
+function readWorkflow(value: unknown, p: Problems, log?: LogFn): Workflow | null {
   if (!isData(value)) {
     p.add('', 'workflowFile.fileMapping')
     return null
@@ -920,6 +925,7 @@ function readWorkflow(value: unknown, p: Problems): Workflow | null {
   }
 
   let sendBackLimit = DEFAULT_SEND_BACK_LIMIT
+  let parallel: number | null = null
   let maxRounds: number | null = null
   let maxDurationMinutes: number | null = null
   let shortName: string | null = null
@@ -948,9 +954,15 @@ function readWorkflow(value: unknown, p: Problems): Workflow | null {
       if (!isData(rawLimits)) {
         p.add('limits', 'workflowFile.limitsMapping')
       } else {
-        knownKeys(rawLimits, 'limits', ['send_back', 'max_rounds', 'max_minutes'], p)
+        // Ignore unknown keys inside `limits` with a single log line so future limits stay
+        // forward-compatible; everything outside `limits` stays strict.
+        const unknownLimits = Object.keys(rawLimits).filter((k) => !KNOWN_LIMIT_KEYS.includes(k))
+        if (unknownLimits.length > 0) {
+          log?.('warn', `Workflow limits ignored unknown key(s): ${unknownLimits.join(', ')}`)
+        }
         sendBackLimit =
           limit(own(rawLimits, 'send_back'), 'limits.send_back', p) ?? DEFAULT_SEND_BACK_LIMIT
+        parallel = limit(own(rawLimits, 'parallel'), 'limits.parallel', p, MAX_WORKFLOW_PARALLEL)
         maxRounds = limit(own(rawLimits, 'max_rounds'), 'limits.max_rounds', p, MAX_WORKFLOW_ROUNDS)
         maxDurationMinutes = limit(
           own(rawLimits, 'max_minutes'),
@@ -1017,6 +1029,7 @@ function readWorkflow(value: unknown, p: Problems): Workflow | null {
     ...(tags.length === 0 ? {} : { tags }),
     locales,
     sendBackLimit,
+    ...(parallel === null ? {} : { parallel }),
     ...(maxRounds === null ? {} : { maxRounds }),
     ...(maxDurationMinutes === null ? {} : { maxDurationMinutes }),
     steps: steps as WorkflowStep[],
@@ -1061,7 +1074,7 @@ export type WorkflowRead =
   { workflow: Workflow; problems: [] } | { workflow: null; problems: WorkflowProblem[] }
 
 /** Parses and checks a workflow file; a file with any problem gives no workflow. */
-export function parseWorkflow(source: string): WorkflowRead {
+export function parseWorkflow(source: string, log?: LogFn): WorkflowRead {
   if (Buffer.byteLength(source, 'utf8') > WORKFLOW_FILE_BYTES) {
     return {
       workflow: null,
@@ -1095,7 +1108,7 @@ export function parseWorkflow(source: string): WorkflowRead {
   })
   if (alias) return { workflow: null, problems: [fileProblem('', 'workflowFile.noAliases')] }
   const p = new Problems()
-  const workflow = readWorkflow(doc.toJS({ maxAliasCount: 0 }), p)
+  const workflow = readWorkflow(doc.toJS({ maxAliasCount: 0 }), p, log)
   if (workflow === null || p.list.length > 0) {
     return {
       workflow: null,
@@ -1112,11 +1125,12 @@ export function parseWorkflow(source: string): WorkflowRead {
 export function toolProblems(
   workflow: Workflow,
   known: { mcp: ReadonlySet<string>; skills: ReadonlySet<string> },
+  pins?: Record<string, StepPick>,
 ): WorkflowProblem[] {
   const problems: WorkflowProblem[] = []
   workflow.steps.forEach((step, index) => {
-    // 远端步骤运行在另一台主机上，不在本机强校验其所需工具是否安装于本机。
-    if (step.host && !isLocalHostAlias(step.host)) return
+    const targetHost = pins?.[step.id]?.host ?? step.host
+    if (targetHost && !isLocalHostAlias(targetHost)) return
     for (const kind of ['mcp', 'skills'] as const) {
       step.tools[kind].forEach((name, i) => {
         if (!known[kind].has(name) && !marketToolRef(kind === 'mcp' ? 'mcp' : 'skill', name)) {

@@ -1,6 +1,6 @@
 // A folder that is an extra one of a project whose own folder is gone, as it is opened again.
 
-import { mkdir, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, rename, rm, symlink } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { startTestHost, type TestHost, type TestHostOptions } from '../testing/harness'
@@ -50,12 +50,12 @@ afterEach(async () => {
   for (const item of hosts.splice(0)) await item.stop()
 })
 
-it('asks nothing while the project has its folder, or for any other folder', async () => {
+it('makes the folder a project of its own while the other has its folder, and asks nothing', async () => {
   expect(await checkOpen(extra)).toEqual({ lost: null })
-  expect(await window.request('projects.add', { path: extra, asNew: true })).toMatchObject({
-    path: lost,
-  })
+  expect(await window.request('projects.add', { path: extra })).toMatchObject({ path: extra })
+  expect((await list()).find((project) => project.path === lost)?.folders).toEqual([lost, extra])
   await rm(lost, { recursive: true })
+  expect(await checkOpen(extra)).toEqual({ lost: null })
   expect(await checkOpen(host.project)).toEqual({ lost: null })
   await expect(checkOpen(path.join(root, 'nowhere'))).rejects.toMatchObject({
     code: 'invalid_params',
@@ -139,28 +139,11 @@ it('moves the project there without touching a file, and lists the folder once',
   expect(await checkOpen(extra)).toEqual({ lost: null })
 })
 
-it('offers one of two projects that lost theirs, and opens one that did not', async () => {
-  // No request makes two projects share a folder, but a stored list may have it.
-  await host.stop()
-  const file = path.join(host.dir, 'state', 'projects.json')
-  const stored = JSON.parse(await readFile(file, 'utf8')) as {
-    projects: { path: string; name: string; lastOpenedAt: number; folders?: string[] }[]
-  }
-  const first = stored.projects.find((project) => project.path === lost)!
-  const second = path.join(root, 'second')
-  stored.projects.push({
-    ...first,
-    path: second,
-    name: 'second',
-    lastOpenedAt: first.lastOpenedAt + 1,
-  })
-  await writeFile(file, JSON.stringify(stored))
+it('offers one of two projects that lost theirs, and asks nothing while one did not', async () => {
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const second = await makeProject('second', [extra])
   await rm(lost, { recursive: true })
-  await mkdir(second)
-  await start({ userDataPath: host.dir, projectDir: host.project })
-
   expect(await checkOpen(extra)).toEqual({ lost: null })
-  expect(await window.request('projects.add', { path: extra })).toMatchObject({ path: second })
   await rm(second, { recursive: true })
   expect(await checkOpen(extra)).toMatchObject({
     lost: { path: second, others: ['lost'], check: { refusal: null } },

@@ -116,6 +116,7 @@ export function TerminalPanel({ projectPath, panel }: { projectPath: string; pan
                   </button>
                   <TerminalFolderPicker
                     projectPath={projectPath}
+                    panel={panel}
                     variant="button"
                     onPick={(option) =>
                       void starting(() => openTerminalForFolder(option, projectPath, panel))

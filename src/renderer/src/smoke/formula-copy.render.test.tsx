@@ -3,11 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { onAppEvent, type AppEvent } from '@renderer/app/events'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { Markdown } from '@renderer/features/session/markdown'
-import { readFormulas } from '@renderer/features/session/markdown/formula-copy'
+import { copyFormulas, readFormulas } from '@renderer/features/session/markdown/formula-copy'
 import { findPassage, passageOffsets } from '@renderer/features/session/passage-range'
 import { ReplyToSelection } from '@renderer/features/session/reply-selection'
 import { applyLanguage } from '@renderer/lib/i18n'
-import { useSideChatStore } from '@renderer/stores/side-chat'
+import { useSettingsStore } from '@renderer/stores/settings-store'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { mountGuard, seedStores, settle } from './fixtures'
 
@@ -142,7 +142,10 @@ describe('copying a reply with formulas', () => {
 
   it('copies a formula KaTeX cannot read once, as its source', async () => {
     const root = await reply('bad $\\frac{a$ end', 1)
-    expect(root.querySelector('[data-math-error]')).not.toBeNull()
+    const err = root.querySelector('[data-math-error]')
+    expect(err).not.toBeNull()
+    // EOF parse errors still highlight the source instead of rendering an empty <mark>.
+    expect(err?.querySelector('mark')?.textContent?.length).toBeGreaterThan(0)
     expect(copy(all(root)).plain).toContain('bad $\\frac{a$ end')
   })
 
@@ -152,6 +155,109 @@ describe('copying a reply with formulas', () => {
     expect(handled).toBe(false)
     expect(data.size).toBe(0)
     expect(copy(all(root)).plain).toContain('It costs $5 or $10.')
+  })
+
+  it('copies read-only TipTap data-latex formulas as raw LaTeX while skipping editable editors', () => {
+    document.addEventListener('copy', copyFormulas)
+    const readonlyHost = document.createElement('div')
+    readonlyHost.className = 'kd-prose'
+    readonlyHost.setAttribute('contenteditable', 'false')
+    readonlyHost.innerHTML =
+      '<p>Answer: <span data-type="inline-math" data-latex="(n-1)!/2"><span class="katex"><span class="katex-mathml">M</span><span class="katex-html">(n-1)!/2</span></span></span></p>' +
+      '<div data-type="block-math" data-latex="E = mc^2"><div class="block-math-inner"><span class="katex"><span class="katex-mathml">M</span><span class="katex-html">E=mc2</span></span></div></div>'
+    document.body.append(readonlyHost)
+
+    const editableHost = document.createElement('div')
+    editableHost.className = 'kd-prose'
+    editableHost.setAttribute('contenteditable', 'true')
+    editableHost.innerHTML =
+      '<p><span data-type="inline-math" data-latex="x+y"><span>x+y</span></span></p>'
+    document.body.append(editableHost)
+
+    try {
+      const readResult = copy(all(readonlyHost))
+      expect(readResult.handled).toBe(true)
+      expect(readResult.plain).toContain('$(n-1)!/2$')
+      expect(readResult.plain).toContain('$$E = mc^2$$')
+
+      const editResult = copy(all(editableHost))
+      expect(editResult.handled).toBe(false)
+    } finally {
+      readonlyHost.remove()
+      editableHost.remove()
+    }
+  })
+})
+
+describe('streaming and empty math fallbacks', () => {
+  it('shows raw source instead of blank gaps or empty boxes for empty formulas', async () => {
+    const md =
+      '行内 $$ $$、\\( \\)、\\[ \\]、$$$$，后接 $x+y$。\n\n$$\n$$\n\n$$\n   \n$$\n\n```math\n```'
+    const root = await reply(md, 1)
+    expect(root.querySelectorAll('[data-tex]')).toHaveLength(1)
+    expect(root.querySelectorAll('[data-math-block]')).toHaveLength(0)
+    expect(root.textContent).toContain('$$ $$')
+    expect(root.textContent).toContain('\\( \\)')
+    expect(root.textContent).toContain('\\[ \\]')
+    expect(root.textContent).toContain('$$$$')
+  })
+
+  it('never flashes between formula and raw source or shows a blank box while streaming', async () => {
+    await act(() => import('@renderer/features/session/markdown/math'))
+    const prev = useSettingsStore.getState().settings
+    useSettingsStore.setState({
+      settings: { ...prev, appearance: { ...prev.appearance, reduceMotion: 'always' } },
+    })
+    const cases = [
+      { full: '$$\n\\frac{a}{b} + \\frac{c}{d}\n$$', closeAt: 31 },
+      { full: 'Here is $$\\frac{a}{b} + \\sqrt{c}$$ done.', closeAt: 34 },
+      { full: '\\[\n\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}\n\\]', closeAt: 52 },
+    ]
+    try {
+      for (const { full, closeAt } of cases) {
+        const { container, rerender, unmount } = render(
+          <TooltipProvider>
+            <Markdown markdown="" streaming />
+          </TooltipProvider>,
+          guard.rootOptions,
+        )
+        for (let len = 1; len <= full.length; len++) {
+          const slice = full.slice(0, len)
+          rerender(
+            <TooltipProvider>
+              <Markdown markdown={slice} streaming />
+            </TooltipProvider>,
+          )
+          await act(async () => {})
+          const hasKatex = container.querySelector('.katex') !== null
+          const hasBlankBlock = [...container.querySelectorAll('[data-math-block]')].some((el) => {
+            const html = el.querySelector('.katex-html')
+            if (html) return html.childElementCount === 0 && (html.textContent?.trim() ?? '') === ''
+            return (el.textContent?.trim() ?? '') === ''
+          })
+          expect(hasBlankBlock, `blank block at len=${len} for ${JSON.stringify(slice)}`).toBe(
+            false,
+          )
+          if (len < closeAt) {
+            expect(
+              hasKatex,
+              `rendered formula prematurely at len=${len} for ${JSON.stringify(slice)}`,
+            ).toBe(false)
+          }
+        }
+        rerender(
+          <TooltipProvider>
+            <Markdown markdown={full} streaming={false} />
+          </TooltipProvider>,
+        )
+        await waitFor(() => expect(container.querySelector('.katex')).not.toBeNull(), {
+          timeout: 10_000,
+        })
+        unmount()
+      }
+    } finally {
+      useSettingsStore.setState({ settings: prev })
+    }
   })
 })
 
@@ -170,7 +276,7 @@ async function press(root: HTMLElement, range: Range, name: string) {
   message.dataset.agentMessage = ''
   message.dataset.entryId = 'e1'
   useThreadsStore.setState({
-    replicas: { [SESSION]: { state: { order: [], byId: {}, session: { sideChat: {} } } } },
+    replicas: { [SESSION]: { state: { order: [], byId: {}, session: {} } } },
   } as never)
   const heard: AppEvent[] = []
   const stop = onAppEvent((event) => heard.push(event))
@@ -192,7 +298,7 @@ async function press(root: HTMLElement, range: Range, name: string) {
   fireEvent.click(await screen.findByRole('button', { name }))
   stop()
   const quote = heard.find((event) => event.kind === 'quote-into-composer')?.quote
-  return { message, quote, aside: useSideChatStore.getState().drafts[SESSION]?.quote }
+  return { message, quote }
 }
 
 describe('quoting a reply with formulas', () => {
@@ -214,12 +320,6 @@ describe('quoting a reply with formulas', () => {
     })
     expect(found?.intersectsNode(second)).toBe(true)
     expect(found?.intersectsNode(root.querySelector('[data-tex]')!)).toBe(false)
-  })
-
-  it('takes the same text to the side chat', async () => {
-    const root = await reply('Given $Y_1$:\n\n$$\nE = mc^2\n$$', 2)
-    const { aside } = await press(root, all(root.querySelector('.markdown')!), 'Side chat')
-    expect(aside?.replace(/\s+/g, '')).toBe('Given$Y_1$:$$E=mc^2$$')
   })
 
   it('quotes a passage without formulas as the browser has it', async () => {

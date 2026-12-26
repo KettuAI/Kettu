@@ -92,6 +92,7 @@ import { useWebHostStore } from '@renderer/stores/web-host'
 import { bytes, clock } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { i18n } from '@renderer/lib/i18n'
 import { fileManagerName, formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { playerFailure } from '@renderer/features/session/media/failure'
@@ -1121,8 +1122,13 @@ function NextStep({
 function openOutside(open: (path: string) => Promise<void>, projectPath: string, path: string) {
   const resolved = resolveFilePath(projectPath, path).absolutePath ?? path
   const target = toLocalDesktopPath(resolved, projectPath)
-  if (!target) return
-  open(target).catch((failure: unknown) => toast(errorMessage(failure)))
+  if (!target) {
+    toast(i18n.t('files:preview.openFailed'), undefined, { tone: 'warning' })
+    return
+  }
+  open(target).catch((failure: unknown) =>
+    toast(errorMessage(failure), undefined, { tone: 'warning' }),
+  )
 }
 
 /** Downloads a resolved open-file target using its workspace root and relative (or agent) path. */
@@ -1418,8 +1424,15 @@ function FileReader({
   const { root: fileRoot, path: relPath } = resolveOpenFileTarget(projectPath, file)
   // The agent's own folder is read without media, so its images stay text.
   const preview = useMemo(
-    () => (file.agent ? null : { projectPath: fileRoot, path: relPath }),
-    [file.agent, fileRoot, relPath],
+    () =>
+      file.agent
+        ? null
+        : {
+            projectPath: fileRoot,
+            path: relPath,
+            ...(file.sessionId && { sessionId: file.sessionId }),
+          },
+    [file.agent, file.sessionId, fileRoot, relPath],
   )
   const send = usePassageSend(projectPath, panel, file)
   const handleOpenFileLink = useCallback(
@@ -1793,6 +1806,7 @@ function FileMedia({
           <video
             src={grant.url}
             controls
+            playsInline
             preload="metadata"
             aria-label={name}
             onLoadedMetadata={(event) => {

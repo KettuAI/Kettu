@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import type { MarketServer } from '@shared/marketplace'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { disconnectServer } from './actions'
-import { ConfirmDialog } from './dialogs'
+import { ConfirmDialog, KeptServerTile } from './dialogs'
 
 /**
  * Signing out of a server that signs in asks first: every agent loses it at once, and the server
@@ -24,10 +24,11 @@ export function useSignOut(
       <ConfirmDialog
         open={open}
         onOpenChange={setOpen}
-        title={t('get.signOut.title', { name: server.title })}
-        body={t('get.signOut.body', { name: server.title })}
-        sub={account ?? undefined}
-        confirm={t('get.signOut.confirm')}
+        tile={<KeptServerTile server={server} />}
+        title={t('market.leave.signOut', { name: server.title })}
+        sub={account ?? t('kind.mcp')}
+        body={t('market.leave.signOutLine', { name: server.title })}
+        confirm={t('market.do.disconnect')}
         surface="sign-in"
         action={() => disconnectServer(scope, server)}
       />

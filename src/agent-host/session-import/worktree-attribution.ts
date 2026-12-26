@@ -3,11 +3,12 @@
 // subprocesses or modifying `.git`, grouping external worktree sessions under their main
 // repository root while preserving the true worktree execution directory for native resume.
 
-import { lstat, readFile, realpath, stat } from 'node:fs/promises'
+import { lstat, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { normalizeLocalPath, pathKey } from '../paths'
 import { parseDotGitPointer, resolveGitPath } from '../worktrees/git'
+import { openRegularFileReadOnly } from './bounded-io'
 
 const MAX_WALK_DEPTH = 24
 const MAX_DOT_GIT_BYTES = 4096
@@ -29,17 +30,55 @@ export interface WorktreeAttribution {
   externalWorktree: boolean
 }
 
+export interface BoundedReadResult {
+  text: string
+  /** True when the underlying file exceeded `maxBytes` and only the prefix was read. */
+  truncated: boolean
+}
+
 export interface WorktreeAttributionFs {
   stat(target: string): Promise<{ isDirectory(): boolean; isFile(): boolean }>
   lstat(target: string): Promise<{ isDirectory(): boolean; isFile(): boolean }>
-  readFile(target: string, encoding: 'utf8'): Promise<string>
+  readFileBounded(target: string, maxBytes: number): Promise<BoundedReadResult | null>
   realpath(target: string): Promise<string>
+}
+
+async function readBoundedRegularFile(
+  file: string,
+  maxBytes: number,
+): Promise<BoundedReadResult | null> {
+  if (maxBytes <= 0) return { text: '', truncated: false }
+  const opened = await openRegularFileReadOnly(file)
+  if (!opened) return null
+  const { handle, stat: info } = opened
+  try {
+    if (info.size === 0) return { text: '', truncated: false }
+    const truncatedByStat = info.size > maxBytes
+    const readCap = truncatedByStat ? maxBytes : Math.min(info.size + 1, maxBytes + 1)
+    const buf = Buffer.allocUnsafe(readCap)
+    let offset = 0
+    while (offset < readCap) {
+      const { bytesRead } = await handle.read(buf, offset, readCap - offset, offset)
+      if (bytesRead === 0) break
+      offset += bytesRead
+    }
+    const truncated = truncatedByStat || offset > maxBytes
+    const length = Math.min(offset, maxBytes)
+    return {
+      text: buf.subarray(0, length).toString('utf8'),
+      truncated,
+    }
+  } catch {
+    return null
+  } finally {
+    await handle.close().catch(() => {})
+  }
 }
 
 const DEFAULT_FS: WorktreeAttributionFs = {
   stat: (target) => stat(target),
   lstat: (target) => lstat(target),
-  readFile: (target, encoding) => readFile(target, encoding),
+  readFileBounded: readBoundedRegularFile,
   realpath: (target) => realpath(target),
 }
 
@@ -60,15 +99,30 @@ async function safeReadSmallFile(
   fs: WorktreeAttributionFs,
   file: string,
   maxBytes = MAX_DOT_GIT_BYTES,
-): Promise<string | null> {
+): Promise<BoundedReadResult | null> {
   try {
-    const info = await fs.stat(file)
-    if (!info.isFile()) return null
-    const content = await fs.readFile(file, 'utf8')
-    return content.length <= maxBytes ? content : content.slice(0, maxBytes)
+    const result = await fs.readFileBounded(file, maxBytes)
+    if (!result) return null
+    if (Buffer.byteLength(result.text, 'utf8') <= maxBytes) return result
+    return {
+      text: Buffer.from(result.text, 'utf8').subarray(0, maxBytes).toString('utf8'),
+      truncated: true,
+    }
   } catch {
     return null
   }
+}
+
+function firstCompleteLine(read: BoundedReadResult | null): string | null {
+  if (!read) return null
+  // A truncated file without a newline in the read prefix cut off the first line itself.
+  if (read.truncated && !read.text.includes('\n')) return null
+  const firstLine =
+    read.text
+      .replace(/^\uFEFF/, '')
+      .split(/\r?\n/, 1)[0]
+      ?.trim() ?? ''
+  return firstLine || null
 }
 
 async function resolveRefOid(
@@ -79,14 +133,17 @@ async function resolveRefOid(
 ): Promise<string | null> {
   const loosePath = p.join(commonGitDir, ...refName.split('/'))
   const loose = await safeReadSmallFile(fs, loosePath, 256)
-  if (loose) {
-    const trimmed = loose.trim()
+  if (loose && !loose.truncated) {
+    const trimmed = loose.text.trim()
     if (COMMIT_OID_RE.test(trimmed)) return trimmed.toLowerCase()
   }
   const packedPath = p.join(commonGitDir, 'packed-refs')
   const packed = await safeReadSmallFile(fs, packedPath, MAX_PACKED_REFS_BYTES)
   if (!packed) return null
-  for (const line of packed.split(/\r?\n/)) {
+  const lines = packed.text.split(/\r?\n/)
+  // Drop a potentially cut-off final line when packed-refs exceeded the read cap.
+  if (packed.truncated) lines.pop()
+  for (const line of lines) {
     if (!line || line.startsWith('#') || line.startsWith('^')) continue
     const space = line.indexOf(' ')
     if (space <= 0) continue
@@ -103,13 +160,7 @@ async function readHeadInfo(
   commonGitDir: string,
   p: path.PlatformPath,
 ): Promise<{ branch: string | null; headOid: string | null }> {
-  const headText = await safeReadSmallFile(fs, p.join(gitDir, 'HEAD'), 512)
-  if (!headText) return { branch: null, headOid: null }
-  const firstLine =
-    headText
-      .replace(/^\uFEFF/, '')
-      .split(/\r?\n/, 1)[0]
-      ?.trim() ?? ''
+  const firstLine = firstCompleteLine(await safeReadSmallFile(fs, p.join(gitDir, 'HEAD'), 512))
   if (!firstLine) return { branch: null, headOid: null }
   const refMatch = /^ref:\s*(.+)$/i.exec(firstLine)
   if (refMatch?.[1]) {
@@ -182,12 +233,13 @@ export async function attributeDirectory(
     }
 
     if (dotGitStat?.isFile()) {
-      const dotGitContent = await safeReadSmallFile(fs, dotGit)
-      const pointer = dotGitContent ? parseDotGitPointer(dotGitContent) : null
+      const dotGitFirst = firstCompleteLine(await safeReadSmallFile(fs, dotGit))
+      const pointer = dotGitFirst ? parseDotGitPointer(dotGitFirst) : null
       if (!pointer) break
       const gitDir = resolveGitPath(current, pointer, platform)
-      const commondirRaw = await safeReadSmallFile(fs, p.join(gitDir, 'commondir'), 1024)
-      const looksLikeWorktree = Boolean(commondirRaw) || isWorktreeGitDir(gitDir, platform)
+      const commondirRead = await safeReadSmallFile(fs, p.join(gitDir, 'commondir'), 1024)
+      const commondirTarget = firstCompleteLine(commondirRead)
+      const looksLikeWorktree = Boolean(commondirTarget) || isWorktreeGitDir(gitDir, platform)
       if (!looksLikeWorktree) {
         // Submodule `.git` file (`../.git/modules/<name>`): not a linked worktree.
         const { branch, headOid } = await readHeadInfo(fs, gitDir, gitDir, p)
@@ -201,18 +253,9 @@ export async function attributeDirectory(
         }
       }
 
-      let commonGitDir: string
-      if (commondirRaw) {
-        const commondirTarget = commondirRaw
-          .replace(/^\uFEFF/, '')
-          .split(/\r?\n/, 1)[0]
-          ?.trim()
-        commonGitDir = commondirTarget
-          ? resolveGitPath(gitDir, commondirTarget, platform)
-          : p.resolve(gitDir, '..', '..')
-      } else {
-        commonGitDir = p.resolve(gitDir, '..', '..')
-      }
+      const commonGitDir = commondirTarget
+        ? resolveGitPath(gitDir, commondirTarget, platform)
+        : p.resolve(gitDir, '..', '..')
       const canonicalCommon = await fs.realpath(commonGitDir).catch(() => commonGitDir)
       const commonBase = p.basename(canonicalCommon).toLowerCase()
       const mainRepoRoot = commonBase === '.git' ? p.dirname(canonicalCommon) : canonicalCommon

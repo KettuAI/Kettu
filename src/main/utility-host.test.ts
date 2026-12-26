@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import type { MessagePortMain, UtilityProcess, WebContents } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -8,12 +9,13 @@ import {
 } from './utility-host-core'
 
 type ToChild = { type: 'init' } | { type: 'connect'; windowId: number } | { type: 'shutdown' }
-type FromChild = { type: 'ready' | 'stopped' | 'renewing' | 'slow' | 'stuck' }
+type FromChild =
+  { type: 'ready' | 'stopped' | 'renewing' | 'slow' | 'stuck' } | { type: 'progress'; step: string }
 
 class FakeChild extends EventEmitter {
   pid = 1234
-  stdout = null
-  stderr = null
+  stdout: PassThrough | null = null
+  stderr: PassThrough | null = null
   readonly posted: Array<{ message: unknown; transfer?: unknown[] }> = []
   killed = false
 
@@ -68,7 +70,7 @@ class FakeWebContents extends EventEmitter {
   }
 }
 
-function createFakeRuntime(): {
+function createFakeRuntime(options?: { pipeStreams?: boolean }): {
   runtime: UtilityHostRuntime
   children: FakeChild[]
   forkOptions: Array<Record<string, unknown> | undefined>
@@ -76,9 +78,13 @@ function createFakeRuntime(): {
   const children: FakeChild[] = []
   const forkOptions: Array<Record<string, unknown> | undefined> = []
   const runtime: UtilityHostRuntime = {
-    fork: ((_modulePath: string, _args?: string[], options?: Record<string, unknown>) => {
-      forkOptions.push(options)
+    fork: ((_modulePath: string, _args?: string[], forkOpts?: Record<string, unknown>) => {
+      forkOptions.push(forkOpts)
       const child = new FakeChild()
+      if (options?.pipeStreams) {
+        child.stdout = new PassThrough()
+        child.stderr = new PassThrough()
+      }
       child.pid = 2000 + children.length
       children.push(child)
       return child as unknown as UtilityProcess
@@ -491,6 +497,92 @@ describe('UtilityHost that starts itself again', () => {
   })
 })
 
+describe('UtilityHost startup progress and total ceiling', () => {
+  function startWithProgress(overrides: { readyTimeoutMs?: number; maxStartMs?: number } = {}) {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        channel: 'agent-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        initMessage: () => ({ type: 'init' }),
+        connectMessage: (windowId) => ({ type: 'connect', windowId }),
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        slowStartType: 'slow',
+        progressType: 'progress',
+        readyTimeoutMs: overrides.readyTimeoutMs ?? 20_000,
+        maxStartMs: overrides.maxStartMs ?? 120_000,
+        onMessage: () => {},
+        now: () => Date.now(),
+      },
+      runtime,
+    )
+    host.start()
+    return { host, children }
+  }
+
+  it('extends the 20s startup timeout while progress keeps arriving and reaches ready', async () => {
+    const { host, children } = startWithProgress()
+    await vi.advanceTimersByTimeAsync(15_000)
+    children[0]!.emit('message', { type: 'progress', step: 'stores' })
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(children[0]!.killed).toBe(false)
+    children[0]!.emit('message', { type: 'progress', step: 'bots' })
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(children[0]!.killed).toBe(false)
+    children[0]!.emitReady()
+    expect(host.state).toBe('ready')
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(children[0]!.killed).toBe(false)
+  })
+
+  it('kills and restarts a process that stalls after reporting progress', async () => {
+    const { host, children } = startWithProgress()
+    await vi.advanceTimersByTimeAsync(15_000)
+    children[0]!.emit('message', { type: 'progress', step: 'tasks' })
+    await vi.advanceTimersByTimeAsync(19_999)
+    expect(children[0]!.killed).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(children[0]!.killed).toBe(true)
+
+    children[0]!.emit('exit', 0)
+    expect(host.state).toBe('waiting')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(children).toHaveLength(2)
+    expect(host.state).toBe('starting')
+  })
+
+  it('kills and restarts a process that emits progress indefinitely past the total ceiling', async () => {
+    const { host, children } = startWithProgress({ readyTimeoutMs: 20_000, maxStartMs: 60_000 })
+    for (let elapsed = 0; elapsed < 50_000; elapsed += 10_000) {
+      await vi.advanceTimersByTimeAsync(10_000)
+      children[0]!.emit('message', { type: 'progress', step: 'looping' })
+      expect(children[0]!.killed).toBe(false)
+    }
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(children[0]!.killed).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(children[0]!.killed).toBe(true)
+
+    children[0]!.emit('exit', 0)
+    expect(host.state).toBe('waiting')
+  })
+
+  it('does not shrink slow-start timeout when progress arrives after slow-start', async () => {
+    const { host, children } = startWithProgress()
+    children[0]!.emit('message', { type: 'slow' })
+    children[0]!.emit('message', { type: 'progress', step: 'folder-change' })
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(children[0]!.killed).toBe(false)
+    children[0]!.emitReady()
+    expect(host.state).toBe('ready')
+  })
+})
+
 describe('UtilityHost confirms what it took', () => {
   it('answers a mark in any state, and hands it to nobody', () => {
     const { runtime, children } = createFakeRuntime()
@@ -520,5 +612,184 @@ describe('UtilityHost confirms what it took', () => {
     expect(answers()).toEqual([64, 128, 192].map((count) => ({ type: 'flow:ack', count })))
     expect(onMessage).not.toHaveBeenCalled()
     child.emitCleanExit()
+  })
+})
+
+describe('UtilityHost bounded output forwarding (#11798)', () => {
+  it('truncates lines over 64 KiB, drops the remainder until newline, and records final CR progress', async () => {
+    const { runtime, children } = createFakeRuntime({ pipeStreams: true })
+    const logged: string[] = []
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '))
+    })
+    try {
+      const host = new UtilityHostCore<ToChild, FromChild>(
+        {
+          label: 'test-host',
+          modulePath: '/fake/host.js',
+          serviceName: 'Test Host',
+          initMessage: () => ({ type: 'init' }),
+          shutdownMessage: { type: 'shutdown' },
+          readyType: 'ready',
+          stoppedType: 'stopped',
+          onMessage: () => {},
+        },
+        runtime,
+      )
+      host.start()
+      const stdout = children[0]!.stdout!
+      stdout.write('a'.repeat(70 * 1024))
+      // Truncated prefix must be emitted immediately when the 64 KiB cap is exceeded.
+      expect(logged).toHaveLength(1)
+      expect(logged[0]).toContain('truncated')
+      expect(Buffer.byteLength(logged[0]!, 'utf8')).toBeLessThan(65 * 1024)
+
+      stdout.write('b'.repeat(20 * 1024) + '\nafter-long\n')
+      expect(logged).toHaveLength(3)
+      expect(logged[1]).toContain('discarded')
+      expect(logged[1]).toContain(String(26 * 1024))
+      expect(logged[2]).toBe('after-long')
+
+      // Pure CR progress stream keeps memory bounded and logs the final frame on stream end.
+      const ended = new Promise<void>((resolve) => stdout.once('end', resolve))
+      for (let i = 1; i <= 50; i++) stdout.write(`progress ${i}%\r`)
+      stdout.write('progress 100%')
+      stdout.end()
+      await ended
+      expect(logged.at(-1)).toBe('progress 100%')
+      children[0]!.emitCleanExit()
+    } finally {
+      logSpy.mockRestore()
+    }
+  })
+})
+
+describe('UtilityHost initialization failure recovery', () => {
+  it('logs, kills the child, backs off, and eventually fails when initMessage throws', async () => {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        initMessage: () => {
+          throw new Error('init snapshot failed')
+        },
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        onMessage: () => {},
+        now: () => Date.now(),
+      },
+      runtime,
+    )
+
+    expect(() => host.start()).not.toThrow()
+    expect(children).toHaveLength(1)
+    expect(children[0]!.killed).toBe(true)
+    expect(host.history()).toContainEqual(
+      expect.objectContaining({ event: 'crash', detail: 'init failed' }),
+    )
+
+    // Child exit triggers backoff waiting rather than staying stuck in starting or immediate retry.
+    children[0]!.emit('exit', 1)
+    expect(host.state).toBe('waiting')
+    expect(children).toHaveLength(1)
+
+    // Repeated init failures eventually exhaust RestartPolicy and enter failed.
+    for (let i = 0; i < 6 && host.state !== 'failed'; i++) {
+      await vi.advanceTimersByTimeAsync(10_000)
+      if (children.length > i + 1) {
+        expect(children.at(-1)!.killed).toBe(true)
+        children.at(-1)!.emit('exit', 1)
+      }
+    }
+    expect(host.state).toBe('failed')
+  })
+
+  it('kills the child and recovers via backoff restart when startMessages or postMessage throws once', async () => {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    let attempts = 0
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        initMessage: () => ({ type: 'init' }),
+        startMessages: () => {
+          attempts++
+          if (attempts === 1) throw new Error('startMessages boom')
+          return []
+        },
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        onMessage: () => {},
+        now: () => Date.now(),
+      },
+      runtime,
+    )
+
+    expect(() => host.start()).not.toThrow()
+    expect(children).toHaveLength(1)
+    expect(children[0]!.killed).toBe(true)
+    expect(host.history()).toContainEqual(
+      expect.objectContaining({ event: 'crash', detail: 'init failed' }),
+    )
+    // Must not have posted init before startMessages threw, and a racing ready must be ignored.
+    expect(children[0]!.posted).toHaveLength(0)
+    children[0]!.emitReady()
+    expect(host.state).not.toBe('ready')
+
+    children[0]!.emit('exit', 1)
+    expect(host.state).toBe('waiting')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(children).toHaveLength(2)
+    children[1]!.emitReady()
+    expect(host.state).toBe('ready')
+    children[1]!.emitCleanExit()
+
+    // Also verify postMessage throwing during init recovers via backoff.
+    const postBoomRuntime = createFakeRuntime()
+    const origFork = postBoomRuntime.runtime.fork
+    let forked = 0
+    postBoomRuntime.runtime.fork = ((...args: Parameters<typeof origFork>) => {
+      const child = origFork(...args) as unknown as FakeChild
+      forked++
+      if (forked === 1) {
+        child.postMessage = () => {
+          throw new Error('ipc closed during init')
+        }
+      }
+      return child as unknown as UtilityProcess
+    }) as UtilityHostRuntime['fork']
+    const host2 = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host-2',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host 2',
+        initMessage: () => ({ type: 'init' }),
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        onMessage: () => {},
+        now: () => Date.now(),
+      },
+      postBoomRuntime.runtime,
+    )
+    expect(() => host2.start()).not.toThrow()
+    expect(postBoomRuntime.children[0]!.killed).toBe(true)
+    expect(host2.history()).toContainEqual(
+      expect.objectContaining({ event: 'crash', detail: 'init failed' }),
+    )
+    postBoomRuntime.children[0]!.emit('exit', 1)
+    expect(host2.state).toBe('waiting')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(postBoomRuntime.children).toHaveLength(2)
+    postBoomRuntime.children[1]!.emitReady()
+    expect(host2.state).toBe('ready')
+    postBoomRuntime.children[1]!.emitCleanExit()
   })
 })

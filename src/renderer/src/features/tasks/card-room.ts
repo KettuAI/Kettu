@@ -1,11 +1,13 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 
-/** The part of the step's pane the pinned cards may take. */
-const ZONE_SHARE = 0.46
-/** What they leave the conversation in a low window: its composer and a few lines. */
-const CONVERSATION_MIN = 160
-/** A card's title, its buttons and a few lines between them; a low window gives the cards this. */
-const ZONE_MIN = 280
+/** In tall windows, pinned cards can take up to this share of the step pane. */
+const ZONE_SHARE = 0.52
+/** Comfortable height for a review card (header, scrollable body + feedback box, pinned actions). */
+const ZONE_PREFERRED = 340
+/** Room kept for the conversation before shrinking it further in very short windows. */
+const CONVERSATION_MIN = 110
+/** Minimum room claimed for pinned cards so header, scrollable body, and footer buttons never clip. */
+const ZONE_FLOOR = 240
 /** The zone's own padding and border around its cards. */
 const ZONE_FRAME = 21
 
@@ -17,8 +19,9 @@ export function useCardRoom(): number | null {
 }
 
 /**
- * Measures the pane around the pinned cards. The room is in pixels, since a card kept in Kettu's
- * own look is drawn outside the pane, where a percentage of it means nothing.
+ * Measures the pane around the pinned cards. When vertical space is tight, the conversation below
+ * shrinks first so the card keeps its scrollable body and pinned footer buttons reachable even at
+ * the window's minimum height. Returned in pixels because elevated cards render outside the pane.
  */
 export function useZoneRoom(): {
   ref: RefObject<HTMLDivElement | null>
@@ -37,6 +40,10 @@ export function useZoneRoom(): {
     return () => observer.disconnect()
   }, [])
   if (pane === 0) return { ref, max: undefined, room: null }
-  const max = Math.round(Math.max(pane * ZONE_SHARE, Math.min(pane - CONVERSATION_MIN, ZONE_MIN)))
-  return { ref, max, room: max - ZONE_FRAME }
+  const target = Math.max(
+    pane * ZONE_SHARE,
+    Math.min(Math.max(pane - CONVERSATION_MIN, ZONE_FLOOR), ZONE_PREFERRED),
+  )
+  const max = Math.round(Math.min(pane, target))
+  return { ref, max, room: Math.max(0, max - ZONE_FRAME) }
 }

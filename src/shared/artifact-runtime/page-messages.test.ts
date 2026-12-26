@@ -393,6 +393,39 @@ describe('cells a sheet viewer reports as copied', () => {
   })
 })
 
+describe('comment pin hover, repin, and sheet cell hit reports', () => {
+  it('parses hoverPin and repinned select messages and rejects malformed shapes', () => {
+    expect(
+      parseSelectMessage(
+        keyMessage({ hoverPin: { n: 2, box: { x: 10, y: 20, width: 22, height: 22 } } }),
+      )?.hoverPin,
+    ).toEqual({ n: 2, box: { x: 10, y: 20, width: 22, height: 22 } })
+    expect(parseSelectMessage(keyMessage({ hoverPin: null }))?.hoverPin).toBeNull()
+    expect(
+      parseSelectMessage(
+        keyMessage({ hoverPin: { n: 0, box: { x: 0, y: 0, width: 1, height: 1 } } }),
+      ),
+    ).toBeNull()
+
+    expect(
+      parseSelectMessage(keyMessage({ repinned: { n: 3, selection: null } }))?.repinned,
+    ).toEqual({ n: 3, selection: null })
+    expect(parseSelectMessage(keyMessage({ repinned: { n: -1, selection: null } }))).toBeNull()
+  })
+
+  it('parses workbook cell hit reports for drag-to-repin and rejects ranges or invalid cells', () => {
+    expect(
+      parseSelectMessage(keyMessage({ book: { t: 'hit', seq: 1, sheet: 0, cell: 'B4' } }))?.book,
+    ).toEqual({ t: 'hit', seq: 1, sheet: 0, cell: 'B4' })
+    expect(
+      parseSelectMessage(keyMessage({ book: { t: 'hit', seq: 2, sheet: 1, cell: null } }))?.book,
+    ).toEqual({ t: 'hit', seq: 2, sheet: 1, cell: null })
+    expect(
+      parseSelectMessage(keyMessage({ book: { t: 'hit', seq: 3, sheet: 0, cell: 'A1:B2' } })),
+    ).toBeNull()
+  })
+})
+
 describe('sheet viewer save reports with kept spans', () => {
   const validKept = {
     version: 3,
@@ -713,5 +746,49 @@ describe('how a frame may flood the window', () => {
     expect(rate({ book: save })).toBe('save')
     expect(rate({ key: 'Escape' })).toBe('pick')
     expect(rate({ scroll: { path: 'index.html', x: 0, y: 1 } })).toBe('anchor')
+  })
+})
+
+describe('follow movement and held document reports', () => {
+  it('accepts moved: true alone and rejects false or mixed payloads', () => {
+    expect(parseSelectMessage(keyMessage({ moved: true }))?.moved).toBe(true)
+    expect(parseSelectMessage(keyMessage({ moved: false }))).toBeNull()
+    expect(parseSelectMessage(keyMessage({ moved: true, key: 'Escape' }))).toBeNull()
+  })
+
+  it('accepts document held edit report', () => {
+    expect(parseSelectMessage(keyMessage({ doc: { t: 'held' } }))?.doc).toEqual({ t: 'held' })
+  })
+
+  it('accepts valid kettu://artifact/... open-artifact document reports and rejects invalid hrefs (#11028)', () => {
+    const validHrefs = [
+      'kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+      'kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/page/canvas-1',
+      'kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/frame/frame-a1',
+      'kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/section/overview/2-summary',
+      'kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/slide/3-roadmap',
+      'kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/file/pages/about.html',
+      'kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/range/Sheet1/A1:B2',
+      'kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/node/p1/n1',
+    ]
+    for (const href of validHrefs) {
+      expect(parseSelectMessage(keyMessage({ doc: { t: 'open-artifact', href } }))?.doc).toEqual({
+        t: 'open-artifact',
+        href,
+      })
+    }
+
+    for (const bad of [
+      '',
+      'https://example.com',
+      'javascript:alert(1)',
+      'kettu://settings',
+      'kettu://artifact/not-a-valid-id',
+      'kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/file/../secret.html',
+      42,
+      null,
+    ]) {
+      expect(parseSelectMessage(keyMessage({ doc: { t: 'open-artifact', href: bad } }))).toBeNull()
+    }
   })
 })

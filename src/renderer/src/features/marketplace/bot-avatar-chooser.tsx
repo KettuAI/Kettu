@@ -13,6 +13,7 @@ import {
   DialogTitle,
 } from '@renderer/components/ui/dialog'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { useFilteredBotEntries } from '@renderer/features/bots/use-paused-bot-filter'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openBotAvatarPicker } from '@renderer/stores/view'
 import { useBotAvatarChooser } from './ready'
@@ -23,14 +24,18 @@ export function BotAvatarChooserHost() {
   const open = useBotAvatarChooser((s) => s.open)
   const botsById = useBotsStore((s) => s.byId)
   const homes = useBotsStore((s) => s.homes)
-  const bots = useMemo(
+  const allBots = useMemo(
     () =>
-      Object.values(botsById).sort(
-        (a, b) =>
-          ((homes[a.id] ?? null) === null ? 0 : 1) - ((homes[b.id] ?? null) === null ? 0 : 1),
-      ),
+      Object.values(botsById)
+        .sort(
+          (a, b) =>
+            ((homes[a.id] ?? null) === null ? 0 : 1) - ((homes[b.id] ?? null) === null ? 0 : 1),
+        )
+        .map((bot) => ({ bot })),
     [botsById, homes],
   )
+  const filteredBots = useFilteredBotEntries(allBots).visible
+  const bots = (filteredBots.length > 0 ? filteredBots : allBots).map((entry) => entry.bot)
   const close = () => useBotAvatarChooser.setState({ open: false })
 
   return (

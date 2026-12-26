@@ -8,6 +8,7 @@ import {
   useState,
   type ChangeEvent,
   type ReactNode,
+  type Ref,
 } from 'react'
 import {
   Alert02Icon,
@@ -24,6 +25,12 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import {
+  createImeCompositionGuard,
+  resolveReviewNoteKey,
+  shouldBlurFieldOnEscape,
+} from '@shared/ime-guard'
+import { getTaskNeedDraft, taskNeedKey } from '@shared/task-workbench'
 import {
   DEFAULT_EXTEND_DURATION_MINUTES,
   DEFAULT_EXTEND_ROUNDS,
@@ -135,9 +142,11 @@ function Needs({
   return (
     <div ref={root} className={className} {...handlers}>
       {shown.map((need, i) => (
-        <AnswerKeyContext key={keys[i]} value={keys[i]!}>
-          <NeedCard view={view} need={need} />
-        </AnswerKeyContext>
+        <div key={keys[i]} data-need-key={needKey(need)}>
+          <AnswerKeyContext value={keys[i]!}>
+            <NeedCard view={view} need={need} />
+          </AnswerKeyContext>
+        </div>
       ))}
     </div>
   )
@@ -184,8 +193,10 @@ function NeedCard({ view, need }: { view: TaskView; need: TaskNeed }) {
 function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
   const { t } = useTranslation('tasks')
   const round = view.rounds.find((r) => r.id === roundId)
-  const [note, setNote] = useState('')
+  const draftKey = `review:${roundId}`
+  const note = useTasksStore((s) => getTaskNeedDraft(s.needDrafts, view.id, draftKey).text)
   const [empty, setEmpty] = useState(false)
+  const noteRef = useRef<HTMLTextAreaElement>(null)
   const { busy, error, run } = useTaskRequest(view.id)
   const { threads } = useComments(round?.document?.artifactId ?? null)
   const room = useCardRoom()
@@ -200,8 +211,8 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
       ? t('state.done')
       : outcomeTitle(view.workflow, round.stepId, round.outcome)
   const reportedNote = round.note?.trim() ? round.note : null
-  const answer = (approve: boolean) =>
-    run(() =>
+  const answer = async (approve: boolean) => {
+    const ok = await run(() =>
       host('tasks.review', {
         taskId: view.id,
         roundId,
@@ -209,10 +220,13 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
         ...(!approve && note.trim() ? { note: note.trim() } : {}),
       }),
     )
+    if (ok) useTasksStore.getState().clearNeedDraft(view.id, draftKey)
+    return ok
+  }
   return (
     <ProtectedSurface surface="permission" elevated>
       <div
-        className={cn('min-w-0', room !== null && 'ks-need-pinned')}
+        className={cn('ks-need-review min-w-0', room !== null && 'ks-need-pinned')}
         style={{ maxHeight: room ?? undefined }}
       >
         <p className="mb-1.5 truncate px-1 text-hint text-(--thread-muted)">
@@ -235,6 +249,7 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
             // A send back must give the next round something to fix.
             if (!note.trim() && comments === 0) {
               setEmpty(true)
+              noteRef.current?.focus()
               return
             }
             void answer(false)
@@ -270,9 +285,11 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
                 </span>
               )}
               <NoteField
+                ref={noteRef}
                 value={note}
+                consumeModEnter
                 onChange={(value) => {
-                  setNote(value)
+                  useTasksStore.getState().setNeedDraftText(view.id, draftKey, value)
                   setEmpty(false)
                 }}
                 placeholder={t('review.notePlaceholder', { agent })}
@@ -295,21 +312,18 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
   const { t } = useTranslation('tasks')
   const round = view.rounds.find((r) => r.id === roundId)
   const step = view.workflow.steps.find((s) => s.id === round?.stepId)
-  const [text, setText] = useState('')
-  const [choice, setChoice] = useState<string | null>(null)
-  const [attachments, setAttachments] = useState<StepAttachmentDraft[]>([])
+  const draftKey = `person:${roundId}`
+  const draft = useTasksStore((s) => getTaskNeedDraft(s.needDrafts, view.id, draftKey))
+  const text = draft.text
+  const choice = draft.choice
+  const attachments = draft.attachments
+  const uploadError = draft.error
   const [uploadingCount, setUploadingCount] = useState(0)
-  const [uploadError, setUploadError] = useState<string | null>(null)
   const [chosenOutcome, setChosenOutcome] = useState<string | null>(null)
   const [missingInput, setMissingInput] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const attachmentsRef = useRef<StepAttachmentDraft[]>([])
   const mountedRef = useRef(true)
   const { busy, error, clearError, run } = useTaskRequest(view.id)
-
-  useEffect(() => {
-    attachmentsRef.current = attachments
-  }, [attachments])
 
   useEffect(() => {
     mountedRef.current = true
@@ -334,25 +348,35 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
 
   const submit = (outcome?: string, overrideChoice?: string | null) => {
     if (busyOrUploading) return
-    const activeChoice = overrideChoice !== undefined ? overrideChoice : choice
-    const trimmed = text.trim()
-    if (!multiOutcome && required && !trimmed && !activeChoice && attachments.length === 0) {
+    const liveDraft = getTaskNeedDraft(useTasksStore.getState().needDrafts, view.id, draftKey)
+    const activeChoice = overrideChoice !== undefined ? overrideChoice : liveDraft.choice
+    const trimmed = liveDraft.text.trim()
+    if (
+      !multiOutcome &&
+      required &&
+      !trimmed &&
+      !activeChoice &&
+      liveDraft.attachments.length === 0
+    ) {
       setMissingInput(true)
       return
     }
     setMissingInput(false)
-    setUploadError(null)
+    useTasksStore.getState().setNeedDraftError(view.id, draftKey, null)
     setChosenOutcome(outcome ?? step.outcomes[0]?.name ?? null)
     void run(async () => {
-      const currentDrafts = attachmentsRef.current
+      const currentDrafts = getTaskNeedDraft(
+        useTasksStore.getState().needDrafts,
+        view.id,
+        draftKey,
+      ).attachments
       let readyAttachments: StepAttachmentDraft['attachment'][] = []
       if (currentDrafts.length > 0) {
         const prepared = await ensureStepAttachmentsUploaded(currentDrafts, {
           hostId: targetHostId,
         })
-        if (mountedRef.current) {
-          attachmentsRef.current = prepared.drafts
-          setAttachments(prepared.drafts)
+        if (useTasksStore.getState().summaries[view.id]) {
+          useTasksStore.getState().mergeNeedDraftAttachments(view.id, draftKey, prepared.drafts)
         }
         if (!prepared.ok) {
           throw new Error(prepared.error)
@@ -372,6 +396,8 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
         triggerInput: (params) => hostAt(targetHostId, 'tasks.triggerInput', params),
         answer: (params) => hostAt(targetHostId, 'tasks.answer', params),
       })
+    }).then((ok) => {
+      if (ok) useTasksStore.getState().clearNeedDraft(view.id, draftKey)
     })
   }
 
@@ -379,47 +405,57 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
     const picked = Array.from(event.target.files ?? [])
     event.target.value = ''
     if (picked.length === 0) return
+    const targetTaskId = view.id
     setUploadingCount((count) => count + 1)
-    setUploadError(null)
+    useTasksStore.getState().setNeedDraftError(targetTaskId, draftKey, null)
     try {
-      const result = await readStepAttachments(picked, attachmentsRef.current.length, {
+      const existingCount = getTaskNeedDraft(
+        useTasksStore.getState().needDrafts,
+        targetTaskId,
+        draftKey,
+      ).attachments.length
+      const result = await readStepAttachments(picked, existingCount, {
         hostId: targetHostId,
       })
-      if (!mountedRef.current) {
-        for (const draft of result.drafts) {
-          void removeStepAttachment(draft, { hostId: targetHostId })
+      const liveView = useTasksStore.getState().views[targetTaskId]
+      const stillWaiting =
+        liveView?.status === 'running' &&
+        liveView.needs.some((n) => n.kind === 'person' && n.roundId === roundId)
+      if (!stillWaiting) {
+        for (const item of result.drafts) {
+          void removeStepAttachment(item, { hostId: targetHostId })
         }
         return
       }
       if (result.drafts.length > 0) {
-        const prev = attachmentsRef.current
-        const room = Math.max(0, MAX_STEP_INPUT_ATTACHMENTS - prev.length)
-        const accepted = result.drafts.slice(0, room)
-        const overflow = result.drafts.slice(room)
-        for (const draft of overflow) {
-          void removeStepAttachment(draft, { hostId: targetHostId })
+        const overflow = useTasksStore
+          .getState()
+          .appendNeedDraftAttachments(
+            targetTaskId,
+            draftKey,
+            result.drafts,
+            MAX_STEP_INPUT_ATTACHMENTS,
+          )
+        for (const item of overflow) {
+          void removeStepAttachment(item, { hostId: targetHostId })
         }
-        const next = [...prev, ...accepted]
-        attachmentsRef.current = next
-        setAttachments(next)
-        setMissingInput(false)
+        if (mountedRef.current) setMissingInput(false)
       }
       if (result.errors.length > 0) {
-        setUploadError(result.errors.join(' · '))
+        useTasksStore
+          .getState()
+          .setNeedDraftError(targetTaskId, draftKey, result.errors.join(' · '))
       }
     } finally {
       if (mountedRef.current) setUploadingCount((count) => Math.max(0, count - 1))
     }
   }
 
-  const handleRemoveAttachment = (draft: StepAttachmentDraft) => {
-    void removeStepAttachment(draft, { hostId: targetHostId })
-    const next = attachmentsRef.current.filter((item) => item.id !== draft.id)
-    attachmentsRef.current = next
-    setAttachments(next)
-    const remainingErrors = next.flatMap((item) => (item.error ? [item.error] : []))
-    setUploadError(remainingErrors.length > 0 ? remainingErrors.join(' · ') : null)
-    if (remainingErrors.length === 0) clearError()
+  const handleRemoveAttachment = (item: StepAttachmentDraft) => {
+    void removeStepAttachment(item, { hostId: targetHostId })
+    useTasksStore.getState().removeNeedDraftAttachment(view.id, draftKey, item.id)
+    const remaining = getTaskNeedDraft(useTasksStore.getState().needDrafts, view.id, draftKey)
+    if (remaining.error === null) clearError()
   }
 
   return (
@@ -495,7 +531,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
                 disabled={busy}
                 onClick={() => {
                   const next = active ? null : item
-                  setChoice(next)
+                  useTasksStore.getState().setNeedDraftChoice(view.id, draftKey, next)
                   setMissingInput(false)
                 }}
                 className={cn(
@@ -519,7 +555,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
         placeholder={step.input?.placeholder || t('workbench.inputPlaceholder')}
         aria-label={step.input?.placeholder || t('workbench.inputPlaceholder')}
         onChange={(event) => {
-          setText(event.target.value)
+          useTasksStore.getState().setNeedDraftText(view.id, draftKey, event.target.value)
           setMissingInput(false)
         }}
         onKeyDown={(event) => {
@@ -659,7 +695,7 @@ function BlockedCard({
       : (view.autoPool ?? null)
   const [draftPool, setDraftPool] = useState<AutoModelCandidate[] | null>(currentTaskPool)
   const { busy, error, run } = useTaskRequest(view.id)
-  const retry = useRetry(view, need.stepId, busy)
+  const retry = useRetry(view, need.stepId, taskNeedKey(need), busy)
   const hostId = hostOfPath(view.projectPath)
   const step = stepTitle(view.workflow, need.stepId)
   const held = heldRound(view, need.stepId)
@@ -828,7 +864,7 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
   const { t } = useTranslation('tasks')
   const [pinning, setPinning] = useState(false)
   const { busy, error, run } = useTaskRequest(view.id)
-  const retry = useRetry(view, need.stepId)
+  const retry = useRetry(view, need.stepId, taskNeedKey(need))
   const round = view.rounds.find((r) => r.id === need.roundId)
   const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))
   const canOpen = Boolean(session || (round?.sessionId && round.hostId))
@@ -938,7 +974,7 @@ function MergeCard({
   need: Extract<TaskNeed, { kind: 'end_merge' }>
 }) {
   const { t } = useTranslation('tasks')
-  const retry = useRetry(view, need.stepId)
+  const retry = useRetry(view, need.stepId, taskNeedKey(need))
   return (
     <Card
       icon={GitMergeIcon}
@@ -981,8 +1017,10 @@ function CircuitBreakerCard({
   const isRounds = need.reason === 'max_rounds'
   const defaultAmount = isRounds ? DEFAULT_EXTEND_ROUNDS : DEFAULT_EXTEND_DURATION_MINUTES
   const maxAmount = isRounds ? MAX_WORKFLOW_ROUNDS : MAX_WORKFLOW_DURATION_MINUTES
-  const [amountInput, setAmountInput] = useState(String(defaultAmount))
-  const [note, setNote] = useState('')
+  const draftKey = taskNeedKey(need)
+  const draft = useTasksStore((s) => getTaskNeedDraft(s.needDrafts, view.id, draftKey))
+  const amountInput = draft.choice ?? String(defaultAmount)
+  const note = draft.text
   const { busy, error, run } = useTaskRequest(view.id)
 
   const parsedAmount = Number.parseInt(amountInput, 10)
@@ -1055,7 +1093,15 @@ function CircuitBreakerCard({
         <div className="flex flex-col gap-1">
           <span>
             {isRounds
-              ? t('circuitBreaker.roundsBody', { rounds: need.rounds, limit: need.limit })
+              ? (need.stoppedRounds ?? 0) > 0
+                ? t('circuitBreaker.roundsBodyWithStopped', {
+                    rounds: need.rounds,
+                    limit: need.limit,
+                    effective:
+                      need.effectiveRounds ?? Math.max(0, need.rounds - (need.stoppedRounds ?? 0)),
+                    stopped: need.stoppedRounds ?? 0,
+                  })
+                : t('circuitBreaker.roundsBody', { rounds: need.rounds, limit: need.limit })
               : t('circuitBreaker.durationBody', {
                   elapsed: runningFor(need.elapsedMs),
                   limit: need.limit,
@@ -1080,14 +1126,19 @@ function CircuitBreakerCard({
             max={maxAmount}
             value={amountInput}
             disabled={busy}
-            onChange={(event) => setAmountInput(event.target.value)}
+            onChange={(event) => {
+              const next = event.target.value
+              useTasksStore
+                .getState()
+                .setNeedDraftChoice(view.id, draftKey, next === String(defaultAmount) ? null : next)
+            }}
             className="h-7 w-20 rounded-[8px] bg-(--bg-surface) px-2 text-small font-medium text-(--thread-ink) tabular-nums shadow-[inset_0_0_0_0.5px_var(--border-strong)] outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--focus)]"
           />
         </label>
       </div>
       <NoteField
         value={note}
-        onChange={setNote}
+        onChange={(value) => useTasksStore.getState().setNeedDraftText(view.id, draftKey, value)}
         placeholder={t('circuitBreaker.notePlaceholder')}
       />
     </Card>
@@ -1097,16 +1148,22 @@ function CircuitBreakerCard({
 const BUTTONS = 'flex flex-wrap items-center justify-end gap-2'
 
 /** Retry with an optional note for the step's agent: the field for the card, the button for its foot. */
-function useRetry(view: TaskView, stepId: string, externalBusy = false) {
+function useRetry(view: TaskView, stepId: string, draftKey: string, externalBusy = false) {
   const { t } = useTranslation('tasks')
-  const [note, setNote] = useState('')
+  const note = useTasksStore((s) => getTaskNeedDraft(s.needDrafts, view.id, draftKey).text)
   const { busy, error, run } = useTaskRequest(view.id)
   const disabled = busy || externalBusy
   return {
     note,
     disabled,
     error,
-    field: <NoteField value={note} onChange={setNote} placeholder={t('retry.notePlaceholder')} />,
+    field: (
+      <NoteField
+        value={note}
+        onChange={(value) => useTasksStore.getState().setNeedDraftText(view.id, draftKey, value)}
+        placeholder={t('retry.notePlaceholder')}
+      />
+    ),
     button: (
       <Button
         size="sm"
@@ -1118,7 +1175,9 @@ function useRetry(view: TaskView, stepId: string, externalBusy = false) {
               stepId,
               ...(note.trim() ? { note: note.trim() } : {}),
             }),
-          )
+          ).then((ok) => {
+            if (ok) useTasksStore.getState().clearNeedDraft(view.id, draftKey)
+          })
         }
       >
         {t('retry.button')}
@@ -1194,7 +1253,7 @@ function MarkdownNote({ text, maxHeight = 120 }: { text: string; maxHeight?: num
       maxHeight={maxHeight}
       more={t('sentBack.more')}
       less={t('sentBack.less')}
-      buttonClassName="-mx-1.5 mt-1"
+      buttonClassName="mt-1"
     >
       <Markdown markdown={text} className="markdown-compact" />
     </Clamp>
@@ -1202,29 +1261,51 @@ function MarkdownNote({ text, maxHeight = 120 }: { text: string; maxHeight?: num
 }
 
 function NoteField({
+  ref,
   value,
   onChange,
   placeholder,
+  consumeModEnter = false,
 }: {
+  ref?: Ref<HTMLTextAreaElement>
   value: string
   onChange: (value: string) => void
   placeholder: string
+  /** Prevent Cmd/Ctrl+Enter from bubbling to an outer ApprovalCard while typing feedback. */
+  consumeModEnter?: boolean
 }) {
+  const [imeGuard] = useState(createImeCompositionGuard)
   return (
     <textarea
+      ref={ref}
       rows={1}
       value={value}
       placeholder={placeholder}
       aria-label={placeholder}
       onChange={(event) => onChange(event.target.value)}
+      onCompositionStart={() => imeGuard.onCompositionStart()}
+      onCompositionEnd={() => imeGuard.onCompositionEnd()}
+      onBlur={() => imeGuard.reset()}
       onKeyDown={(event) => {
+        if (consumeModEnter) {
+          const action = resolveReviewNoteKey(event, { imeGuard })
+          if (action === 'blur') {
+            event.preventDefault()
+            event.stopPropagation()
+            event.currentTarget.blur()
+          } else if (action === 'consume') {
+            event.preventDefault()
+            event.stopPropagation()
+          }
+          return
+        }
         // Esc leaves the field rather than answering the card around it.
-        if (event.key === 'Escape') {
+        if (shouldBlurFieldOnEscape(event, { inEditableField: true, imeGuard })) {
           event.stopPropagation()
           event.currentTarget.blur()
         }
       }}
-      className="field-sizing-content max-h-40 min-h-9 w-full resize-none rounded-[9px] bg-(--bg-surface) px-2.5 py-2 text-small text-(--thread-ink) shadow-[inset_0_0_0_0.5px_var(--border-strong)] outline-none placeholder:text-(--thread-faint) focus-visible:shadow-[inset_0_0_0_1px_var(--focus)]"
+      className="field-sizing-content max-h-40 min-h-9 w-full resize-none rounded-[9px] bg-(--bg-surface) px-2.5 py-2 text-small text-(--thread-ink) shadow-[inset_0_0_0_0.5px_var(--border-strong)] outline-none placeholder:text-(--thread-faint) focus-visible:shadow-[inset_0_0_0_1.5px_var(--focus)]"
     />
   )
 }

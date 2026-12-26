@@ -184,6 +184,11 @@ export class HostPool {
     return null
   }
 
+  /** The relay id of a host in the pool, null for one the pool does not know. */
+  relayIdOf(hostId: string): string | null {
+    return this.entries.get(hostId)?.host.relay.id ?? null
+  }
+
   /** The name the page shows for a host. */
   nameOf(hostId: string): string {
     const host = this.entries.get(hostId)?.host
@@ -334,6 +339,8 @@ export class HostPool {
     chooseKeyFile: () => refused('use SSH'),
     updateSsh: () => refused('use SSH'),
     changeSsh: () => refused('use SSH'),
+    setSshStartup: () => refused('use SSH'),
+    setSshIdleTimeout: () => refused('use SSH'),
     uninstall: () => refused('use SSH'),
     wslDistros: () => refused('use WSL'),
     addWsl: () => refused('use WSL'),

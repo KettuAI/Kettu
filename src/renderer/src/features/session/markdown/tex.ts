@@ -44,6 +44,10 @@ export function drawTex(
   element: HTMLElement,
   keep = false,
 ): TexError | null {
+  if (tex.trim() === '') {
+    if (!keep) element.textContent = ''
+    return { message: 'Empty formula', start: 0, end: tex.length }
+  }
   const key = `${display ? '1' : '0'}:${tex}`
   const cached = getCachedDraw(key)
   if (cached !== undefined) {

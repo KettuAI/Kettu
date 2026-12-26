@@ -313,11 +313,12 @@ export function resolveBotRowRunningHeader(
 }
 
 export type BotPanelHeaderStatus =
-  'offline' | 'paused' | 'working_on' | 'replying' | 'waiting' | 'idle'
+  'offline' | 'paused' | 'working_on' | 'replying' | 'waiting' | 'scheduled' | 'idle'
 
 /**
  * Resolves the Bot right-panel header status, distinguishing background work sessions
- * (`workingTotal > 0`) from main/side chat replies (`workingTotal === 0 && status === 'running'`).
+ * (`workingTotal > 0`), active main/side chat replies (`status === 'running'`), user waits,
+ * waiting scheduled jobs (`scheduledCount > 0`), and idle.
  */
 export function resolveBotPanelStatus(params: {
   offline: boolean
@@ -325,12 +326,14 @@ export function resolveBotPanelStatus(params: {
   status: BotStatus
   workingTotal: number
   totalWaiting: number
+  scheduledCount?: number
 }): BotPanelHeaderStatus {
   if (params.offline) return 'offline'
   if (params.paused) return 'paused'
   if (params.workingTotal > 0) return 'working_on'
   if (params.status === 'running') return 'replying'
   if (params.totalWaiting > 0) return 'waiting'
+  if ((params.scheduledCount ?? 0) > 0) return 'scheduled'
   return 'idle'
 }
 

@@ -1138,6 +1138,8 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       expect(extUpload.error.message).toContain('browser_ask_user')
     }
 
+    // Isolated Bot sessions always resolve to the built-in browser regardless of global defaultEngine
+    // and never touch the desktop extension bridge.
     const botUpload = await tools.call(
       18,
       'bot-work-ext-upload',
@@ -1148,7 +1150,8 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       undefined,
       { isolated: true },
     )
-    expect('error' in botUpload && botUpload.error.code).toBe('not_allowed')
+    expect('error' in botUpload && botUpload.error.code).toBe('invalid')
+    expect(external.engineOf('bot-work-ext-upload')).toBe('builtin')
   })
 
   it('opens user-clicked session links in the connected extension, reuses matching session tabs, isolates private tabs, and falls back when offline (#4976)', async () => {
@@ -2660,6 +2663,111 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       profileName: 'Default',
       instanceId: 'edge-default',
     })
+  })
+
+  it('never routes tab actions to another profile with the same numeric tabId after the target profile disconnects', async () => {
+    const { external, server } = await setup({ transport: 'tcp' })
+
+    const extA = new MockExtensionClient()
+    const extB = new MockExtensionClient()
+    await extA.connectTcp(server.port!, server.authToken!)
+    await extB.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => extA.close())
+    cleanups.push(() => extB.close())
+
+    extA.hello('prof-a', 'Work')
+    extB.hello('prof-b', 'Personal')
+    await vi.waitFor(() => {
+      expect(server.listConnections()).toHaveLength(2)
+    })
+
+    // Both profiles hold an independent tab with the exact same numeric Chrome tabId (42).
+    const sharedNumericTabId = 42
+    extA.tabs.set(sharedNumericTabId, {
+      tabId: sharedNumericTabId,
+      windowId: 1,
+      title: 'Work Tab',
+      url: 'https://work.example/page',
+      active: true,
+      groupId: 10,
+      inKettuGroup: true,
+    })
+    extB.tabs.set(sharedNumericTabId, {
+      tabId: sharedNumericTabId,
+      windowId: 2,
+      title: 'Personal Tab',
+      url: 'https://personal.example/page',
+      active: true,
+      groupId: 20,
+      inKettuGroup: false,
+    })
+
+    const tabAId = `ext:prof-a:${sharedNumericTabId}`
+    await external.shareTab('s-work', tabAId)
+    expect(extA.attached.has(sharedNumericTabId)).toBe(true)
+    expect(extB.attached.has(sharedNumericTabId)).toBe(false)
+
+    // Disconnect prof-a while prof-b stays alive (and even when prof-b is the default profile).
+    server.setDefaultInstanceId('prof-b')
+    extA.close()
+    await vi.waitFor(() => {
+      expect(server.listConnections()).toHaveLength(1)
+    })
+
+    // Explicit instance lookup returns null; default lookup returns prof-b.
+    expect(server.getConnection('prof-a')).toBeNull()
+    expect(server.getConnection('prof-b')?.instanceId).toBe('prof-b')
+    expect(server.getDefaultConnection()?.instanceId).toBe('prof-b')
+    expect(server.getConnection()?.instanceId).toBe('prof-b')
+    expect(server.getConnection(null)?.instanceId).toBe('prof-b')
+
+    // focusTab and shareTab for prof-a's tab reject as disconnected instead of touching prof-b's tab 42.
+    await expect(external.focusTab(tabAId)).rejects.toThrow(/extension is not connected/i)
+    expect(extB.focusedTabs).toEqual([])
+
+    await expect(external.shareTab('s-other', tabAId)).rejects.toThrow(
+      /extension is not connected/i,
+    )
+    expect(extB.attached.has(sharedNumericTabId)).toBe(false)
+
+    // Closing a stale owned tab belonging to offline prof-a only cleans local tracking, never closes prof-b's tab 42.
+    const sessionsMap = (
+      external as unknown as {
+        sessions: Map<
+          string,
+          {
+            sessionId: string
+            ownedTabs: string[]
+            sharedTabs: string[]
+            allowedTabs: Set<string>
+            agentTab: string | null
+            extensionInstanceId: string | null
+          }
+        >
+      }
+    ).sessions
+    const workSession = sessionsMap.get('s-work')!
+    workSession.ownedTabs = [tabAId]
+    workSession.allowedTabs.add(tabAId)
+    workSession.agentTab = tabAId
+    workSession.extensionInstanceId = 'prof-a'
+
+    // ensureAttached on an offline profile rejects as disconnected without attaching prof-b's tab 42.
+    await expect(
+      (
+        external as unknown as {
+          ensureAttached(sessionId: string, targetId: string): Promise<unknown>
+        }
+      ).ensureAttached('s-work', tabAId),
+    ).rejects.toThrow(/extension is not connected/i)
+    expect(extB.attached.has(sharedNumericTabId)).toBe(false)
+
+    // closeSessionTab clears local state and never sends tabs.close to prof-b.
+    const closedState = await external.closeSessionTab('s-work', tabAId)
+    expect(closedState.tabs).toEqual([])
+    expect(workSession.ownedTabs).toEqual([])
+    expect(extB.closedTabs).toEqual([])
+    expect(extB.overlayUpdates).toEqual([])
   })
 })
 

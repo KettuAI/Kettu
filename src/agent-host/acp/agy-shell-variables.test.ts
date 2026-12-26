@@ -106,6 +106,32 @@ describe('a command that uses the variable', () => {
     ])
   })
 
+  it('fills in known values of safe-named variables without asking for ordinary commands', () => {
+    allows([
+      'CI=1 pnpm test',
+      'NODE_ENV=production node x.js',
+      'CI=1; pnpm test',
+      'NODE_ENV=production; node x.js',
+      'export NODE_ENV=test && pnpm test',
+      'HOST=localhost; echo "$HOST"',
+      'CI=1; NODE_ENV=test; pnpm test',
+    ])
+    asks([
+      'HOST=~/.ssh/id_rsa; cat $HOST',
+      'NODE_ENV=~/.zshrc; tee $NODE_ENV < a.txt',
+      'CI=~/.ssh/id_rsa; cp $CI out.txt',
+      'KETTU_TARGET=~/.ssh/id_rsa; cat "$KETTU_TARGET"',
+      'export HOST=~/.ssh/id_rsa && cat $HOST',
+      'HOST=~/.ssh/id_rsa; export HOST; cat $HOST',
+      "bash -ac 'HOST=~/.ssh/id_rsa; cat $HOST'",
+    ])
+    destroys([
+      'NODE_ENV=~/.zshrc; tee $NODE_ENV < a.txt',
+      'VITE_TARGET=~/.zshrc; echo x > "$VITE_TARGET"',
+      'HOST=rm; $HOST -rf src',
+    ])
+  })
+
   it('asks when the value is not known or only a part of it is used', () => {
     asks([
       'f=$(cat list); cat "$f"',

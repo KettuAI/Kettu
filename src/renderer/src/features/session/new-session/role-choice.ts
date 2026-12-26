@@ -137,7 +137,7 @@ export function applyRole(
       if (value === null) {
         found.push({ kind: 'model', wanted: suggests.model, actual: shown(model) })
       } else if (model && value !== model.value) {
-        setOption(hostId, agentId, model.id, value)
+        setOption(hostId, agentId, model.id, value, { remember: false })
         // The model's own efforts show once it is picked.
         waits = true
       }
@@ -150,7 +150,7 @@ export function applyRole(
       if (value === null) {
         found.push({ kind: 'effort', wanted: suggests.effort, actual: shown(effort) })
       } else if (effort && value !== effort.value) {
-        setOption(hostId, agentId, effort.id, value)
+        setOption(hostId, agentId, effort.id, value, { remember: false })
       }
     }
   }

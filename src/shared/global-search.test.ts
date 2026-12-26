@@ -9,6 +9,7 @@ import {
   haystackOf,
   HostSearchController,
   isHostSearchResultsStale,
+  isProjectSearchable,
   isSearchEntryStale,
   isSearchGroupStale,
   isSessionSearchable,
@@ -248,17 +249,35 @@ describe('global search helpers (#3519)', () => {
       ).toBe(true)
     })
 
-    it('exposes the archived toggle only for session-bearing scopes', () => {
+    it('exposes the archived toggle for session, conversation, and project scopes', () => {
       expect(scopeSupportsArchivedFilter('all')).toBe(true)
       expect(scopeSupportsArchivedFilter('sessions')).toBe(true)
       expect(scopeSupportsArchivedFilter('conversations')).toBe(true)
+      expect(scopeSupportsArchivedFilter('projects')).toBe(true)
       expect(scopeSupportsArchivedFilter('bots')).toBe(false)
       expect(scopeSupportsArchivedFilter('tasks')).toBe(false)
       expect(scopeSupportsArchivedFilter('workflows')).toBe(false)
       expect(scopeSupportsArchivedFilter('artifacts')).toBe(false)
       expect(scopeSupportsArchivedFilter('routines')).toBe(false)
-      expect(scopeSupportsArchivedFilter('projects')).toBe(false)
       expect(scopeSupportsArchivedFilter('settings')).toBe(false)
+    })
+
+    it('includes archived projects only when includeArchived is enabled and never missing ones', () => {
+      expect(isProjectSearchable({ missing: false, archived: false, includeArchived: false })).toBe(
+        true,
+      )
+      expect(isProjectSearchable({ missing: false, archived: true, includeArchived: false })).toBe(
+        false,
+      )
+      expect(isProjectSearchable({ missing: false, archived: true, includeArchived: true })).toBe(
+        true,
+      )
+      expect(isProjectSearchable({ missing: true, archived: false, includeArchived: true })).toBe(
+        false,
+      )
+      expect(isProjectSearchable({ missing: true, archived: true, includeArchived: true })).toBe(
+        false,
+      )
     })
   })
 

@@ -126,6 +126,9 @@ export function mapV2ContentRef(block: acp.ContentBlock): ContentRef {
   if (acp.ContentBlock.isResource(block)) {
     const { resource } = block
     const kind = /^(audio|video)\//i.exec(resource.mimeType ?? '')?.[1]?.toLowerCase()
+    if ('blob' in resource && /^image\/(?!svg)/i.test(resource.mimeType ?? '')) {
+      return { kind: 'image', mimeType: resource.mimeType!, data: resource.blob }
+    }
     if ('blob' in resource && resource.mimeType && (kind === 'audio' || kind === 'video')) {
       return carriedRef(kind, resource.mimeType, resource.blob, uriName(resource.uri))
     }

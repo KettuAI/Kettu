@@ -13,7 +13,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { resolveAgentSourceStatus } from '@shared/agent-availability'
 import type { DelegateTargetAgent } from '@shared/agent-host'
-import type { ArtifactSummary } from '@shared/artifacts'
+import { artifactModifiedAt, type ArtifactSummary } from '@shared/artifacts'
 import { isFullAccessMode, isUnrestrictedSandboxMode } from '@shared/agents'
 import type { GrantedBotSessionRow, SessionBrowseScope } from '@shared/bot-session-mentions'
 import {
@@ -647,6 +647,7 @@ export function ArtifactMentionItem({
   onChoose: () => void
 }) {
   const now = useNow()
+  const modifiedAt = artifactModifiedAt(artifact)
   return (
     <div
       role="option"
@@ -669,9 +670,11 @@ export function ArtifactMentionItem({
           <span className="max-w-32 shrink-0 truncate text-hint text-tertiary">{projectName}</span>
         )}
       </span>
-      <span className="ml-4 shrink-0 text-caption text-tertiary tabular-nums whitespace-nowrap">
-        {compactAgo(artifact.updatedAt, now)}
-      </span>
+      {modifiedAt !== null && (
+        <span className="ml-4 shrink-0 text-caption text-tertiary tabular-nums whitespace-nowrap">
+          {compactAgo(modifiedAt, now)}
+        </span>
+      )}
     </div>
   )
 }

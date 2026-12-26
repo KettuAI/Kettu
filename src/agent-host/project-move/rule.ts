@@ -39,6 +39,21 @@ function moveUri(value: string, move: PathMove): string | null {
   return `file://${lead}${encodeSegments(slashed)}${end < 0 ? '' : local.slice(end)}`
 }
 
+/** Whether a POSIX suffix under the project root never climbs above depth 0 via `..`. */
+function staysWithinRoot(rest: string): boolean {
+  let depth = 0
+  for (const segment of rest.split('/')) {
+    if (segment === '' || segment === '.') continue
+    if (segment === '..') {
+      depth -= 1
+      if (depth < 0) return false
+    } else {
+      depth += 1
+    }
+  }
+  return true
+}
+
 /** `value` under the new folder, or null when it is neither the old folder nor inside it. */
 export function movePath(value: string, move: PathMove): string | null {
   if (FILE_URI.test(value)) return moveUri(value, move)
@@ -51,11 +66,11 @@ export function movePath(value: string, move: PathMove): string | null {
   const base = fromKey.endsWith(p.sep) ? fromKey : `${fromKey}${p.sep}`
   if (!key.startsWith(base)) return null
   const lead = from.replace(/[\\/]+$/, '')
-  // What follows the folder stays as it was written, not brought into its shortest form.
+  // What follows the folder stays as it was written unless `..` climbs above the project root.
   if (platform !== 'win32' && value.startsWith(`${lead}/`)) {
     const rest = value.slice(lead.length + 1)
     if (rest === '') return to
-    return `${to.replace(/\/+$/, '')}/${rest}`
+    if (staysWithinRoot(rest)) return `${to.replace(/\/+$/, '')}/${rest}`
   }
   const rest = p.relative(p.normalize(from), p.normalize(value))
   const moved = p.join(to, rest)

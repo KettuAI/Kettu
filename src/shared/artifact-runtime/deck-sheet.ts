@@ -6,6 +6,7 @@
 // only the shapes below pass, each field capped, and it is only ever data.
 
 import { RUNTIME_VERSION } from '../artifact-capabilities'
+import { isValidDiagramId, isValidDiagramPageId } from '../diagram-embed'
 
 /** The most elements the window asks the viewer to find on a slide, and a layout reports. */
 export const DECK_TRACKED = 100
@@ -87,6 +88,12 @@ export type DeckReport =
        */
       held?: boolean
     }
+  /** The user clicked an embedded diagram on a slide to open it. */
+  | { t: 'open-diagram'; id: string; page?: string }
+  /** The user clicked Restore on a deleted diagram placeholder on a slide. */
+  | { t: 'restore-diagram'; id: string }
+  /** The user clicked Retry on an unavailable diagram placeholder on a slide. */
+  | { t: 'retry-diagram'; id: string }
 
 /** How the window wants the deck shown. */
 export interface DeckState {
@@ -125,6 +132,7 @@ export const DECK_PICTURE_BYTES = 5 * 1024 * 1024
 export type DeckEdit =
   | { op: 'insert'; slide: number; insert: DeckInsert }
   | { op: 'picture'; slide: number; bytes: Uint8Array }
+  | { op: 'diagram'; slide: number; diagram: string; page?: string; alt?: string }
   | { op: 'add-slide'; after: number }
   | { op: 'copy-slide'; slide: number }
   | { op: 'remove-slide'; slide: number }
@@ -146,6 +154,19 @@ export function parseDeckEdit(value: unknown): DeckEdit | null {
         value.bytes.length <= DECK_PICTURE_BYTES
         ? { op: 'picture', slide: at, bytes: value.bytes }
         : null
+    case 'diagram': {
+      if (at === null || !isValidDiagramId(value.diagram)) return null
+      if (value.page !== undefined && !isValidDiagramPageId(value.page)) return null
+      const alt = value.alt === undefined ? undefined : text(value.alt, DECK_TEXT_CHARS)
+      if (alt === null) return null
+      return {
+        op: 'diagram',
+        slide: at,
+        diagram: value.diagram,
+        ...(value.page !== undefined ? { page: value.page } : {}),
+        ...(alt !== undefined ? { alt } : {}),
+      }
+    }
     case 'add-slide':
       return value.after === 0 || slide(value.after) !== null
         ? { op: 'add-slide', after: value.after as number }
@@ -349,7 +370,8 @@ export function parseDeckReport(value: unknown): DeckReport | null {
       const words = text(value.text, DECK_TEXT_CHARS)
       const where = box(value.box)
       if (at === null || words === null || !where) return null
-      if (typeof value.tag !== 'string' || !TAG.test(value.tag)) return null
+      // Empty tag denotes a blank-spot point (0x0 box) or dragged area on the slide.
+      if (typeof value.tag !== 'string' || (value.tag !== '' && !TAG.test(value.tag))) return null
       return { t: 'pick', slide: at, tag: value.tag, text: words, box: where }
     }
     case 'save': {
@@ -368,6 +390,18 @@ export function parseDeckReport(value: unknown): DeckReport | null {
       } as const
       return value.kept === undefined ? save : { ...save, kept: parseDeckKept(value.kept) }
     }
+    case 'open-diagram': {
+      if (!isValidDiagramId(value.id)) return null
+      if (value.page !== undefined && !isValidDiagramPageId(value.page)) return null
+      return {
+        t: 'open-diagram',
+        id: value.id,
+        ...(value.page !== undefined ? { page: value.page } : {}),
+      }
+    }
+    case 'restore-diagram':
+    case 'retry-diagram':
+      return isValidDiagramId(value.id) ? { t: value.t, id: value.id } : null
     default:
       return null
   }

@@ -187,6 +187,34 @@ export interface OwnRelayCheckOptions {
   fetchInfo(url: string, pin?: string): Promise<unknown>
   openSocket(url: string, pin?: string): WebSocket
   timeoutMs?: number
+  /** Optional cancellation signal to abort an in-flight relay check promptly. */
+  signal?: AbortSignal
+}
+
+async function raceAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<{ aborted: true } | { aborted: false; value: T }> {
+  if (!signal) return { aborted: false, value: await promise }
+  if (signal.aborted) {
+    void promise.catch(() => undefined)
+    return { aborted: true }
+  }
+  let onAbort: (() => void) | undefined
+  try {
+    return await Promise.race([
+      promise.then((value) => ({ aborted: false as const, value })),
+      new Promise<{ aborted: true }>((resolve) => {
+        onAbort = () => {
+          void promise.catch(() => undefined)
+          resolve({ aborted: true })
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      }),
+    ])
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort)
+  }
 }
 
 /**
@@ -196,6 +224,7 @@ export interface OwnRelayCheckOptions {
  * the host would replace the host's own connection to that relay.
  */
 export async function checkOwnRelay(options: OwnRelayCheckOptions): Promise<OwnRelayCheck> {
+  if (options.signal?.aborted) return { ok: false, problem: 'unreachable' }
   const { url, key } = options
   const pin = options.pin ?? undefined
   const address = ownRelayProblem(url)
@@ -204,7 +233,12 @@ export async function checkOwnRelay(options: OwnRelayCheckOptions): Promise<OwnR
   if (!isAccessKey(key)) return { ok: false, problem: 'key' }
   let raw: unknown
   try {
-    raw = await options.fetchInfo(`${url}${relayInfoPath()}`, pin)
+    const fetched = await raceAbort(
+      options.fetchInfo(`${url}${relayInfoPath()}`, pin),
+      options.signal,
+    )
+    if (fetched.aborted || options.signal?.aborted) return { ok: false, problem: 'unreachable' }
+    raw = fetched.value
   } catch (error) {
     return {
       ok: false,
@@ -227,10 +261,12 @@ async function trySignIn(
   key: string,
   pin: string | undefined,
 ): Promise<'ok' | 'key_refused' | 'unreachable'> {
-  const { url } = options
+  const { url, signal } = options
+  if (signal?.aborted) return 'unreachable'
   const timeoutMs = options.timeoutMs ?? SIGN_IN_TIMEOUT_MS * 2
   const relayKey: RelayKey = await importRelayKey(await newRelaySeed())
   const id = await relayHostId(relayKey.publicKey)
+  if (signal?.aborted) return 'unreachable'
   return new Promise((resolve) => {
     let socket: WebSocket
     try {
@@ -239,10 +275,12 @@ async function trySignIn(
       return resolve('unreachable')
     }
     let done = false
+    const onAbort = (): void => finish('unreachable')
     const finish = (result: 'ok' | 'key_refused' | 'unreachable'): void => {
       if (done) return
       done = true
       clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
       try {
         socket.close(1000)
       } catch {
@@ -251,6 +289,13 @@ async function trySignIn(
       resolve(result)
     }
     const timer = setTimeout(() => finish('unreachable'), timeoutMs)
+    if (signal) {
+      if (signal.aborted) {
+        finish('unreachable')
+        return
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
     socket.addEventListener('message', (event) => {
       const data: unknown = event.data
       if (data === PING) return

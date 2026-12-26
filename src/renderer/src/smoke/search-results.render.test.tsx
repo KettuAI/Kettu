@@ -1,9 +1,16 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ArchivedSessionItem, ConversationHit, SessionSummary } from '@shared/agent-host'
+import type {
+  ArchivedSessionItem,
+  ConversationHit,
+  Project,
+  SessionSummary,
+} from '@shared/agent-host'
 import type { BotView } from '@shared/bots'
+import * as toastModule from '@renderer/components/ui/toast'
 import { SearchDialog } from '@renderer/features/search/search-dialog'
+import { onHost } from '@renderer/lib/host-paths'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -326,5 +333,86 @@ describe('"Show all" from among all results (#10704)', () => {
     await vi.waitFor(() => expect(rows()).toHaveLength(8))
     expect(titles().slice(0, 3)).toEqual(shown)
     expect(rows().findIndex((row) => row.getAttribute('aria-selected') === 'true')).toBe(3)
+  })
+})
+
+describe('archived projects in search (#11305)', () => {
+  const makeProject = (overrides: Partial<Project> & { path: string; name: string }): Project => ({
+    lastOpenedAt: 1_000,
+    missing: false,
+    archivedAt: null,
+    ...overrides,
+  })
+
+  it('lists archived projects only when Include archived is on, labels hosts, and restores with undo', async () => {
+    const localArchived = makeProject({
+      path: '/work/old-lab',
+      name: 'Old Lab',
+      archivedAt: 500,
+    })
+    const remoteHostId = '0123456789abcdef0123456789abcdef'
+    const remoteArchived = makeProject({
+      path: onHost(remoteHostId, '/srv/archived-api'),
+      name: 'Archived API',
+      archivedAt: 400,
+    })
+    useProjectsStore.setState({
+      projects: [makeProject({ path: PROJECT, name: 'Atlas' }), localArchived, remoteArchived],
+    })
+    useHostsStore.setState({
+      status: {
+        hosts: [{ id: remoteHostId, name: 'Build Box', connection: { state: 'online' } }],
+      } as never,
+    })
+    const unarchiveSpy = vi.fn(async (path: string) => {
+      const updated = { ...localArchived, path, archivedAt: null }
+      useProjectsStore.setState((s) => ({
+        projects: s.projects.map((p) => (p.path === path ? updated : p)),
+      }))
+      return updated
+    })
+    const archiveSpy = vi.fn(async (path: string) => {
+      const updated = { ...localArchived, path, archivedAt: 999 }
+      useProjectsStore.setState((s) => ({
+        projects: s.projects.map((p) => (p.path === path ? updated : p)),
+      }))
+      return updated
+    })
+    useProjectsStore.setState({ unarchive: unarchiveSpy, archive: archiveSpy })
+    const toastSpy = vi.spyOn(toastModule, 'toast')
+    answers['sessions.search'] = () => ({ hits: [], indexing: null })
+    answers['sessions.listArchived'] = () => page([])
+
+    open([], 'projects')
+    type('Old Lab')
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('1 match in archived projects'),
+    )
+    expect(titles()).toEqual([])
+
+    press('Search archived projects')
+    await vi.waitFor(() => expect(titles()).toEqual(['Old Lab']))
+    const row = rows()[0]!
+    expect(row.textContent).toContain('Restore and open')
+    expect(row.textContent).toContain('This Mac')
+    expect(row.querySelector('.ui-cmc__trail')?.textContent).toBe('Archived')
+
+    type('Archived API')
+    await vi.waitFor(() => expect(titles()).toEqual(['Archived API']))
+    expect(rows()[0]!.textContent).toContain('Build Box')
+    expect(rows()[0]!.textContent).toContain('Restore and open')
+
+    type('Old Lab')
+    await vi.waitFor(() => expect(titles()).toEqual(['Old Lab']))
+    fireEvent.click(rows()[0]!)
+
+    await vi.waitFor(() => expect(unarchiveSpy).toHaveBeenCalledWith('/work/old-lab'))
+    await vi.waitFor(() => expect(toastSpy).toHaveBeenCalled())
+    const [message, action] = toastSpy.mock.calls.at(-1)!
+    expect(message).toContain('Old Lab')
+    expect(action?.label).toBe('Undo')
+    act(() => action?.onClick(document.createElement('button')))
+    await vi.waitFor(() => expect(archiveSpy).toHaveBeenCalledWith('/work/old-lab'))
+    toastSpy.mockRestore()
   })
 })

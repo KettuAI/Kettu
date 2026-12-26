@@ -18,6 +18,7 @@ import {
   parseBypassSubnet,
   subnetHolds,
 } from '@shared/proxy-bypass'
+import { hasProxyUrlPathQueryOrFragment } from '@shared/settings'
 import { getEnv, type Env } from './find-command'
 
 export type SystemProxyResolver = (url: string) => Promise<string | null>
@@ -74,8 +75,9 @@ export function normalizeProxyUrl(raw: string): string | null {
   if (!trimmed || /\s/.test(trimmed)) return null
   const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
   const parsed = URL.parse(candidate)
-  if (!parsed || !parsed.hostname) return null
+  if (!parsed || !parsed.hostname || parsed.port === '0') return null
   if (!SUPPORTED_PROXY_PROTOCOLS.has(parsed.protocol)) return null
+  if (hasProxyUrlPathQueryOrFragment(candidate, parsed)) return null
   if (parsed.protocol === 'socks:' || parsed.protocol === 'socks5h:') {
     parsed.protocol = 'socks5:'
   }

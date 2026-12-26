@@ -17,6 +17,32 @@ export const MAX_HOST_WORKSPACE_ID_CHARS = 64
 export const MAX_HOST_WORKSPACE_HOSTS = 200
 export const MAX_HOST_WORKSPACE_HOST_ID_CHARS = 128
 
+/** Inline member-name limits before a workspace menu row collapses to a host count. */
+export const WORKSPACE_INLINE_MAX_MEMBERS = 2
+export const WORKSPACE_INLINE_MAX_CHARS = 18
+
+export type WorkspaceMemberSummary =
+  { kind: 'empty' } | { kind: 'names'; text: string } | { kind: 'count'; count: number }
+
+/**
+ * Chooses whether a workspace menu row shows member names inline or collapses to a count so the
+ * workspace name stays visible and long multi-host lists never overflow the popover.
+ */
+export function resolveWorkspaceMemberSummary(
+  memberNames: readonly string[],
+  separator: string,
+): WorkspaceMemberSummary {
+  if (memberNames.length === 0) return { kind: 'empty' }
+  if (memberNames.length === 1) return { kind: 'names', text: memberNames[0]! }
+  if (memberNames.length <= WORKSPACE_INLINE_MAX_MEMBERS) {
+    const joined = memberNames.join(separator)
+    if (joined.length <= WORKSPACE_INLINE_MAX_CHARS) {
+      return { kind: 'names', text: joined }
+    }
+  }
+  return { kind: 'count', count: memberNames.length }
+}
+
 const WORKSPACE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/
 const CONTROL_CHAR_RE = /[\p{Cc}\u2028\u2029]/u
 

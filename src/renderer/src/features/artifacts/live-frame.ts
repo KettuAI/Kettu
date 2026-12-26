@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { PageKey } from '@shared/artifact-runtime/page-messages'
+import { useFrameFollowStop } from './agent-follow-model'
 import { useEditorFrame, type ArtifactEditor, type EditorFrame } from './editor'
 import { FrameLink } from './frame-link'
 
@@ -37,6 +38,7 @@ export function useKeyedFrame(
   }, [own])
 
   const link = driven.frame?.link ?? own
+  useFrameFollowStop(link)
   useEffect(() => {
     if (!link) return
     link.keys((key) => handler.current(key))

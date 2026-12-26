@@ -156,7 +156,7 @@ export function start(config: PluginFrameConfig): void {
     onTheme: (listener: (theme: FrameTheme) => void) => on(listeners.theme, listener),
     onLocale: (listener: (locale: string) => void) => on(listeners.locale, listener),
   })
-  Object.defineProperty(window, 'kettu', { value: kettu, enumerable: true })
+  if (!config.card) Object.defineProperty(window, 'kettu', { value: kettu, enumerable: true })
 
   let wanted: Extract<FrameTold, { t: 'keys' }> | null = null
   const receive = (event: MessageEvent): void => {

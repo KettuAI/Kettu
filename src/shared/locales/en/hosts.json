@@ -66,7 +66,8 @@
       "control": "it holds control characters",
       "invisible": "it holds invisible characters"
     },
-    "noMultiline": "{{shell}} cannot run several lines as one. Copy the block and run it a line at a time."
+    "noMultiline": "{{shell}} cannot run several lines as one. Copy the block and run it a line at a time.",
+    "restarted": "The terminal was restarted before the command could run"
   },
   "devices": {
     "notAllowed": "This computer does not let devices use its mobile devices",
@@ -96,7 +97,15 @@
     "simulatorNotStarted": "The simulator stream has not started",
     "simulatorStopped": "The simulator stream stopped (exit {{code}})",
     "screenshotFailed": "Screenshot failed ({{status}})",
+    "screenshotTimedOut": "Taking a screenshot timed out",
+    "screenshotTooLarge": "The screenshot was too large",
+    "screenshotError": "Could not take a screenshot",
+    "deviceStreamSlow": "The phone screen did not start. Unlock the phone, reconnect the cable, and try again.",
     "deviceStreamStopped": "The device stream stopped (exit {{code}})",
+    "ddiProbeFailed": "Could not prepare the developer disk image: {{reason}}",
+    "ddiProbeTimedOut": "Preparing the developer disk image timed out",
+    "textInputFailed": "Could not send text to the device",
+    "textInputTimedOut": "Sending text to the device timed out",
     "androidStreamSlow": "The Android stream did not start",
     "androidStopped": "The Android stream stopped (exit {{code}})",
     "androidVideoStopped": "The Android video stopped",
@@ -110,7 +119,8 @@
       "developer-mode-off": "Turn on Developer Mode on the device",
       "ddi-not-mounted": "The developer disk image is not mounted",
       "not-paired": "Trust this computer on the device",
-      "camera-in-use": "An app on the device is using the camera or microphone"
+      "camera-in-use": "An app on the device is using the camera or microphone",
+      "permission": "Allow Camera and Microphone in System Settings › Privacy & Security"
     }
   },
   "remoteDesktop": {

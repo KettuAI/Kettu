@@ -1314,4 +1314,355 @@ describe('missing or null message IDs from third-party models (#8539)', () => {
       { kind: 'agent', id: 'e:1', markdown: 'Replayed without ids' },
     ])
   })
+
+  it('does not resurrect dead scheduled tasks when replaying historical CronCreate tool calls', () => {
+    let thread: ThreadState = threadFromSnapshot({
+      session: {
+        id: 's',
+        agentId: 'claude-code',
+        projectPath: os.tmpdir(),
+        acpSessionId: 'claude-1',
+        status: 'ready',
+        title: null,
+        config: [],
+        commands: [],
+        usage: null,
+        error: null,
+        turnStartedAt: null,
+        turnStartUsed: null,
+        createdAt: 0,
+        updatedAt: 0,
+        parentId: null,
+        origin: 'user',
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries: [],
+      seq: 0,
+    })
+    const mapper = new ClaudeMapper('claude-1', os.tmpdir())
+    const scope = newTurnScope()
+    let n = 0
+    const effects: MapperEffect[] = []
+    const stored: StoredMessage[] = [
+      {
+        type: 'assistant',
+        uuid: 'u-a1',
+        session_id: 'claude-1',
+        parent_tool_use_id: null,
+        message: {
+          id: 'm-1',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'tu-old-cron',
+              name: 'CronCreate',
+              input: { cron: '0 18 * * *', prompt: 'Old reminder', recurring: false },
+            },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        uuid: 'u-u1',
+        session_id: 'claude-1',
+        parent_tool_use_id: null,
+        message: {
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'tu-old-cron',
+              content: 'Scheduled job old-1',
+            },
+          ],
+        },
+      },
+    ]
+    for (const delivery of mapper.replay(stored)) {
+      const ctx: MapperContext = {
+        thread,
+        replaying: true,
+        cancelling: false,
+        scope,
+        now: 1_000,
+        nextId: () => `e:${++n}`,
+        sessionIdFor: () => null,
+      }
+      const out = delivery.map(ctx)
+      thread = applyPatches(thread, out.patches)
+      effects.push(...out.effects)
+    }
+    expect(mapper.scheduled.count).toBe(0)
+    expect(effects.filter((e) => e.kind === 'scheduled' || e.kind === 'tasks')).toEqual([])
+  })
+})
+
+describe('thought closing on content_block_stop', () => {
+  function stepper() {
+    let thread: ThreadState = threadFromSnapshot({
+      session: {
+        id: 's',
+        agentId: 'claude-code',
+        projectPath: os.tmpdir(),
+        acpSessionId: 'claude-1',
+        status: 'running',
+        title: null,
+        config: [],
+        commands: [],
+        usage: null,
+        error: null,
+        turnStartedAt: null,
+        turnStartUsed: null,
+        createdAt: 0,
+        updatedAt: 0,
+        parentId: null,
+        origin: 'user',
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries: [],
+      seq: 0,
+    })
+    const mapper = new ClaudeMapper('claude-1', os.tmpdir())
+    const scope = newTurnScope()
+    let n = 0
+    const feed = (message: Record<string, unknown>, now: number) => {
+      for (const delivery of mapper.live(message as unknown as SdkMessage) ?? []) {
+        const out = delivery.map({
+          thread,
+          replaying: false,
+          cancelling: false,
+          scope,
+          now,
+          nextId: () => `e:${++n}`,
+          sessionIdFor: () => null,
+        })
+        thread = applyPatches(thread, out.patches)
+      }
+    }
+    return {
+      mapper,
+      scope,
+      feed,
+      entries: () => threadEntries(thread),
+      thread: () => thread,
+    }
+  }
+
+  it('closes a streamed thought at content_block_stop even when followed by a rowless tool', () => {
+    const s = stepper()
+    s.feed({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm1' } } }, 1_000)
+    s.feed(
+      {
+        type: 'stream_event',
+        event: {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'thinking_delta', thinking: 'Planning the steps' },
+        },
+      },
+      1_000,
+    )
+    expect(s.entries()).toMatchObject([
+      { kind: 'thought', id: 'm:m1', markdown: 'Planning the steps', streaming: true },
+    ])
+    expect(s.scope.thoughts.get('m:m1')).toBe(1_000)
+
+    s.feed({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } }, 1_250)
+    expect(s.entries()).toMatchObject([
+      {
+        kind: 'thought',
+        id: 'm:m1',
+        markdown: 'Planning the steps',
+        streaming: false,
+        durationMs: 250,
+      },
+    ])
+    expect(s.scope.thoughts.size).toBe(0)
+
+    // A rowless Kettu tool call afterwards keeps the thought settled with its recorded duration.
+    s.feed(
+      {
+        type: 'stream_event',
+        event: {
+          type: 'content_block_start',
+          index: 1,
+          content_block: {
+            type: 'tool_use',
+            id: 'tu-plan',
+            name: 'mcp__kettu__set_plan',
+            input: {},
+          },
+        },
+      },
+      1_400,
+    )
+    s.feed(
+      {
+        type: 'assistant',
+        message: {
+          id: 'm1',
+          content: [
+            { type: 'thinking', thinking: 'Planning the steps' },
+            {
+              type: 'tool_use',
+              id: 'tu-plan',
+              name: 'mcp__kettu__set_plan',
+              input: { steps: [] },
+            },
+          ],
+        },
+      },
+      1_500,
+    )
+    expect(s.entries()).toMatchObject([
+      {
+        kind: 'thought',
+        id: 'm:m1',
+        markdown: 'Planning the steps',
+        streaming: false,
+        durationMs: 250,
+      },
+    ])
+  })
+
+  it('resumes a consecutive thinking block, accumulates durationMs, and deduplicates the final assistant message', () => {
+    const s = stepper()
+    s.feed({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm1' } } }, 1_000)
+    s.feed(
+      {
+        type: 'stream_event',
+        event: {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'thinking_delta', thinking: 'First part. ' },
+        },
+      },
+      1_000,
+    )
+    s.feed({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } }, 1_200)
+    expect(s.entries()).toMatchObject([
+      { kind: 'thought', id: 'm:m1', markdown: 'First part. ', streaming: false, durationMs: 200 },
+    ])
+
+    // Second thinking block in the same message resumes after a 500 ms gap and streams for 300 ms.
+    s.feed(
+      {
+        type: 'stream_event',
+        event: {
+          type: 'content_block_delta',
+          index: 1,
+          delta: { type: 'thinking_delta', thinking: 'Second part.' },
+        },
+      },
+      1_700,
+    )
+    expect(s.entries()).toMatchObject([
+      { kind: 'thought', id: 'm:m1', markdown: 'First part. Second part.', streaming: true },
+    ])
+    expect(s.scope.thoughts.get('m:m1')).toBe(1_500)
+
+    s.feed({ type: 'stream_event', event: { type: 'content_block_stop', index: 1 } }, 2_000)
+    expect(s.entries()).toMatchObject([
+      {
+        kind: 'thought',
+        id: 'm:m1',
+        markdown: 'First part. Second part.',
+        streaming: false,
+        durationMs: 500,
+      },
+    ])
+    expect(s.scope.thoughts.size).toBe(0)
+
+    // Combined assistant message carrying both thinking blocks neither duplicates text nor reopens streaming.
+    s.feed(
+      {
+        type: 'assistant',
+        message: {
+          id: 'm1',
+          content: [
+            { type: 'thinking', thinking: 'First part. ' },
+            { type: 'thinking', thinking: 'Second part.' },
+          ],
+        },
+      },
+      2_100,
+    )
+    expect(s.entries()).toMatchObject([
+      {
+        kind: 'thought',
+        id: 'm:m1',
+        markdown: 'First part. Second part.',
+        streaming: false,
+        durationMs: 500,
+      },
+    ])
+  })
+
+  it('keeps replayed consecutive thinking blocks non-streaming without populating scope.thoughts', () => {
+    let thread: ThreadState = threadFromSnapshot({
+      session: {
+        id: 's',
+        agentId: 'claude-code',
+        projectPath: os.tmpdir(),
+        acpSessionId: 'claude-1',
+        status: 'ready',
+        title: null,
+        config: [],
+        commands: [],
+        usage: null,
+        error: null,
+        turnStartedAt: null,
+        turnStartUsed: null,
+        createdAt: 0,
+        updatedAt: 0,
+        parentId: null,
+        origin: 'user',
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries: [],
+      seq: 0,
+    })
+    const mapper = new ClaudeMapper('claude-1', os.tmpdir())
+    const scope = newTurnScope()
+    let n = 0
+    const stored: StoredMessage[] = [
+      {
+        type: 'assistant',
+        uuid: 'u-r1',
+        session_id: 'claude-1',
+        parent_tool_use_id: null,
+        message: {
+          id: 'm-replay',
+          content: [
+            { type: 'thinking', thinking: 'Step 1. ' },
+            { type: 'thinking', thinking: 'Step 2.' },
+          ],
+        },
+      },
+    ]
+    for (const delivery of mapper.replay(stored)) {
+      const out = delivery.map({
+        thread,
+        replaying: true,
+        cancelling: false,
+        scope,
+        now: 1_000,
+        nextId: () => `e:${++n}`,
+        sessionIdFor: () => null,
+      })
+      thread = applyPatches(thread, out.patches)
+    }
+    expect(threadEntries(thread)).toMatchObject([
+      { kind: 'thought', id: 'm:m-replay', markdown: 'Step 1. Step 2.', streaming: false },
+    ])
+    expect(scope.thoughts.size).toBe(0)
+  })
 })

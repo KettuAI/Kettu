@@ -4685,3 +4685,927 @@ describe('Remote Desktop handleAgentCall concurrent open coalescing and TOCTOU m
     }
   })
 })
+
+describe('controller-state change notifications across transports', () => {
+  function createControlLaneViewer() {
+    const sent: RemoteDesktopLanePortMessage[] = []
+    const decoder = new RemoteDesktopControlDecoder()
+    const controlMessages: RemoteDesktopHostToViewerControl[] = []
+    let onMessageCb: ((msg: unknown) => void) | null = null
+    let onCloseCb: (() => void) | null = null
+    let closed = false
+
+    const port: PortChannel<RemoteDesktopLanePortMessage> = {
+      send: (msg) => {
+        sent.push(msg)
+        if (msg.type === 'lane.data') {
+          const decoded = decoder.push(msg.data)
+          expect(decoded.ok).toBe(true)
+          if (decoded.ok) {
+            controlMessages.push(...(decoded.messages as RemoteDesktopHostToViewerControl[]))
+          }
+        }
+      },
+      onMessage: (cb) => {
+        onMessageCb = cb
+      },
+      onClose: (cb) => {
+        onCloseCb = cb
+        if (closed) cb()
+      },
+      close: () => {
+        if (closed) return
+        closed = true
+        onCloseCb?.()
+      },
+    }
+
+    return {
+      port,
+      sent,
+      controlMessages,
+      modeChanges: () =>
+        controlMessages.filter(
+          (m): m is Extract<RemoteDesktopHostToViewerControl, { type: 'mode.changed' }> =>
+            m.type === 'mode.changed',
+        ),
+      sendControl: (msg: Record<string, unknown>) => {
+        onMessageCb?.({
+          type: 'lane.data',
+          data: encodeRemoteDesktopControlMessage(msg as never),
+        })
+      },
+      sendLaneClose: () => {
+        onMessageCb?.({ type: 'lane.close' })
+      },
+      dropAbnormally: () => {
+        if (closed) return
+        closed = true
+        onCloseCb?.()
+      },
+    }
+  }
+
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+    await new Promise((r) => setTimeout(r, 15))
+  }
+
+  async function createMultiViewerHarness() {
+    const bridge = new MockPluginBridge()
+    const settings: RemoteDesktopSettings = {
+      ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
+      enabled: true,
+    }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      program: '/fake/bin',
+      bridge,
+    })
+
+    const connectDataLane = async (
+      viewerId: string,
+      deviceId: string,
+      deviceName: string,
+      mode: 'control' | 'view',
+      takeOver = false,
+    ) => {
+      const harness = createControlLaneViewer()
+      service.connectDataLanePort(
+        { deviceId, deviceName, via: 'direct', role: 'owner' },
+        REMOTE_DESKTOP_CONTROL_CHANNEL,
+        { viewerId, mode, takeOver },
+        harness.port,
+      )
+      await settle()
+      return harness
+    }
+
+    const connectRpc = async (deviceId: string, deviceName: string, mode: 'control' | 'view') => {
+      const pair = createMemoryPortPair()
+      service.connectRemotePort({ deviceId, deviceName, via: 'direct', role: 'owner' }, pair.host)
+      const opened = (await pair.rpc('remoteDesktop.open', { mode })) as {
+        viewerId: string
+        mode: 'control' | 'view'
+        activeController: { viewerId: string } | null
+      }
+      return {
+        pair,
+        viewerId: opened.viewerId,
+        opened,
+        modeChanges: () =>
+          pair.clientEvents.filter(
+            (e): e is Extract<RemoteDesktopEvent, { type: 'remoteDesktop.modeChanged' }> =>
+              e.type === 'remoteDesktop.modeChanged',
+          ),
+      }
+    }
+
+    return { bridge, service, connectDataLane, connectRpc }
+  }
+
+  it('notifies all connected viewers across Data Lane and RPC on takeOver without granting extra control', async () => {
+    const h = await createMultiViewerHarness()
+    try {
+      const a = await h.connectDataLane('rd_a', 'dev-a', 'Mac A', 'control')
+      const b = await h.connectDataLane('rd_b', 'dev-b', 'Mac B', 'control')
+      const c = await h.connectDataLane('rd_c', 'dev-c', 'Mac C', 'view')
+      const rpc = await h.connectRpc('dev-rpc', 'iPad RPC', 'view')
+
+      // Initial session.ready / open carries rd_a as activeController, with zero modeChanged yet.
+      expect(a.controlMessages.find((m) => m.type === 'session.ready')).toMatchObject({
+        mode: 'control',
+        activeController: { viewerId: 'rd_a' },
+      })
+      expect(b.controlMessages.find((m) => m.type === 'session.ready')).toMatchObject({
+        mode: 'view',
+        activeController: { viewerId: 'rd_a' },
+      })
+      expect(c.controlMessages.find((m) => m.type === 'session.ready')).toMatchObject({
+        mode: 'view',
+        activeController: { viewerId: 'rd_a' },
+      })
+      expect(rpc.opened.activeController?.viewerId).toBe('rd_a')
+      expect(a.modeChanges()).toEqual([])
+      expect(b.modeChanges()).toEqual([])
+      expect(c.modeChanges()).toEqual([])
+      expect(rpc.modeChanges()).toEqual([])
+
+      // Table case 1: rd_b takes over while three viewers + RPC viewer are connected.
+      b.sendControl({ type: 'session.takeOver' })
+      await settle()
+
+      expect(a.modeChanges()).toEqual([
+        expect.objectContaining({
+          viewerId: 'rd_a',
+          mode: 'view',
+          activeController: expect.objectContaining({ viewerId: 'rd_b', deviceName: 'Mac B' }),
+        }),
+      ])
+      expect(b.modeChanges()).toEqual([
+        expect.objectContaining({
+          viewerId: 'rd_b',
+          mode: 'control',
+          activeController: expect.objectContaining({ viewerId: 'rd_b', deviceName: 'Mac B' }),
+        }),
+      ])
+      expect(c.modeChanges()).toEqual([
+        expect.objectContaining({
+          viewerId: 'rd_c',
+          mode: 'view',
+          activeController: expect.objectContaining({ viewerId: 'rd_b', deviceName: 'Mac B' }),
+        }),
+      ])
+      expect(rpc.modeChanges()).toEqual([
+        expect.objectContaining({
+          viewerId: rpc.viewerId,
+          mode: 'view',
+          activeController: expect.objectContaining({ viewerId: 'rd_b', deviceName: 'Mac B' }),
+        }),
+      ])
+
+      // Permission check: passive viewer rd_c requesting setMode control while rd_b holds control
+      // must be denied without changing controller or emitting notifications.
+      c.sendControl({ type: 'session.setMode', mode: 'control' })
+      await settle()
+      expect(h.service.getStatus().activeController?.viewerId).toBe('rd_b')
+      expect(a.modeChanges()).toHaveLength(1)
+      expect(b.modeChanges()).toHaveLength(1)
+      expect(c.modeChanges()).toHaveLength(1)
+      expect(rpc.modeChanges()).toHaveLength(1)
+
+      // Permission check: only rd_b's input reaches the plugin; rd_a and rd_c inputs are dropped.
+      const keyEvent = { kind: 'key', code: 'KeyX', action: 'press' } as const
+      a.sendControl({ type: 'input', event: keyEvent })
+      c.sendControl({ type: 'input', event: keyEvent })
+      b.sendControl({ type: 'input', event: keyEvent })
+      await settle()
+      expect(
+        h.bridge.viewerHandles.get('rd_a')!.sentControls.filter((m) => m.type === 'input'),
+      ).toHaveLength(0)
+      expect(
+        h.bridge.viewerHandles.get('rd_c')!.sentControls.filter((m) => m.type === 'input'),
+      ).toHaveLength(0)
+      expect(
+        h.bridge.viewerHandles.get('rd_b')!.sentControls.filter((m) => m.type === 'input'),
+      ).toHaveLength(1)
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+  it('notifies all connected viewers on release and on a new control grant when no controller exists', async () => {
+    const h = await createMultiViewerHarness()
+    try {
+      const a = await h.connectDataLane('rd_a', 'dev-a', 'Mac A', 'control')
+      const b = await h.connectDataLane('rd_b', 'dev-b', 'Mac B', 'control')
+      const c = await h.connectDataLane('rd_c', 'dev-c', 'Mac C', 'view')
+      const rpc = await h.connectRpc('dev-rpc', 'iPad RPC', 'view')
+
+      // Table case 2a: rd_a releases control via setMode view.
+      a.sendControl({ type: 'session.setMode', mode: 'view' })
+      await settle()
+
+      expect(a.modeChanges()).toEqual([
+        expect.objectContaining({ viewerId: 'rd_a', mode: 'view', activeController: null }),
+      ])
+      expect(b.modeChanges()).toEqual([
+        expect.objectContaining({ viewerId: 'rd_b', mode: 'view', activeController: null }),
+      ])
+      expect(c.modeChanges()).toEqual([
+        expect.objectContaining({ viewerId: 'rd_c', mode: 'view', activeController: null }),
+      ])
+      expect(rpc.modeChanges()).toEqual([
+        expect.objectContaining({ viewerId: rpc.viewerId, mode: 'view', activeController: null }),
+      ])
+
+      // Redundant release from a view-only viewer sends no duplicate notifications, and input from
+      // the released viewer is strictly dropped.
+      a.sendControl({ type: 'session.setMode', mode: 'view' })
+      a.sendControl({
+        type: 'input',
+        event: { kind: 'key', code: 'KeyR', action: 'press' },
+      })
+      await settle()
+      expect(
+        h.bridge.viewerHandles.get('rd_a')!.sentControls.filter((m) => m.type === 'input'),
+      ).toHaveLength(0)
+      expect(a.modeChanges()).toHaveLength(1)
+      expect(b.modeChanges()).toHaveLength(1)
+      expect(c.modeChanges()).toHaveLength(1)
+      expect(rpc.modeChanges()).toHaveLength(1)
+
+      // Table case 2b: with no controller, rd_b requests control via setMode control.
+      b.sendControl({ type: 'session.setMode', mode: 'control' })
+      await settle()
+
+      expect(a.modeChanges()).toHaveLength(2)
+      expect(a.modeChanges()[1]).toMatchObject({
+        viewerId: 'rd_a',
+        mode: 'view',
+        activeController: { viewerId: 'rd_b', deviceName: 'Mac B' },
+      })
+      expect(b.modeChanges()).toHaveLength(2)
+      expect(b.modeChanges()[1]).toMatchObject({
+        viewerId: 'rd_b',
+        mode: 'control',
+        activeController: { viewerId: 'rd_b', deviceName: 'Mac B' },
+      })
+      expect(c.modeChanges()).toHaveLength(2)
+      expect(c.modeChanges()[1]).toMatchObject({
+        viewerId: 'rd_c',
+        mode: 'view',
+        activeController: { viewerId: 'rd_b', deviceName: 'Mac B' },
+      })
+      expect(rpc.modeChanges()).toHaveLength(2)
+      expect(rpc.modeChanges()[1]).toMatchObject({
+        viewerId: rpc.viewerId,
+        mode: 'view',
+        activeController: { viewerId: 'rd_b', deviceName: 'Mac B' },
+      })
+
+      // Host-side read-only demotion notifies everyone, then a brand-new viewer opening with
+      // mode: 'control' when no controller exists notifies existing viewers without duplicating
+      // mode.changed to the newly opened viewer.
+      await h.service.demoteActiveControllerToReadOnly()
+      await settle()
+      expect(a.modeChanges()).toHaveLength(3)
+      expect(a.modeChanges()[2]).toMatchObject({ mode: 'view', activeController: null })
+      expect(b.modeChanges()).toHaveLength(3)
+      expect(b.modeChanges()[2]).toMatchObject({ mode: 'view', activeController: null })
+      expect(c.modeChanges()).toHaveLength(3)
+      expect(c.modeChanges()[2]).toMatchObject({ mode: 'view', activeController: null })
+      expect(rpc.modeChanges()).toHaveLength(3)
+      expect(rpc.modeChanges()[2]).toMatchObject({ mode: 'view', activeController: null })
+
+      const d = await h.connectDataLane('rd_d', 'dev-d', 'Mac D', 'control')
+      expect(d.controlMessages.find((m) => m.type === 'session.ready')).toMatchObject({
+        viewerId: 'rd_d',
+        mode: 'control',
+        activeController: { viewerId: 'rd_d' },
+      })
+      expect(d.modeChanges()).toEqual([])
+      expect(a.modeChanges()).toHaveLength(4)
+      expect(a.modeChanges()[3]).toMatchObject({
+        viewerId: 'rd_a',
+        mode: 'view',
+        activeController: { viewerId: 'rd_d' },
+      })
+      expect(b.modeChanges()).toHaveLength(4)
+      expect(b.modeChanges()[3]).toMatchObject({
+        viewerId: 'rd_b',
+        mode: 'view',
+        activeController: { viewerId: 'rd_d' },
+      })
+      expect(c.modeChanges()).toHaveLength(4)
+      expect(c.modeChanges()[3]).toMatchObject({
+        viewerId: 'rd_c',
+        mode: 'view',
+        activeController: { viewerId: 'rd_d' },
+      })
+      expect(rpc.modeChanges()).toHaveLength(4)
+      expect(rpc.modeChanges()[3]).toMatchObject({
+        viewerId: rpc.viewerId,
+        mode: 'view',
+        activeController: { viewerId: 'rd_d' },
+      })
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+  it('notifies remaining viewers on clean lane.close and abnormal controller disconnect, never the closed viewer', async () => {
+    const h = await createMultiViewerHarness()
+    try {
+      const a = await h.connectDataLane('rd_a', 'dev-a', 'Mac A', 'control')
+      const b = await h.connectDataLane('rd_b', 'dev-b', 'Mac B', 'control')
+      const c = await h.connectDataLane('rd_c', 'dev-c', 'Mac C', 'view')
+      const rpc = await h.connectRpc('dev-rpc', 'iPad RPC', 'view')
+
+      // Table case 3: active controller rd_a disconnects cleanly via lane.close.
+      a.sendLaneClose()
+      await settle()
+
+      expect(h.service.getStatus().activeController).toBeNull()
+      expect(a.modeChanges()).toEqual([])
+      expect(b.modeChanges()).toEqual([
+        expect.objectContaining({ viewerId: 'rd_b', mode: 'view', activeController: null }),
+      ])
+      expect(c.modeChanges()).toEqual([
+        expect.objectContaining({ viewerId: 'rd_c', mode: 'view', activeController: null }),
+      ])
+      expect(rpc.modeChanges()).toEqual([
+        expect.objectContaining({ viewerId: rpc.viewerId, mode: 'view', activeController: null }),
+      ])
+
+      // Grant control to rd_b, then drop rd_b's transport abnormally (no lane.close).
+      b.sendControl({ type: 'session.setMode', mode: 'control' })
+      await settle()
+      expect(a.modeChanges()).toEqual([])
+      expect(b.modeChanges()).toHaveLength(2)
+      expect(c.modeChanges()).toHaveLength(2)
+      expect(rpc.modeChanges()).toHaveLength(2)
+
+      const bChangesBeforeDrop = b.modeChanges().length
+      b.dropAbnormally()
+      await settle()
+
+      expect(h.service.getStatus().activeController).toBeNull()
+      expect(b.modeChanges()).toHaveLength(bChangesBeforeDrop)
+      expect(a.modeChanges()).toEqual([])
+      expect(c.modeChanges()).toHaveLength(3)
+      expect(c.modeChanges()[2]).toMatchObject({
+        viewerId: 'rd_c',
+        mode: 'view',
+        activeController: null,
+      })
+      expect(rpc.modeChanges()).toHaveLength(3)
+      expect(rpc.modeChanges()[2]).toMatchObject({
+        viewerId: rpc.viewerId,
+        mode: 'view',
+        activeController: null,
+      })
+
+      // Also verify abnormal disconnect of an RPC controller notifies remaining Data Lane viewers.
+      await rpc.pair.rpc('remoteDesktop.setMode', { viewerId: rpc.viewerId, mode: 'control' })
+      await settle()
+      expect(c.modeChanges()).toHaveLength(4)
+      expect(c.modeChanges()[3]).toMatchObject({
+        viewerId: 'rd_c',
+        mode: 'view',
+        activeController: { viewerId: rpc.viewerId },
+      })
+
+      const rpcChangesBeforeDrop = rpc.modeChanges().length
+      rpc.pair.client.close()
+      await settle()
+
+      expect(h.service.getStatus().activeController).toBeNull()
+      expect(rpc.modeChanges()).toHaveLength(rpcChangesBeforeDrop)
+      expect(b.modeChanges()).toHaveLength(bChangesBeforeDrop)
+      expect(a.modeChanges()).toEqual([])
+      expect(c.modeChanges()).toHaveLength(5)
+      expect(c.modeChanges()[4]).toMatchObject({
+        viewerId: 'rd_c',
+        mode: 'view',
+        activeController: null,
+      })
+    } finally {
+      await h.service.dispose()
+    }
+  })
+})
+
+describe('Data Lane initial packet ordering (#11615)', () => {
+  function createMockMuxStream(id: number, target: LaneTarget) {
+    const dataListeners = new Set<(chunk: Uint8Array) => void>()
+    const endListeners = new Set<() => void>()
+    const closeListeners = new Set<(err?: PortError) => void>()
+    const written: Uint8Array[] = []
+    let resolveDone!: () => void
+    const done = new Promise<void>((r) => {
+      resolveDone = r
+    })
+    const stream: MuxStream = {
+      id,
+      target,
+      sendCredit: 262_144,
+      receiveWindow: 262_144,
+      localEnded: false,
+      remoteEnded: false,
+      closed: false,
+      done,
+      write: async (data: Uint8Array) => {
+        written.push(new Uint8Array(data))
+      },
+      end: async () => {
+        for (const l of [...endListeners]) l()
+      },
+      cancel: async () => {
+        ;(stream as { closed: boolean }).closed = true
+        resolveDone()
+        for (const l of [...closeListeners]) l()
+      },
+      consume: () => {},
+      grantCredit: () => {},
+      onData: (l) => {
+        dataListeners.add(l)
+        return () => dataListeners.delete(l)
+      },
+      onEnd: (l) => {
+        endListeners.add(l)
+        return () => endListeners.delete(l)
+      },
+      onClose: (l) => {
+        closeListeners.add(l)
+        return () => closeListeners.delete(l)
+      },
+    }
+    return { stream, written }
+  }
+
+  it('delivers initial session.ready on rd/control and cached avcC before first video frame on rd/video via handleIncomingLaneRequest', async () => {
+    const bridge = new MockPluginBridge()
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+      program: '/mock/bin',
+      bridge,
+    })
+
+    const router = new DataLaneRouter()
+    const offLane = service.registerDataLane(router)
+    const device: PairedDevice = {
+      id: '99999999999999999999999999999999',
+      publicKey: '',
+      name: 'Direct Viewer',
+      kind: 'desktop',
+      platform: 'darwin',
+      model: '',
+      addedAt: 0,
+      lastConnectedAt: Date.now(),
+      account: null,
+    }
+
+    const ctrlTarget: LaneTarget = {
+      kind: 'plugin',
+      pluginId: REMOTE_DESKTOP_ID,
+      channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
+    }
+    const vidTarget: LaneTarget = {
+      kind: 'plugin',
+      pluginId: REMOTE_DESKTOP_ID,
+      channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
+    }
+    const ctrlMock = createMockMuxStream(10, ctrlTarget)
+    const vidMock = createMockMuxStream(11, vidTarget)
+
+    try {
+      await router.dispatch({
+        streamId: 10,
+        device,
+        via: 'direct',
+        acceptVia: 'p2p',
+        viaMainRelay: false,
+        viaOfficialRelay: false,
+        bufferedBytes: () => 0,
+        target: ctrlTarget,
+        meta: { viewerId: 'rd_init_1', mode: 'control', codec: 'h264' },
+        initWindow: 262_144,
+        accept: () => ctrlMock.stream,
+        reject: (err) => {
+          throw new Error(`Unexpected rd/control reject: ${err?.message ?? 'unknown'}`)
+        },
+      })
+      await Promise.resolve()
+
+      // Even without the plugin emitting a separate session.ready, the initial session.ready must
+      // arrive on acceptedStream as the very first control message.
+      const ctrlDecoder = new RemoteDesktopControlDecoder()
+      const controls: RemoteDesktopHostToViewerControl[] = []
+      for (const chunk of ctrlMock.written) {
+        const dec = ctrlDecoder.push(chunk)
+        expect(dec.ok).toBe(true)
+        if (dec.ok) controls.push(...(dec.messages as RemoteDesktopHostToViewerControl[]))
+      }
+      expect(controls.length).toBeGreaterThanOrEqual(1)
+      expect(controls[0]).toMatchObject({
+        type: 'session.ready',
+        viewerId: 'rd_init_1',
+        mode: 'control',
+      })
+
+      // Cache an avcC decoder config packet before rd/video attaches.
+      const handle = bridge.viewerHandles.get('rd_init_1')!
+      handle.emitVideo(
+        encodeRemoteDesktopVideoFrame({
+          kind: 'config',
+          displayIndex: 0,
+          cursorIncluded: false,
+          hardwareEncoded: true,
+          seq: 1,
+          timestampUs: 0,
+          width: 2560,
+          height: 1440,
+          payload: new Uint8Array([0x01, 0x64, 0x00, 0x33]),
+        }),
+      )
+
+      await router.dispatch({
+        streamId: 11,
+        device,
+        via: 'direct',
+        acceptVia: 'p2p',
+        viaMainRelay: false,
+        viaOfficialRelay: false,
+        bufferedBytes: () => 0,
+        target: vidTarget,
+        meta: { viewerId: 'rd_init_1' },
+        initWindow: 1_048_576,
+        accept: () => vidMock.stream,
+        reject: (err) => {
+          throw new Error(`Unexpected rd/video reject: ${err?.message ?? 'unknown'}`)
+        },
+      })
+
+      // Emit the first live frame immediately after rd/video is accepted.
+      handle.emitVideo(
+        encodeRemoteDesktopVideoFrame({
+          kind: 'key',
+          displayIndex: 0,
+          cursorIncluded: false,
+          hardwareEncoded: true,
+          seq: 2,
+          timestampUs: 16_667,
+          width: 2560,
+          height: 1440,
+          payload: new Uint8Array([0x65, 0x88, 0x80]),
+        }),
+      )
+      await Promise.resolve()
+
+      const vidDecoder = new RemoteDesktopVideoStreamDecoder()
+      const packets: RemoteDesktopVideoPacket[] = []
+      for (const chunk of vidMock.written) {
+        const dec = vidDecoder.push(chunk)
+        expect(dec.ok).toBe(true)
+        if (dec.ok) packets.push(...dec.packets)
+      }
+      expect(packets.map((p) => [p.kind, p.seq])).toEqual([
+        ['config', 1],
+        ['key', 2],
+      ])
+    } finally {
+      offLane()
+      await service.dispose()
+    }
+  })
+
+  it('sends lane.ack before initial session.ready and cached avcC on connectDataLanePort', async () => {
+    const bridge = new MockPluginBridge()
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+      program: '/mock/bin',
+      bridge,
+    })
+
+    const makePort = () => {
+      const sent: RemoteDesktopLanePortMessage[] = []
+      let closed = false
+      const closeListeners = new Set<() => void>()
+      const port: PortChannel<RemoteDesktopLanePortMessage> = {
+        send: (msg) => {
+          if (!closed) sent.push(msg)
+        },
+        onMessage: () => {},
+        onClose: (l) => {
+          closeListeners.add(l)
+        },
+        close: () => {
+          if (closed) return
+          closed = true
+          for (const l of closeListeners) l()
+        },
+      }
+      return { port, sent }
+    }
+
+    try {
+      const ctrl = makePort()
+      service.connectDataLanePort(
+        { deviceId: 'dev-port-1', deviceName: 'Port Viewer', via: 'p2p', role: 'owner' },
+        REMOTE_DESKTOP_CONTROL_CHANNEL,
+        { viewerId: 'rd_port_order', mode: 'control', codec: 'h264' },
+        ctrl.port,
+      )
+      await new Promise((r) => setTimeout(r, 15))
+
+      expect(ctrl.sent.length).toBeGreaterThanOrEqual(2)
+      expect(ctrl.sent[0]).toEqual({ type: 'lane.ack', ok: true })
+      expect(ctrl.sent[1]?.type).toBe('lane.data')
+      const ctrlDecoder = new RemoteDesktopControlDecoder()
+      const firstData = ctrl.sent[1] as Extract<RemoteDesktopLanePortMessage, { type: 'lane.data' }>
+      const decoded = ctrlDecoder.push(firstData.data)
+      expect(decoded.ok).toBe(true)
+      if (decoded.ok) {
+        expect((decoded.messages[0] as RemoteDesktopHostToViewerControl).type).toBe('session.ready')
+      }
+
+      const handle = bridge.viewerHandles.get('rd_port_order')!
+      handle.emitVideo(
+        encodeRemoteDesktopVideoFrame({
+          kind: 'config',
+          displayIndex: 0,
+          cursorIncluded: false,
+          hardwareEncoded: true,
+          seq: 1,
+          timestampUs: 0,
+          width: 2560,
+          height: 1440,
+          payload: new Uint8Array([0x01, 0x64, 0x00, 0x33]),
+        }),
+      )
+
+      const vid = makePort()
+      service.connectDataLanePort(
+        { deviceId: 'dev-port-1', deviceName: 'Port Viewer', via: 'p2p', role: 'owner' },
+        REMOTE_DESKTOP_VIDEO_CHANNEL,
+        { viewerId: 'rd_port_order' },
+        vid.port,
+      )
+      await new Promise((r) => setTimeout(r, 15))
+
+      expect(vid.sent.length).toBeGreaterThanOrEqual(2)
+      expect(vid.sent[0]).toEqual({ type: 'lane.ack', ok: true })
+      expect(vid.sent[1]?.type).toBe('lane.data')
+    } finally {
+      await service.dispose()
+    }
+  })
+})
+
+describe('promoteToController ownership re-checks (#11617)', () => {
+  it('does not send control mode or broadcast when superseded by another viewer during demotion', async () => {
+    const bridge = new MockPluginBridge()
+    let releaseADemotion!: () => void
+    let aDemotionReached!: () => void
+    const aDemotionGate = new Promise<void>((r) => {
+      releaseADemotion = r
+    })
+    const aDemotionStarted = new Promise<void>((r) => {
+      aDemotionReached = r
+    })
+
+    const origOpen = bridge.openViewerStreams.bind(bridge)
+    bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen(params)) as MockViewerHandle
+      const origSend = handle.sendControl
+      handle.sendControl = async (msg) => {
+        if (params.viewerId === openAId && msg.type === 'session.setMode' && msg.mode === 'view') {
+          aDemotionReached()
+          await aDemotionGate
+        }
+        return origSend(msg)
+      }
+      return handle
+    }
+
+    let openAId = ''
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+      program: '/mock/bin',
+      bridge,
+    })
+
+    try {
+      const pA = createMemoryPortPair()
+      const pB = createMemoryPortPair()
+      const pC = createMemoryPortPair()
+      service.connectRemotePort(
+        { deviceId: 'dev-a', deviceName: 'Mac A', via: 'direct', role: 'owner' },
+        pA.host,
+      )
+      service.connectRemotePort(
+        { deviceId: 'dev-b', deviceName: 'Mac B', via: 'direct', role: 'owner' },
+        pB.host,
+      )
+      service.connectRemotePort(
+        { deviceId: 'dev-c', deviceName: 'Mac C', via: 'direct', role: 'owner' },
+        pC.host,
+      )
+
+      const openA = (await pA.rpc('remoteDesktop.open', { mode: 'control' })) as {
+        viewerId: string
+      }
+      openAId = openA.viewerId
+      const openB = (await pB.rpc('remoteDesktop.open', { mode: 'view' })) as { viewerId: string }
+      const openC = (await pC.rpc('remoteDesktop.open', { mode: 'view' })) as { viewerId: string }
+
+      // B starts takeOver and suspends while demoting A.
+      const takeOverB = pB.rpc('remoteDesktop.takeOver', { viewerId: openB.viewerId })
+      await aDemotionStarted
+
+      // While B is waiting on A's demotion, C takes over cleanly.
+      const takeOverC = (await pC.rpc('remoteDesktop.takeOver', { viewerId: openC.viewerId })) as {
+        mode: string
+        activeController: { viewerId: string } | null
+      }
+      expect(takeOverC).toMatchObject({
+        mode: 'control',
+        activeController: { viewerId: openC.viewerId },
+      })
+
+      const cModeEventsBeforeResume = pC.clientEvents.filter(
+        (e) => e.type === 'remoteDesktop.modeChanged',
+      ).length
+      const cStatusEventsBeforeResume = pC.clientEvents.filter(
+        (e) => e.type === 'remoteDesktop.status',
+      ).length
+
+      // Resume B's suspended promotion: B lost control to C and must not send control or broadcast.
+      releaseADemotion()
+      const resultB = (await takeOverB) as {
+        mode: string
+        activeController: { viewerId: string } | null
+      }
+      expect(resultB).toMatchObject({
+        mode: 'view',
+        activeController: { viewerId: openC.viewerId },
+      })
+
+      const handleB = bridge.viewerHandles.get(openB.viewerId)!
+      expect(
+        handleB.sentControls.some((m) => m.type === 'session.setMode' && m.mode === 'control'),
+      ).toBe(false)
+      expect(service.getStatus().activeController?.viewerId).toBe(openC.viewerId)
+      expect(pC.clientEvents.filter((e) => e.type === 'remoteDesktop.modeChanged').length).toBe(
+        cModeEventsBeforeResume,
+      )
+      expect(pC.clientEvents.filter((e) => e.type === 'remoteDesktop.status').length).toBe(
+        cStatusEventsBeforeResume,
+      )
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('does not send control mode or broadcast when the promoting viewer closes or loses control after an await', async () => {
+    const bridge = new MockPluginBridge()
+    let releaseADemotion!: () => void
+    let aDemotionReached!: () => void
+    const aDemotionGate = new Promise<void>((r) => {
+      releaseADemotion = r
+    })
+    const aDemotionStarted = new Promise<void>((r) => {
+      aDemotionReached = r
+    })
+    let releasePause!: () => void
+    let pauseReached!: () => void
+    let holdPause = false
+    const pauseGate = new Promise<void>((r) => {
+      releasePause = r
+    })
+    const pauseStarted = new Promise<void>((r) => {
+      pauseReached = r
+    })
+
+    let openAId = ''
+    const origOpen = bridge.openViewerStreams.bind(bridge)
+    bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen(params)) as MockViewerHandle
+      const origSend = handle.sendControl
+      handle.sendControl = async (msg) => {
+        if (params.viewerId === openAId && msg.type === 'session.setMode' && msg.mode === 'view') {
+          aDemotionReached()
+          await aDemotionGate
+        }
+        return origSend(msg)
+      }
+      return handle
+    }
+
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+      program: '/mock/bin',
+      getComputerHold: () =>
+        holdPause
+          ? {
+              sessionId: 'sess-1',
+              agentId: 'claude-code',
+              agentName: 'Agent',
+              app: 'Terminal',
+              appPath: null,
+              window: null,
+              control: 'agent',
+              act: null,
+            }
+          : null,
+      pauseComputerUse: async () => {
+        if (!holdPause) return
+        pauseReached()
+        await pauseGate
+      },
+      bridge,
+    })
+
+    try {
+      const pA = createMemoryPortPair()
+      const pB = createMemoryPortPair()
+      const pC = createMemoryPortPair()
+      service.connectRemotePort(
+        { deviceId: 'dev-a', deviceName: 'Mac A', via: 'direct', role: 'owner' },
+        pA.host,
+      )
+      service.connectRemotePort(
+        { deviceId: 'dev-b', deviceName: 'Mac B', via: 'direct', role: 'owner' },
+        pB.host,
+      )
+      service.connectRemotePort(
+        { deviceId: 'dev-c', deviceName: 'Mac C', via: 'direct', role: 'owner' },
+        pC.host,
+      )
+
+      const openA = (await pA.rpc('remoteDesktop.open', { mode: 'control' })) as {
+        viewerId: string
+      }
+      openAId = openA.viewerId
+      const openB = (await pB.rpc('remoteDesktop.open', { mode: 'view' })) as { viewerId: string }
+      const openC = (await pC.rpc('remoteDesktop.open', { mode: 'view' })) as { viewerId: string }
+
+      // Case 1: B closes while awaiting A's demotion.
+      const takeOverB = pB.rpc('remoteDesktop.takeOver', { viewerId: openB.viewerId })
+      await aDemotionStarted
+      await pB.rpc('remoteDesktop.close', { viewerId: openB.viewerId })
+      const aStatusBeforeResume = pA.clientEvents.filter(
+        (e) => e.type === 'remoteDesktop.status',
+      ).length
+
+      releaseADemotion()
+      await takeOverB
+
+      const handleB = bridge.viewerHandles.get(openB.viewerId)!
+      expect(
+        handleB.sentControls.some((m) => m.type === 'session.setMode' && m.mode === 'control'),
+      ).toBe(false)
+      expect(service.getStatus().activeController).toBeNull()
+      expect(pA.clientEvents.filter((e) => e.type === 'remoteDesktop.status').length).toBe(
+        aStatusBeforeResume,
+      )
+
+      // Case 2: C starts promotion and suspends inside pauseComputerUse while A takes over.
+      holdPause = true
+      const takeOverC = pC.rpc('remoteDesktop.takeOver', { viewerId: openC.viewerId })
+      await pauseStarted
+      holdPause = false
+      await pA.rpc('remoteDesktop.takeOver', { viewerId: openA.viewerId })
+
+      const aStatusAfterTakeOver = pA.clientEvents.filter(
+        (e) => e.type === 'remoteDesktop.status',
+      ).length
+      releasePause()
+      const resultC = (await takeOverC) as {
+        mode: string
+        activeController: { viewerId: string } | null
+      }
+      expect(resultC).toMatchObject({
+        mode: 'view',
+        activeController: { viewerId: openA.viewerId },
+      })
+      expect(service.getStatus().activeController?.viewerId).toBe(openA.viewerId)
+      expect(pA.clientEvents.filter((e) => e.type === 'remoteDesktop.status').length).toBe(
+        aStatusAfterTakeOver,
+      )
+    } finally {
+      await service.dispose()
+    }
+  })
+})

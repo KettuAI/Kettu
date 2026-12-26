@@ -53,6 +53,7 @@ interface FakeAgentOptions {
   promptSuggestions?: boolean
   allowsKettuTools?: boolean
   mode?: string
+  agents?: Record<string, unknown>
   readContext?: (sessionId: string) => Promise<ContextBreakdown | null>
   onPrompt: (ctx: PromptContext) => Promise<PromptResult>
   onCancel?: (sessionId: string) => Promise<void> | void
@@ -380,6 +381,7 @@ function setupHarness(options: FakeAgentOptions) {
     },
     settings: () =>
       ({
+        ...(options.agents ? { agents: options.agents } : {}),
         startModes: {},
         sessionTitles: false,
         promptSuggestions: options.promptSuggestions === true,
@@ -1579,5 +1581,220 @@ describe('a session whose agent has no breakdown yet (#10819)', () => {
     await new Promise((resolve) => setTimeout(resolve, 80))
     await h.sessions.context(id)
     expect(readContext).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('Antigravity configurable idle auto-compact threshold (#10199)', () => {
+  it('triggers at a lowered custom threshold (70%) and ignores usage below it', async () => {
+    let usage = 699_999
+    const h = setupHarness({
+      version: '1.5.16',
+      commands: [{ name: 'compact', description: 'Compact' }],
+      agents: { antigravity: { autoCompactThreshold: 70 } },
+      onPrompt: async ({ text, target }) => {
+        if (text === '/compact') {
+          emitCompactionCompleted(target, 1_000_000)
+          return { stopReason: 'end_turn', tokens: null, models: [] }
+        }
+        emitReply(target)
+        emitUsage(target, usage, 1_000_000)
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+
+    await h.sessions.load()
+    const created = await h.sessions.create({ agentId: 'antigravity', projectPath: repo })
+
+    await h.sessions.prompt(created.id, [{ type: 'text', text: 'below-70' }])
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(h.sentPrompts).toEqual(['below-70'])
+
+    usage = 700_000
+    await h.sessions.prompt(created.id, [{ type: 'text', text: 'at-70' }])
+    await vi.waitFor(() => {
+      expect(h.sentPrompts).toEqual(['below-70', 'at-70', '/compact'])
+    })
+  })
+
+  it('triggers at a raised custom threshold (95%) and does not trigger at the default 85%', async () => {
+    let usage = 900_000
+    const h = setupHarness({
+      version: '1.5.16',
+      commands: [{ name: 'compact', description: 'Compact' }],
+      agents: { antigravity: { autoCompactThreshold: 95 } },
+      onPrompt: async ({ text, target }) => {
+        if (text === '/compact') {
+          emitCompactionCompleted(target, 1_000_000)
+          return { stopReason: 'end_turn', tokens: null, models: [] }
+        }
+        emitReply(target)
+        emitUsage(target, usage, 1_000_000)
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+
+    await h.sessions.load()
+    const created = await h.sessions.create({ agentId: 'antigravity', projectPath: repo })
+
+    await h.sessions.prompt(created.id, [{ type: 'text', text: 'at-90' }])
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(h.sentPrompts).toEqual(['at-90'])
+
+    usage = 950_000
+    await h.sessions.prompt(created.id, [{ type: 'text', text: 'at-95' }])
+    await vi.waitFor(() => {
+      expect(h.sentPrompts).toEqual(['at-90', 'at-95', '/compact'])
+    })
+  })
+
+  it('does not trigger proactive /compact when turned off (false), even at 99% usage', async () => {
+    const h = setupHarness({
+      version: '1.5.16',
+      commands: [{ name: 'compact', description: 'Compact' }],
+      agents: { antigravity: { autoCompactThreshold: false } },
+      onPrompt: async ({ target }) => {
+        emitReply(target)
+        emitUsage(target, 990_000, 1_000_000)
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+
+    await h.sessions.load()
+    const created = await h.sessions.create({ agentId: 'antigravity', projectPath: repo })
+
+    await h.sessions.prompt(created.id, [{ type: 'text', text: 'at-99-off' }])
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(h.sentPrompts).toEqual(['at-99-off'])
+  })
+
+  it('uses post-compact usage after a successful proactive /compact and does not lock out after compacting at 100%', async () => {
+    // 1. Compact succeeds at 100% and reports lower post-compact usage (250k) -> next crossing triggers immediately.
+    const dropUsageByTurn: Record<string, number> = {
+      t1: 1_000_000,
+      t2: 860_000,
+    }
+    const dropped = setupHarness({
+      version: '1.5.16',
+      commands: [{ name: 'compact', description: 'Compact' }],
+      onPrompt: async ({ text, target }) => {
+        if (text === '/compact') {
+          emitUsage(target, 250_000, 1_000_000)
+          return { stopReason: 'end_turn', tokens: null, models: [] }
+        }
+        emitReply(target)
+        emitUsage(target, dropUsageByTurn[text]!, 1_000_000)
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+    await dropped.sessions.load()
+    const s1 = await dropped.sessions.create({ agentId: 'antigravity', projectPath: repo })
+    await dropped.sessions.prompt(s1.id, [{ type: 'text', text: 't1' }])
+    await vi.waitFor(() => expect(dropped.sentPrompts).toEqual(['t1', '/compact']))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    await dropped.sessions.prompt(s1.id, [{ type: 'text', text: 't2' }])
+    await vi.waitFor(() =>
+      expect(dropped.sentPrompts).toEqual(['t1', '/compact', 't2', '/compact']),
+    )
+
+    // 2. Compact succeeds at 100% with pending usage (showCompaction) and Turn 2 lands at 880k:
+    //    does NOT compact back-to-back, uses actual 880k baseline, and triggers again at 930k.
+    const pendingUsageByTurn: Record<string, number> = {
+      p1: 1_000_000,
+      p2: 880_000,
+      p3: 900_000,
+      p4: 930_000,
+    }
+    const pending = setupHarness({
+      version: '1.5.16',
+      commands: [{ name: 'compact', description: 'Compact' }],
+      onPrompt: async ({ text, target }) => {
+        if (text === '/compact') {
+          emitCompactionCompleted(target, 1_000_000)
+          return { stopReason: 'end_turn', tokens: null, models: [] }
+        }
+        emitReply(target)
+        emitUsage(target, pendingUsageByTurn[text]!, 1_000_000)
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+    await pending.sessions.load()
+    const s2 = await pending.sessions.create({ agentId: 'antigravity', projectPath: repo })
+    const runPending = async (text: string) => {
+      await pending.sessions.prompt(s2.id, [{ type: 'text', text }])
+      await vi.waitFor(() => expect(pending.sessions.summary(s2.id).status).toBe('ready'))
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    await runPending('p1')
+    expect(pending.sentPrompts).toEqual(['p1', '/compact'])
+    await runPending('p2')
+    expect(pending.sentPrompts).toEqual(['p1', '/compact', 'p2'])
+    await runPending('p3')
+    expect(pending.sentPrompts).toEqual(['p1', '/compact', 'p2', 'p3'])
+    await runPending('p4')
+    expect(pending.sentPrompts).toEqual(['p1', '/compact', 'p2', 'p3', 'p4', '/compact'])
+
+    // 3. Compact succeeds at 100% and drops only to 900k (still above 85%): cools down from 900k, then triggers at 950k.
+    const partialUsageByTurn: Record<string, number> = {
+      m1: 1_000_000,
+      m2: 910_000,
+      m3: 920_000,
+      m4: 949_999,
+      m5: 950_000,
+    }
+    const partial = setupHarness({
+      version: '1.5.16',
+      commands: [{ name: 'compact', description: 'Compact' }],
+      onPrompt: async ({ text, target }) => {
+        if (text === '/compact') {
+          emitUsage(target, 900_000, 1_000_000)
+          return { stopReason: 'end_turn', tokens: null, models: [] }
+        }
+        emitReply(target)
+        emitUsage(target, partialUsageByTurn[text]!, 1_000_000)
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+    await partial.sessions.load()
+    const s3 = await partial.sessions.create({ agentId: 'antigravity', projectPath: repo })
+    const runPartial = async (text: string) => {
+      await partial.sessions.prompt(s3.id, [{ type: 'text', text }])
+      await vi.waitFor(() => expect(partial.sessions.summary(s3.id).status).toBe('ready'))
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    await runPartial('m1')
+    expect(partial.sentPrompts).toEqual(['m1', '/compact'])
+    await runPartial('m2')
+    expect(partial.sentPrompts).toEqual(['m1', '/compact', 'm2'])
+    await runPartial('m3')
+    expect(partial.sentPrompts).toEqual(['m1', '/compact', 'm2', 'm3'])
+    await runPartial('m4')
+    expect(partial.sentPrompts).toEqual(['m1', '/compact', 'm2', 'm3', 'm4'])
+    await runPartial('m5')
+    expect(partial.sentPrompts).toEqual(['m1', '/compact', 'm2', 'm3', 'm4', 'm5', '/compact'])
+
+    // 4. Compact FAILS at 100%: still treated as non-reducing and never loops proactively at 100%.
+    const failedAtFull = setupHarness({
+      version: '1.5.16',
+      commands: [{ name: 'compact', description: 'Compact' }],
+      onPrompt: async ({ text, target }) => {
+        if (text === '/compact') {
+          throw new AgentRequestError('agent_error', 'compact failed at 100%')
+        }
+        emitReply(target)
+        emitUsage(target, 1_000_000, 1_000_000)
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+    await failedAtFull.sessions.load()
+    const s4 = await failedAtFull.sessions.create({ agentId: 'antigravity', projectPath: repo })
+    for (const label of ['f1', 'f2', 'f3', 'f4', 'f5']) {
+      await failedAtFull.sessions.prompt(s4.id, [{ type: 'text', text: label }])
+      await vi.waitFor(() => expect(failedAtFull.sessions.summary(s4.id).status).toBe('ready'))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    expect(failedAtFull.sentPrompts).toEqual(['f1', '/compact', 'f2', 'f3', 'f4', 'f5'])
   })
 })

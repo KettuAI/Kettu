@@ -616,4 +616,176 @@ describe('BetaVerificationService', () => {
     expect(voted.status?.myVote?.verdict).toBe('approve')
     await store.flush()
   })
+
+  it('drops in-flight vote results after an account change or stop (#11965)', async () => {
+    const { store } = await makeTempStore()
+    store.update({ versionActiveMinutes: { version: '0.1.86', minutes: 30 } })
+    let resolveVote!: (status: BetaVerificationStatus) => void
+    const votePromise = new Promise<BetaVerificationStatus>((resolve) => {
+      resolveVote = resolve
+    })
+    let resolveFetch!: (status: BetaVerificationStatus) => void
+    const fetchStatus = vi.fn(
+      () =>
+        new Promise<BetaVerificationStatus>((resolve) => {
+          resolveFetch = resolve
+        }),
+    )
+    const events: BetaVerificationSnapshot[] = []
+    const service = new BetaVerificationService({
+      appState: store,
+      currentVersion: () => '0.1.86',
+      isSignedIn: () => true,
+      isCloudEnabled: () => true,
+      fetchStatus,
+      submitVote: vi.fn(() => votePromise),
+      onChanged: (snap) => events.push(snap),
+    })
+
+    const pending = service.vote({ verdict: 'approve' })
+    service.onAccountOrCloudChanged()
+    expect(service.snapshot().status).toBeNull()
+    events.length = 0
+
+    resolveVote(
+      makeStatus({
+        version: '0.1.86',
+        myVote: {
+          verdict: 'approve',
+          reason: null,
+          reportId: null,
+          activeMinutes: 30,
+          updatedAt: '2026-12-20T00:00:00Z',
+          settlementStatus: 'pending',
+          settledPoints: null,
+        },
+      }),
+    )
+    const returned = await pending
+    expect(returned.status).toBeNull()
+    expect(service.snapshot().status).toBeNull()
+    expect(events).toEqual([])
+    resolveFetch?.(makeStatus({ version: '0.1.86' }))
+
+    // stop() while a vote is in flight also discards the late result without broadcasting.
+    const stopEvents: BetaVerificationSnapshot[] = []
+    let resolveStopVote!: (status: BetaVerificationStatus) => void
+    const stopService = new BetaVerificationService({
+      appState: store,
+      currentVersion: () => '0.1.86',
+      isSignedIn: () => true,
+      isCloudEnabled: () => true,
+      fetchStatus: vi.fn(async () => makeStatus({ version: '0.1.86' })),
+      submitVote: vi.fn(
+        () =>
+          new Promise<BetaVerificationStatus>((resolve) => {
+            resolveStopVote = resolve
+          }),
+      ),
+      onChanged: (snap) => stopEvents.push(snap),
+    })
+    const pendingStop = stopService.vote({ verdict: 'approve' })
+    stopService.stop()
+    resolveStopVote(makeStatus({ version: '0.1.86' }))
+    expect((await pendingStop).status).toBeNull()
+    expect(stopEvents).toEqual([])
+    await store.flush()
+  })
+
+  it('does not submit a vote if account changes while diagnostic report is uploading (#11965)', async () => {
+    const { store } = await makeTempStore()
+    store.update({ versionActiveMinutes: { version: '0.1.86', minutes: 30 } })
+    let resolveReport!: (id: string) => void
+    const submitDiagnosticReport = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveReport = resolve
+        }),
+    )
+    const submitVote = vi.fn(async () => makeStatus({ version: '0.1.86' }))
+    const service = new BetaVerificationService({
+      appState: store,
+      currentVersion: () => '0.1.86',
+      isSignedIn: () => true,
+      isCloudEnabled: () => true,
+      fetchStatus: vi.fn(async () => makeStatus({ version: '0.1.86' })),
+      submitDiagnosticReport,
+      submitVote,
+    })
+
+    const pending = service.vote({
+      verdict: 'block',
+      reason: 'Crashes on start',
+      attachReport: true,
+    })
+    await vi.waitFor(() => expect(submitDiagnosticReport).toHaveBeenCalledTimes(1))
+    service.onAccountOrCloudChanged()
+    resolveReport('rep_123')
+    const returned = await pending
+    expect(submitVote).not.toHaveBeenCalled()
+    expect(returned.status?.myVote ?? null).toBeNull()
+    await store.flush()
+  })
+
+  it('keeps the later vote when two concurrent votes settle out of order (#11965)', async () => {
+    const { store } = await makeTempStore()
+    store.update({ versionActiveMinutes: { version: '0.1.86', minutes: 30 } })
+    const resolvers: ((status: BetaVerificationStatus) => void)[] = []
+    const submitVote = vi.fn(
+      () =>
+        new Promise<BetaVerificationStatus>((resolve) => {
+          resolvers.push(resolve)
+        }),
+    )
+    const events: BetaVerificationSnapshot[] = []
+    const service = new BetaVerificationService({
+      appState: store,
+      currentVersion: () => '0.1.86',
+      isSignedIn: () => true,
+      isCloudEnabled: () => true,
+      fetchStatus: vi.fn(async () => makeStatus({ version: '0.1.86' })),
+      submitVote,
+      onChanged: (snap) => events.push(snap),
+    })
+
+    const first = service.vote({ verdict: 'approve' })
+    const second = service.vote({ verdict: 'block', reason: 'Found regression' })
+    expect(resolvers).toHaveLength(2)
+
+    const blockStatus = makeStatus({
+      version: '0.1.86',
+      myVote: {
+        verdict: 'block',
+        reason: 'Found regression',
+        reportId: null,
+        activeMinutes: 30,
+        updatedAt: '2026-12-20T00:01:00Z',
+        settlementStatus: 'pending',
+        settledPoints: null,
+      },
+    })
+    const approveStatus = makeStatus({
+      version: '0.1.86',
+      myVote: {
+        verdict: 'approve',
+        reason: null,
+        reportId: null,
+        activeMinutes: 30,
+        updatedAt: '2026-12-20T00:00:00Z',
+        settlementStatus: 'pending',
+        settledPoints: null,
+      },
+    })
+    resolvers[1]!(blockStatus)
+    await second
+    expect(service.snapshot().status?.myVote?.verdict).toBe('block')
+    const broadcastCountAfterSecond = events.length
+
+    resolvers[0]!(approveStatus)
+    const firstResult = await first
+    expect(firstResult.status?.myVote?.verdict).toBe('block')
+    expect(service.snapshot().status?.myVote?.verdict).toBe('block')
+    expect(events).toHaveLength(broadcastCountAfterSecond)
+    await store.flush()
+  })
 })

@@ -66,6 +66,7 @@ export function routingOf(answer: Json, allowed: string): { accountId: string; o
 
 export class CodexSignIn {
   private rpc: Promise<LineRpc> | null = null
+  private rpcStop: (() => void) | null = null
   private known: DotsCredentials | null = null
   private reading: Promise<DotsCredentials> | null = null
   private renewed: { token: string; at: number } | null = null
@@ -227,15 +228,32 @@ export class CodexSignIn {
   private start(): Promise<LineRpc> {
     if (this.stopped) return Promise.reject(new ExternalError('unreachable', 'Stopping'))
     this.restLater()
-    this.rpc ??= (async () => {
+    if (this.rpc) return this.rpc
+    const abort = new AbortController()
+    let liveRpc: LineRpc | null = null
+    const stop = (): void => {
+      liveRpc?.close()
+      abort.abort()
+    }
+    const starting = (async () => {
       const { command, args, env } = await this.options.launch()
+      if (this.stopped || abort.signal.aborted) {
+        throw new ExternalError('unreachable', 'Stopping')
+      }
       const child = this.options.spawn({
         command,
         args: [...args, 'app-server', '--listen', 'stdio://'],
         env,
+        signal: abort.signal,
       })
       const rpc = new LineRpc(child)
-      void rpc.closed.then(() => (this.rpc = null))
+      liveRpc = rpc
+      void rpc.closed.then(() => {
+        if (this.rpc === starting) {
+          this.rpc = null
+          this.rpcStop = null
+        }
+      })
       await rpc.request(
         'initialize',
         {
@@ -244,13 +262,22 @@ export class CodexSignIn {
         },
         CALL_MS,
       )
+      if (this.stopped || abort.signal.aborted) {
+        throw new ExternalError('unreachable', 'Stopping')
+      }
       rpc.notify('initialized')
       return rpc
     })().catch((error: unknown) => {
-      this.rpc = null
+      stop()
+      if (this.rpc === starting) {
+        this.rpc = null
+        this.rpcStop = null
+      }
       throw error
     })
-    return this.rpc
+    this.rpc = starting
+    this.rpcStop = stop
+    return starting
   }
 
   private restLater(): void {
@@ -264,8 +291,9 @@ export class CodexSignIn {
   private stopProgram(): void {
     if (this.rest) clearTimeout(this.rest)
     this.rest = null
-    const { rpc } = this
+    const stop = this.rpcStop
     this.rpc = null
-    void rpc?.then((running) => running.close()).catch(() => {})
+    this.rpcStop = null
+    stop?.()
   }
 }

@@ -79,6 +79,10 @@ export class ReminderService {
     return { reminders: this.store.list() }
   }
 
+  hasOpenFor(sessionId: string): boolean {
+    return this.store.hasOpenFor(sessionId)
+  }
+
   set(params: HostParams<'reminders.set'>): HostResult<'reminders.set'> {
     return { reminder: this.store.set(params) }
   }

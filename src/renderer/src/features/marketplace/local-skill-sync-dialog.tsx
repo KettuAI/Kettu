@@ -3,9 +3,9 @@
 import { Shield01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { skillTitle } from '@shared/marketplace'
-import { Icon } from '@renderer/components/affect/app-shell'
 import { ConfirmDialog } from './dialogs'
 import { syncLocalSkills, useLocalSkillAsks } from './local-skill-sync'
+import { Tray, TrayLine } from './market-ui'
 
 export function LocalSkillSyncDialog() {
   const { t } = useTranslation('marketplace')
@@ -20,15 +20,18 @@ export function LocalSkillSyncDialog() {
       }}
       title={t('skills.source.askTitle')}
       body={t('skills.source.askBody')}
-      note={asks.map(({ skill, tools }) => (
-        <div key={skill.id} className="k-mkt-install__runs">
-          <Icon icon={Shield01Icon} size={13} />
-          <span>
-            <small>{skillTitle(skill)}</small>
-            <code className="k-mkt-mono">{tools.join(', ')}</code>
-          </span>
-        </div>
-      ))}
+      note={
+        <Tray>
+          {asks.map(({ skill, tools }) => (
+            <TrayLine
+              key={skill.id}
+              icon={Shield01Icon}
+              title={skillTitle(skill)}
+              line={<code>{tools.join(', ')}</code>}
+            />
+          ))}
+        </Tray>
+      }
       confirm={t('skills.source.sync')}
       variant="default"
       action={() =>

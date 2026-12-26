@@ -14,6 +14,7 @@ import {
 } from '@shared/external-mcp'
 import { parseAddress, parsePort } from '@shared/remote/address'
 import {
+  normalizeSshAddressTarget,
   parseIdentityFile,
   parseSshPort,
   parseSshTarget,
@@ -25,10 +26,12 @@ import { parseListenWords, type DirectListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
 import { isRelayHostId, isRelayRoutingMode, type RelayRoutingMode } from '@shared/remote/relay'
 import type { ReportExtra, ReportRangeName } from '@shared/report'
-import { checkCustomProxyUrl, type ProxySettings } from '@shared/settings'
+import { normalizeCustomProxyUrl, type ProxySettings } from '@shared/settings'
 import type { UpdateChannel } from '@shared/updates'
 import { ADDRESS_PROBLEM, LISTEN_PROBLEM, PORT_PROBLEM } from './control'
 import { LOG_LEVELS, LOG_PROCESSES } from './logs'
+import { validateDaemonCustomProxy } from './proxy'
+import { quoteCliValue as quote } from './terminal-text'
 
 export type Command =
   | { kind: 'help' }
@@ -298,7 +301,7 @@ added to NO_PROXY so the daemon connects to your relay directly.
 
 Subcommands:
   status                       Show active mode, redacted proxy URL and effective NO_PROXY (default)
-  set <url>                    Set a custom proxy URL (http://, https://, socks5://, etc.)
+  set <url>                    Set a custom proxy URL (http://, https://, socks://, or socks5://)
   set --mode <mode>            Set proxy mode explicitly: custom (requires <url>), environment, or off
   clear                        Reset proxy mode to environment and clear any custom proxy URL
   off                          Disable proxy completely (ignore environment proxy variables)
@@ -380,8 +383,6 @@ const OPTION_COMMAND: Partial<Record<OptionName, Command['kind']>> = {
 
 const RANGES: Record<string, ReportRangeName> = { hour: 'hour', today: 'today', '2d': 'twoDays' }
 const CLI_EXTRAS: readonly ReportExtra[] = ['titles', 'messages', 'verbose', 'dumps']
-
-const quote = (value: string): string => `'${value}'`
 
 type Given = Map<OptionName, { raw: string; value: string | undefined }>
 
@@ -860,21 +861,14 @@ function proxySetCommand(rawUrl: string | null, given: Given): Command {
       message: `Proxy URL must be at most ${MAX_PROXY_URL_LENGTH} characters`,
     }
   }
-  const issue = checkCustomProxyUrl(url)
-  if (issue === 'socks-credentials') {
+  const problem = validateDaemonCustomProxy({ mode: 'custom', url, noProxy: '' })
+  if (problem !== null) {
     return {
       kind: 'usage',
-      message:
-        'SOCKS proxy URLs cannot include credentials; use an HTTP/HTTPS proxy or an unauthenticated local SOCKS bridge',
+      message: problem,
     }
   }
-  if (issue === 'invalid') {
-    return {
-      kind: 'usage',
-      message:
-        'Proxy URL must be an http, https, or socks URL such as http://proxy.example.com:8080',
-    }
-  }
+  const normalizedUrl = normalizeCustomProxyUrl(url)
   const noProxy = (noProxyOption ?? '').trim()
   if (noProxy.length > MAX_PROXY_NO_PROXY_LENGTH) {
     return {
@@ -886,7 +880,7 @@ function proxySetCommand(rawUrl: string | null, given: Given): Command {
     kind: 'proxy-set',
     proxy: {
       mode: 'custom',
-      url,
+      url: normalizedUrl,
       noProxy,
     },
   }
@@ -1030,10 +1024,17 @@ function parseDirect(rest: string[], yes: boolean): Command {
   const [action, value, extra] = rest
   if (action === undefined) return { kind: 'direct' }
   if (action === 'listen') {
-    const parsed = parseListenWords(rest.slice(1))
-    return parsed
-      ? { kind: 'direct-listen', listen: parsed.listen }
-      : { kind: 'usage', message: LISTEN_PROBLEM }
+    const words = rest.slice(1)
+    const parsed = parseListenWords(words)
+    if (parsed) return { kind: 'direct-listen', listen: parsed.listen }
+    if (words.some((word) => word.includes(','))) {
+      return {
+        kind: 'usage',
+        message:
+          'Separate interface names and IP addresses with spaces, not commas (for example, kettu direct listen lo eth0)',
+      }
+    }
+    return { kind: 'usage', message: LISTEN_PROBLEM }
   }
   if (action !== 'port' && action !== 'add' && action !== 'remove' && action !== 'web') {
     return { kind: 'usage', message: `Unknown direct command ${quote(action)}` }
@@ -1105,28 +1106,37 @@ function parseHosts(rest: string[]): Command {
     if (value === undefined) return { kind: 'usage', message: 'Name the SSH target, as user@host' }
     if (extra !== undefined)
       return { kind: 'usage', message: `Unexpected argument ${quote(extra)}` }
-    // `user@host:2222` names a port; an IPv6 address has more colons, and ssh splits a URI itself.
+    // `user@host:2222` names a port; bracketed IPv6 targets are normalized below, and ssh splits URIs.
     let rawTarget = value
     let sshPort: number | undefined
     const colon = value.lastIndexOf(':')
     const single = colon !== -1 && value.indexOf(':') === colon && !/^ssh:\/\//i.test(value)
     if (single) rawTarget = value.slice(0, colon)
-    const portText = single ? value.slice(colon + 1) : /\]:([^\]]*)$/.exec(value)?.[1]
     const badPort: Command = {
       kind: 'usage',
       message: 'SSH port must be a number from 1 to 65535',
     }
-    if (sshTargetProblem(rawTarget) === 'port') return badPort
-    if (portText !== undefined && parseSshTarget(rawTarget)) {
-      const port = /^\d+$/.test(portText) ? parseSshPort(Number(portText)) : null
-      if (port === null) return badPort
-      if (single) sshPort = port
+    if (single) {
+      const portText = value.slice(colon + 1)
+      if (parseSshTarget(rawTarget)) {
+        const port = /^\d+$/.test(portText) ? parseSshPort(Number(portText)) : null
+        if (port === null) return badPort
+        sshPort = port
+      }
     }
-    const target = parseSshTarget(rawTarget)
-    if (!target) {
+    if (sshTargetProblem(rawTarget) === 'port') return badPort
+    const normalized = normalizeSshAddressTarget(rawTarget)
+    if (!normalized) {
       return { kind: 'usage', message: 'That is not a valid SSH target' }
     }
-    return { kind: 'hosts-ssh', address: { target, ...(sshPort !== undefined ? { sshPort } : {}) } }
+    const resolvedPort = sshPort ?? normalized.sshPort
+    return {
+      kind: 'hosts-ssh',
+      address: {
+        target: normalized.target,
+        ...(resolvedPort !== undefined ? { sshPort: resolvedPort } : {}),
+      },
+    }
   }
   if (action === 'remove') {
     if (value === undefined) return { kind: 'usage', message: "Name the host's id to remove" }

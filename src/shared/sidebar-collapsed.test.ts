@@ -374,6 +374,38 @@ describe('collectCollapsedFolderStatus', () => {
       },
     })
   })
+
+  it('classifies scheduled-only sessions without marking the collapsed folder as running', () => {
+    const nextAt = 1_760_000_000_000
+    const scheduledNode = makeNode({
+      id: 'scheduled-only',
+      status: 'ready',
+      stillRunning: {
+        commands: 0,
+        subagents: 0,
+        scheduled: 1,
+        nextScheduledAt: nextAt,
+        reportsBack: true,
+      },
+    })
+    const status = collectCollapsedFolderStatus([scheduledNode])
+    expect(status).toMatchObject({
+      kind: 'scheduled',
+      hasWaiting: false,
+      hasRunning: false,
+      counts: {
+        running: 0,
+        background: 0,
+        scheduled: 1,
+      },
+      background: {
+        commands: 0,
+        subagents: 0,
+        scheduled: 1,
+        nextScheduledAt: nextAt,
+      },
+    })
+  })
 })
 
 describe('collectVisibleSidebarOrder (visibleOrder)', () => {

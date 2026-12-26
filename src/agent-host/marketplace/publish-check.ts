@@ -16,6 +16,7 @@ import {
   missingAvatarStates,
   validateAvatarPackFiles,
 } from '@shared/avatar-packs'
+import { CARD_LIMITS, CARD_MANIFEST, validateCardFiles } from '@shared/market-cards'
 import {
   HANDLE,
   LISTING_ABOUT_CHARS,
@@ -64,6 +65,7 @@ import { HARNESS_MANIFESTS } from '../plugins/convert'
 import { checkIcon, ICON_FILES } from '../plugins/icon'
 import { MANIFEST_FILE, readPackage, type PackageFile } from '../plugins/package'
 import { parseWorkflow, problemText } from '../workflow/format'
+import { workflowParallelMinKettuVersion } from '@shared/workflow'
 import { frontmatter } from './frontmatter'
 import { discoverLocalPublishCandidates, inflateZipEntry } from './inspect'
 import { problem, problemOf, problemWith } from './localized-error'
@@ -93,6 +95,8 @@ export interface FolderCheck {
   about: string | null
   /** The version its manifest names; a skill and a workflow name none. */
   version: string | null
+  /** Minimum Kettu version required to read/run this version (e.g. `0.1.109`), or null. */
+  minKettuVersion: string | null
   /** An MCP server's `server.json`. */
   server: Record<string, unknown> | null
   adds: PublishAdds[]
@@ -280,6 +284,7 @@ export function publishLimitsFor(kind: PublishableKind | null): PublishLimits {
   if (kind === 'avatar-pack') {
     return { files: AVATAR_PACK_MAX_FILES, bytes: AVATAR_PACK_MAX_BYTES }
   }
+  if (kind === 'card') return { files: CARD_LIMITS.files, bytes: CARD_LIMITS.bytes }
   return PUBLISH_LIMITS
 }
 
@@ -457,6 +462,7 @@ function readWorkflow(check: FolderCheck, file: CheckedFile): void {
   check.locales = Object.keys(locales).length > 0 ? locales : null
   check.category = workflow.category ?? null
   check.tags = workflow.tags ?? []
+  check.minKettuVersion = workflowParallelMinKettuVersion(workflow)
   const readme = check.files.find((item) => item.path === README)
   const about = readme?.text ? readme.data.toString('utf8').trim() : ''
   if (about.length > LISTING_ABOUT_CHARS) {
@@ -836,6 +842,7 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     description: null,
     about: null,
     version: null,
+    minKettuVersion: null,
     server: null,
     adds: [],
     runs: [],
@@ -904,10 +911,16 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     return check
   }
   const at = (file: string) => path.join(target, ...file.split('/'))
-  const [kettuPlugin, skill, server, workflow, theme, avatarPack] = await Promise.all(
-    [MANIFEST_FILE, SKILL_FILE, SERVER_FILE, WORKFLOW_FILE, THEME_FILE, AVATAR_PACK_MANIFEST].map(
-      (file) => exists(at(file)),
-    ),
+  const [kettuPlugin, skill, server, workflow, theme, avatarPack, card] = await Promise.all(
+    [
+      MANIFEST_FILE,
+      SKILL_FILE,
+      SERVER_FILE,
+      WORKFLOW_FILE,
+      THEME_FILE,
+      AVATAR_PACK_MANIFEST,
+      CARD_MANIFEST,
+    ].map((file) => exists(at(file))),
   )
   if (kettuPlugin) {
     check.files = await walk(target, check.problems)
@@ -1028,6 +1041,15 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     }
     return finish(check)
   }
+  if (card) {
+    check.files = await walk(target, check.problems, publishLimitsFor('card'))
+    check.bytes = check.files.reduce((sum, file) => sum + file.size, 0)
+    check.kind = 'card'
+    check.manifest = CARD_MANIFEST
+    // Past the limits the walk stopped before reaching it; that problem is said already.
+    if (check.files.some((item) => item.path === CARD_MANIFEST)) readCard(check)
+    return finish(check)
+  }
   const candidates = await discoverLocalPublishCandidates(target, appVersion)
   if (candidates.length > 0) {
     check.candidates = candidates
@@ -1035,6 +1057,24 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
   }
   check.problems.push(problem(undefined, 'marketPublish.check.unknownFolder'))
   return check
+}
+
+/** What a card says of itself, its columns with when an agent uses it. */
+function readCard(check: FolderCheck): void {
+  const read = validateCardFiles(
+    check.files.map((item) => ({ path: item.path, bytes: new Uint8Array(item.data) })),
+  )
+  if (!read.ok) {
+    check.problems.push(...read.problems)
+    return
+  }
+  const { manifest } = read
+  check.name = manifest.name
+  check.slug = manifest.id
+  Object.assign(check, describe(manifest.description))
+  if (manifest.locales) check.locales = manifest.locales
+  check.version = manifest.version
+  check.adds = [{ label: 'columns', items: manifest.columns }]
 }
 
 async function readSmall(
@@ -1153,4 +1193,14 @@ function finish(
     check.problems.push(problem('manifest', 'marketPublish.check.manifestName'))
   }
   return check
+}
+
+/** The most of a `SKILL.md` the publish page is given to show. */
+const SKILL_FILE_CHARS = 60_000
+
+/** A skill's own file as it reads, which the publish page shows as others will see it. */
+export function skillFileOf({ kind, files }: FolderCheck): { skillFile?: string } {
+  const file = kind === 'skill' ? files.find((each) => each.path === SKILL_FILE) : undefined
+  const text = file?.text ? file.data.toString('utf8').trim() : ''
+  return text && text.length <= SKILL_FILE_CHARS ? { skillFile: text } : {}
 }

@@ -9,6 +9,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { calendarDate } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { ConfirmDialog } from './dialogs'
+import { ItemAlert } from './item-frame'
 import './plugin-recall.css'
 
 /** The notice of a recall on a plugin's page: why, what it could reach and what to do now. */
@@ -67,16 +68,17 @@ export function RecallNotice({
 export function RecallWarning({ recall }: { recall: PluginRecallNotice }) {
   const { t } = useTranslation('marketplace')
   return (
-    <div className="mx-errbox" role="alert">
-      <span className="mx-errbox__ic" aria-hidden="true">
-        <Icon icon={Alert02Icon} size={16} />
-      </span>
-      <div className="mx-errbox__body">
-        <b>{t('recall.title')}</b>
-        <p data-selectable="">{recallText(recall.reason, currentLocale())}</p>
-        <p>{t('recall.installNote')}</p>
-      </div>
-    </div>
+    <ItemAlert
+      tone="red"
+      title={t('recall.title')}
+      line={
+        <>
+          {recallText(recall.reason, currentLocale())}
+          <br />
+          {t('recall.installNote')}
+        </>
+      }
+    />
   )
 }
 

@@ -111,6 +111,11 @@
   :root::highlight(reply-comment-hover) {
     background-color: var(--comment-mark-hover);
   }
+  /* The passages of the main conversation that side chats were asked about. */
+  :root::highlight(side-passage) {
+    text-decoration: underline 1.5px color-mix(in srgb, var(--control-on) 50%, transparent);
+    text-underline-offset: 5px;
+  }
   :root::highlight(file-note) {
     background-color: var(--comment-mark);
   }
@@ -1369,9 +1374,13 @@ span[data-slot='spinner'] {
   }
 
   /* A file reference is drawn like a link: its icon and name over the link's line, the path in
-     its tooltip. It opens the file in the Files pane. */
+     its tooltip. It opens the file in the Files pane. Short names stay on one line as an inline
+     button; names wider than the container wrap inside it instead of overflowing. */
   & [data-file-ref] {
-    white-space: nowrap;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
     cursor: pointer;
     outline: none;
     &:focus-visible {
@@ -1586,6 +1595,12 @@ span[data-slot='spinner'] {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* A picture as wide as its column leaves no room for the gap to the next one. */
+  &
+    :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])
+    > [data-local-image]:last-child {
+    margin-right: 0;
   }
   /* A session's live title is cut to its column, which was measured from the id it stands for. */
   & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']) [data-live-title] {

@@ -2,20 +2,24 @@
 // empty isolated workspace); its chats, requests and webhook calls live in the Bots' database.
 
 import { createHash } from 'node:crypto'
-import type { Stats } from 'node:fs'
+import { constants as fsConstants, type Stats } from 'node:fs'
 import {
+  type FileHandle,
   lstat,
   mkdir,
   open,
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
 import { isValidBaseRef, normalizeWorktreeBaseBranch } from '@shared/branch-name'
+import { sniffBotAvatarMime } from '@shared/bot-avatar-image'
 import {
   AVATAR_PACK_MAX_IMAGE_BYTES,
   AVATAR_PACK_STATES,
@@ -29,7 +33,6 @@ import {
   BOT_DESCRIPTION_CHARS,
   BOT_HANDOFF_TITLE_CHARS,
   BOT_MAX_AUTHORIZED_ROOTS,
-  BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_SPACE_ADD_MAX_BYTES,
@@ -87,7 +90,6 @@ import {
   type BotWebhook,
   type BotHandoffView,
   type BotMemoryProposal,
-  type BotMoveFile,
   type BotRequest,
   type BotSpaceList,
   type BotTemporaryGrant,
@@ -658,6 +660,8 @@ export interface BotStorageOptions {
   now?: () => number
   /** The Bots' database; one in this process when absent. */
   records?: BotRecordStore
+  /** Overrides directory reads in tests to reproduce concurrent cleanup races. */
+  readDir?: typeof readdir
 }
 /** Leading bytes checked for a NUL to tell a binary file, as git does. */
 const WORKSPACE_BINARY_PROBE_BYTES = 8_000
@@ -748,8 +752,9 @@ async function listWorkspaceDir(
   relPosix: string,
   rootReal: string,
   platform: Platform,
+  readDir: typeof readdir = readdir,
 ): Promise<BotWorkspaceEntry[]> {
-  const dirents = await readdir(targetReal, { withFileTypes: true })
+  const dirents = await readDir(targetReal, { withFileTypes: true })
   const entries: BotWorkspaceEntry[] = []
   for (const dirent of dirents) {
     const fullPath = path.join(targetReal, dirent.name)
@@ -1006,6 +1011,37 @@ function spaceEntry(name: string, size: number, mtimeMs: number): BotWorkspaceEn
     kind: 'file',
     size,
     updatedAt: Math.round(mtimeMs),
+  }
+}
+
+const SPACE_COMPARE_CHUNK_BYTES = 64 * 1024
+
+/** Streams `filePath` in fixed chunks to compare exact bytes against `bytes` without copying it whole. */
+async function fileEqualsBytes(filePath: string, bytes: Uint8Array): Promise<boolean> {
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)
+  let handle: FileHandle | undefined
+  try {
+    handle = await open(filePath, flags)
+    const info = await handle.stat()
+    if (!info.isFile() || info.size !== bytes.byteLength) return false
+    const chunk = Buffer.allocUnsafe(
+      Math.min(SPACE_COMPARE_CHUNK_BYTES, Math.max(1, bytes.byteLength)),
+    )
+    let offset = 0
+    while (offset < bytes.byteLength) {
+      const toRead = Math.min(chunk.byteLength, bytes.byteLength - offset)
+      const { bytesRead } = await handle.read(chunk, 0, toRead, offset)
+      if (bytesRead === 0) return false
+      const expected = Buffer.from(bytes.buffer, bytes.byteOffset + offset, bytesRead)
+      if (!chunk.subarray(0, bytesRead).equals(expected)) return false
+      offset += bytesRead
+    }
+    const { bytesRead: trailing } = await handle.read(chunk, 0, 1, offset)
+    return trailing === 0
+  } catch {
+    return false
+  } finally {
+    await handle?.close().catch(() => {})
   }
 }
 
@@ -1539,6 +1575,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(isTime(o.askedAt) ? { askedAt: o.askedAt } : {}),
     ...(isTime(o.releasedAt) ? { releasedAt: o.releasedAt } : {}),
     ...(isTime(o.cutAt) ? { cutAt: o.cutAt } : {}),
+    ...(isTime(o.continuesAt) ? { continuesAt: o.continuesAt } : {}),
     ...(isTime(o.reconnectedAt) ? { reconnectedAt: o.reconnectedAt } : {}),
     ...(typeof o.interruptions === 'number' &&
     Number.isInteger(o.interruptions) &&
@@ -1582,63 +1619,19 @@ export function parseMovedRequest(raw: unknown): BotRequest | null {
   return parseRequest(raw)
 }
 
-/** Whether a path from another computer stays inside the folder it is written to. */
-export function isSafeMovePath(relPath: string): boolean {
-  if (relPath.length === 0 || relPath.length > 1024) return false
-  if (relPath.startsWith('/') || relPath.includes('\\') || relPath.includes('\0')) return false
-  return relPath
-    .split('/')
-    .every((part) => part.length > 0 && part !== '.' && part !== '..' && !/^[a-z]:$/i.test(part))
-}
-
-/**
- * Reads every regular file under `root` for a move or an export, skipping links; refuses once the
- * files pass `budget.left` bytes, which it lowers, naming `limit` as the most they may take.
- */
-export async function collectMoveFiles(
-  root: string,
-  budget: { left: number },
-  limit = BOT_MOVE_MAX_BYTES,
-): Promise<BotMoveFile[]> {
-  const files: BotMoveFile[] = []
-  const walk = async (dir: string, prefix: string): Promise<void> => {
-    let entries
-    try {
-      entries = await readdir(dir, { withFileTypes: true })
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
-      throw error
-    }
-    for (const entry of entries) {
-      const rel = prefix ? `${prefix}/${entry.name}` : entry.name
-      const full = path.join(dir, entry.name)
-      if (entry.isDirectory()) await walk(full, rel)
-      else if (entry.isFile()) {
-        const bytes = await readFile(full)
-        budget.left -= bytes.byteLength
-        if (budget.left < 0) {
-          throw new Error(`The Bot's files are larger than ${Math.round(limit / 1024 / 1024)} MB.`)
-        }
-        files.push({ path: rel, data: bytes.toString('base64') })
-      }
-    }
-  }
-  await walk(root, '')
-  return files
-}
-
-/** Writes files another computer sent under `root`, refusing any path that leaves it. */
-export async function writeMoveFiles(root: string, files: readonly BotMoveFile[]): Promise<void> {
-  for (const file of files) {
-    if (!isSafeMovePath(file.path)) throw invalidParams(`Unsafe path in moved files: ${file.path}`)
-  }
-  await mkdir(root, { recursive: true })
-  for (const file of files) {
-    const target = path.join(root, ...file.path.split('/'))
-    await mkdir(path.dirname(target), { recursive: true })
-    await writeFile(target, Buffer.from(file.data, 'base64'))
-  }
-}
+export {
+  UnsupportedMoveEntryError,
+  canonicalMovePath,
+  collectMoveFiles,
+  expectedMoveChecks,
+  extractMoveVerification,
+  inspectMoveFiles,
+  isSafeMovePath,
+  validateMoveFiles,
+  verifyMoveAvatars,
+  verifyMoveEntries,
+  writeMoveFiles,
+} from './move-files'
 
 function isTime(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
@@ -1827,6 +1820,7 @@ export class BotStorage {
   private readonly workspaceBytesCacheTtlMs: number
   private readonly workspaceScanOptions?: WorkspaceBytesScanOptions
   private readonly now: () => number
+  private readonly readDir: typeof readdir
   private readonly workspaceBytesCache = new Map<string, WorkspaceBytesCacheEntry>()
   private readonly workspaceBytesInFlight = new Map<string, WorkspaceBytesInFlightEntry>()
   private readonly workspaceBytesGeneration = new Map<string, number>()
@@ -1851,6 +1845,7 @@ export class BotStorage {
     )
     this.workspaceScanOptions = options?.workspaceScanOptions
     this.now = options?.now ?? (() => Date.now())
+    this.readDir = options?.readDir ?? readdir
     this.records = new BotRecords(
       options?.records ?? localBotRecords(userDataPath, log),
       log,
@@ -2041,21 +2036,30 @@ export class BotStorage {
   /** The three parts of a Bot's space, each with its top-level entries. */
   async listSpace(botId: string, platform: Platform): Promise<BotSpaceList> {
     const rootReal = await realpath(await this.ensureWorkspace(botId))
+    const listIfPresent = async (dir: string, rel: string): Promise<BotWorkspaceEntry[]> => {
+      try {
+        return await listWorkspaceDir(dir, rel, rootReal, platform, this.readDir)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+        throw error
+      }
+    }
     const part = async (folder: string): Promise<BotWorkspaceEntry[]> => {
       const target = path.join(rootReal, folder)
       let real: string
       try {
         real = await realpath(target)
-      } catch {
-        return []
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+        throw error
       }
       // A part replaced by a link out of the space lists nothing.
       if (!withinWorkspaceRoot(real, rootReal, platform)) return []
-      return listWorkspaceDir(real, folder, rootReal, platform)
+      return listIfPresent(real, folder)
     }
     const folders = new Set(Object.values(BOT_SPACE_FOLDERS))
     const [root, notes, inbox, temp, totalBytes] = await Promise.all([
-      listWorkspaceDir(rootReal, '', rootReal, platform),
+      listIfPresent(rootReal, ''),
       part(BOT_SPACE_FOLDERS.notes),
       part(BOT_SPACE_FOLDERS.inbox),
       part(BOT_SPACE_FOLDERS.temp),
@@ -2074,7 +2078,7 @@ export class BotStorage {
 
   /**
    * Saves a file the user handed the Bot into its inbox, under a name of its own when one is
-   * taken; the same name with the same size is the same file and is not saved twice.
+   * taken; the same name with the same content is the same file and is not saved twice.
    */
   async addToSpace(
     botId: string,
@@ -2099,7 +2103,11 @@ export class BotStorage {
       const target = path.join(inboxReal, candidate)
       const existing = await lstat(target).catch(() => null)
       if (existing) {
-        if (existing.isFile() && existing.size === bytes.byteLength) {
+        if (
+          existing.isFile() &&
+          existing.size === bytes.byteLength &&
+          (await fileEqualsBytes(target, bytes))
+        ) {
           return spaceEntry(candidate, existing.size, existing.mtimeMs)
         }
         continue
@@ -2190,7 +2198,7 @@ export class BotStorage {
       throw invalidParams('Workspace path is not a directory')
     }
     const [entries, totalBytes] = await Promise.all([
-      listWorkspaceDir(targetReal, relPosix, rootReal, platform),
+      listWorkspaceDir(targetReal, relPosix, rootReal, platform, this.readDir),
       this.readWorkspaceBytes(botId, rootReal),
     ])
     return {
@@ -2480,7 +2488,30 @@ export class BotStorage {
     await this.records.removeBot(botId)
   }
 
-  /** Saves an uploaded custom avatar after validating MIME type and <= 64 KB limit. */
+  /**
+   * Retires a Bot record so it does not reload on restart while keeping its folder, workspace,
+   * ROLE.md and avatar files intact on disk.
+   */
+  async retireBotKeepFiles(botId: string): Promise<void> {
+    this.invalidateWorkspaceBytesCache(botId)
+    const dir = this.botDir(botId)
+    await rename(path.join(dir, 'bot.json'), path.join(dir, 'bot.moved.json')).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    })
+    await this.records.removeBot(botId)
+  }
+
+  /** Creates a symbolic link on disk (method on storage so tests can simulate permission errors). */
+  createSymlink(target: string, linkPath: string): Promise<void> {
+    return symlink(target, linkPath)
+  }
+
+  /** Renames a file or folder on disk (method on storage so tests can simulate busy/permission errors). */
+  renamePath(from: string, to: string): Promise<void> {
+    return rename(from, to)
+  }
+
+  /** Saves an uploaded custom avatar after validating format header and <= 64 KB limit. */
   async saveAvatar(
     botId: string,
     mimeType: BotAvatarMimeType,
@@ -2494,9 +2525,13 @@ export class BotStorage {
     if (bytes.byteLength === 0 || bytes.byteLength > BOT_AVATAR_MAX_BYTES) {
       throw new Error(`Avatar image must be between 1 byte and ${BOT_AVATAR_MAX_BYTES} bytes`)
     }
+    const actualMime = sniffBotAvatarMime(bytes)
+    if (!actualMime) {
+      throw new Error('Unsupported avatar image format')
+    }
     const dir = this.botDir(botId)
     await mkdir(dir, { recursive: true })
-    const fileName = avatarFileName('avatar', AVATAR_EXT[mimeType], bytes)
+    const fileName = avatarFileName('avatar', AVATAR_EXT[actualMime], bytes)
     await writeFile(path.join(dir, fileName), bytes)
     return fileName
   }

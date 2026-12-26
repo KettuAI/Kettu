@@ -1,14 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import {
-  ArrowRight01Icon,
+  ArrowDown01Icon,
   File01Icon,
-  InformationCircleIcon,
   Key01Icon,
-  LockIcon,
   MoreHorizontalIcon,
   Alert02Icon,
   Clock01Icon,
-  Shield01Icon,
   ComputerIcon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
@@ -30,30 +27,23 @@ import {
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { Checkbox } from '@renderer/components/ui/checkbox'
-import { RadioGroup } from '@renderer/components/ui/radio-group'
 import { SiteIconImage } from '@renderer/components/site-icon-image'
-import { TurnDots } from '@renderer/features/session/turn-dots'
 import { toast } from '@renderer/components/ui/toast'
 import { Diff } from '@renderer/features/session/markdown'
-import { SetButton, SettingSwitch } from '@renderer/features/settings/controls'
-import {
-  Choice,
-  SettingsDialogBody,
-  SettingsDialogFooter,
-} from '@renderer/features/settings/settings-dialog'
-import { RowFrame, RowText } from '@renderer/features/settings/rows'
+import { SettingSwitch } from '@renderer/features/settings/controls'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorCode, errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadSiteIcons, requestSiteIcon, useSiteIcon } from '@renderer/stores/site-icons'
 import { useAgentName } from './hooks'
+import { DialogPart, MarketDialogBody, MarketDialogError, MarketDialogFoot } from './market-dialog'
+import { MarketButton, MarketRing, Tray, TrayChoice, TrayLine } from './market-ui'
 import { McpConfirmation } from './mcp-confirmation'
 import { homeShort } from './model'
-import { ItemRow, QuietNote, SkeletonRows } from './rows'
+
 // The agent page in Settings shows the same row and dialogs without the Marketplace page.
-import './marketplace.css'
+import './market-styles'
 
 type Dialog = 'on' | 'off' | 'drift' | 'backups' | null
 
@@ -131,11 +121,11 @@ function TargetIcon({ target }: { target: McpTerminalTarget }) {
     requestSiteIcon(site)
   }, [site, icon])
   return (
-    <span className="k-mcp-found-icon">
+    <span className="mkt-app">
       {mark ? (
         <AgentMark agent={mark} size={20} hostId={hostId} dot={null} />
       ) : icon ? (
-        <SiteIconImage className="k-mcp-terminal-app-icon" src={icon} />
+        <SiteIconImage src={icon} />
       ) : (
         <Icon icon={ComputerIcon} size={19} />
       )}
@@ -179,29 +169,29 @@ function useTerminalRows(): {
 /** What a row says under its name: what it uses, its file and its last backup. */
 function RowFacts({ row }: { row: McpTerminalRow }) {
   const { t } = useTranslation('marketplace')
-  const file = <code className="k-mkt-mono">{homeShort(row.file)}</code>
+  const file = <code>{homeShort(row.file)}</code>
   if (row.error) {
     return (
-      <>
-        <span className="k-mcp-warning">{fileReason(t, row.error)}</span>
+      <span className="mkt-dotted">
+        <span data-tone="bad">{fileReason(t, row.error)}</span>
         {file}
-      </>
+      </span>
     )
   }
   if (row.unsupported) {
     return (
-      <>
+      <span className="mkt-dotted">
         <span>{t(`mcpTerminal.unsupported.${row.unsupported}`)}</span>
         {file}
-      </>
+      </span>
     )
   }
   return (
-    <>
+    <span className="mkt-dotted">
       {row.changed > 0 ? (
-        <span className="k-mcp-warning">{t('mcpTerminal.changed', { count: row.changed })}</span>
+        <span data-tone="bad">{t('mcpTerminal.changed', { count: row.changed })}</span>
       ) : row.on ? (
-        <span className="k-mcp-terminal-on">{t('mcpTerminal.uses')}</span>
+        <span data-tone="good">{t('mcpTerminal.uses')}</span>
       ) : (
         <span>
           {row.own === 0 ? t('mcpTerminal.noOwn') : t('mcpTerminal.own', { count: row.own })}
@@ -218,7 +208,7 @@ function RowFacts({ row }: { row: McpTerminalRow }) {
       {row.on && row.backedUpAt !== null && (
         <span>{t('mcpTerminal.backedUp', { when: mediumAgo(row.backedUpAt) })}</span>
       )}
-    </>
+    </span>
   )
 }
 
@@ -297,109 +287,66 @@ function TerminalDialogs({
   )
 }
 
-/** Marketplace › MCP › Terminal and apps: one row per agent on this computer. */
-export function TerminalGroup() {
+/** Every agent and app on this computer that can use Kettu's servers, a line each. */
+function TerminalRows() {
   const { t } = useTranslation('marketplace')
   const { nameOf } = useWording()
   const { rows, error, reload } = useTerminalRows()
   const login = useLoginState()
   const { useSettingsStore } = useHostScope()
-  const shown = rows ?? []
-  const using = shown.filter((row) => row.on).length
+  const using = (rows ?? []).filter((row) => row.on).length
   return (
-    <section className="ui-as-int-section k-mcp-section" aria-labelledby="k-mcp-terminal">
-      <div className="k-mcp-section-head">
-        <h2 id="k-mcp-terminal" className="ui-as-int-section__title">
-          {t('mcpTerminal.title')}{' '}
-          {rows && (
-            <span className="text-muted-foreground">
-              {t('mcpTerminal.count', { using, count: shown.length })}
-            </span>
-          )}
-        </h2>
-      </div>
-      <p className="k-mkt-section-note">{t('mcpTerminal.lede')}</p>
+    <>
+      <p>{t('mcpTerminal.lede')}</p>
       {error && (
-        <QuietNote
-          action={
-            <Button size="sm" variant="ghost" onClick={reload}>
-              {t('mcp.retry')}
-            </Button>
-          }
-        >
-          {t('mcpTerminal.failed')}
-        </QuietNote>
+        <Tray>
+          <TrayLine icon={Alert02Icon} title={t('mcpTerminal.failed')}>
+            <MarketButton onClick={reload}>{t('mcp.retry')}</MarketButton>
+          </TrayLine>
+        </Tray>
       )}
-      {!rows && !error && <SkeletonRows rows={3} />}
-      <div className="k-mcp-rows">
-        {shown.map((row) => (
-          <ItemRow
-            key={row.target}
-            title={nameOf(row.target)}
-            icon={<TargetIcon target={row.target} />}
-            meta={<RowFacts row={row} />}
-            line={null}
-            end={<TerminalControls row={row} />}
-          />
-        ))}
-      </div>
+      {!rows && !error && <MarketRing />}
+      {rows && rows.length > 0 && (
+        <Tray className="mkt-lines--tall">
+          {rows.map((row) => (
+            <TrayLine
+              key={row.target}
+              icon={<TargetIcon target={row.target} />}
+              title={nameOf(row.target)}
+              line={<RowFacts row={row} />}
+            >
+              <TerminalControls row={row} />
+            </TrayLine>
+          ))}
+        </Tray>
+      )}
       {login.local && !login.on && using > 0 && (
-        <div className="k-mcp-terminal-login" role="status">
-          <Icon icon={Alert02Icon} size={15} />
-          <span>{t('mcpTerminal.loginNote')}</span>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => {
-              void useSettingsStore
-                .getState()
-                .update({ general: { openAtLogin: true } })
-                .catch((reason: unknown) =>
-                  toast(errorMessage(reason), undefined, { tone: 'warning' }),
-                )
-            }}
-          >
-            {t('mcpTerminal.openAtLogin')}
-          </Button>
-        </div>
+        <Tray>
+          <TrayLine icon={Alert02Icon} role="status" title={t('mcpTerminal.loginNote')}>
+            <MarketButton
+              onClick={() => {
+                void useSettingsStore
+                  .getState()
+                  .update({ general: { openAtLogin: true } })
+                  .catch((reason: unknown) =>
+                    toast(errorMessage(reason), undefined, { tone: 'warning' }),
+                  )
+              }}
+            >
+              {t('mcpTerminal.openAtLogin')}
+            </MarketButton>
+          </TrayLine>
+        </Tray>
       )}
-    </section>
-  )
-}
-
-/** The row on an agent's page in Settings, the same switch as in the Marketplace. */
-export function AgentTerminalRow({ agentId }: { agentId: AgentId }) {
-  const { t } = useTranslation('marketplace')
-  const { rows } = useTerminalRows()
-  const row = rows?.find((item) => item.target === agentId)
-  if (!row) return null
-  return (
-    <RowFrame
-      id="mcp-terminal"
-      text={
-        <RowText
-          name={t('mcpTerminal.alsoInTerminal')}
-          description={
-            <span className="k-mcp-terminal-meta">
-              <RowFacts row={row} />
-            </span>
-          }
-        />
-      }
-    >
-      <TerminalControls row={row} />
-    </RowFrame>
+    </>
   )
 }
 
 function Group({ title, count, children }: { title: string; count: number; children: ReactNode }) {
   return (
-    <section className="k-mcp-terminal-group">
-      <h3>
-        {title} <span className="text-muted-foreground">{count}</span>
-      </h3>
-      <div className="k-mcp-terminal-box">{children}</div>
-    </section>
+    <DialogPart label={`${title} ${count}`}>
+      {count > 0 ? <Tray className="mkt-lines--scroll">{children}</Tray> : children}
+    </DialogPart>
   )
 }
 
@@ -417,31 +364,11 @@ function Entry({
   tone?: 'added' | 'removed'
 }) {
   return (
-    <div className="k-mcp-terminal-entry">
-      <Icon icon={icon} size={14} />
-      <code className="k-mkt-mono">{name}</code>
-      <span className="k-mcp-terminal-detail">{detail}</span>
-      <span className="k-mcp-terminal-tag" data-tone={tone}>
+    <TrayLine icon={icon} title={<code>{name}</code>} line={detail}>
+      <span className="mkt-said" data-tone={tone}>
         {tag}
       </span>
-    </div>
-  )
-}
-
-function Note({
-  icon,
-  children,
-  warn,
-}: {
-  icon: typeof File01Icon
-  children: ReactNode
-  warn?: boolean
-}) {
-  return (
-    <p className="k-mcp-terminal-note" data-warn={warn || undefined}>
-      <Icon icon={icon} size={14} />
-      <span>{children}</span>
-    </p>
+    </TrayLine>
   )
 }
 
@@ -495,40 +422,34 @@ function TurnOnDialog({ target, close }: { target: McpTerminalTarget; close(): v
       onOpenChange={(open) => !open && close()}
       title={say('onTitle', target, { agent: name })}
     >
-      <SettingsDialogBody className="k-mcp-terminal-dialog">
-        {!plan && !error && <TurnDots phase="working" />}
-        {error && <p className="k-mcp-terminal-error">{error}</p>}
+      <MarketDialogBody>
+        {!plan && !error && <MarketRing />}
+        <MarketDialogError>{error}</MarketDialogError>
         {plan && (
           <>
-            <p className="k-mcp-terminal-sub">
-              {t('mcpTerminal.onSub', { count: plan.files.length })}
-            </p>
-            {plan.files.map((file) => (
-              <div className="k-mcp-terminal-file" key={file.path}>
-                <Icon icon={File01Icon} size={15} />
-                <div>
-                  <code className="k-mkt-mono">{homeShort(file.path)}</code>
-                  <span>
-                    {file.kind === 'servers'
+            <p>{t('mcpTerminal.onSub', { count: plan.files.length })}</p>
+            <Tray>
+              {plan.files.map((file) => (
+                <TrayLine
+                  key={file.path + file.kind}
+                  icon={File01Icon}
+                  title={<code>{homeShort(file.path)}</code>}
+                  line={
+                    file.kind === 'servers'
                       ? t('mcpTerminal.onlyKey', { key: file.keys.join(', ') })
                       : t('mcpTerminal.toolsKey', {
                           count: file.tools ?? 0,
                           key: file.keys.join(', '),
-                        })}
-                  </span>
-                </div>
-                <SetButton
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => void scope.api.showItem(file.path)}
+                        })
+                  }
                 >
-                  {t('mcpTerminal.show')}
-                </SetButton>
-              </div>
-            ))}
-            {app && (
-              <Note icon={InformationCircleIcon}>{t('mcpTerminal.app.rule', { agent: name })}</Note>
-            )}
+                  <MarketButton look="quiet" onClick={() => void scope.api.showItem(file.path)}>
+                    {t('mcpTerminal.show')}
+                  </MarketButton>
+                </TrayLine>
+              ))}
+            </Tray>
+            {app && <p>{t('mcpTerminal.app.rule', { agent: name })}</p>}
             {plan.imports.length > 0 && (
               <Group
                 title={t(app ? 'mcpTerminal.app.importsFirst' : 'mcpTerminal.importsFirst', {
@@ -543,9 +464,9 @@ function TurnOnDialog({ target, close }: { target: McpTerminalTarget; close(): v
                     name={item.name}
                     detail={
                       item.keys ? (
-                        <span className="k-mcp-warning">{t('mcpTerminal.keyMoves')}</span>
+                        <span data-tone="bad">{t('mcpTerminal.keyMoves')}</span>
                       ) : (
-                        <code className="k-mkt-mono">{item.command}</code>
+                        <code>{item.command}</code>
                       )
                     }
                     tag={t('mcpTerminal.imported')}
@@ -554,9 +475,7 @@ function TurnOnDialog({ target, close }: { target: McpTerminalTarget; close(): v
               </Group>
             )}
             <Group title={t('mcpTerminal.thenGets', { agent: name })} count={plan.entries.length}>
-              {plan.entries.length === 0 && (
-                <p className="k-mkt-section-note">{say('noServers', target, {})}</p>
-              )}
+              {plan.entries.length === 0 && <p>{say('noServers', target, {})}</p>}
               {plan.entries.map((entry) => (
                 <Entry
                   key={entry.name}
@@ -567,30 +486,29 @@ function TurnOnDialog({ target, close }: { target: McpTerminalTarget; close(): v
                 />
               ))}
             </Group>
-            <Note icon={Shield01Icon}>{t('mcpTerminal.bridgeNote')}</Note>
+            <p>{t('mcpTerminal.bridgeNote')}</p>
             {login.local && !login.on && (
-              <label className="k-mcp-terminal-check">
-                <Checkbox
-                  checked={atLogin}
-                  onCheckedChange={(value) => setAtLogin(value === true)}
+              <Tray>
+                <TrayChoice
+                  many
+                  on={atLogin}
+                  title={t('mcpTerminal.openAtLogin')}
+                  line={t('mcpTerminal.loginHint')}
+                  onSelect={() => setAtLogin((value) => !value)}
                 />
-                <span>
-                  <b>{t('mcpTerminal.openAtLogin')}</b>
-                  <small>{t('mcpTerminal.loginHint')}</small>
-                </span>
-              </label>
+              </Tray>
             )}
             <button
               type="button"
-              className="k-mcp-terminal-expander"
+              className="mkt-fold"
               aria-expanded={exact}
               onClick={() => setExact((value) => !value)}
             >
-              <Icon icon={ArrowRight01Icon} size={14} />
               {t('mcpTerminal.exact')}
+              <Icon icon={ArrowDown01Icon} size={13} />
             </button>
             {exact && (
-              <div className="k-mcp-terminal-diffs">
+              <div className="mkt-diffs">
                 {[servers, tools].map(
                   (file) =>
                     file && (
@@ -606,15 +524,13 @@ function TurnOnDialog({ target, close }: { target: McpTerminalTarget; close(): v
             )}
           </>
         )}
-      </SettingsDialogBody>
-      <SettingsDialogFooter start={<span>{say('restartNote', target, { agent: name })}</span>}>
-        <SetButton size="md" variant="ghost" onClick={close}>
-          {t('mcpTerminal.cancel')}
-        </SetButton>
-        <SetButton size="md" variant="primary" disabled={!plan || working} onClick={turnOn}>
+      </MarketDialogBody>
+      <MarketDialogFoot start={<em>{say('restartNote', target, { agent: name })}</em>}>
+        <MarketButton onClick={close}>{t('mcpTerminal.cancel')}</MarketButton>
+        <MarketButton look="main" disabled={!plan} busy={working} onClick={turnOn}>
           {t('mcpTerminal.turnOn')}
-        </SetButton>
-      </SettingsDialogFooter>
+        </MarketButton>
+      </MarketDialogFoot>
     </McpConfirmation>
   )
 }
@@ -655,12 +571,10 @@ function TurnOffDialog({ row, close }: { row: McpTerminalRow; close(): void }) {
       onOpenChange={(open) => !open && close()}
       title={say('offTitle', row.target, { agent: name })}
     >
-      <SettingsDialogBody className="k-mcp-terminal-dialog">
-        <p className="k-mcp-terminal-sub">
-          {t('mcpTerminal.offSub', { agent: name, file: homeShort(row.file) })}
-        </p>
-        {!plan && !error && <TurnDots phase="working" />}
-        {error && <p className="k-mcp-terminal-error">{error}</p>}
+      <MarketDialogBody>
+        <p>{t('mcpTerminal.offSub', { agent: name, file: homeShort(row.file) })}</p>
+        {!plan && !error && <MarketRing />}
+        <MarketDialogError>{error}</MarketDialogError>
         {plan && plan.back.length > 0 && (
           <Group title={t('mcpTerminal.comeBack', { agent: name })} count={plan.back.length}>
             {plan.back.map((item) => (
@@ -668,13 +582,7 @@ function TurnOffDialog({ row, close }: { row: McpTerminalRow; close(): void }) {
                 key={item.name}
                 icon={item.keys ? Key01Icon : File01Icon}
                 name={item.name}
-                detail={
-                  item.keys ? (
-                    t('mcpTerminal.keyBack')
-                  ) : (
-                    <code className="k-mkt-mono">{item.command}</code>
-                  )
-                }
+                detail={item.keys ? t('mcpTerminal.keyBack') : <code>{item.command}</code>}
                 tag={t('mcpTerminal.back')}
               />
             ))}
@@ -694,20 +602,14 @@ function TurnOffDialog({ row, close }: { row: McpTerminalRow; close(): void }) {
             ))}
           </Group>
         )}
-        {plan && (
-          <Note icon={InformationCircleIcon}>
-            {plan.tools > 0 ? t('mcpTerminal.offToolsNote') : t('mcpTerminal.offNote')}
-          </Note>
-        )}
-      </SettingsDialogBody>
-      <SettingsDialogFooter>
-        <SetButton size="md" variant="ghost" onClick={close}>
-          {t('mcpTerminal.cancel')}
-        </SetButton>
-        <SetButton size="md" variant="primary" disabled={!plan || working} onClick={turnOff}>
+        {plan && <p>{plan.tools > 0 ? t('mcpTerminal.offToolsNote') : t('mcpTerminal.offNote')}</p>}
+      </MarketDialogBody>
+      <MarketDialogFoot>
+        <MarketButton onClick={close}>{t('mcpTerminal.cancel')}</MarketButton>
+        <MarketButton look="main" disabled={!plan} busy={working} onClick={turnOff}>
           {t('mcpTerminal.turnOff')}
-        </SetButton>
-      </SettingsDialogFooter>
+        </MarketButton>
+      </MarketDialogFoot>
     </McpConfirmation>
   )
 }
@@ -736,6 +638,8 @@ export function DriftDialog({ row, close }: { row: McpTerminalRow; close(): void
       live = false
     }
   }, [scope, row.target])
+  const choose = (server: string, choice: McpTerminalChoice) =>
+    setChoices((current) => ({ ...current, [server]: choice }))
   const applyChoices = async () => {
     setWorking(true)
     try {
@@ -754,38 +658,31 @@ export function DriftDialog({ row, close }: { row: McpTerminalRow; close(): void
       onOpenChange={(open) => !open && close()}
       title={t('mcpTerminal.driftTitle', { agent: name })}
     >
-      <SettingsDialogBody className="k-mcp-terminal-dialog">
-        <p className="k-mcp-terminal-sub">
-          {t('mcpTerminal.driftSub', { file: homeShort(row.file), count: row.changed })}
-        </p>
-        {!drifts && !error && <TurnDots phase="working" />}
-        {error && <p className="k-mcp-terminal-error">{error}</p>}
+      <MarketDialogBody>
+        <p>{t('mcpTerminal.driftSub', { file: homeShort(row.file), count: row.changed })}</p>
+        {!drifts && !error && <MarketRing />}
+        <MarketDialogError>{error}</MarketDialogError>
         {drifts?.map((item) => (
-          <section className="k-mcp-terminal-drift" key={item.name}>
-            <h3>
-              <code className="k-mkt-mono">{item.name}</code>
-              <span
-                className="k-mcp-terminal-tag"
-                data-tone={item.kind === 'removed' ? 'removed' : 'warn'}
-              >
-                {t(
-                  item.kind === 'changed' ? 'mcpTerminal.driftChanged' : 'mcpTerminal.driftRemoved',
-                )}
-              </span>
-            </h3>
-            <RadioGroup
-              aria-label={item.name}
-              value={choices[item.name]}
-              onValueChange={(value) =>
-                setChoices((current) => ({ ...current, [item.name]: value as McpTerminalChoice }))
-              }
-              className="kettu-sd__choices"
-            >
-              <Choice
-                value="file"
-                checked={choices[item.name] === 'file'}
+          <DialogPart
+            key={item.name}
+            label={
+              <>
+                <code>{item.name}</code>
+                <i>
+                  {t(
+                    item.kind === 'changed'
+                      ? 'mcpTerminal.driftChanged'
+                      : 'mcpTerminal.driftRemoved',
+                  )}
+                </i>
+              </>
+            }
+          >
+            <div className="mkt-lines" role="radiogroup" aria-label={item.name}>
+              <TrayChoice
+                on={choices[item.name] === 'file'}
                 title={t(item.kind === 'changed' ? 'mcpTerminal.keepFile' : 'mcpTerminal.leaveOut')}
-                description={
+                line={
                   item.kind === 'changed'
                     ? [
                         item.command,
@@ -796,25 +693,24 @@ export function DriftDialog({ row, close }: { row: McpTerminalRow; close(): void
                         .join(' · ')
                     : say('leaveOutHint', row.target, { agent: name })
                 }
+                onSelect={() => choose(item.name, 'file')}
               />
-              <Choice
-                value="kettu"
-                checked={choices[item.name] === 'kettu'}
+              <TrayChoice
+                on={choices[item.name] === 'kettu'}
                 title={t('mcpTerminal.putBack')}
-                description={t('mcpTerminal.putBackHint', { agent: name })}
+                line={t('mcpTerminal.putBackHint', { agent: name })}
+                onSelect={() => choose(item.name, 'kettu')}
               />
-            </RadioGroup>
-          </section>
+            </div>
+          </DialogPart>
         ))}
-      </SettingsDialogBody>
-      <SettingsDialogFooter start={<span>{t('mcpTerminal.backupAgain')}</span>}>
-        <SetButton size="md" variant="ghost" onClick={close}>
-          {t('mcpTerminal.later')}
-        </SetButton>
-        <SetButton size="md" variant="primary" disabled={!drifts || working} onClick={applyChoices}>
+      </MarketDialogBody>
+      <MarketDialogFoot start={<em>{t('mcpTerminal.backupAgain')}</em>}>
+        <MarketButton onClick={close}>{t('mcpTerminal.later')}</MarketButton>
+        <MarketButton look="main" disabled={!drifts} busy={working} onClick={applyChoices}>
           {t('mcpTerminal.apply')}
-        </SetButton>
-      </SettingsDialogFooter>
+        </MarketButton>
+      </MarketDialogFoot>
     </McpConfirmation>
   )
 }
@@ -829,14 +725,12 @@ export function TerminalManageDialog({
   const { t } = useTranslation('marketplace')
   return (
     <McpConfirmation open={open} onOpenChange={onOpenChange} title={t('mcpTerminal.title')}>
-      <SettingsDialogBody className="mx-terminal-manage-body">
-        {open && <TerminalGroup />}
-      </SettingsDialogBody>
-      <SettingsDialogFooter>
-        <SetButton size="md" variant="primary" onClick={() => onOpenChange(false)}>
-          {t('redesign.common.done')}
-        </SetButton>
-      </SettingsDialogFooter>
+      <MarketDialogBody>{open && <TerminalRows />}</MarketDialogBody>
+      <MarketDialogFoot>
+        <MarketButton look="main" onClick={() => onOpenChange(false)}>
+          {t('market.do.done')}
+        </MarketButton>
+      </MarketDialogFoot>
     </McpConfirmation>
   )
 }
@@ -883,45 +777,40 @@ function BackupsDialog({ row, close }: { row: McpTerminalRow; close(): void }) {
       onOpenChange={(open) => !open && close()}
       title={t('mcpTerminal.restoreTitle', { file: homeShort(row.file) })}
     >
-      <SettingsDialogBody className="k-mcp-terminal-dialog">
-        <p className="k-mcp-terminal-sub">{t('mcpTerminal.restoreSub')}</p>
-        {!backups && !error && <TurnDots phase="working" />}
-        {error && <p className="k-mcp-terminal-error">{error}</p>}
+      <MarketDialogBody>
+        <p>{t('mcpTerminal.restoreSub')}</p>
+        {!backups && !error && <MarketRing />}
+        <MarketDialogError>{error}</MarketDialogError>
         {backups && (
-          <div className="k-mcp-terminal-box">
+          <Tray className="mkt-lines--scroll">
             {backups.map((item) => (
-              <div className="k-mcp-terminal-backup" key={item.id}>
-                <Icon icon={Clock01Icon} size={14} />
-                <div>
-                  <b>{backupTitle(t, item)}</b>
-                  <small>
-                    {item.first
-                      ? t('mcpTerminal.ownAsYouHad')
-                      : t('mcpTerminal.kettuServers', { count: item.servers })}
-                  </small>
-                </div>
-                <Button
-                  size="sm"
-                  variant={item.first ? 'primary' : 'secondary'}
+              <TrayLine
+                key={item.id}
+                icon={Clock01Icon}
+                title={backupTitle(t, item)}
+                line={
+                  item.first
+                    ? t('mcpTerminal.ownAsYouHad')
+                    : t('mcpTerminal.kettuServers', { count: item.servers })
+                }
+              >
+                <MarketButton
+                  busy={working === item.id}
                   disabled={working !== null}
                   onClick={() => void restore(item.id)}
                 >
                   {t('mcpTerminal.restore')}
-                </Button>
-              </div>
+                </MarketButton>
+              </TrayLine>
             ))}
-          </div>
+          </Tray>
         )}
-        <Note icon={Alert02Icon} warn>
-          {t('mcpTerminal.restoreWarn')}
-        </Note>
-        <Note icon={LockIcon}>{t('mcpTerminal.sealed')}</Note>
-      </SettingsDialogBody>
-      <SettingsDialogFooter>
-        <SetButton size="md" variant="ghost" onClick={close}>
-          {t('mcpTerminal.cancel')}
-        </SetButton>
-      </SettingsDialogFooter>
+        <p data-tone="bad">{t('mcpTerminal.restoreWarn')}</p>
+        <p>{t('mcpTerminal.sealed')}</p>
+      </MarketDialogBody>
+      <MarketDialogFoot>
+        <MarketButton onClick={close}>{t('mcpTerminal.cancel')}</MarketButton>
+      </MarketDialogFoot>
     </McpConfirmation>
   )
 }

@@ -176,7 +176,9 @@ describe('a message for work whose session cannot be looked at', () => {
     h.waiting.wakeAll()
     await vi.advanceTimersByTimeAsync(0)
     expect(h.handed).toEqual(['m1'])
-    expect(vi.getTimerCount()).toBe(0)
+    const probes = h.probe.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60 * MINUTE)
+    expect(h.probe).toHaveBeenCalledTimes(probes)
   })
 
   it('tells each sender why once, also over a restart', async () => {
@@ -201,7 +203,11 @@ describe('a message for work whose session cannot be looked at', () => {
     expect(next.late).toEqual([])
     h.waiting.stop()
     next.waiting.stop()
-    expect(vi.getTimerCount()).toBe(0)
+    const probes = h.probe.mock.calls.length
+    const nextProbes = next.probe.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60 * MINUTE)
+    expect(h.probe).toHaveBeenCalledTimes(probes)
+    expect(next.probe).toHaveBeenCalledTimes(nextProbes)
   })
 })
 

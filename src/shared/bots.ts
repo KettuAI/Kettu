@@ -25,6 +25,7 @@ import {
   type BotWebhookBurst,
   type BotWebhookCause,
 } from './bot-webhook-answers'
+import type { BotMoveAvatarFile, BotMoveVerification } from './bot-move'
 import type { BotChatPage, BotPageCursor } from './bot-paging'
 import type { BotRelocationInfo } from './bot-relocation'
 import type { BotWorker } from './bot-worker'
@@ -449,9 +450,25 @@ export type BotTargetAccessOutcome =
     }
   | { decision: 'decline' | 'expired' | 'ended' }
 
-/** How far a Bot may go in a granted project, folder or computer, lowest first. */
-export const BOT_GRANT_LEVELS = ['read', 'write', 'commands', 'full'] as const
-export type BotGrantLevel = (typeof BOT_GRANT_LEVELS)[number]
+import {
+  BOT_GRANT_LEVELS,
+  BOT_SSH_GRANT_LEVELS,
+  isBotGrant,
+  isBotGrantLevel,
+  isBotSshGrantLevel,
+  type BotGrantLevel,
+  type BotSshGrantLevel,
+} from './bot-grant-schema'
+
+export {
+  BOT_GRANT_LEVELS,
+  BOT_SSH_GRANT_LEVELS,
+  isBotGrant,
+  isBotGrantLevel,
+  isBotSshGrantLevel,
+  type BotGrantLevel,
+  type BotSshGrantLevel,
+}
 
 /**
  * The two ways a project, folder or computer is granted: Read (look, search, answer; change
@@ -473,10 +490,6 @@ export function botLevelOfAccess(access: BotAccess): BotGrantLevel {
 export function upgradeBotGrantLevel(level: BotGrantLevel): BotGrantLevel {
   return botLevelOfAccess(botAccessOfLevel(level))
 }
-
-/** How far a Bot may go on a granted Kettu-managed SSH server. */
-export const BOT_SSH_GRANT_LEVELS = ['read', 'exec'] as const
-export type BotSshGrantLevel = (typeof BOT_SSH_GRANT_LEVELS)[number]
 
 export const BOT_MAX_GRANTS = 200
 
@@ -2073,12 +2086,27 @@ export function countsTowardBotDailyLimit(
   return request.startedAt !== null || !BOT_TERMINAL_STATUSES.has(request.status)
 }
 
+/** Whether work is paused after a plan usage limit with automatic continuation scheduled. */
+export function isBotRequestWaitingLimit(
+  request: Pick<BotRequest, 'status' | 'continuesAt'>,
+): boolean {
+  return (
+    request.status === 'running' &&
+    typeof request.continuesAt === 'number' &&
+    Number.isFinite(request.continuesAt)
+  )
+}
+
 /**
  * Whether work holds one of its Bot's concurrent slots: it runs, or waits for the user's answer
  * without having given its slot up yet (work that did is `approval_timeout` or queued again).
+ * Work paused waiting for a plan usage limit to reset gives up its slot until it continues.
  */
-export function holdsBotSlot(request: Pick<BotRequest, 'status'>): boolean {
-  return request.status === 'running' || request.status === 'waiting_user'
+export function holdsBotSlot(request: Pick<BotRequest, 'status' | 'continuesAt'>): boolean {
+  return (
+    (request.status === 'running' && !isBotRequestWaitingLimit(request)) ||
+    request.status === 'waiting_user'
+  )
 }
 
 /** All possible request origins for Bot dispatches and isolated external threads. */
@@ -2278,6 +2306,8 @@ export interface BotRequest {
   releasedAt?: number
   /** When its computer went away while it worked, until that is settled on reconnect. */
   cutAt?: number
+  /** When its work session plans to continue after a plan usage limit resets; set while waiting. */
+  continuesAt?: number
   /** When its computer came back after `cutAt`; a failure soon after still counts as the cut. */
   reconnectedAt?: number
   /** How many times in a row its computer cut it off before it got any further. */
@@ -2486,6 +2516,13 @@ export function compareBotQueue(
   return botQueueKey(a) - botQueueKey(b)
 }
 
+/** Whether `request` failed, still counts as the result of its task, and was not seen yet. */
+export function isUnseenBotFailure(
+  request: Pick<BotRequest, 'status' | 'failureSeen' | 'supersededBy'>,
+): boolean {
+  return request.status === 'failed' && request.failureSeen === false && !request.supersededBy
+}
+
 /** The task a request belongs to: its first attempt's id. */
 export function botTaskIdOf(request: Pick<BotRequest, 'id' | 'taskId'>): string {
   return request.taskId ?? request.id
@@ -2526,6 +2563,8 @@ export interface BotHostTarget extends HostReach {
   hostId: string | null
   name: string
   platform: Platform
+  /** Kettu version reported by the paired host, when known. */
+  version?: string
   self: boolean
   projects: HostTargetProject[]
   /** Extra non-project folders authorized for the Bot on this computer (populated when filtered for a Bot). */
@@ -2876,6 +2915,11 @@ export type BotWorkDeliveryOp =
       /** With `discarded`: what the user was shown; without it, work that would be lost stays. */
       expected?: WorktreeInspection
     }
+  | {
+      /** Non-destructive check for a worktree already removed externally with merged/deleted branch. */
+      op: 'recheck_gone'
+      turnEndedAt?: number
+    }
 
 /** What a work session on another computer answers about its delivery. */
 export type BotWorkDeliveryAnswer =
@@ -2999,6 +3043,8 @@ export type BotRemoteEvent =
       lastTurnEndedAt?: number | null
       /** Terminal reason of the last turn, distinguishing stopped/cancelled turns from completed ones. */
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
+      /** Planned automatic continuation time (ms) when `lastTurnReason === 'limit'`. */
+      lastTurnContinuesAt?: number | null
       /** Persisted host-restart interruption marker on the session, when unresolved. */
       interrupted?: SessionInterrupted | null
       /** When the work session last reported its change ready to deliver. */
@@ -3029,6 +3075,7 @@ export interface BotWorkSessionState extends BotWorker {
   error: string | null
   lastTurnEndedAt: number | null
   lastTurnReason?: StopReason | 'failed' | 'limit' | null
+  lastTurnContinuesAt?: number | null
   workPending: boolean
   archivedAt?: number | null
   pinnedAt?: number | null
@@ -3052,12 +3099,31 @@ export interface BotRemoteRequestSessionMatch {
   deliveryAt?: number | null
 }
 
-/** A file of a Bot's folder or memory carried to its new home computer. */
+/** A file, symlink or empty folder of a Bot's workspace or memory carried to its new home. */
 export interface BotMoveFile {
   /** Relative path with `/` separators. */
   path: string
-  /** Contents in base64. */
+  /** Entry kind; omitted means a regular file for compatibility with older hosts. */
+  kind?: 'file' | 'symlink' | 'dir'
+  /** Contents in base64 (empty string for symlinks and empty directories). */
   data: string
+  /** POSIX permission bits for regular files (e.g. `0o755`); omitted on older hosts. */
+  mode?: number
+  /** Raw symlink target when `kind === 'symlink'`. */
+  linkTarget?: string
+}
+
+export {
+  BOT_MOVE_VERIFIED_SINCE,
+  hostSupportsVerifiedBotMove,
+  type BotMoveAvatarFile,
+  type BotMoveEntryCheck,
+  type BotMoveVerification,
+} from './bot-move'
+
+/** Result of `bots.moveIn`: the moved Bot's view plus disk verification of its transferred files. */
+export type BotMoveInResult = BotView & {
+  moveVerification?: BotMoveVerification
 }
 
 /** Most bytes of files a Bot takes when it moves, which fit one message to the other computer. */
@@ -3072,7 +3138,9 @@ export interface BotMoveBundle {
   toHostId: string
   bot: Bot
   roleMarkdown: string
-  avatar: { fileName: string; data: string } | null
+  avatar: BotMoveAvatarFile | null
+  /** Every file the Bot's avatar uses (state images, rig JSON and rig assets). */
+  avatarFiles?: BotMoveAvatarFile[]
   memory: BotMoveFile[]
   workspace: BotMoveFile[]
   requests: BotRequest[]
@@ -3308,86 +3376,6 @@ export function isBotTargetAccessOutcome(value: unknown): value is BotTargetAcce
     )
   }
   return false
-}
-
-export function isBotGrantLevel(value: unknown): value is BotGrantLevel {
-  return (BOT_GRANT_LEVELS as readonly unknown[]).includes(value)
-}
-
-export function isBotSshGrantLevel(value: unknown): value is BotSshGrantLevel {
-  return (BOT_SSH_GRANT_LEVELS as readonly unknown[]).includes(value)
-}
-
-const GRANT_KEYS: Record<BotGrant['kind'], ReadonlySet<string>> = {
-  project: new Set(['kind', 'hostId', 'hostName', 'path', 'name', 'level']),
-  folder: new Set(['kind', 'hostId', 'hostName', 'path', 'name', 'level']),
-  computer: new Set(['kind', 'hostId', 'hostName', 'level']),
-  ssh: new Set(['kind', 'serverId', 'name', 'level']),
-  mcp_tool: new Set(['kind', 'server', 'tool', 'grantedAt']),
-}
-
-/** Valid concrete MCP server or tool identifier: non-empty, no whitespace, wildcards, or control characters. */
-const BOT_MCP_IDENTIFIER_RE = /^[^\s*?,;]+$/
-
-function isValidBotMcpIdentifier(value: string): boolean {
-  if (!BOT_MCP_IDENTIFIER_RE.test(value)) return false
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i)
-    if (code <= 0x1f || code === 0x7f) return false
-  }
-  return true
-}
-
-/** Whether a value is a well-formed grant with no unknown keys. */
-export function isBotGrant(value: unknown): value is BotGrant {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const o = value as Record<string, unknown>
-  if (
-    o.kind !== 'project' &&
-    o.kind !== 'folder' &&
-    o.kind !== 'computer' &&
-    o.kind !== 'ssh' &&
-    o.kind !== 'mcp_tool'
-  ) {
-    return false
-  }
-  if (!Object.keys(o).every((key) => GRANT_KEYS[o.kind as BotGrant['kind']].has(key))) return false
-  const optionalText = (v: unknown) => v === undefined || (typeof v === 'string' && v.length <= 200)
-  if (o.kind === 'mcp_tool') {
-    if (typeof o.server !== 'string' || typeof o.tool !== 'string') return false
-    const server = o.server.trim()
-    const tool = o.tool.trim()
-    return (
-      server.length > 0 &&
-      server.length <= 128 &&
-      isValidBotMcpIdentifier(server) &&
-      tool.length > 0 &&
-      tool.length <= 256 &&
-      isValidBotMcpIdentifier(tool) &&
-      (o.grantedAt === undefined ||
-        (typeof o.grantedAt === 'number' && Number.isFinite(o.grantedAt) && o.grantedAt >= 0))
-    )
-  }
-  if (o.kind === 'ssh') {
-    return (
-      typeof o.serverId === 'string' &&
-      o.serverId.trim().length > 0 &&
-      o.serverId.length <= 200 &&
-      optionalText(o.name) &&
-      isBotSshGrantLevel(o.level)
-    )
-  }
-  const hostOk =
-    o.hostId === null ||
-    (typeof o.hostId === 'string' && o.hostId.trim().length > 0 && o.hostId.length <= 200)
-  if (!hostOk || !optionalText(o.hostName) || !isBotGrantLevel(o.level)) return false
-  if (o.kind === 'computer') return true
-  return (
-    typeof o.path === 'string' &&
-    o.path.trim().length > 0 &&
-    o.path.length <= 4096 &&
-    optionalText(o.name)
-  )
 }
 
 /** Default authorized host list for a brand new Bot: local Home Host only (all registered projects). */

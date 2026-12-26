@@ -370,6 +370,8 @@ export function predictNextNewSessionTarget(
     ...pane.view,
     ...change,
   }
+  // Which project a folder was chosen in does not change the draft it has.
+  delete nextView.projectOwner
   if (!change.botId) {
     delete nextView.botId
     delete nextView.scratchFolder

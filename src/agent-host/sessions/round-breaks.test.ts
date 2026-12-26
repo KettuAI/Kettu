@@ -171,6 +171,67 @@ describe('rounds the agent starts by itself (#10219)', () => {
     expect(again.rows()).toEqual(rows)
     expect(keeper.rest()).toEqual([])
   })
+
+  it('infers the background line for an unspecified roundResumed only when background work ended in this turn', () => {
+    const auto: MapperEffect = { kind: 'roundResumed' }
+
+    // Background task finishes while the agent is writing its reply, then the agent continues.
+    const withBg = session({ agentId: 'claude-code' })
+    withBg.user('u1')
+    withBg.turn(false)
+    withBg.work('t1')
+    withBg.live.background = true
+    withBg.send([], [{ kind: 'backgroundRunning', running: false, listed: false }])
+    withBg.live.background = false
+    withBg.say('report')
+    withBg.send([], [auto])
+    withBg.work('t2')
+    withBg.say('ack')
+    expect(withBg.rows()).toEqual(['u1', 't1', 'report', 'end', 'background', 't2', 'ack'])
+
+    // No background work ended (e.g. a scheduled task woke the turn): still close the reply, no line.
+    const withoutBg = session({ agentId: 'claude-code' })
+    withoutBg.user('u1')
+    withoutBg.turn(false)
+    withoutBg.work('t1')
+    withoutBg.say('report')
+    withoutBg.send([], [auto])
+    withoutBg.work('t2')
+    withoutBg.say('scheduled')
+    expect(withoutBg.rows()).toEqual(['u1', 't1', 'report', 'end', 't2', 'scheduled'])
+
+    // Background work that ended in turn 1 must not mislabel an unspecified resume in turn 2.
+    const nextTurn = session({ agentId: 'claude-code' })
+    nextTurn.user('u1')
+    nextTurn.turn(false)
+    nextTurn.live.background = true
+    nextTurn.send([], [{ kind: 'backgroundRunning', running: false, listed: false }])
+    nextTurn.live.background = false
+    nextTurn.say('first')
+    nextTurn.end('e1')
+    nextTurn.user('u2')
+    nextTurn.turn(false)
+    nextTurn.say('second')
+    nextTurn.send([], [auto])
+    nextTurn.work('t2')
+    nextTurn.say('followup')
+    expect(nextTurn.rows()).toEqual(['u1', 'first', 'end', 'u2', 'second', 'end', 't2', 'followup'])
+  })
+
+  it('closes a reply that finished after a steered message was already added to the thread', () => {
+    const s = session({ agentId: 'claude-code' })
+    s.user('u1')
+    s.turn(false)
+    s.work('t1')
+    s.live.thread = applyPatches(s.live.thread, [
+      { op: 'entry.add', entry: { kind: 'user', id: 's1', content: [], steered: true } },
+    ])
+    s.say('report')
+    s.send([], [OTHER])
+    s.work('t2')
+    s.say('ack')
+    expect(s.rows()).toEqual(['u1', 't1', 's1', 'report', 'end', 't2', 'ack'])
+  })
 })
 
 describe('task notifications', () => {

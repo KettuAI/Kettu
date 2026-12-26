@@ -4,7 +4,8 @@ import { BubbleChatIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { localizeUpstreamTitlesState } from '@shared/session-title-settings'
 import { DEFAULT_SETTINGS } from '@shared/settings'
-import { useSettingsStore } from '@renderer/stores/settings'
+import { useHostContext } from '@renderer/lib/host-features'
+import { useHostScope } from '@renderer/stores/host-scope'
 import { useViewStore } from '@renderer/stores/view'
 import { useIdleArchiveChoice } from './idle-archive-choice'
 import { IdleArchive } from './idle-archive-row'
@@ -19,6 +20,7 @@ import {
   BoardPlacement,
   GuidedQuestions,
   NewSessionBoard,
+  ReplyCardsChoice,
   RestoreAttachmentsOnCancel,
   RestorePromptOnCancel,
 } from './conversation-controls'
@@ -28,6 +30,8 @@ import { group } from './section-group'
 
 export function useConversationSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const onHost = useHostContext()
+  const { useSettingsStore } = useHostScope()
   const board = group('board', t('conversation.groups.board'))
   const composer = group('composer', t('conversation.groups.composer'))
   const display = group('display', t('conversation.groups.display'))
@@ -44,7 +48,7 @@ export function useConversationSection(): SectionDef {
   return {
     id: 'conversation',
     title: t('sections.conversation'),
-    description: t('pages.conversation'),
+    description: t('pages.conversation', onHost),
     icon: BubbleChatIcon,
     rows: [
       {
@@ -128,6 +132,12 @@ export function useConversationSection(): SectionDef {
         render: () => (
           <AutoTranslateThoughts label={t('conversation.autoTranslateThoughts.name')} />
         ),
+      },
+      {
+        id: 'reply-cards',
+        setting: 'conversation.reply-cards',
+        group: display,
+        render: () => <ReplyCardsChoice label={t('conversation.replyCards.name')} />,
       },
       {
         id: 'session-titles',

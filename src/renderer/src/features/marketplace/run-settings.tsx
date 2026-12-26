@@ -1,23 +1,15 @@
+// How Kettu runs a kept server: where a command's process is shared, or that each agent runs it
+// itself; how long an unused process lives; how long the server has to start. A remote server only
+// has the last.
+
 import { useState } from 'react'
+import { Clock01Icon, Timer01Icon } from '@hugeicons/core-free-icons'
+import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { RadioGroup, RadioGroupTile } from '@renderer/components/ui/radio-group'
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@renderer/components/ui/select'
+import { MCP_RUN_MODES, runOf, type MarketServer, type McpRun } from '@shared/marketplace'
 import { useHostScope } from '@renderer/stores/host-scope'
-import {
-  MCP_RUN_MODES,
-  runOf,
-  type MarketServer,
-  type McpRun,
-  type McpRunMode,
-} from '@shared/marketplace'
 import { setServerRun } from './actions'
+import { MarketChoice, MarketPick, Shelf, Tray, TrayChoice, TrayLine } from './market-ui'
 
 const IDLE_MINUTES = [5, 10, 30, 60, 240] as const
 const START_SECONDS = [15, 30, 60, 120, 300] as const
@@ -27,11 +19,6 @@ function withCurrent(choices: readonly number[], current: number): number[] {
   return [...new Set([...choices, current])].sort((a, b) => a - b)
 }
 
-/**
- * How Kettu runs a kept server: where a command's process is shared, or that each agent runs it
- * itself; how long an unused process lives; how long the server has to start. A remote server only
- * has the last.
- */
 export function RunSettings({ server }: { server: MarketServer }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -44,60 +31,56 @@ export function RunSettings({ server }: { server: MarketServer }) {
     void setServerRun(scope, server.id, next).finally(() => setSaving(false))
   }
   const byAgent = run.mode === 'agent'
+  const minutes = (value: number) =>
+    value >= 60 ? t('run.hours', { count: value / 60 }) : t('run.minutes', { count: value })
+  const seconds = (value: number) =>
+    value >= 60 ? t('run.minutes', { count: value / 60 }) : t('run.seconds', { count: value })
   return (
-    <section className="k-mkt-run">
-      <h3>{t('run.title')}</h3>
+    <Shelf title={t('run.title')}>
       {command && (
-        <RadioGroup
-          aria-label={t('run.mode')}
-          value={run.mode}
-          disabled={saving}
-          onValueChange={(mode) => change({ ...server.run, mode: mode as McpRunMode })}
-          className="kettu-sd__choices"
-        >
-          {MCP_RUN_MODES.map((mode) => (
-            <RadioGroupTile key={mode} value={mode} className="kettu-sd__tile">
-              <span className="ui-sg-label">
-                <b className="k-row-title">{t(`run.modes.${mode}.title`)}</b>
-                <small>{t(`run.modes.${mode}.line`)}</small>
-              </span>
-            </RadioGroupTile>
-          ))}
-        </RadioGroup>
+        <div role="radiogroup" aria-label={t('run.mode')}>
+          <Tray>
+            {MCP_RUN_MODES.map((mode) => (
+              <TrayChoice
+                key={mode}
+                on={run.mode === mode}
+                disabled={saving}
+                title={t(`run.modes.${mode}.title`)}
+                line={t(`run.modes.${mode}.line`)}
+                onSelect={() => change({ ...server.run, mode })}
+              />
+            ))}
+          </Tray>
+        </div>
       )}
-      <div className="k-mkt-run__times">
+      <Tray className="mkt-lines--next">
         {command && (
-          <TimeChoice
+          <TimeLine
+            icon={Timer01Icon}
             label={t('run.idle')}
             value={run.idleMinutes}
             choices={withCurrent(IDLE_MINUTES, run.idleMinutes)}
-            format={(minutes) =>
-              minutes >= 60
-                ? t('run.hours', { count: minutes / 60 })
-                : t('run.minutes', { count: minutes })
-            }
+            format={minutes}
             disabled={saving || byAgent}
             onChange={(idleMinutes) => change({ ...server.run, idleMinutes })}
           />
         )}
-        <TimeChoice
+        <TimeLine
+          icon={Clock01Icon}
           label={t('run.start')}
           value={run.startSeconds}
           choices={withCurrent(START_SECONDS, run.startSeconds)}
-          format={(seconds) =>
-            seconds >= 60
-              ? t('run.minutes', { count: seconds / 60 })
-              : t('run.seconds', { count: seconds })
-          }
+          format={seconds}
           disabled={saving || byAgent}
           onChange={(startSeconds) => change({ ...server.run, startSeconds })}
         />
-      </div>
-    </section>
+      </Tray>
+    </Shelf>
   )
 }
 
-function TimeChoice({
+function TimeLine({
+  icon,
   label,
   value,
   choices,
@@ -105,37 +88,35 @@ function TimeChoice({
   disabled,
   onChange,
 }: {
+  icon: IconSvgElement
   label: string
   value: number
-  choices: number[]
-  format(value: number): string
+  choices: readonly number[]
+  format: (value: number) => string
   disabled: boolean
-  onChange(value: number): void
+  onChange: (value: number) => void
 }) {
   return (
-    <label className="k-mkt-run__time">
-      <span>{label}</span>
-      <Select
-        value={String(value)}
-        items={choices.map((choice) => ({ value: String(choice), label: format(choice) }))}
-        disabled={disabled}
-        onValueChange={(next) => {
-          if (next !== null && Number(next) !== value) onChange(Number(next))
-        }}
+    <TrayLine icon={icon} title={label}>
+      <MarketPick
+        label={format(value)}
+        menuLabel={label}
+        className={disabled ? 'pointer-events-none opacity-60' : undefined}
       >
-        <SelectTrigger aria-label={label} className="ui-ss-select k-select">
-          <SelectValue>{(current: string | null) => format(Number(current ?? value))}</SelectValue>
-        </SelectTrigger>
-        <SelectContent align="start">
-          <SelectGroup>
-            {choices.map((choice) => (
-              <SelectItem key={choice} value={String(choice)}>
-                {format(choice)}
-              </SelectItem>
-            ))}
-          </SelectGroup>
-        </SelectContent>
-      </Select>
-    </label>
+        {(close) =>
+          choices.map((choice) => (
+            <MarketChoice
+              key={choice}
+              on={choice === value}
+              label={format(choice)}
+              onSelect={() => {
+                close()
+                if (choice !== value) onChange(choice)
+              }}
+            />
+          ))
+        }
+      </MarketPick>
+    </TrayLine>
   )
 }

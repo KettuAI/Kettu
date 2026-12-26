@@ -734,6 +734,16 @@
 .k-marks__writer {
   color: var(--artifact-writing-ink);
 }
+.k-who-badge {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 1.5px var(--artifact-writing);
+}
 .k-marks__cm {
   display: inline-flex;
   grid-column: 2;
@@ -886,4 +896,72 @@
 }
 .k-ce-fault__screen button {
   pointer-events: auto;
+}
+
+/* Alignment guides shown while dragging frames in Edit mode, always 1 screen pixel thick. */
+.k-ce-guides {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+}
+.k-ce-guide {
+  position: absolute;
+  pointer-events: none;
+  background: var(--canvas-guide);
+}
+.k-ce-guide[data-axis='x'] {
+  width: calc(1px * var(--unscale));
+}
+.k-ce-guide[data-axis='y'] {
+  height: calc(1px * var(--unscale));
+}
+
+/* Marquee rectangle drawn while drag-selecting frames on empty canvas space. */
+.k-ce-marquee {
+  position: absolute;
+  pointer-events: none;
+  border-radius: calc(2px * var(--unscale));
+  border: calc(1px * var(--unscale)) solid var(--control-on);
+  background: var(--control-on-tint);
+}
+
+/* Frame properties inputs in the right card during Edit mode. */
+.k-ce-props {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.k-ce-props__row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.k-ce-props__label {
+  font-size: var(--text-caption);
+  color: var(--muted);
+}
+.k-ce-props__name {
+  width: 100%;
+}
+.k-ce-props__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.k-ce-props__tweaks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.k-ce-props__sec {
+  margin: 0;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+.k-ce-props__reset {
+  padding-top: var(--space-1);
 }

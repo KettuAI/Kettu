@@ -688,4 +688,39 @@ describe('concurrent changes of one library (#9328)', () => {
     ).rejects.toMatchObject({ code: 'conflict' })
     expect(textOf('flow-2')).toBe('not ours')
   })
+
+  it('refuses invalid YAML on save without overwriting existing files or creating broken ones', async () => {
+    const { dir, library, textOf, files } = await open()
+    const valid = FLOW('Original valid step.', 'Valid Flow')
+    const { entry } = await library.saveUserWorkflow({ text: valid, approve: true })
+    expect(entry.approval).toBe('approved')
+    expect(files()).toEqual(['valid-flow.yaml'])
+
+    const invalidEmptySteps = 'format: 2\nname: EmptyTest\nsteps: []\n'
+
+    // Rejects overwriting an existing approved workflow with semantic errors (approve: true & false).
+    await expect(
+      library.saveUserWorkflow({ workflowId: entry.id, text: invalidEmptySteps, approve: true }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(
+      library.saveUserWorkflow({ workflowId: entry.id, text: invalidEmptySteps, approve: false }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(textOf(entry.id)).toBe(valid)
+    expect((await library.read(entry.id)).entry).toMatchObject({
+      approval: 'approved',
+      hash: entry.hash,
+      problems: [],
+    })
+
+    // Rejects creating a brand-new workflow with semantic or syntax errors without writing to disk.
+    await expect(
+      library.saveUserWorkflow({ text: invalidEmptySteps, approve: true }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(
+      library.saveUserWorkflow({ text: 'format: 2\nname: [broken\n', approve: true }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(files()).toEqual(['valid-flow.yaml'])
+    expect(existsSync(path.join(dir, 'workflow.yaml'))).toBe(false)
+    expect(existsSync(path.join(dir, 'emptytest.yaml'))).toBe(false)
+  })
 })

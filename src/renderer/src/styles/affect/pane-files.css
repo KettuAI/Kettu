@@ -957,7 +957,32 @@
   min-width: 0;
   min-height: 0;
   height: 100%;
+  /* Keep editor overlays (such as CodeMirror's find panel) inside the stage stacking context so
+     they never paint over or intercept clicks on the sibling file list rail/drawer. */
+  isolation: isolate;
   background: var(--bg-surface);
+}
+/* Compact CodeMirror's search bar in narrow editor panes so input, prev, next, and close stay usable
+   without overflowing or squeezing out the editor. */
+@container cm-search-panel (inline-size < 340px) {
+  .kp-doc [data-code-editor] .cm-panel.cm-search input[name='search'] {
+    order: -2;
+    flex: 1 1 calc(100% - 36px);
+  }
+}
+@container cm-search-panel (inline-size < 240px) {
+  .kp-doc [data-code-editor] .cm-panel.cm-search {
+    gap: 4px;
+    padding: 4px 6px;
+  }
+  .kp-doc [data-code-editor] .cm-panel.cm-search button[name='select'],
+  .kp-doc [data-code-editor] .cm-panel.cm-search label,
+  .kp-doc [data-code-editor] .cm-panel.cm-search br,
+  .kp-doc [data-code-editor] .cm-panel.cm-search input[name='replace'],
+  .kp-doc [data-code-editor] .cm-panel.cm-search button[name='replace'],
+  .kp-doc [data-code-editor] .cm-panel.cm-search button[name='replaceAll'] {
+    display: none;
+  }
 }
 .kp-files-ws__doc {
   position: relative;
@@ -984,29 +1009,51 @@
     display: none;
   }
 }
-.kp-rail-resizer {
-  position: relative;
-  flex: none;
-  width: 1px;
-  background: var(--border-subtle);
+.kp-files-ws[data-rail-resizing] {
   cursor: col-resize;
+  user-select: none;
+}
+.kp-rail-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -1px;
+  z-index: 3;
+  width: 1px;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  outline: none;
   transition: background-color var(--duration-fast) ease;
 }
 .kp-rail-resizer::before {
   position: absolute;
-  inset: 0 -3px;
+  inset: 0 -4px;
   content: '';
 }
 .kp-rail-resizer:hover,
+.kp-rail-resizer:focus-visible,
 .kp-rail-resizer[data-separator='active'] {
   background: var(--focus);
 }
+.kp-rail-resizer[data-separator='active']::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  cursor: col-resize;
+  user-select: none;
+}
 .kp-rail {
+  position: relative;
   display: flex;
+  flex: none;
   flex-direction: column;
   height: 100%;
   min-width: 0;
   min-height: 0;
+  border-left: var(--hairline) solid var(--border-subtle);
   background: var(--bg-app);
 }
 .kp-rail--drawer {

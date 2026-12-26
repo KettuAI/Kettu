@@ -503,7 +503,12 @@ export class PortHub {
     )
     return [
       ...(host ? [{ kind: 'host' as const }] : []),
-      ...named.map(({ id, name }) => ({ kind: 'device' as const, id, name })),
+      ...named.map(({ id, name, kind }) => ({
+        kind: 'device' as const,
+        id,
+        name,
+        ...(kind ? { deviceKind: kind } : {}),
+      })),
     ]
   }
 

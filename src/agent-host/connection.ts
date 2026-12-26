@@ -28,6 +28,7 @@ import type {
   ToolAutoReview,
   UserContent,
 } from '@shared/thread'
+import type { GatewayModelList } from './agent-gateway/listing'
 import type { Shell } from './command-safety'
 import type { AgySuggestMode, CodexSuggestMode } from './next-message'
 import type { MarkerSuggestStatus } from './next-message-marker'
@@ -67,6 +68,10 @@ export interface PermissionRequest {
    * has no single configured server: no lasting grant is offered or applied.
    */
   mcpTool?: { server: string; tool: string; rawInput?: unknown } | null
+  /** The agent's own name of the tool, from an agent whose names say more than its kind. */
+  toolName?: string
+  /** The call starts a subagent in a worktree of its own. */
+  isolated?: true
   /**
    * The agent does not wait for the answer, so its turn goes on or ends and the card stays until
    * the user answers it or the session closes.
@@ -188,6 +193,8 @@ export interface ConnectionHooks {
   codexCredits?(state: 'available' | 'unavailable', observedAt: number): void
   /** The providers an agent that signs in to each one itself lists models from (Pi). */
   modelProviders?(providers: ModelProvider[]): void
+  /** The models of the gateway the agent's own configuration names; null leaves the agent's own. */
+  gatewayModels?(): Promise<GatewayModelList | null>
   /**
    * The sign-in method an answer shows, for an agent that names it only that way, such as Google
    * Antigravity by its plan; null when the answer shows none.
@@ -540,6 +547,12 @@ export type McpServer =
       command: string
       args: string[]
       env: { name: string; value: string }[]
+      /** Tools of the server that an agent runs without asking, where its own settings can say so. */
+      autoAllow?: string[]
+      /** Reversible built-in tools allowed automatically in Auto permission mode. */
+      autoModeAllow?: string[]
+      /** A paragraph for the agent's own instructions, where it takes one. */
+      prompt?: string
       secret?: boolean
       replaces?: string[]
     }
@@ -734,6 +747,11 @@ export interface SessionOptions {
   /** Plugin folders Kettu adds, for an agent that loads local plugins. */
   localPlugins?: readonly string[]
   /**
+   * Skill folders Kettu linked into the user's own skill folders for the terminal, which this
+   * session's project is not to get: Claude Code and Codex turn them off for the session.
+   */
+  skillsOff?: readonly string[]
+  /**
    * The session's Bot takes nothing the user installed on the computer: the agent leaves out the
    * skills and servers of the user's own configuration, as far as its harness can. The project's
    * own stay.
@@ -820,6 +838,11 @@ export interface SessionOptions {
    * permissions through Kettu's extension hook).
    */
   enforcePermissions?: boolean
+  /**
+   * Every tool goes past `SessionTarget.beforeTool` although no plugin looks at any, for an agent
+   * that is told so as it starts: a side chat's.
+   */
+  watchTools?: true
   /**
    * Authoritative permission tier Kettu enforces inside the adapter's permission gate when
    * `enforcePermissions` is true and opt-in interactive permission modes are off (such as Pi
@@ -1082,6 +1105,10 @@ export interface AgentConnection {
   unregister(sessionId: string, target?: SessionTarget, options?: { unload?: boolean }): void
   /** Updates for a session Kettu closed wait for its next register again, like early ones. */
   reopen(sessionId: string): void
+  /** True when the user explicitly disabled or denied Kettu's MCP server in the agent's own config. */
+  readonly kettuMcpDisabled?: boolean
+  /** Re-reads the agent's own config to verify whether Kettu's MCP server is disabled by the user. */
+  refreshKettuMcpDisabled?(): Promise<boolean>
   /** The session `id` runs under: its own if Kettu has it, else the one the agent named. */
   rootOf(id: string): string
 
@@ -1205,6 +1232,14 @@ export interface AgentConnection {
     signal: AbortSignal,
     options?: SideQuestionOverrides,
   ): Promise<string>
+  /** Same as `answerQuestion`, also returning the concrete model that produced the answer. */
+  answerQuestionWithUsage?(
+    dir: string,
+    prompt: readonly PromptBlock[],
+    onText: (text: string) => void,
+    signal: AbortSignal,
+    options?: SideQuestionOverrides,
+  ): Promise<{ text: string; model: string | null }>
 
   /**
    * The current use of the agent's plan limits, answered by the agent itself. Without it the host

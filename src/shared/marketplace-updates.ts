@@ -113,7 +113,6 @@ export interface MarketplaceUpdateSummary {
   nativePluginsError: number
   workflowsAttention: number
   workflowsHeld: number
-  workflowsUpdates: number
   themesFailed: number
   themesUpdates: number
 }
@@ -262,7 +261,6 @@ export function deriveMarketplaceUpdateSummary(
 
   let workflowsAttention = 0
   let workflowsHeld = 0
-  const workflowsUpdates = 0
   for (const entry of workflows) {
     const name = entry.workflow ? workflowText(entry.workflow, locale).name : entry.name
     const needsApprovalOrFix =
@@ -279,12 +277,11 @@ export function deriveMarketplaceUpdateSummary(
       entry.origin?.kind === 'community'
         ? communityUpdateVersion(standings?.[entry.origin.listingId], settledVersion(entry))
         : null
-    // A new version, waiting beside the approved one or still on its listing, runs only once the
-    // user approves it.
+    // A new version, waiting beside the approved one or still on its listing. The approved one goes
+    // on working until the user has read the new one, so nothing is broken meanwhile.
     if (entry.pending || nextVer) {
-      workflowsAttention++
       workflowsHeld++
-      attentionNames.push(name)
+      updateNames.push(name)
     }
   }
 
@@ -315,7 +312,7 @@ export function deriveMarketplaceUpdateSummary(
     },
     workflows: {
       attention: workflowsAttention,
-      updates: workflowsUpdates,
+      updates: workflowsHeld,
     },
     themes: {
       attention: themesFailed,
@@ -337,7 +334,7 @@ export function deriveMarketplaceUpdateSummary(
     byKind.workflows.updates +
     byKind.themes.updates
 
-  const readyUpdateCount = updateCount + pluginsHeld + workflowsHeld
+  const readyUpdateCount = updateCount + pluginsHeld
 
   return {
     attentionCount,
@@ -361,7 +358,6 @@ export function deriveMarketplaceUpdateSummary(
     nativePluginsError,
     workflowsAttention,
     workflowsHeld,
-    workflowsUpdates,
     themesFailed,
     themesUpdates,
   }

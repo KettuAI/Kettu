@@ -13,6 +13,7 @@ import {
 } from '@renderer/features/artifacts/model'
 import { artifactHost, errorMessage, host, hostAt, learnArtifactHost } from '@renderer/lib/host'
 import { readJson, writeJson } from '@renderer/lib/storage'
+import { notifyOffscreenCommentBatch } from '@renderer/features/artifacts/comment-stash'
 import { receiveWriting } from './artifact-writing'
 
 const OPENED_KEY = 'artifacts.opened'
@@ -178,6 +179,7 @@ const hosts = new Set<string | null>([null])
 const stale = new Set<string | null>([null])
 const reading = new Set<string | null>()
 const readAgain = new Set<string | null>()
+const readPromises = new Map<string | null, Promise<void>>()
 const hiddenListeners = new Set<(hidden: ReadonlySet<string>) => void>()
 
 /** Registers a listener invoked whenever the set of account-hidden artifact ids is published. */
@@ -213,15 +215,15 @@ function publish(): void {
   }
 }
 
-function read(hostId: string | null): void {
-  if (!hosts.has(hostId)) return
+function read(hostId: string | null): Promise<void> {
+  if (!hosts.has(hostId)) return Promise.resolve()
   if (reading.has(hostId)) {
     readAgain.add(hostId)
-    return
+    return readPromises.get(hostId) ?? Promise.resolve()
   }
   reading.add(hostId)
   stale.delete(hostId)
-  Promise.all([
+  const task = Promise.all([
     hostAt(hostId, 'artifacts.list', {}),
     hostAt(hostId, 'artifacts.list', { deleted: true }),
     hostAt(hostId, 'artifacts.hidden', undefined).catch((): string[] => []),
@@ -253,8 +255,11 @@ function read(hostId: string | null): void {
     )
     .finally(() => {
       reading.delete(hostId)
-      if (readAgain.delete(hostId)) read(hostId)
+      if (readPromises.get(hostId) === task) readPromises.delete(hostId)
+      if (readAgain.delete(hostId)) void read(hostId)
     })
+  readPromises.set(hostId, task)
+  return task
 }
 
 /**
@@ -301,7 +306,19 @@ export function refreshLocalArtifacts(): void {
 
 /** Triggers a one-shot artifact refresh for a specific host (`null` for this computer). */
 export function refreshHostArtifacts(hostId: string | null): void {
-  read(hostId)
+  void read(hostId)
+}
+
+/** Triggers a one-shot read-only refresh of artifact lists for this computer and every open host. */
+export async function refreshAllArtifacts(): Promise<void> {
+  const targets = [...hosts]
+  await Promise.all(
+    targets.map(async (hostId) => {
+      await read(hostId)
+      const followUp = readPromises.get(hostId)
+      if (followUp) await followUp
+    }),
+  )
 }
 
 /** A session with another host opened: its artifacts join the lists. */
@@ -376,6 +393,10 @@ export function receiveArtifactEvent(event: HostEvent, hostId: string | null): v
   if (!event.type.startsWith('artifacts.')) return
   if (event.type === 'artifacts.seen') markSeen(hostId, event.id, event.version)
   if (event.type === 'artifacts.writing') receiveWriting(hostId, event.id, event.writing)
+  if (event.type === 'artifacts.commentBatch') {
+    const title = useArtifactsStore.getState().list?.find((a) => a.id === event.id)?.title ?? null
+    notifyOffscreenCommentBatch(event.id, event.batch, title)
+  }
   for (const listener of [...eventListeners]) listener(event as ArtifactEvent, hostId)
 }
 

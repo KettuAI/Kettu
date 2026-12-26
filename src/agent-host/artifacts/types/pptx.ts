@@ -17,6 +17,12 @@ import {
   type SlideElement,
   type TextStyle,
 } from '@shared/artifact-slides'
+import {
+  diagramFallbackCopy,
+  diagramRefKey,
+  type DiagramExportPictures,
+} from '@shared/diagram-embed'
+import { currentLocale } from '../../i18n'
 import { t } from '../../i18n'
 import { imageInfo } from '@shared/image-info'
 
@@ -76,6 +82,7 @@ class Builder {
     private readonly palette: Palette,
     private readonly images: ReadonlyMap<string, Uint8Array>,
     aspect: Deck['aspect'],
+    private readonly diagrams?: DiagramExportPictures,
   ) {
     this.height = aspect === '4:3' ? 7.5 : 5.625
     this.inch = WIDTH / slideSize(aspect).width
@@ -156,6 +163,42 @@ class Builder {
     })
   }
 
+  /** An embedded diagram rendered to PNG, fitted inside `box` and centred. */
+  private diagramPicture(
+    slide: PptxSlide,
+    diagramId: string,
+    page: string | undefined,
+    alt: string,
+    box: Box,
+  ): void {
+    const key = diagramRefKey({ id: diagramId, ...(page ? { page } : {}) })
+    const pic = this.diagrams?.[key]
+    const bytes = pic?.pngBase64 ? Buffer.from(pic.pngBase64, 'base64') : undefined
+    const info = bytes ? imageInfo(bytes) : null
+    if (!bytes || !info || info.width === 0 || info.height === 0) {
+      slide.addText(alt || pic?.title || diagramFallbackCopy(currentLocale()).unavailable, {
+        ...box,
+        fontFace: FONT,
+        fontSize: 14,
+        color: hex(this.palette.muted),
+        align: 'center',
+        valign: 'middle',
+      })
+      return
+    }
+    const scale = Math.min(box.w / info.width, box.h / info.height)
+    const w = info.width * scale
+    const h = info.height * scale
+    slide.addImage({
+      data: `image/${info.type};base64,${bytes.toString('base64')}`,
+      x: box.x + (box.w - w) / 2,
+      y: box.y + (box.h - h) / 2,
+      w,
+      h,
+      altText: alt || pic?.title || 'diagram',
+    })
+  }
+
   private column(slide: PptxSlide, column: Column, box: Box): void {
     const runs: PptxGenJS.TextProps[] = []
     if (column.heading) {
@@ -204,6 +247,9 @@ class Builder {
         return
       case 'image':
         this.picture(slide, element.image, element.alt ?? '', box)
+        return
+      case 'diagram':
+        this.diagramPicture(slide, element.diagram, element.page, element.alt ?? '', box)
         return
       case 'shape': {
         const shape = this.pptx.ShapeType[SHAPE_TYPES[element.shape]]
@@ -290,7 +336,8 @@ class Builder {
       }
       case 'bullets': {
         this.title(slide, source.title)
-        const half = source.image ? inner / 2 - 0.15 : inner
+        const hasVisual = Boolean(source.image || source.diagram)
+        const half = hasVisual ? inner / 2 - 0.15 : inner
         slide.addText(bulletRuns(source.bullets, palette), {
           ...this.at('bullets', { ...body, w: half }),
           fontFace: FONT,
@@ -305,6 +352,14 @@ class Builder {
             source.image,
             source.alt ?? '',
             this.at('image', { ...body, x: MARGIN + half + 0.3, w: half }),
+          )
+        } else if (source.diagram) {
+          this.diagramPicture(
+            slide,
+            source.diagram,
+            source.page,
+            source.alt ?? '',
+            this.at('diagram', { ...body, x: MARGIN + half + 0.3, w: half }),
           )
         }
         break
@@ -330,6 +385,28 @@ class Builder {
           source.image,
           source.alt,
           this.at('image', { x: MARGIN, y: top, w: inner, h: height - top - bottom }),
+        )
+        if (source.caption) {
+          slide.addText(source.caption, {
+            ...this.at('caption', { x: MARGIN, y: height - 0.8, w: inner, h: 0.4 }),
+            fontFace: FONT,
+            fontSize: 12,
+            color: hex(palette.muted),
+            align: 'center',
+          })
+        }
+        break
+      }
+      case 'diagram': {
+        this.title(slide, source.title)
+        const top = source.title ? BODY_TOP : TITLE_TOP
+        const bottom = source.caption ? 0.9 : 0.4
+        this.diagramPicture(
+          slide,
+          source.diagram,
+          source.page,
+          source.alt ?? '',
+          this.at('diagram', { x: MARGIN, y: top, w: inner, h: height - top - bottom }),
         )
         if (source.caption) {
           slide.addText(source.caption, {
@@ -443,12 +520,19 @@ export async function slidesPptx(
   title: string,
   deck: Deck,
   images: ReadonlyMap<string, Uint8Array>,
+  diagrams?: DiagramExportPictures,
 ): Promise<Uint8Array> {
   const pptx = new PptxGenJS()
   pptx.layout = deck.aspect === '4:3' ? 'LAYOUT_4x3' : 'LAYOUT_16x9'
   pptx.title = deck.title ?? title
   pptx.author = 'Kettu'
-  const builder = new Builder(pptx, DECK_PALETTES[deck.theme ?? 'light'], images, deck.aspect)
+  const builder = new Builder(
+    pptx,
+    DECK_PALETTES[deck.theme ?? 'light'],
+    images,
+    deck.aspect,
+    diagrams,
+  )
   for (const slide of deck.slides) builder.add(slide)
   const written = await pptx.write({ outputType: 'nodebuffer' })
   if (!(written instanceof Uint8Array)) throw new Error(t('artifacts.pptxNoBytes'))

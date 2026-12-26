@@ -134,6 +134,11 @@
 .ks-reply-foot:focus-within .ks-reply-foot__actions {
   opacity: 1;
 }
+@media (hover: none), (pointer: coarse) {
+  .ks-reply-foot__actions {
+    opacity: 1;
+  }
+}
 .ks-reply-foot__tail {
   display: inline-flex;
   align-items: center;

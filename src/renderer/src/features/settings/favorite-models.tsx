@@ -28,9 +28,17 @@ import {
   supportsModelProviders,
 } from '@shared/agent-providers'
 import { canonicalClaudeModel, isSyntheticClaudeGatewayAlias } from '@shared/agents'
-import { takesAutoCompact, type CompactSpec } from '@shared/auto-compact'
+import {
+  AGY_AUTO_COMPACT_DEFAULT_PERCENT,
+  AGY_AUTO_COMPACT_SINCE,
+  AGY_AUTO_COMPACT_SPEC,
+  hostSupportsAgyAutoCompact,
+  takesAutoCompact,
+  takesKettuAutoCompact,
+  type CompactSpec,
+} from '@shared/auto-compact'
 import { offeredProviderModels, providerModelsCleared } from '@shared/providers'
-import { LIGHT_MODEL_CHARS } from '@shared/settings'
+import { antigravityAutoCompactThreshold, LIGHT_MODEL_CHARS } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { CUSTOM_MODEL_TIERS, type CustomModelTier } from '@shared/workflow'
 import {
@@ -58,7 +66,8 @@ import { isSelect } from '@renderer/features/session/composer/options'
 import { SortableGroup, SortableList } from '@renderer/features/sidebar/sortable-list'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import { useHostHas, useMaxPinnedModels } from '@renderer/lib/host-features'
+import { useHostContext, useHostHas, useMaxPinnedModels } from '@renderer/lib/host-features'
+import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import {
   optionsFailed,
@@ -144,11 +153,21 @@ function ReadModelsAgain({ status, readAt }: { status: AgentStatus; readAt: numb
 export const FavoriteModelsGroup = memo(
   function FavoriteModelsGroup({ status }: { status: AgentStatus }) {
     const { t } = useTranslation('settings')
-    const { hostId, request, useSettingsStore } = useHostScope()
+    const { hostId, request, useInfoStore, useSettingsStore } = useHostScope()
+    const remote = isWeb || hostId !== null
+    const onHost = useHostContext()
+    const hostName = onHost.host ?? ''
+    const hostVersion = useInfoStore((s) => s.info?.version)
     const settable = useHostHas('pinnedModels') === true
     const maxPinned = useMaxPinnedModels()
-    const hasCompact = takesAutoCompact(status.id)
-    const compact = useAutoCompactState(status, hasCompact)
+    const hasHarnessCompact = takesAutoCompact(status.id)
+    const hasKettuCompact = takesKettuAutoCompact(status.id)
+    const agyCompactSupported = !hasKettuCompact || hostSupportsAgyAutoCompact(hostVersion, remote)
+    const hasCompact = hasHarnessCompact || hasKettuCompact
+    const compact = useAutoCompactState(status, hasHarnessCompact)
+    const agyCompactThreshold = useSettingsStore((s) =>
+      hasKettuCompact ? antigravityAutoCompactThreshold(s.settings) : null,
+    )
     const claude = status.harnessId === 'claude-code'
 
     const entry = useAgentOptionsStore((s) => optionsOn(s, hostId)[status.id])
@@ -447,11 +466,24 @@ export const FavoriteModelsGroup = memo(
         : t('agents.favorites.full', { count: maxPinned })
     const showCompactCol = hasCompact
     const perModelCompact =
-      hasCompact && compact.perModel && compact.settings !== null && compact.spec !== null
-    const autoLabel = t('agents.claudeSettings.auto')
+      hasHarnessCompact && compact.perModel && compact.settings !== null && compact.spec !== null
+    const compactName = hasKettuCompact ? t('agents.autoCompact.name') : compact.name
+    const compactDescription = hasKettuCompact
+      ? t('agents.autoCompact.description.kettuIdle')
+      : compact.description
+    const agyCompactOlderNote =
+      hasKettuCompact && !agyCompactSupported
+        ? t(hostName ? 'agents.autoCompact.older' : 'agents.autoCompact.olderGeneric', {
+            host: hostName,
+            version: AGY_AUTO_COMPACT_SINCE,
+          })
+        : null
+    const autoLabel = hasKettuCompact
+      ? t('agents.autoCompact.off')
+      : t('agents.claudeSettings.auto')
     const sameAsAllLabel =
       compact.settings?.all === null && compact.settings?.allOther === null
-        ? autoLabel
+        ? t('agents.claudeSettings.auto')
         : t('agents.claudeSettings.compact.sameAsAll')
 
     const tierOptions: { value: CustomModelTier | ''; label: string }[] = [
@@ -466,7 +498,7 @@ export const FavoriteModelsGroup = memo(
     const groupDesc = showPinColumn
       ? t('agents.models.description')
       : hasCompact
-        ? compact.description
+        ? compactDescription
         : t('agents.models.customOnlyDescription')
 
     const renderCompactCell = (compactKey: string | null, labelName: string) => {
@@ -545,7 +577,8 @@ export const FavoriteModelsGroup = memo(
                   <span aria-hidden className="k-sort-gap" />
                   <span className="ui-sg-label">
                     <b>{t('agents.claudeSettings.compact.all')}</b>
-                    <small>{compact.description}</small>
+                    <small>{compactDescription}</small>
+                    {agyCompactOlderNote && <small>{agyCompactOlderNote}</small>}
                   </span>
                 </div>
                 {showPinColumn && (
@@ -556,7 +589,26 @@ export const FavoriteModelsGroup = memo(
                   </span>
                 )}
                 <span className="k-models-row__compact">
-                  {compact.read.state === 'loading' ? (
+                  {hasKettuCompact ? (
+                    <ValuePicker
+                      spec={AGY_AUTO_COMPACT_SPEC}
+                      value={
+                        agyCompactSupported ? agyCompactThreshold : AGY_AUTO_COMPACT_DEFAULT_PERCENT
+                      }
+                      other={null}
+                      auto={autoLabel}
+                      label={`${compactName}: ${t('agents.claudeSettings.compact.all')}`}
+                      disabled={!agyCompactSupported}
+                      onChange={(value) => {
+                        if (!agyCompactSupported) return
+                        applySettings({
+                          agents: {
+                            antigravity: { autoCompactThreshold: value === null ? false : value },
+                          },
+                        })
+                      }}
+                    />
+                  ) : compact.read.state === 'loading' ? (
                     <Skel width={120} shape="field" />
                   ) : compact.settings && compact.spec ? (
                     <ValuePicker
@@ -564,7 +616,7 @@ export const FavoriteModelsGroup = memo(
                       value={compact.settings.all}
                       other={compact.settings.allOther}
                       auto={autoLabel}
-                      label={`${compact.name}: ${t('agents.claudeSettings.compact.all')}`}
+                      label={`${compactName}: ${t('agents.claudeSettings.compact.all')}`}
                       disabled={compact.busy}
                       onChange={(value) => compact.write(null, value)}
                     />

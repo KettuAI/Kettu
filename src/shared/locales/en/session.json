@@ -51,6 +51,21 @@
     "done": "{{done}} done",
     "failed": "{{failed}} failed"
   },
+  "drawing": {
+    "make": "Generate image",
+    "making": "Generating image",
+    "made_one": "Generated {{count}} image",
+    "made_other": "Generated {{count}} images",
+    "makingMany_one": "Generating {{count}} image",
+    "makingMany_other": "Generating {{count}} images",
+    "ready_one": "{{count}} ready",
+    "ready_other": "{{count}} ready",
+    "failedCount_one": "{{count}} not made",
+    "failedCount_other": "{{count}} not made",
+    "failed": "This image was not made",
+    "own": "built into {{agent}}",
+    "size": "{{width}} × {{height}}"
+  },
   "turnCollapse": {
     "messages_one": "{{count}} message",
     "messages_other": "{{count}} messages"
@@ -70,8 +85,13 @@
     "lineUnnamed": "Still running background tasks",
     "lineUnnamedReports": "Still running background tasks · reports back when they finish",
     "dockRunning": "{{work}} running",
+    "dockScheduled_one": "{{count}} scheduled task",
+    "dockScheduled_other": "{{count}} scheduled tasks",
     "dockUnnamed": "Background tasks running",
     "reportsBack": "Reports back when done",
+    "nextAt": "Next {{time}}",
+    "nextIn": "Next in {{left}}",
+    "waitingForTime": "Waiting for trigger time",
     "summaryUnnamed": "Background tasks",
     "subagents_one": "{{count}} sub-agent",
     "subagents_other": "{{count}} sub-agents",
@@ -88,6 +108,7 @@
     "listSeparator": ", ",
     "both": "{{subagents}} and {{commands}}",
     "openBoard": "Open board",
+    "openTasks": "Open tasks",
     "openInBoard": "Show {{title}} on the board",
     "longest": "longest",
     "longRunning": "Running for a while",
@@ -143,7 +164,7 @@
     "create_artifact_from_type": "Create artifact from type",
     "read_comments": "Read comments",
     "reply_comment": "Reply to comment",
-    "resolve_comment": "Resolve comment",
+    "resolve_comment": "Mark comment changed",
     "read_artifact_data": "Read artifact data",
     "write_artifact_data": "Write artifact data",
     "list_targets": "List computers and projects",
@@ -161,6 +182,7 @@
     "stop_session": "Stop session",
     "request_decision": "Ask to pick an option",
     "post_inbox": "Post to Overview",
+    "save_card": "Make a card",
     "request_file_access": "Request file access",
     "set_plan": "Update plan",
     "report_problem": "Draft problem report",
@@ -1325,8 +1347,14 @@
     "undo": "Undo",
     "comments_one": "{{count}} comment · {{text}}",
     "comments_other": "{{count}} comments · {{text}}",
+    "artifactComments_one": "{{count}} comment · {{title}}",
+    "artifactComments_other": "{{count}} comments · {{title}}",
     "count_one": "{{count}} queued",
     "count_other": "{{count}} queued"
+  },
+  "commentBatch": {
+    "count_one": "{{count}} comment",
+    "count_other": "{{count}} comments"
   },
   "interSessionQueue": {
     "label": "Waiting tasks: {{count}}",
@@ -1431,6 +1459,8 @@
     "branchHint": "The session starts on this branch",
     "commitHint": "The session starts at this commit",
     "missingLine": "This project's folder is missing. Choose another project.",
+    "recheck": "Recheck",
+    "rechecking": "Checking…",
     "chooseProjectFirst": "Choose a project first",
     "chooseAgentFirst": "Choose an agent first",
     "noAgent": "No agent to start with. Add one, or turn one on, to begin.",
@@ -1859,6 +1889,11 @@
   "view": {
     "couldntOpen": "Couldn't open this session",
     "hostSilent": "The agent host did not answer.",
+    "sessionNotFound": "Session not found",
+    "sessionNotFoundOnHost": "This session could not be found on {{host}}. It may have been deleted, or the computer may still be syncing.",
+    "sessionNotFoundBody": "This session could not be found. It may have been deleted, or its computer may still be syncing.",
+    "hostUnknownTitle": "Couldn't tell which computer owns this session",
+    "hostUnknownBody": "Kettu will not fall back to this computer to avoid opening the wrong session. Reconnect the paired computer and try again.",
     "stopped": "{{agent}} stopped",
     "couldNotContinue": "{{agent}} could not continue this session.",
     "signInToContinue": "Sign in to {{agent}} to continue",
@@ -2047,7 +2082,9 @@
       "copyPrompt": "Copy prompt",
       "copiedPrompt": "Prompt copied",
       "filter": "Filter messages",
-      "filterCount": "{{matched}}/{{total}}",
+      "totalTurns_one": "{{count}} turn",
+      "totalTurns_other": "{{count}} turns",
+      "filterCount": "{{matched}} / {{total}}",
       "noMatch": "No messages match “{{query}}”",
       "running": "Running",
       "loading": "Loading",
@@ -2399,7 +2436,8 @@
     "exitCode": "Exit code {{code}}",
     "earlierLines_one": "{{count}} earlier line",
     "earlierLines_other": "{{count}} earlier lines",
-    "noOutput": "No output"
+    "noOutput": "No output",
+    "waitingForOutput": "Waiting for output…"
   },
   "access": {
     "action": {
@@ -2834,7 +2872,8 @@
       "agent-plugin": "Plugin",
       "workflow": "Workflow",
       "theme": "Theme",
-      "avatar-pack": "Bot avatar pack"
+      "avatar-pack": "Bot avatar pack",
+      "card": "Card"
     },
     "visibility": {
       "link": "Anyone with the link",
@@ -2875,6 +2914,8 @@
     },
     "stepsBy": "Steps run by",
     "worksWith": "Works with",
+    "minKettu": "Requires",
+    "minKettuWorkflowParallel": "Kettu {{version}} or later (sets limits.parallel; older versions cannot read it)",
     "runs": "Runs",
     "changes": "Changes",
     "change": {
@@ -2992,141 +3033,83 @@
     "reviewNoticePublic": "Public listings go through automated safety checks and background review before appearing in Discover.",
     "reviewNoticePrivate": "Only me listings go live for your own computers right away after basic format, secret and hard-malicious checks; switching to public later triggers review."
   },
-  "sideChat": {
+  "side": {
     "title": "Side chat",
-    "note": {
-      "claude": "Not in the conversation · no tools",
-      "codex": "Not in the conversation · read only, no approvals",
-      "fork": "Not in the conversation · temporary fork, removed after",
-      "hidden": "Not in the conversation · temporary session, removed after",
-      "other": "Answered by {{agent}} · temporary session"
+    "new": "New side chat",
+    "name": "Name",
+    "asked": "You:",
+    "deleted": "Deleted “{{name}}”",
+    "sumUp": "Summarize",
+    "summingUp": "Summing up",
+    "sumUpNote": "Goes into the main chat’s composer, never sent by itself",
+    "more": "More",
+    "rename": "Rename",
+    "keep": "Turn into a session",
+    "delete": "Delete",
+    "hide": "Hide",
+    "waiting": "Needs you",
+    "replying": "Replying",
+    "answered": "Answered: {{name}}",
+    "exportOld": "Export the earlier side chat…",
+    "blank": "It knows everything in the main chat, and asking here does not interrupt it.",
+    "suggest": {
+      "progress": "Where are we now?",
+      "files": "Which files changed?",
+      "missed": "What did we miss?"
     },
-    "empty": {
-      "title": "Ask {{agent}}",
-      "claudeSees": "Sees this session's whole conversation so far, the running turn included; only the reply still being written is missing",
-      "codexSees": "Sees the whole conversation so far, the finished parts of the running turn included",
-      "noInterrupt": "Does not interrupt it, and nothing enters the conversation",
-      "claudeTools": "No tools; to read files or run commands, ask in the main conversation",
-      "codexTools": "Can read files and run read-only commands; changes nothing and asks for no approval",
-      "claudeCost": "Uses this session's plan and its prompt cache; Claude Code does not report side chat usage, so the Usage page leaves it out",
-      "codexCost": "Uses this session's plan and shares its prompt cache",
-      "forkHow": "{{agent}} forks this session to answer, and Kettu removes the fork after",
-      "forkSees": "Sees the whole conversation so far; a tool call still running may be missing",
-      "forkCost": "Shares part of the session's prompt cache; the fork takes a few seconds to open",
-      "hiddenHow": "{{agent}} has no side question or fork of its own: Kettu opens a temporary session to answer and removes it after",
-      "hiddenCarried": "It gets the whole conversation when it fits the model's window, else the first request and the latest turns, and says which",
-      "hiddenCost": "It shares no cache with the session: the first question pays for that conversation in full and takes a few seconds; follow-ups get cheaper"
+    "cost": "{{agent}} cannot read the main chat’s cache. The first question reads about {{tokens}} tokens again; follow-ups do not.",
+    "costUnknown": "{{agent}} cannot read the main chat’s cache. The first question reads the whole chat again; follow-ups do not.",
+    "old": {
+      "title": "Update Kettu on that computer",
+      "body": "The Kettu it runs has no side chats like this one yet."
     },
-    "pick": {
-      "title": "{{agent}} cannot side chat yet",
-      "why": "Its temporary sessions are not removed cleanly and would stay in its own history. Another agent can answer, given this session's conversation.",
-      "before": "Answer with",
-      "after": "",
-      "cost": "Uses {{agent}}'s plan; it carries the whole conversation when it fits, else the first request and the latest turns.",
-      "ask": "Ask with {{agent}}",
-      "none": "No agent on this computer can answer side questions.",
-      "change": "Answer with another agent"
+    "none": {
+      "title": "{{agent}} has no side chat",
+      "body": "Its conversation lives in its own service, so Kettu cannot branch from it."
     },
-    "answering": "Answering…",
-    "stop": "Stop",
-    "stopped": "Stopped",
-    "retry": "Retry",
-    "quote": "Quote in composer",
-    "copy": "Copy",
-    "copied": "Copied",
-    "saw": {
-      "agent": "Saw the whole conversation · {{agent}}'s own side question",
-      "fork": "Saw the whole conversation · a temporary fork",
-      "agentCompacted": "Saw the conversation as the agent holds it · {{agent}}'s own side question",
-      "forkCompacted": "Saw the conversation as the agent holds it · a temporary fork",
-      "compacted_one": "The agent compacted its context: the first turn is only in its summary",
-      "compacted_other": "The agent compacted its context: the first {{count}} turns are only in its summary",
-      "compactedNone": "The agent compacted its context and nothing came after it",
-      "copyAfter_one": "Saw everything since the compaction, 1 turn · about {{tokens}}k tokens · temporary session",
-      "copyAfter_other": "Saw everything since the compaction, {{count}} turns · about {{tokens}}k tokens · temporary session",
-      "none": "The session has no conversation yet",
-      "copyAll_one": "Saw the whole conversation, 1 turn · about {{tokens}}k tokens · temporary session",
-      "copyAll_other": "Saw the whole conversation, {{count}} turns · about {{tokens}}k tokens · temporary session",
-      "copyPart_one": "Saw the first request and the latest turn, of {{total}} · about {{tokens}}k tokens · temporary session",
-      "copyPart_other": "Saw the first request and the latest {{count}} of {{total}} turns · about {{tokens}}k tokens · temporary session",
-      "fellBackAgent": "{{agent}}'s own side question was not available, so a temporary session answered",
-      "fellBackFork": "{{agent}} could not fork the session, so a temporary session answered"
+    "apart": {
+      "title": "{{agent}} cannot branch a side chat",
+      "body": "Ask in a session of its own instead. It gets this chat as text, and the main chat runs on.",
+      "bodyTokens": "Ask in a session of its own instead. It gets this chat as text, about {{tokens}} tokens, and the main chat runs on.",
+      "open": "Open a session"
     },
+    "access": {
+      "title": "Side chat",
+      "read": "Read only",
+      "readNote": "Reads, searches, runs safe commands",
+      "cannotHold": "{{agent}} cannot be held to reading",
+      "follow": "Match main chat",
+      "followNote": "Now: {{mode}}"
+    },
+    "placeholder": {
+      "first": "Ask anything",
+      "more": "Ask a follow-up",
+      "running": "Queue a message · Esc to hide"
+    },
+    "model": {
+      "label": "Model: {{model}}",
+      "same": "It runs the main chat’s model, so it can read its cache.",
+      "keepToChange": "Turn into a session to change it"
+    },
+    "read": "Main chat read up to {{time}}",
+    "readOn_one": "Main chat moved on by {{count}} turn, read up to {{time}}",
+    "readOn_other": "Main chat moved on by {{count}} turns, read up to {{time}}",
+    "bringBack": "Use in main chat",
+    "openMark": "Open the side chat “{{name}}”",
+    "heldBack": "Read only",
+    "held": "This side chat only reads",
+    "allow": "Let it edit",
+    "allowed": "It may edit now. Ask it again."
+  },
+  "sideChat": {
     "step": {
       "read": "Read {{title}}",
       "search": "Searched {{title}}",
       "run": "Ran {{title}}",
       "other": "{{title}}"
     },
-    "placeholder": {
-      "first": "Ask a question…",
-      "more": "Ask a follow-up…",
-      "runningQueue": "Queue a follow-up…",
-      "runningSteer": "Guide this turn…"
-    },
-    "hint": {
-      "keys": "{{send}} asks · Esc back to the conversation",
-      "runningQueue": "{{queue}} queues · Esc back to the conversation",
-      "runningSteer": "{{queue}} queues · {{steer}} guides",
-      "close": "{{keys}} focuses, or hides if focused"
-    },
-    "queue": {
-      "label": "Queued side questions: {{count}}",
-      "header_one": "{{count}} queued",
-      "header_other": "{{count}} queued",
-      "headerNote": "Sent after this reply",
-      "edit": "Edit in side chat",
-      "removedToast": "Removed queued question"
-    },
-    "steerFallbackQueued": "Could not guide this turn; queued to send next",
-    "clear": "Clear",
-    "cleared": "Side chat cleared",
-    "undo": "Undo",
-    "send": "Ask",
-    "quoted": "Quoted passage",
-    "removeQuote": "Remove the quote",
-    "quoteTooLong": "The two quotes together are over {{max}} characters. Remove the one in the draft first.",
-    "images": {
-      "add": "Add image",
-      "list": "Attached images",
-      "remove": "Remove {{name}}",
-      "dropTitle": "Drop images to attach",
-      "dropHint": "Up to {{count}} images",
-      "limit": "At most {{max}} images per side question",
-      "onlyImages": "Side chat supports image attachments only",
-      "unsupported": "{{agent}} does not support image input in side chat",
-      "unsupportedHint": "{{agent}} does not support image input. Remove the image to ask.",
-      "count_one": "1 image",
-      "count_other": "{{count}} images"
-    },
-    "seconds": "{{n}} s",
-    "by": "Answered by {{agent}}",
-    "controls": {
-      "followSession": "Follow current session",
-      "followSessionShort": "Follow session",
-      "followSessionValue": "Follow session ({{value}})",
-      "agentDefault": "Agent default",
-      "model": "Model",
-      "modelAria": "Side chat model: {{value}}",
-      "modelFollowTip": "Model: {{model}} (following current session)",
-      "modelOverrideTip": "Model: {{agent}} · {{model}}",
-      "modelCrossAgentTip": "{{agent}} · {{model}} (temporary session)",
-      "moreModels": "More models",
-      "otherAgents": "Other agents",
-      "otherAgentsNote": "Temporary session",
-      "effort": "Reasoning effort",
-      "effortAria": "Reasoning effort: {{value}}",
-      "effortAuto": "Auto",
-      "effortFollowTip": "Reasoning effort: {{value}} (following current session)",
-      "effortOverrideTip": "Reasoning effort: {{value}}",
-      "fast": "Fast",
-      "fastOffBadge": "Standard",
-      "fastAria": "Fast mode",
-      "fastOnTip": "Fast mode: On",
-      "fastOffTip": "Fast mode: Off",
-      "fastFollowOnTip": "Fast mode: On (following current session)",
-      "fastFollowOffTip": "Fast mode: Off (following current session)"
-    }
+    "answering": "Answering…",
+    "stopped": "Stopped"
   },
   "genui": {
     "waiting": "Awaiting confirmation",
@@ -3782,6 +3765,159 @@
       "running": "Subtask running",
       "success": "Subtask finished",
       "error": "Subtask failed"
+    }
+  },
+  "cards": {
+    "less": "Show less",
+    "expand": "Show",
+    "same": "no change",
+    "moreRows_one": "{{count}} more row",
+    "moreRows_other": "{{count}} more rows",
+    "moreItems_one": "{{count}} more",
+    "moreItems_other": "{{count}} more",
+    "copyValue": "Copy {{name}}",
+    "copy": "Copy",
+    "copied": "Copied",
+    "enlarge": "Enlarge",
+    "enlarged": "Enlarged",
+    "showTable": "Show the numbers",
+    "showChart": "Show the chart",
+    "suggested": "Suggested",
+    "before": "Before",
+    "after": "After",
+    "swipe": "Drag to compare",
+    "listSeparator": ", ",
+    "passed": "Not answered",
+    "checks": {
+      "bad": "Failed",
+      "warn": "Check",
+      "ok": "Passed",
+      "wait": "Not run",
+      "count_one": "{{count}} check",
+      "count_other": "{{count}} checks",
+      "more_one": "{{count}} more passed",
+      "more_other": "{{count}} more passed"
+    },
+    "choice": {
+      "hint": "Or reply below in your own words",
+      "pickOne": "Pick one",
+      "pickSome": "Pick some",
+      "useOne": "Use \"{{option}}\"",
+      "useMany_one": "Do this {{count}}",
+      "useMany_other": "Do these {{count}}"
+    },
+    "ask": {
+      "many": "Pick any",
+      "write": "Your answer",
+      "other": "Other…",
+      "open_one": "{{count}} is still open; I will decide it",
+      "open_other": "{{count}} are still open; I will decide them",
+      "suggested": "My suggestions are picked; change any",
+      "submit": "Go with these",
+      "youDecide": "You decide"
+    },
+    "files": {
+      "title_one": "{{count}} file changed",
+      "title_other": "{{count}} files changed",
+      "more_one": "{{count}} more file",
+      "more_other": "{{count}} more files"
+    },
+    "gallery": {
+      "count_one": "{{count}} picture",
+      "count_other": "{{count}} pictures"
+    },
+    "time": {
+      "minutes_one": "{{count}} min",
+      "minutes_other": "{{count}} min",
+      "hours_one": "{{count}} h",
+      "hours_other": "{{count}} h",
+      "both": "{{hours}} h {{minutes}} min",
+      "agenda_one": "{{count}} entry, {{span}}",
+      "agenda_other": "{{count}} entries, {{span}}",
+      "down": "Down for {{span}}",
+      "total": "{{span}} in total",
+      "free": "{{span}} free",
+      "left": "{{span}} left",
+      "clash": "Overlaps the one before"
+    },
+    "todo": {
+      "title_one": "{{count}} thing for you to do",
+      "title_other": "{{count}} things for you to do",
+      "hint": "Tick what is done and I will go on",
+      "submit": "All done",
+      "goOn_one": "{{count}} done",
+      "goOn_other": "{{count}} done",
+      "said": "Done: {{items}}",
+      "all_one": "{{count}} done",
+      "all_other": "All {{count}} done",
+      "some_one": "{{count}} done",
+      "some_other": "{{count}} done"
+    },
+    "draft": {
+      "to": "To",
+      "cc": "Cc",
+      "subject": "Subject",
+      "body": "Text",
+      "edit": "Edit the text",
+      "tones": "Shorter, More formal, Say it another way",
+      "send": "Send",
+      "use": "Use this",
+      "saySend": "Send it",
+      "sayUse": "Use this draft",
+      "sayEdited": "Use my edited version:",
+      "sayChange": "Change the draft: {{how}}",
+      "sent": "Sent",
+      "used": "Used"
+    },
+    "form": {
+      "on": "On",
+      "off": "Off",
+      "submit": "Work it out with these",
+      "reset": "Reset",
+      "said": "Work it out with these values:",
+      "more": "{{by}} more than before",
+      "less": "{{by}} less than before",
+      "same": "Same as before",
+      "decrease": "Decrease {{name}}",
+      "increase": "Increase {{name}}"
+    },
+    "app": {
+      "name": "App",
+      "drawing": "Drawing…",
+      "failed": "This app cannot be shown"
+    },
+    "own": {
+      "save": "Save as a card",
+      "saveText": "Agents draw it by themselves when something like this comes up, each time with new contents.",
+      "waits": "Keep it, and agents draw it when something like this comes up.",
+      "failed": "This card could not be drawn.",
+      "keep": "Keep",
+      "drop": "Not now",
+      "fix": "Have it fixed",
+      "name": "Name",
+      "when": "When it helps",
+      "told": "What agents read: {{use}}",
+      "columns": "Columns of its table",
+      "here": "Kept on this computer only. You can publish it later.",
+      "where": "Kept on {{host}} only. You can publish it later.",
+      "kept": "Kept {{name}}",
+      "yours": "Your card",
+      "change": "Change it",
+      "publish": "Publish to the Marketplace",
+      "turnOff": "Turn off",
+      "turnOn": "Turn on",
+      "turnedOff": "{{name}} is off",
+      "saySave": "Save “{{title}}” as a card, so that the next one like it is drawn from a table.",
+      "sayChange": "Change my card {{name}} ({{card}}): ",
+      "sayFix": "The card {{name}} could not be drawn. {{reason}} Please fix it."
+    },
+    "market": {
+      "said": "From the card {{card}}: {{text}}",
+      "missing": "This is meant for the card {{card}}, which this computer does not have.",
+      "install": "Install",
+      "installing": "Installing…",
+      "gone": "The Marketplace has no card {{card}}",
+      "show": "Show the card"
     }
   }
 }

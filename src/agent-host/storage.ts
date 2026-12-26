@@ -30,6 +30,7 @@ import {
   type WorktreeRepositoryRecord,
 } from '@shared/git'
 import { parseBotDelivery, type BotDelivery } from '@shared/bot-delivery'
+import { parsePendingIdleReports, type PendingIdleReport } from './sessions/idle-reports'
 import { BOT_ROLE_ID } from '@shared/bot-channel-roles'
 import { storedDelivery } from '@shared/routine-delivery'
 import { isRoutineHold } from '@shared/routine-hold'
@@ -67,6 +68,7 @@ import { parseProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import { parseProjectScripts, type ProjectScript } from '@shared/project-scripts'
 import { isSessionFailureReason, sanitizeRetryAt } from '@shared/session-failure'
 import { isStepMode, parseStepAllowedPaths, type SessionTaskRef } from '@shared/workflow'
+import { parseCommentBatchMessage } from '@shared/artifact-comments'
 import {
   isAgentId,
   isQueuedComments,
@@ -111,6 +113,7 @@ import type { StorageWriteOutcome } from './disk-full'
 import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
 import { withoutCommands } from './sessions/prompt-sender'
+import { sideRecordOf, type SideRecord } from './sessions/side-record'
 import { isTurnOrigin, type TurnOrigin } from './turn-origin'
 import { UnreadableEntries, type UnreadableEntry } from './unreadable'
 import { isVersion } from './versions'
@@ -724,11 +727,14 @@ export interface SessionRecord {
   botDelivery?: BotDelivery
   /** When the user last sent that session on, which its home counts as the work starting again. */
   botResumedAt?: number
+  side?: SideRecord // set on a side chat of the session `parentId` names, which is in no list
   description: string | null
   branch: string | null
   queue?: QueuedPrompt[] // prompts that were waiting when it was saved
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
   pendingInterSession?: QueuedPrompt[]
+  /** Callers that got a "not idle" report and await one final idle or terminal notification. */
+  pendingIdleReports?: PendingIdleReport[]
   ultracode?: boolean // legacy override, read only when migrating an old thread
   customTitle?: string // the user's own title, which wins over the agent's
   cache?: PromptCache // the main thread's prompt cache as its last turn left it, for the sidebar
@@ -864,6 +870,8 @@ export interface SessionRecord {
   unsureFrom?: FromSession
   /** The last message of a shared app the session took, by the ID its channel gave it. */
   channelMessage?: string
+  /** Original effort kept while a provider model refresh temporarily drops that level. */
+  providerWantedEffort?: string
 }
 
 /** 用户主动取消自动继续时对应的限额窗口签名（窗口标识 + 重置时间）。 */
@@ -927,6 +935,11 @@ export interface PendingCarry {
   summarize?: boolean
   /** The values chosen for it, set once its session opens. */
   values?: Record<string, string | boolean>
+  /**
+   * Keys inside `values` carried over from the prior session (e.g. displayed permission mode on
+   * provider handoff) that must not overwrite the agent's remembered defaults when applied.
+   */
+  skipRemember?: string[]
   /**
    * Lowest-precedence takeover fallbacks (below remembered options and startMode), such as
    * same-harness mode/thought_level carryover or Bot chat level defaults.
@@ -1522,18 +1535,22 @@ function pendingInterSessionOf(value: unknown): { pendingInterSession?: QueuedPr
  * from comments keeps their summary, for its row.
  */
 function withFrom(item: QueuedPrompt): QueuedPrompt[] {
-  const { from, comments, channel, interSessionKind, ...kept } = item as QueuedPrompt & {
-    from?: unknown
-    comments?: unknown
-    channel?: unknown
-    interSessionKind?: unknown
-  }
+  const { from, comments, commentBatch, channel, interSessionKind, ...kept } =
+    item as QueuedPrompt & {
+      from?: unknown
+      comments?: unknown
+      commentBatch?: unknown
+      channel?: unknown
+      interSessionKind?: unknown
+    }
   const withComments = isQueuedComments(comments) ? { ...kept, comments } : kept
+  const parsedBatch = parseCommentBatchMessage(commentBatch)
+  const withBatch = parsedBatch ? { ...withComments, commentBatch: parsedBatch } : withComments
   const parsedChannel = parseFromChannel(channel)
   // One kept by an older version may still hold what a command of the owner's expanded to.
   const withChannel = parsedChannel
-    ? { ...withComments, content: withoutCommands(kept.content), channel: parsedChannel }
-    : withComments
+    ? { ...withBatch, content: withoutCommands(kept.content), channel: parsedChannel }
+    : withBatch
   const rest: QueuedPrompt =
     interSessionKind === 'notification' || interSessionKind === 'directive'
       ? { ...withChannel, interSessionKind: interSessionKind as InterSessionKind }
@@ -1938,6 +1955,9 @@ function carryOf(value: unknown): { carry?: PendingCarry } {
         ),
       )
     : null
+  const skipRemember = Array.isArray(value.skipRemember)
+    ? value.skipRemember.filter((item): item is string => isString(item) && item !== '')
+    : null
   const maxRank =
     value.maxRank === 1 || value.maxRank === 2 || value.maxRank === 3 || value.maxRank === 4
       ? (value.maxRank as ModeRank)
@@ -1948,6 +1968,7 @@ function carryOf(value: unknown): { carry?: PendingCarry } {
       fromTurn: value.fromTurn,
       ...(value.summarize === true ? { summarize: true } : {}),
       ...(values && Object.keys(values).length > 0 ? { values } : {}),
+      ...(skipRemember && skipRemember.length > 0 ? { skipRemember } : {}),
       ...(fallbackValues && Object.keys(fallbackValues).length > 0 ? { fallbackValues } : {}),
       ...(maxRank !== undefined ? { maxRank } : {}),
     },
@@ -2230,6 +2251,7 @@ export function parseSessionsFile(
       branch: item.branch,
       ...queueOf(item.queue),
       ...pendingInterSessionOf(item.pendingInterSession),
+      ...parsePendingIdleReports(item.pendingIdleReports),
       ...(typeof item.ultracode === 'boolean' ? { ultracode: item.ultracode } : {}),
       ...(isString(item.customTitle) ? { customTitle: item.customTitle } : {}),
       ...cacheOf(item.cache),
@@ -2251,6 +2273,7 @@ export function parseSessionsFile(
           ? { pinScope: 'sidebar' as const }
           : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
+      ...sideRecordOf(item.side),
       ...(origin === 'bot_main' ? movedChatFields(item.movedChat, item.archivedAt) : {}),
       ...(isTime(item.unarchivedAt) ? { unarchivedAt: item.unarchivedAt } : {}),
       ...(Array.isArray(item.draftedOn) && item.draftedOn.length > 0
@@ -2313,6 +2336,9 @@ export function parseSessionsFile(
       ...(isMessageContent(item.unsureMessage) ? { unsureMessage: item.unsureMessage } : {}),
       ...unsureFromOf(item.unsureFrom),
       ...(isString(item.channelMessage) ? { channelMessage: item.channelMessage } : {}),
+      ...(isString(item.providerWantedEffort) && item.providerWantedEffort !== ''
+        ? { providerWantedEffort: item.providerWantedEffort }
+        : {}),
     })
   }
   return {

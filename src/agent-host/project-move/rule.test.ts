@@ -29,8 +29,23 @@ describe('movePath', () => {
     }
   })
 
-  it('keeps what follows the folder as it was written', () => {
+  it('keeps what follows the folder as it was written when .. does not climb past the root', () => {
     expect(movePath('/a/proj/x//y/../z', posix)).toBe('/b/new/x//y/../z')
+    expect(movePath('/a/proj/sub/../src/x.ts', posix)).toBe('/b/new/sub/../src/x.ts')
+  })
+
+  it('normalizes POSIX paths whose .. segments climb above the project root before re-entering', () => {
+    expect(movePath('/a/proj/../proj/src/x.ts', posix)).toBe('/b/new/src/x.ts')
+    expect(movePath('/a/proj/sub/../../proj/src/x.ts', posix)).toBe('/b/new/src/x.ts')
+    expect(movePath('file:///a/proj/../proj/src/x.ts', posix)).toBe('file:///b/new/src/x.ts')
+    expect(movePath('file:///a/proj/sub/../../proj/src/x.ts', posix)).toBe('file:///b/new/src/x.ts')
+    expect(movePath('file:///a/proj/%2e%2e/proj/src/x.ts', posix)).toBe('file:///b/new/src/x.ts')
+    expect(movePath('file:///a/proj/sub/%2E%2E/%2e%2e/proj/src/x.ts?line=1#L2', posix)).toBe(
+      'file:///b/new/src/x.ts?line=1#L2',
+    )
+    expect(movePath('/a/proj/../other', posix)).toBeNull()
+    expect(movePath('/a/proj/../other/src/x.ts', posix)).toBeNull()
+    expect(movePath('file:///a/proj/%2e%2e/other/x.ts', posix)).toBeNull()
   })
 
   it('compares without case on Windows and takes either separator', () => {

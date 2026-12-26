@@ -4,6 +4,7 @@ import {
   Alert02Icon,
   BrowserIcon,
   BubbleChatIcon,
+  BubbleChatQuestionIcon,
   Cancel01Icon,
   ComputerTerminal01Icon,
   SmartPhone01Icon,
@@ -30,6 +31,7 @@ import {
   useProjectRepository,
   useReferenceData,
 } from '@renderer/features/git/gh-reference-data'
+import { sessionKeyForHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { loadReference, referenceSummaryOf, useGitStore } from '@renderer/stores/git'
@@ -38,7 +40,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { loadSiteIcons, useSiteIcon } from '@renderer/stores/site-icons'
 import { shortLinkPath, type Chip } from './chips'
 import { MODE_GLYPH, modeLook } from './modes'
-import { useSessionMentionDeleted } from './session-mentions'
+import { sessionMentionHost, useSessionMentionDeleted } from './session-mentions'
 import { useLevelName } from './level-name'
 import { Glyph } from '@renderer/features/shell/glyph'
 
@@ -90,7 +92,7 @@ export function ChipView({
           : chip.kind === 'quote'
             ? cn(
                 'mx-0.5 mb-0.5 h-6 max-w-62 gap-1.25 rounded-md border pr-1.25 pl-1.75 text-[calc(12.5px*var(--ui-scale))] leading-5',
-                chip.quote.entryId ? 'cursor-pointer' : 'cursor-default',
+                chip.quote.entryId || chip.quote.side ? 'cursor-pointer' : 'cursor-default',
                 state === 'selected'
                   ? 'border-transparent bg-[color-mix(in_srgb,var(--control-on)_6%,var(--bg-subtle))] shadow-[inset_0_0_0_1.5px_var(--control-on)]'
                   : 'border-default bg-subtle hover:border-strong hover:bg-hover',
@@ -182,7 +184,10 @@ function QuoteBody({ chip }: { chip: Extract<Chip, { kind: 'quote' }> }) {
   const { t } = useTranslation('composer')
   return (
     <>
-      <Glyph icon={QuoteDownIcon} className="size-3 shrink-0 text-tertiary" />
+      <Glyph
+        icon={chip.quote.side ? BubbleChatQuestionIcon : QuoteDownIcon}
+        className="size-3 shrink-0 text-tertiary"
+      />
       <span className="min-w-0 truncate">{chip.label}</span>
       <button
         type="button"
@@ -230,7 +235,8 @@ function SessionBody({
   const { t } = useTranslation('composer')
   const currentProjectPath = useContext(ProjectPathContext)
   const projects = useProjectsStore((s) => (currentProjectPath ? s.projects : null))
-  const liveSummary = useSessionsStore((s) => s.byId[chip.session.sessionId])
+  const liveSessionId = sessionKeyForHost(chip.session.sessionId, sessionMentionHost(chip.session))
+  const liveSummary = useSessionsStore((s) => (liveSessionId ? s.byId[liveSessionId] : undefined))
 
   const showProject = useMemo(() => {
     if (!chip.session.projectName) return false

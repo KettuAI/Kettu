@@ -22,6 +22,8 @@ import {
   dispatchManualCrossHostDelegation,
   dispatchShowOnHosts,
   errorLogSummary,
+  errorMessage,
+  followPairedRemoteHosts,
   followRemoteHosts,
   forgetBotHost,
   forgetHostSessions,
@@ -32,6 +34,7 @@ import {
   fromLocalHostEvent,
   hasBotOnHost,
   hintArtifactHost,
+  host,
   hostOfBotKey,
   isWindowRevokedError,
   learnArtifactHost,
@@ -40,12 +43,19 @@ import {
   learnBotRequestHost,
   learnBotWorkspaceHost,
   learnSessionHosts,
+  markSessionLocal,
+  normalizeOpenSessionId,
+  probeLocalSession,
+  qualifySessionBot,
   rawBotId,
+  resolveRecordTargetHost,
+  resolveSessionHost,
   retargetSessionSummary,
   routeOf,
   routineHost,
   routineKey,
   sessionHost,
+  sessionKeyForHost,
   toHost,
 } from './host'
 import { onHost } from './host-paths'
@@ -79,6 +89,13 @@ import type {
   SessionSummary,
 } from '@shared/agent-host'
 import { pairedHostTargets } from '@renderer/features/session/composer/cross-host-delegation'
+import {
+  finalizeSessionStorageMigration,
+  hasPendingSessionStorageMigration,
+  migrateSessionStorage,
+  SESSION_STORAGE_MIGRATION_KEY,
+  SESSION_STORAGE_MIGRATION_PENDING_KEY,
+} from './session-storage-migration'
 import {
   botByHandle,
   botsHostClosed,
@@ -115,6 +132,41 @@ describe('the host an artifact request goes to', () => {
         id: id(1),
         threadId: 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
         commentN: 2,
+      }),
+    ).toBe(HOST_A)
+    expect(routeOf('artifacts.commentBatches', { id: id(1) })).toBe(HOST_A)
+    expect(
+      routeOf('artifacts.startCommentBatch', {
+        id: id(1),
+        threadIds: ['thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'],
+        sessionId: 's1',
+      }),
+    ).toBe(HOST_A)
+    expect(
+      routeOf('artifacts.stopCommentBatch', {
+        id: id(1),
+        batchId: 'bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+      }),
+    ).toBe(HOST_A)
+    expect(
+      routeOf('artifacts.reconcileCommentBatch', {
+        id: id(1),
+        batchId: 'bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+        requestId: 'req-1',
+      }),
+    ).toBe(HOST_A)
+    expect(
+      routeOf('artifacts.dismissCommentBatch', {
+        id: id(1),
+        batchId: 'bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+      }),
+    ).toBe(HOST_A)
+    expect(
+      routeOf('artifacts.editCommentMessage', {
+        id: id(1),
+        threadId: 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+        commentN: 0,
+        body: 'Reworded',
       }),
     ).toBe(HOST_A)
     expect(routeOf('artifacts.runtime', { artifactId: id(1), message: {} })).toBe(HOST_A)
@@ -302,7 +354,7 @@ describe('project update and multi-folder host path qualification', () => {
       folders: ['/work/docs', '/work/app', '/work/api'],
     })
     expect(session).toEqual({
-      id: 's1',
+      id: `kettu-host:${HOST_A}:s1`,
       agentId: 'fake-agent',
       projectPath: onHost(HOST_A, '/work/docs'),
       projectOwner: onHost(HOST_A, '/work/app'),
@@ -323,7 +375,7 @@ describe('project update and multi-folder host path qualification', () => {
     ])
     expect(listedSessions).toEqual([
       {
-        id: 's2',
+        id: `kettu-host:${HOST_A}:s2`,
         agentId: 'codex',
         projectPath: onHost(HOST_A, '/work/app'),
         folders: [
@@ -346,7 +398,7 @@ describe('project update and multi-folder host path qualification', () => {
     expect(summaryEvent).toEqual({
       type: 'session.summary',
       summary: {
-        id: 's3',
+        id: `kettu-host:${HOST_A}:s3`,
         agentId: 'claude-code',
         projectPath: onHost(HOST_A, '/work/app'),
         folders: [onHost(HOST_A, '/work/app'), onHost(HOST_A, '/srv/cloud')],
@@ -465,6 +517,11 @@ describe('project update and multi-folder host path qualification', () => {
     const rescanParams = { path: onHost(HOST_A, '/work/app') }
     expect(routeOf('projects.rescan', rescanParams)).toBe(HOST_A)
     expect(toHost('projects.rescan', rescanParams, 0)).toEqual({ path: '/work/app' })
+    expect(
+      fromHost(HOST_A, 'projects.refreshMissing', [
+        { path: '/work/app', name: 'App', missing: false, lastOpenedAt: 1 },
+      ]),
+    ).toEqual([{ path: onHost(HOST_A, '/work/app'), name: 'App', missing: false, lastOpenedAt: 1 }])
 
     const rescanned = fromHost(HOST_A, 'projects.rescan', {
       path: '/work/app',
@@ -799,7 +856,7 @@ describe('project update and multi-folder host path qualification', () => {
       },
     })
     expect(created).toEqual({
-      id: 's-wt-1',
+      id: `kettu-host:${HOST_A}:s-wt-1`,
       agentId: 'codex',
       projectPath: onHost(HOST_A, '/work/ws'),
       worktree: {
@@ -1559,6 +1616,19 @@ describe('errorLogSummary', () => {
     expect(errorLogSummary(new Error('Connection closed'))).toBe('Connection closed')
     expect(errorLogSummary(new Error('[object Object]'))).toBe('unknown_error')
     expect(errorLogSummary('Plain failure')).toBe('Plain failure')
+  })
+
+  it('formats plain structured errors in errorMessage without returning [object Object]', () => {
+    expect(
+      errorMessage({
+        name: 'PortRequestError',
+        code: 'invalid_params',
+        message: 'host is not a valid SSH host',
+      }),
+    ).toBe('host is not a valid SSH host')
+    expect(errorMessage({ reason: 'Socket closed' })).toBe('Socket closed')
+    expect(errorMessage({ code: 'invalid_params', message: '' })).toBe('invalid_params')
+    expect(errorMessage({})).not.toContain('[object Object]')
   })
 })
 
@@ -4119,5 +4189,1408 @@ describe('remote routine Bot resolution with host qualification and store sync (
         remoteErrors: {},
       })
     }
+  })
+
+  it('preserves remote host prefix on bots.routineRuns sessions, entry.update bot_change outcomes, and 3-host bot_work refs', () => {
+    const HOST_C = 'host-c-third'
+    const DEVICE_B_ON_C = 'f'.repeat(32)
+    followRemoteHosts((id) => id === HOST_A || id === HOST_B || id === HOST_C)
+    try {
+      // 1. bots.routineRuns on a remote host must qualify run.session.bot.botId, projectPath, and sessionHosts.
+      const runsResult = fromHost(HOST_B, 'bots.routineRuns', {
+        runs: [
+          {
+            id: 'run-remote-1',
+            routineId: 'rout-1',
+            sessionId: 'sess-routine-work-1',
+            session: {
+              id: 'sess-routine-work-1',
+              agentId: 'codex',
+              projectPath: '/remote/repo',
+              origin: 'bot_work',
+              bot: {
+                botId: 'bot-remote-1',
+                role: 'work',
+                homeHostId: null,
+                botName: 'Remote Bot',
+              },
+              routine: { routineId: 'rout-1', runId: 'run-remote-1' },
+            },
+          },
+        ],
+      }) as {
+        runs: Array<{
+          session?: {
+            projectPath: string
+            bot?: { botId: string }
+            routine?: { routineId: string }
+          }
+        }>
+      }
+      expect(runsResult.runs[0]?.session?.bot?.botId).toBe(botKey(HOST_B, 'bot-remote-1'))
+      expect(runsResult.runs[0]?.session?.projectPath).toBe(onHost(HOST_B, '/remote/repo'))
+      expect(sessionHost('sess-routine-work-1')).toBe(HOST_B)
+
+      // 2. entry.update settling a remote bot_change card must qualify outcome.botId.
+      const patchEvt = fromHostEvent(HOST_B, {
+        type: 'session.patches',
+        batch: {
+          sessionId: 'sess-remote-main-1',
+          seq: 5,
+          patches: [
+            {
+              op: 'entry.update',
+              id: 'entry-bot-change-1',
+              changes: {
+                outcome: { kind: 'done', botId: 'bot-created-remote', botName: 'Created' },
+              },
+            },
+          ],
+        },
+      } as never)
+      const outcome =
+        patchEvt.type === 'session.patches'
+          ? (patchEvt.batch.patches[0] as { changes?: { outcome?: { botId?: string } } })?.changes
+              ?.outcome
+          : undefined
+      expect(outcome?.botId).toBe(botKey(HOST_B, 'bot-created-remote'))
+
+      // 3. 3-host bot_work session on HOST_C dispatched by HOST_B's Bot (with HOST_C's device ID for HOST_B)
+      // resolves to HOST_B via botRequestHost instead of dropping to a bare local botId.
+      fromHost(HOST_B, 'bots.list', {
+        bots: [{ id: 'bot-three-host', handle: 'ops', mainSessionId: null }],
+        requests: [{ id: 'req-three-host-1', botId: 'bot-three-host', prompt: 'Run on C' }],
+        channels: [],
+      })
+      const threeHostSessions = fromHost(HOST_C, 'sessions.list', [
+        {
+          id: 'sess-on-c-from-b',
+          agentId: 'codex',
+          projectPath: '/c/repo',
+          origin: 'bot_work',
+          bot: {
+            botId: 'bot-three-host',
+            role: 'work',
+            requestId: 'req-three-host-1',
+            homeHostId: DEVICE_B_ON_C,
+          },
+        },
+      ]) as Array<{ bot?: { botId: string } }>
+      expect(threeHostSessions[0]?.bot?.botId).toBe(botKey(HOST_B, 'bot-three-host'))
+
+      // 4. Cached remote session re-qualified before paired hosts load keeps its existing remote prefix.
+      followRemoteHosts(() => false)
+      const cached = {
+        id: 'sess-cached-remote-work',
+        agentId: 'codex',
+        projectPath: onHost(HOST_C, '/c/repo'),
+        origin: 'bot_work',
+        bot: {
+          botId: botKey(HOST_B, 'bot-three-host'),
+          role: 'work',
+          requestId: 'req-cached-unloaded',
+          homeHostId: HOST_B,
+        },
+      }
+      qualifySessionBot(HOST_C, cached)
+      expect(cached.bot.botId).toBe(botKey(HOST_B, 'bot-three-host'))
+    } finally {
+      followRemoteHosts(() => true)
+      forgetHostSessions(HOST_B)
+      forgetHostSessions(HOST_C)
+    }
+  })
+})
+
+describe('errorMessage empty Error and structured port errors (#11642)', () => {
+  it('preserves empty plain Error messages while formatting plain PortError rejections', () => {
+    expect(errorMessage(new Error(''))).toBe('')
+    expect(errorLogSummary(new Error(''))).toBe('unknown_error')
+    expect(errorMessage(new PortRequestError({ code: 'internal', message: '' }))).toBe('internal')
+    expect(errorMessage({ code: 'invalid_params', message: 'Host is not valid.' })).toBe(
+      'Host is not valid.',
+    )
+    expect(errorMessage({})).toBe('Unknown error')
+  })
+})
+
+describe('strict session host resolution and no silent local fallback (#11158)', () => {
+  it('probes local read-only for unknown bare IDs and never sends mutations when absent', async () => {
+    const localReq = vi.fn(async (method: string) => {
+      if (method === 'sessions.summary') return { summary: null }
+      return { ok: true }
+    })
+    const remoteReq = vi.fn(async () => ({ ok: true }))
+    const prevWindow = (globalThis as { window?: unknown }).window
+    ;(globalThis as { window?: unknown }).window = {
+      kettu: {
+        agents: { request: localReq },
+        hosts: { request: remoteReq },
+      },
+    }
+    try {
+      followPairedRemoteHosts(() => true)
+
+      // Unknown bare session ID must NOT silently resolve to local (null).
+      expect(resolveSessionHost('mystery-bare-session')).toBeUndefined()
+      await expect(
+        host('sessions.rename', { sessionId: 'mystery-bare-session', title: 'oops' }),
+      ).rejects.toMatchObject({ code: 'host_unknown' })
+      // Only a single read-only local sessions.summary probe ran; the mutation never ran.
+      expect(localReq).toHaveBeenCalledTimes(1)
+      expect(localReq).toHaveBeenCalledWith('sessions.summary', {
+        sessionId: 'mystery-bare-session',
+      })
+      expect(remoteReq).not.toHaveBeenCalled()
+
+      // Known local session learned via fromLocalHost resolves to null and routes to local directly.
+      localReq.mockClear()
+      fromLocalHost('sessions.list', [
+        { id: 'known-local-1', agentId: 'claude-code', projectPath: '/local/proj' },
+      ])
+      expect(resolveSessionHost('known-local-1')).toBeNull()
+      await host('sessions.rename', { sessionId: 'known-local-1', title: 'ok' })
+      expect(localReq).toHaveBeenCalledTimes(1)
+      expect(localReq).toHaveBeenCalledWith('sessions.rename', {
+        sessionId: 'known-local-1',
+        title: 'ok',
+      })
+
+      // Scoped remote session key always resolves to its embedded host without mutating globals.
+      const scopedA = `kettu-host:${HOST_A}:shared-id`
+      const scopedB = `kettu-host:${HOST_B}:shared-id`
+      expect(resolveSessionHost(scopedA)).toBe(HOST_A)
+      expect(resolveSessionHost(scopedB)).toBe(HOST_B)
+
+      // dispatchShowOnHosts probes unknown bare IDs when probeLocal is given and skips absent ones.
+      const shownLocal: string[][] = []
+      const shownRemote: Array<[string, string[]]> = []
+      const probed: string[] = []
+      await dispatchShowOnHosts(
+        ['mystery-bare-session', 'local-step-show', 'known-local-1', scopedA],
+        new Set(),
+        {
+          sendLocal: async (ids) => {
+            shownLocal.push(ids)
+          },
+          sendRemote: async (hostId, ids) => {
+            shownRemote.push([hostId, ids])
+          },
+          probeLocal: async (id) => {
+            probed.push(id)
+            return id === 'local-step-show'
+          },
+        },
+      )
+      expect(probed).toEqual(['mystery-bare-session', 'local-step-show'])
+      expect(shownLocal).toEqual([['known-local-1', 'local-step-show']])
+      expect(shownRemote).toEqual([[HOST_A, [scopedA]]])
+    } finally {
+      followPairedRemoteHosts(() => false)
+      forgetSessionHost('known-local-1')
+      if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window
+      else (globalThis as { window?: unknown }).window = prevWindow
+    }
+  })
+
+  it('deduplicates concurrent read-only local probes and refuses openFailed deletion when unknown', async () => {
+    let releaseProbe!: (value: { summary: null }) => void
+    const probeGate = new Promise<{ summary: null }>((resolve) => {
+      releaseProbe = resolve
+    })
+    const localReq = vi.fn((method: string) => {
+      if (method === 'sessions.summary') return probeGate
+      return Promise.resolve({ ok: true })
+    })
+    const prevWindow = (globalThis as { window?: unknown }).window
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage
+    ;(globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {},
+    }
+    ;(globalThis as { window?: unknown }).window = {
+      kettu: {
+        platform: 'darwin',
+        agents: { request: localReq },
+        hosts: { request: vi.fn() },
+      },
+    }
+    try {
+      const { openFailed } = await import('@renderer/app/open-failed')
+      followPairedRemoteHosts(() => true)
+      const p1 = host('sessions.rename', { sessionId: 'dedup-unknown', title: 'a' })
+      const p2 = host('sessions.cancel', { sessionId: 'dedup-unknown' })
+      const p3 = openFailed(
+        'dedup-unknown',
+        new PortRequestError({ code: 'not_found', message: 'gone' }),
+      )
+      // Only one in-flight sessions.summary probe for the same bare ID.
+      expect(localReq).toHaveBeenCalledTimes(1)
+      expect(localReq).toHaveBeenCalledWith('sessions.summary', { sessionId: 'dedup-unknown' })
+      releaseProbe({ summary: null })
+      await expect(p1).rejects.toMatchObject({ code: 'host_unknown' })
+      await expect(p2).rejects.toMatchObject({ code: 'host_unknown' })
+      await p3
+      expect(localReq).toHaveBeenCalledTimes(1)
+    } finally {
+      followPairedRemoteHosts(() => false)
+      if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window
+      else (globalThis as { window?: unknown }).window = prevWindow
+      if (prevStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
+      else (globalThis as { localStorage?: unknown }).localStorage = prevStorage
+    }
+  })
+
+  it('marks local targets of cross-computer delegations as local and drops only the old remote owner', async () => {
+    const localReq = vi.fn(async () => ({ ok: true }))
+    const prevWindow = (globalThis as { window?: unknown }).window
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage
+    ;(globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {},
+    }
+    ;(globalThis as { window?: unknown }).window = {
+      kettu: {
+        platform: 'darwin',
+        agents: { request: localReq },
+        hosts: { request: vi.fn() },
+      },
+    }
+    try {
+      const { openRemoteDelegatedSession } =
+        await import('@renderer/features/session/cross-host-delegation-tracker')
+      followPairedRemoteHosts(() => true)
+
+      // 1. dispatchManualCrossHostDelegation targeting local from HOST_A.
+      learnSessionHosts(HOST_A, ['deleg-local-1'])
+      await dispatchManualCrossHostDelegation(
+        {
+          originHostId: HOST_A,
+          originSessionId: 'origin-a-1',
+          targetHostId: null,
+          targetHostName: 'This Mac',
+          targetProjectPath: '/local/repo',
+          targetProjectName: 'repo',
+          targetAgentId: 'codex',
+          targetAgentName: 'Codex',
+          taskText: 'Fix bug',
+          promptText: 'Fix bug',
+          selfHostId: 'self-host-id',
+        },
+        {
+          requestAt: (async () => ({
+            delegationId: 'del-1',
+            summary: {
+              id: 'deleg-local-1',
+              agentId: 'codex',
+              projectPath: '/local/repo',
+            } as SessionSummary,
+          })) as never,
+        },
+      )
+      expect(resolveSessionHost('deleg-local-1')).toBeNull()
+      await host('sessions.cancel', { sessionId: 'deleg-local-1' })
+      expect(localReq).toHaveBeenCalledWith('sessions.cancel', { sessionId: 'deleg-local-1' })
+      // Removing local ownership must not let the dropped HOST_A owner resurface.
+      forgetSessionHost('deleg-local-1', null)
+      expect(resolveSessionHost('deleg-local-1')).toBeUndefined()
+
+      // 2. openRemoteDelegatedSession targeting local must record local ownership too.
+      learnSessionHosts(HOST_A, ['deleg-open-local'])
+      expect(
+        openRemoteDelegatedSession({
+          targetHostId: null,
+          targetSessionId: 'deleg-open-local',
+          targetProjectPath: '/local/repo',
+        }),
+      ).toBe(true)
+      expect(resolveSessionHost('deleg-open-local')).toBeNull()
+      forgetSessionHost('deleg-open-local', null)
+      expect(resolveSessionHost('deleg-open-local')).toBeUndefined()
+    } finally {
+      followPairedRemoteHosts(() => false)
+      forgetSessionHost('deleg-local-1')
+      forgetSessionHost('deleg-open-local')
+      if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window
+      else (globalThis as { window?: unknown }).window = prevWindow
+      if (prevStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
+      else (globalThis as { localStorage?: unknown }).localStorage = prevStorage
+    }
+  })
+
+  it('learns local ownership from all local session-returning RPC results', () => {
+    const ids = [
+      'prep-local-1',
+      'fork-local-1',
+      'imp-local-1',
+      'imp-batch-1',
+      'imp-batch-2',
+      'copy-bw-1',
+      'copy-my-local',
+      'copy-my-remote',
+      'deleg-same-1',
+      'wt-rem-1',
+      'task-sess-1',
+      'bot-prep-1',
+    ]
+    try {
+      followPairedRemoteHosts(() => true)
+      fromLocalHost('sessions.prepare', { id: 'prep-local-1', agentId: 'codex', projectPath: '/p' })
+      fromLocalHost('sessions.fork', { id: 'fork-local-1', agentId: 'codex', projectPath: '/p' })
+      fromLocalHost('sessions.import', { id: 'imp-local-1', agentId: 'codex', projectPath: '/p' })
+      fromLocalHost('sessions.importBatch', {
+        results: [
+          { session: { id: 'imp-batch-1', agentId: 'codex', projectPath: '/p' } },
+          { session: { id: 'imp-batch-2', agentId: 'codex', projectPath: '/p' } },
+        ],
+      })
+      fromLocalHost('sessions.copyBotWork', {
+        session: { id: 'copy-bw-1', agentId: 'codex', projectPath: '/p' },
+      })
+      fromLocalHost('bots.copyAsMySession', {
+        hostId: null,
+        session: { id: 'copy-my-local', agentId: 'codex', projectPath: '/p' },
+      })
+      fromLocalHost('bots.copyAsMySession', {
+        hostId: HOST_A,
+        session: { id: 'copy-my-remote', agentId: 'codex', projectPath: '/p' },
+      })
+      fromLocalHost('sessions.delegate', {
+        id: 'deleg-same-1',
+        agentId: 'codex',
+        projectPath: '/p',
+      })
+      fromLocalHost('worktrees.remove', { id: 'wt-rem-1', agentId: 'codex', projectPath: '/p' })
+      fromLocalHost('tasks.sessions', [{ id: 'task-sess-1', agentId: 'codex', projectPath: '/p' }])
+      fromLocalHost('bots.prepareChat', { preparedId: 'bot-prep-1' })
+
+      for (const id of ids) {
+        if (id === 'copy-my-remote') expect(resolveSessionHost(id)).toBeUndefined()
+        else expect(resolveSessionHost(id)).toBeNull()
+      }
+    } finally {
+      followPairedRemoteHosts(() => false)
+      for (const id of ids) forgetSessionHost(id)
+    }
+  })
+
+  it('keeps a Bot work session on HOST_B usable when Bot home HOST_A mentions it (both arrival orders)', async () => {
+    const localReq = vi.fn(async () => ({ summary: null }))
+    const remoteReq = vi.fn(async () => ({ ok: true }))
+    const prevWindow = (globalThis as { window?: unknown }).window
+    ;(globalThis as { window?: unknown }).window = {
+      kettu: {
+        agents: { request: localReq },
+        hosts: { request: remoteReq },
+      },
+    }
+    try {
+      followPairedRemoteHosts(() => true)
+
+      // Order 1: HOST_B proves ownership first, then HOST_A mentions via inbox / bots / search.
+      fromHost(HOST_B, 'sessions.list', [
+        { id: 'bot-work-on-b', agentId: 'codex', projectPath: '/b/repo' },
+      ])
+      fromHost(HOST_A, 'agentInbox.list', {
+        items: [
+          { id: 'inb-a-1', sessionId: 'bot-work-on-b', botId: 'bot-a', projectPath: '/a/repo' },
+        ],
+      })
+      fromHost(HOST_A, 'bots.requests', {
+        requests: [
+          { id: 'req-a-1', botId: 'bot-a', prompt: 'work', escalatedSessionId: 'bot-work-on-b' },
+        ],
+      })
+      fromHost(HOST_A, 'bots.handoff', { botSessionId: 'bot-work-on-b', entryId: 'e-1' })
+      fromHost(HOST_A, 'bots.sendMain', {
+        sessionId: 'bot-work-on-b',
+        bot: { id: 'bot-a', handle: 'bot-a' },
+      })
+      fromHost(HOST_A, 'sessions.search', { hits: [{ sessionId: 'bot-work-on-b' }] })
+
+      expect(resolveSessionHost('bot-work-on-b')).toBe(HOST_B)
+      await host('sessions.cancel', { sessionId: 'bot-work-on-b' })
+      expect(remoteReq).toHaveBeenCalledWith(HOST_B, 'sessions.cancel', {
+        sessionId: 'bot-work-on-b',
+      })
+
+      // Order 2: HOST_A mentions first, then HOST_B proves ownership via session.patches.
+      fromHost(HOST_A, 'agentInbox.list', {
+        items: [
+          { id: 'inb-a-2', sessionId: 'bot-work-later', botId: 'bot-a', projectPath: '/a/repo' },
+        ],
+      })
+      expect(resolveSessionHost('bot-work-later')).toBe(HOST_A)
+      fromHostEvent(HOST_B, {
+        type: 'session.patches',
+        batch: { sessionId: 'bot-work-later', seq: 1, patches: [] },
+      })
+      expect(resolveSessionHost('bot-work-later')).toBe(HOST_B)
+
+      // True ambiguity: both HOST_A and HOST_B prove ownership -> host_unknown without probing local.
+      fromHost(HOST_A, 'sessions.list', [
+        { id: 'true-dup-ab', agentId: 'codex', projectPath: '/a' },
+      ])
+      fromHost(HOST_B, 'sessions.list', [
+        { id: 'true-dup-ab', agentId: 'codex', projectPath: '/b' },
+      ])
+      expect(resolveSessionHost('true-dup-ab')).toBeUndefined()
+      await expect(host('sessions.cancel', { sessionId: 'true-dup-ab' })).rejects.toMatchObject({
+        code: 'host_unknown',
+      })
+      expect(localReq).not.toHaveBeenCalled()
+    } finally {
+      followPairedRemoteHosts(() => false)
+      forgetHostSessions(HOST_A)
+      forgetHostSessions(HOST_B)
+      if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window
+      else (globalThis as { window?: unknown }).window = prevWindow
+    }
+  })
+
+  it('removes only the reporting computer on per-host forgetSessionHost', () => {
+    try {
+      followPairedRemoteHosts(() => true)
+
+      // Session on HOST_A and HOST_B: removing HOST_A keeps HOST_B intact.
+      learnSessionHosts(HOST_A, ['moved-ab'])
+      learnSessionHosts(HOST_B, ['moved-ab'])
+      expect(resolveSessionHost('moved-ab')).toBeUndefined()
+      forgetSessionHost('moved-ab', HOST_A)
+      expect(resolveSessionHost('moved-ab')).toBe(HOST_B)
+
+      // Session moved from HOST_A to local: HOST_A removal must not erase local ownership.
+      learnSessionHosts(HOST_A, ['moved-to-local'])
+      fromLocalHost('sessions.create', {
+        id: 'moved-to-local',
+        agentId: 'codex',
+        projectPath: '/p',
+      })
+      expect(resolveSessionHost('moved-to-local')).toBeNull()
+      forgetSessionHost('moved-to-local', HOST_A)
+      expect(resolveSessionHost('moved-to-local')).toBeNull()
+
+      // Local removal must leave a remaining remote owner intact.
+      learnSessionHosts(HOST_B, ['local-and-b'])
+      fromLocalHost('sessions.create', { id: 'local-and-b', agentId: 'codex', projectPath: '/p' })
+      forgetSessionHost('local-and-b', null)
+      expect(resolveSessionHost('local-and-b')).toBe(HOST_B)
+    } finally {
+      followPairedRemoteHosts(() => false)
+      forgetSessionHost('moved-ab')
+      forgetSessionHost('moved-to-local')
+      forgetSessionHost('local-and-b')
+    }
+  })
+
+  it('runs normal local flows (prepare->option->discard, fork->open, unlisted workflow step) with a paired computer present', async () => {
+    const calls: Array<{ method: string; params: unknown }> = []
+    const localReq = vi.fn(async (method: string, params: unknown) => {
+      calls.push({ method, params })
+      if (method === 'sessions.prepare') {
+        return { id: 'flow-prep-1', agentId: 'codex', projectPath: '/local/proj' }
+      }
+      if (method === 'sessions.fork') {
+        return { id: 'flow-fork-1', agentId: 'codex', projectPath: '/local/proj' }
+      }
+      if (method === 'sessions.summary') {
+        const sid = (params as { sessionId?: string }).sessionId
+        // Prepared sessions answer null on sessions.summary, proving prepare learning works directly.
+        if (sid === 'flow-wf-step-1') {
+          return { summary: { id: 'flow-wf-step-1', agentId: 'codex', projectPath: '/local/proj' } }
+        }
+        return { summary: null }
+      }
+      if (method === 'sessions.open') {
+        const sid = (params as { sessionId: string }).sessionId
+        return {
+          session: { id: sid, agentId: 'codex', projectPath: '/local/proj' },
+          entries: [],
+          seq: 1,
+        }
+      }
+      return undefined
+    })
+    const remoteReq = vi.fn(async () => ({ ok: true }))
+    const prevWindow = (globalThis as { window?: unknown }).window
+    ;(globalThis as { window?: unknown }).window = {
+      kettu: {
+        agents: { request: localReq },
+        hosts: { request: remoteReq },
+      },
+    }
+    try {
+      followPairedRemoteHosts(() => true)
+
+      // 1. prepare -> setConfigOption -> discard (zero sessions.summary probes).
+      const prepared = await host('sessions.prepare', {
+        agentId: 'codex',
+        projectPath: '/local/proj',
+      })
+      await host('sessions.setConfigOption', {
+        sessionId: prepared.id,
+        optionId: 'model',
+        value: 'o3',
+      })
+      await host('sessions.discard', { sessionId: prepared.id })
+      expect(calls.map((c) => c.method)).toEqual([
+        'sessions.prepare',
+        'sessions.setConfigOption',
+        'sessions.discard',
+      ])
+
+      // 2. fork -> open (from a known local parent session).
+      calls.length = 0
+      markSessionLocal('flow-parent-1')
+      const forked = await host('sessions.fork', { sessionId: 'flow-parent-1' })
+      await host('sessions.open', { sessionId: forked.id })
+      expect(calls.map((c) => c.method)).toEqual(['sessions.fork', 'sessions.open'])
+
+      // 3. Open a local workflow step not in the session list: read-only probe learns local, then opens.
+      calls.length = 0
+      await host('sessions.open', { sessionId: 'flow-wf-step-1' })
+      expect(calls.map((c) => c.method)).toEqual(['sessions.summary', 'sessions.open'])
+      // Second call uses learned local ownership without probing again.
+      calls.length = 0
+      await host('sessions.cancel', { sessionId: 'flow-wf-step-1' })
+      expect(calls.map((c) => c.method)).toEqual(['sessions.cancel'])
+      expect(await probeLocalSession('flow-wf-step-1')).toBe(true)
+      expect(remoteReq).not.toHaveBeenCalled()
+    } finally {
+      followPairedRemoteHosts(() => false)
+      forgetSessionHost('flow-prep-1')
+      forgetSessionHost('flow-parent-1')
+      forgetSessionHost('flow-fork-1')
+      forgetSessionHost('flow-wf-step-1')
+      if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window
+      else (globalThis as { window?: unknown }).window = prevWindow
+    }
+  })
+
+  it('keeps single-host behavior unchanged when no paired remote hosts exist', async () => {
+    followPairedRemoteHosts(() => false)
+    expect(resolveSessionHost('any-local-archived-session')).toBeNull()
+  })
+
+  it('scopes all inbound remote RPCs/events by hostId while stripping scope on outbound toHost', () => {
+    const scopedA = `kettu-host:${HOST_A}:dup-1`
+    const scopedB = `kettu-host:${HOST_B}:dup-1`
+
+    // Delta sessions.list qualifies changed and removed without colliding across peers.
+    const deltaA = fromHost(HOST_A, 'sessions.list', {
+      changed: [{ id: 'dup-1', parentId: 'dup-p', agentId: 'codex', projectPath: '/a' }],
+      removed: ['dup-old'],
+    }) as { changed: Array<{ id: string; parentId: string }>; removed: string[] }
+    const deltaB = fromHost(HOST_B, 'sessions.list', {
+      changed: [{ id: 'dup-1', parentId: 'dup-p', agentId: 'codex', projectPath: '/b' }],
+      removed: ['dup-old'],
+    }) as { changed: Array<{ id: string; parentId: string }>; removed: string[] }
+    expect(deltaA.changed[0]?.id).toBe(scopedA)
+    expect(deltaA.changed[0]?.parentId).toBe(`kettu-host:${HOST_A}:dup-p`)
+    expect(deltaA.removed).toEqual([`kettu-host:${HOST_A}:dup-old`])
+    expect(deltaB.changed[0]?.id).toBe(scopedB)
+    expect(deltaB.changed[0]?.parentId).toBe(`kettu-host:${HOST_B}:dup-p`)
+    expect(deltaB.removed).toEqual([`kettu-host:${HOST_B}:dup-old`])
+
+    // Snapshot entries (subagent, session_started, session_message, user.from) qualify per host.
+    const snapA = fromHost(HOST_A, 'sessions.open', {
+      session: { id: 'dup-1', agentId: 'codex', projectPath: '/a' },
+      entries: [
+        { kind: 'subagent', id: 'e1', sessionId: 'sub-1' },
+        { kind: 'session_started', id: 'e2', sessionId: 'started-1' },
+        { kind: 'session_message', id: 'e3', senderId: 'sender-1', content: [] },
+        { kind: 'user', id: 'e4', from: { sessionId: 'from-1', title: 'From' }, content: [] },
+        {
+          kind: 'user',
+          id: 'e5',
+          from: { sessionId: 'ext-chat', plugin: 'telegram', title: 'TG' },
+          content: [],
+        },
+      ],
+    }) as {
+      session: { id: string }
+      entries: Array<Record<string, unknown>>
+    }
+    expect(snapA.session.id).toBe(scopedA)
+    expect(snapA.entries[0]?.sessionId).toBe(`kettu-host:${HOST_A}:sub-1`)
+    expect(snapA.entries[1]?.sessionId).toBe(`kettu-host:${HOST_A}:started-1`)
+    expect(snapA.entries[2]?.senderId).toBe(`kettu-host:${HOST_A}:sender-1`)
+    expect((snapA.entries[3]?.from as { sessionId: string }).sessionId).toBe(
+      `kettu-host:${HOST_A}:from-1`,
+    )
+    // Plugin chat IDs are NOT Kettu session IDs and must stay untouched.
+    expect((snapA.entries[4]?.from as { sessionId: string }).sessionId).toBe('ext-chat')
+
+    // Search hits, runningWork, usages, archiveCompletedSubsessions, reminders, routines, projects.sessionOrder.
+    const searchA = fromHost(HOST_A, 'sessions.search', {
+      hits: [{ sessionId: 'dup-1' }],
+    }) as { hits: Array<{ sessionId: string }> }
+    expect(searchA.hits[0]?.sessionId).toBe(scopedA)
+
+    const runningA = fromHost(HOST_A, 'sessions.runningWork', {
+      sessions: [{ sessionId: 'dup-1' }],
+    }) as { sessions: Array<{ sessionId: string }> }
+    expect(runningA.sessions[0]?.sessionId).toBe(scopedA)
+
+    const remindersA = fromHost(HOST_A, 'reminders.list', {
+      reminders: [{ id: 'rem-1', sessionId: 'dup-1' }],
+    }) as { reminders: Array<{ sessionId: string }> }
+    expect(remindersA.reminders[0]?.sessionId).toBe(scopedA)
+
+    const projectsA = fromHost(HOST_A, 'projects.list', [
+      { path: '/a', name: 'A', sessionOrder: ['dup-1', 'task:t-1'] },
+    ]) as Array<{ sessionOrder: string[] }>
+    expect(projectsA[0]?.sessionOrder).toEqual([scopedA, 'task:t-1'])
+
+    // Session events qualify sessionId per host.
+    const removedEvt = fromHostEvent(HOST_A, {
+      type: 'session.removed',
+      sessionId: 'dup-1',
+    } as HostEvent)
+    expect(removedEvt.type === 'session.removed' && removedEvt.sessionId).toBe(scopedA)
+    const tabsEvt = fromHostEvent(HOST_B, {
+      type: 'browser.tabs',
+      sessionId: 'dup-1',
+      tabs: [],
+    } as HostEvent)
+    expect(tabsEvt.type === 'browser.tabs' && tabsEvt.sessionId).toBe(scopedB)
+
+    // Outbound toHost always strips kettu-host:<hostId>: back to raw host-native session IDs.
+    expect(toHost('sessions.prompt', { sessionId: scopedA, content: [] }, 0)).toEqual({
+      sessionId: 'dup-1',
+      content: [],
+    })
+    expect(toHost('sessions.show', { sessionIds: [scopedA], opened: [scopedA] }, 0)).toEqual({
+      sessionIds: ['dup-1'],
+      opened: ['dup-1'],
+    })
+    expect(
+      toHost(
+        'projects.setSessionSort',
+        { path: onHost(HOST_A, '/a'), order: [scopedA, 'task:t-1'] },
+        0,
+      ),
+    ).toEqual({
+      path: '/a',
+      order: ['dup-1', 'task:t-1'],
+    })
+
+    forgetHostSessions(HOST_A)
+    forgetHostSessions(HOST_B)
+  })
+
+  it('strips kettu-host prefixes from every session-ID-bearing HostContract parameter on toHost (#11158)', () => {
+    const scoped = (raw: string) => `kettu-host:${HOST_A}:${raw}`
+    const botScoped = botKey(HOST_A, 'bot-1')
+    const cases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+      [
+        'sessions.create',
+        {
+          agentId: 'codex',
+          projectPath: onHost(HOST_A, '/srv/app'),
+          parentId: scoped('parent-1'),
+          preparedId: scoped('prep-1'),
+          from: { sessionId: scoped('from-1'), title: 'Origin' },
+        },
+        {
+          agentId: 'codex',
+          projectPath: '/srv/app',
+          parentId: 'parent-1',
+          preparedId: 'prep-1',
+          from: { sessionId: 'from-1', title: 'Origin' },
+        },
+      ],
+      [
+        'sessions.prepare',
+        { agentId: 'codex', projectPath: onHost(HOST_A, '/srv/app'), parentId: scoped('parent-1') },
+        { agentId: 'codex', projectPath: '/srv/app', parentId: 'parent-1' },
+      ],
+      ['sessions.discard', { sessionId: scoped('prep-1') }, { sessionId: 'prep-1' }],
+      [
+        'sessions.show',
+        { sessionIds: [scoped('s-1'), scoped('s-2')], opened: [scoped('s-1')] },
+        { sessionIds: ['s-1', 's-2'], opened: ['s-1'] },
+      ],
+      [
+        'sessions.checkSend',
+        { scope: scoped('s-1'), requestId: 'req-1' },
+        { scope: 's-1', requestId: 'req-1' },
+      ],
+      ['sessions.runningWork', { sessionIds: [scoped('s-1')] }, { sessionIds: ['s-1'] }],
+      ['sessions.usages', { sessionIds: [scoped('s-1')] }, { sessionIds: ['s-1'] }],
+      ['sessions.reportDrafts', { sessionIds: [scoped('s-1')] }, { sessionIds: ['s-1'] }],
+      [
+        'sessions.archiveCompletedSubsessions',
+        { sessionId: scoped('parent-1'), excludeIds: [scoped('sub-1')] },
+        { sessionId: 'parent-1', excludeIds: ['sub-1'] },
+      ],
+      ['sessions.removeEmpty', { keep: [scoped('s-1')] }, { keep: ['s-1'] }],
+      ['sessions.unreadable', { seen: [scoped('s-1')] }, { seen: ['s-1'] }],
+      [
+        'sessions.dispatchRemote',
+        { originSessionId: scoped('orig-1'), targetHostId: HOST_B },
+        { originSessionId: 'orig-1', targetHostId: HOST_B },
+      ],
+      [
+        'bots.show',
+        { botId: botScoped, chatSessionId: scoped('chat-1'), opened: false },
+        { botId: 'bot-1', chatSessionId: 'chat-1', opened: false },
+      ],
+      [
+        'bots.sendMain',
+        {
+          botId: botScoped,
+          text: 'hi',
+          sourceSessionId: scoped('src-1'),
+          preparedId: scoped('bot-prep-1'),
+        },
+        { botId: 'bot-1', text: 'hi', sourceSessionId: 'src-1', preparedId: 'bot-prep-1' },
+      ],
+      [
+        'bots.sendChat',
+        { botId: botScoped, chatId: 'chat-a', text: 'hi', preparedId: scoped('bot-prep-2') },
+        { botId: 'bot-1', chatId: 'chat-a', text: 'hi', preparedId: 'bot-prep-2' },
+      ],
+      [
+        'bots.discardPrepared',
+        { botId: botScoped, preparedId: scoped('bot-prep-3') },
+        { botId: 'bot-1', preparedId: 'bot-prep-3' },
+      ],
+      [
+        'bots.dispatch',
+        { botId: botScoped, sourceSessionId: scoped('src-2') },
+        { botId: 'bot-1', sourceSessionId: 'src-2' },
+      ],
+      ['bots.copyAsMySession', { sessionId: scoped('work-1') }, { sessionId: 'work-1' }],
+      ['bots.detachSession', { sessionId: scoped('work-1') }, { sessionId: 'work-1' }],
+      [
+        'bots.answerMemoryProposal',
+        { botId: botScoped, sessionId: scoped('work-1'), entryId: 'e-1', decision: 'allow' },
+        { botId: 'bot-1', sessionId: 'work-1', entryId: 'e-1', decision: 'allow' },
+      ],
+      [
+        'computer.remoteControl',
+        { sourceSessionId: scoped('src-3') },
+        { sourceSessionId: 'src-3' },
+      ],
+      [
+        'media.authorize',
+        {
+          projectPath: onHost(HOST_A, '/srv/app'),
+          path: 'a.png',
+          sessionId: scoped('s-1'),
+          grantSessionId: scoped('g-1'),
+        },
+        { projectPath: '/srv/app', path: 'a.png', sessionId: 's-1', grantSessionId: 'g-1' },
+      ],
+      [
+        'artifacts.markSent',
+        { id: 'art_1', threadIds: ['t1'], sessionId: scoped('s-1') },
+        { id: 'art_1', threadIds: ['t1'], sessionId: 's-1' },
+      ],
+      [
+        'artifacts.startCommentBatch',
+        { id: 'art_1', threadIds: ['t1'], sessionId: scoped('s-1') },
+        { id: 'art_1', threadIds: ['t1'], sessionId: 's-1' },
+      ],
+      [
+        'projects.setSessionSort',
+        { path: onHost(HOST_A, '/srv/app'), sort: 'manual', order: [scoped('s-1'), 'task:t-1'] },
+        { path: '/srv/app', sort: 'manual', order: ['s-1', 'task:t-1'] },
+      ],
+      ['browser.bind', { sessionId: scoped('s-1') }, { sessionId: 's-1' }],
+      [
+        'browser.reportTabs',
+        { sessionId: scoped('s-1'), tabs: [] },
+        { sessionId: 's-1', tabs: [] },
+      ],
+      [
+        'permissions.respond',
+        { sessionId: scoped('s-1'), requestId: 'r-1', optionId: 'allow' },
+        { sessionId: 's-1', requestId: 'r-1', optionId: 'allow' },
+      ],
+      [
+        'terminals.assign',
+        { projectPath: onHost(HOST_A, '/srv/app'), sessionId: scoped('s-1') },
+        { projectPath: '/srv/app', sessionId: 's-1' },
+      ],
+      [
+        'tasks.start',
+        {
+          projectPath: onHost(HOST_A, '/srv/app'),
+          from: { sessionId: scoped('s-1') },
+        },
+        { projectPath: '/srv/app', from: { sessionId: 's-1' } },
+      ],
+      [
+        'plugins.mentionSearch',
+        { pluginId: 'p1', source: 's', query: 'q', sessionId: scoped('s-1') },
+        { pluginId: 'p1', source: 's', query: 'q', sessionId: 's-1' },
+      ],
+      [
+        'sessions.botSend',
+        {
+          sessionId: scoped('work-1'),
+          targetSessionId: scoped('target-1'),
+          workSessionId: scoped('work-2'),
+          botSessionId: scoped('bot-main-1'),
+          from: { sessionId: scoped('from-2') },
+        },
+        {
+          sessionId: 'work-1',
+          targetSessionId: 'target-1',
+          workSessionId: 'work-2',
+          botSessionId: 'bot-main-1',
+          from: { sessionId: 'from-2' },
+        },
+      ],
+    ]
+
+    for (const [method, input, expected] of cases) {
+      const out = toHost(method, input, 0)
+      expect(out, `method ${method}`).toEqual(expected)
+      expect(JSON.stringify(out), `method ${method} leaked kettu-host:`).not.toContain(
+        'kettu-host:',
+      )
+    }
+  })
+
+  it('qualifies remote artifacts, routine.run, Swarm, computer cards, plugins, and record target hosts (#11158)', () => {
+    followRemoteHosts((id) => id === HOST_A || id === HOST_B)
+    try {
+      // Artifacts list qualifies sessionId & editing while preserving empty NO_SESSION.
+      const artifacts = fromHost(HOST_A, 'artifacts.list', [
+        {
+          id: 'art_01',
+          project: '/srv/app',
+          sessionId: 'sess-1',
+          editing: ['sess-1', 'sess-2'],
+        },
+        {
+          id: 'art_02',
+          project: '/srv/app',
+          sessionId: '',
+          editing: [],
+        },
+      ]) as Array<{ project: string; sessionId: string; editing: string[] }>
+      expect(artifacts[0]).toMatchObject({
+        project: onHost(HOST_A, '/srv/app'),
+        sessionId: `kettu-host:${HOST_A}:sess-1`,
+        editing: [`kettu-host:${HOST_A}:sess-1`, `kettu-host:${HOST_A}:sess-2`],
+      })
+      expect(artifacts[1]?.sessionId).toBe('')
+
+      // Artifact versions qualify session authors without breaking plugin starter IDs.
+      const versions = fromHost(HOST_A, 'artifacts.versions', [
+        { version: 1, author: 'sess-1', createdAt: 1, note: null, size: 10 },
+        { version: 2, author: 'plugin:acme', createdAt: 2, note: null, size: 10 },
+        { version: 3, author: null, createdAt: 3, note: null, size: 10 },
+      ]) as Array<{ author: string | null }>
+      expect(versions.map((v) => v.author)).toEqual([
+        `kettu-host:${HOST_A}:sess-1`,
+        'plugin:acme',
+        null,
+      ])
+
+      // Artifact comments, comment batches, and live artifact events qualify session IDs.
+      const comments = fromHost(HOST_A, 'artifacts.comments', [
+        {
+          id: 'thr_1',
+          sentTo: 'sess-1',
+          changedBy: 'sess-2',
+          comments: [{ n: 1, author: { person: 'owner', session: 'sess-2' }, body: 'ok' }],
+        },
+      ]) as Array<{
+        sentTo: string
+        changedBy: string
+        comments: Array<{ author: { session: string } }>
+      }>
+      expect(comments[0]?.sentTo).toBe(`kettu-host:${HOST_A}:sess-1`)
+      expect(comments[0]?.changedBy).toBe(`kettu-host:${HOST_A}:sess-2`)
+      expect(comments[0]?.comments[0]?.author.session).toBe(`kettu-host:${HOST_A}:sess-2`)
+
+      const batches = fromHost(HOST_A, 'artifacts.commentBatches', [
+        { id: 'bat_1', artifactId: 'art_01', sessionId: 'sess-1' },
+      ]) as Array<{ sessionId: string }>
+      expect(batches[0]?.sessionId).toBe(`kettu-host:${HOST_A}:sess-1`)
+
+      const activityEvt = fromHostEvent(HOST_A, {
+        type: 'artifacts.activity',
+        id: 'art_01',
+        viewers: 1,
+        clients: [],
+        sessions: [{ sessionId: 'sess-1', editing: true }],
+      } as unknown as HostEvent)
+      expect(activityEvt.type === 'artifacts.activity' && activityEvt.sessions[0]?.sessionId).toBe(
+        `kettu-host:${HOST_A}:sess-1`,
+      )
+
+      const batchEvt = fromHostEvent(HOST_A, {
+        type: 'artifacts.commentBatch',
+        id: 'art_01',
+        batch: { id: 'bat_1', artifactId: 'art_01', sessionId: 'sess-1' },
+      } as unknown as HostEvent)
+      expect(batchEvt.type === 'artifacts.commentBatch' && batchEvt.batch.sessionId).toBe(
+        `kettu-host:${HOST_A}:sess-1`,
+      )
+
+      // routine.run, plugins.items, plugins.ui events.
+      const runEvt = fromHostEvent(HOST_A, {
+        type: 'routine.run',
+        run: { id: 'run-1', routineId: 'r-1', sessionId: 'sess-1' },
+      } as unknown as HostEvent)
+      expect(runEvt.type === 'routine.run' && runEvt.run.sessionId).toBe(
+        `kettu-host:${HOST_A}:sess-1`,
+      )
+
+      const pluginItemsEvt = fromHostEvent(HOST_A, {
+        type: 'plugins.items',
+        pluginId: 'p1',
+        entryId: 'e1',
+        sessionId: 'sess-1',
+        shows: null,
+      } as unknown as HostEvent)
+      expect(pluginItemsEvt.type === 'plugins.items' && pluginItemsEvt.sessionId).toBe(
+        `kettu-host:${HOST_A}:sess-1`,
+      )
+
+      const pluginUiEvt = fromHostEvent(HOST_A, {
+        type: 'plugins.ui',
+        pluginId: 'p1',
+        title: 'P1',
+        request: { kind: 'session', sessionId: 'sess-1' },
+      } as unknown as HostEvent)
+      expect(
+        pluginUiEvt.type === 'plugins.ui' &&
+          pluginUiEvt.request.kind === 'session' &&
+          pluginUiEvt.request.sessionId,
+      ).toBe(`kettu-host:${HOST_A}:sess-1`)
+
+      // Remote sessions.open qualifies computer_app/computer_setup workSessionId, Swarm members, and pendingInterSession.
+      const opened = fromHost(HOST_A, 'sessions.open', {
+        session: {
+          id: 'coord-1',
+          agentId: 'codex',
+          projectPath: '/srv/app',
+          swarm: { swarmId: 'coord-1', members: [{ name: 'w1', sessionId: 'worker-1' }] },
+          subagent: { swarmMember: { coordinatorSessionId: 'coord-1' } },
+          pendingInterSession: [
+            { id: 'q1', sourceSessionId: 'caller-1' },
+            { id: 'q2', sourceSessionId: 'other-host-1', sourceHostName: 'Box B' },
+          ],
+        },
+        entries: [
+          { kind: 'computer_app', id: 'ca-1', workSessionId: 'work-1' },
+          { kind: 'computer_setup', id: 'cs-1', workSessionId: 'work-2' },
+        ],
+      }) as {
+        session: {
+          swarm: { members: Array<{ sessionId: string }> }
+          subagent: { swarmMember: { coordinatorSessionId: string } }
+          pendingInterSession: Array<{ sourceSessionId: string }>
+        }
+        entries: Array<{ workSessionId: string }>
+      }
+      expect(opened.session.swarm.members[0]?.sessionId).toBe(`kettu-host:${HOST_A}:worker-1`)
+      expect(opened.session.subagent.swarmMember.coordinatorSessionId).toBe(
+        `kettu-host:${HOST_A}:coord-1`,
+      )
+      expect(opened.session.pendingInterSession[0]?.sourceSessionId).toBe(
+        `kettu-host:${HOST_A}:caller-1`,
+      )
+      expect(opened.session.pendingInterSession[1]?.sourceSessionId).toBe('other-host-1')
+      expect(opened.entries[0]?.workSessionId).toBe(`kettu-host:${HOST_A}:work-1`)
+      expect(opened.entries[1]?.workSessionId).toBe(`kettu-host:${HOST_A}:work-2`)
+
+      // Shared helpers: normalizeOpenSessionId, resolveRecordTargetHost, sessionKeyForHost.
+      expect(normalizeOpenSessionId('raw-1', onHost(HOST_A, '/srv/app'))).toBe(
+        `kettu-host:${HOST_A}:raw-1`,
+      )
+      expect(normalizeOpenSessionId(`kettu-host:${HOST_A}:raw-1`, onHost(HOST_A, '/srv/app'))).toBe(
+        `kettu-host:${HOST_A}:raw-1`,
+      )
+      expect(normalizeOpenSessionId('raw-1', '/local/app')).toBe('raw-1')
+
+      expect(resolveRecordTargetHost(null, HOST_A)).toBe(HOST_A)
+      expect(resolveRecordTargetHost(null, null)).toBeNull()
+      expect(resolveRecordTargetHost(HOST_A, null)).toBe(HOST_A)
+      expect(resolveRecordTargetHost(HOST_A, HOST_B)).toBe(HOST_B)
+      expect(resolveRecordTargetHost(HOST_A, 'self-device-not-in-remotes')).toBeNull()
+
+      expect(sessionKeyForHost('raw-1', HOST_A)).toBe(`kettu-host:${HOST_A}:raw-1`)
+      expect(sessionKeyForHost('raw-1', null)).toBe('raw-1')
+      expect(sessionKeyForHost(null, HOST_A)).toBeNull()
+    } finally {
+      followRemoteHosts(() => true)
+      forgetHostSessions(HOST_A)
+      forgetHostSessions(HOST_B)
+    }
+  })
+
+  it('adopts a pre-warmed prepared session on a paired remote host without spawning a second one (#11158)', async () => {
+    const remotePrepared = new Map<string, { projectPath: string; adopted: boolean }>()
+    const remoteCreatedSessions: string[] = []
+    const remoteBotPrepared = new Map<
+      string,
+      { botId: string; adopted: boolean; discarded: boolean }
+    >()
+    const remoteReq = vi.fn(
+      async (_hostId: string, method: string, params: Record<string, unknown>) => {
+        expect(JSON.stringify(params)).not.toContain('kettu-host:')
+        if (method === 'sessions.prepare') {
+          remotePrepared.set('prep-remote-1', {
+            projectPath: String(params.projectPath),
+            adopted: false,
+          })
+          return {
+            id: 'prep-remote-1',
+            agentId: 'codex',
+            projectPath: String(params.projectPath),
+            prepared: true,
+          }
+        }
+        if (method === 'sessions.create') {
+          const pid = typeof params.preparedId === 'string' ? params.preparedId : null
+          const match = pid ? remotePrepared.get(pid) : undefined
+          if (match && !match.adopted) {
+            match.adopted = true
+            remoteCreatedSessions.push(pid!)
+            return { id: pid!, agentId: 'codex', projectPath: String(params.projectPath) }
+          }
+          const extra = `unexpected-extra-${remoteCreatedSessions.length + 1}`
+          remoteCreatedSessions.push(extra)
+          return { id: extra, agentId: 'codex', projectPath: String(params.projectPath) }
+        }
+        if (method === 'bots.prepareChat') {
+          remoteBotPrepared.set('bot-prep-remote-1', {
+            botId: String(params.botId),
+            adopted: false,
+            discarded: false,
+          })
+          return { preparedId: 'bot-prep-remote-1' }
+        }
+        if (method === 'bots.sendChat') {
+          const pid = typeof params.preparedId === 'string' ? params.preparedId : null
+          const match = pid ? remoteBotPrepared.get(pid) : undefined
+          if (match) match.adopted = true
+          return {
+            sessionId: pid ?? 'fallback-chat',
+            bot: { id: String(params.botId), handle: 'b1' },
+          }
+        }
+        if (method === 'bots.discardPrepared') {
+          const pid = typeof params.preparedId === 'string' ? params.preparedId : null
+          const match = pid ? remoteBotPrepared.get(pid) : undefined
+          if (match) match.discarded = true
+          return undefined
+        }
+        return undefined
+      },
+    )
+    const prevWindow = (globalThis as { window?: unknown }).window
+    ;(globalThis as { window?: unknown }).window = {
+      kettu: {
+        agents: { request: vi.fn() },
+        hosts: { request: remoteReq },
+      },
+    }
+    try {
+      followPairedRemoteHosts(() => true)
+      const remoteProject = onHost(HOST_A, '/srv/project')
+      const prepared = await host('sessions.prepare', {
+        agentId: 'codex',
+        projectPath: remoteProject,
+      })
+      expect(prepared.id).toBe(`kettu-host:${HOST_A}:prep-remote-1`)
+
+      const created = await host('sessions.create', {
+        agentId: 'codex',
+        projectPath: remoteProject,
+        preparedId: prepared.id,
+        prompt: [{ type: 'text', text: 'hello remote' }],
+      })
+      expect(created.id).toBe(`kettu-host:${HOST_A}:prep-remote-1`)
+      expect(remoteCreatedSessions).toEqual(['prep-remote-1'])
+      expect(remotePrepared.get('prep-remote-1')?.adopted).toBe(true)
+
+      // Bot blank chat prepare -> sendChat / discardPrepared also strip preparedId cleanly.
+      const scopedBotId = botKey(HOST_A, 'bot-1')
+      learnBotHost(scopedBotId, HOST_A)
+      const botPrepared = await host('bots.prepareChat', { botId: scopedBotId })
+      expect(botPrepared.preparedId).toBe(`kettu-host:${HOST_A}:bot-prep-remote-1`)
+      await host('bots.sendChat', {
+        botId: scopedBotId,
+        chatId: 'chat-1',
+        text: 'hello bot',
+        preparedId: botPrepared.preparedId!,
+      })
+      expect(remoteBotPrepared.get('bot-prep-remote-1')?.adopted).toBe(true)
+      await host('bots.discardPrepared', {
+        botId: scopedBotId,
+        preparedId: botPrepared.preparedId!,
+      })
+      expect(remoteBotPrepared.get('bot-prep-remote-1')?.discarded).toBe(true)
+    } finally {
+      followPairedRemoteHosts(() => false)
+      forgetHostSessions(HOST_A)
+      if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window
+      else (globalThis as { window?: unknown }).window = prevWindow
+    }
+  })
+
+  it('uses two-phase copy-then-clean migration so an unopened colliding local session keeps all saved data (#11158)', async () => {
+    const createStore = (initial: Record<string, string> = {}): Storage => {
+      const map = new Map<string, string>(Object.entries(initial))
+      return {
+        get length() {
+          return map.size
+        },
+        clear: () => map.clear(),
+        getItem: (k: string) => map.get(k) ?? null,
+        key: (i: number) => [...map.keys()][i] ?? null,
+        removeItem: (k: string) => {
+          map.delete(k)
+        },
+        setItem: (k: string, v: string) => {
+          map.set(k, v)
+        },
+      }
+    }
+    const snapshot = (s: Storage): Record<string, string> => {
+      const out: Record<string, string> = {}
+      for (let i = 0; i < s.length; i++) {
+        const k = s.key(i)!
+        out[k] = s.getItem(k)!
+      }
+      return out
+    }
+
+    // 1. Single-host local-only storage: zero writes, completely unchanged.
+    const localOnly = createStore({
+      'view:v1': JSON.stringify({
+        lastSessionId: 'local-1',
+        layout: {
+          focus: 'p1',
+          root: {
+            kind: 'pane',
+            id: 'p1',
+            share: 1,
+            view: { kind: 'session', sessionId: 'local-1', projectPath: '/local/app' },
+          },
+        },
+      }),
+      'draft:local-1': JSON.stringify({ text: 'hello local', attachments: [] }),
+    })
+    expect(migrateSessionStorage(localOnly)).toBe(false)
+    expect(localOnly.getItem(SESSION_STORAGE_MIGRATION_KEY)).toBeNull()
+    expect(localOnly.getItem(SESSION_STORAGE_MIGRATION_PENDING_KEY)).toBeNull()
+    expect(localOnly.getItem('draft:local-1')).toContain('hello local')
+
+    // 2. Multi-host storage where local has an UNOPENED session `shared-unopened` (and an archived
+    //    local session `archived-local-dup`) with the SAME bare IDs as HOST_A, plus `remote-only-a`.
+    const storage = createStore({
+      'hosts.sessions.hosts': JSON.stringify([HOST_A, HOST_B]),
+      [`hosts.sessions:${HOST_A}`]: JSON.stringify({
+        sessions: [
+          { id: 'remote-only-a', parentId: null, projectPath: onHost(HOST_A, '/a') },
+          { id: 'shared-unopened', parentId: null, projectPath: onHost(HOST_A, '/a') },
+          { id: 'archived-local-dup', parentId: null, projectPath: onHost(HOST_A, '/a') },
+          { id: 'colliding-id', parentId: null, projectPath: onHost(HOST_A, '/a') },
+        ],
+        projects: [],
+      }),
+      [`hosts.sessions:${HOST_B}`]: JSON.stringify({
+        sessions: [{ id: 'colliding-id', parentId: null, projectPath: onHost(HOST_B, '/b') }],
+        projects: [],
+      }),
+      'view:v1': JSON.stringify({
+        lastSessionId: 'shared-unopened',
+        expandedParents: ['remote-only-a', 'shared-unopened'],
+        familyFinishedExpanded: ['remote-only-a', 'shared-unopened'],
+        panelOrder: ['remote-only-a', 'shared-unopened', 'new:project:/local'],
+        sidePanes: { 'remote-only-a': 'files', 'shared-unopened': 'git' },
+        sideDocs: {
+          'remote-only-a': [{ id: 'd1', file: { kind: 'agent', sessionId: 'remote-only-a' } }],
+          'shared-unopened': [{ id: 'd2', file: { kind: 'agent', sessionId: 'shared-unopened' } }],
+        },
+        layout: {
+          focus: 'p1',
+          root: {
+            kind: 'split',
+            id: 's1',
+            share: 1,
+            direction: 'row',
+            children: [
+              {
+                kind: 'pane',
+                id: 'p1',
+                share: 0.5,
+                view: {
+                  kind: 'session',
+                  sessionId: 'colliding-id',
+                  projectPath: onHost(HOST_A, '/a'),
+                },
+              },
+              {
+                kind: 'pane',
+                id: 'p2',
+                share: 0.5,
+                view: {
+                  kind: 'session',
+                  sessionId: 'colliding-id',
+                  projectPath: onHost(HOST_B, '/b'),
+                },
+              },
+            ],
+          },
+        },
+      }),
+      'draft:remote-only-a': JSON.stringify({ text: 'remote draft', attachments: [] }),
+      'draft:new:sub:remote-only-a': JSON.stringify({ text: 'sub draft', attachments: [] }),
+      'draft:shared-unopened': JSON.stringify({ text: 'local draft must stay', attachments: [] }),
+      'draft:archived-local-dup': JSON.stringify({ text: 'archived local draft', attachments: [] }),
+      'side-draft:remote-only-a': JSON.stringify({ text: 'remote side', quote: null }),
+      'side-draft:shared-unopened': JSON.stringify({ text: 'local side must stay', quote: null }),
+      'browser-pages:v1': JSON.stringify({
+        'remote-only-a': { pages: [{ id: 'tab-1', url: 'http://localhost:3000' }], selected: 0 },
+        'shared-unopened': { pages: [{ id: 'tab-2', url: 'http://localhost:4000' }], selected: 0 },
+      }),
+      'kettu.prompt-stash.v1': JSON.stringify({
+        version: 1,
+        items: [
+          { id: 'st-1', scopeKey: 'remote-only-a', text: 'stashed remote', createdAt: 10 },
+          { id: 'st-2', scopeKey: 'new:sub:remote-only-a', text: 'stashed sub', createdAt: 20 },
+          { id: 'st-3', scopeKey: 'shared-unopened', text: 'stashed local', createdAt: 30 },
+        ],
+      }),
+    })
+
+    const scopedA = `kettu-host:${HOST_A}:remote-only-a`
+    const scopedShared = `kettu-host:${HOST_A}:shared-unopened`
+
+    // Phase 1: direct rewrite ONLY explicit remote layout panes; copy inferred keys while keeping
+    // all original bare keys and bare lastSessionId; do NOT write migrated='1' yet.
+    expect(migrateSessionStorage(storage)).toBe(true)
+    expect(storage.getItem(SESSION_STORAGE_MIGRATION_KEY)).toBeNull()
+    expect(hasPendingSessionStorageMigration(storage)).toBe(true)
+
+    const viewAfterPhase1 = JSON.parse(storage.getItem('view:v1') ?? '{}') as {
+      lastSessionId: string
+      layout: { root: { children: Array<{ view: { sessionId: string } }> } }
+    }
+    expect(viewAfterPhase1.lastSessionId).toBe('shared-unopened')
+    expect(viewAfterPhase1.layout.root.children.map((c) => c.view.sessionId)).toEqual([
+      `kettu-host:${HOST_A}:colliding-id`,
+      `kettu-host:${HOST_B}:colliding-id`,
+    ])
+    expect(storage.getItem('draft:shared-unopened')).toContain('local draft must stay')
+    expect(storage.getItem('draft:remote-only-a')).toContain('remote draft')
+    expect(storage.getItem(`draft:${scopedA}`)).toContain('remote draft')
+
+    // Mid-exit before Phase 2 and restart: Phase 1 is 100% idempotent with zero duplicate stash items.
+    const afterFirstPhase1 = snapshot(storage)
+    expect(migrateSessionStorage(storage)).toBe(true)
+    expect(snapshot(storage)).toEqual(afterFirstPhase1)
+
+    // Phase 2: local session list reports `shared-unopened`, archived probe confirms `archived-local-dup`,
+    // and `remote-only-a` does NOT exist locally.
+    const finalized = await finalizeSessionStorageMigration(
+      storage,
+      new Set(['shared-unopened']),
+      async (bareId) => bareId === 'archived-local-dup',
+    )
+    expect(finalized.finalized).toBe(true)
+    expect(finalized.changedPromptStash).toBe(true)
+    expect(finalized.migratedLastSessionId).toBeNull()
+    expect(storage.getItem(SESSION_STORAGE_MIGRATION_KEY)).toBe('1')
+    expect(storage.getItem(SESSION_STORAGE_MIGRATION_PENDING_KEY)).toBeNull()
+
+    // Unopened local colliding session kept 100% of its saved data untouched!
+    expect(storage.getItem('draft:shared-unopened')).toContain('local draft must stay')
+    expect(storage.getItem('draft:archived-local-dup')).toContain('archived local draft')
+    expect(storage.getItem('side-draft:shared-unopened')).toContain('local side must stay')
+    const pagesAfter = JSON.parse(storage.getItem('browser-pages:v1') ?? '{}') as Record<
+      string,
+      unknown
+    >
+    expect(pagesAfter['shared-unopened']).toBeDefined()
+    expect(pagesAfter[scopedA]).toBeDefined()
+    expect(pagesAfter['remote-only-a']).toBeUndefined()
+
+    const stashAfter = JSON.parse(storage.getItem('kettu.prompt-stash.v1') ?? '{}') as {
+      items: Array<{ id: string; scopeKey: string; text: string }>
+    }
+    expect(
+      stashAfter.items.some((i) => i.scopeKey === 'shared-unopened' && i.text === 'stashed local'),
+    ).toBe(true)
+    expect(
+      stashAfter.items.some((i) => i.scopeKey === scopedA && i.text === 'stashed remote'),
+    ).toBe(true)
+    expect(
+      stashAfter.items.some((i) => i.scopeKey === `new:sub:${scopedA}` && i.text === 'stashed sub'),
+    ).toBe(true)
+    expect(stashAfter.items.some((i) => i.scopeKey === 'remote-only-a')).toBe(false)
+    expect(stashAfter.items.some((i) => i.scopeKey === 'new:sub:remote-only-a')).toBe(false)
+
+    // Confirmed remote-only session's obsolete bare keys were cleaned up cleanly.
+    expect(storage.getItem(`draft:${scopedA}`)).toContain('remote draft')
+    expect(storage.getItem('draft:remote-only-a')).toBeNull()
+    expect(storage.getItem(`draft:new:sub:${scopedA}`)).toContain('sub draft')
+    expect(storage.getItem('draft:new:sub:remote-only-a')).toBeNull()
+    expect(storage.getItem(`side-draft:${scopedA}`)).toContain('remote side')
+    expect(storage.getItem('side-draft:remote-only-a')).toBeNull()
+
+    const viewAfterPhase2 = JSON.parse(storage.getItem('view:v1') ?? '{}') as {
+      lastSessionId: string
+      expandedParents: string[]
+      familyFinishedExpanded: string[]
+      panelOrder: string[]
+      sidePanes: Record<string, string>
+      sideDocs: Record<string, Array<{ file: { sessionId: string } }>>
+    }
+    // Bare `lastSessionId` for local `shared-unopened` was NOT rewritten to remote!
+    expect(viewAfterPhase2.lastSessionId).toBe('shared-unopened')
+    expect(viewAfterPhase2.sidePanes['shared-unopened']).toBe('git')
+    expect(viewAfterPhase2.sidePanes[scopedA]).toBe('files')
+    expect(viewAfterPhase2.sidePanes['remote-only-a']).toBeUndefined()
+    expect(viewAfterPhase2.sideDocs['shared-unopened']?.[0]?.file.sessionId).toBe('shared-unopened')
+    expect(viewAfterPhase2.sideDocs[scopedA]?.[0]?.file.sessionId).toBe(scopedA)
+    expect(viewAfterPhase2.sideDocs['remote-only-a']).toBeUndefined()
+    expect(viewAfterPhase2.expandedParents).toContain('shared-unopened')
+    expect(viewAfterPhase2.expandedParents).toContain(scopedA)
+    expect(viewAfterPhase2.expandedParents).not.toContain('remote-only-a')
+    expect(viewAfterPhase2.expandedParents).toContain(scopedShared)
+
+    // Running again after Phase 2 is a complete no-op.
+    expect(migrateSessionStorage(storage)).toBe(false)
+
+    // 3. When `lastSessionId` truly belongs ONLY to a remote host, Phase 2 rewrites it and reports the change.
+    const remoteLastStore = createStore({
+      'hosts.sessions.hosts': JSON.stringify([HOST_A]),
+      [`hosts.sessions:${HOST_A}`]: JSON.stringify({
+        sessions: [{ id: 'remote-last-1', parentId: null, projectPath: onHost(HOST_A, '/a') }],
+        projects: [],
+      }),
+      'view:v1': JSON.stringify({ lastSessionId: 'remote-last-1' }),
+    })
+    expect(migrateSessionStorage(remoteLastStore)).toBe(true)
+    expect(JSON.parse(remoteLastStore.getItem('view:v1')!).lastSessionId).toBe('remote-last-1')
+    const lastRes = await finalizeSessionStorageMigration(
+      remoteLastStore,
+      new Set(),
+      async () => false,
+    )
+    expect(lastRes.finalized).toBe(true)
+    expect(lastRes.migratedLastSessionId).toEqual({
+      from: 'remote-last-1',
+      to: `kettu-host:${HOST_A}:remote-last-1`,
+    })
+    expect(JSON.parse(remoteLastStore.getItem('view:v1')!).lastSessionId).toBe(
+      `kettu-host:${HOST_A}:remote-last-1`,
+    )
   })
 })

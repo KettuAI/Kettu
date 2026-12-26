@@ -72,6 +72,54 @@ describe('BotStorage space', () => {
     expect([...(await readFile(path.join(root, 'inbox', 'report (2).pdf')))]).toEqual([9])
   })
 
+  it('compares file contents when name and byte size match, numbering distinct files and keeping lstat symlink checks', async () => {
+    const devConfig = new TextEncoder().encode('{"env":"dev"}')
+    const prdConfig = new TextEncoder().encode('{"env":"prd"}')
+    const stgConfig = new TextEncoder().encode('{"env":"stg"}')
+    expect(devConfig.byteLength).toBe(prdConfig.byteLength)
+
+    const first = await storage.addToSpace(BOT, 'config.json', devConfig, 'darwin')
+    expect(first.name).toBe('config.json')
+
+    // Same name and length, different bytes: must save as next numbered name instead of reusing.
+    const second = await storage.addToSpace(BOT, 'config.json', prdConfig, 'darwin')
+    expect(second.name).toBe('config (2).json')
+
+    // Re-uploading the second version reuses config (2).json instead of creating a third copy.
+    const secondAgain = await storage.addToSpace(BOT, 'config.json', prdConfig, 'darwin')
+    expect(secondAgain.name).toBe('config (2).json')
+
+    // A third distinct same-length file advances to (3).
+    const third = await storage.addToSpace(BOT, 'config.json', stgConfig, 'darwin')
+    expect(third.name).toBe('config (3).json')
+
+    expect(await readFile(path.join(root, 'inbox', 'config.json'), 'utf8')).toBe('{"env":"dev"}')
+    expect(await readFile(path.join(root, 'inbox', 'config (2).json'), 'utf8')).toBe(
+      '{"env":"prd"}',
+    )
+    expect(await readFile(path.join(root, 'inbox', 'config (3).json'), 'utf8')).toBe(
+      '{"env":"stg"}',
+    )
+
+    // Multi-chunk (>64 KiB) files differing only at the last byte are still distinguished.
+    const largeA = new Uint8Array(150 * 1024)
+    largeA.fill(0x41)
+    const largeB = new Uint8Array(largeA)
+    largeB[largeB.length - 1] = 0x42
+    expect((await storage.addToSpace(BOT, 'blob.bin', largeA, 'darwin')).name).toBe('blob.bin')
+    expect((await storage.addToSpace(BOT, 'blob.bin', largeA, 'darwin')).name).toBe('blob.bin')
+    expect((await storage.addToSpace(BOT, 'blob.bin', largeB, 'darwin')).name).toBe('blob (2).bin')
+
+    // A symlink in inbox with the same name and target bytes is never followed or reused.
+    const outside = path.join(tmpDir, 'linked-target.txt')
+    const linkBytes = new TextEncoder().encode('PASS')
+    await writeFile(outside, linkBytes)
+    await symlink(outside, path.join(root, 'inbox', 'status.txt'))
+    const saved = await storage.addToSpace(BOT, 'status.txt', linkBytes, 'darwin')
+    expect(saved.name).toBe('status (2).txt')
+    expect(await readFile(path.join(root, 'inbox', 'status (2).txt'), 'utf8')).toBe('PASS')
+  })
+
   it('keeps a handed file inside the inbox whatever its name says', async () => {
     const saved = await storage.addToSpace(BOT, '../../escape.txt', new Uint8Array([1]), 'darwin')
     expect(saved.name).not.toContain('/')
@@ -339,5 +387,47 @@ describe('BotStorage space', () => {
 
     const afterClean = await cachedStorage.listSpace(BOT, 'darwin')
     expect(afterClean.totalBytes).toBe(0)
+  })
+
+  it('treats a space part removed between realpath and readdir as empty while preserving other errors and listWorkspace errors', async () => {
+    await writeFile(path.join(root, 'notes', 'plan.md'), '# Plan')
+    const inboxPath = path.join(root, 'inbox')
+
+    // 1. Remove inbox right as readdir begins, after realpath succeeded.
+    const racingStorage = new BotStorage(tmpDir, () => {}, {
+      readDir: (async (
+        target: Parameters<typeof readdir>[0],
+        options?: Parameters<typeof readdir>[1],
+      ) => {
+        if (String(target).endsWith(`${path.sep}inbox`)) {
+          await rm(inboxPath, { recursive: true, force: true })
+        }
+        return readdir(target, options as never)
+      }) as typeof readdir,
+    })
+    const space = await racingStorage.listSpace(BOT, 'darwin')
+    expect(space.inbox).toEqual([])
+    expect(space.notes.map((e) => e.name)).toEqual(['plan.md'])
+
+    // 2. Non-ENOENT errors (such as EACCES) are still reported.
+    await mkdir(inboxPath, { recursive: true })
+    const deniedStorage = new BotStorage(tmpDir, () => {}, {
+      readDir: (async (
+        target: Parameters<typeof readdir>[0],
+        options?: Parameters<typeof readdir>[1],
+      ) => {
+        if (String(target).endsWith(`${path.sep}inbox`)) {
+          const error = Object.assign(new Error('permission denied'), { code: 'EACCES' })
+          throw error
+        }
+        return readdir(target, options as never)
+      }) as typeof readdir,
+    })
+    await expect(deniedStorage.listSpace(BOT, 'darwin')).rejects.toMatchObject({ code: 'EACCES' })
+
+    // 3. Explicit listWorkspace on a missing folder still reports an error.
+    await expect(racingStorage.listWorkspace(BOT, 'inbox', 'darwin')).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
   })
 })

@@ -1460,6 +1460,73 @@ describe('channel chats of a Bot', () => {
     expect(await readFile(kept, 'utf8')).toBe('boom\n')
   })
 
+  it('notes omitted inbound files, save failures, and cut text to both the Bot and the sender', async () => {
+    const { botId, say } = await botWithTelegram()
+    const okFile = (n: number) => ({
+      name: `f${n}.txt`,
+      base64: Buffer.from(`file-${n}`).toString('base64'),
+    })
+
+    // 1. More than 5 files: keeps 5, tells the Bot and sender that 1 file could not be received.
+    delivered = []
+    await say('check these', { files: [1, 2, 3, 4, 5, 6].map(okFile) })
+    const sixText = sent.at(-1)?.text ?? ''
+    expect(sixText).toContain('f5.txt')
+    expect(sixText).not.toContain('f6.txt')
+    expect(sixText).toMatch(/1 file.*could not be received/i)
+    expect(
+      delivered.some((d) =>
+        /1 file.*could not be received/i.test(String((d.payload as { body?: string })?.body ?? '')),
+      ),
+    ).toBe(true)
+
+    // 2. Files-only message where every attachment is dropped still notifies Bot and sender.
+    delivered = []
+    const sentBefore = sent.length
+    const onlyBad = await say('', {
+      files: [{ name: 'bad.bin', base64: 'not base64!' }],
+    })
+    expect(onlyBad.accepted).toBe(true)
+    expect(sent.length).toBe(sentBefore + 1)
+    expect(sent.at(-1)?.text ?? '').toMatch(/1 file.*could not be received/i)
+    expect(
+      delivered.some((d) =>
+        /1 file.*could not be received/i.test(String((d.payload as { body?: string })?.body ?? '')),
+      ),
+    ).toBe(true)
+
+    // 3. Text past 16,000 characters is cut with a notice to both the Bot and sender.
+    delivered = []
+    await say('x'.repeat(16_025))
+    const longText = sent.at(-1)?.text ?? ''
+    expect(longText).toContain('x'.repeat(100))
+    expect(longText).toMatch(/cut short.*16,000|truncated.*16,000/i)
+    expect(
+      delivered.some((d) => /16,000/.test(String((d.payload as { body?: string })?.body ?? ''))),
+    ).toBe(true)
+
+    // 4. Workspace save failure is counted and noted to both the Bot and sender.
+    delivered = []
+    const keepSpy = vi
+      .spyOn(
+        (manager as unknown as { storage: { addToSpace: () => Promise<never> } }).storage,
+        'addToSpace',
+      )
+      .mockRejectedValueOnce(new Error('disk full'))
+    try {
+      await say('save check', { files: [okFile(9)] })
+    } finally {
+      keepSpy.mockRestore()
+    }
+    expect(sent.at(-1)?.text ?? '').toMatch(/1 file.*could not be received/i)
+    expect(
+      delivered.some((d) =>
+        /1 file.*could not be received/i.test(String((d.payload as { body?: string })?.body ?? '')),
+      ),
+    ).toBe(true)
+    expect(botId).toBeTruthy()
+  })
+
   it('opens a new chat for a group whose chat was archived', async () => {
     const { botId, group, chat } = await joinedGroup()
     await manager.archiveChat(botId, chat.id)

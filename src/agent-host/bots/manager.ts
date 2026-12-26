@@ -22,6 +22,7 @@ import { BOT_HANDOFF_TEXT_LIMIT } from '@shared/bot-handoff'
 import {} from '@shared/avatar-packs'
 import type { RoutineWaitReason } from '@shared/routine-wait'
 import { settledWithin } from '../agent-manager/timings'
+import { removeOldAvatar } from './avatar-files'
 import { AvatarPackStore } from './avatar-packs'
 import {
   withLocalAgentChoice,
@@ -39,6 +40,7 @@ import {
   canDeleteBotRequest,
   countsTowardBotDailyLimit,
   holdsBotSlot,
+  isBotRequestWaitingLimit,
   BOT_APPROVAL_EXPIRE_MS,
   BOT_APPROVAL_RELEASE_MS,
   BOT_QUEUE_EXPIRE_MS,
@@ -119,6 +121,7 @@ import {
   type BotMentionTarget,
   type BotMoveBundle,
   type BotMoveFile,
+  type BotMoveInResult,
   type BotPairingCode,
   type BotProposerInfo,
   type BotRemoteAnswer,
@@ -382,7 +385,9 @@ import {
   WAITING_HOST_RECONCILE_MS,
   REPORT_DEBOUNCE_MS,
 } from './manager-timings'
+import { BotQueueDrainer, queuedBotIds } from './queue-drainer'
 import { ROLE_STAT_GUARD_MS, sameRoleStat, roleConflictError } from './role-files'
+import { SignedWebhookDedup } from './webhook-dedup'
 import {
   type RedirectedChatNote,
   isArchivedOrMissingChatError,
@@ -397,8 +402,10 @@ import {
   botAuthorizesRemoteHost,
   describeGrants,
 } from './grants'
+import { markRequestWaitingLimit, plannedLimitContinueAt } from './work-state'
 import { assertNotReplaced, assertReplaceable, couldStillStart, isInLine } from './replaced-work'
 import {
+  evaluateCutProbe,
   isReleased,
   resumeFrom,
   resumeFromOutside,
@@ -464,6 +471,12 @@ import { TempRounds } from './temp-rounds'
 import { WorkStall } from './work-stall'
 import { BotAvatars } from './bot-avatars'
 import { BotGroups } from './bot-groups'
+import {
+  REMOTE_RECONCILE_WAIT_MS,
+  remoteMissingWorkError,
+  RemoteWorkReconciler,
+  type WorkStateProbe,
+} from './remote-work-reconcile'
 import { assertKeepsAccount, assertRunsWork, ExternalBots } from './external'
 import type { ExternalJobSource } from './external-jobs'
 import { BotMoves } from './bot-moves'
@@ -503,9 +516,21 @@ export class BotManager {
   private readonly reportTimers = new Map<string, ReturnType<typeof setTimeout>>()
   /** 正在执行异步汇报投递的 Bot 计数表，用于在防抖取出到送达主会话之间保持主会话活跃不被误释放。 */
   private readonly flushingReports = new Map<string, number>()
-  /** The queue pass running per Bot, and the Bots whose queue changed during it. */
-  private readonly draining = new Map<string, Promise<void>>()
-  private readonly drainAgain = new Set<string>()
+  /** Serializes queue drains across Bots so global concurrency limits are never overshot. */
+  private readonly queueDrainer = new BotQueueDrainer(
+    (botIds) => this.drainQueueOnce(botIds),
+    () => this.wakeWaitingMessages(),
+    () => this.disposed,
+    {
+      now: () => this.now(),
+      onError: (error, botIds) => {
+        this.deps.log(
+          'warn',
+          `Could not drain queued Bot work (${[...botIds].join(', ')}): ${String(error)}`,
+        )
+      },
+    },
+  )
   /** Work that may change files starting now, before it is known whether it got a worktree. */
   private readonly launchingWriters = new Set<string>()
   /** Folders a started session got a worktree in, so starting there needs no wait. */
@@ -529,6 +554,7 @@ export class BotManager {
   private readonly webhookCalls: WebhookCallLog
   private readonly chatViews = new BotChatViews()
   readonly pages: BotPages
+  private readonly remoteReconciler: RemoteWorkReconciler
   /** Dropped webhook calls that are not listed yet, by delivery id, with the work they joined. */
   private readonly unlistedDrops = new Map<string, BotRequest>()
   /** Ephemeral in-memory "Allow once" grants keyed by `${botId}::${sessionId}` (never persisted). */
@@ -679,8 +705,8 @@ export class BotManager {
   private readonly workStalls = new Map<string, WorkStallMonitor>()
   /** Active local work session ID -> request ID index for O(1) streaming activity notifications. */
   private readonly workStallSessionToRequest = new Map<string, string>()
-  /** Kettu signatures of webhook calls already taken, until they could no longer be valid. */
-  private readonly seenSignatures = new Map<string, number>()
+  /** Signed webhook deduplication across settled and in-flight Kettu calls. */
+  private readonly signedWebhooks = new SignedWebhookDedup<RoutedWebhookCall>(WEBHOOK_SEEN_MS)
   /** Webhook work being started, by delivery id, which the same call sent again waits for. */
   private readonly webhookStarts = new Map<string, Promise<unknown>>()
   private readonly webhookTraffic = new WebhookTraffic()
@@ -823,7 +849,9 @@ export class BotManager {
       autoArchivingWork: this.autoArchivingWork,
       cleanedUndeliveredWorktrees: this.cleanedUndeliveredWorktrees,
       deliveryCleanupFailures: this.deliveryCleanupFailures,
+      lastWorkTurnEndedAt: this.lastWorkTurnEndedAt,
       goesOn: (request) => this.goesOn(request),
+      isSessionUnreadable: (request) => this.isSessionUnreadable(request),
       now: () => this.now(),
       load: () => this.load(),
       refreshReleaseForRequest: (bot, request) => this.refreshReleaseForRequest(bot, request),
@@ -968,6 +996,70 @@ export class BotManager {
         void this.persistRequests()
       },
     })
+    this.remoteReconciler = new RemoteWorkReconciler({
+      requests: this.requests,
+      reconcilingRequestIds: this.reconcilingRequestIds,
+      disposed: () => this.disposed,
+      now: () => this.now(),
+      hasRemote: () => Boolean(this.deps.remote),
+      localWorkState: (sessionId) =>
+        typeof this.deps.sessions.workState === 'function'
+          ? this.deps.sessions.workState(sessionId)
+          : undefined,
+      callRemote: (call) => this.callRemote(call),
+      isProtectedFromMissing: (req) =>
+        req.cutAt !== undefined ||
+        this.launching.has(req.id) ||
+        this.dispatchingRemote.has(req.id) ||
+        this.activeRequestStarts.has(req.id) ||
+        this.resumingInFlight.has(req.id) ||
+        this.finishingRequests.has(req.id),
+      isProtectedFromLocalReconcile: (req) =>
+        this.resumingInFlight.has(req.id) || this.launchingWriters.has(req.id),
+      isLocalRunning: (sessionId) => this.deps.sessions.isSessionRunning(sessionId),
+      isLocalWaiting: (sessionId) => this.deps.sessions.isSessionWaiting?.(sessionId) === true,
+      hasHandlingWorkPermission: (sessionId) => this.hasHandlingWorkPermission(sessionId),
+      completedAfterReworkOrWake: (requestId, activeInState, lastTurnEndedAt) => {
+        const rework = this.pendingRework.get(requestId)
+        if (rework) {
+          return activeInState || this.isCompletedAfterBoundary(rework, lastTurnEndedAt)
+            ? 'apply'
+            : 'wait'
+        }
+        const wake = this.wakeBoundaries.get(requestId)
+        if (wake) {
+          return activeInState ||
+            this.isCompletedAfterBoundary(
+              { rearmedAt: wake.wokeAt, priorTurnEndedAt: wake.priorTurnEndedAt },
+              lastTurnEndedAt,
+            )
+            ? 'apply'
+            : 'wait'
+        }
+        return 'none'
+      },
+      hasOpenChildWork: (req) => this.hasOpenChildWork(req),
+      isStoppingSession: (hostId, sessionId) => this.isStoppingSession(hostId, sessionId),
+      failMissingWork: (req, errorMessage) => this.failMissingWork(req, errorMessage),
+      applySessionState: (req, state) => this.applySessionState(req, state),
+      noteWorkerSeen: (hostId, sessionId, state) => this.workers.seen(hostId, sessionId, state),
+      removeEndedRequestsForSession: (hostId, sessionId, excludeIds) =>
+        this.removeEndedRequestsForSession(hostId, sessionId, excludeIds),
+      archiveSettledRequest: async (req) => {
+        const now = this.now()
+        req.archivedAt = now
+        this.failures.dismiss(req)
+        req.updatedAt = now
+        this.dropPendingReport(req.botId, req.id)
+        await this.persistRequests()
+        this.emitRequest(req)
+        const bot = this.bots.get(req.botId)
+        if (bot) await this.emitBotChanged(bot)
+        await this.reconcileHandoffsForRequest(req, { allowSettle: true })
+        this.refreshReleaseForRequest(this.bots.get(req.botId) ?? bot, req)
+      },
+      rememberIgnoredRemoteSession: (req) => this.rememberIgnoredRemoteSession(req),
+    })
     this.workLevels = new WorkLevels({
       deps: this.deps,
       bots: this.bots,
@@ -1067,26 +1159,28 @@ export class BotManager {
   }
 
   /** Loads persisted Bots, dispatch ledger, in-flight handoffs, and external channel adapters. */
-  async load(): Promise<void> {
+  async load(options?: { deferChannelSync?: boolean }): Promise<void> {
     if (this.disposed) return
     if (this.loadPromise) return this.loadPromise
     if (this.loaded) return
-    const loading = this.loadInternal().finally(() => {
+    const loading = this.loadInternal(options).finally(() => {
       if (this.loadPromise === loading) this.loadPromise = null
     })
     this.loadPromise = loading
     return loading
   }
 
-  private async loadInternal(): Promise<void> {
+  private async loadInternal(options?: { deferChannelSync?: boolean }): Promise<void> {
     if (this.loaded || this.disposed) return
-    const [storedBots, storedRequests, handoffLedger, runtime, webhookCalls] = await Promise.all([
+    const [storedBots, storedRequests, handoffLedger, runtime] = await Promise.all([
       this.storage.loadAllBots(),
       this.storage.requests.load(),
       this.storage.loadHandoffLedger(),
       this.storage.loadRuntime(),
-      this.storage.records.recentWebhookCalls(),
     ])
+    const webhookCalls = storedBots.some((item) => (item.bot.webhooks?.length ?? 0) > 0)
+      ? await this.storage.records.recentWebhookCalls()
+      : []
     const storedHandoffs = handoffLedger.handoffs
     this.handoffHistory = handoffLedger.history
     if (this.disposed) return
@@ -1155,7 +1249,7 @@ export class BotManager {
     await this.reconcileLoadedHandoffs()
     if (this.disposed) return
     this.syncRemoteEventsNeeded()
-    await this.channels.load()
+    await this.channels.load({ deferSync: options?.deferChannelSync })
     if (this.disposed) return
     this.markCutAtStart()
     for (const request of this.requests.values()) {
@@ -1189,11 +1283,9 @@ export class BotManager {
       })
     }
     if (this.disposed) return
-    for (const botId of this.bots.keys()) {
-      void this.drainQueue(botId).catch((error: unknown) => {
-        this.deps.log('warn', `Could not start queued work of bot ${botId}: ${String(error)}`)
-      })
-    }
+    void this.drainBots(this.bots.keys()).catch((error: unknown) => {
+      this.deps.log('warn', `Could not start queued Bot work: ${String(error)}`)
+    })
     if (this.disposed) return
     if (this.hasWaitingHostRequests()) {
       void this.reconcileWaitingHosts().catch((error: unknown) => {
@@ -1328,6 +1420,7 @@ export class BotManager {
       }
       if (
         request.status !== 'running' ||
+        isBotRequestWaitingLimit(request) ||
         request.archivedAt !== null ||
         request.cutAt !== undefined ||
         !request.sessionId ||
@@ -1542,6 +1635,7 @@ export class BotManager {
     this.wakeBoundaries.clear()
     this.settlingHandoffs.clear()
     this.reconcilingRequestIds.clear()
+    this.remoteReconciler.clear()
     this.answeringWorkPermissions.clear()
     this.deferredWorkPermissionSettlements.clear()
     this.settlingWorkPermissions.clear()
@@ -1580,6 +1674,8 @@ export class BotManager {
     this.chatTitleTokens.clear()
     this.startupSettling = false
     this.drainQueuedResumesAgain = false
+    this.queueDrainer.clear()
+    this.signedWebhooks.clear()
     // A message handed over just now leaves the line on disk too, or the next start repeats it.
     const handedOver = settledWithin(
       Promise.all([this.channelInbound.waiting.settled(), this.webhookSessions.settled()]).then(
@@ -1663,6 +1759,7 @@ export class BotManager {
     if (bot.external) this.external.shown(bot, shown)
     // Self-heal any finished local work or stale holds when viewing this Bot.
     void this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false }).catch(() => {})
+    void this.remoteReconciler.reconcileRemoteActiveWork({ botId })?.catch(() => {})
   }
 
   /** The chat session a port shows: the chat it named while open, else the first open chat / main. */
@@ -1749,6 +1846,7 @@ export class BotManager {
     const botId = this.botIdOfChat(sessionId)
     if (!botId) return
     void this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false }).catch(() => {})
+    void this.remoteReconciler.reconcileRemoteActiveWork({ botId })?.catch(() => {})
     const bot = this.bots.get(botId)
     if (!bot?.unread) return
     await this.setBotUnread(botId, false)
@@ -3092,7 +3190,10 @@ export class BotManager {
       ) {
         continue
       }
-      if (req.status === 'received' || req.status === 'running' || req.status === 'waiting_user') {
+      if (
+        (req.status === 'received' || req.status === 'running' || req.status === 'waiting_user') &&
+        !isBotRequestWaitingLimit(req)
+      ) {
         return true
       }
     }
@@ -3595,7 +3696,9 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    await writeMoveFiles(this.storage.workspaceDir(bot.id), files)
+    await writeMoveFiles(this.storage.workspaceDir(bot.id), files, {
+      platform: this.deps.platform,
+    })
     this.storage.invalidateWorkspaceBytesCache(bot.id)
   }
 
@@ -4402,6 +4505,7 @@ export class BotManager {
     const working =
       !this.disposed &&
       request.status === 'running' &&
+      !isBotRequestWaitingLimit(request) &&
       request.cutAt === undefined &&
       request.archivedAt === null &&
       this.requests.get(request.id) === request &&
@@ -4482,6 +4586,7 @@ export class BotManager {
       request.targetHostId !== null ||
       request.sessionId !== sessionId ||
       request.status !== 'running' ||
+      isBotRequestWaitingLimit(request) ||
       request.archivedAt !== null ||
       request.cutAt !== undefined
     ) {
@@ -4593,6 +4698,7 @@ export class BotManager {
   async list(): Promise<BotList> {
     await this.load()
     await this.reconcileLocalActiveWork({ treatMissingAsFailed: false })
+    void this.remoteReconciler.reconcileRemoteActiveWork()?.catch(() => {})
     const bots = await Promise.all(
       [...this.bots.values()].map((bot) => this.toView(bot, { refreshRole: true })),
     )
@@ -4614,12 +4720,23 @@ export class BotManager {
     return ids
   }
 
+  /** Lightweight catalog of local Bots currently living on this host, for Live Activity snapshots. */
+  activityBots(): { id: string; name: string; mainSessionId: string | null; paused: boolean }[] {
+    const out: { id: string; name: string; mainSessionId: string | null; paused: boolean }[] = []
+    for (const bot of this.bots.values()) {
+      if (bot.relocatedTo) continue
+      out.push({ id: bot.id, name: bot.name, mainSessionId: bot.mainSessionId, paused: bot.paused })
+    }
+    return out
+  }
+
   /** Returns a single BotView by ID. */
   async get(botId: string): Promise<BotView> {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     await this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false })
+    void this.remoteReconciler.reconcileRemoteActiveWork({ botId })?.catch(() => {})
     return this.toView(this.bots.get(botId) ?? bot, { refreshRole: true })
   }
 
@@ -5099,6 +5216,13 @@ export class BotManager {
     return this.bots.get(botId)
   }
 
+  /** Workspace directories of local Bots, so terminals can open there as soon as a Bot exists. */
+  workspacePaths(): string[] {
+    return [...this.bots.values()]
+      .filter((bot) => !bot.relocatedTo && !bot.external)
+      .map((bot) => this.storage.workspaceDir(bot.id))
+  }
+
   /** Whether `botId` is an active (non-relocated) Bot owned by this host for config sync. */
   async hasSyncableBot(botId: string): Promise<boolean> {
     await this.load()
@@ -5152,13 +5276,8 @@ export class BotManager {
       BOT_DESCRIPTION_CHARS,
     )
     const rawAvatar = item.avatar as BotAvatar | undefined
-    // 严禁接受跨机传来的本地图片头像，仅接受预设或字母头像
     const normalizedAvatar =
       rawAvatar && rawAvatar.kind !== 'image' ? normalizeBotAvatar(rawAvatar) : null
-    const safeAvatar: Exclude<BotAvatar, { kind: 'image' }> =
-      normalizedAvatar && normalizedAvatar.kind !== 'image'
-        ? normalizedAvatar
-        : { kind: 'preset', preset: 'fox', palette: 'fox' }
 
     const roleMarkdown = (typeof item.roleMarkdown === 'string' ? item.roleMarkdown : '').slice(
       0,
@@ -5196,6 +5315,12 @@ export class BotManager {
       return { status: 'updated' }
     }
 
+    const resolvedSyncedAvatar = await this.avatars.resolveSynced(
+      item.id,
+      normalizedAvatar,
+      current,
+    )
+
     if (current) {
       const syncOutcome: {
         before: Bot
@@ -5213,11 +5338,8 @@ export class BotManager {
           name,
           handle: resolvedHandle,
           description,
-          // Preserve local custom image avatars when incoming payload carries only a fallback preset.
-          avatar:
-            rawAvatar && rawAvatar.kind !== 'image' && normalizedAvatar
-              ? safeAvatar
-              : latest.avatar,
+          // Preserve local custom image avatars when incoming payload carries no usable avatar.
+          avatar: resolvedSyncedAvatar ?? latest.avatar,
           agentId: withLocalAgentChoice(
             item.agentId,
             latest.agentId,
@@ -5345,6 +5467,7 @@ export class BotManager {
       })
       if (!syncOutcome.saved) return { status: 'skipped' }
       const { before: prevBot, saved: next } = syncOutcome
+      await removeOldAvatar(this.storage.botDir(prevBot.id), prevBot.avatar, next.avatar)
       if (next.name !== prevBot.name || next.handle !== prevBot.handle) {
         this.deps.sessions.syncBotIdentity?.(prevBot.id, {
           botName: next.name,
@@ -5381,7 +5504,7 @@ export class BotManager {
       name,
       handle: resolvedHandle,
       description,
-      avatar: safeAvatar,
+      avatar: resolvedSyncedAvatar ?? { kind: 'preset', preset: 'fox', palette: 'fox' },
       agentId: item.agentId,
       model: typeof item.model === 'string' && item.model.length > 0 ? item.model : null,
       effort: typeof item.effort === 'string' && item.effort.length > 0 ? item.effort : null,
@@ -5469,7 +5592,9 @@ export class BotManager {
 
   private async removeBotRecord(
     botId: string,
-    mode: { kind: 'delete'; keepSessions: boolean } | { kind: 'moved'; hostId: string },
+    mode:
+      | { kind: 'delete'; keepSessions: boolean }
+      | { kind: 'moved'; hostId: string; keepFiles?: boolean },
   ): Promise<void> {
     await this.load()
     const initialBot = this.bots.get(botId)
@@ -5623,7 +5748,9 @@ export class BotManager {
     await this.channels.removeBot(botId)
     const memoryDir = mode.kind === 'delete' ? (this.deps.memoryDir?.(botId) ?? null) : null
     await Promise.all([
-      this.storage.deleteBotDir(botId),
+      mode.kind === 'moved' && mode.keepFiles
+        ? this.storage.retireBotKeepFiles(botId)
+        : this.storage.deleteBotDir(botId),
       memoryDir ? rm(memoryDir, { recursive: true, force: true }) : null,
       this.persistRequests(),
       this.persistHandoffs(),
@@ -5634,9 +5761,8 @@ export class BotManager {
     await this.groups.forget(botId).catch((error: unknown) => {
       this.deps.log('warn', `Could not take Bot ${botId} out of its group: ${String(error)}`)
     })
-    if (releasedStartupSlot || this.hasQueuedResumeWork()) {
-      void this.drainQueuedResumes()
-    }
+    this.scheduleDrainAllQueued()
+    if (releasedStartupSlot || this.hasQueuedResumeWork()) void this.drainQueuedResumes()
     if (mode.kind === 'delete') {
       this.deps.log('info', `Bot deleted: ${botId}`)
     }
@@ -5715,7 +5841,7 @@ export class BotManager {
    * Takes in a Bot another computer moved here. `fromHostId` is that computer's id here: what was
    * its own becomes that computer, and what named this one becomes this computer's own.
    */
-  moveIn(bundle: BotMoveBundle, fromHostId: string): Promise<BotView> {
+  moveIn(bundle: BotMoveBundle, fromHostId: string): Promise<BotMoveInResult> {
     return this.moves.moveIn(bundle, fromHostId)
   }
 
@@ -8770,7 +8896,7 @@ export class BotManager {
     })
     const workLines = activeWork.map(
       (r) =>
-        `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, status=${r.status}${r.waitsFor ? `, after ${r.waitsFor}` : ''})`,
+        `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, status=${r.status}${isBotRequestWaitingLimit(r) ? ', waiting for limit reset' : ''}${r.waitsFor ? `, after ${r.waitsFor}` : ''})`,
     )
     return [
       '<kettu-bot-context>',
@@ -10824,7 +10950,8 @@ export class BotManager {
         !req ||
         req.targetHostId !== null ||
         req.archivedAt !== null ||
-        req.status !== 'running'
+        req.status !== 'running' ||
+        isBotRequestWaitingLimit(req)
       ) {
         this.startupAutoResuming.delete(id)
       }
@@ -10854,6 +10981,16 @@ export class BotManager {
   /** 统一调度跨 Bot 待恢复中断任务与目标 Bot 的普通排队任务，确保待恢复队列严格按全局优先级补位。 */
   private scheduleDrainForBots(botIds: Iterable<string>): void {
     const ids = [...new Set(botIds)]
+    if (ids.length === 0) return
+    const run = () => {
+      const task = ids.length === 1 ? this.drainQueue(ids[0]!) : this.drainBots(ids)
+      void task.catch((error: unknown) => {
+        this.deps.log(
+          'warn',
+          `Could not drain queued Bot work (${ids.join(', ')}): ${String(error)}`,
+        )
+      })
+    }
     if (this.hasQueuedResumeWork()) {
       void this.drainQueuedResumes()
         .catch((error: unknown) => {
@@ -10861,20 +10998,27 @@ export class BotManager {
         })
         .then(() => {
           if (this.disposed) return
-          for (const botId of ids) void this.drainQueue(botId)
+          run()
         })
       return
     }
-    for (const botId of ids) void this.drainQueue(botId)
+    run()
   }
 
-  /** Runs the line of the request's Bot and of every other Bot with work waiting for it. */
+  private scheduleDrainAllQueued(extraBotId?: string): void {
+    this.scheduleDrainForBots(
+      queuedBotIds(this.requests.values(), extraBotId ? { include: [extraBotId] } : undefined),
+    )
+  }
+
+  /** Runs the line of the request's Bot and of other Bots with queued work (or explicit waiters). */
   private drainAfter(request: BotRequest, options?: { waitersOnly?: boolean }): void {
-    const botIds = new Set(options?.waitersOnly ? [] : [request.botId])
-    for (const other of this.requests.values()) {
-      if (other.status === 'queued' && other.waitsFor === request.id) botIds.add(other.botId)
-    }
-    this.scheduleDrainForBots(botIds)
+    this.scheduleDrainForBots(
+      queuedBotIds(
+        this.requests.values(),
+        options?.waitersOnly ? { waitsFor: request.id } : { include: [request.botId] },
+      ),
+    )
     this.wakeWaitingMessages()
   }
 
@@ -11033,6 +11177,11 @@ export class BotManager {
     return request
   }
 
+  /** Host-wide concurrency cap was raised or cleared: wake queued work across Bots. */
+  concurrencyLimitChanged(): void {
+    this.scheduleDrainAllQueued()
+  }
+
   /** Work may start again: every Bot's line goes on. */
   runsReleased(): void {
     this.scheduleDrainForBots(this.bots.keys())
@@ -11048,7 +11197,7 @@ export class BotManager {
     let globalRunning = 0
     for (const r of this.requests.values()) {
       if (excludeIds?.has(r.id) || r.archivedAt !== null || r.supersededBy) continue
-      if (holdsBotSlot(r)) {
+      if (holdsBotSlot(r) || this.launching.has(r.id)) {
         globalRunning++
         if (r.botId === bot.id) botRunning++
       }
@@ -11105,6 +11254,7 @@ export class BotManager {
     delete request.delivery
     delete request.worktreeBase
     delete request.cutAt
+    delete request.continuesAt
     delete request.reconnectedAt
     delete request.releasedAt
     delete request.waitingUserSince
@@ -11608,6 +11758,7 @@ export class BotManager {
       setWorkError(request, error)
       request.endedAt = this.now()
     }
+    const launchedAsRunning = request.status === 'running'
     this.launching.delete(request.id)
     if (writer) {
       this.launchingWriters.delete(request.id)
@@ -11621,7 +11772,15 @@ export class BotManager {
     this.emitRequest(request)
     await this.emitBotChanged(latestBot)
     if (!options?.fromDispatch) {
-      await this.reconcileHandoffsForRequest(request, { allowSettle: true })
+      if (!launchedAsRunning) {
+        await this.reconcileHandoffsForRequest(request, { allowSettle: true })
+      } else if (
+        !BOT_TERMINAL_STATUSES.has(request.status) &&
+        !this.finishingRequests.has(request.id) &&
+        !this.readingWorkReply.has(request.id)
+      ) {
+        await this.reconcileHandoffsForRequest(request, { allowSettle: false })
+      }
     }
     if (request.status === 'failed' || request.status === 'waiting_host') {
       this.refreshReleaseForRequest(latestBot, request)
@@ -12034,6 +12193,7 @@ export class BotManager {
     const hadChildOutcomes = this.requestChildHandoffs.delete(request.id)
     const releasedStartupSlot = this.releaseStartupAutoResumeSlot(request.id)
     delete request.cutAt
+    delete request.continuesAt
     delete request.reconnectedAt
     delete request.queuedSince
     delete request.queueAt
@@ -12052,14 +12212,13 @@ export class BotManager {
         if (this.deps.sessions.stopSession) {
           await this.deps.sessions.stopSession(request.sessionId).catch(() => {})
         } else {
+          await Promise.resolve(this.deps.sessions.cancelContinue?.(request.sessionId)).catch(
+            () => {},
+          )
           await this.deps.sessions.archiveSession(request.sessionId).catch(() => {})
         }
       } else {
-        await this.callRemote({
-          kind: 'stop_session',
-          hostId: request.targetHostId,
-          sessionId: request.sessionId,
-        }).catch(() => {})
+        await this.remoteReconciler.stopOrMarkMissingRemote(request)
       }
     }
     await this.persistRequests()
@@ -12417,15 +12576,7 @@ export class BotManager {
         await this.reconcileHandoffsForRequest(request, { allowSettle: true })
         this.refreshReleaseForRequest(this.bots.get(request.botId), request)
       }
-      const drainBotIds = new Set(touchedBots)
-      for (const request of cancelledRequests) {
-        for (const other of this.requests.values()) {
-          if (other.status === 'queued' && other.waitsFor === request.id) {
-            drainBotIds.add(other.botId)
-          }
-        }
-      }
-      this.scheduleDrainForBots(drainBotIds)
+      this.scheduleDrainForBots(queuedBotIds(this.requests.values(), { include: touchedBots }))
     }
     return elsewhere
   }
@@ -12448,7 +12599,10 @@ export class BotManager {
     this.cleanedUndeliveredWorktrees.delete(request.id)
     this.releaseStartupAutoResumeSlot(request.id)
 
-    const wasRunningUnarchived = request.status === 'running' && request.archivedAt === null
+    const wasRunningUnarchived =
+      request.status === 'running' &&
+      request.archivedAt === null &&
+      !isBotRequestWaitingLimit(request)
     const knownTurnEndedAt = this.lastWorkTurnEndedAt.get(request.id) ?? null
     const localTurnEndedAt =
       request.targetHostId === null && request.sessionId
@@ -12472,6 +12626,7 @@ export class BotManager {
       updatedAt: request.updatedAt,
       delivery: request.delivery,
       cutAt: request.cutAt,
+      continuesAt: request.continuesAt,
       reconnectedAt: request.reconnectedAt,
       releasedAt: request.releasedAt,
       waitingUserSince: request.waitingUserSince,
@@ -12497,6 +12652,7 @@ export class BotManager {
     request.error = null
     if (options.clearArchived) request.archivedAt = null
     delete request.cutAt
+    delete request.continuesAt
     delete request.reconnectedAt
     delete request.releasedAt
     delete request.waitingUserSince
@@ -12569,6 +12725,8 @@ export class BotManager {
     else request.delivery = snapshot.delivery
     if (snapshot.cutAt === undefined) delete request.cutAt
     else request.cutAt = snapshot.cutAt
+    if (snapshot.continuesAt === undefined) delete request.continuesAt
+    else request.continuesAt = snapshot.continuesAt
     if (snapshot.reconnectedAt === undefined) delete request.reconnectedAt
     else request.reconnectedAt = snapshot.reconnectedAt
     if (snapshot.releasedAt === undefined) delete request.releasedAt
@@ -12801,6 +12959,13 @@ export class BotManager {
     await this.load()
     if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
     await this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false })
+    const remoteReconcile = this.remoteReconciler.reconcileRemoteActiveWork({
+      botId,
+      ...(typeof requestId === 'string' && requestId.trim() ? { requestId: requestId.trim() } : {}),
+      force: true,
+      waitMs: REMOTE_RECONCILE_WAIT_MS,
+    })
+    if (remoteReconcile) await remoteReconcile
     const list = () =>
       [...this.requests.values()]
         .filter((r) => r.botId === botId)
@@ -12872,6 +13037,12 @@ export class BotManager {
     await this.requests.recall([requestId])
     const req = this.requests.get(requestId)
     if (!req) throw notFound(`Bot request ${requestId} not found`)
+    if (req.targetHostId !== null && req.sessionId && !BOT_TERMINAL_STATUSES.has(req.status)) {
+      await this.remoteReconciler.reconcileRemoteRequest(req, {
+        force: true,
+        allowApplyFound: false,
+      })
+    }
     if (req.sessionId) {
       if (req.targetHostId === null) {
         await this.deps.sessions.archiveSession(req.sessionId).catch(() => {})
@@ -12889,6 +13060,7 @@ export class BotManager {
     const hadChildOutcomes = this.requestChildHandoffs.delete(req.id)
     this.dropPendingReport(req.botId, req.id)
     delete req.cutAt
+    delete req.continuesAt
     delete req.reconnectedAt
     req.archivedAt = this.now()
     req.updatedAt = this.now()
@@ -12900,9 +13072,8 @@ export class BotManager {
     await this.reconcileHandoffsForRequest(req, { allowSettle: true })
     this.refreshReleaseForRequest(this.bots.get(req.botId) ?? bot, req)
     this.drainAfter(req)
-    if (releasedStartupSlot || this.hasQueuedResumeWork()) {
-      void this.drainQueuedResumes()
-    }
+    this.scheduleDrainAllQueued()
+    if (releasedStartupSlot || this.hasQueuedResumeWork()) void this.drainQueuedResumes()
     return req
   }
 
@@ -12923,6 +13094,13 @@ export class BotManager {
       seen.add(id)
       const req = this.requests.get(id)
       if (!req || req.archivedAt !== null) continue
+      if (req.targetHostId !== null && req.sessionId && !BOT_TERMINAL_STATUSES.has(req.status)) {
+        await this.remoteReconciler.reconcileRemoteRequest(req, {
+          force: true,
+          allowApplyFound: false,
+        })
+      }
+      if (req.archivedAt !== null) continue
       const dismissible =
         (BOT_TERMINAL_STATUSES.has(req.status) &&
           !(req.status === 'delivered' && botDeliveryWaits(req.delivery))) ||
@@ -13327,9 +13505,8 @@ export class BotManager {
       const bot = this.bots.get(botId)
       if (bot) await this.emitBotChanged(bot)
     }
-    if (releasedStartupSlot || this.hasQueuedResumeWork()) {
-      void this.drainQueuedResumes()
-    }
+    this.scheduleDrainAllQueued()
+    if (releasedStartupSlot || this.hasQueuedResumeWork()) void this.drainQueuedResumes()
     return { deletedRequestIds, deletedSessionIds }
   }
 
@@ -13422,9 +13599,8 @@ export class BotManager {
       const bot = this.bots.get(botId)
       if (bot) await this.emitBotChanged(bot)
     }
-    if (releasedStartupSlot || this.hasQueuedResumeWork()) {
-      void this.drainQueuedResumes()
-    }
+    this.scheduleDrainAllQueued()
+    if (releasedStartupSlot || this.hasQueuedResumeWork()) void this.drainQueuedResumes()
     return deletedIds
   }
 
@@ -13797,45 +13973,47 @@ export class BotManager {
       const answer = { status: 'rate_limited' as const }
       return answerNow(answer, { answer, cause: 'too_many' })
     }
-    let signature: string | null = null
+    const routeOnce = (): Promise<RoutedWebhookCall> => {
+      this.deps.log('info', `Webhook ${hook.id}: call ${call.deliveryId} for bot ${bot.id}`)
+      return this.routeWebhookCall(bot, hook, call, secret).catch(
+        (error: unknown): RoutedWebhookCall => {
+          const cause = webhookRefusal(error)
+          const reason = outsideReason(error)
+          const detail = this.ownReason(error)
+          // Asks the caller to try again: 429 with `Retry-After`, where `rejected` would be final.
+          const busy = error instanceof HostError && error.code === 'conflict'
+          if (busy || cause === 'host_offline') {
+            return { answer: { status: 'rate_limited' }, reason, ...(cause ? { cause } : {}) }
+          }
+          return {
+            answer: { status: 'rejected', reason },
+            reason,
+            cause: cause ?? 'start_failed',
+            ...(detail ? { detail } : {}),
+          }
+        },
+      )
+    }
+    let outcome: Promise<RoutedWebhookCall>
     if (auth.kind === 'kettu') {
-      for (const [seen, until] of this.seenSignatures) {
-        if (until <= now) this.seenSignatures.delete(seen)
-      }
-      signature = `${hook.id}\n${call.headers['x-kettu-signature']!.trim().toLowerCase()}`
-      // The same signed call again is taken once; one turned down may come again.
-      if (this.seenSignatures.has(signature)) {
+      const signature = `${hook.id}\n${call.headers['x-kettu-signature']!.trim().toLowerCase()}`
+      const resolved = this.signedWebhooks.resolve(
+        signature,
+        () => this.now(),
+        routeOnce,
+        (routed) => routed.answer.status === 'accepted',
+        () => ({ answer: { status: 'accepted' }, outcome: 'repeat' }),
+      )
+      if (!resolved) {
         return answerNow(
           { status: 'accepted' },
           { answer: { status: 'accepted' }, outcome: 'repeat' },
         )
       }
-      this.seenSignatures.set(signature, now + WEBHOOK_SEEN_MS)
+      outcome = resolved
+    } else {
+      outcome = routeOnce()
     }
-    this.deps.log('info', `Webhook ${hook.id}: call ${call.deliveryId} for bot ${bot.id}`)
-    const outcome = this.routeWebhookCall(bot, hook, call, secret)
-      .catch((error: unknown): RoutedWebhookCall => {
-        const cause = webhookRefusal(error)
-        const reason = outsideReason(error)
-        const detail = this.ownReason(error)
-        // Asks the caller to try again: 429 with `Retry-After`, where `rejected` would be final.
-        const busy = error instanceof HostError && error.code === 'conflict'
-        if (busy || cause === 'host_offline') {
-          return { answer: { status: 'rate_limited' }, reason, ...(cause ? { cause } : {}) }
-        }
-        return {
-          answer: { status: 'rejected', reason },
-          reason,
-          cause: cause ?? 'start_failed',
-          ...(detail ? { detail } : {}),
-        }
-      })
-      .then((routed) => {
-        if (signature && routed.answer.status !== 'accepted') {
-          this.seenSignatures.delete(signature)
-        }
-        return routed
-      })
     let timer: ReturnType<typeof setTimeout> | undefined
     const deadline = new Promise<WebhookAnswer>((resolve) => {
       timer = setTimeout(() => resolve({ status: 'accepted' }), WEBHOOK_ANSWER_MS)
@@ -14765,6 +14943,7 @@ export class BotManager {
     workPending?: boolean
     lastTurnEndedAt?: number | null
     lastTurnReason?: StopReason | 'failed' | 'limit' | null
+    lastTurnContinuesAt?: number | null
     interrupted?: SessionInterrupted | null
     droppedCalls?: string[]
     outsideTurns?: true
@@ -15007,6 +15186,11 @@ export class BotManager {
       this.targets.remoteTargetsInFlight = null
       this.targets.remoteTargetsCacheAt = 0
       await this.settleCutWork(event.hostId)
+      const remoteReconcile = this.remoteReconciler.reconcileRemoteActiveWork({
+        hostId: event.hostId,
+        force: true,
+      })
+      if (remoteReconcile) await remoteReconcile
       await this.startWaitingFor(event.hostId)
       this.wakeWaitingMessages()
       return
@@ -15022,7 +15206,7 @@ export class BotManager {
       return
     }
     if (event.kind === 'session_removed') {
-      await this.removeEndedRequestsForSession(event.hostId, event.sessionId)
+      await this.remoteReconciler.onRemoteSessionRemoved(event.hostId, event.sessionId)
       return
     }
     if (event.kind === 'session_update') {
@@ -15032,6 +15216,9 @@ export class BotManager {
         error: event.error ?? null,
         lastTurnEndedAt: event.lastTurnEndedAt ?? null,
         ...(event.lastTurnReason !== undefined ? { lastTurnReason: event.lastTurnReason } : {}),
+        ...(event.lastTurnContinuesAt !== undefined
+          ? { lastTurnContinuesAt: event.lastTurnContinuesAt }
+          : {}),
         workPending: event.workPending === true,
         ...(event.archivedAt !== undefined ? { archivedAt: event.archivedAt } : {}),
         ...(event.interrupted !== undefined ? { interrupted: event.interrupted } : {}),
@@ -15149,7 +15336,12 @@ export class BotManager {
     const cut: BotRequest[] = []
     for (const request of this.requests.values()) {
       if (request.targetHostId !== hostId || request.cutAt !== undefined) continue
-      if (request.status !== 'running' || request.archivedAt !== null || !request.sessionId) {
+      if (
+        request.status !== 'running' ||
+        isBotRequestWaitingLimit(request) ||
+        request.archivedAt !== null ||
+        !request.sessionId
+      ) {
         continue
       }
       request.cutAt = now
@@ -15431,6 +15623,7 @@ export class BotManager {
       workPending?: boolean
       lastTurnEndedAt?: number | null
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
+      lastTurnContinuesAt?: number | null
       interrupted?: SessionInterrupted | null
     },
   ):
@@ -15456,25 +15649,10 @@ export class BotManager {
     resumeArrived(request, update)
     const cutAt = request.cutAt
     if (cutAt === undefined) return { kind: 'settle' }
-    const failed = updateTurnFailureError(update) !== null
-    const working =
-      update.status === 'running' ||
-      update.status === 'starting' ||
-      update.status === 'awaiting_permission' ||
-      (!failed && update.workPending === true)
+    if (evaluateCutProbe(request, update, this.hasOpenChildWork(request)) !== 'cut_off') {
+      return { kind: 'settle' }
+    }
     const sessionInterrupted = update.interrupted ?? null
-    if (working || update.lastTurnReason === 'cancelled') return { kind: 'settle' }
-    if (!failed && this.hasOpenChildWork(request)) return { kind: 'settle' }
-    const ended = update.lastTurnEndedAt
-    // An unknown end (an older computer) counts as cut only when the turn failed.
-    const cutOff =
-      failed ||
-      sessionInterrupted !== null ||
-      ended === null ||
-      (ended !== undefined &&
-        ended < cutAt &&
-        (request.status === 'running' || isQueuedResume(request)))
-    if (!cutOff) return { kind: 'settle' }
 
     const bot = this.bots.get(request.botId)
     const requireUser = continuesOnlyByUser(sessionInterrupted)
@@ -15627,123 +15805,11 @@ export class BotManager {
     }
   }
 
-  /** Reconciles one local unfinished request against its live SessionManager snapshot. */
-  private async reconcileLocalRequestState(
+  private reconcileLocalRequestState(
     request: BotRequest,
     options: { treatMissingAsFailed: boolean },
   ): Promise<void> {
-    if (this.disposed || typeof this.deps.sessions.workState !== 'function') return
-    if (
-      this.requests.get(request.id) !== request ||
-      request.targetHostId !== null ||
-      request.archivedAt !== null ||
-      request.supersededBy ||
-      BOT_TERMINAL_STATUSES.has(request.status) ||
-      !request.sessionId ||
-      request.cutAt !== undefined ||
-      this.resumingInFlight.has(request.id) ||
-      this.launchingWriters.has(request.id) ||
-      this.reconcilingRequestIds.has(request.id) ||
-      this.isStoppingSession(null, request.sessionId) ||
-      this.hasOpenChildWork(request)
-    ) {
-      return
-    }
-    this.reconcilingRequestIds.add(request.id)
-    try {
-      const state = this.deps.sessions.workState(request.sessionId)
-      if (!state) {
-        if (options.treatMissingAsFailed) {
-          await this.failMissingWork(request)
-        }
-        return
-      }
-      if (state.archivedAt != null) {
-        await this.applySessionState(request, state)
-        return
-      }
-      const stateFailed = updateTurnFailureError(state) !== null
-      const activeInState =
-        state.status === 'running' ||
-        state.status === 'starting' ||
-        state.status === 'awaiting_permission' ||
-        state.permissionCount > 0 ||
-        (!stateFailed && state.workPending === true)
-
-      const rework = this.pendingRework.get(request.id)
-      if (rework) {
-        if (activeInState || this.isCompletedAfterBoundary(rework, state.lastTurnEndedAt)) {
-          await this.applySessionState(request, state)
-        }
-        return
-      }
-      const wake = this.wakeBoundaries.get(request.id)
-      if (wake) {
-        if (
-          activeInState ||
-          this.isCompletedAfterBoundary(
-            { rearmedAt: wake.wokeAt, priorTurnEndedAt: wake.priorTurnEndedAt },
-            state.lastTurnEndedAt,
-          )
-        ) {
-          await this.applySessionState(request, state)
-        }
-        return
-      }
-
-      if (request.status === 'waiting_user' || isReleased(request)) {
-        const settledIdle =
-          (state.status === 'ready' || state.status === 'closed') &&
-          state.permissionCount === 0 &&
-          state.workPending !== true &&
-          state.interrupted == null &&
-          (state.lastTurnReason === 'cancelled' ||
-            (state.lastTurnEndedAt !== null &&
-              (!isLeftToUser(request) || state.lastTurnEndedAt > request.updatedAt)))
-        if (
-          state.status === 'running' ||
-          state.status === 'starting' ||
-          stateFailed ||
-          settledIdle
-        ) {
-          await this.applySessionState(request, state)
-        }
-        return
-      }
-
-      if (
-        request.status === 'running' ||
-        request.status === 'received' ||
-        (request.status === 'queued' && !isQueuedResume(request))
-      ) {
-        const waiting =
-          this.deps.sessions.isSessionWaiting?.(request.sessionId) === true ||
-          state.status === 'awaiting_permission' ||
-          state.permissionCount > 0
-        if (waiting) {
-          if (!this.hasHandlingWorkPermission(request.sessionId)) {
-            await this.applySessionState(request, state)
-          }
-          return
-        }
-        if (this.deps.sessions.isSessionRunning(request.sessionId)) {
-          return
-        }
-        const settledIdle =
-          (state.status === 'ready' || state.status === 'closed') &&
-          state.permissionCount === 0 &&
-          state.workPending !== true &&
-          state.interrupted == null &&
-          (state.lastTurnReason === 'cancelled' ||
-            state.lastTurnEndedAt !== null ||
-            state.status === 'closed')
-        if (stateFailed || settledIdle) {
-          await this.applySessionState(request, state)
-        }
-      }
-    } finally {
-      this.reconcilingRequestIds.delete(request.id)
-    }
+    return this.remoteReconciler.reconcileLocalRequest(request, options)
   }
 
   /**
@@ -15805,19 +15871,28 @@ export class BotManager {
     }
   }
 
+  /** Reconciles unfinished remote Bot work linked to a confirmed-missing remote session. */
+  async reconcileMissingRemoteWork(
+    hostId: string,
+    sessionId: string,
+    options?: { callerBotId?: string | null; archive?: boolean },
+  ): Promise<{ reconciled: number; requestIds: string[]; archived: boolean }> {
+    await this.load()
+    return this.remoteReconciler.reconcileMissingRemoteWork(hostId, sessionId, options)
+  }
+
   /** 将底层工作会话已丢失（本机或远端）的未终结任务结算为失败，并清空失效 sessionId 释放并发槽位。 */
-  private async failMissingWork(request: BotRequest): Promise<void> {
+  private async failMissingWork(request: BotRequest, errorMessage?: string): Promise<void> {
     const bot = this.bots.get(request.botId)
     if (!bot || BOT_TERMINAL_STATUSES.has(request.status) || request.archivedAt !== null) return
     const prevStatus = request.status
     const now = this.now()
-    if (request.sessionId) {
-      this.clearTrackedWorkPermissionsSync(request.sessionId, 'cancelled')
-    }
+    if (request.sessionId) this.clearTrackedWorkPermissionsSync(request.sessionId, 'cancelled')
     this.releaseStartupAutoResumeSlot(request.id)
     this.pendingRework.delete(request.id)
     this.wakeBoundaries.delete(request.id)
     delete request.cutAt
+    delete request.continuesAt
     delete request.reconnectedAt
     delete request.releasedAt
     delete request.queuedSince
@@ -15830,50 +15905,15 @@ export class BotManager {
     this.rememberIgnoredRemoteSession(request)
     request.sessionId = null
     request.status = 'failed'
-    request.error = 'Work session no longer exists.'
+    request.error = errorMessage ?? remoteMissingWorkError(request)
     request.summary = null
     request.endedAt = now
     request.updatedAt = now
     await this.finishRequest(bot, request, prevStatus)
   }
 
-  /** 探测工作会话状态，明确区分「已读取」「明确不存在」「目标离线」「非离线失败」「本机探测不可用」。 */
-  private async readWorkStateProbe(
-    request: BotRequest,
-  ): Promise<
-    | { kind: 'found'; state: BotWorkSessionState }
-    | { kind: 'missing' }
-    | { kind: 'offline'; message: string }
-    | { kind: 'failed'; message: string }
-    | { kind: 'unavailable' }
-  > {
-    if (!request.sessionId) return { kind: 'missing' }
-    if (request.targetHostId === null) {
-      if (typeof this.deps.sessions.workState !== 'function') return { kind: 'unavailable' }
-      const state = this.deps.sessions.workState(request.sessionId)
-      return state ? { kind: 'found', state } : { kind: 'missing' }
-    }
-    const res = await this.callRemote({
-      kind: 'session_state',
-      hostId: request.targetHostId,
-      sessionId: request.sessionId,
-    })
-    if (res.ok) {
-      if (res.data && typeof res.data === 'object') {
-        return { kind: 'found', state: res.data as BotWorkSessionState }
-      }
-      return {
-        kind: 'failed',
-        message: `Invalid session state response from ${request.targetHostName}.`,
-      }
-    }
-    if (res.code === 'not_found' || /session not found/i.test(res.message)) {
-      return { kind: 'missing' }
-    }
-    if (res.code === 'offline' || res.code === 'timeout') {
-      return { kind: 'offline', message: res.message }
-    }
-    return { kind: 'failed', message: res.message }
+  private readWorkStateProbe(request: BotRequest): Promise<WorkStateProbe> {
+    return this.remoteReconciler.readWorkStateProbe(request)
   }
 
   /**
@@ -15889,64 +15929,23 @@ export class BotManager {
       workPending?: boolean
       lastTurnEndedAt?: number | null
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
+      lastTurnContinuesAt?: number | null
       interrupted?: SessionInterrupted | null
     },
   ): Promise<boolean> {
-    const failed = updateTurnFailureError(update) !== null
-    const working =
-      update.status === 'running' ||
-      update.status === 'starting' ||
-      update.status === 'awaiting_permission' ||
-      (!failed && update.workPending === true)
     const sessionInterrupted = update.interrupted ?? null
     if (request.cutAt !== undefined) {
-      const cutAt = request.cutAt
       const queuedResume = isQueuedResume(request)
-      if (working) {
+      const probe = evaluateCutProbe(request, update, this.hasOpenChildWork(request))
+      if (probe !== 'cut_off') {
         delete request.cutAt
         if (queuedResume) {
           delete request.queuedSince
           delete request.queueAt
           this.queuedResumeOptions.delete(request.id)
+          if (probe === 'settle') request.status = 'running'
         }
-        request.reconnectedAt = this.now()
-        return false
-      }
-      if (update.lastTurnReason === 'cancelled') {
-        delete request.cutAt
-        if (queuedResume) {
-          delete request.queuedSince
-          delete request.queueAt
-          this.queuedResumeOptions.delete(request.id)
-          request.status = 'running'
-        }
-        return false
-      }
-      if (!failed && this.hasOpenChildWork(request)) {
-        delete request.cutAt
-        if (queuedResume) {
-          delete request.queuedSince
-          delete request.queueAt
-          this.queuedResumeOptions.delete(request.id)
-          request.status = 'running'
-        }
-        return false
-      }
-      const ended = update.lastTurnEndedAt
-      // An unknown end (an older computer) counts as cut only when the turn failed.
-      const cutOff =
-        failed ||
-        sessionInterrupted !== null ||
-        ended === null ||
-        (ended !== undefined && ended < cutAt && (request.status === 'running' || queuedResume))
-      if (!cutOff) {
-        delete request.cutAt
-        if (queuedResume) {
-          delete request.queuedSince
-          delete request.queueAt
-          this.queuedResumeOptions.delete(request.id)
-          request.status = 'running'
-        }
+        if (probe === 'working') request.reconnectedAt = this.now()
         return false
       }
       // 仅在仍判定为中断时抑制并发重入，绝不吞掉已恢复运行、已取消或已完成的状态更新。
@@ -15978,6 +15977,8 @@ export class BotManager {
         delete request.reconnectedAt
         return false
       }
+      const failed =
+        plannedLimitContinueAt(update) === null && updateTurnFailureError(update) !== null
       if (!failed) return false
       await this.interrupt(request)
       return true
@@ -16844,6 +16845,7 @@ export class BotManager {
       workPending?: boolean
       lastTurnEndedAt?: number | null
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
+      lastTurnContinuesAt?: number | null
       interrupted?: SessionInterrupted | null
     },
   ): Promise<void> {
@@ -16853,6 +16855,8 @@ export class BotManager {
       return
     }
     const cutBefore = request.cutAt
+    const prevContinuesAt = request.continuesAt
+    const plannedContinueAt = plannedLimitContinueAt(update)
     resumeArrived(request, update)
     const prevBranch = request.branch
     const prevArchivedAt = request.archivedAt
@@ -16914,6 +16918,7 @@ export class BotManager {
         request.archivedAt === null &&
         request.worktree &&
         !request.delivery &&
+        plannedContinueAt === null &&
         (update.status === 'ready' || update.status === 'closed' || update.status === 'failed') &&
         update.workPending !== true
       ) {
@@ -16932,7 +16937,7 @@ export class BotManager {
     ) {
       return
     }
-    const turnFailure = updateTurnFailureError(update)
+    const turnFailure = plannedContinueAt !== null ? null : updateTurnFailureError(update)
     if (!wasTerminalOrArchived && isReleased(request)) {
       // Work that gave its slot up stays put while its session still waits on the card.
       const stillWaiting =
@@ -17042,6 +17047,7 @@ export class BotManager {
           update.lastTurnEndedAt === null)
       if (!interruptedIdle) {
         if (update.status === 'awaiting_permission' || update.permissionCount > 0) {
+          delete request.continuesAt
           if (
             (update.directPermissionCount ?? 0) > 0 ||
             this.hasEscalatedWorkPermission(request.sessionId)
@@ -17123,19 +17129,29 @@ export class BotManager {
             }
           }
           if (!keepWaitingForInFlightAnswer) {
+            delete request.continuesAt
             request.status = 'running'
             if (prevStatus === 'waiting_user') request.error = null
           }
         } else if (update.status === 'failed') {
-          if (request.sessionId) {
+          if (request.sessionId)
             this.clearTrackedWorkPermissionsSync(request.sessionId, 'cancelled')
-          }
-          request.status = 'failed'
           request.waitingTitle = null
           request.escalatedEntryId = null
           request.escalatedSessionId = null
-          request.error = update.error ?? 'Session failed.'
-          request.endedAt = this.now()
+          if (plannedContinueAt !== null) {
+            markRequestWaitingLimit(
+              request,
+              plannedContinueAt,
+              update.lastTurnEndedAt,
+              this.lastWorkTurnEndedAt,
+            )
+          } else {
+            delete request.continuesAt
+            request.status = 'failed'
+            request.error = update.error ?? 'Session failed.'
+            request.endedAt = this.now()
+          }
         } else if (
           (update.status === 'ready' || update.status === 'closed') &&
           (prevStatus === 'running' ||
@@ -17149,80 +17165,84 @@ export class BotManager {
             request.escalatedEntryId = null
             request.escalatedSessionId = null
           }
-          if (turnFailure !== null) {
-            request.status = 'failed'
-            request.error = turnFailure
-            request.summary = null
-            request.endedAt = this.now()
-          } else if (update.workPending || this.hasOpenChildWork(request)) {
-            // Its turn ended but what it started still runs: the work is not done yet.
-            if (update.lastTurnEndedAt != null) {
-              this.lastWorkTurnEndedAt.set(request.id, update.lastTurnEndedAt)
-            }
-            request.status = 'running'
-          } else if (update.interrupted != null) {
-            // Unresolved restart interruption while idle: wait for explicit user recovery.
-            request.status = 'waiting_user'
-          } else if (update.lastTurnReason === 'cancelled') {
-            request.status = 'cancelled'
-            request.error = null
-            request.summary = null
-            request.endedAt = this.now()
-            this.dropPendingReport(bot.id, request.id)
-          } else if (update.status === 'closed' && update.lastTurnEndedAt === null) {
-            // 会话在未完成任何一轮的情况下异常关闭，不能误判为已完成交付。
-            request.status = 'failed'
-            request.error = 'Work session closed before finishing.'
-            request.summary = null
-            request.endedAt = this.now()
-          } else if (update.status === 'ready' && update.lastTurnEndedAt === null) {
-            // Session became ready before completing any turn (for example during initial setup
-            // before the first prompt runs); keep running until a turn finishes.
-            request.status = 'running'
-          } else if (this.didChildHandoffsAllFail(request)) {
-            request.status = 'failed'
-            request.summary = null
-            request.endedAt = this.now()
-            this.readingWorkReply.add(request.id)
-            let reply: string | null
-            try {
-              reply = await this.readWorkReply(request)
-            } finally {
-              this.readingWorkReply.delete(request.id)
-            }
-            if (
-              request.sessionId !== null &&
-              this.isStoppingSession(request.targetHostId, request.sessionId)
-            ) {
-              this.suppressedDeliveries.add(request.id)
-              return
-            }
-            if (this.disposed || request.status !== 'failed') return
-            const childOutcome = this.synthesizeChildHandoffOutcome(request)
-            request.error =
-              cleanText(reply) ?? childOutcome?.summary ?? 'Delegated Bot handoff failed.'
-            await this.markDeliveryStopped(bot, request)
+          if (plannedContinueAt !== null) {
+            markRequestWaitingLimit(
+              request,
+              plannedContinueAt,
+              update.lastTurnEndedAt,
+              this.lastWorkTurnEndedAt,
+            )
           } else {
-            request.status = 'delivered'
-            request.error = null
-            request.endedAt = this.now()
-            this.readingWorkReply.add(request.id)
-            let summary: string | null
-            try {
-              summary = await this.readWorkReply(request)
-            } finally {
-              this.readingWorkReply.delete(request.id)
+            delete request.continuesAt
+            if (turnFailure !== null) {
+              request.status = 'failed'
+              request.error = turnFailure
+              request.summary = null
+              request.endedAt = this.now()
+            } else if (update.workPending || this.hasOpenChildWork(request)) {
+              if (update.lastTurnEndedAt != null)
+                this.lastWorkTurnEndedAt.set(request.id, update.lastTurnEndedAt)
+              request.status = 'running'
+            } else if (update.interrupted != null) {
+              request.status = 'waiting_user'
+            } else if (update.lastTurnReason === 'cancelled') {
+              request.status = 'cancelled'
+              request.error = null
+              request.summary = null
+              request.endedAt = this.now()
+              this.dropPendingReport(bot.id, request.id)
+            } else if (update.status === 'closed' && update.lastTurnEndedAt === null) {
+              request.status = 'failed'
+              request.error = 'Work session closed before finishing.'
+              request.summary = null
+              request.endedAt = this.now()
+            } else if (update.status === 'ready' && update.lastTurnEndedAt === null) {
+              request.status = 'running'
+            } else if (this.didChildHandoffsAllFail(request)) {
+              request.status = 'failed'
+              request.summary = null
+              request.endedAt = this.now()
+              this.readingWorkReply.add(request.id)
+              let reply: string | null
+              try {
+                reply = await this.readWorkReply(request)
+              } finally {
+                this.readingWorkReply.delete(request.id)
+              }
+              if (
+                request.sessionId !== null &&
+                this.isStoppingSession(request.targetHostId, request.sessionId)
+              ) {
+                this.suppressedDeliveries.add(request.id)
+                return
+              }
+              if (this.disposed || request.status !== 'failed') return
+              const childOutcome = this.synthesizeChildHandoffOutcome(request)
+              request.error =
+                cleanText(reply) ?? childOutcome?.summary ?? 'Delegated Bot handoff failed.'
+              await this.markDeliveryStopped(bot, request)
+            } else {
+              request.status = 'delivered'
+              request.error = null
+              request.endedAt = this.now()
+              this.readingWorkReply.add(request.id)
+              let summary: string | null
+              try {
+                summary = await this.readWorkReply(request)
+              } finally {
+                this.readingWorkReply.delete(request.id)
+              }
+              if (
+                request.sessionId !== null &&
+                this.isStoppingSession(request.targetHostId, request.sessionId)
+              ) {
+                this.suppressedDeliveries.add(request.id)
+                return
+              }
+              if (this.disposed || request.status !== 'delivered') return
+              request.summary = summary
+              await this.markDeliveryStopped(bot, request)
             }
-            if (
-              request.sessionId !== null &&
-              this.isStoppingSession(request.targetHostId, request.sessionId)
-            ) {
-              this.suppressedDeliveries.add(request.id)
-              return
-            }
-            if (this.disposed || request.status !== 'delivered') return
-            request.summary = summary
-            await this.markDeliveryStopped(bot, request)
           }
         }
       }
@@ -17232,7 +17252,8 @@ export class BotManager {
       request.status === prevStatus &&
       request.branch === prevBranch &&
       request.archivedAt === prevArchivedAt &&
-      request.cutAt === cutBefore
+      request.cutAt === cutBefore &&
+      request.continuesAt === prevContinuesAt
     ) {
       return
     }
@@ -17269,8 +17290,9 @@ export class BotManager {
       this.drainAfter(request)
       return
     }
+    const enteredLimitWait = prevContinuesAt === undefined && isBotRequestWaitingLimit(request)
     const releasedStartupSlot =
-      (request.status !== 'running' || newlyArchived) &&
+      (request.status !== 'running' || isBotRequestWaitingLimit(request) || newlyArchived) &&
       this.releaseStartupAutoResumeSlot(request.id)
     const hadArchivedChildOutcomes = newlyArchived && this.requestChildHandoffs.delete(request.id)
     await this.persistRequests()
@@ -17281,8 +17303,8 @@ export class BotManager {
     if (request.status === 'waiting_user' && prevStatus !== 'waiting_user') {
       void this.channels.notifyWaitingApproval(request)
     }
-    if (newlyArchived) {
-      await this.reconcileHandoffsForRequest(request, { allowSettle: true })
+    if (newlyArchived || enteredLimitWait) {
+      if (newlyArchived) await this.reconcileHandoffsForRequest(request, { allowSettle: true })
       this.refreshReleaseForRequest(this.bots.get(request.botId) ?? bot, request)
       this.drainAfter(request)
     } else if (request.status !== prevStatus) {
@@ -17308,6 +17330,7 @@ export class BotManager {
     let scheduled: boolean
     this.finishingRequests.add(request.id)
     try {
+      delete request.continuesAt
       this.pendingRework.delete(request.id)
       this.wakeBoundaries.delete(request.id)
       this.lastWaitingProbeFailure.delete(request.id)
@@ -17348,7 +17371,7 @@ export class BotManager {
       await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
       void this.deliverExternalOutcome(bot, request)
       scheduled = request.parentRequestId ? false : this.scheduleMainReport(bot, request)
-      await this.reconcileHandoffsForRequest(request, { allowSettle: !scheduled })
+      await this.reconcileHandoffsForRequest(request, { allowSettle: !scheduled, finishing: true })
       if (hadChildOutcomes) await this.persistHandoffs()
       if (scheduled) {
         if (request.sessionId && request.targetHostId === null) {
@@ -17731,23 +17754,11 @@ export class BotManager {
     targetHostId: string | null,
     excludeRequestId?: string,
   ): Promise<void> {
-    const now = this.now()
-    const candidates = [...this.requests.values()].filter(
-      (request) =>
-        request.id !== excludeRequestId &&
-        request.targetHostId === targetHostId &&
-        this.requestHasWorktree(request) &&
-        request.delivery !== undefined &&
-        request.delivery.cleanedAt === undefined &&
-        request.delivery.choice !== 'discard' &&
-        BOT_TERMINAL_STATUSES.has(request.status) &&
-        samePath(request.projectPath, projectPath, this.deps.platform) &&
-        this.deliveryActions.canAttemptDeliveryCleanup(request.id, now),
+    await this.deliveryActions.recheckProjectDeliveriesOnce(
+      projectPath,
+      targetHostId,
+      excludeRequestId,
     )
-    for (const candidate of candidates) {
-      if (this.disposed) return
-      await this.deliveryActions.cleanUpDelivery(candidate, { recheckSiblings: false })
-    }
   }
 
   /** Tells a work session on another computer what the user answered on its delivery card. */
@@ -18292,54 +18303,47 @@ export class BotManager {
    * a time per Bot, and a call during a pass runs another after it, so no queued request starts twice.
    */
   private drainQueue(botId: string): Promise<void> {
-    const running = this.draining.get(botId)
-    if (running) {
-      this.drainAgain.add(botId)
-      return running
-    }
-    const pass = (async () => {
-      try {
-        do {
-          this.drainAgain.delete(botId)
-          await this.drainQueueOnce(botId)
-        } while (this.drainAgain.has(botId) && !this.disposed)
-      } finally {
-        this.draining.delete(botId)
-        this.drainAgain.delete(botId)
-      }
-      if (!this.disposed) this.wakeWaitingMessages()
-    })()
-    this.draining.set(botId, pass)
-    return pass
+    return this.queueDrainer.drain([botId])
   }
 
-  private async drainQueueOnce(botId: string): Promise<void> {
+  private drainBots(botIds: Iterable<string>): Promise<void> {
+    return this.queueDrainer.drain(botIds)
+  }
+
+  private async drainQueueOnce(botIds: ReadonlySet<string>): Promise<void> {
     if (this.disposed) return
-    const bot = this.bots.get(botId)
-    if (!bot || bot.paused) return
-    // What waited a day in line expires rather than starting late.
-    await this.expireQueued(botId)
-    if (this.disposed) return
+    const activeBotIds = new Set<string>()
+    for (const botId of botIds) {
+      const bot = this.bots.get(botId)
+      if (!bot || bot.paused) continue
+      activeBotIds.add(botId)
+      // What waited a day in line expires rather than starting late.
+      await this.expireQueued(botId)
+      if (this.disposed) return
+    }
+    if (activeBotIds.size === 0) return
     const queued = [...this.requests.values()]
-      .filter((r) => r.botId === botId && r.status === 'queued')
-      .sort(compareBotQueue)
+      .filter((r) => activeBotIds.has(r.botId) && r.status === 'queued')
+      .sort((a, b) => compareBotQueue(a, b) || a.id.localeCompare(b.id))
     if (queued.length === 0) return
     const { targets: allTargets, remoteOk } = await this.targets.discoverAllTargetsWithStatus()
     if (this.disposed) return
-    const freshBot = this.bots.get(botId) ?? bot
+    const blockedBots = new Set<string>()
     for (const next of queued) {
       if (this.disposed) return
-      if (!isInLine(next)) continue
+      if (blockedBots.has(next.botId) || !isInLine(next)) continue
+      const freshBot = this.bots.get(next.botId)
+      if (!freshBot || freshBot.paused) continue
       let waited = false
       if (next.waitsFor) {
         const wait = this.awaitedState(next)
         if (wait.kind === 'wait') continue
         if (wait.kind === 'fail') {
-          await this.failAwaited(bot, next, wait.before)
+          await this.failAwaited(freshBot, next, wait.before)
           continue
         }
         if (wait.kind === 'cycle') {
-          await this.failCyclicWait(bot, next, wait.before)
+          await this.failCyclicWait(freshBot, next, wait.before)
           continue
         }
         this.clearWait(next)
@@ -18348,12 +18352,12 @@ export class BotManager {
       if (isQueuedResume(next)) {
         // 中断待恢复任务统一由跨 Bot 有序补位队列按优先级续跑，避免被普通队列新建会话或插队。
         void this.drainQueuedResumes()
-        if (!next.waitsFor && !(next.inPlace && this.writerAhead(next))) return
+        if (!next.waitsFor && !(next.inPlace && this.writerAhead(next))) blockedBots.add(next.botId)
         continue
       }
       if (!this.hasConcurrencySlot(freshBot)) {
         // Its wait is over, so it now waits for a slot like any queued work.
-        if (waited) await this.queueAgain(bot, next)
+        if (waited) await this.queueAgain(freshBot, next)
         continue
       }
       if (isReleased(next)) {
@@ -18361,7 +18365,7 @@ export class BotManager {
         const ahead = next.inPlace ? this.writerAhead(next) : null
         if (ahead) {
           this.waitBehind(next, ahead, true)
-          await this.queueAgain(bot, next)
+          await this.queueAgain(freshBot, next)
           continue
         }
         await this.resumeReleased(freshBot, next)
@@ -18369,7 +18373,7 @@ export class BotManager {
       }
       if (next.workspace) {
         this.workLevels.capToEntry(next)
-        await this.launchRequest(bot, next)
+        await this.launchRequest(freshBot, next)
         continue
       }
       const temporary = this.requestTemporaryGrants(freshBot, next)
@@ -18390,11 +18394,11 @@ export class BotManager {
         if (transientRemoteUnavailable) {
           this.holdForHost(next)
           await this.persistRequests()
-          this.syncMainDispatchCard(bot, next)
+          this.syncMainDispatchCard(freshBot, next)
           this.emitRequest(next)
-          await this.emitBotChanged(bot)
+          await this.emitBotChanged(freshBot)
           await this.reconcileHandoffsForRequest(next, { allowSettle: false })
-          this.refreshReleaseForRequest(this.bots.get(bot.id) ?? bot, next)
+          this.refreshReleaseForRequest(this.bots.get(freshBot.id) ?? freshBot, next)
           continue
         }
         next.status = 'failed'
@@ -18402,11 +18406,11 @@ export class BotManager {
         next.endedAt = this.now()
         next.updatedAt = this.now()
         await this.persistRequests()
-        this.syncMainDispatchCard(bot, next)
+        this.syncMainDispatchCard(freshBot, next)
         this.emitRequest(next)
-        await this.emitBotChanged(bot)
+        await this.emitBotChanged(freshBot)
         await this.reconcileHandoffsForRequest(next, { allowSettle: true })
-        this.refreshReleaseForRequest(this.bots.get(bot.id) ?? bot, next)
+        this.refreshReleaseForRequest(this.bots.get(freshBot.id) ?? freshBot, next)
         continue
       }
       if (verdict.source === 'extra_folder') {
@@ -18424,11 +18428,11 @@ export class BotManager {
             next.endedAt = this.now()
             next.updatedAt = this.now()
             await this.persistRequests()
-            this.syncMainDispatchCard(bot, next)
+            this.syncMainDispatchCard(freshBot, next)
             this.emitRequest(next)
-            await this.emitBotChanged(bot)
+            await this.emitBotChanged(freshBot)
             await this.reconcileHandoffsForRequest(next, { allowSettle: true })
-            this.refreshReleaseForRequest(this.bots.get(bot.id) ?? bot, next)
+            this.refreshReleaseForRequest(this.bots.get(freshBot.id) ?? freshBot, next)
             continue
           }
           if (this.disposed) return
@@ -18463,13 +18467,19 @@ export class BotManager {
         delete next.authorizedRoots
       }
       next.projectName = verdict.project.name
+      const currentBot = this.bots.get(next.botId)
+      if (!currentBot || currentBot.paused) continue
+      if (!this.hasConcurrencySlot(currentBot)) {
+        if (waited) await this.queueAgain(currentBot, next)
+        continue
+      }
       const ahead = this.writerAhead(next)
       if (ahead) {
         this.waitBehind(next, ahead, true)
-        await this.queueAgain(bot, next)
+        await this.queueAgain(currentBot, next)
         continue
       }
-      await this.launchRequest(bot, next)
+      await this.launchRequest(currentBot, next)
     }
   }
 
@@ -18497,7 +18507,7 @@ export class BotManager {
     return linked
   }
 
-  private hasActiveHandoffRequests(handoff: BotHandoffRecord): boolean {
+  private hasActiveHandoffRequests(handoff: BotHandoffRecord, settlingRequestId?: string): boolean {
     for (const id of handoff.requestIds) {
       const req = this.requests.get(id)
       if (
@@ -18505,8 +18515,11 @@ export class BotManager {
         req.archivedAt === null &&
         !req.supersededBy &&
         (!BOT_TERMINAL_STATUSES.has(req.status) ||
-          // Ended, but its reply is still being read: settling now would report without it.
-          (req.status !== 'cancelled' && this.readingWorkReply.has(id)))
+          // Ended, but its reply is still being read or finishRequest has not yet reached
+          // scheduleMainReport / reconcileHandoffsForRequest: settling now would race with it.
+          (req.status !== 'cancelled' &&
+            (this.readingWorkReply.has(id) ||
+              (this.finishingRequests.has(id) && id !== settlingRequestId))))
       ) {
         return true
       }
@@ -19367,9 +19380,10 @@ export class BotManager {
 
   private async reconcileHandoffsForRequest(
     request: BotRequest,
-    options: { allowSettle: boolean },
+    options: { allowSettle: boolean; finishing?: boolean },
   ): Promise<void> {
     await this.reportToFolderWork(request)
+    const settlingId = options.finishing ? request.id : undefined
     const matching = [...this.handoffs.values()].filter(
       (h) => h.botId === request.botId && h.requestIds.includes(request.id),
     )
@@ -19377,7 +19391,7 @@ export class BotManager {
       if (
         options.allowSettle &&
         handoff.phase === 'waiting_requests' &&
-        !this.hasActiveHandoffRequests(handoff) &&
+        !this.hasActiveHandoffRequests(handoff, settlingId) &&
         !this.hasPendingMainReportForHandoff(request.botId, handoff) &&
         !this.hasActiveChildHandoffs(handoff)
       ) {

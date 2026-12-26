@@ -1,10 +1,10 @@
 // Groups the transcripts that hold one Claude Code conversation. Rewinding, retrying or forking
 // copies the messages so far into a new file, which keeps their `uuid` and `timestamp`.
 
-import { open, type FileHandle } from 'node:fs/promises'
+import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { mapLimit } from '../map-limit'
-import { isRecord, nonEmptyString, parseTimestampMs } from './bounded-io'
+import { isRecord, nonEmptyString, openRegularFileReadOnly, parseTimestampMs } from './bounded-io'
 
 const PROBE_BYTES = 64 * 1024
 /** How far one probe reads on for the end of a line, which a pasted image makes long. */
@@ -110,9 +110,10 @@ async function holdsCompaction(
   size: number,
   { uuid, parentUuid, at }: CompactStart,
 ): Promise<boolean> {
-  let handle: FileHandle | undefined
+  const opened = await openRegularFileReadOnly(file)
+  if (!opened) return false
+  const { handle } = opened
   try {
-    handle = await open(file, 'r')
     let low = 0
     let high = size
     while (high - low > PROBE_BYTES) {
@@ -127,7 +128,7 @@ async function holdsCompaction(
   } catch {
     return false
   } finally {
-    await handle?.close().catch(() => undefined)
+    await handle.close().catch(() => undefined)
   }
 }
 
@@ -135,14 +136,18 @@ async function holdsCompaction(
 async function longFirstUuid(transcript: ClaudeTranscript): Promise<string | null> {
   const known = cachedFile(transcript)
   if (known.firstUuid !== undefined) return known.firstUuid
-  let handle: FileHandle | undefined
+  const opened = await openRegularFileReadOnly(transcript.file)
+  if (!opened) {
+    known.firstUuid = null
+    return null
+  }
+  const { handle } = opened
   try {
-    handle = await open(transcript.file, 'r')
     known.firstUuid = (await messageAfter(handle, 0))?.uuid ?? null
   } catch {
     known.firstUuid = null
   } finally {
-    await handle?.close().catch(() => undefined)
+    await handle.close().catch(() => undefined)
   }
   return known.firstUuid
 }

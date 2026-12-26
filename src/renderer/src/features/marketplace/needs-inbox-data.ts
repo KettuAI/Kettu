@@ -1,34 +1,21 @@
-// Reactive data aggregation for the Marketplace Needs you inbox and app-level blocking toast,
-// snooze expiration, count-pulse, and 7-day handled resolution monitoring.
+// Watches what waits on every computer for the app itself: the toast about something that stopped
+// working, the reminders put off, and what was settled in the last seven days.
 
 import { installedTextOf } from './installed-text'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type ComputerFacts } from '@shared/marketplace-computers'
 import {
-  collectNeedsYou,
-  type AttentionFailure,
-  type ComputerFacts,
-  type ComputerThing,
-} from '@shared/marketplace-computers'
-import {
-  categoryOfAttention,
-  countByCategory,
-  countOccurrencesByCategory,
   detectResolvedThings,
   findNewlyAppearedThings,
-  groupInboxByComputer,
   mergeInboxThings,
   nextSnoozeWakeMs,
   partitionSnoozed,
   pickBlockingToast,
-  type InboxCategoryCounts,
-  type InboxCategoryFilter,
-  type InboxComputerGroup,
   type InboxOccurrence,
   type InboxThing,
-  type SnoozeEntry,
 } from '@shared/marketplace-inbox'
 import { resolveMarketplaceTargetHosts } from '@shared/marketplace-multi-host'
-import { MCP_TERMINAL_APPS, terminalApp, type McpTerminalRow } from '@shared/mcp-terminal'
+import { MCP_TERMINAL_APPS, terminalApp } from '@shared/mcp-terminal'
 import { nativePluginLocaleText } from '@shared/native-plugins'
 import { recallText } from '@shared/plugin-recalls'
 import { missingSettings, pluginState } from '@shared/plugins'
@@ -44,255 +31,16 @@ import { useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace, useViewStore } from '@renderer/stores/view'
 import { useHostName, useWindowHosts } from '@renderer/stores/window-host'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
-import { failureId, useInstallFailures, type InstallFailure } from './computer-failures'
-import { useComputerThings, type ThingRead } from './computer-things'
+import { useInstallFailures, type InstallFailure } from './computer-failures'
 import { itemKey } from './model'
-import { readScope, useMarketplaceScopeInfo } from './multi-host'
 import { nativePluginItemKey, useNativePluginsStore } from './native-plugin-hooks'
 import { openMarketInbox, useMarketInboxStore } from './needs-inbox-store'
 import { programDown } from './plugin-model'
-import { awaitsApproval } from './workflow-model'
 
 const tm = i18n.getFixedT(null, 'marketplace')
 
 /** Max single setTimeout slice (1 hour) so timers stay safe across sleep/wake and 32-bit caps. */
 const MAX_SNOOZE_TIMER_MS = 60 * 60 * 1000
-
-/** Lookup maps for resolving each occurrence back to its live store entities and fix actions. */
-export interface InboxLookups {
-  computerById: Map<string | null, ComputerFacts>
-  reads: Map<string | null, ThingRead[]>
-  refs: Map<string, ThingRead>
-  failures: Record<string, InstallFailure>
-  terminalDriftByKey: Map<string, McpTerminalRow>
-}
-
-export interface MarketInboxData {
-  /** Timestamp snapshot used for snooze evaluation and due-time formatting. */
-  now: number
-  computers: ComputerFacts[]
-  onlineComputerCount: number
-  /** All deduplicated items before snooze filtering. */
-  allThings: InboxThing[]
-  /** Active (non-snoozed) deduplicated items. */
-  activeThings: InboxThing[]
-  /** Blocking active items ("Agents can't use these now"). */
-  blockingThings: InboxThing[]
-  /** Non-blocking active items ("Waiting for you"). */
-  waitingThings: InboxThing[]
-  /** Currently snoozed items still present on online computers. */
-  snoozedItems: { thing: InboxThing; entry: SnoozeEntry }[]
-  /** Counts per filter chip across active deduplicated items ("By thing" mode). */
-  categoryCounts: InboxCategoryCounts
-  /** Counts per filter chip across per-computer occurrences ("By computer" mode). */
-  occurrenceCategoryCounts: InboxCategoryCounts
-  activeCount: number
-  blockingCount: number
-  waitingCount: number
-  /** Active items grouped by computer (optionally filtered by category / host). */
-  computerGroups: (options?: {
-    category?: InboxCategoryFilter
-    onlyHostId?: string | null | undefined
-  }) => InboxComputerGroup[]
-  lookups: InboxLookups
-}
-
-/** Collects all per-computer attention occurrences across online owned computers. */
-export function buildInboxOccurrences(input: {
-  computers: readonly ComputerFacts[]
-  things: ReadonlyMap<string | null, readonly ComputerThing[]>
-  reads: ReadonlyMap<string | null, readonly ThingRead[]>
-  failures: Readonly<Record<string, InstallFailure>>
-  themeFailedId: string | null
-}): { occurrences: InboxOccurrence[]; terminalDriftByKey: Map<string, McpTerminalRow> } {
-  const { computers, things, reads, failures, themeFailedId } = input
-  const computerById = new Map(computers.map((c) => [c.id, c]))
-  const attentionFailures: AttentionFailure[] = Object.values(failures).map((failure) => ({
-    hostId: failure.hostId,
-    key: failure.key,
-    kind: failure.kind,
-    name: failure.name,
-    meta: failure.meta,
-    reason: failure.reason,
-  }))
-
-  const raw = collectNeedsYou(computers, things, attentionFailures)
-  const occurrences: InboxOccurrence[] = []
-  const terminalDriftByKey = new Map<string, McpTerminalRow>()
-  const workflowsByHost = useWorkflowsStore.getState().byHost
-
-  for (const item of raw) {
-    const computer = computerById.get(item.hostId)
-    if (!computer) continue
-    const read = reads.get(item.hostId)?.find((candidate) => candidate.thing.key === item.key)
-    let category = categoryOfAttention(item.why)
-    let sinceAt: number | null = null
-
-    if (item.notInstalled) {
-      sinceAt = failures[failureId(item.hostId, item.key)]?.at ?? null
-    } else if (read?.source.kind === 'workflow' && item.why === 'setup') {
-      const entryId = read.source.entryId
-      const entry = workflowsByHost[workflowsKey(item.hostId)]?.entries.find(
-        (candidate) => candidate.id === entryId,
-      )
-      if (entry && awaitsApproval(entry)) {
-        category = 'review'
-      }
-    } else if (read?.source.kind === 'mcp' && item.why === 'review') {
-      const scope = readScope(item.hostId)
-      sinceAt =
-        scope?.useMarketplaceStore.getState().mcpToolChanges[read.source.server.id]?.since ?? null
-    }
-
-    occurrences.push({
-      thingKey: item.key,
-      hostId: item.hostId,
-      hostName: computer.name,
-      kind: item.kind,
-      name: item.name,
-      meta: item.meta,
-      why: item.why,
-      category,
-      notInstalled: item.notInstalled,
-      reason: item.reason,
-      sinceAt,
-    })
-  }
-
-  for (const computer of computers) {
-    if (!computer.online || !computer.owned) continue
-    const scope = readScope(computer.id)
-    const rawTerminal = scope?.useMarketplaceStore.getState().terminal
-    const terminalRows = Array.isArray(rawTerminal) ? rawTerminal : []
-    for (const row of terminalRows) {
-      if (!row.on || row.changed <= 0) continue
-      const app = terminalApp(row.target)
-      const label = app ? MCP_TERMINAL_APPS[app] : agentName(row.target as AgentId, computer.id)
-      const key = `terminal-drift:${row.target}`
-      terminalDriftByKey.set(`${computer.id ?? ''}|${key}`, row)
-      occurrences.push({
-        thingKey: key,
-        hostId: computer.id,
-        hostName: computer.name,
-        kind: 'mcp',
-        name: label,
-        meta: '',
-        why: 'review',
-        category: 'review',
-        notInstalled: false,
-        reason: null,
-        sinceAt: null,
-      })
-    }
-
-    if (computer.thisComputer && computer.id === null && themeFailedId) {
-      occurrences.push({
-        thingKey: `theme:${themeFailedId}`,
-        hostId: null,
-        hostName: computer.name,
-        kind: 'themes',
-        name: themeFailedId,
-        meta: '',
-        why: 'failed',
-        category: 'not-installed',
-        notInstalled: false,
-        reason: null,
-        sinceAt: null,
-      })
-    }
-  }
-
-  return { occurrences, terminalDriftByKey }
-}
-
-/**
- * Shared reactive inbox data for Marketplace components (rail badge, Installed head button,
- * and the Needs you drawer). Always respects the current Marketplace/sidebar host scope.
- */
-export function useMarketInboxData(enabled = true): MarketInboxData {
-  const { computers, reads, things, refs } = useComputerThings(enabled)
-  const failures = useInstallFailures((s) => s.failures)
-  const failedThemeId = useThemesStore((s) => s.state.failed?.id ?? null)
-  const snoozed = useMarketInboxStore((s) => s.snoozed)
-  const checkEpoch = useMarketInboxStore((s) => s.checkEpoch)
-  const pruneExpiredSnoozes = useMarketInboxStore((s) => s.pruneExpiredSnoozes)
-
-  // Keep timed snoozes waking promptly even if only the Marketplace hook is observing.
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!enabled) return
-    const wakeMs = nextSnoozeWakeMs(snoozed, Date.now())
-    if (wakeMs === null) return
-    const delay = Math.min(wakeMs + 50, MAX_SNOOZE_TIMER_MS)
-    const timer = window.setTimeout(() => {
-      const current = Date.now()
-      pruneExpiredSnoozes(current)
-      setNow(current)
-    }, delay)
-    return () => window.clearTimeout(timer)
-  }, [enabled, snoozed, now, pruneExpiredSnoozes])
-
-  useEffect(() => {
-    if (!enabled) return
-    const refreshClock = () => setNow(Date.now())
-    const unsubVis = subscribePageVisibility((hidden) => {
-      if (!hidden) refreshClock()
-    })
-    window.addEventListener('focus', refreshClock)
-    return () => {
-      unsubVis()
-      window.removeEventListener('focus', refreshClock)
-    }
-  }, [enabled])
-
-  return useMemo(() => {
-    const computerById = new Map(computers.map((c) => [c.id, c]))
-    const onlineComputerCount = computers.filter((c) => c.online && c.owned).length
-    const { occurrences, terminalDriftByKey } = buildInboxOccurrences({
-      computers,
-      things,
-      reads,
-      failures,
-      themeFailedId: failedThemeId,
-    })
-
-    const allThings = mergeInboxThings(occurrences)
-    const { active: activeThings, snoozed: snoozedItems } = partitionSnoozed(
-      allThings,
-      snoozed,
-      now,
-      checkEpoch,
-    )
-    const blockingThings = activeThings.filter((item) => item.severity === 'blocking')
-    const waitingThings = activeThings.filter((item) => item.severity === 'waiting')
-    const categoryCounts = countByCategory(activeThings)
-    const occurrenceCategoryCounts = countOccurrencesByCategory(activeThings)
-
-    return {
-      now,
-      computers,
-      onlineComputerCount,
-      allThings,
-      activeThings,
-      blockingThings,
-      waitingThings,
-      snoozedItems,
-      categoryCounts,
-      occurrenceCategoryCounts,
-      activeCount: activeThings.length,
-      blockingCount: blockingThings.length,
-      waitingCount: waitingThings.length,
-      computerGroups: (options) => groupInboxByComputer(activeThings, computers, options),
-      lookups: {
-        computerById,
-        reads,
-        refs,
-        failures,
-        terminalDriftByKey,
-      },
-    }
-  }, [computers, things, reads, refs, failures, failedThemeId, snoozed, checkEpoch, now])
-}
 
 /** Builds the title and description of a once-per-24h blocking reminder toast. */
 function formatBlockingToastCopy(
@@ -873,10 +621,4 @@ export function useMarketInboxMonitor(): void {
     snoozed,
     checkEpoch,
   ])
-}
-
-/** Convenience hook returning the scoped computer count for empty-state wording. */
-export function useInboxComputerCount(): number {
-  const { allHosts } = useMarketplaceScopeInfo()
-  return allHosts.length
 }

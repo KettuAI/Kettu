@@ -1507,6 +1507,94 @@ describe('Antigravity tier classification and Workspace Team plan support (#7264
     })
   })
 
+  it('clamps remaining_fraction slightly above 1 to 100% remaining on both timed and untimed buckets while dropping negative and non-numeric values', () => {
+    const now = Date.UTC(2026, 11, 25, 1, 0, 0)
+    const parsed = parseAntigravityUsage(
+      {
+        status: 'SUCCESS',
+        command: {
+          name: 'usage',
+          data: {
+            groups: [
+              {
+                name: 'Gemini Models',
+                description: 'Models within this group: Gemini 4 Neon',
+                buckets: [
+                  {
+                    id: 'gemini-weekly',
+                    name: 'Weekly Limit Remaining',
+                    window: 'weekly',
+                    remaining_fraction: 1.0052348375320435,
+                    reset_time: '2026-12-28T02:05:54Z',
+                  },
+                  {
+                    id: 'gemini-5h',
+                    name: 'Five Hour Limit Remaining',
+                    window: '5h',
+                    remaining_fraction: 0.98,
+                    reset_time: '2026-12-25T04:45:11Z',
+                  },
+                ],
+              },
+              {
+                name: 'Untimed Pool',
+                buckets: [{ name: 'Shared Quota', remaining_fraction: 1.02 }],
+              },
+              {
+                name: 'Invalid Timed',
+                buckets: [
+                  { window: '5h', remaining_fraction: -0.05 },
+                  { window: 'weekly', remaining_fraction: 'not-a-number' },
+                ],
+              },
+              {
+                name: 'Invalid Untimed',
+                buckets: [
+                  { name: 'Negative', remaining_fraction: -1 },
+                  { name: 'NaN', remaining_fraction: Number.NaN },
+                  { name: 'Inf', remaining_fraction: Number.POSITIVE_INFINITY },
+                ],
+              },
+            ],
+          },
+        },
+      },
+      now,
+    )
+
+    expect(parsed).toEqual({
+      limits: [
+        {
+          window: 'seven_day_gemini_models',
+          label: 'Weekly · Gemini Models',
+          usedPercent: 0,
+          resetsAt: Date.UTC(2026, 11, 28, 2, 5, 54),
+          state: 'ok',
+          observedAt: now,
+          models: ['Gemini 4 Neon'],
+        },
+        {
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: expect.closeTo(2, 5),
+          resetsAt: Date.UTC(2026, 11, 25, 4, 45, 11),
+          state: 'ok',
+          observedAt: now,
+          models: ['Gemini 4 Neon'],
+        },
+        {
+          window: 'untimed_pool_usage',
+          label: 'Usage · Untimed Pool',
+          usedPercent: 0,
+          resetsAt: null,
+          state: 'ok',
+          observedAt: now,
+        },
+      ],
+      balances: [],
+    })
+  })
+
   it('omits fabricated 0% limits for prose-only Workspace ACP /usage markdown while keeping balances and percentages', () => {
     const now = Date.UTC(2026, 11, 18, 12, 0, 0)
 

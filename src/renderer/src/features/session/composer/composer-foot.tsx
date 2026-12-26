@@ -72,8 +72,10 @@ export interface ComposerFootProps {
   providerLimitModel: ConfigOption | undefined
   model: string | null
   subagent: boolean
-  /** On a sub-agent's page, which has no composer to name them: what it runs on. */
+  /** On a page without a composer to name them, a sub-agent's or a Bot's work: what it runs on. */
   ran?: SubagentNames
+  /** Read-only bar without a composer: branch stays static instead of a hand-off link. */
+  readOnly?: boolean
 }
 
 /** What the right side shows, read only here so that no reading re-renders the composer. */
@@ -88,6 +90,7 @@ function useReadings({
   limitModel,
   activeProviderId,
   providerLimitModel,
+  subagent,
   ran,
   activeRunning,
 }: ComposerFootProps) {
@@ -120,7 +123,7 @@ function useReadings({
       : null
   // Nothing is sent to a sub-agent once it ended, so the end of its cache says nothing then.
   const cache =
-    ran && !activeRunning
+    subagent && ran && !activeRunning
       ? null
       : cacheExpiry({ agentId, config: [...config], usage: meters.usage }, agentAccount)
   return {
@@ -164,14 +167,18 @@ const contextOf = (read: Readings, foot: ComposerFootProps) => ({
   account: read.account,
   model: foot.model,
   effort: foot.ran?.effort,
-  showsUsed: !!foot.ran,
+  showsUsed: foot.subagent && !!foot.ran,
   subagent: foot.subagent,
 })
 
 function RanTag({ ran }: Pick<ComposerFootProps, 'ran'>) {
   if (!ran?.model) return null
   return (
-    <span className="ui-as-tray-link kettu-tray-link--ran" data-static="">
+    <span
+      className="ui-as-tray-link kettu-tray-link--ran"
+      data-static=""
+      title={ran.label ?? undefined}
+    >
       <SubagentRanText names={ran} />
     </span>
   )
@@ -199,9 +206,10 @@ function FootBranch({
   swarmWorker,
   agentWorktree,
   ran,
+  readOnly,
 }: ComposerFootProps): ReactNode {
   const { t } = useTranslation('session')
-  if (ran) {
+  if (ran || readOnly) {
     return agentWorktree ? (
       <AgentWorktreeTrayTag worktree={agentWorktree} />
     ) : (

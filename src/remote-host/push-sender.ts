@@ -7,21 +7,26 @@
 import {
   LIVE_ACTIVITY_V1,
   LIVE_ACTIVITY_V2,
+  MAX_FOLLOW_LINES,
   MAX_PUSH_BODY_TEXT,
   MAX_PUSH_TITLE,
+  MAX_RUNNING_ROWS,
   MAX_SEALED,
   MIN_ACTIVITY_STALE_S,
   PUSH_PATH,
   decodeActivityKey,
   encodeSealed,
+  followSubjectKey,
   pushRequestHeaders,
   pushTag,
   sealPush,
   supportsBackgroundActivity,
   supportsRichLiveActivity,
+  supportsRunningRowsActivity,
   type ApnsEnvironment,
-  type GatewayPush,
   type DevicePush,
+  type FollowPhase,
+  type GatewayPush,
   type LiveQuickOptions,
   type PushActions,
   type PushContent,
@@ -37,6 +42,9 @@ import type { LogFn } from '../agent-host/storage'
 import { publicKeyBytes } from './devices'
 import {
   ACTIVITY_SUBJECT,
+  activityEndKey,
+  followEndKey,
+  followUpdateKey,
   isReminderSubject,
   type LiveActivityPayload,
   type PushJob,
@@ -71,6 +79,12 @@ export const ERROR_ACTIVITY_STALE_S = 15 * 60
 export const ENDED_ACTIVITY_STALE_S = 2 * 60
 /** Maximum Live Activity stale-date horizon (seconds) for session-blocking plan limits. */
 export const LIMIT_ACTIVITY_STALE_S = 30 * 60
+/** Maximum age for a deferred `end` push awaiting an access token (matches iOS 8h Live Activity lifetime). */
+export const DEFERRED_END_TTL_MS = 8 * 60 * 60_000
+/** Maximum number of deferred `end` pushes retained across all devices while missing an access token. */
+export const MAX_DEFERRED_ENDS = 64
+/** Node.js setTimeout caps delays at 2^31 - 1 ms (~24.8 days); chain longer waits. */
+const MAX_DEFERRED_TIMER_MS = 2_147_483_647
 
 /** Chooses the APNs expiration window in seconds for an alert event. */
 export function alertTtlSeconds(event: PushEvent): number {
@@ -118,8 +132,29 @@ export function activityStaleSeconds(
   }
 }
 
+/** Chooses the APNs `stale-date` offset for a followed card; absent for terminal/resting phases. */
+export function followStaleSeconds(phase: FollowPhase): number | undefined {
+  switch (phase) {
+    case 'working':
+    case 'needsYou':
+    case 'background':
+      return ACTIVE_ACTIVITY_STALE_S
+    case 'done':
+    case 'failed':
+    case 'resting':
+      return undefined
+  }
+}
+
 /** Which of a device's tokens a push went to, which Apple may say is gone. */
-export type PushTokenKind = 'device' | 'activity-start' | 'activity-update'
+export type PushTokenKind = 'device' | 'activity-start' | 'activity-update' | 'activity-follow'
+
+/** Outcome returned synchronously by `PushSender.send`. */
+export type PushSendResult =
+  'queued' | 'deferred' | 'duplicate' | 'no-token' | 'signed-out' | 'dropped'
+
+/** Why a deferred `end` push was dropped without being sent. */
+export type DeferredEndDropReason = 'expired' | 'evicted' | 'signed-out'
 
 export interface PushSenderOptions {
   /** The gateway's origin. */
@@ -130,6 +165,8 @@ export interface PushSenderOptions {
   hostName(): string
   /** The account's access token, or null while the host is not signed in. */
   token(): string | null
+  /** True when the user has explicitly signed out, so deferred `end` pushes are not kept or replayed. */
+  signedOut?(): boolean
   /** A device's key and notifications, or null when it is gone. */
   device(id: string): { publicKey: string; push: DevicePush } | null
   /** Apple no longer takes one of the device's tokens. */
@@ -138,6 +175,10 @@ export interface PushSenderOptions {
   shouldSend?(job: PushJob, ageMs: number): boolean
   /** Called when a Live Activity `start` job is dropped or cancelled before reaching APNs. */
   activityStartNotSent?(job: PushJob): void
+  /** Called when a previously deferred `end` job is moved into the active send queue. */
+  deferredEndQueued?(job: PushJob, tokenValue: string): void
+  /** Called when a deferred `end` job expires, is evicted past the cap, or is cleared on sign-out. */
+  deferredEndDropped?(job: PushJob, tokenValue: string, reason: DeferredEndDropReason): void
   log: LogFn
   fetch?: typeof fetch
   now?: () => number
@@ -166,7 +207,20 @@ interface Entry {
   abort: AbortController
 }
 
-const activityEndKey = (token: string): string => `activity-end:${token}`
+interface DeferredEnd {
+  deviceId: string
+  key: string
+  job: PushJob
+  token: Entry['token']
+  queuedAt: number
+  /** True when the job had already entered the active queue (and dropped its device token) before losing the access token. */
+  tokenAlreadyDropped: boolean
+}
+
+const isEndJob = (job: PushJob): boolean =>
+  (job.type === 'activity' || job.type === 'follow') && job.action === 'end'
+
+const deferredMapKey = (deviceId: string, key: string): string => `${deviceId}\n${key}`
 
 function isUnsupportedRichActivity(job: PushJob, push: DevicePush): boolean {
   if (job.type !== 'activity' || job.action === 'end' || !job.payload) return false
@@ -220,6 +274,8 @@ export class PushSender {
   private readonly queues = new Map<string, Entry[]>()
   /** 每台设备当前正在发送或退避重试中的在途条目，支持被同键新推送立即中止。 */
   private readonly active = new Map<string, Entry>()
+  private readonly deferredEnds = new Map<string, DeferredEnd>()
+  private deferredExpiryTimer: NodeJS.Timeout | null = null
   private readonly running = new Set<string>()
   private readonly retry: PushRetry
   private readonly now: () => number
@@ -235,7 +291,7 @@ export class PushSender {
   }
 
   /** Queues a push for its device; the token it goes to is the one the device has now. */
-  send(job: PushJob): void {
+  send(job: PushJob): PushSendResult {
     const notifyStartNotSent = (): void => {
       if (job.type === 'activity' && job.action === 'start') {
         this.options.activityStartNotSent?.(job)
@@ -243,13 +299,19 @@ export class PushSender {
     }
     if (this.stopped) {
       notifyStartNotSent()
-      return
+      return 'dropped'
     }
     const device = this.options.device(job.deviceId)
     const token = device && tokenOf(device.push, job)
     if (!device || !token || isUnsupportedRichActivity(job, device.push)) {
       notifyStartNotSent()
-      return
+      return 'dropped'
+    }
+    // Resuming active work for an activity or followed card supersedes any deferred `end` on the same token.
+    if (job.type === 'activity' && job.action === 'update') {
+      this.dropDeferredKey(job.deviceId, activityEndKey(token.token))
+    } else if (job.type === 'follow' && job.action === 'update') {
+      this.dropDeferredKey(job.deviceId, followEndKey(token.token))
     }
     if (!this.options.token()) {
       if (!this.signedOutLogged) {
@@ -260,43 +322,78 @@ export class PushSender {
         this.signedOutLogged = true
       }
       notifyStartNotSent()
-      return
+      if (this.isSignedOut()) {
+        if (this.deferredEnds.size > 0) this.clearDeferred('signed-out')
+        return 'signed-out'
+      }
+      if (isEndJob(job)) {
+        this.cancel(
+          job.deviceId,
+          job.type === 'activity' ? ACTIVITY_SUBJECT : followUpdateKey(token.token),
+        )
+        const key =
+          job.type === 'activity' ? activityEndKey(token.token) : followEndKey(token.token)
+        if (this.hasPendingKey(job.deviceId, key)) return 'duplicate'
+        if (this.deferEnd(job.deviceId, key, job, token, this.now(), false)) {
+          return 'deferred'
+        }
+      }
+      return 'no-token'
     }
     this.signedOutLogged = false
-    let key: string
-    if (job.type === 'activity') {
-      if (job.action === 'end') {
-        // An end supersedes pending transient activity pushes, but never aborts an earlier end.
-        this.cancel(job.deviceId, ACTIVITY_SUBJECT)
-        key = activityEndKey(token.token)
-        if (this.hasPendingKey(job.deviceId, key)) return
-      } else {
-        // Newer start/update replaces older transient activity pushes without touching in-flight ends.
-        key = ACTIVITY_SUBJECT
-        this.cancel(job.deviceId, ACTIVITY_SUBJECT)
-      }
-    } else {
-      key = `tag:${job.subject}`
-      this.cancel(job.deviceId, key)
+    if (this.deferredEnds.size > 0) this.flushDeferred()
+    return this.enqueue(job.deviceId, job, token)
+  }
+
+  /** Replays deferred `end` pushes once an access token is available again. */
+  tokenChanged(): void {
+    if (this.stopped) return
+    if (this.isSignedOut()) {
+      this.clearDeferred('signed-out')
+      return
     }
-    const queue = this.queues.get(job.deviceId) ?? []
-    queue.push({
-      job,
-      key,
-      token,
-      queuedAt: this.now(),
-      cancelled: false,
-      delivered: false,
-      uncertainDelivery: false,
-      notifiedNotSent: false,
-      abort: new AbortController(),
-    })
-    this.queues.set(job.deviceId, queue)
-    void this.run(job.deviceId)
+    this.pruneDeferredEnds()
+    if (!this.options.token()) return
+    this.signedOutLogged = false
+    this.flushDeferred()
+  }
+
+  /** Discards deferred `end` pushes when the user signs out or switches accounts. */
+  accountChanged(): void {
+    this.clearDeferred('signed-out')
+  }
+
+  /** Removes deferred `end` pushes for a removed device without invoking drop callbacks. */
+  forget(deviceId: string): void {
+    const prefix = `${deviceId}\n`
+    let changed = false
+    for (const key of [...this.deferredEnds.keys()]) {
+      if (key.startsWith(prefix)) {
+        this.deferredEnds.delete(key)
+        changed = true
+      }
+    }
+    if (changed) this.scheduleDeferredExpiry()
+  }
+
+  /** Drops deferred `end` pushes whose tokens are no longer registered on `deviceId`. */
+  pruneDeviceDeferred(deviceId: string): void {
+    const device = this.options.device(deviceId)
+    let changed = false
+    for (const [mapKey, entry] of [...this.deferredEnds]) {
+      if (entry.deviceId !== deviceId || entry.tokenAlreadyDropped) continue
+      const current = device && tokenOf(device.push, entry.job)
+      if (!current || current.token !== entry.token.token) {
+        this.deferredEnds.delete(mapKey)
+        changed = true
+      }
+    }
+    if (changed) this.scheduleDeferredExpiry()
   }
 
   /** Immediately cancels queued and in-flight entries matching `key` for a device. */
   cancel(deviceId: string, key: string): void {
+    this.dropDeferredKey(deviceId, key)
     const queue = this.queues.get(deviceId)
     if (queue) {
       for (const entry of queue) {
@@ -322,6 +419,188 @@ export class PushSender {
     }
   }
 
+  private enqueue(deviceId: string, job: PushJob, token: Entry['token']): 'queued' | 'duplicate' {
+    let key: string
+    if (job.type === 'activity') {
+      if (job.action === 'end') {
+        // An end supersedes pending transient activity pushes, but never aborts an earlier end.
+        this.cancel(deviceId, ACTIVITY_SUBJECT)
+        key = activityEndKey(token.token)
+        if (this.hasPendingKey(deviceId, key)) return 'duplicate'
+      } else {
+        // Newer start/update replaces older transient activity pushes without touching in-flight ends.
+        key = ACTIVITY_SUBJECT
+        this.cancel(deviceId, ACTIVITY_SUBJECT)
+      }
+    } else if (job.type === 'follow') {
+      const updateKey = followUpdateKey(token.token)
+      if (job.action === 'end') {
+        this.cancel(deviceId, updateKey)
+        key = followEndKey(token.token)
+        if (this.hasPendingKey(deviceId, key)) return 'duplicate'
+      } else {
+        key = updateKey
+        this.cancel(deviceId, updateKey)
+      }
+    } else {
+      key = `tag:${job.subject}`
+      this.cancel(deviceId, key)
+    }
+    const queue = this.queues.get(deviceId) ?? []
+    queue.push({
+      job,
+      key,
+      token,
+      queuedAt: this.now(),
+      cancelled: false,
+      delivered: false,
+      uncertainDelivery: false,
+      notifiedNotSent: false,
+      abort: new AbortController(),
+    })
+    this.queues.set(deviceId, queue)
+    void this.run(deviceId)
+    return 'queued'
+  }
+
+  private isSignedOut(): boolean {
+    return this.options.signedOut?.() === true
+  }
+
+  private dropDeferredKey(deviceId: string, key: string): void {
+    if (this.deferredEnds.delete(deferredMapKey(deviceId, key))) {
+      this.scheduleDeferredExpiry()
+    }
+  }
+
+  private deferEnd(
+    deviceId: string,
+    key: string,
+    job: PushJob,
+    token: Entry['token'],
+    queuedAt: number,
+    tokenAlreadyDropped: boolean,
+  ): boolean {
+    const mapKey = deferredMapKey(deviceId, key)
+    const hadBeforePrune = this.deferredEnds.has(mapKey)
+    this.pruneDeferredEnds()
+    if (this.stopped || this.isSignedOut()) return false
+    // If this very entry just expired during pruning, do not re-defer it with a fresh timestamp.
+    if (hadBeforePrune && !this.deferredEnds.has(mapKey)) return false
+    const existing = this.deferredEnds.get(mapKey)
+    if (existing) {
+      // Keep original queuedAt so repeated triggers cannot extend TTL indefinitely.
+      existing.job = job
+      existing.tokenAlreadyDropped = existing.tokenAlreadyDropped || tokenAlreadyDropped
+      return true
+    }
+    if (!tokenAlreadyDropped) {
+      const device = this.options.device(deviceId)
+      const current = device && tokenOf(device.push, job)
+      if (!current || current.token !== token.token) return false
+    }
+    while (this.deferredEnds.size >= MAX_DEFERRED_ENDS) {
+      const oldestKey = this.deferredEnds.keys().next().value
+      if (oldestKey === undefined) break
+      const oldest = this.deferredEnds.get(oldestKey)!
+      this.deferredEnds.delete(oldestKey)
+      if (!oldest.tokenAlreadyDropped) {
+        this.options.deferredEndDropped?.(oldest.job, oldest.token.token, 'evicted')
+      }
+    }
+    this.deferredEnds.set(mapKey, {
+      deviceId,
+      key,
+      job,
+      token,
+      queuedAt,
+      tokenAlreadyDropped,
+    })
+    this.scheduleDeferredExpiry()
+    return true
+  }
+
+  private pruneDeferredEnds(): void {
+    if (this.deferredEnds.size === 0) {
+      this.clearDeferredExpiryTimer()
+      return
+    }
+    const now = this.now()
+    for (const [mapKey, entry] of [...this.deferredEnds]) {
+      if (now - entry.queuedAt >= DEFERRED_END_TTL_MS) {
+        this.deferredEnds.delete(mapKey)
+        if (!entry.tokenAlreadyDropped) {
+          this.options.deferredEndDropped?.(entry.job, entry.token.token, 'expired')
+        }
+      }
+    }
+    this.scheduleDeferredExpiry()
+  }
+
+  private clearDeferred(reason: DeferredEndDropReason): void {
+    if (this.deferredEnds.size === 0) {
+      this.clearDeferredExpiryTimer()
+      return
+    }
+    const entries = [...this.deferredEnds.values()]
+    this.deferredEnds.clear()
+    this.clearDeferredExpiryTimer()
+    for (const entry of entries) {
+      if (!entry.tokenAlreadyDropped) {
+        this.options.deferredEndDropped?.(entry.job, entry.token.token, reason)
+      }
+    }
+  }
+
+  private flushDeferred(): void {
+    if (this.stopped || !this.options.token()) return
+    if (this.isSignedOut()) {
+      this.clearDeferred('signed-out')
+      return
+    }
+    this.pruneDeferredEnds()
+    if (this.deferredEnds.size === 0) return
+    const entries = [...this.deferredEnds.values()]
+    this.deferredEnds.clear()
+    this.clearDeferredExpiryTimer()
+    for (const deferred of entries) {
+      const device = this.options.device(deferred.deviceId)
+      if (!device) continue
+      if (!deferred.tokenAlreadyDropped) {
+        const currentToken = tokenOf(device.push, deferred.job)
+        if (!currentToken || currentToken.token !== deferred.token.token) continue
+      }
+      const result = this.enqueue(deferred.deviceId, deferred.job, deferred.token)
+      if ((result === 'queued' || result === 'duplicate') && !deferred.tokenAlreadyDropped) {
+        this.options.deferredEndQueued?.(deferred.job, deferred.token.token)
+      }
+    }
+  }
+
+  private clearDeferredExpiryTimer(): void {
+    if (!this.deferredExpiryTimer) return
+    clearTimeout(this.deferredExpiryTimer)
+    this.deferredExpiryTimer = null
+  }
+
+  private scheduleDeferredExpiry(): void {
+    this.clearDeferredExpiryTimer()
+    if (this.stopped || this.deferredEnds.size === 0) return
+    let earliest = Infinity
+    for (const entry of this.deferredEnds.values()) {
+      const expiresAt = entry.queuedAt + DEFERRED_END_TTL_MS
+      if (expiresAt < earliest) earliest = expiresAt
+    }
+    if (!Number.isFinite(earliest)) return
+    const delay = Math.min(Math.max(0, earliest - this.now()), MAX_DEFERRED_TIMER_MS)
+    const timer = setTimeout(() => {
+      this.deferredExpiryTimer = null
+      this.pruneDeferredEnds()
+    }, delay)
+    timer.unref?.()
+    this.deferredExpiryTimer = timer
+  }
+
   private hasPendingKey(deviceId: string, key: string): boolean {
     const current = this.active.get(deviceId)
     if (current && !current.cancelled && current.key === key) return true
@@ -337,6 +616,8 @@ export class PushSender {
       entry.abort.abort()
     }
     this.active.clear()
+    this.clearDeferredExpiryTimer()
+    this.deferredEnds.clear()
     for (const timer of this.timers) clearTimeout(timer)
     this.timers.clear()
     this.queues.clear()
@@ -364,12 +645,13 @@ export class PushSender {
       for (let attempt = 1; ; attempt++) {
         if (entry.cancelled || this.stopped) return
         const ageMs = Math.max(0, this.now() - entry.queuedAt)
-        // 瞬时灵动岛推送（start/update）若在重试期已明显过时，直接放弃以免回弹旧卡片。
-        if (
-          entry.job.type === 'activity' &&
-          entry.job.action !== 'end' &&
-          ageMs > MAX_TRANSIENT_ACTIVITY_AGE_MS
-        ) {
+        // Drop stale transient progress updates so delayed retries never overwrite newer cards.
+        const isTransientActivity =
+          (entry.job.type === 'activity' && entry.job.action !== 'end') ||
+          (entry.job.type === 'follow' &&
+            entry.job.action === 'update' &&
+            entry.job.payload?.phase === 'working')
+        if (isTransientActivity && ageMs > MAX_TRANSIENT_ACTIVITY_AGE_MS) {
           return
         }
         if (this.options.shouldSend && !this.options.shouldSend(entry.job, ageMs)) return
@@ -437,7 +719,13 @@ export class PushSender {
   ): Promise<Failure | null> {
     const device = this.options.device(deviceId)
     const accessToken = this.options.token()
-    if (!device || !accessToken || isUnsupportedRichActivity(entry.job, device.push)) {
+    if (!device || isUnsupportedRichActivity(entry.job, device.push)) {
+      return { retry: false }
+    }
+    if (!accessToken) {
+      if (isEndJob(entry.job) && !this.isSignedOut()) {
+        this.deferEnd(deviceId, entry.key, entry.job, entry.token, entry.queuedAt, true)
+      }
       return { retry: false }
     }
     const devicePublicKey = publicKeyBytes(device.publicKey)
@@ -471,7 +759,7 @@ export class PushSender {
       const acceptedAt = this.now()
       const timing = {
         device: deviceId,
-        kind: entry.job.type,
+        kind: entry.job.type === 'follow' ? ('activity' as const) : entry.job.type,
         ms: Math.max(0, Math.round(acceptedAt - entry.queuedAt)),
         gatewayMs: Math.max(0, Math.round(acceptedAt - sentAt)),
         attempts: attemptNumber,
@@ -489,6 +777,9 @@ export class PushSender {
       this.options.log('info', `Apple no longer takes a push token of device ${deviceId}`)
       this.options.unregistered(deviceId, entry.token.kind, entry.token.token)
       return { retry: false }
+    }
+    if (refusal === 'signed_out') {
+      this.clearDeferred('signed-out')
     }
     const reason = refusal ?? `status ${response.status}`
     if (response.status === 429 || response.status >= 500) {
@@ -510,10 +801,10 @@ export class PushSender {
   ): Promise<GatewayPush | null> {
     const { hostId, key } = this.options
     const details = push.choices.details
-    // Seal Live Activity envelopes to the device's dedicated Live Activity X25519 key when
-    // advertised, falling back to the primary device key for older iOS builds.
+    // Seal Live Activity envelopes (automatic and followed) to the device's dedicated Live
+    // Activity X25519 key when advertised, falling back to the primary device key for older builds.
     const recipientKey =
-      job.type === 'activity'
+      job.type === 'activity' || job.type === 'follow'
         ? (decodeActivityKey(push.target?.activity?.key) ?? devicePublicKey)
         : devicePublicKey
     const tag = await pushTag(recipientKey, hostId, job.subject)
@@ -566,7 +857,11 @@ export class PushSender {
         // secondary metadata, 3 = drop body while preserving a question's options, 4 = drop quick
         // options while keeping requestId, 5 = minimal fallback). The answers that allow a request
         // go only with its whole body, which says what they allow.
-        const buildState = (tier: 0 | 1 | 2 | 3 | 4 | 5, parts = false): PushContent => {
+        const buildState = (
+          tier: 0 | 1 | 2 | 3 | 4 | 5,
+          parts = false,
+          includeRows = false,
+        ): PushContent => {
           const p = job.payload
           if (!p) {
             return {
@@ -620,6 +915,12 @@ export class PushSender {
             }
             case 'running': {
               const planTextLimit = tier === 0 ? 120 : 64
+              const canSendRows =
+                details &&
+                includeRows &&
+                tier === 0 &&
+                supportsRunningRowsActivity(push) &&
+                Boolean(p.rows?.length)
               return {
                 ...base,
                 kind: 'running',
@@ -649,6 +950,18 @@ export class PushSender {
                     }
                   : {}),
                 ...(details && tier <= 1 && p.project ? { project: clip(p.project, 80) } : {}),
+                ...(canSendRows && p.rows
+                  ? {
+                      rows: p.rows.slice(0, MAX_RUNNING_ROWS).map((row) => ({
+                        kind: row.kind,
+                        id: row.id,
+                        name: clip(row.name, 60),
+                        count: row.count,
+                        ...(row.agentId ? { agentId: row.agentId } : {}),
+                      })),
+                      ...(p.rowCount !== undefined ? { rowCount: p.rowCount } : {}),
+                    }
+                  : {}),
               }
             }
             case 'error':
@@ -691,11 +1004,11 @@ export class PushSender {
               }
           }
         }
-        // What the text is made of repeats it, so it goes before any of the text does.
-        let sealed = await seal(buildState(0, true))
+        // Drop parts and v4 grouped rows first before trimming text.
+        let sealed = await seal(buildState(0, true, true))
         for (const tier of [0, 1, 2, 3, 4, 5] as const) {
           if (sealed) break
-          sealed = await seal(buildState(tier))
+          sealed = await seal(buildState(tier, false, false))
         }
         if (!sealed) return null
         const staleAfter = activityStaleSeconds(job.payload, at, job.action)
@@ -706,6 +1019,90 @@ export class PushSender {
         return attributes
           ? { type: 'liveactivity', event: 'start', sealed, attributes, staleAfter }
           : null
+      }
+      case 'follow': {
+        if (job.action === 'end') {
+          const sealed = await seal({
+            ...base,
+            kind: 'follow',
+            phase: job.endPhase ?? 'resting',
+            count: 0,
+          })
+          return sealed ? { type: 'liveactivity', event: 'end', sealed } : null
+        }
+        const p = job.payload
+        if (!p) return null
+        const staleAfter = followStaleSeconds(p.phase)
+        if (!details) {
+          // Privacy mode: emit only phase and count (never titles, lines, project names, or Bot names).
+          const sealed = await seal({
+            ...base,
+            kind: 'follow',
+            phase: p.phase,
+            count: p.count,
+            redacted: true,
+          })
+          if (!sealed) return null
+          return staleAfter === undefined
+            ? { type: 'liveactivity', event: 'update', sealed }
+            : { type: 'liveactivity', event: 'update', sealed, staleAfter }
+        }
+        // Graduated compression tiers:
+        // 0: full payload including up to 3 lines
+        // 1: drop lines first, keep full summary line and metadata
+        // 2: shorten line text (80) and drop secondary fields
+        // 3: shorten line text (40)
+        // 4: minimal fallback keeping phase and count
+        const buildFollowState = (tier: 0 | 1 | 2 | 3 | 4): PushContent => {
+          const lineLimit = tier <= 1 ? 160 : tier === 2 ? 80 : 40
+          const includeLines = tier === 0 && Boolean(p.lines?.length)
+          const includeLine = tier <= 3 && Boolean(p.line)
+          const includeSecondary = tier <= 1
+          const includeProgress = tier <= 3
+          return {
+            ...base,
+            kind: 'follow',
+            phase: p.phase,
+            count: p.count,
+            ...(includeLine && p.line ? { line: clip(p.line, lineLimit) } : {}),
+            ...(tier <= 3 && p.since !== undefined ? { since: p.since } : {}),
+            ...(includeLines && p.lines
+              ? {
+                  lines: p.lines.slice(0, MAX_FOLLOW_LINES).map((row) => ({
+                    id: row.id,
+                    title: clip(row.title, 80),
+                    ...(row.detail ? { detail: clip(row.detail, 60) } : {}),
+                    ...(row.agentId ? { agentId: row.agentId } : {}),
+                    ...(row.botId ? { botId: row.botId } : {}),
+                    ...(row.steps?.length ? { steps: row.steps } : {}),
+                    ...(row.done !== undefined && row.total !== undefined
+                      ? { done: row.done, total: row.total }
+                      : {}),
+                    ...(row.waits !== undefined ? { waits: row.waits } : {}),
+                  })),
+                }
+              : {}),
+            ...(includeProgress && p.done !== undefined && p.total !== undefined
+              ? { done: p.done, total: p.total }
+              : {}),
+            ...(includeSecondary && p.steps?.length ? { steps: p.steps } : {}),
+            ...(tier <= 2 && p.files !== undefined && p.files > 0 ? { files: p.files } : {}),
+            ...(includeSecondary && p.added !== undefined ? { added: p.added } : {}),
+            ...(includeSecondary && p.removed !== undefined ? { removed: p.removed } : {}),
+            ...(includeSecondary && p.pullRequest !== undefined
+              ? { pullRequest: p.pullRequest }
+              : {}),
+          }
+        }
+        let sealed: string | null = null
+        for (const tier of [0, 1, 2, 3, 4] as const) {
+          sealed = await seal(buildFollowState(tier))
+          if (sealed) break
+        }
+        if (!sealed) return null
+        return staleAfter === undefined
+          ? { type: 'liveactivity', event: 'update', sealed }
+          : { type: 'liveactivity', event: 'update', sealed, staleAfter }
       }
     }
   }
@@ -765,6 +1162,14 @@ function tokenOf(push: DevicePush, job: PushJob): Entry['token'] | null {
   const target = push.target
   if (!target) return null
   const { environment } = target.apns
+  if (job.type === 'follow') {
+    const key = followSubjectKey(job.follow)
+    const matched = target.activity?.follows?.find(
+      (item) => item.token === job.token && followSubjectKey(item.subject) === key,
+    )
+    if (!matched) return null
+    return { kind: 'activity-follow', token: matched.token, environment }
+  }
   if (job.type !== 'activity') return { kind: 'device', token: target.apns.token, environment }
   const token = job.action === 'start' ? target.activity?.start : target.activity?.update
   if (!token) return null

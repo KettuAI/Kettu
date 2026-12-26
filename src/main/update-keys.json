@@ -10,5 +10,9 @@
   "harnesses": {
     "current": "/XE9vGhTib7FACS1YQvX0deSZjTUfiwmNbAP4qrCCnQ=",
     "next": "yk+c7SttMFCg8XmHlfDxTEdfzHyPKCIpvTExpsorTNA="
+  },
+  "migrate": {
+    "current": "MJoYcpOxmAXVVPk02V2PoX1MEwnomzKiPsH4s/M0thE=",
+    "next": "GmWrmNpiASq/PPyBnD1aheDlyS7vXB6XXQehjb/faAI="
   }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Search01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -6,7 +6,6 @@ import type { DocHeading } from '@shared/artifact-runtime/document-sheet'
 import { buildMarkdownTocTree, type MarkdownTocNode } from '@shared/markdown-toc'
 import { TreeView, type TreeNode } from '@renderer/components/affect/tree-view'
 import { setViewerState, useViewerState } from '@renderer/stores/artifact-viewer'
-import { TurnDots } from '@renderer/features/session/turn-dots'
 import { ContentsFilter, ContentsFoot } from './contents-parts'
 import { RowMarks } from './row-marks'
 import { useTreeGlide } from './tree-glide'
@@ -45,8 +44,8 @@ export function OutlineCard({
   /** Open threads by the slug of the section each is in. */
   comments: ReadonlyMap<string, number>
   onPick: (heading: DocHeading) => void
-  /** The section an agent is writing, by its slug. */
-  writing?: string | null
+  /** Sections currently written or held by agents, mapped from section slug to badge node. */
+  writing?: ReadonlyMap<string, ReactNode> | null
 }) {
   const { t } = useTranslation('artifacts')
   const left = useShell().leftCard
@@ -72,7 +71,7 @@ export function OutlineCard({
         label: h.text,
         meta: (
           <RowMarks
-            writer={!!writing && writing === h.slug ? <TurnDots phase="working" /> : null}
+            writer={writing?.get(h.slug) ?? null}
             comments={comments.get(h.slug) ?? 0}
             changed={
               marking && changed.has(h.slug)

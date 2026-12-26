@@ -882,11 +882,19 @@ export class RemoteRegions {
   async preferred(deviceId: string, value: unknown): Promise<void> {
     const message = parseRelayPrefer(value)
     if (!message) return
-    const list = await this.source.verify(message.list)
-    if (!list) {
-      this.options.log('warn', `Device ${deviceId} sent a region list that does not verify`)
+    const verified = await this.source.verifyDetailed(message.list)
+    if (!verified.ok) {
+      if (verified.reason === 'stale') {
+        this.options.log(
+          'info',
+          `Device ${deviceId} sent a stale region list (serial ${verified.serial} < ${verified.current}); ignoring`,
+        )
+      } else {
+        this.options.log('warn', `Device ${deviceId} sent a region list that does not verify`)
+      }
       return
     }
+    const { list } = verified
     const regions = message.regions
       .map((id) => list.regions.find((region) => region.id === id))
       .filter((region): region is ListedRegion => region?.state === 'active')

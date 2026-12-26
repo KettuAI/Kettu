@@ -532,6 +532,8 @@ export interface RemoteSessionInspect {
   held: boolean
   /** Whether someone else's text set off the session's last turn; absent before 0.1.97. */
   outside?: boolean
+  /** Remote coordinator that created this session, when present; absent on older hosts. */
+  remoteStartedBy?: RemoteStarterRef | null
   /** Live pending user requests and active background work for this session and its descendants. */
   runningWork?: RunningWork[]
 }
@@ -802,6 +804,8 @@ export interface HostBridgeCreateSessionParams {
 export type HostBridgeCall =
   /** `hostsOnly` names the paired hosts at once, without asking each for what runs there. */
   | { kind: 'list_targets'; hostsOnly?: true }
+  /** Wakes an on-demand standby host and returns its refreshed target snapshot. */
+  | { kind: 'wake_host'; hostId: string }
   | { kind: 'list_agents'; hostId: string; agentId?: AgentId; limits?: true }
   /** Answers with its `KettuRole[]`, or null from a host too old to list them. */
   | { kind: 'list_roles'; hostId: string }

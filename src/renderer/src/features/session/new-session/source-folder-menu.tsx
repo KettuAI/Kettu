@@ -92,6 +92,7 @@ export function SourceFolderMenu({
                   key={item}
                   value={item}
                   disabled={missing}
+                  closeOnClick
                   title={display}
                   className="items-start py-1.5"
                 >

@@ -201,6 +201,9 @@
   background: var(--bg-app);
   cursor: pointer;
 }
+.kd-prose ul[data-type='taskList'] input[type='checkbox']:disabled {
+  cursor: default;
+}
 .kd-prose ul[data-type='taskList'] input[type='checkbox']:checked {
   border-color: var(--control-on);
   background: var(--control-on);
@@ -229,6 +232,9 @@
   text-decoration-color: var(--border-strong);
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
+}
+.kd-doc:not([data-mode='comment']) .kd-prose a[href^='kettu://artifact/'] {
+  cursor: pointer;
 }
 .kd-prose :not(pre) > code {
   padding: 1.5px 5px;
@@ -655,6 +661,30 @@ div[data-callout='caution'] .kd-callout-head svg {
 .kd-prose [data-type='inline-math'],
 .kd-prose [data-type='block-math'] {
   cursor: default;
+}
+.kd-prose .inline-math-error > code,
+.kd-prose .block-math-error > code {
+  padding: 0;
+  background: none;
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+  font-size: 0.875em;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+}
+.kd-prose .block-math-error {
+  padding: 14px 16px;
+  border-radius: var(--radius-code);
+  background: var(--bg-subtle);
+  font-size: 1em;
+}
+.kd-prose .inline-math-error mark,
+.kd-prose .block-math-error mark {
+  border-radius: var(--radius-xs);
+  background: var(--danger-tint);
+  color: var(--danger);
+  text-decoration: underline wavy var(--danger);
+  text-underline-offset: 3px;
 }
 .kd-doc[data-mode='edit'] .kd-prose[contenteditable='true'] [data-type$='-math'] {
   cursor: pointer;

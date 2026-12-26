@@ -154,7 +154,7 @@ export function notifyAttention(
   allowOnce: (sessionId: string, requestId: string, optionId: string) => boolean,
   host: AttentionHost | null = null,
 ): void {
-  const target = attentionTarget(message)
+  const target = attentionTarget(message, host?.id)
   if (!target) {
     log.warn('Ignored a malformed attention message')
     return
@@ -165,7 +165,7 @@ export function notifyAttention(
     : message.title
   const window = focusedAppWindow()
   if (window) {
-    const notice = attentionNotice(message, title)
+    const notice = attentionNotice(message, title, host?.id)
     if (notice) sendEvent(liveContents(window), 'app:attention', notice)
     playScenarioSound(attentionSoundScenario(message), settings, { focused: true })
     return
@@ -173,9 +173,7 @@ export function notifyAttention(
   playScenarioSound(attentionSoundScenario(message), settings, { focused: false })
   if (!Notification.isSupported()) return
 
-  const { command } = target
-  // Agent ids repeat across hosts, so a pause on one never replaces another's.
-  const key = host ? `${host.id}:${target.key}` : target.key
+  const { command, key } = target
   const answer = message.kind === 'permission' ? validAnswer(message.allowOnce) : null
   const reminder = attentionReminder(message)
   const text = attentionText({ ...message, title })
@@ -216,8 +214,14 @@ export function notifyAttention(
   notification.on('action', (details) => {
     forget()
     if (reminder && details.actionIndex === 1 && command.kind === 'open-session') {
-      const { sessionId } = command
-      sendCommand({ kind: 'snooze-reminder', sessionId, reminder, title })
+      const { sessionId, hostId } = command
+      sendCommand({
+        kind: 'snooze-reminder',
+        sessionId,
+        ...(hostId ? { hostId } : {}),
+        reminder,
+        title,
+      })
       return
     }
     const allowed =
@@ -286,15 +290,15 @@ export function notifyDiscovery(
     return
   }
   // The same request again, now that its device confirmed the code, is no new notice, even when
-  // the first one was dismissed or failed.
+  // the first one was dismissed, failed, or already seen in a focused window.
   if (notifiedRequest === event.requestId || event.request.approved) return
+  notifiedRequest = event.requestId
   if (focusedAppWindow()) {
     playScenarioSound('approval', settings, { focused: true })
     return
   }
   playScenarioSound('approval', settings, { focused: false })
   if (!Notification.isSupported()) return
-  notifiedRequest = event.requestId
   discovery?.notification.close()
   const notification = new Notification({
     title: t('notifications.discoveryTitle'),

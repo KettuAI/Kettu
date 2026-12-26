@@ -1,0 +1,105 @@
+// The cards an agent draws in its reply: each kind whole, at every stage of being written, and in
+// the plain form, in both languages. A block of one comes from a model, so any of it may be odd.
+import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { Fragment } from 'react'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { REPLY_CARD_KINDS } from '@shared/reply-cards'
+import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { Markdown } from '@renderer/features/session/markdown'
+import ReplyCardView from '@renderer/features/session/reply-cards/reply-card'
+import { applyLanguage } from '@renderer/lib/i18n'
+import { CARD_SAMPLES } from '../../../../tools/fake-agent/card-samples'
+import { mountGuard, seedStores, settle } from './fixtures'
+
+let guard: ReturnType<typeof mountGuard>
+
+beforeEach(async () => {
+  seedStores()
+  await settle()
+  guard = mountGuard()
+})
+
+afterEach(() => {
+  cleanup()
+  guard.restore()
+})
+
+const BLOCK = /```ui (\S+)\n([\s\S]*?)\n```/g
+const samples = Object.values(CARD_SAMPLES).flatMap((reply) =>
+  [...reply.matchAll(BLOCK)].map(([, name, source]) => ({ name: name!, source: source! })),
+)
+
+/** What a model gets wrong: no table, no rows, a short row, a long one, words where numbers go. */
+const ODD = [
+  '',
+  'title: Only a title',
+  'just some words\nand more of them',
+  '| A |\n|---|',
+  '| A | B | C |\n|---|---|---|\n| one |\n| one | two | three | four | five |',
+  'kind: nonsense\nbest: nothing\nout: x = y +\n| A | B |\n|---|---|\n| | |\n| - | n/a |',
+  '| A | B |\n|---|---|\n| x | -5 |\n| y | 0 |\n| z | 99999999999999 |',
+]
+
+function show(name: string, source: string, done: boolean, plain = false) {
+  return (
+    <TooltipProvider>
+      <ReplyCardView name={name} source={source} done={done} sessionId="s1" plain={plain} />
+    </TooltipProvider>
+  )
+}
+
+describe.each(['en', 'zh-CN'] as const)('reply cards in %s', (language) => {
+  beforeEach(() => applyLanguage(language))
+
+  it('has a sample of every kind, and of a card that is not installed', () => {
+    const kinds = [...REPLY_CARD_KINDS, 'kettu-labs/gantt']
+    expect(new Set(samples.map(({ name }) => name))).toEqual(new Set(kinds))
+  })
+
+  it.each(samples)('draws $name while it is written, whole and plain', async ({ name, source }) => {
+    const { rerender, container } = render(show(name, '', false), guard.rootOptions)
+    const step = Math.max(1, Math.floor(source.length / 24))
+    for (let end = step; end < source.length; end += step) {
+      rerender(show(name, source.slice(0, end), false))
+      guard.expectNoCrash(`${name} at ${end}`)
+    }
+    rerender(show(name, source, true))
+    await settle()
+    guard.expectNoCrash(name)
+    const kind = name.includes('/') ? 'market' : name
+    expect(container.querySelector(`[data-card="${kind}"]`)).not.toBeNull()
+    rerender(show(name, source, true, true))
+    await settle()
+    guard.expectNoCrash(`${name}, plain`)
+  })
+
+  it.each([...REPLY_CARD_KINDS, 'someone/else', ''])('takes an odd "%s"', async (name) => {
+    render(
+      <>
+        {ODD.map((source) => (
+          <Fragment key={source}>{show(name, source, true)}</Fragment>
+        ))}
+      </>,
+      guard.rootOptions,
+    )
+    await settle()
+    guard.expectNoCrash(name)
+  })
+})
+
+it('draws the card where its block is in a reply', async () => {
+  applyLanguage('en')
+  const { container } = render(
+    <TooltipProvider>
+      <Markdown markdown={`${CARD_SAMPLES.stats}\n\nend`} />
+    </TooltipProvider>,
+    guard.rootOptions,
+  )
+  await act(() => import('@renderer/features/session/markdown/markdown-impl'))
+  await waitFor(() => expect(container.querySelector('[data-card="stats"]')).not.toBeNull(), {
+    timeout: 20_000,
+  })
+  guard.expectNoCrash('a reply')
+  expect(container.textContent).toContain('The first hour after the release')
+  expect(container.textContent).not.toContain('```')
+})

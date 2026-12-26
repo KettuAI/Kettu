@@ -1,16 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { PageParam, ParamValue } from '@shared/artifact-params'
+import {
+  commitNumberParam,
+  parseLiveNumberParam,
+  stepNumberParam,
+  type PageParam,
+  type ParamValue,
+} from '@shared/artifact-params'
 import { createArtifactTweakCoordinator, TWEAK_PARAMS_SAVE_MS } from '@shared/artifact-tweak-saver'
-import type { CanvasPage } from '@shared/canvas-doc'
+import { PAGE_MAX, PAGE_MIN, type CanvasPage } from '@shared/canvas-doc'
+import { resolveGeometryNumber } from '@shared/numeric-input'
 import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Switch } from '@renderer/components/ui/switch'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { dropUnsaved, keepUnsaved, unsavedAt, unsavedSlot } from '@renderer/stores/artifact-unsaved'
+import type { FramePropPatch } from './canvas-arrange'
 import { ColorInput } from './edit-panel'
 import type { EditorFrame } from './editor'
-import { CardHead, KeptNote, Notice, SaveChip, UndoButton } from './tool-parts'
+import { CardHead, KeptNote, Notice, SaveChip, UndoButton, type SaveState } from './tool-parts'
 import { useUnsaved } from './unsaved'
 import { CLIENT, trackEdits, useViewerEdits } from './viewer-edits'
 import { useEditRun } from './use-edit-run'
@@ -23,9 +31,8 @@ const valuesOf = (params: readonly PageParam[]): Values =>
   Object.fromEntries(params.map((p) => [p.name, p.value]))
 
 /**
- * The Tweak card for one frame: a row for each setting it declares, a control by the setting's
- * type, changed rows marked with a dot that puts them back, and Reset all. A change shows at once
- * and is written as the user's version a moment after they stop.
+ * The Tweak / Properties card for a canvas: in Edit mode it edits the selected frame's name,
+ * position and size (plus any tweaks the frame declares); in View mode it shows tweaks alone.
  */
 export function TweakCard({
   artifactId,
@@ -34,6 +41,12 @@ export function TweakCard({
   params,
   frameOf,
   readOnly,
+  editMode = false,
+  selectionCount = 0,
+  canvasSave = null,
+  onRetrySave,
+  onUndo,
+  onUpdateFrame,
 }: {
   artifactId: string
   version: number
@@ -42,8 +55,53 @@ export function TweakCard({
   params: readonly PageParam[] | null
   frameOf: () => EditorFrame | null
   readOnly: boolean
+  editMode?: boolean
+  selectionCount?: number
+  canvasSave?: SaveState | null
+  onRetrySave?: () => void
+  onUndo?: (() => void) | null
+  onUpdateFrame?: (page: CanvasPage, patch: FramePropPatch) => void
 }) {
   const { t } = useTranslation('artifacts')
+  if (editMode && !readOnly) {
+    return (
+      <aside aria-label={t('canvas.props.title')} className="k-av-side k-vt-card">
+        {page ? (
+          <FramePropertiesBody
+            artifactId={artifactId}
+            version={version}
+            page={page}
+            params={params}
+            frameOf={frameOf}
+            save={canvasSave}
+            onRetrySave={onRetrySave}
+            onUndo={onUndo ?? null}
+            onUpdateFrame={onUpdateFrame}
+          />
+        ) : (
+          <>
+            <CardHead
+              title={t('canvas.props.title')}
+              status={
+                canvasSave ? (
+                  <SaveChip save={canvasSave} onRetry={() => onRetrySave?.()} />
+                ) : undefined
+              }
+            >
+              <UndoButton onUndo={onUndo ?? null} />
+            </CardHead>
+            <div className="k-vt-body">
+              <Notice>
+                {selectionCount > 1
+                  ? t('canvas.props.multi', { count: selectionCount })
+                  : t('canvas.props.none')}
+              </Notice>
+            </div>
+          </>
+        )}
+      </aside>
+    )
+  }
   return (
     <aside aria-label={t('tweak.title')} className="k-av-side k-vt-card">
       {page && params ? (
@@ -68,6 +126,167 @@ export function TweakCard({
   )
 }
 
+/** Frame geometry + name editor shown in Edit mode, with declared tweaks below if present. */
+function FramePropertiesBody({
+  artifactId,
+  version,
+  page,
+  params,
+  frameOf,
+  save,
+  onRetrySave,
+  onUndo,
+  onUpdateFrame,
+}: {
+  artifactId: string
+  version: number
+  page: CanvasPage
+  params: readonly PageParam[] | null
+  frameOf: () => EditorFrame | null
+  save: SaveState | null
+  onRetrySave?: () => void
+  onUndo: (() => void) | null
+  onUpdateFrame?: (page: CanvasPage, patch: FramePropPatch) => void
+}) {
+  const { t } = useTranslation('artifacts')
+  const [name, setName] = useState(page.name)
+  const [x, setX] = useState(String(Math.round(page.x)))
+  const [y, setY] = useState(String(Math.round(page.y)))
+  const [w, setW] = useState(String(Math.round(page.width)))
+  const [h, setH] = useState(String(Math.round(page.height)))
+  const syncKey = `${page.id}:${page.name}:${Math.round(page.x)}:${Math.round(page.y)}:${Math.round(page.width)}:${Math.round(page.height)}`
+  const [shownKey, setShownKey] = useState(syncKey)
+  if (shownKey !== syncKey) {
+    setShownKey(syncKey)
+    setName(page.name)
+    setX(String(Math.round(page.x)))
+    setY(String(Math.round(page.y)))
+    setW(String(Math.round(page.width)))
+    setH(String(Math.round(page.height)))
+  }
+
+  const commitName = () => {
+    const trimmed = name.trim()
+    if (!trimmed) {
+      setName(page.name)
+      return
+    }
+    if (trimmed !== page.name) onUpdateFrame?.(page, { name: trimmed })
+  }
+  const commitNum = (field: 'x' | 'y' | 'width' | 'height', raw: string, fallback: number) => {
+    const result = resolveGeometryNumber(
+      raw,
+      fallback,
+      field === 'width' || field === 'height' ? { min: PAGE_MIN, max: PAGE_MAX } : undefined,
+    )
+    if (field === 'x') setX(result.text)
+    else if (field === 'y') setY(result.text)
+    else if (field === 'width') setW(result.text)
+    else setH(result.text)
+    if (result.changed) onUpdateFrame?.(page, { [field]: result.value })
+  }
+  const onEnterBlur = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.key === 'Enter') event.currentTarget.blur()
+  }
+
+  return (
+    <>
+      <CardHead
+        title={t('canvas.props.title')}
+        line={page.name}
+        status={save ? <SaveChip save={save} onRetry={() => onRetrySave?.()} /> : undefined}
+      >
+        <UndoButton onUndo={onUndo} />
+      </CardHead>
+      <div className="k-vt-body">
+        <KeptNote save={save} />
+        <div className="k-ce-props">
+          <div className="k-ce-props__row">
+            <label className="k-ce-props__label" htmlFor="k-ce-prop-name">
+              {t('canvas.props.name')}
+            </label>
+            <input
+              id="k-ce-prop-name"
+              type="text"
+              className="k-vt-input k-ce-props__name"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              onBlur={commitName}
+              onKeyDown={onEnterBlur}
+            />
+          </div>
+          <div className="k-ce-props__grid">
+            <label className="k-ce-field">
+              <span>X</span>
+              <input
+                type="number"
+                aria-label="X"
+                value={x}
+                onChange={(event) => setX(event.target.value)}
+                onBlur={() => commitNum('x', x, page.x)}
+                onKeyDown={onEnterBlur}
+              />
+            </label>
+            <label className="k-ce-field">
+              <span>Y</span>
+              <input
+                type="number"
+                aria-label="Y"
+                value={y}
+                onChange={(event) => setY(event.target.value)}
+                onBlur={() => commitNum('y', y, page.y)}
+                onKeyDown={onEnterBlur}
+              />
+            </label>
+            <label className="k-ce-field">
+              <span>{t('canvas.props.widthShort')}</span>
+              <input
+                type="number"
+                aria-label={t('canvas.props.width')}
+                min={PAGE_MIN}
+                max={PAGE_MAX}
+                value={w}
+                onChange={(event) => setW(event.target.value)}
+                onBlur={() => commitNum('width', w, page.width)}
+                onKeyDown={onEnterBlur}
+              />
+            </label>
+            <label className="k-ce-field">
+              <span>{t('canvas.props.heightShort')}</span>
+              <input
+                type="number"
+                aria-label={t('canvas.props.height')}
+                min={PAGE_MIN}
+                max={PAGE_MAX}
+                value={h}
+                onChange={(event) => setH(event.target.value)}
+                onBlur={() => commitNum('height', h, page.height)}
+                onKeyDown={onEnterBlur}
+              />
+            </label>
+          </div>
+        </div>
+        {params && params.length > 0 && (
+          <div className="k-ce-props__tweaks">
+            <h3 className="k-ce-props__sec">{t('tweak.title')}</h3>
+            <TweakBody
+              key={`${artifactId}:${page.id}`}
+              artifactId={artifactId}
+              version={version}
+              page={page}
+              params={params}
+              frameOf={frameOf}
+              readOnly={false}
+              embedded
+            />
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
 function TweakBody({
   artifactId,
   version,
@@ -75,6 +294,7 @@ function TweakBody({
   params,
   frameOf,
   readOnly,
+  embedded = false,
 }: {
   artifactId: string
   version: number
@@ -82,6 +302,7 @@ function TweakBody({
   params: readonly PageParam[]
   frameOf: () => EditorFrame | null
   readOnly: boolean
+  embedded?: boolean
 }) {
   const { t } = useTranslation('artifacts')
   // Tweaks of this frame that did not save before the viewer was left, shown again.
@@ -270,6 +491,57 @@ function TweakBody({
   const reset = (names: readonly string[]) =>
     change(Object.fromEntries(names.map((name) => [name, baseline[name]!])))
 
+  const fields = (
+    <>
+      <KeptNote save={run.save} />
+      <div className="k-vt-fields">
+        {params.map((p) => {
+          const value = values[p.name]
+          const dirty = value !== baseline[p.name]
+          return (
+            <div key={p.name} className="k-vt-field-row" data-changed={dirty || undefined}>
+              <span className="k-vt-field-row__label">
+                {dirty && (
+                  <button
+                    type="button"
+                    className="k-vt-dot"
+                    aria-label={t('tweak.resetOne', { name: p.label })}
+                    title={t('tweak.resetOne', { name: p.label })}
+                    onClick={() => reset([p.name])}
+                  />
+                )}
+                <span aria-hidden>{p.label}</span>
+              </span>
+              <span className="k-vt-field-row__ctl">
+                <Control param={p} value={value} onChange={(v) => change({ [p.name]: v })} />
+              </span>
+            </div>
+          )
+        })}
+      </div>
+    </>
+  )
+
+  if (embedded) {
+    return (
+      <>
+        {fields}
+        {changed.length > 0 && (
+          <div className="k-ce-props__reset">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={readOnly}
+              onClick={() => reset(changed.map((p) => p.name))}
+            >
+              {t('tweak.resetAll')}
+            </Button>
+          </div>
+        )}
+      </>
+    )
+  }
+
   return (
     <>
       <CardHead
@@ -279,34 +551,7 @@ function TweakBody({
       >
         <UndoButton onUndo={undo} />
       </CardHead>
-      <div className="k-vt-body">
-        <KeptNote save={run.save} />
-        <div className="k-vt-fields">
-          {params.map((p) => {
-            const value = values[p.name]
-            const dirty = value !== baseline[p.name]
-            return (
-              <div key={p.name} className="k-vt-field-row" data-changed={dirty || undefined}>
-                <span className="k-vt-field-row__label">
-                  {dirty && (
-                    <button
-                      type="button"
-                      className="k-vt-dot"
-                      aria-label={t('tweak.resetOne', { name: p.label })}
-                      title={t('tweak.resetOne', { name: p.label })}
-                      onClick={() => reset([p.name])}
-                    />
-                  )}
-                  <span aria-hidden>{p.label}</span>
-                </span>
-                <span className="k-vt-field-row__ctl">
-                  <Control param={p} value={value} onChange={(v) => change({ [p.name]: v })} />
-                </span>
-              </div>
-            )
-          })}
-        </div>
-      </div>
+      <div className="k-vt-body">{fields}</div>
       <div className="k-vt-foot">
         <span>
           <Button
@@ -370,23 +615,7 @@ function Control({
         </select>
       )
     case 'number':
-      return (
-        <span className="k-vt-num">
-          <input
-            type="number"
-            aria-label={param.label}
-            min={param.min}
-            max={param.max}
-            step={param.step}
-            value={Number(value)}
-            onChange={(event) => {
-              const n = Number(event.target.value)
-              if (Number.isFinite(n)) onChange(Math.min(param.max, Math.max(param.min, n)))
-            }}
-          />
-          {param.unit && <span className="k-vt-num__unit">{param.unit}</span>}
-        </span>
-      )
+      return <ParamNumber param={param} value={Number(value)} onChange={onChange} />
     case 'text':
       return (
         <input
@@ -397,6 +626,74 @@ function Control({
         />
       )
   }
+}
+
+/** A number setting: what is typed stays while editing, applies live in range, and clamps on commit. */
+function ParamNumber({
+  param,
+  value,
+  onChange,
+}: {
+  param: Extract<PageParam, { type: 'number' }>
+  value: number
+  onChange: (value: number) => void
+}) {
+  const [typed, setTyped] = useState(String(value))
+  const [shown, setShown] = useState(value)
+  if (shown !== value) {
+    setShown(value)
+    const trimmed = typed.trim()
+    if (trimmed === '' || Number(trimmed) !== value) {
+      setTyped(String(value))
+    }
+  }
+  const commit = () => {
+    const next = commitNumberParam(typed, param.min, param.max, value)
+    setTyped(String(next))
+    if (next !== value) onChange(next)
+  }
+  return (
+    <span className="k-vt-num">
+      <input
+        type="text"
+        inputMode="decimal"
+        role="spinbutton"
+        aria-label={param.label}
+        aria-valuemin={param.min}
+        aria-valuemax={param.max}
+        aria-valuenow={value}
+        value={typed}
+        onChange={(event) => {
+          const next = event.target.value
+          setTyped(next)
+          const live = parseLiveNumberParam(next, param.min, param.max)
+          if (live !== null && live !== value) onChange(live)
+        }}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            commit()
+            event.currentTarget.blur()
+            return
+          }
+          if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+            event.preventDefault()
+            const next = stepNumberParam(
+              typed,
+              event.key === 'ArrowUp' ? 1 : -1,
+              param.step,
+              param.min,
+              param.max,
+              value,
+            )
+            setTyped(String(next))
+            if (next !== value) onChange(next)
+          }
+        }}
+      />
+      {param.unit && <span className="k-vt-num__unit">{param.unit}</span>}
+    </span>
+  )
 }
 
 /** A color setting: what is typed stays until it is a color, which is then set. */

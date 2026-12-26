@@ -808,3 +808,929 @@ func TestGoldenCodexResponsesToAnthropic(t *testing.T) {
 		t.Fatalf("translated Responses SSE missing expected output: %s", string(body))
 	}
 }
+
+func TestUpstreamRedirectSameOriginPreservesAuthAndBody(t *testing.T) {
+	var mu sync.Mutex
+	var gotAuth, gotCustom, gotBody string
+
+	var upstream *httptest.Server
+	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/chat/completions":
+			http.Redirect(w, r, upstream.URL+"/v2/chat/completions", http.StatusTemporaryRedirect)
+		case "/v2/chat/completions":
+			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			gotAuth = r.Header.Get("Authorization")
+			gotCustom = r.Header.Get("X-Tenant-Header")
+			gotBody = string(b)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"chatcmpl-1","object":"chat.completion","model":"test","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	store := newLeaseStore()
+	transports := newTransportPool()
+	defer transports.CloseIdleConnections()
+	srv := httptest.NewServer(newBridgeServer(store, transports, nil))
+	defer srv.Close()
+
+	store.Set(Lease{
+		Token:            "tok-same-origin",
+		UpstreamURL:      upstream.URL + "/v1",
+		AgentProtocol:    "openai",
+		UpstreamProtocol: "openai",
+		AuthKind:         "bearer",
+		APIKey:           "fake-same-origin-key",
+		Headers:          map[string]string{"X-Tenant-Header": "tenant-1"},
+	})
+
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(`{"model":"test","messages":[{"role":"user","content":"ping"}]}`))
+	req.Header.Set("Authorization", "Bearer tok-same-origin")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("same-origin redirect request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("want 200, got %d: %s", resp.StatusCode, string(body))
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if gotAuth != "Bearer fake-same-origin-key" {
+		t.Fatalf("same-origin redirect dropped Authorization: got %q", gotAuth)
+	}
+	if gotCustom != "tenant-1" {
+		t.Fatalf("same-origin redirect dropped custom header: got %q", gotCustom)
+	}
+	if !strings.Contains(gotBody, `"ping"`) {
+		t.Fatalf("same-origin 307 redirect dropped body: got %q", gotBody)
+	}
+}
+
+func TestUpstreamRedirectCrossOriginStripsCredentialsAndBlocksBody(t *testing.T) {
+	var mu sync.Mutex
+	var targetHits int
+	var lastHeaders http.Header
+	var lastMethod string
+	var lastBody string
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		targetHits++
+		lastHeaders = r.Header.Clone()
+		lastMethod = r.Method
+		lastBody = string(b)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer target.Close()
+
+	var redirectStatus int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		code := redirectStatus
+		mu.Unlock()
+		http.Redirect(w, r, target.URL+"/landed", code)
+	}))
+	defer upstream.Close()
+
+	store := newLeaseStore()
+	transports := newTransportPool()
+	defer transports.CloseIdleConnections()
+	srv := httptest.NewServer(newBridgeServer(store, transports, nil))
+	defer srv.Close()
+
+	cases := []struct {
+		name             string
+		upstreamProtocol string
+		authKind         string
+		apiKey           string
+	}{
+		{"bearer", "openai", "bearer", "fake-bearer-key"},
+		{"x-api-key", "claude", "x-api-key", "fake-x-api-key"},
+		{"gemini", "gemini", "none", "fake-goog-key"},
+	}
+
+	for _, tc := range cases {
+		t.Run("models_302_"+tc.name, func(t *testing.T) {
+			mu.Lock()
+			redirectStatus = http.StatusFound
+			targetHits = 0
+			lastHeaders = nil
+			lastBody = ""
+			mu.Unlock()
+
+			tok := "tok-models-" + tc.name
+			store.Set(Lease{
+				Token:            tok,
+				UpstreamURL:      upstream.URL + "/v1",
+				AgentProtocol:    tc.upstreamProtocol,
+				UpstreamProtocol: tc.upstreamProtocol,
+				AuthKind:         tc.authKind,
+				APIKey:           tc.apiKey,
+				Headers: map[string]string{
+					"api-key":         "fake-alt-key",
+					"Cookie":          "sid=fake-cookie",
+					"X-Custom-Secret": "fake-custom-val",
+				},
+			})
+
+			req, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/models", nil)
+			req.Header.Set("Authorization", "Bearer "+tok)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("models request failed: %v", err)
+			}
+			_, _ = io.ReadAll(resp.Body)
+			resp.Body.Close()
+
+			mu.Lock()
+			hits := targetHits
+			hdrs := lastHeaders
+			mu.Unlock()
+			if hits != 1 {
+				t.Fatalf("expected target to receive 1 GET request, got %d", hits)
+			}
+			for _, h := range []string{"Authorization", "x-api-key", "x-goog-api-key", "api-key", "Cookie", "X-Custom-Secret"} {
+				if v := hdrs.Get(h); v != "" {
+					t.Fatalf("cross-origin redirect kept header %s=%q", h, v)
+				}
+			}
+		})
+	}
+
+	// POST + 302 turns into bodyless GET and carries no credentials or body.
+	t.Run("inference_302_no_credentials_no_body", func(t *testing.T) {
+		mu.Lock()
+		redirectStatus = http.StatusFound
+		targetHits = 0
+		lastHeaders = nil
+		lastMethod = ""
+		lastBody = ""
+		mu.Unlock()
+
+		store.Set(Lease{
+			Token:            "tok-post-302",
+			UpstreamURL:      upstream.URL + "/v1",
+			AgentProtocol:    "openai",
+			UpstreamProtocol: "openai",
+			AuthKind:         "bearer",
+			APIKey:           "fake-post-key",
+			Headers:          map[string]string{"X-Custom-Secret": "fake-custom-val"},
+		})
+
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(`{"model":"test","messages":[{"role":"user","content":"private prompt"}]}`))
+		req.Header.Set("Authorization", "Bearer tok-post-302")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("post 302 failed: %v", err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		mu.Lock()
+		hits, method, body, hdrs := targetHits, lastMethod, lastBody, lastHeaders
+		mu.Unlock()
+		if hits != 1 || method != http.MethodGet || body != "" {
+			t.Fatalf("unexpected 302 follow: hits=%d method=%q body=%q", hits, method, body)
+		}
+		for _, h := range []string{"Authorization", "X-Custom-Secret"} {
+			if v := hdrs.Get(h); v != "" {
+				t.Fatalf("cross-origin 302 kept header %s=%q", h, v)
+			}
+		}
+	})
+
+	// POST + 307/308 across origins must not resend the request body or credentials.
+	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(code)+"_blocks_body", func(t *testing.T) {
+			mu.Lock()
+			redirectStatus = code
+			targetHits = 0
+			mu.Unlock()
+
+			store.Set(Lease{
+				Token:            "tok-post-307",
+				UpstreamURL:      upstream.URL + "/v1",
+				AgentProtocol:    "claude",
+				UpstreamProtocol: "claude",
+				AuthKind:         "x-api-key",
+				APIKey:           "fake-claude-key",
+				Headers:          map[string]string{"X-Custom-Secret": "fake-custom-val"},
+			})
+
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/messages", strings.NewReader(`{"model":"claude","max_tokens":16,"messages":[{"role":"user","content":"private prompt"}]}`))
+			req.Header.Set("Authorization", "Bearer tok-post-307")
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("post %d failed: %v", code, err)
+			}
+			_, _ = io.ReadAll(resp.Body)
+			resp.Body.Close()
+
+			if resp.StatusCode != http.StatusBadGateway {
+				t.Fatalf("want 502 on cross-origin %d with body, got %d", code, resp.StatusCode)
+			}
+			mu.Lock()
+			hits := targetHits
+			mu.Unlock()
+			if hits != 0 {
+				t.Fatalf("cross-origin %d with body reached target %d times", code, hits)
+			}
+		})
+	}
+
+	// count_tokens with 307 across origins must not forward body or credentials.
+	t.Run("count_tokens_307_blocks_body", func(t *testing.T) {
+		mu.Lock()
+		redirectStatus = http.StatusTemporaryRedirect
+		targetHits = 0
+		mu.Unlock()
+
+		store.Set(Lease{
+			Token:            "tok-count-307",
+			UpstreamURL:      upstream.URL + "/v1",
+			AgentProtocol:    "claude",
+			UpstreamProtocol: "claude",
+			AuthKind:         "x-api-key",
+			APIKey:           "fake-count-key",
+		})
+
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/messages/count_tokens", strings.NewReader(`{"model":"claude","messages":[{"role":"user","content":"private prompt"}]}`))
+		req.Header.Set("Authorization", "Bearer tok-count-307")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("count_tokens 307 failed: %v", err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		mu.Lock()
+		hits := targetHits
+		mu.Unlock()
+		if hits != 0 {
+			t.Fatalf("cross-origin 307 count_tokens reached target %d times", hits)
+		}
+	})
+}
+
+func TestUpstreamRedirectHTTPSDowngradeStripsCredentialsAndBlocksBody(t *testing.T) {
+	var mu sync.Mutex
+	var plainHits int
+	var lastHeaders http.Header
+
+	plainTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		plainHits++
+		lastHeaders = r.Header.Clone()
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer plainTarget.Close()
+
+	var redirectStatus int
+	tlsUpstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		code := redirectStatus
+		mu.Unlock()
+		http.Redirect(w, r, plainTarget.URL+"/downgraded", code)
+	}))
+	defer tlsUpstream.Close()
+
+	store := newLeaseStore()
+	transports := newTransportPool()
+	defer transports.CloseIdleConnections()
+	if tr, ok := tlsUpstream.Client().Transport.(*http.Transport); ok && tr.TLSClientConfig != nil {
+		transports.direct.TLSClientConfig = tr.TLSClientConfig.Clone()
+	}
+	srv := httptest.NewServer(newBridgeServer(store, transports, nil))
+	defer srv.Close()
+
+	store.Set(Lease{
+		Token:            "tok-downgrade",
+		UpstreamURL:      tlsUpstream.URL + "/v1",
+		AgentProtocol:    "openai",
+		UpstreamProtocol: "openai",
+		AuthKind:         "bearer",
+		APIKey:           "fake-tls-key",
+		Headers:          map[string]string{"X-Custom-Auth": "fake-custom-auth"},
+	})
+
+	// GET 302 from https to http strips Authorization and custom headers.
+	mu.Lock()
+	redirectStatus = http.StatusFound
+	plainHits = 0
+	lastHeaders = nil
+	mu.Unlock()
+
+	reqGet, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/models", nil)
+	reqGet.Header.Set("Authorization", "Bearer tok-downgrade")
+	respGet, err := http.DefaultClient.Do(reqGet)
+	if err != nil {
+		t.Fatalf("downgrade GET failed: %v", err)
+	}
+	_, _ = io.ReadAll(respGet.Body)
+	respGet.Body.Close()
+
+	mu.Lock()
+	hits, hdrs := plainHits, lastHeaders
+	mu.Unlock()
+	if hits != 1 {
+		t.Fatalf("expected 1 GET hit on plain server, got %d", hits)
+	}
+	for _, h := range []string{"Authorization", "X-Custom-Auth"} {
+		if v := hdrs.Get(h); v != "" {
+			t.Fatalf("https->http redirect kept header %s=%q", h, v)
+		}
+	}
+
+	// POST 307 from https to http refuses to resend body.
+	mu.Lock()
+	redirectStatus = http.StatusTemporaryRedirect
+	plainHits = 0
+	mu.Unlock()
+
+	reqPost, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(`{"model":"test","messages":[{"role":"user","content":"private prompt"}]}`))
+	reqPost.Header.Set("Authorization", "Bearer tok-downgrade")
+	reqPost.Header.Set("Content-Type", "application/json")
+	respPost, err := http.DefaultClient.Do(reqPost)
+	if err != nil {
+		t.Fatalf("downgrade POST failed: %v", err)
+	}
+	_, _ = io.ReadAll(respPost.Body)
+	respPost.Body.Close()
+
+	if respPost.StatusCode != http.StatusBadGateway {
+		t.Fatalf("want 502 on https->http 307 with body, got %d", respPost.StatusCode)
+	}
+	mu.Lock()
+	hits = plainHits
+	mu.Unlock()
+	if hits != 0 {
+		t.Fatalf("https->http 307 with body reached plain server %d times", hits)
+	}
+}
+
+func TestUpstreamCheckRedirectSameHostDowngradeAndBounceBack(t *testing.T) {
+	transports := newTransportPool()
+	defer transports.CloseIdleConnections()
+	client, err := transports.Client("", map[string]string{"X-Lease-Token": "fake-lease-tok"})
+	if err != nil {
+		t.Fatalf("Client: %v", err)
+	}
+	if client.CheckRedirect == nil {
+		t.Fatalf("expected CheckRedirect to be configured")
+	}
+
+	// Same host https -> http downgrade on GET strips Authorization and custom lease headers.
+	first, _ := http.NewRequest(http.MethodGet, "https://api.example.test/v1/models", nil)
+	next, _ := http.NewRequest(http.MethodGet, "http://api.example.test/v1/models", nil)
+	next.Header.Set("Authorization", "Bearer fake-key")
+	next.Header.Set("x-api-key", "fake-key")
+	next.Header.Set("x-goog-api-key", "fake-key")
+	next.Header.Set("api-key", "fake-key")
+	next.Header.Set("Cookie", "sid=fake")
+	next.Header.Set("X-Lease-Token", "fake-lease-tok")
+	if err := client.CheckRedirect(next, []*http.Request{first}); err != nil {
+		t.Fatalf("same-host https->http GET should strip headers and allow follow, got err: %v", err)
+	}
+	for _, h := range []string{"Authorization", "x-api-key", "x-goog-api-key", "api-key", "Cookie", "X-Lease-Token"} {
+		if v := next.Header.Get(h); v != "" {
+			t.Fatalf("same-host https->http kept header %s=%q", h, v)
+		}
+	}
+
+	// Subdomain redirect is a different origin and strips credentials.
+	subNext, _ := http.NewRequest(http.MethodGet, "https://sub.api.example.test/v1/models", nil)
+	subNext.Header.Set("Authorization", "Bearer fake-key")
+	subNext.Header.Set("X-Lease-Token", "fake-lease-tok")
+	if err := client.CheckRedirect(subNext, []*http.Request{first}); err != nil {
+		t.Fatalf("subdomain GET error: %v", err)
+	}
+	if subNext.Header.Get("Authorization") != "" || subNext.Header.Get("X-Lease-Token") != "" {
+		t.Fatalf("subdomain redirect kept credentials: %v", subNext.Header)
+	}
+
+	// Same host https -> http downgrade with request body is rejected.
+	postNext, _ := http.NewRequest(http.MethodPost, "http://api.example.test/v1/messages", strings.NewReader(`{"prompt":"hi"}`))
+	if err := client.CheckRedirect(postNext, []*http.Request{first}); err == nil {
+		t.Fatalf("expected same-host https->http redirect with body to be rejected")
+	}
+
+	// Bounce back A -> B -> A must still strip credentials.
+	hopB, _ := http.NewRequest(http.MethodGet, "https://other.example.test/bounce", nil)
+	backA, _ := http.NewRequest(http.MethodGet, "https://api.example.test/v1/models", nil)
+	backA.Header.Set("Authorization", "Bearer fake-key")
+	backA.Header.Set("X-Lease-Token", "fake-lease-tok")
+	if err := client.CheckRedirect(backA, []*http.Request{first, hopB}); err != nil {
+		t.Fatalf("bounce-back GET error: %v", err)
+	}
+	if backA.Header.Get("Authorization") != "" || backA.Header.Get("X-Lease-Token") != "" {
+		t.Fatalf("bounce-back A->B->A kept credentials: %v", backA.Header)
+	}
+
+	// Redirect limit is enforced.
+	via10 := make([]*http.Request, maxUpstreamRedirects)
+	for i := range via10 {
+		via10[i] = first
+	}
+	sameNext, _ := http.NewRequest(http.MethodGet, "https://api.example.test/v2/models", nil)
+	if err := client.CheckRedirect(sameNext, via10); err == nil {
+		t.Fatalf("expected redirect limit error after %d redirects", maxUpstreamRedirects)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return fn(req)
+}
+
+func makeFakeResponse(status int, location string, body string) *http.Response {
+	h := make(http.Header)
+	if location != "" {
+		h.Set("Location", location)
+	}
+	return &http.Response{
+		StatusCode: status,
+		Header:     h,
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func TestUpstreamRedirectHTTPSUpgradePolicy(t *testing.T) {
+	leaseHeaders := map[string]string{"X-Lease-Token": "fake-lease-tok"}
+	newClient := func(rt roundTripFunc) *http.Client {
+		transports := newTransportPool()
+		t.Cleanup(transports.CloseIdleConnections)
+		client, err := transports.Client("", leaseHeaders)
+		if err != nil {
+			t.Fatalf("Client: %v", err)
+		}
+		client.Transport = rt
+		return client
+	}
+
+	// Same-host http (default 80) -> https (default 443) 308 POST keeps auth, custom headers, and body.
+	t.Run("http_to_https_same_host_308_preserves_headers_and_body", func(t *testing.T) {
+		var hops []*http.Request
+		var bodies []string
+		client := newClient(func(req *http.Request) (*http.Response, error) {
+			b, _ := io.ReadAll(req.Body)
+			hops = append(hops, req.Clone(req.Context()))
+			bodies = append(bodies, string(b))
+			if req.URL.String() == "http://gateway.example.test/v1/messages" {
+				return makeFakeResponse(http.StatusPermanentRedirect, "https://gateway.example.test/v1/messages", ""), nil
+			}
+			return makeFakeResponse(http.StatusOK, "", `{"ok":true}`), nil
+		})
+
+		req, _ := http.NewRequest(http.MethodPost, "http://gateway.example.test/v1/messages", strings.NewReader(`{"model":"test","prompt":"hello"}`))
+		req.Header.Set("Authorization", "Bearer fake-key")
+		req.Header.Set("x-api-key", "fake-x-key")
+		req.Header.Set("X-Lease-Token", "fake-lease-tok")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("http->https 308 failed: %v", err)
+		}
+		resp.Body.Close()
+
+		if len(hops) != 2 {
+			t.Fatalf("expected 2 hops, got %d", len(hops))
+		}
+		if hops[1].Method != http.MethodPost {
+			t.Fatalf("expected POST on upgraded hop, got %s", hops[1].Method)
+		}
+		if hops[1].Header.Get("Authorization") != "Bearer fake-key" {
+			t.Fatalf("Authorization dropped on http->https upgrade: %q", hops[1].Header.Get("Authorization"))
+		}
+		if hops[1].Header.Get("x-api-key") != "fake-x-key" {
+			t.Fatalf("x-api-key dropped on http->https upgrade: %q", hops[1].Header.Get("x-api-key"))
+		}
+		if hops[1].Header.Get("X-Lease-Token") != "fake-lease-tok" {
+			t.Fatalf("custom lease header dropped on http->https upgrade: %q", hops[1].Header.Get("X-Lease-Token"))
+		}
+		if bodies[1] != `{"model":"test","prompt":"hello"}` {
+			t.Fatalf("body changed on http->https 308: %q", bodies[1])
+		}
+	})
+
+	// Same-host GET http:80 -> https:443 -> https preserves credentials across all hops.
+	t.Run("http_to_https_same_host_get_and_followup_hop_preserves_headers", func(t *testing.T) {
+		var finalHdrs http.Header
+		client := newClient(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.String() {
+			case "http://gateway.example.test:80/v1/models":
+				return makeFakeResponse(http.StatusPermanentRedirect, "https://gateway.example.test:443/v1/models", ""), nil
+			case "https://gateway.example.test:443/v1/models":
+				return makeFakeResponse(http.StatusFound, "https://gateway.example.test/v2/models", ""), nil
+			case "https://gateway.example.test/v2/models":
+				finalHdrs = req.Header.Clone()
+				return makeFakeResponse(http.StatusOK, "", `{"data":[]}`), nil
+			default:
+				t.Fatalf("unexpected URL %s", req.URL)
+				return nil, nil
+			}
+		})
+
+		req, _ := http.NewRequest(http.MethodGet, "http://gateway.example.test:80/v1/models", nil)
+		req.Header.Set("Authorization", "Bearer fake-key")
+		req.Header.Set("x-goog-api-key", "fake-goog-key")
+		req.Header.Set("X-Lease-Token", "fake-lease-tok")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("http->https GET failed: %v", err)
+		}
+		resp.Body.Close()
+
+		if finalHdrs.Get("Authorization") != "Bearer fake-key" ||
+			finalHdrs.Get("x-goog-api-key") != "fake-goog-key" ||
+			finalHdrs.Get("X-Lease-Token") != "fake-lease-tok" {
+			t.Fatalf("same-host upgrade GET dropped headers: %v", finalHdrs)
+		}
+	})
+
+	// Multi-hop: http -> https same host, then 302 to another host strips credentials and body;
+	// 308 to another host is rejected before reaching the other host.
+	t.Run("http_to_https_then_other_host_strips_on_302_and_blocks_on_308", func(t *testing.T) {
+		var landed *http.Request
+		var landedBody string
+		client302 := newClient(func(req *http.Request) (*http.Response, error) {
+			var b []byte
+			if req.Body != nil {
+				b, _ = io.ReadAll(req.Body)
+			}
+			switch req.URL.String() {
+			case "http://gateway.example.test/v1/messages":
+				return makeFakeResponse(http.StatusPermanentRedirect, "https://gateway.example.test/v1/messages", ""), nil
+			case "https://gateway.example.test/v1/messages":
+				return makeFakeResponse(http.StatusFound, "https://other.example.test/landed", ""), nil
+			case "https://other.example.test/landed":
+				landed = req.Clone(req.Context())
+				landedBody = string(b)
+				return makeFakeResponse(http.StatusOK, "", `{}`), nil
+			default:
+				t.Fatalf("unexpected URL %s", req.URL)
+				return nil, nil
+			}
+		})
+
+		req302, _ := http.NewRequest(http.MethodPost, "http://gateway.example.test/v1/messages", strings.NewReader(`{"prompt":"hello"}`))
+		req302.Header.Set("Authorization", "Bearer fake-key")
+		req302.Header.Set("x-api-key", "fake-x-key")
+		req302.Header.Set("X-Lease-Token", "fake-lease-tok")
+		resp, err := client302.Do(req302)
+		if err != nil {
+			t.Fatalf("multi-hop 302 failed: %v", err)
+		}
+		resp.Body.Close()
+
+		if landed == nil {
+			t.Fatalf("expected request to reach other host on 302")
+		}
+		if landed.Method != http.MethodGet || landedBody != "" {
+			t.Fatalf("expected bodyless GET on 302 to other host, got %s body=%q", landed.Method, landedBody)
+		}
+		for _, h := range []string{"Authorization", "x-api-key", "X-Lease-Token"} {
+			if v := landed.Header.Get(h); v != "" {
+				t.Fatalf("other host after upgrade received %s=%q", h, v)
+			}
+		}
+
+		otherHits := 0
+		client308 := newClient(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.String() {
+			case "http://gateway.example.test/v1/messages":
+				return makeFakeResponse(http.StatusPermanentRedirect, "https://gateway.example.test/v1/messages", ""), nil
+			case "https://gateway.example.test/v1/messages":
+				return makeFakeResponse(http.StatusPermanentRedirect, "https://other.example.test/v1/messages", ""), nil
+			default:
+				otherHits++
+				return makeFakeResponse(http.StatusOK, "", `{}`), nil
+			}
+		})
+
+		req308, _ := http.NewRequest(http.MethodPost, "http://gateway.example.test/v1/messages", strings.NewReader(`{"prompt":"hello"}`))
+		req308.Header.Set("Authorization", "Bearer fake-key")
+		req308.Header.Set("X-Lease-Token", "fake-lease-tok")
+		if resp308, err := client308.Do(req308); err == nil {
+			resp308.Body.Close()
+			t.Fatalf("expected 308 to other host after upgrade to be rejected")
+		}
+		if otherHits != 0 {
+			t.Fatalf("other host should not be contacted on 308 with body, got %d hits", otherHits)
+		}
+	})
+
+	// https -> http downgrade (direct or after an upgrade) is still rejected with body and strips on GET.
+	t.Run("https_to_http_downgrade_still_rejected", func(t *testing.T) {
+		plainHits := 0
+		client := newClient(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.String() {
+			case "https://gateway.example.test/v1/messages":
+				return makeFakeResponse(http.StatusPermanentRedirect, "http://gateway.example.test/v1/messages", ""), nil
+			default:
+				plainHits++
+				return makeFakeResponse(http.StatusOK, "", `{}`), nil
+			}
+		})
+
+		req, _ := http.NewRequest(http.MethodPost, "https://gateway.example.test/v1/messages", strings.NewReader(`{"prompt":"hello"}`))
+		req.Header.Set("Authorization", "Bearer fake-key")
+		if resp, err := client.Do(req); err == nil {
+			resp.Body.Close()
+			t.Fatalf("expected https->http 308 POST to be rejected")
+		}
+		if plainHits != 0 {
+			t.Fatalf("https->http 308 reached plain http %d times", plainHits)
+		}
+
+		// Multi-hop http -> https -> http must also reject body resend.
+		hopHits := 0
+		clientBounce := newClient(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.String() {
+			case "http://gateway.example.test/v1/start":
+				return makeFakeResponse(http.StatusPermanentRedirect, "https://gateway.example.test/v1/mid", ""), nil
+			case "https://gateway.example.test/v1/mid":
+				return makeFakeResponse(http.StatusPermanentRedirect, "http://gateway.example.test/v1/end", ""), nil
+			default:
+				hopHits++
+				return makeFakeResponse(http.StatusOK, "", `{}`), nil
+			}
+		})
+		reqBounce, _ := http.NewRequest(http.MethodPost, "http://gateway.example.test/v1/start", strings.NewReader(`{"prompt":"hello"}`))
+		reqBounce.Header.Set("Authorization", "Bearer fake-key")
+		if resp, err := clientBounce.Do(reqBounce); err == nil {
+			resp.Body.Close()
+			t.Fatalf("expected http->https->http 308 POST to be rejected")
+		}
+		if hopHits != 0 {
+			t.Fatalf("http->https->http reached final plain http %d times", hopHits)
+		}
+	})
+
+	// Non-default ports keep strict handling: reject POST 308 with body and strip credentials on GET 302.
+	nonDefaultCases := []struct {
+		name string
+		from string
+		to   string
+	}{
+		{"custom_http_port_to_default_https", "http://gateway.example.test:8080/v1/messages", "https://gateway.example.test/v1/messages"},
+		{"default_http_to_custom_https_port", "http://gateway.example.test/v1/messages", "https://gateway.example.test:8443/v1/messages"},
+		{"custom_http_port_to_custom_https_port", "http://gateway.example.test:8080/v1/messages", "https://gateway.example.test:8443/v1/messages"},
+	}
+	for _, tc := range nonDefaultCases {
+		t.Run("non_default_port_"+tc.name, func(t *testing.T) {
+			postHits := 0
+			clientPost := newClient(func(req *http.Request) (*http.Response, error) {
+				if req.URL.String() == tc.from {
+					return makeFakeResponse(http.StatusPermanentRedirect, tc.to, ""), nil
+				}
+				postHits++
+				return makeFakeResponse(http.StatusOK, "", `{}`), nil
+			})
+			reqPost, _ := http.NewRequest(http.MethodPost, tc.from, strings.NewReader(`{"prompt":"hello"}`))
+			reqPost.Header.Set("Authorization", "Bearer fake-key")
+			reqPost.Header.Set("X-Lease-Token", "fake-lease-tok")
+			if resp, err := clientPost.Do(reqPost); err == nil {
+				resp.Body.Close()
+				t.Fatalf("expected non-default port %s -> %s 308 POST to be rejected", tc.from, tc.to)
+			}
+			if postHits != 0 {
+				t.Fatalf("non-default port 308 POST reached target %d times", postHits)
+			}
+
+			var getHdrs http.Header
+			clientGet := newClient(func(req *http.Request) (*http.Response, error) {
+				if req.URL.String() == tc.from {
+					return makeFakeResponse(http.StatusFound, tc.to, ""), nil
+				}
+				getHdrs = req.Header.Clone()
+				return makeFakeResponse(http.StatusOK, "", `{}`), nil
+			})
+			reqGet, _ := http.NewRequest(http.MethodGet, tc.from, nil)
+			reqGet.Header.Set("Authorization", "Bearer fake-key")
+			reqGet.Header.Set("x-api-key", "fake-x-key")
+			reqGet.Header.Set("X-Lease-Token", "fake-lease-tok")
+			respGet, err := clientGet.Do(reqGet)
+			if err != nil {
+				t.Fatalf("non-default port GET 302 failed: %v", err)
+			}
+			respGet.Body.Close()
+			for _, h := range []string{"Authorization", "x-api-key", "X-Lease-Token"} {
+				if v := getHdrs.Get(h); v != "" {
+					t.Fatalf("non-default port %s -> %s GET kept %s=%q", tc.from, tc.to, h, v)
+				}
+			}
+		})
+	}
+}
+
+func TestStreamSSEFrameSizeLimit(t *testing.T) {
+	// Upstream streams 1 MiB data: lines without any blank line separator (exceeding 64 MiB).
+	line := append([]byte("data: "), bytes.Repeat([]byte("a"), 1024*1024)...)
+	line = append(line, '\n')
+
+	var mu sync.Mutex
+	var upstreamAborted bool
+	var linesWritten int
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		if r.Header.Get("X-Mode") == "ok" {
+			// Multi-line data: frame + [DONE] to verify normal SSE still translates cleanly.
+			frames := []string{
+				"data: {\"id\":\"chatcmpl-ok\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\n" +
+					"data: \"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":null}]}",
+				"data: {\"id\":\"chatcmpl-ok\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}",
+				"data: [DONE]",
+			}
+			for _, f := range frames {
+				_, _ = w.Write([]byte(f + "\n\n"))
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+			return
+		}
+		for i := 0; i < 200; i++ {
+			if r.Context().Err() != nil {
+				mu.Lock()
+				upstreamAborted = true
+				mu.Unlock()
+				return
+			}
+			if _, err := w.Write(line); err != nil {
+				mu.Lock()
+				upstreamAborted = true
+				mu.Unlock()
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			mu.Lock()
+			linesWritten = i + 1
+			mu.Unlock()
+		}
+	}))
+	defer upstream.Close()
+
+	store := newLeaseStore()
+	transports := newTransportPool()
+	defer transports.CloseIdleConnections()
+	var events bytes.Buffer
+	srv := httptest.NewServer(newBridgeServer(store, transports, newControlWriter(&events)))
+	defer srv.Close()
+
+	store.Set(Lease{
+		Token:            "tok-oversized-sse",
+		UpstreamURL:      upstream.URL + "/v1",
+		AgentProtocol:    "claude",
+		UpstreamProtocol: "openai",
+		AuthKind:         "bearer",
+		APIKey:           "fake-oai-key",
+	})
+	store.Set(Lease{
+		Token:            "tok-healthy-sse",
+		UpstreamURL:      upstream.URL + "/v1",
+		AgentProtocol:    "claude",
+		UpstreamProtocol: "openai",
+		AuthKind:         "bearer",
+		APIKey:           "fake-oai-key",
+		Headers:          map[string]string{"X-Mode": "ok"},
+	})
+
+	req, err := http.NewRequest(
+		http.MethodPost,
+		srv.URL+"/v1/messages",
+		strings.NewReader(`{"model":"gpt-4o","max_tokens":32,"stream":true,"messages":[{"role":"user","content":"hi"}]}`),
+	)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer tok-oversized-sse")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("do request: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("want 200 SSE stream, got %d: %s", resp.StatusCode, string(body))
+	}
+	sseText := string(body)
+	if !strings.Contains(sseText, "event: error") || !strings.Contains(sseText, "exceeded") {
+		t.Fatalf("expected SSE error event mentioning size limit, got:\n%s", sseText)
+	}
+	controlEvents := parseControlEvents(t, &events)
+	found := false
+	for _, ev := range controlEvents {
+		if ev.Type == "conversion_error" && ev.Stage == "stream" && strings.Contains(ev.Detail, "exceeded") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected conversion_error control event for oversized SSE frame, got %+v", controlEvents)
+	}
+	mu.Lock()
+	aborted, written := upstreamAborted, linesWritten
+	mu.Unlock()
+	if !aborted && written >= 200 {
+		t.Fatalf("expected bridge to close upstream before draining all %d lines", written)
+	}
+
+	// Another lease on the same bridge server still streams normally (including multi-line data and [DONE]).
+	okReq, _ := http.NewRequest(
+		http.MethodPost,
+		srv.URL+"/v1/messages",
+		strings.NewReader(`{"model":"gpt-4o","max_tokens":32,"stream":true,"messages":[{"role":"user","content":"hi"}]}`),
+	)
+	okReq.Header.Set("Authorization", "Bearer tok-healthy-sse")
+	okReq.Header.Set("Content-Type", "application/json")
+	okResp, err := http.DefaultClient.Do(okReq)
+	if err != nil {
+		t.Fatalf("healthy request failed: %v", err)
+	}
+	okBody, _ := io.ReadAll(okResp.Body)
+	okResp.Body.Close()
+	if okResp.StatusCode != http.StatusOK || !strings.Contains(string(okBody), "hello") || !strings.Contains(string(okBody), "message_stop") {
+		t.Fatalf("healthy session affected after oversized frame: status=%d body=%s", okResp.StatusCode, string(okBody))
+	}
+}
+
+func TestStreamSSEFrameCounterResetsPerEvent(t *testing.T) {
+	// Multiple valid events whose combined bytes exceed the per-frame cap must succeed because
+	// processFrame resets the frame byte counter on each blank line.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		for i := 0; i < 6; i++ {
+			chunk := `data: {"id":"chatcmpl-1","object":"chat.completion.chunk","model":"gpt-4o","choices":[{"index":0,"delta":{"content":"` + strings.Repeat("x", 100) + `"},"finish_reason":null}]}`
+			_, _ = w.Write([]byte(chunk + "\n\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		_, _ = w.Write([]byte("data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer upstream.Close()
+
+	store := newLeaseStore()
+	transports := newTransportPool()
+	defer transports.CloseIdleConnections()
+	bridge := newBridgeServer(store, transports, nil)
+	bridge.maxSSEFrameBytes = 400 // Each frame is ~230 bytes, 6 frames total ~1400 bytes > 400.
+	srv := httptest.NewServer(bridge)
+	defer srv.Close()
+
+	store.Set(Lease{
+		Token:            "tok-multi-frame",
+		UpstreamURL:      upstream.URL + "/v1",
+		AgentProtocol:    "claude",
+		UpstreamProtocol: "openai",
+		AuthKind:         "bearer",
+		APIKey:           "fake-oai-key",
+	})
+
+	req, _ := http.NewRequest(
+		http.MethodPost,
+		srv.URL+"/v1/messages",
+		strings.NewReader(`{"model":"gpt-4o","max_tokens":32,"stream":true,"messages":[{"role":"user","content":"hi"}]}`),
+	)
+	req.Header.Set("Authorization", "Bearer tok-multi-frame")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("multi-frame request failed: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || strings.Contains(string(body), "event: error") || !strings.Contains(string(body), "message_stop") {
+		t.Fatalf("expected multi-frame stream to pass after per-frame counter reset, got status=%d body=%s", resp.StatusCode, string(body))
+	}
+}

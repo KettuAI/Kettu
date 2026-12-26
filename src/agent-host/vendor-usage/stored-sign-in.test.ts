@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { holdingLimit, selectActiveModelLimit, summarizeAgentPlanLimits } from '@shared/plan-limits'
 import {
   parseCodebuddyBillingTime,
   parseCodebuddyPackageExpiries,
@@ -1212,14 +1213,128 @@ describe('Kiro CLI credits', () => {
     expiresAt: ENDS / 1000,
   }
 
-  it('reads the plan, the credits and each bonus with its end', () => {
+  it('reads the plan, the credits and active bonus credits as a resource_pack without duplicating them in balances', () => {
     expect(parseKiroUsage(answer({ bonuses: [bonus] }), NOW)).toMatchObject({
       tier: 'KIRO PRO',
-      limits: [{ amount: { used: 12.5, total: 1000, unit: 'credits' }, resetsAt: RESET }],
-      balances: [
-        { label: 'Balance', amount: 987.5, currency: 'credits' },
-        { label: 'Welcome bonus', amount: 400, currency: 'credits', expiresAt: ENDS },
+      limits: [
+        {
+          window: 'monthly',
+          amount: { used: 12.5, total: 1000, unit: 'credits' },
+          resetsAt: RESET,
+        },
+        {
+          window: 'resource_pack',
+          label: 'Resource pack',
+          amount: { used: 100, total: 500, unit: 'credits' },
+          resetsAt: ENDS,
+          state: 'ok',
+        },
       ],
+      balances: [{ label: 'Balance', amount: 987.5, currency: 'credits' }],
+    })
+  })
+
+  it('keeps Kiro active via resource_pack when monthly credits reach 0%, aggregates active bonuses, and ignores expired or depleted bonuses (#11739)', () => {
+    const LATER = Date.UTC(2027, 2, 1)
+    const EXPIRED = Date.UTC(2026, 11, 1)
+
+    // 1. Monthly exhausted + active bonus -> extraUsage on monthly + active resource_pack; not treated as exhausted.
+    const covered = parseKiroUsage(
+      answer({
+        currentUsage: 1000,
+        currentUsageWithPrecision: 1000,
+        bonuses: [
+          {
+            displayName: 'Kiro bonus',
+            status: 'ACTIVE',
+            currentUsageWithPrecision: 546.18,
+            usageLimitWithPrecision: 10000,
+            expiresAt: LATER / 1000,
+          },
+          {
+            displayName: 'Earlier bonus',
+            status: 'ACTIVE',
+            currentUsageWithPrecision: 100,
+            usageLimitWithPrecision: 500,
+            expiresAt: ENDS / 1000,
+          },
+          {
+            displayName: 'Expired bonus',
+            status: 'ACTIVE',
+            currentUsageWithPrecision: 10,
+            usageLimitWithPrecision: 500,
+            expiresAt: EXPIRED / 1000,
+          },
+          {
+            displayName: 'Inactive bonus',
+            status: 'EXHAUSTED',
+            currentUsageWithPrecision: 0,
+            usageLimitWithPrecision: 500,
+            expiresAt: LATER / 1000,
+          },
+          {
+            displayName: 'Depleted bonus',
+            status: 'ACTIVE',
+            currentUsageWithPrecision: 300,
+            usageLimitWithPrecision: 300,
+            expiresAt: ENDS / 1000,
+          },
+        ],
+      }),
+      NOW,
+    )
+    expect(covered?.limits).toMatchObject([
+      {
+        window: 'monthly',
+        state: 'reached',
+        extraUsage: true,
+        amount: { used: 1000, total: 1000, unit: 'credits' },
+      },
+      {
+        window: 'resource_pack',
+        label: 'Resource pack',
+        state: 'ok',
+        resetsAt: ENDS,
+        amount: { used: 646.18, total: 10500, unit: 'credits' },
+      },
+    ])
+    expect(covered?.balances).toEqual([{ label: 'Balance', amount: 0, currency: 'credits' }])
+    expect(holdingLimit(covered!.limits, undefined, NOW)).toBeNull()
+    expect(
+      summarizeAgentPlanLimits(covered!.limits, { harnessId: 'kiro', now: NOW }).primary?.window,
+    ).toBe('resource_pack')
+    expect(selectActiveModelLimit(covered!.limits, NOW)?.window).toBe('resource_pack')
+
+    // 2. Monthly exhausted + only expired/depleted bonuses -> no resource_pack, no extraUsage, still exhausted.
+    const exhausted = parseKiroUsage(
+      answer({
+        currentUsage: 1000,
+        currentUsageWithPrecision: 1000,
+        bonuses: [
+          {
+            displayName: 'Expired',
+            status: 'ACTIVE',
+            currentUsageWithPrecision: 0,
+            usageLimitWithPrecision: 500,
+            expiresAt: EXPIRED / 1000,
+          },
+          {
+            displayName: 'Spent',
+            status: 'ACTIVE',
+            currentUsageWithPrecision: 500,
+            usageLimitWithPrecision: 500,
+            expiresAt: LATER / 1000,
+          },
+        ],
+      }),
+      NOW,
+    )
+    expect(exhausted?.limits).toHaveLength(1)
+    expect(exhausted?.limits[0]).toMatchObject({ window: 'monthly', state: 'reached' })
+    expect(exhausted?.limits[0]?.extraUsage).toBeUndefined()
+    expect(holdingLimit(exhausted!.limits, undefined, NOW)).toMatchObject({
+      limit: { window: 'monthly' },
+      reached: true,
     })
   })
 
@@ -1296,17 +1411,40 @@ describe('Kiro CLI credits', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('asks for Kiro CLI to be run when the sign-in is missing, expired or refused', async () => {
+  it('waits for Kiro CLI to renew when only access_token expired and refresh_token is valid', async () => {
     const unsent = reply('{}')
-    for (const token of [null, { ...signIn, expires_at: '2026-12-19T00:00:00Z' }]) {
-      await expect(readKiroUsage(await kiroPlace(token, unsent))).rejects.toThrow(
-        /Run Kiro CLI once/,
-      )
+    const place = await kiroPlace({ ...signIn, expires_at: '2026-12-19T00:00:00Z' }, unsent)
+    const dbFile = place.env.KIRO_TEST_DB_PATH!
+    const beforeBytes = await readFile(dbFile)
+    const error = await readKiroUsage(place).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(RenewalDueError)
+    expect(unsent).not.toHaveBeenCalled()
+    expect((await readFile(dbFile)).equals(beforeBytes)).toBe(true)
+  })
+
+  it('asks for Kiro CLI to be run when the sign-in is missing, long-lived token expired or refused', async () => {
+    const unsent = reply('{}')
+    const noRefresh = {
+      access_token: SECRET,
+      expires_at: '2026-12-19T00:00:00Z',
+      region: 'us-east-1',
+    }
+    const expiredRefresh = {
+      ...signIn,
+      expires_at: '2026-12-19T00:00:00Z',
+      refresh_expires_at: '2026-12-19T12:00:00Z',
+    }
+    for (const token of [null, noRefresh, expiredRefresh]) {
+      const error = await readKiroUsage(await kiroPlace(token, unsent)).catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(UsageReadError)
+      expect(error).not.toBeInstanceOf(RenewalDueError)
+      expect((error as Error).message).toMatch(/Run Kiro CLI once/)
     }
     expect(unsent).not.toHaveBeenCalled()
     const refused = reply(`{"message":"${SECRET}"}`, 403)
     const error = await readKiroUsage(await kiroPlace(signIn, refused)).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(UsageReadError)
+    expect(error).not.toBeInstanceOf(RenewalDueError)
     expect((error as Error).message).toMatch(/Run Kiro CLI once/)
     expect((error as Error).message).not.toContain(SECRET)
   })

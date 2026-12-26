@@ -1,3 +1,4 @@
+import { copySessionIdWith, type CopyableSessionIdTarget } from '@shared/copy-session-id'
 import { toast } from '@renderer/components/ui/toast'
 import { copyTable, copyText } from './copy-text'
 import { i18n } from './i18n'
@@ -23,6 +24,14 @@ function tellCopyFailed(): void {
 /** Copies text to the clipboard and shows a toast with the result. */
 export function copyWithToast(text: string, done: string): void {
   void copyOrTell(text, () => toast(done))
+}
+
+/**
+ * Copies the canonical Kettu session ID for any session, Bot chat, or raw ID and shows the shared
+ * session-ID toast. Returns false without copying when an empty Bot chat has no backing session.
+ */
+export function copySessionId(target: CopyableSessionIdTarget): boolean {
+  return copySessionIdWith(target, (id) => copyWithToast(id, i18n.t('sidebar:row.copiedSessionId')))
 }
 
 /**

@@ -4,6 +4,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -16,6 +17,7 @@ import {
   ArrowUpRight01Icon,
   Calendar03Icon,
   Copy01Icon,
+  Edit02Icon,
   MoreHorizontalIcon,
   PauseIcon,
   PlayIcon,
@@ -25,6 +27,7 @@ import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
 import { botRoutineGrantLevel } from '@shared/bot-routine-workspace'
 import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
+import { resolveCreateCompletion } from '@shared/form-draft-match'
 import { keptRunsFields, type KeptRuns } from '@shared/kept-runs'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import { resolveRoutineBot } from '@shared/routine-bot'
@@ -42,6 +45,7 @@ import {
   resolveNewRoutineTargetHost,
   validateNewRoutineSubmission,
   type AgentAvailability,
+  type NewRoutineFormDraft,
 } from '@shared/routine-new-draft'
 import {
   ROUTINE_NAME_CHARS,
@@ -62,6 +66,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { isEditable } from '@renderer/features/artifacts/keys'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
+import { useFilteredBotEntries } from '@renderer/features/bots/use-paused-bot-filter'
 import { ProjectMenu } from '@renderer/features/session/new-session/project-menu'
 import { useProjectHostVersion } from '@renderer/features/sidebar/project-menu-model'
 import { TopBar } from '@renderer/features/shell/top-bar'
@@ -90,6 +95,7 @@ import {
 } from '@renderer/stores/agent-options'
 import { agentName, agentsOn, useAgentsStore, type AgentsStore } from '@renderer/stores/agents'
 import { botsOn, useBotsStore } from '@renderer/stores/bots'
+import { dropFormDraftIfMatching, readFormDraft } from '@renderer/stores/form-drafts'
 import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
@@ -251,6 +257,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
   const [initialEditingPrompt] = useState(() => saver.getState().prompt.draft !== null)
   const { name, prompt } = displayedRoutineFields(draftState, routine)
   const error = activeRoutineEditingError(draftState) ?? pageError
+  const nameField = useRef<HTMLInputElement>(null)
   const nameCancelled = useRef(false)
 
   // Keep external editingDrafts reconciled with live saved routine fields when the host updates.
@@ -381,27 +388,48 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
         <>
           <span inert={away} className={cn('k-routine__title', away && 'opacity-50')}>
             <RoutineMark agent={routine.agentId} hostId={hostId} />
-            <input
-              className="k-routine__name"
-              value={name}
-              maxLength={ROUTINE_NAME_CHARS}
-              aria-label={t('routine.name')}
-              title={t('routine.rename')}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => saver.edit('name', event.target.value)}
-              onBlur={saveName}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                  event.preventDefault()
-                  event.currentTarget.blur()
-                } else if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
-                  event.preventDefault()
-                  nameCancelled.current = true
-                  event.currentTarget.blur()
-                }
-              }}
-            />
+            <span className="k-routine__name-wrap">
+              <input
+                ref={nameField}
+                className="k-routine__name"
+                value={name}
+                maxLength={ROUTINE_NAME_CHARS}
+                aria-label={t('routine.name')}
+                title={t('routine.rename')}
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => saver.edit('name', event.target.value)}
+                onBlur={saveName}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    event.currentTarget.blur()
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault()
+                    nameCancelled.current = true
+                    event.currentTarget.blur()
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="k-routine__rename"
+                aria-label={t('routine.rename')}
+                title={t('routine.rename')}
+                onMouseDown={(event) => {
+                  if (document.activeElement === nameField.current) event.preventDefault()
+                }}
+                onClick={() => {
+                  const input = nameField.current
+                  if (!input) return
+                  input.focus()
+                  input.select()
+                }}
+              >
+                <Icon icon={Edit02Icon} size={13} />
+              </button>
+            </span>
           </span>
           <span
             className="k-routine__state"
@@ -695,7 +723,11 @@ function NewRoutineForm({
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const nameField = useRef<HTMLInputElement>(null)
+  const nameBeforeEditRef = useRef(initial.form.name)
+  const dirtyBeforeNameEditRef = useRef(initial.restored)
+  const nameCancelledRef = useRef(false)
   const promptField = useRef<HTMLTextAreaElement>(null)
+  const mountedRef = useRef(true)
   const discardingRef = useRef(false)
   const dirtyRef = useRef(initial.restored)
   const [userPickedAgent, setUserPickedAgent] = useState(initial.form.userPickedAgent)
@@ -754,6 +786,38 @@ function NewRoutineForm({
   const markDirty = () => {
     dirtyRef.current = true
   }
+
+  const currentDraft: NewRoutineFormDraft = {
+    key: draftKey,
+    hostScope,
+    hostId,
+    name,
+    prompt,
+    projectPath,
+    projectChosen,
+    agentId,
+    userPickedAgent,
+    values,
+    timeLimit,
+    kept,
+    scope,
+    readRoots,
+    permissionMode,
+    allowSubsessions,
+    botId,
+    deliverTo,
+    schedule,
+  }
+  const latestDraftRef = useRef(currentDraft)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  useLayoutEffect(() => {
+    latestDraftRef.current = currentDraft
+  })
 
   // 持续同步未提交的新建例程表单草稿，按主机作用域隔离存储，切去其他会话或主机再返回时恢复。
   useEffect(() => {
@@ -872,6 +936,7 @@ function NewRoutineForm({
       return
     }
     const targetHostId = validation.hostId
+    const submittedDraft = currentDraft
     setCreating(true)
     setError(null)
     try {
@@ -895,19 +960,40 @@ function NewRoutineForm({
         targetHostId,
       )
       if (botId && deliverTo) {
-        // The Routine is made by now: its page opens either way, without the chat it could not take.
+        // The Routine is made by now: finish wiring delivery even if the user left the form.
         await useRoutinesStore
           .getState()
           .setDelivery(routine.id, deliverTo)
           .catch((failure: unknown) => toast(errorMessage(failure), undefined, { tone: 'warning' }))
       }
-      discardingRef.current = true
-      clearNewRoutineDraft(draftKey)
-      openRoutine(routine.id, { replace: true })
+      const completion = resolveCreateCompletion({
+        mounted: mountedRef.current,
+        submitted: submittedDraft,
+        current: latestDraftRef.current,
+        storedDraft: readFormDraft<NewRoutineFormDraft>(draftKey),
+      })
+      if (completion.navigate) {
+        discardingRef.current = true
+        clearNewRoutineDraft(draftKey)
+        openRoutine(routine.id, { replace: true })
+      } else {
+        if (completion.clearStoredDraft) {
+          dropFormDraftIfMatching(draftKey, submittedDraft)
+        }
+        toast(
+          t('routine.createdToast', { name: routine.name.trim() || t('routine.untitled') }),
+          {
+            label: t('menu.open'),
+            onClick: () => openRoutine(routine.id),
+          },
+          { tone: 'success' },
+        )
+      }
     } catch (failure) {
-      setError(errorMessage(failure))
+      if (mountedRef.current) setError(errorMessage(failure))
+      else toast(errorMessage(failure), undefined, { tone: 'warning' })
     } finally {
-      setCreating(false)
+      if (mountedRef.current) setCreating(false)
     }
   }
 
@@ -932,20 +1018,72 @@ function NewRoutineForm({
         <>
           <span className="k-routine__title">
             <RoutineMark agent={agentId} hostId={hostId} />
-            <input
-              ref={nameField}
-              className="k-routine__name"
-              value={name}
-              maxLength={ROUTINE_NAME_CHARS}
-              placeholder={t('routine.untitled')}
-              aria-label={t('routine.name')}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => {
-                markDirty()
-                setName(event.target.value)
-              }}
-            />
+            <span className="k-routine__name-wrap">
+              <input
+                ref={nameField}
+                className="k-routine__name"
+                value={name}
+                maxLength={ROUTINE_NAME_CHARS}
+                placeholder={t('routine.untitled')}
+                aria-label={t('routine.name')}
+                title={t('routine.rename')}
+                autoComplete="off"
+                spellCheck={false}
+                onFocus={() => {
+                  nameBeforeEditRef.current = name
+                  dirtyBeforeNameEditRef.current = dirtyRef.current
+                  nameCancelledRef.current = false
+                }}
+                onChange={(event) => {
+                  markDirty()
+                  setName(event.target.value)
+                }}
+                onBlur={(event) => {
+                  if (nameCancelledRef.current) {
+                    nameCancelledRef.current = false
+                    return
+                  }
+                  nameBeforeEditRef.current = event.currentTarget.value
+                  dirtyBeforeNameEditRef.current = dirtyRef.current
+                }}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    nameBeforeEditRef.current = event.currentTarget.value
+                    dirtyBeforeNameEditRef.current = dirtyRef.current
+                    event.currentTarget.blur()
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault()
+                    nameCancelledRef.current = true
+                    const previousName = nameBeforeEditRef.current
+                    setName(previousName)
+                    if (!dirtyBeforeNameEditRef.current) {
+                      dirtyRef.current = false
+                      clearNewRoutineDraft(draftKey)
+                    }
+                    event.currentTarget.blur()
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="k-routine__rename"
+                aria-label={t('routine.rename')}
+                title={t('routine.rename')}
+                onMouseDown={(event) => {
+                  if (document.activeElement === nameField.current) event.preventDefault()
+                }}
+                onClick={() => {
+                  const input = nameField.current
+                  if (!input) return
+                  input.focus()
+                  input.select()
+                }}
+              >
+                <Icon icon={Edit02Icon} size={13} />
+              </button>
+            </span>
           </span>
           <span className="k-routine__state">
             <span>{t('routine.notSaved')}</span>
@@ -1293,7 +1431,14 @@ function RoutineFields({
     if (hostKey in state.loadedHosts || hostKey in state.loadingHosts) return
     void state.load(hostId)
   }, [hostId, hostOffline])
-  const hostBots = sortBotsByPriority(botsOn(botsById, botHomes, hostId))
+  const allHostBots = useMemo(
+    () =>
+      sortBotsByPriority(botsOn(botsById, botHomes, hostId)).map((bot) => ({
+        bot,
+        away: hostOffline,
+      })),
+    [botsById, botHomes, hostId, hostOffline],
+  )
   const resolvedBot = resolveRoutineBot({
     hostId,
     botId,
@@ -1304,6 +1449,9 @@ function RoutineFields({
     botsError,
     hostOffline,
   })
+  const hostBots = useFilteredBotEntries(allHostBots, {
+    alwaysKeepId: resolvedBot.bot?.id ?? null,
+  }).visible.map((entry) => entry.bot)
   const botGrantLevel =
     resolvedBot.bot !== null
       ? botRoutineGrantLevel(resolvedBot.bot, projects, hostId, projectPath, hostPlatform)

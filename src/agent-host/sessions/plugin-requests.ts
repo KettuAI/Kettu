@@ -43,7 +43,7 @@ export interface PluginRequestsHost {
 }
 
 /** The tool entry a request belongs to, with what the request itself adds to it. */
-function toolOf(live: Live, request: PermissionRequest): ToolEntry | undefined {
+export function requestedTool(live: Live, request: PermissionRequest): ToolEntry | undefined {
   const { patches } = request.output
   const added = patches.find(
     (patch) => patch.op === 'entry.add' && patch.entry.id === request.toolEntryId,
@@ -114,7 +114,7 @@ export class PluginRequests {
     ) {
       return null
     }
-    const tool = toolOf(live, request)
+    const tool = requestedTool(live, request)
     const facts = requestFacts(tool)
     const { turn, connection } = live
     const verdict = await plugins.check(this.host.summary(live.id), facts, {
@@ -173,7 +173,7 @@ export class PluginRequests {
     const found = this.approved.get(live)?.get(request.toolEntryId)
     if (!found) return null
     this.approved.get(live)?.delete(request.toolEntryId)
-    const tool = toolOf(live, request)
+    const tool = requestedTool(live, request)
     const allow = once(request, 'allow_once')
     const { plugins } = this.host.deps
     // The user may have turned the switch off since, and the request may have grown riskier.
@@ -223,7 +223,7 @@ export class PluginRequests {
     const { plugins } = this.host.deps
     const owner = this.owner(live)
     if (!plugins || !owner) return null
-    const facts = requestFacts(toolOf(live, request))
+    const facts = requestFacts(requestedTool(live, request))
     const verdict = await plugins.beforeTool(this.host.summary(owner), facts)
     if (signal.aborted) throw signal.reason
     if (!verdict || live.closing || live.turn?.cancelRequested) return null

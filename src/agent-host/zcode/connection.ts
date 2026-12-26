@@ -587,6 +587,7 @@ export class ZCodeConnection implements AgentConnection {
     if (!getEnv(this.launchEnv(), ZCODE_BUILTIN_PROVIDER_CONFIG_VAR, this.platform)?.trim()) {
       throw new AgentRequestError('agent_error', t('zcode.provider.noBuiltIn'))
     }
+    await this.context.waitForProviderRunsReady?.()
     const run = await createPrivateRun(this.context.providerRuns, {
       files: { [ZCODE_PROVIDER_FILE]: renderZCodeProviderFile(payload, model) },
       env: { [ZCODE_PERSONAL_PROVIDER_CONFIG_VAR]: `${PRIVATE_DIR_TOKEN}/${ZCODE_PROVIDER_FILE}` },

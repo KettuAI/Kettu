@@ -80,6 +80,7 @@ export function useMarketPagination<T>({
   hasMorePages,
   nextCursor = null,
   needsFullBuffer = false,
+  readyCount,
   loadingMore,
   moreError,
   pageSize,
@@ -96,6 +97,7 @@ export function useMarketPagination<T>({
   hasMorePages: boolean
   nextCursor?: string | null
   needsFullBuffer?: boolean
+  readyCount?: number
   loadingMore: boolean
   moreError: string | null
   pageSize: number
@@ -123,6 +125,7 @@ export function useMarketPagination<T>({
     totalIsOpen,
     hasMorePages,
     needsFullBuffer,
+    readyCount,
     loadingMore,
     moreError,
     pageSize,

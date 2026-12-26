@@ -1,9 +1,8 @@
 // The messages of a transcript with one JSON record per line, however large it is: what does not
 // fit is left out at its start, so an import has the end of the conversation.
 
-import { open } from 'node:fs/promises'
 import type { ByteSource } from '../usage/lines'
-import { MAX_REPLICA_FILE_BYTES } from './bounded-io'
+import { MAX_REPLICA_FILE_BYTES, openRegularFileReadOnly } from './bounded-io'
 import type { DiskReplicaTurn } from './reader-types'
 
 const NEWLINE = 0x0a
@@ -72,11 +71,10 @@ export async function readNewestTurns(
   parse: ParseLine,
   { maxBytes = MAX_REPLICA_FILE_BYTES, skipRepeats = false }: NewestTurnsOptions = {},
 ): Promise<DiskReplicaTurn[]> {
-  let handle
+  const opened = await openRegularFileReadOnly(file)
+  if (!opened) return []
+  const { handle, stat: info } = opened
   try {
-    handle = await open(file, 'r')
-    const info = await handle.stat()
-    if (!info.isFile()) return []
     const newestFirst: DiskReplicaTurn[] = []
     const line = new LinePieces(maxBytes)
     let kept = 0
@@ -131,7 +129,7 @@ export async function readNewestTurns(
   } catch {
     return []
   } finally {
-    await handle?.close().catch(() => {})
+    await handle.close().catch(() => {})
   }
 }
 

@@ -2,7 +2,7 @@
 // and browsers, and the shortcuts and menu items that quit apps, log out, lock or empty the trash.
 // Apps are matched by the identity and name the driver reports for a process, never by the agent's.
 
-import type { ComputerApp } from '@shared/computer-use'
+import { normalizeComputerAppId, sameComputerAppId, type ComputerApp } from '@shared/computer-use'
 import type { Platform } from '@shared/platform'
 
 /** An app as the driver's `list_apps` reports it. */
@@ -14,7 +14,7 @@ export interface DriverApp {
   launchPath: string | null
 }
 
-export type BlockReason = 'kettu' | 'password_manager' | 'system' | 'terminal' | 'browser'
+export type BlockReason = 'kettu' | 'password_manager' | 'system' | 'terminal' | 'browser' | 'user'
 
 /** The last segment of a path in either separator style. */
 function baseName(path: string): string {
@@ -28,16 +28,16 @@ function baseName(path: string): string {
  */
 export function appIdentity(app: DriverApp, platform: Platform): ComputerApp | null {
   const name = app.name.trim()
-  const bundle = app.bundleId?.trim().toLowerCase()
-  const file = app.launchPath ? baseName(app.launchPath).toLowerCase() : ''
+  const bundle = app.bundleId ? normalizeComputerAppId(app.bundleId) : ''
+  const file = app.launchPath ? normalizeComputerAppId(baseName(app.launchPath)) : ''
   const id = platform === 'darwin' ? bundle || file : file || bundle
-  const identity = id || name.toLowerCase()
+  const identity = id || normalizeComputerAppId(name)
   if (!identity) return null
   return { id: identity, name: name || identity }
 }
 
 /** macOS bundle ids and Windows and Linux executables of each kind, lowercased. */
-const IDS: Record<Exclude<BlockReason, 'kettu'>, readonly string[]> = {
+const IDS: Record<Exclude<BlockReason, 'kettu' | 'user'>, readonly string[]> = {
   password_manager: [
     'com.1password.1password',
     'com.agilebits.onepassword7',
@@ -152,7 +152,7 @@ const IDS: Record<Exclude<BlockReason, 'kettu'>, readonly string[]> = {
 }
 
 /** App names of each kind, lowercased, for apps whose identity is not on the lists above. */
-const NAMES: Record<Exclude<BlockReason, 'kettu'>, readonly string[]> = {
+const NAMES: Record<Exclude<BlockReason, 'kettu' | 'user'>, readonly string[]> = {
   password_manager: [
     '1password',
     '1password 7',
@@ -207,7 +207,7 @@ const NAMES: Record<Exclude<BlockReason, 'kettu'>, readonly string[]> = {
   ],
 }
 
-const KINDS = Object.keys(IDS) as Exclude<BlockReason, 'kettu'>[]
+const KINDS = Object.keys(IDS) as Exclude<BlockReason, 'kettu' | 'user'>[]
 
 /** What Kettu's own processes are, for blocking them. */
 export interface SelfApp {
@@ -215,13 +215,26 @@ export interface SelfApp {
   ids: readonly string[]
 }
 
-/** Why computer use never touches the app, or null when the user may allow it. */
-export function blockedApp(app: ComputerApp, pid: number, self: SelfApp): BlockReason | null {
-  const id = app.id.toLowerCase()
-  if (self.pids.includes(pid) || self.ids.includes(id)) return 'kettu'
+/**
+ * Why computer use never touches the app, or null when the user may allow it.
+ * Checks the immutable built-in denylist first, then the user's blocked apps by normalized id.
+ */
+export function blockedApp(
+  app: ComputerApp,
+  pid: number,
+  self: SelfApp,
+  userBlocked: readonly ComputerApp[] = [],
+): BlockReason | null {
+  const id = normalizeComputerAppId(app.id)
+  if (self.pids.includes(pid) || self.ids.some((own) => sameComputerAppId(own, app.id))) {
+    return 'kettu'
+  }
   const name = app.name.trim().toLowerCase()
   for (const kind of KINDS) {
     if (IDS[kind].includes(id) || NAMES[kind].includes(name)) return kind
+  }
+  if (userBlocked.some((entry) => sameComputerAppId(entry.id, app.id))) {
+    return 'user'
   }
   return null
 }

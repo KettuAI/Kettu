@@ -25,6 +25,7 @@ import { useFileDragStore } from '@renderer/features/files/file-drag'
 import { InboxAskPrompt } from '@renderer/features/files/inbox-ask'
 import { TransferTray } from '@renderer/features/files/transfer-tray'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
+import { ThemeReplaceHost } from '@renderer/features/settings/theme-replace-dialog'
 import { useViewerStore } from '@renderer/stores/viewer'
 import { useTimeAsk } from '@renderer/features/reminders/model'
 import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
@@ -63,7 +64,7 @@ import { useArchiveQuestion } from '@renderer/features/sidebar/archive-confirm-m
 import { useRestartQuestion } from '@renderer/features/sidebar/restart-model'
 import { useCloseAllTerminalsQuestion } from '@renderer/features/terminal/close-all-terminals-model'
 import { useWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
-import { useWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
+import { useProjectSettings } from '@renderer/features/project-settings/project-settings-model'
 import { useMarketInboxMonitor } from '@renderer/features/marketplace/needs-inbox-data'
 import { useReportNotices } from '@renderer/features/report/report-notices'
 import { isWeb } from '@renderer/lib/platform'
@@ -221,9 +222,9 @@ const RemoveWorktreeDialog = lazyPart(() =>
     default: m.RemoveWorktreeDialog,
   })),
 )
-const WorktreeSettingsDialog = lazyPart(() =>
-  import('@renderer/features/worktrees/worktree-settings-dialog').then((m) => ({
-    default: m.WorktreeSettingsDialog,
+const ProjectSettingsDialog = lazyPart(() =>
+  import('@renderer/features/project-settings/project-settings-dialog').then((m) => ({
+    default: m.ProjectSettingsDialog,
   })),
 )
 const TopologyOverlay = lazyPart(() =>
@@ -331,7 +332,7 @@ export function App() {
     useCloseAllTerminalsQuestion((s) => s.question !== null),
   )
   const removeWorktreeMounted = useMountedOnce(useWorktreeRemoval((s) => s.question !== null))
-  const worktreeSettingsMounted = useMountedOnce(useWorktreeSettings((s) => s.shown !== null))
+  const projectSettingsMounted = useMountedOnce(useProjectSettings((s) => s.shown !== null))
   const reportDialogMounted = useMountedOnce(useReportStore((s) => s.dialog !== null))
   const topologyMounted = useMountedOnce(useTopologyStore((s) => s.open))
   const signInsMounted = useMountedOnce(useSignInsStore((s) => !isWeb && s.dialog !== null))
@@ -552,9 +553,9 @@ export function App() {
             <RemoveWorktreeDialog />
           </PartBoundary>
         )}
-        {worktreeSettingsMounted && (
+        {projectSettingsMounted && (
           <PartBoundary>
-            <WorktreeSettingsDialog />
+            <ProjectSettingsDialog />
           </PartBoundary>
         )}
         {reportDialogMounted && (
@@ -618,6 +619,7 @@ export function App() {
           </PartBoundary>
         )}
         <LinkConfirmHost />
+        <ThemeReplaceHost />
         <UnsavedGuardHost />
         {boardDragMounted && (
           <PartBoundary>

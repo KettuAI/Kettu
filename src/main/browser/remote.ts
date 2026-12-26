@@ -19,6 +19,7 @@ import {
 } from '@shared/browser'
 import { isControlOutcome, type ControlOutcome } from '@shared/control'
 import { DEVICE_ID } from '@shared/remote/device'
+import { hostOfSessionKey, rawSessionId, sessionKey } from '@shared/session-keys'
 import { t } from '../i18n'
 
 const MAX_ID_CHARS = 256
@@ -172,12 +173,12 @@ export class RemoteBrowser {
 
   /** The host whose session the page belongs to, or null for this computer's. */
   hostOf(sessionId: string): string | null {
-    return this.hosts.get(sessionId) ?? null
+    return this.hosts.get(sessionId) ?? hostOfSessionKey(sessionId)
   }
 
   /** This computer's agent host drives the session's page; false when another host's does. */
   claimLocal(sessionId: string): boolean {
-    if (this.hosts.has(sessionId)) return false
+    if (hostOfSessionKey(sessionId) !== null || this.hosts.has(sessionId)) return false
     this.local.add(sessionId)
     return true
   }
@@ -199,10 +200,14 @@ export class RemoteBrowser {
 
   /** A page asked for a new origin: a host's session shows the question in its thread. */
   originAsked(request: { id: number; sessionId: string; origin: string }): boolean {
-    const hostId = this.hosts.get(request.sessionId)
+    const hostId = this.hostOf(request.sessionId)
     if (!hostId) return false
     const { id, sessionId, origin } = request
-    this.deps.request(hostId, 'browser.origin', { sessionId, requestId: id, origin })
+    this.deps.request(hostId, 'browser.origin', {
+      sessionId: rawSessionId(sessionId),
+      requestId: id,
+      origin,
+    })
     return true
   }
 
@@ -212,7 +217,7 @@ export class RemoteBrowser {
     sessionId: string
     decision: BrowserOriginAnswer
   }): boolean {
-    const hostId = this.hosts.get(request.sessionId)
+    const hostId = this.hostOf(request.sessionId)
     if (!hostId) return false
     this.deps.request(hostId, 'browser.originSettled', {
       requestId: request.id,
@@ -224,9 +229,10 @@ export class RemoteBrowser {
   /** A host's `browser.originDecided`: a window or device answered its session's card. */
   originDecided(hostId: string, value: unknown): void {
     const { sessionId, requestId, decision } = (value ?? {}) as Record<string, unknown>
+    const scopedId = typeof sessionId === 'string' && sessionId ? sessionKey(hostId, sessionId) : ''
     if (
-      typeof sessionId !== 'string' ||
-      this.hosts.get(sessionId) !== hostId ||
+      !scopedId ||
+      this.hosts.get(scopedId) !== hostId ||
       typeof requestId !== 'number' ||
       !Number.isSafeInteger(requestId) ||
       !isOriginDecision(decision)
@@ -234,15 +240,15 @@ export class RemoteBrowser {
       this.deps.log('warn', `Ignored an answer to a new site from host ${hostId}`)
       return
     }
-    this.deps.answerOrigin(sessionId, requestId, decision)
+    this.deps.answerOrigin(scopedId, requestId, decision)
   }
 
   /** The user handed a host's session's page back: its thread says for how long. */
   handedBack(sessionId: string, durationMs: number): boolean {
-    const hostId = this.hosts.get(sessionId)
+    const hostId = this.hostOf(sessionId)
     if (!hostId) return false
     this.deps.request(hostId, 'browser.handedBack', {
-      sessionId,
+      sessionId: rawSessionId(sessionId),
       durationMs: Math.max(0, Math.round(durationMs)),
     })
     return true
@@ -250,22 +256,26 @@ export class RemoteBrowser {
 
   /** The user answered a step on a host's session's page while no ask call waited for it. */
   askAnswered(sessionId: string, outcome: ControlOutcome): boolean {
-    const hostId = this.hosts.get(sessionId)
+    const hostId = this.hostOf(sessionId)
     if (!hostId) return false
-    this.deps.request(hostId, 'browser.askSettled', { sessionId, outcome })
+    this.deps.request(hostId, 'browser.askSettled', {
+      sessionId: rawSessionId(sessionId),
+      outcome,
+    })
     return true
   }
 
   /** A host's `browser.turnEnded` or `browser.askAnswered`, for a page of its session's. */
   browserEvent(hostId: string, value: unknown): void {
     const { type, sessionId, outcome } = (value ?? {}) as Record<string, unknown>
-    if (typeof sessionId !== 'string' || this.hosts.get(sessionId) !== hostId) {
+    const scopedId = typeof sessionId === 'string' && sessionId ? sessionKey(hostId, sessionId) : ''
+    if (!scopedId || this.hosts.get(scopedId) !== hostId) {
       this.deps.log('warn', `Ignored a browser event from host ${hostId} for another page`)
       return
     }
-    if (type === 'browser.turnEnded') this.deps.turnEnded(sessionId)
+    if (type === 'browser.turnEnded') this.deps.turnEnded(scopedId)
     else if (type === 'browser.askAnswered' && isControlOutcome(outcome)) {
-      this.deps.askAnswered(sessionId, outcome)
+      this.deps.askAnswered(scopedId, outcome)
     }
   }
 
@@ -276,7 +286,7 @@ export class RemoteBrowser {
 
   /** Whether another host's session has the page. */
   isRemote(sessionId: string): boolean {
-    return this.hosts.has(sessionId)
+    return this.hosts.has(sessionId) || hostOfSessionKey(sessionId) !== null
   }
 
   /** The session's browser closed, freeing its local forwarded ports while the session stays. */
@@ -284,7 +294,7 @@ export class RemoteBrowser {
     const hostId = this.hosts.get(sessionId)
     if (!hostId) return
     this.mappings.delete(sessionId)
-    this.deps.closeForwards(hostId, sessionId)
+    this.deps.closeForwards(hostId, rawSessionId(sessionId))
   }
 
   /** The session's page is gone with its session: its forwards close. */
@@ -294,7 +304,7 @@ export class RemoteBrowser {
     if (!hostId) return
     this.hosts.delete(sessionId)
     this.mappings.delete(sessionId)
-    this.deps.closeForwards(hostId, sessionId)
+    this.deps.closeForwards(hostId, rawSessionId(sessionId))
   }
 
   /** The host's session ended, which closed its forwards; its pages stay its own. */
@@ -311,7 +321,7 @@ export class RemoteBrowser {
   }
 
   private async answer(hostId: string, call: BrowserDeviceCall): Promise<BrowserCallAnswer> {
-    const { callId, sessionId, tool } = call
+    const { callId, sessionId: rawId, tool } = call
     if (tool === 'browser_upload_file') {
       return {
         error: {
@@ -321,11 +331,12 @@ export class RemoteBrowser {
         },
       }
     }
-    const owner = this.hosts.get(sessionId)
-    if ((owner !== undefined && owner !== hostId) || this.local.has(sessionId)) {
+    const scopedId = sessionKey(hostId, rawId)
+    const owner = this.hosts.get(scopedId)
+    if ((owner !== undefined && owner !== hostId) || this.local.has(scopedId)) {
       return { error: { code: 'no_page', message: t('browserRemote.otherHost') } }
     }
-    this.hosts.set(sessionId, hostId)
+    this.hosts.set(scopedId, hostId)
     let args = call.args
     const remappedCompanions: { remotePort: number; localPort: number }[] = []
     if (tool === 'browser_navigate' && call.forward && typeof args.url === 'string') {
@@ -350,7 +361,7 @@ export class RemoteBrowser {
           }
         }
       }
-      const port = await this.deps.forward(hostId, sessionId, forward)
+      const port = await this.deps.forward(hostId, rawId, forward)
       if (port === null) {
         return {
           error: {
@@ -360,12 +371,12 @@ export class RemoteBrowser {
         }
       }
       const { url, mapping } = forwardedUrl(args.url, port)
-      this.rememberMapping(sessionId, mapping)
+      this.rememberMapping(scopedId, mapping)
 
       const parsed = new URL(args.url)
       for (const extra of extras) {
         if (extra.port === forward.port) continue
-        const companionPort = await this.deps.forward(hostId, sessionId, extra)
+        const companionPort = await this.deps.forward(hostId, rawId, extra)
         if (companionPort === null) {
           return {
             error: {
@@ -376,7 +387,7 @@ export class RemoteBrowser {
         }
         const companionUrl = `${parsed.protocol}//${parsed.hostname}:${extra.port}/`
         const { mapping: companionMapping } = forwardedUrl(companionUrl, companionPort)
-        this.rememberMapping(sessionId, companionMapping)
+        this.rememberMapping(scopedId, companionMapping)
         if (companionPort !== extra.port) {
           remappedCompanions.push({ remotePort: extra.port, localPort: companionPort })
         }
@@ -385,7 +396,7 @@ export class RemoteBrowser {
     }
     const answer = await this.deps.run(
       callId,
-      sessionId,
+      scopedId,
       tool,
       args,
       onHost(hostId, call.projectPath),
@@ -399,7 +410,7 @@ export class RemoteBrowser {
           }
         : undefined,
     )
-    const mappings = this.mappings.get(sessionId) ?? []
+    const mappings = this.mappings.get(scopedId) ?? []
     const remapNote =
       remappedCompanions.length > 0
         ? `\nNote: ${remappedCompanions

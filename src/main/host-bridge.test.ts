@@ -1501,4 +1501,101 @@ describe('main host-bridge', () => {
     })
     expect(payloads.filter((item) => item.hostId === 'strict-host')).toHaveLength(1)
   })
+
+  it('keeps standby on_demand hosts asleep on list_targets and wakes them on wake_host or targeted calls', async () => {
+    const standby: HostStatus = {
+      ...makeHost({ id: 'ssh-standby', name: 'CloudSandbox', platform: 'linux' }),
+      ssh: { target: 'dev@sandbox', port: 47821, startup: 'on_demand' },
+      connection: { state: 'offline', sshPaused: 'idle' },
+    }
+    const disconnected: HostStatus = {
+      ...makeHost({ id: 'ssh-disc', name: 'ManualOff', platform: 'linux' }),
+      ssh: { target: 'dev@off', port: 47821, startup: 'on_demand' },
+      connection: { state: 'offline', disconnected: true },
+    }
+    const hosts = [standby, disconnected]
+    const openHostIds = new Set<string>()
+    const ensureHostOnline = vi.fn(async (hostId: string) => {
+      if (hostId === 'ssh-standby') {
+        openHostIds.add(hostId)
+        return true
+      }
+      return false
+    })
+    const callHost = vi.fn(async (_hostId: string, method: string) => {
+      if (method === 'projects.list') return [{ path: '/srv/app', name: 'app' }]
+      if (method === 'agents.list') return []
+      if (method === 'sessions.list') return []
+      if (method === 'sessions.create') {
+        return { id: 'sess-woken', agentId: 'codex', projectPath: '/srv/app' }
+      }
+      return null
+    })
+
+    // 1. list_targets must report onDemand: true without waking the standby host.
+    const listed = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      ensureHostOnline,
+      call: { kind: 'list_targets' },
+    })
+    expect(listed.ok).toBe(true)
+    expect(ensureHostOnline).not.toHaveBeenCalled()
+    if (listed.ok) {
+      expect(listed.data).toEqual([
+        expect.objectContaining({ hostId: 'ssh-standby', online: false, onDemand: true }),
+        expect.not.objectContaining({ onDemand: true }),
+      ])
+    }
+
+    // 2. Manually disconnected host is never auto-woken.
+    const discRes = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      ensureHostOnline,
+      call: { kind: 'list_sessions', hostId: 'ssh-disc' },
+    })
+    expect(discRes).toMatchObject({ ok: false, code: 'offline' })
+    expect(ensureHostOnline).not.toHaveBeenCalled()
+
+    // 3. wake_host wakes the standby on_demand host and returns its live projects.
+    const woken = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      ensureHostOnline,
+      call: { kind: 'wake_host', hostId: 'ssh-standby' },
+    })
+    expect(ensureHostOnline).toHaveBeenCalledWith('ssh-standby')
+    expect(woken).toEqual({
+      ok: true,
+      data: expect.objectContaining({
+        hostId: 'ssh-standby',
+        online: true,
+        projects: [expect.objectContaining({ path: '/srv/app' })],
+      }),
+    })
+
+    // 4. Targeted create_session on a standby host transparently wakes it and succeeds.
+    openHostIds.clear()
+    ensureHostOnline.mockClear()
+    const created = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      ensureHostOnline,
+      call: {
+        kind: 'create_session',
+        hostId: 'ssh-standby',
+        params: { agentId: 'codex', projectPath: '/srv/app' },
+      },
+    })
+    expect(ensureHostOnline).toHaveBeenCalledWith('ssh-standby')
+    expect(created).toEqual({
+      ok: true,
+      data: { id: 'sess-woken', agentId: 'codex', projectPath: '/srv/app' },
+    })
+  })
 })

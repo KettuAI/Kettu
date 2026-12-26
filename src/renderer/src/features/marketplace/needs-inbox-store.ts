@@ -386,8 +386,8 @@ export const useMarketInboxStore = create<MarketInboxState>()((set, get) => ({
 }))
 
 /**
- * Takes the user to what needs them: Installed, whose "needs you" strip lists every fix and
- * update. The toast's "Go to it" and the sidebar open it here.
+ * Takes the user to what needs them: Installed, with the panel open that lists every fix and
+ * update. The toast's "Go to it" opens it here.
  */
 export function openMarketInbox(): void {
   const main = useViewStore.getState().main
@@ -405,6 +405,7 @@ export function openMarketInbox(): void {
   } else if (main.item || main.tab !== 'installed') {
     setMarketplaceTab('installed')
   }
+  useMarketInboxStore.setState({ open: true, source: 'toast' })
 }
 
 /** Closes the Needs you inbox panel and clears transient highlight markers. */

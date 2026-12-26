@@ -4,7 +4,7 @@
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { AgentAccount } from '@shared/agent-host'
-import { compactDiffItem } from '@shared/diff-hunks'
+import { compactDiffItem, crlfToLf, encodeOldEol } from '@shared/diff-hunks'
 import {
   formatRawToolFailureOutput,
   parseHookFailureTitle,
@@ -150,6 +150,9 @@ export function contentRef(block: acp.ContentBlock): ContentRef {
     case 'resource': {
       const { resource } = block
       const kind = /^(audio|video)\//i.exec(resource.mimeType ?? '')?.[1]?.toLowerCase()
+      if ('blob' in resource && /^image\/(?!svg)/i.test(resource.mimeType ?? '')) {
+        return { kind: 'image', mimeType: resource.mimeType!, data: resource.blob }
+      }
       if ('blob' in resource && resource.mimeType && (kind === 'audio' || kind === 'video')) {
         return carriedRef(kind, resource.mimeType, resource.blob, uriName(resource.uri))
       }
@@ -265,13 +268,20 @@ export function toolContent(
         : { type: 'ref', ref: contentRef(item.content) }
     case 'diff': {
       const raw = item as acp.ToolCallContent & Partial<DiffContent>
-      const oldText = raw.oldText == null ? null : toLf(raw.oldText)
-      const newText = toLf(raw.newText)
+      const oldText = raw.oldText == null ? null : crlfToLf(raw.oldText)
+      const newText = crlfToLf(raw.newText)
+      const oldEol =
+        oldText === null
+          ? undefined
+          : (raw.oldEol ??
+            (typeof raw.oldText === 'string' ? encodeOldEol(raw.oldText) : undefined))
       const plain: DiffContent = {
         type: 'diff',
         path: normalizeLocalPath(raw.path, platform),
         oldText,
         newText,
+        ...(oldText === null && raw.beforeUnknown === true ? { beforeUnknown: true } : {}),
+        ...(oldEol ? { oldEol } : {}),
       }
       const hasStructured =
         raw.oldStart !== undefined ||
@@ -288,7 +298,7 @@ export function toolContent(
             hunk !== null &&
             typeof hunk.oldText === 'string' &&
             typeof hunk.newText === 'string'
-              ? { ...hunk, oldText: toLf(hunk.oldText), newText: toLf(hunk.newText) }
+              ? { ...hunk, oldText: crlfToLf(hunk.oldText), newText: crlfToLf(hunk.newText) }
               : hunk,
           )
         : raw.hunks

@@ -312,6 +312,12 @@ export function projectsValidators(
   }
   return {
     'projects.list': none,
+    'projects.refreshMissing': (params) => {
+      if (params === undefined) return undefined
+      const o = fields(params)
+      if (o.path === undefined) return {}
+      return { path: absolutePath(o, 'path', platform) }
+    },
     'projects.add': (params) => {
       const asNew = optionalFlag(fields(params), 'asNew')
       return { ...folder(params), ...(asNew !== undefined ? { asNew } : {}) }
@@ -484,7 +490,18 @@ export function projectsValidators(
       if (!isValidProjectGroupId(o.id)) {
         throw invalidParams('id must be a valid project group id')
       }
-      return { id: o.id, pinned: flag(o, 'pinned') }
+      let pinnedAt: number | undefined
+      if (o.pinnedAt !== undefined) {
+        if (typeof o.pinnedAt !== 'number' || !Number.isFinite(o.pinnedAt) || o.pinnedAt < 0) {
+          throw invalidParams('pinnedAt must be a non-negative finite number')
+        }
+        pinnedAt = o.pinnedAt
+      }
+      return {
+        id: o.id,
+        pinned: flag(o, 'pinned'),
+        ...(pinnedAt !== undefined ? { pinnedAt } : {}),
+      }
     },
     'projects.move': (params) => {
       const o = fields(params)
@@ -662,6 +679,7 @@ export function projectsValidators(
       }
     },
     'projects.mcp': folder,
+    'projects.skills': folder,
     'paths.complete': (params) => {
       const value = string(fields(params), 'path', PATH_CHARS)
       if (value.includes('\0')) throw invalidParams('path contains a NUL character')
@@ -681,7 +699,7 @@ export function projectsValidators(
       }
       const name = string(o, 'name', FOLDER_NAME_MAX_CHARS)
       const problem = validateFolderName(name, platform)
-      if (problem !== null) throw invalidParams(folderNameErrorMessage(problem))
+      if (problem !== null) throw invalidParams(folderNameErrorMessage(problem, platform))
       return { parent, name }
     },
     'worktrees.inspect': session,

@@ -15,7 +15,15 @@ import { useOtherHost } from '@renderer/stores/hosts'
 import { homeStart } from '@renderer/web/host-path'
 import { askHostPath } from '@renderer/web/host-path-request'
 import { openReport } from '@renderer/stores/report'
-import { ControlError, CopyAction, RevealButton, SetButton, SettingSwitch, Skel } from './controls'
+import {
+  ControlError,
+  CopyAction,
+  MiddlePath,
+  RevealButton,
+  SetButton,
+  SettingSwitch,
+  Skel,
+} from './controls'
 import { RowLine } from './rows'
 import { useApply } from './use-apply'
 import { useSettings } from './use-settings'
@@ -27,6 +35,25 @@ export function ReportProblem() {
   const { hostId } = useHostScope()
   return (
     <SetButton onClick={() => void openReport({ hostId })}>{t('advanced.report.open')}</SetButton>
+  )
+}
+
+/** Restarts this desktop copy of Kettu through the main quit/restart flow. */
+export function RestartApp() {
+  const { t } = useTranslation('settings')
+  const [error, setError] = useState<string | null>(null)
+  return (
+    <>
+      <ControlError error={error} />
+      <SetButton
+        onClick={() => {
+          setError(null)
+          void window.kettu.app.restart().catch((e: unknown) => setError(errorMessage(e)))
+        }}
+      >
+        {t('advanced.restart.button')}
+      </SetButton>
+    </>
   )
 }
 
@@ -222,13 +249,13 @@ export function ScratchRootLocation({ text }: { text: ReactNode }) {
   return (
     <>
       <RowLine text={text}>
-        <span
-          title={root ?? defaultHint}
-          data-selectable={root ? '' : undefined}
-          className={root ? 'k-value k-mono' : 'k-value'}
-        >
-          {root ?? t('advanced.scratchRoot.default')}
-        </span>
+        {root ? (
+          <MiddlePath path={root} className="k-value k-mono" />
+        ) : (
+          <span title={defaultHint} className="k-value">
+            {t('advanced.scratchRoot.default')}
+          </span>
+        )}
         <SetButton onClick={() => void choose()}>{t('advanced.scratchRoot.choose')}</SetButton>
         {root && (
           <SetButton variant="ghost" onClick={reset}>

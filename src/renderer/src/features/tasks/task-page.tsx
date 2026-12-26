@@ -34,6 +34,7 @@ import {
   EMPTY_TASK_STEP_DRAFT,
   getTaskStepDraft,
   getTaskStepDraftVersion,
+  resolveFocusNeedDocumentId,
   resolveTaskComposerStepId,
   resolveTaskStepSendMode,
   resolveTaskWorkbenchLayout,
@@ -90,21 +91,29 @@ import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { BAR_TITLE } from '@renderer/features/shell/top-bar-layout'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { errorMessage, host, hostAt, sessionHost, taskHost } from '@renderer/lib/host'
+import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
 import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
+import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { loadReference } from '@renderer/stores/git'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { retryTaskLists, useTaskAbsence } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { openNewSession, setTaskFlow, taskPanel } from '@renderer/stores/view'
+import {
+  openArtifact,
+  openArtifactTab,
+  openNewSession,
+  setTaskFlow,
+  taskPanel,
+} from '@renderer/stores/view'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { DeliverableRows } from './deliverables'
 import { KeptWorktreesCard } from './kept-worktrees'
 import { Flowchart } from './flowchart'
-import { latestRound, progressText, workflowTitle } from './model'
+import { latestRound, needKey, progressText, workflowTitle } from './model'
 import {
   ensureStepAttachmentsUploaded,
   readStepAttachments,
@@ -174,6 +183,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   const [inspectorPref, setInspectorPref] = useState<boolean | null>(null)
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
   const [userTab, setUserTab] = useState<TaskInspectorTab | null>(null)
+  const [focusNeed, setFocusNeed] = useState<{ key: string; nonce: number } | null>(null)
 
   const hasNeeds = !!view && view.status === 'running' && view.needs.length > 0
   const inspectorOpen = inspectorPref ?? (hasNeeds ? true : readInspectorOpen())
@@ -219,6 +229,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   const handleFocusNeed = () => {
     if (!view || view.needs.length === 0) return
     const firstNeed = view.needs[0]!
+    setFocusNeed((prev) => ({ key: needKey(firstNeed), nonce: (prev?.nonce ?? 0) + 1 }))
     if (firstNeed.kind === 'circuit_breaker') {
       if (!inspectorOpen) {
         setInspectorPref(true)
@@ -233,6 +244,15 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
       writeInspectorOpen(true)
     }
     setUserTab('step')
+    const docId = resolveFocusNeedDocumentId(view, firstNeed, useArtifactsStore.getState().hidden)
+    if (docId) {
+      const hasSidePanel = Boolean(task && (task.worktreePath ?? task.projectPath))
+      if (hasSidePanel) {
+        openArtifactTab(taskPanel(view.id), docId, { preview: true })
+      } else {
+        openArtifact(docId)
+      }
+    }
   }
 
   // The timeline opens at its end, as a thread does, where what waits for you is.
@@ -293,6 +313,9 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
       />
       {/* Single pinned top guidance bar whenever any step needs attention (zero duplicate NeedCards) */}
       {view && hasNeeds && <PinnedNeedsBar view={view} onFocusNeed={handleFocusNeed} />}
+      {view?.pendingRemoteStops && view.pendingRemoteStops.length > 0 && (
+        <PendingRemoteStopsBar view={view} />
+      )}
       {/* Top Deliverables Card visible across both Flowchart & Timeline once the task ends */}
       {view && view.status !== 'running' && <TopDeliverablesCard view={view} />}
       {view && <KeptWorktreesCard view={view} />}
@@ -338,6 +361,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
           selectedStepId={effectiveStepId}
           tab={inspectorTab}
           onTabChange={setUserTab}
+          focusNeed={focusNeed}
           onClose={() => {
             setInspectorPref(false)
             writeInspectorOpen(false)
@@ -713,6 +737,46 @@ function PinnedNeedsBar({ view, onFocusNeed }: { view: TaskView; onFocusNeed: ()
   )
 }
 
+/** Notice shown while one or more remote step sessions still wait to be stopped. */
+function PendingRemoteStopsBar({ view }: { view: TaskView }) {
+  const { t, i18n } = useTranslation('tasks')
+  const pending = view.pendingRemoteStops
+  if (!pending || pending.length === 0) return null
+  const fmt = new Intl.ListFormat(i18n.language, { type: 'conjunction' })
+  const offline = pending.filter((item) => (item.reason ?? 'offline') === 'offline')
+  const retrying = pending.filter((item) => item.reason === 'failed')
+  const line = (
+    items: typeof pending,
+    key: 'inspector.pendingRemoteStop' | 'inspector.pendingRemoteStopRetry',
+  ) =>
+    t(key, {
+      hosts: fmt.format([...new Set(items.map((item) => item.hostName ?? item.hostId))]),
+      steps: fmt.format([
+        ...new Set(items.map((item) => stepPrefixOf(view.workflow, item.stepId, i18n.language))),
+      ]),
+      count: items.length,
+    })
+  const lines = [
+    ...(offline.length > 0 ? [line(offline, 'inspector.pendingRemoteStop')] : []),
+    ...(retrying.length > 0 ? [line(retrying, 'inspector.pendingRemoteStopRetry')] : []),
+  ]
+  return (
+    <div className="shrink-0 border-b border-(--border-subtle) px-5 py-2">
+      <div
+        data-thread-column=""
+        className="mx-auto flex w-full max-w-(--thread-column) flex-col gap-1.5 rounded-xl bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] px-3 py-2 text-small text-(--attention)"
+      >
+        {lines.map((text, idx) => (
+          <div key={idx} className="flex items-center gap-2">
+            <Glyph icon={Alert02Icon} size={14} className="shrink-0" />
+            <span className="min-w-0 font-medium">{text}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 const EMPTY_WORKFLOWS: WireWorkflowEntry[] = []
 
 /** Pinned top Deliverables Card rendered once a task finishes, visible in both Flowchart and Timeline. */
@@ -744,11 +808,13 @@ function TopDeliverablesCard({ view }: { view: TaskView }) {
     setSavingWorkflow(true)
     try {
       const yamlText = serializeWorkflowToYamlV2(view.workflow)
-      const saved = await hostAt(hostId, 'workflows.save', { text: yamlText, approve: true })
+      const prepared = prepareWorkflowForHostSave(yamlText, hostId)
+      const saved = await hostAt(hostId, 'workflows.save', { text: prepared.text, approve: true })
       await useWorkflowsStore.getState().load(hostId)
       setSavedToLibrary(true)
       toast(t('workbench.savedWorkflowToast', { name: saved.entry.name }), undefined, {
         tone: 'success',
+        ...(prepared.notice ? { description: prepared.notice } : {}),
       })
     } catch (reason) {
       toast(errorMessage(reason), undefined, { tone: 'warning' })

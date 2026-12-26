@@ -13,6 +13,7 @@ import type { DiscoveredHost, DiscoveredHosts } from '@shared/remote/discovery'
 import {
   hostDisplayName,
   hostOriginalName,
+  isHostOnDemandStandby,
   isHostOnline,
   resolveHostDisplayLabel,
   type HostConnection,
@@ -530,6 +531,19 @@ export { isHostOnline }
 /** Whether a host's sessions show greyed: it is neither connected nor connecting. */
 export function isAway(connection: HostConnection | null): boolean {
   return connection !== null && connection.state !== 'online' && connection.state !== 'connecting'
+}
+
+/**
+ * Transparently wakes an `on_demand` standby SSH or WSL host; returns true when a wake was started.
+ * Never wakes `manual` hosts or hosts the user explicitly disconnected.
+ */
+export function wakeOnDemandHost(hostId: string | null | undefined): boolean {
+  if (!hostId) return false
+  const target = otherHosts(useHostsStore.getState()).find((h) => h.id === hostId)
+  if (!isHostOnDemandStandby(target)) return false
+  if (target!.wsl) void window.kettu.hosts.wakeWsl(hostId)
+  else void window.kettu.hosts.reconnect(hostId)
+  return true
 }
 
 /**

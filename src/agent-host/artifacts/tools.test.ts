@@ -128,6 +128,19 @@ describe('the artifact tools', () => {
     ['a\\b.css', 'backslash'],
     ['a//b.css', 'empty segment'],
     ['what?.css', 'backslash'],
+    ['CON.html', 'Windows reserved'],
+    ['nul.txt', 'Windows reserved'],
+    ['assets/PRN.png', 'Windows reserved'],
+    ['COM1/data.json', 'Windows reserved'],
+    ['lpt9', 'Windows reserved'],
+    ['aux .txt', 'Windows reserved'],
+    ['con .html', 'Windows reserved'],
+    ['COM\u00b9.txt', 'Windows reserved'],
+    ['LPT\u00b3.txt', 'Windows reserved'],
+    ['CONIN$', 'Windows reserved'],
+    ['CONOUT$.html', 'Windows reserved'],
+    [`${'漢'.repeat(100)}.txt`, '255 UTF-8 bytes'],
+    [`${'😀'.repeat(100)}.txt`, '255 UTF-8 bytes'],
   ])('refuse the path %s', async (bad, says) => {
     const { error } = await call('create_artifact', {
       title: 'Report',
@@ -139,6 +152,72 @@ describe('the artifact tools', () => {
     expect(error?.code).toBe('invalid')
     expect(error?.message).toContain(says)
     expect(await count()).toBe(0)
+  })
+
+  it('allows normal short non-ASCII paths and preserves legacy artifacts with reserved or long names during reads and updates', async () => {
+    const normalId = await create({
+      html: '<p>ok</p>',
+      files: [{ path: '说明.txt', content: 'notes' }],
+    })
+    const { value: normalRead } = await call('read_artifact', { id: normalId, path: '说明.txt' })
+    expect(normalRead.text).toBe('notes')
+
+    const longLegacy = `${'漢'.repeat(100)}.txt`
+    const legacy = await store.create({
+      title: 'Legacy',
+      note: null,
+      project: caller.project,
+      sessionId: 'sess-1',
+      files: [
+        { path: 'index.html', data: Buffer.from('<p>v1</p>') },
+        { path: 'CON.html', data: Buffer.from('<p>legacy-con</p>') },
+        { path: longLegacy, data: Buffer.from('legacy-long') },
+      ],
+      pages: 1,
+    })
+
+    // Existing legacy files stay readable.
+    expect((await call('read_artifact', { id: legacy.id, path: 'CON.html' })).value.text).toBe(
+      '<p>legacy-con</p>',
+    )
+    expect((await call('read_artifact', { id: legacy.id, path: longLegacy })).value.text).toBe(
+      'legacy-long',
+    )
+
+    // Updating another file leaves untouched legacy files intact without failing.
+    const untouched = await call('update_artifact', {
+      id: legacy.id,
+      base_version: 1,
+      html: '<p>v2</p>',
+    })
+    expect(untouched.error).toBeNull()
+    expect(untouched.value.version).toBe(2)
+
+    // Adding a newly reserved or overlong file in update_artifact is refused.
+    const addedBad = await call('update_artifact', {
+      id: legacy.id,
+      base_version: 2,
+      files: [{ path: 'PRN.txt', content: 'bad' }],
+    })
+    expect(addedBad.error?.code).toBe('invalid')
+    expect(addedBad.error?.message).toContain('Windows reserved')
+
+    const addedLong = await call('update_artifact', {
+      id: legacy.id,
+      base_version: 2,
+      files: [{ path: `${'漢'.repeat(90)}.txt`, content: 'bad' }],
+    })
+    expect(addedLong.error?.code).toBe('invalid')
+    expect(addedLong.error?.message).toContain('255 UTF-8 bytes')
+
+    // Removing an existing legacy file succeeds.
+    const removed = await call('update_artifact', {
+      id: legacy.id,
+      base_version: 2,
+      files: [{ path: 'CON.html', remove: true }],
+    })
+    expect(removed.error).toBeNull()
+    expect(removed.value.version).toBe(3)
   })
 })
 
@@ -335,16 +414,20 @@ describe('the pieces an agent holds while its turn writes', () => {
         change: { style: null, text: 'x' },
       }),
     ).rejects.toMatchObject(refused)
+    // A frame an agent is writing can still be moved in canvas.json, while deleting it is refused.
     await expect(
-      store.canvases.apply(id, [{ op: 'remove', id: 'pb' }], 'c', 2),
+      store.canvases.apply(id, [{ op: 'set', id: 'pb', key: 'x', value: 420 }], 'c', 2),
+    ).resolves.toMatchObject({ seq: expect.any(Number) })
+    await expect(
+      store.canvases.apply(id, [{ op: 'remove', id: 'pb' }], 'c', 3),
     ).rejects.toMatchObject(refused)
     // Removing the sheet would remove the held frame with it.
     await expect(
-      store.canvases.apply(id, [{ op: 'remove', id: 'c1' }], 'c', 3),
+      store.canvases.apply(id, [{ op: 'remove', id: 'c1' }], 'c', 4),
     ).rejects.toMatchObject(refused)
-    // The frame the turn did not write stays the user's.
+    // The frame the turn did not write stays movable and removable.
     await expect(
-      store.canvases.apply(id, [{ op: 'set', id: 'pa', key: 'x', value: 9 }], 'c', 4),
+      store.canvases.apply(id, [{ op: 'set', id: 'pa', key: 'x', value: 9 }], 'c', 5),
     ).resolves.toMatchObject({ seq: expect.any(Number) })
     const anchor = { version: 2, path: 'b.html', page: null, offset: null, tag: null, text: '' }
     await expect(
@@ -356,8 +439,27 @@ describe('the pieces an agent holds while its turn writes', () => {
     ).resolves.toMatchObject({ comments: [{ body: 'Nice' }] })
 
     nextTurn()
+    // While an agent's live call streams to pb (before its version lands in held), moving pb is
+    // allowed and deleting pb is refused.
+    const liveTurn = turn
+    store.setWriting(id, { session: 's1', current: () => turn === liveTurn }, 'call-pb', {
+      call: 'call-pb',
+      live: true,
+      path: 'b.html',
+      place: { kind: 'frame', id: 'pb' },
+      text: '<p>streaming</p>',
+      replacing: null,
+    })
     await expect(
-      store.canvases.apply(id, [{ op: 'remove', id: 'pb' }], 'c', 5),
+      store.canvases.apply(id, [{ op: 'set', id: 'pb', key: 'y', value: 60 }], 'c', 6),
+    ).resolves.toMatchObject({ seq: expect.any(Number) })
+    await expect(
+      store.canvases.apply(id, [{ op: 'remove', id: 'pb' }], 'c', 7),
+    ).rejects.toMatchObject({ reason: 'conflict' })
+    store.setWriting(id, { session: 's1', current: () => turn === liveTurn }, 'call-pb', null)
+
+    await expect(
+      store.canvases.apply(id, [{ op: 'remove', id: 'pb' }], 'c', 8),
     ).resolves.toMatchObject({ seq: expect.any(Number) })
   })
 
@@ -893,6 +995,15 @@ describe('reopening a resolved thread', () => {
     ).toBeNull()
     expect((await call('resolve_comment', { id, thread: thread.id })).error).toBeNull()
 
+    // Agent resolve_comment marks the thread as changed (awaiting user review), not resolved.
+    const [changed] = await store.threads(id)
+    expect(changed?.resolvedAt).toBeNull()
+    expect(changed?.changedAt).not.toBeNull()
+    expect(changed?.changedBy).toBe(caller.sessionId)
+
+    // Only the user resolves the thread.
+    await store.resolve(id, thread.id, true)
+
     // An HTML edit removes the original paragraph so the anchor becomes missing.
     await call('update_artifact', { id, base_version: 1, html: '<h1>Title</h1>' })
     const [resolvedGone] = await store.threads(id)
@@ -919,6 +1030,63 @@ describe('reopening a resolved thread', () => {
     const [stored] = await store.threads(id)
     expect(stored).toMatchObject({ resolvedAt: null, sentAt: null, sentTo: null })
     expect(isPending(stored!)).toBe(true)
+  })
+})
+
+describe('resolve_comment marks changed without resolving', () => {
+  it('marks open thread changed for user review and leaves already-resolved threads resolved', async () => {
+    const id = await create({ html: '<h1>Title</h1><p>Body</p>' })
+    const open = await store.addThread(id, {
+      anchor: {
+        version: 1,
+        path: 'index.html',
+        page: null,
+        offset: 14,
+        tag: 'p',
+        text: 'Body',
+        missing: false,
+      },
+      author: { person: 'owner', session: null },
+      body: 'Polish wording',
+    })
+    const batch = await store.startCommentBatch({
+      id,
+      threadIds: [open.id],
+      sessionId: caller.sessionId,
+      note: 'Quick pass',
+    })
+    await call('update_artifact', { id, base_version: 1, html: '<h1>Title</h1><p>Crisp body</p>' })
+    const res = await call('resolve_comment', { id, thread: open.id })
+    expect(res.error).toBeNull()
+    expect(res.value).toMatchObject({ id, thread: open.id })
+
+    const read = await call('read_comments', { id })
+    expect(read.error).toBeNull()
+    expect(
+      (read.value as { threads: { changed: boolean; resolved: boolean }[] }).threads[0],
+    ).toMatchObject({
+      changed: true,
+      resolved: false,
+    })
+
+    const [afterChange] = await store.threads(id)
+    expect(afterChange).toMatchObject({
+      id: open.id,
+      resolvedAt: null,
+      changedBy: caller.sessionId,
+      batchId: batch.id,
+      beforeVersion: 1,
+      afterVersion: 2,
+    })
+    expect(afterChange?.changedAt).not.toBeNull()
+
+    // Once user resolves it, calling resolve_comment again keeps it resolved.
+    await store.resolve(id, open.id, true)
+    const afterResolve = await call('resolve_comment', { id, thread: open.id })
+    expect(afterResolve.error).toBeNull()
+    const [stillResolved] = await store.threads(id)
+    expect(stillResolved?.resolvedAt).not.toBeNull()
+    expect(stillResolved?.changedAt ?? null).toBeNull()
   })
 })
 

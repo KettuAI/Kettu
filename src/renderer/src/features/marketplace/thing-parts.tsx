@@ -10,7 +10,7 @@ import { ItemTile } from './tiles'
 export function ThingTile({ read }: { read: ThingRead | null }) {
   if (!read) {
     return (
-      <span className="mx-ic__tile" aria-hidden="true">
+      <span className="k-mkt-tile mkt-glyph" aria-hidden="true">
         <Icon icon={PackageIcon} size={18} />
       </span>
     )

@@ -21,8 +21,40 @@ import {
   type SlideElement,
   type TextStyle,
 } from '@shared/artifact-slides'
+import { diagramRefKey } from '@shared/diagram-embed'
+import { EmbeddedDiagramFigure } from '../common/embedded-diagram'
 import type { TextPath } from './deck'
-import { SlideImages, SlideWriting } from './slide-writing'
+import { SlideDiagrams, SlideImages, SlideWriting } from './slide-writing'
+
+function SlideDiagram({
+  diagram,
+  page,
+  alt,
+  dataPart,
+}: {
+  diagram: string
+  page?: string
+  alt?: string
+  dataPart?: string
+}) {
+  const ctx = useContext(SlideDiagrams)
+  const key = diagramRefKey({ id: diagram, ...(page ? { page } : {}) })
+  return (
+    <EmbeddedDiagramFigure
+      variant="slide"
+      id={diagram}
+      pageId={page}
+      alt={alt}
+      snapshot={ctx.snapshots[key]}
+      mode={ctx.mode}
+      driven={ctx.driven}
+      onOpen={ctx.onOpen}
+      onRestore={ctx.onRestore}
+      onRetry={ctx.onRetry}
+      dataPart={dataPart}
+    />
+  )
+}
 
 export interface SlideEditing {
   /** A text was changed in place, as it now reads. */
@@ -308,6 +340,12 @@ function ElementView({
           draggable={false}
         />
       )
+    case 'diagram':
+      return (
+        <div className="slide-el slide-el-diagram" data-element={index} style={place}>
+          <SlideDiagram diagram={element.diagram} page={element.page} alt={element.alt} />
+        </div>
+      )
     case 'shape': {
       const { w, h } = element
       const stroke = element.line ?? (element.shape === 'line' ? 'var(--slide-text)' : 'none')
@@ -429,6 +467,9 @@ function placedParts(
         image: slide.image ? (
           <img className="slide-picture" src={image(slide.image)} alt={slide.alt ?? ''} />
         ) : null,
+        diagram: slide.diagram ? (
+          <SlideDiagram diagram={slide.diagram} page={slide.page} alt={slide.alt} />
+        ) : null,
       }
     case 'two-column':
       return {
@@ -440,6 +481,19 @@ function placedParts(
       return {
         title,
         image: <img className="slide-picture" src={image(slide.image)} alt={slide.alt} />,
+        caption: (
+          <Text
+            value={slide.caption}
+            path={text('caption')}
+            editing={editing}
+            className="slide-caption"
+          />
+        ),
+      }
+    case 'diagram':
+      return {
+        title,
+        diagram: <SlideDiagram diagram={slide.diagram} page={slide.page} alt={slide.alt} />,
         caption: (
           <Text
             value={slide.caption}
@@ -653,6 +707,14 @@ export function SlideView({
                 data-part="image"
               />
             )}
+            {slide.diagram && (
+              <SlideDiagram
+                diagram={slide.diagram}
+                page={slide.page}
+                alt={slide.alt}
+                dataPart="diagram"
+              />
+            )}
           </div>
         </>
       )
@@ -678,6 +740,29 @@ export function SlideView({
               src={image(slide.image)}
               alt={slide.alt}
               data-part="image"
+            />
+            <Text
+              value={slide.caption}
+              path={text('caption')}
+              editing={editing}
+              className="slide-caption"
+              as="figcaption"
+              part="caption"
+            />
+          </figure>
+        </>
+      )
+      break
+    case 'diagram':
+      body = (
+        <>
+          {heading}
+          <figure className="slide-figure">
+            <SlideDiagram
+              diagram={slide.diagram}
+              page={slide.page}
+              alt={slide.alt}
+              dataPart="diagram"
             />
             <Text
               value={slide.caption}

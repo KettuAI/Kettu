@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import { parseServed } from '@shared/artifact-page'
 import { RUNTIME_VERSION, type DriveMessage } from '@shared/artifact-runtime/page-messages'
 import {
@@ -13,7 +14,9 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { cn } from '@renderer/lib/utils'
 import { saveArtifactScroll, savedArtifactScroll } from '@renderer/stores/artifact-viewer'
 import { ArtifactIframe } from './artifact-iframe'
+import { useFollowControl, useFrameFollowStop } from './agent-follow-model'
 import { PickLayer } from './canvas-view'
+import { useCommentSurface } from './comment-surface-context'
 import { useEditorFrame, useEditorState, type ArtifactEditor } from './editor'
 import { FrameLink } from './frame-link'
 import { OpeningCover } from './viewer-states'
@@ -65,6 +68,8 @@ export function PageFrame({
   skipInitialRestore?: boolean
 }) {
   const { t } = useTranslation('artifacts')
+  const surface = useCommentSurface()
+  const followControl = useFollowControl()
   const frame = useRef<HTMLIFrameElement>(null)
   const driven = useEditorFrame(editor, null)
   const mode = useEditorState(editor).mode
@@ -75,12 +80,14 @@ export function PageFrame({
   const origin = url.slice(0, -1)
   const trackScroll = scrollTarget !== null
   // Earlier versions render without an ArtifactEditor; keep a lightweight FrameLink so scroll
-  // tracking and port transport still work there too.
+  // tracking, follow wheel/drag stop, and port transport still work there too.
+  const needStandalone = (trackScroll || followControl.following) && !editor
   const standaloneLink = useMemo(
-    () => (trackScroll && !editor ? new FrameLink(origin, () => {}) : null),
-    [trackScroll, editor, origin],
+    () => (needStandalone ? new FrameLink(origin, () => {}) : null),
+    [needStandalone, origin],
   )
   const activeLink = driven.frame?.link ?? standaloneLink
+  useFrameFollowStop(activeLink)
   const portReadyRef = useRef(false)
   const scrollTargetRef = useRef<ArtifactScrollTarget | null>(scrollTarget)
   const skipInitialRestoreRef = useRef(skipInitialRestore)
@@ -256,7 +263,98 @@ export function PageFrame({
           loaded && 'opacity-100',
         )}
       />
-      {mode && driven.frame && <PickLayer frame={driven.frame} scale={scale} mode={mode} />}
+      {(() => {
+        const pagePath = scrollTarget?.page
+          ? normalizeArtifactScrollPage(scrollTarget.page)
+          : ARTIFACT_ENTRY
+        const agentAreas = (surface.threads ?? []).filter(
+          (th) =>
+            surface.activeThreadIds.has(th.id) && th.anchor.path === pagePath && th.anchor.area,
+        )
+        const draftArea =
+          surface.draftAnchor?.area && surface.draftAnchor.path === pagePath
+            ? surface.draftAnchor.area
+            : null
+        const focusId = surface.activeThreadId ?? surface.hoveredThreadId
+        const focusThread =
+          focusId && !surface.activeThreadIds.has(focusId)
+            ? (surface.threads ?? []).find(
+                (th) => th.id === focusId && th.anchor.path === pagePath && th.anchor.area,
+              )
+            : null
+        const area = draftArea ?? focusThread?.anchor.area ?? null
+        if (!area && agentAreas.length === 0) return null
+        return (
+          <>
+            {agentAreas.map((th) => {
+              const a = th.anchor.area!
+              return (
+                <div
+                  key={`ag-${th.id}`}
+                  aria-hidden
+                  className="k-carea k-carea--agent"
+                  style={{
+                    left: `${a.x * 100}%`,
+                    top: `${a.y * 100}%`,
+                    width: `${a.w * 100}%`,
+                    height: `${a.h * 100}%`,
+                  }}
+                />
+              )
+            })}
+            {area && (
+              <div
+                aria-hidden
+                className={draftArea ? 'k-carea k-carea--live' : 'k-carea'}
+                style={{
+                  left: `${area.x * 100}%`,
+                  top: `${area.y * 100}%`,
+                  width: `${area.w * 100}%`,
+                  height: `${area.h * 100}%`,
+                }}
+              />
+            )}
+            {draftArea && (
+              <span
+                aria-hidden
+                className="k-cpin"
+                data-active=""
+                style={{
+                  left: `calc(${(draftArea.x + draftArea.w) * 100}% - 3px)`,
+                  top: `calc(${draftArea.y * 100}% - 20px)`,
+                }}
+              >
+                {(surface.threads?.length ?? 0) + 1}
+              </span>
+            )}
+          </>
+        )
+      })()}
+      {mode && driven.frame && (
+        <PickLayer
+          frame={driven.frame}
+          scale={scale}
+          mode={mode}
+          editor={editor}
+          onCommentArea={(area, box) =>
+            surface.openDraft(
+              {
+                version: scrollTarget?.version ?? 1,
+                path: scrollTarget?.page
+                  ? normalizeArtifactScrollPage(scrollTarget.page)
+                  : ARTIFACT_ENTRY,
+                page: null,
+                offset: null,
+                tag: null,
+                text: '',
+                missing: false,
+                area,
+              },
+              box,
+            )
+          }
+        />
+      )}
       {!loaded && cover !== false && <Waiting since={since} id={cover ?? null} />}
       {blocked && blockedHost && (
         <div role="status" className="k-av-blocked">

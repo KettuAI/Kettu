@@ -4,12 +4,16 @@
 import { constants } from 'node:fs'
 import { access, copyFile, lstat, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { tightenFile } from '@shared/log/make-folder'
+import { escapeControlChars } from './terminal-text'
 
 /** A report that cannot be saved where the owner said, told in a line of its own. */
 export class ReportOutputError extends Error {}
 
 const cannot = (output: string, reason: string): ReportOutputError =>
-  new ReportOutputError(`Cannot save the report to ${output}: ${reason}`)
+  new ReportOutputError(
+    `Cannot save the report to ${escapeControlChars(output)}: ${escapeControlChars(reason)}`,
+  )
 
 const codeOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoException)?.code
 
@@ -48,7 +52,9 @@ function reasonOf(code: string | undefined, output: string): string | null {
 function failureOf(error: unknown, output: string): Error {
   const code = codeOf(error)
   if (code === 'EEXIST') {
-    return new ReportOutputError(`${output} already exists; name another file with --output`)
+    return new ReportOutputError(
+      `${escapeControlChars(output)} already exists; name another file with --output`,
+    )
   }
   return cannot(output, reasonOf(code, output) ?? (error as Error).message)
 }
@@ -94,4 +100,5 @@ export async function saveReport(
     }
     throw failureOf(error, output)
   }
+  await tightenFile(output)
 }

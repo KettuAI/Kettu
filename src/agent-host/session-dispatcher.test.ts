@@ -1929,4 +1929,276 @@ describe('a bridge that does not answer', () => {
     const [, remote] = await dispatcher.listTargets()
     expect(remote).toMatchObject({ online: false, stale: true })
   })
+
+  it('follows up a not-idle remote report with one final idle report and skips intermediate busy wakeups', async () => {
+    let tick = 1000
+    let runningCommands: string[] = ['pnpm build', 'pnpm test']
+    const env = await createDispatcher({
+      now: () => (tick += 10),
+      bridge: async (call) => {
+        if (call.kind === 'create_session') {
+          return { ok: true, data: makeSummary('running', 0) }
+        }
+        if (call.kind === 'inspect_session') {
+          return {
+            ok: true,
+            data: {
+              summary: makeSummary('ready', tick, 'end_turn', {
+                permissionCount: 0,
+                stillRunning:
+                  runningCommands.length > 0
+                    ? { commands: runningCommands.length, subagents: 0, reportsBack: true }
+                    : null,
+              }),
+              lastReply:
+                runningCommands.length > 0 ? 'Waiting on commands.' : 'All commands finished.',
+              runningWork:
+                runningCommands.length > 0
+                  ? [
+                      {
+                        sessionId: 'child',
+                        agentId: 'claude-code',
+                        title: 'Remote Claude',
+                        turn: false,
+                        waiting: 0,
+                        commands: [...runningCommands],
+                        tasks: [],
+                        subagents: [],
+                        scheduled: 0,
+                        unnamed: false,
+                      },
+                    ]
+                  : [],
+            },
+          }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    await env.dispatcher.startRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetProjectPath: null,
+      targetProjectName: null,
+      agentId: 'claude-code',
+      agentName: 'Claude Code',
+      prompt: 'Run background work',
+      report: true,
+    })
+
+    // Initial turn ends while two background commands still run -> one "not idle" report.
+    env.emitSummary(
+      makeSummary('ready', 200, 'end_turn', {
+        permissionCount: 0,
+        stillRunning: { commands: 2, subagents: 0, reportsBack: true },
+      }),
+    )
+    await vi.waitFor(() => expect(env.reports).toHaveLength(1))
+    expect(env.reports[0]).toMatchObject({
+      round: 1,
+      targetSessionId: 'child',
+      stopReason: 'end_turn',
+      pendingWork: { waitingRequests: 0, commands: 2 },
+    })
+
+    // Intermediate wakeup finishes while one command still runs -> no duplicate not-idle report.
+    runningCommands = ['pnpm test']
+    env.emitSummary(makeSummary('running', 200))
+    env.emitSummary(
+      makeSummary('ready', 350, 'end_turn', {
+        permissionCount: 0,
+        stillRunning: { commands: 1, subagents: 0, reportsBack: true },
+      }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(env.reports).toHaveLength(1)
+
+    // Final wakeup finishes and session is truly idle -> one final normal report.
+    runningCommands = []
+    env.emitSummary(makeSummary('running', 350))
+    env.emitSummary(
+      makeSummary('ready', 500, 'end_turn', {
+        permissionCount: 0,
+        stillRunning: null,
+      }),
+    )
+    await vi.waitFor(() => expect(env.reports).toHaveLength(2))
+    expect(env.reports[1]).toMatchObject({
+      round: 1,
+      targetSessionId: 'child',
+      stopReason: 'end_turn',
+    })
+    expect(env.reports[1]!.pendingWork).toBeUndefined()
+
+    // Subsequent unrelated idle updates do not duplicate the final report.
+    env.emitSummary(
+      makeSummary('ready', 600, 'end_turn', { permissionCount: 0, stillRunning: null }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(env.reports).toHaveLength(2)
+  })
+
+  it('delivers the final remote report across restart, archive, or failure without duplicating', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-dispatcher-idle-restart-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    let tick = 1000
+    let runningCommands = ['pnpm build']
+    const makeBridge =
+      () =>
+      async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {
+        if (call.kind === 'create_session') {
+          return { ok: true, data: makeSummary('running', 0) }
+        }
+        if (call.kind === 'list_sessions') {
+          return {
+            ok: true,
+            data: [
+              makeSummary('ready', 500, 'end_turn', {
+                permissionCount: 0,
+                stillRunning: null,
+                archivedAt: null,
+              }),
+            ],
+          }
+        }
+        if (call.kind === 'inspect_session') {
+          return {
+            ok: true,
+            data: {
+              summary: makeSummary('ready', 500, 'end_turn', {
+                permissionCount: 0,
+                stillRunning:
+                  runningCommands.length > 0
+                    ? { commands: runningCommands.length, subagents: 0, reportsBack: true }
+                    : null,
+              }),
+              lastReply: 'Done',
+              runningWork:
+                runningCommands.length > 0
+                  ? [
+                      {
+                        sessionId: 'child',
+                        agentId: 'claude-code',
+                        title: 'Remote Claude',
+                        turn: false,
+                        waiting: 0,
+                        commands: [...runningCommands],
+                        tasks: [],
+                        subagents: [],
+                        scheduled: 0,
+                        unnamed: false,
+                      },
+                    ]
+                  : [],
+            },
+          }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      }
+
+    const first = await createDispatcher({
+      userDataPath: dir,
+      now: () => (tick += 10),
+      bridge: makeBridge(),
+    })
+    await first.dispatcher.startRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetProjectPath: null,
+      targetProjectName: null,
+      agentId: 'claude-code',
+      agentName: 'Claude Code',
+      prompt: 'Run build',
+      report: true,
+    })
+    first.emitSummary(
+      makeSummary('ready', 200, 'end_turn', {
+        permissionCount: 0,
+        stillRunning: { commands: 1, subagents: 0, reportsBack: true },
+      }),
+    )
+    await vi.waitFor(() => expect(first.reports).toHaveLength(1))
+    await first.dispatcher.flush()
+
+    // Restart dispatcher; remote host comes online with the child now idle.
+    runningCommands = []
+    const second = await createDispatcher({
+      userDataPath: dir,
+      now: () => (tick += 10),
+      bridge: makeBridge(),
+    })
+    await second.dispatcher.onHostBridgeEvent({
+      kind: 'host_online',
+      hostId: 'remote',
+      hostName: 'Remote',
+    })
+    await vi.waitFor(() => expect(second.reports).toHaveLength(1))
+    expect(second.reports[0]).toMatchObject({
+      round: 1,
+      targetSessionId: 'child',
+      stopReason: 'end_turn',
+    })
+    expect(second.reports[0]!.pendingWork).toBeUndefined()
+  })
+
+  it('wakes an onDemand standby host during resolveTarget so start_session resolves live projects', async () => {
+    const woke: string[] = []
+    const env = await createDispatcher({
+      bridge: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'sandbox-1',
+                name: 'CloudSandbox',
+                platform: 'linux',
+                online: false,
+                onDemand: true,
+                self: false,
+                projects: [],
+                agents: [],
+                load: null,
+              },
+            ],
+          }
+        }
+        if (call.kind === 'wake_host') {
+          woke.push(call.hostId)
+          return {
+            ok: true,
+            data: {
+              hostId: 'sandbox-1',
+              name: 'CloudSandbox',
+              platform: 'linux',
+              online: true,
+              self: false,
+              projects: [{ path: '/srv/sandbox', name: 'sandbox' }],
+              agents: [],
+              load: { cpuPct: null, memPct: null, workingSessions: 0 },
+            },
+          }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    // listTargets keeps the standby host asleep and reports onDemand: true.
+    const targets = await env.dispatcher.listTargets()
+    expect(woke).toEqual([])
+    expect(targets.find((t) => t.hostId === 'sandbox-1')).toMatchObject({
+      online: false,
+      onDemand: true,
+    })
+
+    // resolveTarget targeting that host wakes it transparently and returns its live projects.
+    const resolved = await env.dispatcher.resolveTarget('CloudSandbox')
+    expect(woke).toEqual(['sandbox-1'])
+    expect(resolved).toMatchObject({
+      hostId: 'sandbox-1',
+      online: true,
+      projects: [{ path: '/srv/sandbox', name: 'sandbox' }],
+    })
+  })
 })

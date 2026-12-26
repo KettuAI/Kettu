@@ -108,8 +108,9 @@
 
 /* The session's tray. The local host is its mark alone; a remote one is named. Short of room it
    folds, least needed first: the cache hit and the tokens used, the speed's unit, the remote host's name, the branch's
-   counts, the speed, the project's name and the source of a sub-agent's model, the plan's bar, then
-   the sub-agent's effort, and the plan and the context unless they are tight. Past that the project and the branch shrink. */
+   counts, the speed, the project's name and the source of the model named beside the context, the
+   plan's bar, then that model's effort and the end of a long name, and the plan and the context
+   unless they are tight. Past that the project and the branch shrink. */
 .kettu-tray--fold > .kettu-tray__group:not(.kettu-tray__group--end) {
   overflow: clip;
   overflow-clip-margin: 4px;
@@ -148,6 +149,9 @@
   > .kettu-tray-meter__percent,
 .kettu-tray--fold[data-branch-bare] .kettu-branch__name {
   display: none;
+}
+.kettu-tray--fold[data-fold-8] .kettu-tray-link--ran {
+  max-width: calc(170px * var(--ui-scale));
 }
 .kettu-tray--fold[data-fold-8] .kettu-tray-quota:not([data-alert]) + .kettu-tray-context {
   margin-left: 0;

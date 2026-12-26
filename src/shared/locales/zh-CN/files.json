@@ -23,7 +23,9 @@
   },
   "rail": {
     "show": "展开文件列表",
-    "hide": "收起文件列表"
+    "hide": "收起文件列表",
+    "resize": "调整文件列表宽度",
+    "resizeHint": "拖动以调整宽度，双击恢复默认。"
   },
   "search": {
     "modeLabel": "搜索模式",
@@ -378,6 +380,7 @@
     "descriptionHost": "这是一个链接，指向 {{host}} 上的这个文件夹：",
     "changed": "链接刚刚变了，现在指向另一个文件夹。添加前请核对：",
     "addHint": "添加之前，Kettu 不会读取其中的内容。添加后，在这个项目里工作的智能体也能使用它。",
+    "addHintShared": "项目“{{name}}”也有这个文件夹，添加后它仍然保留。两个项目里工作的智能体都能使用它。",
     "added": "这个文件夹已经在项目里。",
     "otherProject": "这个文件夹已经属于项目“{{name}}”。",
     "restricted": "磁盘根目录、主目录、系统目录和存放凭据的文件夹不能通过链接添加。",
@@ -408,6 +411,7 @@
     "delete": "删除",
     "items_other": "{{count}} 项",
     "nameInvalid": "不能用这个名字。",
+    "nameTooLong": "名字太长。",
     "nameTaken": "这里已经有“{{name}}”了，换个名字吧。",
     "taken": "那里已经有同名的文件或文件夹。",
     "moveIntoItself": "{{path}} 不能移动到它自己里面",

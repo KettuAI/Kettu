@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { SessionReminder } from '@shared/session-reminders'
 import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
+import { sessionKey } from '@shared/session-keys'
 import { learnSessionHosts } from '@renderer/lib/host'
 import {
   loadReminders,
@@ -11,6 +12,8 @@ import {
   remindersHostClosed,
   useRemindersStore,
 } from '@renderer/stores/reminders'
+
+const FAR = sessionKey('studio', 'far')
 
 const due: SessionReminder = {
   id: 'r1',
@@ -34,7 +37,7 @@ beforeEach(() => {
     if (failure) return Promise.reject(new PortRequestError({ code: failure, message: 'No' }))
     return Promise.resolve(
       method === 'reminders.list'
-        ? { reminders: [due] }
+        ? { reminders: [structuredClone(due)] }
         : { reminder: { ...due, status: 'done', updatedAt: 3 } },
     )
   }
@@ -51,7 +54,7 @@ const shown = () => Object.keys(useRemindersStore.getState().byId)
 it('reads again after a failure, and handles what was opened meanwhile', async () => {
   failure = 'timeout'
   await loadReminders('studio')
-  remindedSessionsOpened(['far'])
+  remindedSessionsOpened([FAR])
   expect(calls).toEqual(['reminders.list'])
   failure = null
   await vi.advanceTimersByTimeAsync(HOUR)
@@ -76,9 +79,9 @@ it('waits longer each time, and gives up in the end', async () => {
   expect(Math.min(...waits)).toBeGreaterThanOrEqual(1_000)
   expect(waits).toEqual([...waits].sort((a, b) => a - b))
   // Handled by itself again, not kept for a read that never comes.
-  receiveReminder({ type: 'reminder.changed', reminder: due }, 'studio')
+  receiveReminder({ type: 'reminder.changed', reminder: { ...due, sessionId: FAR } }, 'studio')
   failure = null
-  remindedSessionsOpened(['far'])
+  remindedSessionsOpened([FAR])
   expect(calls.at(-1)).toBe('reminders.complete')
 })
 

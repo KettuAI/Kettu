@@ -792,8 +792,20 @@ steps:
         { kind: 'directory', listingKind: 'workflow', cursor: 'page-2' },
         { kind: 'version', id: official.id, version: '1.0.0' },
         { kind: 'version', id: popular.id, version: '1.0.0' },
-        { kind: 'file', id: official.id, version: '1.0.0', path: 'workflow.yaml' },
-        { kind: 'file', id: popular.id, version: '1.0.0', path: 'workflow.yaml' },
+        {
+          kind: 'file',
+          id: official.id,
+          version: '1.0.0',
+          path: 'workflow.yaml',
+          maxBytes: Buffer.byteLength(f.files['workflow.yaml']!),
+        },
+        {
+          kind: 'file',
+          id: popular.id,
+          version: '1.0.0',
+          path: 'workflow.yaml',
+          maxBytes: Buffer.byteLength(f.files['workflow.yaml']!),
+        },
       ])
     })
 
@@ -815,7 +827,13 @@ steps:
       expect(f.calls.slice(-3)).toEqual([
         { kind: 'directory', listingKind: 'workflow' },
         { kind: 'version', id: 'abcdefgh23', version: '1.0.1' },
-        { kind: 'file', id: 'abcdefgh23', version: '1.0.1', path: 'workflow.yaml' },
+        {
+          kind: 'file',
+          id: 'abcdefgh23',
+          version: '1.0.1',
+          path: 'workflow.yaml',
+          maxBytes: Buffer.byteLength(f.files['workflow.yaml']!),
+        },
       ])
     })
 
@@ -1048,7 +1066,13 @@ steps:
         workflow: { name: 'Release notes', steps: [{ id: 'draft', youReview: true }] },
       })
       expect(f.calls.filter((call) => call.kind === 'file')).toEqual([
-        { kind: 'file', id: 'abcdefgh23', version: '1.0.0', path: 'workflow.yaml' },
+        {
+          kind: 'file',
+          id: 'abcdefgh23',
+          version: '1.0.0',
+          path: 'workflow.yaml',
+          maxBytes: Buffer.byteLength(f.files['workflow.yaml']!),
+        },
       ])
       expect(f.calls.some((call) => call.kind === 'install')).toBe(false)
       expect(await written()).toEqual([])
@@ -1529,5 +1553,112 @@ describe('a listing opened from a link', () => {
     expect(await plugin('nonsense')).toBeNull()
     expect(await needs('theme', 'theme.json', { minKettuVersion: '0.3.0' })).toBe('0.3.0')
     expect(await needs('theme', 'theme.json', {})).toBeNull()
+  })
+
+  it('requires Kettu 0.1.109 for workflow listings setting limits.parallel or listing minKettuVersion', async () => {
+    const parallelYaml = `format: 2
+name: Parallel flow
+description: Runs five steps at once.
+limits:
+  parallel: 5
+steps:
+  - id: run
+    name: Run
+    prompt: Work.
+    next: done
+`
+    const defaultYaml = `format: 2
+name: Default flow
+description: Uses default parallel limit.
+steps:
+  - id: run
+    name: Run
+    prompt: Work.
+    next: done
+`
+    // From workflow.yaml alone (even without listing.minKettuVersion)
+    const oldHost = fake({
+      listings: { abcdefgh23: listing({ kind: 'workflow' }) },
+      files: { 'workflow.yaml': parallelYaml },
+    })
+    expect(await service(oldHost, { appVersion: '0.1.108' }).needs('abcdefgh23')).toEqual({
+      kettu: '0.1.109',
+      current: '0.1.108',
+    })
+    expect(await service(oldHost, { appVersion: '0.1.109' }).needs('abcdefgh23')).toEqual({
+      kettu: null,
+      current: '0.1.109',
+    })
+    await expect(
+      service(oldHost, { appVersion: '0.1.108' }).installWorkflow('abcdefgh23'),
+    ).rejects.toThrow(/0\.1\.109/)
+
+    // From listing.minKettuVersion metadata directly
+    const listedMin = fake({
+      listings: { abcdefgh23: listing({ kind: 'workflow', minKettuVersion: '0.1.109' }) },
+      files: { 'workflow.yaml': defaultYaml },
+    })
+    expect(await service(listedMin, { appVersion: '0.1.108' }).needs('abcdefgh23')).toEqual({
+      kettu: '0.1.109',
+      current: '0.1.108',
+    })
+
+    // Default workflow without limits.parallel requires no minimum version
+    const plain = fake({
+      listings: { abcdefgh23: listing({ kind: 'workflow' }) },
+      files: { 'workflow.yaml': defaultYaml },
+    })
+    expect(await service(plain, { appVersion: '0.1.102' }).needs('abcdefgh23')).toEqual({
+      kettu: null,
+      current: '0.1.102',
+    })
+  })
+
+  it('bounds file downloads by declared size and reports too_large as a file mismatch (#11966)', async () => {
+    const cardJson = '{"name":"Card"}'
+    const f = fake({
+      listings: { abcdefgh23: listing({ kind: 'card' }) },
+      files: { 'card.json': cardJson },
+    })
+    const ok = service(f)
+    await ok.download('abcdefgh23', 'card')
+    const fileCall = f.calls.find((c) => c.kind === 'file')
+    expect(fileCall).toEqual({
+      kind: 'file',
+      id: 'abcdefgh23',
+      version: '1.0.0',
+      path: 'card.json',
+      maxBytes: Buffer.byteLength(cardJson),
+    })
+
+    // When main cancels an oversize stream with too_large, download reports the same mismatch error.
+    const oversize = new MarketCommunityService({
+      userDataPath: path.join(root, 'oversize'),
+      log: () => {},
+      account: () => ACCOUNT,
+      kept: () => [],
+      call: (async (call: MarketCall) => {
+        if (call.kind === 'listing') return listing({ kind: 'card' })
+        if (call.kind === 'version') {
+          return {
+            files: [
+              { path: 'card.json', size: Buffer.byteLength(cardJson), sha256: sha(cardJson) },
+            ],
+          }
+        }
+        if (call.kind === 'file') {
+          throw new MarketCallError({
+            code: 'too_large',
+            status: null,
+            message: 'The file is too large.',
+          })
+        }
+        throw new Error(`unexpected ${call.kind}`)
+      }) as never,
+      installWorkflow: () => {
+        throw new Error('unexpected')
+      },
+    })
+    await expect(oversize.download('abcdefgh23', 'card')).rejects.toThrow(/card\.json/)
   })
 })

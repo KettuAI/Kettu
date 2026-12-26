@@ -10,15 +10,18 @@ import {
   STARTED_LIMIT_NUMBER_FIELDS,
   TERMINAL_SIZE_NUMBER_FIELD,
   TEXT_SIZE_NUMBER_FIELD,
+  UI_SIZE_NUMBER_FIELD,
   WORKFLOW_STEPS_NUMBER_FIELD,
   ZOOM_NUMBER_FIELD,
   buildNumberFieldMenuItems,
+  formatNumberFieldRange,
   formatNumberValue,
   hasTrailingUnit,
   isNumberFieldDraftInvalid,
   isPartialNumberPrefix,
   parseNumberFieldText,
   resolveNumberFieldCommit,
+  resolveNumberFieldSubmit,
 } from './number-field'
 import {
   DEFAULT_CODE_SIZE,
@@ -210,6 +213,63 @@ describe('NumberField formatting, parsing, prefix validation, and commit resolut
     })
     expect(resolveNumberFieldCommit('0', 4, workingSpec)).toEqual({ status: 'invalid' })
     expect(resolveNumberFieldCommit('101', 4, workingSpec)).toEqual({ status: 'invalid' })
+  })
+
+  it('formats unit-aware allowed ranges and reverts out-of-range submissions to the active value with a range hint', () => {
+    expect(formatNumberFieldRange(UI_SIZE_NUMBER_FIELD)).toBe('12–16 px')
+    expect(formatNumberFieldRange(TEXT_SIZE_NUMBER_FIELD)).toBe('12–22 px')
+    expect(formatNumberFieldRange(CODE_SIZE_NUMBER_FIELD)).toBe('10–20 px')
+    expect(formatNumberFieldRange(TERMINAL_SIZE_NUMBER_FIELD)).toBe('9–24 px')
+    expect(formatNumberFieldRange(ZOOM_NUMBER_FIELD)).toBe('50–200%')
+    expect(formatNumberFieldRange(WORKFLOW_STEPS_NUMBER_FIELD)).toBe('1–12')
+
+    // Valid values commit with no range hint.
+    expect(resolveNumberFieldSubmit('14', 13, UI_SIZE_NUMBER_FIELD)).toEqual({
+      status: 'commit',
+      value: 14,
+      changed: true,
+      showRangeHint: false,
+    })
+    expect(resolveNumberFieldSubmit('125%', 100, ZOOM_NUMBER_FIELD)).toEqual({
+      status: 'commit',
+      value: 125,
+      changed: true,
+      showRangeHint: false,
+    })
+
+    // Out-of-range or malformed inputs revert to the committed value and request the range hint.
+    for (const bad of ['11', '17', '20', '999', '0', '-5', '12.5', 'abc']) {
+      expect(resolveNumberFieldSubmit(bad, 13, UI_SIZE_NUMBER_FIELD)).toEqual({
+        status: 'revert',
+        value: 13,
+        showRangeHint: true,
+      })
+    }
+    for (const bad of ['49', '201', '10', '300', '0', '1', 'abc']) {
+      expect(resolveNumberFieldSubmit(bad, 100, ZOOM_NUMBER_FIELD)).toEqual({
+        status: 'revert',
+        value: 100,
+        showRangeHint: true,
+      })
+    }
+
+    // Empty input on a required field reverts silently; on an allowEmpty field commits null.
+    expect(resolveNumberFieldSubmit('   ', 13, UI_SIZE_NUMBER_FIELD)).toEqual({
+      status: 'revert',
+      value: 13,
+      showRangeHint: false,
+    })
+    expect(resolveNumberFieldSubmit('', 4, STARTED_LIMIT_NUMBER_FIELDS.working)).toEqual({
+      status: 'commit',
+      value: null,
+      changed: true,
+      showRangeHint: false,
+    })
+    expect(resolveNumberFieldSubmit('0', 4, STARTED_LIMIT_NUMBER_FIELDS.working)).toEqual({
+      status: 'revert',
+      value: 4,
+      showRangeHint: true,
+    })
   })
 })
 

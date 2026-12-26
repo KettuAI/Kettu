@@ -252,7 +252,7 @@ export function applyGithubFields(check: FolderCheck, item: GithubItem): Listing
     )
   }
 
-  if (check.kind !== 'theme' && check.kind !== 'avatar-pack') {
+  if (check.kind !== 'theme' && check.kind !== 'avatar-pack' && check.kind !== 'card') {
     const given = check.category
     const topics = info?.topics ?? []
     if (given) {

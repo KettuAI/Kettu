@@ -54,6 +54,8 @@ export interface CommandListsHost {
   ): void
   withToolSkillsForRecord(record: SessionRecord, commands: readonly SlashCommand[]): SlashCommand[]
   skillGenOf(agentId: AgentId): number
+  /** The project a folder belongs to when it is another one of its folders. */
+  projectOwnerOf(projectPath: string): string | undefined
   removeUnlisted(sessionId: string, runtime: AgentRuntime, acpSessionId: string): Promise<void>
 }
 
@@ -91,11 +93,13 @@ export class CommandLists {
     }
 
     const now = this.host.now()
+    const owner = this.host.projectOwnerOf(params.projectPath)
     const draftRecord: SessionRecord = {
       id: `probe-${randomUUID()}`,
       agentId: params.agentId,
       acpSessionId: '',
       projectPath: params.projectPath,
+      ...(owner ? { projectOwner: owner } : {}),
       title: null,
       createdAt: now,
       updatedAt: now,

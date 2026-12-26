@@ -136,8 +136,12 @@ export default function Onboarding() {
               onBack={() => go('welcome')}
               onContinue={() => {
                 if (!choice) return
-                save({ cloud: { enabled: choice === 'account' } })
-                go(choice === 'account' ? 'sign-in' : 'agents')
+                const next: OnboardingStep = choice === 'account' ? 'sign-in' : 'agents'
+                setStep(next)
+                save({
+                  cloud: { enabled: choice === 'account' },
+                  onboarding: { step: next },
+                })
               }}
             />
           )}

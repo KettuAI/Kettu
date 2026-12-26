@@ -308,6 +308,42 @@ describe('proxy off mode and automatic ownRelay NO_PROXY bypass (#5159)', () => 
     ).toEqual({ PATH: '/usr/bin' })
   })
 
+  it('ignores invalid saved custom proxy URLs with path, query, or fragment instead of exporting them', () => {
+    const base: Env = {
+      PATH: '/usr/bin',
+      HTTP_PROXY: 'http://env-proxy:8080',
+      HTTPS_PROXY: 'http://env-proxy:8080',
+    }
+    for (const badUrl of [
+      'http://alice:s3cr3t@127.0.0.1:3128/path',
+      'http://127.0.0.1:3128?q=1',
+      'http://127.0.0.1:3128#frag',
+      'not-a-url',
+    ]) {
+      expect(
+        applyProxy(base, { mode: 'custom', url: badUrl, noProxy: '.internal' }, 'linux'),
+        badUrl,
+      ).toEqual({ PATH: '/usr/bin' })
+      expect(
+        applyAgentProxy(
+          base,
+          { mode: 'environment' },
+          { mode: 'custom', url: badUrl, noProxy: '.internal' },
+          'linux',
+        ),
+        badUrl,
+      ).toEqual({ PATH: '/usr/bin' })
+    }
+    // Single trailing slash remains valid and normalized.
+    const trailingSlash = applyProxy(
+      base,
+      { mode: 'custom', url: 'http://127.0.0.1:3128/', noProxy: '' },
+      'linux',
+    )
+    expect(trailingSlash.HTTP_PROXY).toBe('http://127.0.0.1:3128')
+    expect(trailingSlash.HTTPS_PROXY).toBe('http://127.0.0.1:3128')
+  })
+
   it('merges ownRelay host into NO_PROXY without duplicating or clobbering user entries', () => {
     const custom: ProxySettings = {
       mode: 'custom',
@@ -611,5 +647,84 @@ describe('Windows registry environment on reload (#9270)', () => {
     await service.ready()
     await service.reload()
     expect(service.agentEnv()).toMatchObject({ GitHub_Token: 'stale-value', NEW: 'yes' })
+  })
+
+  it('omits GIT_CONFIG longpaths triplet for KEY-scrubbing harnesses on Windows while keeping user GIT_CONFIG_* intact (#11238)', async () => {
+    const baseEnv = {
+      PATH: 'C:\\Windows\\System32',
+      ComSpec: 'C:\\Windows\\System32\\cmd.exe',
+    }
+    const service = new EnvironmentService({
+      platform: 'win32',
+      nodeRuntime: { command: 'node', env: {} },
+      baseEnv,
+      resolve: async () => ({
+        env: { ...baseEnv },
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: 'v22.0.0', npmPath: null, nodePath: null }),
+    })
+    await service.ready()
+
+    for (const agentId of [
+      'deepseek',
+      'deepseek~work',
+      'codex',
+      'codex~work',
+      'gemini',
+      'gemini~work',
+    ] as const) {
+      const env = service.agentEnv(agentId)
+      expect(env.GIT_CONFIG_COUNT).toBeUndefined()
+      expect(env.GIT_CONFIG_KEY_0).toBeUndefined()
+      expect(env.GIT_CONFIG_VALUE_0).toBeUndefined()
+    }
+
+    // Global env and non-scrubbing harnesses still receive Windows core.longpaths.
+    for (const env of [
+      service.agentEnv(),
+      service.agentEnv('claude-code'),
+      service.agentEnv('opencode'),
+    ]) {
+      expect(env.GIT_CONFIG_COUNT).toBe('1')
+      expect(env.GIT_CONFIG_KEY_0).toBe('core.longpaths')
+      expect(env.GIT_CONFIG_VALUE_0).toBe('true')
+    }
+
+    // Pre-existing user GIT_CONFIG_* variables are left untouched for scrubbing harnesses.
+    const withUserGit = {
+      ...baseEnv,
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'user.name',
+      GIT_CONFIG_VALUE_0: 'alice',
+    }
+    const userService = new EnvironmentService({
+      platform: 'win32',
+      nodeRuntime: { command: 'node', env: {} },
+      baseEnv: withUserGit,
+      resolve: async () => ({
+        env: { ...withUserGit },
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: 'v22.0.0', npmPath: null, nodePath: null }),
+    })
+    await userService.ready()
+
+    const dshEnv = userService.agentEnv('deepseek')
+    expect(dshEnv.GIT_CONFIG_COUNT).toBe('1')
+    expect(dshEnv.GIT_CONFIG_KEY_0).toBe('user.name')
+    expect(dshEnv.GIT_CONFIG_VALUE_0).toBe('alice')
+    expect(dshEnv.GIT_CONFIG_KEY_1).toBeUndefined()
+
+    const claudeEnv = userService.agentEnv('claude-code')
+    expect(claudeEnv.GIT_CONFIG_COUNT).toBe('2')
+    expect(claudeEnv.GIT_CONFIG_KEY_1).toBe('core.longpaths')
+    expect(claudeEnv.GIT_CONFIG_VALUE_1).toBe('true')
   })
 })

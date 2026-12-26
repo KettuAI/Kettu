@@ -51,6 +51,8 @@ export interface MusedProgramOptions {
   env: Env
   fetch?: typeof globalThis.fetch
   signal?: AbortSignal
+  /** Replaces archive installation in tests. */
+  install?: typeof installArchive
 }
 
 // The installer names its folders by agent, and this program is none.
@@ -62,36 +64,103 @@ export async function musedInstalled(options: MusedProgramOptions): Promise<stri
   return found ? programPath(found.dir, found.cmd, options.platform) : null
 }
 
-let running: Promise<string> | null = null
+interface SharedDownload {
+  readonly abort: AbortController
+  promise: Promise<string>
+  waiters: number
+}
+
+const running = new Map<string, SharedDownload>()
+
+function abortReason(signal: AbortSignal): unknown {
+  if (signal.reason !== undefined) return signal.reason
+  const error = new Error('The operation was aborted')
+  error.name = 'AbortError'
+  return error
+}
+
+async function downloadMused(options: MusedProgramOptions, signal: AbortSignal): Promise<string> {
+  const there = await musedInstalled(options)
+  if (there) return there
+  signal.throwIfAborted()
+  const build = BUILDS[`${options.platform}-${options.arch}`]
+  if (!build) {
+    throw new ExternalError(
+      'refused',
+      `mused has no program for ${options.platform}-${options.arch}`,
+    )
+  }
+  const install = options.install ?? installArchive
+  const installed = await install({
+    root: options.root,
+    agentId: FOLDER,
+    version: MUSED_VERSION,
+    url: `${RELEASE}/${build.file}`,
+    sha256: build.sha256,
+    cmd: options.platform === 'win32' ? 'mused.exe' : 'mused',
+    platform: options.platform,
+    env: options.env,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+    signal,
+    timeoutMs: 180_000,
+  })
+  return programPath(installed.dir, installed.cmd, options.platform)
+}
+
+function waitForMused(key: string, shared: SharedDownload, signal?: AbortSignal): Promise<string> {
+  shared.waiters++
+  if (!signal) return shared.promise
+  return new Promise<string>((resolve, reject) => {
+    let settled = false
+    const cleanup = (): void => {
+      signal.removeEventListener('abort', onAbort)
+    }
+    const onAbort = (): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      shared.waiters--
+      if (shared.waiters === 0) {
+        // Detach before aborting so a caller arriving right after starts a fresh download.
+        if (running.get(key) === shared) running.delete(key)
+        shared.abort.abort()
+      }
+      reject(abortReason(signal))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    shared.promise.then(
+      (value) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(value)
+      },
+      (error: unknown) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(error)
+      },
+    )
+  })
+}
 
 /** The program's path, downloaded first when it is not there; callers at once share one download. */
 export function ensureMused(options: MusedProgramOptions): Promise<string> {
-  running ??= (async () => {
-    const there = await musedInstalled(options)
-    if (there) return there
-    const build = BUILDS[`${options.platform}-${options.arch}`]
-    if (!build) {
-      throw new ExternalError(
-        'refused',
-        `mused has no program for ${options.platform}-${options.arch}`,
-      )
-    }
-    const installed = await installArchive({
-      root: options.root,
-      agentId: FOLDER,
-      version: MUSED_VERSION,
-      url: `${RELEASE}/${build.file}`,
-      sha256: build.sha256,
-      cmd: options.platform === 'win32' ? 'mused.exe' : 'mused',
-      platform: options.platform,
-      env: options.env,
-      ...(options.fetch ? { fetch: options.fetch } : {}),
-      ...(options.signal ? { signal: options.signal } : {}),
-      timeoutMs: 180_000,
+  if (options.signal?.aborted) return Promise.reject(abortReason(options.signal))
+  const key = `${path.resolve(options.root)}\0${options.platform}\0${options.arch}`
+  let shared = running.get(key)
+  if (!shared) {
+    const abort = new AbortController()
+    const entry: SharedDownload = { abort, promise: Promise.resolve(''), waiters: 0 }
+    entry.promise = downloadMused(options, abort.signal).finally(() => {
+      if (running.get(key) === entry) running.delete(key)
     })
-    return programPath(installed.dir, installed.cmd, options.platform)
-  })().finally(() => (running = null))
-  return running
+    void entry.promise.catch(() => {})
+    running.set(key, entry)
+    shared = entry
+  }
+  return waitForMused(key, shared, options.signal)
 }
 
 /** The variables that give an account a sign-in and files of its own. */
@@ -102,4 +171,9 @@ export function musedEnv(env: Env, folder: string): Env {
     MUSED_DATA_DIR: path.join(folder, 'data'),
     MUSED_DOWNLOAD_DIR: path.join(folder, 'files'),
   }
+}
+
+/** The file `mused login` keeps the sign-in of an account in. */
+export function musedSignIn(folder: string): string {
+  return path.join(folder, 'config', 'accounts', 'default', 'auth.json')
 }

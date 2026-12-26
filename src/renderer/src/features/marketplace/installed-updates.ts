@@ -2,6 +2,7 @@
 // across every kind, and a runner that applies them and tells the person how it went.
 
 import { installedTextOf, type InstalledText } from './installed-text'
+import { cardName, type InstalledCard } from '@shared/market-cards'
 import { listingIdOf, type CommunityStanding } from '@shared/market-community'
 import { type MarketServer, type MarketSkill, type SkillUpdateInfo } from '@shared/marketplace'
 import {
@@ -19,10 +20,16 @@ import { useTranslation } from 'react-i18next'
 import type { ComputerFacts, ComputerThing } from '@shared/marketplace-computers'
 import { toast } from '@renderer/components/ui/toast'
 import type { useReason } from '@renderer/features/settings/theme-reason'
+import { requestThemeReplace } from '@renderer/features/settings/theme-replace-store'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
-import { installMarketplaceThemeOnHost, type HostScope } from '@renderer/stores/host-scope'
+import {
+  installMarketplaceThemeOnHost,
+  replaceThemeOnHost,
+  type HostScope,
+} from '@renderer/stores/host-scope'
+import { installCard, NO_CARDS, useMarketCardsStore } from '@renderer/stores/market-cards'
 import { openMarketplace } from '@renderer/stores/view'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { updateCommunityServer, updateCommunitySkill, updateManagedSkill } from './actions'
@@ -36,8 +43,11 @@ import { applyAvailablePluginUpdate } from './plugin-actions'
 /** One update that Update all can apply. */
 export interface UpdateCandidate {
   key: string
-  kind: MarketplaceUpdateKind
+  kind: MarketplaceUpdateKind | 'cards'
   name: string
+  /** The version that is here and the one it would become, where its source has versions. */
+  from?: string | null
+  to?: string | null
   run: () => Promise<BatchUpdateOutcome>
 }
 
@@ -56,6 +66,7 @@ export interface UpdateSources {
   servers: readonly MarketServer[]
   texts: InstalledText
   workflows: readonly WireWorkflowEntry[]
+  cards: readonly InstalledCard[]
   /** Themes follow the account, so a list across computers leaves them out. */
   themes?: readonly InstalledTheme[]
   cloudOff?: boolean
@@ -81,6 +92,8 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
         key,
         kind: 'plugins',
         name: nativeText.title,
+        from: native.installedVersion ?? null,
+        to: native.latestVersion ?? native.manifest.version,
         run: async () => {
           if ((native.activeSessionCount ?? 0) > 0) {
             await window.kettu.nativePlugins.deferUpdate(native.id, true)
@@ -102,6 +115,8 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
         key,
         kind: 'plugins',
         name: texts.plugin(plugin).name,
+        from: plugin.contents.version,
+        to: plugin.availableUpdate.version,
         run: () => applyAvailablePluginUpdate(scope, plugin, undefined, { silentSuccess: true }),
       })
     }
@@ -119,6 +134,9 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
           key,
           kind: 'skills',
           name: texts.skill(skill).name,
+          // A skill of a repository is known by its commit, which says nothing to a reader.
+          from: communityVer ? skill.version : null,
+          to: communityVer,
           run: () =>
             skill.source === 'kettu'
               ? updateCommunitySkill(scope, skill, { silentSuccess: true })
@@ -140,6 +158,8 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
         key,
         kind: 'mcp',
         name: texts.server(server).name,
+        from: server.version,
+        to: nextVer,
         run: async () => {
           const page = await scope.request('market.communityListing', { id: listingId })
           if (page.state === 'listed' && page.server && !asksFirst(page.server.spec)) {
@@ -150,6 +170,23 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
         },
       })
     }
+  }
+
+  for (const card of src.cards) {
+    const listingId = card.source.kind === 'marketplace' ? card.source.listingId : null
+    const nextVer = listingId ? updateFor(standings?.[listingId], card.version) : null
+    if (!nextVer || !listingId) continue
+    list.push({
+      key: `card:${card.ref}`,
+      kind: 'cards',
+      name: cardName(card, src.locale),
+      from: card.version,
+      to: nextVer,
+      run: async () => {
+        await installCard(scope.hostId, listingId)
+        return 'updated'
+      },
+    })
   }
 
   // A workflow's new version is never part of Update all: each one is approved on its own page.
@@ -168,22 +205,36 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
           key,
           kind: 'themes',
           name: texts.theme(theme).name,
+          from: theme.marketplace!.version,
+          to: nextVer,
           run: async () => {
+            const warn = (error: string) =>
+              toast(
+                src.t('marketplace:toast.updateFailed', { name: texts.theme(theme).name, error }),
+                undefined,
+                { tone: 'warning' },
+              )
             const result = await installMarketplaceThemeOnHost(scope.hostId, listingId, {
               update: true,
             })
             const outcome = mapThemeMarketplaceUpdateOutcome(result.status)
             if (result.status === 'installed') {
               void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
+            } else if (result.status === 'conflict') {
+              // The theme here was changed or came from elsewhere: replacing it is asked first.
+              requestThemeReplace(result, (token) => {
+                replaceThemeOnHost(scope.hostId, token)
+                  .then((replaced) => {
+                    if (replaced.status === 'installed') {
+                      void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
+                    } else if (replaced.status === 'failed') {
+                      warn(themeReason(replaced.error))
+                    }
+                  })
+                  .catch((error: unknown) => warn(errorMessage(error)))
+              })
             } else if (result.status === 'failed') {
-              toast(
-                src.t('marketplace:toast.updateFailed', {
-                  name: texts.theme(theme).name,
-                  error: themeReason(result.error),
-                }),
-                undefined,
-                { tone: 'warning' },
-              )
+              warn(themeReason(result.error))
             }
             return outcome
           },
@@ -283,6 +334,7 @@ export function readUpdateSources(
     skillUpdates: market.skillUpdates,
     servers: kept.mcp,
     texts: installedTextOf(scope, locale),
+    cards: useMarketCardsStore.getState().byHost[hostId ?? 'local']?.cards ?? NO_CARDS,
     workflows: useWorkflowsStore.getState().byHost[workflowsKey(hostId)]?.entries ?? [],
   }
 }

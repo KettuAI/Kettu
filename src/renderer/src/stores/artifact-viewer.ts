@@ -12,7 +12,7 @@ import {
 export type ViewerMode = 'view' | 'comment' | 'edit'
 
 /** What the right card holds, one at a time; an element picked in Edit shows its look over these. */
-export type RightCard = 'comments' | 'history' | 'tweaks'
+export type RightCard = 'comments' | 'history' | 'tweaks' | 'mermaid' | 'props'
 
 /** What a canvas's Pages card lists: every frame, the changed ones, or those with comments. */
 export type PagesFilter = 'all' | 'changed' | 'comments'

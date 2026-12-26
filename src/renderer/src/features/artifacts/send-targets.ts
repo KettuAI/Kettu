@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import type { VersionSummary } from '@shared/artifacts'
+import type { CommentBatchMessage } from '@shared/artifact-comments'
 import type { UserContent } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import {
@@ -164,7 +165,7 @@ export async function sendToSession(
   target: string,
   text: string,
   images: UserContent[] = [],
-  options?: { requestId?: string; onArrived?: () => void },
+  options?: { requestId?: string; commentBatch?: CommentBatchMessage; onArrived?: () => void },
 ): Promise<'sent' | 'drafted'> {
   if (target === NEW_SESSION) {
     await draftInNewSession(project, (key) => {
@@ -176,7 +177,12 @@ export async function sendToSession(
   }
   const content: UserContent[] = [{ type: 'text', text }, ...images]
   const send = (requestId: string) =>
-    host('sessions.queue', { sessionId: target, content, requestId })
+    host('sessions.queue', {
+      sessionId: target,
+      content,
+      ...(options?.commentBatch ? { commentBatch: options.commentBatch } : {}),
+      requestId,
+    })
   if (options?.requestId) await send(options.requestId)
   else {
     await sendOnce({

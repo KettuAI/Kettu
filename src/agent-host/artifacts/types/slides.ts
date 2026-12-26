@@ -1,21 +1,30 @@
-// The slides type: a deck of laid-out slides in JSON with pictures, paged through and presented,
-// and exported to PowerPoint and PDF.
+// The slides type: a deck of laid-out slides in JSON with pictures and live diagrams, paged
+// through and presented, and exported to PowerPoint and PDF.
 
 import { isImagePath } from '@shared/artifact-document'
 import {
   LAYOUT_FIELDS,
   LAYOUT_PARTS,
   LIMITS,
+  deckDiagramRefs,
   parseDeck,
   slideSize,
   SLIDE_LAYOUTS,
 } from '@shared/artifact-slides'
+import { MAX_EMBEDDED_DIAGRAMS } from '@shared/diagram-embed'
 import type { ContentDraft, TypePackage } from './registry'
 
 function checkSlides(draft: ContentDraft): string[] {
   const images = new Set([...draft.paths].filter(isImagePath))
   const parsed = parseDeck(draft.entry ?? '', images)
-  return 'problems' in parsed ? parsed.problems : []
+  if ('problems' in parsed) return parsed.problems
+  const refs = deckDiagramRefs(parsed.deck)
+  if (refs.length > MAX_EMBEDDED_DIAGRAMS) {
+    return [
+      `slides.json references ${refs.length} distinct diagrams; at most ${MAX_EMBEDDED_DIAGRAMS} are allowed.`,
+    ]
+  }
+  return []
 }
 
 const GUIDANCE =
@@ -25,15 +34,18 @@ const GUIDANCE =
   '(.pptx) and PDF. To make one: write slides.json as {"title": "...", "slides": [...]}, each ' +
   'slide an object with a layout and that layout’s fields (read the layouts reference first); ' +
   'give each picture in files as images/<name>.png (PNG, JPEG or GIF), with source when it is a ' +
-  'file in your working directory; then call create_artifact_from_type with type slides. To ' +
+  'file in your working directory; to embed a live diagram artifact of the same project, use the ' +
+  'diagram layout, bullets with "diagram", or a diagram element (read the diagrams reference); ' +
+  'then call create_artifact_from_type with type slides. To ' +
   'change it, read_artifact and update_artifact as for any artifact: edits on slides.json for a ' +
   'few words, or the whole file in files. Hard rules: a deck holds only slides.json and pictures ' +
   'under images/; text is plain, with no Markdown or HTML; Kettu lays the slides out, so use the ' +
   'layouts and give no positions, sizes or colors of your own; keep the boxes and elements a ' +
-  'slide already has, which the user placed or a PowerPoint file brought in; every write is ' +
+  'slide already has, which the user placed or a PowerPoint file brought in; embedded diagrams ' +
+  'must belong to the same project; every write is ' +
   'checked, and a refusal names the field to fix. To bring in a PowerPoint file, give it alone in ' +
   'files as a .pptx with source, and Kettu converts it into slides.json and pictures. The ' +
-  'references deck, layouts, elements and images give the detail.'
+  'references deck, layouts, elements, images and diagrams give the detail.'
 
 const DECK =
   'slides.json holds {"title": "Quarterly review", "theme": "light", "aspect": "16:9", "slides": ' +
@@ -53,7 +65,7 @@ const LAYOUT_EXAMPLES: Record<(typeof SLIDE_LAYOUTS)[number], string> = {
   bullets:
     '{"layout": "bullets", "title": "Why now", "bullets": ["Teams ship weekly", {"text": "Costs ' +
     'fell", "bullets": ["Hosting -30%", "Support -12%"]}], "image": "images/trend.png", "alt": ' +
-    '"Costs by month"}; with image, the picture sits on the right of the points',
+    '"Costs by month"}; with image (or diagram + optional page), the visual sits on the right of the points',
   'two-column':
     '{"layout": "two-column", "title": "Before and after", "left": {"heading": "Before", ' +
     '"bullets": ["Manual deploys"]}, "right": {"heading": "After", "text": "One click."}}; each ' +
@@ -61,6 +73,9 @@ const LAYOUT_EXAMPLES: Record<(typeof SLIDE_LAYOUTS)[number], string> = {
   image:
     '{"layout": "image", "title": "Sign-ups", "image": "images/signups.png", "alt": "Sign-ups ' +
     'per week, rising", "caption": "Source: analytics"}; the picture fills the slide below the title',
+  diagram:
+    '{"layout": "diagram", "title": "Checkout flow", "diagram": "art_01J...", "page": "checkout", ' +
+    '"caption": "Live architecture diagram"}; the diagram fills the slide below the title',
   quote: '{"layout": "quote", "quote": "It just works.", "attribution": "A customer"}',
   stats:
     '{"layout": "stats", "title": "In numbers", "stats": [{"value": "42%", "label": "faster"}, ' +
@@ -91,7 +106,8 @@ const ELEMENTS =
     .map(([layout, parts]) => `${layout}: ${parts.join(', ')}`)
     .join('; ') +
   '. Each element is a box with a "type": text {"text", "role": "title" for the slide\'s ' +
-  'title}, image {"image", "alt"}, shape {"shape": rect, round-rect, ellipse or line, "fill", ' +
+  'title}, image {"image", "alt"}, diagram {"diagram", "page" (optional), "alt" (optional)}, ' +
+  'shape {"shape": rect, round-rect, ellipse or line, "fill", ' +
   '"line", "text"} or table {"rows": [[cells]], "size"}. Text and shapes take "size" in pixels, ' +
   '"bold", "italic", "color" as #rrggbb, "align" (left, center, right), "valign" (top, middle, ' +
   `bottom) and "bullets" (each line a point). At most ${LIMITS.elements} elements on a slide. ` +
@@ -105,10 +121,20 @@ const IMAGES =
   '"alt" saying what it shows; every picture a slide names must be a file of the version. A chart ' +
   'reads best drawn at the size it shows, about 1200 by 600 pixels for an image slide.'
 
+const DIAGRAMS =
+  'A slide can embed a live diagram artifact of the same project in three ways: a slide with ' +
+  'layout "diagram" (fields title, diagram, optional page, alt, caption), a "bullets" slide with ' +
+  '"diagram" and optional "page" beside the points (instead of "image"), or a positioned element ' +
+  '{"type": "diagram", "x", "y", "w", "h", "diagram": "art_...", "page": "...", "alt": "..."}. ' +
+  'Leave out "page" to show the diagram\'s first page, or set it to a page id of that diagram. ' +
+  'Edits to the diagram appear live on the slide; PowerPoint, PDF exports and published copies ' +
+  `freeze it as a picture at export time. Up to ${MAX_EMBEDDED_DIAGRAMS} distinct diagrams per deck.`
+
 export const slidesType: TypePackage = {
   name: 'slides',
   title: 'Slides',
-  summary: 'A slide deck to present: laid-out slides in JSON, exported to PowerPoint and PDF.',
+  summary:
+    'A slide deck to present: laid-out slides in JSON with pictures and live diagrams, exported to PowerPoint and PDF.',
   formats: { 1: { check: checkSlides } },
   guidance: GUIDANCE,
   references: {
@@ -116,6 +142,7 @@ export const slidesType: TypePackage = {
     layouts: { title: 'Layouts', text: `Each slide's layout and its fields. ${LAYOUTS}` },
     elements: { title: 'Elements and boxes', text: ELEMENTS },
     images: { title: 'Pictures', text: IMAGES },
+    diagrams: { title: 'Embedded diagrams', text: DIAGRAMS },
   },
   capabilities: ['content'],
   exports: ['pptx', 'pdf'],

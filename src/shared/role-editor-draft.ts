@@ -9,6 +9,7 @@ export const ROLE_TITLE_CHARS = 100
 export const ROLE_DESCRIPTION_CHARS = 500
 export const ROLE_SUGGESTION_CHARS = 200
 export const ROLE_SLUG_CHARS = 64
+export const DEFAULT_ROLE_SLUG = 'my-role'
 
 const UTF8_ENCODER = new TextEncoder()
 
@@ -139,15 +140,19 @@ export function roleSaveParams(
   }
 }
 
+export type RoleSlugValidationError = 'slugInvalidStart' | 'slugInvalid'
+
 export type RoleDraftValidationError =
   | 'titleRequired'
   | 'titleTooLong'
   | 'descriptionTooLong'
   | 'slugRequired'
-  | 'slugInvalid'
+  | RoleSlugValidationError
   | 'slugExists'
   | 'instructionsRequired'
   | 'tooLarge'
+
+const ROLE_SLUG_START = /^[A-Za-z0-9]/
 
 export function normalizeRoleOneLine(value: string): string {
   return value.replace(/\s+/g, ' ').trim()
@@ -171,16 +176,42 @@ export function roleMarkdownBytes(markdown: string): number {
 export function slugifyRoleTitle(input: string): string {
   return input
     .trim()
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
     .replace(/\.{2,}/g, '.')
-    .slice(0, 64)
-    .replace(/[^a-z0-9]+$/g, '')
+    .replace(/^[._-]+|[._-]+$/g, '')
+    .slice(0, ROLE_SLUG_CHARS)
+    .replace(/[._-]+$/g, '')
+}
+
+/** Picks `base` when free, else `base-2`, `base-3`, ... without colliding case-insensitively. */
+export function uniqueRoleSlug(base: string, taken: ReadonlySet<string>): string {
+  const cleaned = validRoleSlug(base) ? base : DEFAULT_ROLE_SLUG
+  if (!hasRoleSlugConflict(cleaned, taken, null)) return cleaned
+  for (let n = 2; ; n += 1) {
+    const suffix = `-${n}`
+    const stem = cleaned.slice(0, ROLE_SLUG_CHARS - suffix.length).replace(/[._-]+$/g, '')
+    const candidate = `${stem}${suffix}`
+    if (validRoleSlug(candidate) && !hasRoleSlugConflict(candidate, taken, null)) return candidate
+  }
+}
+
+/** Auto-generated slug for a role title: empty for blank titles, deduplicated `my-role` for non-ASCII ones. */
+export function autoRoleSlug(title: string, taken: ReadonlySet<string>): string {
+  if (normalizeRoleOneLine(title) === '') return ''
+  return slugifyRoleTitle(title) || uniqueRoleSlug(DEFAULT_ROLE_SLUG, taken)
 }
 
 export function validRoleSlug(slug: string): boolean {
   return PLUGIN_ITEM_NAME.test(slug) && !slug.includes('..')
+}
+
+export function roleSlugError(slug: string): RoleSlugValidationError | null {
+  if (validRoleSlug(slug)) return null
+  if (slug.length > 0 && !ROLE_SLUG_START.test(slug)) return 'slugInvalidStart'
+  return 'slugInvalid'
 }
 
 export function parseRoleListInput(raw: string): string[] {
@@ -319,7 +350,8 @@ export function validateRoleDraft(params: {
   }
   const trimmedSlug = params.slug.trim()
   if (trimmedSlug.length === 0) return 'slugRequired'
-  if (!validRoleSlug(trimmedSlug)) return 'slugInvalid'
+  const slugFormatError = roleSlugError(trimmedSlug)
+  if (slugFormatError !== null) return slugFormatError
   if (hasRoleSlugConflict(trimmedSlug, params.existingUserSlugs, params.previousSlug)) {
     return 'slugExists'
   }

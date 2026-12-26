@@ -20,14 +20,15 @@ import {
   type ExternalAccountInfo,
   type ExternalAsk,
   type ExternalClient,
+  type ExternalMessage,
   type ExternalRead,
   type ExternalSend,
   type ExternalSent,
   type Json,
 } from '../types'
 import { approvalDecision, pendingApprovals } from './approvals'
-import { eventSession, readEvents } from './events'
-import { musedEnv } from './program'
+import { ENDED, eventSession, readEvents } from './events'
+import { musedEnv, musedSignIn } from './program'
 
 const CALL_MS = 60_000
 /** Waking the assistant's computer and uploading images take longer than a read. */
@@ -38,7 +39,7 @@ export interface MuseClientOptions {
   folder: string
   env: Env
   spawn: HostedSpawn
-  program(): Promise<string>
+  program(signal?: AbortSignal): Promise<string>
 }
 
 /** The error of an answer that says it failed; null for one that worked. */
@@ -56,42 +57,64 @@ export function museError(answer: Json): ExternalError | null {
   return new ExternalError('unreachable', message)
 }
 
+/** An id that says who it is, which one that mused blanked out does not. */
+function stableId(value: unknown): string | null {
+  const id = text(value)
+  return id && !/redacted|\*{3}/i.test(id) ? id : null
+}
+
 export class MuseClient implements ExternalClient {
   readonly provider = 'muse' as const
   readonly abilities = EXTERNAL_ABILITIES.muse
   readonly turnPollMs = 1200
   readonly idlePollMs = 45_000
   private rpc: Promise<LineRpc> | null = null
+  private rpcStop: (() => void) | null = null
   private queue: Promise<unknown> = Promise.resolve()
   private stopping = false
   /** The id the main conversation goes by in the events and approvals, once one named it. */
   private mainId: string | null = null
   private known = new Set<string>()
+  /** Last seen streaming snapshot per conversation, to avoid extra thread polls while growing. */
+  private readonly growing = new Map<string, string>()
 
   constructor(private readonly options: MuseClientOptions) {}
 
   async account(): Promise<ExternalAccountInfo> {
-    // Asks without waking the assistant's computer, which answers who it is only while it runs.
     const status = await this.call('muse_status', { check_vm: true }, CALL_MS, false)
     if (status.authenticated !== true) {
       throw new ExternalError('signed_out', text(status.auth_error) ?? 'Not signed in to Muse')
     }
     const identity = record(status.identity)
     const person = { ...identity, ...record(identity.user) }
-    const vm = text(status.vm_id)
-    const id = [person.user_id, person.id, person.email].map(text).find(Boolean)
-    // A value mused blanked out says nothing about who it is.
-    const stable = [vm, id].find((value) => value && !/redacted|\*{3}/i.test(value))
-    if (!stable) throw new ExternalError('unreachable', 'Muse did not say whose account this is')
-    return { id: stable, name: text(person.name), email: text(person.email) }
+    // The status names the assistant's computer only while that runs. It sleeps when nobody talks to
+    // the assistant, so its id is then taken from the sign-in, or else from waking it.
+    const id =
+      stableId(status.vm_id) ??
+      (await this.signedInComputer()) ??
+      [person.user_id, person.id, person.email].map(stableId).find(Boolean) ??
+      stableId((await this.call('muse_wake', { wait_ready: false }, SLOW_MS)).vm_id)
+    if (!id) throw new ExternalError('unreachable', 'Muse did not say whose account this is')
+    return { id, name: text(person.name), email: text(person.email) }
+  }
+
+  /** The id of the assistant's computer as `mused login` kept it with the sign-in. */
+  private async signedInComputer(): Promise<string | null> {
+    try {
+      const saved = await readFile(musedSignIn(this.options.folder), 'utf8')
+      return stableId(record(JSON.parse(saved)).vm_id)
+    } catch {
+      return null
+    }
   }
 
   async conversations(): Promise<ExternalConversation[]> {
-    const answer = await this.call('muse_threads', { include_archived: false, limit: 200 })
+    const answer = await this.threads()
     const found = list(answer.threads).flatMap((item): ExternalConversation[] => {
       const id = text(item.session_id) ?? text(item.id) ?? text(item.chat_id)
-      if (!id || id === this.mainId || item.is_main === true) return []
-      const at = time(item.updated_at) ?? time(item.last_message_at) ?? time(item.updatedAt)
+      if (id && item.is_primary === true) this.mainId = id
+      if (!id || id === this.mainId) return []
+      const at = time(item.updated_at_ms) ?? time(item.created_at_ms)
       return [{ id, title: text(item.title) ?? text(item.name) ?? '', updatedAt: at }]
     })
     this.known = new Set(found.map((item) => item.id))
@@ -105,8 +128,59 @@ export class MuseClient implements ExternalClient {
       this.mainId ??= events.map(eventSession).find((id) => id !== null) ?? null
     }
     const read = readEvents(events)
+    if (!read.working) {
+      this.growing.delete(conversation)
+      return read
+    }
+    const lastUser = read.messages.findLastIndex((item) => item.kind === 'user')
+    const tail = read.messages.slice(lastUser + 1)
+    const replied = tail.some((item) => item.kind === 'agent' && !item.proactive)
+    const streaming = tail.filter(
+      (item): item is Extract<ExternalMessage, { kind: 'agent' }> =>
+        item.kind === 'agent' && item.streaming,
+    )
+    if (streaming.length > 0) {
+      const signature = streaming
+        .map(
+          (item) =>
+            `${item.id}\0${item.text}\0${item.files.map((file) => file.source ?? file.name).join('\x1f')}`,
+        )
+        .join('\0\0')
+      if (this.growing.get(conversation) !== signature) {
+        this.growing.set(conversation, signature)
+        return { ...read, asks: await this.asks(conversation) }
+      }
+    } else {
+      this.growing.delete(conversation)
+    }
+    if (await this.ended(conversation, replied)) {
+      const messages = read.messages.some((item) => item.kind === 'agent' && item.streaming)
+        ? read.messages.map((item) =>
+            item.kind === 'agent' && item.streaming ? { ...item, streaming: false } : item,
+          )
+        : read.messages
+      return { ...read, working: false, messages }
+    }
     // Something to approve holds the answer up, so it is asked for only while one is awaited.
-    return read.working ? { ...read, asks: await this.asks(conversation) } : read
+    return { ...read, asks: await this.asks(conversation) }
+  }
+
+  /** Whether the thread status says the turn is over (file-only answer or interrupted reply). */
+  private async ended(conversation: string, replied: boolean): Promise<boolean> {
+    const threads = list((await this.threads()).threads)
+    const thread = threads.find((item) =>
+      conversation === MAIN_CONVERSATION
+        ? item.is_primary === true || (this.mainId !== null && item.session_id === this.mainId)
+        : item.session_id === conversation,
+    )
+    const status = text(thread?.status)?.trim().toLowerCase()
+    if (!status) return false
+    if (status === 'interrupted') return true
+    return replied && ENDED.has(status)
+  }
+
+  private threads(): Promise<Json> {
+    return this.call('muse_threads', { include_archived: false, limit: 200 })
   }
 
   async send(conversation: string | null, message: ExternalSend): Promise<ExternalSent> {
@@ -179,8 +253,11 @@ export class MuseClient implements ExternalClient {
 
   close(): void {
     this.stopping = true
-    void this.rpc?.then((rpc) => rpc.close()).catch(() => {})
+    this.growing.clear()
+    const stop = this.rpcStop
     this.rpc = null
+    this.rpcStop = null
+    stop?.()
   }
 
   /** The approvals of a conversation; the main one also gets those no other one is known to have. */
@@ -244,18 +321,38 @@ export class MuseClient implements ExternalClient {
 
   private start(): Promise<LineRpc> {
     if (this.stopping) return Promise.reject(new ExternalError('unreachable', 'Stopping'))
-    this.rpc ??= (async () => {
+    if (this.rpc) return this.rpc
+    const abort = new AbortController()
+    let liveRpc: LineRpc | null = null
+    const stop = (): void => {
+      liveRpc?.close()
+      abort.abort()
+    }
+    const starting = (async () => {
       const { folder, env, spawn } = this.options
-      const command = await this.options.program()
+      const command = await this.options.program(abort.signal)
+      if (this.stopping || abort.signal.aborted) {
+        throw new ExternalError('unreachable', 'Stopping')
+      }
       await mkdir(path.join(folder, 'files'), { recursive: true, mode: 0o700 })
+      if (this.stopping || abort.signal.aborted) {
+        throw new ExternalError('unreachable', 'Stopping')
+      }
       const child = spawn({
         command,
         args: ['mcp', '--enable-raw'],
         cwd: path.join(folder, 'files'),
         env: musedEnv(env, folder),
+        signal: abort.signal,
       })
       const rpc = new LineRpc(child)
-      void rpc.closed.then(() => (this.rpc = null))
+      liveRpc = rpc
+      void rpc.closed.then(() => {
+        if (this.rpc === starting) {
+          this.rpc = null
+          this.rpcStop = null
+        }
+      })
       await rpc.request(
         'initialize',
         {
@@ -265,12 +362,21 @@ export class MuseClient implements ExternalClient {
         },
         CALL_MS,
       )
+      if (this.stopping || abort.signal.aborted) {
+        throw new ExternalError('unreachable', 'Stopping')
+      }
       rpc.notify('notifications/initialized')
       return rpc
     })().catch((error: unknown) => {
-      this.rpc = null
+      stop()
+      if (this.rpc === starting) {
+        this.rpc = null
+        this.rpcStop = null
+      }
       throw error
     })
-    return this.rpc
+    this.rpc = starting
+    this.rpcStop = stop
+    return starting
   }
 }

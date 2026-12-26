@@ -370,5 +370,91 @@ describe('OMP model requests', () => {
         '/Users/ann/x': ['first one', 'second'],
       })
     })
+
+    it('hides nested object strings under a secret name while keeping plain counts and flags', () => {
+      const nested = {
+        api_key: {
+          value: 'fake plain text',
+          nested: { label: 'fake inner value', list: ['fake item one', { raw: 'fake item two' }] },
+          startsWithDigits: '123 fake words',
+          braced: '{fake-braced-value}',
+          count: 3,
+          enabled: true,
+          empty: '',
+        },
+        credentials: {
+          user: 'fake-user',
+          pass: 'fake pass phrase',
+        },
+        output_tokens_details: {
+          thinking_tokens: 1379,
+          cached: '4096',
+        },
+        ordinary: {
+          value: 'visible text',
+        },
+      }
+      expect(maskStrings(nested, mask)).toEqual({
+        api_key: {
+          value: '<redacted>',
+          nested: { label: '<redacted>', list: ['<redacted>', { raw: '<redacted>' }] },
+          startsWithDigits: '<redacted>',
+          braced: '<redacted>',
+          count: 3,
+          enabled: true,
+          empty: '',
+        },
+        credentials: {
+          user: '<redacted>',
+          pass: '<redacted>',
+        },
+        output_tokens_details: {
+          thinking_tokens: 1379,
+          cached: '4096',
+        },
+        ordinary: {
+          value: 'visible text',
+        },
+      })
+    })
+
+    it('masks Cookie, Set-Cookie, auth, session, bearer, and spaced secret keys while preserving session ids and lookalikes', () => {
+      const payload = {
+        headers: {
+          Cookie: 'sid=abc123; csrf=xyz789',
+          'Set-Cookie': ['a=1; Path=/; HttpOnly', 'b=2; Secure'],
+          'sEt-CoOkIe': 'c=3; HttpOnly',
+          'X-Auth': 'x-auth-value',
+        },
+        auth: 'auth-value',
+        session: 'session-value',
+        bearer: 'bearer-value',
+        'api key': 'api-key-value',
+        'private key': 'private-key-value',
+        author: 'Alice',
+        authMode: 'oauth',
+        sessionCount: 4,
+        sessionId: 'kettu-session-1',
+        session_id: 'claude-session-2',
+      }
+      expect(maskStrings(payload, mask)).toEqual({
+        headers: {
+          Cookie: '<redacted>',
+          'Set-Cookie': ['<redacted>', '<redacted>'],
+          'sEt-CoOkIe': '<redacted>',
+          'X-Auth': '<redacted>',
+        },
+        auth: '<redacted>',
+        session: '<redacted>',
+        bearer: '<redacted>',
+        'api key': '<redacted>',
+        'private key': '<redacted>',
+        author: 'Alice',
+        authMode: 'oauth',
+        sessionCount: 4,
+        sessionId: 'kettu-session-1',
+        session_id: 'claude-session-2',
+      })
+    })
   })
 })

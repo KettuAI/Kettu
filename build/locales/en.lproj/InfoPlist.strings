@@ -1,0 +1,9 @@
+"NSAppleEventsUsageDescription" = "A command that an agent or the terminal runs wants to use AppleScript.";
+"NSCameraUsageDescription" = "Kettu uses the camera to show a connected iPhone or iPad screen, or for commands run by an agent or the terminal.";
+"NSMicrophoneUsageDescription" = "Kettu uses the microphone to show a connected iPhone or iPad screen, or for commands run by an agent or the terminal.";
+"NSDesktopFolderUsageDescription" = "A command that an agent or the terminal runs wants to access files in your Desktop folder.";
+"NSDocumentsFolderUsageDescription" = "A command that an agent or the terminal runs wants to access files in your Documents folder.";
+"NSDownloadsFolderUsageDescription" = "A command that an agent or the terminal runs wants to access files in your Downloads folder.";
+"NSRemovableVolumesUsageDescription" = "A command that an agent or the terminal runs wants to access files on a removable volume.";
+"NSNetworkVolumesUsageDescription" = "A command that an agent or the terminal runs wants to access files on a network volume.";
+"NSLocalNetworkUsageDescription" = "Kettu and commands that an agent or the terminal runs want to connect to devices or services on your local network.";

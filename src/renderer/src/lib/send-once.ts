@@ -2,6 +2,8 @@
 // message sent again carries, and the host is asked whether the first one arrived.
 
 import {
+  CONFIRM_WAITS_MS,
+  LOCAL_CONFIRM_WAITS_MS,
   confirmSend,
   fingerprint,
   mayHaveArrived,
@@ -12,6 +14,12 @@ import {
 import { randomId } from '@shared/random-id'
 import { errorMessage, hostAt } from './host'
 import { i18n } from './i18n'
+
+/**
+ * Checks whether the current runtime is the browser web client without eagerly importing
+ * `./platform`, which reads `window.kettu` at module evaluation time in Node-env tests.
+ */
+const isWebClient = (): boolean => typeof window !== 'undefined' && window.kettu?.client === 'web'
 
 /** What to show for a message that got no answer or failed. */
 export function sendErrorMessage(error: unknown): string {
@@ -29,6 +37,7 @@ export function askWhetherSent(
     ask: () => hostAt(hostId, 'sessions.checkSend', { scope, requestId }),
     current,
     wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    waits: hostId === null && !isWebClient() ? LOCAL_CONFIRM_WAITS_MS : CONFIRM_WAITS_MS,
   })
 }
 

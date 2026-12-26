@@ -333,6 +333,11 @@ export class PluginRemoteBridge {
     return this.forwards.listActiveAsUserForwards()
   }
 
+  /** Returns whether any open plugin tunnel currently targets `hostId`. */
+  hasActiveTunnelsForHost(hostId: string): boolean {
+    return this.forwards.hasActiveForHost(hostId)
+  }
+
   /** Aborts every in-flight plugin inbox transfer belonging to `pluginId`. */
   abortPluginInboxTransfers(pluginId: string, reason = 'Inbox transfer cancelled'): number {
     const active = this.activeInboxTransfers.get(pluginId)

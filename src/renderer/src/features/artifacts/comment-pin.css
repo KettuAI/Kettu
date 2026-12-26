@@ -1,0 +1,300 @@
+/* Prevent nested viewer iframes from swallowing pointermove/pointerup during pin repin drags. */
+html[data-pin-dragging] iframe {
+  pointer-events: none !important;
+}
+
+/* Shared 7-state comment pins, cluster badges, hover peek cards, and drag ghosts.
+   Uses only Kettu design tokens (no raw color literals). */
+
+.k-cpin {
+  position: absolute;
+  z-index: 6;
+  display: inline-grid;
+  place-items: center;
+  min-width: calc(22px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
+  padding: 0 5px;
+  border: 1.5px solid var(--bg-surface);
+  border-radius: 11px 11px 11px 3px;
+  background: var(--fill-ink);
+  color: var(--bg-surface);
+  font-size: calc(11px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  box-shadow: var(--elevation-float);
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+  transition:
+    transform var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    opacity var(--duration-fast) ease;
+}
+
+.k-cpin:hover {
+  transform: scale(1.08);
+  z-index: 8;
+}
+
+.k-cpin:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+
+/* 1. Not sent (draft) — held back out of current send selection */
+.k-cpin[data-state='draft'][data-held] {
+  background: var(--bg-surface);
+  color: var(--text-tertiary);
+  border-color: var(--border-strong);
+  border-style: dashed;
+}
+
+/* 2. Waiting in batch */
+.k-cpin[data-state='waiting'] {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  border-color: var(--border-strong);
+}
+
+/* 3. Agent actively changing this comment — spinning orange ring */
+.k-cpin[data-state='changing'] {
+  background: var(--fill-ink);
+  color: var(--bg-surface);
+  border-color: transparent;
+}
+.k-cpin[data-state='changing']::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  border-top-color: var(--attention-dot);
+  border-right-color: var(--attention-dot);
+  animation: k-cpin-spin 900ms linear infinite;
+  pointer-events: none;
+}
+
+/* 4. Agent asks something — solid ink pin with orange corner dot */
+.k-cpin[data-state='asks'] {
+  background: var(--fill-ink);
+  color: var(--bg-surface);
+  border-color: var(--bg-surface);
+}
+.k-cpin[data-state='asks']::after {
+  content: '';
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--attention-dot);
+  box-shadow: 0 0 0 1.5px var(--bg-surface);
+  pointer-events: none;
+}
+
+/* 5. Agent changed, ready to review — blue border + top-right micro check badge */
+.k-cpin[data-state='changed'] {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-color: var(--control-on);
+}
+.k-cpin__ok {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  display: inline-grid;
+  place-items: center;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--control-on);
+  color: var(--on-fill);
+  box-shadow: 0 0 0 1.5px var(--bg-surface);
+  pointer-events: none;
+}
+
+/* 6. Resolved — hollow green tick */
+.k-cpin[data-state='resolved'] {
+  background: var(--bg-surface);
+  color: var(--success);
+  border-color: var(--success);
+}
+
+/* 7. Original spot is gone — dashed outline */
+.k-cpin[data-state='gone'] {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-color: var(--text-primary);
+  border-style: dashed;
+}
+
+/* Open / active pin */
+.k-cpin[data-active] {
+  z-index: 9;
+  background: var(--control-on);
+  color: var(--on-fill);
+  border-color: var(--bg-surface);
+  border-style: solid;
+  transform: scale(1.1);
+}
+
+/* Highlighted when hovered in the Comments card or send popover */
+.k-cpin[data-hovered] {
+  z-index: 8;
+  transform: scale(1.12);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--control-on) 45%, transparent),
+    var(--elevation-popover);
+}
+
+/* Agent name flag beside the pin while an agent is actively changing this comment. */
+.k-cpin__flag {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 7px);
+  z-index: 7;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: calc(19px * var(--ui-scale));
+  padding: 0 7px 0 5px;
+  border-radius: 6px;
+  background: var(--artifact-writing);
+  box-shadow: var(--elevation-float);
+  font: var(--weight-semibold) calc(11.5px * var(--ui-scale)) / 1 var(--font-sans);
+  color: var(--on-fill);
+  white-space: nowrap;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.k-cpin__flag[data-flip] {
+  right: calc(100% + 7px);
+  left: auto;
+}
+
+/* Comment area outline (shown for an open/hovered area thread or while dragging a new area) */
+.k-carea {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  border: 1.5px solid var(--control-on);
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--control-on) 10%, transparent);
+}
+.k-carea--live {
+  border-style: dashed;
+}
+.k-carea--agent {
+  border: 2px solid var(--artifact-writing);
+  background: none;
+}
+
+/* While dragging, hide source pin cleanly */
+.k-cpin[data-dragging] {
+  opacity: 0.25;
+}
+
+/* Floating drag clone following the pointer */
+.k-cpin[data-floating] {
+  position: fixed;
+  z-index: var(--layer-menu);
+  pointer-events: none;
+  transform: scale(1.12);
+  box-shadow: var(--elevation-popover);
+}
+
+/* Gathered cluster pin */
+.k-cpin--cluster {
+  width: auto;
+  padding: 0 8px;
+  border-radius: 11px 11px 11px 3px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  box-shadow:
+    0 0 0 1px var(--border-subtle),
+    3px -3px 0 -1px var(--bg-surface),
+    3px -3px 0 0 var(--border-strong),
+    var(--elevation-float);
+  font-size: calc(11px * var(--ui-scale));
+  white-space: nowrap;
+}
+
+/* Inline chip variant for right card rows (static position, matching droplet shape) */
+.k-cpin--chip {
+  position: relative;
+  flex: none;
+  min-width: calc(22px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
+  box-shadow: none;
+  cursor: default;
+}
+.k-cpin--chip:hover {
+  transform: none;
+}
+
+/* Hover peek card (uses global tokens so it renders identically when portaled to body) */
+.k-cpeek {
+  position: fixed;
+  z-index: var(--layer-menu);
+  max-width: 264px;
+  padding: 9px 12px 10px;
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow:
+    0 0 0 0.5px var(--border-strong),
+    var(--elevation-popover);
+  pointer-events: none;
+  display: grid;
+  gap: 3px;
+}
+.k-cpeek__where {
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-cpeek__text {
+  font-size: var(--text-small);
+  line-height: 1.45;
+  color: var(--text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.k-cpeek__reply {
+  margin-top: 2px;
+  padding-top: 4px;
+  border-top: 0.5px solid var(--border-subtle);
+  font-size: var(--text-caption);
+  line-height: 1.4;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+@keyframes k-cpin-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .k-cpin[data-state='changing']::before {
+    animation: none;
+    border-color: var(--attention-dot);
+  }
+}
+:root[data-reduce-motion='always'] .k-cpin[data-state='changing']::before {
+  animation: none;
+  border-color: var(--attention-dot);
+}

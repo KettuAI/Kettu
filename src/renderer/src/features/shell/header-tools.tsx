@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } fro
 import type { IconSvgElement } from '@hugeicons/react'
 import {
   ArrowDown01Icon,
+  BubbleChatQuestionIcon,
   Cancel01Icon,
   MoreHorizontalIcon,
   SidebarRightIcon,
@@ -24,6 +25,9 @@ import { summaryParts } from '@renderer/features/board/board-model'
 import { useBoardActivity, useBoardNews } from '@renderer/features/board/use-board-activity'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { useSwarmApprovals } from '@renderer/features/swarm/use-swarm-approvals'
+import { toggleSide } from '@renderer/features/side-window/side-actions'
+import { useSideTool } from '@renderer/features/side-window/use-sides'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { usePane } from '@renderer/features/split/pane-context'
 import {
   DeleteSessionDialog,
@@ -40,7 +44,6 @@ import { useBrowserStore } from '@renderer/stores/browser'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
-import { useSideChatNews } from '@renderer/stores/side-chat'
 import {
   botOfPanel,
   closeSplitPane,
@@ -134,7 +137,12 @@ export function HeaderTools({
     files: sessionId !== null || projectPath !== null,
     shownPane,
   })
-  const buttons = tools.slice(0, slots)
+  // The side chat is opened from nowhere else in view, so it is the last one to go.
+  const last = tools.at(-1)
+  const buttons =
+    slots > 0 && slots < tools.length && last?.id === 'side'
+      ? [...tools.slice(0, slots - 1), last]
+      : tools.slice(0, slots)
   const hidden = tools.filter((tool) => !buttons.includes(tool))
   useGlideRows(ref, '.kp-tool')
   return (
@@ -156,10 +164,12 @@ export function HeaderTools({
           label={tool.label}
           icon={tool.icon}
           mark={tool.dot}
+          shortcut={tool.shortcut}
+          running={tool.running}
           pressed={tool.open}
           onClick={tool.onSelect}
         >
-          {tool.dot && <span aria-hidden className={dotClass(tool.dot)} />}
+          {tool.dot && <span aria-hidden data-tool={tool.id} className={dotClass(tool.dot)} />}
         </BarButton>
       ))}
       <ClosePaneButton />
@@ -170,13 +180,16 @@ export function HeaderTools({
 
 /** 顶栏快捷按钮定义，对应侧边面板中的常用标签。 */
 interface Tool {
-  id: 'swarm' | 'board' | 'files'
+  id: 'swarm' | 'board' | 'files' | 'side'
   /** 悬停提示文案，必要时附带运行与待处理摘要。 */
   label: string
   icon: IconSvgElement
   /** 对应标签当前正在侧边面板展示。 */
   open: boolean
   dot?: 'news' | 'needs'
+  shortcut?: string
+  /** Draws running dots in place of its icon. */
+  running?: boolean
   onSelect: () => void
 }
 
@@ -207,7 +220,7 @@ function useToolSlots(ref: RefObject<HTMLElement | null>, fixedSlots: number): n
   return slots
 }
 
-/** 顶栏快捷按钮列表：依次为看板和文件。 */
+/** 顶栏快捷按钮列表：依次为看板、文件和侧聊。 */
 function useBarTools({
   panel,
   sessionId,
@@ -238,7 +251,7 @@ function useBarTools({
     swarm.snapshot,
   )
   // 选中标签并打开面板；非焦点分屏点击时先聚焦该分屏。
-  const select = (id: Tool['id']) => () => {
+  const select = (id: Exclude<Tool['id'], 'side'>) => () => {
     if (context && !context.focused) focusPane(context.paneId)
     if (id === 'board' && boardFloating) {
       toggleBoard(panel)
@@ -251,6 +264,8 @@ function useBarTools({
     toggleSidePane(panel, id, true)
   }
   const swarmShortcut = useFormattedShortcut('toggleSwarm')
+  const side = useSideTool(sessionId)
+  const sideShortcut = useFormattedShortcut('sideChat')
   const tools: Tool[] = []
   if (swarm.hasSwarm && sessionId) {
     const { workingCount: activeCount, needsYouCount: waitingApproval } = countSwarmActivity(
@@ -295,6 +310,18 @@ function useBarTools({
       onSelect: select('files'),
     })
   }
+  if (side && sessionId) {
+    tools.push({
+      id: 'side',
+      icon: BubbleChatQuestionIcon,
+      ...side,
+      shortcut: sideShortcut,
+      onSelect: () => {
+        if (context && !context.focused) focusPane(context.paneId)
+        toggleSide(sessionId)
+      },
+    })
+  }
   return tools
 }
 
@@ -325,6 +352,7 @@ function BarButton({
   mark,
   shortcut,
   notices,
+  running = false,
   pressed,
   onClick,
   children,
@@ -335,6 +363,7 @@ function BarButton({
   mark?: 'news' | 'needs'
   shortcut?: string
   notices?: readonly string[]
+  running?: boolean
   pressed?: boolean
   onClick: () => void
   children?: ReactNode
@@ -355,7 +384,11 @@ function BarButton({
   return (
     <Tooltip key={drawnKey(button)}>
       <TooltipTrigger render={button}>
-        <PaneIcon icon={icon} size={16} />
+        {running ? (
+          <TurnDots phase="working" className="size-3.5 text-(--control-on)" />
+        ) : (
+          <PaneIcon icon={icon} size={16} />
+        )}
         {children}
       </TooltipTrigger>
       <TooltipContent className={cn(hasNotices && 'flex-col items-start gap-0.5')}>
@@ -380,7 +413,7 @@ function BarButton({
 
 /**
  * 面板收起时位于顶栏最右的侧边面板开关：打开上次标签或空面板列表，
- * 并聚合面板内不可见的提醒（侧聊新回答、Agent 新开页/设备、窄窗格折起的看板提醒）。
+ * 并聚合面板内不可见的提醒（Agent 新开页/设备、窄窗格折起的快捷按钮提醒）。
  */
 export function SidePanelButton({
   panel,
@@ -398,7 +431,6 @@ export function SidePanelButton({
   const shown = useShownVisiblePane(panel, projectPath) !== undefined
   const pageNews = useBrowserStore((s) => (browserSessionId ? !!s.unseen[browserSessionId] : false))
   const deviceNews = useDevicesStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
-  const chatNews = useSideChatNews(sessionId)
   const sidePanelShortcut = useFormattedShortcut('toggleSidePanel')
   if (shown) return null
   const hiddenDot = hiddenTools.some((tool) => tool.dot === 'needs')
@@ -407,19 +439,10 @@ export function SidePanelButton({
       ? 'news'
       : undefined
   const mark: 'news' | 'needs' | undefined =
-    hiddenDot === 'needs'
-      ? 'needs'
-      : hiddenDot || chatNews || pageNews || deviceNews
-        ? 'news'
-        : undefined
+    hiddenDot === 'needs' ? 'needs' : hiddenDot || pageNews || deviceNews ? 'news' : undefined
   const notices: string[] = []
   for (const tool of hiddenTools) {
     if (tool.dot) notices.push(tool.label)
-  }
-  if (chatNews) {
-    notices.push(
-      `${t('shell:surfaces.list.sideChat')} \u00b7 ${t('shell:headerTools.sideChatNews')}`,
-    )
   }
   if (pageNews || deviceNews) notices.push(t('shell:surfaces.news'))
   return (

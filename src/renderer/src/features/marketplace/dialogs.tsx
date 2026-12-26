@@ -1,51 +1,66 @@
-// The Marketplace's dialogs: a kept server's keys, its agents and its uninstall, and a server
-// added by hand.
+// The Marketplace's dialogs over something that is here already: a server's values, the agents a
+// plugin's tools go to, an MCP server's removal, and the question before a step that takes
+// something away.
 
-import { Key01Icon } from '@hugeicons/core-free-icons'
-import { useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useState, type FormEvent, type ReactNode } from 'react'
+import { GlobeIcon, LockKeyIcon, Robot01Icon, UserMultipleIcon } from '@hugeicons/core-free-icons'
+import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { skillTitle, specInputs, type MarketServer, type MarketSkill } from '@shared/marketplace'
+import { specInputs, type MarketServer } from '@shared/marketplace'
 import { groupMcpInputs } from '@shared/marketplace-item'
 import type { InstalledKettuPlugin } from '@shared/plugins'
-import { TextField } from '@renderer/components/affect/text-field'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@renderer/components/ui/alert-dialog'
-import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
-import { DialogSub } from '@renderer/components/ui/dialog-parts'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { toast } from '@renderer/components/ui/toast'
-import { SetButton } from '@renderer/features/settings/controls'
-import {
-  DIALOG_MONO_FIELD,
-  SettingsDialogBody,
-  SettingsDialogContent,
-  SettingsDialogFooter,
-  SettingsDialogHeader,
-  SettingsField,
-} from '@renderer/features/settings/settings-dialog'
 import { errorMessage } from '@renderer/lib/host'
 import type { ProtectedSurfaceKind } from '@renderer/lib/protected-surface-core'
-import { useTextFieldLabels } from '@renderer/lib/text-field-labels'
-import { resolveHostLabel } from '@renderer/stores/hosts'
 import { useHostScope } from '@renderer/stores/host-scope'
-import {
-  installSkill,
-  setServerAgents,
-  setSkillAgents,
-  uninstallServer,
-  type AgentChoice,
-} from './actions'
-import { AgentPicker, InputLabel, MoreOptions } from './install'
-import { setPluginToolAgents } from './plugin-actions'
+import { useHostName } from '@renderer/stores/window-host'
+import { uninstallServer, type AgentChoice } from './actions'
 import { useBotRow } from './bots-here'
-import { RemovesList, type RemovedRow } from './uninstall-parts'
+import { useChoosableAgents } from './hooks'
+import { LeaveDialog } from './leave-dialog'
+import {
+  GlyphTile,
+  MarketDialog,
+  MarketDialogBody,
+  MarketDialogError,
+  MarketDialogFoot,
+  MarketDialogHead,
+} from './market-dialog'
+import { MarketButton, Tray, TrayChoice } from './market-ui'
+import { useHereWord } from './market-numbers'
+import { catalogEntry, oauthFlow } from './model'
+import { useMarketplaceScopeInfo } from './multi-host'
+import { setPluginToolAgents } from './plugin-actions'
+import { ServerInputs } from './server-inputs'
+import { serverSubject } from './tile-art'
+import { ItemTile } from './tiles'
+import type { RemovedRow } from './uninstall-parts'
+
+/** The tile of a kept server, with its company's mark where the catalog knows it. */
+export function KeptServerTile({ server }: { server: MarketServer }) {
+  const entry = catalogEntry(useHostScope(), server.id)
+  return (
+    <ItemTile
+      subject={serverSubject({
+        id: server.id,
+        name: server.title,
+        brand: entry?.brand ?? null,
+        spec: server.spec,
+        official: entry?.official ?? false,
+      })}
+    />
+  )
+}
+
+/** The kind of the thing a dialog is about, and its computer where there are several. */
+function useKindLine(): (kind: string) => string {
+  const { hostId } = useHostScope()
+  const { hasMultipleComputers } = useMarketplaceScopeInfo()
+  const hostName = useHostName()
+  return (kind) =>
+    hasMultipleComputers || hostId !== null ? `${kind} · ${hostName(hostId)}` : kind
+}
 
 /** New values for a server's inputs: one typed replaces its value, Clear removes it. */
 export function KeysDialog({
@@ -58,164 +73,86 @@ export function KeysDialog({
   onOpenChange: (open: boolean) => void
 }) {
   return (
-    <Dialog protected surface="secret-entry" open={open} onOpenChange={onOpenChange}>
-      <SettingsDialogContent>
-        {open && <KeysForm server={server} onDone={() => onOpenChange(false)} />}
-      </SettingsDialogContent>
-    </Dialog>
+    <MarketDialog surface="secret-entry" width="small" open={open} onOpenChange={onOpenChange}>
+      <KeysForm server={server} onDone={() => onOpenChange(false)} />
+    </MarketDialog>
   )
 }
 
 function KeysForm({ server, onDone }: { server: MarketServer; onDone: () => void }) {
-  const { t } = useTranslation(['marketplace', 'common'])
-  const fieldLabels = useTextFieldLabels()
-  const { main, more } = groupMcpInputs(server.id, server.spec)
+  const { t } = useTranslation('marketplace')
+  const kindLine = useKindLine()
   const { useMarketplaceStore } = useHostScope()
   const set = useMarketplaceStore((s) => s.keys?.[server.id] ?? null)
+  const { more } = groupMcpInputs(server.id, server.spec)
   const [values, setValues] = useState<Record<string, string | null>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const changes = Object.fromEntries(
-    Object.entries(values).filter(([, value]) => value === null || value.trim() !== ''),
-  )
   const isSet = (name: string) => set?.includes(name) === true && values[name] !== null
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (Object.keys(changes).length === 0) return onDone()
+    const changes = Object.entries(values)
+      .map(([name, value]) => [name, value === null ? null : value.trim()] as const)
+      .filter(([, value]) => value !== '')
+    if (changes.length === 0) return onDone()
     setBusy(true)
     setError(null)
     try {
-      const trimmed = Object.fromEntries(
-        Object.entries(changes).map(([name, value]) => [
-          name,
-          value === null ? null : value.trim(),
-        ]),
-      )
-      await useMarketplaceStore.getState().setKeys({ serverId: server.id, values: trimmed })
+      await useMarketplaceStore
+        .getState()
+        .setKeys({ serverId: server.id, values: Object.fromEntries(changes) })
       toast(t('toast.keysSaved', { name: server.title }), undefined, { tone: 'success' })
       onDone()
-    } catch (e) {
-      setError(errorMessage(e))
+    } catch (failure) {
+      setError(t('dialogs.keys.failed', { error: errorMessage(failure) }))
     } finally {
       setBusy(false)
     }
   }
-  const field = (input: (typeof main)[number], autoFocus: boolean) => (
-    <TextField
-      key={input.name}
-      type={input.secret ? 'password' : 'text'}
-      labels={fieldLabels}
-      autoComplete="off"
-      spellCheck={false}
-      autoFocus={autoFocus}
-      prefix={input.prefix}
-      label={
-        <InputLabel
-          name={input.name}
-          title={input.title}
-          required={input.required}
-          service={server.title}
-          secret={input.secret}
-        />
-      }
-      hint={input.description}
-      placeholder={
-        values[input.name] === null
-          ? t('dialogs.keys.cleared')
-          : isSet(input.name)
-            ? t('dialogs.keys.replace')
-            : t('dialogs.keys.notSet')
-      }
-      value={values[input.name] ?? ''}
-      onChange={(event) => setValues((v) => ({ ...v, [input.name]: event.target.value }))}
-      suffix={
-        isSet(input.name) && !values[input.name] ? (
-          <button
-            type="button"
-            className="k-mkt-clear"
-            onClick={() => setValues((v) => ({ ...v, [input.name]: null }))}
-          >
-            {t('dialogs.keys.clear')}
-          </button>
-        ) : undefined
-      }
-    />
-  )
   return (
     <form onSubmit={(event) => void submit(event)}>
-      <SettingsDialogHeader title={t('dialogs.keys.title', { name: server.title })}>
-        {t('dialogs.keys.description')}
-      </SettingsDialogHeader>
-      <SettingsDialogBody>
-        {main.map((input, i) => field(input, i === 0))}
-        {more.length > 0 && (
-          <MoreOptions
-            key={String(set !== null)}
-            defaultOpen={more.some((input) => isSet(input.name))}
-          >
-            {more.map((input) => field(input, false))}
-          </MoreOptions>
-        )}
-        {error && (
-          <p role="alert" className="kettu-sd__error" data-selectable="">
-            {t('dialogs.keys.failed', { error })}
-          </p>
-        )}
-      </SettingsDialogBody>
-      <SettingsDialogFooter>
-        <DialogClose render={<SetButton size="md" variant="ghost" />}>
-          {t('common:actions.cancel')}
-        </DialogClose>
-        <SetButton size="md" variant="primary" type="submit" loading={busy}>
-          {t('dialogs.keys.save')}
-        </SetButton>
-      </SettingsDialogFooter>
+      <MarketDialogHead
+        tile={<KeptServerTile server={server} />}
+        title={t('dialogs.keys.title', { name: server.title })}
+        line={kindLine(t('kind.mcp'))}
+      />
+      <MarketDialogBody>
+        <ServerInputs
+          server={server}
+          values={values}
+          openMore={more.some((input) => isSet(input.name))}
+          placeholder={(name) =>
+            t(
+              values[name] === null
+                ? 'dialogs.keys.cleared'
+                : isSet(name)
+                  ? 'dialogs.keys.replace'
+                  : 'dialogs.keys.notSet',
+            )
+          }
+          end={(name) =>
+            isSet(name) && !values[name] ? (
+              <button
+                type="button"
+                className="mkt-act"
+                onClick={() => setValues((all) => ({ ...all, [name]: null }))}
+              >
+                {t('dialogs.keys.clear')}
+              </button>
+            ) : null
+          }
+          onChange={(name, value) => setValues((all) => ({ ...all, [name]: value }))}
+        />
+        <p>{t('dialogs.keys.description')}</p>
+        <MarketDialogError>{error}</MarketDialogError>
+      </MarketDialogBody>
+      <MarketDialogFoot>
+        <MarketButton onClick={onDone}>{t('market.do.cancel')}</MarketButton>
+        <MarketButton look="main" type="submit" busy={busy}>
+          {t('market.do.save')}
+        </MarketButton>
+      </MarketDialogFoot>
     </form>
-  )
-}
-
-/** Which agents a kept server goes to. */
-export function AgentsDialog({
-  server,
-  open,
-  onOpenChange,
-}: {
-  server: MarketServer
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}) {
-  const scope = useHostScope()
-  return (
-    <ChooseAgentsDialog
-      name={server.title}
-      value={server.agents}
-      open={open}
-      onOpenChange={onOpenChange}
-      save={(agents) => setServerAgents(scope, server.id, agents)}
-    />
-  )
-}
-
-/** Which agents a kept skill goes to. */
-export function SkillAgentsDialog({
-  skill,
-  open,
-  onOpenChange,
-}: {
-  skill: MarketSkill
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}) {
-  const scope = useHostScope()
-  return (
-    <ChooseAgentsDialog
-      name={skillTitle(skill)}
-      value={skill.agents}
-      open={open}
-      onOpenChange={onOpenChange}
-      save={(agents) => setSkillAgents(scope, skill.id, agents)}
-      forSkills
-    />
   )
 }
 
@@ -233,49 +170,14 @@ export function PluginToolAgentsDialog({
 }) {
   const scope = useHostScope()
   return (
-    <ChooseAgentsDialog
-      name={name}
-      value={plugin.toolAgents ?? 'all'}
-      open={open}
-      onOpenChange={onOpenChange}
-      save={(agents) => setPluginToolAgents(scope, plugin, agents)}
-      forTools
-    />
-  )
-}
-
-function ChooseAgentsDialog({
-  name,
-  value,
-  open,
-  onOpenChange,
-  save,
-  forSkills = false,
-  forTools = false,
-}: {
-  name: string
-  value: AgentChoice
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  save: (agents: AgentChoice) => Promise<boolean>
-  forSkills?: boolean
-  forTools?: boolean
-}) {
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <SettingsDialogContent className="mx-sheet-dialog">
-        {open && (
-          <AgentsForm
-            name={name}
-            value={value}
-            save={save}
-            onDone={() => onOpenChange(false)}
-            forSkills={forSkills}
-            forTools={forTools}
-          />
-        )}
-      </SettingsDialogContent>
-    </Dialog>
+    <MarketDialog width="small" open={open} onOpenChange={onOpenChange}>
+      <AgentsForm
+        name={name}
+        value={plugin.toolAgents ?? 'all'}
+        save={(agents) => setPluginToolAgents(scope, plugin, agents)}
+        onDone={() => onOpenChange(false)}
+      />
+    </MarketDialog>
   )
 }
 
@@ -284,128 +186,146 @@ function AgentsForm({
   value,
   save,
   onDone,
-  forSkills,
-  forTools,
 }: {
   name: string
   value: AgentChoice
   save: (agents: AgentChoice) => Promise<boolean>
   onDone: () => void
-  forSkills: boolean
-  forTools: boolean
 }) {
-  const { t } = useTranslation(['marketplace', 'common'])
+  const { t } = useTranslation('marketplace')
+  const { hostId } = useHostScope()
+  const all = useChoosableAgents()
   const [agents, setAgents] = useState<AgentChoice>(value)
   const [busy, setBusy] = useState(false)
+  const picked = agents === 'all' ? [] : agents
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault()
-        if (busy) return
         setBusy(true)
-        // Keep the dialog open with the user's choices when saving fails; the action already toasted the error.
+        // The choices stay when they could not be saved; the action already said why.
         void save(agents)
           .then((saved) => {
             if (saved) onDone()
           })
-          .finally(() => {
-            setBusy(false)
-          })
+          .finally(() => setBusy(false))
       }}
     >
-      <SettingsDialogHeader title={t('dialogs.agents.title', { name })}>
-        {t(
-          forTools
-            ? 'dialogs.agents.descriptionTools'
-            : forSkills
-              ? 'dialogs.agents.descriptionSkill'
-              : 'dialogs.agents.description',
-        )}
-      </SettingsDialogHeader>
-      <SettingsDialogBody>
-        <AgentPicker
-          value={agents}
-          onChange={setAgents}
-          label={t('install.useIn')}
-          forSkills={forSkills}
-        />
-      </SettingsDialogBody>
-      <SettingsDialogFooter>
-        <DialogClose render={<SetButton size="md" variant="ghost" />}>
-          {t('common:actions.cancel')}
-        </DialogClose>
-        <SetButton size="md" variant="primary" type="submit" loading={busy}>
-          {t('dialogs.agents.save')}
-        </SetButton>
-      </SettingsDialogFooter>
+      <MarketDialogHead
+        tile={<GlyphTile icon={UserMultipleIcon} />}
+        title={t('dialogs.agents.title', { name })}
+        line={t('dialogs.agents.descriptionTools')}
+      />
+      <MarketDialogBody>
+        <Tray className="mkt-lines--scroll">
+          <TrayChoice
+            many
+            on={agents === 'all'}
+            title={t('market.item.allAgents')}
+            onSelect={() => setAgents('all')}
+          />
+          {all.map((agent) => {
+            const on = picked.includes(agent.id)
+            return (
+              <TrayChoice
+                key={agent.id}
+                many
+                on={on}
+                title={
+                  <span className="mkt-named">
+                    <AgentMark agent={agent.id} size={15} hostId={hostId} dot={null} />
+                    {agent.name}
+                  </span>
+                }
+                onSelect={() => {
+                  const next = on ? picked.filter((id) => id !== agent.id) : [...picked, agent.id]
+                  setAgents(next.length > 0 ? next : 'all')
+                }}
+              />
+            )
+          })}
+        </Tray>
+      </MarketDialogBody>
+      <MarketDialogFoot>
+        <MarketButton onClick={onDone}>{t('market.do.cancel')}</MarketButton>
+        <MarketButton look="main" type="submit" busy={busy}>
+          {t('market.do.save')}
+        </MarketButton>
+      </MarketDialogFoot>
     </form>
   )
 }
 
-/** The one confirmation an uninstall asks. */
+/** Before a server goes: what goes with it, the Bots that lose it, and that it can come back. */
 export function UninstallDialog({
   server,
-  oauth = false,
   open,
   onOpenChange,
   onUninstalled,
 }: {
   server: MarketServer
-  /** A server that signs in: removing it signs it out too. */
-  oauth?: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
-  onUninstalled: () => void
+  onUninstalled?: () => void
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const botRow = useBotRow('mcp', server)
+  const here = useHereWord()
+  const kindLine = useKindLine()
+  const bots = useBotRow('mcp', server)
+  const far = server.spec.type === 'http'
   const rows: RemovedRow[] = [
-    ...(oauth
+    ...(oauthFlow(server.spec)
       ? [
           {
             key: 'token',
-            icon: Key01Icon,
-            title: t('get.uninstall.serverToken'),
-            note: t('get.uninstall.serverTokenNote'),
+            icon: LockKeyIcon,
+            title: t('market.leave.signIn'),
+            note: t('market.leave.signInAgain'),
           },
         ]
-      : []),
-    ...(specInputs(server.spec).length > 0
-      ? [
-          {
-            key: 'keys',
-            icon: Key01Icon,
-            title: t('get.uninstall.serverKeys'),
-            note: t('get.uninstall.serverKeysNote'),
-          },
-        ]
-      : []),
-    ...botRow,
+      : specInputs(server.spec).length > 0
+        ? [
+            {
+              key: 'keys',
+              icon: LockKeyIcon,
+              title: t('get.uninstall.serverKeys'),
+              note: t('get.uninstall.serverKeysNote'),
+            },
+          ]
+        : []),
+    // A local one is a command: there is no copy of it that Kettu keeps.
+    {
+      key: 'address',
+      icon: GlobeIcon,
+      title: t(far ? 'market.leave.address' : 'market.leave.command'),
+      note: far ? t('market.leave.addressLine', { computer: here }) : undefined,
+    },
+    ...bots.map((row) => ({ ...row, icon: Robot01Icon })),
   ]
   return (
-    <ConfirmDialog
+    <LeaveDialog
       open={open}
       onOpenChange={onOpenChange}
-      title={t('get.uninstall.title', { name: server.title })}
-      body={t('get.uninstall.byline', {
-        kind: t('kind.mcp'),
-        host: resolveHostLabel(scope.hostId),
-      })}
-      note={<RemovesList rows={rows} undoNote={t('get.uninstall.undoNote')} />}
-      confirm={t('get.uninstall.confirm')}
+      tile={<KeptServerTile server={server} />}
+      name={server.title}
+      kindLabel={kindLine(t('kind.mcp'))}
+      far={far}
+      rows={rows}
       action={async () => {
         await uninstallServer(scope, server.id)
-        onUninstalled()
+        onUninstalled?.()
       }}
     />
   )
 }
 
-/** A destructive action's one confirmation; closes immediately and surfaces any failure via toast. */
+/** The one question before a step; it closes at once, and what fails after says so in a toast. */
 export function ConfirmDialog({
   open,
   onOpenChange,
+  tile,
+  icon,
   title,
   body,
   sub,
@@ -417,8 +337,13 @@ export function ConfirmDialog({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** The tile of the thing it is about. */
+  tile?: ReactNode
+  /** What the question is about, where it is about no one thing. */
+  icon?: IconSvgElement
   title: string
   body: ReactNode
+  /** The line under the title. */
   sub?: ReactNode
   note?: ReactNode
   confirm: string
@@ -426,120 +351,35 @@ export function ConfirmDialog({
   surface?: ProtectedSurfaceKind
   action: () => Promise<void>
 }) {
-  const { t } = useTranslation(['marketplace', 'common'])
+  const { t } = useTranslation('marketplace')
   const run = async () => {
     onOpenChange(false)
     try {
       await action()
-    } catch (e) {
-      toast(t('dialogs.failed', { error: errorMessage(e) }), undefined, { tone: 'warning' })
+    } catch (failure) {
+      toast(t('dialogs.failed', { error: errorMessage(failure) }), undefined, { tone: 'warning' })
     }
   }
   return (
-    <AlertDialog protected surface={surface} open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{title}</AlertDialogTitle>
-          <AlertDialogDescription>{body}</AlertDialogDescription>
-          {sub && <DialogSub>{sub}</DialogSub>}
-        </AlertDialogHeader>
+    <MarketDialog surface={surface} width="small" open={open} onOpenChange={onOpenChange}>
+      <MarketDialogHead
+        tile={tile ?? (icon && <GlyphTile icon={icon} />)}
+        title={title}
+        line={sub}
+      />
+      <MarketDialogBody>
+        {typeof body === 'string' ? <p>{body}</p> : body}
         {note}
-        <AlertDialogFooter>
-          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction variant={variant} onClick={() => void run()}>
-            {confirm}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  )
-}
-
-export function AddSkillDialog({
-  open,
-  onOpenChange,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}) {
-  return (
-    <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
-      <SettingsDialogContent>
-        {open && <AddSkillForm onDone={() => onOpenChange(false)} />}
-      </SettingsDialogContent>
-    </Dialog>
-  )
-}
-
-function AddSkillForm({ onDone }: { onDone: () => void }) {
-  const { t } = useTranslation(['marketplace', 'common'])
-  const scope = useHostScope()
-  const id = useId()
-  const [url, setUrl] = useState('')
-  const [agents, setAgents] = useState<AgentChoice>('all')
-  const [busy, setBusy] = useState(false)
-  const ready = isGithubUrl(url.trim())
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    if (!ready) return
-    setBusy(true)
-    // A failure shows as a toast, so the dialog only closes once the skill is kept.
-    const added = await installSkill(
-      scope,
-      { kind: 'github', url: url.trim() },
-      agents,
-      `github:${url}`,
-    )
-    setBusy(false)
-    if (added) onDone()
-  }
-  return (
-    <form onSubmit={(event) => void submit(event)}>
-      <SettingsDialogHeader title={t('dialogs.skill.title')}>
-        {t('dialogs.skill.description')}
-      </SettingsDialogHeader>
-      <SettingsDialogBody>
-        <SettingsField
-          label={t('dialogs.skill.url')}
-          htmlFor={`${id}-url`}
-          hint={url.trim() && !ready ? t('dialogs.skill.urlInvalid') : t('dialogs.skill.urlHint')}
+      </MarketDialogBody>
+      <MarketDialogFoot>
+        <MarketButton onClick={() => onOpenChange(false)}>{t('market.do.cancel')}</MarketButton>
+        <MarketButton
+          look={variant === 'destructive' ? 'danger' : 'main'}
+          onClick={() => void run()}
         >
-          <input
-            id={`${id}-url`}
-            className={DIALOG_MONO_FIELD}
-            autoFocus
-            autoComplete="off"
-            spellCheck={false}
-            autoCapitalize="off"
-            inputMode="url"
-            aria-invalid={url.trim() && !ready ? true : undefined}
-            placeholder={t('dialogs.skill.urlPlaceholder')}
-            value={url}
-            onChange={(event) => setUrl(event.target.value)}
-          />
-        </SettingsField>
-        <div className="kettu-sd__field">
-          <span className="k-mkt-values__label">{t('install.useIn')}</span>
-          <AgentPicker value={agents} onChange={setAgents} label={t('install.useIn')} forSkills />
-        </div>
-      </SettingsDialogBody>
-      <SettingsDialogFooter>
-        <DialogClose render={<SetButton size="md" variant="ghost" />}>
-          {t('common:actions.cancel')}
-        </DialogClose>
-        <SetButton size="md" variant="primary" type="submit" loading={busy} disabled={!ready}>
-          {t('dialogs.skill.submit')}
-        </SetButton>
-      </SettingsDialogFooter>
-    </form>
+          {confirm}
+        </MarketButton>
+      </MarketDialogFoot>
+    </MarketDialog>
   )
-}
-
-function isGithubUrl(text: string): boolean {
-  try {
-    const url = new URL(text)
-    return url.protocol === 'https:' && url.hostname === 'github.com' && url.pathname.length > 1
-  } catch {
-    return false
-  }
 }

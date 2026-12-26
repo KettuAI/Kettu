@@ -504,7 +504,9 @@ function Act({ share, onSettings }: { share: Share; onSettings: () => void }) {
     act =
       share.behind && !share.follows
         ? {
-            label: t('share.update', { version: share.head }),
+            label: share.versionBehind
+              ? t('share.update', { version: share.head })
+              : t('share.updateDiagrams'),
             busy: doing?.kind === 'update',
             disabled: doing !== null || share.asking,
             run: share.update,
@@ -607,9 +609,13 @@ function Foot({ share }: { share: Share }) {
           ? t('share.pending.foot')
           : share.follows
             ? t('share.follows')
-            : share.behind
-              ? t('share.behind', { version: page?.version })
-              : t('share.newest')}
+            : share.versionBehind && share.diagramsBehind
+              ? t('share.behindVersionAndDiagrams', { version: page.version })
+              : share.versionBehind
+                ? t('share.behind', { version: page.version })
+                : share.diagramsBehind
+                  ? t('share.behindDiagrams')
+                  : t('share.newest')}
       </span>
       <Button
         variant="ghost"

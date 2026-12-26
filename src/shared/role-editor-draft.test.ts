@@ -1,14 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import {
+  DEFAULT_ROLE_SLUG,
   ROLE_DESCRIPTION_CHARS,
   ROLE_FILE_BYTES,
+  ROLE_SLUG_CHARS,
   ROLE_TITLE_CHARS,
+  autoRoleSlug,
   buildRolePreviewMarkdown,
   hasRoleSlugConflict,
   isRoleDraftDirty,
   parseRoleListInput,
   roleMarkdownBytes,
+  roleSlugError,
   sliceRoleChars,
+  slugifyRoleTitle,
+  uniqueRoleSlug,
+  validRoleSlug,
   validateRoleDraft,
   type RoleDraftFields,
 } from './role-editor-draft'
@@ -338,5 +345,89 @@ describe('role-editor-draft', () => {
         previewBytes: roleMarkdownBytes(colonPreview),
       }),
     ).toBeNull()
+  })
+
+  it('auto-generates valid slugs by trimming leading/trailing dots, hyphens, and underscores and collapsing dots', () => {
+    expect(slugifyRoleTitle('.NET reviewer')).toBe('net-reviewer')
+    expect(slugifyRoleTitle('../Evil Role!@#')).toBe('evil-role')
+    expect(slugifyRoleTitle('.abc')).toBe('abc')
+    expect(slugifyRoleTitle('._-Foo..Bar___')).toBe('foo.bar')
+    expect(slugifyRoleTitle('a...b')).toBe('a.b')
+    expect(slugifyRoleTitle('-abc-')).toBe('abc')
+    expect(slugifyRoleTitle('v1..2 beta')).toBe('v1.2-beta')
+    expect(slugifyRoleTitle('Café Über')).toBe('cafe-uber')
+    expect(slugifyRoleTitle('Naïve Résumé — São Paulo')).toBe('naive-resume-sao-paulo')
+
+    // Punctuation-only or non-ASCII-only titles yield an empty slug (matches existing behavior).
+    expect(slugifyRoleTitle('...')).toBe('')
+    expect(slugifyRoleTitle('._-')).toBe('')
+    expect(slugifyRoleTitle('!@#$%')).toBe('')
+    expect(slugifyRoleTitle('代码审查员')).toBe('')
+
+    // Truncating to 64 characters must not leave a trailing dot, hyphen, or underscore.
+    expect(slugifyRoleTitle(`${'a'.repeat(ROLE_SLUG_CHARS - 1)}.rest`)).toBe(
+      'a'.repeat(ROLE_SLUG_CHARS - 1),
+    )
+    expect(slugifyRoleTitle(`${'a'.repeat(ROLE_SLUG_CHARS - 1)}-rest`)).toBe(
+      'a'.repeat(ROLE_SLUG_CHARS - 1),
+    )
+    expect(slugifyRoleTitle(`${'a'.repeat(ROLE_SLUG_CHARS - 1)}_rest`)).toBe(
+      'a'.repeat(ROLE_SLUG_CHARS - 1),
+    )
+    expect(slugifyRoleTitle(`${'a'.repeat(ROLE_SLUG_CHARS - 4)}._-.tail`)).toBe(
+      'a'.repeat(ROLE_SLUG_CHARS - 4),
+    )
+
+    const samples = [
+      '.NET reviewer',
+      '../Evil Role!@#',
+      '.abc',
+      '...foo...bar...',
+      '___role___',
+      `${'x'.repeat(80)}.md`,
+      `${'x'.repeat(63)}.y`,
+      `${'x'.repeat(63)}-y`,
+      `${'x'.repeat(63)}_y`,
+      '...',
+      '代码审查员',
+    ]
+    for (const sample of samples) {
+      const slug = slugifyRoleTitle(sample)
+      expect(slug === '' || validRoleSlug(slug)).toBe(true)
+    }
+  })
+
+  it('reports slugInvalidStart when a manually entered slug does not start with a letter or digit', () => {
+    const empty = new Set<string>()
+    for (const badStart of ['.net-reviewer', '-abc', '_abc', '.', '..foo', '@role', '中文']) {
+      expect(roleSlugError(badStart)).toBe('slugInvalidStart')
+      expect(
+        validateRoleDraft({
+          title: 'Role',
+          slug: badStart,
+          instructions: 'BODY',
+          previousSlug: null,
+          existingUserSlugs: empty,
+          previewBytes: 64,
+        }),
+      ).toBe('slugInvalidStart')
+    }
+
+    for (const badBody of ['bad..slug', 'abc.', 'abc-', 'abc_', 'a b', 'a'.repeat(65)]) {
+      expect(roleSlugError(badBody)).toBe('slugInvalid')
+    }
+
+    expect(roleSlugError('net-reviewer')).toBeNull()
+    expect(roleSlugError('v1.2_beta-3')).toBeNull()
+  })
+
+  it('autoRoleSlug falls back to deduplicated my-role slugs for non-ASCII names and empty for blank titles', () => {
+    expect(autoRoleSlug('', new Set())).toBe('')
+    expect(autoRoleSlug('   ', new Set())).toBe('')
+    expect(autoRoleSlug('Café Über', new Set())).toBe('cafe-uber')
+    expect(autoRoleSlug('代码审查员', new Set())).toBe(DEFAULT_ROLE_SLUG)
+    expect(autoRoleSlug('🦊🚀', new Set(['my-role']))).toBe('my-role-2')
+    expect(autoRoleSlug('代码审查员', new Set(['MY-ROLE', 'my-role-2']))).toBe('my-role-3')
+    expect(uniqueRoleSlug('my-role', new Set(['my-role', 'my-role-2']))).toBe('my-role-3')
   })
 })

@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type Ref } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type Ref } from 'react'
 import {
   ArrowDown01Icon,
   Calendar03Icon,
@@ -9,6 +9,7 @@ import {
 import type { TFunction } from 'i18next'
 import { getDomain } from 'tldts'
 import { useTranslation } from 'react-i18next'
+import { restoreFormCardDraft } from '@shared/card-drafts'
 import {
   createImeCompositionGuard,
   shouldBlurFieldOnEscape,
@@ -30,6 +31,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { cn } from '@renderer/lib/utils'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { SettingSelect } from '@renderer/features/settings/controls'
+import { clearCardDraft, flushDraft, readCardDraft, writeCardDraft } from '../composer/drafts'
 import { openLinkIn } from '../open-link'
 import { respondToPermission, respondWithValues } from './helpers'
 import { useAnswering } from './use-answering'
@@ -354,10 +356,23 @@ function FormCard({
 }) {
   const { t } = useTranslation('session')
   const permission = entry.permission!
-  const [draft, setDraft] = useState(() => startValues(request.fields))
+  const targetSessionId = respondSessionId ?? sessionId
+  const [draft, setDraft] = useState(() =>
+    restoreFormCardDraft(
+      readCardDraft(targetSessionId, permission.requestId),
+      request.fields,
+      startValues(request.fields),
+    ),
+  )
+  const touchedRef = useRef(false)
+  const submittedRef = useRef(false)
+  useEffect(() => {
+    if (!touchedRef.current || submittedRef.current) return
+    writeCardDraft(targetSessionId, permission.requestId, { kind: 'form', values: draft })
+  }, [targetSessionId, permission.requestId, draft])
+  useEffect(() => () => flushDraft(targetSessionId), [targetSessionId])
   const [tried, setTried] = useState(false)
   const [formIme] = useState(createImeCompositionGuard)
-  const targetSessionId = respondSessionId ?? sessionId
   const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
   const body = useRef<HTMLDivElement>(null)
   const busy = away || answering !== null
@@ -373,14 +388,23 @@ function FormCard({
     const sent = await send('submit', () =>
       respondWithValues(targetSessionId, permission.requestId, toValues(request.fields, draft)),
     )
-    if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
+    if (sent) {
+      submittedRef.current = true
+      clearCardDraft(targetSessionId, permission.requestId)
+      if (focused) emitAppEvent({ kind: 'focus-composer' })
+    }
   }
 
   const declineIt = () => {
     if (!decline || busy) return
     void send(decline.id, () =>
       respondToPermission(targetSessionId, permission.requestId, decline.id),
-    )
+    ).then((sent) => {
+      if (sent) {
+        submittedRef.current = true
+        clearCardDraft(targetSessionId, permission.requestId)
+      }
+    })
   }
 
   return (
@@ -435,7 +459,10 @@ function FormCard({
                             value={draft[field.key]}
                             disabled={busy}
                             invalid={!!shown}
-                            onChange={(value) => setDraft((d) => ({ ...d, [field.key]: value }))}
+                            onChange={(value) => {
+                              touchedRef.current = true
+                              setDraft((d) => ({ ...d, [field.key]: value }))
+                            }}
                           />
                           {field.description && (
                             <span className="ks-form__hint">{field.description}</span>
