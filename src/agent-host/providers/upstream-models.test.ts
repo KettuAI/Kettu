@@ -91,6 +91,36 @@ describe('mergeUpstreamModels', () => {
     expect(back.get('glm-4')?.enabled).toBe(false)
   })
 
+  it('takes out the disguised ids of a gateway once it lists the real ones', () => {
+    const current = [
+      stored('claude-opus-5-6'),
+      stored('gpt-4o', { enabled: false, missingUpstream: true, missingSince: NOW - DAY }),
+      stored('claude-fable-5-dd-o4-tpg'),
+      stored('claude-fable-5-dd-5-mlg', { enabled: false }),
+    ]
+    const real = listed('claude-opus-5-6', 'gpt-4o', 'glm-5')
+
+    // The user ticks models by hand, so the tick is a choice of the model it stands for.
+    const byHand = merge(current, real, { picked: true, newModels: 'none' })
+    expect([...byHand.keys()]).toEqual(['claude-opus-5-6', 'gpt-4o', 'glm-5'])
+    expect(byHand.get('gpt-4o')).toEqual(stored('gpt-4o'))
+    expect(byHand.get('glm-5')?.enabled).toBe(false)
+
+    // New models are ticked by themselves, so what the user took out stays out.
+    const byItself = merge(current, real, { picked: true })
+    expect([...byItself.keys()]).toEqual(['claude-opus-5-6', 'gpt-4o', 'glm-5'])
+    expect(byItself.get('gpt-4o')).toEqual(stored('gpt-4o', { enabled: false }))
+  })
+
+  it('keeps disguised ids where the gateway lists nothing else', () => {
+    const ids = ['claude-opus-5-6', 'claude-fable-5-dd-o4-tpg']
+    const models = merge(
+      ids.map((id) => stored(id)),
+      listed(...ids),
+    )
+    expect([...models.values()]).toEqual(ids.map((id) => stored(id)))
+  })
+
   it('drops the old catalog after another key or address was entered', () => {
     const models = merge([stored('model-a')], listed('model-b'), { reconnected: true })
     expect([...models.keys()]).toEqual(['model-b'])

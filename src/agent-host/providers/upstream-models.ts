@@ -41,6 +41,19 @@ export interface MergeUpstreamOptions {
   now: number
 }
 
+/**
+ * CLIProxyAPI lists its models that are not Claude's to Anthropic clients under this and the real
+ * id backwards. Earlier versions of Kettu stored those next to the real ones.
+ */
+const DISGUISED_PREFIX = 'claude-fable-5-dd-'
+
+/** The real id of a model listed under a disguised one, else null. */
+function disguisedId(id: string): string | null {
+  return id.startsWith(DISGUISED_PREFIX)
+    ? [...id.slice(DISGUISED_PREFIX.length)].reverse().join('')
+    : null
+}
+
 /** Ends what lasts only for a while: being new, and being remembered while missing. */
 function expired(model: ProviderModel, now: number): ProviderModel {
   if (!model.isNew && model.newSince === undefined) return model
@@ -111,6 +124,7 @@ function refreshed(model: ProviderModel, match: ProviderDiscoveredModel): Provid
  *   them when nothing about them is worth keeping; a partial one leaves them as they are.
  * - Data on the models it has is refreshed, except for the fields the user edited.
  * - Models it has for the first time are added, ticked as the provider's choice for new ones says.
+ * - Disguised ids go once the real ones are listed, and a tick the user gave one with them.
  */
 export function mergeUpstreamModels(
   currentModels: readonly ProviderModel[],
@@ -136,6 +150,12 @@ export function mergeUpstreamModels(
   for (const item of agentModelsOf(listed)) {
     if (!upstreamById.has(item.id)) upstreamById.set(item.id, item)
   }
+  /** The listed model that `id` is a disguise of, else null. */
+  const disguised = (id: string): string | null => {
+    const real = disguisedId(id)
+    return real !== null && upstreamById.has(real) ? real : null
+  }
+  for (const id of upstreamById.keys()) if (disguised(id) !== null) upstreamById.delete(id)
   const policy = newModelsPolicy(options.newModels, {
     size: complete ? upstreamById.size : Math.max(upstreamById.size, currentModels.length),
     allTicked: currentModels.length > 0 && currentModels.every((model) => model.enabled),
@@ -151,6 +171,11 @@ export function mergeUpstreamModels(
     return starters ? starters.has(id) : continuesSeries(id, inMenu)
   }
 
+  // Where new models are ticked by themselves, a tick on a disguise is no choice of the user's.
+  const tickedDisguised = new Set(
+    policy === 'all' ? [] : inMenu.map(disguised).filter((id) => id !== null),
+  )
+
   const nextModels: ProviderModel[] = []
   for (const stored of currentModels) {
     const model = expired(stored, options.now)
@@ -158,6 +183,7 @@ export function mergeUpstreamModels(
     if (!match) {
       // An earlier version listed the models no agent can run on.
       if (model.source === 'synced' && !isAgentModel(model.id)) continue
+      if (model.source === 'synced' && !hasEditedFields(model) && disguised(model.id)) continue
       if (!complete) nextModels.push(withPublicContext(model))
       else if (staysMissing(model, options, policy)) nextModels.push(missing(model))
       continue
@@ -165,7 +191,7 @@ export function mergeUpstreamModels(
     const base = refreshed(model, match)
     delete base.missingUpstream
     delete base.missingSince
-    if (untouched && ticked(base.id)) base.enabled = true
+    if ((untouched && ticked(base.id)) || tickedDisguised.has(base.id)) base.enabled = true
     nextModels.push(withPublicContext(base))
   }
 
@@ -188,7 +214,7 @@ export function mergeUpstreamModels(
           : {}),
         ...(discovered.protocols !== undefined ? { protocols: [...discovered.protocols] } : {}),
         price: discovered.price ? { ...discovered.price } : null,
-        enabled: ticked(discovered.id),
+        enabled: ticked(discovered.id) || tickedDisguised.has(discovered.id),
         // The first listing is the catalog itself, not news about it.
         ...(first ? {} : { isNew: true, newSince: options.now }),
         source: 'synced',
