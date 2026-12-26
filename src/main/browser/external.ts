@@ -1780,9 +1780,12 @@ export class ExternalBrowserManager {
         }
 
         const tabId = await this.createExtensionTab(conn, url, { background: false })
-        if (!session.ownedTabs.includes(tabId)) {
-          session.ownedTabs.push(tabId)
+        // Track user-clicked link tabs as shared (and immediately usable) so ending the session
+        // unlinks them without closing tabs the user opened themselves.
+        if (!session.ownedTabs.includes(tabId) && !session.sharedTabs.includes(tabId)) {
+          session.sharedTabs.push(tabId)
         }
+        session.allowedTabs.add(tabId)
         if (
           !session.agentTab ||
           parseExtensionTabId(session.agentTab)?.instanceId !== conn.instanceId
@@ -1849,9 +1852,10 @@ export class ExternalBrowserManager {
           url,
         })
       }
-      if (!session.ownedTabs.includes(tabId)) {
-        session.ownedTabs.push(tabId)
+      if (!session.ownedTabs.includes(tabId) && !session.sharedTabs.includes(tabId)) {
+        session.sharedTabs.push(tabId)
       }
+      session.allowedTabs.add(tabId)
       if (!session.agentTab || parseExtensionTabId(session.agentTab) !== null) {
         this.setAgentTab(session, tabId)
       }

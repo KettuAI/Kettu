@@ -6083,6 +6083,7 @@ export type HostEvent =
   | { type: 'market.skillTerminalChanged' }
   // How many files of a catalog skill the host has read, a few times a second while it reads them.
   | { type: 'market.skillProgress'; id: string; done: number; total: number }
+  | { type: 'market.pluginProgress'; id: string; done: number; total: number }
   | { type: 'market.mcpCheckChanged'; serverId: string; check: McpCheck }
   | { type: 'market.mcpToolsChanged'; serverId: string; changes: McpToolChanges | null }
   | { type: 'market.keysChanged' } // the Marketplace's keys changed; a page showing them reads again

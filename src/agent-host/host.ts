@@ -2620,7 +2620,7 @@ export class AgentHost {
         remove: (pluginId, keep) => this.workflowLibrary.removePlugin(pluginId, keep),
         changed: () => this.workflowLibrary.pluginChanged(),
       },
-      kettu: (id) => this.marketCommunity.download(id, 'agent-plugin'),
+      kettu: (id) => this.marketCommunity.downloadPlugin(id, (e) => this.hub.broadcast(e)),
       listing: (id) => this.marketCommunity.listing(id),
       listingNamed: (publisher, name) =>
         findListing((query) => this.marketCommunity.directory(query), publisher, name),

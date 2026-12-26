@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocketServer, type WebSocket } from 'ws'
+import { MAX_SESSION_TABS } from '@shared/browser'
 import { IDLE_CONTROL } from '@shared/control'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
 import {
@@ -1212,6 +1213,150 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     expect(external.tabTarget('priv-2')).not.toBeNull()
     expect(server.targets.has(s2Owned)).toBe(true)
     expect(external.sessionState('s1').tabs).toEqual([])
+  })
+
+  it('unlinks user-clicked openLink tabs on endSessions() without closing them even after agent claims them, while still closing agent-owned tabs and enforcing MAX_SESSION_TABS (#12100)', async () => {
+    const { server, external, tools } = await setup()
+
+    // 1. User clicks a link, then agent opens an owned tab in the same session.
+    await expect(external.openLink('s-link-end', 'https://example.com/pr/12100')).resolves.toBe(
+      true,
+    )
+    const clickedTabId = external.sessionState('s-link-end').tabs[0]!.id
+    expect(external.tabTarget(clickedTabId)).toBeNull()
+
+    const newOwned = await tools.call(1, 's-link-end', 'browser_tabs', { action: 'new' })
+    expect('result' in newOwned).toBe(true)
+    const ownedTabId = external.agentTab('s-link-end')!
+    expect(ownedTabId).not.toBe(clickedTabId)
+
+    external.endSessions(['s-link-end'])
+    await vi.waitFor(() => {
+      expect(server.targets.has(ownedTabId)).toBe(false)
+    })
+    expect(
+      server.commands.some(
+        (c) => c.method === 'Target.closeTarget' && c.params.targetId === ownedTabId,
+      ),
+    ).toBe(true)
+    expect(server.targets.has(clickedTabId)).toBe(true)
+    expect(
+      server.commands.some(
+        (c) => c.method === 'Target.closeTarget' && c.params.targetId === clickedTabId,
+      ),
+    ).toBe(false)
+    expect(external.sessionState('s-link-end').tabs).toEqual([])
+
+    // 2. Agent can operate on a clicked-link tab directly (no needs_allow) and navigate it;
+    // ending the session detaches CDP without closing the user's tab.
+    await expect(
+      external.openLink('s-direct-use', 'http://localhost:5173/clicked-first'),
+    ).resolves.toBe(true)
+    const directUseTabId = external.agentTab('s-direct-use')!
+
+    const listed = await tools.call(2, 's-direct-use', 'browser_tabs', { action: 'list' })
+    expect('result' in listed).toBe(true)
+    if ('result' in listed) {
+      const value = listed.result.value as { tabs: { usable: boolean; current: boolean }[] }
+      expect(value.tabs).toHaveLength(1)
+      expect(value.tabs[0]?.usable).toBe(true)
+      expect(value.tabs[0]?.current).toBe(true)
+    }
+    const snap = await tools.call(3, 's-direct-use', 'browser_snapshot', {})
+    expect('result' in snap).toBe(true)
+    const navOnClicked = await tools.call(4, 's-direct-use', 'browser_navigate', {
+      url: 'http://localhost:5173/agent-navigated',
+    })
+    expect('result' in navOnClicked).toBe(true)
+    expect(external.agentTab('s-direct-use')).toBe(directUseTabId)
+    expect(external.tabTarget(directUseTabId)).not.toBeNull()
+
+    external.endSessions(['s-direct-use'])
+    await vi.waitFor(() => {
+      expect(external.tabTarget(directUseTabId)).toBeNull()
+    })
+    expect(server.targets.has(directUseTabId)).toBe(true)
+    expect(
+      server.commands.some(
+        (c) => c.method === 'Target.closeTarget' && c.params.targetId === directUseTabId,
+      ),
+    ).toBe(false)
+
+    // 3. Agent already owns a tab, user clicks a link, agent later selects/claims that clicked tab;
+    // ending the session closes only the agent-owned tab and detaches the claimed user tab.
+    const agentFirst = await tools.call(5, 's-claim', 'browser_navigate', {
+      url: 'http://localhost:5173/agent-owned',
+    })
+    expect('result' in agentFirst).toBe(true)
+    const claimOwnedId = external.agentTab('s-claim')!
+
+    await expect(external.openLink('s-claim', 'http://localhost:5173/user-clicked')).resolves.toBe(
+      true,
+    )
+    expect(external.agentTab('s-claim')).toBe(claimOwnedId)
+    const claimClickedId = external
+      .sessionState('s-claim')
+      .tabs.find((t) => t.id !== claimOwnedId)!.id
+
+    const selectClicked = await tools.call(6, 's-claim', 'browser_tabs', {
+      action: 'select',
+      index: 1,
+    })
+    expect('result' in selectClicked).toBe(true)
+    expect(external.agentTab('s-claim')).toBe(claimClickedId)
+    expect(external.tabTarget(claimClickedId)).not.toBeNull()
+    const snapClaimed = await tools.call(7, 's-claim', 'browser_snapshot', {})
+    expect('result' in snapClaimed).toBe(true)
+
+    external.endSessions(['s-claim'])
+    await vi.waitFor(() => {
+      expect(server.targets.has(claimOwnedId)).toBe(false)
+      expect(external.tabTarget(claimClickedId)).toBeNull()
+    })
+    expect(server.targets.has(claimClickedId)).toBe(true)
+    expect(
+      server.commands.some(
+        (c) => c.method === 'Target.closeTarget' && c.params.targetId === claimClickedId,
+      ),
+    ).toBe(false)
+
+    // 4. Another live session shares the clicked tab before the first ends; both endSessions leave it open.
+    await expect(external.openLink('s-peer-1', 'http://localhost:5173/peer-link')).resolves.toBe(
+      true,
+    )
+    const peerTabId = external.agentTab('s-peer-1')!
+    await external.shareTab('s-peer-2', peerTabId, { makeActive: true })
+    expect(external.tabTarget(peerTabId)).not.toBeNull()
+
+    external.endSessions(['s-peer-1'])
+    expect(server.targets.has(peerTabId)).toBe(true)
+    expect(external.tabTarget(peerTabId)).not.toBeNull()
+
+    external.endSessions(['s-peer-2'])
+    await vi.waitFor(() => {
+      expect(external.tabTarget(peerTabId)).toBeNull()
+    })
+    expect(server.targets.has(peerTabId)).toBe(true)
+    expect(
+      server.commands.some(
+        (c) => c.method === 'Target.closeTarget' && c.params.targetId === peerTabId,
+      ),
+    ).toBe(false)
+
+    // 5. Clicked-link tabs still count toward MAX_SESSION_TABS.
+    for (let i = 0; i < MAX_SESSION_TABS; i += 1) {
+      await expect(external.openLink('s-limit', `https://example.com/limit-${i}`)).resolves.toBe(
+        true,
+      )
+    }
+    expect(external.sessionState('s-limit').tabs).toHaveLength(MAX_SESSION_TABS)
+    await expect(external.openLink('s-limit', 'https://example.com/limit-over')).resolves.toBe(
+      false,
+    )
+    await expect(external.openLink('s-limit', 'https://example.com/limit-0')).resolves.toBe(true)
+    const overNew = await tools.call(8, 's-limit', 'browser_tabs', { action: 'new' })
+    expect('error' in overNew).toBe(true)
+    external.endSessions(['s-limit'])
   })
 
   it('rolls back newly created about:blank tabs in load() on attach or navigate failure, without closing reused tabs (#5907)', async () => {
