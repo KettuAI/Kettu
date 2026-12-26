@@ -1,23 +1,5 @@
 /* The Bot's column sliding open and closed beside its chat (bot-workbench.tsx). */
 
-/* 仅向直接子列传递合成器滑轨变量，阻断向深层消息 DOM 树的级联样式失效。 */
-@property --kbp-glide-w {
-  syntax: '*';
-  inherits: false;
-}
-@property --kbp-glide-open-x {
-  syntax: '*';
-  inherits: false;
-}
-@property --kbp-glide-from-x {
-  syntax: '*';
-  inherits: false;
-}
-/* Set on the column's body itself when a glide turns round before its fade ends. */
-@property --kbp-glide-from-opacity {
-  syntax: '*';
-  inherits: false;
-}
 .kbp-one > .kbp-chat,
 .kbp-one > .kbp-slot {
   --kbp-glide-w: inherit;

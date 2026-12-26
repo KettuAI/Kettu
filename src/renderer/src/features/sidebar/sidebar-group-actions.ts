@@ -1,6 +1,7 @@
 import type { KeyboardEvent } from 'react'
 import { setSidebarGroupsCollapsed, toggleSidebarGroupCollapse } from '@shared/sidebar-collapsed'
 import { newSessionDraftId, useHasSessionDraft } from '@renderer/features/session/composer/drafts'
+import { isOutOfReach } from '@renderer/lib/covered'
 import { reorderHostOrder } from '@renderer/stores/hosts'
 import { hasNoProjectSessions, useSessionsStore } from '@renderer/stores/sessions'
 import { useViewStore } from '@renderer/stores/view'
@@ -46,7 +47,7 @@ export function moveRowFocus(event: KeyboardEvent<HTMLDivElement>): void {
   }
   const rows = Array.from(
     event.currentTarget.querySelectorAll<HTMLElement>('[data-sidebar-row]'),
-  ).filter((row) => !row.closest('[inert]'))
+  ).filter((row) => !isOutOfReach(row))
   if (!rows.length) return
   const at = rows.indexOf(document.activeElement as HTMLElement)
   let next = at

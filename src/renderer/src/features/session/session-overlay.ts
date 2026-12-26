@@ -1,3 +1,4 @@
+import { isOutOfReach } from '@renderer/lib/covered'
 import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { useViewStore } from '@renderer/stores/view'
 
@@ -20,13 +21,11 @@ function isElementVisible(el: HTMLElement): boolean {
  */
 export function isSessionOverlayOpen(container?: HTMLElement | null): boolean {
   if (useViewStore.getState().sidebarDrawer) return true
-  if (container?.closest('[inert]') !== null && container?.closest('[inert]') !== undefined) {
-    return true
-  }
+  if (container && isOutOfReach(container)) return true
   if (document.querySelector(SHELL_OVERLAY_SELECTOR) !== null) return true
   const candidates = [
     ...document.querySelectorAll<HTMLElement>(ARIA_OVERLAY_SELECTOR),
     ...(queryProtectedOverlayLayers(ARIA_OVERLAY_SELECTOR) as HTMLElement[]),
   ]
-  return candidates.some((el) => !el.closest('[inert]') && isElementVisible(el))
+  return candidates.some((el) => !isOutOfReach(el) && isElementVisible(el))
 }
