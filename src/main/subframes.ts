@@ -24,16 +24,11 @@ export interface SubframeOptions {
   /** Whether `origin` is an artifact origin the page opened with `artifact:open`. */
   isOpenedArtifact(origin: string): boolean
   /**
-   * Whether `url` is an opaque-origin isolated frame (e.g. Tier-2 GenUI) opened by main for this
-   * page. Unlike artifact origins, these allow nested subframes only where `mayHoldFrames` says so.
+   * Whether `url` is an opaque-origin isolated frame (a card or a plugin's page) opened by main for
+   * this page. A frame inside one takes on its sandbox and policy and loads nothing, so it leaves
+   * the window its access: what an agent or a plugin wrote must not be able to take that away.
    */
   isOpenedIsolatedFrame?(url: string): boolean
-  /**
-   * Whether a frame inside the isolated frame at `url` leaves the window its access. A plugin's
-   * page is kept from making one by its own script; if one ever came to be, it would be empty and
-   * without a connection, and the page must not be able to cost the window anything by it.
-   */
-  mayHoldFrames?(url: string): boolean
   /** Runs once each time the page loses its access. */
   onRevoked(): void
   /** Runs once each time a revoked page restores access after reloading cleanly. */
@@ -60,8 +55,6 @@ interface Guard {
   artifacts: Set<number>
   /** Frames of the main frame holding a sandboxed isolated frame (e.g. GenUI) opened by main. */
   isolated: Set<number>
-  /** Those of `isolated` in which a frame costs the window nothing. */
-  holders: Set<number>
   /**
    * Trusted URLs, artifact origins, and frame tree nodes observed in this document so a late
    * commit on a frame already unmounted/destroyed during teardown is not misclassified as an
@@ -145,10 +138,11 @@ function routingKey(processId: number, routingId: number): string {
  * The app's page creates no frame of its own, so main trusts a page with a frame only while every
  * frame holds an artifact or isolated GenUI document the page opened: a new frame is pending until
  * its first document commits, and `isRevoked` turns true for any untrusted origin/URL, for an
- * untrusted frame that does not commit within 5 s, and for unauthorized nested frames. Slow or
- * failed loads on a main-authorized artifact/GenUI frame, or frames already destroyed before
- * commit, isolate/clean up only that subframe without revoking whole-window IPC. The page is
- * trusted again once its main frame loads a new document with no frames.
+ * untrusted frame that does not commit within 5 s, and for a frame inside anything but a loaded
+ * artifact or isolated document. Slow or failed loads on a main-authorized artifact/GenUI frame, or
+ * frames already destroyed before commit, isolate/clean up only that subframe without revoking
+ * whole-window IPC. The page is trusted again once its main frame loads a new document with no
+ * frames.
  */
 export function watchSubframes(contents: WebContents, options: SubframeOptions): void {
   const guard: Guard = {
@@ -158,7 +152,6 @@ export function watchSubframes(contents: WebContents, options: SubframeOptions):
     isolatedBroken: new Map(),
     artifacts: new Set(),
     isolated: new Set(),
-    holders: new Set(),
     knownTrustedUrls: new Set(),
     knownArtifactOrigins: new Set(),
     knownTrustedFrameIds: new Set(),
@@ -211,14 +204,13 @@ export function watchSubframes(contents: WebContents, options: SubframeOptions):
     guard.isolatedBroken.delete(id)
     guard.artifacts.delete(id)
     guard.isolated.delete(id)
-    guard.holders.delete(id)
     guard.knownTrustedFrameIds.delete(id)
     for (const [key, mappedId] of guard.frameByRouting) {
       if (mappedId === id) guard.frameByRouting.delete(key)
     }
   }
 
-  const mayNest = (id: number): boolean => guard.artifacts.has(id) || guard.holders.has(id)
+  const mayNest = (id: number): boolean => guard.artifacts.has(id) || guard.isolated.has(id)
 
   const settle = (): void => {
     if (guard.pending.size > 0) return
@@ -242,7 +234,6 @@ export function watchSubframes(contents: WebContents, options: SubframeOptions):
     guard.isolatedBroken.clear()
     guard.artifacts.clear()
     guard.isolated.clear()
-    guard.holders.clear()
     guard.knownTrustedUrls.clear()
     guard.knownArtifactOrigins.clear()
     guard.knownTrustedFrameIds.clear()
@@ -303,7 +294,6 @@ export function watchSubframes(contents: WebContents, options: SubframeOptions):
     guard.trustedPending.delete(id)
     guard.artifacts.delete(id)
     guard.isolated.delete(id)
-    guard.holders.delete(id)
     rememberKnownTrusted(target, id)
     if (!alreadyIsolated) {
       log.warn(
@@ -556,14 +546,13 @@ export function watchSubframes(contents: WebContents, options: SubframeOptions):
       return
     }
     // Sandboxed isolated frames (e.g. GenUI) commit with an opaque ("null") origin on an exact
-    // main-issued URL bound to this window and never permit nested subframes. If an already-opened
-    // isolated frame clears itself to about:blank while keeping its opaque origin, keep trusting
-    // the window without allowing newly created about:blank frames.
+    // main-issued URL bound to this window. If an already-opened isolated frame clears itself to
+    // about:blank while keeping its opaque origin, keep trusting the window without allowing newly
+    // created about:blank frames.
     const frameUrl = safeUrlOf(frame)
     if (origin === 'null' && frameUrl === url) {
       if (options.isOpenedIsolatedFrame?.(url) ?? false) {
         guard.isolated.add(id)
-        if (options.mayHoldFrames?.(url)) guard.holders.add(id)
         guard.isolatedBroken.delete(id)
         guard.trustedPending.delete(id)
         guard.knownTrustedUrls.add(url)
