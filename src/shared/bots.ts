@@ -1224,8 +1224,10 @@ export interface BotChat {
   sessionId: string | null
   /** Set from the first message; empty until then. */
   title: string
-  /** 是否由用户手动重命名过；为 true 时派发或返工任务不再自动覆盖对话名称。 */
+  /** True when the user renamed this chat; blocks auto-title and task naming. */
   titleManuallySet?: true
+  /** True while `title` is still only an opening placeholder (first message or Bot name). */
+  titlePlaceholder?: true
   archived: boolean
   createdAt: number
   updatedAt: number
@@ -1707,12 +1709,16 @@ export function parseBotChat(raw: unknown): BotChat | null {
   if (o.kind === 'channel' && !channel) return null
   const external = parseExternalChatRef(o.external)
   const createdAt = time(o.createdAt)
+  const title = cleanChatText(o.title, BOT_CHAT_TITLE_CHARS)
   return {
     id: o.id,
     kind: o.kind,
     sessionId: typeof o.sessionId === 'string' && o.sessionId.length > 0 ? o.sessionId : null,
-    title: cleanChatText(o.title, BOT_CHAT_TITLE_CHARS),
+    title,
     ...(o.titleManuallySet === true ? { titleManuallySet: true as const } : {}),
+    ...(title && o.titlePlaceholder === true && o.titleManuallySet !== true
+      ? { titlePlaceholder: true as const }
+      : {}),
     archived: o.archived === true,
     createdAt,
     updatedAt: Math.max(createdAt, time(o.updatedAt)),

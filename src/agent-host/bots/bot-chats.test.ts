@@ -361,6 +361,29 @@ describe('stored Bot chats', () => {
       parseBotChat({ id: 'm2', kind: 'user', sessionId: 's2', titleManuallySet: 'yes' })
         ?.titleManuallySet,
     ).toBeUndefined()
+    expect(
+      parseBotChat({
+        id: 'm3',
+        kind: 'user',
+        sessionId: 's3',
+        title: 'Opening line',
+        titlePlaceholder: true,
+      }),
+    ).toMatchObject({ title: 'Opening line', titlePlaceholder: true })
+    expect(
+      parseBotChat({
+        id: 'm4',
+        kind: 'user',
+        sessionId: 's4',
+        title: 'Manual',
+        titleManuallySet: true,
+        titlePlaceholder: true,
+      })?.titlePlaceholder,
+    ).toBeUndefined()
+    expect(
+      parseBotChat({ id: 'm5', kind: 'user', sessionId: 's5', title: '', titlePlaceholder: true })
+        ?.titlePlaceholder,
+    ).toBeUndefined()
   })
 
   it('routes a request to the open chat it came from, else to the main chat', () => {
@@ -1041,7 +1064,7 @@ describe('BotManager chats', () => {
     expect(botChats(afterDeleteArchived).some((c) => c.id === 'main' && c.archived)).toBe(false)
   })
 
-  it('派发与返工任务时自动更新个人对话名称，并在派发/返工失败时安全回滚', async () => {
+  it('仅在个人对话尚无标题或仍为占位名时用首个任务起名，后续派发与返工不再覆盖，并在失败时安全回滚', async () => {
     const manager = h.makeManager()
     const bot = await manager.create({
       name: 'Dev',
@@ -1053,7 +1076,7 @@ describe('BotManager chats', () => {
     const { chatId: secondId } = await manager.newChat(bot.id)
     const second = await manager.sendChat({ botId: bot.id, chatId: secondId, text: '先随便聊两句' })
 
-    // 1. 在 second 对话派发项目任务：仅更新 second 的标题与底层会话标题，不影响 main。
+    // 1. 在 second 占位对话派发首个项目任务：仅更新 second 的标题与底层会话标题，不影响 main。
     const firstWork = await manager.dispatch({
       botId: bot.id,
       targetHostId: null,
@@ -1065,10 +1088,11 @@ describe('BotManager chats', () => {
     let view = await manager.get(bot.id)
     expect(botChats(view).find((c) => c.id === secondId)?.title).toBe('接入鸿蒙 模拟器')
     expect(botChats(view).find((c) => c.id === secondId)?.titleManuallySet).toBeUndefined()
+    expect(botChats(view).find((c) => c.id === secondId)?.titlePlaceholder).toBeUndefined()
     expect(h.sessions.get(second.sessionId)?.title).toBe('接入鸿蒙 模拟器')
     expect(botChats(view).find((c) => c.sessionId === main.sessionId)?.title).toBe('你好')
 
-    // 2. 同一对话派发工作区任务并由其派生子项目任务：标题依次切为最新任务名称。
+    // 2. 同一对话已有首个任务起的名字后，再派发工作区任务及派生子项目任务均不再覆盖标题。
     const workspaceWork = await manager.dispatch({
       botId: bot.id,
       targetHostId: null,
@@ -1079,10 +1103,10 @@ describe('BotManager chats', () => {
       source: { kind: 'main', sessionId: second.sessionId, hostId: null },
     })
     view = await manager.get(bot.id)
-    expect(botChats(view).find((c) => c.id === secondId)?.title).toBe('整理实车验收报告')
-    expect(h.sessions.get(second.sessionId)?.title).toBe('整理实车验收报告')
+    expect(botChats(view).find((c) => c.id === secondId)?.title).toBe('接入鸿蒙 模拟器')
+    expect(h.sessions.get(second.sessionId)?.title).toBe('接入鸿蒙 模拟器')
 
-    await manager.dispatch({
+    const childWork = await manager.dispatch({
       botId: bot.id,
       targetHostId: null,
       projectPath: '/Users/dev/app',
@@ -1091,10 +1115,16 @@ describe('BotManager chats', () => {
       parentSessionId: workspaceWork.sessionId!,
     })
     view = await manager.get(bot.id)
-    expect(botChats(view).find((c) => c.id === secondId)?.title).toBe('补齐压测图表脚本')
-    expect(h.sessions.get(second.sessionId)?.title).toBe('补齐压测图表脚本')
+    expect(botChats(view).find((c) => c.id === secondId)?.title).toBe('接入鸿蒙 模拟器')
+    expect(h.sessions.get(second.sessionId)?.title).toBe('接入鸿蒙 模拟器')
 
-    // 3. 派发启动失败时（项目任务与工作区任务），标题与底层会话标题均安全回滚到派发前原标题。
+    // 3. 占位对话派发启动失败时（项目任务与工作区任务），标题与占位状态均安全回滚，后续任务仍可起名。
+    const { chatId: rollbackId } = await manager.newChat(bot.id)
+    const rollbackChat = await manager.sendChat({
+      botId: bot.id,
+      chatId: rollbackId,
+      text: '待起名占位对话',
+    })
     vi.mocked(h.bridge.createWorkSession).mockRejectedValueOnce(new Error('worktree failed'))
     const failedProject = await manager.dispatch({
       botId: bot.id,
@@ -1103,12 +1133,15 @@ describe('BotManager chats', () => {
       level: 'read',
       title: '会失败的项目任务',
       prompt: '触发启动失败',
-      source: { kind: 'main', sessionId: second.sessionId, hostId: null },
+      source: { kind: 'main', sessionId: rollbackChat.sessionId, hostId: null },
     })
     expect(failedProject.status).toBe('failed')
     view = await manager.get(bot.id)
-    expect(botChats(view).find((c) => c.id === secondId)?.title).toBe('补齐压测图表脚本')
-    expect(h.sessions.get(second.sessionId)?.title).toBe('补齐压测图表脚本')
+    expect(botChats(view).find((c) => c.id === rollbackId)).toMatchObject({
+      title: '待起名占位对话',
+      titlePlaceholder: true,
+    })
+    expect(h.sessions.get(rollbackChat.sessionId)?.title).toBe('待起名占位对话')
 
     vi.mocked(h.bridge.createWorkSession).mockRejectedValueOnce(new Error('workspace failed'))
     const failedWorkspace = await manager.dispatch({
@@ -1118,56 +1151,93 @@ describe('BotManager chats', () => {
       workspace: true,
       title: '会失败的工作区任务',
       prompt: '触发工作区失败',
-      source: { kind: 'main', sessionId: second.sessionId, hostId: null },
+      source: { kind: 'main', sessionId: rollbackChat.sessionId, hostId: null },
     })
     expect(failedWorkspace.status).toBe('failed')
     view = await manager.get(bot.id)
-    expect(botChats(view).find((c) => c.id === secondId)?.title).toBe('补齐压测图表脚本')
-    expect(h.sessions.get(second.sessionId)?.title).toBe('补齐压测图表脚本')
+    expect(botChats(view).find((c) => c.id === rollbackId)).toMatchObject({
+      title: '待起名占位对话',
+      titlePlaceholder: true,
+    })
+    expect(h.sessions.get(rollbackChat.sessionId)?.title).toBe('待起名占位对话')
 
-    // 4. 完成第一个任务后，通过 rearmForRework 返工：切换标题并在 rollback() 时安全回滚。
+    // 4. 已有名字的对话通过 rearmForRework 返工不再覆盖；清空标题后返工可起名并在 rollback() 时安全回滚。
+    await manager.onLocalSessionUpdate({
+      sessionId: childWork.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: workspaceWork.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
     await manager.onLocalSessionUpdate({
       sessionId: firstWork.sessionId!,
       status: 'ready',
       permissionCount: 0,
     })
     await vi.waitFor(async () => {
-      expect((await manager.workOf(bot.id)).find((r) => r.id === firstWork.id)?.status).toBe(
-        'delivered',
-      )
+      const works = await manager.workOf(bot.id)
+      expect(works.find((r) => r.id === firstWork.id)?.status).toBe('delivered')
+      expect(works.find((r) => r.id === workspaceWork.id)?.status).toBe('delivered')
     })
-    const rearmed = await manager.rearmForRework(null, firstWork.sessionId!)
-    expect(rearmed).not.toBeNull()
+    const rearmedSettled = await manager.rearmForRework(null, workspaceWork.sessionId!)
+    expect(rearmedSettled).not.toBeNull()
+    view = await manager.get(bot.id)
+    expect(botChats(view).find((c) => c.id === secondId)?.title).toBe('接入鸿蒙 模拟器')
+    await rearmedSettled!.rollback()
+
+    await manager.renameChat(bot.id, secondId, '')
+    const rearmedUntitled = await manager.rearmForRework(null, firstWork.sessionId!)
+    expect(rearmedUntitled).not.toBeNull()
     view = await manager.get(bot.id)
     expect(botChats(view).find((c) => c.id === secondId)?.title).toBe('接入鸿蒙 模拟器')
     expect(h.sessions.get(second.sessionId)?.title).toBe('接入鸿蒙 模拟器')
 
-    await rearmed!.rollback()
+    await rearmedUntitled!.rollback()
     view = await manager.get(bot.id)
-    expect(botChats(view).find((c) => c.id === secondId)?.title).toBe('补齐压测图表脚本')
-    expect(h.sessions.get(second.sessionId)?.title).toBe('补齐压测图表脚本')
+    expect(botChats(view).find((c) => c.id === secondId)?.title).toBe('')
+    expect(h.sessions.get(second.sessionId)?.title).toBe('')
 
-    // 5. 通过 sendToWorkSession 返工：发送失败时不改原标题，发送成功后切换为被返工任务标题。
+    // 5. 清空标题后通过 sendToWorkSession 返工：失败不改名，成功后仅起名一次，后续返工不再覆盖。
     vi.mocked(h.bridge.sendMessage).mockRejectedValueOnce(new Error('session unreachable'))
     await expect(manager.sendToWorkSession(firstWork.id, '补充断言')).rejects.toThrow(
       'session unreachable',
     )
     view = await manager.get(bot.id)
-    expect(botChats(view).find((c) => c.id === secondId)?.title).toBe('补齐压测图表脚本')
-    expect(h.sessions.get(second.sessionId)?.title).toBe('补齐压测图表脚本')
+    expect(botChats(view).find((c) => c.id === secondId)?.title).toBe('')
+    expect(h.sessions.get(second.sessionId)?.title).toBe('')
 
     await manager.sendToWorkSession(firstWork.id, '再补一条边界测试')
     view = await manager.get(bot.id)
     expect(botChats(view).find((c) => c.id === secondId)?.title).toBe('接入鸿蒙 模拟器')
     expect(h.sessions.get(second.sessionId)?.title).toBe('接入鸿蒙 模拟器')
 
-    // 6. 默认主对话不传 source.sessionId 派发时，自动更新当前默认个人对话名称。
+    await manager.sendToWorkSession(workspaceWork.id, '返工另一任务不应覆盖')
+    view = await manager.get(bot.id)
+    expect(botChats(view).find((c) => c.id === secondId)?.title).toBe('接入鸿蒙 模拟器')
+    expect(h.sessions.get(second.sessionId)?.title).toBe('接入鸿蒙 模拟器')
+
+    // 6. 默认主对话处于占位名且不传 source.sessionId 派发时，起名一次，后续任务不再覆盖。
     await manager.dispatch({
       botId: bot.id,
       targetHostId: null,
       projectPath: '/Users/dev/app',
       title: '修复登录跳转',
       prompt: '检查重定向逻辑',
+      source: { kind: 'main' },
+    })
+    view = await manager.get(bot.id)
+    expect(botChats(view).find((c) => c.sessionId === main.sessionId)?.title).toBe('修复登录跳转')
+    expect(h.sessions.get(main.sessionId)?.title).toBe('修复登录跳转')
+
+    await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: '第二项主对话任务',
+      prompt: '不应覆盖主对话标题',
       source: { kind: 'main' },
     })
     view = await manager.get(bot.id)
@@ -1543,7 +1613,7 @@ describe('BotManager chats', () => {
     expect(secondChatAfterAuto?.title).toBe('前端首屏性能优化清单')
     expect(secondChatAfterAuto?.titleManuallySet).toBeUndefined()
 
-    // 2. 与 #4450 互补：首轮自动起名后，后续派发与返工任务仍可顺利切换为任务名；任务接管后晚到的自动标题绝不回滚覆盖任务名。
+    // 2. 自动标题落定后不再被后续派发任务覆盖；而在占位对话上首个任务先起名后，晚到的自动标题与后续任务均不覆盖。
     const task1 = await manager.dispatch({
       botId: bot.id,
       targetHostId: null,
@@ -1553,12 +1623,9 @@ describe('BotManager chats', () => {
       source: { kind: 'main', sessionId: main.sessionId, hostId: null },
     })
     view = await manager.get(bot.id)
-    expect(botChats(view).find((c) => c.sessionId === main.sessionId)?.title).toBe('修复连接池泄漏')
-    expect(manager.canAutoTitleChatSession(main.sessionId, bot.id)).toBe(false)
-    expect(await manager.syncChatTitleFromSession(main.sessionId, '晚到的首轮自动标题')).toBe(false)
-    expect(
-      botChats(await manager.get(bot.id)).find((c) => c.sessionId === main.sessionId)?.title,
-    ).toBe('修复连接池泄漏')
+    expect(botChats(view).find((c) => c.sessionId === main.sessionId)?.title).toBe(
+      '排查缓存雪崩与连接池耗尽',
+    )
 
     await manager.onLocalSessionUpdate({
       sessionId: task1.sessionId!,
@@ -1580,7 +1647,32 @@ describe('BotManager chats', () => {
     })
     expect(
       botChats(await manager.get(bot.id)).find((c) => c.sessionId === main.sessionId)?.title,
-    ).toBe('补齐压测基准')
+    ).toBe('排查缓存雪崩与连接池耗尽')
+
+    const { chatId: taskFirstId } = await manager.newChat(bot.id)
+    const taskFirst = await manager.sendChat({
+      botId: bot.id,
+      chatId: taskFirstId,
+      text: '先直接派个任务处理连接池泄漏',
+    })
+    await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: '修复连接池泄漏',
+      prompt: '修复连接池泄漏问题',
+      source: { kind: 'main', sessionId: taskFirst.sessionId, hostId: null },
+    })
+    expect(botChats(await manager.get(bot.id)).find((c) => c.id === taskFirstId)?.title).toBe(
+      '修复连接池泄漏',
+    )
+    expect(manager.canAutoTitleChatSession(taskFirst.sessionId, bot.id)).toBe(false)
+    expect(await manager.syncChatTitleFromSession(taskFirst.sessionId, '晚到的首轮自动标题')).toBe(
+      false,
+    )
+    expect(botChats(await manager.get(bot.id)).find((c) => c.id === taskFirstId)?.title).toBe(
+      '修复连接池泄漏',
+    )
 
     // 3. 手动重命名保护：对已有对话 renameChat、对空白对话预先 renameChat、以及经 sessions.rename 改名均锁定不覆盖。
     await manager.renameChat(bot.id, secondId, '前端专项笔记')
@@ -2794,5 +2886,383 @@ describe('BotManager chats', () => {
     dropPreparedForBot.mockClear()
     await manager.delete(bot.id, false)
     expect(dropPreparedForBot).toHaveBeenCalledWith(bot.id)
+  })
+
+  it('keeps settled personal chat titles across later dispatches and reworks while still naming placeholder chats once', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+
+    // 1. Auto-generated title is not overwritten by subsequent dispatches or reworks (including after reload).
+    const main = await manager.sendMain({
+      botId: bot.id,
+      text: 'Long-running architecture discussion about cache invalidation',
+    })
+    expect(await manager.syncChatTitleFromSession(main.sessionId, 'Cache invalidation topic')).toBe(
+      true,
+    )
+    h.sessions.get(main.sessionId)!.title = 'Cache invalidation topic'
+
+    const mainWork = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      level: 'read',
+      title: '[Step0] Read-only check',
+      prompt: 'Inspect cache code',
+      source: { kind: 'main', sessionId: main.sessionId, hostId: null },
+    })
+    expect(
+      botChats(await manager.get(bot.id)).find((c) => c.sessionId === main.sessionId)?.title,
+    ).toBe('Cache invalidation topic')
+    expect(h.sessions.get(main.sessionId)?.title).toBe('Cache invalidation topic')
+
+    await manager.onLocalSessionUpdate({
+      sessionId: mainWork.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(async () => {
+      expect((await manager.workOf(bot.id)).find((r) => r.id === mainWork.id)?.status).toBe(
+        'delivered',
+      )
+    })
+    const rearmedMain = await manager.rearmForRework(null, mainWork.sessionId!)
+    expect(rearmedMain).not.toBeNull()
+    expect(
+      botChats(await manager.get(bot.id)).find((c) => c.sessionId === main.sessionId)?.title,
+    ).toBe('Cache invalidation topic')
+    await rearmedMain!.rollback()
+    await manager.sendToWorkSession(mainWork.id, 'Follow up on cache check')
+    expect(
+      botChats(await manager.get(bot.id)).find((c) => c.sessionId === main.sessionId)?.title,
+    ).toBe('Cache invalidation topic')
+    expect(h.sessions.get(main.sessionId)?.title).toBe('Cache invalidation topic')
+
+    // 2. A fresh placeholder chat is named once by its first successful task, and not overwritten by later tasks or reworks.
+    const { chatId: secondId } = await manager.newChat(bot.id)
+    const second = await manager.sendChat({
+      botId: bot.id,
+      chatId: secondId,
+      text: 'Opening placeholder message',
+    })
+
+    // Failed first dispatch rolls back to placeholder so a retry can still name it.
+    vi.mocked(h.bridge.createWorkSession).mockRejectedValueOnce(new Error('worktree failed'))
+    const failedFirst = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      level: 'read',
+      title: 'Failed first task',
+      prompt: 'Fail once',
+      source: { kind: 'main', sessionId: second.sessionId, hostId: null },
+    })
+    expect(failedFirst.status).toBe('failed')
+    expect(botChats(await manager.get(bot.id)).find((c) => c.id === secondId)?.title).toBe(
+      'Opening placeholder message',
+    )
+
+    const firstTask = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'First task title',
+      prompt: 'Run first task',
+      source: { kind: 'main', sessionId: second.sessionId, hostId: null },
+    })
+    expect(botChats(await manager.get(bot.id)).find((c) => c.id === secondId)?.title).toBe(
+      'First task title',
+    )
+    expect(h.sessions.get(second.sessionId)?.title).toBe('First task title')
+
+    // Second dispatch, nested child dispatch, and rework all leave the first task title intact.
+    const secondTask = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'Second task title',
+      prompt: 'Run second task',
+      source: { kind: 'main', sessionId: second.sessionId, hostId: null },
+    })
+    await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Child task title',
+      prompt: 'Run child task',
+      parentSessionId: secondTask.sessionId!,
+    })
+    expect(botChats(await manager.get(bot.id)).find((c) => c.id === secondId)?.title).toBe(
+      'First task title',
+    )
+    expect(h.sessions.get(second.sessionId)?.title).toBe('First task title')
+
+    await manager.onLocalSessionUpdate({
+      sessionId: firstTask.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(async () => {
+      expect((await manager.workOf(bot.id)).find((r) => r.id === firstTask.id)?.status).toBe(
+        'delivered',
+      )
+    })
+    await manager.sendToWorkSession(secondTask.id, 'Rework second task')
+    expect(botChats(await manager.get(bot.id)).find((c) => c.id === secondId)?.title).toBe(
+      'First task title',
+    )
+
+    // Reloading from disk preserves settled state for both auto-titled and first-task-titled chats.
+    const reloaded = h.makeManager()
+    await reloaded.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'After reload on auto chat',
+      prompt: 'Should not overwrite',
+      source: { kind: 'main', sessionId: main.sessionId, hostId: null },
+    })
+    await reloaded.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'After reload on task chat',
+      prompt: 'Should not overwrite',
+      source: { kind: 'main', sessionId: second.sessionId, hostId: null },
+    })
+    const reloadedView = await reloaded.get(bot.id)
+    expect(botChats(reloadedView).find((c) => c.sessionId === main.sessionId)?.title).toBe(
+      'Cache invalidation topic',
+    )
+    expect(botChats(reloadedView).find((c) => c.id === secondId)?.title).toBe('First task title')
+
+    // 3. Auto-title producing the same text as the opening placeholder still settles it against later tasks.
+    const { chatId: sameTextId } = await reloaded.newChat(bot.id)
+    const sameText = await reloaded.sendChat({
+      botId: bot.id,
+      chatId: sameTextId,
+      text: 'Cache audit',
+    })
+    expect(await reloaded.syncChatTitleFromSession(sameText.sessionId, 'Cache audit', 'auto')).toBe(
+      true,
+    )
+    await reloaded.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      level: 'read',
+      title: 'Should not overwrite same-text auto title',
+      prompt: 'Verify settled flag',
+      source: { kind: 'main', sessionId: sameText.sessionId, hostId: null },
+    })
+    expect(botChats(await reloaded.get(bot.id)).find((c) => c.id === sameTextId)?.title).toBe(
+      'Cache audit',
+    )
+
+    // 4. Bot-name fallback placeholder from ensureMainSession(botId) is named once by first task only.
+    const fallbackBot = await reloaded.create({
+      name: 'Ops',
+      handle: 'ops',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const fallbackSessionId = await reloaded.ensureMainSession(fallbackBot.id)
+    expect(
+      botChats(await reloaded.get(fallbackBot.id)).find((c) => c.sessionId === fallbackSessionId),
+    ).toMatchObject({ title: 'Ops', titlePlaceholder: true })
+    await reloaded.dispatch({
+      botId: fallbackBot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      level: 'read',
+      title: 'Initial fallback task',
+      prompt: 'First task',
+      source: { kind: 'main', sessionId: fallbackSessionId, hostId: null },
+    })
+    await reloaded.dispatch({
+      botId: fallbackBot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      level: 'read',
+      title: 'Second fallback task',
+      prompt: 'Second task',
+      source: { kind: 'main', sessionId: fallbackSessionId, hostId: null },
+    })
+    expect(
+      botChats(await reloaded.get(fallbackBot.id)).find((c) => c.sessionId === fallbackSessionId)
+        ?.title,
+    ).toBe('Initial fallback task')
+  })
+
+  it('preserves a manual rename made while opening a personal chat session', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+
+    // 1. ensureChatSessionCore: manual rename during createMainSession survives and syncs session title.
+    const { chatId: secondId } = await manager.newChat(bot.id)
+    let releaseChatOpen!: () => void
+    const chatOpenGate = new Promise<void>((resolve) => {
+      releaseChatOpen = resolve
+    })
+    const baseCreate = vi.mocked(h.bridge.createMainSession).getMockImplementation()!
+    vi.mocked(h.bridge.createMainSession).mockImplementationOnce(async (params) => {
+      await chatOpenGate
+      return baseCreate(params)
+    })
+
+    const sendChatPromise = manager.sendChat({
+      botId: bot.id,
+      chatId: secondId,
+      text: 'Opening message that should not clobber rename',
+    })
+    await vi.waitFor(() => expect(vi.mocked(h.bridge.createMainSession)).toHaveBeenCalledTimes(1))
+    await manager.renameChat(bot.id, secondId, 'Renamed while opening chat')
+    releaseChatOpen()
+
+    const sentChat = await sendChatPromise
+    const chatAfterOpen = botChats(await manager.get(bot.id)).find((c) => c.id === secondId)
+    expect(chatAfterOpen).toMatchObject({
+      title: 'Renamed while opening chat',
+      titleManuallySet: true,
+    })
+    expect(h.sessions.get(sentChat.sessionId)?.title).toBe('Renamed while opening chat')
+
+    await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Task should not overwrite raced rename',
+      prompt: 'Check persistence',
+      source: { kind: 'main', sessionId: sentChat.sessionId, hostId: null },
+    })
+    expect(botChats(await manager.get(bot.id)).find((c) => c.id === secondId)).toMatchObject({
+      title: 'Renamed while opening chat',
+      titleManuallySet: true,
+    })
+
+    // 2. ensureMainSessionCore: manual rename during main open also syncs the underlying session title.
+    let releaseMainOpen!: () => void
+    const mainOpenGate = new Promise<void>((resolve) => {
+      releaseMainOpen = resolve
+    })
+    vi.mocked(h.bridge.createMainSession).mockImplementationOnce(async (params) => {
+      await mainOpenGate
+      return baseCreate(params)
+    })
+
+    const sendMainPromise = manager.sendMain({
+      botId: bot.id,
+      text: 'Opening main message',
+    })
+    await vi.waitFor(() => expect(vi.mocked(h.bridge.createMainSession)).toHaveBeenCalledTimes(2))
+    await manager.renameChat(bot.id, 'main', 'Renamed while opening main')
+    releaseMainOpen()
+
+    const sentMain = await sendMainPromise
+    const mainAfterOpen = botChats(await manager.get(bot.id)).find((c) => c.id === 'main')
+    expect(mainAfterOpen).toMatchObject({
+      title: 'Renamed while opening main',
+      titleManuallySet: true,
+    })
+    expect(h.sessions.get(sentMain.sessionId)?.title).toBe('Renamed while opening main')
+  })
+
+  it('keeps a regenerated personal chat title protected from later task dispatches and reworks', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const { chatId } = await manager.newChat(bot.id)
+    const chat = await manager.sendChat({
+      botId: bot.id,
+      chatId,
+      text: 'Initial message before manual rename',
+    })
+    await manager.renameChat(bot.id, chatId, 'Original manual title')
+
+    const priorWork = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Earlier work item',
+      prompt: 'Do earlier work',
+      source: { kind: 'main', sessionId: chat.sessionId, hostId: null },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: priorWork.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(async () => {
+      expect((await manager.workOf(bot.id)).find((r) => r.id === priorWork.id)?.status).toBe(
+        'delivered',
+      )
+    })
+
+    // Regenerate title via AI, then dispatch and rework tasks: regenerated title must stay intact.
+    expect(
+      await manager.syncChatTitleFromSession(
+        chat.sessionId,
+        'Regenerated topic title',
+        'regenerate',
+      ),
+    ).toBe(true)
+    h.sessions.get(chat.sessionId)!.title = 'Regenerated topic title'
+
+    await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'New task after regenerate',
+      prompt: 'Should not overwrite regenerated title',
+      source: { kind: 'main', sessionId: chat.sessionId, hostId: null },
+    })
+    const rearmed = await manager.rearmForRework(null, priorWork.sessionId!)
+    expect(rearmed).not.toBeNull()
+    await rearmed!.rollback()
+    await manager.sendToWorkSession(priorWork.id, 'Rework after regenerate')
+
+    expect(botChats(await manager.get(bot.id)).find((c) => c.id === chatId)?.title).toBe(
+      'Regenerated topic title',
+    )
+    expect(h.sessions.get(chat.sessionId)?.title).toBe('Regenerated topic title')
+
+    // Reloading and dispatching again still keeps the regenerated title, while explicit regenerate works again.
+    const reloaded = h.makeManager()
+    await reloaded.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Task after reload',
+      prompt: 'Still should not overwrite',
+      source: { kind: 'main', sessionId: chat.sessionId, hostId: null },
+    })
+    expect(botChats(await reloaded.get(bot.id)).find((c) => c.id === chatId)?.title).toBe(
+      'Regenerated topic title',
+    )
+    expect(
+      await reloaded.syncChatTitleFromSession(
+        chat.sessionId,
+        'Regenerated topic title v2',
+        'regenerate',
+      ),
+    ).toBe(true)
+    expect(botChats(await reloaded.get(bot.id)).find((c) => c.id === chatId)?.title).toBe(
+      'Regenerated topic title v2',
+    )
   })
 })

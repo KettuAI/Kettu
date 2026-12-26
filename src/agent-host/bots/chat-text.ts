@@ -2,6 +2,8 @@
 
 import { randomBytes } from 'node:crypto'
 import {
+  BOT_CHAT_TITLE_CHARS,
+  isBotDefaultCandidate,
   isBotOutsideChat,
   type Bot,
   type BotChat,
@@ -159,4 +161,66 @@ export function mainTitleFromText(text: string | undefined, fallback: string): s
   const compact = line.replace(/\s+/g, ' ').trim()
   if (!compact) return fallback
   return compact.length <= 60 ? compact : `${cutText(compact, 59).trimEnd()}…`
+}
+
+/** Whether a personal chat still has no settled title (blank or holding its opening placeholder). */
+export function isPlaceholderChatTitle(chat: Pick<BotChat, 'title' | 'titlePlaceholder'>): boolean {
+  return chat.titlePlaceholder === true || chat.title.trim().length === 0
+}
+
+/** Computes the opening session title and whether it is a temporary placeholder. */
+export function openingChatTitle(
+  chat: Pick<BotChat, 'kind' | 'archived' | 'title'> | null | undefined,
+  initialTitle: string | undefined,
+  botName: string,
+  autoTitle: boolean,
+): { title: string; placeholder: boolean } {
+  const existing = chat?.title ?? ''
+  const title = existing || mainTitleFromText(initialTitle, botName)
+  const personal = !chat || isBotDefaultCandidate(chat)
+  const placeholder = personal && !existing.trim() && (autoTitle || !cleanText(initialTitle))
+  return { title, placeholder }
+}
+
+/**
+ * Updates a chat record after `createMainSession` finishes, preserving a manual rename made while
+ * opening and marking newly derived opening titles as placeholders.
+ */
+export function applyOpenedChatTitle(
+  initialChat: Pick<BotChat, 'title' | 'titleManuallySet'> | null | undefined,
+  latestChat: BotChat,
+  opening: { title: string; placeholder: boolean },
+  sessionId: string,
+  now: number,
+): { chat: BotChat; syncSessionTitle: string | null } {
+  const keepManual = Boolean(latestChat.titleManuallySet && latestChat.title)
+  const chat: BotChat = {
+    ...latestChat,
+    sessionId,
+    title: keepManual
+      ? latestChat.title
+      : cutText(latestChat.title || opening.title, BOT_CHAT_TITLE_CHARS),
+    updatedAt: now,
+  }
+  if (keepManual) delete chat.titlePlaceholder
+  else if (!latestChat.title && opening.placeholder) chat.titlePlaceholder = true
+  const syncSessionTitle =
+    keepManual && (!initialChat?.titleManuallySet || latestChat.title !== initialChat.title)
+      ? latestChat.title
+      : null
+  return { chat, syncSessionTitle }
+}
+
+/** Returns a chat record updated with a settled (non-placeholder) title or restored rollback state. */
+export function withChatTitleState(
+  chat: BotChat,
+  title: string,
+  now: number,
+  options?: { placeholder?: boolean; clearManual?: boolean },
+): BotChat {
+  const next: BotChat = { ...chat, title, updatedAt: now }
+  if (options?.placeholder) next.titlePlaceholder = true
+  else delete next.titlePlaceholder
+  if (options?.clearManual) delete next.titleManuallySet
+  return next
 }
