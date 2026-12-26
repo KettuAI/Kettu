@@ -1969,6 +1969,11 @@ export default function OverviewPage() {
 
   const showList = !narrow || narrowView === 'list'
   const showDetail = !narrow || narrowView === 'detail'
+  useEffect(() => {
+    if (pinnedReview && (tab !== 'review' || picking || !showDetail)) {
+      setPinnedReview(null)
+    }
+  }, [pinnedReview, tab, picking, showDetail])
   const canToggleContext =
     tab === 'review' && !picking && Boolean(selectedReview) && !answeredHold && !messageSentHold
   const canArchiveReports = tab === 'review' && archivableReportsCount > 0

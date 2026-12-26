@@ -1367,4 +1367,182 @@ describe('Overview approval follow-up notes (#12188)', () => {
     })
     expect(screen.queryByRole('alert')).toBeNull()
   })
+
+  it('permission card: clears pin on switching to Resolved and back after note failure so Allow does not reappear', async () => {
+    seedBlockingEntry(makePermissionEntry())
+    installHostMock(async (method, params) => {
+      if (method === 'sessions.requests') {
+        const entry = useThreadsStore.getState().replicas[SESSION_ID]?.state?.byId[PERM_ENTRY_ID]
+        const waiting = entry?.kind === 'tool' && entry.permission !== null
+        return {
+          entries: waiting ? [entry] : [],
+          askedAt: waiting ? { [PERM_ENTRY_ID]: NOW - 5_000 } : {},
+          suggestions: [],
+        }
+      }
+      if (method === 'permissions.respond') {
+        settlePermissionInStores(PERM_ENTRY_ID, String(params.optionId))
+        return undefined
+      }
+      if (method === 'sessions.queue') {
+        throw new Error('Session closed')
+      }
+      return undefined
+    })
+
+    render(
+      <TooltipProvider>
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    const input = await screen.findByPlaceholderText('Optional note or revision feedback…')
+    fireEvent.change(input, { target: { value: 'do not run e2e' } })
+
+    await act(async () => {
+      screen.getByRole('button', { name: /Allow once/i }).click()
+    })
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toMatch(
+        /approved.*note could not be delivered/i,
+      )
+    })
+
+    // Switch to Resolved tab, then back to Needs review.
+    await act(async () => {
+      screen.getByRole('button', { name: /Resolved/i }).click()
+    })
+    await act(async () => {
+      screen.getByRole('button', { name: /Needs review/i }).click()
+    })
+
+    expect(screen.queryByRole('button', { name: /Allow once/i })).toBeNull()
+    expect(calls.filter((c) => c.method === 'permissions.respond')).toHaveLength(1)
+  })
+
+  it('permission card: clears pin when switching to Resolved mid-flight and note later succeeds', async () => {
+    seedBlockingEntry(makePermissionEntry())
+    let resolveQueue!: () => void
+    const queuePending = new Promise<void>((resolve) => {
+      resolveQueue = resolve
+    })
+
+    installHostMock(async (method, params) => {
+      if (method === 'sessions.requests') {
+        const entry = useThreadsStore.getState().replicas[SESSION_ID]?.state?.byId[PERM_ENTRY_ID]
+        const waiting = entry?.kind === 'tool' && entry.permission !== null
+        return {
+          entries: waiting ? [entry] : [],
+          askedAt: waiting ? { [PERM_ENTRY_ID]: NOW - 5_000 } : {},
+          suggestions: [],
+        }
+      }
+      if (method === 'permissions.respond') {
+        settlePermissionInStores(PERM_ENTRY_ID, String(params.optionId))
+        return undefined
+      }
+      if (method === 'sessions.queue') {
+        await queuePending
+        return { itemId: 'q-mid-1' }
+      }
+      if (method === 'sessions.steer') {
+        return undefined
+      }
+      return undefined
+    })
+
+    render(
+      <TooltipProvider>
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    const input = await screen.findByPlaceholderText('Optional note or revision feedback…')
+    fireEvent.change(input, { target: { value: 'keep logs concise' } })
+
+    await act(async () => {
+      screen.getByRole('button', { name: /Allow once/i }).click()
+    })
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'sessions.queue')).toBe(true)
+    })
+
+    // Leave to Resolved while sendNote is still in-flight.
+    await act(async () => {
+      screen.getByRole('button', { name: /Resolved/i }).click()
+    })
+
+    // Now let sendNote succeed in the background.
+    await act(async () => {
+      resolveQueue()
+      await Promise.resolve()
+    })
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'sessions.steer')).toBe(true)
+    })
+
+    // Return to Needs review: old settled card must NOT reappear.
+    await act(async () => {
+      screen.getByRole('button', { name: /Needs review/i }).click()
+    })
+
+    expect(screen.queryByRole('button', { name: /Allow once/i })).toBeNull()
+    expect(calls.filter((c) => c.method === 'permissions.respond')).toHaveLength(1)
+  })
+
+  it('bot delivery card: clears pin on switching to Resolved and back after note failure so Merge does not reappear', async () => {
+    const req = makeBotDeliveryRequest()
+    seedBotDelivery(req)
+
+    installHostMock(async (method) => {
+      if (method === 'bots.deliveryAction') {
+        return {
+          ...req,
+          delivery: {
+            ...req.delivery!,
+            choice: 'merge',
+            steps: [
+              { kind: 'merge', state: 'done', into: 'dev' },
+              { kind: 'cleanup', state: 'done' },
+            ],
+            cleanedAt: NOW,
+          },
+        }
+      }
+      if (method === 'sessions.queue') {
+        throw Object.assign(new Error('Bot work sessions are read-only'), { code: 'restricted' })
+      }
+      return undefined
+    })
+
+    render(
+      <TooltipProvider>
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    const input = await screen.findByPlaceholderText('Optional note or revision feedback…')
+    fireEvent.change(input, { target: { value: 'keep release notes short' } })
+
+    await act(async () => {
+      screen.getByRole('button', { name: /Merge into dev/i }).click()
+    })
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toMatch(/delivery action submitted.*note/i)
+    })
+
+    // Switch to Resolved tab, then back to Needs review.
+    await act(async () => {
+      screen.getByRole('button', { name: /Resolved/i }).click()
+    })
+    await act(async () => {
+      screen.getByRole('button', { name: /Needs review/i }).click()
+    })
+
+    expect(screen.queryByRole('button', { name: /Merge into dev/i })).toBeNull()
+    expect(calls.filter((c) => c.method === 'bots.deliveryAction')).toHaveLength(1)
+  })
 })
