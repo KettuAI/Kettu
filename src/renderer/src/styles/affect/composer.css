@@ -39,6 +39,7 @@
    above, fanned out as an upward overlay on hover/focus and scrolled like a periscope past three
    without shifting layout or covering the tray rows and input. */
 .kettu-queue {
+  container: kettu-queue / inline-size;
   position: relative;
   z-index: 0;
   height: calc(58px * var(--ui-scale));
@@ -131,8 +132,9 @@
   color: var(--composer-muted);
   font-variant-numeric: tabular-nums;
 }
+/* Where the message is from gives way first, so the message always shows. */
 .kettu-queue__text {
-  flex: 1;
+  flex: 1 1 8em;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -147,9 +149,16 @@
 }
 .kettu-queue__dim,
 .kettu-queue__from {
-  flex: none;
   font-size: calc(12px * var(--ui-scale));
   color: var(--composer-faint);
+}
+.kettu-queue__from {
+  flex: 0 1000 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .kettu-queue__report {
   display: flex;
@@ -161,6 +170,10 @@
 }
 .kettu-queue__report-sentence {
   flex: none;
+  max-width: 65%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   color: var(--composer-muted);
 }
 .kettu-queue__report-link,
@@ -222,18 +235,27 @@
   text-decoration-color: var(--composer-line-strong);
   text-underline-offset: 2px;
 }
+/* The count and the actions take turns in one place as wide as the wider, so pointing at a card
+   moves nothing in it. */
+.kettu-queue__end {
+  display: grid;
+  flex: none;
+  align-items: center;
+  justify-items: end;
+}
+.kettu-queue__end > * {
+  grid-area: 1 / 1;
+}
 .kettu-queue__count {
   display: inline-flex;
-  flex: none;
   align-items: center;
   gap: 4px;
   max-width: calc(var(--front) * 100px);
-  margin-left: calc((var(--front) - 1) * 8px);
   padding-right: calc(var(--front) * 4px);
   overflow: hidden;
   white-space: nowrap;
   font-size: calc(12px * var(--ui-scale));
-  opacity: var(--lit, calc(var(--c) * var(--count)));
+  opacity: var(--count);
 }
 .kettu-queue__count svg {
   transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -242,10 +264,10 @@
   transform: rotate(180deg);
 }
 .kettu-queue__actions {
-  display: none;
-  flex: none;
+  display: flex;
   align-items: center;
   gap: 2px;
+  visibility: hidden;
 }
 .kettu-queue__actions button {
   display: grid;
@@ -264,20 +286,34 @@
 .kettu-queue[data-open]:not([data-scrolling])
   .kettu-queue__card:is(:hover, :focus-visible, :focus-within)
   .kettu-queue__actions {
-  display: flex;
+  visibility: visible;
 }
-.kettu-queue[data-single] .kettu-queue__count,
+.kettu-queue[data-single] .kettu-queue__count {
+  display: none;
+}
 .kettu-queue[data-open]:not([data-scrolling])
   .kettu-queue__card:is(:hover, :focus-visible, :focus-within)
   .kettu-queue__count {
-  display: none;
+  visibility: hidden;
+}
+/* In a narrow split only what the message says stays, then where it is from goes too. */
+@container kettu-queue (width < 480px) {
+  .kettu-queue__report-round,
+  .kettu-queue__report-time {
+    display: none;
+  }
+}
+@container kettu-queue (width < 360px) {
+  .kettu-queue__from {
+    display: none;
+  }
 }
 @media (hover: none), (pointer: coarse) {
   .kettu-queue[data-open] .kettu-queue__card .kettu-queue__actions {
-    display: flex;
+    visibility: visible;
   }
   .kettu-queue[data-open] .kettu-queue__card .kettu-queue__count {
-    display: none;
+    visibility: hidden;
   }
 }
 @media (prefers-reduced-motion: reduce) {
