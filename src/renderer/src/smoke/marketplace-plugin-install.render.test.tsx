@@ -8,13 +8,18 @@ import { PluginAsk } from '@renderer/features/marketplace/plugin-ask'
 import {
   pluginInstallHostClosed,
   usePluginInstall,
+  useSourceProgress,
   useSourceReading,
 } from '@renderer/features/marketplace/plugin-hooks'
 import { PluginInstallHost } from '@renderer/features/marketplace/plugin-install-host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { HostScopeContext, LOCAL_SCOPE, type HostScope } from '@renderer/stores/host-scope'
 import { useHostsStore } from '@renderer/stores/hosts'
-import { createMarketplaceStore, type MarketplaceStoreHook } from '@renderer/stores/marketplace'
+import {
+  createMarketplaceStore,
+  pluginProgressed,
+  type MarketplaceStoreHook,
+} from '@renderer/stores/marketplace'
 import { useViewStore } from '@renderer/stores/view'
 
 const SOURCE: PluginSource = { kind: 'kettu', id: 'theme-widgets' }
@@ -132,9 +137,13 @@ function ListPage({ onOpenDetail, onLeave }: { onOpenDetail: () => void; onLeave
 function DetailPage() {
   const install = usePluginInstall()
   const reading = useSourceReading(SOURCE)
+  const progress = useSourceProgress(SOURCE)
   return (
     <div>
       <span data-testid="detail-reading">{reading ? 'reading' : 'idle'}</span>
+      <span data-testid="detail-progress">
+        {progress ? `${progress.done} / ${progress.total}` : 'none'}
+      </span>
       <button type="button" onClick={() => void install.start(SOURCE)}>
         Install from detail
       </button>
@@ -527,4 +536,36 @@ it('calls PluginAsk onDone when the app-level consent card closes', async () => 
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
   expect(discarded).toEqual(['tok-ask'])
+})
+
+it('shows download progress when pluginProgress events arrive and falls back cleanly without them (#12175)', async () => {
+  const inspect = deferred<PluginPlan>()
+  const host = makeHost(() => inspect.promise)
+
+  render(<Harness scope={host.scope} />)
+
+  // Before any progress event (older host), reading spins without progress text.
+  fireEvent.click(screen.getByRole('button', { name: 'Install from list' }))
+  await waitFor(() =>
+    expect(host.request).toHaveBeenCalledWith('plugins.inspect', { source: SOURCE }),
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Open detail' }))
+  expect(screen.getByTestId('detail-reading').textContent).toBe('reading')
+  expect(screen.getByTestId('detail-progress').textContent).toBe('none')
+
+  // Host emits market.pluginProgress events during download.
+  act(() => {
+    pluginProgressed({ id: 'theme-widgets', done: 120, total: 327 }, host.useMarketplace)
+  })
+  expect(screen.getByTestId('detail-progress').textContent).toBe('120 / 327')
+
+  // Finishing clears busy and progress state.
+  await act(async () => {
+    inspect.resolve(makePlan('tok-prog', 'Theme Widgets'))
+    await inspect.promise
+  })
+  expect(screen.getByTestId('detail-reading').textContent).toBe('idle')
+  expect(screen.getByTestId('detail-progress').textContent).toBe('none')
+  await screen.findByRole('dialog')
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
 })

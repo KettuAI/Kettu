@@ -140,6 +140,7 @@ import { loadGitHubStar, receiveGitHubStar } from '@renderer/stores/github-star'
 import {
   marketConnectionChanged,
   marketKeysChanged,
+  pluginProgressed,
   skillProgressed,
   useMarketplaceStore,
   marketPluginsChanged,
@@ -625,6 +626,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       break
     case 'market.skillProgress':
       skillProgressed(event)
+      break
+    case 'market.pluginProgress':
+      pluginProgressed(event)
       break
     case 'market.skillTerminalChanged':
       if (useMarketplaceStore.getState().skillTerminal)
