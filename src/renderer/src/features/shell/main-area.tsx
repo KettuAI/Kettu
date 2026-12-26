@@ -40,7 +40,7 @@ import { useTasksStore } from '@renderer/stores/tasks'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSessionFolder } from '@renderer/lib/session-folder'
 
-const OverviewPage = lazyPart(() => import('@renderer/features/overview/overview-page'))
+const OverviewPage = lazyPart(() => import('@renderer/features/inbox/inbox-page'))
 const UsagePage = lazyPart(() => import('@renderer/features/usage/usage-page'))
 const RoutinesPage = lazyPart(() => import('@renderer/features/routines/routines-page'))
 const RoutinePage = lazyPart(() => import('@renderer/features/routines/routine-page'))

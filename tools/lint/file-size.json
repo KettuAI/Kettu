@@ -74,8 +74,6 @@
   "src/renderer/src/features/bots/bot-panel-views.tsx": 2150,
   "src/renderer/src/features/bots/bot-panel.tsx": 3250,
   "src/renderer/src/features/bots/bot-settings.tsx": 2200,
-  "src/renderer/src/features/overview/overview-page.tsx": 3000,
-  "src/renderer/src/features/overview/overview.css": 2950,
   "src/renderer/src/features/session/composer/composer.tsx": 3650,
   "src/renderer/src/features/session/composer/prompt-box.tsx": 3000,
   "src/renderer/src/features/session/composer/usage.tsx": 2200,

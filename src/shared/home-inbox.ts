@@ -10,6 +10,7 @@ import {
   type AgentInboxAnswer,
   type AgentInboxItem,
   type AgentInboxKind,
+  type AgentInboxSender,
   type AgentInboxTone,
 } from './agent-inbox'
 import { isBotDeliveryPendingDecision } from './bot-delivery'
@@ -31,6 +32,7 @@ export interface AgentInboxChangedPayload {
   item?: AgentInboxItem
   removedId?: string
   allRead?: boolean
+  muted?: AgentInboxSender[]
 }
 
 export interface AgentInboxStoreState {
@@ -39,6 +41,8 @@ export interface AgentInboxStoreState {
   hosts: Record<string, string | null>
   /** Loaded host keys (`'local'` or remote `hostId`). */
   loadedHosts: Record<string, boolean>
+  /** Muted senders per host key (`'local'` or remote `hostId`). Present only for hosts supporting v2. */
+  mutedByHost?: Record<string, AgentInboxSender[]>
 }
 
 export function agentInboxHostKey(hostId: string | null): string {
@@ -50,6 +54,7 @@ export function createEmptyAgentInboxState(): AgentInboxStoreState {
     byId: {},
     hosts: {},
     loadedHosts: {},
+    mutedByHost: {},
   }
 }
 
@@ -106,36 +111,46 @@ export function applyAgentInboxEvent(
   hostId: string | null,
   event: AgentInboxChangedPayload,
 ): AgentInboxStoreState {
+  let nextState = state
+  if (event.muted !== undefined) {
+    const key = agentInboxHostKey(hostId)
+    nextState = {
+      ...nextState,
+      mutedByHost: { ...(nextState.mutedByHost ?? {}), [key]: event.muted },
+    }
+  }
   if (event.allRead) {
     let changed = false
-    const byId: Record<string, AgentInboxItem> = { ...state.byId }
-    for (const [id, item] of Object.entries(state.byId)) {
-      if (state.hosts[id] !== hostId || !item.unread) continue
+    const byId: Record<string, AgentInboxItem> = { ...nextState.byId }
+    for (const [id, item] of Object.entries(nextState.byId)) {
+      if (nextState.hosts[id] !== hostId || !item.unread) continue
       byId[id] = { ...item, unread: false }
       changed = true
     }
-    return changed ? { ...state, byId } : state
+    return changed ? { ...nextState, byId } : nextState
   }
 
   if (event.removedId) {
-    if (!(event.removedId in state.byId) && !(event.removedId in state.hosts)) return state
-    const byId = { ...state.byId }
-    const hosts = { ...state.hosts }
+    if (!(event.removedId in nextState.byId) && !(event.removedId in nextState.hosts)) {
+      return nextState
+    }
+    const byId = { ...nextState.byId }
+    const hosts = { ...nextState.hosts }
     delete byId[event.removedId]
     delete hosts[event.removedId]
-    return { ...state, byId, hosts }
+    return { ...nextState, byId, hosts }
   }
 
   if (event.item) {
     const item = event.item
     return {
-      ...state,
-      byId: { ...state.byId, [item.id]: item },
-      hosts: { ...state.hosts, [item.id]: hostId },
+      ...nextState,
+      byId: { ...nextState.byId, [item.id]: item },
+      hosts: { ...nextState.hosts, [item.id]: hostId },
     }
   }
 
-  return state
+  return nextState
 }
 
 /** Removes every item belonging to a disconnected remote host. */
@@ -158,10 +173,13 @@ export function removeAgentInboxHost(
     }
   }
   const hostKey = agentInboxHostKey(hostId)
-  if (!changed && !(hostKey in state.loadedHosts)) return state
+  const hadMuted = state.mutedByHost !== undefined && hostKey in state.mutedByHost
+  if (!changed && !(hostKey in state.loadedHosts) && !hadMuted) return state
   const loadedHosts = { ...state.loadedHosts }
   delete loadedHosts[hostKey]
-  return { byId, hosts, loadedHosts }
+  const mutedByHost = state.mutedByHost ? { ...state.mutedByHost } : undefined
+  if (mutedByHost) delete mutedByHost[hostKey]
+  return { byId, hosts, loadedHosts, ...(mutedByHost ? { mutedByHost } : {}) }
 }
 
 /** Optimistically marks all unread items across all hosts (or a single host) as read. */

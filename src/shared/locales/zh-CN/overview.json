@@ -1,466 +1,95 @@
 {
-  "title": "总览",
-  "separator": " · ",
-  "noPlan": "没有 Plan",
-  "nothingYet": "还没有",
-  "allDone": "全部完成",
-  "idle": "空闲",
-  "more": "+{{count}}",
-  "now": {
-    "step": "{{step}} · {{state}}",
-    "requests_other": "{{count}} 个请求在等你回答",
-    "failed": "上一轮失败了",
-    "working": "进行中",
-    "waiting": "等待 {{work}}",
-    "waitingBackground": "等待后台任务",
-    "subSessionsRunning_other": "{{count}} 个子会话运行中",
-    "waitingModel": "等待模型响应",
-    "preparingNext": "正在准备下一步",
-    "retryingModel": "等待模型响应 · 第 {{attempt}} 次重试",
-    "interrupted": "已中断",
-    "finished": "已完成"
-  },
-  "workbench": {
-    "tabsLabel": "总览视角",
-    "tabs": {
-      "review": "待评审",
-      "panorama": "全景",
-      "done": "已处理",
-      "runningCount": "{{count}} 运行中"
-    },
-    "topbar": {
-      "computerFilter": "电脑范围",
-      "allComputers": "全部电脑",
-      "computerCount": "{{count}} 台",
-      "context": "上下文",
-      "contextHint": "展开或收起右侧上下文预览",
-      "archiveReports": "归档通知",
-      "archiveReportsHint": "归档全部普通汇报通知",
-      "archivedReportsToast": "已归档 {{count}} 条通知",
-      "archiveReportsPartialHostToast_other": "已归档 {{count}} 条通知 · {{host}} 归档失败",
-      "archiveReportsPartialHostsToast_other": "已归档 {{archived}} 条通知 · {{count}} 台电脑归档失败",
-      "archiveReportsFailedToast": "归档通知失败",
-      "archiveReportsFailedHostToast": "{{host}} 归档通知失败",
-      "archiveReportsFailedHostsToast_other": "{{count}} 台电脑归档通知失败",
-      "refresh": "刷新态势",
-      "refreshedToast": "已刷新运行态势",
-      "refreshPartialToast": "部分刷新失败，部分数据未能加载",
-      "refreshPartialHostToast": "部分刷新失败 · {{host}} 加载失败",
-      "refreshPartialHostsToast_other": "部分刷新失败 · {{count}} 台电脑加载失败",
-      "refreshFailedToast": "刷新运行态势失败",
-      "refreshFailedHostToast": "刷新 {{host}} 失败",
-      "refreshHostOfflineDetail": "该电脑当前已断连。"
-    },
-    "alerts": {
-      "signInOne": "{{name}} 登录已过期，需要重新登录",
-      "signInMany": "{{count}} 个 Agent 登录已过期，需要重新登录",
-      "signInAction": "前往登录",
-      "agentHostDisconnected": "本机 Agent 服务已断开，正在尝试重连",
-      "hostOfflineOne": "{{name}} 已断连，有任务正在等待",
-      "hostOfflineMany": "{{count}} 台配对电脑已断连，有任务正在等待",
-      "hostReconnect": "重连电脑",
-      "quotaHigh": "{{name}} 额度已用 {{percent}}%",
-      "quotaHighReset": "{{name}} 额度已用 {{percent}}%（{{reset}}后重置）",
-      "quotaReached": "{{name}} 额度已达上限",
-      "quotaAction": "查看用量",
-      "updateReady": "Kettu {{version}} 已下载就绪",
-      "updateAction": "立即安装",
-      "dismiss": "暂时收起"
-    },
-    "filters": {
-      "all": "全部",
-      "permission": "授权",
-      "plan": "方案与计划",
-      "delivery": "交付验收",
-      "failure": "异常"
-    },
-    "groups": {
-      "blocking": "阻塞待批",
-      "delivery": "交付与评审",
-      "failure": "异常待决策"
-    },
-    "queue": {
-      "runningFooter_other": "正在跑 {{count}} 个作业",
-      "quietFooter": "查看全景与近期交付",
-      "batchSelected_other": "已选 {{count}} 项安全授权",
-      "emptyFiltered": "当前筛选下没有待评审项",
-      "backToQueue": "待评审列表"
-    },
-    "stage": {
-      "openSession": "打开会话",
-      "openBot": "打开 Bot",
-      "openTask": "打开需求",
-      "destructiveTitle": "高危破坏性操作",
-      "destructiveBody": "此操作不可撤回，不能批量允许，请逐项核对命令与目标后再决定。",
-      "botDeliveryTag": "Bot 交付",
-      "botDeliveryTitle": "{{project}} 工作树改动待交付",
-      "botDeliveryStuck": "{{project}} 交付步骤中断，请决定下一步",
-      "botDeliveryNoRule": "该 Bot 未配置此项目的自动交付规则，请决定如何处理工作树改动。",
-      "botDeliveryHeld": "已在合并前暂停等待你确认，可继续合入或改走其他方式。",
-      "botDeliveryBase": "基线分支",
-      "botDeliveryStats": "改动规模",
-      "botDeliveryFiles_other": "{{count}} 个文件",
-      "botDeliveryMerge": "合并到 {{base}}",
-      "botDeliveryMergeAny": "直接合并",
-      "botDeliveryPushPr": "推送并开 PR",
-      "botDeliveryDiscard": "丢弃工作树",
-      "botDeliveryContinue": "继续合入",
-      "botDeliveryDone": "已提交交付操作",
-      "ctxDiff": "改动 Diff",
-      "ctxDiffFiles_other": "改动 Diff（{{count}} 个文件）",
-      "ctxArtifact": "产物 · {{title}}",
-      "ctxArtifacts": "关联产物（{{count}}）",
-      "ctxThread": "最近对话",
-      "notePlaceholder": "可选附言或打回说明…",
-      "notePlaceholderPlan": "填写修改意见，留空则直接批准…",
-      "noteNotDeliveredApproved": "已批准，但备注没有送到",
-      "noteNotDeliveredDenied": "已拒绝，但备注没有送到",
-      "noteNotDeliveredPlanApproved": "已批准计划，但备注没有送到",
-      "noteNotDeliveredPlanChanges": "已打回修改，但备注没有送到",
-      "noteNotDeliveredDelivery": "已提交交付操作，但备注没有送到",
-      "noteNotDeliveredDiscard": "已丢弃工作树，但备注没有送到",
-      "noteDiscardUnsupportedReason": "丢弃工作树不会向 Bot 工作会话发送后续消息。",
-      "noteNoSessionReason": "没有可接收该备注的会话。",
-      "retryNote": "重试发送备注",
-      "doneAfterNoteFailure": "完成",
-      "allowOnce": "允许一次",
-      "allowAlways": "总是允许",
-      "allowSession": "本会话允许",
-      "deny": "拒绝",
-      "approvePlan": "批准并执行计划",
-      "requestChanges": "打回修改",
-      "goToPanorama": "前往全景视角",
-      "caughtUpDesc": "全部待评审项已处理完毕。你可以前往全景视角查看后台在跑作业与近期交付。"
-    },
-    "drawer": {
-      "aria": "上下文预览",
-      "tabs": {
-        "diff": "改动 Diff",
-        "artifact": "产物预览",
-        "thread": "最近对话"
-      },
-      "close": "收起上下文",
-      "noDiff": "此项待评审暂无代码 Diff",
-      "noArtifact": "此项待评审没有关联产物",
-      "noThread": "暂无最近对话上下文",
-      "openFullViewer": "完整窗口打开",
-      "openGitChanges": "在 Git 面板查看完整改动",
-      "goal": "当前目标",
-      "steps": "进度步骤",
-      "you": "你",
-      "agent": "智能体",
-      "addedLines": "+{{count}}",
-      "removedLines": "−{{count}}",
-      "diffHint": "在不离开拍板台的情况下核对改动摘要，按 Esc 收起抽屉。"
-    },
-    "panorama": {
-      "pulse": {
-        "review": "待评审",
-        "reviewUnit": "项待拍板",
-        "reviewClear": "已全部清空，保持安静",
-        "reviewBreakdown": "{{blocking}} 阻塞 · {{delivery}} 评审 · {{failure}} 异常",
-        "live": "正在并行",
-        "liveUnit": "个作业",
-        "liveIdle": "所有智能体当前空闲",
-        "liveWorkflow": "{{count}} 需求",
-        "liveBot": "{{count}} Bot",
-        "liveSession": "{{count}} 会话",
-        "liveRoutine": "{{count}} 定时",
-        "hostsMulti": "电脑集群",
-        "hostsSingle": "本机负载",
-        "hostsOnline": "在线",
-        "hostsOffline": "{{count}} 台离线",
-        "cpuLabel": "CPU {{percent}}%",
-        "memLabel": "内存 {{percent}}%",
-        "loadReading": "正在采集实时负载…",
-        "quota": "额度水位",
-        "quotaClear": "暂无套餐窗口读数",
-        "quotaGoUsage": "前往用量",
-        "quotaResets": "{{time}}后重置",
-        "quotaReached": "已达上限"
-      },
-      "live": {
-        "title": "正在进行",
-        "filters": {
-          "all": "全部",
-          "workflow": "需求",
-          "bot": "Bot",
-          "session": "会话",
-          "routine": "定时"
-        },
-        "kind": {
-          "workflow": "需求",
-          "bot": "Bot",
-          "session": "会话",
-          "routine": "定时"
-        },
-        "empty": "当前没有正在运行的作业",
-        "emptyFiltered": "当前分类下没有正在运行的作业",
-        "newSession": "新建会话",
-        "cancel": "取消",
-        "cancelWorkflowAria": "取消工作流「{{name}}」",
-        "stop": "停止",
-        "takeover": "接管",
-        "resume": "恢复",
-        "open": "打开",
-        "stoppedToast": "已停止「{{name}}」",
-        "cancelledToast": "已取消「{{name}}」"
-      },
-      "delivery": {
-        "title": "近期交付",
-        "subtitle": "近 24 小时 · 只读脉络，无需逐条归档",
-        "empty": "近 24 小时暂无新交付的 PR、任务或产物",
-        "emptyPr": "近 24 小时暂无 PR 或完成交付",
-        "emptyArtifacts": "近 24 小时暂无新增产物",
-        "viewAllArtifacts": "产物库",
-        "ciPassing": "检查正常",
-        "ciFailing": "检查失败",
-        "prMerged": "已合并",
-        "prOpen": "开放中",
-        "prDraft": "草稿",
-        "taskDone": "需求已完成",
-        "botDone": "Bot 交付完成",
-        "kind": {
-          "document": "文档",
-          "slides": "演示",
-          "sheet": "表格",
-          "diagram": "图",
-          "web": "网页",
-          "canvas": "画布"
-        }
-      },
-      "bots": {
-        "title": "Bot 状态",
-        "enabledCount": "{{count}} 个已启用",
-        "busy": "忙碌",
-        "idle": "空闲",
-        "needsYou": "待处理",
-        "paused": "已暂停",
-        "todayCount": "今日已完成 {{count}} 件",
-        "activeJobs_other": "{{count}} 个作业进行中",
-        "standby": "待命中"
-      },
-      "routines": {
-        "title": "即将触发的定时任务",
-        "upcomingCount": "最近 {{count}} 条",
-        "manage": "管理排程",
-        "runNow": "立即运行",
-        "startedToast": "已立即运行「{{name}}」",
-        "inTime": "{{time}}后"
-      }
-    },
-    "history": {
-      "title": "已处理记录",
-      "subtitle_other": "{{count}} 条拍板留痕，支持重新打开",
-      "day": {
-        "today": "今天",
-        "yesterday": "昨天",
-        "earlier": "更早"
-      },
-      "notePrefix": "附言：",
-      "viewSession": "查看会话",
-      "reopenedToast": "已重新放回待评审"
-    }
-  },
-  "home": {
-    "tabsLabel": "显示",
-    "tabs": {
-      "open": "待处理",
-      "done": "已处理"
-    },
-    "groups": {
-      "blocking": "等你才能继续",
-      "messages": "消息"
-    },
-    "tags": {
-      "confirmPlan": "确认计划",
-      "hand_off": "交给你",
-      "default_chosen": "按默认先行",
-      "report": "汇报",
-      "failed": "异常"
-    },
-    "markAllRead": "全部已读",
-    "batchSelectSafe": "批量选安全授权",
-    "recommended": "推荐",
-    "suggestions": "快捷回复",
-    "defaultChosenHint": "Agent 已先按推荐默认继续执行。确认无误可保持默认，换选或补充说明会通知它调整。",
-    "enlargeCompare": "全屏对比",
-    "exitEnlarge": "返回",
-    "sinceThen": "后续",
-    "sentTitle": "已发送，它会接着做",
-    "sentKeptDefault": "已保持默认",
-    "sentArchived": "已归档",
-    "sentDeclined": "已拒绝",
-    "replySentToast": "已发送补充说明到会话",
-    "movedToEnd": "已移到列表末尾，{{time}} 再排回来",
-    "nudgeWriteAnswer": "请先写下回答",
-    "nudgePickOption": "请先选一个选项",
-    "listEmptyOpen": "现在没有待评审的条目",
-    "listEmptyDone": "还没有已处理的条目",
-    "caughtUp": "待评审已清空",
-    "caughtUpRunning_other": "{{count}} 个作业还在后台运行",
-    "caughtUpQuiet": "当 Agent 需要你授权、拍板方案、验收交付或处理无人值守异常时，都会出现在这里。",
-    "viewRunningNow": "前往全景视角",
-    "emptyDoneTitle": "还没有已处理的条目",
-    "emptyDoneText": "你处理过的授权、方案和交付评审会留在这里，并记录当时的选择。",
-    "placeholder": {
-      "reply": "可选附言或打回说明…",
-      "answer": "写下你的回答…"
-    },
-    "actions": {
-      "send": "发送",
-      "approve": "允许",
-      "decline": "拒绝",
-      "later": "稍后",
-      "reopen": "重新打开",
-      "archive": "归档",
-      "keepDefault": "保持默认"
-    },
-    "facts": {
-      "command": "命令",
-      "directory": "目录",
-      "target": "对象",
-      "host": "电脑"
-    },
-    "runningNow": {
-      "title": "正在工作",
-      "running": "个在跑",
-      "needsYou": "个在等你",
-      "needsYouOne": "个在等你",
-      "needsYouBadge": "等你",
-      "waitingOnYou": "等你处理",
-      "paused": "已暂停",
-      "pausedCount": "个已暂停",
-      "done": "完成",
-      "pause": "暂停",
-      "resume": "继续",
-      "open": "打开",
-      "openAll": "查看全部活动",
-      "empty": "现在没有在跑的",
-      "idle": "没有在跑的任务"
-    },
-    "task": {
-      "panelAria": "任务面板",
-      "tabTitle": "任务",
-      "closeTab": "关闭 {{title}}",
-      "hidePanel": "收起任务面板",
-      "showPanel": "展开任务面板",
-      "emptyTitle": "没有打开的任务",
-      "emptyText": "选一条待评审或已处理的内容，所属任务会显示在这里。",
-      "statusLabel": "状态",
-      "projectLabel": "项目",
-      "startedLabel": "开始",
-      "stepsLabel": "步骤",
-      "artifactsLabel": "产物",
-      "decidedLabel": "已决定",
-      "needsYouStep": "等你",
-      "todayAt": "今天 {{time}}",
-      "status": {
-        "waiting": "等你",
-        "running": "运行中",
-        "paused": "已暂停",
-        "done": "已完成"
-      }
-    }
+  "title": "收件箱",
+  "badge": {
+    "waiting_other": "{{count}} 件要你做",
+    "unread_other": "{{count}} 条未读消息"
   },
   "inbox": {
-    "clear": "现在没有需要你处理的。",
-    "waitingFor": "等了 {{time}}",
-    "justNow": "刚刚",
-    "itJustSaid": "它刚才说",
-    "destructiveHint": "破坏性操作不能批量允许。",
-    "loadingCard": "正在读取请求…",
-    "loadFailed": "未能读取这条请求。",
-    "retry": "重试",
-    "rowKind": {
-      "permission": "授权",
-      "permissionRisky": "授权 · 有风险",
-      "permissionDestructive": "授权 · 破坏性",
-      "decision": "方案",
-      "question": "提问",
-      "plan": "确认计划",
-      "form": "表单",
-      "workflow": "工作流",
-      "access": "访问",
-      "step": "步骤",
-      "task": "需求"
+    "title": "收件箱",
+    "list": {
+      "sessions": "会话",
+      "more": "更多",
+      "markAllRead": "全部标为已读",
+      "youPrefix": "你：{{text}}"
     },
-    "batch": {
-      "selectAllSafe": "选择所有安全的授权",
-      "clearSelection": "取消选择",
-      "label": "批量处理",
-      "title_other": "选了 {{count}} 个授权",
-      "why": "都没有标成有风险或破坏性。每个会话收到的回答和你在它对话里点「允许一次」一样。",
-      "remove": "不选这个",
-      "skipDestructive": "{{command}} 是破坏性操作，不能和别的一起允许，要单独看。有风险的授权、提问和计划也只能一条条答。",
-      "skipOther": "有风险或破坏性的授权、提问、计划和其他请求只能一条条答。",
-      "notEligible": "需要单独处理",
-      "denyAll": "全部拒绝",
-      "allowAllOnce": "全部允许一次",
-      "partialError": "有 {{count}} 个授权未能发送回答。"
+    "status": {
+      "handOff": "等你处理",
+      "unread": "未读",
+      "muted": "已静音",
+      "working": "进行中"
     },
-    "answered": {
-      "allowed": "已允许一次",
+    "meta": {
+      "routine": "定时任务"
+    },
+    "menu": {
+      "markUnread": "标为未读",
+      "muteSender": "静音这个发信人",
+      "unmuteSender": "取消静音",
+      "removeFromInbox": "从收件箱移除"
+    },
+    "toast": {
+      "muted": "已静音 {{name}}",
+      "unmuted": "已取消静音 {{name}}",
+      "removed": "已从收件箱移除 {{name}}"
+    },
+    "attachments": {
+      "pullRequest": "Pull request #{{number}}",
+      "artifact": "产物",
+      "fullSession": "完整会话",
+      "lastRun": "上次运行",
+      "steps_other": "{{count}} 步",
+      "stoppedAfter": "{{duration}} 后停止",
+      "failedRun": "{{time}}，失败"
+    },
+    "reply": {
+      "placeholder": "回复",
+      "ariaLabel": "回复 {{name}}",
+      "send": "发送"
+    },
+    "actions": {
+      "back": "返回",
+      "close": "关闭",
+      "done": "完成",
+      "open": "打开",
+      "snooze": "稍后",
+      "undo": "撤销"
+    },
+    "bot": {
+      "reviewWork_other": "查看 {{count}} 项改动"
+    },
+    "earlier": {
+      "heading": "更早"
+    },
+    "empty": {
+      "title": "还没有消息",
+      "body": "你在看别处时会话结束了，或智能体有事要告诉你，都会到这里来。"
+    },
+    "requests": {
+      "needYou_other": "{{count}} 件等你",
+      "dialogLabel": "等你处理",
+      "previous": "上一件",
+      "next": "下一件",
+      "pager": "{{current}} / {{total}}",
+      "risky": "有风险",
+      "destructive": "破坏性",
+      "allowOnce": "允许一次",
+      "allowedOnce": "已允许一次",
+      "allowSession": "本次会话允许",
+      "allowAlways": "总是允许",
+      "deny": "拒绝",
       "denied": "已拒绝",
-      "answered": "已回答",
-      "batchAllowed_other": "已批量允许 {{count}} 个授权",
-      "batchDenied_other": "已批量拒绝 {{count}} 个授权",
-      "sentTo": "已经发回「{{session}}」，{{agent}} 开始做了",
-      "batchSent_other": "已经发回 {{count}} 个会话",
-      "undo": "撤回",
-      "undoRetry": "重试撤回",
-      "undoDismiss": "关闭",
-      "undoSessionOnHost": "{{session}}（{{host}}）",
-      "next": "下一条",
-      "hint": "答完停 1.2 秒给你看结果，再跳到下一条；在这 1.2 秒里按 {{key}} 撤回。",
-      "undoneToast": "已撤回，已通知 Agent 先别做",
-      "undoPartialToast_other": "部分撤回失败 · 已通知 {{succeeded}}/{{total}} 个会话，{{count}} 个未收到",
-      "undoFailed": "未能发送撤回通知",
-      "undoFailedSessions_other": "未能向 {{count}} 个会话发送撤回通知",
-      "undoFailedDetail": "未收到通知：{{sessions}}",
-      "undoPrompt": "先别做，我撤回了刚才的批准，请暂停该操作并等待我下一步指示。"
+      "approve": "批准",
+      "approved": "已批准",
+      "sendBack": "退回修改",
+      "recommended": "推荐",
+      "somethingElse": "其他…",
+      "enlargeCompare": "放大对比",
+      "planReady": "计划已写好，等你批准",
+      "viewFullPlan": "在会话中查看完整计划",
+      "openSession": "打开会话",
+      "openTask": "打开需求",
+      "undoPrompt": "撤回我刚才的决定，先暂停，不要继续。",
+      "undoneToast": "已告知会话撤回"
     }
-  },
-  "badge": {
-    "waiting_other": "{{count}} 件事等你处理"
-  },
-  "source": {
-    "routine": "定时任务",
-    "routineNamed": "定时任务 · {{name}}",
-    "routineBot": "定时任务 · {{bot}}",
-    "routineNamedBot": "定时任务 · {{name}} · {{bot}}",
-    "bot": "Bot",
-    "botNamed": "Bot · {{name}}"
-  },
-  "detail": {
-    "outputs": "产物",
-    "pullRequest": "PR",
-    "artifact": "产物",
-    "subSessions": "子会话",
-    "openTask": "打开需求",
-    "openSession": "打开会话"
-  },
-  "reminder": {
-    "tag": "稍后提醒",
-    "note": "你的备注",
-    "lastSaid": "它最后说",
-    "time": "提醒时间",
-    "timeSet": "{{time}}，{{set}} 设的",
-    "now": "会话现在",
-    "state": {
-      "idle": "空闲，提醒没有让它开始工作",
-      "running": "正在工作",
-      "waiting": "等你回答",
-      "failed": "出错了"
-    },
-    "again": "再推迟",
-    "done": "完成",
-    "open": "打开",
-    "cameDue": "{{ago}}到点",
-    "wasOpened": "已打开",
-    "wasDone": "已完成",
-    "pending_other": "{{count}} 个还没到点",
-    "change": "改时间",
-    "cancel": "取消"
   }
 }

@@ -779,7 +779,7 @@
       "descriptionClassic": "Listed at the top of the sidebar; drag to reorder. Hidden pages still open from Search.",
       "descriptionActivity": "Shown as icons in the Activity bar; drag to reorder. Hidden pages still open from Search. New session stays at the top.",
       "plugins": "Pages from plugins",
-      "overview": "Overview",
+      "overview": "Inbox",
       "artifacts": "Artifacts",
       "routines": "Routines",
       "marketplace": "Marketplace",
@@ -813,7 +813,7 @@
         "search": "Search",
         "activity": "Activity",
         "new-session": "New session",
-        "overview": "Overview",
+        "overview": "Inbox",
         "all-history": "History",
         "terminal": "Terminal",
         "settings": "Settings"

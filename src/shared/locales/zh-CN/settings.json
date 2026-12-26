@@ -777,7 +777,7 @@
       "descriptionClassic": "列在侧边栏顶部，拖动调整先后。隐藏后仍能从搜索打开。",
       "descriptionActivity": "显示为活动栏的图标，拖动调整先后。隐藏后仍能从搜索打开。新建会话固定在最上面。",
       "plugins": "插件的页面",
-      "overview": "总览",
+      "overview": "收件箱",
       "artifacts": "产物",
       "routines": "定时任务",
       "marketplace": "市场",
@@ -811,7 +811,7 @@
         "search": "搜索",
         "activity": "活动",
         "new-session": "新建会话",
-        "overview": "总览",
+        "overview": "收件箱",
         "all-history": "历史记录",
         "terminal": "终端",
         "settings": "设置"

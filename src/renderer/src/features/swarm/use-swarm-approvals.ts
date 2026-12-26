@@ -5,11 +5,11 @@ import type { SessionSummary } from '@shared/agent-host'
 import type { SwarmPendingApproval, SwarmSnapshot } from '@shared/swarm'
 import type { PermissionOption, ThreadEntry, ThreadState } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
-import { entryToInboxItem, isEntryWaiting } from '@renderer/features/overview/inbox-model'
+import { entryToInboxItem, isEntryWaiting } from '@renderer/features/inbox/requests-model'
 import {
   refreshSessionRequests,
   useInboxRequestsStore,
-} from '@renderer/features/overview/use-inbox-requests'
+} from '@renderer/features/inbox/use-requests'
 import {
   answeredBy,
   labelText,

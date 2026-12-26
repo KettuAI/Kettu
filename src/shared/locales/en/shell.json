@@ -139,7 +139,7 @@
       "search": "Search",
       "activity": "Activity",
       "new-session": "New session",
-      "overview": "Overview",
+      "overview": "Inbox",
       "all-history": "History",
       "terminal": "Terminal",
       "settings": "Settings"
@@ -158,7 +158,7 @@
     },
     "places": {
       "newSession": "New session",
-      "overview": "Overview",
+      "overview": "Inbox",
       "usage": "Usage",
       "routines": "Routines",
       "newRoutine": "New routine",
