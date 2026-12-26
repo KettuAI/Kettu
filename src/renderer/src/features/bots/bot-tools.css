@@ -42,7 +42,7 @@
 .kbt-stack {
   display: inline-flex;
 }
-.kbt-stack > * + * {
+.kbt-stack > :where(:not(:first-child)) {
   margin-left: -5px;
 }
 .kbt-stack > * {
@@ -79,7 +79,7 @@
     scrollbar-gutter: stable;
   }
 }
-.kbt-offers section + section {
+.kbt-offers section:where(:not(:first-child)) {
   margin-top: 16px;
 }
 .kbt-offers h3 {

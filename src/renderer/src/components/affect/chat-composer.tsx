@@ -2010,8 +2010,8 @@ const css = /* css */ `
   clip-path: inset(var(--from-top) 0 var(--from-bottom) var(--from-left) round var(--from-radius));
   transition: clip-path 260ms cubic-bezier(0.4, 0, 0.2, 1);
 }
-.ui-ccc__menu-panel > * { transition: opacity 220ms ease-out 100ms, transform 360ms var(--ui-ccc-ease) 60ms; }
-.ui-ccc__menu[data-open="false"] .ui-ccc__menu-panel > * { opacity: 0; transition: opacity 120ms ease-in; }
+.ui-ccc__menu-panel > * { opacity: var(--rows, 1); transition: var(--rows-out, opacity 220ms ease-out 100ms, transform 360ms var(--ui-ccc-ease) 60ms); }
+.ui-ccc__menu[data-open="false"] .ui-ccc__menu-panel { --rows: 0; --rows-out: opacity 120ms ease-in; }
 .ui-ccc__menu[data-open="false"] .ui-ccc__option { transform: translateY(4px); }
 .ui-ccc__menu[data-open="false"][data-up="false"] .ui-ccc__option { transform: translateY(-4px); }
 .ui-ccc__menu-panel:focus-visible { outline: none; }

@@ -178,8 +178,8 @@ export function BotFigureMark({ state }: { state: FigureState }) {
   if (state === 'paused') {
     return (
       <span className="kbf-mark kbf-mark--z" aria-hidden>
-        <span>z</span>
-        <span>z</span>
+        <span className="kbf-mark__z">z</span>
+        <span className="kbf-mark__z">z</span>
       </span>
     )
   }

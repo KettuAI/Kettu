@@ -312,7 +312,7 @@
 .k-workflow-steps__prompt[data-open] {
   display: block;
 }
-.k-workflow-steps__prompt[data-open] > span {
+.k-workflow-steps__prompt[data-open] > [data-selectable] {
   display: block;
   margin-bottom: 2px;
   white-space: pre-wrap;
@@ -659,12 +659,12 @@
 .k-mkt-meta > * {
   flex: none;
 }
-.k-mkt-meta > * + * {
+.k-mkt-meta > :where(:not(:first-child)) {
   position: relative;
   margin-left: 6px;
   padding-left: 9px;
 }
-.k-mkt-meta > * + *::before {
+.k-mkt-meta > :where(:not(:first-child))::before {
   content: '\00b7';
   position: absolute;
   left: 0;

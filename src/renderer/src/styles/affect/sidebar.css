@@ -839,7 +839,7 @@ li[data-row-exit='dust'] > * {
   + .kettu-side-fold
   > ul:not(:empty),
 .kettu-side-list .ui-as-chat-pinned > :not(.kettu-pinned-head) + ul:not(:empty),
-.kettu-side-list .kettu-host-pins > * + ul:not(:empty),
+.kettu-side-list .kettu-host-pins > ul:not(:empty):where(:not(:first-child)),
 .kettu-side-list :not(.kettu-bot-rows) > .kettu-side-sortable + .kettu-side-sortable,
 .kettu-side-list .kettu-pg-project-slot + .kettu-pg-project-slot {
   margin-top: var(--kettu-side-row-gap);

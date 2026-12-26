@@ -138,7 +138,7 @@
   margin: 0;
 }
 
-.ks-dec__context p + p {
+.ks-dec__context p:where(:not(:first-of-type)) {
   margin-top: 6px;
 }
 
