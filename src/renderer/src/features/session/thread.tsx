@@ -48,6 +48,7 @@ import {
 } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
 import { createShellResizeDeferrer, isShellResizing } from '@renderer/features/shell/shell-resize'
+import { EachVisit } from '@renderer/features/split/each-visit'
 import { allPanes } from '@renderer/features/split/layout'
 import { Entry } from './entries/entry'
 import { EmptyReply } from './entries/empty-reply'
@@ -91,9 +92,10 @@ import {
   type ScrollbarHold,
   type ViewportScrollFollowState,
 } from './reading-position'
-import { playEntrance } from './thread-entrance'
+import { playEntrance, type Entrance } from './thread-entrance'
 import { estimateStyleFor, onTextLayoutChange, placeholderStyleFor } from './thread-item-height'
 import { TurnStatus } from './turn-status'
+import { useSelectedText } from './use-selected-text'
 import {
   buildItems,
   estimateOf,
@@ -665,26 +667,6 @@ function HoldOnScale({
   return null
 }
 
-/**
- * Whether text is selected in the thread. MessageScroller follows the end again once it is near
- * it, which would move the selection away while a reply streams, so a selection holds the thread.
- */
-function useSelectedText(viewport: RefObject<HTMLElement | null>): boolean {
-  const [selected, setSelected] = useState(false)
-  useEffect(() => {
-    const changed = (): void => {
-      const view = viewport.current
-      const selection = document.getSelection()
-      setSelected(
-        !!view && !!selection && !selection.isCollapsed && view.contains(selection.anchorNode),
-      )
-    }
-    document.addEventListener('selectionchange', changed)
-    return () => document.removeEventListener('selectionchange', changed)
-  }, [viewport])
-  return selected
-}
-
 /** Shown at the top while an older page loads there, after a beat so a quick one never flashes. */
 function OlderLoading({ sessionId }: { sessionId: string }) {
   const loading = useThreadsStore((s) => s.replicas[sessionId]?.loadingOlder ?? false)
@@ -1225,6 +1207,7 @@ export const Thread = memo(function Thread({
     }
   }, [windowState, gapBeforeId])
   const steady = useRef<ScrollSteady | null>(null)
+  const entrance = useRef<Entrance | null>(null)
   const heldForJumpRef = useRef(held)
   useLayoutEffect(() => {
     const view = viewport.current
@@ -1233,8 +1216,12 @@ export const Thread = memo(function Thread({
     const attached = attachScrollSteady({
       viewport: view,
       content: column,
+      // An entrance moves the items by itself, which would be taken for a change of height.
       holds: () =>
-        !followBottomRef.current && returnToRef.current === null && !heldForJumpRef.current,
+        !followBottomRef.current &&
+        returnToRef.current === null &&
+        !heldForJumpRef.current &&
+        !entrance.current?.playing(),
       onShift: (by) => {
         // The anchor counts the reader's own scrolls, which this is none of.
         const anchor = pendingScrollAnchor.current
@@ -2198,7 +2185,6 @@ export const Thread = memo(function Thread({
     [],
   )
   // From the first paint of its items, so the thread never shows before it enters.
-  const entrance = useRef<(() => void) | null>(null)
   useLayoutEffect(() => {
     if (entrance.current || items.length === 0 || !returnPositioned) return
     if (!viewport.current || !content.current) return
@@ -2228,7 +2214,7 @@ export const Thread = memo(function Thread({
   // Cleared too, so StrictMode's remount plays it again.
   useEffect(
     () => () => {
-      entrance.current?.()
+      entrance.current?.cancel()
       entrance.current = null
     },
     [],
@@ -2260,7 +2246,9 @@ export const Thread = memo(function Thread({
       scrollEdgeThreshold={STICK_TO_BOTTOM_THRESHOLD}
     >
       <CatchUp following={followBottom} behindRef={behindRef} />
-      <ScrollOnSend sent={sent} onSend={sendResumes} />
+      <EachVisit>
+        <ScrollOnSend sent={sent} onSend={sendResumes} />
+      </EachVisit>
       <MessageScroller
         data-kettu-region="thread"
         className="ks-thread min-h-0 flex-1 scroll-fade-y-overlay"
@@ -2347,14 +2335,16 @@ export const Thread = memo(function Thread({
             </MessageScrollerContent>
           </div>
         </MessageScrollerViewport>
-        <ReplyToSelection
-          key={`reply-${sessionId}`}
-          sessionId={sessionId}
-          agentName={agentName}
-          content={content}
-          viewport={viewport}
-          commenting={commenting}
-        />
+        <EachVisit>
+          <ReplyToSelection
+            key={`reply-${sessionId}`}
+            sessionId={sessionId}
+            agentName={agentName}
+            content={content}
+            viewport={viewport}
+            commenting={commenting}
+          />
+        </EachVisit>
         <JumpToLatest sessionId={sessionId} working={working} onJump={jumpToEnd} />
         <OlderLoading sessionId={sessionId} />
         {!inSide && (
@@ -2367,13 +2357,15 @@ export const Thread = memo(function Thread({
           />
         )}
         <RevealTarget sessionId={sessionId} viewport={viewport} content={content} jumps={jumps} />
-        <FindInSession
-          key={`find-${sessionId}`}
-          sessionId={sessionId}
-          viewport={viewport}
-          content={content}
-          jumps={jumps}
-        />
+        <EachVisit>
+          <FindInSession
+            key={`find-${sessionId}`}
+            sessionId={sessionId}
+            viewport={viewport}
+            content={content}
+            jumps={jumps}
+          />
+        </EachVisit>
       </MessageScroller>
       <HoldOnScale
         holdRef={scaleHold}

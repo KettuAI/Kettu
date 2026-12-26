@@ -92,7 +92,9 @@ function findThreadBodyRect(sessionId: string): DOMRect | null {
   const exact = document.querySelector<HTMLElement>(`[data-thread-body="${CSS.escape(sessionId)}"]`)
   const node =
     exact ??
-    document.querySelector<HTMLElement>('[data-thread-body]') ??
+    [...document.querySelectorAll<HTMLElement>('[data-thread-body]')].find((body) =>
+      body.checkVisibility(),
+    ) ??
     document.querySelector<HTMLElement>('.kp-main-col')
   if (!node) return null
   const rect = node.getBoundingClientRect()

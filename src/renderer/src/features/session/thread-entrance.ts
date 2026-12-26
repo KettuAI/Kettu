@@ -11,6 +11,14 @@ const DURATION_MS = 160
 /** --ease-out-quint */
 const EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)'
 
+export interface Entrance {
+  /** Whether the items are still on their way to where they belong. */
+  playing(): boolean
+  cancel(): void
+}
+
+const NONE: Entrance = { playing: () => false, cancel: () => {} }
+
 function visibleItems(
   viewport: HTMLElement,
   content: HTMLElement,
@@ -42,12 +50,12 @@ function visibleItems(
 /**
  * Entering a session: runs a light compositor-only settle on the items currently in view without
  * hiding the thread or waiting across animation frames for scrollHeight quiescence. Initial scroll
- * placement is already applied synchronously by MessageScroller before this runs. Returns a cancel.
+ * placement is already applied synchronously by MessageScroller before this runs.
  */
-export function playEntrance(viewport: HTMLElement, content: HTMLElement): () => void {
-  if (prefersReducedMotion()) return () => {}
+export function playEntrance(viewport: HTMLElement, content: HTMLElement): Entrance {
+  if (prefersReducedMotion()) return NONE
   const { top, bottom } = viewport.getBoundingClientRect()
-  if (bottom <= top) return () => {}
+  if (bottom <= top) return NONE
   // Platform Web Animations rather than Motion: finished animations release automatically instead
   // of leaving transforms that turn message items into stacking contexts / containing blocks.
   const animations: Animation[] = []
@@ -59,7 +67,10 @@ export function playEntrance(viewport: HTMLElement, content: HTMLElement): () =>
     })
     if (animation) animations.push(animation)
   }
-  return () => {
-    for (const animation of animations) animation.cancel()
+  return {
+    playing: () => animations.some((animation) => animation.playState === 'running'),
+    cancel: () => {
+      for (const animation of animations) animation.cancel()
+    },
   }
 }
