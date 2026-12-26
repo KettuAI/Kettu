@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { publicContextWindow } from '../providers/model-facts'
 import type { ConfiguredGateway } from './config'
 import { AgentGateways, agentGatewaysFile, type AgentGatewaysDeps } from './gateways'
 
@@ -73,6 +74,16 @@ describe('AgentGateways', () => {
 
     models = null
     expect(await offered(await start())).toEqual(['claude-opus-5-6', 'kimi-k3'])
+  })
+
+  it('tells no context length the gateway did not list (#12504)', async () => {
+    expect(publicContextWindow('claude-opus-5-6')).not.toBeNull()
+    const gateways = await start()
+    const sizes = [
+      ...(await gateways.offered(AGENT))!.offered,
+      ...gateways.models(AGENT).models,
+    ].map((model) => model.contextWindow)
+    expect(sizes).toEqual([null, null, null, null])
   })
 
   it('leads with a new model and tells of it once', async () => {

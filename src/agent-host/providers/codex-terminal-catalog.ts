@@ -13,6 +13,7 @@ import {
   CODEX_CATALOG_FOLDER,
   bundledModels,
   isKettuCatalog,
+  keepsOwnWindow,
   modelsWithWindow,
   setCatalog,
   writeCatalog,
@@ -27,6 +28,7 @@ import {
   type TerminalConfigContext,
   type TerminalWriteParams,
 } from './adapters'
+import type { TerminalCodexWindow } from './binding-window'
 
 export interface CodexTerminalCatalogsDeps {
   userDataPath: string
@@ -51,8 +53,11 @@ export class CodexTerminalCatalogs {
       let file: string | null = null
       const result = await writeTerminalProviderConfig({
         ...params,
-        codexCatalog: async (model, window) =>
-          (file = await this.write(params.agentId, model, window)),
+        codexWindow: async (model, window) => {
+          const written = await this.write(params.agentId, model, window)
+          file = written.catalog
+          return written
+        },
       })
       if (!file) await this.drop(params.agentId)
       return result
@@ -78,14 +83,14 @@ export class CodexTerminalCatalogs {
     return next
   }
 
-  /** The catalog that gives `model` its window; null where Codex needs or takes none. */
+  /** Writes the catalog that gives `model` its window, where Codex needs and takes one. */
   private async write(
     agentId: AgentId,
     model: string,
     window: CodexWindow | null,
-  ): Promise<string | null> {
+  ): Promise<TerminalCodexWindow> {
     const found = window && (await this.deps.programOf(agentId))
-    if (!window || !found) return null
+    if (!window || !found) return { catalog: null, keepsOwn: false }
     const codex: CodexProgram = {
       command: found.program,
       env: found.env,
@@ -95,8 +100,9 @@ export class CodexTerminalCatalogs {
     const folder = await mkdtemp(path.join(os.tmpdir(), 'kettu-codex-terminal-'))
     try {
       const known = await bundledModels(codex, folder)
+      const keepsOwn = keepsOwnWindow(known, model, window)
       const models = known && modelsWithWindow(known, model, window)
-      if (!models) return null
+      if (!models) return { catalog: null, keepsOwn }
       const file = this.fileOf(agentId)
       const written = await writeCatalog(codex, folder, file, models, async (target, text) => {
         // Codex restarts for a catalog that changed.
@@ -104,7 +110,7 @@ export class CodexTerminalCatalogs {
         await mkdir(this.folder, { recursive: true, mode: 0o700 })
         await writeTextAtomic(target, text)
       })
-      return written ? file : null
+      return { catalog: written ? file : null, keepsOwn }
     } finally {
       await rm(folder, { recursive: true, force: true }).catch(() => {})
     }
@@ -126,7 +132,7 @@ export class CodexTerminalCatalogs {
     const { model, model_context_window: tokens } = config
     const file =
       typeof model === 'string' && typeof tokens === 'number'
-        ? await this.write(agentId, model, { tokens, guessed: false })
+        ? (await this.write(agentId, model, { tokens, guessed: false })).catalog
         : null
     if (file === config.model_catalog_json) return
     // Codex is not found, as while it updates: a catalog that is there still serves it.

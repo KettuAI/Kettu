@@ -10,6 +10,7 @@ import {
   stripHermesKettuPrefix,
   type SelectConfigOption,
 } from '@shared/agent-providers'
+import { codexProviderLevels, hasListedLevels } from '@shared/codex-modes'
 import { hasOwnLevels } from '@shared/provider-start-levels'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import { supportedRememberedEffort } from '@shared/effort'
@@ -41,7 +42,7 @@ export interface ProviderEffortsHost {
 /** The agents whose session keeps the levels it started with, whichever model it then runs. */
 const FIXED_AT_START: ReadonlySet<HarnessId> = new Set(['claude-code', 'codex'])
 
-type ListedModel = Pick<ProviderModel, 'id' | 'reasoning' | 'reasoningLevels'>
+type ListedModel = Pick<ProviderModel, 'id'> & Partial<ProviderModel>
 
 /** Whether the provider says nothing of the model's levels, so OpenCode works them out. */
 const worksOutLevels = (model: ListedModel): boolean =>
@@ -193,7 +194,15 @@ export class ProviderEfforts {
       return { config, recordChanged: false, loweredNotice: null }
     }
     const current = effortOf(config)
-    const levels = providerModelEffortLevels(harnessId, model)
+    const listed = providerModelEffortLevels(harnessId, model)
+    const levels =
+      harnessId === 'codex'
+        ? codexProviderLevels(
+            listed,
+            model,
+            this.host.deps.options?.get(record.agentId)?.levels[model.id],
+          )
+        : listed
     const own = (current?.choices ?? []).filter((choice) => choice.value !== 'default')
     const sameChoices =
       own.length === levels.length && own.every(({ value }) => levels.includes(value))
@@ -212,7 +221,7 @@ export class ProviderEfforts {
       }
     }
     const wanted = savedWanted ?? currentValue
-    const effort = buildProviderEffortOption(harnessId, model, wanted)
+    const effort = buildProviderEffortOption(harnessId, model, wanted, levels)
     // An agent with a level of its own for "not set" keeps it.
     const unset = current?.choices?.find((choice) => choice.value === 'default')
     const nextEffort =
@@ -323,7 +332,11 @@ export class ProviderEfforts {
     const model = provider && this.modelOf(harnessId, provider)
     if (!model) return null
     return FIXED_AT_START.has(harnessId)
-      ? providerModelEffortLevels(harnessId, model).join()
+      ? [
+          ...providerModelEffortLevels(harnessId, model),
+          // Codex adds its modes to these, so the same list from the user differs.
+          ...(harnessId === 'codex' && hasListedLevels(model) ? ['listed'] : []),
+        ].join()
       : JSON.stringify([model.reasoning ?? null, model.reasoningLevels ?? []])
   }
 }

@@ -21,10 +21,10 @@ import type {
 } from '@shared/agent-providers'
 import {
   checkHarnessProviderCompatibility,
-  CONTEXT_WINDOW_PRESETS,
   providerModelEffortLevels,
   resolveProviderRoute,
 } from '@shared/agent-providers'
+import { hasListedLevels } from '@shared/codex-modes'
 import { piClaudeTraits, piThinkingLevels } from '@shared/pi-levels'
 import type { Platform } from '@shared/platform'
 import {
@@ -55,6 +55,7 @@ import { isObject, readSettings } from '../settings-file'
 import {
   formatAnthropicCustomHeaders,
   hostLabelOf,
+  isManagedProviderKey,
   managedProviderKey,
   matchPresetByEndpoint,
   matchExistingProvider,
@@ -67,6 +68,11 @@ import {
 } from './backup'
 import { buildAcpProviderLaunch, type ProviderUserContext } from './acp-launch'
 import type { ProviderDaemon } from './hermes-gateway'
+import {
+  codexWindow,
+  resolveBindingContextWindow,
+  type TerminalCodexWindow,
+} from './binding-window'
 import { importedClaudeWindow } from './model-facts'
 import { PRIVATE_DIR_TOKEN, type PrivateRunCheck, type PrivateRunMirror } from './private-run'
 import type { ClineApiProvider, ClineModelApi } from '../cline/protocol'
@@ -206,8 +212,10 @@ export interface SessionProviderLaunchSpec {
     modelProvider: string
     model: string
     config: Record<string, unknown>
-    /** The model's context window, which `config` alone cannot give every model. */
+    /** The model's context window, for the connection to apply as far as Codex needs it. */
     window?: CodexWindow
+    /** `effortLevels` are the provider's list, which Codex's own modes join. */
+    listedLevels?: boolean
   }
   /** OpenCode 对应的 provider 键、目标模型引用与配置段（供 OPENCODE_CONFIG_CONTENT 注入）。 */
   opencodeProviderEntry?: {
@@ -249,8 +257,8 @@ export interface TerminalWriteParams extends TerminalConfigContext {
   token: string | null
   /** 写入前用于自动加密备份原文件的备份管理器。 */
   backups: SealedConfigBackups
-  /** Writes the catalog Codex needs for the model's window; null without one. */
-  codexCatalog?: (model: string, window: CodexWindow | null) => Promise<string | null>
+  /** Finds out what Codex needs for the model's window, and writes its catalog. */
+  codexWindow?: (model: string, window: CodexWindow | null) => Promise<TerminalCodexWindow>
 }
 
 export interface TerminalClearParams extends TerminalConfigContext {
@@ -320,48 +328,6 @@ export function terminalConfigPath(ctx: TerminalConfigContext): string | null {
     default:
       return null
   }
-}
-
-/**
- * The window set for this provider in Settings. Settings offers only the presets, so any other
- * size came with an imported configuration, where it was written for the model beside it.
- */
-function bindingWindow(binding: AgentProviderBinding, modelId: string): number | null {
-  const size = binding.contextWindow
-  if (typeof size !== 'number' || size <= 0) return null
-  return CONTEXT_WINDOW_PRESETS.includes(size) ||
-    !binding.mainModel ||
-    binding.mainModel === modelId
-    ? size
-    : null
-}
-
-/** 解析生效的上下文窗口（绑定显式覆盖优先，其次取模型元数据）。 */
-export function resolveBindingContextWindow(
-  provider: ModelProvider,
-  binding: AgentProviderBinding,
-  modelId: string,
-): number | null {
-  const set = bindingWindow(binding, modelId)
-  if (set !== null) return set
-  const found = provider.models.find((m) => m.id === modelId)
-  if (typeof found?.contextWindow === 'number' && found.contextWindow > 0) {
-    return found.contextWindow
-  }
-  return null
-}
-
-/** `resolveBindingContextWindow` for Codex, with whether anyone but public data says so. */
-export function codexWindow(
-  provider: ModelProvider,
-  binding: AgentProviderBinding,
-  modelId: string,
-): CodexWindow | null {
-  const tokens = resolveBindingContextWindow(provider, binding, modelId)
-  if (tokens === null) return null
-  const chosen = bindingWindow(binding, modelId) !== null
-  const filled = provider.models.find((model) => model.id === modelId)?.contextFilled === true
-  return { tokens, guessed: !chosen && filled }
 }
 
 function piApiForProtocol(
@@ -903,7 +869,6 @@ export function buildSessionProviderLaunch(
         model,
         // 第三方模型服务商会话重置 service_tier，避免用户 ~/.codex/config.toml 中的 `fast` 泄漏并触发不支持告警。
         service_tier: 'default',
-        ...(contextWindow ? { model_context_window: contextWindow } : {}),
         model_providers: {
           [providerKey]: entry,
         },
@@ -915,6 +880,7 @@ export function buildSessionProviderLaunch(
           model,
           config,
           ...(window ? { window } : {}),
+          ...(hasListedLevels(modelMeta) ? { listedLevels: true } : {}),
         },
         effortLevels,
       }
@@ -1491,7 +1457,7 @@ export async function writeTerminalProviderConfig(
   const providerKey = managedProviderKey(params.provider.id)
   const customHeaders = sanitizeCustomHeaders(params.provider.headers)
   const window = codexWindow(params.provider, params.binding, model)
-  const catalog = (await params.codexCatalog?.(model, window)) ?? null
+  const codex = await params.codexWindow?.(model, window)
 
   const { backupId, written } = await params.backups.writeFile({
     agentId: params.agentId,
@@ -1556,8 +1522,12 @@ export async function writeTerminalProviderConfig(
           nextObj.model_providers = providers
           nextObj.model_provider = providerKey
           nextObj.model = model
-          if (contextWindow) nextObj.model_context_window = contextWindow
-          setCatalog(nextObj, catalog)
+          if (contextWindow && !codex?.keepsOwn) nextObj.model_context_window = contextWindow
+          // One beside a provider of Kettu's is what an earlier version wrote, not the user's.
+          else if (codex?.keepsOwn && isManagedProviderKey(parsed.model_provider)) {
+            delete nextObj.model_context_window
+          }
+          setCatalog(nextObj, codex?.catalog ?? null)
           const next = text.trim() === '' ? stringifyToml(nextObj) : patchToml(text, nextObj)
           return next.endsWith('\n') ? next : `${next}\n`
         }

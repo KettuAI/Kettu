@@ -3,10 +3,12 @@
 // no session settings of its own between turns: every turn sends them.
 
 import { hasUsableEffortLevels, providerModelEffortLevels } from '@shared/agent-providers'
+import { withCodexModes } from '@shared/codex-modes'
 import { carriedEffort, loweredEffort } from '@shared/effort'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
+import type { SessionProviderLaunchSpec } from '../providers/adapters'
 import type {
   ApprovalsReviewer,
   AskForApproval,
@@ -456,11 +458,25 @@ function capitalize(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1)
 }
 
+const effortsOf = (model: Model | undefined): string[] =>
+  model?.supportedReasoningEfforts.map((e) => e.reasoningEffort) ?? []
+
+/** The levels of a provider's model: those it lists with Codex's own modes, or the user's as set. */
+export function launchEffortLevels(
+  launch: Pick<SessionProviderLaunchSpec, 'effortLevels' | 'codexThreadConfig'> | undefined,
+  models: readonly Model[],
+): readonly string[] | undefined {
+  const levels = launch?.effortLevels
+  const thread = launch?.codexThreadConfig
+  if (!levels || !thread?.listedLevels) return levels
+  return withCodexModes(levels, effortsOf(findModel(models, thread.model)))
+}
+
 function resolvedModelEfforts(
   model: Model | undefined,
   customEffortLevels?: readonly string[],
 ): { source: 'model'; levels: string[] } | { source: 'custom'; levels: readonly string[] } | null {
-  const modelLevels = model?.supportedReasoningEfforts.map((e) => e.reasoningEffort) ?? []
+  const modelLevels = effortsOf(model)
   if (customEffortLevels !== undefined) {
     if (customEffortLevels.length === 0) return null
     // Codex's own list stands in for the default levels, never for the ones the user set.

@@ -1129,6 +1129,7 @@ const CODEX_EFFORT_LEVELS: readonly string[] = [
   'xhigh',
   'max',
   'ultra',
+  'persistent',
 ]
 const CODEX_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh']
 const CLAUDE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
@@ -1555,7 +1556,8 @@ export interface ResolveProviderEffortParams {
  * - Official/built-in models (`providerView === null`) return `fallbackOption` untouched.
  * - An open session that reported its options (`sessionConfig`) shows its own levels.
  * - Custom provider models with `reasoning: false` return `undefined`.
- * - Custom provider models with explicit `reasoningLevels` always synthesize from those levels.
+ * - Custom provider models with explicit `reasoningLevels` always synthesize from those levels, in
+ *   Codex with the modes it has of its own.
  * - Pi's come from what its launch sets, OpenCode's from its earlier session on the same model.
  * - Otherwise reuses cached `knownLevels[model]` only when it exposes usable tunable levels
  *   (ignoring empty or single-choice `none`/`off`/`default` placeholders), falling back to
@@ -1641,8 +1643,8 @@ export function resolveProviderEffortOption({
   }
   if (!resolved) {
     const startLevels =
-      harnessId === 'pi'
-        ? providerStartLevels(harnessId, providerView, providerRecord, undefined)
+      harnessId === 'pi' || harnessId === 'codex'
+        ? providerStartLevels(harnessId, providerView, providerRecord, knownLevels)
         : undefined
     const built = buildProviderEffortOption(
       harnessId,

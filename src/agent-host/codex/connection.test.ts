@@ -6001,19 +6001,20 @@ describe('speed tiers (Fast and Ultrafast)', () => {
 
   it('gives each thread the window of its model, and tells once when Codex uses another (#9916)', async () => {
     const { server, connection } = await connect({ run: new FakeCodexCli().run })
-    const launch = (model: string, tokens: number) => ({
+    const launch = (model: string, tokens: number, guessed = false) => ({
       providerLaunch: {
         env: {},
         codexThreadConfig: {
           modelProvider: 'kettu_example',
           model,
-          config: { model_provider: 'kettu_example', model, model_context_window: tokens },
-          window: { tokens, guessed: false },
+          config: { model_provider: 'kettu_example', model },
+          window: { tokens, guessed },
         },
       },
     })
-    const catalogOf = (method: string) =>
-      (server.sent(method).at(-1)!.config as Record<string, unknown>).model_catalog_json as string
+    const configOf = (method: string) =>
+      server.sent(method).at(-1)!.config as Record<string, unknown>
+    const catalogOf = (method: string) => configOf(method).model_catalog_json as string
     const windowIn = async (file: string, slug: string) => {
       const { models } = JSON.parse(await readFile(file, 'utf8')) as {
         models: { slug: string; context_window: number }[]
@@ -6026,6 +6027,11 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     await connection.newSession('/project', launch('gpt-5.5', 500_000))
     expect(await windowIn(first, 'glm-5.4')).toBe(1_000_000)
     expect(await windowIn(catalogOf('thread/start'), 'gpt-5.5')).toBe(500_000)
+    expect(configOf('thread/start').model_context_window).toBe(500_000)
+    // One from public data leaves a model Codex knows as it is (#12504).
+    await connection.newSession('/project', launch('gpt-5.5', 1_050_000, true))
+    expect(configOf('thread/start').model).toBe('gpt-5.5')
+    expect(configOf('thread/start')).not.toHaveProperty('model_context_window')
     await connection.newSession('/project')
     expect(server.sent('thread/start').at(-1)!.config).not.toHaveProperty('model_catalog_json')
     await connection.forkSession(sessionId, '/project', launch('glm-5.4', 1_000_000))

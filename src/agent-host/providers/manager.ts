@@ -44,7 +44,6 @@ import {
   inspectCodexManagedProvider,
   mergeOpenCodeConfigContent,
   readPiUserCompat,
-  resolveBindingContextWindow,
   resolveRequiredProviderRoute,
   scanDiscoveredProvidersWithSecrets,
   writeTerminalProviderConfig,
@@ -58,6 +57,7 @@ import {
 import { noteLightLaunch, runLightLaunch, type LightLaunchParams } from './light-launches'
 import type { ProviderUserContext } from './acp-launch'
 import { managedProviderKey, validateModelId } from './backup'
+import { codexWindow, resolveBindingContextWindow } from './binding-window'
 import { listedModelId } from './disguised-ids'
 import { geminiProviderHome } from './gemini-home'
 import type { CodexTerminalCatalogs } from './codex-terminal-catalog'
@@ -1619,13 +1619,18 @@ export class AgentProviderManager {
    * - On-demand local protocol conversion with a per-process session token lease when protocols
    *   differ and conversion is enabled on the binding.
    */
-  /** The window Kettu knows for a model of a provider this agent uses, or null. */
+  /**
+   * The window Kettu knows for a model of a provider this agent uses, or null. Codex may keep its
+   * own over one from public data, and then only its session tells the size.
+   */
   contextWindowOf(agentId: AgentId, view: { providerId: string; model: string }): number | null {
     const provider = this.port.getProviderSync?.(view.providerId)
     if (!provider) return null
     const { providerId } = view
     const binding = this.getConfig(agentId).bindings.find((b) => b.providerId === providerId)
-    return resolveBindingContextWindow(provider, binding ?? { providerId }, view.model)
+    const window = codexWindow(provider, binding ?? { providerId }, view.model)
+    const guessed = window?.guessed && this.deps.agents.harnessOf(agentId) === 'codex'
+    return window && !guessed ? window.tokens : null
   }
 
   async prepareSessionLaunch(params: {

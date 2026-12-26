@@ -114,6 +114,7 @@ import {
   findModel,
   initialServiceTier,
   isStandardTier,
+  launchEffortLevels,
   MODE_ID,
   MODEL_ID,
   modeFromCodexConfig,
@@ -1938,7 +1939,7 @@ export class CodexConnection implements AgentConnection {
         isCustomModelProvider(
           response.modelProvider ?? response.thread.modelProvider ?? explicitProvider,
         ),
-      options.providerLaunch?.effortLevels,
+      launchEffortLevels(options.providerLaunch, await this.listModels()),
     )
     this.noteOpened(record, cwd, options, builtConfig, false)
     if (!codexProvider && !record.customProvider && effectiveResponse.serviceTier === null) {
@@ -2046,7 +2047,7 @@ export class CodexConnection implements AgentConnection {
         isCustomModelProvider(
           response.modelProvider ?? response.thread.modelProvider ?? explicitProvider,
         ),
-      options.providerLaunch?.effortLevels,
+      launchEffortLevels(options.providerLaunch, await this.listModels()),
     )
     this.noteOpened(record, cwd, options, builtConfig)
     if (
@@ -2467,7 +2468,7 @@ export class CodexConnection implements AgentConnection {
     const targetModel = overrideModel ?? baseSettings?.model ?? effectiveResponse.model
     const customEffortLevels =
       options.providerLaunch?.effortLevels !== undefined
-        ? options.providerLaunch.effortLevels
+        ? launchEffortLevels(options.providerLaunch, await this.listModels())
         : !codexProvider &&
             isCustom &&
             sameCustomProvider &&

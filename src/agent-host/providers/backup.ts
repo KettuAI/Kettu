@@ -177,3 +177,7 @@ export function managedProviderKey(providerId: string): string {
     .slice(0, 40)
   return `kettu_${slug || 'provider'}`
 }
+
+export function isManagedProviderKey(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('kettu_')
+}
