@@ -943,6 +943,7 @@ import {
   hasUnendedThreadEntries,
   turnRoundOf,
 } from './sessions/stored-entries'
+import { retractEntries } from './sessions/retract-entries'
 import {
   dismissedReferenceKeys,
   githubReferenceKey,
@@ -13385,6 +13386,9 @@ export class SessionManager {
       case 'modelRetry':
         this.recordModelRetry(live, effect)
         break
+      case 'retract':
+        this.retract(live, effect.entryIds)
+        break
       case 'thinking': {
         const change = thinkingChange(live.thread.session, effect, !!live.turn?.cancelRequested)
         if (change && !live.replaying) this.update(live, change)
@@ -21309,18 +21313,11 @@ export class SessionManager {
       const turnIdx = live.thread.order.indexOf(turn.entryId)
       if (turnIdx >= 0 && noticeIdx <= turnIdx) return
     }
-    const cutPos = live.positions.get(noticeId)
-    const tailEntries = live.thread.order
-      .slice(noticeIdx + 1)
-      .map((id) => live.thread.byId[id])
-      .filter((item): item is ThreadEntry => item !== undefined)
-    const hadOutputBefore = turn.hadOutput
-    this.emit(live, [
-      { op: 'thread.truncate', id: noticeId },
-      ...tailEntries.map((item) => ({ op: 'entry.add' as const, entry: item })),
-    ])
-    if (cutPos !== undefined) markRewriteFrom(live, cutPos)
-    if (!hadOutputBefore) turn.hadOutput = false
+    this.retract(live, [noticeId])
+  }
+
+  private retract(live: Live, entryIds: readonly string[]): void {
+    retractEntries(live, entryIds, (to, patches) => this.emit(to, patches))
   }
 
   private async evictPoisonedAgySession(live: Live, reason: string): Promise<void> {
