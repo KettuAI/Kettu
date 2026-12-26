@@ -306,6 +306,13 @@ export function useSourceReading(source: PluginSource): boolean {
   return useBusy(pluginBusy(sourceKey(source)))
 }
 
+/** How many files of a source's package have been downloaded so far; null when unreported. */
+export function useSourceProgress(source: PluginSource): { done: number; total: number } | null {
+  const { useMarketplaceStore } = useHostScope()
+  const key = pluginBusy(sourceKey(source))
+  return useMarketplaceStore((s) => s.pluginProgress[key] ?? null)
+}
+
 /** The plugins installed on this host; null until it has answered. */
 export function useInstalledPlugins(): InstalledKettuPlugin[] | null {
   const { useMarketplaceStore } = useHostScope()

@@ -842,6 +842,10 @@
       "unchanged": "Unchanged permissions",
       "stay": "Stay on current version"
     },
+    "download": {
+      "compact": "{{done}} / {{total}}",
+      "filesRead": "{{done}} of {{total}} files"
+    },
     "toast": {
       "inspectFailed": "Couldn’t read the plugin: {{error}}",
       "confirmReady": "{{name}} is waiting for confirmation",

@@ -804,6 +804,10 @@
       "unchanged": "没有变化的权限",
       "stay": "留在当前版本"
     },
+    "download": {
+      "compact": "{{done}} / {{total}}",
+      "filesRead": "已下载 {{done}} / {{total}} 个文件"
+    },
     "toast": {
       "inspectFailed": "无法读取插件：{{error}}",
       "confirmReady": "{{name}} 等待确认安装",

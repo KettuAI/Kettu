@@ -52,7 +52,12 @@ import { PackPicture } from './pack-faces'
 import { useListingPack } from './use-listing-pack'
 import { useNamedCount } from './people-data'
 import { applyAvailablePluginUpdate, pluginBusy } from './plugin-actions'
-import { usePluginInstall, usePluginOfListing, useSourceReading } from './plugin-hooks'
+import {
+  usePluginInstall,
+  usePluginOfListing,
+  useSourceProgress,
+  useSourceReading,
+} from './plugin-hooks'
 import { PluginUpdateDialog } from './plugin-update'
 import { needsDesktopApp } from './plugin-model'
 import { avatarPackReady } from './ready'
@@ -662,6 +667,7 @@ function PluginCard({ item, view }: { item: CommunityItem; view: EntryView }) {
   const plugin = usePluginOfListing(item.id)
   const source = { kind: 'kettu', id: item.id } as const
   const reading = useSourceReading(source)
+  const progress = useSourceProgress(source)
   const updating = useBusy(plugin ? pluginBusy(plugin.id) : '')
   const [reviewing, setReviewing] = useState(false)
   const label = useActionLabel(listed.name)
@@ -671,12 +677,20 @@ function PluginCard({ item, view }: { item: CommunityItem; view: EntryView }) {
   if (hasMultipleComputers && needsDesktopApp(item) && chosen.desktop === false) {
     action = <NotThere platform={chosen.platform} />
   } else if (!plugin) {
+    const busyLabel =
+      progress && progress.total > 0
+        ? t('plugin.download.compact', progress)
+        : t('market.is.installing')
     action = (
       <CardButton
         deed="get"
         busy={reading}
-        label={reading ? t('market.is.installing') : t('market.do.install')}
-        ariaLabel={label(t('market.do.install'))}
+        label={reading ? busyLabel : t('market.do.install')}
+        ariaLabel={
+          reading && progress && progress.total > 0
+            ? label(t('plugin.download.filesRead', progress))
+            : label(t('market.do.install'))
+        }
         disabled={offline}
         onClick={() =>
           void install.start(source, { meta: { publisher: item.handle, official: item.official } })
