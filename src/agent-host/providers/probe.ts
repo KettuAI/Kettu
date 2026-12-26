@@ -1754,6 +1754,24 @@ export async function testProviderConnection(
 }
 
 /**
+ * The order to ask the endpoints for their models in. Anthropic goes last where another protocol
+ * has the same `/v1/models`: some gateways refuse `anthropic-version` there, and CLIProxyAPI
+ * answers it with made-up ids. A connection test asks a shared list the same way, since the models
+ * one of them lists and the other does not would be marked as gone and come back in turn.
+ */
+function modelsAskOrder(endpoints: ProviderEndpoints): readonly ProviderProtocol[] {
+  const listOf = (proto: ProviderProtocol): string | null => {
+    const rawUrl = endpoints[proto]?.trim()
+    return rawUrl ? modelsEndpointUrl(rawUrl, proto) : null
+  }
+  const others = PROVIDER_PROTOCOLS.filter((proto) => proto !== 'anthropic')
+  const anthropicList = listOf('anthropic')
+  return anthropicList !== null && others.some((proto) => listOf(proto) === anthropicList)
+    ? [...others, 'anthropic']
+    : PROVIDER_PROTOCOLS
+}
+
+/**
  * Fetches upstream `/v1/models` (or Gemini `/v1beta/models`) for configured protocol endpoints
  * without invoking any inference probe. Deduplicates identical model-list URLs once reached or
  * confirmed unreachable so multi-protocol providers only issue the minimum GET requests needed.
@@ -1804,11 +1822,15 @@ export async function fetchProviderModels(
     modelsUrlCounts.set(modelsUrl, (modelsUrlCounts.get(modelsUrl) ?? 0) + 1)
   }
 
-  for (const proto of PROVIDER_PROTOCOLS) {
+  for (const proto of modelsAskOrder(endpoints)) {
     const rawUrl = endpoints[proto]?.trim()
     if (!rawUrl) continue
     const modelsUrl = modelsEndpointUrl(rawUrl, proto)
-    if (succeededUrls.has(modelsUrl) || unreachableUrls.has(modelsUrl)) continue
+    // Only Anthropic can page through a shared list that the others got a part of.
+    const listed =
+      succeededUrls.has(modelsUrl) &&
+      (proto !== 'anthropic' || modelsUrlStates.get(modelsUrl) === 'ok')
+    if (listed || unreachableUrls.has(modelsUrl)) continue
     const requestHeaders = buildProviderAuthHeaders(
       proto,
       effectiveAuthKind,

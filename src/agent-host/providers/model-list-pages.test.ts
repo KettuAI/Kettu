@@ -207,6 +207,35 @@ describe('OpenAI model lists', () => {
   })
 })
 
+describe('a model list that Anthropic shares with another protocol', () => {
+  const SHARED: ProviderEndpoints = {
+    anthropic: 'https://models.example.com',
+    chat: 'https://models.example.com/v1',
+  }
+
+  it('is asked as Anthropic only when the other one fails', async () => {
+    const { urls, fetch } = service((query) =>
+      query.has('limit') ? page(ids(0, 2)) : json({ error: 'version required' }, 400),
+    )
+    const result = await list(SHARED, fetch)
+    expect(result.models.map((model) => model.id)).toEqual(ids(0, 2))
+    expect(result.modelsComplete).toBe(true)
+    expect(urls).toEqual([
+      'https://models.example.com/v1/models',
+      'https://models.example.com/v1/models?limit=1000',
+    ])
+  })
+
+  it('is read to the end as Anthropic when the other one gets a part', async () => {
+    const { fetch } = service((query) =>
+      query.has('limit') ? page(ids(0, 25)) : page(ids(0, 20), true),
+    )
+    const result = await list(SHARED, fetch)
+    expect(result.models.map((model) => model.id)).toEqual(ids(0, 25))
+    expect(result.modelsComplete).toBe(true)
+  })
+})
+
 describe('stored models', () => {
   let dir: string | null = null
   afterEach(async () => {
@@ -249,5 +278,36 @@ describe('stored models', () => {
     second = () => page(ids(20, 25))
     await library.refreshModels({ providerIds: [id], force: true })
     expect(missing()).toEqual(['claude-made-up-0'])
+  })
+
+  it('are the same after a refresh and a connection test of a gateway that disguises ids', async () => {
+    dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-model-pages-'))
+    const fetch = (async (_input: unknown, init?: RequestInit) => {
+      if (init?.method !== 'GET') return json({ error: { message: 'messages: required' } }, 400)
+      const asAnthropic = new Headers(init.headers).has('anthropic-version')
+      return page(['claude-opus-5-6', asAnthropic ? 'claude-fable-5-dd-o4-tpg' : 'gpt-4o'])
+    }) as never
+    const library = new ProviderLibrary({ userDataPath: dir, saveSecretKey: async () => {}, fetch })
+    await library.load()
+    const { id } = await library.create({
+      name: 'Made-up gateway',
+      endpoints: { anthropic: 'http://192.0.2.7:8317', chat: 'http://192.0.2.7:8317/v1' },
+      apiKey: 'made-up-key',
+      models: [],
+    })
+    const models = () =>
+      library.get(id)!.models.map((model) => [model.id, model.missingUpstream === true])
+    const all = [
+      ['claude-opus-5-6', false],
+      ['gpt-4o', false],
+    ]
+
+    await library.test({ providerId: id })
+    expect(models()).toEqual(all)
+    await library.refreshModels({ providerIds: [id], force: true })
+    expect(models()).toEqual(all)
+    expect((await library.syncModels(id)).missing).toEqual([])
+    await library.test({ providerId: id })
+    expect(models()).toEqual(all)
   })
 })

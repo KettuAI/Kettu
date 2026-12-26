@@ -3382,7 +3382,7 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
     let sharedRequests = 0
     const sharedFetch: typeof fetch = async (input) => {
       sharedRequests++
-      expect(String(input)).toBe('https://shared.example.com/v1/models?limit=1000')
+      expect(String(input)).toBe('https://shared.example.com/v1/models')
       return new Response(JSON.stringify({ data: [{ id: 'kept-model' }] }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
@@ -3402,7 +3402,7 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
     expect(sharedProbe.modelsComplete).toBe(true)
     expect(sharedRequests).toBe(1)
 
-    // Case 2: Same URL rejected when anthropic-version is sent, then succeeds on chat -> complete.
+    // Case 2: Same URL refuses anthropic-version, which a shared list is not asked with first.
     const sameUrlRetryProbe = await fetchProviderModels({
       endpoints: {
         anthropic: 'https://header-strict.example.com',
