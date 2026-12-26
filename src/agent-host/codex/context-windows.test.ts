@@ -63,12 +63,25 @@ describe('the context windows of Codex threads (#9916)', () => {
 
   it('leaves to model_context_window what it does alone', async () => {
     const { windows } = await setup()
-    expect((await windows.prepare('gpt-5.5', set(100_000))).config).toEqual({})
-    expect((await windows.prepare('gpt-6-sol', set(872_000))).config).toEqual({})
-    // Public data does not raise a model Codex knows; it does tell about one Codex does not.
+    for (const [model, tokens] of [
+      ['gpt-5.5', 100_000],
+      ['gpt-6-sol', 872_000],
+    ] as const) {
+      expect((await windows.prepare(model, set(tokens))).config).toEqual({
+        model_context_window: tokens,
+      })
+    }
+  })
+
+  it("leaves a model Codex knows at Codex's own window over one from public data (#12504)", async () => {
+    const { windows } = await setup()
     const guessed = { tokens: 1_000_000, guessed: true }
-    expect(await windows.prepare('gpt-5.5', guessed)).toEqual({ config: {}, expected: null })
-    expect(fileOf(await windows.prepare('glm-5.4', guessed))).toBeTruthy()
+    for (const model of ['gpt-6-sol', 'gpt-5.5', 'openai/gpt-6-sol']) {
+      expect(await windows.prepare(model, guessed)).toEqual({ config: {}, expected: null })
+    }
+    const unknown = await windows.prepare('glm-5.4', guessed)
+    expect(unknown.config.model_context_window).toBe(1_000_000)
+    expect(fileOf(unknown)).toBeTruthy()
   })
 
   it('names models as Codex does', () => {
@@ -84,7 +97,9 @@ describe('the context windows of Codex threads (#9916)', () => {
       const codex = new FakeCodexCli()
       codex.knows = knows
       const { windows, root } = await setup(codex)
-      expect((await windows.prepare('glm-5.4', set(1_000_000))).config).toEqual({})
+      expect((await windows.prepare('glm-5.4', set(1_000_000))).config).toEqual({
+        model_context_window: 1_000_000,
+      })
       const [folder] = await readdir(root)
       expect((await readdir(path.join(root, folder!))).filter((n) => n.endsWith('.json'))).toEqual(
         [],

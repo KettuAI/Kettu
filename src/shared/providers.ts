@@ -26,16 +26,18 @@ export type ProviderCatalogGroup = 'partner' | 'common' | 'coding_plan' | 'more'
 
 export type ProviderKind = 'preset' | 'custom' | 'local' | 'plugin'
 
-export type ModelReasoningLevel = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-
-export const MODEL_REASONING_LEVELS: readonly ModelReasoningLevel[] = [
+export const MODEL_REASONING_LEVELS = [
   'none',
   'low',
   'medium',
   'high',
   'xhigh',
   'max',
-]
+  'ultra',
+  'persistent',
+] as const
+
+export type ModelReasoningLevel = (typeof MODEL_REASONING_LEVELS)[number]
 
 /** Price per million tokens in the provider's own currency without conversion. */
 export interface ModelPrice {
@@ -819,14 +821,7 @@ export function isProviderAuthKind(value: unknown): value is ProviderAuthKind {
 }
 
 export function isModelReasoningLevel(value: unknown): value is ModelReasoningLevel {
-  return (
-    value === 'none' ||
-    value === 'low' ||
-    value === 'medium' ||
-    value === 'high' ||
-    value === 'xhigh' ||
-    value === 'max'
-  )
+  return (MODEL_REASONING_LEVELS as readonly unknown[]).includes(value)
 }
 
 const IPV4_LOOPBACK = /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/

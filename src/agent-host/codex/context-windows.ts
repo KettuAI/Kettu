@@ -12,6 +12,7 @@ import { t } from '../i18n'
 import type { CodexLaunch } from './connection'
 import {
   bundledModels,
+  keepsOwnWindow,
   modelsWithWindow,
   parseCatalog,
   usableWindow,
@@ -27,7 +28,7 @@ const FOLDER = 'kettu-codex-models-'
 /** What a thread is opened with for its model's window. */
 export interface ThreadWindow {
   /** Over the thread's configuration. */
-  config: { model_catalog_json?: string }
+  config: { model_context_window?: number; model_catalog_json?: string }
   /** What Codex should report; null when nobody chose the window. */
   expected: { tokens: number; usable: number } | null
 }
@@ -72,7 +73,7 @@ export class CodexContextWindows {
     private readonly root: string = os.tmpdir(),
   ) {}
 
-  /** The window for a thread on `model`. Without a catalog, `model_context_window` does alone. */
+  /** The window for a thread on `model`; nothing where Codex's own stands. */
   async prepare(model: string, window: CodexWindow): Promise<ThreadWindow> {
     let models: CatalogModel[] | null = null
     let file: string | null = null
@@ -84,7 +85,10 @@ export class CodexContextWindows {
       this.log('warn', `Could not write a Codex model catalog: ${(error as Error).message}`)
     }
     return {
-      config: file ? { model_catalog_json: file } : {},
+      config: {
+        ...(keepsOwnWindow(models, model, window) ? {} : { model_context_window: window.tokens }),
+        ...(file ? { model_catalog_json: file } : {}),
+      },
       expected: window.guessed
         ? null
         : { tokens: window.tokens, usable: usableWindow(window.tokens, model, models) },

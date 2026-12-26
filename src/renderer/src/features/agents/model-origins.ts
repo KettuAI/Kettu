@@ -6,7 +6,7 @@ import {
   type ModelOriginItem,
   type ModelOrigin,
 } from '@shared/provider-model-display'
-import { offeredProviderModels, type ModelProvider } from '@shared/providers'
+import { offeredProviderModels, type ModelProvider, type ProviderModel } from '@shared/providers'
 import type { AgentAccount } from '@shared/agent-host'
 import {
   decodeProviderModelChoice,
@@ -16,7 +16,7 @@ import {
   type PendingProviderSwitch,
 } from '@shared/agent-providers'
 import { canonicalClaudeModel } from '@shared/agents'
-import type { ConfigOption, SessionProviderView } from '@shared/thread'
+import type { ConfigOption, HarnessId, SessionProviderView } from '@shared/thread'
 import type { PickerModel } from '@renderer/components/affect/model-picker'
 import {
   modelLists,
@@ -161,6 +161,24 @@ export function gatewayContext(read: ModelRead, account: AgentAccount | null | u
   const size =
     account?.kind === 'gateway' && /\[(\d+[km])\]$/i.exec(rawChoiceModelId(read.choice))?.[1]
   return size ? size.toUpperCase() : contextWindow ? formatContextTokens(contextWindow) : ''
+}
+
+/**
+ * The context length of a provider's model, for its line in an agent's menu; empty when not known.
+ * Codex keeps its own for a model it has among `own` over one that is only public data.
+ */
+export function providerModelEnds(
+  model: Pick<ProviderModel, 'id' | 'contextWindow' | 'contextFilled'>,
+  harnessId: HarnessId | null | undefined,
+  own: readonly ModelRead[] | undefined,
+): string {
+  if (!model.contextWindow) return ''
+  const name = model.id.slice(model.id.lastIndexOf('/') + 1)
+  const keepsOwn =
+    harnessId === 'codex' &&
+    model.contextFilled &&
+    own?.some((read) => !isKettuManagedModelChoice(read.choice) && name.startsWith(read.value))
+  return keepsOwn ? '' : formatContextTokens(model.contextWindow)
 }
 
 /** What such a model's line ends with: its qualifier and its context length. */

@@ -85,18 +85,25 @@ export function knownModel(slug: string, models: readonly CatalogModel[]): Catal
   return longestPrefix(slug, models) ?? (suffix ? longestPrefix(suffix, models) : null)
 }
 
+/** Whether the window of a model Codex knows stands: public data knows Codex's models less well. */
+export function keepsOwnWindow(
+  models: readonly CatalogModel[] | null,
+  slug: string,
+  window: CodexWindow,
+): boolean {
+  return window.guessed && models !== null && knownModel(slug, models) !== null
+}
+
 /** `models` with `slug` at `window`, or null where `model_context_window` does as much alone. */
 export function modelsWithWindow(
   models: readonly CatalogModel[],
   slug: string,
   window: CodexWindow,
 ): CatalogModel[] | null {
+  if (keepsOwnWindow(models, slug, window)) return null
   const known = knownModel(slug, models)
-  if (known) {
-    const max = known.max_context_window
-    // Codex knows its own models better than public data does.
-    if (window.guessed || typeof max !== 'number' || window.tokens <= max) return null
-  }
+  const max = known?.max_context_window
+  if (known && (typeof max !== 'number' || window.tokens <= max)) return null
   const entry: CatalogModel = {
     ...(known ?? unknownModel(slug)),
     slug,

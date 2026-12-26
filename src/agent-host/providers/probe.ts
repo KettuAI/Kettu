@@ -309,11 +309,12 @@ function extractDiscoveredModels(body: unknown): ProviderDiscoveredModel[] | nul
             ? item.thinking
             : undefined
     let reasoningLevels: ModelReasoningLevel[] | undefined
-    if (
-      Array.isArray(item.reasoning_levels) &&
-      item.reasoning_levels.every(isModelReasoningLevel)
-    ) {
-      reasoningLevels = [...new Set(item.reasoning_levels)]
+    if (Array.isArray(item.reasoning_levels)) {
+      const known = item.reasoning_levels.filter(isModelReasoningLevel)
+      // A level Kettu does not know leaves the others; only such levels tell nothing.
+      if (known.length > 0 || item.reasoning_levels.length === 0) {
+        reasoningLevels = [...new Set(known)]
+      }
     }
     let protocols: ProviderProtocol[] | undefined
     if (Array.isArray(item.protocols) && item.protocols.every(isProviderProtocol)) {

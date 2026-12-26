@@ -38,6 +38,15 @@ const list = (endpoints: ProviderEndpoints, fetch: never, timeoutMs?: number) =>
     ...(timeoutMs ? { timeoutMs } : {}),
   })
 
+it('keeps the levels it knows of a list with others (#11973)', async () => {
+  const levels = [['low', 'max', 'ultra', 'persistent'], ['low', 'turbo'], ['turbo'], []]
+  const { fetch } = service(() =>
+    json({ data: levels.map((listed, i) => ({ id: `made-up-${i}`, reasoning_levels: listed })) }),
+  )
+  const { models } = await list(ANTHROPIC, fetch)
+  expect(models.map((model) => model.reasoningLevels)).toEqual([levels[0], ['low'], undefined, []])
+})
+
 describe('Anthropic model lists', () => {
   it('asks for the largest page and follows the cursor to the end', async () => {
     const { urls, fetch } = service((query) =>

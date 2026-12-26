@@ -23,7 +23,6 @@ import {
 } from '@shared/agent-host'
 import {
   encodeProviderModelChoice,
-  formatContextTokens,
   resolveProviderRoute,
   supportsModelProviders,
 } from '@shared/agent-providers'
@@ -51,7 +50,11 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ChooseModelsRows } from '@renderer/components/providers/choose-models'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { listedOrigins, ownModelEnds } from '@renderer/features/agents/model-origins'
+import {
+  listedOrigins,
+  ownModelEnds,
+  providerModelEnds,
+} from '@renderer/features/agents/model-origins'
 import { useModelRefresh } from '@renderer/features/agents/use-model-refresh'
 import { useModelsWithheld } from '@renderer/features/agents/use-models-withheld'
 import {
@@ -299,7 +302,7 @@ export const FavoriteModelsGroup = memo(
         }
         for (const model of candidates) {
           const displayName = resolveProviderModelName(model.id, model.name, lists?.all)
-          const ctx = model.contextWindow ? formatContextTokens(model.contextWindow) : ''
+          const ctx = providerModelEnds(model, status.harnessId, lists?.all)
           const value = encodeProviderModelChoice(provider.id, model.id)
           items.push({
             value,
