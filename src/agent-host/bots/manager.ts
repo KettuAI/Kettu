@@ -362,7 +362,10 @@ import {
   chatTitleForAgent,
   sameLocalDay,
   handleTaken,
-  mainTitleFromText,
+  openingChatTitle,
+  isPlaceholderChatTitle,
+  applyOpenedChatTitle,
+  withChatTitleState,
   userBlocksOf,
   channelChatLines,
   chatLevelLabel,
@@ -7801,10 +7804,11 @@ export class BotManager {
       const workspaceScoped = WORKSPACE_SCOPED_HARNESSES.has(harnessOf(startBot.agentId))
       const defaultChat = currentDefaultForStart ?? botChats(bot)[0]!
       const inheritAgentMode = shouldBotChatInheritAgentStartMode(bot, currentDefaultForStart)
-      const title = defaultChat.title || mainTitleFromText(initialTitle, bot.name)
       const autoTitle =
         options?.autoTitle !== false &&
         (currentDefaultForStart ? this.isAutoTitleEligibleChat(currentDefaultForStart) : true)
+      const openingInfo = openingChatTitle(defaultChat, initialTitle, bot.name, autoTitle)
+      const { title } = openingInfo
       const { sessionId } = await this.deps.sessions.createMainSession({
         bot: startBot,
         workspaceDir,
@@ -7830,18 +7834,17 @@ export class BotManager {
         const currentDefault = botDefaultChat(latest)
         const own = startChatId && botChats(latest).find((item) => item.id === startChatId)
         const free = own && !own.archived && own.sessionId === currentDefaultForStart!.sessionId
-        const targetChat: BotChat = free
-          ? {
-              ...own,
-              sessionId,
-              title: cutText(own.title || title, BOT_CHAT_TITLE_CHARS),
-              updatedAt: now,
-            }
+        const applied = free
+          ? applyOpenedChatTitle(currentDefaultForStart, own, openingInfo, sessionId, now)
+          : null
+        const targetChat: BotChat = applied
+          ? applied.chat
           : {
               id: makeId('chat'),
               kind: 'user',
               sessionId,
               title: cutText(title, BOT_CHAT_TITLE_CHARS),
+              ...(openingInfo.placeholder ? { titlePlaceholder: true as const } : {}),
               archived: false,
               createdAt: now,
               updatedAt: now,
@@ -7868,6 +7871,9 @@ export class BotManager {
           this.deps.sessions.shownChanged?.(sessionId)
         }
         await this.persistBot(botId)
+        if (applied?.syncSessionTitle) {
+          this.tryRenameSession(sessionId, applied.syncSessionTitle)
+        }
         if (options?.emit !== false) {
           await this.emitBotChanged(updated)
         }
@@ -7933,6 +7939,7 @@ export class BotManager {
         this.chatTitleTokens.delete(this.chatTitleKey(botId, currentDefault.id))
         const clearedDefault: BotChat = { ...currentDefault, sessionId: null, title: '' }
         delete clearedDefault.titleManuallySet
+        delete clearedDefault.titlePlaceholder
         updated = this.withChat(updated, clearedDefault)
       }
       if (this.deps.sessions.isBotMainNonEmpty?.(previousMainSessionId) === false) {
@@ -7954,6 +7961,7 @@ export class BotManager {
             BOT_CHAT_TITLE_CHARS,
           ),
           ...(currentDefault?.titleManuallySet ? { titleManuallySet: true as const } : {}),
+          ...(currentDefault?.titlePlaceholder ? { titlePlaceholder: true as const } : {}),
           archived: false,
           createdAt: now,
           updatedAt: now,
@@ -8074,8 +8082,9 @@ export class BotManager {
     const opening = (async () => {
       const workspaceDir = await this.storage.ensureWorkspace(botId)
       const startBot = this.chatStartBot(bot, start)
-      const title = chat.title || mainTitleFromText(initialTitle, bot.name)
       const autoTitle = this.isAutoTitleEligibleChat(chat)
+      const openingInfo = openingChatTitle(chat, initialTitle, bot.name, autoTitle)
+      const { title } = openingInfo
       const inheritAgentMode = shouldBotChatInheritAgentStartMode(bot, chat)
       const { sessionId } = await this.deps.sessions.createMainSession({
         bot: startBot,
@@ -8101,12 +8110,8 @@ export class BotManager {
           throw new HostError('conflict', 'The chat changed while it was starting.')
         }
         const now = this.now()
-        const updated = this.withChat(latest, {
-          ...latestChat,
-          sessionId,
-          title: cutText(title, BOT_CHAT_TITLE_CHARS),
-          updatedAt: now,
-        })
+        const applied = applyOpenedChatTitle(chat, latestChat, openingInfo, sessionId, now)
+        const updated = this.withChat(latest, applied.chat)
         updated.updatedAt = now
         this.bots.set(botId, updated)
         let hasShownPort = false
@@ -8120,6 +8125,7 @@ export class BotManager {
           this.deps.sessions.shownChanged?.(sessionId)
         }
         await this.persistBot(botId)
+        if (applied.syncSessionTitle) this.tryRenameSession(sessionId, applied.syncSessionTitle)
         return sessionId
       } catch (error) {
         if (holdForSend) this.deps.sessions.releaseOpeningHold?.(sessionId)
@@ -8448,6 +8454,7 @@ export class BotManager {
     const clean = cutText(title.trim(), BOT_CHAT_TITLE_CHARS)
     const now = this.now()
     const updatedChat: BotChat = { ...chat, title: clean, updatedAt: now }
+    delete updatedChat.titlePlaceholder
     if (clean) {
       updatedChat.titleManuallySet = true
     } else {
@@ -8482,6 +8489,7 @@ export class BotManager {
       if (clean) {
         updatedChat.title = clean
         updatedChat.titleManuallySet = true
+        delete updatedChat.titlePlaceholder
       } else {
         delete updatedChat.titleManuallySet
       }
@@ -8531,11 +8539,7 @@ export class BotManager {
     return false
   }
 
-  /**
-   * 将底层 `bot_main` 会话自动生成（或手动 AI 重新生成）的短标题同步回写到对应个人对话的 `chat.title`：
-   * - `source === 'auto'`：要求全局「为新会话生成标题」开启，严格排除外部渠道、已归档、已手动重命名（`titleManuallySet`）及已由派发/返工任务命名的对话，且不写入 `titleManuallySet`（保留后续任务自动跟名能力）；
-   * - `source === 'regenerate'`：仍排除外部渠道与已归档对话，允许覆盖并清除旧手动标记与任务令牌。
-   */
+  /** Syncs an auto-generated or regenerated session title onto a personal Bot chat and settles it. */
   async syncChatTitleFromSession(
     sessionId: string,
     title: string,
@@ -8554,15 +8558,18 @@ export class BotManager {
         if (chat.titleManuallySet) return false
         if (this.chatTitleTokens.has(this.chatTitleKey(bot.id, chat.id))) return false
       }
-      if (chat.title === clean && (source === 'auto' || !chat.titleManuallySet)) {
+      if (
+        chat.title === clean &&
+        !chat.titlePlaceholder &&
+        (source === 'auto' || !chat.titleManuallySet)
+      ) {
         return false
       }
       const now = this.now()
-      const updatedChat: BotChat = { ...chat, title: clean, updatedAt: now }
-      if (source === 'regenerate') {
-        delete updatedChat.titleManuallySet
-        this.chatTitleTokens.delete(this.chatTitleKey(bot.id, chat.id))
-      }
+      const updatedChat = withChatTitleState(chat, clean, now, {
+        clearManual: source === 'regenerate',
+      })
+      if (source === 'regenerate') this.chatTitleTokens.delete(this.chatTitleKey(bot.id, chat.id))
       const next = this.withChat(bot, updatedChat)
       next.updatedAt = now
       this.bots.set(bot.id, next)
@@ -8573,12 +8580,7 @@ export class BotManager {
     return false
   }
 
-  /**
-   * 解析某次派发/返工任务对应的可自动改名个人对话：
-   * - 沿 `parentRequestId` 追溯根任务，仅允许 `source.kind === 'main'` 的任务；
-   * - 若根任务携带 `source.sessionId`，仅精确匹配该对话（绝不回落到当前默认对话，避免已归档或外部渠道对话误改他人标题）；
-   * - 严格排除外部渠道、已归档以及已被用户手动重命名过（`titleManuallySet`）的对话。
-   */
+  /** Resolves the untitled or placeholder personal chat eligible for initial task naming. */
   private resolveAutoTitleChat(bot: Bot, request: BotRequest): BotChat | null {
     if (request.source.kind !== 'main') return null
     let rootRequest = request
@@ -8596,14 +8598,11 @@ export class BotManager {
         ? botChatOfSession(bot, bot.mainSessionId)
         : null
     if (!chat || !chat.sessionId || !isBotDefaultCandidate(chat)) return null
-    if (chat.titleManuallySet) return null
+    if (chat.titleManuallySet || !isPlaceholderChatTitle(chat)) return null
     return chat
   }
 
-  /**
-   * 根据最新派发或返工的任务标题自动更新归属个人对话名称及底层 `bot_main` 会话标题；
-   * 返回最新 Bot 快照与可用于失败回滚的令牌信息。
-   */
+  /** Names an untitled or placeholder personal chat once from a dispatched or reworked task title. */
   private async syncChatTitleFromTask(
     bot: Bot,
     request: BotRequest,
@@ -8613,23 +8612,18 @@ export class BotManager {
     const clean = cutText(request.title.trim().replace(/\s+/g, ' '), BOT_CHAT_TITLE_CHARS)
     if (!clean) return { bot: latest }
     const chat = this.resolveAutoTitleChat(latest, request)
-    if (!chat || chat.title === clean) return { bot: latest }
+    if (!chat || (chat.title === clean && !chat.titlePlaceholder)) return { bot: latest }
     const token = Symbol('bot-chat-title')
     const key = this.chatTitleKey(latest.id, chat.id)
     const previousTitle = chat.title
+    const previousPlaceholder = chat.titlePlaceholder === true
     const now = this.now()
-    const next = this.withChat(latest, { ...chat, title: clean, updatedAt: now })
+    const next = this.withChat(latest, withChatTitleState(chat, clean, now))
     next.updatedAt = now
     this.chatTitleTokens.set(key, token)
     this.bots.set(latest.id, next)
     await this.persistBot(latest.id)
-    if (chat.sessionId) {
-      try {
-        this.deps.sessions.renameSession?.(chat.sessionId, clean)
-      } catch {
-        // 底层会话记录可能已清理或删除，忽略即可。
-      }
-    }
+    if (chat.sessionId) this.tryRenameSession(chat.sessionId, clean)
     return {
       bot: next,
       rollback: {
@@ -8637,16 +8631,14 @@ export class BotManager {
         chatId: chat.id,
         sessionId: chat.sessionId,
         previousTitle,
+        previousPlaceholder,
         appliedTitle: clean,
         token,
       },
     }
   }
 
-  /**
-   * 当派发或返工失败时安全回滚本轮自动改写的对话标题；
-   * 若期间对话已被归档、手动改名或由后续任务再次改名，则跳过回滚避免覆盖新状态。
-   */
+  /** Rolls back initial task naming when dispatch or rework fails, unless the title changed since. */
   private async restoreChatTitleFromTask(
     rollback: BotChatTitleRollback | null | undefined,
   ): Promise<Bot | null> {
@@ -8666,23 +8658,26 @@ export class BotManager {
     }
     this.chatTitleTokens.delete(key)
     const now = this.now()
-    const restored = this.withChat(latestBot, {
-      ...targetChat,
-      title: rollback.previousTitle,
-      updatedAt: now,
-    })
+    const restored = this.withChat(
+      latestBot,
+      withChatTitleState(targetChat, rollback.previousTitle, now, {
+        placeholder: rollback.previousPlaceholder,
+      }),
+    )
     restored.updatedAt = now
     this.bots.set(latestBot.id, restored)
     await this.persistBot(latestBot.id)
     const sessionId = targetChat.sessionId ?? rollback.sessionId
-    if (sessionId) {
-      try {
-        this.deps.sessions.renameSession?.(sessionId, rollback.previousTitle || null)
-      } catch {
-        // 底层会话记录可能已删除，忽略即可。
-      }
-    }
+    if (sessionId) this.tryRenameSession(sessionId, rollback.previousTitle || null)
     return restored
+  }
+
+  private tryRenameSession(sessionId: string, title: string | null): void {
+    try {
+      this.deps.sessions.renameSession?.(sessionId, title)
+    } catch {
+      // Underlying session may already be gone.
+    }
   }
 
   /** 将指定未归档非群聊对话设为当前默认对话（接收 @mention 与后台汇报）。 */
