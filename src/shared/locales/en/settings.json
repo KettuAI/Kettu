@@ -6267,6 +6267,7 @@
       "pricePlaceholder": "Optional",
       "currencyLabel": "Currency",
       "contextAuto": "Automatic",
+      "contextCodexHint": "Codex uses its own, other agents {{size}}",
       "modelNameLabel": "Display name",
       "contextTokensLabel": "Context length in tokens",
       "restoreModel": "Restore original details",

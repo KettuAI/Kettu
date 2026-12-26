@@ -1491,7 +1491,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         const isRouterAuto = provider.isLocal && entry.id.toLowerCase() === 'auto'
         const displayName = resolveProviderModelName(entry.id, entry.name, shownLists.all)
         const rating = isRouterAuto ? null : modelRating({ value: entry.id, name: displayName })
-        const ctx = providerModelEnds(entry, shownHarnessId, shownLists.all) || null
+        const ctx = providerModelEnds(entry, shownHarnessId) || null
         const gone = !trouble && entry.missingUpstream === true
         const reason = trouble?.label ?? (gone ? tSettings('providers.models.gone') : null)
         const caption = isDown
@@ -1593,7 +1593,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         hideUnratedLabel: true,
         caption: shownActiveProvider.model,
       })
-      const ends = activeEntry && providerModelEnds(activeEntry, shownHarnessId, shownLists.all)
+      const ends = activeEntry && providerModelEnds(activeEntry, shownHarnessId)
       facts.set(activeId, {
         modelId: shownActiveProvider.model,
         sourceId: shownActiveProvider.providerId,

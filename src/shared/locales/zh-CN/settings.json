@@ -6139,6 +6139,7 @@
       "pricePlaceholder": "可选",
       "currencyLabel": "币种",
       "contextAuto": "自动",
+      "contextCodexHint": "Codex 用自己的长度，其他智能体按 {{size}}",
       "modelNameLabel": "显示名称",
       "contextTokensLabel": "上下文长度（token）",
       "restoreModel": "恢复上游信息",

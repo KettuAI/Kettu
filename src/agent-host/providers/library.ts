@@ -46,6 +46,7 @@ import {
   type ProviderTestResult,
   type ProviderUpdatePatch,
 } from '@shared/providers'
+import { CodexKnownModels, type CodexKnownModelsDeps } from '../codex/known-models'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { Fetch } from '../proxy-fetch'
@@ -183,6 +184,8 @@ export interface ProviderLibraryDeps {
   readRetryMs?: readonly number[]
   now?: () => number
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
+  /** Where the installed Codex is asked which models it knows. */
+  codex?: Pick<CodexKnownModelsDeps, 'platform' | 'agents' | 'run'>
 }
 
 function slugifyProviderId(raw: string): string {
@@ -277,6 +280,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   private readonly manifestUrl: string
   private readonly fetchFn: Fetch
   readonly modelFacts: ModelFactsFeed
+  readonly codexModels: CodexKnownModels
   readonly unreadable: UnreadableEntries
   private readonly readRetryMs: readonly number[]
   private readonly now: () => number
@@ -372,6 +376,15 @@ export class ProviderLibrary implements ProviderLibraryService {
       wanted: () => this.entries.size > 0,
       save: (file, kept) => writeAtomicJson(file, kept),
       changed: () => this.takeUpModelFacts(),
+    })
+    this.codexModels = new CodexKnownModels({
+      platform: deps.codex?.platform ?? process.platform,
+      agents: () => deps.codex?.agents(),
+      ...(deps.codex?.run ? { run: deps.codex.run } : {}),
+      now: this.now,
+      wanted: () =>
+        [...this.entries.values()].some(({ models }) => models.some((one) => one.contextFilled)),
+      changed: () => this.tellChecked(),
     })
   }
 
@@ -767,7 +780,10 @@ export class ProviderLibrary implements ProviderLibraryService {
       quotaSpec: cloneQuotaSpec(stored.quotaSpec),
       budget: stored.budget ? { ...stored.budget } : null,
       status: structuredClone(stored.status),
-      models: structuredClone(stored.models).map((model) => withMakerFacts(model)),
+      models: structuredClone(stored.models).map((model) => ({
+        ...withMakerFacts(model),
+        ...(this.codexModels.keepsWindow(model) ? { codexKeepsWindow: true as const } : {}),
+      })),
       ...(stored.modelsPicked ? { modelsPicked: true } : {}),
       ...(stored.disabled ? { disabled: true } : {}),
       ...(stored.newModels ? { newModels: stored.newModels } : {}),
@@ -2368,9 +2384,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         this.tellRenamed(providerId, merged.renamed)
         return { changed: true, shouldTellChecked: false }
       })
-      if (committed.shouldTellChecked) {
-        for (const listener of this.checkedListeners) listener()
-      }
+      if (committed.shouldTellChecked) this.tellChecked()
       if (committed.changed) this.notify()
       return { changed: committed.changed }
     }
@@ -2440,7 +2454,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
   }
 
-  /** Hears when providers answered with the models they had, which changes only the time shown. */
+  /** Hears when only what is shown beside the models changed, such as when they were last read. */
   onModelsChecked(listener: () => void): () => void {
     this.checkedListeners.add(listener)
     return () => {
@@ -2463,6 +2477,11 @@ export class ProviderLibrary implements ProviderLibraryService {
 
   private notify(): void {
     for (const listener of this.listeners) listener()
+    void this.codexModels.refresh()
+  }
+
+  private tellChecked(): void {
+    for (const listener of this.checkedListeners) listener()
   }
 
   private runSerializedWrite<T>(task: () => Promise<T>): Promise<T> {

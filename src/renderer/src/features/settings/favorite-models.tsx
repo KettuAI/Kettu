@@ -302,7 +302,7 @@ export const FavoriteModelsGroup = memo(
         }
         for (const model of candidates) {
           const displayName = resolveProviderModelName(model.id, model.name, lists?.all)
-          const ctx = providerModelEnds(model, status.harnessId, lists?.all)
+          const ctx = providerModelEnds(model, status.harnessId)
           const value = encodeProviderModelChoice(provider.id, model.id)
           items.push({
             value,

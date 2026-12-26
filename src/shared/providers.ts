@@ -88,6 +88,8 @@ export interface ProviderModel {
   contextWindow: number | null
   /** True when `contextWindow` comes from public model data, not from the provider or the user. */
   contextFilled?: boolean
+  /** Codex runs the model with a window of its own instead. Sent by the host and never stored. */
+  codexKeepsWindow?: true
   /** Maximum output tokens when known. */
   maxOutputTokens?: number | null
   /** Whether this model supports reasoning / extended thinking. */

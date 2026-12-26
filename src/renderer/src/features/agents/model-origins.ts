@@ -163,22 +163,13 @@ export function gatewayContext(read: ModelRead, account: AgentAccount | null | u
   return size ? size.toUpperCase() : contextWindow ? formatContextTokens(contextWindow) : ''
 }
 
-/**
- * The context length of a provider's model, for its line in an agent's menu; empty when not known.
- * Codex keeps its own for a model it has among `own` over one that is only public data.
- */
+/** The context length of a provider's model, for its line in an agent's menu; empty if not known. */
 export function providerModelEnds(
-  model: Pick<ProviderModel, 'id' | 'contextWindow' | 'contextFilled'>,
+  { contextWindow, codexKeepsWindow }: Pick<ProviderModel, 'contextWindow' | 'codexKeepsWindow'>,
   harnessId: HarnessId | null | undefined,
-  own: readonly ModelRead[] | undefined,
 ): string {
-  if (!model.contextWindow) return ''
-  const name = model.id.slice(model.id.lastIndexOf('/') + 1)
-  const keepsOwn =
-    harnessId === 'codex' &&
-    model.contextFilled &&
-    own?.some((read) => !isKettuManagedModelChoice(read.choice) && name.startsWith(read.value))
-  return keepsOwn ? '' : formatContextTokens(model.contextWindow)
+  if (!contextWindow || (codexKeepsWindow && harnessId === 'codex')) return ''
+  return formatContextTokens(contextWindow)
 }
 
 /** What such a model's line ends with: its qualifier and its context length. */
