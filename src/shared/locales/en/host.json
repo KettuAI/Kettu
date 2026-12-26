@@ -1771,6 +1771,10 @@
     "modelNotSelected": "ZCode has no default model selected. Sign in to ZCode again or choose a default model in ZCode, then retry."
   },
   "opencode": {
+    "background": {
+      "timedOut": "Ran past its time limit",
+      "exited": "Exited with code {{code}}"
+    },
     "option": {
       "model": "Model",
       "effort": "Effort",
