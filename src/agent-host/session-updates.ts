@@ -197,6 +197,9 @@ export type MapperEffect =
       /** Epoch ms when the retry was logged/observed, used to drop stale async reads. */
       observedAt?: number
     }
+  // Entries the agent gave up, such as the half reply of a model stream it lost and asked again:
+  // they leave the thread, and what came after them stays.
+  | { kind: 'retract'; entryIds: string[] }
   // The estimated tokens of the thought the agent is in, null once it ended or when the estimate
   // belongs to none. `heard`: the agent itself just sent one, so its turn is alive.
   | { kind: 'thinking'; tokens: number | null; heard: boolean }

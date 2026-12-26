@@ -147,6 +147,7 @@ import {
   parseConfigWarningNotification,
 } from './config-warning'
 import { readCodexGeneratedImage } from './generated-image'
+import { itemStarts, streamLost } from './lost-stream'
 import {
   childThreads,
   childTurnEffect,
@@ -3537,6 +3538,8 @@ export class CodexConnection implements AgentConnection {
   private toTarget(threadId: string, target: SessionTarget, { method, params }: Delivery): void {
     const record = this.thread(threadId)
     const p = (params ?? {}) as Record<string, unknown>
+    const flush = (): void => this.flushCodexSuggestionBoundary(threadId, target, true)
+    if (method === 'item/started') itemStarts(record.mapper, p, target, flush)
     if (method === 'item/agentMessage/delta') {
       const itemId = typeof p.itemId === 'string' ? p.itemId : null
       const delta = typeof p.delta === 'string' ? p.delta : ''
@@ -4173,7 +4176,10 @@ export class CodexConnection implements AgentConnection {
     }
     running.error = null
     const target = this.targets.get(threadId)
-    target?.apply({ patches: [], effects: [streamRetryEffect(error, target.context().now)] })
+    if (!target) return
+    const flush = (): void => this.flushCodexSuggestionBoundary(threadId, target, true)
+    streamLost(this.thread(threadId).mapper, running.id, target, flush)
+    target.apply({ patches: [], effects: [streamRetryEffect(error, target.context().now)] })
   }
 
   private turnCompleted(threadId: string, turn: Turn): void {
