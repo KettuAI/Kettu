@@ -7,12 +7,14 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react'
+import { Image01Icon, ImageNotFound01Icon } from '@hugeicons/core-free-icons'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { ToolEntry } from '@shared/thread'
 import { resolveFileOpenTarget } from '@shared/turn-change-actions'
+import { Icon } from '@renderer/components/affect/app-shell'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import { relativePath, shortDuration } from '@renderer/lib/format'
-import { useSeconds } from '@renderer/lib/use-now'
+import { relativePath } from '@renderer/lib/format'
 import { cn } from '@renderer/lib/utils'
 import { openFile } from '@renderer/stores/files'
 import { CarriedImage } from '../media/carried-image'
@@ -22,8 +24,7 @@ import { MessagePicture } from '../media/message-picture'
 import { useFilePicture } from '../media/use-file-picture'
 import { imageSurface } from '../media/surface'
 import { useMediaFile } from '../media/use-media-file'
-import { toolTime } from '../tool-times'
-import { drawnRows } from './drawn-rows'
+import { allFailed, drawnLayout } from './drawn-rows'
 import { rememberPictureSize, usePictureSizes } from './picture-sizes'
 import { drawingOfEntry, drawnTiles, type DrawnTile, type RowPicture } from './row-pictures'
 
@@ -41,32 +42,53 @@ function OrderBadge({ order }: { order: number }) {
   )
 }
 
+const MAX_OPENED = 500
+// The runs whose pictures all show, which stay so when the thread scrolls back to them.
+const openedRuns = new Set<string>()
+
+function rememberOpened(key: string, all: boolean): void {
+  openedRuns.delete(key)
+  if (all) openedRuns.add(key)
+  if (openedRuns.size > MAX_OPENED) openedRuns.delete(openedRuns.values().next().value!)
+}
+
 /**
  * The pictures a run's tools make, below its steps whether those are folded or open: a place for
  * each from the start of its call, which its picture takes when it is there, in rows of one height
- * with every picture whole.
+ * with every picture whole. Two rows show, and the rest when asked for.
  */
 export const DrawnGallery = memo(function DrawnGallery({
   sessionId,
   tiles,
   className,
+  onShowError,
 }: {
   sessionId: string
   tiles: readonly DrawnTile[]
   className?: string
+  /** Shows or hides the step of a picture that was not made, which has the error. */
+  onShowError?: (entryId: string) => void
 }) {
+  const { t } = useTranslation('session')
   const sizeOf = usePictureSizes()
   const [gone, setGone] = useState(NO_GONE)
   const markGone = useCallback(
     (key: string) => setGone((now) => (now.has(key) ? now : new Set(now).add(key))),
     [],
   )
+  const runKey = `${sessionId}\0${tiles[0]?.key ?? ''}`
+  const [all, setAll] = useState(() => openedRuns.has(runKey))
+  const showAll = (next: boolean): void => {
+    rememberOpened(runKey, next)
+    setAll(next)
+  }
   const shown = tiles.filter((tile) => !tile.picture || !gone.has(tile.picture.key))
   if (shown.length === 0) return null
-  const rows = drawnRows(shown, (tile) => {
+  const { rows, more, folds } = drawnLayout(shown, all, (tile) => {
     const size = tile.picture ? sizeOf(tile.picture.key) : undefined
     return size && size.width / size.height
   })
+  const lastKey = more > 0 ? rows.at(-1)!.tiles.at(-1)!.tile.key : null
   return (
     <div className={cn('ks-drawn', className)}>
       {rows.map((row) => (
@@ -81,30 +103,74 @@ export const DrawnGallery = memo(function DrawnGallery({
               className="ks-drawn__tile"
               style={{ '--ks-ratio': ratio } as CSSProperties}
             >
-              <DrawnPlace
-                sessionId={sessionId}
-                tile={tile}
-                order={shown.length > 1 ? tiles.indexOf(tile) + 1 : null}
-                onGone={markGone}
-              />
+              <div className="size-full" inert={tile.key === lastKey}>
+                <DrawnPlace
+                  sessionId={sessionId}
+                  tile={tile}
+                  order={shown.length > 1 ? tiles.indexOf(tile) + 1 : null}
+                  failed={
+                    shown.length > 1 && allFailed(shown)
+                      ? t('drawing.allFailed')
+                      : t('drawing.failed')
+                  }
+                  onGone={markGone}
+                  onShowError={onShowError}
+                />
+              </div>
+              {tile.key === lastKey && (
+                <button
+                  type="button"
+                  className="ks-drawn__more tabular focus-ring"
+                  aria-label={t('drawing.showMore', { count: more })}
+                  onClick={() => showAll(true)}
+                >
+                  +{more}
+                </button>
+              )}
             </div>
           ))}
         </div>
       ))}
+      {all && folds && (
+        <button type="button" className="ks-drawn__less focus-ring" onClick={() => showAll(false)}>
+          {t('clamp.less')}
+        </button>
+      )}
     </div>
   )
 })
+
+// What went wrong on the way to a tool's service, which it words for its developers.
+const REASONS = [
+  ['refused', /safety system|content[ _-]?(?:policy|filter)|moderation/i],
+  ['timeout', /\b(?:ETIMEDOUT|time[ -]?out|timed out|deadline exceeded)\b/i],
+  [
+    'connection',
+    /\b(?:EOF|broken pipe|ECONN[A-Z]+|ENOTFOUND|EAI_AGAIN|E(?:NET|HOST)UNREACH|connection (?:was )?(?:reset|refused|closed|aborted)|socket hang up|no such host|network is unreachable|fetch failed)\b/i,
+  ],
+] as const
+
+/** A failure in plain words where it is a known one, else in the tool's own. */
+function reasonText(t: TFunction<'session'>, reason: string): string {
+  const known = REASONS.find(([, words]) => words.test(reason))
+  return known ? t(`drawing.reason.${known[0]}`) : reason
+}
 
 function DrawnPlace({
   sessionId,
   tile,
   order,
+  failed,
   onGone,
+  onShowError,
 }: {
   sessionId: string
   tile: DrawnTile
   order: number | null
+  /** The words on a place whose picture was not made. */
+  failed: string
   onGone: (key: string) => void
+  onShowError: ((entryId: string) => void) | undefined
 }) {
   const { t } = useTranslation('session')
   // A picture whose place was seen waiting comes in; one that was there already just shows.
@@ -112,17 +178,31 @@ function DrawnPlace({
   const { picture } = tile
   if (tile.state === 'failed') {
     return (
-      <div className="ks-drawn__failed" title={tile.reason}>
-        <span className="ks-drawn__failed-name">{t('drawing.failed')}</span>
-        {tile.reason && <span className="ks-drawn__reason">{tile.reason}</span>}
-      </div>
+      <button
+        type="button"
+        className="ks-drawn__failed focus-ring"
+        title={tile.reason}
+        onClick={() => onShowError?.(tile.entryId)}
+      >
+        <span className="ks-drawn__icon">
+          <Icon icon={ImageNotFound01Icon} size={18} />
+        </span>
+        <span className="ks-drawn__failed-name">{failed}</span>
+        {tile.reason && <span className="ks-drawn__reason">{reasonText(t, tile.reason)}</span>}
+      </button>
     )
   }
   if (!picture) {
     return (
-      <div className="ks-drawn__wait" title={tile.prompt}>
-        <span className="ks-drawn__prompt">{tile.prompt ?? t('drawing.making')}</span>
-        <DrawingTime sessionId={sessionId} entryId={tile.entryId} />
+      <div
+        role="img"
+        aria-label={t('drawing.making')}
+        className="ks-drawn__wait"
+        title={tile.prompt}
+      >
+        <span className="ks-drawn__icon">
+          <Icon icon={Image01Icon} size={18} />
+        </span>
       </div>
     )
   }
@@ -160,14 +240,6 @@ function DrawnPlace({
       </EntryIdContext>
     </SessionIdContext>
   )
-}
-
-/** How long a picture has been in the making, as far as this window saw it. */
-function DrawingTime({ sessionId, entryId }: { sessionId: string; entryId: string }) {
-  const now = useSeconds()
-  const { startedAt } = toolTime(sessionId, entryId)
-  if (startedAt === undefined) return null
-  return <span className="ks-drawn__time tabular">{shortDuration(now - startedAt)}</span>
 }
 
 function DrawnFile({
