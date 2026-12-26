@@ -5,7 +5,7 @@ import { isStateColumn, type ColumnKind } from './series'
 
 const MANY_CLAUSE = new RegExp(
   '^(?:' +
-    '(?:(?:可(?:以)?|支持|允许|请)\\s*)?多选(?:项)?' +
+    '(?:(?:可(?:以)?|支持|允许|请)\\s*)?多选(?:项|题)?' +
     '|複数(?:選択)?(?:可|可能|できます|OK)?' +
     '|(?:(?:(?:you\\s+)?can|please)\\s+)?(?:(?:pick|choose|select)\\s+)?' +
     '(?:multiple|pick\\s+many|select\\s+all(?:\\s+that\\s+apply)?)' +

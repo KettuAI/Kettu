@@ -420,6 +420,8 @@ describe('#12342 ordinary words in ask questions are not multi-select', () => {
         '| Multiple answers allowed | A, B | A, B | |',
         '| 複数選択できます | A, B | A, B | |',
         '| Which targets? | Web, Mobile | Web, Mobile | multiple |',
+        '| 需要哪些功能？ | 搜索, 导出 | 搜索, 导出 | 多选题 |',
+        '| 要哪些功能？（多选题） | 搜索, 导出 | 搜索, 导出 | |',
         '| Which ways to sign in? (pick any) | Email, Passkey | Email, Passkey | |',
       ].join('\n'),
       true,
@@ -502,8 +504,19 @@ describe('#12342 ordinary words in ask questions are not multi-select', () => {
       detail: '',
       suggested: ['Web', 'Mobile'],
     })
-    // #12085 (pick any) is intentionally out of scope for this PR.
     expect(questions[17]).toMatchObject({
+      text: '需要哪些功能？',
+      many: true,
+      detail: '',
+      suggested: ['搜索', '导出'],
+    })
+    expect(questions[18]).toMatchObject({
+      text: '要哪些功能？',
+      many: true,
+      suggested: ['搜索', '导出'],
+    })
+    // #12085 (pick any) is intentionally out of scope for this PR.
+    expect(questions[19]).toMatchObject({
       text: 'Which ways to sign in? (pick any)',
       many: false,
     })
