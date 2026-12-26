@@ -852,6 +852,8 @@
       "confirmReadyMore_one": "{{name}} and 1 more plugin waiting for confirmation",
       "confirmReadyMore_other": "{{name}} and {{count}} more plugins waiting for confirmation",
       "review": "Review",
+      "disconnectedOne": "{{name}} wasn’t installed because the connection to {{computer}} was lost.",
+      "disconnectedMany": "{{names}} weren’t installed because the connection to {{computer}} was lost.",
       "reloaded": "{{name}} reloaded",
       "reloadFailed": "Couldn’t reload {{name}}: {{error}}",
       "updateCheckFailed": "Couldn’t check {{name}} for an update: {{error}}",
