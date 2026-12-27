@@ -5,13 +5,24 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { onAppEvent } from '@renderer/app/events'
 import { Toaster } from '@renderer/components/ui/toast'
 import type { ComposerEditorHandle } from '@renderer/features/session/composer/editor'
-import { clearDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
+import {
+  clearDraft,
+  newSessionDraftId,
+  readDraft,
+  writeDraft,
+} from '@renderer/features/session/composer/drafts'
 import { usePromptBox } from '@renderer/features/session/composer/use-prompt-box'
+import { consumeSkipNewSessionAutoFocus } from '@renderer/features/session/new-session-focus'
+import { useWorkflowChoice } from '@renderer/features/session/new-session/workflow-choice'
 import { useComposerItems } from '@renderer/features/slots/composer-items'
 import { draftPlace } from '@renderer/features/slots/draft-place'
 import { useSlotActions } from '@renderer/features/slots/slot-actions'
+import { receivePluginUiEvent } from '@renderer/features/slots/ui-events'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { setDraftAttachments } from '@renderer/stores/attachments'
 import { usePluginSurfacesStore } from '@renderer/stores/plugin-surfaces'
+import { useProjectsStore } from '@renderer/stores/projects'
+import { useViewStore } from '@renderer/stores/view'
 
 let before: Element[] = []
 /** The buttons of the toasts on the page, less those an earlier test left to time out. */
@@ -288,5 +299,238 @@ describe('New session chosen project on composer actions (#10951)', () => {
       expect(last.subject).not.toHaveProperty('projectPath')
       await answer({})
     }
+  })
+})
+
+describe('plugin ui.compose opens New session and protects existing drafts (#10552)', () => {
+  const projectAlpha = '/work/alpha'
+  const projectBeta = '/work/beta'
+  const projectMissing = '/work/missing'
+  const projectArchived = '/work/archived'
+  const alphaDraft = newSessionDraftId({ projectPath: projectAlpha, noProject: false })
+  const betaDraft = newSessionDraftId({ projectPath: projectBeta, noProject: false })
+  const scratchDraft = newSessionDraftId({ noProject: true, hostId: null })
+
+  const seedProjects = () => {
+    useProjectsStore.setState({
+      projects: [
+        {
+          path: projectAlpha,
+          name: 'Alpha',
+          missing: false,
+          lastOpenedAt: 1,
+          pinnedAt: null,
+          archivedAt: null,
+          order: null,
+          sessionSort: 'activity',
+        },
+        {
+          path: projectBeta,
+          name: 'Beta',
+          missing: false,
+          lastOpenedAt: 2,
+          pinnedAt: null,
+          archivedAt: null,
+          order: null,
+          sessionSort: 'activity',
+        },
+        {
+          path: projectMissing,
+          name: 'Missing',
+          missing: true,
+          lastOpenedAt: 3,
+          pinnedAt: null,
+          archivedAt: null,
+          order: null,
+          sessionSort: 'activity',
+        },
+        {
+          path: projectArchived,
+          name: 'Archived',
+          missing: false,
+          lastOpenedAt: 4,
+          pinnedAt: null,
+          archivedAt: 100,
+          order: null,
+          sessionSort: 'activity',
+        },
+      ],
+      loaded: true,
+    } as never)
+  }
+
+  afterEach(() => {
+    consumeSkipNewSessionAutoFocus()
+    clearDraft(alphaDraft)
+    clearDraft(betaDraft)
+    clearDraft(scratchDraft)
+    setDraftAttachments(alphaDraft, [])
+    setDraftAttachments(betaDraft, [])
+    useWorkflowChoice.setState({ chosen: {}, modes: {}, selections: {} })
+  })
+
+  it('opens New session in the requested project, selects workflow, prefills draft, and never auto-sends', () => {
+    seedProjects()
+    const events: string[] = []
+    const stop = onAppEvent((event) => events.push(event.kind))
+    act(() => {
+      receivePluginUiEvent(
+        {
+          type: 'plugins.ui',
+          pluginId: 'p',
+          title: 'Shout',
+          request: {
+            kind: 'compose',
+            projectPath: projectAlpha,
+            workflowId: 'bugfix',
+            text: '/plan\nFix bug #42',
+            focus: true,
+          },
+        },
+        null,
+      )
+    })
+    stop()
+    expect(useViewStore.getState().main).toMatchObject({
+      kind: 'new',
+      noProject: false,
+    })
+    expect(useViewStore.getState().projectPath).toBe(projectAlpha)
+    expect(useWorkflowChoice.getState().modes[projectAlpha]).toBe('workflow')
+    expect(useWorkflowChoice.getState().selections[projectAlpha]).toEqual({
+      kind: 'library',
+      workflowId: 'bugfix',
+    })
+    expect(readDraft(alphaDraft)).toBe('/plan\nFix bug #42')
+    expect(events).toContain('draft-written')
+    expect(events).not.toContain('send-composer')
+    expect(consumeSkipNewSessionAutoFocus()).toBe(false)
+  })
+
+  it('respects focus: false and projectPath: null (No project)', () => {
+    seedProjects()
+    act(() => {
+      receivePluginUiEvent(
+        {
+          type: 'plugins.ui',
+          pluginId: 'p',
+          title: 'Shout',
+          request: {
+            kind: 'compose',
+            projectPath: null,
+            text: 'Quick note',
+            focus: false,
+          },
+        },
+        null,
+      )
+    })
+    expect(useViewStore.getState().main).toMatchObject({ kind: 'new', noProject: true })
+    expect(readDraft(scratchDraft)).toBe('Quick note')
+    expect(consumeSkipNewSessionAutoFocus()).toBe(true)
+  })
+
+  it('refuses unavailable projects without falling back to another project', () => {
+    seedProjects()
+    writeDraft(alphaDraft, 'keep alpha')
+    for (const bad of [projectMissing, projectArchived, '/work/unknown']) {
+      act(() => {
+        receivePluginUiEvent(
+          {
+            type: 'plugins.ui',
+            pluginId: 'p',
+            title: 'Shout',
+            request: { kind: 'compose', projectPath: bad, text: 'Wrong target', focus: true },
+          },
+          null,
+        )
+      })
+    }
+    expect(readDraft(alphaDraft)).toBe('keep alpha')
+    expect(readDraft(betaDraft)).toBe('')
+  })
+
+  it('preserves an existing text draft and offers Append or Replace with Undo', () => {
+    seedProjects()
+    writeDraft(betaDraft, 'Existing draft')
+    act(() => {
+      receivePluginUiEvent(
+        {
+          type: 'plugins.ui',
+          pluginId: 'p',
+          title: 'Shout',
+          request: {
+            kind: 'compose',
+            projectPath: projectBeta,
+            text: 'Task #99',
+            focus: true,
+          },
+        },
+        null,
+      )
+    })
+    expect(readDraft(betaDraft)).toBe('Existing draft')
+    expect(offers('Append')).toHaveLength(1)
+    expect(offers('Replace')).toHaveLength(1)
+
+    act(() => press('Append'))
+    expect(readDraft(betaDraft)).toBe('Existing draft\n\nTask #99')
+
+    // Trigger again and test Replace + Undo.
+    act(() => {
+      receivePluginUiEvent(
+        {
+          type: 'plugins.ui',
+          pluginId: 'p',
+          title: 'Shout',
+          request: {
+            kind: 'compose',
+            projectPath: projectBeta,
+            text: 'Fresh task',
+            focus: true,
+          },
+        },
+        null,
+      )
+    })
+    act(() => press('Replace'))
+    expect(readDraft(betaDraft)).toBe('Fresh task')
+    act(() => press('Undo'))
+    expect(readDraft(betaDraft)).toBe('Existing draft\n\nTask #99')
+  })
+
+  it('preserves existing attachments and offers Insert without deleting attachments', () => {
+    seedProjects()
+    setDraftAttachments(alphaDraft, [
+      {
+        key: 'att-1',
+        name: 'shot.png',
+        mimeType: 'image/png',
+        size: 120,
+        status: 'ready',
+      } as never,
+    ])
+    act(() => {
+      receivePluginUiEvent(
+        {
+          type: 'plugins.ui',
+          pluginId: 'p',
+          title: 'Shout',
+          request: {
+            kind: 'compose',
+            projectPath: projectAlpha,
+            text: 'Inspect screenshot',
+            focus: true,
+          },
+        },
+        null,
+      )
+    })
+    expect(readDraft(alphaDraft)).toBe('')
+    expect(offers('Insert')).toHaveLength(1)
+    expect(offers('Replace')).toEqual([])
+
+    act(() => press('Insert'))
+    expect(readDraft(alphaDraft)).toBe('Inspect screenshot')
   })
 })

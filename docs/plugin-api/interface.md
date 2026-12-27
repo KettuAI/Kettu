@@ -10,12 +10,13 @@ Calls that let a script say something to the user or take them somewhere. None n
 | [`ui.openView`](#uiopenview)         | Always; opens on a click | `{ opened: boolean }` |
 | [`ui.focusSession`](#uifocussession) | Only on a click          | `null`                |
 | [`ui.openArtifact`](#uiopenartifact) | Only on a click          | `null`                |
+| [`ui.compose`](#uicompose)           | Only on a click          | `null`                |
 
 `ui.postMessage`, which talks to a page of the plugin's own, is described with [custom views](./custom-views.md#uipostmessage).
 
 ## The answer to a click
 
-A script never moves the user on its own. `ui.focusSession` and `ui.openArtifact` work only as the answer to a user's click, and `ui.openView` opens at once only then. A click is the user running one of the plugin's actions: in a slot (`slot.run`), an item or a result that asks the script included, in one of its views (`view.action`) or from Search (`action.run`). In a [page of its own](./custom-views.md) it is a click or a key just before the page's message (`ui.message`).
+A script never moves the user on its own. `ui.focusSession`, `ui.openArtifact` and `ui.compose` work only as the answer to a user's click, and `ui.openView` opens at once only then. A click is the user running one of the plugin's actions: in a slot (`slot.run`), an item or a result that asks the script included, in one of its views (`view.action`) or from Search (`action.run`). In a [page of its own](./custom-views.md) it is a click or a key just before the page's message (`ui.message`).
 
 - It lasts from the click until **5 seconds after your listener answered**, and never longer than **30 seconds after the click**.
 - It is good for **one** jump of any kind, which also uses up any click before it.
@@ -159,6 +160,34 @@ kettu.on('view.action', async ({ action, row }) => {
 `await kettu.call('ui.openArtifact', artifactId)`
 
 Opens an artifact, by the `id` that `slot.run` gives for `artifact.action`. Same rule and errors as `ui.focusSession`.
+
+## `ui.compose`
+
+`await kettu.call('ui.compose', options?)`
+
+Opens New session in the clicked window and prefills its composer draft without sending anything. Only as [the answer to a click](#the-answer-to-a-click).
+
+| Option       | Type             | Meaning                                                                                                                                                                     |
+| ------------ | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `text`       | `string`         | Plain text to prefill into the composer draft, 1 to 100,000 characters; never auto-sent even with line breaks or slash commands                                             |
+| `project`    | `string \| null` | Target project by `projectKey` (as `workspace.projects` returns it), or a registered folder path with `projects.paths`; `null` for No project; omit for the current project |
+| `workflowId` | `string`         | Approved, enabled library workflow `id` (as `workspace.workflows` returns it) to preselect in New session; cannot be combined with `project: null`                          |
+| `focus`      | `boolean`        | Whether to focus the composer after opening; `true` when left out                                                                                                           |
+
+- Kettu never starts a session or sends the text automatically: the user can edit the draft, choose the agent, model, and permission mode, and send when ready.
+- If the target draft already has unsent text or attachments, Kettu leaves it untouched and shows a notice offering **Append** (or **Insert** when only attachments are present) and **Replace** (with Undo), or the user can dismiss it to cancel.
+- It fails without using up the click when `project` is unknown, archived, or its folder is missing, or when `workflowId` is missing, disabled, broken, unapproved, or workflows are turned off in Settings.
+
+```js
+kettu.on('view.action', async ({ action, row }) => {
+  if (action !== 'start') return
+  await kettu.call('ui.compose', {
+    project: taskProjectKey(row),
+    workflowId: 'bugfix',
+    text: `Fix #${row}: ${taskSummary(row)}`,
+  })
+})
+```
 
 ## Mistakes to avoid
 

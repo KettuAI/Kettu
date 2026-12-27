@@ -452,6 +452,13 @@ export interface PluginTestHarness {
     | { kind: 'view'; view: string; params: Record<string, string>; clicked: boolean }
     | { kind: 'session'; id: string }
     | { kind: 'artifact'; id: string }
+    | {
+        kind: 'compose'
+        text?: string
+        project?: string | null
+        workflowId?: string
+        focus: boolean
+      }
     | { kind: 'url'; url: string }
     | { kind: 'file'; project: string; path: string }
   >

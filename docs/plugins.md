@@ -255,7 +255,7 @@ Scripts interact with Kettu exclusively through `kettu.call(name, ...args)` and 
 ### Zero-Permission Primitives
 
 - **Metadata & Settings**: `api.version`, `app.locale`, `app.colorMode`, `settings.get(key)`, `settings.secret(key)`, `status.set(text | null)`, `views.refresh({ view?, params? })`
-- **Interface**: `ui.toast(text, tone?)`, `ui.setBadge(entry, value)`, `ui.openView(view, params?)`, `ui.postMessage(message, to?)` to the plugin's own pages ([custom views](plugin-api/custom-views.md)), and as the answer to a user's click `ui.focusSession(id)` and `ui.openArtifact(id)` ([the interface](plugin-api/interface.md))
+- **Interface**: `ui.toast(text, tone?)`, `ui.setBadge(entry, value)`, `ui.openView(view, params?)`, `ui.postMessage(message, to?)` to the plugin's own pages ([custom views](plugin-api/custom-views.md)), and as the answer to a user's click `ui.focusSession(id)`, `ui.openArtifact(id)` and `ui.compose(options?)` ([the interface](plugin-api/interface.md))
 - **Storage**: `storage.get(key)`, `storage.set(key, value)`, `storage.delete(key)`, `storage.keys()`
 - **Cryptography & Encoding** (Node built-in `crypto` & `Buffer`, 1 MiB cap per call):
   - `kettu.call('random.bytes', length)` -> lowercase hex string (`1..256` bytes)

@@ -15,6 +15,7 @@ import {
   options as optionsOf,
   sessions as sessionChecks,
   text as textOf,
+  uiCompose,
   usageBuckets,
   whole,
   workspace,
@@ -870,9 +871,12 @@ export function loadPluginFromSource(input, options = {}) {
     options,
   })
 
+  /** Whether a click is still open, without using it up. */
+  const hasClick = () => [...clicks].some((click) => click.until > clock.now)
+
   /** Uses up the clicks that still count, if there is one. */
   const takeClick = () => {
-    const clicked = [...clicks].some((click) => click.until > clock.now)
+    const clicked = hasClick()
     clicks.clear()
     return clicked
   }
@@ -1640,6 +1644,58 @@ export function loadPluginFromSource(input, options = {}) {
       needText(id, 'id', 200)
       needClick('ui.openArtifact')
       opened.push({ kind: 'artifact', id })
+      return null
+    },
+    'ui.compose': (given) => {
+      const { text, project, workflowId, focus } = uiCompose(given)
+      if (!hasClick()) needClick('ui.compose')
+      if (typeof project === 'string') {
+        const isAbs = /^(?:[\\/]|[A-Za-z]:[\\/])/.test(project)
+        if (isAbs && !permissions.includes('projects.paths')) {
+          throw new Error(
+            'A project path needs the permission projects.paths; pass projectKey instead',
+          )
+        }
+        const projects = options.workspace?.projects
+        if (projects !== undefined) {
+          const found = projects.find((item) =>
+            isAbs ? item.projectPath === project : item.projectKey === project,
+          )
+          if (!found) {
+            throw new Error(
+              isAbs
+                ? `${project.slice(0, 200)} is not one of the user's projects on this computer`
+                : `No project here has the key ${project.slice(0, 200)}`,
+            )
+          }
+          if (found.archived) throw new Error('That project is archived')
+          if (found.missing) {
+            throw new Error('The folder of that project is not available on this computer')
+          }
+        }
+      }
+      if (workflowId !== undefined) {
+        const workflows = options.workspace?.workflows
+        if (workflows !== undefined) {
+          const found = workflows.find((item) => item.id === workflowId)
+          if (!found) throw new Error(`There is no workflow ${workflowId}`)
+          if (found.enabled === false) throw new Error(`Workflow ${workflowId} is turned off`)
+          if (found.usable === false) {
+            throw new Error(`Workflow ${workflowId} has errors and cannot be used`)
+          }
+          if (found.approval !== undefined && found.approval !== 'approved') {
+            throw new Error(`Workflow ${workflowId} is not approved`)
+          }
+        }
+      }
+      takeClick()
+      opened.push({
+        kind: 'compose',
+        ...(text !== undefined ? { text } : {}),
+        ...(project !== undefined ? { project } : {}),
+        ...(workflowId !== undefined ? { workflowId } : {}),
+        focus,
+      })
       return null
     },
   }
