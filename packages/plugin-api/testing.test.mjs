@@ -737,6 +737,163 @@ test('slots run on a click, which alone lets the script take the user somewhere'
   await assert.rejects(jumper.call('ui.setBadge', 'go', 1), /shows a badge/)
 })
 
+test('opens New session with ui.compose on a click and validates project and workflow', async () => {
+  const composer = loadPluginFromSource(
+    {
+      manifest: {
+        extensions: {
+          'sh.kettu': {
+            format: 1,
+            script: './sh.kettu/main.js',
+            api: 1,
+            slots: [{ slot: 'topbar.action', id: 'start', title: 'Start' }],
+          },
+        },
+      },
+      source: `kettu.on('slot.run', async () => {
+        await kettu.call('ui.compose', {
+          project: 'repo:app',
+          workflowId: 'bugfix',
+          text: 'Fix #10552',
+        })
+      })`,
+    },
+    {
+      workspace: {
+        projects: [
+          {
+            projectKey: 'repo:app',
+            projectName: 'App',
+            projectPath: '/work/app',
+            missing: false,
+            pinned: false,
+            archived: false,
+            lastActivityAt: null,
+          },
+          {
+            projectKey: 'repo:gone',
+            projectName: 'Gone',
+            missing: true,
+            pinned: false,
+            archived: false,
+            lastActivityAt: null,
+          },
+        ],
+        workflows: [
+          {
+            id: 'bugfix',
+            name: 'Bugfix',
+            source: 'user',
+            enabled: true,
+            approval: 'approved',
+            usable: true,
+          },
+          {
+            id: 'draft-wf',
+            name: 'Draft',
+            source: 'user',
+            enabled: true,
+            approval: 'pending',
+            usable: true,
+          },
+        ],
+      },
+    },
+  )
+  await assert.rejects(
+    composer.call('ui.compose', { project: 'repo:app', text: 'Hi' }),
+    /answer to a user's click/,
+  )
+  await composer.emit('slot.run', { slot: 'topbar.action', id: 'start' })
+  assert.deepEqual(composer.opened, [
+    {
+      kind: 'compose',
+      project: 'repo:app',
+      workflowId: 'bugfix',
+      text: 'Fix #10552',
+      focus: true,
+    },
+  ])
+  await assert.rejects(
+    composer.call('ui.compose', { project: null, workflowId: 'bugfix' }),
+    /cannot be used with project: null/,
+  )
+  await assert.rejects(composer.call('ui.compose', { text: '   ' }), /non-blank/)
+  await assert.rejects(composer.call('ui.compose', { focus: 'yes' }), /true or false/)
+
+  const validator = loadPluginFromSource(
+    {
+      manifest: {
+        extensions: {
+          'sh.kettu': {
+            format: 1,
+            script: './sh.kettu/main.js',
+            api: 1,
+            slots: [{ slot: 'topbar.action', id: 'check', title: 'Check' }],
+          },
+        },
+      },
+      source: `exports.errors = []
+      kettu.on('slot.run', async () => {
+        for (const args of [
+          { project: '/work/app' },
+          { project: 'repo:missing' },
+          { project: 'repo:gone' },
+          { workflowId: 'draft-wf' },
+        ]) {
+          try {
+            await kettu.call('ui.compose', args)
+          } catch (e) {
+            exports.errors.push(e.message)
+          }
+        }
+        await kettu.call('ui.compose', { project: 'repo:app', focus: false })
+      })`,
+    },
+    {
+      workspace: {
+        projects: [
+          {
+            projectKey: 'repo:app',
+            projectName: 'App',
+            projectPath: '/work/app',
+            missing: false,
+            pinned: false,
+            archived: false,
+            lastActivityAt: null,
+          },
+          {
+            projectKey: 'repo:gone',
+            projectName: 'Gone',
+            missing: true,
+            pinned: false,
+            archived: false,
+            lastActivityAt: null,
+          },
+        ],
+        workflows: [
+          {
+            id: 'draft-wf',
+            name: 'Draft',
+            source: 'user',
+            enabled: true,
+            approval: 'pending',
+            usable: true,
+          },
+        ],
+      },
+    },
+  )
+  await validator.emit('slot.run', { slot: 'topbar.action', id: 'check' })
+  const errors = /** @type {string[]} */ (validator.exports.errors)
+  assert.equal(errors.length, 4)
+  assert.match(errors[0], /projects\.paths/)
+  assert.match(errors[1], /No project here has the key/)
+  assert.match(errors[2], /not available/)
+  assert.match(errors[3], /not approved/)
+  assert.deepEqual(validator.opened, [{ kind: 'compose', project: 'repo:app', focus: false }])
+})
+
 test('talks to the pages of a plugin and takes their message as a click', async () => {
   const plugin = loadPluginFromSource({
     manifest: {

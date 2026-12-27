@@ -335,6 +335,7 @@ import { ParentLink } from './session-header'
 import { ColumnScroller } from './session-states'
 import { StatusGlint, TurnDots } from './turn-dots'
 import { useSessionView } from './use-thread'
+import { consumeSkipNewSessionAutoFocus } from './new-session-focus'
 import { isPhoneWindow } from '@renderer/features/shell/narrow'
 
 const glidePickup = rowGlide('.kettu-pickup__row')
@@ -1315,6 +1316,7 @@ function DraftComposer({
 
   // A phone would raise its keyboard over half the screen before anything was asked of it.
   useEffect(() => {
+    if (consumeSkipNewSessionAutoFocus()) return
     if (!isPhoneWindow()) editor.current?.focus()
   }, [editor])
 

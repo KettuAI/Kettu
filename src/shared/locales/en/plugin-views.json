@@ -109,7 +109,13 @@
     "draftChanged": "{{label}} is done, but the draft has changed",
     "draftKept": "Your draft was left as it is. Replace all of it with the answer?",
     "replaceDraft": "Replace",
-    "draftReplaced": "Draft replaced"
+    "draftReplaced": "Draft replaced",
+    "appendDraft": "Append",
+    "insertDraft": "Insert",
+    "composeDraftExists": "{{plugin}} wants to fill the draft",
+    "composeDraftKept": "This draft already has unsent content.",
+    "composeProjectUnavailable": "That project isn’t available on this computer",
+    "composeWorkflowNeedsProject": "Choose a project to use this workflow"
   },
   "projectAdd": {
     "confirm": "Add as project",
