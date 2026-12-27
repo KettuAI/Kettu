@@ -1585,12 +1585,25 @@ describe('ACP Registry migration for Muse Code, Autohand Code, and MiniMax Code'
     ).toBe('npm')
   })
 
-  it('requires Node >=22.19.0 for both managed copy and global npm routes on MiniMax Code', async () => {
+  it('offers script and npm on Unix (npm only on Windows) and requires Node >=22.19.0 for copy and npm on MiniMax Code', async () => {
     const plans = await installPlans(
       MINIMAX.installs!,
-      planContext({ platform: 'darwin', agentId: 'minimax' }),
+      planContext({
+        platform: 'darwin',
+        agentId: 'minimax',
+        executables: ['/bin/bash', '/usr/bin/curl'],
+      }),
     )
-    expect(plans.map((plan) => plan.id)).toEqual(['npm'])
+    expect(plans.map((plan) => plan.id)).toEqual(['script', 'npm'])
+    expect(plans[0]?.command).toBe(
+      'curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash',
+    )
+
+    const winPlans = await installPlans(
+      MINIMAX.installs!,
+      planContext({ platform: 'win32', agentId: 'minimax' }),
+    )
+    expect(winPlans.map((plan) => plan.id)).toEqual(['npm'])
 
     const offer = installOffer({
       def: MINIMAX,
@@ -1607,17 +1620,24 @@ describe('ACP Registry migration for Muse Code, Autohand Code, and MiniMax Code'
       uv: false,
       npm: null,
     })
-    expect(offer.routes.map((route) => route.id)).toEqual(['copy', 'npm'])
+    expect(offer.routes.map((route) => route.id)).toEqual(['copy', 'script', 'npm'])
     expect(offer.routes[0]?.details.what).toEqual({ kind: 'npm', name: '@minimax-ai/code-acp' })
     expect(offer.routes[0]?.details.needs).toEqual([
       { kind: 'node', minimum: '22.19.0', found: '22.18.0', ok: false },
       { kind: 'npm', ok: true },
     ])
-    expect(offer.routes[1]?.details.needs).toEqual([
+    expect(offer.routes[1]?.details.needs).toEqual([])
+    expect(offer.routes[2]?.details.needs).toEqual([
       { kind: 'node', minimum: '22.19.0', found: '22.18.0', ok: false },
       { kind: 'npm', ok: true },
     ])
 
+    expect(
+      installMethodOf(MINIMAX.installs!, '/Users/alice/.minimax-code/bin/mcode', {
+        platform: 'darwin',
+        home: '/Users/alice',
+      }),
+    ).toBe('script')
     expect(
       installMethodOf(MINIMAX.installs!, '/opt/homebrew/lib/node_modules/@minimax-ai/code/cli.js', {
         platform: 'darwin',
