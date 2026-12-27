@@ -346,7 +346,8 @@ export function standaloneThirdPartyNotices(
     generateBundle(_, bundle) {
       for (const dir of bundledPackages(bundle)) bundled.add(dir)
     },
-    closeBundle() {
+    // Not once the bundle closes, which a failed build does too: its own error would be lost.
+    writeBundle() {
       writeFileSync(
         path.join(outDir, 'third-party-notices.txt'),
         renderNotices([...standaloneNotices(root, bundled, external), ...extra]),
