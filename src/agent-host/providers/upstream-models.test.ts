@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { ProviderDiscoveredModel, ProviderModel } from '@shared/providers'
 import { markEdits } from './model-edits'
-import { mergeUpstreamModels, type MergeUpstreamOptions } from './upstream-models'
+import {
+  applySyncedModels,
+  mergeUpstreamModels,
+  reconcileModelSync,
+  type MergeUpstreamOptions,
+} from './upstream-models'
 
 const DAY = 24 * 60 * 60_000
 const NOW = 100 * DAY
@@ -287,5 +292,49 @@ describe('mergeUpstreamModels', () => {
     expect(mark(tick(edited), edited).onlyTicked).toBeUndefined()
     // Saving the form as it was changes nothing.
     expect(mark({ ...plain, reasoning: false, userModified: true }, plain).onlyTicked).toBe(true)
+  })
+})
+
+describe('reconcileModelSync and applySyncedModels', () => {
+  it('filters redundant disguised upstream ids and migrates stored disguised ids cleanly (#12217)', () => {
+    const current = [
+      stored('claude-opus-5-6'),
+      stored('claude-fable-5-dd-o4-tpg', {
+        contextWindow: 64_000,
+        edits: { contextWindow: true },
+        missingUpstream: true,
+        missingSince: NOW - DAY,
+      }),
+    ]
+    const upstream = listed('claude-opus-5-6', 'claude-fable-5-dd-o4-tpg', 'gpt-4o', 'glm-5')
+
+    const sync = reconcileModelSync(current, upstream, { complete: true, checkedAt: NOW })
+    expect(sync.added.map((model) => model.id)).toEqual(['glm-5'])
+    expect(sync.missing).toEqual([])
+    expect(sync.unchanged).toEqual(['claude-opus-5-6', 'gpt-4o'])
+    expect(sync.renamed).toEqual({ 'claude-fable-5-dd-o4-tpg': 'gpt-4o' })
+    expect(sync.modelsChanged).toBe(true)
+    expect(sync.models.find((model) => model.id === 'gpt-4o')).toMatchObject({
+      id: 'gpt-4o',
+      contextWindow: 64_000,
+      enabled: true,
+    })
+    expect(sync.models.find((model) => model.id === 'gpt-4o')?.missingUpstream).toBeUndefined()
+  })
+
+  it('drops disguised additions alongside real ids and records renames on applySyncedModels (#12217)', () => {
+    const current = [stored('claude-fable-5-dd-o4-tpg')]
+    const applied = applySyncedModels(current, {
+      remove: ['claude-fable-5-dd-o4-tpg'],
+      add: [stored('gpt-4o'), stored('claude-fable-5-dd-o4-tpg')],
+    })
+    expect(applied.models.map((model) => model.id)).toEqual(['gpt-4o'])
+    expect(applied.renamed).toEqual({ 'claude-fable-5-dd-o4-tpg': 'gpt-4o' })
+
+    const merged = applySyncedModels(current, {
+      add: [stored('gpt-4o', { enabled: false })],
+    })
+    expect(merged.models.map((model) => model.id)).toEqual(['gpt-4o'])
+    expect(merged.renamed).toEqual({ 'claude-fable-5-dd-o4-tpg': 'gpt-4o' })
   })
 })

@@ -2,9 +2,9 @@
 // switching branches, and committing or discarding changed files.
 // Nothing here forces a push or merges; a branch that has diverged is refused before this runs.
 
-import { copyFile, lstat, mkdtemp, readdir, realpath, rm } from 'node:fs/promises'
+import { lstat, mkdtemp, readdir, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import {
   GITHUB_PULL_REQUEST_URL,
   isRepositoryName,
@@ -133,8 +133,10 @@ export interface PushTo {
 
 /**
  * Pushes the local branch, not HEAD, to the branch the status named, so neither a checkout since
- * then nor `push.default` can send it somewhere else. When `to.tags` is non-empty, pushes the
- * branch and explicit `refs/tags/<name>` refspecs atomically (including lightweight tags).
+ * then nor `push.default` can send it somewhere else. Always passes `--no-follow-tags` so
+ * `push.followTags` cannot implicitly publish annotated tags on a branch-only push or push
+ * unselected tags; when `to.tags` is non-empty, pushes the branch and explicit `refs/tags/<name>`
+ * refspecs atomically (including lightweight tags).
  */
 export async function push(exec: Exec, cwd: string, branch: string, to: PushTo): Promise<string> {
   const remote = checkRemoteName(to.remote)
@@ -148,6 +150,7 @@ export async function push(exec: Exec, cwd: string, branch: string, to: PushTo):
     [
       'push',
       '--porcelain',
+      '--no-follow-tags',
       ...(tags.length > 0 ? ['--atomic'] : []),
       ...(to.setUpstream ? ['--set-upstream'] : []),
       '--',
@@ -759,23 +762,34 @@ export async function commitFiles(
       ),
     ),
   ]
+  const recased = await findRecasedPaths(root, files, paths)
+  const directoryConflictRemovals = await findDirectoryConflictRemovals(
+    root,
+    files,
+    coveredDirectoryOldPaths,
+  )
+  if (
+    (recased.from.length > 0 || directoryConflictRemovals.length > 0) &&
+    !(await isPicking(exec, root))
+  ) {
+    return commitInIsolatedIndex(exec, root, message, files, recased, directoryConflictRemovals, {
+      amend,
+    })
+  }
+
   const added =
     untracked.length > 0
       ? await run(exec, root, 'git', literal('add', '--', ...untracked), COMMIT_TIMEOUT_MS)
       : ''
   let committed: string
   try {
-    const recased = await findRecasedPaths(root, files, paths)
-    committed =
-      recased.from.length > 0 && !(await isPicking(exec, root))
-        ? await commitRecased(exec, root, message, paths, recased, { amend })
-        : await run(
-            exec,
-            root,
-            'git',
-            literal('commit', ...(amend ? ['--amend'] : []), '-m', message, '--', ...paths),
-            COMMIT_TIMEOUT_MS,
-          )
+    committed = await run(
+      exec,
+      root,
+      'git',
+      literal('commit', ...(amend ? ['--amend'] : []), '-m', message, '--', ...paths),
+      COMMIT_TIMEOUT_MS,
+    )
   } catch (error) {
     if (untracked.length > 0) await untrackAgain(exec, root, untracked, error as Error)
     throw error
@@ -810,6 +824,37 @@ export async function findRecasedPaths(
   return { from, to: [...to] }
 }
 
+// Finds selected deleted paths (and covered-directory rename old paths) that cannot be passed to
+// `git commit -- <paths>` because a directory now occupies the path or a non-directory occupies
+// one of its ancestors on disk.
+async function findDirectoryConflictRemovals(
+  root: string,
+  files: readonly ChangedFile[],
+  coveredDirectoryOldPaths: ReadonlySet<string>,
+): Promise<string[]> {
+  const removals = new Set<string>(coveredDirectoryOldPaths)
+  const selectedNonDeleted = new Set(
+    files.filter((file) => file.status !== 'deleted').map((file) => file.path),
+  )
+  for (const file of files) {
+    if (file.status !== 'deleted') continue
+    if (selectedNonDeleted.has(file.path)) continue
+    const diskKind = await inspectDeletedDiskEntry(root, file.path)
+    if (diskKind === 'directory' || diskKind === 'ancestor-blocked') {
+      removals.add(file.path)
+    }
+  }
+  return [...removals]
+}
+
+async function isUnbornHead(exec: Exec, root: string): Promise<boolean> {
+  const result = await exec('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], {
+    cwd: root,
+    timeoutMs: COMMIT_TIMEOUT_MS,
+  })
+  return result.failure === null && result.code !== 0
+}
+
 /** Whether a merge or cherry-pick is under way, in which git refuses to commit only some files. */
 export async function isPicking(exec: Exec, root: string): Promise<boolean> {
   for (const ref of ['MERGE_HEAD', 'CHERRY_PICK_HEAD']) {
@@ -821,17 +866,19 @@ export async function isPicking(exec: Exec, root: string): Promise<boolean> {
 }
 
 /**
- * Commits `paths` when some only changed their case. `git commit -- <paths>` looks each path up on
- * disk, where the old name still finds the file, and so refuses the new name or keeps both. This
- * commits from a copy of the index that holds HEAD and `paths` alone, so the user's own index stays
- * as it was until the commit is made.
+ * Commits `files` in an isolated temporary index (`GIT_INDEX_FILE`) when direct
+ * `git commit -- <paths>` would fail or mutate the real index prematurely: case-only renames
+ * (where disk still resolves the old name) and tracked file/directory replacements (where the
+ * deleted path is now a directory or blocked by a file ancestor on disk). Leaves the user's real
+ * index untouched until the commit succeeds, then syncs only the committed paths.
  */
-async function commitRecased(
+async function commitInIsolatedIndex(
   exec: Exec,
   root: string,
   message: string,
-  paths: readonly string[],
-  { from, to }: RecasedPaths,
+  files: readonly ChangedFile[],
+  recased: RecasedPaths,
+  directoryConflictRemovals: readonly string[],
   options?: { amend?: boolean },
 ): Promise<string> {
   const amend = options?.amend === true
@@ -841,32 +888,94 @@ async function commitRecased(
     expectOk(`git ${args[0]}`, await exec('git', args, { cwd: root, timeoutMs: COMMIT_TIMEOUT_MS }))
       .stdout
 
-  const index = (await read(['rev-parse', '--git-path', 'index'])).replace(/\r?\n$/, '')
-  // The entries under the new names carry the file's mode, which a disk without modes cannot tell.
-  const entries = await read(literal('ls-files', '--stage', '-z', '--', ...to))
+  const selectedNonDeleted = new Set(
+    files.filter((file) => file.status !== 'deleted').map((file) => file.path),
+  )
+  const recasedFromSet = new Set(recased.from)
+  const recasedToSet = new Set(recased.to)
+  const forceRemoveSet = new Set<string>([...recased.from, ...directoryConflictRemovals])
+  const presentSet = new Set<string>()
+  for (const file of files) {
+    if (file.status === 'deleted') {
+      if (!selectedNonDeleted.has(file.path) && !recasedToSet.has(file.path)) {
+        forceRemoveSet.add(file.path)
+      }
+      continue
+    }
+    if (
+      file.status === 'renamed' &&
+      file.oldPath !== null &&
+      !selectedNonDeleted.has(file.oldPath) &&
+      !recasedToSet.has(file.oldPath)
+    ) {
+      forceRemoveSet.add(file.oldPath)
+    }
+    if (!recasedFromSet.has(file.path)) {
+      presentSet.add(file.path)
+    }
+  }
+  const forceRemove = [...forceRemoveSet]
+  const present = [...presentSet]
+
+  // Preserve staged executable modes from the real index for regular files, which filesystems
+  // without POSIX modes (e.g. Windows) cannot infer from disk.
+  const knownPaths = [...new Set([...recased.to, ...present])]
+  const knownSet = new Set(knownPaths)
+  const entries =
+    knownPaths.length > 0
+      ? await read(literal('ls-files', '--stage', '-z', '--', ...knownPaths))
+      : ''
   const known = entries.split('\0').flatMap((entry) => {
     const [, mode, oid, stage, path] = /^(\d+) ([0-9a-f]+) (\d)\t([^]*)$/.exec(entry) ?? []
-    return mode && oid && path && stage === '0' && to.includes(path)
+    return (mode === '100644' || mode === '100755') &&
+      oid &&
+      path &&
+      stage === '0' &&
+      knownSet.has(path)
       ? ['--cacheinfo', mode, oid, path]
       : []
   })
-  const gone = new Set(from)
-  const present = paths.filter((path) => !gone.has(path))
+
+  const unborn = await isUnbornHead(exec, root)
   const folder = await mkdtemp(join(tmpdir(), 'kettu-commit-'))
   let committed: string
   try {
     const env = { GIT_INDEX_FILE: join(folder, 'index') }
-    // A copy keeps what git knows of unchanged files, which it would otherwise read again.
-    await copyFile(resolve(root, index), env.GIT_INDEX_FILE)
-    await git(['read-tree', '--reset', '-i', 'HEAD'], env)
-    await git(['update-index', '--force-remove', '--', ...from], env)
-    const update = ['update-index', '--add', '--remove', '--replace']
-    await git([...update, ...known, '--', ...present], env)
+    if (!unborn) {
+      // Build the temporary index fresh from HEAD rather than copying `.git/index` so racy-git
+      // stat checks never skip re-hashing a same-size, same-tick working-tree edit.
+      await git(['read-tree', 'HEAD'], env)
+    }
+    if (forceRemove.length > 0) {
+      await git(literal('update-index', '--force-remove', '--', ...forceRemove), env)
+    }
+    if (known.length > 0 || present.length > 0) {
+      await git(
+        literal(
+          'update-index',
+          '--add',
+          '--remove',
+          '--replace',
+          ...known,
+          ...(present.length > 0 ? ['--', ...present] : []),
+        ),
+        env,
+      )
+    }
     committed = await git(['commit', ...(amend ? ['--amend'] : []), '-m', message], env)
   } finally {
     await rm(folder, { recursive: true, force: true })
   }
-  await git(literal('reset', '--quiet', 'HEAD', '--', ...paths))
+
+  // Sync only committed paths in the real index to the new HEAD. Removing deleted entries via
+  // exact-path `update-index --force-remove` avoids matching unselected staged children when a
+  // deleted file is now a directory on disk.
+  if (forceRemove.length > 0) {
+    await git(literal('update-index', '--force-remove', '--', ...forceRemove))
+  }
+  if (present.length > 0) {
+    await git(literal('reset', '--quiet', 'HEAD', '--', ...present))
+  }
   return committed
 }
 

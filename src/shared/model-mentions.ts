@@ -12,12 +12,19 @@ import {
   type AgentId,
 } from './agents'
 import {
+  toClientHostId,
+  toComposerHostId,
+  type ComposerHostPerspective,
+} from './bot-session-mentions'
+import { isHostPlatform } from './host-mentions'
+import {
   effectiveModeOf,
   isRankedHarness,
   permissionModeRank,
   resolveInheritedParentMode,
   type ModeRank,
 } from './permission-modes'
+import type { Platform } from './platform'
 import type { ConfigOption } from './thread'
 
 /** Maximum number of inline agent & model assignment chips allowed in a single message. */
@@ -63,6 +70,17 @@ export interface ModelMentionRef {
   providerId?: string | null
   /** Optional custom model API provider display name. */
   providerName?: string | null
+  /**
+   * Optional target host id from the active composer's perspective when targeting another computer
+   * (`null` or omitted means the active session/composer's own computer).
+   */
+  hostId?: string | null
+  /** Client-perspective host id for UI lookups (agent icon, edit picker, mode popover). */
+  clientHostId?: string | null
+  /** Display name of the target computer when targeting another computer. */
+  hostName?: string | null
+  /** OS platform of the target computer when targeting another computer. */
+  hostPlatform?: Platform | null
 }
 
 export interface MatchedModelMentionToken {
@@ -239,7 +257,13 @@ export function isModelMentionRef(value: unknown): value is ModelMentionRef {
     isOptionalStringOrNull(value.mode) &&
     isOptionalStringOrNull(value.modeLabel) &&
     isOptionalStringOrNull(value.providerId) &&
-    isOptionalStringOrNull(value.providerName)
+    isOptionalStringOrNull(value.providerName) &&
+    isOptionalStringOrNull(value.hostId) &&
+    isOptionalStringOrNull(value.clientHostId) &&
+    isOptionalStringOrNull(value.hostName) &&
+    (value.hostPlatform === undefined ||
+      value.hostPlatform === null ||
+      isHostPlatform(value.hostPlatform))
   )
 }
 
@@ -248,21 +272,23 @@ export function modelMentionToken(id: string): string {
   return `[[model:${id}]]`
 }
 
-/** Human-readable inline label for a model chip (always preserves agent name). */
+/** Human-readable inline label for a model chip (always preserves agent name and remote host when set). */
 export function formatModelMentionLabel(
   ref: Pick<
     ModelMentionRef,
-    'agentName' | 'modelName' | 'effort' | 'effortLabel' | 'mode' | 'modeLabel'
+    'agentName' | 'modelName' | 'effort' | 'effortLabel' | 'mode' | 'modeLabel' | 'hostName'
   >,
   options?: { includeMode?: boolean },
 ): string {
+  const host = ref.hostName ? sanitizeMarkerPart(ref.hostName) : ''
   const agent = sanitizeMarkerPart(ref.agentName)
   const model = sanitizeMarkerPart(ref.modelName)
   const effort = sanitizeMarkerPart(ref.effortLabel || ref.effort || '')
   const mode =
     options?.includeMode !== false ? sanitizeMarkerPart(ref.modeLabel || ref.mode || '') : ''
   const modelWithEffort = effort ? `${model} ${effort}` : model
-  const head = agent ? `${agent} · ${modelWithEffort}` : modelWithEffort
+  const agentAndModel = agent ? `${agent} · ${modelWithEffort}` : modelWithEffort
+  const head = host ? `${host} · ${agentAndModel}` : agentAndModel
   return mode ? `${head} · ${mode}` : head
 }
 
@@ -270,7 +296,7 @@ export function formatModelMentionLabel(
 export function formatModelMentionInlineMarker(
   ref: Pick<
     ModelMentionRef,
-    'agentName' | 'modelName' | 'effort' | 'effortLabel' | 'mode' | 'modeLabel'
+    'agentName' | 'modelName' | 'effort' | 'effortLabel' | 'mode' | 'modeLabel' | 'hostName'
   >,
   options?: { includeMode?: boolean },
 ): string {
@@ -368,6 +394,7 @@ export function clampModelMentionMode(
 
 function modelCoordKey(ref: ModelMentionRef, includeMode: boolean): string {
   return [
+    ref.hostId ?? '',
     ref.agentId,
     ref.modelId,
     ref.effort ?? '',
@@ -381,10 +408,14 @@ function formatModelMentionLine(
   marker: string,
   includeMode: boolean,
 ): string {
-  const fields: string[] = [
+  const fields: string[] = []
+  if (ref.hostId && singleLineText(ref.hostId)) {
+    fields.push(`\`host\`: \`${sanitizeCodeValue(ref.hostId)}\``)
+  }
+  fields.push(
     `\`agent\`: \`${sanitizeCodeValue(ref.agentId)}\``,
     `\`model\`: \`${sanitizeCodeValue(ref.modelId)}\``,
-  ]
+  )
   if (ref.effort && singleLineText(ref.effort)) {
     fields.push(`\`effort\`: \`${sanitizeCodeValue(ref.effort)}\``)
   }
@@ -402,6 +433,12 @@ function formatModelMentionLine(
   }
   if (ref.providerName && singleLineText(ref.providerName)) {
     fields.push(`\`provider\`: \`${sanitizeCodeValue(ref.providerName)}\``)
+  }
+  if (ref.hostId && ref.hostName && singleLineText(ref.hostName)) {
+    fields.push(`\`hostName\`: \`${sanitizeCodeValue(ref.hostName)}\``)
+  }
+  if (ref.hostId && ref.hostPlatform && isHostPlatform(ref.hostPlatform)) {
+    fields.push(`\`hostPlatform\`: \`${ref.hostPlatform}\``)
   }
   return `- ${marker} (${fields.join(', ')})`
 }
@@ -477,6 +514,7 @@ const FIELD_RE = /`([A-Za-z]+)`:\s*`([^`]*)`/g
 function parseModelMentionLine(
   line: string,
   id: string,
+  perspective?: ComposerHostPerspective,
 ): { marker: string; ref: ModelMentionRef } | null {
   const match = MODEL_LINE_RE.exec(line)
   if (!match) return null
@@ -507,6 +545,12 @@ function parseModelMentionLine(
   const mode = fields.get('mode') ?? null
   const modeLabel = fields.get('modeLabel') ?? mode
   const providerName = fields.get('provider') ?? null
+  const hostId = fields.get('host') ?? null
+  const hostName = fields.get('hostName') ?? null
+  const rawHostPlatform = fields.get('hostPlatform')
+  const hostPlatform =
+    rawHostPlatform && isHostPlatform(rawHostPlatform) ? rawHostPlatform : undefined
+  const clientHostId = hostId && perspective ? toClientHostId(hostId, perspective) : undefined
 
   return {
     marker,
@@ -523,6 +567,10 @@ function parseModelMentionLine(
       ...(mode ? { mode } : {}),
       ...(modeLabel ? { modeLabel } : {}),
       ...(providerName ? { providerName } : {}),
+      ...(hostId ? { hostId } : {}),
+      ...(clientHostId !== undefined ? { clientHostId } : {}),
+      ...(hostName ? { hostName } : {}),
+      ...(hostPlatform ? { hostPlatform } : {}),
     },
   }
 }
@@ -541,6 +589,7 @@ function escapeRegExp(value: string): string {
 export function splitModelMentionsPrompt(
   text: string,
   idPrefix = 'm',
+  perspective?: ComposerHostPerspective,
 ): ParsedModelMentionsPrompt | null {
   const normalized = text.replace(/\r\n/g, '\n')
   const trimmedEnd = normalized.trimEnd()
@@ -562,7 +611,7 @@ export function splitModelMentionsPrompt(
 
   const parsed: { marker: string; ref: ModelMentionRef }[] = []
   for (let i = 0; i < itemLines.length; i++) {
-    const entry = parseModelMentionLine(itemLines[i]!, `${idPrefix}${i + 1}`)
+    const entry = parseModelMentionLine(itemLines[i]!, `${idPrefix}${i + 1}`, perspective)
     if (!entry) return null
     parsed.push(entry)
   }
@@ -585,6 +634,54 @@ export function splitModelMentionsPrompt(
     text: body,
     models: parsed.map((entry) => entry.ref),
   }
+}
+
+/**
+ * Rebases draft `ModelMentionRef` target host fields when moving a draft from one composer host
+ * perspective to another. Model chips without an explicit target host follow the new composer host
+ * unchanged; explicit remote targets become local (omitted) when the draft moves to that computer.
+ */
+export function rebaseModelMentions(
+  text: string,
+  refs: readonly ModelMentionRef[],
+  from: ComposerHostPerspective,
+  to: ComposerHostPerspective,
+): { text: string; refs: ModelMentionRef[] } {
+  if (refs.length === 0) return { text, refs: [] }
+  const rebased: ModelMentionRef[] = []
+  const droppedIds = new Set<string>()
+  for (const ref of refs) {
+    if (!ref.hostId && ref.clientHostId === undefined) {
+      rebased.push(ref)
+      continue
+    }
+    const clientHostId =
+      ref.clientHostId !== undefined ? ref.clientHostId : toClientHostId(ref.hostId ?? null, from)
+    const nextHostId = toComposerHostId(clientHostId, to)
+    if (nextHostId === undefined) {
+      droppedIds.add(ref.id)
+      continue
+    }
+    if (nextHostId === null) {
+      const localRef: ModelMentionRef = { ...ref }
+      delete localRef.hostId
+      delete localRef.clientHostId
+      delete localRef.hostName
+      delete localRef.hostPlatform
+      rebased.push(localRef)
+    } else {
+      rebased.push({
+        ...ref,
+        hostId: nextHostId,
+        clientHostId,
+      })
+    }
+  }
+  if (droppedIds.size === 0) return { text, refs: rebased }
+  const nextText = text.replace(MODEL_TOKEN_RE, (full, id: string) =>
+    droppedIds.has(id) ? '' : full,
+  )
+  return { text: nextText, refs: rebased }
 }
 
 function foldSearch(raw: string): string {

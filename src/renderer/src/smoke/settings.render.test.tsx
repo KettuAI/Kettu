@@ -39,7 +39,7 @@ function SectionIds({ onIds }: { onIds: (ids: SettingsPart[]) => void }) {
 }
 
 describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (locale) => {
-  it('opens each of the 24 sections and legacy aliases without a crash', async () => {
+  it('opens each of the 25 sections and legacy aliases without a crash', async () => {
     applyLanguage(locale)
     seedStores()
 
@@ -47,7 +47,7 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
     const probe = render(<SectionIds onIds={(found) => (ids = found)} />)
     probe.unmount()
     expect(ids).toEqual([...SETTINGS_SECTIONS])
-    expect(ids).toHaveLength(24)
+    expect(ids).toHaveLength(25)
 
     // Opened as the section list opens one, starting from the first so no earlier run's choice
     // carries over.
@@ -62,7 +62,6 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
         guard.expectNoCrash(`Settings › ${id}`)
       }
       for (const [alias, expectedSection, expectedRow] of [
-        ['bots', 'workflows', 'bots-manage'],
         ['usage', 'storage', 'from-computer'],
         ['migration', 'storage', 'migration-orca'],
       ] as const) {
@@ -151,7 +150,8 @@ describe.each(['en', 'zh-CN'] as const)(
         const expectedBySection = [
           ['appearance', ['ui-size', 'zoom', 'text-size', 'code-size', 'terminal-size']],
           ['agents', ['started-working', 'started-reports', 'started-unarchived']],
-          ['workflows', ['workflow-steps', 'bots-max-concurrent']],
+          ['workflows', ['workflow-steps']],
+          ['bots', ['bots-max-concurrent']],
           ['devtools', ['autofix-max-failures']],
         ] as const
 
@@ -282,6 +282,14 @@ describe('Settings links', () => {
       render(<SettingsContent />, guard.rootOptions)
       for (const [from, row, section, item, shown] of [
         ['browser', 'proxy', 'advanced', null, 'browser-proxy'],
+        ['workflows', 'bots-manage', 'bots', null, 'bots-manage'],
+        [
+          'workflows',
+          'auto-archive-finished-bot-work',
+          'bots',
+          null,
+          'auto-archive-finished-bot-work',
+        ],
         ['workflows', 'workflow-custom-models', 'agents', 'codex', 'workflow-custom-models'],
         ['agents', 'workflow-custom-models', 'agents', 'codex', 'workflow-custom-models'],
         ['computer-use', 'no-allowed-apps', 'permissions', null, 'always-allow-apps'],

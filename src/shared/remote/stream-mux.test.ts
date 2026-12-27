@@ -1236,4 +1236,94 @@ describe('StreamMux 单流信用流控与多路复用', () => {
     expect(s2CloseErr).toMatchObject({ code: 'unavailable', message: 'delayed end failure' })
     expect(mux2.activeCount).toBe(0)
   })
+
+  it('races transport.drained() in MuxStream.write() against AbortSignal and stream cancel/close (#12362)', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const sentControls: DataLaneControlMessage[] = []
+      let bufferedBytes = 1024 * 1024
+      const drainRejectors: ((err: Error) => void)[] = []
+      let drainedCalls = 0
+
+      const mux = new StreamMux({
+        role: 'initiator',
+        transport: {
+          sendJson: async (msg) => {
+            sentControls.push(msg)
+            if (msg.type === 'lane.open') {
+              queueMicrotask(() =>
+                mux.handleJson({
+                  type: 'lane.ack',
+                  stream: msg.stream,
+                  ok: true,
+                  initWindow: DEFAULT_STREAM_WINDOW_BYTES,
+                }),
+              )
+            }
+          },
+          sendBytes: async () => {},
+          buffered: () => bufferedBytes,
+          drained: () => {
+            drainedCalls++
+            return new Promise<void>((_resolve, reject) => {
+              drainRejectors.push(reject)
+            })
+          },
+        },
+      })
+
+      // 1. Stream cancel() unblocks a write waiting on transport.drained() immediately.
+      const s1 = await mux.openStream({ kind: 'core', service: 'sync' })
+      const creditBefore1 = s1.sendCredit
+      const w1 = s1.write(new Uint8Array(1024).fill(1))
+      await vi.waitFor(() => expect(drainedCalls).toBe(1))
+      await s1.cancel({ code: 'unavailable', message: 'cancelled by caller' })
+      await expect(w1).rejects.toMatchObject({
+        name: 'PortRequestError',
+        code: 'unavailable',
+        message: 'cancelled by caller',
+      })
+      expect(s1.closed).toBe(true)
+      expect(s1.sendCredit).toBe(creditBefore1)
+
+      // 2. Abort-only unblocks write(), preserves credit, and lets queued end() finish cleanly.
+      const s2 = await mux.openStream({ kind: 'core', service: 'sync' })
+      const creditBefore2 = s2.sendCredit
+      const ac = new AbortController()
+      const w2 = s2.write(new Uint8Array(1024).fill(2), { signal: ac.signal })
+      const end2 = s2.end()
+      await vi.waitFor(() => expect(drainedCalls).toBe(2))
+      ac.abort(new Error('write timed out'))
+      await expect(w2).rejects.toThrow('write timed out')
+      await expect(end2).resolves.toBeUndefined()
+      expect(s2.localEnded).toBe(true)
+      expect(s2.closed).toBe(false)
+      expect(s2.sendCredit).toBe(creditBefore2)
+      expect(sentControls.some((m) => m.type === 'stream.end' && m.stream === s2.id)).toBe(true)
+
+      // 3. Remote stream.cancel / mux.close() also unblocks a write waiting on transport.drained().
+      const s3 = await mux.openStream({ kind: 'core', service: 'sync' })
+      const w3 = s3.write(new Uint8Array(1024).fill(3))
+      await vi.waitFor(() => expect(drainedCalls).toBe(3))
+      mux.close({ code: 'unavailable', message: 'lane dropped' })
+      await expect(w3).rejects.toMatchObject({
+        name: 'PortRequestError',
+        code: 'unavailable',
+        message: 'lane dropped',
+      })
+      expect(s3.closed).toBe(true)
+
+      // Late rejection from abandoned drained() promises must not trigger unhandledRejection.
+      bufferedBytes = 0
+      for (const reject of drainRejectors) reject(new Error('late drain failure'))
+      await new Promise((r) => setTimeout(r, 10))
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
 })

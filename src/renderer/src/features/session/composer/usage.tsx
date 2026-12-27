@@ -364,7 +364,7 @@ export function ContextButton({
   const sized = !!shown && shown.size > 0
   const share = !pending && sized ? shown.used / shown.size : 0
   const tone = pending ? 'low' : contextTone(share)
-  const percent = Math.round(share * 100)
+  const percent = Math.min(100, Math.max(0, Math.round(share * 100)))
   const quotaPercent = hasQuota && activeLimit ? limitPercent(activeLimit, limitView) : null
   const quotaLevel = activeLimit ? METER[usageTone(activeLimit)] : 'ok'
   const quotaAlert = quotaLevel === 'high' || quotaLevel === 'full'
@@ -490,7 +490,11 @@ export function ContextButton({
               data-level={pending ? 'ok' : METER[tone]}
               title={contextTitle}
             >
-              <Ring value={share} className="kettu-meter-ring" data-level={METER[tone]} />
+              <Ring
+                value={Math.min(1, Math.max(0, share))}
+                className="kettu-meter-ring"
+                data-level={METER[tone]}
+              />
               <span className="tabular kettu-tray-meter__percent">
                 {pending || !sized ? '—' : `${read?.error ? '≈' : ''}${percent}%`}
               </span>

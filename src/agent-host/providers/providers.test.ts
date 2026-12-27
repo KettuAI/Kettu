@@ -36,6 +36,7 @@ import {
   modelsEndpointUrl,
   pickProbeModelForProtocol,
   pickProbeModelsForProtocol,
+  testProviderConnection,
 } from './probe'
 import {
   validateProviderCreate,
@@ -2211,6 +2212,168 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
     blocked = true
     expect((await refresh()).failedIds).toEqual([id])
     expect(library.get(id)?.status.state).toBe(before)
+  })
+
+  it('prefers region_blocked over 401/403 key errors on mixed multi-protocol failures (#12263)', async () => {
+    const dir = await makeTempDir()
+    const key = { apiKey: 'sk-mixed-region-key', authKind: 'bearer' } as const
+    const regionJson = () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'region_unavailable',
+            message: 'Our services are currently unavailable in your region.',
+          },
+        }),
+        { status: 403 },
+      )
+    const googleRegionJson = () =>
+      new Response(
+        JSON.stringify({
+          error: { message: 'User location is not supported for the API use.' },
+        }),
+        { status: 400 },
+      )
+    const auth401 = () =>
+      new Response(JSON.stringify({ error: { message: 'Invalid API key' } }), { status: 401 })
+    const forbidden403 = () =>
+      new Response(JSON.stringify({ error: { message: 'This key is not allowed' } }), {
+        status: 403,
+      })
+
+    // 1a. probeSingleBaseUrl: anthropic 401 + chat region_blocked -> region_blocked.
+    const singleMixed = await testProviderConnection({
+      ...key,
+      baseUrl: 'https://mixed.example.com/v1',
+      fetch: async (input, init) => {
+        const url = String(input)
+        if (init?.method === 'GET') return auth401()
+        if (url.endsWith('/v1/messages')) return auth401()
+        if (url.endsWith('/chat/completions')) return regionJson()
+        return new Response('not found', { status: 404 })
+      },
+    })
+    expect(singleMixed.outcome).toBe('error')
+    expect(singleMixed.errorKind).toBe('region_blocked')
+    expect(singleMixed.httpStatus).toBe(403)
+
+    // 1b. probeSingleBaseUrl: Step 1 /v1/models region_blocked + Step 2 inference 401 -> region_blocked.
+    const singleStep1Region = await testProviderConnection({
+      ...key,
+      baseUrl: 'https://step1-region.example.com/v1',
+      fetch: async (_input, init) => (init?.method === 'GET' ? regionJson() : auth401()),
+    })
+    expect(singleStep1Region.outcome).toBe('error')
+    expect(singleStep1Region.errorKind).toBe('region_blocked')
+
+    // 1c. probeSingleBaseUrl: Step 1 /v1/models region_blocked, but chat inference succeeds -> ok.
+    const singleStep1Ok = await testProviderConnection({
+      ...key,
+      baseUrl: 'https://step1-ok.example.com/v1',
+      fetch: async (input, init) => {
+        if (init?.method === 'GET') return regionJson()
+        if (String(input).endsWith('/chat/completions')) {
+          return new Response(JSON.stringify({ error: { message: 'messages required' } }), {
+            status: 400,
+          })
+        }
+        return auth401()
+      },
+    })
+    expect(singleStep1Ok.outcome).toBe('ok')
+
+    // 2a. testProviderConnection (shared /v1/models): anthropic 401 + chat region_blocked -> region_blocked.
+    const connShared = await testProviderConnection({
+      ...key,
+      endpoints: {
+        anthropic: 'https://shared-mixed.example.com',
+        chat: 'https://shared-mixed.example.com/v1',
+      },
+      fetch: async (input, init) => {
+        if (init?.method === 'GET') return auth401()
+        return String(input).endsWith('/v1/messages') ? auth401() : regionJson()
+      },
+    })
+    expect(connShared.outcome).toBe('error')
+    expect(connShared.errorKind).toBe('region_blocked')
+
+    // 2b. testProviderConnection (separate endpoints): chat 401 + gemini 400 region_blocked -> region_blocked.
+    const connSplit = await testProviderConnection({
+      ...key,
+      endpoints: {
+        chat: 'https://chat-mixed.example.com/v1',
+        gemini: 'https://generativelanguage.googleapis.com/v1beta',
+      },
+      fetch: async (input) =>
+        String(input).includes('googleapis.com') ? googleRegionJson() : auth401(),
+    })
+    expect(connSplit.outcome).toBe('error')
+    expect(connSplit.errorKind).toBe('region_blocked')
+    expect(connSplit.httpStatus).toBe(400)
+
+    // 3a. fetchProviderModels: chat 401 + anthropic region_blocked -> region_blocked.
+    const fetch401VsRegion = await fetchProviderModels({
+      ...key,
+      endpoints: {
+        anthropic: 'https://fetch-mixed.example.com',
+        chat: 'https://fetch-mixed.example.com/v1',
+      },
+      fetch: async (_input, init) =>
+        new Headers(init?.headers).has('anthropic-version') ? regionJson() : auth401(),
+    })
+    expect(fetch401VsRegion.outcome).toBe('error')
+    expect(fetch401VsRegion.errorKind).toBe('region_blocked')
+
+    // 3b. fetchProviderModels: auth_forbidden + region_blocked in either order -> region_blocked.
+    for (const regionOnAnthropic of [true, false]) {
+      const fetchForbiddenVsRegion = await fetchProviderModels({
+        ...key,
+        endpoints: {
+          anthropic: 'https://fetch-403.example.com',
+          chat: 'https://fetch-403.example.com/v1',
+        },
+        fetch: async (_input, init) => {
+          const isAnthropic = new Headers(init?.headers).has('anthropic-version')
+          return isAnthropic === regionOnAnthropic ? regionJson() : forbidden403()
+        },
+      })
+      expect(fetchForbiddenVsRegion.outcome).toBe('error')
+      expect(fetchForbiddenVsRegion.errorKind).toBe('region_blocked')
+    }
+
+    // 3c. refreshModels keeps saved key valid when one protocol gets 401 and another gets region_blocked.
+    let failMixed = false
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (_input, init) => {
+        if (!failMixed) {
+          return new Response(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Headers(init?.headers).has('anthropic-version') ? regionJson() : auth401()
+      },
+    })
+    await library.load()
+    library.setSecretKeys({})
+    const { id } = await library.create({
+      name: 'Mixed Region Relay',
+      icon: 'custom',
+      endpoints: {
+        anthropic: 'https://mixed-refresh.example.com',
+        chat: 'https://mixed-refresh.example.com/v1',
+      },
+      ...key,
+    })
+    await library.refreshModels({ providerIds: [id], force: true })
+    expect(library.get(id)?.status.state).toBe('connected')
+    failMixed = true
+    expect((await library.refreshModels({ providerIds: [id], force: true })).failedIds).toEqual([
+      id,
+    ])
+    expect(library.get(id)?.status.state).toBe('connected')
   })
 
   it('heals legacy yuyuapi.com endpoints on load, preserves chosen preset routes on manifest refresh, and respects downloadService opt-out', async () => {

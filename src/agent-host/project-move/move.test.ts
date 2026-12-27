@@ -1,4 +1,14 @@
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
 import os from 'node:os'
 import path from 'node:path'
@@ -11,7 +21,9 @@ import { MemoryService } from '../memory/service'
 import { Interrupted, StuckError } from './journal'
 import {
   countMove,
+  lastMove,
   missingSpace,
+  movePending,
   moveRefusal,
   requestMove,
   resumeMove,
@@ -19,6 +31,8 @@ import {
   stuckMessage,
   workFolder,
 } from './move'
+
+const CAN_TEST_CHMOD = process.platform !== 'win32' && process.getuid?.() !== 0
 
 const platform = process.platform as Platform
 let root: string
@@ -797,6 +811,72 @@ describe('resumeMove', () => {
     expect(await resumeMove(data, { platform })).toMatchObject({ ok: false })
     expect(await snapshot()).toEqual(before)
   })
+
+  it.each(['EACCES', 'EPERM', 'EBUSY', 'EIO'] as const)(
+    'preserves project-move-request.json and surfaces %s instead of deleting it (#12423)',
+    async (code) => {
+      const before = await snapshot()
+      await request()
+      const reqFile = state('project-move-request.json')
+      const reqText = await readFile(reqFile, 'utf8')
+      const ioError = Object.assign(new Error(`${code}: cannot read request`), { code })
+
+      await expect(
+        resumeMove(data, {
+          platform,
+          readRequestFile: async () => {
+            throw ioError
+          },
+        }),
+      ).rejects.toBe(ioError)
+
+      expect(await movePending(data)).toBe(true)
+      expect(await readFile(reqFile, 'utf8')).toBe(reqText)
+      expect(await lastMove(data)).toBeNull()
+      expect((await readJson(state('projects.json'))).projects[0].path).toBe(from)
+
+      // Once readable again, the preserved request completes normally.
+      expect(await resumeMove(data, { platform })).toMatchObject({ id: 'move-1', ok: true })
+      expect(await movePending(data)).toBe(false)
+      expect(await lastMove(data)).toMatchObject({ id: 'move-1', ok: true })
+      expect((await readJson(state('projects.json'))).projects[0].path).toBe(to)
+      expect(before).not.toEqual(await snapshot())
+    },
+  )
+
+  it.skipIf(!CAN_TEST_CHMOD)(
+    'preserves chmod 000 project-move-request.json and completes the move once permissions return (#12423)',
+    async () => {
+      await request()
+      const reqFile = state('project-move-request.json')
+      await chmod(reqFile, 0o000)
+      try {
+        expect(await movePending(data)).toBe(true)
+        await expect(resumeMove(data, { platform })).rejects.toMatchObject({ code: 'EACCES' })
+        expect(await movePending(data)).toBe(true)
+        expect(await lastMove(data)).toBeNull()
+        expect((await readJson(state('projects.json'))).projects[0].path).toBe(from)
+      } finally {
+        await chmod(reqFile, 0o644)
+      }
+
+      expect(await resumeMove(data, { platform })).toMatchObject({ id: 'move-1', ok: true })
+      expect(await movePending(data)).toBe(false)
+      expect(await lastMove(data)).toMatchObject({ id: 'move-1', ok: true })
+      expect((await readJson(state('projects.json'))).projects[0].path).toBe(to)
+    },
+  )
+
+  it.each(['{ broken', '{"id":123}'])(
+    'removes malformed project-move-request.json (%s) and returns null (#12423)',
+    async (broken) => {
+      const reqFile = state('project-move-request.json')
+      await writeFile(reqFile, broken, 'utf8')
+      expect(await movePending(data)).toBe(true)
+      expect(await resumeMove(data, { platform })).toBeNull()
+      expect(await movePending(data)).toBe(false)
+    },
+  )
 })
 
 describe('moveRefusal', () => {

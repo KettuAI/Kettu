@@ -22,6 +22,17 @@ const MEDIUM_EFFORT_RANK = EFFORT_ORDER.indexOf('medium')
 const DEFAULT_EFFORT_VALUE = 'default'
 
 /**
+ * Comparable rank for a standard effort level (`none`/`off` = 0 up to `persistent`), or -1 when
+ * `level` is not a ranked effort tier.
+ */
+export function effortRank(level: string | null | undefined): number {
+  if (typeof level !== 'string') return -1
+  const normalized = level.trim().toLowerCase()
+  if (normalized === 'off') return 0
+  return EFFORT_ORDER.indexOf(normalized)
+}
+
+/**
  * The level of `offered` that `wanted` carries to: itself, or the highest offered level below it.
  * Null when there is none, or `wanted` is not a level Kettu can rank.
  */

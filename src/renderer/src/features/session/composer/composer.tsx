@@ -1811,6 +1811,7 @@ function ComposerInner({
       quotes: [],
       sessionMentions: [],
       modelMentions: [],
+      hostMentions: [],
       artifacts: [],
       browserAnnotations: [],
       delegateTarget: null,
@@ -3498,11 +3499,15 @@ function ComposerInner({
           !side && (
             <>
               <ComposerSlot box={box} />
-              <PromptStashTrigger
-                draft={stash.draft}
-                disabled={stash.disabled}
-                onStash={stash.stashCurrent}
-              />
+              {!starting && (
+                <PromptStashTrigger
+                  draft={stash.draft}
+                  count={stash.items.length}
+                  disabled={stash.disabled}
+                  onStash={stash.stashCurrent}
+                  onToggleTray={stash.toggleTray}
+                />
+              )}
               {!starting && (
                 <OptionMenus
                   options={rightOthers}

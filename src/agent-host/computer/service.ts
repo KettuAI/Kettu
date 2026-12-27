@@ -50,6 +50,7 @@ import {
   type SelfApp,
 } from './policy'
 import { ComputerToolError, computerCall, tokenSnapshot, type ComputerCall } from './tools'
+import { readUserIdleMs } from './user-input'
 
 /** A session holds the computer this long after its last call, unless its turn ends first. */
 export const HOLD_IDLE_MS = 2 * 60_000
@@ -70,6 +71,13 @@ export const PAUSE_SETTLE_MS = 1_500
 export const FRAME_CALL_MS = 2_500
 /** Timeout for background pause-on-use frontmost app checks. */
 export const PAUSE_CHECK_MS = 5_000
+/**
+ * Maximum age of real user keyboard/mouse input before a foreground-change poll starts that still
+ * counts as user-initiated activation for pause-on-use.
+ */
+export const PAUSE_USER_INPUT_MS = 2_500
+/** Tolerance for user input just before the last background poll while an app activates. */
+const PAUSE_USER_INPUT_GRACE_MS = 1_000
 /** Acting driver crashes against one app in a turn before pausing window input for it. */
 export const APP_ACT_CRASH_LIMIT = 2
 
@@ -153,6 +161,8 @@ export interface ComputerUseDeps {
   strictPermissions?(): boolean
   /** Test seam for `os.release()`, used to detect macOS 14 (Darwin 23.x) crash guards. */
   osRelease?: string
+  /** Milliseconds since the last real user keyboard/mouse input, or null when unavailable. */
+  userIdleMs?(): Promise<number | null>
   log: LogFn
 }
 
@@ -199,6 +209,8 @@ interface PauseWatch {
   timer: ReturnType<typeof setTimeout> | null
   /** Whether the app was in front at the last check; null before a check counts. */
   front: boolean | null
+  /** When the app was last observed in the background, for bounding real user input. */
+  lastNotFrontAt: number | null
 }
 
 interface Bounds {
@@ -640,7 +652,10 @@ export class ComputerUse {
 
   /** Hand back: the calls that waited go on, and so does the agent. */
   handBack(sessionId: string): void {
-    if (this.hold?.sessionId === sessionId) this.controls.handBack(sessionId)
+    if (this.hold?.sessionId !== sessionId) return
+    // Reset the settle window so focus returning after hand-back does not immediately re-pause.
+    this.quietSince = Math.max(this.quietSince, Date.now())
+    this.controls.handBack(sessionId)
   }
 
   /** What the floating label and the stop shortcut ask for the session holding the computer. */
@@ -1335,7 +1350,7 @@ export class ComputerUse {
       return
     }
     if (this.watch) return
-    this.watch = { timer: null, front: null }
+    this.watch = { timer: null, front: null, lastNotFrontAt: null }
     this.nextCheck(this.watch)
   }
 
@@ -1355,6 +1370,7 @@ export class ComputerUse {
     const hold = this.hold
     const driver = this.deps.driver
     if (!hold?.window || !driver) return
+    const checkStarted = Date.now()
     let front: boolean
     try {
       front =
@@ -1369,13 +1385,42 @@ export class ComputerUse {
     }
     if (this.watch !== watch || this.hold !== hold) return
     const before = watch.front
+    const lastNotFrontAt = watch.lastNotFrontAt
     watch.front = front
+    if (!front) watch.lastNotFrontAt = checkStarted
     const state = this.controls.state(hold.sessionId)
     const quiet = Date.now() - this.quietSince > PAUSE_SETTLE_MS
     if (before !== false || !front || state.kind !== 'agent' || state.acting || !quiet) return
+    if (!(await this.hasRecentUserInput(checkStarted, lastNotFrontAt))) return
+    if (this.watch !== watch || this.hold !== hold) return
+    const currentState = this.controls.state(hold.sessionId)
+    const stillQuiet = Date.now() - this.quietSince > PAUSE_SETTLE_MS
+    if (currentState.kind !== 'agent' || currentState.acting || !stillQuiet) return
     if (this.controls.takeOver(hold.sessionId) && !hold.remote) {
       this.deps.paused(hold.sessionId, hold.app ?? '')
     }
+  }
+
+  private async hasRecentUserInput(
+    checkStarted: number,
+    lastNotFrontAt: number | null,
+  ): Promise<boolean> {
+    let idleMs: number | null
+    try {
+      idleMs = this.deps.userIdleMs
+        ? await this.deps.userIdleMs()
+        : await readUserIdleMs(this.deps.platform)
+    } catch {
+      return true
+    }
+    if (idleMs === null || !Number.isFinite(idleMs) || idleMs < 0) return true
+    const lastInputAt = Date.now() - idleMs
+    if (lastInputAt <= this.quietSince) return false
+    const windowStart =
+      lastNotFrontAt === null
+        ? checkStarted - PAUSE_USER_INPUT_MS
+        : Math.max(lastNotFrontAt - PAUSE_USER_INPUT_GRACE_MS, checkStarted - PAUSE_USER_INPUT_MS)
+    return lastInputAt >= windowStart
   }
 
   /** Where an action lands in its window, as shares of the window, kept from the last one else. */

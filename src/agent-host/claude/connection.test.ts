@@ -11711,6 +11711,109 @@ describe('the connection', () => {
       }
     })
 
+    it.each(['aborted_streaming', 'aborted_tools'] as const)(
+      'cancels open non-background tools when %s interrupts a steered turn while keeping active background calls open (#12998)',
+      async (abortReason) => {
+        const s = await setup({}, {}, {}, { steerIdleGraceMs: 5_000, postResultIdleMs: 5_000 })
+        const target = new Target()
+        const { sessionId } = await s.connection.newSession('/repo')
+        s.connection.register(sessionId, target)
+        try {
+          let query!: FakeQuery
+          s.sdk.script = (q) => {
+            query = q
+            if (q.inputs.length === 1) q.running()
+          }
+          const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'Run command' }])
+          await settle()
+
+          // Start a backgrounded tool call (listed in session.background as running), an
+          // in_progress foreground tool call, and a still-streaming Bash tool call whose input
+          // never finishes before the steer aborts.
+          query.emit(
+            assistant(query, 'msg_bg', [
+              { type: 'tool_use', id: 'tu-bg', name: 'Bash', input: { command: 'sleep 60' } },
+              { type: 'tool_use', id: 'tu-run', name: 'Read', input: { file_path: '/repo/a.ts' } },
+            ]),
+            {
+              type: 'system',
+              subtype: 'task_started',
+              task_id: 'task-bg-1',
+              tool_use_id: 'tu-bg',
+              description: 'sleep 60',
+              task_type: 'local_bash',
+              is_backgrounded: true,
+              session_id: query.sessionId,
+            } as SdkMessage,
+            stream(query, { type: 'message_start', message: { id: 'msg_stream_tool' } }),
+            stream(query, {
+              type: 'content_block_start',
+              index: 0,
+              content_block: { type: 'tool_use', id: 'tu-pending', name: 'Bash', input: {} },
+            }),
+          )
+          await settle()
+
+          // Move tu-bg and tu-run to in_progress and mark tu-bg as running in session.background.
+          target.apply({
+            patches: [
+              { op: 'entry.update', id: 't:tu-bg', changes: { status: 'in_progress' } },
+              { op: 'entry.update', id: 't:tu-run', changes: { status: 'in_progress' } },
+              {
+                op: 'session.update',
+                changes: {
+                  background: [
+                    {
+                      id: 'task-bg-1',
+                      kind: 'shell',
+                      title: 'sleep 60',
+                      status: 'running',
+                      startedAt: 1_000,
+                      endedAt: null,
+                      summary: null,
+                      entryId: 't:tu-bg',
+                    },
+                  ],
+                },
+              },
+            ],
+            effects: [],
+          })
+          expect(target.entry('t:tu-bg')).toMatchObject({ kind: 'tool', status: 'in_progress' })
+          expect(target.entry('t:tu-run')).toMatchObject({ kind: 'tool', status: 'in_progress' })
+          expect(target.entry('t:tu-pending')).toMatchObject({ kind: 'tool', status: 'pending' })
+
+          expect(await s.connection.steer(sessionId, [{ type: 'text', text: 'Stop that' }])).toBe(
+            'injected',
+          )
+          await settle()
+
+          query.emit({
+            type: 'result',
+            subtype: 'success',
+            is_error: false,
+            stop_reason: null,
+            terminal_reason: abortReason,
+            total_cost_usd: 0,
+            usage: {},
+            modelUsage: {},
+            session_id: query.sessionId,
+          } as SdkMessage)
+          await settle()
+
+          expect(target.entry('t:tu-pending')).toMatchObject({ kind: 'tool', status: 'cancelled' })
+          expect(target.entry('t:tu-run')).toMatchObject({ kind: 'tool', status: 'cancelled' })
+          expect(target.entry('t:tu-bg')).toMatchObject({ kind: 'tool', status: 'in_progress' })
+
+          query.emit(assistant(query, 'msg_after', [{ type: 'text', text: 'Redirected.' }]))
+          query.finish()
+          await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+        } finally {
+          s.connection.close()
+        }
+      },
+    )
+
     it.each(['aborted_tools', 'aborted_streaming'] as const)(
       'drains reported steer UUIDs on %s so double-steer with an active background task finishes without stalling (#12920)',
       async (abortReason) => {

@@ -173,6 +173,13 @@ import {
   type ListedModel,
 } from './claude/user-settings'
 import { defaultMode as harnessDefaultMode, isRanked } from './started-mode'
+import {
+  clearUnverifiableSignInRequired,
+  prepareSlotForRemoval,
+  releaseSlotRemoval,
+  shouldRestartIdleSlotAfterSignIn,
+  trackAccountRefresh,
+} from './agent-manager/prepare-remove'
 import { clearCodebuddyLocalCredentials } from './codebuddy/credentials'
 import { readCodebuddySite, shellOverrides, writeCodebuddySite } from './codebuddy/user-settings'
 import { readAutoCompact, writeAutoCompact, type CompactPlace } from './auto-compact/settings'
@@ -593,9 +600,31 @@ export class AgentManager {
     return this.slot(agentId)
   }
 
-  /** Whether the user turned the agent off: it keeps everything but never starts. */
+  /** Whether the user turned the agent off or Kettu is removing its folder: it never starts. */
   isDisabled(agentId: AgentId): boolean {
-    return this.deps.settings().disabledAgents.includes(agentId)
+    return (
+      Boolean(this.slots.get(agentId)?.removing) ||
+      this.deps.settings().disabledAgents.includes(agentId)
+    )
+  }
+
+  /** Stops active processes and cancels/settles refreshes before deleting an agent's folder. */
+  async prepareRemove(agentId: AgentId, release = false): Promise<void> {
+    const slot = this.slots.get(agentId)
+    if (!slot) return
+    if (release) releaseSlotRemoval(slot)
+    else await this.stopSlotForRemoval(slot)
+  }
+
+  private stopSlotForRemoval(slot: Slot): Promise<void> {
+    return prepareSlotForRemoval(
+      {
+        cancelAgyLogin: (id) => this.agyLogin.cancel(id),
+        stopProcess: (target) => this.stopProcess(target),
+        cancelAntigravityUsage: (target) => this.usageLimits.cancelAntigravityUsage(target),
+      },
+      slot,
+    )
   }
 
   /** Rejects with `agent_unavailable` while the agent is turned off. */
@@ -1221,14 +1250,8 @@ export class AgentManager {
         this.emit(home)
       }
     }
-    await Promise.all(
-      removed.map(async (agentId) => {
-        this.agyLogin.cancel(agentId)
-        const slot = previousSlots.get(agentId)
-        if (slot)
-          await Promise.all([this.stopProcess(slot), this.usageLimits.cancelAntigravityUsage(slot)])
-      }),
-    )
+    const removedSlots = removed.map((id) => previousSlots.get(id)).filter((s): s is Slot => !!s)
+    await Promise.all(removedSlots.map((slot) => this.stopSlotForRemoval(slot)))
     for (const agentId of removed) this.deps.removed?.(agentId)
     // Refresh file-backed token state for newly added or reconfigured accounts.
     for (const added of next.addedAgents) {
@@ -1252,12 +1275,11 @@ export class AgentManager {
     }
     // Turning an agent off stops its process and deletes nothing.
     const turnedOff = next.disabledAgents.filter((id) => !previous.disabledAgents.includes(id))
+    const offSlots = turnedOff.map((id) => this.slots.get(id)).filter((s): s is Slot => !!s)
     await Promise.all(
-      turnedOff.map(async (agentId) => {
-        const slot = this.slots.get(agentId)
-        if (slot)
-          await Promise.all([this.stopProcess(slot), this.usageLimits.cancelAntigravityUsage(slot)])
-      }),
+      offSlots.map((s) =>
+        Promise.all([this.stopProcess(s), this.usageLimits.cancelAntigravityUsage(s)]),
+      ),
     )
     // Recycle idle processes (and defer busy ones) whose effective proxy changed so the next start
     // picks up the new proxy environment without interrupting running turns.
@@ -7068,7 +7090,10 @@ export class AgentManager {
     let failed: unknown
     let hasError = false
     try {
-      await this.runRefreshAccount(slot, options?.force === true, afterSignIn)
+      await trackAccountRefresh(
+        slot,
+        this.runRefreshAccount(slot, options?.force === true, afterSignIn),
+      )
     } catch (error) {
       failed = error
       hasError = true
@@ -7081,31 +7106,6 @@ export class AgentManager {
       await this.hooks.accountChanged(slot.id)
     }
     if (hasError) throw failed
-  }
-
-  /** 判断终端登录结束后是否应先停掉无活跃会话的空转进程，避免旧进程缓存登录前的未登录态。 */
-  private shouldRestartIdleAfterSignIn(slot: Slot): boolean {
-    // Only count user sessions: hidden sessions run on pre-sign-in state.
-    if (!slot.runtime || this.hooks.liveSessions(slot.id) > 0) return false
-    return ![
-      'codex',
-      'claude-code',
-      'opencode',
-      'deepseek',
-      'glm',
-      'zcode',
-      'antigravity',
-      'grok',
-    ].includes(slot.def.id)
-  }
-
-  /** 将无法直接探测的 required 状态在终端登录完成后温和复位为 unknown，避免永久卡在需登录横幅。 */
-  private clearUnverifiableRequiredAfterSignIn(slot: Slot): void {
-    if (slot.signIn !== 'required' || slot.storedSignInMissing) return
-    slot.signIn = 'unknown'
-    slot.accountRefused = false
-    if (slot.account?.kind === 'none') slot.account = null
-    this.emit(slot)
   }
 
   private async runRefreshAccount(slot: Slot, force: boolean, afterSignIn: boolean): Promise<void> {
@@ -7131,7 +7131,7 @@ export class AgentManager {
     }
     const wasRequired = slot.signIn === 'required'
     const hadAuthStatus = slot.runtime?.init.capabilities.authStatus === true
-    if (afterSignIn && this.shouldRestartIdleAfterSignIn(slot)) {
+    if (afterSignIn && shouldRestartIdleSlotAfterSignIn(slot, this.hooks.liveSessions(slot.id))) {
       await this.stopProcess(slot)
     } else if (afterSignIn && slot.def.id === 'codex' && slot.runtime) {
       // app-server reads auth.json only at start; ignore hidden sessions on the old credentials.
@@ -7267,7 +7267,7 @@ export class AgentManager {
           })
       }
       if (afterSignIn && wasRequired && slot.signIn === 'required' && !signInVerified) {
-        this.clearUnverifiableRequiredAfterSignIn(slot)
+        if (clearUnverifiableSignInRequired(slot)) this.emit(slot)
       }
       if (afterSignIn || (slot.def.id === 'devin' && force)) {
         this.configWatch.forgetOptionsFailures(slot)
@@ -7427,7 +7427,7 @@ export class AgentManager {
           slot.limitsReadAt === beforeLimitsReadAt
         ) {
           // CLI 版本低于用量读取门槛等原因未执行实际探测时，避免卡死在需登录状态。
-          this.clearUnverifiableRequiredAfterSignIn(slot)
+          if (clearUnverifiableSignInRequired(slot)) this.emit(slot)
         }
       } else {
         await this.ensureReady(agentId)

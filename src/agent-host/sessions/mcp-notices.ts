@@ -116,6 +116,7 @@ export function mcpNotices(
   live: Live,
   stopReason: StopReason | null,
   deps: Pick<SessionManagerDeps, 'mcp' | 'agents' | 'diagnostics'>,
+  options?: { fellBackToStdio?: boolean },
 ): McpNotice[] {
   const out: McpNotice[] = []
   // Pi says itself which servers it did not reach.
@@ -127,8 +128,35 @@ export function mcpNotices(
     live.mcpNoticed.add(key)
     out.push(problemNotice(problem, deps.agents.name(live.record.agentId)))
   }
+  const workflowFallback = workflowFallbackNotice(live, stopReason, deps, options?.fellBackToStdio)
+  if (workflowFallback) return [...out, workflowFallback]
   const blocked = agyBlockedNotice(live, stopReason, deps)
   return blocked ? [...out, blocked] : out
+}
+
+const WORKFLOW_MCP_FALLBACK_KEY = 'kettu-workflow-mcp-fallback'
+
+/**
+ * Surfaces a clear notice when a workflow step session completed a turn without connecting to
+ * Kettu HTTP MCP and triggered the stdio bridge fallback for future opens.
+ */
+function workflowFallbackNotice(
+  live: Live,
+  stopReason: StopReason | null,
+  deps: Pick<SessionManagerDeps, 'agents'>,
+  fellBackToStdio: boolean | undefined,
+): McpNotice | null {
+  if (!fellBackToStdio) return null
+  if (stopReason !== 'end_turn' && stopReason !== 'max_tokens') return null
+  if (live.record.origin !== 'task' || live.stepStructuredReport) return null
+  if (live.mcpNoticed.has(WORKFLOW_MCP_FALLBACK_KEY)) return null
+  live.mcpNoticed.add(WORKFLOW_MCP_FALLBACK_KEY)
+  const agent = deps.agents.name(live.record.agentId)
+  return {
+    severity: 'warning',
+    title: t('notice.mcp.workflowFallback.title', { agent }),
+    description: t('notice.mcp.workflowFallback.description', { agent }),
+  }
 }
 
 /**

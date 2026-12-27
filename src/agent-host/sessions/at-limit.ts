@@ -751,7 +751,7 @@ export class AtLimitController {
         throw new HostError('busy', 'pre-send auto-switch preconditions no longer met')
       }
       if (live.record.rewound) {
-        await this.host.applyRewind(live)
+        await this.host.applyRewind(live, { skipDanglingProvider: true })
         if (!this.host.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
           throw new HostError('busy', 'pre-send auto-switch interrupted during rewind')
         }
@@ -955,7 +955,7 @@ export class AtLimitController {
       }
       activeHandoff = this.host.beginHandoff(live)
       if (live.record.rewound) {
-        await this.host.applyRewind(live)
+        await this.host.applyRewind(live, { skipDanglingProvider: true })
         if (!this.host.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
           throw new Error('auto-switch preconditions no longer met')
         }
@@ -1170,7 +1170,7 @@ export class AtLimitController {
       handoffLive = live
       activeHandoff = this.host.beginHandoff(live)
       if (live.record.rewound) {
-        await this.host.applyRewind(live)
+        await this.host.applyRewind(live, { skipDanglingProvider: true })
         if (!this.host.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
           throw new Error('delayed auto-switch preconditions no longer met')
         }

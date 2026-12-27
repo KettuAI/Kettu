@@ -81,6 +81,8 @@ export interface MoveOptions extends DatabaseOptions {
   platform: Platform
   free?: FreeSpace
   log?: MoveLog
+  /** Overrides reading `project-move-request.json` for deterministic I/O error tests. */
+  readRequestFile?: (file: string) => Promise<string>
 }
 
 /** Files of the state folder that hold no path of this computer's projects, and why. */
@@ -704,10 +706,39 @@ export async function lastMove(userDataPath: string): Promise<MoveResult | null>
   return { ...request, ok, ...(typeof error === 'string' ? { error } : {}) }
 }
 
+type RequestRead =
+  { kind: 'missing' } | { kind: 'malformed' } | { kind: 'ok'; request: MoveRequest }
+
+/**
+ * Reads `project-move-request.json`, distinguishing missing and malformed files from transient or
+ * permission I/O errors so an unreadable request is kept and surfaced instead of deleted.
+ */
+async function readRequest(
+  file: string,
+  readText: (file: string) => Promise<string> = (target) => readFile(target, 'utf8'),
+): Promise<RequestRead> {
+  let text: string
+  try {
+    text = await readText(file)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' }
+    throw error
+  }
+  let value: unknown
+  try {
+    value = JSON.parse(text) as unknown
+  } catch {
+    return { kind: 'malformed' }
+  }
+  const request = requestOf(value)
+  return request ? { kind: 'ok', request } : { kind: 'malformed' }
+}
+
 /**
  * Makes the move that was asked for, or ends one the last process died in. Call it before any
- * file of the state folder is read. Null when there was nothing to do. It throws only when the
- * change could be ended neither way, and then no host may start; the next start tries again.
+ * file of the state folder is read. Null when there was nothing to do. It throws when the change
+ * could be ended neither way or the pending request file could not be read, and then no host may
+ * start; the next start tries again.
  */
 export async function resumeMove(
   userDataPath: string,
@@ -726,12 +757,13 @@ export async function resumeMove(
 
   const journal = { step: options.step, last: databasesStep(userDataPath, options) }
   const { outcome, id: whose } = await recoverJournal(work, journal)
-  const read = await readJson(file).catch(() => null)
-  const request = requestOf(read?.value)
-  if (!request) {
+  const read = await readRequest(file, options.readRequestFile)
+  if (read.kind === 'missing') return null
+  if (read.kind === 'malformed') {
     await rm(file, { force: true })
     return null
   }
+  const { request } = read
   // What an earlier change left behind says nothing about this one.
   if (whose === request.id) {
     if (outcome === 'finished') return settle(request)

@@ -376,12 +376,195 @@ describe('git partial-file commit, amend, and commit context (#11097)', () => {
     expect(await readFile(path.join(fixture.repo, 'other.ts'), 'utf8')).toBe(
       'o1-staged-plus-worktree\n',
     )
+    // Unselected staged change #1 (`A1`) in `app.ts` stays staged alongside committed `A4`.
+    expect(gitShowBytes(fixture.repo, ':app.ts').toString('utf8')).toBe(
+      'A1\na2\na3\nA4\na5\na6\na7\n',
+    )
     // Working tree `app.ts` still has all 3 changes, and `whole.ts` is clean.
     expect(await readFile(path.join(fixture.repo, 'app.ts'), 'utf8')).toBe(appDisk)
     expect(gitSync(fixture.repo, 'status', '--short').split('\n').sort()).toEqual([
-      'M app.ts',
+      'MM app.ts',
       'MM other.ts',
     ])
+  })
+
+  it('preserves unselected staged hunks in the same file on partial commit and amend (#11465)', async () => {
+    const fixture = await createRepoFixture({
+      'app.txt': 'old-a\nold-b\nold-c\n',
+    })
+    cleanups.push(() => fixture.cleanup())
+
+    const appPath = path.join(fixture.repo, 'app.txt')
+    // Stage line 1 (`staged-a`), then edit working tree with a different line 1 + selected line 3.
+    await writeFile(appPath, 'staged-a\nold-b\nold-c\n')
+    gitSync(fixture.repo, 'add', 'app.txt')
+    await writeFile(appPath, 'different-a\nold-b\nselected-c\n')
+
+    const { oldVersion, newVersion, changes } = await diffChangesOf(
+      fixture.exec,
+      fixture.repo,
+      'app.txt',
+    )
+    expect(changes).toHaveLength(2)
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => service.dispose())
+
+    // Commit only line 3 (`selected-c`).
+    await service.commitChanges(fixture.repo, 'feat: commit line 3 only', ['app.txt'], {
+      partialFiles: [
+        { path: 'app.txt', oldPath: null, oldVersion, newVersion, changes: [changes[1]!] },
+      ],
+    })
+
+    expect(gitShowBytes(fixture.repo, 'HEAD:app.txt').toString('utf8')).toBe(
+      'old-a\nold-b\nselected-c\n',
+    )
+    expect(gitShowBytes(fixture.repo, ':app.txt').toString('utf8')).toBe(
+      'staged-a\nold-b\nselected-c\n',
+    )
+    expect(await readFile(appPath, 'utf8')).toBe('different-a\nold-b\nselected-c\n')
+
+    // Amend HEAD with another partial change on line 2 while keeping line 1 (`staged-a`) staged.
+    const headBeforeAmend = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+    await writeFile(appPath, 'different-a\nselected-b\nselected-c\n')
+    const amendDiff = await diffChangesOf(fixture.exec, fixture.repo, 'app.txt')
+    expect(amendDiff.changes).toHaveLength(1)
+    // Line 1 & line 2 are adjacent in working tree, so use a separated line 4 to test partial amend.
+    await writeFile(appPath, 'different-a\nold-b\nselected-c\nselected-d\n')
+    const amendDiff2 = await diffChangesOf(fixture.exec, fixture.repo, 'app.txt')
+    expect(amendDiff2.changes).toHaveLength(2)
+
+    await service.amendCommit(
+      fixture.repo,
+      'feat: amend line 4 only',
+      ['app.txt'],
+      headBeforeAmend,
+      {
+        partialFiles: [
+          {
+            path: 'app.txt',
+            oldPath: null,
+            oldVersion: amendDiff2.oldVersion,
+            newVersion: amendDiff2.newVersion,
+            changes: [amendDiff2.changes[1]!],
+          },
+        ],
+      },
+    )
+
+    expect(gitShowBytes(fixture.repo, 'HEAD:app.txt').toString('utf8')).toBe(
+      'old-a\nold-b\nselected-c\nselected-d\n',
+    )
+    expect(gitShowBytes(fixture.repo, ':app.txt').toString('utf8')).toBe(
+      'staged-a\nold-b\nselected-c\nselected-d\n',
+    )
+    expect(await readFile(appPath, 'utf8')).toBe('different-a\nold-b\nselected-c\nselected-d\n')
+  })
+
+  it('preserves adjacent and disjoint staged hunks while updating overlapping committed hunks (#11465)', async () => {
+    const fixture = await createRepoFixture({
+      'two.txt': 'old-a\nold-b\n',
+      'overlap.txt': 'old-a\nold-b\nold-c\n',
+    })
+    cleanups.push(() => fixture.cleanup())
+
+    // 1. Adjacent lines: line 1 staged, line 2 committed.
+    const twoPath = path.join(fixture.repo, 'two.txt')
+    await writeFile(twoPath, 'staged-a\nold-b\n')
+    gitSync(fixture.repo, 'add', 'two.txt')
+    await writeFile(twoPath, 'old-a\nselected-b\n')
+    const twoDiff = await diffChangesOf(fixture.exec, fixture.repo, 'two.txt')
+    expect(twoDiff.changes).toHaveLength(1)
+
+    // 2. Overlapping line 3 (`staged-c` vs committed `selected-c`) + disjoint staged line 1.
+    const overlapPath = path.join(fixture.repo, 'overlap.txt')
+    await writeFile(overlapPath, 'staged-a\nold-b\nstaged-c\n')
+    gitSync(fixture.repo, 'add', 'overlap.txt')
+    await writeFile(overlapPath, 'different-a\nold-b\nselected-c\n')
+    const overlapDiff = await diffChangesOf(fixture.exec, fixture.repo, 'overlap.txt')
+    expect(overlapDiff.changes).toHaveLength(2)
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => service.dispose())
+
+    await service.commitChanges(
+      fixture.repo,
+      'feat: adjacent and overlap index reconciliation',
+      ['two.txt', 'overlap.txt'],
+      {
+        partialFiles: [
+          {
+            path: 'two.txt',
+            oldPath: null,
+            oldVersion: twoDiff.oldVersion,
+            newVersion: twoDiff.newVersion,
+            changes: [twoDiff.changes[0]!],
+          },
+          {
+            path: 'overlap.txt',
+            oldPath: null,
+            oldVersion: overlapDiff.oldVersion,
+            newVersion: overlapDiff.newVersion,
+            changes: [overlapDiff.changes[1]!],
+          },
+        ],
+      },
+    )
+
+    expect(gitShowBytes(fixture.repo, 'HEAD:two.txt').toString('utf8')).toBe('old-a\nselected-b\n')
+    expect(gitShowBytes(fixture.repo, ':two.txt').toString('utf8')).toBe('staged-a\nselected-b\n')
+    expect(await readFile(twoPath, 'utf8')).toBe('old-a\nselected-b\n')
+
+    expect(gitShowBytes(fixture.repo, 'HEAD:overlap.txt').toString('utf8')).toBe(
+      'old-a\nold-b\nselected-c\n',
+    )
+    expect(gitShowBytes(fixture.repo, ':overlap.txt').toString('utf8')).toBe(
+      'staged-a\nold-b\nselected-c\n',
+    )
+    expect(await readFile(overlapPath, 'utf8')).toBe('different-a\nold-b\nselected-c\n')
+  })
+
+  it('preserves unselected staged lines when partially committing a staged new file (#11465)', async () => {
+    const fixture = await createRepoFixture({ 'base.txt': 'base\n' })
+    cleanups.push(() => fixture.cleanup())
+
+    const freshPath = path.join(fixture.repo, 'fresh.txt')
+    await writeFile(freshPath, 'staged-1\nsame-2\n')
+    gitSync(fixture.repo, 'add', 'fresh.txt')
+    const diskText = 'diff-1\nsame-2\nselected-3\n'
+    await writeFile(freshPath, diskText)
+
+    const lines = splitLinesKeepEol(diskText)
+    const newVersion = sha256Hex(Buffer.from(diskText, 'utf8'))
+    const thirdLineOnly: DiffChangeRef = {
+      oldStart: 0,
+      oldCount: 0,
+      newStart: 2,
+      newCount: 1,
+      contentHash: hashDiffChange([], lines.slice(2, 3)),
+    }
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => service.dispose())
+
+    await service.commitChanges(fixture.repo, 'feat: partial staged new file', ['fresh.txt'], {
+      partialFiles: [
+        {
+          path: 'fresh.txt',
+          oldPath: null,
+          oldVersion: null,
+          newVersion,
+          changes: [thirdLineOnly],
+        },
+      ],
+    })
+
+    expect(gitShowBytes(fixture.repo, 'HEAD:fresh.txt').toString('utf8')).toBe('selected-3\n')
+    expect(gitShowBytes(fixture.repo, ':fresh.txt').toString('utf8')).toBe(
+      'staged-1\nsame-2\nselected-3\n',
+    )
+    expect(await readFile(freshPath, 'utf8')).toBe(diskText)
   })
 
   it.skipIf(process.platform === 'win32')(

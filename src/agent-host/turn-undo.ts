@@ -39,7 +39,13 @@ import type {
   TurnUndoRootSummary,
 } from '@shared/turn-undo'
 import { preserveFileMode, writeHandleInPlace, type InPlaceHandle } from './files'
+import type { Exec } from './git/exec'
 import { folderName, isAbsolutePath, pathKey } from './paths'
+import {
+  checkTurnUndoGitCleanPaths,
+  recheckSingleFileGitClean,
+  type TurnUndoGitFileState,
+} from './turn-undo-git'
 
 const BINARY_PROBE_BYTES = 8_000
 const HUNK_CONTEXT_LINES = 3
@@ -1182,6 +1188,8 @@ interface PlannedWrite {
   originalMode: number | null
   originalNlink: number
   writeBytes: Buffer | null
+  /** Git repository metadata when the file resides in a Git working tree, for pre-write rechecks. */
+  gitInfo?: { topLevel: string; repoRelPath: string }
 }
 
 interface InternalPlan {
@@ -1210,6 +1218,7 @@ async function buildPlan(options: {
   platform: Platform
   alreadyUndone: boolean
   maxBytes?: number
+  gitExec?: Exec
 }): Promise<InternalPlan> {
   const { workRoot, additionalRoots, entries, platform, alreadyUndone } = options
   const maxBytes = options.maxBytes ?? FILE_READ_LIMIT
@@ -1246,6 +1255,53 @@ async function buildPlan(options: {
     if (hasConflict) entry.conflictCount++
   }
 
+  type PreparedItem =
+    | {
+        kind: 'blocked'
+        item: CollectedFile
+        rootMeta: { rootPath?: string; rootName?: string; rootRelativePath?: string }
+        conflictRootMeta: { rootPath?: string; rootName?: string }
+        action: TurnUndoAction
+        status: Exclude<TurnUndoFileStatus, 'ready'>
+        reason: TurnUndoReason
+      }
+    | {
+        kind: 'check'
+        item: CollectedFile
+        rootMeta: { rootPath?: string; rootName?: string; rootRelativePath?: string }
+        conflictRootMeta: { rootPath?: string; rootName?: string }
+        matchedRealRoot: string
+        checked: Extract<TargetCheck, { ok: true }>
+        disk: DiskSnapshot
+      }
+
+  const prepared: PreparedItem[] = []
+  const gitTargets: { key: string; targetPath: string }[] = []
+
+  const pushBlocked = (
+    item: CollectedFile,
+    rootMeta: { rootPath?: string; rootName?: string; rootRelativePath?: string },
+    conflictRootMeta: { rootPath?: string; rootName?: string },
+    action: TurnUndoAction,
+    status: Exclude<TurnUndoFileStatus, 'ready'>,
+    reason: TurnUndoReason,
+    beforeText: string | null,
+  ): void => {
+    affectedFiles.push({
+      path: item.path,
+      displayPath: item.displayPath,
+      ...rootMeta,
+      action,
+      status,
+      reason,
+      beforeText,
+      afterText: null,
+      editCount: item.ops.length,
+    })
+    conflicts.push({ path: item.path, ...conflictRootMeta, reason })
+    recordRootStat(item.root, true)
+  }
+
   for (const item of collected) {
     const rootMeta =
       multiRoot && item.root
@@ -1260,19 +1316,16 @@ async function buildPlan(options: {
     const digestRootMeta = multiRoot && item.root ? { rootPath: item.root.logical } : {}
 
     if (!item.pathValid || !item.root) {
-      const reason = item.pathReason ?? 'outside_workspace'
       fileDigests.push({ path: item.path, exists: false, sha256: null, size: null })
-      affectedFiles.push({
-        path: item.path,
-        displayPath: item.displayPath,
+      prepared.push({
+        kind: 'blocked',
+        item,
+        rootMeta: {},
+        conflictRootMeta: {},
         action: inferAction(item.ops),
         status: 'unsupported',
-        reason,
-        beforeText: null,
-        afterText: null,
-        editCount: item.ops.length,
+        reason: item.pathReason ?? 'outside_workspace',
       })
-      conflicts.push({ path: item.path, reason })
       continue
     }
 
@@ -1285,19 +1338,15 @@ async function buildPlan(options: {
         sha256: null,
         size: null,
       })
-      affectedFiles.push({
-        path: item.path,
-        displayPath: item.displayPath,
-        ...rootMeta,
+      prepared.push({
+        kind: 'blocked',
+        item,
+        rootMeta,
+        conflictRootMeta,
         action: inferAction(item.ops),
         status: 'conflict',
         reason: 'file_missing',
-        beforeText: null,
-        afterText: null,
-        editCount: item.ops.length,
       })
-      conflicts.push({ path: item.path, ...conflictRootMeta, reason: 'file_missing' })
-      recordRootStat(item.root, true)
       continue
     }
 
@@ -1310,19 +1359,15 @@ async function buildPlan(options: {
         sha256: null,
         size: null,
       })
-      affectedFiles.push({
-        path: item.path,
-        displayPath: item.displayPath,
-        ...rootMeta,
+      prepared.push({
+        kind: 'blocked',
+        item,
+        rootMeta,
+        conflictRootMeta,
         action: inferAction(item.ops),
         status: checked.reason === 'directory_in_way' ? 'conflict' : 'unsupported',
         reason: checked.reason,
-        beforeText: null,
-        afterText: null,
-        editCount: item.ops.length,
       })
-      conflicts.push({ path: item.path, ...conflictRootMeta, reason: checked.reason })
-      recordRootStat(item.root, true)
       continue
     }
 
@@ -1335,37 +1380,89 @@ async function buildPlan(options: {
     fileDigests.push(disk.digest)
 
     if (disk.readError) {
-      affectedFiles.push({
-        path: item.path,
-        displayPath: item.displayPath,
-        ...rootMeta,
+      prepared.push({
+        kind: 'blocked',
+        item,
+        rootMeta,
+        conflictRootMeta,
         action: inferAction(item.ops),
         status: 'unsupported',
         reason: disk.readError,
-        beforeText: null,
-        afterText: null,
-        editCount: item.ops.length,
       })
-      conflicts.push({ path: item.path, ...conflictRootMeta, reason: disk.readError })
-      recordRootStat(item.root, true)
       continue
     }
 
+    gitTargets.push({ key: item.key, targetPath: checked.targetPath })
+    prepared.push({
+      kind: 'check',
+      item,
+      rootMeta,
+      conflictRootMeta,
+      matchedRealRoot,
+      checked,
+      disk,
+    })
+  }
+
+  const gitStates: Map<string, TurnUndoGitFileState> = await checkTurnUndoGitCleanPaths({
+    targets: gitTargets,
+    platform,
+    ...(options.gitExec ? { exec: options.gitExec } : {}),
+  })
+
+  for (const entry of prepared) {
+    if (entry.kind === 'blocked') {
+      pushBlocked(
+        entry.item,
+        entry.rootMeta,
+        entry.conflictRootMeta,
+        entry.action,
+        entry.status,
+        entry.reason,
+        null,
+      )
+      continue
+    }
+    const { item, rootMeta, conflictRootMeta, matchedRealRoot, checked, disk } = entry
     const reversed = reverseFileOps({ exists: disk.exists, text: disk.rawText }, item.ops)
+    const gitState = gitStates.get(item.key)
+
+    if (!reversed.ok && reversed.status === 'unsupported') {
+      pushBlocked(
+        item,
+        rootMeta,
+        conflictRootMeta,
+        reversed.action,
+        reversed.status,
+        reversed.reason,
+        disk.textLf,
+      )
+      continue
+    }
+
+    if (gitState?.clean) {
+      pushBlocked(
+        item,
+        rootMeta,
+        conflictRootMeta,
+        reversed.action,
+        'conflict',
+        'already_committed',
+        disk.textLf,
+      )
+      continue
+    }
+
     if (!reversed.ok) {
-      affectedFiles.push({
-        path: item.path,
-        displayPath: item.displayPath,
-        ...rootMeta,
-        action: reversed.action,
-        status: reversed.status,
-        reason: reversed.reason,
-        beforeText: disk.textLf,
-        afterText: null,
-        editCount: item.ops.length,
-      })
-      conflicts.push({ path: item.path, ...conflictRootMeta, reason: reversed.reason })
-      recordRootStat(item.root, true)
+      pushBlocked(
+        item,
+        rootMeta,
+        conflictRootMeta,
+        reversed.action,
+        reversed.status,
+        reversed.reason,
+        disk.textLf,
+      )
       continue
     }
 
@@ -1392,7 +1489,7 @@ async function buildPlan(options: {
       relative: item.path,
       rootRelative: item.rootRelativePath,
       realRoot: matchedRealRoot,
-      ...(multiRoot ? { rootPath: item.root.logical, rootName: item.root.name } : {}),
+      ...(multiRoot && item.root ? { rootPath: item.root.logical, rootName: item.root.name } : {}),
       targetPath: checked.targetPath,
       action: reversed.action,
       noop,
@@ -1402,6 +1499,9 @@ async function buildPlan(options: {
       originalMode: disk.mode,
       originalNlink: disk.nlink,
       writeBytes,
+      ...(gitState
+        ? { gitInfo: { topLevel: gitState.topLevel, repoRelPath: gitState.repoRelPath } }
+        : {}),
     })
   }
 
@@ -1432,6 +1532,7 @@ export async function previewTurnUndo(options: {
   platform: Platform
   alreadyUndone?: boolean
   maxBytes?: number
+  gitExec?: Exec
 }): Promise<TurnUndoPreview> {
   const plan = await buildPlan({
     workRoot: options.workRoot,
@@ -1440,6 +1541,7 @@ export async function previewTurnUndo(options: {
     platform: options.platform,
     alreadyUndone: options.alreadyUndone ?? false,
     ...(options.maxBytes !== undefined ? { maxBytes: options.maxBytes } : {}),
+    ...(options.gitExec ? { gitExec: options.gitExec } : {}),
   })
   return plan.preview
 }
@@ -1694,6 +1796,7 @@ export async function applyTurnUndo(options: {
   platform: Platform
   alreadyUndone?: boolean
   maxBytes?: number
+  gitExec?: Exec
   /** Optional hook for testing mid-write rollback on unexpected I/O errors or TOCTOU races. */
   beforeWrite?: (relative: string, index: number) => void | Promise<void>
   /** Wraps the open FileHandle used during in-place writes, for tests. */
@@ -1708,6 +1811,7 @@ export async function applyTurnUndo(options: {
     platform,
     alreadyUndone: options.alreadyUndone ?? false,
     ...(options.maxBytes !== undefined ? { maxBytes: options.maxBytes } : {}),
+    ...(options.gitExec ? { gitExec: options.gitExec } : {}),
   }
   const plan = await buildPlan(buildPlanOptions)
 
@@ -1778,6 +1882,18 @@ export async function applyTurnUndo(options: {
       )
       if (!sameFileDigest(write.originalDigest, currentDigest)) {
         return await recoverMidUndoChange(write.relative)
+      }
+      if (
+        write.gitInfo &&
+        (await recheckSingleFileGitClean({
+          ...write.gitInfo,
+          platform,
+          ...(options.gitExec ? { exec: options.gitExec } : {}),
+        }))
+      ) {
+        await rollbackApplied(applied, platform, maxBytes, options.wrapInPlaceHandle)
+        const refreshed = await buildPlan(buildPlanOptions)
+        return { status: 'conflict', preview: refreshed.preview }
       }
 
       if (write.action === 'delete') {

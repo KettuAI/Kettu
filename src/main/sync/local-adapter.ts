@@ -111,7 +111,9 @@ import {
 } from './settings-apply'
 
 const FILE_MODE = 0o600
-const SAFE_NAME_RE = /^[a-zA-Z0-9._-]+$/
+// Reject dot-prefixed filenames (matching CommandsService and RolesService) so hidden files are
+// never exported, renamed by sanitizeSyncFileStem, or resurrected across devices.
+const SAFE_NAME_RE = /^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/
 
 /** 由 agent-host 托管的全部同步子域，未就绪时统一标记为暂不可用。 */
 const ALL_HOST_SYNC_SCOPES: readonly SyncUnavailableScope[] = [

@@ -438,6 +438,7 @@ export interface SettingsFile {
     conversationWidth: ConversationWidth // default column width preset for the thread and composer
     codeBlockWrap: boolean // wrap long lines in markdown code blocks by default
     codeBlockExpand: boolean // show long markdown code blocks expanded instead of auto-collapsing
+    newSessionGlow: boolean // the soft light around New session's composer
     reduceMotion: ReduceMotion
     backgroundMotion: boolean // keep animations playing in a visible window without the focus
     // Nothing moves, whatever the two above say, and what an agent writes is drawn in larger steps.
@@ -1527,6 +1528,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     conversationWidth: 'standard',
     codeBlockWrap: false,
     codeBlockExpand: false,
+    newSessionGlow: true,
     reduceMotion: 'system',
     backgroundMotion: false,
     powerSaving: false,

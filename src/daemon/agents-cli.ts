@@ -1,7 +1,8 @@
 // Local `kettu agents` CLI subcommand family: progressive-disclosure help, strict option parsing,
 // loopback `mcp-bridge.txt` discovery/auth, and human + `--json` formatting.
 
-import { lstat, readFile } from 'node:fs/promises'
+import { constants as fsConstants } from 'node:fs'
+import { lstat, open, readFile, stat } from 'node:fs/promises'
 import http from 'node:http'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
@@ -27,7 +28,7 @@ import { escapeControlChars, quoteCliValue as quote } from './terminal-text'
 const CONNECT_FILE = 'mcp-bridge.txt'
 const CONNECT_HEADER = 'kettu-mcp-bridge 1'
 const CONNECT_LIMIT_BYTES = 4 * 1024
-const PROMPT_FILE_MAX_BYTES = 1024 * 1024
+export const PROMPT_FILE_MAX_BYTES = 1024 * 1024
 const RESPONSE_MAX_BYTES = 16 * 1024 * 1024
 const NOT_RUNNING_CODE = 3
 const TIMEOUT_EXIT_CODE = 124
@@ -856,18 +857,29 @@ export function callCliAgentsRpc<T = CliAgentsRpcResult>(
   })
 }
 
-async function readStreamUtf8(stream: NodeJS.ReadableStream, maxBytes: number): Promise<string> {
+class PromptTooLargeError extends Error {
+  constructor(maxBytes: number, message = `Prompt exceeds maximum size (${maxBytes} bytes).`) {
+    super(message)
+    this.name = 'PromptTooLargeError'
+  }
+}
+
+export async function readStreamUtf8(
+  stream: NodeJS.ReadableStream,
+  maxBytes: number,
+  tooLargeMessage?: string,
+): Promise<string> {
   const chunks: Buffer[] = []
   let total = 0
   for await (const chunk of stream) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8')
     total += buf.length
     if (total > maxBytes) {
-      throw new Error(`Prompt exceeds maximum size (${maxBytes} bytes).`)
+      throw new PromptTooLargeError(maxBytes, tooLargeMessage)
     }
     chunks.push(buf)
   }
-  return Buffer.concat(chunks).toString('utf8')
+  return Buffer.concat(chunks, total).toString('utf8')
 }
 
 async function resolvePromptInput(
@@ -886,21 +898,60 @@ async function resolvePromptInput(
       }
     } else {
       const filePath = path.resolve(io.cwd, input.promptFile)
+      const tooLargeMessage = `Prompt file exceeds maximum size (${PROMPT_FILE_MAX_BYTES} bytes).`
+      let handle: Awaited<ReturnType<typeof open>> | null = null
+      let streamOwnedByHandle = false
       try {
-        const buf = await readFile(filePath)
-        if (buf.length > PROMPT_FILE_MAX_BYTES) {
+        // Reject non-regular files (devices, FIFOs, directories) and oversized files before opening.
+        const pathInfo = await stat(filePath)
+        if (!pathInfo.isFile()) {
           return {
             ok: false,
-            message: `Prompt file exceeds maximum size (${PROMPT_FILE_MAX_BYTES} bytes).`,
+            message: `Prompt file must be a regular file: ${filePath}`,
             code: 2,
           }
         }
-        raw = buf.toString('utf8')
+        if (pathInfo.size > PROMPT_FILE_MAX_BYTES) {
+          return { ok: false, message: tooLargeMessage, code: 2 }
+        }
+        const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0)
+        handle = await open(filePath, openFlags)
+        const fdInfo = await handle.stat()
+        if (!fdInfo.isFile()) {
+          return {
+            ok: false,
+            message: `Prompt file must be a regular file: ${filePath}`,
+            code: 2,
+          }
+        }
+        if (fdInfo.size > PROMPT_FILE_MAX_BYTES) {
+          return { ok: false, message: tooLargeMessage, code: 2 }
+        }
+        const stream = handle.createReadStream({ highWaterMark: 64 * 1024 })
+        streamOwnedByHandle = true
+        try {
+          raw = await readStreamUtf8(stream, PROMPT_FILE_MAX_BYTES, tooLargeMessage)
+        } finally {
+          stream.once('error', () => {})
+          if (!stream.destroyed) stream.destroy()
+          if (!stream.closed) {
+            await new Promise<void>((resolve) => {
+              stream.once('close', () => resolve())
+            })
+          }
+        }
       } catch (error) {
+        if (error instanceof PromptTooLargeError) {
+          return { ok: false, message: error.message, code: 2 }
+        }
         return {
           ok: false,
           message: `Cannot read prompt file ${filePath}: ${(error as Error).message}`,
           code: 1,
+        }
+      } finally {
+        if (handle && !streamOwnedByHandle) {
+          await handle.close().catch(() => {})
         }
       }
     }

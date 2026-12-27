@@ -177,6 +177,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.conversationWidth',
   'appearance.codeBlockWrap',
   'appearance.codeBlockExpand',
+  'appearance.newSessionGlow',
   'appearance.reduceMotion',
   'appearance.zoom',
   'appearance.alwaysOnTop',

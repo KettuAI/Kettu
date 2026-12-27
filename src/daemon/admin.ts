@@ -20,7 +20,7 @@ import {
   type HostAdminDeps,
 } from '../main/host-admin'
 import { t } from '../main/i18n'
-import type { SettingsStore } from '../main/settings'
+import type { SettingsListener, SettingsStore } from '../main/settings'
 import { nodeSystemNameForRun } from '../main/system-name'
 import {
   readPluginThemes,
@@ -62,7 +62,8 @@ export type DaemonHosts = Pick<
   | 'inboxStatus'
   | 'onForwardsChanged'
   | 'onInboxChanged'
->
+> &
+  Partial<Pick<Hosts, 'prepareAgentRemove'>>
 
 export interface DaemonAdminOptions {
   dataPath: string
@@ -101,6 +102,8 @@ export interface DaemonAdminOptions {
   sync?: HostAdminDeps['sync']
   /** Optional callback invoked once the daemon's `AgentFolders` instance is initialized. */
   onAgentFolders?: (folders: AgentFolders) => void
+  /** Optional settings subscription hook (used to consolidate broadcasts during unread recovery). */
+  subscribeSettings?: (listener: SettingsListener) => () => void
   /** Checks the owner's own relay and switches to it once it passed. */
   useOwnRelay: AdminRemote['useOwnRelay']
   addOwnRelay?: AdminRemote['addOwnRelay']
@@ -139,6 +142,7 @@ export async function startDaemonAdmin({
   attachAccount,
   diagnostics,
   onAgentFolders,
+  subscribeSettings,
   storage = null,
   updates = null,
   runningWork,
@@ -201,6 +205,13 @@ export async function startDaemonAdmin({
     settings,
     path.join(home ?? dataPath, KETTU_HOME_FOLDER, AGENTS_FOLDER),
     (folder) => setAside(folder, removed),
+    undefined,
+    home,
+    {
+      beforeRemove: (id) => hosts.prepareAgentRemove?.(id) ?? Promise.resolve(),
+      onRemoveFailed: (id) =>
+        hosts.prepareAgentRemove?.(id, { release: true }) ?? Promise.resolve(),
+    },
   )
   onAgentFolders?.(agentFolders)
   await agentFolders.moveCreatedAgents(path.join(dataPath, 'agent-config'))
@@ -326,7 +337,9 @@ export async function startDaemonAdmin({
     attachAccount,
     send: (event, deviceId, except) => hosts.adminEvent(event, deviceId, except),
   })
-  settings.onChange((next, changed) => {
+  const subscribe =
+    subscribeSettings ?? ((listener: SettingsListener) => settings.onChange(listener))
+  subscribe((next, changed) => {
     hosts.settingsChanged(changed)
     admin.settingsChanged(next)
     if (changed.has('proxy')) avatars.resetRetryState()

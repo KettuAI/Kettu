@@ -849,3 +849,145 @@ describe('BrowserTools browser_upload_file TOCTOU content fingerprint binding (#
     expect(target.sent.some((cmd) => cmd.method === 'DOM.setFileInputFiles')).toBe(false)
   })
 })
+
+describe('BrowserTools external screenshot stall recovery (#11672)', () => {
+  it('recovers a stalled external tab Page.captureScreenshot after browser_click without hitting the 9 s timeout', async () => {
+    const sent: Array<{ method: string; params: Record<string, unknown> }> = []
+    const listeners = new Set<CdpMessageListener>()
+    let resolveStalledShot: ((value: { data: string }) => void) | null = null
+    let shotCalls = 0
+
+    const extTarget: CdpTarget = {
+      getURL: () => 'http://127.0.0.1:4173/',
+      getTitle: () => 'Local Test',
+      isDestroyed: () => false,
+      isCrashed: () => false,
+      onMessage: (listener) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+      sendCommand: async <T = unknown>(
+        method: string,
+        params: Record<string, unknown> = {},
+      ): Promise<T> => {
+        sent.push({ method, params })
+        switch (method) {
+          case 'Accessibility.getFullAXTree':
+            return {
+              nodes: [
+                {
+                  nodeId: '1',
+                  role: { value: 'RootWebArea' },
+                  name: { value: 'Local Test' },
+                  childIds: ['2'],
+                },
+                {
+                  nodeId: '2',
+                  backendDOMNodeId: 22,
+                  role: { value: 'button' },
+                  name: { value: 'Toggle' },
+                  childIds: [],
+                },
+              ],
+            } as T
+          case 'DOM.resolveNode':
+            return { object: { objectId: 'obj-btn' } } as T
+          case 'Runtime.callFunctionOn':
+            return {
+              result: { value: { x: 40, y: 30, covered: null, inside: true } },
+            } as T
+          case 'Runtime.evaluate':
+            if (params.expression === 'window.devicePixelRatio') {
+              return { result: { value: 1 } } as T
+            }
+            return { result: { value: undefined } } as T
+          case 'Page.getLayoutMetrics':
+            return { cssVisualViewport: { clientWidth: 1280, clientHeight: 800 } } as T
+          case 'Page.captureScreenshot':
+            shotCalls += 1
+            return new Promise<T>((resolve) => {
+              resolveStalledShot = (val) => resolve(val as T)
+            })
+          case 'Page.startScreencast':
+            // Waking the occluded compositor unblocks the stalled capture immediately.
+            setTimeout(() => resolveStalledShot?.({ data: FAKE_JPEG_BASE64 }), 5)
+            return {} as T
+          default:
+            return {} as T
+        }
+      },
+    }
+
+    const views = {
+      isReadOnly: () => false,
+      hasWindow: () => true,
+      allowTab: vi.fn(),
+      userTabFor: () => null,
+      setProject: vi.fn(),
+      setStrictOrigins: vi.fn(),
+      setOriginWait: vi.fn(),
+      setDriving: vi.fn(),
+      readyAgentTab: vi.fn(async () => {}),
+      agentTab: () => null,
+      tabContents: () => null,
+      pointScale: async () => 1,
+      unpinch: () => null,
+      steady: vi.fn(async <T>(_tabId: string, capture: () => Promise<T>) => capture()),
+    } as unknown as BrowserViews
+
+    const external = {
+      setIsolationCheck: vi.fn(),
+      markIsolated: vi.fn(),
+      engineOf: () => 'extension' as const,
+      hasPendingSharedTabs: () => false,
+      allowTab: vi.fn(),
+      userTabFor: () => null,
+      agentTab: () => 'ext:edge-win:11',
+      tabTarget: (tabId: string) => (tabId === 'ext:edge-win:11' ? extTarget : null),
+      readyAgentTab: vi.fn(async () => {}),
+      verifyActiveTabOrigin: vi.fn(async () => 'http://127.0.0.1:4173'),
+      setInputInjecting: vi.fn(async () => {}),
+      controlChanged: vi.fn(),
+      turnEnded: vi.fn(),
+      forget: vi.fn(),
+    } as unknown as ExternalBrowserManager
+
+    const tools = new BrowserTools({
+      views,
+      external,
+      controlChanged: vi.fn(),
+      opened: vi.fn(),
+      log: vi.fn(),
+      externalScreenshotTimings: {
+        stallMs: 50,
+        postClickStallMs: 20,
+        wakeWaitMs: 40,
+        retryMs: 40,
+        fallbackMs: 40,
+        cmdTimeoutMs: 25,
+      },
+    })
+    tools.watch('ext:edge-win:11', extTarget)
+
+    const snap = await tools.call(1, 's-ext-shot', 'browser_snapshot', {})
+    expect('result' in snap).toBe(true)
+
+    const click = await tools.call(2, 's-ext-shot', 'browser_click', { ref: 'e1' })
+    expect('result' in click).toBe(true)
+
+    const shot = await tools.call(3, 's-ext-shot', 'browser_take_screenshot', {})
+    expect(shot).toEqual({
+      result: {
+        text: 'Took a screenshot of the page at http://127.0.0.1:4173/.',
+        value: { url: 'http://127.0.0.1:4173/', title: 'Local Test' },
+        image: FAKE_JPEG_BASE64,
+        imageMimeType: 'image/jpeg',
+      },
+    })
+    expect(shotCalls).toBe(1)
+    expect(views.steady).not.toHaveBeenCalled()
+    expect(sent.some((cmd) => cmd.method === 'Page.startScreencast')).toBe(true)
+    expect(sent.some((cmd) => cmd.method === 'Page.stopScreencast')).toBe(true)
+    expect(sent.some((cmd) => cmd.method === 'Page.bringToFront')).toBe(false)
+  })
+})

@@ -4,6 +4,7 @@
 
 import type { SessionMentionRef } from '@shared/bot-session-mentions'
 import { browserAnnotationKey, type BrowserElementAnnotation } from '@shared/browser'
+import { referencedHostMentions, type HostMentionRef } from '@shared/host-mentions'
 import { referencedModelMentions, type ModelMentionRef } from '@shared/model-mentions'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import {
@@ -41,6 +42,7 @@ import {
   type DelegateTarget,
   type DraftQuote,
 } from './drafts'
+import { draftHostMentions, restoreDraftHostMentions, setDraftHostMentions } from './host-mentions'
 import {
   draftModelMentions,
   restoreDraftModelMentions,
@@ -70,6 +72,7 @@ export interface FirstMessage {
   quotes: readonly DraftQuote[]
   sessionMentions: readonly SessionMentionRef[]
   modelMentions: readonly ModelMentionRef[]
+  hostMentions: readonly HostMentionRef[]
   browserAnnotations: readonly BrowserElementAnnotation[]
   delegateTarget: DelegateTarget | null
 }
@@ -94,6 +97,7 @@ function readMessage(draft: string): FirstMessage {
     quotes: draftQuotes(draft),
     sessionMentions: draftSessionMentions(draft),
     modelMentions: draftModelMentions(draft),
+    hostMentions: draftHostMentions(draft),
     browserAnnotations: draftBrowserAnnotations(draft),
     delegateTarget: draftDelegateTarget(draft),
   }
@@ -108,6 +112,7 @@ export function takeDraft(draft: string): FirstMessage {
   setDraftQuotes(draft, [])
   setDraftSessionMentions(draft, [])
   setDraftModelMentions(draft, [])
+  setDraftHostMentions(draft, [])
   setDraftBrowserAnnotations(draft, [])
   setDraftDelegateTarget(draft, null)
   clearDraft(draft)
@@ -146,6 +151,7 @@ export function putBackMessage(draft: string, id: string, message: FirstMessage)
   restoreDraftQuotes(draft, message.quotes)
   restoreDraftSessionMentions(draft, message.sessionMentions)
   restoreDraftModelMentions(draft, message.modelMentions)
+  restoreDraftHostMentions(draft, message.hostMentions)
   const written = readDraft(draft)
   noteReturnedText(draft, id, message.text, written)
   writeDraft(draft, textAbove(message.text, written))
@@ -238,6 +244,11 @@ export function takeReturnedMessage(id: string): { draft: string; message: First
   setDraftModelMentions(
     draft,
     draftModelMentions(draft).filter((ref) => !models.has(ref.id)),
+  )
+  const hosts = unused(message.hostMentions, referencedHostMentions(rest, message.hostMentions))
+  setDraftHostMentions(
+    draft,
+    draftHostMentions(draft).filter((ref) => !hosts.has(ref.id)),
   )
   const sessions = new Set(
     message.sessionMentions.flatMap((ref) =>

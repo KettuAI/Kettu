@@ -24,15 +24,25 @@ import { useTranslation } from 'react-i18next'
 import type { AgentStatus, DelegateTargetAgent } from '@shared/agent-host'
 import { isFullAccessMode, type AgentId } from '@shared/agents'
 import { clampModelMentionMode, type ModelMentionModeChoice } from '@shared/model-mentions'
+import { filterMentionableHosts } from '@shared/host-mentions'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { AgentModelPicker } from '@renderer/features/agents/agent-model-picker'
+import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import type { BotAgentChoice } from '@renderer/lib/bot-ui-state'
 import { formatShortcut } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
-import { useHostModelProviders } from '@renderer/stores/agent-providers'
+import {
+  optionsOn,
+  readHostAgentOptions,
+  useAgentOptionsStore,
+} from '@renderer/stores/agent-options'
+import { ensureHostModelProviders, useHostModelProviders } from '@renderer/stores/agent-providers'
+import { agentsOn, readHostAgents, useAgentsStore } from '@renderer/stores/agents'
+import { isDelegatableAgentStatus } from './delegation'
+import { useAllMentionableHosts } from './host-mentions'
+import { TargetComputerPanelBody } from './model-assign-host-panel'
 import {
   resolveModelMentionMetadata,
   resolveTargetAgentModes,
@@ -340,6 +350,8 @@ export interface ModelAssignInitialValue {
   modelId?: string | null
   effort?: string | null
   mode?: string | null
+  /** Target computer client-perspective host id when editing a cross-host model chip. */
+  targetHostId?: string | null
 }
 
 /**
@@ -386,23 +398,66 @@ export function ModelAssignPopover({
   onCommit: (resolved: AddModelMentionInput) => void
 }) {
   const { t } = useTranslation('composer')
-  const hostOptions = useAgentOptionsStore((s) => optionsOn(s, hostId))
-  const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
+  const rawAllHosts = useAllMentionableHosts(hostId, open)
+  const targetHosts = useMemo(() => filterMentionableHosts(rawAllHosts, ''), [rawAllHosts])
+  const showHostRow = targetHosts.length >= 2
+
+  const initialTargetClientHostId =
+    initialValue?.targetHostId !== undefined ? initialValue.targetHostId : hostId
+  const [selectedClientHostId, setSelectedClientHostId] = useState<string | null>(
+    initialTargetClientHostId,
+  )
+  const effectiveTargetHostId = showHostRow ? selectedClientHostId : hostId
+  const selectedHostRow = useMemo(
+    () => targetHosts.find((h) => h.clientHostId === effectiveTargetHostId) ?? null,
+    [targetHosts, effectiveTargetHostId],
+  )
+  const isRemoteTarget = effectiveTargetHostId !== hostId
+
+  const targetHostAgentsState = useAgentsStore((s) =>
+    open && isRemoteTarget ? agentsOn(s, effectiveTargetHostId) : null,
+  )
+  const targetHostLoaded = useAgentsStore((s) =>
+    effectiveTargetHostId === null ? s.loaded : Boolean(s.hostsLoaded[effectiveTargetHostId]),
+  )
+  const effectiveAgents = useMemo<readonly AgentStatus[]>(() => {
+    if (!isRemoteTarget) return agents
+    if (!targetHostAgentsState) return []
+    const out: AgentStatus[] = []
+    for (const id of targetHostAgentsState.order) {
+      const status = targetHostAgentsState.byId[id]
+      if (!status || !isDelegatableAgentStatus(status)) continue
+      out.push(status)
+    }
+    return out
+  }, [isRemoteTarget, agents, targetHostAgentsState])
+
+  useEffect(() => {
+    if (!open || effectiveTargetHostId === null) return
+    if (!targetHostLoaded) void readHostAgents(effectiveTargetHostId)
+    void readHostAgentOptions(effectiveTargetHostId)
+    ensureHostModelProviders(effectiveTargetHostId)
+  }, [open, effectiveTargetHostId, targetHostLoaded])
+
+  const hostOptions = useAgentOptionsStore((s) => optionsOn(s, effectiveTargetHostId))
+  const { providers: hostProviders, configs: hostProviderConfigs } =
+    useHostModelProviders(effectiveTargetHostId)
   const { parentAgentId, parentConfig } = useParentPermissionContext({
     sessionId,
     agentId: currentAgentId,
     hostId,
   })
+  const effectiveDelegateById = isRemoteTarget ? undefined : delegateById
 
   const fallbackAgentId: AgentId = useMemo(() => {
-    if (initialValue?.agentId && agents.some((a) => a.id === initialValue.agentId)) {
+    if (initialValue?.agentId && effectiveAgents.some((a) => a.id === initialValue.agentId)) {
       return initialValue.agentId
     }
-    if (currentAgentId && agents.some((a) => a.id === currentAgentId)) {
+    if (currentAgentId && effectiveAgents.some((a) => a.id === currentAgentId)) {
       return currentAgentId
     }
-    return agents[0]?.id ?? currentAgentId ?? 'claude-code'
-  }, [initialValue?.agentId, currentAgentId, agents])
+    return effectiveAgents[0]?.id ?? currentAgentId ?? 'claude-code'
+  }, [initialValue?.agentId, currentAgentId, effectiveAgents])
 
   const [choice, setChoice] = useState<BotAgentChoice>(() => ({
     agentId: fallbackAgentId,
@@ -411,80 +466,96 @@ export function ModelAssignPopover({
   }))
   const [viewedAgentId, setViewedAgentId] = useState<AgentId>(fallbackAgentId)
   const [modeByAgent, setModeByAgent] = useState<Partial<Record<AgentId, string | null>>>({})
-  const [modeOpenTrigger, setModeOpenTrigger] = useState<'hover' | 'click' | 'keyboard' | null>(
-    null,
-  )
-  const modePanelOpen = modeOpenTrigger !== null
+  const [activeFlyout, setActiveFlyout] = useState<{
+    kind: 'host' | 'mode'
+    trigger: 'hover' | 'click' | 'keyboard'
+  } | null>(null)
+  const modePanelOpen = activeFlyout?.kind === 'mode'
+  const hostPanelOpen = activeFlyout?.kind === 'host'
   const [closeFlyToken, setCloseFlyToken] = useState(0)
 
-  const modeTimerRef = useRef<number | undefined>(undefined)
+  const flyoutTimerRef = useRef<number | undefined>(undefined)
+  const hostRowRef = useRef<HTMLButtonElement>(null)
   const modeRowRef = useRef<HTMLButtonElement>(null)
-  const modeSideRef = useRef<HTMLDivElement>(null)
+  const flyoutSideRef = useRef<HTMLDivElement>(null)
 
-  const clearModeTimer = useCallback(() => {
-    window.clearTimeout(modeTimerRef.current)
-    modeTimerRef.current = undefined
+  const clearFlyoutTimer = useCallback(() => {
+    window.clearTimeout(flyoutTimerRef.current)
+    flyoutTimerRef.current = undefined
   }, [])
 
-  const openModePanel = useCallback(
-    (trigger: 'hover' | 'click' | 'keyboard') => {
-      clearModeTimer()
+  const openFlyoutPanel = useCallback(
+    (kind: 'host' | 'mode', trigger: 'hover' | 'click' | 'keyboard') => {
+      clearFlyoutTimer()
       setCloseFlyToken((n) => n + 1)
-      setModeOpenTrigger(trigger)
+      setActiveFlyout({ kind, trigger })
     },
-    [clearModeTimer],
+    [clearFlyoutTimer],
   )
 
-  const closeModePanel = useCallback(
+  const closeFlyoutPanel = useCallback(
     (restoreFocus = false) => {
-      clearModeTimer()
-      setModeOpenTrigger(null)
-      if (restoreFocus) {
-        modeRowRef.current?.focus({ preventScroll: true })
-      }
+      clearFlyoutTimer()
+      setActiveFlyout((prev) => {
+        if (restoreFocus && prev) {
+          const btn = prev.kind === 'host' ? hostRowRef.current : modeRowRef.current
+          requestAnimationFrame(() => btn?.focus({ preventScroll: true }))
+        }
+        return null
+      })
     },
-    [clearModeTimer],
+    [clearFlyoutTimer],
   )
 
-  const openModeSoon = useCallback(() => {
-    clearModeTimer()
-    if (modePanelOpen) return
-    modeTimerRef.current = window.setTimeout(() => {
-      modeTimerRef.current = undefined
-      openModePanel('hover')
-    }, 90)
-  }, [clearModeTimer, modePanelOpen, openModePanel])
+  const openFlyoutSoon = useCallback(
+    (kind: 'host' | 'mode') => {
+      clearFlyoutTimer()
+      if (activeFlyout?.kind === kind) return
+      flyoutTimerRef.current = window.setTimeout(() => {
+        flyoutTimerRef.current = undefined
+        openFlyoutPanel(kind, 'hover')
+      }, 90)
+    },
+    [clearFlyoutTimer, activeFlyout?.kind, openFlyoutPanel],
+  )
 
-  const closeModeSoon = useCallback(() => {
-    clearModeTimer()
-    if (modeOpenTrigger !== 'hover') return
-    modeTimerRef.current = window.setTimeout(() => {
-      modeTimerRef.current = undefined
-      setModeOpenTrigger((cur) => (cur === 'hover' ? null : cur))
+  const closeFlyoutSoon = useCallback(() => {
+    clearFlyoutTimer()
+    if (activeFlyout?.trigger !== 'hover') return
+    flyoutTimerRef.current = window.setTimeout(() => {
+      flyoutTimerRef.current = undefined
+      setActiveFlyout((cur) => (cur?.trigger === 'hover' ? null : cur))
     }, 220)
-  }, [clearModeTimer, modeOpenTrigger])
+  }, [clearFlyoutTimer, activeFlyout?.trigger])
 
-  useEffect(() => () => clearModeTimer(), [clearModeTimer])
+  useEffect(() => () => clearFlyoutTimer(), [clearFlyoutTimer])
 
-  // Close a click/keyboard-pinned mode panel when the user clicks elsewhere inside the picker.
+  // Close a click/keyboard-pinned flyout when the user clicks elsewhere inside the picker.
   useEffect(() => {
-    if (!modePanelOpen) return
+    if (!activeFlyout) return
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
       if (!target) return
-      if (modeRowRef.current?.contains(target) || modeSideRef.current?.contains(target)) return
-      closeModePanel(false)
+      if (
+        hostRowRef.current?.contains(target) ||
+        modeRowRef.current?.contains(target) ||
+        flyoutSideRef.current?.contains(target)
+      ) {
+        return
+      }
+      closeFlyoutPanel(false)
     }
     document.addEventListener('pointerdown', onPointerDown, true)
     return () => document.removeEventListener('pointerdown', onPointerDown, true)
-  }, [modePanelOpen, closeModePanel])
+  }, [activeFlyout, closeFlyoutPanel])
 
   // Set as it opens rather than after, since the picker shows the agent of its choice as it opens.
   const [wasOpen, setWasOpen] = useState(false)
   if (open !== wasOpen) {
     setWasOpen(open)
-    setModeOpenTrigger(null)
+    setActiveFlyout(null)
     if (open) {
+      setSelectedClientHostId(initialTargetClientHostId)
       setChoice({
         agentId: fallbackAgentId,
         model: initialValue?.modelId ?? null,
@@ -494,7 +565,18 @@ export function ModelAssignPopover({
       setModeByAgent(initialValue?.mode ? { [fallbackAgentId]: initialValue.mode } : {})
     }
   }
-  useEffect(() => clearModeTimer(), [open, clearModeTimer])
+  useEffect(() => clearFlyoutTimer(), [open, clearFlyoutTimer])
+
+  // Keep selected agent valid after switching target computer or once remote agents finish loading.
+  if (
+    open &&
+    effectiveAgents.length > 0 &&
+    !effectiveAgents.some((a) => a.id === choice.agentId) &&
+    fallbackAgentId !== choice.agentId
+  ) {
+    setChoice({ agentId: fallbackAgentId, model: null, effort: null })
+    setViewedAgentId(fallbackAgentId)
+  }
 
   const activeAgentForMode: AgentId = viewedAgentId || choice.agentId
   const targetModes = useMemo(
@@ -502,11 +584,11 @@ export function ModelAssignPopover({
       resolveTargetAgentModes({
         targetAgentId: activeAgentForMode,
         targetOptions: hostOptions[activeAgentForMode],
-        delegateRow: delegateById.get(activeAgentForMode),
+        delegateRow: effectiveDelegateById?.get(activeAgentForMode),
         parentAgentId,
         parentConfig,
       }),
-    [activeAgentForMode, hostOptions, delegateById, parentAgentId, parentConfig],
+    [activeAgentForMode, hostOptions, effectiveDelegateById, parentAgentId, parentConfig],
   )
 
   const effectiveMode = useMemo(() => {
@@ -518,14 +600,14 @@ export function ModelAssignPopover({
   const commitChoice = useCallback(
     (next: BotAgentChoice) => {
       const agent =
-        agents.find((a) => a.id === next.agentId) ??
-        agents.find((a) => a.id === activeAgentForMode) ??
-        agents[0]
+        effectiveAgents.find((a) => a.id === next.agentId) ??
+        effectiveAgents.find((a) => a.id === activeAgentForMode) ??
+        effectiveAgents[0]
       if (!agent) return
       const modesForCommitted = resolveTargetAgentModes({
         targetAgentId: agent.id,
         targetOptions: hostOptions[agent.id],
-        delegateRow: delegateById.get(agent.id),
+        delegateRow: effectiveDelegateById?.get(agent.id),
         parentAgentId,
         parentConfig,
       })
@@ -540,55 +622,73 @@ export function ModelAssignPopover({
         providers: hostProviders,
         providerConfig: hostProviderConfigs[agent.id],
         targetModes: modesForCommitted,
+        targetHost:
+          isRemoteTarget && selectedHostRow
+            ? {
+                hostId: selectedHostRow.hostId,
+                clientHostId: selectedHostRow.clientHostId,
+                hostName: selectedHostRow.name,
+                hostPlatform: selectedHostRow.platform,
+              }
+            : null,
       })
-      closeModePanel(false)
+      closeFlyoutPanel(false)
       onOpenChange(false)
       onCommit(resolved)
     },
     [
-      agents,
+      effectiveAgents,
       activeAgentForMode,
       hostOptions,
-      delegateById,
+      effectiveDelegateById,
       parentAgentId,
       parentConfig,
       inBotChat,
       modeByAgent,
       hostProviders,
       hostProviderConfigs,
-      closeModePanel,
+      isRemoteTarget,
+      selectedHostRow,
+      closeFlyoutPanel,
       onOpenChange,
       onCommit,
     ],
   )
 
-  const handleToggleModePanel = useCallback(() => {
-    // Clicking while opened by hover pins the panel instead of slamming it shut under the click;
-    // clicking again while pinned closes it.
-    if (modeOpenTrigger === 'click' || modeOpenTrigger === 'keyboard') {
-      closeModePanel(false)
-      return
-    }
-    openModePanel('click')
-  }, [modeOpenTrigger, closeModePanel, openModePanel])
+  const handleToggleFlyout = useCallback(
+    (kind: 'host' | 'mode') => {
+      // Clicking while opened by hover pins the panel instead of slamming it shut under the click;
+      // clicking again while pinned closes it.
+      if (
+        activeFlyout?.kind === kind &&
+        (activeFlyout.trigger === 'click' || activeFlyout.trigger === 'keyboard')
+      ) {
+        closeFlyoutPanel(false)
+        return
+      }
+      openFlyoutPanel(kind, 'click')
+    },
+    [activeFlyout, closeFlyoutPanel, openFlyoutPanel],
+  )
 
   const handleFlyOpenChange = useCallback(
     (flyOpen: boolean) => {
-      if (flyOpen) closeModePanel(false)
+      if (flyOpen) closeFlyoutPanel(false)
     },
-    [closeModePanel],
+    [closeFlyoutPanel],
   )
 
   const handleEscape = useCallback(() => {
-    if (modePanelOpen) {
-      closeModePanel(true)
+    if (activeFlyout) {
+      closeFlyoutPanel(true)
       return true
     }
     onEscapeMenu?.()
     return false
-  }, [modePanelOpen, closeModePanel, onEscapeMenu])
+  }, [activeFlyout, closeFlyoutPanel, onEscapeMenu])
 
   const showModeRow = !inBotChat && targetModes.allModes.length > 0
+  const showExtraSettings = showHostRow || showModeRow
   const modeLookKind = effectiveMode ? modeLook(effectiveMode.id) : 'asks'
   const modeIsFull = effectiveMode
     ? modeLookKind === 'full' || isFullAccessMode(effectiveMode.id)
@@ -596,53 +696,97 @@ export function ModelAssignPopover({
 
   const renderExtraSettings = useCallback(
     (flySide: 'left' | 'right') => (
-      <button
-        ref={modeRowRef}
-        type="button"
-        data-model-assign-mode-row=""
-        data-open={modePanelOpen ? '' : undefined}
-        data-side={flySide}
-        aria-haspopup="listbox"
-        aria-expanded={modePanelOpen}
-        onClick={handleToggleModePanel}
-        onPointerEnter={(event) => {
-          if (event.pointerType === 'mouse') openModeSoon()
-        }}
-        onPointerLeave={(event) => {
-          if (event.pointerType === 'mouse') closeModeSoon()
-        }}
-        onKeyDown={(event) => {
-          const toward = flySide === 'right' ? 'ArrowRight' : 'ArrowLeft'
-          if (event.key !== toward && event.key !== 'Enter' && event.key !== ' ') return
-          event.preventDefault()
-          event.stopPropagation()
-          openModePanel('keyboard')
-        }}
-        className="kettu-assign-mode-row"
-      >
-        <span
-          className={cn(
-            'ui-mdpc__toggle-icon kettu-assign-mode-row__icon',
-            modeIsFull && 'kettu-assign-mode-row__icon--alert',
-          )}
-        >
-          <Glyph icon={MODE_GLYPH[modeLookKind]} size={16} />
-        </span>
-        <span className="ui-mdpc__toggle-label">{t('controls.permissionMode')}</span>
-        <span className="kettu-assign-mode-value" data-tone={modeIsFull ? 'alert' : undefined}>
-          {effectiveMode?.name ?? ''}
-        </span>
-        <span className="kettu-assign-mode-chev" aria-hidden="true">
-          <Glyph icon={ArrowRight01Icon} size={13} />
-        </span>
-      </button>
+      <>
+        {showHostRow && (
+          <button
+            ref={hostRowRef}
+            type="button"
+            data-model-assign-host-row=""
+            data-open={hostPanelOpen ? '' : undefined}
+            data-side={flySide}
+            aria-haspopup="listbox"
+            aria-expanded={hostPanelOpen}
+            onClick={() => handleToggleFlyout('host')}
+            onPointerEnter={(event) => {
+              if (event.pointerType === 'mouse') openFlyoutSoon('host')
+            }}
+            onPointerLeave={(event) => {
+              if (event.pointerType === 'mouse') closeFlyoutSoon()
+            }}
+            onKeyDown={(event) => {
+              const toward = flySide === 'right' ? 'ArrowRight' : 'ArrowLeft'
+              if (event.key !== toward && event.key !== 'Enter' && event.key !== ' ') return
+              event.preventDefault()
+              event.stopPropagation()
+              openFlyoutPanel('host', 'keyboard')
+            }}
+            className="kettu-assign-mode-row"
+          >
+            <span className="ui-mdpc__toggle-icon kettu-assign-mode-row__icon">
+              <HostIcon platform={selectedHostRow?.platform ?? 'linux'} className="size-4" />
+            </span>
+            <span className="ui-mdpc__toggle-label">{t('mentions.modelAssignComputer')}</span>
+            <span className="kettu-assign-mode-value">{selectedHostRow?.name ?? ''}</span>
+            <span className="kettu-assign-mode-chev" aria-hidden="true">
+              <Glyph icon={ArrowRight01Icon} size={13} />
+            </span>
+          </button>
+        )}
+        {showModeRow && (
+          <button
+            ref={modeRowRef}
+            type="button"
+            data-model-assign-mode-row=""
+            data-open={modePanelOpen ? '' : undefined}
+            data-side={flySide}
+            aria-haspopup="listbox"
+            aria-expanded={modePanelOpen}
+            onClick={() => handleToggleFlyout('mode')}
+            onPointerEnter={(event) => {
+              if (event.pointerType === 'mouse') openFlyoutSoon('mode')
+            }}
+            onPointerLeave={(event) => {
+              if (event.pointerType === 'mouse') closeFlyoutSoon()
+            }}
+            onKeyDown={(event) => {
+              const toward = flySide === 'right' ? 'ArrowRight' : 'ArrowLeft'
+              if (event.key !== toward && event.key !== 'Enter' && event.key !== ' ') return
+              event.preventDefault()
+              event.stopPropagation()
+              openFlyoutPanel('mode', 'keyboard')
+            }}
+            className="kettu-assign-mode-row"
+          >
+            <span
+              className={cn(
+                'ui-mdpc__toggle-icon kettu-assign-mode-row__icon',
+                modeIsFull && 'kettu-assign-mode-row__icon--alert',
+              )}
+            >
+              <Glyph icon={MODE_GLYPH[modeLookKind]} size={16} />
+            </span>
+            <span className="ui-mdpc__toggle-label">{t('controls.permissionMode')}</span>
+            <span className="kettu-assign-mode-value" data-tone={modeIsFull ? 'alert' : undefined}>
+              {effectiveMode?.name ?? ''}
+            </span>
+            <span className="kettu-assign-mode-chev" aria-hidden="true">
+              <Glyph icon={ArrowRight01Icon} size={13} />
+            </span>
+          </button>
+        )}
+      </>
     ),
     [
+      showHostRow,
+      hostPanelOpen,
+      selectedHostRow?.platform,
+      selectedHostRow?.name,
+      showModeRow,
       modePanelOpen,
-      handleToggleModePanel,
-      openModeSoon,
-      closeModeSoon,
-      openModePanel,
+      handleToggleFlyout,
+      openFlyoutSoon,
+      closeFlyoutSoon,
+      openFlyoutPanel,
       modeIsFull,
       modeLookKind,
       t,
@@ -651,42 +795,82 @@ export function ModelAssignPopover({
   )
 
   const sidePanel = useCallback(
-    (flySide: 'left' | 'right') =>
-      showModeRow && modePanelOpen ? (
-        <div
-          ref={modeSideRef}
-          data-kettu-keep-picker-open=""
-          data-side={flySide}
-          className="kettu-assign-mode-side"
-          onPointerEnter={clearModeTimer}
-          onPointerLeave={(event) => {
-            if (event.pointerType === 'mouse') closeModeSoon()
-          }}
-        >
-          <PermissionModePanelBody
-            modes={targetModes}
-            selectedModeId={effectiveMode?.id ?? null}
-            flySide={flySide}
-            focusOnMount={modeOpenTrigger === 'click' || modeOpenTrigger === 'keyboard'}
-            showActiveOnMount={modeOpenTrigger === 'keyboard'}
-            onPick={(picked) => {
-              setModeByAgent((prev) => ({ ...prev, [activeAgentForMode]: picked.id }))
-              closeModePanel(modeOpenTrigger === 'keyboard')
+    (flySide: 'left' | 'right') => {
+      if (showHostRow && hostPanelOpen) {
+        return (
+          <div
+            ref={flyoutSideRef}
+            data-kettu-keep-picker-open=""
+            data-side={flySide}
+            className="kettu-assign-mode-side"
+            onPointerEnter={clearFlyoutTimer}
+            onPointerLeave={(event) => {
+              if (event.pointerType === 'mouse') closeFlyoutSoon()
             }}
-            onClose={(restoreFocus) => closeModePanel(restoreFocus)}
-          />
-        </div>
-      ) : null,
+          >
+            <TargetComputerPanelBody
+              hosts={targetHosts}
+              selectedClientHostId={effectiveTargetHostId}
+              flySide={flySide}
+              focusOnMount={
+                activeFlyout?.trigger === 'click' || activeFlyout?.trigger === 'keyboard'
+              }
+              showActiveOnMount={activeFlyout?.trigger === 'keyboard'}
+              onPick={(picked) => {
+                setSelectedClientHostId(picked.clientHostId)
+                setModeByAgent({})
+                closeFlyoutPanel(activeFlyout?.trigger === 'keyboard')
+              }}
+              onClose={(restoreFocus) => closeFlyoutPanel(restoreFocus)}
+            />
+          </div>
+        )
+      }
+      if (showModeRow && modePanelOpen) {
+        return (
+          <div
+            ref={flyoutSideRef}
+            data-kettu-keep-picker-open=""
+            data-side={flySide}
+            className="kettu-assign-mode-side"
+            onPointerEnter={clearFlyoutTimer}
+            onPointerLeave={(event) => {
+              if (event.pointerType === 'mouse') closeFlyoutSoon()
+            }}
+          >
+            <PermissionModePanelBody
+              modes={targetModes}
+              selectedModeId={effectiveMode?.id ?? null}
+              flySide={flySide}
+              focusOnMount={
+                activeFlyout?.trigger === 'click' || activeFlyout?.trigger === 'keyboard'
+              }
+              showActiveOnMount={activeFlyout?.trigger === 'keyboard'}
+              onPick={(picked) => {
+                setModeByAgent((prev) => ({ ...prev, [activeAgentForMode]: picked.id }))
+                closeFlyoutPanel(activeFlyout?.trigger === 'keyboard')
+              }}
+              onClose={(restoreFocus) => closeFlyoutPanel(restoreFocus)}
+            />
+          </div>
+        )
+      }
+      return null
+    },
     [
+      showHostRow,
+      hostPanelOpen,
+      targetHosts,
+      effectiveTargetHostId,
       showModeRow,
       modePanelOpen,
-      modeOpenTrigger,
-      clearModeTimer,
-      closeModeSoon,
+      activeFlyout?.trigger,
+      clearFlyoutTimer,
+      closeFlyoutSoon,
       targetModes,
       effectiveMode?.id,
       activeAgentForMode,
-      closeModePanel,
+      closeFlyoutPanel,
     ],
   )
 
@@ -702,8 +886,9 @@ export function ModelAssignPopover({
       <button
         type="button"
         data-model-assign-confirm=""
+        disabled={effectiveAgents.length === 0}
         onClick={commitViewed}
-        className="kettu-assign-confirm"
+        className="kettu-assign-confirm disabled:opacity-45"
       >
         <span>{editing ? t('mentions.modelAssignUpdate') : t('mentions.modelAssignInsert')}</span>
         <span aria-hidden className="text-caption opacity-80">
@@ -713,14 +898,14 @@ export function ModelAssignPopover({
     </div>
   )
 
-  if (!open && agents.length === 0) return null
+  if (!open && effectiveAgents.length === 0) return null
 
   return (
     <AgentModelPicker
       surface="assign"
-      hostId={hostId}
+      hostId={effectiveTargetHostId}
       agentId={choice.agentId}
-      agents={agents}
+      agents={effectiveAgents}
       botChoice={choice}
       open={open}
       onOpenChange={onOpenChange}
@@ -734,20 +919,26 @@ export function ModelAssignPopover({
       onRailEnter={commitViewed}
       onViewedAgentChange={(nextAgent) => {
         setViewedAgentId(nextAgent)
-        closeModePanel(false)
+        closeFlyoutPanel(false)
       }}
       onBotChange={(next) => {
         setChoice(next)
         setViewedAgentId(next.agentId)
       }}
       onConfirmPick={commitChoice}
-      extraSettings={showModeRow ? renderExtraSettings : undefined}
+      extraSettings={showExtraSettings ? renderExtraSettings : undefined}
       sidePanel={sidePanel}
       footerAction={footerAction}
       onFlyOpenChange={handleFlyOpenChange}
       closeFlyToken={closeFlyToken}
       onEscape={handleEscape}
-      idleCaptionOverride={t('mentions.modelAssignFooterHint')}
+      idleCaptionOverride={
+        effectiveAgents.length === 0 && selectedHostRow
+          ? targetHostLoaded
+            ? t('mentions.modelAssignComputerEmpty', { name: selectedHostRow.name })
+            : t('mentions.modelAssignComputerLoading', { name: selectedHostRow.name })
+          : t('mentions.modelAssignFooterHint')
+      }
     />
   )
 }
@@ -761,6 +952,7 @@ export function ModelChipModePopover({
   onOpenChange,
   anchor,
   hostId,
+  composerHostId,
   sessionId,
   currentAgentId,
   targetAgentId,
@@ -771,19 +963,22 @@ export function ModelChipModePopover({
   open: boolean
   onOpenChange: (open: boolean) => void
   anchor: HTMLElement | null
+  /** Client-perspective host id of the chip's target computer. */
   hostId: string | null
+  /** Client-perspective host id of the active session/composer (for parent ceiling lookup). */
+  composerHostId?: string | null
   sessionId: string | null
   currentAgentId: AgentId | null
   targetAgentId: AgentId | null
   selectedModeId: string | null
-  delegateById: ReadonlyMap<AgentId, DelegateTargetAgent>
+  delegateById?: ReadonlyMap<AgentId, DelegateTargetAgent>
   onSelectMode: (choice: ModelMentionModeChoice) => void
 }) {
   const hostOptions = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const { parentAgentId, parentConfig } = useParentPermissionContext({
     sessionId,
     agentId: currentAgentId,
-    hostId,
+    hostId: composerHostId !== undefined ? composerHostId : hostId,
   })
   useOverlayPresence(open, { dismissible: true })
 
@@ -792,7 +987,7 @@ export function ModelChipModePopover({
     return resolveTargetAgentModes({
       targetAgentId,
       targetOptions: hostOptions[targetAgentId],
-      delegateRow: delegateById.get(targetAgentId),
+      delegateRow: delegateById?.get(targetAgentId),
       parentAgentId,
       parentConfig,
     })

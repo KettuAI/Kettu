@@ -2,6 +2,7 @@
 // Kettu's own copy of the thread, never summarized, within a budget counted as one token per UTF-8
 // byte. The same rendering serves the history tool, which reads the turns left out.
 
+import { splitLeadingThinking } from '@shared/leading-thinking'
 import { createRedactor } from '@shared/log/redact'
 import { codeSpan, joinBlocks, messageMarkdown, numberRepeats } from '@shared/markdown-export'
 import type { AgentId, ContentRef, ThreadEntry, ToolEntry, UserContent } from '@shared/thread'
@@ -418,6 +419,12 @@ export function formatHistoryTurn(turn: RenderedTurn, agentLabel: string, max: n
   return `${prefix}${userText}${middle}${assistantText}`
 }
 
+/** Visible reply text of an agent entry, stripping legacy leading `<thinking>` blocks. */
+function agentReplyBody(markdown: string): string | null {
+  const body = splitLeadingThinking(markdown).body
+  return body.trim() === '' ? null : body
+}
+
 /**
  * The final non-blank agent reply of the thread's latest turn. Stops at the latest non-steered
  * user entry so a turn that only ran tools never returns an earlier turn's reply, while still
@@ -429,7 +436,8 @@ export function latestTurnReply(entries: readonly ThreadEntry[]): string | null 
     const entry = entries[i]
     if (!entry) continue
     if (entry.kind === 'agent') {
-      if (entry.markdown.trim() !== '') parts.unshift(entry.markdown)
+      const body = agentReplyBody(entry.markdown)
+      if (body !== null) parts.unshift(body)
       continue
     }
     if (parts.length > 0) {
@@ -780,7 +788,7 @@ function assistantLine(
     forFile ? `\n${contentMarkdown(content)}` : contentText(content)
   switch (entry.kind) {
     case 'agent':
-      return entry.markdown.trim() === '' ? null : entry.markdown
+      return agentReplyBody(entry.markdown)
     case 'tool':
       return toolLine(entry, detail, failedDiagCap?.get(entry))
     case 'user':
@@ -1030,7 +1038,7 @@ export function compactionPoint(entries: readonly ThreadEntry[]): CompactionPoin
     if (entry.kind === 'compaction' && entry.status === 'completed') {
       held = command ? { fromTurn: turn + 1, after: null } : { fromTurn: turn, after: entry.id }
       pending = null
-    } else if (pending && entry.kind === 'agent' && entry.markdown.trim() !== '') {
+    } else if (pending && entry.kind === 'agent' && agentReplyBody(entry.markdown) !== null) {
       held = pending
       pending = null
     }

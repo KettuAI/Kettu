@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import type { ThreadEntry, ToolEntry } from '@shared/thread'
 import {
   carriedContext,
+  compactionPoint,
   formatHistoryTurn,
   hasSettledAnswersPayload,
+  latestTurnReply,
   threadTurns,
 } from './carried-context'
 
@@ -476,5 +478,79 @@ describe('carried-context failed diagnostics, undone file changes, and tool omis
     )[0]!
     expect(undoneDelete.assistant).toContain('[tool: Delete file (completed, undone)]')
     expect(undoneDelete.assistant).toContain('target: obsolete.ts')
+  })
+})
+
+describe('carried-context strips leading <thinking> blocks from legacy agent entries (#12059)', () => {
+  const opts = { firstAgent: 'codex' as const, agentName: () => 'Codex' }
+
+  it('drops placeholder-only legacy agent entries in read_session_history and carriedContext without mutating stored markdown', () => {
+    const rawPlaceholder = '<thinking>[reasoning unavailable]</thinking>'
+    const agent: Extract<ThreadEntry, { kind: 'agent' }> = {
+      kind: 'agent',
+      id: 'm:1',
+      markdown: rawPlaceholder,
+      attachments: [],
+      streaming: false,
+    }
+    const entries: ThreadEntry[] = [
+      { kind: 'user', id: 'u:1', content: [{ type: 'text', text: 'Check status' }] },
+      agent,
+    ]
+
+    const turns = threadTurns(entries, 'codex', opts.agentName)
+    expect(turns).toHaveLength(1)
+    expect(turns[0]!.assistant).toBe('')
+    expect(turns[0]!.reply).toBeUndefined()
+
+    const formatted = formatHistoryTurn(turns[0]!, 'Codex', 4096)
+    expect(formatted).toContain('(no reply)')
+    expect(formatted).not.toContain('reasoning unavailable')
+    expect(formatted).not.toContain('<thinking>')
+
+    const carried = carriedContext(entries, opts)!
+    const assistantMsg = carried.messages.find((m) => m.role === 'assistant')!
+    expect(assistantMsg.text).toContain('[no reply]')
+    expect(assistantMsg.text).not.toContain('reasoning unavailable')
+    expect(assistantMsg.text).not.toContain('<thinking>')
+
+    expect(latestTurnReply(entries)).toBeNull()
+    expect(agent.markdown).toBe(rawPlaceholder)
+  })
+
+  it('strips consecutive leading thinking/placeholder blocks while preserving body and mid-body tags', () => {
+    const rawWithBody =
+      '<thinking>Step 1</thinking>\n<thinking>[reasoning unavailable]</thinking>\nDone. Use `<thinking>tag</thinking>`.'
+    const entries: ThreadEntry[] = [
+      { kind: 'user', id: 'u:1', content: [{ type: 'text', text: '/compact' }] },
+      {
+        kind: 'agent',
+        id: 'm:placeholder',
+        markdown: '<thinking>[reasoning unavailable]</thinking>',
+        attachments: [],
+        streaming: false,
+      },
+      { kind: 'user', id: 'u:2', content: [{ type: 'text', text: 'Continue' }] },
+      {
+        kind: 'agent',
+        id: 'm:reply',
+        markdown: rawWithBody,
+        attachments: [],
+        streaming: false,
+      },
+    ]
+
+    // Placeholder-only legacy entry does not count as a `/compact` summary reply.
+    expect(compactionPoint(entries)).toBeNull()
+
+    const turns = threadTurns(entries, 'codex', opts.agentName)
+    expect(turns[1]!.assistant).toBe('Done. Use `<thinking>tag</thinking>`.')
+    expect(formatHistoryTurn(turns[1]!, 'Codex', 4096)).toContain(
+      'Done. Use `<thinking>tag</thinking>`.',
+    )
+    expect(carriedContext(entries, opts)!.text).toContain('Done. Use `<thinking>tag</thinking>`.')
+    expect(carriedContext(entries, opts)!.text).not.toContain('Step 1')
+    expect(carriedContext(entries, opts)!.text).not.toContain('reasoning unavailable')
+    expect(latestTurnReply(entries)).toBe('Done. Use `<thinking>tag</thinking>`.')
   })
 })

@@ -1178,6 +1178,7 @@
     "undone": "已撤销",
     "alreadyUndone": "这一轮的文件改动已撤销",
     "undoBusy": "会话运行中，结束后可撤销",
+    "undoPartiallyCommitted": "本轮部分文件已提交或已回滚，无法整轮撤销",
     "review": "查看对比",
     "reviewRepo": "查看 {{repo}} 的对比",
     "commit": "提交并创建 PR",
@@ -1285,7 +1286,8 @@
       "symlink_not_allowed": "不允许通过符号链接撤销或删除文件。",
       "directory_in_way": "目标路径当前是一个目录。",
       "too_large": "文件过大，无法安全核对。",
-      "unsupported_operation": "暂不支持自动撤销此类文件操作。"
+      "unsupported_operation": "暂不支持自动撤销此类文件操作。",
+      "already_committed": "该文件已在 Git 中提交或回滚，当前没有未提交的改动。"
     }
   },
   "queue": {
@@ -1356,6 +1358,7 @@
     "couldntStart": "无法启动 {{agent}}"
   },
   "newSession": {
+    "glow": { "label": "背景动效", "off": "关闭背景动效", "on": "打开背景动效" },
     "title": "新建会话",
     "subSessionTitle": "新建子会话",
     "subSessionProject": "子会话在父会话的项目中工作",

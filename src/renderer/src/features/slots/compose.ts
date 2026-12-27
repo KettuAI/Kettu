@@ -17,6 +17,7 @@ import {
   readDraftBrowserAnnotations,
   readDraftComments,
   readDraftDelegateTarget,
+  readDraftHostMentions,
   readDraftMentions,
   readDraftModelMentions,
   readDraftQuotes,
@@ -54,6 +55,7 @@ function draftHasUnsentContent(draftKey: string): boolean {
     readDraftMentions(draftKey).length > 0 ||
     readDraftSessionMentions(draftKey).length > 0 ||
     readDraftModelMentions(draftKey).length > 0 ||
+    readDraftHostMentions(draftKey).length > 0 ||
     draftDelegateTarget(draftKey) !== null ||
     readDraftDelegateTarget(draftKey) !== null
   )

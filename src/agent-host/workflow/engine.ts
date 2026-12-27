@@ -587,6 +587,8 @@ export interface TaskSessionHooks {
       cancelled?: boolean
       /** 该回合是否因异常报错、进程崩溃或上下文溢出等真实错误中止。 */
       error?: string | null
+      /** True when the step session finished a turn without connecting to Kettu MCP and fell back to stdio. */
+      mcpDisconnected?: boolean
       limit?: StepLimit | null
       output?: string | null
       structuredReport?: boolean
@@ -4039,6 +4041,7 @@ export class TaskEngine implements TaskSessionHooks {
       byUser: boolean
       cancelled?: boolean
       error?: string | null
+      mcpDisconnected?: boolean
       limit?: StepLimit | null
       output?: string | null
       structuredReport?: boolean
@@ -4081,6 +4084,10 @@ export class TaskEngine implements TaskSessionHooks {
           this.stick(round, reason, prior?.detail ?? null)
           this.save(task)
           this.pump()
+          return
+        }
+        if (turn.mcpDisconnected && !round.structuredReport && !turn.structuredReport) {
+          this.stickMcpDisconnected(task, round, turn.error)
           return
         }
         const interactiveWorking =
@@ -4166,6 +4173,13 @@ export class TaskEngine implements TaskSessionHooks {
     }
     const interactiveWorking = round.state === 'working' && isInteractiveStep(task, round.stepId)
     const structured = round.structuredReport === true || turn.structuredReport === true
+    if (turn.mcpDisconnected && !structured) {
+      // Kettu MCP never connected (stdio bridge fallback was armed): surface the connection failure
+      // immediately instead of sending a reminder to a session without report_step, and force Retry
+      // to open a fresh session using the fallback stdio bridge.
+      this.stickMcpDisconnected(task, round, turn.error)
+      return
+    }
     const reported =
       structured && round.state === 'working' && holdsWholeReport(turn.output, interactiveWorking)
     if (turn.error && !reported) {
@@ -4328,6 +4342,23 @@ export class TaskEngine implements TaskSessionHooks {
         sendStructuredReminder(failures, failures.join('; ') || null)
       }
     })
+  }
+
+  private stickMcpDisconnected(
+    task: TaskRecord,
+    round: RoundRecord,
+    error: string | null | undefined,
+  ): void {
+    this.pausedByQuestion.delete(round.id)
+    this.resumedFromStuck.delete(round.id)
+    this.stick(
+      round,
+      'start_failed',
+      error?.trim() ||
+        'Kettu MCP did not connect over HTTP in this session, so report_step was unavailable. Future sessions on this agent will use the stdio bridge; retry this step to open a fresh session.',
+    )
+    this.save(task)
+    this.pump()
   }
 
   private finishUnreportedTurn(task: TaskRecord, round: RoundRecord, sessionId: string): void {
@@ -7677,6 +7708,10 @@ export class TaskEngine implements TaskSessionHooks {
         // Its session failed or is gone: retry while enforcing any locked Auto candidate pool.
         round.state = 'stopped'
         round.endedAt ??= this.now()
+        if (round.sessionId && !round.hostId && reason !== 'merge_failed') {
+          this.deleteBySessionIfMatch(round.sessionId, task.id, round.id)
+          this.deps.sessions.withdrawPending(round.sessionId)
+        }
         const step = stepOf(task.workflow, stepId)
         const pool = step !== undefined && !round.hostId ? this.poolFor(task, step) : null
         let retryBy = round.by ? { ...round.by } : null

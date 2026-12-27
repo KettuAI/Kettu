@@ -21,7 +21,7 @@ export type ResumeFailure = 'missing' | 'temporary' | 'unclear'
 const RESOURCE_NOT_FOUND = -32002
 
 const TEMPORARY =
-  /\btime(?:d[ -]?)?[ -]?out\b|\bnetwork\b|\bfetch failed\b|\boffline\b|\bE(?:CONN\w+|TIMEDOUT|NOTFOUND|AI_AGAIN|HOSTUNREACH|NETUNREACH|PIPE|BUSY|MFILE)\b|\brate[ -]?limit|\btoo many requests\b|\bquota\b|\b(?:usage|session|spending) limit\b|\boverloaded\b|\bunauthori[sz]ed\b|\bunauthenticated\b|\b(?:log|sign)(?:ged)?[ -]?in\b|\btoken (?:has )?expired\b|\bspawn\b.*\bE[A-Z]+\b/i
+  /\btime(?:d[ -]?)?[ -]?out\b|\bnetwork\b|\bfetch failed\b|\boffline\b|\bE(?:CONN\w+|TIMEDOUT|NOTFOUND|AI_AGAIN|HOSTUNREACH|NETUNREACH|PIPE|BUSY|MFILE)\b|\brate[ -]?limit|\btoo many requests\b|\bquota\b|\b(?:usage|session|spending) limit\b|\boverloaded\b|\bunauthori[sz]ed\b|\bunauthenticated\b|\b(?:log|sign)(?:ged)?[ -]?in\b|\btoken (?:has )?expired\b|\bspawn\b.*\bE[A-Z]+\b|\bis closing;\s*retry\b/i
 
 // The session's own id reads `<id>` in both, so another word before "not found" does not match.
 const SESSION_NOT_FOUND =

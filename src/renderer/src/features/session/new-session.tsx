@@ -1,13 +1,4 @@
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   Archive02Icon,
@@ -128,7 +119,6 @@ import { Themed } from '@renderer/features/theme-components/themed'
 import { cn } from '@renderer/lib/utils'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { useAccountStore } from '@renderer/stores/account'
-import { draftAttachments, selectDraft, useAttachmentsStore } from '@renderer/stores/attachments'
 import { useBotsStore } from '@renderer/stores/bots'
 import {
   agentKey,
@@ -196,24 +186,13 @@ import {
 } from '@renderer/stores/view'
 import { DropOverlay } from './attachments/drop-overlay'
 import { useFileDrop } from './attachments/use-file-drop'
-import {
-  keepHostArtifactAttachments,
-  useDraftArtifactAttachments,
-} from './composer/artifact-attachments'
+import { keepHostArtifactAttachments } from './composer/artifact-attachments'
 import { attachmentsBlock } from './composer/attachments'
-import { useDraftBrowserAnnotations } from './composer/browser-annotations'
 import { draftInlineRefs, expandComposerPrompt } from './composer/expand-prompt'
 import { clearArrived } from './composer/draft-send'
 import { draftMentions } from './composer/plugin-mentions'
 import { mentionSurfacesOf } from './composer/mention-surfaces'
-import {
-  hasMessage,
-  newSessionDraftId,
-  readDraft,
-  readDraftArtifacts,
-  readDraftAttachments,
-  readDraftBrowserAnnotations,
-} from './composer/drafts'
+import { hasMessage, newSessionDraftId } from './composer/drafts'
 import { useAddMenu } from './composer/add-menu'
 import { StartStyles } from './composer/affect-styles'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
@@ -228,7 +207,7 @@ import { usePromptStash } from './composer/use-prompt-stash'
 import { useAgentNewestLimits } from './composer/use-agent-plan-limits'
 import { useBlockedEnter } from './composer/use-blocked-enter'
 import { useSlashCommands } from './composer/use-slash-commands'
-import { BoxReads, useBoxText, usePromptBox, type BoxText } from './composer/use-prompt-box'
+import { BoxReads, useBoxText, usePromptBox } from './composer/use-prompt-box'
 import { useStableCallback } from './composer/use-stable-callback'
 import { SharedAccountNotice } from './composer/cache-notice'
 import { useSharedAccount } from './composer/use-shared-account'
@@ -242,6 +221,8 @@ import {
   type NewSessionTargetChange,
   type TransferNewSessionDraftResult,
 } from './new-session/draft-transfer'
+import { DraftTextBridge, useDraftHoldsMessage } from './new-session/draft-text-bridge'
+import { StartGlow } from './new-session/start-glow'
 import { buildNewSessionFirstPrompt } from './new-session/first-prompt'
 import { HostMenu } from './new-session/host-menu'
 import { ProjectMenu } from './new-session/project-menu'
@@ -339,64 +320,6 @@ import { consumeSkipNewSessionAutoFocus } from './new-session-focus'
 import { isPhoneWindow } from '@renderer/features/shell/narrow'
 
 const glidePickup = rowGlide('.kettu-pickup__row')
-
-function draftHoldsMessage(key: string): boolean {
-  const live = draftAttachments(key)
-  return hasMessage(
-    readDraft(key),
-    live.length > 0 ? live : readDraftAttachments(key),
-    readDraftArtifacts(key),
-    readDraftBrowserAnnotations(key),
-  )
-}
-
-/**
- * Bridges live `BoxText` updates from `DraftComposer` to sibling/child `holdsMessage` consumers
- * (`StartList`, `StarLine`) in the same synchronous commit without re-rendering `NewSessionView`.
- */
-class DraftTextBridge {
-  private draftKey: string | null = null
-  private source: BoxText | null = null
-  private detach: (() => void) | null = null
-  private readonly listeners = new Set<() => void>()
-
-  attach(draftKey: string | null, source: BoxText | null): void {
-    if (this.draftKey === draftKey && this.source === source) return
-    this.detach?.()
-    this.detach = null
-    this.draftKey = draftKey
-    this.source = source
-    if (source) {
-      this.detach = source.subscribe(() => this.emit())
-    }
-    this.emit()
-  }
-
-  subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener)
-    return () => this.listeners.delete(listener)
-  }
-
-  liveText(draftKey: string): string | null {
-    return this.draftKey === draftKey && this.source ? this.source.text : null
-  }
-
-  private emit(): void {
-    for (const listener of this.listeners) listener()
-  }
-}
-
-function useDraftHoldsMessage(bridge: DraftTextBridge, draftKey: string): boolean {
-  const attachments = useAttachmentsStore(selectDraft(draftKey))
-  const artifacts = useDraftArtifactAttachments(draftKey)
-  const browserAnnotations = useDraftBrowserAnnotations(draftKey)
-  const read = () => {
-    const live = bridge.liveText(draftKey)
-    if (live === null) return draftHoldsMessage(draftKey)
-    return hasMessage(live, attachments, artifacts, browserAnnotations)
-  }
-  return useSyncExternalStore(bridge.subscribe, read, read)
-}
 
 const StartListSlot = memo(function StartListSlot({
   bridge,
@@ -563,7 +486,7 @@ export function NewSessionView({
         gutter={gutter}
       >
         <div className="ks-session-stage__main flex min-h-0 min-w-0 flex-1 flex-col">
-          <div className="ks-session-stage__body relative flex min-h-0 flex-1 flex-col">
+          <div className="ks-session-stage__body relative isolate flex min-h-0 flex-1 flex-col">
             <ColumnScroller className="flex flex-col">
               <section className="ui-as-start kettu-start" data-phase="start">
                 <StartStyles />
@@ -590,6 +513,7 @@ export function NewSessionView({
             {!parent && !inWorkflowMode && (
               <StarLineSlot bridge={draftBridge} draftKey={draftKey} />
             )}
+            {!inWorkflowMode && <StartGlow bridge={draftBridge} draftKey={draftKey} />}
             <DropOverlay shown={drop.over} starting={false} agentName="" />
           </div>
         </div>
@@ -2211,49 +2135,45 @@ function DraftComposer({
         </AnimatePresence>
         <ChatComposer
           top={
-            (workflowMode && taskPath && selection) ||
-            stash.items.length > 0 ||
-            existingRunningCount > 0 ? (
-              <>
-                {existingRunningCount > 0 && (
-                  <Notice
-                    kind="folder-in-use"
-                    place="tray"
-                    tone="warning"
-                    icon={Alert02Icon}
-                    title={t('worktree.folderRunningWarning', { count: existingRunningCount })}
+            <>
+              {existingRunningCount > 0 && (
+                <Notice
+                  kind="folder-in-use"
+                  place="tray"
+                  tone="warning"
+                  icon={Alert02Icon}
+                  title={t('worktree.folderRunningWarning', { count: existingRunningCount })}
+                >
+                  <div
+                    role="status"
+                    data-slot="worktree-running-warning"
+                    className="flex items-start gap-1.75 px-3 py-2 text-meta text-warning"
                   >
-                    <div
-                      role="status"
-                      data-slot="worktree-running-warning"
-                      className="flex items-start gap-1.75 px-3 py-2 text-meta text-warning"
-                    >
-                      <Glyph icon={Alert02Icon} size={13} className="mt-0.5 shrink-0" />
-                      <span className="min-w-0">
-                        {t('worktree.folderRunningWarning', { count: existingRunningCount })}
-                      </span>
-                    </div>
-                  </Notice>
-                )}
-                {workflowMode && taskPath && selection && (
-                  <WorkflowComposerCap
-                    hostId={hostId}
-                    projectPath={taskPath}
-                    selection={selection}
-                    onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
-                  />
-                )}
-                <PromptStashTray
-                  scopeKey={draftKey}
-                  items={stash.items}
-                  draft={stash.draft}
-                  disabled={stash.disabled}
-                  onRestore={stash.restoreEntry}
-                  onRemove={stash.removeEntry}
-                  onClearAll={stash.clearAll}
+                    <Glyph icon={Alert02Icon} size={13} className="mt-0.5 shrink-0" />
+                    <span className="min-w-0">
+                      {t('worktree.folderRunningWarning', { count: existingRunningCount })}
+                    </span>
+                  </div>
+                </Notice>
+              )}
+              {workflowMode && taskPath && selection && (
+                <WorkflowComposerCap
+                  hostId={hostId}
+                  projectPath={taskPath}
+                  selection={selection}
+                  onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
                 />
-              </>
-            ) : undefined
+              )}
+              <PromptStashTray
+                scopeKey={draftKey}
+                items={stash.items}
+                draft={stash.draft}
+                disabled={stash.disabled}
+                onRestore={stash.restoreEntry}
+                onRemove={stash.removeEntry}
+                onClearAll={stash.clearAll}
+              />
+            </>
           }
           field={
             <PromptBox
@@ -2321,8 +2241,10 @@ function DraftComposer({
               <ComposerSlot box={box} />
               <PromptStashTrigger
                 draft={stash.draft}
+                count={stash.items.length}
                 disabled={stash.disabled}
                 onStash={stash.stashCurrent}
+                onToggleTray={stash.toggleTray}
               />
               <OptionMenus
                 options={rightOthers}
@@ -2536,7 +2458,7 @@ function DraftComposer({
         />
       </div>
       {workflowMode && taskPath && (
-        <div className="w-full">
+        <div className="relative z-0 isolate w-full">
           <PartBoundary>
             <WorkflowLaunchCard
               hostId={hostId}

@@ -1569,4 +1569,153 @@ steps:
       expect(mergeWorkflowProblems(local, [])).toEqual(local)
     })
   })
+
+  describe('terminal sentinel preservation during step ID rename (#13011)', () => {
+    it('preserves scalar next: dropped while updating sequence next, to, review_of, and locales when renaming step "dropped"', () => {
+      const yaml = `format: 2
+name: Route test
+steps:
+  - id: choose
+    name: Choose
+    mode: input
+    prompt: Select the path.
+    branches:
+      - label: Discard
+        to: confirm
+      - label: Proceed
+        to: dropped
+      - label: Parallel
+        to: fanout
+  - id: confirm
+    name: Confirm discard
+    mode: input
+    prompt: Confirm discard.
+    next: dropped
+  - id: fanout
+    name: Fan out
+    prompt: Run parallel step.
+    next: [dropped, audit]
+  - id: audit
+    name: Audit
+    prompt: Audit output.
+    options:
+      review_of: [dropped]
+    next: done
+  - id: dropped
+    name: Finalize
+    prompt: Finalize the draft.
+    next: done
+locales:
+  zh-CN:
+    steps:
+      dropped: 定稿
+    prefixes:
+      dropped: 前缀
+`
+      expect(resolveWorkflowValidationError(inspectWorkflowYaml(yaml))).toBeNull()
+      const renamed = patchWorkflowStep(yaml, 'dropped', { id: 'finalize' })
+      const inspected = inspectWorkflowYaml(renamed)
+      expect(resolveWorkflowValidationError(inspected)).toBeNull()
+      const stepsById = new Map(inspected.view!.steps.map((step) => [step.id, step]))
+
+      // Scalar `next: dropped` on `confirm` must keep its terminal drop semantics.
+      expect(stepsById.get('confirm')?.outcomes).toEqual([
+        { name: 'Done', to: [], end: 'dropped', limit: null },
+      ])
+      // Branch `to: dropped` and sequence `next: [dropped, audit]` still target the renamed step.
+      expect(stepsById.get('choose')?.outcomes).toEqual([
+        { name: 'Discard', to: ['confirm'], end: null, limit: null },
+        { name: 'Proceed', to: ['finalize'], end: null, limit: null },
+        { name: 'Parallel', to: ['fanout'], end: null, limit: null },
+      ])
+      expect(stepsById.get('fanout')?.outcomes).toEqual([
+        { name: 'Done', to: ['finalize', 'audit'], end: null, limit: null },
+      ])
+      expect(stepsById.get('audit')?.reviewOf).toEqual(['finalize'])
+      expect(stepsById.has('finalize')).toBe(true)
+      expect(stepsById.has('dropped')).toBe(false)
+      expect(renamed).toContain('next: dropped')
+      expect(renamed).toContain('finalize: 定稿')
+      expect(renamed).toContain('finalize: 前缀')
+    })
+
+    it('preserves scalar next: done while updating sequence next, to, review_of, and locales when renaming step "done"', () => {
+      const yaml = `format: 2
+name: Done step rename
+steps:
+  - id: start
+    name: Start
+    prompt: Begin work.
+    branches:
+      - label: Go
+        to: done
+      - label: Parallel
+        to: parallel
+      - label: Terminal
+        to: terminal
+      - label: Finish now
+        end: done
+  - id: parallel
+    name: Parallel
+    prompt: Parallel path.
+    next: [done]
+  - id: terminal
+    name: Terminal
+    prompt: Ends workflow.
+    next: done
+  - id: done
+    name: Final step
+    prompt: Perform final step.
+    next: done
+locales:
+  zh-CN:
+    steps:
+      done: 收尾
+`
+      expect(resolveWorkflowValidationError(inspectWorkflowYaml(yaml))).toBeNull()
+      const renamed = patchWorkflowStep(yaml, 'done', { id: 'finish' })
+      const inspected = inspectWorkflowYaml(renamed)
+      expect(resolveWorkflowValidationError(inspected)).toBeNull()
+      const stepsById = new Map(inspected.view!.steps.map((step) => [step.id, step]))
+
+      // Scalar `next: done` terminal sentinels on both `terminal` and the renamed step stay intact.
+      expect(stepsById.get('terminal')?.outcomes).toEqual([
+        { name: 'Done', to: [], end: 'done', limit: null },
+      ])
+      expect(stepsById.get('finish')?.outcomes).toEqual([
+        { name: 'Done', to: [], end: 'done', limit: null },
+      ])
+      // Branch `to: done` and sequence `next: [done]` update to `finish`.
+      expect(stepsById.get('start')?.outcomes).toEqual([
+        { name: 'Go', to: ['finish'], end: null, limit: null },
+        { name: 'Parallel', to: ['parallel'], end: null, limit: null },
+        { name: 'Terminal', to: ['terminal'], end: null, limit: null },
+        { name: 'Finish now', to: [], end: 'done', limit: null },
+      ])
+      expect(stepsById.get('parallel')?.outcomes).toEqual([
+        { name: 'Done', to: ['finish'], end: null, limit: null },
+      ])
+      expect(renamed).toContain('finish: 收尾')
+    })
+
+    it('still updates scalar next references when renaming ordinary step IDs', () => {
+      const yaml = `format: 2
+name: Normal rename
+steps:
+  - id: first
+    name: First
+    prompt: Start.
+    next: draft
+  - id: draft
+    name: Draft
+    prompt: Write draft.
+    next: done
+`
+      const renamed = patchWorkflowStep(yaml, 'draft', { id: 'author' })
+      const inspected = inspectWorkflowYaml(renamed)
+      expect(resolveWorkflowValidationError(inspected)).toBeNull()
+      const first = inspected.view!.steps.find((step) => step.id === 'first')
+      expect(first?.outcomes).toEqual([{ name: 'Done', to: ['author'], end: null, limit: null }])
+    })
+  })
 })

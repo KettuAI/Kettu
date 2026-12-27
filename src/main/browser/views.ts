@@ -293,6 +293,8 @@ interface Tab {
   consoleErrorSeq: number
   /** Throttled timer flushing updated console errors to the renderer. */
   consoleErrorFlushTimer: ReturnType<typeof setTimeout> | null
+  /** Active HTTP upload request ids tracked via session.webRequest. */
+  activeUploads: Set<number>
 }
 
 /** Tracks whether a host window's own renderer (e.g. composer) currently owns keyboard focus. */
@@ -315,6 +317,18 @@ function delay(ms: number): Promise<void> {
 
 function abortReason(signal?: AbortSignal): unknown {
   return signal?.reason ?? new Error('aborted')
+}
+
+function isUploadRequest(details: Electron.OnBeforeRequestListenerDetails): boolean {
+  if (details.resourceType === 'ping' || details.resourceType === 'cspReport') return false
+  const method = details.method?.toUpperCase()
+  if (!isHttp(details.url) || method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return false
+  }
+  return (
+    Array.isArray(details.uploadData) &&
+    details.uploadData.some((part) => Boolean(part?.file || part?.blobUUID || part?.bytes?.length))
+  )
 }
 
 function normalizeDialogType(value: unknown): BrowserDialogType {
@@ -550,16 +564,23 @@ export class BrowserViews {
       downloadBlocked: (contents) => this.downloadBlocked(contents.id),
       requestObserved: (details) => {
         const tab = this.tabByContentsId(details.webContentsId)
-        if (tab) this.navReplay.observeBeforeRequest(tab.id, details)
+        if (!tab) return
+        this.navReplay.observeBeforeRequest(tab.id, details)
+        if (typeof details.id === 'number' && isUploadRequest(details)) {
+          tab.activeUploads.add(details.id)
+        }
       },
     })
     this.policy.install()
-    if (typeof this.browserSession.webRequest.onBeforeRedirect === 'function') {
-      this.browserSession.webRequest.onBeforeRedirect((d) => {
+    const wr = this.browserSession.webRequest
+    if (typeof wr.onBeforeRedirect === 'function') {
+      wr.onBeforeRedirect((d) => {
         const tab = this.tabByContentsId(d.webContentsId)
         if (tab) this.navReplay.observeBeforeRedirect(tab.id, d)
       })
     }
+    if (typeof wr.onCompleted === 'function') wr.onCompleted((d) => this.endUpload(d.id))
+    if (typeof wr.onErrorOccurred === 'function') wr.onErrorOccurred((d) => this.endUpload(d.id))
     this.origins = new BrowserOrigins(deps.origins, {
       asked: (request) => deps.originAsked?.(request),
       settled: (request) => deps.originAnswered?.(request),
@@ -2764,6 +2785,7 @@ export class BrowserViews {
       consoleErrors: [],
       consoleErrorSeq: 0,
       consoleErrorFlushTimer: null,
+      activeUploads: new Set(),
     }
     this.tabs.set(tab.id, tab)
     browser.strip.add(tab.id, how)
@@ -3130,40 +3152,47 @@ export class BrowserViews {
     this.emitTab(tab)
   }
 
-  /** 汇总当前所有标签页的存活与保活状态（`strictIdle` 用于后台超时释放，附加保护加载中/调试中/推流中页面）。 */
-  private collectLiveTabs(making?: Tab, strictIdle = false): LiveTab[] {
+  /** Collects live/keep state for every tab, protecting visible, agent, busy, and uploading tabs. */
+  private collectLiveTabs(making?: Tab): LiveTab[] {
     return [...this.tabs.values()].map((tab) => {
       const browser = this.browsers.get(tab.sessionId)
       const onScreen = !!browser?.shown && browser.strip.selected === tab.id
       const controlActive = (this.deps.control?.(tab.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
-      const agentInTurn =
-        browser?.strip.agent === tab.id && (controlActive || (strictIdle && !!browser?.driving))
-      const extraKeep =
-        strictIdle &&
-        (tab.loading ||
-          tab.asking ||
-          tab.pending !== null ||
-          tab.dialog !== null ||
-          tab.devtoolsMode !== 'closed' ||
-          tab.frameSubscribers.size > 0)
+      const agentInTurn = browser?.strip.agent === tab.id && (controlActive || !!browser?.driving)
+      const busy =
+        tab.loading ||
+        tab.asking ||
+        tab.pending !== null ||
+        tab.dialog !== null ||
+        tab.devtoolsMode !== 'closed' ||
+        tab.frameSubscribers.size > 0 ||
+        tab.activeUploads.size > 0
       return {
         id: tab.id,
         live: tab.view !== null,
         lastShown: tab.lastShown,
-        keep: tab === making || onScreen || agentInTurn || extraKeep,
+        keep: tab === making || onScreen || agentInTurn || busy,
       }
     })
   }
 
-  /**
-   * 释放最久未展示的空闲页面，使新页面可落入常驻上限；屏幕可见或 Agent 正在操控的页面始终保留。
-   */
+  /** Releases idle tabs to stay within MAX_LIVE_TABS while keeping busy or uploading tabs alive. */
   private releaseFor(making: Tab): void {
-    for (const id of tabsToRelease(this.collectLiveTabs(making, false), MAX_LIVE_TABS)) {
+    for (const id of tabsToRelease(this.collectLiveTabs(making), MAX_LIVE_TABS)) {
       const tab = this.tabs.get(id)
       if (!tab) continue
       this.releaseTab(tab)
     }
+  }
+
+  private endUpload(requestId: number): void {
+    let changed = false
+    for (const tab of this.tabs.values()) {
+      if (!tab.activeUploads.delete(requestId)) continue
+      if (tab.activeUploads.size === 0 && !tab.shown) tab.lastShown = Date.now()
+      changed = true
+    }
+    if (changed) this.scheduleIdleRelease()
   }
 
   private clearIdleReleaseTimer(): void {
@@ -3180,7 +3209,7 @@ export class BrowserViews {
     try {
       this.clearIdleReleaseTimer()
       const { release, nextCheckIn } = idleTabsToRelease(
-        this.collectLiveTabs(undefined, true),
+        this.collectLiveTabs(),
         Date.now(),
         this.idleReleaseMs,
       )
@@ -3191,11 +3220,7 @@ export class BrowserViews {
           this.releaseTab(tab)
         }
         // 释放完毕后再检查是否还有未到期的隐藏页面需要继续计时。
-        const follow = idleTabsToRelease(
-          this.collectLiveTabs(undefined, true),
-          Date.now(),
-          this.idleReleaseMs,
-        )
+        const follow = idleTabsToRelease(this.collectLiveTabs(), Date.now(), this.idleReleaseMs)
         if (follow.nextCheckIn !== null) this.armIdleReleaseTimer(follow.nextCheckIn)
         return
       }
@@ -3842,6 +3867,7 @@ export class BrowserViews {
     }
     this.dropCover(tab.id)
     tab.frameSubscribers.clear()
+    tab.activeUploads.clear()
     const view = tab.view
     const hostWindow = tab.hostWindow ?? this.visibleWindow()
     const keepHostFocus = this.isHostRendererFocused(hostWindow)
@@ -4122,10 +4148,12 @@ export class BrowserViews {
       // A page closed on purpose is gone before its renderer.
       if (tab.view?.webContents !== contents) return
       tab.dialog = null
+      tab.activeUploads.clear()
       const browser = this.browsers.get(tab.sessionId)
       if (browser && browser.strip.selected === tab.id) this.abortPendingThaw(browser)
       log.warn(`A page's renderer is gone: ${details.reason} (${details.exitCode})`)
       fail('crashed', 'The page crashed.')
+      this.scheduleIdleRelease()
     })
     contents.on('unresponsive', () => {
       log.warn('A page stopped responding')
@@ -4304,6 +4332,7 @@ export class BrowserViews {
       }
       this.dropCover(tab.id)
       tab.frameSubscribers.clear()
+      tab.activeUploads.clear()
       tab.view = null
       tab.hostWindow = null
       tab.loading = false
