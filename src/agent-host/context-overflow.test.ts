@@ -7,6 +7,7 @@ describe('supportsCompactCommand', () => {
   it('recognizes DeepSeek Harness even before commands are populated', () => {
     expect(supportsCompactCommand('deepseek', [], '0.2.2-rc.5')).toBe(true)
     expect(supportsCompactCommand('deepseek', [], '0.3.0-rc.4')).toBe(true)
+    expect(supportsCompactCommand('deepseek', [], '0.4.0-rc.1')).toBe(true)
     expect(supportsCompactCommand('deepseek~work', [], null)).toBe(true)
     expect(supportsCompactCommand('deepseek', [], '0.2.1-rc.5')).toBe(false)
     expect(supportsCompactCommand('deepseek', [], '0.2.0-rc.2')).toBe(false)

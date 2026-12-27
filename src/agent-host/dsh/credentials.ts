@@ -116,7 +116,8 @@ async function changeKey(home: string, key: string | null): Promise<void> {
   const file = path.join(home, FILE)
   await withSettingsFileLock(file, async () => {
     const text = await readText(file)
-    const doc = parseDocument(text ?? 'version: 1\n')
+    const empty = text !== null && text.trim() === ''
+    const doc = parseDocument(text === null || empty ? 'version: 1\n' : text)
     if (text !== null && doc.errors.length > 0) {
       throw new Error(t('dsh.credentialsInvalid', { file }))
     }
@@ -129,6 +130,10 @@ async function changeKey(home: string, key: string | null): Promise<void> {
       doc.deleteIn(['refs', API_KEY])
     } else {
       if (!doc.has('version')) doc.set('version', 1)
+      if (doc.has('refs') && !isMap(doc.get('refs', true))) {
+        if (doc.get('refs') == null) doc.set('refs', doc.createNode({}))
+        else throw new Error(t('dsh.credentialsNotMap', { file }))
+      }
       doc.setIn(['refs', API_KEY], key)
     }
     await mkdir(home, { recursive: true, mode: 0o700 })

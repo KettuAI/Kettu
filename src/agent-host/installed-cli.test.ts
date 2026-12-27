@@ -1148,16 +1148,21 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
     })
   })
 
-  it('accepts both v0.2 and v0.3 DeepSeek Harness versions and rejects unrelated versions', async () => {
+  it('accepts v0.2, v0.3, and v0.4 DeepSeek Harness versions and rejects unrelated versions', async () => {
+    expect(BUNDLED.kettu.get('deepseek')?.version).toBe('0.4.0-rc.1')
     expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.2.2-rc.2')).toBe(true)
     expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.2.2-rc.5')).toBe(true)
     expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.3.0-rc.2')).toBe(true)
     expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.3.0-rc.4')).toBe(true)
+    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.4.0-rc.1')).toBe(true)
+    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.4.0')).toBe(true)
+    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.4.1')).toBe(true)
     expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.2.1')).toBe(false)
-    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.4.0')).toBe(false)
+    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.4.0-alpha.1')).toBe(false)
+    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.5.0')).toBe(false)
     expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.25.10')).toBe(false)
 
-    for (const version of ['0.2.2-rc.5', '0.3.0-rc.2', '0.3.0-rc.4']) {
+    for (const version of ['0.2.2-rc.5', '0.3.0-rc.2', '0.3.0-rc.4', '0.4.0-rc.1']) {
       const detected = await detectAgent(DEEPSEEK, {
         platform: 'darwin',
         env: { PATH: '/Users/alice/.nvm/versions/node/v24.22.0/bin' },
@@ -1169,7 +1174,7 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
           npmPath: '/Users/alice/.nvm/versions/node/v24.22.0/bin/npm',
         },
         adaptersDir: '/Users/alice/.kettu/harnesses',
-        versions: { wanted: '0.3.0-rc.2', floor: true },
+        versions: { wanted: '0.4.0-rc.1', floor: true },
         isExecutable: async (file) => file === '/Users/alice/.nvm/versions/node/v24.22.0/bin/dsh',
         isDesktopApp: async () => false,
         installed: async () => [],
@@ -1195,7 +1200,7 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
         npmPath: '/usr/local/bin/npm',
       },
       adaptersDir: '/Users/alice/.kettu/harnesses',
-      versions: { wanted: '0.3.0-rc.2', floor: true },
+      versions: { wanted: '0.4.0-rc.1', floor: true },
       isExecutable: async (file) => file === '/opt/homebrew/bin/dsh',
       isDesktopApp: async () => false,
       installed: async () => [],
@@ -1203,7 +1208,7 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
     })
     expect(unrelated.unused).toMatchObject({
       installed: { path: '/opt/homebrew/bin/dsh', version: '0.25.10' },
-      why: { kind: 'range', range: '~0.2.2-rc.2 || ~0.3.0-rc.2' },
+      why: { kind: 'range', range: '~0.2.2-rc.2 || ~0.3.0-rc.2 || ~0.4.0-rc.1' },
     })
   })
 
@@ -1229,12 +1234,12 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
         return { version }
       }
 
-    for (const version of ['0.2.2-rc.3', '0.3.0-rc.2']) {
+    for (const version of ['0.2.2-rc.3', '0.3.0-rc.2', '0.4.0-rc.1']) {
       const detected = await detectAgent(
         DEEPSEEK,
         winDetectContext(entries, {
           env: { PATH: dshDir, PATHEXT: '.COM;.EXE;.BAT;.CMD', USERPROFILE: 'C:\\Users\\alice' },
-          versions: { wanted: '0.3.0-rc.2', floor: true },
+          versions: { wanted: '0.4.0-rc.1', floor: true },
           probeCli: makeProbe(version),
         }),
       )
@@ -1261,8 +1266,8 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
       winDetectContext(entries, {
         env: { PATH: '', PATHEXT: '.COM;.EXE;.BAT;.CMD', USERPROFILE: 'C:\\Users\\alice' },
         binaryOverride: dshCmd,
-        versions: { wanted: '0.3.0-rc.2', floor: true },
-        probeCli: makeProbe('0.3.0-rc.3'),
+        versions: { wanted: '0.4.0-rc.1', floor: true },
+        probeCli: makeProbe('0.4.0-rc.1'),
       }),
     )
     expect(overrideDetected.state).toBe('available')
@@ -1273,7 +1278,7 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
         shell: false,
         env: { ELECTRON_RUN_AS_NODE: '1' },
       })
-      expect(overrideDetected.cli).toMatchObject({ path: dshCliJs, version: '0.3.0-rc.3' })
+      expect(overrideDetected.cli).toMatchObject({ path: dshCliJs, version: '0.4.0-rc.1' })
     }
   })
 
@@ -1304,7 +1309,7 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
       },
       adaptersDir: '/Users/alice/.kettu/harnesses',
       versions: {
-        wanted: '0.3.0-rc.2',
+        wanted: '0.4.0-rc.1',
         floor: true,
         refused: (v) => !acceptsVersion(DEEPSEEK, BUNDLED, v),
       },
@@ -1322,7 +1327,7 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
       expect(keptOnOlderNode.adapter?.fallback).toBeNull()
     }
 
-    // With Node >=24.22.3, existing v0.2 stays as fallback (not refused) alongside the 0.3.0-rc.2 baseline.
+    // With Node >=24.22.3, existing v0.2 stays as fallback (not refused) alongside the 0.4.0-rc.1 baseline.
     const keptAsFallback = await detectAgent(DEEPSEEK, {
       platform: 'darwin',
       env: { PATH: '' },
@@ -1335,7 +1340,7 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
       },
       adaptersDir: '/Users/alice/.kettu/harnesses',
       versions: {
-        wanted: '0.3.0-rc.2',
+        wanted: '0.4.0-rc.1',
         floor: true,
         refused: (v) => !acceptsVersion(DEEPSEEK, BUNDLED, v),
       },
@@ -1350,7 +1355,7 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
       expect(keptAsFallback.adapter?.fallback?.version).toBe('0.2.2-rc.5')
     }
 
-    // Without any compatible managed install, Node 24.22.0 still reports node-outdated for fresh v0.3 install.
+    // Without any compatible managed install, Node 24.22.0 still reports node-outdated for fresh v0.4 install.
     const freshOnOlderNode = await detectAgent(DEEPSEEK, {
       platform: 'darwin',
       env: { PATH: '' },
@@ -1363,7 +1368,7 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
       },
       adaptersDir: '/Users/alice/.kettu/harnesses',
       versions: {
-        wanted: '0.3.0-rc.2',
+        wanted: '0.4.0-rc.1',
         floor: true,
         refused: (v) => !acceptsVersion(DEEPSEEK, BUNDLED, v),
       },

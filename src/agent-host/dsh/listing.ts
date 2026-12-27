@@ -5,7 +5,8 @@
 
 import type { ChildProcess } from 'node:child_process'
 import path from 'node:path'
-import { messageStream, RpcPeer } from '../codex/rpc'
+import { messageStream, RpcError, RpcPeer } from '../codex/rpc'
+import { extractDshStderrDetail, STDERR_TAIL_LIMIT } from './stderr'
 
 /**
  * The model the listing process starts on: dsh adds a session's own model to the list when the
@@ -175,11 +176,16 @@ async function ended(child: ChildProcess): Promise<void> {
   await exitedWithin(child, EXIT_WAIT_MS)
 }
 
+/** Bounded wait for final stderr bytes after a real listing process exits unexpectedly. */
+const STDERR_FLUSH_WAIT_MS = 100
+
 export interface Listing {
   /** Null when dsh gave no answer. */
   models: ListedModel[] | null
   /** Resolves once the process has exited, after which nothing writes to its session's folder. */
   exited: Promise<void>
+  /** Concise redacted stderr or exit diagnostic when listing failed, else null. */
+  error?: string | null
 }
 
 /**
@@ -189,6 +195,27 @@ export interface Listing {
 export async function readListing(run: ListingRun): Promise<Listing> {
   const stop = new AbortController()
   const child = run.spawn(stop.signal)
+  let stderr = ''
+  let stderrEnded = !child.stderr
+  let resolveStderrDrained!: () => void
+  const stderrDrained = stderrEnded
+    ? Promise.resolve()
+    : new Promise<void>((resolve) => {
+        resolveStderrDrained = resolve
+      })
+  const markStderrEnded = (): void => {
+    if (stderrEnded) return
+    stderrEnded = true
+    resolveStderrDrained()
+  }
+  const onStderr = (chunk: Buffer | string): void => {
+    const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+    if (text) stderr = `${stderr}${text}`.slice(-STDERR_TAIL_LIMIT)
+  }
+  child.stderr?.on('data', onStderr)
+  child.stderr?.once('end', markStderrEnded)
+  child.stderr?.once('close', markStderrEnded)
+  child.once('close', markStderrEnded)
   const { stream, close } = messageStream({
     kind: 'stdio',
     stdin: child.stdin!,
@@ -244,6 +271,7 @@ export async function readListing(run: ListingRun): Promise<Listing> {
     return models
   }
   let models: ListedModel[] | null
+  let failure: unknown = null
   try {
     models = await Promise.race([
       read(),
@@ -251,12 +279,39 @@ export async function readListing(run: ListingRun): Promise<Listing> {
         timer = setTimeout(() => resolve(null), run.timeoutMs ?? TIMEOUT_MS)
       }),
     ])
-  } catch {
+  } catch (err) {
+    failure = err
     models = null
   } finally {
     if (timer) clearTimeout(timer)
     rpc.close()
     stop.abort()
   }
-  return { models, exited: ended(child) }
+  let error: string | null = null
+  if (models === null && !run.signal?.aborted) {
+    if (typeof child.pid === 'number' && !stderrEnded) {
+      let flushTimer: ReturnType<typeof setTimeout> | null = null
+      await Promise.race([
+        stderrDrained,
+        new Promise<void>((resolve) => {
+          flushTimer = setTimeout(resolve, STDERR_FLUSH_WAIT_MS)
+          flushTimer.unref()
+        }),
+      ])
+      if (flushTimer) clearTimeout(flushTimer)
+    }
+    error =
+      extractDshStderrDetail(stderr, false) ??
+      (failure instanceof RpcError && failure.message.trim() ? failure.message.trim() : null) ??
+      (child.exitCode !== null && child.exitCode !== 0
+        ? `DeepSeek Harness exited with code ${child.exitCode}`
+        : null)
+  }
+  const exited = ended(child).finally(() => {
+    child.stderr?.off('data', onStderr)
+    child.stderr?.off('end', markStderrEnded)
+    child.stderr?.off('close', markStderrEnded)
+    child.off('close', markStderrEnded)
+  })
+  return { models, exited, error }
 }

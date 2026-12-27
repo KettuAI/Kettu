@@ -1,6 +1,6 @@
 // DeepSeek Harness's credential file: the key Kettu hands it, and nothing else of the file touched.
 
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -55,6 +55,25 @@ describe('dsh credentials', () => {
     })
     await clearApiKey(home)
     expect(parse(await readFile(file(), 'utf8')).refs).toEqual({ OPENAI_API_KEY: 'sk-openai' })
+  })
+
+  it('tightens overly permissive mode to 0600 and handles empty files or null refs sections', async () => {
+    await writeFile(file(), 'version: 1\nrefs:\n')
+    if (process.platform !== 'win32') await chmod(file(), 0o644)
+    await writeApiKey(home, 'sk-tight')
+    expect(parse(await readFile(file(), 'utf8'))).toEqual({
+      version: 1,
+      refs: { DEEPSEEK_API_KEY: 'sk-tight' },
+    })
+    if (process.platform !== 'win32') expect((await stat(file())).mode & 0o777).toBe(0o600)
+
+    await writeFile(file(), '\n')
+    await writeApiKey(home, 'sk-after-empty')
+    expect(parse(await readFile(file(), 'utf8'))).toEqual({
+      version: 1,
+      refs: { DEEPSEEK_API_KEY: 'sk-after-empty' },
+    })
+    if (process.platform !== 'win32') expect((await stat(file())).mode & 0o777).toBe(0o600)
   })
 
   it('refuses to rewrite a file it cannot read as YAML', async () => {
