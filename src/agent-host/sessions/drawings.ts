@@ -25,7 +25,7 @@ import {
   type DrawingCall,
   type ToolDrawing,
 } from '@shared/drawing'
-import { CARRIED_MEDIA_BYTES, type MediaImageType } from '@shared/media'
+import { CARRIED_MEDIA_BYTES, mediaKindOfName, type MediaImageType } from '@shared/media'
 import { isLoopbackHostLike } from '@shared/network-host'
 import type { Platform } from '@shared/platform'
 import type { Patch, ThreadEntry, ToolContent, ToolEntry } from '@shared/thread'
@@ -75,6 +75,7 @@ export interface DrawingsHost {
 }
 
 interface Job {
+  id: string
   entryId: string
   server: string | null
 }
@@ -82,6 +83,8 @@ interface Job {
 interface Following {
   /** Calls that may be asked for their picture, by the ids their results gave. */
   jobs: Map<string, Job>
+  /** Tracked job ids still awaiting a settled result, per originating draw entry. */
+  pendingJobs: Map<string, Set<string>>
   startedAt: Map<string, number>
   ended: Set<string>
   /** Calls whose files are being checked or downloaded, by how many results. */
@@ -100,6 +103,42 @@ const textOf = (entry: ToolEntry): string =>
 
 const picturesOf = (entry: ToolEntry): Refs =>
   entry.content.flatMap((part) => (part.type === 'ref' && part.ref.kind === 'image' ? [part] : []))
+
+const hasPictures = (entry: ToolEntry): boolean =>
+  picturesOf(entry).length > 0 ||
+  entry.locations.some((location) => mediaKindOfName(location.path) === 'image')
+
+function pictureKey(part: Refs[number]): string | null {
+  if (part.ref.kind !== 'image') return null
+  return 'blob' in part.ref
+    ? `blob:${part.ref.mimeType}\0${part.ref.blob}`
+    : `data:${part.ref.mimeType}\0${part.ref.data}`
+}
+
+function distinctPictures(existing: Refs, incoming: Refs): Refs {
+  if (incoming.length === 0) return []
+  const seen = new Set<string>()
+  const knownBlobs = new Set<string>()
+  for (const part of existing) {
+    const key = pictureKey(part)
+    if (key !== null) seen.add(key)
+    if (part.ref.kind === 'image' && 'blob' in part.ref) {
+      knownBlobs.add(`${part.ref.mimeType}\0${part.ref.blob}`)
+    }
+  }
+  const added: Refs = []
+  for (const part of incoming) {
+    const key = pictureKey(part)
+    if (key === null || seen.has(key)) continue
+    if (part.ref.kind === 'image' && 'data' in part.ref && knownBlobs.size > 0) {
+      const hash = createHash('sha256').update(Buffer.from(part.ref.data, 'base64')).digest('hex')
+      if (knownBlobs.has(`${part.ref.mimeType}\0${hash}`)) continue
+    }
+    seen.add(key)
+    added.push(part)
+  }
+  return added
+}
 
 const refused = (entry: ToolEntry): boolean => {
   const result = entry.permissionResult
@@ -135,11 +174,26 @@ export class Drawings {
   /** The turn is over: a call still without its picture will not get it by itself. */
   turnEnded(live: Live): void {
     const patches: Patch[] = []
-    const reading = this.following.get(live)?.reading
+    const state = this.following.get(live)
+    const reading = state?.reading
     for (const id of live.thread.order) {
       const entry = live.thread.byId[id]
       if (entry?.kind !== 'tool' || entry.drawing?.state !== 'drawing') continue
-      if (isOver(entry) && !reading?.has(id)) patches.push(this.changed(entry, { state: 'left' }))
+      if (isOver(entry) && !reading?.has(id)) {
+        state?.pendingJobs.delete(id)
+        if (hasPictures(entry)) {
+          const startedAt = state?.startedAt.get(id)
+          const drawing: ToolDrawing = {
+            ...entry.drawing,
+            state: 'done',
+            ...(startedAt !== undefined ? { ms: Math.max(0, this.host.now() - startedAt) } : {}),
+          }
+          delete drawing.reason
+          patches.push({ op: 'entry.update', id, changes: { drawing } })
+        } else {
+          patches.push(this.changed(entry, { state: 'left' }))
+        }
+      }
     }
     if (patches.length > 0) this.host.emit(live, patches)
   }
@@ -194,9 +248,10 @@ export class Drawings {
     const call = drawingCall(entry)
     const first = !state.startedAt.has(entry.id)
     if (first && !live.replaying) state.startedAt.set(entry.id, this.host.now())
-    let job: Job | null = null
+    let jobs: Job[] = []
     if (!call?.certain) {
-      job = this.jobOf(state, entry)
+      jobs = this.jobsOf(state, entry)
+      const job = jobs[0] ?? null
       if (job && entry.drawingOf === undefined) {
         this.update(live, { op: 'entry.update', id: entry.id, changes: { drawingOf: job.entryId } })
         this.reopen(live, job.entryId)
@@ -209,7 +264,7 @@ export class Drawings {
     }
     if (!isOver(entry)) return
     state.ended.add(entry.id)
-    this.finish(live, state, entry, call, job)
+    this.finish(live, state, entry, call, jobs)
   }
 
   private finish(
@@ -217,12 +272,19 @@ export class Drawings {
     state: Following,
     entry: ToolEntry,
     call: DrawingCall | null,
-    job: Job | null,
+    jobs: readonly Job[],
   ): void {
+    const job = jobs[0] ?? null
     const target = job?.entryId ?? entry.id
     const draws = job !== null || call?.certain === true
     if (entry.status !== 'completed') {
       if (!draws) return
+      if (jobs.length > 0) this.settleJobs(state, jobs)
+      if (this.stillDrawing(live, state, target)) return
+      if (this.hasTargetPictures(live, target)) {
+        this.finishTarget(live, target)
+        return
+      }
       if (entry.status === 'cancelled' || refused(entry)) {
         if (!job) this.settle(live, target, { state: 'left' })
         return
@@ -234,17 +296,14 @@ export class Drawings {
     const text = textOf(entry)
     const pictures = picturesOf(entry)
     if (pictures.length > 0) {
+      if (jobs.length > 0) this.settleJobs(state, jobs)
       if (draws || call) this.done(live, target, call, [], job ? pictures : [])
       return
     }
     const ids = draws ? jobIdsOf(text) : []
     for (const id of ids) {
-      if (!state.jobs.has(id)) {
-        state.jobs.set(id, { entryId: target, server: drawingServer(entry) })
-      }
+      this.trackJob(state, id, target, drawingServer(entry))
     }
-    // Asked for again before the turn ends, or not at all.
-    const waits = ids.length > 0 && live.turn !== null
     const linked = entry.content.flatMap((part) =>
       part.type === 'ref' && part.ref.kind === 'link' ? [part.ref.uri] : [],
     )
@@ -252,8 +311,13 @@ export class Drawings {
     if (live.replaying && !draws) return
     // A call that only might draw is taken by its word for an address that ends like a picture's.
     const urls = draws ? found.urls : call ? found.urls.filter(pictureAddress) : []
+    const polledIds = new Set(ids)
+    const jobsToSettle = jobs.filter((item) => !polledIds.has(item.id))
     if (found.files.length === 0 && urls.length === 0) {
-      if (draws && !waits) this.settle(live, target, { state: 'left' })
+      if (jobsToSettle.length > 0) this.settleJobs(state, jobsToSettle)
+      if (!draws || this.stillDrawing(live, state, target)) return
+      if (this.hasTargetPictures(live, target)) this.finishTarget(live, target)
+      else this.settle(live, target, { state: 'left' })
       return
     }
     const since = state.startedAt.get(target) ?? (draws ? null : this.host.now())
@@ -262,8 +326,16 @@ export class Drawings {
       .then(({ files, failed }) => {
         this.closeReading(state, target)
         if (!this.host.current(live)) return
-        if (files.length > 0) this.done(live, target, call, files, [], draws || call !== null)
-        else if (draws && !waits) {
+        if (files.length > 0) {
+          if (jobs.length > 0) this.settleJobs(state, jobs)
+          this.done(live, target, call, files, [], draws || call !== null)
+          return
+        }
+        if (jobsToSettle.length > 0) this.settleJobs(state, jobsToSettle)
+        if (!draws || this.stillDrawing(live, state, target)) return
+        if (this.hasTargetPictures(live, target)) {
+          this.finishTarget(live, target)
+        } else {
           this.settle(
             live,
             target,
@@ -273,6 +345,7 @@ export class Drawings {
       })
       .catch((error: unknown) => {
         this.closeReading(state, target)
+        if (jobsToSettle.length > 0) this.settleJobs(state, jobsToSettle)
         this.host.log('warn', `Could not read a tool's pictures: ${(error as Error).message}`)
       })
   }
@@ -405,29 +478,76 @@ export class Drawings {
   ): void {
     const entry = live.thread.byId[id]
     if (entry?.kind !== 'tool') return
+    const state = this.stateOf(live)
     const known = new Set(entry.locations.map((location) => location.path))
     const added = files.filter((file) => !known.has(file)).map((file) => ({ path: file }))
-    const startedAt = this.stateOf(live).startedAt.get(id)
+    const addedPictures = distinctPictures(picturesOf(entry), pictures)
+    const waiting = this.stillDrawing(live, state, id)
+    const startedAt = state.startedAt.get(id)
     const was = entry.drawing
     const drawing: ToolDrawing = {
       ...(was ?? call?.facts),
-      state: 'done',
-      ...(was?.state !== 'done' && startedAt !== undefined
+      state: waiting ? 'drawing' : 'done',
+      ...(!waiting && was?.state !== 'done' && startedAt !== undefined
         ? { ms: Math.max(0, this.host.now() - startedAt) }
         : {}),
     }
     delete drawing.reason
+    const drawingChanged = draws && JSON.stringify(drawing) !== JSON.stringify(entry.drawing)
+    if (added.length === 0 && addedPictures.length === 0 && !drawingChanged) return
     this.update(live, {
       op: 'entry.update',
       id,
       changes: {
         ...(added.length > 0 ? { locations: [...entry.locations, ...added] } : {}),
-        ...(pictures.length > 0 && picturesOf(entry).length === 0
-          ? { content: [...entry.content, ...pictures] }
-          : {}),
-        ...(draws ? { drawing } : {}),
+        ...(addedPictures.length > 0 ? { content: [...entry.content, ...addedPictures] } : {}),
+        ...(drawingChanged ? { drawing } : {}),
       },
     })
+  }
+
+  private finishTarget(live: Live, id: string): void {
+    const entry = live.thread.byId[id]
+    if (entry?.kind !== 'tool' || !entry.drawing || entry.drawing.state === 'done') return
+    const startedAt = this.stateOf(live).startedAt.get(id)
+    const drawing: ToolDrawing = {
+      ...entry.drawing,
+      state: 'done',
+      ...(startedAt !== undefined ? { ms: Math.max(0, this.host.now() - startedAt) } : {}),
+    }
+    delete drawing.reason
+    this.update(live, { op: 'entry.update', id, changes: { drawing } })
+  }
+
+  private hasTargetPictures(live: Live, id: string): boolean {
+    const entry = live.thread.byId[id]
+    return entry?.kind === 'tool' && hasPictures(entry)
+  }
+
+  private trackJob(state: Following, id: string, entryId: string, server: string | null): void {
+    if (state.jobs.has(id)) return
+    state.jobs.set(id, { id, entryId, server })
+    let pending = state.pendingJobs.get(entryId)
+    if (!pending) {
+      pending = new Set()
+      state.pendingJobs.set(entryId, pending)
+    }
+    pending.add(id)
+  }
+
+  private settleJobs(state: Following, jobs: readonly Job[]): void {
+    for (const job of jobs) {
+      const pending = state.pendingJobs.get(job.entryId)
+      if (!pending) continue
+      pending.delete(job.id)
+      if (pending.size === 0) state.pendingJobs.delete(job.entryId)
+    }
+  }
+
+  private stillDrawing(live: Live, state: Following, id: string): boolean {
+    return (
+      state.reading.has(id) || (live.turn !== null && (state.pendingJobs.get(id)?.size ?? 0) > 0)
+    )
   }
 
   private settle(live: Live, id: string, end: Pick<ToolDrawing, 'state' | 'reason'>): void {
@@ -450,26 +570,55 @@ export class Drawings {
     return { op: 'entry.update', id: entry.id, changes: { drawing } }
   }
 
-  private jobOf(state: Following, entry: ToolEntry): Job | null {
-    const id = asksFor(entry.rawInput, new Set(state.jobs.keys()))
-    const job = id === null ? undefined : state.jobs.get(id)
-    if (!job || job.entryId === entry.id) return null
+  private jobsOf(state: Following, entry: ToolEntry): Job[] {
+    const remaining = new Set(state.jobs.keys())
     const server = drawingServer(entry)
-    return job.server === null || server === null || job.server === server ? job : null
+    const matched: Job[] = []
+    let entryId: string | null = null
+    while (remaining.size > 0) {
+      const id = asksFor(entry.rawInput, remaining)
+      if (id === null) break
+      remaining.delete(id)
+      const job = state.jobs.get(id)
+      if (!job || job.entryId === entry.id) continue
+      if (job.server !== null && server !== null && job.server !== server) continue
+      if (entryId !== null && job.entryId !== entryId) continue
+      entryId = job.entryId
+      matched.push(job)
+    }
+    return matched
   }
 
   private stateOf(live: Live): Following {
     let state = this.following.get(live)
     if (state) return state
-    state = { jobs: new Map(), startedAt: new Map(), ended: new Set(), reading: new Map() }
+    state = {
+      jobs: new Map(),
+      pendingJobs: new Map(),
+      startedAt: new Map(),
+      ended: new Set(),
+      reading: new Map(),
+    }
     // The session may have been closed since a call gave its id.
     for (const id of live.thread.order) {
       const entry = live.thread.byId[id]
-      if (entry?.kind !== 'tool' || !entry.drawing || !isOver(entry)) continue
-      state.ended.add(id)
-      if (entry.drawing.state === 'done') continue
-      const server = drawingServer(entry)
-      for (const job of jobIdsOf(textOf(entry))) state.jobs.set(job, { entryId: id, server })
+      if (entry?.kind !== 'tool' || !isOver(entry)) continue
+      if (entry.drawing) {
+        state.ended.add(id)
+        if (entry.drawing.state === 'done') continue
+        const server = drawingServer(entry)
+        for (const job of jobIdsOf(textOf(entry))) this.trackJob(state, job, id, server)
+      } else if (entry.drawingOf !== undefined) {
+        state.ended.add(id)
+        const matched = this.jobsOf(state, entry).filter((job) => job.entryId === entry.drawingOf)
+        if (matched.length > 0) {
+          const polledIds = new Set(picturesOf(entry).length > 0 ? [] : jobIdsOf(textOf(entry)))
+          this.settleJobs(
+            state,
+            matched.filter((job) => !polledIds.has(job.id)),
+          )
+        }
+      }
     }
     this.following.set(live, state)
     return state

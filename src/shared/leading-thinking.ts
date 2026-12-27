@@ -71,8 +71,8 @@ export interface SplitLeadingThinkingResult {
 type State = 'leading' | 'match_open' | 'in_thinking' | 'after_close' | 'body'
 
 /**
- * Streaming parser for a single leading `<thinking>...</thinking>` block at the start of an
- * assistant message.
+ * Streaming parser for one or more consecutive leading `<thinking>...</thinking>` blocks at the
+ * start of an assistant message.
  *
  * Unclosed `<thinking>` policy (lossless):
  * - When non-placeholder content arrived inside an unclosed `<thinking>`, keep it in `thought`
@@ -85,6 +85,8 @@ type State = 'leading' | 'match_open' | 'in_thinking' | 'after_close' | 'body'
 export class LeadingThinkingStream {
   private state: State = 'leading'
   private finished = false
+  private anyThoughtEmitted = false
+  private thoughtClosed = false
 
   // State: 'leading' | 'match_open'
   private pendingPrefix = ''
@@ -92,10 +94,10 @@ export class LeadingThinkingStream {
   private lineHasTab = false
   private openMatched = 0
 
-  // State: 'in_thinking'
+  // State: 'in_thinking' (reset per block)
   private rawOpenPrefix = ''
   private rawLeadingThoughtWs = ''
-  private thoughtFlushed = false
+  private blockFlushed = false
   private thoughtHold = ''
   private wsBuf = ''
   private closeBuf = ''
@@ -103,6 +105,8 @@ export class LeadingThinkingStream {
   // State: 'after_close'
   private afterCloseNewline = false
   private afterCloseLineBuf = ''
+  private afterCloseLineSpaces = 0
+  private afterCloseLineHasTab = false
 
   push(chunk: string): LeadingThinkingChunk {
     if (this.finished || chunk === '') {
@@ -116,17 +120,34 @@ export class LeadingThinkingStream {
     let bodyDelta = ''
     let thoughtDone = false
 
+    const emitThought = (text: string): void => {
+      if (text === '') return
+      if (!this.blockFlushed) {
+        if (this.anyThoughtEmitted) thoughtDelta += '\n\n'
+        this.blockFlushed = true
+        this.anyThoughtEmitted = true
+      }
+      thoughtDelta += text
+    }
+
     const appendThought = (text: string): void => {
       if (text === '') return
-      if (this.thoughtFlushed) {
+      if (this.blockFlushed) {
         thoughtDelta += text
         return
       }
       this.thoughtHold += text
       if (!couldBePlaceholderPrefix(this.thoughtHold)) {
-        this.thoughtFlushed = true
-        thoughtDelta += this.thoughtHold
+        const held = this.thoughtHold
         this.thoughtHold = ''
+        emitThought(held)
+      }
+    }
+
+    const closeThought = (): void => {
+      if (this.anyThoughtEmitted && !this.thoughtClosed) {
+        this.thoughtClosed = true
+        thoughtDone = true
       }
     }
 
@@ -166,9 +187,15 @@ export class LeadingThinkingStream {
           if (this.openMatched === OPEN_TAG.length) {
             this.rawOpenPrefix = this.pendingPrefix
             this.pendingPrefix = ''
+            this.rawLeadingThoughtWs = ''
+            this.blockFlushed = false
+            this.thoughtHold = ''
+            this.wsBuf = ''
+            this.closeBuf = ''
             this.state = 'in_thinking'
           }
         } else {
+          closeThought()
           bodyDelta += this.pendingPrefix + chunk.slice(i)
           this.pendingPrefix = ''
           this.state = 'body'
@@ -186,18 +213,21 @@ export class LeadingThinkingStream {
                 this.wsBuf = ''
                 this.closeBuf = ''
                 if (
-                  !this.thoughtFlushed &&
+                  !this.blockFlushed &&
                   this.thoughtHold !== '' &&
                   !isReasoningPlaceholder(this.thoughtHold)
                 ) {
-                  this.thoughtFlushed = true
-                  thoughtDelta += this.thoughtHold
+                  emitThought(this.thoughtHold)
                 }
                 this.thoughtHold = ''
-                if (this.thoughtFlushed) thoughtDone = true
+                this.rawOpenPrefix = ''
+                this.rawLeadingThoughtWs = ''
+                this.blockFlushed = false
                 this.state = 'after_close'
                 this.afterCloseNewline = false
                 this.afterCloseLineBuf = ''
+                this.afterCloseLineSpaces = 0
+                this.afterCloseLineHasTab = false
               }
               break
             }
@@ -213,7 +243,7 @@ export class LeadingThinkingStream {
             break
           }
           if (isWs(ch)) {
-            if (!this.thoughtFlushed && this.thoughtHold === '') {
+            if (!this.blockFlushed && this.thoughtHold === '') {
               this.rawLeadingThoughtWs += ch
             } else {
               this.wsBuf += ch
@@ -230,25 +260,55 @@ export class LeadingThinkingStream {
         continue
       }
 
-      // state === 'after_close'
+      // state === 'after_close': look for another adjacent `<thinking>` block before body starts.
       if (!this.afterCloseNewline) {
         if (ch === ' ' || ch === '\t' || ch === '\r') continue
         if (ch === '\n') {
           this.afterCloseNewline = true
+          this.afterCloseLineBuf = ''
+          this.afterCloseLineSpaces = 0
+          this.afterCloseLineHasTab = false
           continue
         }
+        if (ch === '<') {
+          this.pendingPrefix = '<'
+          this.openMatched = 1
+          this.state = 'match_open'
+          continue
+        }
+        closeThought()
         bodyDelta += chunk.slice(i)
         this.state = 'body'
         break
       }
-      if (ch === ' ' || ch === '\t' || ch === '\r') {
+      if (ch === ' ') {
+        this.afterCloseLineBuf += ch
+        this.afterCloseLineSpaces += 1
+        continue
+      }
+      if (ch === '\t') {
+        this.afterCloseLineBuf += ch
+        this.afterCloseLineHasTab = true
+        continue
+      }
+      if (ch === '\r') {
         this.afterCloseLineBuf += ch
         continue
       }
       if (ch === '\n') {
         this.afterCloseLineBuf = ''
+        this.afterCloseLineSpaces = 0
+        this.afterCloseLineHasTab = false
         continue
       }
+      if (ch === '<' && !this.afterCloseLineHasTab && this.afterCloseLineSpaces <= 3) {
+        this.pendingPrefix = this.afterCloseLineBuf + '<'
+        this.afterCloseLineBuf = ''
+        this.openMatched = 1
+        this.state = 'match_open'
+        continue
+      }
+      closeThought()
       bodyDelta += this.afterCloseLineBuf + chunk.slice(i)
       this.afterCloseLineBuf = ''
       this.state = 'body'
@@ -264,27 +324,33 @@ export class LeadingThinkingStream {
     }
     this.finished = true
 
+    const closeThought = (): boolean => {
+      if (this.anyThoughtEmitted && !this.thoughtClosed) {
+        this.thoughtClosed = true
+        return true
+      }
+      return false
+    }
+
     if (this.state === 'leading' || this.state === 'match_open') {
       const bodyDelta = this.pendingPrefix
       this.pendingPrefix = ''
       this.state = 'body'
-      return { thoughtDelta: '', bodyDelta, thoughtDone: false }
+      return { thoughtDelta: '', bodyDelta, thoughtDone: closeThought() }
     }
 
     if (this.state === 'in_thinking') {
       let thoughtDelta = ''
       let bodyDelta = ''
-      let thoughtDone = false
-      if (this.thoughtFlushed) {
+      if (this.blockFlushed) {
         if (this.closeBuf !== '') thoughtDelta = this.wsBuf + this.closeBuf
-        thoughtDone = true
       } else if (this.thoughtHold !== '') {
         const full =
           this.closeBuf !== '' ? this.thoughtHold + this.wsBuf + this.closeBuf : this.thoughtHold
         if (!isReasoningPlaceholder(full)) {
-          this.thoughtFlushed = true
-          thoughtDelta = full
-          thoughtDone = true
+          thoughtDelta = (this.anyThoughtEmitted ? '\n\n' : '') + full
+          this.blockFlushed = true
+          this.anyThoughtEmitted = true
         }
       } else {
         bodyDelta = this.rawOpenPrefix + this.rawLeadingThoughtWs + this.wsBuf + this.closeBuf
@@ -293,12 +359,13 @@ export class LeadingThinkingStream {
       this.wsBuf = ''
       this.closeBuf = ''
       this.state = 'body'
-      return { thoughtDelta, bodyDelta, thoughtDone }
+      return { thoughtDelta, bodyDelta, thoughtDone: closeThought() }
     }
 
     if (this.state === 'after_close') {
       this.afterCloseLineBuf = ''
       this.state = 'body'
+      return { thoughtDelta: '', bodyDelta: '', thoughtDone: closeThought() }
     }
 
     return { thoughtDelta: '', bodyDelta: '', thoughtDone: false }
