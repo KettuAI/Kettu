@@ -42,18 +42,11 @@ import {
   resolveExternalMcpSettings,
   type ExternalMcpSettings,
 } from '@shared/external-mcp'
-import { IN_APP_TOAST_DURATIONS } from '@shared/attention-toast'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
 import { BROWSER_ENGINE_MODES, BROWSER_IDLE_DETACH_MODES } from '@shared/browser'
 import { checkModelLine, readModelLine } from '@shared/model-line'
 import { PROJECT_SORT_MODES } from '@shared/project-sort'
-import {
-  isNotificationSoundPreset,
-  isNotificationSoundScenario,
-  normalizeNotificationSounds,
-  NOTIFICATION_SOUND_PRESETS,
-  NOTIFICATION_SOUND_TIMINGS,
-} from '@shared/notification-sounds'
+import { normalizeNotificationSounds } from '@shared/notification-sounds'
 import {
   AGENT_NAME_CHARS,
   APP_ICONS,
@@ -66,8 +59,6 @@ import {
   CONVERSATION_WIDTHS,
   DEFAULT_SETTINGS,
   EFFORT_STYLES,
-  ISLAND_DISPLAY_MODES,
-  ISLAND_STYLES,
   INBOX_MIN_FREE_BYTES_MAX,
   INBOX_MIN_FREE_BYTES_MIN,
   AGENT_COLORS,
@@ -181,6 +172,7 @@ import {
   type CustomShortcutOverrides,
 } from '@shared/shortcuts'
 import { IDLE_SESSIONS_FIELDS } from './settings-schema-idle'
+import { NOTIFICATIONS_FIELDS } from './settings-schema-notifications'
 import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
 import { LANGUAGE_SETTINGS, resolveLocale, type Locale } from '@shared/locale'
 import {
@@ -211,7 +203,7 @@ import {
   DEFAULT_BOT_GLOBAL_SETTINGS,
 } from '@shared/bots'
 import { isOwnRelayId, isRelayRoutingMode, MAX_REGIONS, relayOrigin } from '@shared/remote/relay'
-import { isPluginNoticeChoices, readPluginNoticeChoices } from '@shared/plugin-notice-choices'
+import { readPluginNoticeChoices } from '@shared/plugin-notice-choices'
 import { isPluginSlotChoices, readPluginSlotChoices } from '@shared/plugin-slot-key'
 import { isTrayWidgetList, readTrayWidgets } from '@shared/tray-widgets'
 import {
@@ -509,33 +501,6 @@ const isOptionalGlobalShortcut: Check = (value, path) => {
   return `"${path}" must be empty or a valid shortcut such as Alt+Space`
 }
 
-/** 校验灵动岛显示屏幕配置（follow / cursor / fixed + 正整数 CGDirectDisplayID）。 */
-const MAX_ISLAND_DISPLAY_NAME_CHARS = 120
-const MAX_DISPLAY_ID = 0xffff_ffff
-const isIslandDisplay: Check = (value, path) => {
-  if (!isRecord(value)) return `"${path}" must be an object`
-  const mode = value.mode
-  if (typeof mode !== 'string' || !(ISLAND_DISPLAY_MODES as readonly string[]).includes(mode)) {
-    return `"${path}.mode" must be one of ${ISLAND_DISPLAY_MODES.join(', ')}`
-  }
-  const allowedKeys = mode === 'fixed' ? new Set(['mode', 'displayId', 'name']) : new Set(['mode'])
-  for (const key of Object.keys(value)) {
-    if (!allowedKeys.has(key)) return `"${path}" has unknown key "${key}"`
-  }
-  if (mode === 'fixed') {
-    const id = value.displayId
-    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || id > MAX_DISPLAY_ID) {
-      return `"${path}.displayId" must be a positive integer`
-    }
-    if (value.name !== undefined) {
-      if (typeof value.name !== 'string' || value.name.length > MAX_ISLAND_DISPLAY_NAME_CHARS) {
-        return `"${path}.name" must be a string up to ${MAX_ISLAND_DISPLAY_NAME_CHARS} characters`
-      }
-    }
-  }
-  return null
-}
-
 /** 校验用户自定义快捷键覆写表：仅接受已知动作 ID 及合法、非系统保留的快捷键字符串。 */
 const isShortcutOverrides: Check = (value, path) => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -650,25 +615,6 @@ const isUserFonts: Check = (value, path) => {
   return null
 }
 
-const SOUND_PRESET_LIST = NOTIFICATION_SOUND_PRESETS.map((preset) => JSON.stringify(preset)).join(
-  ', ',
-)
-
-const isNotificationSoundMap: Check = (value, path) => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return `"${path}" must be an object`
-  }
-  for (const [scenario, preset] of Object.entries(value)) {
-    if (!isNotificationSoundScenario(scenario)) {
-      return `"${path}" names an unknown scenario "${scenario}"`
-    }
-    if (!isNotificationSoundPreset(preset)) {
-      return `"${path}.${scenario}" must be one of ${SOUND_PRESET_LIST}`
-    }
-  }
-  return null
-}
-
 const PAGES_LIST = SIDEBAR_PAGES.map((page) => JSON.stringify(page)).join(', ')
 
 /** Pages of the sidebar, each at most once. */
@@ -686,10 +632,6 @@ const isPluginSlots: Check = (value, path) =>
   isPluginSlotChoices(value)
     ? null
     : `"${path}" must say true or false for entries of plugins, by name`
-
-/** By kind of a plugin's notifications, how it shows. */
-const isPluginKinds: Check = (value, path) =>
-  isPluginNoticeChoices(value) ? null : `"${path}" must hold a sound and when for kinds, by name`
 
 /** Menu bar panel widgets: valid { kind, size } items, each kind at most once. */
 const isTrayWidgets: Check = (value, path) =>
@@ -1094,26 +1036,7 @@ const SECTION_FIELDS = {
     trayWidgets: isTrayWidgets,
     fonts: isUserFonts,
   },
-  notifications: {
-    permission: isBoolean,
-    turnEnded: isBoolean,
-    error: isBoolean,
-    routines: isBoolean,
-    subSessions: isBoolean,
-    botWork: isBoolean,
-    updates: isBoolean,
-    planLimits: isBoolean,
-    plugins: isBoolean,
-    pluginKinds: isPluginKinds,
-    sound: isBoolean,
-    soundTiming: oneOf(...NOTIFICATION_SOUND_TIMINGS),
-    sounds: isNotificationSoundMap,
-    toastDuration: oneOf(...IN_APP_TOAST_DURATIONS),
-    badge: isBoolean,
-    island: isBoolean,
-    islandStyle: oneOf(...ISLAND_STYLES),
-    islandDisplay: isIslandDisplay,
-  },
+  notifications: NOTIFICATIONS_FIELDS,
   git: {
     backgroundFetch: isBoolean,
     worktreeRoot: isWorktreeRoot,
