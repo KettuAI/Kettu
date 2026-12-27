@@ -19,6 +19,53 @@ export function listedModelId(id: string, isListed: (id: string) => boolean): st
   return real !== null && !isListed(id) && isListed(real) ? real : id
 }
 
+/** Drops disguised ids whose real model id is also present in the same list. */
+export function withoutRedundantDisguisedIds<T extends { id: string }>(models: readonly T[]): T[] {
+  const ids = new Set(models.map((model) => model.id))
+  return models.filter((model) => {
+    const real = realModelId(model.id)
+    return real === null || !ids.has(real)
+  })
+}
+
+/**
+ * Resolves disguised ids from an Anthropic listing against a plain (`chat`) listing of the same
+ * endpoint. When the plain listing failed or was truncated, disguised ids that it did not confirm
+ * are dropped and `unresolved` is set so callers treat the catalog as partial rather than flipping
+ * stored real models to disguised ids.
+ */
+export function resolveDisguisedListedModels<T extends { id: string }>(
+  listed: readonly T[],
+  plain: { complete: boolean; ids: ReadonlySet<string> | null },
+): { models: T[]; unresolved: boolean } {
+  const deduped = withoutRedundantDisguisedIds(listed)
+  const seen = new Set<string>()
+  const models: T[] = []
+  let unresolved = false
+
+  for (const model of deduped) {
+    const real = realModelId(model.id)
+    let id = model.id
+    if (real !== null) {
+      if (plain.complete && plain.ids) {
+        id = listedModelId(model.id, (candidate) => plain.ids!.has(candidate))
+      } else if (plain.ids?.has(model.id)) {
+        id = model.id
+      } else if (plain.ids?.has(real)) {
+        id = real
+      } else {
+        unresolved = true
+        continue
+      }
+    }
+    if (seen.has(id)) continue
+    seen.add(id)
+    models.push(id === model.id ? model : { ...model, id })
+  }
+
+  return { models, unresolved }
+}
+
 /**
  * The stored models with each disguised one under its real id, where the provider lists that. A
  * model stored under both becomes one: with what the user edited, and ticked when either was,
