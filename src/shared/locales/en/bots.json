@@ -198,7 +198,7 @@
     "copyConfirmSub": "“{{bot}}”’s original session stops and stays under its name; it won’t touch your copy."
   },
   "channels": {
-    "managePlugins": "Plugins",
+    "managePlugins": "Channel plugins",
     "routineAssignTitle": "Run as a Bot",
     "routineAssignHint": "Each run is a session of this Bot, with its persona, memory and grants; its level is the Bot’s grant, which you can narrow here. Runs stay under this routine and also show in the Bot’s Tasks.",
     "routineAssignNone": "No Bot"
