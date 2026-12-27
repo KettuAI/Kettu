@@ -11122,6 +11122,170 @@ describe('the connection', () => {
       }
     })
 
+    it.each(['aborted_tools', 'aborted_streaming'] as const)(
+      'drains reported steer UUIDs on %s so double-steer with an active background task finishes without stalling (#12920)',
+      async (abortReason) => {
+        const s = await setup({}, {}, {}, { steerIdleGraceMs: 5_000, postResultIdleMs: 5_000 })
+        const target = new Target()
+        const { sessionId } = await s.connection.newSession('/repo')
+        s.connection.register(sessionId, target)
+        const system = (query: FakeQuery, fields: Record<string, unknown>) =>
+          ({ type: 'system', session_id: query.sessionId, ...fields }) as SdkMessage
+        try {
+          let query!: FakeQuery
+          s.sdk.script = (q) => {
+            query = q
+            if (q.inputs.length === 1) q.running()
+          }
+          const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'Start work' }])
+          await settle()
+          const promptUuid = query.inputs[0]!.uuid
+
+          // Active background task keeps Claude Code from emitting `session_state_changed: idle`
+          // (`holdsIdleBack() === true`), so the turn must settle directly on the final `result`.
+          query.emit(
+            system(query, {
+              subtype: 'task_started',
+              task_id: 'bg-wf-1',
+              description: 'Background workflow',
+              task_type: 'local_agent',
+              is_backgrounded: true,
+            }),
+            system(query, {
+              subtype: 'background_tasks_changed',
+              tasks: [
+                {
+                  task_id: 'bg-wf-1',
+                  task_type: 'local_agent',
+                  description: 'Background workflow',
+                },
+              ],
+            }),
+          )
+          await settle()
+
+          let settled = false
+          void turn.then(() => {
+            settled = true
+          })
+
+          // Steer 1 interrupts the initial prompt segment.
+          expect(await s.connection.steer(sessionId, [{ type: 'text', text: 'Steer 1' }])).toBe(
+            'injected',
+          )
+          await settle()
+          const steer1Uuid = query.inputs[1]!.uuid
+
+          query.emit({
+            type: 'result',
+            subtype: 'success',
+            is_error: false,
+            stop_reason: null,
+            terminal_reason: abortReason,
+            user_message_uuid: promptUuid,
+            user_message_uuids: [promptUuid],
+            total_cost_usd: 0,
+            usage: {},
+            modelUsage: {},
+            session_id: query.sessionId,
+          } as SdkMessage)
+          await settle()
+          expect(settled).toBe(false)
+
+          // Steer 2 interrupts the segment handling Steer 1; Claude Code reports steer1Uuid ONLY
+          // on this aborted result. Deleting steer1Uuid must keep the turn open for steer2Uuid
+          // without leaving steer1Uuid stranded in `pendingSteers`.
+          expect(await s.connection.steer(sessionId, [{ type: 'text', text: 'Steer 2' }])).toBe(
+            'injected',
+          )
+          await settle()
+          const steer2Uuid = query.inputs[2]!.uuid
+
+          query.emit({
+            type: 'result',
+            subtype: 'success',
+            is_error: false,
+            stop_reason: null,
+            terminal_reason: abortReason,
+            user_message_uuid: steer1Uuid,
+            user_message_uuids: [steer1Uuid],
+            total_cost_usd: 0,
+            usage: {},
+            modelUsage: {},
+            session_id: query.sessionId,
+          } as SdkMessage)
+          await settle()
+          expect(settled).toBe(false)
+
+          // Steer 2 completes while the background task is still running (no `idle` frame emitted).
+          query.emit(
+            assistant(query, 'msg_steer2_final', [{ type: 'text', text: 'Handled steer 2.' }]),
+            {
+              type: 'result',
+              subtype: 'success',
+              is_error: false,
+              result: 'Handled steer 2.',
+              stop_reason: 'end_turn',
+              terminal_reason: 'completed',
+              user_message_uuid: steer2Uuid,
+              user_message_uuids: [steer2Uuid],
+              total_cost_usd: 0,
+              usage: {},
+              modelUsage: {},
+              session_id: query.sessionId,
+            } as SdkMessage,
+          )
+          await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+        } finally {
+          s.connection.close()
+        }
+      },
+    )
+
+    it('keeps pending steers when an aborted result omits user_message_uuids on older CLIs (#12920)', async () => {
+      const s = await setup({}, {}, {}, { steerIdleGraceMs: 5_000, postResultIdleMs: 5_000 })
+      const target = new Target()
+      const { sessionId } = await s.connection.newSession('/repo')
+      s.connection.register(sessionId, target)
+      try {
+        let query!: FakeQuery
+        s.sdk.script = (q) => {
+          query = q
+          if (q.inputs.length === 1) q.running()
+        }
+        const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'Run tools' }])
+        await settle()
+        expect(await s.connection.steer(sessionId, [{ type: 'text', text: 'Change plan' }])).toBe(
+          'injected',
+        )
+        await settle()
+
+        let settled = false
+        void turn.then(() => {
+          settled = true
+        })
+        query.emit({
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          stop_reason: null,
+          terminal_reason: 'aborted_tools',
+          total_cost_usd: 0,
+          usage: {},
+          modelUsage: {},
+          session_id: query.sessionId,
+        } as SdkMessage)
+        await settle()
+        expect(settled).toBe(false)
+
+        query.emit(assistant(query, 'msg_after_abort', [{ type: 'text', text: 'Updated plan.' }]))
+        query.finish({ result: 'Updated plan.' })
+        await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+      } finally {
+        s.connection.close()
+      }
+    })
+
     it('routes hidden sessions to the selected provider HTTP endpoint instead of agent settings.json (#11646)', async () => {
       interface SeenRequest {
         path: string
