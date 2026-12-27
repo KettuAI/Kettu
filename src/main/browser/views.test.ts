@@ -303,6 +303,8 @@ const webRequestHooks = vi.hoisted(() => ({
       ) => void)
     | null,
   onBeforeRedirect: null as ((details: Electron.OnBeforeRedirectListenerDetails) => void) | null,
+  onCompleted: null as ((details: Electron.OnCompletedListenerDetails) => void) | null,
+  onErrorOccurred: null as ((details: Electron.OnErrorOccurredListenerDetails) => void) | null,
 }))
 
 vi.mock('electron', () => ({
@@ -333,6 +335,16 @@ vi.mock('electron', () => ({
           listener: ((details: Electron.OnBeforeRedirectListenerDetails) => void) | null,
         ) => {
           webRequestHooks.onBeforeRedirect = listener
+        },
+        onCompleted: (
+          listener: ((details: Electron.OnCompletedListenerDetails) => void) | null,
+        ) => {
+          webRequestHooks.onCompleted = listener
+        },
+        onErrorOccurred: (
+          listener: ((details: Electron.OnErrorOccurredListenerDetails) => void) | null,
+        ) => {
+          webRequestHooks.onErrorOccurred = listener
         },
       },
       setPermissionRequestHandler: () => {},
@@ -3291,5 +3303,148 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
             c.method === 'Emulation.clearDeviceMetricsOverride',
         ),
     ).toEqual([{ method: 'Emulation.clearDeviceMetricsOverride', params: {} }])
+  })
+
+  it('keeps background tabs with active uploads alive across releaseFor() eviction and idle release until upload finishes (#12506)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, states } = await setup(win, { idleReleaseMs: 50 })
+    const sessionId = 'sess-upload-12506'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 0, y: 0, width: 1200, height: 800, radius: 0 })
+
+    const openLoadedTab = async (url: string) => {
+      const before = createdViews.length
+      views.newTab(sessionId)
+      views.navigate(sessionId, url)
+      await new Promise((resolve) => setTimeout(resolve, 2))
+      const view = createdViews[before]!
+      view.webContents.emit('did-stop-loading')
+      const tabId = states.at(-1)!.selected!
+      return { tabId, view }
+    }
+
+    const t1 = await openLoadedTab('https://upload.example/1')
+    // Start a large file upload on tab 1 before switching away.
+    webRequestHooks.onBeforeRequest?.(
+      {
+        id: 125061,
+        url: 'https://upload.example/files',
+        method: 'POST',
+        webContentsId: t1.view.webContents.id,
+        resourceType: 'xhr',
+        referrer: 'https://upload.example/1',
+        timestamp: Date.now(),
+        uploadData: [{ file: '/tmp/big.bin', bytes: Buffer.alloc(0) }],
+      },
+      () => {},
+    )
+    const t2 = await openLoadedTab('https://upload.example/2')
+    const t3 = await openLoadedTab('https://upload.example/3')
+    const t4 = await openLoadedTab('https://upload.example/4')
+    // Opening a 5th tab exceeds MAX_LIVE_TABS (4): tab 1 is oldest but uploading, so tab 2 is evicted instead.
+    const t5 = await openLoadedTab('https://upload.example/5')
+
+    expect(t1.view.webContents.isDestroyed()).toBe(false)
+    expect(t2.view.webContents.isDestroyed()).toBe(true)
+    expect(t3.view.webContents.isDestroyed()).toBe(false)
+    expect(t4.view.webContents.isDestroyed()).toBe(false)
+    expect(t5.view.webContents.isDestroyed()).toBe(false)
+
+    // When every live tab is protected (uploading or visible), opening another tab keeps all of them alive.
+    for (const [idx, tab] of [t3, t4].entries()) {
+      webRequestHooks.onBeforeRequest?.(
+        {
+          id: 125062 + idx,
+          url: 'https://upload.example/chunk',
+          method: 'PUT',
+          webContentsId: tab.view.webContents.id,
+          resourceType: 'xhr',
+          referrer: 'https://upload.example/',
+          timestamp: Date.now(),
+          uploadData: [{ bytes: Buffer.from('chunk-bytes') }],
+        },
+        () => {},
+      )
+    }
+    const t6 = await openLoadedTab('https://upload.example/6')
+    expect(t1.view.webContents.isDestroyed()).toBe(false)
+    expect(t3.view.webContents.isDestroyed()).toBe(false)
+    expect(t4.view.webContents.isDestroyed()).toBe(false)
+    expect(t6.view.webContents.isDestroyed()).toBe(false)
+
+    // Idle release timer also skips uploading tabs until the upload completes or errors.
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(t1.view.webContents.isDestroyed()).toBe(false)
+    expect(t3.view.webContents.isDestroyed()).toBe(false)
+    expect(t4.view.webContents.isDestroyed()).toBe(false)
+
+    webRequestHooks.onCompleted?.({
+      id: 125061,
+      url: 'https://upload.example/files',
+      method: 'POST',
+      webContentsId: t1.view.webContents.id,
+      resourceType: 'xhr',
+      referrer: 'https://upload.example/1',
+      timestamp: Date.now(),
+      fromCache: false,
+      statusCode: 200,
+      statusLine: 'HTTP/1.1 200 OK',
+      error: '',
+    })
+    webRequestHooks.onErrorOccurred?.({
+      id: 125062,
+      url: 'https://upload.example/chunk',
+      method: 'PUT',
+      webContentsId: t3.view.webContents.id,
+      resourceType: 'xhr',
+      referrer: 'https://upload.example/',
+      timestamp: Date.now(),
+      fromCache: false,
+      error: 'net::ERR_ABORTED',
+    })
+
+    await vi.waitFor(() => {
+      expect(t1.view.webContents.isDestroyed()).toBe(true)
+      expect(t3.view.webContents.isDestroyed()).toBe(true)
+    })
+    // Tab 4's upload is still running, so it stays alive.
+    expect(t4.view.webContents.isDestroyed()).toBe(false)
+  })
+
+  it('applies strictIdle protection checks in releaseFor() for loading, dialog, and DevTools tabs (#12506)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views } = await setup(win)
+    const sessionId = 'sess-strict-release-12506'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 0, y: 0, width: 1200, height: 800, radius: 0 })
+
+    const openTab = async (url: string, finishLoad: boolean) => {
+      const before = createdViews.length
+      views.newTab(sessionId)
+      views.navigate(sessionId, url)
+      await new Promise((resolve) => setTimeout(resolve, 2))
+      const view = createdViews[before]!
+      if (finishLoad) view.webContents.emit('did-stop-loading')
+      return view
+    }
+
+    // Tab 1 stays loading; tab 2 has a pending JS dialog; tab 3 is idle; tab 4 is idle.
+    const loadingView = await openTab('https://busy.example/loading', false)
+    const dialogView = await openTab('https://busy.example/dialog', true)
+    dialogView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Keep changes?',
+      url: 'https://busy.example/dialog',
+    })
+    const idleOldest = await openTab('https://busy.example/idle-1', true)
+    const idleSecond = await openTab('https://busy.example/idle-2', true)
+
+    // Opening a 5th tab skips both the loading tab and the dialog tab, evicting idleOldest instead.
+    const newest = await openTab('https://busy.example/newest', true)
+    expect(loadingView.webContents.isDestroyed()).toBe(false)
+    expect(dialogView.webContents.isDestroyed()).toBe(false)
+    expect(idleOldest.webContents.isDestroyed()).toBe(true)
+    expect(idleSecond.webContents.isDestroyed()).toBe(false)
+    expect(newest.webContents.isDestroyed()).toBe(false)
   })
 })

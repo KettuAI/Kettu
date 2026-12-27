@@ -2992,10 +2992,12 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
 
     tools.turnEnded('s-race-share')
     await entered
-    await external.shareTab('s-other-share', shareRaceId)
+    const sharePromise = external.shareTab('s-other-share', shareRaceId)
+    await new Promise((r) => setTimeout(r, 20))
     server.idleOverlayGate = null
     server.onIdleOverlayEntered = null
     releaseOverlay()
+    await sharePromise
 
     await new Promise((r) => setTimeout(r, 50))
     expect(server.targets.has(shareRaceId)).toBe(true)
@@ -3030,5 +3032,75 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     expect('result' in nextSnap).toBe(true)
     expect(server.targets.has(turnRaceId)).toBe(true)
     expect(external.agentTab('s-race-turn')).toBe(turnRaceId)
+  })
+
+  it('closes agent-owned tabs when setSessions() removes a session before endSessions() arrives, and clears retained tabs if the session returns (#12818)', async () => {
+    const { server, external, tools } = await setup({
+      browserSettings: { defaultEngine: 'autoconnect', autoCloseTabs: false, idleDetach: 'manual' },
+    })
+
+    // 1. Sidebar archive/delete order: setSessions() drops s-archive first, then endSessions() arrives.
+    expect(
+      'result' in
+        (await tools.call(1, 's-archive', 'browser_navigate', {
+          url: 'http://localhost:5173/sidebar-archive',
+        })),
+    ).toBe(true)
+    const archivedOwned = external.agentTab('s-archive')!
+    await external.shareTab('s-archive', 'priv-1')
+
+    // Renderer removes s-archive before host:sessions-ended arrives: detach only, no close yet.
+    external.setSessions(['s-other'])
+    await vi.waitFor(() => {
+      expect(external.tabTarget(archivedOwned)).toBeNull()
+      expect(external.tabTarget('priv-1')).toBeNull()
+    })
+    expect(server.targets.has(archivedOwned)).toBe(true)
+    expect(server.targets.has('priv-1')).toBe(true)
+
+    // Repeated setSessions() reconciliation while s-archive is absent keeps the pending record.
+    external.setSessions(['s-other', 's-another'])
+    expect(server.targets.has(archivedOwned)).toBe(true)
+
+    // Subsequent endSessions() closes the retained agent-owned tab without touching user-shared priv-1.
+    external.endSessions(['s-archive'])
+    await vi.waitFor(() => {
+      expect(server.targets.has(archivedOwned)).toBe(false)
+    })
+    expect(server.targets.has('priv-1')).toBe(true)
+
+    // 2. If a forgotten session returns in setSessions(), its pending owned-tab record is cleared.
+    expect(
+      'result' in
+        (await tools.call(2, 's-return', 'browser_navigate', {
+          url: 'http://localhost:5173/returns',
+        })),
+    ).toBe(true)
+    const returningOwned = external.agentTab('s-return')!
+    external.setSessions(['s-other'])
+    await vi.waitFor(() => {
+      expect(external.tabTarget(returningOwned)).toBeNull()
+    })
+    external.setSessions(['s-return', 's-other'])
+    external.endSessions(['s-return'])
+    await new Promise((r) => setTimeout(r, 30))
+    expect(server.targets.has(returningOwned)).toBe(true)
+
+    // 3. If another live session references the tab before endSessions() arrives, it stays open.
+    expect(
+      'result' in
+        (await tools.call(3, 's-claimed', 'browser_navigate', {
+          url: 'http://localhost:5173/claimed',
+        })),
+    ).toBe(true)
+    const claimedOwned = external.agentTab('s-claimed')!
+    external.setSessions(['s-keeper'])
+    await vi.waitFor(() => {
+      expect(external.tabTarget(claimedOwned)).toBeNull()
+    })
+    await external.shareTab('s-keeper', claimedOwned)
+    external.endSessions(['s-claimed'])
+    await new Promise((r) => setTimeout(r, 30))
+    expect(server.targets.has(claimedOwned)).toBe(true)
   })
 })
