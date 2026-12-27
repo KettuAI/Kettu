@@ -256,11 +256,14 @@
 }
 .rc-file {
   display: grid;
-  grid-template-columns: calc(16 * var(--rc-px)) minmax(0, 1fr) auto auto;
+  grid-template-columns: calc(16 * var(--rc-px)) minmax(0, 1fr);
   align-items: center;
   gap: calc(12 * var(--rc-px));
   min-height: calc(40 * var(--rc-px));
   padding-block: calc(8 * var(--rc-px));
+}
+.rc-file:has(> .rc-counts) {
+  grid-template-columns: calc(16 * var(--rc-px)) minmax(0, 1fr) auto auto;
 }
 .rc-file[role='button'] {
   cursor: pointer;
@@ -285,13 +288,19 @@
   align-items: baseline;
   gap: calc(8 * var(--rc-px));
   min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
 }
 .rc-file-name > b {
+  flex: 0 0 auto;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
   font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
 }
 .rc-file-name > span {
-  flex: 0 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   color: var(--text-tertiary);
@@ -320,7 +329,7 @@
 .rc[data-narrow] .rc-file-bar {
   display: none;
 }
-.rc[data-narrow] .rc-file {
+.rc[data-narrow] .rc-file:has(> .rc-counts) {
   grid-template-columns: calc(16 * var(--rc-px)) minmax(0, 1fr) auto;
 }
 .rc[data-narrow] .rc-file .rc-detail {
@@ -627,7 +636,7 @@ button.rc-picture.rc-picture-retry {
 }
 .rc-code-line > span {
   flex: none;
-  width: calc(34 * var(--rc-px));
+  width: var(--rc-name, calc(34 * var(--rc-px)));
   padding-inline-end: calc(14 * var(--rc-px));
   color: var(--text-tertiary);
   font-family: var(--font-mono);
@@ -679,6 +688,9 @@ button.rc-picture.rc-picture-retry {
   background: var(--control-on);
   color: var(--on-fill);
 }
+.rc-code-line > em {
+  margin-inline-start: calc(8 * var(--rc-px));
+}
 .rc-code-notes {
   display: flex;
   flex-direction: column;
@@ -695,6 +707,10 @@ button.rc-picture.rc-picture-retry {
   font-size: calc(12.5 * var(--rc-px));
   line-height: calc(19 * var(--rc-px));
   transition: color var(--duration-sm) ease;
+}
+.rc-code-notes > li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .rc-code-notes em {
   margin-top: 1px;

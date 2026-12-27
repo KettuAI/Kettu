@@ -469,12 +469,13 @@ button.rc-chip[aria-checked='true']:not(:disabled):hover {
 }
 .rc-draft-head > div {
   display: grid;
-  grid-template-columns: calc(60 * var(--rc-px)) minmax(0, 1fr);
+  grid-template-columns: var(--rc-name, calc(60 * var(--rc-px))) minmax(0, 1fr);
   align-items: baseline;
   padding-block: calc(7 * var(--rc-px));
   border-bottom: var(--hairline) solid var(--border-subtle);
 }
 .rc-draft-head dt {
+  padding-inline-end: calc(12 * var(--rc-px));
   color: var(--text-tertiary);
   font-size: calc(12.5 * var(--rc-px));
 }
@@ -482,13 +483,16 @@ button.rc-chip[aria-checked='true']:not(:disabled):hover {
   display: flex;
   flex-wrap: wrap;
   gap: calc(5 * var(--rc-px));
+  min-width: 0;
 }
 .rc-draft-head dd > span {
+  max-width: 100%;
   margin-block: -1px;
   padding: 1px calc(9 * var(--rc-px));
   border-radius: calc(7 * var(--rc-r));
   background: var(--rc-ghost);
   font-size: calc(12.5 * var(--rc-px));
+  overflow-wrap: anywhere;
 }
 .rc-draft-body {
   display: block;
@@ -545,9 +549,12 @@ textarea.rc-draft-body {
 .rc-tones > button:hover {
   background: var(--bg-hover);
 }
-.rc[data-narrow] .rc-foot:has(.rc-tones) {
+.rc-foot:has(.rc-tones) {
   flex-wrap: wrap;
   justify-content: flex-end;
+}
+.rc-foot:has(.rc-tones) > .rc-foot-hint {
+  flex: 1 1 calc(220 * var(--rc-px));
 }
 .rc[data-narrow] .rc-foot:has(.rc-tones) > .rc-foot-hint {
   flex: 1 0 100%;

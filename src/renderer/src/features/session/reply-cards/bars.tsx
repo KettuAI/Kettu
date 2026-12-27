@@ -30,7 +30,7 @@ export function Legend({ items }: { items: readonly { name: string; color: strin
 
 /** Values side by side as bars that lie, so long names have room. */
 export function Bars({ card }: { card: ReplyCard }) {
-  const { measure } = useCard()
+  const { width: cardWidth, measure } = useCard()
   const series = seriesOf(card)
   const names = namesOfRows(card)
   const show = showNumber(card)
@@ -38,10 +38,15 @@ export function Bars({ card }: { card: ReplyCard }) {
   const top = Math.max(1e-9, ...all)
   const part = (value: number) => (Number.isFinite(value) ? Math.abs(value) / top : 0)
   const width = (value: number) => `${(part(value) * 100).toFixed(2)}%`
+  const valueCap = Math.max(48, Math.min(140, Math.floor(cardWidth * 0.28)))
   const widest = (values: readonly number[], weight = 500) =>
-    Math.ceil(Math.max(0, ...values.map((value) => measure(show(value), 13, weight)))) + 2
+    Math.min(
+      valueCap,
+      Math.ceil(Math.max(0, ...values.map((value) => measure(show(value), 13, weight)))) + 2,
+    )
+  const nameCap = Math.max(64, Math.min(180, Math.floor(cardWidth * 0.34)))
   const nameWidth =
-    Math.ceil(Math.min(180, Math.max(48, ...names.map((name) => measure(name, 13, 500))))) + 18
+    Math.ceil(Math.min(nameCap, Math.max(48, ...names.map((name) => measure(name, 13, 500))))) + 18
   const focus = focusOf(card, names)
   const before = series.find(({ name }) => name === card.set.base)
   const waiting = (height: number) =>
@@ -108,7 +113,7 @@ export function Bars({ card }: { card: ReplyCard }) {
                 <span key={of}>
                   <i
                     style={{
-                      width: `calc((100% - var(--rc-now) - 10px) * ${part(values[i]!).toFixed(4)})`,
+                      width: `calc(max(0px, 100% - var(--rc-now) - calc(10 * var(--rc-px))) * ${part(values[i]!).toFixed(4)})`,
                       background: colorOf(k, series.length),
                     }}
                   />
