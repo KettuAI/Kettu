@@ -1021,6 +1021,7 @@ const SECTION_FIELDS = {
   browser: {
     defaultEngine: oneOf(...BROWSER_ENGINE_MODES),
     isolateTabs: isBoolean,
+    autoCloseTabs: isBoolean,
     autoTakeOverOnInteract: isBoolean,
     idleDetach: oneOf(...BROWSER_IDLE_DETACH_MODES),
     proxy: (value, path) => checkBrowserProxy(value, path),

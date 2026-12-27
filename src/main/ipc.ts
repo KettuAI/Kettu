@@ -2521,6 +2521,11 @@ export function registerIpcHandlers({
     if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
     return externalBrowser.closeSessionTab(page, externalTargetId(targetId))
   })
+  handle('browser:external-close-all-tabs', 1, (_, id) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
+    return externalBrowser.closeAllSessionTabs(page)
+  })
   handle('browser:external-register-host', 0, () => externalBrowser.registerNativeHost())
   handle('browser:external-set-default-instance', 1, (_, instanceId) =>
     externalBrowser.setDefaultExtensionInstance(externalInstanceId(instanceId)),

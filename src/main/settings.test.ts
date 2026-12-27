@@ -4692,6 +4692,15 @@ describe('browser.proxy 独立代理设置 (#4579)', () => {
     })
     const legacy = await SettingsStore.load(dir)
     expect(legacy.get().browser.proxy).toEqual({ mode: 'follow' })
+    expect(legacy.get().browser.autoCloseTabs).toBe(true)
+
+    // browser.autoCloseTabs 校验与持久化 (#12799)
+    expect(validateSettingsPatch({ browser: { autoCloseTabs: false } })).toEqual({
+      browser: { autoCloseTabs: false },
+    })
+    legacy.update({ browser: { autoCloseTabs: false } })
+    await legacy.flush()
+    expect((await SettingsStore.load(dir)).get().browser.autoCloseTabs).toBe(false)
 
     // 非法 browser.proxy 回落 follow
     for (const bad of [

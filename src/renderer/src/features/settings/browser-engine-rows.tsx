@@ -657,6 +657,21 @@ export function BrowserIsolateTabs({ label }: { label: string }) {
   )
 }
 
+export function BrowserAutoCloseTabs({ label }: { label: string }) {
+  const checked = useBrowserSettings().autoCloseTabs
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(next) => apply({ browser: { autoCloseTabs: next } })}
+      />
+    </>
+  )
+}
+
 export function BrowserIdleDetach({ label }: { label: string }) {
   const { t } = useTranslation('settings')
   const value = useBrowserSettings().idleDetach

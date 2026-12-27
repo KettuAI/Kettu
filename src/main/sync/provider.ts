@@ -229,6 +229,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'git.autoFixMaxFailures',
   'browser.defaultEngine',
   'browser.isolateTabs',
+  'browser.autoCloseTabs',
   'browser.idleDetach',
   'workflow.enabled',
   'workflow.maxWorkingSteps',
