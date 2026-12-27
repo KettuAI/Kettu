@@ -159,3 +159,107 @@ export function injectSandboxedHtmlHead(
   const prefix = options?.fragmentHeadPrefix ?? ''
   return `<!doctype html><html><head>${prefix}${headContent}</head><body>${html}</body></html>`
 }
+
+function skipRawTextElement(html: string, from: number, tag: 'script' | 'style'): number {
+  const lower = html.toLowerCase()
+  const needle = `</${tag}`
+  for (let pos = from; pos < html.length;) {
+    const hit = lower.indexOf(needle, pos)
+    if (hit < 0) return html.length
+    const after = hit + needle.length
+    const next = html.charCodeAt(after)
+    if (after >= html.length || isHtmlSpace(next) || next === 0x2f || next === 0x3e) {
+      const close = html.indexOf('>', after)
+      return close < 0 ? html.length : close + 1
+    }
+    pos = after
+  }
+  return html.length
+}
+
+/**
+ * Scans HTML start tags per HTML5 tokenization (handling `/` separators, newlines, unquoted
+ * attributes containing quotes/apostrophes, and arbitrary attribute lengths) to detect
+ * `<script src>`, `<iframe/frame/embed src>`, and `<object data>` blocked by `GENUI_SANDBOX_CSP`.
+ */
+export function findForbiddenSandboxedResourceTag(
+  html: string,
+): 'script' | 'frame_or_object' | null {
+  const n = html.length
+  for (let i = 0; i < n;) {
+    const lt = html.indexOf('<', i)
+    if (lt < 0 || lt + 1 >= n) return null
+    if (html.startsWith('<!--', lt)) {
+      if (html.startsWith('<!-->', lt)) i = lt + 5
+      else if (html.startsWith('<!--->', lt)) i = lt + 6
+      else {
+        const close = html.indexOf('-->', lt + 4)
+        if (close < 0) return null
+        i = close + 3
+      }
+      continue
+    }
+    if (!isAsciiLetter(html.charCodeAt(lt + 1))) {
+      i = lt + 1
+      continue
+    }
+    let cursor = lt + 2
+    while (cursor < n) {
+      const c = html.charCodeAt(cursor)
+      if (isHtmlSpace(c) || c === 0x2f || c === 0x3e || c === 0x3c) break
+      cursor++
+    }
+    const tag = html.slice(lt + 1, cursor).toLowerCase()
+    const forbiddenAttr =
+      tag === 'script' || tag === 'iframe' || tag === 'frame' || tag === 'embed'
+        ? 'src'
+        : tag === 'object'
+          ? 'data'
+          : null
+    let closed = false
+    while (cursor < n) {
+      const c = html.charCodeAt(cursor)
+      if (c === 0x3e) {
+        cursor++
+        closed = true
+        break
+      }
+      if (isHtmlSpace(c) || c === 0x2f) {
+        cursor++
+        continue
+      }
+      const attrStart = cursor++
+      while (cursor < n) {
+        const d = html.charCodeAt(cursor)
+        if (isHtmlSpace(d) || d === 0x2f || d === 0x3e || d === 0x3d) break
+        cursor++
+      }
+      const attrName = html.slice(attrStart, cursor).toLowerCase()
+      while (cursor < n && isHtmlSpace(html.charCodeAt(cursor))) cursor++
+      if (cursor < n && html.charCodeAt(cursor) === 0x3d) {
+        cursor++
+        while (cursor < n && isHtmlSpace(html.charCodeAt(cursor))) cursor++
+        const quote = html.charCodeAt(cursor)
+        if (quote === 0x22 || quote === 0x27) {
+          const close = html.indexOf(html.charAt(cursor), cursor + 1)
+          cursor = close < 0 ? n : close + 1
+        } else {
+          while (
+            cursor < n &&
+            !isHtmlSpace(html.charCodeAt(cursor)) &&
+            html.charCodeAt(cursor) !== 0x3e
+          )
+            cursor++
+        }
+      }
+      if (forbiddenAttr !== null && attrName === forbiddenAttr) {
+        return tag === 'script' ? 'script' : 'frame_or_object'
+      }
+    }
+    i =
+      closed && (tag === 'script' || tag === 'style')
+        ? skipRawTextElement(html, cursor, tag)
+        : cursor
+  }
+  return null
+}

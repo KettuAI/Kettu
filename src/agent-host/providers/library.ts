@@ -78,6 +78,7 @@ import {
 } from './model-facts'
 import { ModelFactsFeed } from './model-facts-feed'
 import { fetchProviderModels, testProviderConnection } from './probe'
+import { createProviderProbeFetch } from './probe-fetch'
 import { refuseTakenModelIds } from './model-additions'
 import { markEdits, syncedModels } from './model-edits'
 import {
@@ -362,7 +363,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     this.bundledManifest = deps.bundledManifest ?? loadBundledProviderManifest()
     this.manifestKeys = deps.manifestKeys ?? PROVIDERS_MANIFEST_KEYS
     this.manifestUrl = deps.manifestUrl ?? PROVIDERS_MANIFEST_URL
-    this.fetchFn = deps.fetch ?? hostFetch
+    this.fetchFn = createProviderProbeFetch(deps.fetch ?? hostFetch)
     this.readRetryMs = deps.readRetryMs ?? READ_RETRY_MS
     this.now = deps.now ?? (() => Date.now())
     this.log = deps.log ?? (() => {})

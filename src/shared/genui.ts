@@ -4,6 +4,7 @@
 
 import {
   findDocumentHeadTarget,
+  findForbiddenSandboxedResourceTag,
   injectSandboxedHtmlHead,
   safeInlineJson,
 } from './sandbox-html-inject'
@@ -1831,11 +1832,19 @@ export function validateGenUiHtml(input: unknown): GenUiValidationResult<string>
       error: `html exceeds ${GENUI_LIMITS.maxHtmlBytes} bytes (use create_artifact for larger pages).`,
     }
   }
-  if (/<script\b[^>]*\bsrc\s*=/i.test(input)) {
+  const forbidden = findForbiddenSandboxedResourceTag(input)
+  if (forbidden === 'script') {
     return {
       ok: false,
       error:
         'External <script src="..."> tags are blocked in inline GenUI sandboxes; inline your JS/SVG/Canvas or use create_artifact.',
+    }
+  }
+  if (forbidden === 'frame_or_object') {
+    return {
+      ok: false,
+      error:
+        'External frames, embeds, and objects (<iframe/frame/embed src>, <object data>) stay empty in offline sandboxes. Draw it inline with HTML/SVG/Canvas, or share the link in your reply.',
     }
   }
   return { ok: true, value: input }
