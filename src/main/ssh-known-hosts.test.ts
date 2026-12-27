@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   buildEffectiveKnownHostsFiles,
   evaluateKnownHostsTrust,
+  fallbackKnownHostsHostPattern,
   formatKnownHostsHostPattern,
   formatUserKnownHostsOption,
   matchKnownHostsPattern,
@@ -250,5 +251,145 @@ describe('ssh-known-hosts', () => {
     } finally {
       await effective.cleanup?.()
     }
+  })
+
+  it('matches OpenSSH non-22-port fallback to bare hostname (plain, hashed, IPv6) unless bracketed entry or HostKeyAlias overrides (#12919)', async () => {
+    expect(fallbackKnownHostsHostPattern('Example.COM', 22)).toBeUndefined()
+    expect(fallbackKnownHostsHostPattern('Example.COM', 2222)).toBe('example.com')
+    expect(fallbackKnownHostsHostPattern('[::1]', 2222)).toBe('::1')
+    expect(fallbackKnownHostsHostPattern('10.0.1.11', 2222, 'Prod-Web')).toBeUndefined()
+
+    const key1 = makeTestPublicKey()
+    const key2 = makeTestPublicKey()
+    const userKh = path.join(dir, 'non22_user_kh')
+    const kettuKh = sshKnownHostsFile(dir)
+
+    const hashedBare = hashHost('hashed-non22.local')
+    await writeFile(
+      userKh,
+      [
+        `10.0.1.11 ${key1.algorithm} ${key1.base64}`,
+        `${hashedBare} ${key1.algorithm} ${key1.base64}`,
+        `::1 ${key1.algorithm} ${key1.base64}`,
+        `[10.0.1.20]:2222 ${key2.algorithm} ${key2.base64}`,
+        `10.0.1.20 ${key1.algorithm} ${key1.base64}`,
+        `@revoked revoked-bare.local ${key1.algorithm} ${key1.base64}`,
+        `@revoked [10.0.1.30]:2222 ${key1.algorithm} ${key1.base64}`,
+        `10.0.1.30 ${key1.algorithm} ${key1.base64}`,
+      ].join('\n') + '\n',
+    )
+
+    // 1. Plain bare hostname fallback (without and with receivedKey).
+    const bareNoKey = await evaluateKnownHostsTrust({
+      hostPattern: formatKnownHostsHostPattern('10.0.1.11', 2222),
+      fallbackHostPattern: fallbackKnownHostsHostPattern('10.0.1.11', 2222),
+      userFiles: [userKh],
+      kettuFile: kettuKh,
+    })
+    expect(bareNoKey).toMatchObject({
+      status: 'trusted',
+      trustSource: 'user_known_hosts',
+      trustedFile: userKh,
+      fingerprint: key1.fingerprint,
+    })
+
+    const bareMatch = await evaluateKnownHostsTrust({
+      hostPattern: '[10.0.1.11]:2222',
+      userFiles: [userKh],
+      kettuFile: kettuKh,
+      receivedKey: { algorithm: key1.algorithm, fingerprint: key1.fingerprint },
+    })
+    expect(bareMatch).toMatchObject({
+      status: 'trusted',
+      trustSource: 'user_known_hosts',
+      fingerprint: key1.fingerprint,
+    })
+
+    // Mismatching bare hostname stays unknown (OpenSSH ROQUIET), not changed.
+    const bareMismatch = await evaluateKnownHostsTrust({
+      hostPattern: '[10.0.1.11]:2222',
+      userFiles: [userKh],
+      kettuFile: kettuKh,
+      receivedKey: { algorithm: key2.algorithm, fingerprint: key2.fingerprint },
+    })
+    expect(bareMismatch).toEqual({ status: 'unknown' })
+
+    // 2. Hashed |1| bare hostname fallback and IPv6 bare fallback.
+    const hashedFallback = await evaluateKnownHostsTrust({
+      hostPattern: '[hashed-non22.local]:2222',
+      userFiles: [userKh],
+      kettuFile: kettuKh,
+      receivedKey: { algorithm: key1.algorithm, fingerprint: key1.fingerprint },
+    })
+    expect(hashedFallback).toMatchObject({
+      status: 'trusted',
+      trustSource: 'user_known_hosts',
+      fingerprint: key1.fingerprint,
+    })
+
+    const ipv6Fallback = await evaluateKnownHostsTrust({
+      hostPattern: formatKnownHostsHostPattern('::1', 2222),
+      userFiles: [userKh],
+      kettuFile: kettuKh,
+    })
+    expect(ipv6Fallback).toMatchObject({
+      status: 'trusted',
+      trustSource: 'user_known_hosts',
+      fingerprint: key1.fingerprint,
+    })
+
+    // 3. Explicit [host]:port takes precedence and never falls back on mismatch.
+    const bracketedHit = await evaluateKnownHostsTrust({
+      hostPattern: '[10.0.1.20]:2222',
+      userFiles: [userKh],
+      kettuFile: kettuKh,
+      receivedKey: { algorithm: key2.algorithm, fingerprint: key2.fingerprint },
+    })
+    expect(bracketedHit).toMatchObject({ status: 'trusted', fingerprint: key2.fingerprint })
+
+    const bracketedChanged = await evaluateKnownHostsTrust({
+      hostPattern: '[10.0.1.20]:2222',
+      userFiles: [userKh],
+      kettuFile: kettuKh,
+      receivedKey: { algorithm: key1.algorithm, fingerprint: key1.fingerprint },
+    })
+    expect(bracketedChanged).toMatchObject({
+      status: 'changed',
+      expectedFingerprint: key2.fingerprint,
+    })
+
+    // 4. HostKeyAlias set disables bare-hostname fallback (even if alias looks bracketed).
+    const aliasNamed = await evaluateKnownHostsTrust({
+      hostPattern: formatKnownHostsHostPattern('10.0.1.11', 2222, 'prod-alias'),
+      fallbackHostPattern: fallbackKnownHostsHostPattern('10.0.1.11', 2222, 'prod-alias') ?? null,
+      userFiles: [userKh],
+      kettuFile: kettuKh,
+    })
+    expect(aliasNamed).toEqual({ status: 'unknown' })
+
+    const aliasBracketed = await evaluateKnownHostsTrust({
+      hostPattern: formatKnownHostsHostPattern('10.0.1.11', 2222, '[10.0.1.11]:2222'),
+      fallbackHostPattern:
+        fallbackKnownHostsHostPattern('10.0.1.11', 2222, '[10.0.1.11]:2222') ?? null,
+      userFiles: [userKh],
+      kettuFile: kettuKh,
+    })
+    expect(aliasBracketed).toEqual({ status: 'unknown' })
+
+    // 5. Revoked entries on either bare host or [host]:port are never trusted.
+    const bareRevoked = await evaluateKnownHostsTrust({
+      hostPattern: '[revoked-bare.local]:2222',
+      userFiles: [userKh],
+      kettuFile: kettuKh,
+      receivedKey: { algorithm: key1.algorithm, fingerprint: key1.fingerprint },
+    })
+    expect(bareRevoked).toMatchObject({ status: 'revoked', expectedFile: userKh })
+
+    const portRevokedNoKey = await evaluateKnownHostsTrust({
+      hostPattern: '[10.0.1.30]:2222',
+      userFiles: [userKh],
+      kettuFile: kettuKh,
+    })
+    expect(portRevokedNoKey).toEqual({ status: 'unknown' })
   })
 })

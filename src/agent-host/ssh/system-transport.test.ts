@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from 'node:crypto'
 import { access, chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -1545,4 +1546,85 @@ describe('SystemSshTransport and SSH problem classification', () => {
       }
     },
   )
+
+  it('trusts non-22 ssh_config servers via bare-hostname fallback and keeps probe verification aligned with isHostKeyTrusted (#12919)', async () => {
+    const userKh = path.join(dir, 'non22_user_kh')
+    const server = makeServer({ alias: 'prod-2222', port: 2222 })
+    const makePortResolver = (opts: { port?: number; hostKeyAlias?: string } = {}) => {
+      const port = opts.port ?? 2222
+      return async (alias: string) => ({
+        stdout: [
+          `host ${alias}`,
+          'user deploy',
+          'hostname 10.0.1.11',
+          `port ${port}`,
+          ...(opts.hostKeyAlias ? [`hostkeyalias ${opts.hostKeyAlias}`] : []),
+          `userknownhostsfile ${userKh}`,
+        ].join('\n'),
+      })
+    }
+
+    // 1. Plain bare-hostname entry in known_hosts (no [host]:2222) -> trusted by both isHostKeyTrusted and probe.
+    await writeFile(userKh, `10.0.1.11 ssh-ed25519 ${FAKE_PUBKEY_B64}\n`)
+    const plainTransport = new SystemSshTransport({
+      dataPath: dir,
+      program: fakeProgram('ok'),
+      resolve: makePortResolver(),
+      home: dir,
+      platform: 'linux',
+    })
+    expect(await plainTransport.isHostKeyTrusted(server)).toBe(true)
+    const plainProbe = await plainTransport.probe(server)
+    expect(plainProbe).toMatchObject({
+      status: 'verified',
+      algorithm: 'ssh-ed25519',
+      fingerprint: FAKE_PUBKEY_FP,
+      hostPattern: '[10.0.1.11]:2222',
+      trustSource: 'user_known_hosts',
+    })
+
+    // 2. Hashed |1| bare-hostname entry (e.g. Debian HashKnownHosts yes) -> trusted by both.
+    const salt = randomBytes(20)
+    const digest = createHmac('sha1', salt).update('10.0.1.11', 'utf8').digest()
+    await writeFile(
+      userKh,
+      `|1|${salt.toString('base64')}|${digest.toString('base64')} ssh-ed25519 ${FAKE_PUBKEY_B64}\n`,
+    )
+    expect(await plainTransport.isHostKeyTrusted(server)).toBe(true)
+    const hashedProbe = await plainTransport.probe(server)
+    expect(hashedProbe).toMatchObject({
+      status: 'verified',
+      fingerprint: FAKE_PUBKEY_FP,
+      trustSource: 'user_known_hosts',
+    })
+
+    // 3. HostKeyAlias set -> disables bare-hostname fallback; neither isHostKeyTrusted nor probe reports verified.
+    const aliasTransport = new SystemSshTransport({
+      dataPath: dir,
+      program: fakeProgram('ok', FAKE_PUBKEY_B64),
+      resolve: makePortResolver({ hostKeyAlias: 'custom-alias' }),
+      home: dir,
+      platform: 'linux',
+    })
+    expect(await aliasTransport.isHostKeyTrusted(server)).toBe(false)
+    const aliasProbe = await aliasTransport.probe(server)
+    expect(aliasProbe).toMatchObject({
+      status: 'new_fingerprint',
+      errorCode: 'host_key_untrusted',
+      algorithm: 'ssh-ed25519',
+      fingerprint: FAKE_PUBKEY_FP,
+      hostPattern: 'custom-alias',
+    })
+
+    // 4. Empty known_hosts with exit-0 ssh: probe must not report verified when isHostKeyTrusted is false.
+    await writeFile(userKh, '')
+    expect(await plainTransport.isHostKeyTrusted(server)).toBe(false)
+    const untrustedProbe = await plainTransport.probe(server)
+    expect(untrustedProbe).toMatchObject({
+      status: 'new_fingerprint',
+      errorCode: 'host_key_untrusted',
+      fingerprint: FAKE_PUBKEY_FP,
+      hostPattern: '[10.0.1.11]:2222',
+    })
+  })
 })

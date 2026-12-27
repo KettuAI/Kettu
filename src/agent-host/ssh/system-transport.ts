@@ -35,12 +35,14 @@ import {
   buildEffectiveKnownHostsFiles,
   defaultUserKnownHostsFiles,
   evaluateKnownHostsTrust,
+  fallbackKnownHostsHostPattern,
   formatKnownHostsHostPattern,
   formatUserKnownHostsOption,
   matchKnownHostsPattern,
   parseKnownHostsText,
   shortenHomePath,
   sshKnownHostsFile,
+  type KnownHostsDecision,
 } from '../../main/ssh-known-hosts'
 import { writeFileAtomic } from '../../main/json-file'
 import { CLOSE_GRACE_MS } from '../../remote-host/limits'
@@ -453,6 +455,7 @@ export class SystemSshTransport implements SshTransport {
   private async resolveAliasInfo(server: ManagedSshServer): Promise<{
     resolved: ResolvedSshConfig | null
     hostPattern: string
+    fallbackHostPattern: string | null
     userFiles: string[]
     globalFiles: string[]
     missingSsh: boolean
@@ -466,6 +469,7 @@ export class SystemSshTransport implements SshTransport {
       return {
         resolved: null,
         hostPattern: formatKnownHostsHostPattern(server.host, server.port),
+        fallbackHostPattern: fallbackKnownHostsHostPattern(server.host, server.port) ?? null,
         userFiles: defaultUserKnownHostsFiles(this.home, this.platform),
         globalFiles: [],
         missingSsh: res.reason === 'missing',
@@ -475,6 +479,8 @@ export class SystemSshTransport implements SshTransport {
     return {
       resolved: config,
       hostPattern: formatKnownHostsHostPattern(config.hostname, config.port, config.hostKeyAlias),
+      fallbackHostPattern:
+        fallbackKnownHostsHostPattern(config.hostname, config.port, config.hostKeyAlias) ?? null,
       userFiles:
         config.userKnownHostsFiles.length > 0
           ? config.userKnownHostsFiles
@@ -484,16 +490,26 @@ export class SystemSshTransport implements SshTransport {
     }
   }
 
-  /** Fast known_hosts check for policy gating without spawning a remote connection. */
-  async isHostKeyTrusted(server: ManagedSshServer): Promise<boolean> {
-    if (server.lastCheck?.status === 'host_key_changed') return false
-    const info = await this.resolveAliasInfo(server)
-    const decision = await evaluateKnownHostsTrust({
+  private evaluateAliasTrust(info: {
+    hostPattern: string
+    fallbackHostPattern: string | null
+    userFiles: string[]
+    globalFiles: string[]
+  }): Promise<KnownHostsDecision> {
+    return evaluateKnownHostsTrust({
       hostPattern: info.hostPattern,
+      fallbackHostPattern: info.fallbackHostPattern,
       userFiles: info.userFiles,
       globalFiles: info.globalFiles,
       kettuFile: this.knownHostsFile,
     })
+  }
+
+  /** Fast known_hosts check for policy gating without spawning a remote connection. */
+  async isHostKeyTrusted(server: ManagedSshServer): Promise<boolean> {
+    if (server.lastCheck?.status === 'host_key_changed') return false
+    const info = await this.resolveAliasInfo(server)
+    const decision = await this.evaluateAliasTrust(info)
     return decision.status === 'trusted'
   }
 
@@ -1183,12 +1199,27 @@ export class SystemSshTransport implements SshTransport {
           return { ...base, status: 'git_only', latencyMs }
         }
         const osInfo = parseRemoteOsOutput(stdoutText, run.stderr)
-        const khDecision = await evaluateKnownHostsTrust({
-          hostPattern: info.hostPattern,
-          userFiles: info.userFiles,
-          globalFiles: info.globalFiles,
-          kettuFile: this.knownHostsFile,
-        })
+        const khDecision = await this.evaluateAliasTrust(info)
+        if (khDecision.status !== 'trusted') {
+          const fetched = await this.fetchHostKeyViaSsh(server.alias, info, runtimeDir, false)
+          return {
+            ...base,
+            status: 'new_fingerprint',
+            latencyMs,
+            errorCode: 'host_key_untrusted',
+            ...(fetched
+              ? {
+                  algorithm: fetched.algorithm,
+                  fingerprint: fetched.fingerprint,
+                  publicKeyBase64: fetched.publicKeyBase64,
+                  hostPattern: fetched.hostPattern,
+                }
+              : {
+                  error:
+                    'Host key could not be verified in known_hosts. Trust the fingerprint to allow SSH tools.',
+                }),
+          }
+        }
         return {
           ...base,
           status: 'verified',
@@ -1199,16 +1230,12 @@ export class SystemSshTransport implements SshTransport {
                 ...(osInfo.osLabel ? { remoteOsLabel: osInfo.osLabel } : {}),
               }
             : {}),
-          ...(khDecision.status === 'trusted'
-            ? {
-                algorithm: khDecision.algorithm,
-                fingerprint: khDecision.fingerprint,
-                publicKeyBase64: khDecision.publicKeyBase64,
-                hostPattern: info.hostPattern,
-                trustSource: khDecision.trustSource,
-                trustedFile: shortenHomePath(khDecision.trustedFile, this.home),
-              }
-            : {}),
+          algorithm: khDecision.algorithm,
+          fingerprint: khDecision.fingerprint,
+          publicKeyBase64: khDecision.publicKeyBase64,
+          hostPattern: info.hostPattern,
+          trustSource: khDecision.trustSource,
+          trustedFile: shortenHomePath(khDecision.trustedFile, this.home),
         }
       }
 
@@ -1235,12 +1262,7 @@ export class SystemSshTransport implements SshTransport {
       }
 
       if (problem === 'host_changed') {
-        const existing = await evaluateKnownHostsTrust({
-          hostPattern: info.hostPattern,
-          userFiles: info.userFiles,
-          globalFiles: info.globalFiles,
-          kettuFile: this.knownHostsFile,
-        })
+        const existing = await this.evaluateAliasTrust(info)
         const fetched = await this.fetchHostKeyViaSsh(server.alias, info, runtimeDir, true)
         const receivedFp = fetched?.fingerprint ?? extractStderrFingerprint(run.stderr)
         return {
@@ -1280,12 +1302,7 @@ export class SystemSshTransport implements SshTransport {
       }
 
       if (problem === 'auth') {
-        const khDecision = await evaluateKnownHostsTrust({
-          hostPattern: info.hostPattern,
-          userFiles: info.userFiles,
-          globalFiles: info.globalFiles,
-          kettuFile: this.knownHostsFile,
-        })
+        const khDecision = await this.evaluateAliasTrust(info)
         return {
           ...base,
           status: 'auth_failed',
@@ -1453,17 +1470,17 @@ export class SystemSshTransport implements SshTransport {
 
   private async throwClassifiedSshError(
     server: ManagedSshServer,
-    info: { hostPattern: string; userFiles: string[]; globalFiles: string[] },
+    info: {
+      hostPattern: string
+      fallbackHostPattern: string | null
+      userFiles: string[]
+      globalFiles: string[]
+    },
     stderr: string,
   ): Promise<never> {
     const problem = sshProblem(stderr)
     if (problem === 'host_changed') {
-      const existing = await evaluateKnownHostsTrust({
-        hostPattern: info.hostPattern,
-        userFiles: info.userFiles,
-        globalFiles: info.globalFiles,
-        kettuFile: this.knownHostsFile,
-      })
+      const existing = await this.evaluateAliasTrust(info)
       const expectedAlgorithm =
         existing.status === 'trusted'
           ? existing.algorithm
