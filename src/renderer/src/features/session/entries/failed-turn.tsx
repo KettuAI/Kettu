@@ -8,8 +8,11 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { resolveLimitContinueDisplay } from '@shared/limit-reached-notice'
-import { failedTurnRetryContent, isLatestLimitContinueNotice } from '@shared/thread'
+import {
+  isLatestLimitContinueNotice,
+  resolveLimitContinueDisplay,
+} from '@shared/limit-reached-notice'
+import { failedTurnRetryContent } from '@shared/thread'
 import { retryTurn } from '@renderer/app/actions'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -157,12 +160,15 @@ export function ProtocolConversionFailedActions({
  */
 export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; entryId: string }) {
   const { t } = useTranslation('session')
+  const origin = useSessionsStore((s) => s.byId[sessionId]?.origin)
   const lastTurn = useSessionsStore((s) => s.byId[sessionId]?.lastTurn)
   const latest = useThreadsStore((s) =>
     isLatestLimitContinueNotice(s.replicas[sessionId]?.state, entryId),
   )
   const [stopping, setStopping] = useState(false)
   const display = resolveLimitContinueDisplay(lastTurn)
+  // User-facing sessions show the dedicated hold card at the end of the thread instead of duplicating here.
+  if (origin !== 'subagent' && origin !== 'bot_work') return null
   if (!latest || !display) return null
   const limit = lastTurn?.limit ? limitPhrase(lastTurn.limit) : ''
   const planned = display.kind === 'planned'

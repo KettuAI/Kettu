@@ -1816,7 +1816,47 @@
     "roleClearedCarried_other": "{{agent}} 退出角色「{{role}}」· 带上前面 {{count}} 轮",
     "omitted_other": "带过去的内容。还有 {{count}} 轮没带，它能用读历史的工具取回。",
     "whole": "带过去的内容。",
-    "summarize": "已要求它先总结前面的对话再接着做"
+    "summarize": "已要求它先总结前面的对话再接着做",
+    "atLimit": {
+      "headline": "{{agent}}接着跑",
+      "why": {
+        "limit": "{{agent}}额度用完",
+        "disabled": "{{agent}}已停用",
+        "revoked": "{{agent}}登录已失效"
+      },
+      "changeSame": "模型和强度不变",
+      "changeEffort": "强度改为{{effort}}",
+      "changeModel": "模型换成 {{model}}",
+      "changeModelEffort": "模型换成 {{model}} · {{effort}}",
+      "turns_other": "带上前面 {{count}} 轮",
+      "unchanged": "{{value}}，不变",
+      "changed": "{{from}} 换成 {{to}}",
+      "skipSep": "、",
+      "skipItem": "{{agent}}（{{reason}}）",
+      "skip": {
+        "exhausted": "额度用完",
+        "exhaustedResets": "额度用完，{{time}} 刷新",
+        "signed_out": "没登录",
+        "disabled": "已停用",
+        "missing": "已移除",
+        "unavailable": "暂时不可用",
+        "model_unavailable": "没有该模型",
+        "tried": "本轮已试过"
+      },
+      "fields": {
+        "time": "时间",
+        "model": "模型",
+        "effort": "推理强度",
+        "permissions": "权限",
+        "skipped": "跳过了",
+        "carried": "带过去",
+        "notCarried": "没带过去"
+      },
+      "carriedTrimmed": "最初的要求和最近几轮，更早的它会自己查",
+      "carriedAll": "前面的全部对话",
+      "droppedSubagents_other": "正在跑的 {{count}} 个子智能体，它会根据已有改动接着做",
+      "pickOther": "改选别人"
+    }
   },
   "view": {
     "couldntOpen": "无法打开此会话",
@@ -1876,16 +1916,7 @@
     "plannedWithLimit": "将在 {{time}} 限额重置后自动继续 · {{limit}}限额",
     "off": "不会自动继续",
     "cancel": "取消自动继续",
-    "cancelFailed": "没能取消自动继续",
-    "coldCacheTitle": "预计 {{time}} 限额重置，但不会自动继续",
-    "coldCacheTitleWithLimit": "预计 {{time}} 限额重置 · {{limit}}限额，但不会自动继续",
-    "coldCacheTitleReset": "限额已过重置时间，未自动继续",
-    "coldCacheTitleResetWithLimit": "{{limit}}限额已过重置时间，未自动继续",
-    "coldCacheTitleNoTime": "已暂停自动继续（提示词缓存将过期）",
-    "coldCacheDetail": "当前上下文约 {{tokens}} tokens，届时提示词缓存已过期，将跳过自动继续以避免高额冷缓存重写。可在重置后手动继续，或现在切换智能体、压缩上下文、开启新会话。",
-    "coldCacheDetailNoTokens": "当前上下文较大，届时提示词缓存已过期，将跳过自动继续以避免高额冷缓存重写。可在重置后手动继续，或现在切换智能体、压缩上下文、开启新会话。",
-    "coldCacheDetailReset": "当前上下文约 {{tokens}} tokens，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。",
-    "coldCacheDetailResetNoTokens": "当前上下文较大，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。"
+    "cancelFailed": "没能取消自动继续"
   },
   "continueTurn": {
     "continue": "继续",
@@ -1908,7 +1939,21 @@
     "switchAgent": "换智能体",
     "viewUsage": "查看用量",
     "noOtherAgent": "暂无其他可切换的智能体",
-    "heldOutside": "请先在终端结束接管后再切换智能体"
+    "heldOutside": "请先在终端结束接管后再切换智能体",
+    "hold": {
+      "waitingTitle": "{{time}} 自动继续",
+      "stoppedTitle": "额度用完，已停下",
+      "waitingOwn": "{{agent}}的额度到时刷新。",
+      "waitingRetry": "到时会自动重试 {{agent}}。",
+      "waitingAllExhausted": "能换的都用完了，{{agent}}最先刷新，到时由它接着跑。",
+      "stoppedWithReset": "{{agent}}的额度 {{time}} 刷新，不会自动继续。",
+      "stoppedAfterReset": "{{agent}}的额度已刷新，不会自动继续。",
+      "stoppedUnknown": "{{agent}}的额度已用完，不会自动继续。",
+      "dontContinue": "不继续",
+      "continueAtReset": "到点继续",
+      "continueNow": "现在继续",
+      "switchAgent": "换一个智能体"
+    }
   },
   "thread": {
     "label": "对话",

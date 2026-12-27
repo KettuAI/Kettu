@@ -12,12 +12,14 @@ import {
   modelOptionForValue,
   resetTimeText,
 } from './plan-limits'
-import type {
-  AgentId,
-  ConfigOption,
-  PendingSessionProvider,
-  SessionProviderView,
-  SessionStatus,
+import {
+  latestErrorNotice,
+  type AgentId,
+  type ConfigOption,
+  type PendingSessionProvider,
+  type SessionProviderView,
+  type SessionStatus,
+  type ThreadState,
 } from './thread'
 
 export type LimitNoticeSessionOrigin = SessionSummary['origin']
@@ -79,6 +81,10 @@ export interface ResolvedLimitReachedNotice {
   resetsAt: number | null
   /** Scheduled auto-continue timestamp from `lastTurn` when still in the future. */
   continuesAt: number | null
+  /** Agent that will carry the session on at `continuesAt` when it differs from the current one. */
+  continuesBy?: AgentId
+  /** True when the session stopped without auto-continue and the known reset time has already passed. */
+  resetPassed?: boolean
 }
 
 export interface SwitchAgentCandidate {
@@ -112,6 +118,16 @@ export type SwitchAgentAvailability =
   | { available: true; alternativeCount: number }
   | { available: false; reason: SwitchAgentBlockedReason; alternativeCount: 0 }
 
+/** Whether `entryId` is the latest error notice on an idle session (where LimitContinueLine renders). */
+export function isLatestLimitContinueNotice(
+  state: ThreadState | null | undefined,
+  entryId: string,
+): boolean {
+  if (!state) return false
+  if (state.session.status !== 'ready' && state.session.status !== 'closed') return false
+  return latestErrorNotice(state)?.id === entryId
+}
+
 /** Resolved display state for the error-card auto-continue status line (`LimitContinueLine`). */
 export type LimitContinueDisplayState =
   { kind: 'planned'; continuesAt: number; continuesBy?: AgentId } | { kind: 'off' }
@@ -124,9 +140,11 @@ export function resolveLimitContinueDisplay(
     | Pick<LastTurn, 'reason' | 'failureReason' | 'continuesAt' | 'continuesBy' | 'limit'>
     | null
     | undefined,
-  _now?: number,
-  _fallbackContextTokens?: number | null,
+  now?: number,
+  fallbackContextTokens?: number | null,
 ): LimitContinueDisplayState | null {
+  void now
+  void fallbackContextTokens
   if (!isQuotaLimitLastTurn(lastTurn)) return null
   if (typeof lastTurn?.continuesAt === 'number' && Number.isFinite(lastTurn.continuesAt)) {
     return {
@@ -221,7 +239,7 @@ export function resolveLimitReachedNotice(
       }
     : null
   const lastTurn = input.lastTurn
-  if (lastTurn?.reason !== 'limit') return otherModels
+  if (!isQuotaLimitLastTurn(lastTurn)) return otherModels
 
   const anyHasCapacity = modelLiveLimits.some(
     (limit) =>
@@ -239,6 +257,7 @@ export function resolveLimitReachedNotice(
     .sort(compareReachedLimits)[0]
 
   const continuesAt = validFutureTime(lastTurn.continuesAt, input.now)
+  const continuesBy = lastTurn.continuesBy
 
   if (liveReached) {
     return {
@@ -249,17 +268,47 @@ export function resolveLimitReachedNotice(
       account,
       resetsAt: validFutureTime(liveReached.resetsAt, input.now),
       continuesAt,
+      ...(continuesBy ? { continuesBy } : {}),
     }
   }
 
-  if (!lastTurn.limit) return otherModels
+  if (!lastTurn.limit) {
+    if (continuesAt !== null || lastTurn.continuesAt === null) {
+      return {
+        kind: 'stopped',
+        source: 'last_turn',
+        window: 'quota',
+        label: '',
+        account,
+        resetsAt: null,
+        continuesAt,
+        ...(continuesBy ? { continuesBy } : {}),
+      }
+    }
+    return otherModels
+  }
 
   const turnLimit = lastTurn.limit
+  const resetPassed =
+    turnLimit.resetsAt !== null &&
+    Number.isFinite(turnLimit.resetsAt) &&
+    turnLimit.resetsAt <= input.now
   if (
     turnLimit.resetsAt !== null &&
     (!Number.isFinite(turnLimit.resetsAt) || turnLimit.resetsAt <= input.now)
   ) {
-    return null
+    if (continuesAt === null && lastTurn.continuesAt !== null) return null
+    return {
+      kind: 'stopped',
+      source: 'last_turn',
+      window: turnLimit.window,
+      label: turnLimit.label,
+      account: firstNonEmpty(input.accountLabel, turnLimit.account, input.agentName),
+      resetsAt: null,
+      continuesAt,
+      ...(continuesBy ? { continuesBy } : {}),
+      ...(resetPassed && continuesAt === null ? { resetPassed: true } : {}),
+    }
   }
 
   const synthetic: PlanLimit = {
@@ -295,6 +344,7 @@ export function resolveLimitReachedNotice(
     account: firstNonEmpty(input.accountLabel, turnLimit.account, input.agentName),
     resetsAt: validFutureTime(turnLimit.resetsAt, input.now),
     continuesAt,
+    ...(continuesBy ? { continuesBy } : {}),
   }
 }
 

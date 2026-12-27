@@ -32883,11 +32883,12 @@ export class SessionManager {
   }
 
   /** Legacy entrypoint kept for tests; reconciles per-agent atLimit rules. */
-  continueSettingChanged(_on?: boolean): void {
+  continueSettingChanged(on?: boolean): void {
+    void on
     this.atLimit.settingChanged()
   }
 
-  private continueSession(sessionId: string): Promise<void> {
+  continueSession(sessionId: string): Promise<void> {
     return this.atLimit.continueSession(sessionId)
   }
 

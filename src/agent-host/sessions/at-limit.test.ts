@@ -12,13 +12,7 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption, StopReason, TakeoverEntry, ThreadEntry } from '@shared/thread'
 import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
 import type { AgentManager } from '../agents'
-import {
-  AgentRequestError,
-  type AgentConnection,
-  type PromptResult,
-  type SessionOptions,
-  type SessionTarget,
-} from '../connection'
+import { AgentRequestError, type AgentConnection, type PromptResult } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
@@ -299,7 +293,7 @@ async function createHarness(opts: {
       unregister: () => {},
       closeSession: async () => {},
       reopen: () => {},
-      newSession: async (_cwd: string, _options?: SessionOptions) => {
+      newSession: async () => {
         const acpId = `${agentId}-acp-${++seq}`
         const cfg = structuredClone(defaultConfigs[agentId]!)
         activeConfigs.set(acpId, Object.fromEntries(cfg.map((o) => [o.id, o.value])))
@@ -337,7 +331,7 @@ async function createHarness(opts: {
           o.id in current ? { ...o, value: current[o.id]! } : o,
         )
       },
-      register: (_acpId: string, _target: SessionTarget) => {},
+      register: () => {},
       prompt: async (acpId: string, content) => {
         const text = content
           .filter((b): b is { type: 'text'; text: string } => b.type === 'text')

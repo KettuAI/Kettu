@@ -1,13 +1,7 @@
 // Per-agent quota-exhausted relay, waiting, pre-send switching, and restart recovery.
 
 import { harnessOf, isExternalAgent, type AgentId } from '@shared/agents'
-import type {
-  AgentStatus,
-  LastTurn,
-  LastTurnLimit,
-  PlanLimit,
-  SessionSummary,
-} from '@shared/agent-host'
+import type { AgentStatus, LastTurn, LastTurnLimit, PlanLimit } from '@shared/agent-host'
 import {
   AT_LIMIT_FALLBACK_WAIT_MS,
   atLimitStandInChoices,
@@ -24,33 +18,26 @@ import {
 } from '@shared/at-limit'
 import {
   evaluatePreSendAccountSwitch,
-  normalizeCanonicalModelId,
   resolveSourceModelIdentity,
   type PreSendAccountSwitchDecision,
   type PreSendAccountSwitchReason,
   type SelectedLimitBackupAccount,
 } from '@shared/limit-account-fallback'
-import { effectiveModeOf, type ModeRank } from '@shared/permission-modes'
 import { isWorktreeUnreadable } from '@shared/git'
 import { isNonLimitTurnError, resetTimeText } from '@shared/plan-limits'
 import { reachedLimit } from '@shared/session-groups'
 import { sanitizeRetryAt } from '@shared/session-failure'
-import type { HostSettings } from '@shared/settings'
 import {
   failedAfterTurnEnd,
   retryableTurn,
   sortAgentIds,
   type ConfigOption,
   type InterSessionKind,
-  type Patch,
   type SessionProviderView,
-  type SessionView,
   type ThreadEntry,
-  type ThreadState,
   type UserContent,
 } from '@shared/thread'
 import type { BotSessionRef } from '@shared/bots'
-import type { PortDevice } from '@shared/remote/device'
 import { mergeStartValues } from '../agent-options'
 import { agentEntryBefore } from '../artifacts/entries'
 import { HostError } from '../errors'
@@ -58,8 +45,6 @@ import { t } from '../i18n'
 import type { PluginRoute } from '../plugin-runtime/hooks'
 import { sanitizeModelRetryError } from '../session-updates'
 import type { CancelledLimitWindow, SessionRecord } from '../storage'
-import type { ThreadPage } from '../threads/model'
-import type { ThreadStore } from '../threads/store'
 import { canSend } from './agent-tasks'
 import { chosenConfig } from './config-values'
 import {
@@ -69,199 +54,24 @@ import {
   CONTINUE_RETRY_MS,
   CONTINUE_STAGGER_MS,
 } from './constants'
-import type { SessionManagerDeps } from './deps'
 import type { Live, Turn } from './live'
 import { lastTurnLimit, limitWindowOf, sameLimitWindow } from './limit-windows'
-import type { PluginRouting, RoutedAccount } from './plugin-routing'
+import type { RoutedAccount } from './plugin-routing'
 import { CONTINUE_PROMPT, RETRY_CONTINUE_PROMPT, retryContinueFrom } from './resume'
 import { agentAddedNothing } from './thread-activity'
+import {
+  atLimitSettingsChanged,
+  effectiveEffortValue,
+  MAX_LIMIT_AUTO_SWITCHES,
+  modelLabelOf,
+  modeValueOf,
+  spacedName,
+  toSelectedBackup,
+  type AtLimitHost,
+  type CreateSwitch,
+} from './at-limit-helpers'
 
-type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
-type MessageFrom = UserEntry['from']
-
-/** Maximum automatic limit relays in a single exhaustion round before waiting or stopping. */
-const MAX_LIMIT_AUTO_SWITCHES = 8
-
-/** Whether any host setting that affects per-agent at-limit rules changed. */
-export function atLimitSettingsChanged(previous: HostSettings, next: HostSettings): boolean {
-  return (
-    previous.continueAfterLimit !== next.continueAfterLimit ||
-    previous.autoSwitchAccountOnLimit !== next.autoSwitchAccountOnLimit ||
-    JSON.stringify(previous.atLimit ?? {}) !== JSON.stringify(next.atLimit ?? {}) ||
-    JSON.stringify(previous.agentOrder ?? []) !== JSON.stringify(next.agentOrder ?? [])
-  )
-}
-
-/** Formats an agent name for zh-CN copy where ASCII word endings take a trailing space. */
-function spacedName(name: string, locale: string | undefined): string {
-  if ((locale ?? 'en').startsWith('zh') && /[\w]$/.test(name)) return `${name} `
-  return name
-}
-
-function effectiveEffortValue(
-  config: readonly ConfigOption[] | undefined,
-  fallback?: string | null,
-): string | null {
-  const opt = config?.find((o) => o.category === 'thought_level')
-  if (opt && typeof opt.value === 'string' && opt.value.trim()) return opt.value.trim()
-  return fallback?.trim() || null
-}
-
-function modelLabelOf(
-  config: readonly ConfigOption[] | undefined,
-  fallback?: string | null,
-): { value: string | null; name: string | null } {
-  const opt = config?.find((o) => o.category === 'model' && o.type === 'select')
-  const raw =
-    (typeof opt?.value === 'string' && opt.value.trim() ? opt.value.trim() : null) ??
-    fallback?.trim() ??
-    null
-  if (!raw) return { value: null, name: null }
-  const choice = opt?.choices?.find((c) => c.value === raw || c.modelId === raw)
-  return {
-    value: raw,
-    name: choice?.name?.trim() || choice?.modelId || raw,
-  }
-}
-
-function modeValueOf(
-  agentId: AgentId,
-  config: readonly ConfigOption[] | undefined,
-  recordConfig?: Readonly<Record<string, string | boolean>>,
-): string | null {
-  const eff = config ? effectiveModeOf(agentId, config) : null
-  if (eff) return eff.value
-  const raw = recordConfig?.mode
-  return typeof raw === 'string' && raw.trim() ? raw.trim() : null
-}
-
-function toSelectedBackup(choice: AtLimitTakeoverChoice): SelectedLimitBackupAccount {
-  const modelValue = choice.modelValue ?? ''
-  return {
-    agentId: choice.agentId,
-    name: choice.name,
-    canonicalModelId: normalizeCanonicalModelId(modelValue) || modelValue,
-    modelValue,
-    modelName: choice.modelName ?? modelValue,
-    remainingPercent: choice.remainingPercent,
-    options: choice.options,
-  }
-}
-
-export interface CreateSwitch {
-  fromAgentId: AgentId
-  fromName: string
-  home: SessionHome
-  backup: SelectedLimitBackupAccount
-  takeover?: AtLimitTakeoverChoice
-  skipped?: AtLimitSkippedStep[]
-  why:
-    | PluginRoute
-    | {
-        reason: PreSendAccountSwitchReason
-        limit: LastTurnLimit | null
-        preSend: true
-      }
-}
-
-export interface AtLimitHost {
-  readonly deps: SessionManagerDeps
-  readonly records: Map<string, SessionRecord>
-  readonly live: Map<string, Live>
-  readonly nonLimitFailedTurns: Set<string>
-  readonly pluginRouting: () => PluginRouting
-  isStopped(): boolean
-  now(): number
-  isArchived(record: SessionRecord): boolean
-  isLiveCurrent(sessionId: string, live: Live): boolean
-  hasActiveTransition(live: Live): boolean
-  isTeardownPending(sessionId: string): boolean
-  blockingWaitingCount(live: Live): number
-  recordOf(sessionId: string): SessionRecord
-  assertRegistered(sessionId: string): void
-  knownOptionsOf(agentId: AgentId): ConfigOption[]
-  startModeOf(agentId: AgentId): Record<string, string>
-  resolveInitialProvider(
-    agentId: AgentId,
-    provider: SessionProviderView | null | undefined,
-    options?: Record<string, string | boolean>,
-  ): {
-    provider: SessionProviderView | null
-    options: Record<string, string | boolean>
-    explicitOfficial: boolean
-  }
-  modelOptionOf(
-    config: readonly ConfigOption[],
-    summaryModel: string | null | undefined,
-  ): ConfigOption | undefined
-  allowsAgentFullAccess(agentId: AgentId): boolean
-  titleOf(liveOrRecord: Live | SessionRecord): string
-  summary(sessionId: string): SessionSummary
-  nextId(live: Live): string
-  emit(live: Live, patches: Patch[]): void
-  update(live: Live, changes: Partial<SessionView>): void
-  persist(live: Live): void
-  saveIndex(sessionId?: string): void
-  touch(sessionId: string): void
-  tellStepLimit(record: SessionRecord): void
-  beginHandoff(live: Live): { token: symbol; generation: number }
-  isHandoffOwned(live: Live, token: symbol, generation: number): boolean
-  applyRewind(live: Live): Promise<void>
-  handOver(
-    live: Live,
-    agentId: AgentId,
-    values: Record<string, string | boolean>,
-    summarize: boolean,
-    provider?: SessionProviderView | null,
-    handoff?: { token: symbol; generation: number },
-    roleTransition?: undefined,
-    maxRank?: ModeRank,
-    atLimit?: AtLimitTakeoverDetails,
-  ): Promise<void>
-  applyBotChatLevelToTakeover(live: Live): void
-  refreshRelease(live: Live): void
-  resumeDeferredDispatch(live: Live): void
-  startTurn(
-    live: Live,
-    content: UserContent[],
-    startedAt: number,
-    entryId: string | null,
-    portId: string | null,
-    interSession: false | InterSessionKind,
-  ): void
-  sendPrompt(
-    live: Live,
-    content: UserContent[],
-    from?: MessageFrom,
-    portId?: string,
-    device?: PortDevice,
-    approval?: true,
-    kettu?: true,
-  ): void
-  sendFromKettu(sessionId: string, text: string, guard: () => boolean): Promise<unknown>
-  drainQueue(live: Live, chosen?: boolean): void
-  pauseQueue(live: Live): void
-  cancelInterSessionTimer(live: Live): void
-  giveBack(live: Live, turn: Turn): void
-  reportRun(
-    live: Live,
-    result: {
-      stopReason: null
-      error: { message: string; detail?: string }
-      usage: null
-      turn: Turn
-    },
-  ): boolean
-  reportStep(live: Live, turn: Turn, ok: boolean, error: string): boolean
-  resolveAutoFixTurn(sessionId: string, result: { ok: boolean; error: string | null }): void
-  revive(sessionId: string): Promise<Live>
-  readPage(
-    record: SessionRecord,
-    fn: (store: ThreadStore) => Promise<ThreadPage | null>,
-  ): Promise<ThreadPage | null>
-  interSessionKindOfEntry(thread: ThreadState, entry: UserEntry): false | InterSessionKind
-  descendantSubagentCount(sessionId: string): number
-}
+export { atLimitSettingsChanged, type AtLimitHost, type CreateSwitch }
 
 export class AtLimitController {
   /** Active timers scheduled to carry sessions on once a quota resets, keyed by session id. */

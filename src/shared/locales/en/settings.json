@@ -1917,6 +1917,49 @@
       "unoffered": "{{mode}} (no longer offered)",
       "readFailed": "Couldn’t read this agent’s modes."
     },
+    "atLimit": {
+      "name": "When the quota runs out",
+      "catalogDescription": "Choose whether this agent’s sessions wait for reset, switch in order to another agent, or stop when its quota runs out.",
+      "keywords": "quota plan limit reset auto continue backup account auto switch handoff relay swap wait stop 自动继续 备用账号",
+      "stepsLabel": "Fallback order",
+      "stepFirst": "First",
+      "stepThen": "Then",
+      "stepTo": "To",
+      "stepAria": "Step {{index}}: {{name}}",
+      "sameModel": "Same model",
+      "effortChip": "{{level}}",
+      "addStep": "Add another",
+      "modes": {
+        "wait": {
+          "label": "Continue after reset",
+          "description": "Wait for the quota to reset, then continue automatically."
+        },
+        "swap": {
+          "label": "Switch agent",
+          "description": "Switch in order to the first ready agent. If all are used up, whichever resets first continues."
+        },
+        "stop": {
+          "label": "Stop",
+          "description": "Stop the session and wait for you."
+        }
+      },
+      "status": {
+        "left": "{{percent}}% left",
+        "resets": "Resets {{time}}",
+        "usedUp": "Used up",
+        "signedOut": "Signed out",
+        "off": "Turned off",
+        "removed": "Removed"
+      },
+      "menu": {
+        "model": "Model",
+        "effort": "Reasoning effort",
+        "unchanged": "Unchanged",
+        "effortFallback": "Steps down if unavailable",
+        "moveEarlier": "Move earlier",
+        "remove": "Remove"
+      }
+    },
     "proxy": {
       "name": "Proxy",
       "description": "Applies only to this agent, including installing and updating it. Does not affect Kettu, other agents, or npx.",

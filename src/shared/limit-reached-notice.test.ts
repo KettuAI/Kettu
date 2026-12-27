@@ -704,7 +704,7 @@ describe('resolveLimitContinueDisplay (#6774)', () => {
     })
   })
 
-  it('resolves upfront cold-cache pause before reset and transitions to reset state once resetsAt passes', () => {
+  it('reads legacy continuePaused payloads from older hosts without crashing', () => {
     const turn: LastTurn = {
       reason: 'limit',
       endedAt: NOW - 60_000,
@@ -718,9 +718,64 @@ describe('resolveLimitContinueDisplay (#6774)', () => {
       continuePaused: { reason: 'cold_cache', contextTokens: 341_975 },
     }
 
-    // Legacy continuePaused payloads from older hosts read without crashing and show as off.
     expect(resolveLimitContinueDisplay(turn, NOW)).toEqual({ kind: 'off' })
     expect(resolveLimitReachedNotice(baseNoticeInput({ lastTurn: turn }))?.continuesAt).toBeNull()
+  })
+
+  it('resolves waiting-on-other-agent, stopped-after-reset, and usage_limit failure notices', () => {
+    const waitingOther = resolveLimitReachedNotice(
+      baseNoticeInput({
+        limits: [planLimit({ resetsAt: NOW + 4 * HOUR })],
+        lastTurn: {
+          reason: 'limit',
+          endedAt: NOW - 30_000,
+          continuesAt: NOW + HOUR,
+          continuesBy: 'codex',
+        },
+      }),
+    )
+    expect(waitingOther).toMatchObject({
+      kind: 'stopped',
+      continuesAt: NOW + HOUR,
+      continuesBy: 'codex',
+    })
+
+    const stoppedAfterReset = resolveLimitReachedNotice(
+      baseNoticeInput({
+        lastTurn: {
+          reason: 'limit',
+          endedAt: NOW - 2 * HOUR,
+          continuesAt: null,
+          limit: {
+            window: 'five_hour',
+            label: '5-hour',
+            account: 'Claude Max',
+            resetsAt: NOW - 5_000,
+          },
+        },
+      }),
+    )
+    expect(stoppedAfterReset).toMatchObject({
+      kind: 'stopped',
+      continuesAt: null,
+      resetPassed: true,
+    })
+
+    const usageLimitFailure = resolveLimitReachedNotice(
+      baseNoticeInput({
+        lastTurn: {
+          reason: 'failed',
+          failureReason: 'usage_limit',
+          endedAt: NOW - 10_000,
+          continuesAt: NOW + 30 * 60_000,
+        },
+      }),
+    )
+    expect(usageLimitFailure).toMatchObject({
+      kind: 'stopped',
+      source: 'last_turn',
+      continuesAt: NOW + 30 * 60_000,
+    })
   })
 
   it('keeps en and zh-CN continueLimit and workflow blocked copy keys in sync', () => {

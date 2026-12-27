@@ -1355,11 +1355,17 @@ describe('continuing after a plan limit resets', () => {
 })
 
 describe('auto-switching to a same-model backup account on plan limit', () => {
-  it('defaults to false, splits to host, and registers under Agents settings', () => {
+  it('defaults to false, splits to host, and is replaced by per-agent agents.at-limit in catalog', () => {
     expect(DEFAULT_SETTINGS.general.autoSwitchAccountOnLimit).toBe(false)
     expect(hostSettings(DEFAULT_SETTINGS, 'en').autoSwitchAccountOnLimit).toBe(false)
-    expect(CATALOG['conversation.auto-switch-account-on-limit']?.section).toBe('agents')
-    expect(CATALOG['conversation.auto-switch-account-on-limit']?.part).toBe('host')
+    expect('general.continue-after-limit' in CATALOG).toBe(false)
+    expect('conversation.auto-switch-account-on-limit' in CATALOG).toBe(false)
+    expect(CATALOG['agents.at-limit']).toMatchObject({
+      section: 'agents',
+      part: 'host',
+      item: 'agent',
+      row: 'at-limit',
+    })
     expect(splitSettingsPatch({ general: { autoSwitchAccountOnLimit: true } })).toEqual({
       host: { general: { autoSwitchAccountOnLimit: true } },
       client: null,

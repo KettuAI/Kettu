@@ -185,6 +185,35 @@ export function isAtLimitMode(value: unknown): value is AtLimitMode {
   return typeof value === 'string' && (AT_LIMIT_MODES as readonly string[]).includes(value)
 }
 
+/** Validates persisted `TakeoverEntry.atLimit` details read from stored threads or RPC patches. */
+export function isAtLimitTakeoverDetails(value: unknown): value is AtLimitTakeoverDetails {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const rec = value as Record<string, unknown>
+  return (
+    typeof rec.reason === 'string' &&
+    typeof rec.at === 'number' &&
+    isAgentId(rec.fromAgentId) &&
+    typeof rec.fromAgentName === 'string' &&
+    Array.isArray(rec.skipped) &&
+    typeof rec.crossHarness === 'boolean'
+  )
+}
+
+/** Parses a persisted `SessionRecord.home` object, returning `{}` when absent or malformed. */
+export function readSessionHome(value: unknown): { home?: SessionHome } {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
+  const rec = value as Record<string, unknown>
+  if (!isAgentId(rec.agentId)) return {}
+  return {
+    home: {
+      agentId: rec.agentId,
+      ...(typeof rec.model === 'string' && rec.model !== '' ? { model: rec.model } : {}),
+      ...(typeof rec.effort === 'string' && rec.effort !== '' ? { effort: rec.effort } : {}),
+      ...(typeof rec.mode === 'string' && rec.mode !== '' ? { mode: rec.mode } : {}),
+    },
+  }
+}
+
 /** Whether `lastTurn` represents a quota-exhausted stop (never billing, auth, or other errors). */
 export function isQuotaLimitLastTurn<T extends Pick<LastTurn, 'reason' | 'failureReason'>>(
   lastTurn: T | null | undefined,
@@ -872,8 +901,8 @@ export function chooseAtLimitWait(input: ChooseAtLimitWaitInput): AtLimitWaitCho
       : targetModelConfig
     const quota = candidateExhaustedResetAt(candidate.limits, modelForLimits, input.now)
 
-    let resetsAt: number | null = null
-    let source: AtLimitWaitSource | null = null
+    let resetsAt: number
+    let source: AtLimitWaitSource
 
     if (quota.exhausted && quota.resetsAt !== null) {
       resetsAt = quota.resetsAt

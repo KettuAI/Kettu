@@ -61,6 +61,7 @@ import {
   SetButton,
 } from './controls'
 import { GroupLabel, Notice, RowFrame, RowGroup, RowShell, RowText } from './rows'
+import { AtLimitRow } from './at-limit-row'
 import { openInstall } from './harness-install'
 
 /**
@@ -614,8 +615,9 @@ export function UsageGroup({
   running: boolean
 }) {
   const reading = asked || status.limitsPending === true
-  const { request } = useHostScope()
+  const { request, useSettingsStore } = useHostScope()
   const { t } = useTranslation(['settings', 'composer', 'usage'])
+  const showAtLimit = useSettingsStore((s) => s.settings.atLimit !== undefined)
   const view = useLimitView()
   const now = useNow()
   const [checkingFor, setCheckingFor] = useState<string | null>(null)
@@ -834,22 +836,54 @@ export function UsageGroup({
         <RowGroup>
           {limitRows}
           {balanceRows}
+          {showAtLimit && <AtLimitRow status={status} />}
         </RowGroup>
       ) : limitsReason ? (
-        <p className="k-reading">{limitsReason}</p>
+        <>
+          <p className="k-reading">{limitsReason}</p>
+          {showAtLimit && (
+            <RowGroup>
+              <AtLimitRow status={status} />
+            </RowGroup>
+          )}
+        </>
       ) : reading && status.capabilities.reports ? (
-        <p className="k-reading">
-          <span className="k-end">
-            <LoadingDots decorative className="size-3" />
-            {t('agents.readingUsage')}
-          </span>
-        </p>
+        <>
+          <p className="k-reading">
+            <span className="k-end">
+              <LoadingDots decorative className="size-3" />
+              {t('agents.readingUsage')}
+            </span>
+          </p>
+          {showAtLimit && (
+            <RowGroup>
+              <AtLimitRow status={status} />
+            </RowGroup>
+          )}
+        </>
       ) : status.signIn === 'required' && status.capabilities.reports ? (
-        <p className="k-reading">{t('agents.usageAfterSignIn', { name: status.name })}</p>
+        <>
+          <p className="k-reading">{t('agents.usageAfterSignIn', { name: status.name })}</p>
+          {showAtLimit && (
+            <RowGroup>
+              <AtLimitRow status={status} />
+            </RowGroup>
+          )}
+        </>
       ) : showCheckRow ? (
-        <RowGroup>{checkRow}</RowGroup>
+        <RowGroup>
+          {checkRow}
+          {showAtLimit && <AtLimitRow status={status} />}
+        </RowGroup>
       ) : (
-        <p className="k-reading">{t('agents.usageNotReported', { name: status.name })}</p>
+        <>
+          <p className="k-reading">{t('agents.usageNotReported', { name: status.name })}</p>
+          {showAtLimit && (
+            <RowGroup>
+              <AtLimitRow status={status} />
+            </RowGroup>
+          )}
+        </>
       )}
       {showReadError &&
         readError &&

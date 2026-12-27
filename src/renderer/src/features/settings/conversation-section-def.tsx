@@ -175,17 +175,6 @@ export function useConversationSection(): SectionDef {
         ),
       },
       {
-        id: 'auto-switch-account-on-limit',
-        setting: 'conversation.auto-switch-account-on-limit',
-        group: group('limits', t('conversation.groups.limits')),
-        render: () => (
-          <GeneralSwitch
-            field="autoSwitchAccountOnLimit"
-            label={t('conversation.autoSwitchAccountOnLimit.name')}
-          />
-        ),
-      },
-      {
         id: 'auto-archive-finished-bot-work',
         setting: 'conversation.auto-archive-finished-bot-work',
         group: group('archive', t('conversation.groups.archive')),

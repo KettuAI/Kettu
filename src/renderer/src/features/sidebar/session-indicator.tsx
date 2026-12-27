@@ -5,7 +5,8 @@ import { isScheduledOnlyBackground } from '@shared/agent-host'
 import type { KnownExpiry } from '@shared/prompt-cache'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { scheduledTime } from '@renderer/lib/format'
+import { clockTime, scheduledTime } from '@renderer/lib/format'
+import { agentName } from '@renderer/stores/agents'
 import { cn } from '@renderer/lib/utils'
 import { CacheRing } from './cache-status'
 import type { FolderStatus } from './folder-status'
@@ -106,6 +107,30 @@ export function SessionIndicator({
     mark = (
       <span role="img" aria-label={text} title={label} className="grid">
         <TurnDots phase="thinking" />
+      </span>
+    )
+  } else if (status.limitWait) {
+    const { continuesAt, continuesBy, agentId, hostId } = status.limitWait
+    const time = continuesAt !== null ? clockTime(continuesAt) : null
+    const who = continuesBy && continuesBy !== agentId ? agentName(continuesBy, hostId) : null
+    const text =
+      label ??
+      (time
+        ? who
+          ? t('indicator.limitWaitBy', { time, agent: who })
+          : t('indicator.limitWait', { time })
+        : t('indicator.limitStopped'))
+    return (
+      <span
+        data-status={time ? 'limit-wait' : 'limit-stopped'}
+        aria-label={text}
+        title={text}
+        className={cn(
+          'ml-auto shrink-0 text-[calc(11.5px*var(--type-scale-caption)*var(--ui-scale))] font-normal text-tertiary tabular transition-opacity duration-(--duration-fast)',
+          className,
+        )}
+      >
+        {time ?? t('indicator.limitStoppedShort')}
       </span>
     )
   } else if (expiring) {

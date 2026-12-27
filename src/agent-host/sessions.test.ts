@@ -40048,7 +40048,7 @@ describe('multi-device inFront() unread protection (#5160)', () => {
   })
 })
 
-describe('continueAfterLimit cold-cache protection and staggered wake-up (#3598)', () => {
+describe('continueAfterLimit staggered wake-up and cold-cache continuation (#3598)', () => {
   const LIMIT_ERR = "You've hit your limit · resets 5pm"
 
   function createContinueHarness(

@@ -17,6 +17,7 @@ import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { harnessOf, isFullAccessMode } from '@shared/agents'
+import { isQuotaLimitLastTurn } from '@shared/at-limit'
 import {
   isProviderUnreachable,
   providerEffortOptionId,
@@ -1444,13 +1445,13 @@ function ComposerInner({
   const continuesAt = useSessionsStore((s) => {
     if (pending || mustSwitch) return undefined
     const turn = s.byId[sessionId]?.lastTurn
-    return turn?.reason === 'limit' ? turn.continuesAt : undefined
+    return isQuotaLimitLastTurn(turn) ? turn.continuesAt : undefined
   })
   // A used-up window that let the last turn finish does not hold the next message back.
   const finishedUnderLimit = useSessionsStore((s) => {
     if (pending || mustSwitch) return false
     const turn = s.byId[sessionId]?.lastTurn
-    return turn != null && turn.reason !== 'limit'
+    return turn != null && !isQuotaLimitLastTurn(turn)
   })
   // Select only the reached limit index and formatted reset time from the 30 s clock so idle
   // composers without a reached limit never re-render on clock ticks.

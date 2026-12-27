@@ -2,7 +2,7 @@
 
 import { copyFile, link, open, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
-import type { SessionHome } from '@shared/at-limit'
+import { readSessionHome, type SessionHome } from '@shared/at-limit'
 import { parseBotToolSet, type BotToolSet } from '@shared/bot-tools'
 import {
   isPinnedProjectSortMode,
@@ -1640,18 +1640,6 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
   }
 }
 
-function sessionHomeOf(value: unknown): { home?: SessionHome } {
-  if (!isRecord(value) || !isAgentId(value.agentId)) return {}
-  return {
-    home: {
-      agentId: value.agentId,
-      ...(isString(value.model) && value.model !== '' ? { model: value.model } : {}),
-      ...(isString(value.effort) && value.effort !== '' ? { effort: value.effort } : {}),
-      ...(isString(value.mode) && value.mode !== '' ? { mode: value.mode } : {}),
-    },
-  }
-}
-
 function cancelledLimitOf(value: unknown): { cancelledLimit?: CancelledLimitWindow } {
   if (
     !isRecord(value) ||
@@ -2315,7 +2303,7 @@ export function parseSessionsFile(
         : {}),
       ...(item.instructionsAhead === true ? { instructionsAhead: true as const } : {}),
       ...lastTurnOf(item.lastTurn),
-      ...sessionHomeOf(item.home),
+      ...readSessionHome(item.home),
       ...(item.manualContinue === true ? { manualContinue: true as const } : {}),
       ...cancelledLimitOf(item.cancelledLimit),
       ...rewoundOf(item.rewound),

@@ -23,7 +23,7 @@ import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { systemLogoOf } from '@renderer/features/settings/remote-text'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
-import { countdown, duration, longAgo, scheduledTime } from '@renderer/lib/format'
+import { clockTime, countdown, duration, longAgo, scheduledTime } from '@renderer/lib/format'
 import { hostPlatform, isWeb, platform as clientPlatform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
@@ -255,6 +255,22 @@ function State({
           <span className="font-medium text-secondary">{t('indicator.interrupted')}</span>{' '}
           {longAgo(summary.interrupted?.at ?? summary.updatedAt, now)}
         </span>
+      </span>
+    )
+  }
+  if (status.limitWait && !status.failed) {
+    const { continuesAt, continuesBy, agentId, hostId } = status.limitWait
+    const time = continuesAt !== null ? clockTime(continuesAt) : null
+    const who = continuesBy && continuesBy !== agentId ? agentName(continuesBy, hostId) : null
+    const label = time
+      ? who
+        ? t('indicator.limitWaitBy', { time, agent: who })
+        : t('indicator.limitWait', { time })
+      : t('indicator.limitStopped')
+    return (
+      <span className="flex min-w-0 items-center gap-1.5">
+        <Glyph icon={Clock01Icon} size={13} className="shrink-0 text-warning" />
+        <span className="truncate font-medium text-secondary tabular-nums">{label}</span>
       </span>
     )
   }
