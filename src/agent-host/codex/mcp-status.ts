@@ -159,7 +159,7 @@ export interface StartupResult {
   failed: { server: string; error: string; reauthenticate: boolean }[]
 }
 
-interface StartupState {
+export interface StartupState {
   status: McpServerStartupNotification['status']
   error: string | null
   reauthenticate: boolean
@@ -238,6 +238,17 @@ export class McpStartup {
   /** Ends every wait, as when the connection closes. */
   close(): void {
     for (const waiter of [...this.waiters]) waiter.done(null)
+  }
+
+  /** Latest startup state recorded for `(name, threadId)` strictly after `after`, or null. */
+  latestFor(name: string, threadId: string, after = 0): StartupState | null {
+    const state = this.latest(name, threadId)
+    return state && state.version > after ? state : null
+  }
+
+  /** Drops per-thread startup records once a thread is released or closed. */
+  clearThread(threadId: string): void {
+    for (const states of this.states.values()) states.delete(threadId)
   }
 
   private latest(name: string, threadId: string): StartupState | undefined {
