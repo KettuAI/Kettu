@@ -87,6 +87,8 @@ import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { isBetaPromptEligible } from '@shared/updates'
+import { HostNoticeCard } from '@renderer/features/shell/host-notice-card'
+import { useHostNotice } from '@renderer/features/shell/use-host-notice'
 import { BetaVerifyCard } from '@renderer/features/updates/beta-verify-card'
 import { UpdateCardView } from '@renderer/features/updates/update-card'
 import { FleetSidebarCard } from '@renderer/features/updates/fleet-sidebar-card'
@@ -2508,6 +2510,7 @@ export function SidebarNotices() {
   const insecure = useInsecureState() === 'shown'
   const offer = useRemoteOffer()
   const idleBots = useIdleBots()
+  const hostAway = useHostNotice() !== null
   const beta = useUpdatesStore((s) => s.beta)
   const [betaHolding, setBetaHolding] = useState(false)
   const hasUpdateCard = Boolean(fleet || card)
@@ -2556,10 +2559,12 @@ export function SidebarNotices() {
           signIn.length > 0 ||
           !!offer ||
           idleBots.length > 0 ||
+          hostAway ||
           hasUpdateCard ||
           betaEligible
         }
       />
+      <HostNoticeCard />
     </div>
   )
 }

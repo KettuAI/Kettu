@@ -39,6 +39,7 @@ import { errorLogSummary, errorMessage, hostAt } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { signIn, useAccountStore } from '@renderer/stores/account'
+import { useConnectionStore } from '@renderer/stores/connection'
 import { agentName } from '@renderer/stores/agents'
 import { useHostCloudOff } from '@renderer/stores/host-scope'
 import { useOtherHost } from '@renderer/stores/hosts'
@@ -98,7 +99,12 @@ function ReportForm({ dialog }: { dialog: Opened }) {
           t as unknown as PrefillText,
         ),
   )
-  const [draft, setDraft] = useState<Draft | null>(supplied ? null : { state: 'writing' })
+  // The agent host writes the draft, which one that answers nothing never would.
+  const [undrafted] = useState(
+    () =>
+      supplied || (dialog.hostId === null && useConnectionStore.getState().silentSince !== null),
+  )
+  const [draft, setDraft] = useState<Draft | null>(undrafted ? null : { state: 'writing' })
   // A screenshot is of this window, and only main can take it.
   const offered = REPORT_EXTRAS.filter(
     (extra) => extra !== 'screenshot' || (dialog.hostId === null && !isWeb),
@@ -151,7 +157,7 @@ function ReportForm({ dialog }: { dialog: Opened }) {
   }, [controller])
 
   useEffect(() => {
-    if (supplied) return
+    if (undrafted) return
     let live = true
     hostAt(dialog.hostId, 'agents.draftReport', {
       origin: dialog.origin,

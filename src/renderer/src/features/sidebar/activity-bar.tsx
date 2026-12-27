@@ -60,6 +60,7 @@ import { identityOf } from '@renderer/features/account/model'
 import { PlanRing } from '@renderer/features/account/plan-ring'
 import { RemoteButton } from '@renderer/features/account/remote-button'
 import { useSettingsAttention, useThisComputerName } from '@renderer/features/account/use-account'
+import { HostNoticeBarMark } from '@renderer/features/shell/host-notice-corner'
 import { useHasSessionDraft } from '@renderer/features/session/composer/drafts'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
@@ -925,6 +926,7 @@ export function ActivityBar() {
       </div>
 
       <div className="kettu-ab-bar__foot">
+        <HostNoticeBarMark tabIndex={tabIndexOf('hostNotice')} />
         <InsecureMark placement="activity-bar" tabIndex={tabIndexOf('insecure')} />
         <LockButton placement="activity-bar" tabIndex={tabIndexOf('lockWeb')} />
         <PlanRing placement="activity-bar" tabIndex={tabIndexOf('planRing')} />

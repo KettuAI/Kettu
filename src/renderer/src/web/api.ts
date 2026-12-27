@@ -1389,6 +1389,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         link.request(method, params)) as KettuApi['agents']['request'],
       onEvent: (listener) => link.onHostEvent((event) => listener(event as HostEvent)),
       onConnection: connectionListener,
+      // Only the computer's own windows are told: to a browser a host that hangs is one that is away.
+      onSilent: (listener) => {
+        listener(null)
+        return () => {}
+      },
       // The link connects again by itself; a host that stopped its agent host starts it here.
       restart: async () => {
         link.wake()

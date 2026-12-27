@@ -1102,6 +1102,7 @@ export function bootstrap(): Promise<unknown> {
   followProjectMoves()
   resumeFolderChange()
   window.kettu.sshVault?.onChanged((snapshot) => receiveSshVault(null, snapshot))
+  agents.onSilent((silentSince) => useConnectionStore.setState({ silentSince }))
   agents.onConnection((state) => {
     useConnectionStore.setState({ agentHost: state })
     if (state === 'failed') void explainStoppedHost()

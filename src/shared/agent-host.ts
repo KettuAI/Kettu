@@ -6257,6 +6257,14 @@ export interface AgentsApi {
   onEvent(listener: (event: HostEvent) => void): () => void
   /** Calls the listener with the current state, if there is one yet, and then on every change. */
   onConnection(listener: (state: PortConnectionState) => void): () => void
-  /** Starts the host again after it failed (crashed too often); does nothing otherwise. */
+  /**
+   * Calls the listener with since when (epoch ms) this computer's host has not answered, null while
+   * it does, and then on every change.
+   */
+  onSilent(listener: (since: number | null) => void): () => void
+  /**
+   * Starts the host again after it failed (crashed too often), or in place of one that does not
+   * answer, which ends the turns running in it; does nothing otherwise.
+   */
   restart(): Promise<void>
 }

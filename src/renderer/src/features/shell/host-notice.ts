@@ -1,6 +1,7 @@
 // Where the window's host notice and the views meet: a view that says itself that the agent host is
-// away, so the notice does not say it a second time, and the room the shell keeps for the notice
-// above the main area, so it lies over none of a page's tabs and buttons.
+// away, so the notice does not say it a second time, and the room a phone keeps for the notice above
+// the page, so it lies over none of its tabs and buttons. Other windows say it in the sidebar's
+// foot, which takes no room of the page.
 
 import { useEffect, useLayoutEffect, type RefObject } from 'react'
 import { create } from 'zustand'
@@ -42,7 +43,7 @@ export function useHostNoticeRoom(): number {
 }
 
 /**
- * Keeps `--notice-room` on the workbench, which its main area starts below (affect.css). Set on the
+ * Keeps `--notice-room` on the workbench, which it starts below (phone.css). Set on the
  * element, so the notice renders none of the workbench again.
  */
 export function useHostNoticeShift(workbench: RefObject<HTMLElement | null>): void {

@@ -2791,6 +2791,7 @@ function interruptedOf(value: unknown): { interrupted?: SessionInterrupted } {
       ...(waitingBackground ? { waitingBackground } : {}),
       ...(scheduled ? { scheduled } : {}),
       ...(fromVersion ? { fromVersion } : {}),
+      ...(value.hostOnly === true ? { hostOnly: true } : {}),
     },
   }
 }

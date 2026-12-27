@@ -658,10 +658,8 @@ export class AgentHost {
       channel: 'agent-host',
       modulePath: agentHostPath,
       serviceName: 'Kettu Agent Host',
-      env: {
-        UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE || '16',
-      },
-      initMessage: (failedStarts) => ({
+      env: { UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE || '16' },
+      initMessage: (failedStarts, replacesSilent) => ({
         type: 'host:init',
         userDataPath: app.getPath('userData'),
         appVersion: app.getVersion(),
@@ -692,6 +690,7 @@ export class AgentHost {
         isDesktopApp: true,
         liveActivityEnabled: this.liveActivityEnabled,
         holdTasks: failedStarts >= HOLD_TASKS_AFTER,
+        replacesSilent,
       }),
       startMessages: () => {
         const onBattery = deps.onBattery?.() ?? null
@@ -727,6 +726,7 @@ export class AgentHost {
       shutdownMessage: { type: 'host:shutdown' },
       readyType: 'host:ready',
       stoppedType: 'host:stopped',
+      alive: { ask: { type: 'host:alive' }, answer: 'host:alive' },
       renewingType: 'host:renewing',
       slowStartType: 'host:slow-start',
       progressType: 'host:startup-progress',
@@ -739,6 +739,10 @@ export class AgentHost {
 
   get state(): UtilityHostState {
     return this.host.state
+  }
+
+  get answers(): boolean {
+    return this.host.answers
   }
 
   history(): UtilityHostEvent[] {
@@ -1140,11 +1144,7 @@ export class AgentHost {
   report(
     params: Omit<Extract<MainToHost, { type: 'host:report-request' }>, 'type' | 'requestId'>,
   ): Promise<ReportBuildResult> {
-    const down: ReportBuildResult = {
-      ok: false,
-      reason: 'failed',
-      message: 'The agent host is down',
-    }
+    const down: ReportBuildResult = { ok: false, reason: 'failed', message: 'Agent host is down' }
     if (this.host.state !== 'ready') return Promise.resolve(down)
     const requestId = this.nextReportId++
     return new Promise((resolve) => {

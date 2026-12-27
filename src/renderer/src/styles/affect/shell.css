@@ -11,12 +11,11 @@
 }
 /* The main area holds the sheets (features/shell/sheet.ts) on the desk: its gaps are padding, so
    the desk around them drags the window, and it draws no panel of its own. It reaches the window's
-   top, where the sheets have their heads in the title row, or starts below the window's notice about
-   the agent host while that shows in the row (features/shell/host-notice.ts). */
+   top, where the sheets have their heads in the title row. */
 .kettu-frame.ui-as-app > .ui-as-main {
   min-height: 0;
   margin: 0;
-  padding: var(--notice-room, 0px) var(--frame-gap) var(--frame-gap) 0;
+  padding: 0 var(--frame-gap) var(--frame-gap) 0;
   overflow: visible;
   border: 0;
   border-radius: 0;
@@ -494,9 +493,9 @@
 .kettu-frame > .ui-as-resizer {
   -webkit-app-region: no-drag;
 }
-/* The line runs down the card, not through the title row or the window's notice above it. */
+/* The line runs down the card, not through the title row above it. */
 .kettu-frame > .ui-as-resizer::after {
-  top: calc(var(--notice-room, 0px) + var(--title-row) - var(--frame-gap));
+  top: calc(var(--title-row) - var(--frame-gap));
 }
 /* A sheet: a card on the desk that starts under the title row, with the sheet's head on the desk
    above it. The card is drawn behind the sheet's content; the edge is a border of the sheet too, so

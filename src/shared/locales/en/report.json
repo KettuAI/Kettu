@@ -11,6 +11,7 @@
     "artifact": "An artifact could not be opened.",
     "usage": "The Usage page could not load.",
     "host": "The agent host stopped and could not be restarted.",
+    "silent": "Kettu's background does not respond.",
     "crash": "Kettu quit unexpectedly the last time it ran.",
     "recording": "I recorded the steps that lead to the problem.",
     "shown": "The error shown:\n{{error}}"

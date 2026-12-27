@@ -199,6 +199,8 @@ export type MainToHost =
       liveActivityEnabled?: boolean
       /** Leaves running workflow tasks paused, after starts in a row that failed with them. */
       holdTasks?: boolean
+      /** The user restarted the host before this one, which did not answer any more. */
+      replacesSilent?: boolean
     }
   // The port travels in the transfer list. `events` names the only events the port takes, as the
   // menu bar panel's takes its agents and routines alone; without it the port takes every event.
@@ -207,6 +209,8 @@ export type MainToHost =
   // travels in the transfer list; under Node.js this is the first message on the socket's port.
   | { type: 'host:connect'; device: PortDevice }
   | { type: 'host:settings'; settings: HostSettings }
+  /** Asks for a sign of life, which the host gives at once with `host:alive`. */
+  | { type: 'host:alive' }
   // The values of the Marketplace servers' inputs, by server id and input name, all of them each
   // time: right after host:init at every start, and whenever they change.
   // The key store, whole: input values by server id, then input name; and each OAuth server's
@@ -761,6 +765,8 @@ export type HostToMain =
   // Makes the key store's backup key if it has none; main pushes host:market-keys with it, then answers.
   | { type: 'host:mcp-backup-key'; callId: number }
   | { type: 'host:ready' }
+  /** The answer to main's own `host:alive`. */
+  | { type: 'host:alive' }
   // The harnesses whose user program the host's first start found, in the order to add them: the
   // settings' owner adds their default agents and records the first start as done.
   | { type: 'host:first-start'; harnesses: HarnessId[] }

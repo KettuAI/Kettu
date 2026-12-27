@@ -1295,14 +1295,23 @@ export interface HostResetEvent {
   reason?: string
 }
 
+/** Payload of `<channel>:silent`: the host runs and has answered nothing for a while. */
+export interface HostSilentEvent {
+  /** Since when, in epoch ms; null once it answers again or its process is gone. */
+  since: number | null
+}
+
 /** Messages main sends to the preload alone; they are never forwarded to the page. */
 export interface PreloadEventContract {
   'agent-host:port': [] // the MessagePort travels in the event's ports
   'agent-host:reset': HostResetEvent
+  'agent-host:silent': HostSilentEvent
   'terminal-host:port': []
   'terminal-host:reset': HostResetEvent
+  'terminal-host:silent': HostSilentEvent
   'device-host:port': []
   'device-host:reset': HostResetEvent
+  'device-host:silent': HostSilentEvent
   'remote-desktop:port': []
   'remote-desktop:viewer-port': [sessionId: number]
   'remote-desktop:reset': HostResetEvent

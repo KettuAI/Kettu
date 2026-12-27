@@ -5362,7 +5362,11 @@ export class AgentHost {
     if (!piPermissionModesEnabled(host.settings)) host.agentOptions.dropModeOption('pi')
     const { value: interruptedIds } = await startup.bounded(
       'interrupted-sessions',
-      () => host.sessions.reconcileInterruptedOnStartup(pendingUpdateResume),
+      () =>
+        host.sessions.reconcileInterruptedOnStartup(
+          pendingUpdateResume,
+          given.replacesSilent === true,
+        ),
       {
         fallback: [] as string[],
         onError: (error) =>
