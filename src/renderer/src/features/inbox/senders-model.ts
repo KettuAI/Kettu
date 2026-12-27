@@ -12,9 +12,12 @@ import {
   type AgentInboxItem,
   type AgentInboxSender,
 } from '@shared/agent-inbox'
-import { isBotDeliveryPendingDecision } from '@shared/bot-delivery'
 import type { BotRequest, BotView } from '@shared/bots'
-import { agentInboxHostKey, isAgentInboxDeferred } from '@shared/home-inbox'
+import {
+  agentInboxHostKey,
+  isAgentInboxDeferred,
+  isPendingBotWorktreeDelivery,
+} from '@shared/home-inbox'
 import type { RoutineView } from '@shared/routines'
 import { rawSessionId } from '@shared/session-keys'
 import type { SessionReminder } from '@shared/session-reminders'
@@ -247,7 +250,7 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
   // 3. Collect pending Bot worktree deliveries (count as hand-offs on the Bot's sender row).
   const pendingDeliveriesByBotKey = new Map<string, BotRequest[]>()
   for (const req of Object.values(botRequestsById)) {
-    if (req.archivedAt !== null || !isBotDeliveryPendingDecision(req.delivery)) continue
+    if (!isPendingBotWorktreeDelivery(req)) continue
     const bot = botsById[req.botId]
     if (!bot) continue
     const hostId = botHost(req.botId) ?? req.targetHostId ?? null

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   BOT_DELIVERY_ACTION_NOTE_SINCE,
+  botDeliveryHasPr,
   botDeliveryHasSteps,
   botDeliveryMerged,
   botDeliveryStuck,
+  botDeliveryStuckStep,
   botDeliveryWaits,
   hasPendingBotDelivery,
   hostSupportsBotDeliveryActionNote,
@@ -17,11 +19,14 @@ import {
   deliveryAfterAction,
   deliveryCleaned,
   deliveryContext,
+  deliveryEndTriage,
   deliveryFromReport,
   deliveryMerged,
   deliveryNextText,
   deliveryPassed,
+  deliveryStartTriage,
   deliveryStopped,
+  deliverySynced,
   extractWorkDeliveryRules,
   isLegacyBotWorkRoleContext,
   isMissingWorktreeOrRepoError,
@@ -691,5 +696,125 @@ describe('chat prompt settlement and rule-less follow-up steps for Bot delivery 
       { kind: 'pr', state: 'done', pr: 406 },
     ])
     expect(botDeliveryWaits(freshAfterRework)).toBe(false)
+  })
+})
+
+describe('Bot-chat triage and PR-preserving merge recovery for stuck deliveries', () => {
+  it('holds stuck rule-based deliveries out of Waiting for you while triaging, and settles or falls back cleanly', () => {
+    const stuck: BotDelivery = {
+      summary: 'Fix sync dotfiles and move reads',
+      checks: [{ name: 'Tests', ok: true, count: 82 }],
+      checksMs: 32_000,
+      rule: 'Open a --base dev PR and squash-merge into dev once all required checks pass green.',
+      steps: [
+        { kind: 'push', state: 'done' },
+        { kind: 'pr', state: 'done', pr: 13067 },
+        { kind: 'ci', state: 'failed', passed: 8, total: 10 },
+        { kind: 'merge', state: 'todo', into: 'dev' },
+        { kind: 'cleanup', state: 'todo' },
+      ],
+      base: 'dev',
+      added: 120,
+      removed: 20,
+      files: 6,
+      stoppedAt: 1500,
+      reportedAt: 1000,
+    }
+
+    expect(botDeliveryHasPr(stuck)).toBe(true)
+    expect(botDeliveryStuck(stuck)).toMatchObject({ step: { kind: 'ci' }, failed: true })
+    expect(botDeliveryWaits(stuck)).toBe(true)
+
+    const triaging = deliveryStartTriage(stuck)
+    expect(triaging.triaging).toBe(true)
+    expect(parseBotDelivery(triaging)?.triaging).toBe(true)
+    expect(botDeliveryStuck(triaging)).toBeNull()
+    expect(botDeliveryStuckStep(triaging)).toMatchObject({ step: { kind: 'ci' }, failed: true })
+    expect(botDeliveryWaits(triaging)).toBe(false)
+    expect(isBotDeliveryPendingDecision(triaging)).toBe(false)
+    expect(hasPendingBotDelivery(triaging)).toBe(true)
+
+    // Remote sync preserves and clears triaging.
+    const syncedOn = deliverySynced(stuck, triaging)
+    expect(syncedOn.triaging).toBe(true)
+
+    // Fallback when Bot chat cannot handle it restores stuck waiting state.
+    const escalated = deliveryEndTriage(triaging)
+    expect(escalated.triaging).toBeUndefined()
+    expect(botDeliveryStuck(escalated)).toMatchObject({ step: { kind: 'ci' }, failed: true })
+    expect(botDeliveryWaits(escalated)).toBe(true)
+    expect(deliverySynced(syncedOn, escalated).triaging).toBeUndefined()
+
+    // Normal Bot chat turn settles triaging into passedAt.
+    const settled = deliveryPassed(triaging, 2500)
+    expect(settled.passedAt).toBe(2500)
+    expect(settled.triaging).toBeUndefined()
+    expect(settled.stoppedAt).toBeUndefined()
+    expect(botDeliveryWaits(settled)).toBe(false)
+    expect(botDeliveryStuck(settled)).toBeNull()
+
+    // No-rule deliveries are never put into triage.
+    const noRule = deliveryFromReport(
+      undefined,
+      BASE_REPORT,
+      { base: 'dev', added: 5, removed: 1, files: 1, uncommitted: 0 },
+      1000,
+    )
+    expect(botDeliveryHasPr(noRule)).toBe(false)
+    expect(deliveryStartTriage(noRule)).toBe(noRule)
+  })
+
+  it('preserves completed push, PR number, and CI steps when merging a stuck PR delivery', () => {
+    const stuckWithPr: BotDelivery = {
+      summary: 'Fix sync dotfiles',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 5000,
+      rule: 'Open a --base dev PR and merge when CI is green.',
+      steps: [
+        { kind: 'push', state: 'done' },
+        { kind: 'pr', state: 'done', pr: 13067 },
+        { kind: 'ci', state: 'failed', passed: 8, total: 10 },
+        { kind: 'merge', state: 'todo', into: 'dev' },
+        { kind: 'cleanup', state: 'todo' },
+      ],
+      base: 'dev',
+      added: 40,
+      removed: 10,
+      files: 3,
+      stoppedAt: 1500,
+      reportedAt: 1000,
+    }
+
+    const afterMerge = deliveryAfterAction(stuckWithPr, 'merge')
+    expect(afterMerge.choice).toBe('merge')
+    expect(afterMerge.stoppedAt).toBeUndefined()
+    expect(afterMerge.steps).toEqual([
+      { kind: 'push', state: 'done' },
+      { kind: 'pr', state: 'done', pr: 13067 },
+      { kind: 'ci', state: 'todo' },
+      { kind: 'merge', state: 'todo', into: 'dev' },
+      { kind: 'cleanup', state: 'todo' },
+    ])
+    expect(botDeliveryWaits(afterMerge)).toBe(false)
+    expect(deliveryActionText('merge', afterMerge)).toContain('pull request #13067 into dev')
+
+    // If CI already passed and only merge failed, keep ci: done intact.
+    const ciGreenMergeFailed: BotDelivery = {
+      ...stuckWithPr,
+      steps: [
+        { kind: 'push', state: 'done' },
+        { kind: 'pr', state: 'done', pr: 13067 },
+        { kind: 'ci', state: 'done', passed: 10, total: 10 },
+        { kind: 'merge', state: 'failed', into: 'dev' },
+        { kind: 'cleanup', state: 'todo' },
+      ],
+    }
+    expect(deliveryAfterAction(ciGreenMergeFailed, 'merge').steps).toEqual([
+      { kind: 'push', state: 'done' },
+      { kind: 'pr', state: 'done', pr: 13067 },
+      { kind: 'ci', state: 'done', passed: 10, total: 10 },
+      { kind: 'merge', state: 'todo', into: 'dev' },
+      { kind: 'cleanup', state: 'todo' },
+    ])
   })
 })

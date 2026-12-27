@@ -180,7 +180,7 @@ export class DeliveryActions {
     delivery: BotDelivery,
     action: BotDeliveryAction,
   ): void {
-    const reworked = delivery.passedAt !== undefined
+    const reworked = delivery.passedAt !== undefined || delivery.triaging === true
     const running =
       action === 'discard' &&
       (this.host.pendingRework.has(request.id) ||
