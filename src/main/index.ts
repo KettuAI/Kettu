@@ -13,14 +13,12 @@ import {
   powerSaveBlocker,
   protocol,
   safeStorage,
-  screen,
   session,
   shell,
   systemPreferences,
   webContents,
   type MessagePortMain,
 } from 'electron'
-import type { IslandDisplayInfo } from '@shared/island'
 import { ATTENTION_SETTING } from '@shared/attention'
 import { hostOfSessionKey, rawSessionId } from '@shared/session-keys'
 import { electronApp } from '@electron-toolkit/utils'
@@ -157,6 +155,8 @@ import { DYNAMIC_ISLAND_PLUGIN_ID, PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/nat
 import type { PortChannel } from '@shared/port-channel'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
 import { IslandBridge } from './island/bridge'
+import { listIslandDisplays, watchIslandDisplays, watchWindowDisplay } from './island/displays'
+import { registerIslandDriver } from './island/driver'
 import { ISLAND_HOST_EVENTS } from './island/host-feed'
 import { appUpdate } from './island/notices'
 import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
@@ -1303,8 +1303,6 @@ async function start(): Promise<void> {
     keptRecalls: () => keptRecalls(userDataPath, logNativePlugins),
     onChanged: (snapshot) => broadcast('native-plugins:changed', snapshot),
   })
-  // 防止 nativePlugins 与 settings.notifications.island 双向同步时产生重入循环。
-  let syncingIslandSetting = false
   // Every host signed in to an account says its plan limit notices; this computer says each once.
   const repeatedNotices = new RepeatedNotices()
   const colorMode = (): 'light' | 'dark' => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
@@ -1378,42 +1376,11 @@ async function start(): Promise<void> {
     localPlatform: process.platform,
     snapshot: islandSnapshot,
   })
-  // 将 Dynamic Island 注册为 ClientNativePluginHost 的首个官方 Tier 3 试点驱动。
-  nativePlugins.registerDriver({
-    id: DYNAMIC_ISLAND_PLUGIN_ID,
-    getRunState: () => island.state(),
-    sync: ({ installed, enabled }) => {
-      const active = installed && enabled
-      if (settings.get().notifications.island !== active) {
-        syncingIslandSetting = true
-        try {
-          settings.update({ notifications: { island: active } })
-        } finally {
-          syncingIslandSetting = false
-        }
-      }
-      island.settingsChanged()
-    },
-    restart: async ({ installed, enabled }) => {
-      if (!installed) return
-      if (enabled && !settings.get().notifications.island) {
-        syncingIslandSetting = true
-        try {
-          settings.update({ notifications: { island: true } })
-        } finally {
-          syncingIslandSetting = false
-        }
-      }
-      if (island.state().state === 'failed') {
-        island.retry()
-        return
-      }
-      await island.stopAndWait()
-      island.settingsChanged()
-    },
-    stop: async () => {
-      await island.stopAndWait()
-    },
+  const islandDriver = registerIslandDriver({
+    nativePlugins,
+    settings,
+    island,
+    log: nativePluginsLog,
   })
   registerProtocolBridge(nativePlugins, {
     appVersion: app.getVersion(),
@@ -3414,17 +3381,8 @@ async function start(): Promise<void> {
       globalToggleShortcut.sync(next.shortcuts.toggleWindow)
       syncCaptureShortcut(next.shortcuts)
     }
-    if (
-      !syncingIslandSetting &&
-      changed.has('notifications') &&
-      nativePlugins.isInstalled(DYNAMIC_ISLAND_PLUGIN_ID) &&
-      nativePlugins.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) !== next.notifications.island
-    ) {
-      void nativePlugins
-        .setEnabled(DYNAMIC_ISLAND_PLUGIN_ID, next.notifications.island)
-        .catch((error: unknown) => {
-          nativePluginsLog.warn(`同步灵动岛启用状态失败: ${String(error)}`)
-        })
+    if (changed.has('notifications')) {
+      islandDriver.syncFromSettings(next.notifications.island)
     }
     island.settingsChanged()
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
@@ -3562,26 +3520,7 @@ async function start(): Promise<void> {
     }
   })
 
-  const listIslandDisplays = (): IslandDisplayInfo[] => {
-    if (process.platform !== 'darwin') return []
-    const primaryId = screen.getPrimaryDisplay().id
-    return screen.getAllDisplays().map((display) => ({
-      id: display.id,
-      name: display.label?.trim() ?? '',
-      width: Math.round(display.size.width),
-      height: Math.round(display.size.height),
-      primary: display.id === primaryId,
-      internal: display.internal,
-    }))
-  }
-  if (process.platform === 'darwin') {
-    const pushIslandDisplays = (): void => {
-      broadcast('island:displays-changed', listIslandDisplays())
-    }
-    screen.on('display-added', pushIslandDisplays)
-    screen.on('display-removed', pushIslandDisplays)
-    screen.on('display-metrics-changed', pushIslandDisplays)
-  }
+  watchIslandDisplays((displays) => broadcast('island:displays-changed', displays))
 
   registerIpcHandlers({
     settings,
@@ -3771,23 +3710,7 @@ async function start(): Promise<void> {
     // 主窗口进入/退出 HTML 全屏（如视频全屏）时暂隐并无损恢复内置浏览器视图，防止原生子视图压盖全屏内容。
     window.on('enter-html-full-screen', () => browserViews.setHtmlFullscreen(window, true))
     window.on('leave-html-full-screen', () => browserViews.setHtmlFullscreen(window, false))
-    if (process.platform === 'darwin') {
-      let lastDisplayId: number | null = null
-      window.on('moved', () => {
-        if (window.isDestroyed() || !window.isFocused()) return
-        const nextId = screen.getDisplayMatching(window.getBounds()).id
-        if (nextId !== lastDisplayId) {
-          lastDisplayId = nextId
-          island.windowDisplayChanged(nextId)
-        }
-      })
-      window.on('focus', () => {
-        if (window.isDestroyed()) return
-        const nextId = screen.getDisplayMatching(window.getBounds()).id
-        lastDisplayId = nextId
-        island.windowDisplayChanged(nextId)
-      })
-    }
+    watchWindowDisplay(window, (id) => island.windowDisplayChanged(id))
     // A real app window receives Windows session-end directly, so the tray-only fallback is not needed.
     windowsSessionEnd?.dispose()
     // Handle revoked-window recovery reloads and dev/debug DevTools shortcuts without globally
