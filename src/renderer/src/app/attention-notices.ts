@@ -173,9 +173,7 @@ const controller = createAttentionToastController({
 function isHandledByInboxToast(notice: AttentionNotice): boolean {
   if (!isTaskAttentionNotice(notice) && notice.reminder) return false
   return (
-    notice.kind === 'turn-ended' ||
-    notice.kind === 'routine-ended' ||
-    notice.kind === 'task-ended'
+    notice.kind === 'turn-ended' || notice.kind === 'routine-ended' || notice.kind === 'task-ended'
   )
 }
 

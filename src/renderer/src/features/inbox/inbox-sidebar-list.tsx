@@ -36,9 +36,10 @@ export function InboxListMoreMenu({ disabled = false }: { disabled?: boolean }) 
   const { senders } = useInboxSenders()
 
   const handleMarkAllRead = useCallback(() => {
+    useInboxUiStore.getState().holdSenderUnread(null)
     void useAgentInboxStore.getState().markAllRead()
     const unreadSessionIds = senders
-      .filter((s) => s.isUnread && s.sessionId)
+      .filter((s) => (s.isUnread || s.session?.attention === 'unread') && s.sessionId)
       .map((s) => s.sessionId!)
     if (unreadSessionIds.length > 0) {
       void markSessionsRead(unreadSessionIds).catch(() => {})

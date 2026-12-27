@@ -1,7 +1,7 @@
 // Pure helper that decides whether an incoming `agentInbox.changed` item should show
 // the in-app new-message toast under the title bar.
 
-import { inboxSenderHostKey, type AgentInboxItem } from '@shared/agent-inbox'
+import { sameAgentInboxSender, type AgentInboxItem } from '@shared/agent-inbox'
 import { agentInboxHostKey } from '@shared/home-inbox'
 import { botKey, routineKey } from '@renderer/lib/host'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
@@ -11,7 +11,7 @@ import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { shownBotId, shownLayoutSessions, shownTaskId, useViewStore } from '@renderer/stores/view'
 import { useInboxUiStore } from './inbox-store'
-import { resolveItemSender } from './senders-model'
+import { inboxSenderHostKey, resolveItemSender } from './senders-model'
 
 /** Triggers the in-app new-message toast for a live incoming `agentInbox.changed` item. */
 export function notifyInboxMessageArrived(item: AgentInboxItem, hostId: string | null): void {
@@ -19,7 +19,7 @@ export function notifyInboxMessageArrived(item: AgentInboxItem, hostId: string |
   const sender = resolveItemSender(item)
   const hKey = agentInboxHostKey(hostId)
   const muted = useAgentInboxStore.getState().mutedByHost?.[hKey] ?? []
-  if (muted.some((m) => m.kind === sender.kind && m.id === sender.id)) return
+  if (muted.some((m) => sameAgentInboxSender(m, sender))) return
 
   const senderKey = inboxSenderHostKey(hostId, sender)
   const view = useViewStore.getState()

@@ -96,7 +96,7 @@ export function MarketplaceSignalMark({ signal }: { signal: SidebarMarketplaceSi
     return (
       <>
         <span className="kettu-overview-badge__pill" title={label} aria-label={label}>
-          {formatBadgeCount(signal.count)}
+          {formatHomeBadgeCount(signal.count)}
         </span>
         <span aria-hidden className="kettu-overview-badge__dot" />
       </>
@@ -135,7 +135,7 @@ export function SidebarRunningPill({
         data-running-count={count}
       >
         <span aria-hidden className="kettu-nav-running__dot" />
-        <span className="kettu-nav-running__count">{formatBadgeCount(count)}</span>
+        <span className="kettu-nav-running__count">{formatHomeBadgeCount(count)}</span>
       </span>
       {railDot && <span aria-hidden className="kettu-nav-running__rail-dot" />}
     </>
@@ -162,7 +162,7 @@ export function RoutineSignalMark({
           aria-hidden
           className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-attention px-1 text-[calc(11px*var(--ui-scale))] leading-none font-semibold text-attention-foreground tabular"
         >
-          {formatBadgeCount(signal.count)}
+          {formatHomeBadgeCount(signal.count)}
         </span>
       </span>
     )

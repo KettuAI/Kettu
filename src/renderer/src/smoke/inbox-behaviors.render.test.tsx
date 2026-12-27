@@ -27,6 +27,7 @@ import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
 import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import {
   buildInboxSenders,
+  inboxSenderHostKey,
   useInboxBadge,
   useInboxSenders,
 } from '@renderer/features/inbox/senders-model'
@@ -37,7 +38,6 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { useTasksStore } from '@renderer/stores/tasks'
 import { openOverview, shownBotId, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
@@ -93,22 +93,13 @@ afterEach(() => {
 })
 
 describe('Inbox review fixes (items 2–13)', () => {
-  it('item 13 & 8: keeps 1-arg agentInboxSenderKey, adds inboxSenderHostKey, and uses isArchivedInboxItem', () => {
-    const mod = sharedAgentInbox as Record<string, unknown>
-    expect(typeof mod['inboxSenderHostKey']).toBe('function')
-    expect(typeof mod['isArchivedInboxItem']).toBe('function')
+  it('item 13 & 8: keeps 1-arg agentInboxSenderKey in shared, inboxSenderHostKey in renderer, and uses isArchivedInboxItem', () => {
+    expect(sharedAgentInbox.agentInboxSenderKey({ kind: 'bot', id: 'bot-1' })).toBe('bot:bot-1')
+    expect(inboxSenderHostKey(null, { kind: 'bot', id: 'bot-1' })).toBe('local:bot:bot-1')
+    expect(inboxSenderHostKey(REMOTE_HOST, { kind: 'bot', id: 'bot-1' })).toBe(
+      `${REMOTE_HOST}:bot:bot-1`,
+    )
 
-    const senderKeyFn = mod['agentInboxSenderKey'] as (s: { kind: string; id: string }) => string
-    expect(senderKeyFn({ kind: 'bot', id: 'bot-1' })).toBe('bot:bot-1')
-
-    const hostKeyFn = mod['inboxSenderHostKey'] as (
-      h: string | null,
-      s: { kind: string; id: string },
-    ) => string
-    expect(hostKeyFn(null, { kind: 'bot', id: 'bot-1' })).toBe('local:bot:bot-1')
-    expect(hostKeyFn(REMOTE_HOST, { kind: 'bot', id: 'bot-1' })).toBe(`${REMOTE_HOST}:bot:bot-1`)
-
-    const isArchived = mod['isArchivedInboxItem'] as (item: AgentInboxItem) => boolean
     const archivedByLabel = makeItem({
       id: 'arch-1',
       status: 'done',
@@ -122,18 +113,28 @@ describe('Inbox review fixes (items 2–13)', () => {
     const handledInSession = makeItem({
       id: 'keep-1',
       status: 'done',
-      done: { answer: 'archive', at: 2000, label: 'Handled in session', outcome: 'Continued in session' },
+      done: {
+        answer: 'archive',
+        at: 2000,
+        label: 'Handled in session',
+        outcome: 'Continued in session',
+      },
     })
     const superseded = makeItem({
       id: 'keep-2',
       status: 'done',
-      done: { answer: 'archive', at: 2000, label: 'Superseded', outcome: 'Superseded by a newer turn' },
+      done: {
+        answer: 'archive',
+        at: 2000,
+        label: 'Superseded',
+        outcome: 'Superseded by a newer turn',
+      },
     })
 
-    expect(isArchived(archivedByLabel)).toBe(true)
-    expect(isArchived(archivedByOutcome)).toBe(true)
-    expect(isArchived(handledInSession)).toBe(false)
-    expect(isArchived(superseded)).toBe(false)
+    expect(sharedAgentInbox.isArchivedInboxItem(archivedByLabel)).toBe(true)
+    expect(sharedAgentInbox.isArchivedInboxItem(archivedByOutcome)).toBe(true)
+    expect(sharedAgentInbox.isArchivedInboxItem(handledInSession)).toBe(false)
+    expect(sharedAgentInbox.isArchivedInboxItem(superseded)).toBe(false)
 
     const { senders } = buildInboxSenders({
       byId: {
@@ -568,7 +569,7 @@ describe('Inbox review fixes (items 2–13)', () => {
       trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: 1000 } },
       scope: { level: 'read', web: false },
       timeLimitMinutes: 30,
-      keptRunSessions: 5,
+      keptRunSessions: 10,
       createdAt: 1000,
       updatedAt: 2000,
       checkedThrough: 1500,
@@ -598,6 +599,8 @@ describe('Inbox review fixes (items 2–13)', () => {
       unread: false,
       createdAt: 1000,
       updatedAt: 3000,
+      branch: null,
+      worktreePath: null,
       steps: [],
       agents: ['claude-code'],
     }
@@ -952,5 +955,80 @@ describe('Inbox review fixes (items 2–13)', () => {
     const firstRow = document.querySelector('[data-inbox-sender="local:session:running"]')
     expect(firstRow?.textContent).toContain('Weekly grid finished')
     expect(firstRow?.textContent).not.toContain('Handled in session')
+  })
+
+  it('legacy host (no muted field): hides Mute option, remove falls back to archive, rest works', async () => {
+    const LEGACY_HOST = 'legacy-box'
+    const legacyItem = makeItem({
+      id: 'leg-1',
+      sessionId: `${LEGACY_HOST}:s-leg`,
+      sender: { kind: 'session', id: 's-leg' },
+      title: 'Legacy host report',
+      unread: false,
+      status: 'open',
+      createdAt: 4_000,
+    })
+
+    const calls: Array<{ hostId: string; method: string; params: Record<string, unknown> }> = []
+    const mockRequest = vi.fn(
+      async (hostId: string, method: string, params?: Record<string, unknown>) => {
+        calls.push({ hostId, method, params: params ?? {} })
+        if (method === 'agentInbox.list') {
+          // Legacy host omits `muted` in agentInbox.list result.
+          return { items: [legacyItem] }
+        }
+        if (method === 'agentInbox.archive') {
+          return {
+            item: {
+              ...legacyItem,
+              status: 'done',
+              unread: false,
+              done: { answer: 'archive', at: 4_500, label: 'Archived', outcome: 'Archived' },
+            },
+          }
+        }
+        if (method === 'agentInbox.reopen') {
+          return { item: { ...legacyItem, status: 'open', done: undefined } }
+        }
+        return {}
+      },
+    )
+    const kettuTarget = window.kettu as unknown as Record<string, unknown>
+    kettuTarget['hosts'] = { request: mockRequest }
+
+    try {
+      await useAgentInboxStore.getState().load(LEGACY_HOST)
+      expect(useAgentInboxStore.getState().supportsV2ByHost[LEGACY_HOST]).toBe(false)
+
+      render(
+        <TooltipProvider>
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      // Message displays normally.
+      expect(screen.getByRole('heading', { level: 1 }).textContent).toContain('Legacy host report')
+
+      // "..." menu hides "Mute this sender", keeps "Mark as unread" and "Remove from Inbox".
+      fireEvent.click(screen.getByRole('button', { name: 'More' }))
+      await settle()
+      expect(screen.queryByText('Mute this sender')).toBeNull()
+      expect(screen.getByText('Mark as unread')).toBeTruthy()
+      fireEvent.click(screen.getByText('Remove from Inbox'))
+      await settle()
+
+      // Fell back to agentInbox.archive (NOT agentInbox.removeSender).
+      expect(calls.some((c) => c.method === 'agentInbox.removeSender')).toBe(false)
+      expect(calls.some((c) => c.hostId === LEGACY_HOST && c.method === 'agentInbox.archive')).toBe(
+        true,
+      )
+      // Item is now archived and hidden from Inbox.
+      expect(
+        sharedAgentInbox.isArchivedInboxItem(useAgentInboxStore.getState().byId['leg-1']!),
+      ).toBe(true)
+    } finally {
+      delete kettuTarget['hosts']
+    }
   })
 })

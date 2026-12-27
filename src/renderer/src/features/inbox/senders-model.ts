@@ -6,8 +6,9 @@
 
 import { useEffect, useRef, useState } from 'react'
 import {
-  inboxSenderHostKey,
+  agentInboxSenderKey,
   isArchivedInboxItem,
+  sameAgentInboxSender,
   type AgentInboxItem,
   type AgentInboxSender,
 } from '@shared/agent-inbox'
@@ -129,6 +130,11 @@ export function userReplyTextOfItem(
   return null
 }
 
+/** Host-scoped sender key for renderer-side Inbox state (`<hostKey>:<kind>:<rawId>`). */
+export function inboxSenderHostKey(hostId: string | null, sender: AgentInboxSender): string {
+  return `${agentInboxHostKey(hostId)}:${agentInboxSenderKey(sender)}`
+}
+
 /** Resolves the raw host-local sender identity of an `AgentInboxItem`. */
 export function resolveItemSender(item: AgentInboxItem): AgentInboxSender {
   if (item.sender) return item.sender
@@ -145,7 +151,7 @@ function isMutedSender(
 ): boolean {
   const list = mutedByHost?.[agentInboxHostKey(hostId)]
   if (!list || list.length === 0) return false
-  return list.some((entry) => entry.kind === sender.kind && entry.id === sender.id)
+  return list.some((entry) => sameAgentInboxSender(entry, sender))
 }
 
 function isItemVisibleInInbox(

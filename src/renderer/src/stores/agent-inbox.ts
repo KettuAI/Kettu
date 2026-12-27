@@ -4,15 +4,14 @@
 
 import { create } from 'zustand'
 import {
+  AGENT_INBOX_ARCHIVED_LABEL,
   AGENT_INBOX_DEFAULT_LATER_MS,
   AGENT_INBOX_LIMITS,
   defaultAgentInboxAnswerLabel,
+  sameAgentInboxSender,
   type AgentInboxAnswer,
   type AgentInboxArchiveReportsParams,
   type AgentInboxItem,
-  type AgentInboxMuteResult,
-  type AgentInboxRemoveSenderResult,
-  type AgentInboxRestoreSenderResult,
   type AgentInboxSender,
 } from '@shared/agent-inbox'
 import {
@@ -31,21 +30,6 @@ import {
   type OverviewLoadResult,
 } from '@shared/home-inbox'
 import { errorCode, errorMessage, hostAt, learnAgentInboxHost } from '@renderer/lib/host'
-
-/** Call an additive inbox v2 method on a host without requiring host handlers before #12546 merges. */
-function callInboxV2<TResult>(
-  hostId: string | null,
-  method: string,
-  params: Record<string, unknown>,
-): Promise<TResult> {
-  return (
-    hostAt as unknown as (
-      h: string | null,
-      m: string,
-      p: Record<string, unknown>,
-    ) => Promise<TResult>
-  )(hostId, method, params)
-}
 
 const UNSUPPORTED_RPC_RE = /\bunknown method\b|\bnot implemented\b|\bmethod not found\b/i
 
@@ -114,11 +98,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
         let cursor: string | undefined
         const hKey = agentInboxHostKey(hostId)
         do {
-          const result = await callInboxV2<{
-            items: AgentInboxItem[]
-            nextCursor?: string
-            muted?: AgentInboxSender[]
-          }>(hostId, 'agentInbox.list', {
+          const result = await hostAt(hostId, 'agentInbox.list', {
             status: 'all',
             page: AGENT_INBOX_LIMITS.pageItems,
             finished: true,
@@ -340,8 +320,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
   async muteSender(hostId, sender, muted) {
     const hKey = agentInboxHostKey(hostId)
     const prevList = get().mutedByHost?.[hKey] ?? []
-    const matches = (entry: AgentInboxSender) =>
-      entry.kind === sender.kind && entry.id === sender.id
+    const matches = (entry: AgentInboxSender) => sameAgentInboxSender(entry, sender)
     const optimistic = muted
       ? prevList.some(matches)
         ? prevList
@@ -352,7 +331,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
       mutedByHost: { ...(state.mutedByHost ?? {}), [hKey]: optimistic },
     }))
     try {
-      const result = await callInboxV2<AgentInboxMuteResult>(hostId, 'agentInbox.mute', {
+      const result = await hostAt(hostId, 'agentInbox.mute', {
         sender,
         muted,
       })
@@ -388,11 +367,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
       }
       set({ byId, hosts })
       try {
-        const result = await callInboxV2<AgentInboxRemoveSenderResult>(
-          hostId,
-          'agentInbox.removeSender',
-          { sender },
-        )
+        const result = await hostAt(hostId, 'agentInbox.removeSender', { sender })
         if (result.removedIds.length > 0) {
           set((state) => {
             const nextById = { ...state.byId }
@@ -437,11 +412,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
   },
 
   async restoreSender(hostId, sender) {
-    const result = await callInboxV2<AgentInboxRestoreSenderResult>(
-      hostId,
-      'agentInbox.restoreSender',
-      { sender },
-    )
+    const result = await hostAt(hostId, 'agentInbox.restoreSender', { sender })
     for (const item of result.items) learnAgentInboxHost(item.id, hostId)
     set((state) => {
       let next: AgentInboxStoreState = state
@@ -466,8 +437,8 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
         done: {
           answer: 'archive',
           at,
-          label: 'Archived',
-          outcome: 'Archived',
+          label: AGENT_INBOX_ARCHIVED_LABEL,
+          outcome: AGENT_INBOX_ARCHIVED_LABEL,
           ...(prev.artifacts && prev.artifacts.length > 0 ? { artifacts: prev.artifacts } : {}),
         },
       }

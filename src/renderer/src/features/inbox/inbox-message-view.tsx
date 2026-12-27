@@ -24,7 +24,7 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { isActivelyRunning } from '@shared/agent-host'
-import type { AgentInboxItem, AgentInboxOption, AgentInboxOptionPreview } from '@shared/agent-inbox'
+import type { AgentInboxOption, AgentInboxOptionPreview } from '@shared/agent-inbox'
 import type { DecisionOption } from '@shared/decision'
 import { createImeCompositionGuard, shouldSubmitOnEnterKeyDown } from '@shared/ime-guard'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -538,11 +538,7 @@ export function InboxMessageView({
 
   return (
     <div className="k-ib-sheet" data-kettu-region="inbox-message">
-      <InboxSenderTopBar
-        sender={sender}
-        narrow={narrow}
-        onAfterRemove={onAfterRemove}
-      />
+      <InboxSenderTopBar sender={sender} narrow={narrow} onAfterRemove={onAfterRemove} />
 
       <div className="k-ib-talk">
         <article key={sender.key} className="k-ib-read">
