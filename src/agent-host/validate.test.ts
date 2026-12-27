@@ -6901,6 +6901,92 @@ describe('worktree requests', () => {
     )
   })
 
+  it('validates cross-host agent handoff RPC methods (#12766)', () => {
+    expect(
+      posix['bots.agentHandoff']({
+        botId: 'bot-aabbcc112233',
+        sourceSessionId: 'sess-a',
+        sourceHostId: 'host-a',
+        sourceHostName: 'Host A',
+        text: 'Please take over this task',
+        contextSummary: 'Short context',
+        title: 'Take over task',
+        mode: 'read-only',
+        callerLevel: 'commands',
+        origin: 'owner',
+        chain: ['bot-1'],
+        fromBotId: 'bot-1',
+        fromBotName: 'Alpha',
+        fromBotHandle: 'alpha',
+        allowedByOwner: true,
+        requestId: 'rho-1',
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      sourceSessionId: 'sess-a',
+      sourceHostId: 'host-a',
+      sourceHostName: 'Host A',
+      text: 'Please take over this task',
+      contextSummary: 'Short context',
+      title: 'Take over task',
+      mode: 'read-only',
+      callerLevel: 'commands',
+      origin: 'owner',
+      chain: ['bot-1'],
+      fromBotId: 'bot-1',
+      fromBotName: 'Alpha',
+      fromBotHandle: 'alpha',
+      allowedByOwner: true,
+      requestId: 'rho-1',
+    })
+    rejects(() =>
+      posix['bots.agentHandoff']({
+        botId: 'bot-aabbcc112233',
+        sourceSessionId: 'sess-a',
+        sourceHostId: 'host-a',
+        text: '   ',
+        callerLevel: 'commands',
+        origin: 'owner',
+        chain: [],
+        fromBotId: null,
+      }),
+    )
+    rejects(() =>
+      posix['bots.agentHandoff']({
+        botId: 'bot-aabbcc112233',
+        sourceSessionId: 'sess-a',
+        sourceHostId: 'host-a',
+        text: 'hello',
+        callerLevel: 'commands',
+        origin: 'invalid',
+        chain: [],
+        fromBotId: null,
+      }),
+    )
+    expect(posix['bots.agentHandoffResult']({ handoffId: 'ho-1' })).toEqual({ handoffId: 'ho-1' })
+    rejects(() => posix['bots.agentHandoffResult']({ handoffId: '' }))
+    expect(
+      posix['bots.agentHandoffFollowUp']({
+        handoffId: 'ho-1',
+        sourceSessionId: 'sess-a',
+        text: 'Follow up detail',
+        now: true,
+      }),
+    ).toEqual({
+      handoffId: 'ho-1',
+      sourceSessionId: 'sess-a',
+      text: 'Follow up detail',
+      now: true,
+    })
+    rejects(() =>
+      posix['bots.agentHandoffFollowUp']({
+        handoffId: 'ho-1',
+        sourceSessionId: 'sess-a',
+        text: '  ',
+      }),
+    )
+  })
+
   it('validates bots.show with a bounded botId or null (#3473)', () => {
     expect(posix['bots.show']({ botId: 'bot-aabbcc112233' })).toEqual({
       botId: 'bot-aabbcc112233',

@@ -539,6 +539,8 @@ export interface BotManagerDeps {
   git?: Exec
   /** Optional home directory override for extra-folder safety checks (defaults to os.homedir()). */
   homeDir?: string
+  /** Optional stable host id for cross-host handoff attribution. */
+  hostId?(): string
   hostName(): string
   locale?(): string
   settings(): HostSettings
@@ -686,6 +688,7 @@ export interface BotHandoffStarted {
   /** The session the job runs in, or null while it waits in the Bot's queue. */
   botSessionId: string | null
   entryId: string
+  handoffId?: string
   requestId?: string
   status?: BotRequestStatus
 }

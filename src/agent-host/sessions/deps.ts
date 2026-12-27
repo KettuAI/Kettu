@@ -736,8 +736,10 @@ export interface SessionManagerDeps {
     sessionId: string,
     options?: { chatId?: string },
   ): Promise<string | null>
-  /** The hidden block for a Bot's work session: how its change is checked and delivered. */
+  /** The hidden block for a Bot's worktree work session: how its change is checked and delivered. */
   botWorkContext?(botId: string, sessionId: string): Promise<string | null>
+  /** Explicit `ROLE.md` work/coding rules for a non-worktree Bot work session, if any. */
+  botWorkRulesContext?(botId: string, sessionId: string): Promise<string | null>
   /** 按候选 handle 解析普通会话当前可见的真实 Bot，用于注入隐藏的句中提及交接引导。 */
   botMentionTargets?(sessionId: string, handles: readonly string[]): Promise<BotMentionTarget[]>
   /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */

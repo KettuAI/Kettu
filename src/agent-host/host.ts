@@ -364,6 +364,7 @@ import {
 } from './marketplace/extension-tools'
 import type { BotChannelCredentials } from './bots/channels/manager'
 import { BotManager } from './bots/manager'
+import { botRemoteHandoffRpcHandlers, botToolsCrossHostDeps } from './bots/remote-handoffs'
 import { dropAddedWorkspaces } from './bots/own-workspace'
 import { resultsSinceMessage } from './bots/routine-results'
 import type { BotRecordStore } from './bots/records/calls'
@@ -2051,6 +2052,10 @@ export class AgentHost {
       handoff: (params) => this.bots.handoff(params),
       handoffAsk: (params) => this.bots.handoffAsk(params),
       canSeeBot: (sessionId, botId) => this.bots.canSeeBot(sessionId, botId),
+      ...botToolsCrossHostDeps(
+        () => this.bots.remoteHandoffs,
+        () => ({ hostId: os.hostname(), hostName: this.localHostName() }),
+      ),
       countSessions: (botId) => this.bots.countSessions(botId),
       allowAgentHandoff: () => this.settings.bots?.allowAgentHandoff !== false,
       canCreateBot: (sessionId) =>
@@ -3152,6 +3157,8 @@ export class AgentHost {
           this.sessions.sendFromBot(sessionId, text, from, options),
         handoffFollowUp: (callerSessionId, targetSessionId, text, now) =>
           this.bots.handoffFollowUp(callerSessionId, targetSessionId, text, now),
+        remoteHandoffFollowUp: (callerId, hostId, targetId, text, now) =>
+          this.bots.remoteHandoffs.followUpOutbound(callerId, hostId, targetId, text, now),
         rearmBotWork: (targetHostId, sessionId) =>
           this.bots.rearmForRework(targetHostId, sessionId),
         botReportsWorkTo: (targetHostId, sessionId, callerSessionId) =>
@@ -4106,6 +4113,8 @@ export class AgentHost {
         this.bots?.mainContextPreamble(botId, sessionId, options) ?? Promise.resolve(null),
       botWorkContext: (botId, sessionId) =>
         this.bots?.workContext(botId, sessionId) ?? Promise.resolve(null),
+      botWorkRulesContext: (botId, sessionId) =>
+        this.bots?.workRulesContext(botId, sessionId) ?? Promise.resolve(null),
       botMentionTargets: (sessionId, handles) =>
         this.bots?.mentionTargetsForSession(sessionId, handles) ?? Promise.resolve([]),
       sshOutcomeOwed: (sessionId) => this.sshTools.owesOutcome(sessionId),
@@ -4458,6 +4467,7 @@ export class AgentHost {
       platform,
       homeDir: options.homeDir ?? os.homedir(),
       git: this.execRunner.exec,
+      hostId: () => os.hostname(),
       hostName: () => this.localHostName(),
       locale: () => this.settings.locale,
       settings: () => this.settings,
@@ -12227,17 +12237,7 @@ export class AgentHost {
       ...avatarHandlers(this.bots, this.marketCommunity, this.marketIcons),
       ...cardHandlers(this.replyCards, this.cardDrafts, this.marketCommunity),
       ...this.externalBots.handlers(this.bots.external),
-      'bots.listTargets': async (params) => ({
-        targets: await this.bots.listTargets(params?.botId, undefined, {
-          allowCached: !params?.force,
-        }),
-      }),
-      'bots.checkFolder': ({ hostId, path }) => this.bots.checkFolder({ hostId, path }),
-      // The user's own @handle in a composer reaches even a private Bot.
-      'bots.handoff': ({ requestId, ...params }) =>
-        sessions.sends.onceSame(params.botId, requestId, () =>
-          this.bots.handoff({ ...params, byUser: true }),
-        ),
+      ...botRemoteHandoffRpcHandlers(this.bots, sessions.sends),
       'bots.detachSession': ({ sessionId }) => this.bots.detachSession(sessionId),
       'bots.copyAsMySession': ({ sessionId }) => this.bots.copyAsMySession(sessionId),
       'bots.channelsList': () => this.bots.listChannels(),

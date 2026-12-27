@@ -86,6 +86,8 @@ const ON_DEMAND_WAKE_METHODS: ReadonlySet<string> = new Set([
   'projects.add',
   'bots.create',
   'bots.checkFolder',
+  'bots.agentHandoff',
+  'bots.agentHandoffFollowUp',
   'bots.moveIn',
   'artifacts.create',
   'artifacts.update',

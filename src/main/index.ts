@@ -2194,6 +2194,19 @@ async function start(): Promise<void> {
             summary: s,
           })
         }
+      } else if (typed?.type === 'bot.handoffSettled' && wantsBot) {
+        agentHost.pushBotRemoteEvent({
+          kind: 'handoff_settled',
+          hostId,
+          handoffId: typed.handoffId,
+          botId: typed.botId,
+          botName: typed.botName,
+          botHandle: typed.botHandle,
+          status: typed.status,
+          summary: typed.summary,
+          endedAt: typed.endedAt,
+          ...(typed.files ? { files: typed.files } : {}),
+        })
       } else if (typed?.type === 'session.removed') {
         if (wantsBot) {
           agentHost.pushBotRemoteEvent({

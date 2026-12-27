@@ -969,7 +969,10 @@ function RoleSection({
             onBlur={() => {
               void saveRole()
             }}
-            foot={[t('manage.roleKeepsDescription'), t('manage.roleMarkdown')]}
+            foot={[
+              `${t('manage.roleKeepsDescription')} · ${t('manage.roleWorkRulesHint')}`,
+              t('manage.roleMarkdown'),
+            ]}
           />
         ) : (
           <RowGroup>

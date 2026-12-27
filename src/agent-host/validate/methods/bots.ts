@@ -722,6 +722,70 @@ export function botsValidators(
         ...optionalRequestId(o),
       }
     },
+    'bots.agentHandoff': (params) => {
+      const o = fields(params)
+      const text = boundedText(o, 'text', TEXT_CHARS)
+      if (text.trim() === '') throw invalidParams(t('validate.promptEmpty'))
+      const origin = o.origin
+      if (origin !== 'owner' && origin !== 'routine' && origin !== 'outside') {
+        throw invalidParams('origin must be owner, routine, or outside')
+      }
+      if (!Array.isArray(o.chain) || o.chain.length > 50) {
+        throw invalidParams('chain must be an array of Bot ids')
+      }
+      const chain: string[] = []
+      for (const item of o.chain) {
+        if (typeof item !== 'string' || item.length === 0 || item.length > ID_CHARS) {
+          throw invalidParams('chain entries must be non-empty Bot ids')
+        }
+        chain.push(item)
+      }
+      const fromBotId = o.fromBotId === null ? null : string(o, 'fromBotId', ID_CHARS)
+      const sourceHostName = optionalString(o, 'sourceHostName', 200)
+      const contextSummary =
+        o.contextSummary === undefined ? undefined : boundedText(o, 'contextSummary', 8_000)
+      const title = optionalString(o, 'title', 160)
+      const mode = optionalString(o, 'mode', 64)
+      const fromBotName = optionalString(o, 'fromBotName', 200)
+      const fromBotHandle = optionalString(o, 'fromBotHandle', 64)
+      const senderLabel = optionalString(o, 'senderLabel', 200)
+      const allowedByOwner = optionalFlag(o, 'allowedByOwner')
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        sourceSessionId: string(o, 'sourceSessionId', ID_CHARS),
+        sourceHostId: string(o, 'sourceHostId', ID_CHARS),
+        ...(sourceHostName !== undefined ? { sourceHostName } : {}),
+        text,
+        ...(contextSummary !== undefined ? { contextSummary } : {}),
+        ...(title !== undefined ? { title } : {}),
+        ...(mode !== undefined ? { mode } : {}),
+        callerLevel: grantLevel(o.callerLevel),
+        origin,
+        chain,
+        fromBotId,
+        ...(fromBotName !== undefined ? { fromBotName } : {}),
+        ...(fromBotHandle !== undefined ? { fromBotHandle } : {}),
+        ...(senderLabel !== undefined ? { senderLabel } : {}),
+        ...(allowedByOwner === true ? { allowedByOwner: true as const } : {}),
+        ...optionalRequestId(o),
+      }
+    },
+    'bots.agentHandoffResult': (params) => {
+      const o = fields(params)
+      return { handoffId: string(o, 'handoffId', ID_CHARS) }
+    },
+    'bots.agentHandoffFollowUp': (params) => {
+      const o = fields(params)
+      const text = boundedText(o, 'text', TEXT_CHARS)
+      if (text.trim() === '') throw invalidParams(t('validate.promptEmpty'))
+      const now = optionalFlag(o, 'now')
+      return {
+        handoffId: string(o, 'handoffId', ID_CHARS),
+        sourceSessionId: string(o, 'sourceSessionId', ID_CHARS),
+        text,
+        ...(now !== undefined ? { now } : {}),
+      }
+    },
     'bots.detachSession': (params) => ({ sessionId: sessionId(fields(params)) }),
     'bots.copyAsMySession': (params) => ({ sessionId: sessionId(fields(params)) }),
     'bots.channelsList': none,

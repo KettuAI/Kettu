@@ -17,15 +17,16 @@ export function handoffCard(
   params: Pick<BotHandoffParams, 'text' | 'content' | 'contextSummary'>,
   platform: Platform,
   external?: BotHandoffAsk['external'],
+  remoteHost?: { hostId: string; hostName: string },
 ): BotTargetAccessCardDraft {
   const text = jobText(params)
   return {
     botId: from.id,
     botName: from.name,
     botHandle: from.handle,
-    hostId: null,
+    hostId: remoteHost?.hostId ?? null,
     // A client older than this card shows it as an ask for a computer, by this name and reason.
-    hostName: `@${bot.handle}`,
+    hostName: remoteHost ? `@${bot.handle} (${remoteHost.hostName})` : `@${bot.handle}`,
     platform,
     online: true,
     alreadyAuthorizedHost: false,

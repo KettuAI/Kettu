@@ -3,6 +3,7 @@
 // of its own: the steps are the ones the role file asks for.
 
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
+import { isBotWorkRulesContext } from '@shared/prompt-headers'
 import { cutText } from '@shared/whole-text'
 import { HostError, isHostError } from '../errors'
 import { t } from '../i18n'
@@ -458,7 +459,7 @@ function baseDeliveryActionText(action: BotDeliveryAction, delivery: BotDelivery
   }
 }
 
-type RoleSectionMode = 'delivery' | 'excluded' | 'neutral'
+type RoleSectionMode = 'work_rules' | 'delivery' | 'excluded' | 'neutral'
 
 interface RoleHeadingFrame {
   level: number
@@ -484,14 +485,28 @@ const ORCHESTRATION_HEADING_RE =
 const REVIEW_OR_RESULT_VERIFY_HEADING_RE =
   /\b(?:code\s+review|pr\s+review|pull\s+request\s+review|results?\s+verif\w*)\b|结果验证|代码审查|审查规范/i
 
+const WORK_RULES_HEADING_RE =
+  /\b(?:(?:shared\s+)?work(?:er|ing)?(?:\s+(?:sub-?sessions?|sessions?))?|sub-?sessions?)\s+(?:rules?|guidelines?|conventions?|standards?|instructions?|discipline)\b|\b(?:rules?|guidelines?|instructions?)\s+for\s+(?:(?:all\s+)?work(?:er)?\s+)?(?:sub-?sessions?|sessions?)\b|\b(?:cod(?:e|ing)|engineering|development|dev|execution)\s+(?:rules?|standards?|guidelines?|conventions?|discipline|red\s*lines?)\b|(?:工作(?:子?会话)?|子会话)(?:规则|规范|纪律|准则|要求|须知|指令|执行纪律|执行规范)|(?:编码|代码|工程|开发|执行)(?:规范|规则|红线|纪律|准则|约束|要求)/i
+
 const DELIVERY_HEADING_RE =
   /\b(?:deliver(?:y|ing)?|pull\s+requests?|prs?|merg(?:e|ing)|git|branch(?:es|ing)?|push(?:ing)?|release|shipping|verification|pre[- ]?(?:commit|push|merge|delivery)|checks?|testing|tests?|ci\s*(?:&|and|\/)\s*(?:cd|checks?|delivery|merge))\b|交付|合并|合入|分支|推送|提\s*PR|发版|发布规范|发布流程|代码检查|自检|校验|测试规范|验证命令|验证要求|检查与交付|验证与交付|提交规范|提交与交付|Git\s*(?:规范|流程|策略)/i
 
 const PERSONA_LINE_RE =
   /^(?:you\s+(?:are|only|act\s+as|serve\s+as)\b|your\s+(?:role|job|responsibility|responsibilities|duty|duties)\s+(?:is|are)\b|as\s+(?:a|an|the|my)\b|act\s+as\b|你(?:是|只|作为|担任|主要负责|专门负责|的职责|的角色|的定位)|作为(?:我的|一个|一名|本)?)/i
 
-const ORCHESTRATION_LINE_RE =
-  /\b(?:start_session|list_targets|list_agents|list_sessions|read_bot_work|open_bot_chat|handoff_to_bot|request_bot_target_access|answer_work_request|escalate_work_request|create_bot|update_bot|delete_bot)\b|\b(?:orchestrat(?:e|es|ing|ion|or)|coordinat(?:e|es|ing|ion|or)|triag(?:e|es|ing)|dispatch(?:es|ed|ing)?|delegat(?:e|es|ed|ing|ion)|routing)\b|\b(?:only\s+(?:coordinate|orchestrate|triage|dispatch|delegate|plan|supervise|manage|route|verify))\b|\b(?:never|do\s+not|don't)\s+(?:directly\s+)?(?:edit|modify|change|write|touch)\s+(?:project\s+)?(?:code|files)(?:\s+(?:directly|yourself|in\s+this\s+chat|from\s+this\s+chat))?\b|\b(?:spawn|launch|start|create|open|assign|send|hand\s*off|pass)\b[^\n]{0,40}\b(?:work(?:er)?\s+sessions?|sub-?sessions?|child\s+sessions?|another\s+bot|other\s+bots?)\b|\b(?:work(?:er)?\s+sessions?|sub-?sessions?)\b[^\n]{0,30}\b(?:to\s+execute|for\s+execution|to\s+handle|in\s+read-?only\s+scope)\b|\b(?:main\s+(?:chat|session|conversation)|sibling\s+chat|new\s+session|incoming\s+(?:message|request|chat|session)|external\s+channel|telegram|feishu|lark|discord|slack|webhook)\b|\b(?:rules|notes|inbox)\/[a-z0-9_.-]+\.md\b|统筹|调度|分流|分派|派发|指派|委派|接单|转交|路由规则|主会话|主聊天|新会话|收到(?:新|任务|消息|请求|需求|工单|问题)|只负责.{0,16}(?:调度|统筹|分流|分派|派发|协调|验收|验证)|(?:交给|发给|分配给|转给|启动|开启|拉起|创建).{0,16}(?:工作会话|子会话|执行会话|会话)|(?:不要|禁止|严禁|勿|切勿|绝不).{0,12}(?:自己|亲自|直接|在主会话).{0,12}(?:改代码|写代码|修改代码|修改文件|执行|动手|查代码)|(?:工作会话|子会话).{0,16}(?:执行|处理|接手)|(?:推送|合并).{0,8}(?:通知|消息|告警|提醒|汇报|总结|报告)|Bot\s*工作目录|维护流程文件|渠道回复|飞书|钉钉|群聊|私聊/i
+const ORCHESTRATION_TOOL_RE =
+  /\b(?:start_session|list_targets|list_agents|list_sessions|get_session|read_session_history|send_message|switch_session_agent|stop_session|rename_session|archive_session|unarchive_session|archive_completed_subsessions|mark_session_read|set_session_visibility|read_bot_work|open_bot_chat|handoff_to_bot|request_bot_target_access|answer_work_request|escalate_work_request|list_bot_channel_targets|send_bot_channel_message|create_bot|update_bot|delete_bot)\b/i
+
+const NON_WORKER_CONTEXT_RE =
+  /\b(?:orchestrat(?:e|es|ing|ion|or)|coordinat(?:e|es|ing|ion|or)|triag(?:e|es|ing)|routing)\b|\b(?:only\s+(?:coordinate|orchestrate|triage|dispatch|delegate|plan|supervise|manage|route|verify))\b|\b(?:never|do\s+not|don't)\s+(?:directly\s+)?(?:edit|modify|change|write|touch)\s+(?:project\s+)?(?:code|files)(?:\s+(?:directly|yourself|in\s+this\s+chat|from\s+this\s+chat))?\b|\b(?:main\s+(?:chat|session|conversation)|sibling\s+chat|new\s+session|incoming\s+(?:message|request|chat|session)|external\s+channel|telegram|feishu|lark|discord|slack|webhook)\b|\b(?:rules|notes|inbox)\/[a-z0-9_.-]+\.md\b|统筹|调度|分流|接单|转交|路由规则|主会话|主聊天|新会话|收到(?:新|任务|消息|请求|需求|工单|问题)|只负责.{0,16}(?:调度|统筹|分流|分派|派发|协调|验收|验证)|(?:不要|禁止|严禁|勿|切勿|绝不).{0,12}(?:自己|亲自|直接|在主会话).{0,12}(?:改代码|写代码|修改代码|修改文件|执行|动手|查代码)|(?:推送|合并).{0,8}(?:通知|消息|告警|提醒|汇报|总结|报告)|Bot\s*工作目录|维护流程文件|渠道回复|飞书|钉钉|群聊|私聊/i
+
+const IMPERATIVE_DISPATCH_RE =
+  /\b(?:dispatch|delegate|spawn|launch|assign)(?:es|ing)?\b[^\n]{0,40}\b(?:(?:a|an|another|separate|new|other)\s+)?(?:work(?:er)?\s+sessions?|review\s+sessions?|sub-?sessions?|child\s+sessions?|another\s+bot|other\s+bots?|worker|tasks?\s+to|work\s+to|each\s+to)\b|\b(?:start|create|open|send|hand\s*off|pass)\b[^\n]{0,40}\b(?:work(?:er)?\s+sessions?|sub-?sessions?|child\s+sessions?|another\s+bot|other\s+bots?)\b|\b(?:re-?dispatch|dispatch\s+a\s+minimal\s+fix)\b|(?:不要|禁止|严禁|勿|切勿|绝不|须|必须|先|再|自动|单独|另行|重新|统一)?(?:派发|分派|指派|委派)(?!的)(?:其他|新的|另一个|独立|专门|只读|审查|评审|工作会话|子会话|执行会话|审查会话|审阅会话|会话|给)|(?:把|将)[^\n]{0,20}(?:分派|派发|指派|委派|交给|发给|分配给|转给)|(?:交给|发给|分配给|转给|启动|开启|拉起|创建)[^\n]{0,16}(?:工作会话|子会话|执行会话|会话)/i
+
+const BROAD_ORCHESTRATION_LINE_RE =
+  /\b(?:dispatch(?:es|ed|ing)?|delegat(?:e|es|ed|ing|ion))\b|\b(?:work(?:er)?\s+sessions?|sub-?sessions?)\b[^\n]{0,30}\b(?:to\s+execute|for\s+execution|to\s+handle|in\s+read-?only\s+scope)\b|分派|派发|指派|委派|(?:工作会话|子会话).{0,16}(?:执行|处理|接手)/i
+
+const REPORT_DELIVERY_RE = /\breport_delivery\b/i
 
 const DELIVERY_LINE_RE =
   /\b(?:open|create|submit|raise|file|draft|make|send|push|merge|target)\b[^\n]{0,40}\b(?:pull\s+requests?|prs?)\b|\bpull\s+requests?\b[^\n]{0,40}\b(?:into|to|against|targeting|base|branch|merge|ci|draft|open|create)\b|\bpr\b[^\n]{0,30}\b(?:into|to|against|targeting|base|branch|merge|ci|checks?|draft)\b|\b(?:squash[- ]?merge|fast[- ]?forward|auto[- ]?merge|direct[- ]?push|force[- ]?push|cherry[- ]?pick|report_delivery|delivery\s+rule)\b|\b(?:push|merge|rebase|commit|land|ship|deliver)\b[^\n]{0,40}\b(?:branch|branches|main|master|dev|develop|staging|release|origin|remote|worktree|changes?|commits?|pr|pull\s+request)\b|\b(?:do\s+not|don't|never|stop\s+before|hold\s+before|wait\s+(?:for|until))\b[^\n]{0,40}\b(?:push(?!\s+back\b)|pushing|merge|merging|ci|checks?|pr|pull\s+request|(?:to|into|against|touch(?:ing)?)\s+(?:main|master|dev))\b|\b(?:leave|keep)\b[^\n]{0,30}\b(?:committed|changes?)\b[^\n]{0,30}\bworktree\b|\b(?:target(?:ing)?|--base|base\s+branch|default\s+branch)\b[^\n]{0,30}(?:dev|main|master|develop|staging|release|[`'"][\w./-]+[`'"])|\b(?:wait\s+for|after|once|until|require)\b[^\n]{0,25}\b(?:ci|checks?|github\s+actions?)\b[^\n]{0,25}\b(?:pass|passes|passing|green|succeed|complete|merge)\b|\b(?:before\s+(?:delivering|pushing|merging|committing|opening\s+a\s+pr|submitting)|pre[- ]?(?:commit|push|merge|delivery))\b|\b(?:run|pass|execute)\b[^\n]{0,35}\b(?:pnpm|npm|yarn|bun|cargo|pytest|vitest|jest|go\s+test|mvn|gradle|gradlew|make|xcodebuild|swift\s+test|typecheck|type[- ]?check|lint(?:er)?|eslint|prettier|format(?::check)?|build|unit\s+tests?|tests?|checks?)\b|`(?:pnpm|npm|yarn|bun|cargo|pytest|vitest|jest|go\s+test|mvn|\.?\/?gradlew|make|xcodebuild|swift\s+test|gh\s+pr|git\s+)[^`]+`|\b(?:gh\s+pr|git\s+(?:push|merge|commit|rebase))\b|(?:提|提交|发起|创建|开|打开|合并|合入|推送).{0,12}(?:PR|Pull\s*Request|拉取请求)|(?:PR|Pull\s*Request|拉取请求).{0,16}(?:到|进|目标|合并|合入|分支|等待|CI)|(?:提交|推送|合入|合并).{0,12}(?:到|进|至).{0,12}(?:分支|dev|main|master|develop|staging|release)|交付|合入|合并|推送|直推|合进|(?:保留|留在).{0,12}(?:worktree|工作树|本地分支)|(?:目标分支|基线分支|基准分支|合入分支|默认分支|分支策略)|(?:禁止|严禁|不要|勿).{0,12}(?:直推|直接推送|直接合并|推送到|合并到|修改\s*main)|(?:等待|等|须|必须).{0,12}(?:CI|检查|测试|维护者|用户|人工).{0,12}(?:通过|绿|确认|批准|合并|合入)|(?:交付前|提交前|合并前|推送前|提\s*PR\s*前|修改(?:代码)?后|改动后).{0,24}(?:运行|跑|执行|通过|检查|测试|单测|构建|编译|lint|typecheck|验证)|(?:运行|跑通|执行|通过).{0,20}(?:单测|单元测试|集成测试|类型检查|代码检查|格式检查|构建|编译|typecheck|lint|vitest|pytest|jest|build|format)/i
@@ -508,22 +523,137 @@ function indentWidth(line: string): number {
 
 function classifyHeading(text: string): RoleSectionMode | null {
   const isOrch = ORCHESTRATION_HEADING_RE.test(text)
-  const isDelivery =
-    !REVIEW_OR_RESULT_VERIFY_HEADING_RE.test(text) && DELIVERY_HEADING_RE.test(text)
+  const isReview = REVIEW_OR_RESULT_VERIFY_HEADING_RE.test(text)
+  const isWorkRules = !isReview && WORK_RULES_HEADING_RE.test(text)
+  const isDelivery = !isReview && DELIVERY_HEADING_RE.test(text)
+  if (isWorkRules && !isOrch) return 'work_rules'
   if (isDelivery && !isOrch) return 'delivery'
   if (isOrch && !isDelivery) return 'excluded'
   if (isDelivery && isOrch) return 'neutral'
   return null
 }
 
-function isOrchestrationOrPersonaLine(trimmed: string): boolean {
+function isOrchestrationFenceLine(line: string): boolean {
+  return (
+    ORCHESTRATION_TOOL_RE.test(line) ||
+    NON_WORKER_CONTEXT_RE.test(line) ||
+    IMPERATIVE_DISPATCH_RE.test(line)
+  )
+}
+
+function isOrchestrationOrPersonaLine(trimmed: string, inDeliverySection = false): boolean {
   const content = trimmed.replace(LEADING_MARKERS_RE, '')
-  return ORCHESTRATION_LINE_RE.test(content) || PERSONA_LINE_RE.test(content)
+  if (
+    ORCHESTRATION_TOOL_RE.test(content) ||
+    PERSONA_LINE_RE.test(content) ||
+    NON_WORKER_CONTEXT_RE.test(content) ||
+    IMPERATIVE_DISPATCH_RE.test(content)
+  ) {
+    return true
+  }
+  // Worker-only `report_delivery` guidance and concrete delivery rules inside a delivery section
+  // should not be dropped solely because they mention "dispatched" / "派发" passively.
+  if (REPORT_DELIVERY_RE.test(content)) return false
+  if (inDeliverySection && DELIVERY_LINE_RE.test(content)) return false
+  return BROAD_ORCHESTRATION_LINE_RE.test(content)
+}
+
+/**
+ * Extracts explicit worker/coding rules sections (e.g. `## Work Rules`, `## Coding Rules`,
+ * `## 编码规范`, `## 工作规则`) from a Bot's `ROLE.md` so all Bot work sub-sessions—including
+ * non-worktree, read-only, extra-folder, and workspace sessions—deterministically inherit them
+ * while default orchestrator instructions remain isolated.
+ */
+export function extractWorkRoleRules(roleMarkdown: string): string {
+  const normalized = roleMarkdown.replace(/\r\n?/g, '\n').trim()
+  if (!normalized) return ''
+
+  const lines = normalized.split('\n')
+  const stack: RoleHeadingFrame[] = []
+  const out: string[] = []
+  let pendingBlank = false
+  let fence: { char: '`' | '~'; len: number; keep: boolean } | null = null
+
+  const flushHeadings = (): void => {
+    const toEmit = stack.filter((frame) => frame.mode === 'work_rules' && !frame.emitted)
+    if (toEmit.length === 0) return
+    if (out.length > 0) out.push('')
+    for (const frame of toEmit) {
+      out.push(frame.line)
+      frame.emitted = true
+    }
+    pendingBlank = false
+  }
+
+  const pushKeptLine = (rawLine: string): void => {
+    flushHeadings()
+    if (pendingBlank && out.length > 0 && out[out.length - 1] !== '') {
+      out.push('')
+    }
+    pendingBlank = false
+    out.push(rawLine.trimEnd())
+  }
+
+  for (const rawLine of lines) {
+    if (fence !== null) {
+      const trimmed = rawLine.trim()
+      const closeMatch = /^(`{3,}|~{3,})$/.exec(trimmed)
+      const closes =
+        closeMatch !== null &&
+        closeMatch[1]![0] === fence.char &&
+        closeMatch[1]!.length >= fence.len
+      if (fence.keep) pushKeptLine(rawLine)
+      if (closes) fence = null
+      continue
+    }
+
+    const fenceMatch = FENCE_OPEN_RE.exec(rawLine)
+    if (fenceMatch) {
+      const keep = (stack.at(-1)?.mode ?? 'neutral') === 'work_rules'
+      fence = {
+        char: fenceMatch[2]![0] as '`' | '~',
+        len: fenceMatch[2]!.length,
+        keep,
+      }
+      if (keep) pushKeptLine(rawLine)
+      continue
+    }
+
+    const trimmed = rawLine.trim()
+    if (!trimmed) {
+      if (out.length > 0) pendingBlank = true
+      continue
+    }
+
+    const headingMatch = HEADING_RE.exec(rawLine)
+    if (headingMatch) {
+      const level = headingMatch[1]!.length
+      const text = headingMatch[2]!.trim()
+      while (stack.length > 0 && stack[stack.length - 1]!.level >= level) {
+        stack.pop()
+      }
+      const parentMode: RoleSectionMode = stack.at(-1)?.mode ?? 'neutral'
+      const mode = classifyHeading(text) ?? parentMode
+      stack.push({ level, line: rawLine.trimEnd(), mode, emitted: false })
+      pendingBlank = false
+      continue
+    }
+
+    if (THEMATIC_BREAK_RE.test(rawLine)) continue
+
+    if ((stack.at(-1)?.mode ?? 'neutral') === 'work_rules') {
+      pushKeptLine(rawLine)
+    }
+  }
+
+  return out.join('\n').trim()
 }
 
 /**
  * Extracts only code-verification and git/PR delivery rules from a Bot's `ROLE.md` so worktree
  * worker sessions never inherit the main Bot's persona, triage, routing, or dispatch directives.
+ * Explicit `work_rules` sections are excluded here and extracted via `extractWorkRoleRules` so
+ * they are never duplicated in `<kettu-bot-work>`.
  */
 export function extractWorkDeliveryRules(roleMarkdown: string): string {
   const normalized = roleMarkdown.replace(/\r\n?/g, '\n').trim()
@@ -568,7 +698,7 @@ export function extractWorkDeliveryRules(roleMarkdown: string): string {
       if (closes) {
         if (
           fence.keep &&
-          !fence.lines.slice(1, -1).some((body) => ORCHESTRATION_LINE_RE.test(body))
+          !fence.lines.slice(1, -1).some((body) => isOrchestrationFenceLine(body))
         ) {
           flushHeadings()
           if (pendingBlank && out.length > 0 && out[out.length - 1] !== '') {
@@ -591,6 +721,7 @@ export function extractWorkDeliveryRules(roleMarkdown: string): string {
       const currentMode: RoleSectionMode = stack.at(-1)?.mode ?? 'neutral'
       const keep =
         currentMode !== 'excluded' &&
+        currentMode !== 'work_rules' &&
         activeBlock?.kind !== 'skip' &&
         (currentMode === 'delivery' || activeBlock?.kind === 'keep')
       fence = {
@@ -625,11 +756,12 @@ export function extractWorkDeliveryRules(roleMarkdown: string): string {
 
     if (THEMATIC_BREAK_RE.test(rawLine)) continue
 
+    const currentMode: RoleSectionMode = stack.at(-1)?.mode ?? 'neutral'
     const indent = indentWidth(rawLine)
     if (blockState !== null) {
       if (indent > blockState.indent) {
         if (blockState.kind === 'skip') continue
-        if (isOrchestrationOrPersonaLine(trimmed)) {
+        if (isOrchestrationOrPersonaLine(trimmed, currentMode === 'delivery')) {
           if (LIST_ITEM_RE.test(trimmed)) blockState = { kind: 'skip', indent }
           continue
         }
@@ -639,11 +771,10 @@ export function extractWorkDeliveryRules(roleMarkdown: string): string {
       blockState = null
     }
 
-    const currentMode: RoleSectionMode = stack.at(-1)?.mode ?? 'neutral'
-    if (currentMode === 'excluded') continue
+    if (currentMode === 'excluded' || currentMode === 'work_rules') continue
 
     const isList = LIST_ITEM_RE.test(trimmed)
-    if (isOrchestrationOrPersonaLine(trimmed)) {
+    if (isOrchestrationOrPersonaLine(trimmed, currentMode === 'delivery')) {
       if (isList) blockState = { kind: 'skip', indent }
       continue
     }
@@ -665,9 +796,91 @@ export function extractWorkDeliveryRules(roleMarkdown: string): string {
 }
 
 const LEGACY_BOT_WORK_ROLE_HEADING_RE = /(?:^|\n)## Role instructions \(ROLE\.md\)(?:\r?\n|$)/
+const WORK_RULES_HEADING = '## Work rules (from ROLE.md)'
 const DELIVERY_RULES_HEADING = '## Delivery & check rules (apply only when changing code)'
+const WORK_RULES_OPEN_TAG = '<kettu-bot-work-rules>'
+const WORK_RULES_CLOSE_TAG = '</kettu-bot-work-rules>'
 const LEGACY_BOT_WORK_HEADER_RE =
   /^<kettu-bot-work>\r?\nYou are doing work for Kettu Bot "([^"\r\n]+)" \(@([^)\r\n]+)\)\. This session changes code in its own git worktree(?: on branch ([^\r\n;]+))?;/
+const MODERN_BOT_WORK_HEADER_RE =
+  /^<kettu-bot-work>\r?\nYou are an execution work session running a task dispatched by Kettu Bot "([^"\r\n]+)" \(@([^)\r\n]+)\)/
+
+export { isBotWorkRulesContext }
+
+function buildWorkRulesContextBlock(params: {
+  botName: string
+  botHandle: string
+  workRules: string
+}): string {
+  return [
+    WORK_RULES_OPEN_TAG,
+    `You are an execution work session running a task dispatched by Kettu Bot "${params.botName}" (@${params.botHandle}).`,
+    "Execute the assigned task directly in this workspace, following the task prompt, the project's own rules, your granted permissions, and the explicit work rules below. Do not act as the Bot's main coordinator, do not triage or re-dispatch this task to another session, and do not start sub-sessions unless the assigned task explicitly asks you to.",
+    `\n${WORK_RULES_HEADING}\n${params.workRules}`,
+    WORK_RULES_CLOSE_TAG,
+  ].join('\n')
+}
+
+/**
+ * The explicit work-rules context block injected into non-worktree Bot work sub-sessions (such as
+ * read-only, `worktree: false`, extra-folder, non-Git, or workspace sessions). Returns `null` when
+ * `ROLE.md` defines no explicit Work Rules / Coding Rules section so default orchestrator-only
+ * instructions stay isolated.
+ */
+export function workRulesContext(params: {
+  botName: string
+  botHandle: string
+  role: string
+}): string | null {
+  const workRules = extractWorkRoleRules(params.role)
+  if (!workRules) return null
+  return buildWorkRulesContextBlock({
+    botName: params.botName,
+    botHandle: params.botHandle,
+    workRules,
+  })
+}
+
+/**
+ * Adapts a Bot work context payload for a non-worktree session: keeps `<kettu-bot-work-rules>`
+ * intact, downgrades a `<kettu-bot-work>` block that embeds an explicit `## Work rules (from ROLE.md)`
+ * section into `<kettu-bot-work-rules>` (stripping worktree and `report_delivery` instructions),
+ * and drops worktree-only payloads that carry no explicit work rules.
+ */
+export function nonWorktreeBotWorkContext(
+  text: string | null | undefined,
+  fallback?: { botName?: string; botHandle?: string },
+): string | null {
+  if (typeof text !== 'string') return null
+  const normalized = text.replace(/\r\n?/g, '\n').trim()
+  if (!normalized) return null
+  if (isBotWorkRulesContext(normalized)) return normalized
+  if (isLegacyBotWorkRoleContext(normalized)) {
+    const closeIdx = normalized.lastIndexOf('</kettu-bot-work>')
+    const body = closeIdx >= 0 ? normalized.slice(0, closeIdx) : normalized
+    const match = LEGACY_BOT_WORK_ROLE_HEADING_RE.exec(body)
+    if (!match) return null
+    const role = body.slice(match.index + match[0].length).trim()
+    const headerMatch = LEGACY_BOT_WORK_HEADER_RE.exec(normalized)
+    const botName = headerMatch?.[1] ?? fallback?.botName ?? 'Bot'
+    const botHandle = headerMatch?.[2] ?? fallback?.botHandle ?? 'bot'
+    return workRulesContext({ botName, botHandle, role })
+  }
+  if (!normalized.startsWith('<kettu-bot-work>')) return null
+  const closeIdx = normalized.lastIndexOf('</kettu-bot-work>')
+  const body = closeIdx >= 0 ? normalized.slice(0, closeIdx) : normalized
+  const marker = `\n${WORK_RULES_HEADING}\n`
+  const startIdx = body.indexOf(marker)
+  if (startIdx < 0) return null
+  const afterStart = body.slice(startIdx + marker.length)
+  const deliveryIdx = afterStart.indexOf(`\n${DELIVERY_RULES_HEADING}\n`)
+  const workRules = (deliveryIdx >= 0 ? afterStart.slice(0, deliveryIdx) : afterStart).trim()
+  if (!workRules) return null
+  const headerMatch = MODERN_BOT_WORK_HEADER_RE.exec(normalized)
+  const botName = headerMatch?.[1] ?? fallback?.botName ?? 'Bot'
+  const botHandle = headerMatch?.[2] ?? fallback?.botHandle ?? 'bot'
+  return buildWorkRulesContextBlock({ botName, botHandle, workRules })
+}
 
 /**
  * Whether `text` is a legacy pre-#6628 `<kettu-bot-work>` block that embedded the main Bot's raw
@@ -683,7 +896,7 @@ export function isLegacyBotWorkRoleContext(text: string): boolean {
 /**
  * Upgrades a legacy pre-#6628 `<kettu-bot-work>` payload (such as a persisted remote work session's
  * `record.botContext`) by removing the verbatim `## Role instructions (ROLE.md)` section and
- * retaining only extracted code-change delivery rules. Non-legacy payloads are returned unchanged.
+ * retaining only extracted work/delivery rules. Non-legacy payloads are returned unchanged.
  */
 export function sanitizeLegacyBotWorkContext(
   text: string,
@@ -706,9 +919,11 @@ export function sanitizeLegacyBotWorkContext(
     return deliveryContext({ botName, botHandle, branch, role })
   }
   const prefix = body.slice(0, match.index).trimEnd()
+  const workRules = extractWorkRoleRules(role)
   const deliveryRules = extractWorkDeliveryRules(role)
   return [
     prefix,
+    workRules ? `\n${WORK_RULES_HEADING}\n${workRules}` : '',
     deliveryRules ? `\n${DELIVERY_RULES_HEADING}\n${deliveryRules}` : '',
     '</kettu-bot-work>',
   ]
@@ -718,8 +933,9 @@ export function sanitizeLegacyBotWorkContext(
 
 /**
  * The worker instructions a Bot worktree session gets ahead of its assigned task: executor
- * boundaries, read-only no-change handling, and conditional code-change check/delivery steps.
- * Coordinator/triage directives from `ROLE.md` are never inherited here.
+ * boundaries, read-only no-change handling, explicit work/coding rules, and conditional
+ * code-change check/delivery steps. Coordinator/triage directives from `ROLE.md` are never
+ * inherited here.
  */
 export function deliveryContext(params: {
   botName: string
@@ -727,17 +943,19 @@ export function deliveryContext(params: {
   branch: string | null
   role: string
 }): string {
+  const workRules = extractWorkRoleRules(params.role)
   const deliveryRules = extractWorkDeliveryRules(params.role)
   return [
     '<kettu-bot-work>',
     `You are an execution work session running a task dispatched by Kettu Bot "${params.botName}" (@${params.botHandle}) in an isolated git worktree${params.branch ? ` on branch ${params.branch}` : ''}.`,
     "Execute the assigned task directly in this workspace, following the task prompt, the project's own rules, and your granted permissions. Do not act as the Bot's main coordinator, do not triage or re-dispatch this task to another session, and do not start sub-sessions unless the assigned task explicitly asks you to.",
     `If the assigned task is read-only, investigative, or requires no code changes, do not edit files, do not commit, and do not call ${REPORT_DELIVERY}; return your findings directly and Kettu will remove the unchanged worktree.`,
-    deliveryRules
+    deliveryRules || workRules
       ? 'Only if the assigned task changes code or files: keep every change in this worktree and commit it. Before delivering, run the checks named in the task or the delivery rules below (when none are named, run the type check, the tests related to your change, and the build that this project has). When a check fails, do not deliver: keep fixing, or say where you are stuck.'
       : 'Only if the assigned task changes code or files: keep every change in this worktree and commit it. Before delivering, run the checks named in the task (when none are named, run the type check, the tests related to your change, and the build that this project has). When a check fails, do not deliver: keep fixing, or say where you are stuck.',
     `Once the checks pass for a code change, call ${REPORT_DELIVERY} once with a one-line summary of what was done, the checks you ran with their results, how long they took, the git delivery workflow rule for this project in one line (pass null when rules only cover tests, builds, or reviews, ask to wait for manual user merge, or the task says not to push or merge), and the git delivery steps that rule asks for (push, pr, ci, merge) in order. Its answer tells you what to do next.`,
     'When no delivery rule applies to this project, leave the change committed in the worktree, do not push it, and stop: the user chooses. Pushing, opening pull requests, and merging use the user’s own git and gh, within your level; Kettu removes the worktree after the merge.',
+    workRules ? `\n${WORK_RULES_HEADING}\n${workRules}` : '',
     deliveryRules ? `\n${DELIVERY_RULES_HEADING}\n${deliveryRules}` : '',
     '</kettu-bot-work>',
   ]

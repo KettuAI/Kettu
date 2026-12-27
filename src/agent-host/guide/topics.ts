@@ -949,10 +949,12 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '(ROLE.md), Bot memory (layer `bot`, priority `project > bot > global`), external channel ' +
       'switchboard (Telegram/Feishu/GitHub/Routine), offline pending queue, and work ledger.\n\n' +
       '- Bots are peers: both regular sessions and a Bot main conversation (or work session) ' +
-      'can discover Bots with `list_bots` and pass one job to another Bot with ' +
-      "`handoff_to_bot`, like a ticket: only that job's answer and files come back, never the " +
-      "other Bot's memory, space or chats. The Bot works on each job in a session of its own; " +
-      'send follow-ups for a job with `send_message` to that session while it works, and hand a ' +
+      'can discover Bots across this computer and paired online computers with `list_bots` and ' +
+      'pass one job to another Bot with `handoff_to_bot` (passing optional `host` to disambiguate ' +
+      "when the same `@handle` exists on more than one host), like a ticket: only that job's " +
+      "answer and files come back, never the other Bot's memory, space or chats. The Bot works " +
+      'on each job in a session of its own; send follow-ups for a job with `send_message` ' +
+      '(including `host` for a paired computer) to that session while it works, and hand a ' +
       'new job off again. Work the user started (in person or in their own ' +
       'Routine) may be passed on again, but never back to a Bot already on its chain. Work from ' +
       'outside (group chats, comments, email, webhooks) may be passed on too; when it may only ' +
@@ -999,6 +1001,12 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       "(else the project's type check, related tests and build), then calls `report_delivery`; " +
       'Kettu shows the delivery card in the chat that handed the work out, its answer says what ' +
       'to do next, and Kettu removes the worktree once the change is merged or discarded.\n' +
+      '- `ROLE.md` inheritance boundary: the Bot main chat receives full `ROLE.md`, whereas ' +
+      'work sub-sessions never inherit coordinator/triage/orchestration rules. Worktree work ' +
+      'sessions receive extracted code-change delivery and check rules, and any explicit ' +
+      '`## Work Rules` or `## Coding Rules` section in `ROLE.md` is propagated to all Bot work ' +
+      'sub-sessions (including read-only, `worktree: false`, extra-folder, and workspace work ' +
+      'sessions).\n' +
       '- In granted projects, session ownership and permissions follow the Project: in an ' +
       'owner-direct Bot main chat with a non-`read` grant, a Bot can list, inspect, `send_message` ' +
       '(including `now: true` interrupts), `switch_session_agent`, `stop_session`, `rename_session`, `archive_session`, ' +

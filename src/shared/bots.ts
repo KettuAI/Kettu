@@ -17,6 +17,11 @@ import {
 import type { BotPendingResume, BotRepeatable } from './bot-resume'
 import type { BotDelivery, BotDeliveryGoesOn } from './bot-delivery'
 import type { BotHandoffAsk } from './bot-handoff-ask'
+import type {
+  RemoteAgentHandoffFollowUpParams,
+  RemoteAgentHandoffParams,
+  RemoteAgentHandoffSettledEvent,
+} from './bot-remote-handoff'
 import {
   BOT_WEBHOOK_CAUSES,
   BOT_WEBHOOK_HTTP_STATUS,
@@ -2907,6 +2912,10 @@ export type BotRemoteCall =
     }
   | { kind: 'move_bot'; hostId: string; bundle: BotMoveBundle }
   | ({ kind: 'work_delivery'; hostId: string; sessionId: string } & BotWorkDeliveryOp)
+  | { kind: 'list_remote_bots'; hostId?: string }
+  | { kind: 'agent_handoff'; hostId: string; payload: RemoteAgentHandoffParams }
+  | { kind: 'read_remote_handoff'; hostId: string; handoffId: string }
+  | { kind: 'agent_handoff_follow_up'; hostId: string; payload: RemoteAgentHandoffFollowUpParams }
 
 /**
  * What the Bot's home computer asks of a work session's delivery on another computer: the change
@@ -3078,6 +3087,7 @@ export type BotRemoteEvent =
       baseBranch?: string | null
     } & BotWorker)
   | { kind: 'session_removed'; hostId: string; sessionId: string }
+  | ({ kind: 'handoff_settled'; hostId: string } & RemoteAgentHandoffSettledEvent)
 
 /** What a session looks like to the Bot that started it, read again after its computer came back. */
 export interface BotWorkSessionState extends BotWorker {
@@ -5079,6 +5089,10 @@ export interface BotMentionTarget {
   name: string
   handle: string
   paused?: boolean
+  /** Paired host ID when this Bot lives on another host; omitted for local Bots. */
+  hostId?: string
+  /** Paired host display name when this Bot lives on another host; omitted for local Bots. */
+  hostName?: string
 }
 
 /** 普通会话中 `handoff_to_bot` 工具的当前可用状态。 */
@@ -5132,7 +5146,10 @@ export function buildBotMentionGuidance(
 ): string | null {
   if (targets.length === 0) return null
   const lines = targets.map((bot) => {
-    const label = `"${cleanMentionBotName(bot.name)}" (@${bot.handle})`
+    const hostSuffix = bot.hostId
+      ? `, host: ${cleanMentionBotName(bot.hostName ?? bot.hostId)} [${bot.hostId}]`
+      : ''
+    const label = `"${cleanMentionBotName(bot.name)}" (@${bot.handle}${hostSuffix})`
     return bot.paused ? `- ${label} [paused]` : `- ${label}`
   })
   const firstActive = targets.find((bot) => !bot.paused)
@@ -5141,8 +5158,11 @@ export function buildBotMentionGuidance(
   const body: string[] = ['The user mentioned existing Kettu Bot(s):', ...lines]
   if (mode === 'enabled') {
     if (firstActive) {
+      const exampleArgs = firstActive.hostId
+        ? `bot: "@${firstActive.handle}", host: "${firstActive.hostId}"`
+        : `bot: "@${firstActive.handle}"`
       body.push(
-        `If the user wants to delegate a task to any active Bot above, you MUST call \`handoff_to_bot\` with its handle (for example \`bot: "@${firstActive.handle}"\`).`,
+        `If the user wants to delegate a task to any active Bot above, you MUST call \`handoff_to_bot\` with its handle (for example \`${exampleArgs}\`).`,
       )
       body.push(
         'NEVER call `start_session` or `invoke_subagent` to impersonate a Bot or recreate its persona as an ordinary sub-session.',
