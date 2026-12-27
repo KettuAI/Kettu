@@ -1,4 +1,5 @@
 export * from './fences'
+export * from './gallery'
 export * from './parse'
 export * from './plain'
 export * from './prompt'
