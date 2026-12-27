@@ -123,13 +123,15 @@ export function SessionHeaderOverflow({
         sideOffset={8}
         className={cn(
           'ks-overflow-pop app-region-no-drag gap-0 overflow-hidden p-0',
-          subView === 'family' || subView === 'plan'
+          subView === 'family'
             ? 'w-[calc(368px*var(--ui-scale))] max-w-[min(400px*var(--ui-scale),calc(100vw-24px))]'
-            : subView === 'branch'
-              ? 'w-[calc(360px*var(--ui-scale))] max-w-[min(400px*var(--ui-scale),calc(100vw-24px))]'
-              : subView === 'workspace'
-                ? 'w-84 max-w-[min(360px*var(--ui-scale),calc(100vw-24px))]'
-                : 'w-[calc(296px*var(--ui-scale))] max-w-[min(340px*var(--ui-scale),calc(100vw-24px))]',
+            : subView === 'plan'
+              ? 'w-[calc(320px*var(--ui-scale))] max-w-[calc(100vw-24px)]'
+              : subView === 'branch'
+                ? 'w-[calc(360px*var(--ui-scale))] max-w-[min(400px*var(--ui-scale),calc(100vw-24px))]'
+                : subView === 'workspace'
+                  ? 'w-84 max-w-[min(360px*var(--ui-scale),calc(100vw-24px))]'
+                  : 'w-[calc(296px*var(--ui-scale))] max-w-[min(340px*var(--ui-scale),calc(100vw-24px))]',
         )}
         data-testid="session-header-overflow-popover"
       >
@@ -357,7 +359,7 @@ export function SessionHeaderOverflow({
                       onClick={() => setSubView('plan')}
                     >
                       <span className="ks-overflow-row__icon">
-                        <PlanRing items={planState.items} />
+                        <PlanRing items={planState.items} tone={planState.tone} />
                       </span>
                       <span className="ks-overflow-row__main">
                         <span className="ks-overflow-row__label">{t('planChip.title')}</span>
@@ -367,7 +369,7 @@ export function SessionHeaderOverflow({
                       </span>
                       <span className="ks-overflow-row__end tabular">
                         <span>
-                          {t('planChip.count', { step: planState.step, total: planState.total })}
+                          {t('planChip.count', { step: planState.done, total: planState.total })}
                         </span>
                         <Icon icon={ArrowRight01Icon} size={12} />
                       </span>

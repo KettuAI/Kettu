@@ -1068,30 +1068,37 @@
   },
   "planChip": {
     "label": "计划：第 {{step}} 步，共 {{total}} 步，{{content}}",
+    "labelWaiting": "计划：第 {{step}} 步，共 {{total}} 步，{{content}}，等你回答",
     "labelDone": "计划：{{total}} 步都已完成",
     "title": "任务进度",
-    "updated": "{{ago}}更新",
     "count": "{{step}}/{{total}}",
+    "meterLabel": "已完成 {{done}}/{{total}} 步",
+    "waiting": "等你回答",
+    "stopped": "已停下",
+    "stoppedAgo": "{{ago}}停下",
+    "soFar": "已用 {{time}}",
+    "took": "用了 {{time}}",
+    "subsessionsWaiting_other": "{{count}} 个等你确认",
+    "subsessionsFailed_other": "{{count}} 个出错",
+    "earlySteps": "前 {{count}} 步",
+    "moreSubsessions": "还有 {{count}} 个",
+    "lessSubsessions": "收起",
     "openSubagent": "跳转到子会话 {{title}}",
+    "stepStatusOnly": "，{{status}}",
+    "stepStatusBeforeTime": "，{{status}}，",
+    "stepStatus": {
+      "done": "已完成",
+      "running": "进行中",
+      "waiting": "等你回答",
+      "ended": "已停下",
+      "pending": "待开始"
+    },
     "subagentStatus": {
       "running": "运行中",
-      "waiting": "待审批",
+      "waiting": "等你确认",
       "background": "后台运行",
-      "failed": "失败",
+      "failed": "出错",
       "done": "已完成"
-    },
-    "trail": {
-      "running": "进行中",
-      "waiting": "待审批",
-      "failed": "失败",
-      "done": "已完成",
-      "pending": "待开始",
-      "empty": "还没有步骤",
-      "untitled": "未命名步骤",
-      "earlier": "条更早",
-      "more": "条更多",
-      "fewer": "收起",
-      "count": "已完成 {done}/{total} 步"
     }
   },
   "userActions": {

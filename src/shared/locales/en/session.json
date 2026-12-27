@@ -1118,30 +1118,39 @@
   },
   "planChip": {
     "label": "Plan: step {{step}} of {{total}}, {{content}}",
+    "labelWaiting": "Plan: step {{step}} of {{total}}, {{content}}, needs your answer",
     "labelDone": "Plan: all {{total}} steps done",
     "title": "Plan",
-    "updated": "Updated {{ago}}",
     "count": "{{step}}/{{total}}",
+    "meterLabel": "{{done}} of {{total}} steps done",
+    "waiting": "Needs your answer",
+    "stopped": "Stopped",
+    "stoppedAgo": "Stopped {{ago}}",
+    "soFar": "{{time}} so far",
+    "took": "Took {{time}}",
+    "subsessionsWaiting_one": "{{count}} needs approval",
+    "subsessionsWaiting_other": "{{count}} need approval",
+    "subsessionsFailed_one": "{{count}} failed",
+    "subsessionsFailed_other": "{{count}} failed",
+    "earlySteps": "First {{count}} steps",
+    "moreSubsessions": "{{count}} more",
+    "lessSubsessions": "Show less",
     "openSubagent": "Open sub-session {{title}}",
+    "stepStatusOnly": ", {{status}}",
+    "stepStatusBeforeTime": ", {{status}}, ",
+    "stepStatus": {
+      "done": "Done",
+      "running": "In progress",
+      "waiting": "Needs your answer",
+      "ended": "Stopped",
+      "pending": "Not started"
+    },
     "subagentStatus": {
       "running": "Running",
       "waiting": "Needs approval",
       "background": "Background",
       "failed": "Failed",
       "done": "Done"
-    },
-    "trail": {
-      "running": "Working",
-      "waiting": "Needs you",
-      "failed": "Failed",
-      "done": "Done",
-      "pending": "Up next",
-      "empty": "No steps yet",
-      "untitled": "Untitled step",
-      "earlier": "earlier",
-      "more": "more",
-      "fewer": "Show fewer",
-      "count": "{done} of {total} steps done"
     }
   },
   "userActions": {
