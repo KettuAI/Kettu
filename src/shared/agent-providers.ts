@@ -3,7 +3,7 @@
 
 import { canonicalClaudeModel, harnessOf } from './agents'
 import { documentedClaudeEfforts } from './claude-efforts'
-import { applyRememberedEffort, carriedEffort } from './effort'
+import { applyRememberedEffort, carriedEffort, normalizeEffortOption } from './effort'
 import {
   hasOwnLevels,
   listedByOpenCode,
@@ -1180,6 +1180,8 @@ const CODEBUDDY_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'hi
 const QODER_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
 const QODER_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 const DIMCODE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
+const KIMI_EFFORT_LEVELS: readonly string[] = ['off', 'low', 'medium', 'high', 'xhigh', 'max']
+const KIMI_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 const THREE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 const GROK_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh']
 const GROK_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
@@ -1403,8 +1405,15 @@ export function providerModelEffortLevels(
       if (model?.reasoning === true) return [...GROK_DEFAULT_EFFORT_LEVELS]
       return []
     }
+    case 'kimi': {
+      if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
+        const levels = normalize(model.reasoningLevels, KIMI_EFFORT_LEVELS, { none: 'off' })
+        if (levels.length > 0) return levels
+      }
+      if (model?.reasoning === true) return [...KIMI_DEFAULT_EFFORT_LEVELS]
+      return []
+    }
     case 'minimax':
-    case 'kimi':
     case 'droid': {
       if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
         const levels = normalize(model.reasoningLevels, THREE_EFFORT_LEVELS)
@@ -1604,9 +1613,12 @@ export function resolveProviderEffortOption({
   rememberedEfforts,
   sessionConfig,
 }: ResolveProviderEffortParams): SelectConfigOption | undefined {
-  if (!harnessId || !providerView) return fallbackOption
+  if (!harnessId || !providerView) {
+    return fallbackOption ? normalizeEffortOption(fallbackOption) : fallbackOption
+  }
   if (sessionConfig?.some((o) => o.category === 'model' || o.category === 'thought_level')) {
-    return findSelectByCategory(sessionConfig, 'thought_level')
+    const live = findSelectByCategory(sessionConfig, 'thought_level')
+    return live ? normalizeEffortOption(live) : live
   }
   const lookupModel =
     harnessId === 'hermes' ? stripHermesKettuPrefix(providerView.model) : providerView.model
@@ -1638,7 +1650,7 @@ export function resolveProviderEffortOption({
             effectivePicked,
           )
         : null
-      resolved = { ...known, value: carried ?? String(known.value) }
+      resolved = normalizeEffortOption({ ...known, value: carried ?? String(known.value) })
     }
   }
   if (!resolved) {

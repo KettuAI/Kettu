@@ -1,3 +1,4 @@
+import { stripEffortPrefix } from '@shared/effort'
 import type { ConfigOption } from '@shared/thread'
 
 /** One effort level as the menus show it. */
@@ -24,16 +25,27 @@ const isDefaultChoice = (c: { value: string; name: string }): boolean =>
 // RegExp.escape needs Node 24, and the tests run on Node 22.
 const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** Drops the option's own name when every level repeats it, as Pi's "Thinking: low" does. */
+/** Drops a redundant heading or "Thinking" prefix when every level repeats it (Pi, Kimi Code). */
 function withoutHeading<T extends { name: string }>(heading: string, levels: T[]): T[] {
-  if (!heading) return levels
-  const prefix = new RegExp(`^${escapeRegExp(heading)}\\s*:\\s*`, 'i')
-  const strip = (name: string) => name.replace(prefix, '')
-  if (!levels.every((l) => strip(l.name) !== l.name && strip(l.name) !== '')) return levels
-  return levels.map((l) => {
-    const name = strip(l.name)
-    return { ...l, name: name.charAt(0).toUpperCase() + name.slice(1) }
-  })
+  if (levels.length === 0) return levels
+  if (heading) {
+    const prefix = new RegExp(`^${escapeRegExp(heading)}(?:\\s*:\\s*|\\s+)`, 'i')
+    const strip = (name: string) => name.replace(prefix, '').trim()
+    if (levels.every((l) => strip(l.name) !== l.name.trim() && strip(l.name) !== '')) {
+      return levels.map((l) => {
+        const name = strip(l.name)
+        return { ...l, name: name.charAt(0).toUpperCase() + name.slice(1) }
+      })
+    }
+  }
+  const stripped = levels.map((l) => stripEffortPrefix(l.name, heading))
+  if (stripped.every((name, index) => name !== '' && name !== levels[index]!.name.trim())) {
+    return levels.map((l, index) => {
+      const name = stripped[index]!
+      return { ...l, name: name.charAt(0).toUpperCase() + name.slice(1) }
+    })
+  }
+  return levels
 }
 
 /**

@@ -520,6 +520,32 @@ export function proxyBypassOf(data: WindowsInternetSettings | string | null): st
   return [...list.matchAll(/^\s*\d+\s*:\s*(.+?)\s*$/gm)].map((match) => match[1]!)
 }
 
+/**
+ * Whether macOS `scutil --proxy` output indicates an automatic PAC/WPAD system proxy rather than
+ * static manual HTTP/HTTPS/SOCKS settings. `ProxyAutoDiscoveryEnable : 1` (WPAD) only counts as
+ * PAC when no static manual proxy is enabled, so an idle Auto Proxy Discovery toggle beside a
+ * manual proxy (such as Clash) does not suppress it.
+ */
+export function isMacScutilPacProxy(data: string | null | undefined): boolean {
+  if (!data) return false
+  if (/^\s*ProxyAutoConfigEnable\s*:\s*1\s*$/m.test(data)) return true
+  if (/^\s*ProxyAutoDiscoveryEnable\s*:\s*1\s*$/m.test(data)) {
+    const hasManual =
+      /^\s*HTTPEnable\s*:\s*1\s*$/m.test(data) ||
+      /^\s*HTTPSEnable\s*:\s*1\s*$/m.test(data) ||
+      /^\s*SOCKSEnable\s*:\s*1\s*$/m.test(data)
+    return !hasManual
+  }
+  return false
+}
+
+/** Whether the OS system proxy configuration is PAC-based on this platform. */
+export async function readOsProxyIsPac(platform: Platform): Promise<boolean> {
+  if (platform !== 'darwin') return false
+  const data = await osProxySettings(platform)
+  return typeof data === 'string' && isMacScutilPacProxy(data)
+}
+
 // ---------------------------------------------------------------------------
 // SOCKS5 (RFC 1928 / RFC 1929) and HTTP/HTTPS proxy Agent factory
 // ---------------------------------------------------------------------------

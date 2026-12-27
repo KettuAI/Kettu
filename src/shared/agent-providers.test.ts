@@ -2125,6 +2125,107 @@ describe('resolveProviderRoute on Copilot, Qwen Code, Grok, Factory Droid, MiniM
       'high',
     ])
     expect(
+      providerModelEffortLevels('kimi', {
+        id: 'deepseek-flash',
+        reasoning: true,
+        reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+      }),
+    ).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    expect(
+      providerModelEffortLevels('kimi', {
+        id: 'deepseek-flash',
+        reasoning: true,
+        reasoningLevels: ['none', 'low', 'medium', 'high', 'max'],
+      }),
+    ).toEqual(['off', 'low', 'medium', 'high', 'max'])
+    expect(providerModelEffortLevels('kimi', { id: 'm', reasoning: false })).toEqual([])
+    expect(
+      buildProviderEffortOption(
+        'kimi',
+        {
+          id: 'deepseek-flash',
+          reasoning: true,
+          reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+        },
+        'max',
+      ),
+    ).toEqual({
+      id: 'thinking',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'max',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+        { value: 'xhigh', name: 'Xhigh' },
+        { value: 'max', name: 'Max' },
+      ],
+    })
+    const kimiAcpOption: SelectConfigOption = {
+      id: 'thinking',
+      name: 'Thinking',
+      category: 'thought_level',
+      type: 'select',
+      value: 'high',
+      choices: [
+        { value: 'off', name: 'Thinking Off' },
+        { value: 'low', name: 'Thinking Low' },
+        { value: 'medium', name: 'Thinking Medium' },
+        { value: 'high', name: 'Thinking High' },
+        { value: 'xhigh', name: 'Thinking Xhigh' },
+        { value: 'max', name: 'Thinking Max' },
+      ],
+    }
+    expect(
+      resolveProviderEffortOption({
+        harnessId: 'kimi',
+        providerView: { providerId: 'p-custom', protocol: 'chat', model: 'deepseek-flash' },
+        providerRecord: {
+          models: [
+            {
+              id: 'deepseek-flash',
+              contextWindow: null,
+              price: null,
+              enabled: true,
+              source: 'custom',
+              reasoning: true,
+              reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+            },
+          ],
+        },
+        knownLevels: undefined,
+        fallbackOption: undefined,
+        pickedValue: undefined,
+        sessionConfig: [kimiAcpOption],
+      })?.choices,
+    ).toEqual([
+      { value: 'off', name: 'Off' },
+      { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'high', name: 'High' },
+      { value: 'xhigh', name: 'Xhigh' },
+      { value: 'max', name: 'Max' },
+    ])
+    expect(
+      resolveProviderEffortOption({
+        harnessId: 'kimi',
+        providerView: null,
+        providerRecord: undefined,
+        knownLevels: undefined,
+        fallbackOption: kimiAcpOption,
+        pickedValue: undefined,
+      })?.choices,
+    ).toEqual([
+      { value: 'off', name: 'Off' },
+      { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'high', name: 'High' },
+      { value: 'xhigh', name: 'Xhigh' },
+      { value: 'max', name: 'Max' },
+    ])
+    expect(
       providerModelEffortLevels('grok', { id: 'm', reasoningLevels: ['high', 'max'] }),
     ).toEqual(['high'])
     expect(providerModelEffortLevels('copilot', { id: 'm', reasoning: true })).toEqual([])

@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto'
 import { chmod, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { DaemonStatus } from './control'
-import { controlSocketPath, DATA_ENV, dataPath, logFolderPath } from './paths'
+import { controlSocketPath, DATA_ENV, dataPath, HomeDirectoryError, logFolderPath } from './paths'
 import type { ServiceDeps, SystemdServiceInspection } from './service'
 import { systemdManagerEnvironment } from './service'
 
@@ -47,7 +47,7 @@ export interface ActiveSystemdServiceInfo {
 
 export interface ResolveCliDaemonTargetInput {
   platform: NodeJS.Platform
-  home: string
+  home?: string
   env: NodeJS.ProcessEnv
   cwd: string
   uid: number
@@ -76,7 +76,7 @@ export interface ResolvedDaemonTarget {
 
 export interface ServiceInstallTargetInput {
   platform: NodeJS.Platform
-  home: string
+  home?: string
   env: NodeJS.ProcessEnv
   cwd: string
   service: ServiceDeps
@@ -344,28 +344,30 @@ export async function resolveCliDaemonTarget(
 
   // Discovery 2: standard Linux default (~/.local/share/kettu), covering older daemons that predate
   // runtime pointer publishing when the shell sets a custom XDG_DATA_HOME.
-  const defaultData = dataPath({
-    platform: 'linux',
-    home: input.home,
-    env: {},
-    cwd: '/',
-  })
-  const defaultSocket = controlSocketPath(defaultData)
-  const defaultLogDir = logFolderPath({
-    platform: 'linux',
-    home: input.home,
-    env: {},
-    cwd: '/',
-  })
-  const defaultStatus = await probe(defaultSocket)
-  if (defaultStatus) {
-    return {
-      dataPath: defaultStatus.dataPath || defaultData,
-      controlSocket: defaultSocket,
-      logDir: defaultLogDir,
-      running: defaultStatus,
-      redirected: true,
-      activeSystemdService: null,
+  if (input.home) {
+    const defaultData = dataPath({
+      platform: 'linux',
+      home: input.home,
+      env: {},
+      cwd: '/',
+    })
+    const defaultSocket = controlSocketPath(defaultData)
+    const defaultLogDir = logFolderPath({
+      platform: 'linux',
+      home: input.home,
+      env: {},
+      cwd: '/',
+    })
+    const defaultStatus = await probe(defaultSocket)
+    if (defaultStatus) {
+      return {
+        dataPath: defaultStatus.dataPath || defaultData,
+        controlSocket: defaultSocket,
+        logDir: defaultLogDir,
+        running: defaultStatus,
+        redirected: true,
+        activeSystemdService: null,
+      }
     }
   }
 
@@ -374,11 +376,16 @@ export async function resolveCliDaemonTarget(
   if (inspection) {
     const candidates: Array<{ dataPath: string; controlSocket: string | null; logDir: string }> = []
     const pushCandidate = (env: NodeJS.ProcessEnv): void => {
-      const candData = dataPath({ platform: 'linux', home: input.home, env, cwd: '/' })
-      const candSocket = controlSocketPath(candData)
-      const candLogDir = logFolderPath({ platform: 'linux', home: input.home, env, cwd: '/' })
-      if (!candidates.some((entry) => entry.dataPath === candData)) {
-        candidates.push({ dataPath: candData, controlSocket: candSocket, logDir: candLogDir })
+      try {
+        const candData = dataPath({ platform: 'linux', home: input.home, env, cwd: '/' })
+        const candSocket = controlSocketPath(candData)
+        const candLogDir = logFolderPath({ platform: 'linux', home: input.home, env, cwd: '/' })
+        if (!candidates.some((entry) => entry.dataPath === candData)) {
+          candidates.push({ dataPath: candData, controlSocket: candSocket, logDir: candLogDir })
+        }
+      } catch (error) {
+        if (error instanceof HomeDirectoryError) return
+        throw error
       }
     }
 

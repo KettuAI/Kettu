@@ -1836,15 +1836,15 @@ describe('kimi', () => {
     ).toMatchObject({ type: 'google-genai', base_url: 'https://api.example.com' })
   })
 
-  it('asks for the effort levels of a model that has them', () => {
-    const model = config(launch('kimi', 'anthropic', { efforts: ['low', 'high'] })).models[
-      'kettu-model'
-    ]
+  it('asks for the effort levels of a model that has them, including xhigh and max (#11044)', () => {
+    const model = config(
+      launch('kimi', 'anthropic', { efforts: ['off', 'low', 'medium', 'high', 'xhigh', 'max'] }),
+    ).models['kettu-model']
 
     expect(model).toMatchObject({
       capabilities: ['thinking'],
-      support_efforts: ['low', 'high'],
-      default_effort: 'low',
+      support_efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      default_effort: 'medium',
     })
   })
 })

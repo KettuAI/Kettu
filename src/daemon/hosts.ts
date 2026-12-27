@@ -35,7 +35,6 @@ import {
   type TerminalCallAnswer,
 } from '@shared/terminal-agent'
 import { statfs } from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import { HOLD_TASKS_AFTER } from '@shared/host-control'
 import type {
@@ -133,6 +132,7 @@ import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../main/bot-re
 import { handleHostBridgeCall } from '../main/host-bridge'
 import { t } from '../main/i18n'
 import { createLogger } from '../main/log'
+import { safeHome } from './paths'
 import { readRecallList } from '../agent-host/plugins/recall-match'
 import { protocolBridgeFailure } from '../main/native-plugins/protocol-bridge'
 import { marketCallOf } from '../main/market-api'
@@ -1415,7 +1415,11 @@ export class Hosts {
 
   async inboxStatus(): Promise<HostInboxStatus> {
     const inbox = this.settings().remote.inbox
-    const defaultDir = path.join(os.homedir(), 'Downloads', DEFAULT_INBOX_DIR_NAME)
+    const defaultDir = path.join(
+      safeHome(this.options.env) ?? this.options.dataPath,
+      'Downloads',
+      DEFAULT_INBOX_DIR_NAME,
+    )
     const customDir = inbox.dir?.trim() || null
     const resolvedDir = customDir ?? defaultDir
     let freeBytes: number | null = null

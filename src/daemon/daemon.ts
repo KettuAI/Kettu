@@ -164,7 +164,7 @@ import {
 } from './settings-guard'
 import { applyDaemonEnvSettings, withRuntimeDirectListen } from './env-settings'
 import { createDaemonNativePlugins, type DaemonNativePlugins } from './native-plugins'
-import { keyPath, logFolderPath } from './paths'
+import { HomeDirectoryError, keyPath, logFolderPath, safeHome } from './paths'
 import { buildDaemonStartupSummary, type DaemonStartupSummary } from './run-output'
 import {
   DAEMON_SHUTDOWN_TIMEOUTS,
@@ -893,12 +893,19 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         controlSocket: options.controlSocket,
         logDir:
           options.logDir ??
-          logFolderPath({
-            platform: process.platform,
-            home: os.homedir(),
-            env: options.env,
-            cwd: process.cwd(),
-          }),
+          (() => {
+            try {
+              return logFolderPath({
+                platform: process.platform,
+                home: safeHome(options.env),
+                env: options.env,
+                cwd: process.cwd(),
+              })
+            } catch (error) {
+              if (error instanceof HomeDirectoryError) return path.join(options.dataPath, 'logs')
+              throw error
+            }
+          })(),
         service: options.env[SERVICE_ENV] === '1',
       },
       isAlive: async (socketPath) => {

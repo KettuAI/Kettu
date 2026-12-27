@@ -3,7 +3,6 @@
 // updated from Settings, and every change of the settings reaches the hosts that read them.
 
 import { mkdir, rename } from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import { MAX_PINNED_MODELS } from '@shared/agent-host'
 import { logFolder } from '@shared/log/process-log'
@@ -32,6 +31,7 @@ import {
 } from '../main/themes'
 import { ControlError } from './control'
 import type { Hosts } from './hosts'
+import { safeHome } from './paths'
 import { ownRelayBypassUrls, proxiedFetch } from './proxy'
 
 /** What of the hosts the owner's calls and the settings reach. */
@@ -133,7 +133,7 @@ export async function startDaemonAdmin({
   settings,
   hosts,
   env,
-  home = os.homedir(),
+  home = safeHome(env),
   report,
   submitReport,
   attachAccount,
@@ -199,7 +199,7 @@ export async function startDaemonAdmin({
   const removed = path.join(dataPath, 'removed-agent-config')
   const agentFolders = new AgentFolders(
     settings,
-    path.join(home, KETTU_HOME_FOLDER, AGENTS_FOLDER),
+    path.join(home ?? dataPath, KETTU_HOME_FOLDER, AGENTS_FOLDER),
     (folder) => setAside(folder, removed),
   )
   onAgentFolders?.(agentFolders)
