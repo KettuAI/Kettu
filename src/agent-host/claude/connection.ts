@@ -123,7 +123,7 @@ import {
 import { linkedSkillsOff, ownItemsOff } from './own-items'
 import { mcpPreToolUseMatcher, writeOptionHook } from './pre-tool-use'
 import { leaveNote, noteHook } from './quiet-notes'
-import { clearTurnTimers, resumedBeforeSteer, resumeTurnActivity } from './round-resume'
+import { clearTurnTimers, preSteerResult, resumeTurnActivity } from './round-resume'
 import { loseSteers, turnSettled, withdrawSteers } from './unread-steers'
 import { findClaudeTranscript } from '../prompt-cache'
 import { ReplayGate } from '../replay-pace'
@@ -2930,8 +2930,7 @@ export class ClaudeConnection implements AgentConnection {
       turn.stopReason = 'end_turn'
     }
     if (waitingForSteer) {
-      const resumed = resumedBeforeSteer(aborted)
-      if (resumed) this.tellTurn(session, resumed)
+      this.deliver({ sessionId: session.id, map: (ctx) => preSteerResult(ctx, aborted) })
       // Do not settle on an aborted pre-steer segment or on a completed result whose explicit
       // `user_message_uuid(s)` proves it finished before an injected steer was consumed.
       turn.lastReply = null
