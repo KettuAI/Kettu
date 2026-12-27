@@ -72,6 +72,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { ThemedControl } from '@renderer/features/theme-components/themed-control'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
@@ -181,7 +182,6 @@ import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import { useCaptioned, useCornered } from './corner'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { moveTerminalPlacement } from './open-surfaces'
-import { SurfaceCards } from './surface-cards'
 import { SurfaceList, SurfaceMenuItems } from './surface-list'
 import {
   focusSurfaceList,
@@ -1929,6 +1929,10 @@ function EndTerminal({
     </AlertDialog>
   )
 }
+
+const SurfaceCards = lazyPart(() =>
+  import('./surface-cards').then((m) => ({ default: m.SurfaceCards })),
+)
 
 /** The side panel's list in the panel itself, while its row has no tab selected. */
 export function SurfacesPane({
