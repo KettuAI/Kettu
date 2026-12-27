@@ -3028,10 +3028,11 @@ export class TaskEngine implements TaskSessionHooks {
       let cancelledDuringStart = false
 
       const dispatchPlan = await this.locked(
-        ():
+        async (): Promise<
           | { kind: 'abort' }
           | { kind: 'reuse'; reusedId: string; text: string }
-          | { kind: 'create'; params: TaskStepStart } => {
+          | { kind: 'create'; params: TaskStepStart }
+        > => {
           if (!this.isStartingRound(taskId, roundId, task, round)) {
             this.pauseStartingRoundOnBreaker(task, round)
             return { kind: 'abort' }
@@ -3131,7 +3132,7 @@ export class TaskEngine implements TaskSessionHooks {
             round.by!.effort === inherited.effort &&
             !round.by!.serviceTier &&
             (round.by!.fast ?? null) === (inherited.fast ?? null)
-          const stepPermission = this.stepPermissionOf(task, round.stepId)
+          const stepPermission = await this.stepPermissionOf(task, round.stepId, round.by!.agentId)
           const options = useFirstOptions
             ? { ...task.first.options }
             : this.deps.optionsOf(round.by!)
@@ -5094,7 +5095,7 @@ export class TaskEngine implements TaskSessionHooks {
         if (catalogAns.ok && catalogAns.data) {
           catalog = catalogAns.data as RemoteAgentCatalog
         }
-        const createParams = await this.locked(() => {
+        const createParams = await this.locked(async () => {
           if (!this.isStartingRound(taskId, roundId, task, round)) {
             this.pauseStartingRoundOnBreaker(task, round)
             return null
@@ -5102,11 +5103,14 @@ export class TaskEngine implements TaskSessionHooks {
           const step = stepOf(task.workflow, round.stepId)!
           const { asked } = beginLaunch(round, again, null, null)
           this.save(task)
+          const permission = await this.stepPermissionOf(task, round.stepId, round.by!.agentId, {
+            useLocalDefault: false,
+          })
           return buildRemoteCreateParams({
             step,
             pick: round.by!,
             projectPath: round.projectPath ?? null,
-            permission: this.stepPermissionOf(task, round.stepId),
+            permission,
             catalog,
             promptText: remoteStepPrompt(task, asked, where, remotePromptOptions),
             title: this.stepFallbackTitle(task, round) ?? `${task.title} · ${step.name}`,
@@ -8654,10 +8658,17 @@ export class TaskEngine implements TaskSessionHooks {
 
   /**
    * Resolves the effective permission policy for one step:
-   * task pin override > workflow pin override > task-level permission policy narrowed by any
-   * step-declared `options.permission` ceiling (which narrows only and never widens).
+   * task pin override > workflow pin override > effective base permission (the task policy,
+   * falling back to `targetAgentId`'s configured default when the task carries no ranked policy
+   * applicable to that target) narrowed by any step-declared `options.permission` ceiling (which
+   * narrows only and never widens).
    */
-  private stepPermissionOf(task: TaskRecord, stepId: string): TaskPermissionPolicy | null {
+  private async stepPermissionOf(
+    task: TaskRecord,
+    stepId: string,
+    targetAgentId?: AgentId,
+    options?: { useLocalDefault?: boolean },
+  ): Promise<TaskPermissionPolicy | null> {
     const taskPin = task.pins[stepId]
     const wfPin = this.deps.library.pins(task.workflowId)[stepId]
     const override =
@@ -8669,14 +8680,39 @@ export class TaskEngine implements TaskSessionHooks {
     if (override !== null) {
       return resolveStepPermissionPolicy(task.permission ?? null, override)
     }
+    const taskPolicy = task.permission ?? null
+    const needsFallback =
+      options?.useLocalDefault !== false &&
+      targetAgentId !== undefined &&
+      (taskPolicy === null ||
+        (taskPolicy.level === null &&
+          (taskPolicy.agentId === undefined ||
+            harnessOf(taskPolicy.agentId) !== harnessOf(targetAgentId))))
+    const rawFallback = needsFallback
+      ? ((await this.deps.defaultPermission?.(targetAgentId)) ?? null)
+      : null
+    const taskCap =
+      taskPolicy?.ceiling !== undefined
+        ? {
+            level: taskPolicy.ceiling,
+            ...(taskPolicy.readOnly ? { readOnly: true } : {}),
+          }
+        : taskPolicy?.readOnly === true
+          ? { level: 'ask' as const, readOnly: true }
+          : null
+    const fallback =
+      rawFallback !== null && taskCap !== null
+        ? narrowTaskPermissionPolicy(rawFallback, taskCap)
+        : rawFallback
+    const base = fallback ?? taskPolicy
     const step = stepOf(task.workflow, stepId)
     if (step?.permission) {
-      return narrowTaskPermissionPolicy(task.permission ?? null, {
+      return narrowTaskPermissionPolicy(base, {
         level: stepPermissionCapMode(step.permission),
         ...(step.permission === 'read-only' ? { readOnly: true } : {}),
       })
     }
-    return resolveStepPermissionPolicy(task.permission ?? null, null)
+    return resolveStepPermissionPolicy(base, null)
   }
 
   private async factsFor(task: TaskRecord, stepIds: string[]): Promise<PickFacts> {

@@ -141,6 +141,7 @@ import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
   modeOptionIdFor,
+  narrowTaskPermissionPolicy,
   resolveInheritedParentMode,
   resolveSessionAlwaysAllowAction,
   resolveWorkflowStepPermission,
@@ -15336,12 +15337,29 @@ export class SessionManager {
         })
       : { mode: null, fullAccess: false }
     // Fall back to Settings > Harness > New session mode (or remembered mode) when the task
-    // carries no policy or an unranked policy from another harness that cannot map to a ranked step.
-    const fallbackPermission =
+    // carries no policy or an unranked policy from another harness that cannot map to this step,
+    // then apply any step-declared ceiling/readOnly strictly as a narrowing cap.
+    const needsDefaultFallback =
       givenResolved.mode === null &&
-      (givenPermission === null || (givenPermission.level === null && isRanked(harness)))
-        ? this.workflowDefaultPermission(params.agentId)
-        : null
+      (givenPermission === null ||
+        (givenPermission.level === null &&
+          (isRanked(harness) ||
+            givenPermission.agentId === undefined ||
+            harnessOf(givenPermission.agentId) !== harness)))
+    const rawFallback = needsDefaultFallback ? this.workflowDefaultPermission(params.agentId) : null
+    const givenCap =
+      givenPermission?.ceiling !== undefined
+        ? {
+            level: givenPermission.ceiling,
+            ...(givenPermission.readOnly ? { readOnly: true } : {}),
+          }
+        : givenPermission?.readOnly === true
+          ? { level: 'ask' as const, readOnly: true }
+          : null
+    const fallbackPermission =
+      rawFallback !== null && givenCap !== null
+        ? narrowTaskPermissionPolicy(rawFallback, givenCap)
+        : rawFallback
     const effectivePermission = fallbackPermission ?? givenPermission
     const resolved =
       fallbackPermission !== null
@@ -15368,14 +15386,35 @@ export class SessionManager {
             ceiling: rank,
           }
         } else {
-          live.startedMode = { starter: null, wanted: null, scope: 'cross-scope', ceiling: null }
+          const ceilingRank =
+            effectivePermission.readOnly === true
+              ? 1
+              : effectivePermission.ceiling !== undefined
+                ? workflowPermissionRank(effectivePermission.ceiling)
+                : null
+          live.startedMode = {
+            starter: ceilingRank,
+            wanted: null,
+            scope: 'cross-scope',
+            ceiling: null,
+          }
         }
         if (harness === 'pi' && resolved.fullAccess) {
           live.sessionAlwaysAllow = true
           live.record.sessionAlwaysAllow = true
         }
       } else {
-        live.startedMode = null
+        const unrankedCapRank =
+          effectivePermission.readOnly === true || effectivePermission.ceiling === 'ask' ? 1 : null
+        live.startedMode =
+          unrankedCapRank !== null
+            ? {
+                starter: unrankedCapRank,
+                wanted: null,
+                scope: 'cross-scope',
+                ceiling: unrankedCapRank,
+              }
+            : null
       }
     } else {
       live.startedMode = { starter: null, wanted: null, scope: 'cross-scope', ceiling: null }
@@ -40018,7 +40057,13 @@ export class SessionManager {
     const policy = live?.taskPermission ?? record.permissionPolicy ?? null
     if (record.origin === 'task') {
       if (hasLiveConfig && effectiveModeOf(record.agentId, config)?.planning) return 1
+      if (policy?.readOnly) return 1
       if (policy?.level) return workflowPermissionRank(policy.level)
+      if (policy?.ceiling) {
+        const capRank = workflowPermissionRank(policy.ceiling)
+        if (liveRank !== null) return Math.min(liveRank, capRank) as ModeRank
+        if (capRank === 1) return 1
+      }
       return liveRank
     }
     if (liveRank === null && policy?.level && this.policyReplacedByMode(sessionId)) return 1
@@ -40236,7 +40281,15 @@ export class SessionManager {
             : null
         : null
     const policy = live?.taskPermission ?? record.permissionPolicy ?? null
-    const policyRank = policy?.level ? workflowPermissionRank(policy.level) : null
+    const policyRank = policy?.readOnly
+      ? 1
+      : policy?.level
+        ? workflowPermissionRank(policy.level)
+        : null
+    const capWithCeiling = (value: ModeRank | null): ModeRank | null => {
+      if (value === null || !policy?.ceiling || this.policyReplacedByMode(sessionId)) return value
+      return Math.min(value, workflowPermissionRank(policy.ceiling)) as ModeRank
+    }
     const savedMode = effective === null ? this.storedModeOf(record) : undefined
     // Codex keeps plan apart from its mode. A stored plan also outranks the permission policy.
     if (
@@ -40255,17 +40308,47 @@ export class SessionManager {
             ? FULL_ACCESS_RANK
             : null
     if (effective === null && savedMode === undefined) {
-      return { rank: this.policyReplacedByMode(sessionId) ? null : policyRank, planning: false }
+      return {
+        rank: capWithCeiling(this.policyReplacedByMode(sessionId) ? null : policyRank),
+        planning: false,
+      }
     }
     const mode = effective?.value ?? savedMode
     const holds =
       isRanked(harness) || (mode !== undefined && this.policyHoldsBesideMode(sessionId, mode))
     const heldRank = holds ? policyRank : null
-    if (effective !== null) return { rank: liveRank ?? heldRank, planning: false }
+    if (effective !== null) return { rank: capWithCeiling(liveRank ?? heldRank), planning: false }
     if (policyRank === null || savedRank === null) {
-      return { rank: savedRank ?? heldRank, planning: false }
+      return { rank: capWithCeiling(savedRank ?? heldRank), planning: false }
     }
-    return { rank: Math.min(policyRank, savedRank) as ModeRank, planning: false }
+    return { rank: capWithCeiling(Math.min(policyRank, savedRank) as ModeRank), planning: false }
+  }
+
+  /**
+   * The calling session's permission rank on the shared 1..4 scale for Routine direct-apply
+   * checks, or null when unranked/unknown (callers fail closed to rank 1). Plugins are governed
+   * by their own controls and return `FULL_ACCESS_RANK`, matching `accessTier`.
+   */
+  sessionPermissionRank(sessionId: string): ModeRank | null {
+    if (pluginOfCaller(sessionId) !== null) return FULL_ACCESS_RANK
+    if (!this.live.has(sessionId) && !this.records.has(sessionId)) return null
+    const record = this.recordOf(sessionId)
+    const { rank, planning } = this.modeRankOf(sessionId)
+    if (planning || this.isReadOnlyOrPlanMode(sessionId)) return 1
+    if (record.origin === 'bot_main') {
+      const live = this.live.get(sessionId)
+      const scope =
+        live !== undefined
+          ? live.routineScope
+          : record.bot?.botId && !record.botModeChosen
+            ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
+            : null
+      if (scope) {
+        const scopeRank: ModeRank = scope.level === 'commands' ? 3 : scope.level === 'edit' ? 2 : 1
+        return this.outsideTurns.capRank(live && this.rootOf(live), scopeRank)
+      }
+    }
+    return rank
   }
 
   /**
