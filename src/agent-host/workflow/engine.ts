@@ -160,6 +160,7 @@ import {
   isPoolPickUsable,
   pickCrossReviewAlternative,
   pickFirstAutoAgent,
+  poolForStep,
   poolUnavailableReason,
   resolveConcretePick,
   resolveStepPick,
@@ -213,12 +214,14 @@ import {
 } from './step-paths'
 import {
   canTakeOverStuckRound,
+  dropRepeatedRounds,
   firstLine,
   isInteractiveStep,
   isPathsStuck,
   isPickStuck,
   isReportStuck,
   isTransientBusyError,
+  refusedBefore,
   samePick,
 } from './round-state'
 import { canPinStep, heldWorking, LIVE, needsOf, summaryOf, viewOf, WORKING } from './views'
@@ -1098,7 +1101,8 @@ export class TaskEngine implements TaskSessionHooks {
     const toReconcile: { taskId: string; roundId: string }[] = []
     await this.locked(async () => {
       for (const task of this.tasks.values()) {
-        let changed = task.outside === undefined && this.settleOrigin(task)
+        let changed = dropRepeatedRounds(task)
+        if (task.outside === undefined && this.settleOrigin(task)) changed = true
         if (task.status !== 'running') {
           if (changed) this.save(task)
           continue
@@ -2389,7 +2393,18 @@ export class TaskEngine implements TaskSessionHooks {
         },
       }
     }
+    // As the start of the step checks it: a model the agent no longer offers makes the step wait.
+    if (agent?.models && !agent.models.some((m) => m.value === concrete.model)) {
+      return { blocked: { kind: 'unusable', agentId: concrete.agentId, why: 'model' } }
+    }
     return { pick: concrete }
+  }
+
+  /** The Auto pool that holds for who does `step`, by one rule for the choice and the start. */
+  private poolFor(task: TaskRecord, step: WorkflowStep): readonly AutoModelCandidate[] | null {
+    const workflowPins = this.deps.library.pins(task.workflowId)
+    const pinned = task.pins[step.id] ?? this.effectiveWorkflowPin(task, workflowPins, step.id)
+    return poolForStep(task, step, this.isAutoModeTask(task), Boolean(pinned))
   }
 
   /** Who does a step, by the order the design gives; null with why when nobody can yet. */
@@ -2401,9 +2416,8 @@ export class TaskEngine implements TaskSessionHooks {
   ): HeldPick | { blocked: NonNullable<WaitingRecord['blocked']> } {
     const inherited = this.inheritedPick(task)
     const workflowPins = this.deps.library.pins(task.workflowId)
-    const pool = effectiveAutoPool(task)
+    const pool = this.poolFor(task, step)
     const autoModeTask = this.isAutoModeTask(task)
-    const enforcePool = pool !== null && (autoModeTask || step.role !== undefined)
     const now = this.now()
     const ignorePlanLimits = task.ignorePlanLimits === true
     const resolve = (pick: StepPick): StepPick =>
@@ -2434,7 +2448,7 @@ export class TaskEngine implements TaskSessionHooks {
     const pinned = task.pins[step.id]
     if (pinned) {
       const resolvedPin = resolvePin(pinned, 'task_pin')
-      if (pool !== null && autoModeTask) {
+      if (pool !== null) {
         const checked = this.checkPinAgainstPool(
           task,
           resolvedPin,
@@ -2449,7 +2463,7 @@ export class TaskEngine implements TaskSessionHooks {
     const workflowPin = this.effectiveWorkflowPin(task, workflowPins, step.id)
     if (workflowPin) {
       const resolvedPin = resolvePin(workflowPin, 'workflow_pin')
-      if (pool !== null && autoModeTask) {
+      if (pool !== null) {
         const checked = this.checkPinAgainstPool(
           task,
           resolvedPin,
@@ -2466,7 +2480,7 @@ export class TaskEngine implements TaskSessionHooks {
       }
     }
     if (previous?.by) {
-      if (enforcePool && pool !== null) {
+      if (pool !== null) {
         const prevAgent = agents.find((a) => a.id === previous.by!.agentId)
         const concrete = resolveConcretePick(previous.by, inherited, prevAgent)
         const prevAllowed = isPoolPickUsable({
@@ -2516,7 +2530,7 @@ export class TaskEngine implements TaskSessionHooks {
     if (stepIndex(task.workflow, step.id) === 0 && task.rounds.length === 0) {
       const defaultPick = this.resolveDefaultStepPick(task, step, workflowPins, agents)
       if (defaultPick) return defaultPick
-      if (enforcePool && pool !== null) {
+      if (pool !== null) {
         return this.pickFromAutoPool(task, step, agents, pool, { kind: 'first' }, inherited)
       }
       return {
@@ -2527,7 +2541,7 @@ export class TaskEngine implements TaskSessionHooks {
     }
     const held = task.ahead[step.id]
     if (held) {
-      if (enforcePool && pool !== null) {
+      if (pool !== null) {
         const heldAgent = agents.find((a) => a.id === held.by.agentId)
         const concrete = resolveConcretePick(held.by, inherited, heldAgent)
         const heldValid = isPoolPickUsable({
@@ -2560,7 +2574,7 @@ export class TaskEngine implements TaskSessionHooks {
       const prevDone = task.rounds.findLast((r) => r.state === 'done' && r.by !== null) ?? null
       return this.autoPickLocal(task, step, agents, prevDone)
     }
-    if (enforcePool && pool !== null) {
+    if (pool !== null) {
       const prevDone = task.rounds.findLast((r) => r.state === 'done' && r.by !== null)
       const pickedBy: PickedBy = prevDone?.by
         ? {
@@ -3058,8 +3072,8 @@ export class TaskEngine implements TaskSessionHooks {
             return { kind: 'reuse', reusedId: existingSessionId, text }
           }
           const step = stepOf(task.workflow, round.stepId)!
-          const pool = effectiveAutoPool(task)
-          if (pool !== null && round.by && (this.isAutoModeTask(task) || step.role !== undefined)) {
+          const pool = this.poolFor(task, step)
+          if (pool !== null && round.by) {
             const currentAgents = this.deps.agents()
             const targetAgent = currentAgents.find((a) => a.id === round.by!.agentId)
             const concrete = resolveConcretePick(round.by, this.inheritedPick(task), targetAgent)
@@ -3077,20 +3091,25 @@ export class TaskEngine implements TaskSessionHooks {
             })
             if (!permitted) {
               round.startedAt = null
-              round.state = 'stopped'
-              round.endedAt ??= this.now()
-              const arrivals = [...new Set([round.lane, ...(round.merge?.lanes ?? [])])]
-              task.waiting.push({
-                stepId: round.stepId,
-                since: this.now(),
-                arrivals,
-                sentBack: round.sentBack,
-                retryNote: round.retryNote,
-                ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
-                blocked: null,
-                picker: null,
-              })
-              this.advance(task)
+              if (refusedBefore(task, round)) {
+                // Choosing again gave the same: stop here, or it would be queued without end.
+                const who = targetAgent?.name ?? concrete.agentId
+                this.stick(round, 'start_failed', `${who} cannot run ${concrete.model} here.`)
+              } else {
+                round.state = 'stopped'
+                round.endedAt ??= this.now()
+                task.waiting.push({
+                  stepId: round.stepId,
+                  since: this.now(),
+                  arrivals: [...new Set([round.lane, ...(round.merge?.lanes ?? [])])],
+                  sentBack: round.sentBack,
+                  retryNote: round.retryNote,
+                  ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
+                  blocked: null,
+                  picker: null,
+                })
+                this.advance(task)
+              }
               this.save(task)
               this.pump()
               return { kind: 'abort' }
@@ -7730,15 +7749,10 @@ export class TaskEngine implements TaskSessionHooks {
         round.state = 'stopped'
         round.endedAt ??= this.now()
         const step = stepOf(task.workflow, stepId)
-        const pool = effectiveAutoPool(task)
-        const enforcePool =
-          !round.hostId &&
-          step !== undefined &&
-          pool !== null &&
-          (this.isAutoModeTask(task) || step.role !== undefined)
+        const pool = step !== undefined && !round.hostId ? this.poolFor(task, step) : null
         let retryBy = round.by ? { ...round.by } : null
         let retryReason = round.reason
-        if (enforcePool && pool !== null && step && retryBy) {
+        if (pool !== null && step && retryBy) {
           const agents = this.deps.agents()
           const prevAgent = agents.find((a) => a.id === retryBy!.agentId)
           const concrete = resolveConcretePick(retryBy, this.inheritedPick(task), prevAgent)
@@ -7761,16 +7775,19 @@ export class TaskEngine implements TaskSessionHooks {
             })
           if (currentValid) {
             retryBy = concrete
-          } else if (reason !== 'merge_failed') {
-            const picked = this.pickFromAutoPool(
-              task,
-              step,
-              agents,
-              pool,
-              { kind: 'previous', roundId: round.id },
-              concrete,
-              'Retried with another candidate in the Auto pool',
-            )
+          } else {
+            const picked =
+              reason === 'merge_failed'
+                ? { blocked: null }
+                : this.pickFromAutoPool(
+                    task,
+                    step,
+                    agents,
+                    pool,
+                    { kind: 'previous', roundId: round.id },
+                    concrete,
+                    'Retried with another candidate in the Auto pool',
+                  )
             if ('blocked' in picked) {
               const arrivals = [...new Set([round.lane, ...(round.merge?.lanes ?? [])])]
               task.waiting.push({
@@ -7790,22 +7807,6 @@ export class TaskEngine implements TaskSessionHooks {
             }
             retryBy = picked.by
             retryReason = picked.reason
-          } else {
-            const arrivals = [...new Set([round.lane, ...(round.merge?.lanes ?? [])])]
-            task.waiting.push({
-              stepId,
-              since: now,
-              arrivals,
-              sentBack: round.sentBack,
-              retryNote: text,
-              blocked: null,
-              picker: null,
-            })
-            this.advance(task)
-            this.save(task)
-            this.syncRemoteEvents()
-            this.pump()
-            return this.view(task)
           }
         }
         const sameTarget = retryBy !== null && samePick(round.by, retryBy)
