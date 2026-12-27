@@ -87,13 +87,22 @@ import {
   defaultProviderEffort,
   mcpPatch,
   normalizeProviderEfforts,
+  presetPatch,
   providerPatch,
   serverName,
 } from './patch'
+import { clearDshRuntimeWarnings, recordDshRuntimeStderr } from './plugins'
+import {
+  DSH_SDK_PRESET_PROFILE,
+  DSH_SDK_PROFILE,
+  DshPresetRoster,
+  dshProfileForVersion,
+  type DshSdkProfile,
+} from './presets'
 import { NO_ROUTES, readRoutes, type Routes } from './routes'
 import { extractDshStderrDetail, STDERR_TAIL_LIMIT } from './stderr'
 
-export { mcpPatch, providerPatch, serverName }
+export { mcpPatch, presetPatch, providerPatch, serverName }
 
 const PENDING_EVENTS = 2_000
 const INITIALIZE_TIMEOUT_MS = 60_000
@@ -255,6 +264,10 @@ interface Session {
   effort: string | null
   preset: string
   plan: boolean
+  /** Selected DSH 0.4+ agent preset id (`standard`, `ptc`, custom id, etc.); null on < 0.4. */
+  agentPreset: string | null
+  /** True once a turn/query started or a resumed session carries a recorded preset. */
+  agentPresetLocked: boolean
   turn: Turn | null
   /** Prompt awaiting `ready()`, so `cancel()` aborts dispatch before `session.turn` exists. */
   pendingPrompt: PendingPrompt | null
@@ -534,12 +547,14 @@ export class DshConnection implements AgentConnection {
   private resolveClosed!: () => void
   private done = false
   private version: string | null = null
+  private profile: DshSdkProfile = DSH_SDK_PROFILE
   /**
    * Whether the runtime supports `session/query` (introduced in `0.2.2-alpha.3`). Starts from the
    * detected version (optimistic when unknown) and latches false if `session/query` is rejected as
    * an unknown runtime method.
    */
   private querySupported = true
+  private readonly presets: DshPresetRoster
   private readonly sessions = new Map<string, Session>()
   /** In-flight process teardowns and superseded startups keyed by session id. */
   private readonly sessionTeardowns = new Map<string, Set<Promise<void>>>()
@@ -568,7 +583,26 @@ export class DshConnection implements AgentConnection {
   constructor(private readonly context: HostedContext) {
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve))
     this.version = context.cliVersion ?? null
+    this.profile = dshProfileForVersion(this.version)
     this.querySupported = supportsDshQuery(this.version)
+    this.presets = new DshPresetRoster({
+      spawnDump: (profile, folder, stop) =>
+        this.context.spawn({
+          command: this.context.spec.command,
+          args: [...this.context.spec.args, '--profile', profile, '--dump-config'],
+          cwd: folder,
+          env: { ...this.context.env, ...this.context.spec.env },
+          signal: stop,
+        }),
+      signal: this.stopListing.signal,
+      isDone: () => this.done,
+      onStderr: (folder, stderr) => recordDshRuntimeStderr(folder, stderr),
+      onChange: () => {
+        for (const session of this.sessions.values()) {
+          if (this.targets.has(session.id)) this.config(session)
+        }
+      },
+    })
   }
 
   get isClosed(): boolean {
@@ -632,6 +666,7 @@ export class DshConnection implements AgentConnection {
         // The version is only shown.
       }
     }
+    this.profile = dshProfileForVersion(this.version)
     this.querySupported = supportsDshQuery(this.version)
     await this.refresh()
     return {
@@ -676,7 +711,7 @@ export class DshConnection implements AgentConnection {
     const { env } = this.context
     const folder = dshHome(env)
     const [routes, signedIn, stamp] = await Promise.all([
-      readRoutes(folder),
+      readRoutes(folder, this.profile),
       readProvider(env),
       credentialsStamp(env),
     ])
@@ -703,6 +738,7 @@ export class DshConnection implements AgentConnection {
           this.listing = null
         })
     }
+    await this.presets.refresh(this.profile, folder, false)
     this.apply()
   }
 
@@ -812,8 +848,15 @@ export class DshConnection implements AgentConnection {
     return normalizeProviderEfforts(activeModel?.reasoningEfforts ?? launch.effortLevels)
   }
 
-  /** Keeps the session on a model the home lists, and on a level that model has. */
+  /** Keeps the session on a model the home lists, on a level that model has, and on a valid preset. */
   private settle(session: Session): ModelChoice | null {
+    if (
+      this.profile === DSH_SDK_PRESET_PROFILE &&
+      (!session.agentPreset ||
+        (!session.agentPresetLocked && !this.presets.has(this.profile, session.agentPreset)))
+    ) {
+      session.agentPreset = this.presets.defaultId(this.profile)
+    }
     const dshProvider = session.options.providerLaunch?.dshProvider
     if (dshProvider) {
       session.model = dshProvider.model
@@ -851,6 +894,7 @@ export class DshConnection implements AgentConnection {
     return configOptions(
       dshProvider ? { ...session, customEfforts: this.providerEfforts(session) } : session,
       this.models,
+      this.presets.current(this.profile),
     )
   }
 
@@ -886,6 +930,14 @@ export class DshConnection implements AgentConnection {
       preset:
         options.fullAccess === true && !options.hidden ? 'danger-full-access' : DEFAULT_PRESET,
       plan: false,
+      agentPreset:
+        this.profile === DSH_SDK_PRESET_PROFILE
+          ? persisted && options.agentPreset
+            ? options.agentPreset
+            : this.presets.defaultId(this.profile)
+          : null,
+      agentPresetLocked:
+        this.profile === DSH_SDK_PRESET_PROFILE && persisted && Boolean(options.agentPreset),
       turn: null,
       pendingPrompt: null,
       diskSkills: [],
@@ -971,6 +1023,7 @@ export class DshConnection implements AgentConnection {
       // A session goes by dsh's own list: the first waits for it, as does Kettu's own read of the
       // options, which is also how it learns that a sign-in was made.
       if (options.hidden || this.listed === null) await this.listSoon()
+      await this.presets.waitSoon()
       this.assertOpen()
       if (options.hidden && this.reported === 'none') {
         if (this.listingError) {
@@ -978,6 +1031,10 @@ export class DshConnection implements AgentConnection {
         }
         throw new AgentRequestError('auth_required', t('dsh.noModel'))
       }
+    } else if (this.profile === DSH_SDK_PRESET_PROFILE) {
+      await this.presets.refresh(this.profile, dshHome(this.context.env), false)
+      await this.presets.waitSoon()
+      this.assertOpen()
     }
     // dsh makes the id a folder name, so it stays short and plain.
     const sessionId = `kettu-${randomUUID().replace(/-/g, '')}`
@@ -996,12 +1053,25 @@ export class DshConnection implements AgentConnection {
     if (!dshProvider) {
       await this.refresh()
       if (this.listed === null) await this.listSoon()
+      await this.presets.waitSoon()
+      this.assertOpen()
+    } else if (this.profile === DSH_SDK_PRESET_PROFILE) {
+      await this.presets.refresh(this.profile, dshHome(this.context.env), false)
+      await this.presets.waitSoon()
       this.assertOpen()
     }
     const existing = this.sessions.get(sessionId)
     if (existing) {
       existing.cwd = cwd
       existing.options = options
+      if (
+        this.profile === DSH_SDK_PRESET_PROFILE &&
+        options.agentPreset &&
+        !existing.agentPresetLocked
+      ) {
+        existing.agentPreset = options.agentPreset
+        existing.agentPresetLocked = true
+      }
       await this.loadSkillsAndAnnounce(existing, true)
       return { config: this.options(existing) }
     }
@@ -1208,6 +1278,7 @@ export class DshConnection implements AgentConnection {
         }
         session.persisted = true
         if (response?.kind === 'command' && response.execution) {
+          this.lockAgentPreset(session)
           const { commandId, result: cmdResult } = response.execution
           const completed = proc.completedQueries.get(commandId)
           if (completed) {
@@ -1235,6 +1306,7 @@ export class DshConnection implements AgentConnection {
         }
       } else {
         session.persisted = true
+        this.lockAgentPreset(session)
         const promptResult = await proc.rpc.request<unknown>('session/prompt', {
           sessionId,
           contentBlocks: promptContent(prompt),
@@ -1395,6 +1467,7 @@ export class DshConnection implements AgentConnection {
     const off = this.collector(sessionId, texts, options?.onActivity)
     try {
       session.persisted = true
+      this.lockAgentPreset(session)
       const promptResult = await proc.rpc.request<unknown>('session/prompt', {
         sessionId,
         contentBlocks:
@@ -1508,6 +1581,34 @@ export class DshConnection implements AgentConnection {
         if (optionId === CONFIG.model) session.model = value
         else session.effort = value
         // The route is the process's, so the next prompt starts one with it.
+        if (changed && (session.proc || session.starting)) {
+          await this.stopSessionProcess(session, { waitStarting: false })
+        }
+        break
+      }
+      case CONFIG.agentPreset: {
+        if (this.profile !== DSH_SDK_PRESET_PROFILE) {
+          throw new AgentRequestError('agent_error', t('agentRun.noOption', { option: optionId }))
+        }
+        if (session.agentPresetLocked) {
+          if (value === session.agentPreset) break
+          throw new AgentRequestError('agent_error', t('dsh.agentPreset.locked'))
+        }
+        if (!this.presets.has(this.profile, value)) {
+          await this.presets.refresh(this.profile, dshHome(this.context.env), true)
+          await this.presets.waitSoon()
+        }
+        if (!this.presets.has(this.profile, value)) {
+          throw new AgentRequestError(
+            'agent_error',
+            t('agentRun.noChoice', { option: optionId, value }),
+          )
+        }
+        if (session.turn || session.pendingPrompt) {
+          throw new AgentRequestError('agent_error', t('agentRun.betweenTurns'))
+        }
+        const changed = session.agentPreset !== value
+        session.agentPreset = value
         if (changed && (session.proc || session.starting)) {
           await this.stopSessionProcess(session, { waitStarting: false })
         }
@@ -1796,6 +1897,8 @@ export class DshConnection implements AgentConnection {
     const servers = session.options.mcpServers ?? []
     const mcp = mcpPatch(servers)
     const dshProvider = session.options.providerLaunch?.dshProvider
+    const presetYaml =
+      this.profile === DSH_SDK_PRESET_PROFILE ? presetPatch(session.agentPreset) : ''
     let rows: string
     let extraEnv: Record<string, string>
     if (dshProvider) {
@@ -1812,23 +1915,29 @@ export class DshConnection implements AgentConnection {
             }
           : dshProvider
       const provider = providerPatch(patchSpec, session.effort)
-      rows = `${provider.yaml}${mcp.yaml}`
+      rows = `${provider.yaml}${presetYaml}${mcp.yaml}`
       extraEnv = { ...provider.env, ...mcp.env }
     } else {
       await this.refresh()
       if (this.listed === null) await this.listSoon(signal)
+      await this.presets.waitSoon(signal)
       if (signal?.aborted) throw new AgentRequestError('closed', 'DeepSeek Harness stopped')
       // A model the user removed in dsh since leaves the session on another, which its menu shows.
-      const { model, effort } = session
+      const { model, effort, agentPreset } = session
       this.settle(session)
-      if (session.model !== model || session.effort !== effort) this.config(session)
+      if (
+        session.model !== model ||
+        session.effort !== effort ||
+        session.agentPreset !== agentPreset
+      )
+        this.config(session)
       // The routes' rows come as the user wrote them in dsh's own files.
-      rows = `${this.routes.yaml}${mcp.yaml}`
+      rows = `${this.routes.yaml}${this.profile === DSH_SDK_PRESET_PROFILE ? presetPatch(session.agentPreset) : ''}${mcp.yaml}`
       extraEnv = mcp.env
     }
     if (signal?.aborted) throw new AgentRequestError('closed', 'DeepSeek Harness stopped')
     let folder: string | null = null
-    const args = [...spec.args, '--profile', 'sdk']
+    const args = [...spec.args, '--profile', this.profile]
     if (rows) {
       folder = await mkdtemp(path.join(os.tmpdir(), 'kettu-dsh-'))
       const file = path.join(folder, 'kettu.patch.yml')
@@ -1902,9 +2011,11 @@ export class DshConnection implements AgentConnection {
       hadTurn: false,
       hadCompletedTurn: false,
     }
+    const home = dshHome(this.context.env)
     const onStderr = (chunk: Buffer | string): void => {
       const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
       if (!text) return
+      recordDshRuntimeStderr(home, text)
       if (session.turn?.proc === proc) {
         session.turn.stderr = `${session.turn.stderr}${text}`.slice(-STDERR_TAIL_LIMIT)
       } else if (!proc.hadTurn && !proc.hadCompletedTurn) {
@@ -2010,6 +2121,11 @@ export class DshConnection implements AgentConnection {
       ])
     } finally {
       if (initTimer) clearTimeout(initTimer)
+    }
+    if (proc.startupStderr) {
+      recordDshRuntimeStderr(dshHome(this.context.env), proc.startupStderr, { replace: true })
+    } else {
+      clearDshRuntimeWarnings(dshHome(this.context.env))
     }
     if (session.persisted) {
       for (let attempt = 0; ; attempt++) {
@@ -2512,6 +2628,20 @@ export class DshConnection implements AgentConnection {
         }
         break
       }
+      case 'agent-preset/selected': {
+        const { agentPreset } = event.data as EventData['agent-preset/selected']
+        if (
+          this.profile === DSH_SDK_PRESET_PROFILE &&
+          typeof agentPreset === 'string' &&
+          agentPreset
+        ) {
+          const changed = session.agentPreset !== agentPreset || !session.agentPresetLocked
+          session.agentPreset = agentPreset
+          session.agentPresetLocked = true
+          if (changed) this.config(session)
+        }
+        break
+      }
       case 'model/selection': {
         const data = event.data as EventData['model/selection']
         const dshProvider = session.options.providerLaunch?.dshProvider
@@ -2672,6 +2802,12 @@ export class DshConnection implements AgentConnection {
       proc.startupStderr = ''
     }
     turn.resolve(this.result(turn, mapped))
+  }
+
+  private lockAgentPreset(session: Session): void {
+    if (this.profile !== DSH_SDK_PRESET_PROFILE || session.agentPresetLocked) return
+    session.agentPresetLocked = true
+    if (this.targets.has(session.id)) this.config(session)
   }
 
   private config(session: Session): void {

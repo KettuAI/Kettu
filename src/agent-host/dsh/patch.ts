@@ -1,6 +1,7 @@
-// Generating per-session `--patch` YAML overlays for DeepSeek Harness (`dsh --profile sdk`):
-// mounting Kettu's MCP servers and custom model providers while keeping all secrets in
-// `SECRET`-named environment variables so dsh excludes them from tool subprocesses.
+// Generating per-session `--patch` YAML overlays for DeepSeek Harness (`dsh --profile sdk` and
+// `sdk-preset`): mounting Kettu's MCP servers, custom model providers, and selected agent presets
+// while keeping all secrets in `SECRET`-named environment variables so dsh excludes them from tool
+// subprocesses.
 
 import type { McpServer } from '../connection'
 import type { DshProviderLaunchPayload } from '../providers/adapters'
@@ -189,4 +190,15 @@ export function providerPatch(
     lines.push(`    reasoningEffort: ${q(normalizedEffort)}`)
   }
   return { yaml: `${lines.join('\n')}\n`, env }
+}
+
+/**
+ * Emits a `--patch` overlay that selects `presetId` as `agent-preset-registry`'s default preset
+ * for new sessions created by a `dsh --profile sdk-preset` process. Resumed sessions keep the
+ * preset recorded in their own session log.
+ */
+export function presetPatch(presetId: string | null | undefined): string {
+  const id = typeof presetId === 'string' ? presetId.trim() : ''
+  if (!id) return ''
+  return `- id: agent-preset-registry\n  config:\n    default: ${JSON.stringify(id)}\n`
 }

@@ -23,6 +23,7 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import { useProjectSettings } from '@renderer/features/project-settings/project-settings-model'
 import { receiveSshVault } from '@renderer/stores/ssh-vault'
 import {
+  openHarnessSettings,
   openSettings,
   openSettingsItem,
   openSettingsRow,
@@ -667,3 +668,89 @@ describe('Settings links', () => {
     },
   )
 })
+
+describe.each(['en', 'zh-CN'] as const)(
+  'Settings › Harnesses › DeepSeek Harness mounts cleanly (%s)',
+  (locale) => {
+    it('renders profile, active plugins, other-profile plugins, and warnings without crashing', async () => {
+      applyLanguage(locale)
+      seedStores()
+      const deepseekStatus = {
+        ...Object.values(useAgentsStore.getState().byId)[0]!,
+        id: 'deepseek' as const,
+        harnessId: 'deepseek' as const,
+        name: 'DeepSeek Harness',
+        harnessName: 'DeepSeek Harness',
+        version: '0.4.0-rc.1',
+        protocol: 'dsh-sdk' as const,
+      }
+      useAgentsStore.setState((state) => ({
+        byId: { ...state.byId, deepseek: deepseekStatus },
+        order: state.order.includes('deepseek') ? state.order : [...state.order, 'deepseek'],
+        details: {
+          ...state.details,
+          deepseek: {
+            cliVersion: null,
+            config: [],
+            dsh: {
+              profile: 'sdk-preset',
+              supportsPresets: true,
+              homeExists: true,
+              profileExists: true,
+              activePlugins: [
+                {
+                  name: 'dsh-rea',
+                  version: '0.5.1',
+                  title: 'DSH REA',
+                  description: 'MCP tool collection',
+                  status: 'enabled',
+                  source: 'bundle',
+                },
+                {
+                  name: '@local/custom-ui',
+                  version: '1.0.0',
+                  title: null,
+                  description: 'Custom panel plugin',
+                  status: 'disabled',
+                  source: 'bundle',
+                  hasClientUi: true,
+                },
+              ],
+              otherProfilePlugins: [
+                {
+                  name: 'dsh-pure',
+                  version: '1.2.0',
+                  title: 'DSH Pure',
+                  description: 'Custom modes and session panel',
+                  profiles: ['desktop', 'web'],
+                  enabledInOther: true,
+                  hasClientUi: true,
+                },
+              ],
+              otherProfiles: ['desktop', 'web'],
+              warnings: [
+                {
+                  plugin: 'dsh-broken',
+                  kind: 'incompatible',
+                  message: 'Plugin dsh-broken@0.1.0 is incompatible with dsh 0.4.0-rc.1',
+                  source: 'runtime',
+                },
+              ],
+              scannedAt: Date.now(),
+            },
+          },
+        },
+      }))
+
+      openHarnessSettings('deepseek')
+      const guard = mountGuard()
+      try {
+        render(<SettingsContent />, guard.rootOptions)
+        await settle()
+        guard.expectNoCrash(`Settings › Harnesses › DeepSeek Harness (${locale})`)
+      } finally {
+        guard.restore()
+      }
+    })
+  },
+)

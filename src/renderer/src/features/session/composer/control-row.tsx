@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { Fragment, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown01Icon, SlidersHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -8,6 +8,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
@@ -141,7 +142,7 @@ function FoldedOption({ option, onSelect, scopeKey, alone }: OptionProps & { alo
   )
 }
 
-/** An option's name over its choices, the one in use checked. */
+/** An option's name over its choices, the one in use checked; groups choices when labeled. */
 function OptionChoices({
   option,
   value,
@@ -152,21 +153,73 @@ function OptionChoices({
   onPick: (value: string) => void
 }) {
   const names = useOptionNames()
-  return (
-    <DropdownMenuGroup>
-      <DropdownMenuLabel>{names.option(option)}</DropdownMenuLabel>
-      <DropdownMenuRadioGroup value={value} onValueChange={(v) => onPick(String(v))}>
-        {option.choices.map((choice) => (
-          <CheckRow key={choice.value} value={choice.value} described={!!choice.description}>
-            <ItemText
-              name={<ChoiceName name={names.choice(choice.name)} className="font-normal" />}
-              description={choice.description}
-            />
-          </CheckRow>
-        ))}
-      </DropdownMenuRadioGroup>
-    </DropdownMenuGroup>
+  const locked = option.locked === true
+  const groups = groupOptionChoices(option.choices)
+  const handlePick = (next: unknown): void => {
+    if (locked) return
+    onPick(String(next))
+  }
+  const renderChoice = (choice: SelectOption['choices'][number]) => (
+    <CheckRow
+      key={choice.value}
+      value={choice.value}
+      described={!!choice.description}
+      disabled={locked}
+    >
+      <ItemText
+        name={<ChoiceName name={names.choice(choice.name)} className="font-normal" />}
+        description={choice.description}
+      />
+    </CheckRow>
   )
+  return (
+    <>
+      {groups.length > 0 ? (
+        <DropdownMenuRadioGroup value={value} onValueChange={handlePick}>
+          {groups.map((section, index) => (
+            <Fragment key={section.label || `group-${index}`}>
+              {index > 0 && <DropdownMenuSeparator />}
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>
+                  {groups.length === 1 && section.label
+                    ? `${names.option(option)} · ${section.label}`
+                    : section.label || names.option(option)}
+                </DropdownMenuLabel>
+                {section.choices.map(renderChoice)}
+              </DropdownMenuGroup>
+            </Fragment>
+          ))}
+        </DropdownMenuRadioGroup>
+      ) : (
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>{names.option(option)}</DropdownMenuLabel>
+          <DropdownMenuRadioGroup value={value} onValueChange={handlePick}>
+            {option.choices.map(renderChoice)}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+      )}
+      {locked && option.lockedReason && (
+        <>
+          <DropdownMenuSeparator />
+          <p className="px-2 py-1.5 text-small leading-snug text-tertiary">{option.lockedReason}</p>
+        </>
+      )}
+    </>
+  )
+}
+
+function groupOptionChoices(
+  choices: SelectOption['choices'],
+): { label: string; choices: SelectOption['choices'] }[] {
+  if (!choices.some((choice) => Boolean(choice.group?.trim()))) return []
+  const byGroup = new Map<string, SelectOption['choices']>()
+  for (const choice of choices) {
+    const label = choice.group?.trim() ?? ''
+    const list = byGroup.get(label)
+    if (list) list.push(choice)
+    else byGroup.set(label, [choice])
+  }
+  return [...byGroup.entries()].map(([label, grouped]) => ({ label, choices: grouped }))
 }
 
 /**
@@ -185,6 +238,8 @@ function OptionMenu({
   const [open, setOpen] = useState(false)
   const shown = names.choice(choiceName(option, value))
   const optionTitle = t('controls.optionValue', { name: names.option(option), value: shown })
+  const buttonTitle =
+    option.locked && option.lockedReason ? `${optionTitle} — ${option.lockedReason}` : optionTitle
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger
@@ -192,7 +247,7 @@ function OptionMenu({
           <button
             type="button"
             aria-label={optionTitle}
-            title={optionTitle}
+            title={buttonTitle}
             className="ui-ccc__approval kettu-option"
           />
         }
@@ -217,14 +272,21 @@ function OptionMenu({
 function CheckRow({
   value,
   described = false,
+  disabled = false,
   children,
 }: {
   value: string
   described?: boolean
+  disabled?: boolean
   children: ReactNode
 }) {
   return (
-    <DropdownMenuRadioItem value={value} closeOnClick className={cn(described && DESCRIBED_ROW)}>
+    <DropdownMenuRadioItem
+      value={value}
+      disabled={disabled}
+      closeOnClick={!disabled}
+      className={cn(described && DESCRIBED_ROW)}
+    >
       {children}
     </DropdownMenuRadioItem>
   )

@@ -28,6 +28,13 @@ const MODULES = {
     'normalizeVersion',
   ],
   'src/agent-host/dsh/listing.ts': ['readListing', 'listingRows'],
+  'src/agent-host/dsh/patch.ts': ['presetPatch'],
+  'src/agent-host/dsh/presets.ts': [
+    'dshProfileForVersion',
+    'parseDshConfigDump',
+    'runDshDumpConfig',
+    'DSH_SDK_PRESET_PROFILE',
+  ],
   'src/agent-host/harness-versions.ts': ['BUNDLED'],
   'src/agent-host/opencode/connection.ts': ['OpenCodeConnection'],
   'src/agent-host/cline/connection.ts': ['ClineConnection'],

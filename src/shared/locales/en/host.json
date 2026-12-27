@@ -1734,6 +1734,27 @@
       "fullAccess": "Full access",
       "fullAccessDescription": "Runs anything without asking"
     },
+    "agentPreset": {
+      "name": "Agent preset",
+      "description": "Choose the agent's tools and how it works for new sessions",
+      "locked": "Fixed after the session starts; start a new session to use another preset.",
+      "group": {
+        "builtIn": "Built-in",
+        "custom": "Custom"
+      },
+      "builtIn": {
+        "standard": "Standard mode",
+        "standardDescription": "Work with code, files, and information. Suitable for most tasks, with search, editing, terminal commands, and other tools available as needed.",
+        "chat": "Chat mode",
+        "chatDescription": "A conversation close to DeepSeek Chat on the web. Searches the web and reads links as needed, without reading or changing files or running commands.",
+        "ptc": "PTC mode",
+        "ptcDescription": "Includes all Standard mode capabilities. Better suited to tasks that call tools in batches and then filter, organize, deduplicate, count, or summarize the results.",
+        "minimal": "Minimal mode",
+        "minimalDescription": "Uses a terminal and image reading, with context compaction. Useful for testing and comparing basic performance.",
+        "cordis": "Creator mode",
+        "cordisDescription": "Customize DeepSeek Harness through conversation by writing plugins or combining tools and prompts into custom presets."
+      }
+    },
     "model": "Model",
     "effort": {
       "name": "Reasoning",
