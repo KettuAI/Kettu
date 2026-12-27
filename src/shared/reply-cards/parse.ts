@@ -155,11 +155,13 @@ function readLines(card: Draft, lines: readonly string[]): void {
         text!,
         box !== undefined && /x/i.test(box)
           ? 'done'
-          : /中$|^正在|ing\b/.test(text!)
-            ? 'running'
-            : box !== undefined
-              ? 'waiting'
-              : '',
+          : box === ' '
+            ? 'waiting'
+            : /中$|^正在|ing\b/.test(text!)
+              ? 'running'
+              : box !== undefined
+                ? 'waiting'
+                : '',
       ])
       return
     }

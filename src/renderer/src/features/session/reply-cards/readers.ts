@@ -109,6 +109,30 @@ interface Question {
   detail: string
 }
 
+function suggestedFromCell(suggested: string, plain: readonly string[]): string[] {
+  const whole = suggested.trim()
+  if (whole === '') return []
+  if (plain.includes(whole)) return [whole]
+  const matched: string[] = []
+  for (const part of optionsOf(whole)) {
+    if (plain.includes(part)) {
+      matched.push(part)
+      continue
+    }
+    for (const piece of part.split(/\s+[+＋]\s+/)) {
+      if (plain.includes(piece)) {
+        matched.push(piece)
+        continue
+      }
+      const tight = piece.split(/\s*[+＋]\s*/)
+      if (tight.length > 1 && tight.every((token) => token !== '')) {
+        matched.push(...tight.filter((token) => plain.includes(token)))
+      }
+    }
+  }
+  return matched
+}
+
 export function readQuestions(card: ReplyCard): Question[] {
   return card.rows.map(([asked = '', offered = '', suggested = '', detail = '']) => {
     const askedHint = readManyHint(asked, false)
@@ -116,19 +140,17 @@ export function readQuestions(card: ReplyCard): Question[] {
     const many = askedHint.many || detailHint.many
     const options = optionsOf(offered)
     const plain = options.map((option) => option.replace(RECOMMENDED, ''))
-    const said = [
-      suggested.trim(),
-      ...optionsOf(suggested),
-      ...suggested.split(/\s*[+＋]\s*/),
+    const said = new Set([
+      ...suggestedFromCell(suggested, plain),
       ...options
         .filter((option) => RECOMMENDED.test(option))
         .map((o) => o.replace(RECOMMENDED, '')),
-    ]
+    ])
     return {
       text: askedHint.text,
       many,
       options: plain,
-      suggested: plain.filter((option) => said.includes(option)).slice(0, many ? undefined : 1),
+      suggested: plain.filter((option) => said.has(option)).slice(0, many ? undefined : 1),
       detail: detailHint.text,
     }
   })
@@ -138,6 +160,7 @@ type FileChange = 'added' | 'deleted' | 'modified'
 
 export interface ChangedFile {
   path: string
+  target?: string
   change: FileChange
   added: number
   removed: number
@@ -149,6 +172,57 @@ const ONLY_KIND =
   /^(?:新增|新建|修改|改动|删除|重命名|added|new|modified|changed|updated|deleted|removed)$/i
 const count = (text: string, sign: RegExp): number =>
   Number((sign.exec(text)?.[1] ?? '0').replaceAll(',', ''))
+
+function readFileCell(raw: string): { path: string; target?: string } {
+  const cell = raw.trim()
+  if (cell.startsWith('[') && cell.endsWith(')')) {
+    let depth = 0
+    let close = -1
+    for (let i = 0; i < cell.length; i++) {
+      if (cell[i] === '[') depth++
+      else if (cell[i] === ']') {
+        depth--
+        if (depth === 0) {
+          close = i
+          break
+        }
+      }
+    }
+    if (close > 1 && cell[close + 1] === '(') {
+      const label = cell.slice(1, close).replaceAll('`', '').trim()
+      let dest = cell.slice(close + 2, -1).trim()
+      let valid = true
+      if (dest.startsWith('<')) {
+        const end = dest.indexOf('>')
+        if (end < 0) valid = false
+        else {
+          const rest = dest.slice(end + 1).trim()
+          if (rest !== '' && !/^(?:"[^"]*"|'[^']*')$/.test(rest)) valid = false
+          else dest = dest.slice(1, end).trim()
+        }
+      } else {
+        dest = dest.replace(/\s+(?:"[^"]*"|'[^']*')$/, '').trim()
+        let parens = 0
+        for (const ch of dest) {
+          if (ch === '(') parens++
+          else if (ch === ')') {
+            parens--
+            if (parens < 0) {
+              valid = false
+              break
+            }
+          }
+        }
+        if (parens !== 0) valid = false
+      }
+      if (valid) {
+        const path = label || dest
+        return dest ? { path, target: dest } : { path }
+      }
+    }
+  }
+  return { path: cell.replaceAll('`', '') }
+}
 
 export function readFiles(card: ReplyCard): ChangedFile[] {
   const found = (card.head ?? []).findIndex(
@@ -164,8 +238,9 @@ export function readFiles(card: ReplyCard): ChangedFile[] {
       (cell, i) => i > 0 && i !== column && cell !== '' && !ONLY_KIND.test(cell),
     )
     const beside = counts.replace(/[+−–-]\s*[\d,]+|[,/，]/g, '').trim()
+    const file = readFileCell(row[0] ?? '')
     return {
-      path: (row[0] ?? '').replace(/^\[([^\]]+)\]\([^)]*\)$/, '$1').replaceAll('`', ''),
+      ...file,
       change: /新增|新建|\badded\b|\bnew\b/i.test(said)
         ? 'added'
         : /删除|删掉|移除|\bdeleted\b|\bremoved\b/i.test(said) && added === 0

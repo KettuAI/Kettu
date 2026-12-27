@@ -4,6 +4,7 @@ import {
   mayHoldReplyCards,
   parseReplyCard,
   replyCardFences,
+  replyCardMarkdown,
   withoutReplyCards,
 } from '.'
 
@@ -225,5 +226,60 @@ describe('#12329 ui code preserves leading --- and nested fences', () => {
     const draft = parseReplyCard('draft', 'subject: Update\n---\nShip on Friday.', true)
     expect(draft.set).toEqual({ subject: 'Update' })
     expect(draft.raw).toBe('Ship on Friday.')
+  })
+})
+
+describe('#12982 unchecked checkboxes stay waiting before progressive heuristics', () => {
+  it('keeps [ ] steps waiting and retains [ ] in Markdown copy even with ing/正在/中 words', () => {
+    const source = [
+      '- [ ] Review pricing',
+      '- [ ] Check formatting tomorrow',
+      '- [ ] Pending review',
+      '- [ ] 正在检查定价',
+      '- [ ] 备份中',
+      '1. [ ] Update billing',
+      '- [x] Verify',
+    ].join('\n')
+    const card = parseReplyCard('steps', source, true)
+    expect(card.rows).toEqual([
+      ['Review pricing', 'waiting'],
+      ['Check formatting tomorrow', 'waiting'],
+      ['Pending review', 'waiting'],
+      ['正在检查定价', 'waiting'],
+      ['备份中', 'waiting'],
+      ['Update billing', 'waiting'],
+      ['Verify', 'done'],
+    ])
+    const expectedMarkdown = [
+      '- [ ] Review pricing',
+      '- [ ] Check formatting tomorrow',
+      '- [ ] Pending review',
+      '- [ ] 正在检查定价',
+      '- [ ] 备份中',
+      '- [ ] Update billing',
+      '- [x] Verify',
+    ].join('\n')
+    expect(replyCardMarkdown(card)).toBe(expectedMarkdown)
+    expect(withoutReplyCards(`\`\`\`ui steps\n${source}\n\`\`\``)).toBe(expectedMarkdown)
+  })
+
+  it('still infers running for unboxed and in-progress-marked progressive items', () => {
+    const source = [
+      '- Deploying release',
+      '- 正在同步',
+      '- 构建中',
+      '- [~] Running checks',
+      '- [~] Review price',
+      '- [X] Complete',
+    ].join('\n')
+    const card = parseReplyCard('steps', source, true)
+    expect(card.rows).toEqual([
+      ['Deploying release', 'running'],
+      ['正在同步', 'running'],
+      ['构建中', 'running'],
+      ['Running checks', 'running'],
+      ['Review price', 'waiting'],
+      ['Complete', 'done'],
+    ])
   })
 })
