@@ -141,6 +141,7 @@ const onRemoteInboxAsks = subscribe('remote:inbox-asks')
 const onRemoteTransferEvent = subscribe('remote:transfer-event')
 const onConfigSyncChanged = subscribe('config-sync:changed')
 const onIslandChanged = subscribe('island:changed')
+const onIslandDisplaysChanged = subscribe('island:displays-changed')
 const onNativePluginsChanged = subscribe('native-plugins:changed')
 const onRemotePairing = subscribe('remote:pairing')
 const onRemoteDiscovery = subscribe('remote:discovery')
@@ -562,6 +563,8 @@ const api: KettuApi = {
     status: () => invoke('island:status'),
     retry: () => invoke('island:retry'),
     onChanged: onIslandChanged,
+    displays: () => invoke('island:displays'),
+    onDisplaysChanged: onIslandDisplaysChanged,
   },
   nativePlugins: {
     list: () => invoke('native-plugins:list'),

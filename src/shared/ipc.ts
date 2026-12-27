@@ -170,7 +170,7 @@ import type {
   ThemeTweakSaveResult,
 } from './theme-tweaks'
 import type { ThemeInstallResult, ThemeMarketplaceInstallResult, ThemesState } from './themes'
-import type { IslandState } from './island'
+import type { IslandDisplayInfo, IslandState } from './island'
 import type { NativePluginId, NativePluginRecord, NativePluginsSnapshot } from './native-plugins'
 import type { PluginSlotKey } from './plugin-slot-key'
 import type { AgentId, HarnessId } from './thread'
@@ -615,6 +615,7 @@ export interface IpcInvokeContract
   }
   'island:status': { args: []; result: IslandState }
   'island:retry': { args: []; result: void }
+  'island:displays': { args: []; result: IslandDisplayInfo[] }
   /** 客户端原生插件（Tier 3）：列出、安装、卸载、启停与重启本机原生插件。 */
   'native-plugins:list': { args: []; result: NativePluginRecord[] }
   /** A recalled plugin is installed or turned on only with that recall's id as the user's yes. */
@@ -1186,6 +1187,7 @@ export interface IpcEventContract extends screens.ScreenWindowEvents, unread.Unr
   /** 配置 E2EE 云同步状态、待确认门禁、冲突或密钥转交请求实时推送。 */
   'config-sync:changed': ConfigSyncState
   'island:changed': IslandState
+  'island:displays-changed': IslandDisplayInfo[]
   /** 客户端原生插件（Tier 3）列表、下载进度或运行状态变更推送。 */
   'native-plugins:changed': NativePluginsSnapshot
   /** Sent only to the page that opened the code. */
@@ -1991,6 +1993,9 @@ export interface KettuApi
     /** Starts it again after it stopped on repeated crashes. */
     retry(): Promise<void>
     onChanged(listener: (state: IslandState) => void): () => void
+    /** Lists connected macOS displays for Dynamic Island's Display setting. */
+    displays(): Promise<IslandDisplayInfo[]>
+    onDisplaysChanged(listener: (displays: IslandDisplayInfo[]) => void): () => void
   }
   /** 客户端原生插件（Tier 3）：按需装卸、启停、独立更新与运行状态订阅。 */
   nativePlugins: {

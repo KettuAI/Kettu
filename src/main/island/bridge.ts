@@ -15,7 +15,13 @@ import type { HostAttention } from '@shared/remote/host-admin'
 import type { IslandState } from '@shared/island'
 import { shownPercent, type LimitView } from '@shared/plan-limits'
 import { limitReaders } from '@shared/session-groups'
-import type { IslandStyle, ReduceMotion } from '@shared/settings'
+import {
+  DEFAULT_ISLAND_DISPLAY,
+  sameIslandDisplay,
+  type IslandDisplay,
+  type IslandStyle,
+  type ReduceMotion,
+} from '@shared/settings'
 import { harnessOf, type AgentId } from '@shared/thread'
 import type { PlacedEntry } from '@shared/plugin-placed'
 import type { PluginSlotKey } from '@shared/plugin-slot-key'
@@ -123,6 +129,8 @@ export interface IslandBridgeDeps {
   reduceMotion?: () => ReduceMotion
   /** Cutout presentation preference (`auto` / `notch` / `pill`); defaults to `'auto'` when omitted. */
   style?: () => IslandStyle
+  /** Target display preference (`follow` / `cursor` / `fixed`); defaults to `{ mode: 'follow' }`. */
+  display?: () => IslandDisplay
   version: string
   locale(): string
   strings(): Record<string, string>
@@ -273,6 +281,7 @@ export class IslandBridge {
   private reduceMotion: ReduceMotion
   private helloAppearance: { colorMode: ColorMode; reduceMotion: ReduceMotion } | null = null
   private style: IslandStyle
+  private display: IslandDisplay
   private limitView: LimitView
   private quitting = false
   private readonly snapshot: IslandSnapshotWriter | null
@@ -285,6 +294,7 @@ export class IslandBridge {
     this.colorMode = deps.colorMode()
     this.reduceMotion = deps.reduceMotion?.() ?? 'system'
     this.style = deps.style?.() ?? 'auto'
+    this.display = deps.display?.() ?? DEFAULT_ISLAND_DISPLAY
     this.limitView = deps.limitView?.() ?? 'used'
     this.snapshot = deps.snapshot ?? null
     this.localPlatform = deps.localPlatform ?? process.platform
@@ -347,6 +357,11 @@ export class IslandBridge {
       this.style = style
       if (this.phase === 'running') this.send({ type: 'style', style })
     }
+    const display = this.deps.display?.() ?? DEFAULT_ISLAND_DISPLAY
+    if (!sameIslandDisplay(display, this.display)) {
+      this.display = display
+      if (this.phase === 'running') this.send({ type: 'display', display })
+    }
     if (locale !== this.locale) {
       this.locale = locale
       if (this.phase === 'running') {
@@ -367,6 +382,13 @@ export class IslandBridge {
     this.colorMode = colorMode
     this.reduceMotion = reduceMotion
     if (this.phase === 'running') this.send({ type: 'appearance', colorMode, reduceMotion })
+  }
+
+  /** Notifies the helper when Kettu's focused main window moves onto another display. */
+  windowDisplayChanged(displayId: number): void {
+    if (this.phase !== 'running') return
+    if (!Number.isSafeInteger(displayId) || displayId <= 0) return
+    this.send({ type: 'windowDisplay', displayId })
   }
 
   /** Settings' Try again after the island stopped. */
@@ -672,6 +694,7 @@ export class IslandBridge {
       strings: this.deps.strings(),
       colorMode: this.colorMode,
       style: this.style,
+      display: this.display,
       reduceMotion: this.reduceMotion,
       stuckAfterMs: STUCK_AFTER_MS,
     })

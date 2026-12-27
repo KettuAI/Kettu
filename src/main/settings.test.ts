@@ -6494,6 +6494,59 @@ describe('notifications.islandStyle setting', () => {
   })
 })
 
+describe('notifications.islandDisplay setting', () => {
+  it('defaults to follow, validates follow/cursor/fixed, and persists across reloads', async () => {
+    const store = await SettingsStore.load(dir)
+    expect(store.get().notifications.islandDisplay).toEqual({ mode: 'follow' })
+
+    expect(validateSettingsPatch({ notifications: { islandDisplay: { mode: 'cursor' } } })).toEqual(
+      {
+        notifications: { islandDisplay: { mode: 'cursor' } },
+      },
+    )
+    expect(
+      validateSettingsPatch({
+        notifications: {
+          islandDisplay: { mode: 'fixed', displayId: 69734400, name: 'DELL U2723QE' },
+        },
+      }),
+    ).toEqual({
+      notifications: {
+        islandDisplay: { mode: 'fixed', displayId: 69734400, name: 'DELL U2723QE' },
+      },
+    })
+    expect(() =>
+      validateSettingsPatch({ notifications: { islandDisplay: { mode: 'fixed', displayId: 0 } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({
+        notifications: { islandDisplay: { mode: 'follow', displayId: 1 } as never },
+      }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ notifications: { islandDisplay: { mode: 'other' } as never } }),
+    ).toThrow()
+
+    store.update({
+      notifications: {
+        islandDisplay: { mode: 'fixed', displayId: 69734400, name: 'DELL U2723QE' },
+      },
+    })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().notifications.islandDisplay).toEqual({
+      mode: 'fixed',
+      displayId: 69734400,
+      name: 'DELL U2723QE',
+    })
+
+    store.update({ notifications: { islandDisplay: { mode: 'follow' } } })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().notifications.islandDisplay).toEqual({
+      mode: 'follow',
+    })
+  })
+})
+
 describe('how a model reads in one line', () => {
   const load = async () => (await SettingsStore.load(dir)).get().appearance.modelLine
   const line = { order: ['source', 'model', 'effort'], hidden: ['effort'], source: 'full' }

@@ -1121,6 +1121,86 @@ describe('IslandBridge snapshot integration across platforms', () => {
     bridge.quit()
   })
 
+  it('sends display preference in hello, pushes live display updates, and forwards windowDisplay', async () => {
+    let display:
+      | { mode: 'follow' }
+      | { mode: 'cursor' }
+      | { mode: 'fixed'; displayId: number; name?: string } = { mode: 'follow' }
+    const written: Array<Record<string, unknown>> = []
+    const stdoutListeners: Array<(chunk: Uint8Array) => void> = []
+    const fakeHelper: HelperProcess = {
+      write: (line) => {
+        written.push(JSON.parse(line.trim()) as Record<string, unknown>)
+      },
+      unread: () => 0,
+      onStdout: (listener) => {
+        stdoutListeners.push(listener)
+      },
+      onStderr: () => {},
+      onExit: () => {},
+      kill: () => {},
+    }
+
+    const bridge = new IslandBridge({
+      enabled: () => true,
+      allowed: () => true,
+      windowFocused: () => false,
+      colorMode: () => 'dark',
+      display: () => display,
+      version: '0.1.64',
+      locale: () => 'en',
+      strings: () => ({}),
+      spawn: async () => fakeHelper,
+      connectLocal: () => null,
+      callRemote: async () => [],
+      openRemotes: () => [],
+      open: () => {},
+      updateStatus: () => null,
+      noticeAction: () => {},
+      status: () => {},
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+    })
+
+    bridge.firstWindowShown()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(written[0]?.type).toBe('hello')
+    expect(written[0]?.display).toEqual({ mode: 'follow' })
+
+    const readyChunk = new TextEncoder().encode(
+      `${JSON.stringify({ type: 'ready', protocol: ISLAND_PROTOCOL, version: '0.1.64' })}\n`,
+    )
+    for (const listener of stdoutListeners) listener(readyChunk)
+
+    display = { mode: 'cursor' }
+    bridge.settingsChanged()
+    expect(
+      written.some(
+        (msg) =>
+          msg.type === 'display' &&
+          (msg.display as { mode?: string } | undefined)?.mode === 'cursor',
+      ),
+    ).toBe(true)
+
+    display = { mode: 'fixed', displayId: 69734400, name: 'DELL U2723QE' }
+    bridge.settingsChanged()
+    expect(
+      written.some(
+        (msg) =>
+          msg.type === 'display' &&
+          (msg.display as { mode?: string; displayId?: number } | undefined)?.mode === 'fixed' &&
+          (msg.display as { displayId?: number } | undefined)?.displayId === 69734400,
+      ),
+    ).toBe(true)
+
+    bridge.windowDisplayChanged(69734400)
+    expect(written.some((msg) => msg.type === 'windowDisplay' && msg.displayId === 69734400)).toBe(
+      true,
+    )
+
+    bridge.quit()
+  })
+
   it('coalesces lazy IslandSnapshotWriter.schedule() callbacks on the trailing edge and flushes cleanly', async () => {
     const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 25 })
     const builtA = vi.fn(() =>
