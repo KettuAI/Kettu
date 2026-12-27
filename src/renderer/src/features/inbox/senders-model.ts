@@ -28,6 +28,7 @@ import {
   rawBotId,
   rawRoutineId,
   routineKey,
+  sessionHost,
   sessionKeyForHost,
 } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -234,7 +235,7 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
     if (reminder.status !== 'due') continue
     const session = sessionsById[reminder.sessionId]
     if (session?.archivedAt != null) continue
-    const hostId = session ? hostOfPath(session.projectPath) : null
+    const hostId = session ? hostOfPath(session.projectPath) : sessionHost(reminder.sessionId)
     const sender: AgentInboxSender = { kind: 'session', id: rawSessionId(reminder.sessionId) }
     const key = inboxSenderHostKey(hostId, sender)
     dueReminderBySenderKey.set(key, reminder)
@@ -329,9 +330,17 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
     const isUnreadFailure = isUnread && latest?.kind === 'failed'
 
     const deliveryAt = pendingDeliveries.reduce((max, r) => Math.max(max, r.updatedAt), 0)
-    const latestAt = Math.max(latest?.createdAt ?? 0, dueReminder?.dueAt ?? 0, deliveryAt)
+    const reminderAt = dueReminder ? (dueReminder.dueAt ?? dueReminder.at) : 0
+    const latestAt = Math.max(latest?.createdAt ?? 0, reminderAt, deliveryAt)
+
+    const reminderLeadsHeadline =
+      dueReminder !== null &&
+      (latest === null ||
+        latest.status === 'done' ||
+        (reminderAt > latest.createdAt && Boolean(dueReminder.note)))
 
     const headline =
+      (reminderLeadsHeadline ? dueReminder.note : undefined) ??
       latest?.title ??
       dueReminder?.note ??
       pendingDeliveries[0]?.delivery?.summary ??

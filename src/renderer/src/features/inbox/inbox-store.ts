@@ -24,6 +24,8 @@ export interface EnlargedDecisionTarget {
 export interface OptimisticReplyEntry {
   id: string
   text: string
+  /** False when the answer settles silently without waking the session. */
+  expectsWork?: boolean
 }
 
 interface InboxUiStore {
@@ -53,7 +55,12 @@ interface InboxUiStore {
   selectSender(senderKey: string | null, options?: { narrowOpen?: boolean }): void
   closeNarrowMessage(): void
   holdSenderUnread(senderKey: string | null): void
-  recordReply(senderKey: string, itemId: string, text: string): string
+  recordReply(
+    senderKey: string,
+    itemId: string,
+    text: string,
+    options?: { expectsWork?: boolean },
+  ): string
   removeReply(senderKey: string, itemId: string, replyId: string): void
   clearReplies(senderKey: string): void
   setDraft(senderKey: string, text: string): void
@@ -97,12 +104,16 @@ export const useInboxUiStore = create<InboxUiStore>()((set) => ({
 
   holdSenderUnread: (heldUnreadSenderKey) => set({ heldUnreadSenderKey }),
 
-  recordReply: (senderKey, itemId, text) => {
+  recordReply: (senderKey, itemId, text, options) => {
     const id = `r-${++replySeq}`
+    const entry: OptimisticReplyEntry = {
+      id,
+      text,
+      ...(options?.expectsWork === false ? { expectsWork: false } : {}),
+    }
     set((s) => {
       const prev = s.sentReplies[senderKey]
-      const entries =
-        prev && prev.itemId === itemId ? [...prev.entries, { id, text }] : [{ id, text }]
+      const entries = prev && prev.itemId === itemId ? [...prev.entries, entry] : [entry]
       return {
         sentReplies: { ...s.sentReplies, [senderKey]: { itemId, entries } },
       }

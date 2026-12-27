@@ -530,6 +530,12 @@ describe('shared agent-inbox contract', () => {
     expect(defaultAgentInboxAnswerLabel(item, { option: 'compact' })).toBe('Kept the default')
     expect(defaultAgentInboxAnswerLabel(item, { option: 'cozy' })).toBe('Cozy')
     expect(defaultAgentInboxAnswerLabel(item, 'archive')).toBe('Archived')
+    expect(defaultAgentInboxAnswerLabel(item, { text: 'a'.repeat(161) })).toBe(`${'a'.repeat(79)}…`)
+    expect(defaultAgentInboxAnswerLabel(item, { text: 'b'.repeat(4_000) }).length).toBe(80)
+
+    const optionOnlyPrompt = formatAgentInboxFollowUpPrompt(item, { option: 'cozy' })
+    expect(optionOnlyPrompt).toContain('"cozy" (Cozy)')
+    expect(optionOnlyPrompt).not.toContain('User note:')
 
     const prompt = formatAgentInboxFollowUpPrompt(item, { option: 'cozy', text: 'more padding' })
     expect(prompt).toContain('Inbox response to')

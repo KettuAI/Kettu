@@ -14,6 +14,7 @@ import {
   type AgentInboxItem,
   type AgentInboxSender,
 } from '@shared/agent-inbox'
+import { cutText } from '@shared/whole-text'
 import {
   agentInboxHostKey,
   AgentInboxPageLoad,
@@ -191,6 +192,12 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
   async answer(id, answer, label) {
     const prev = get().byId[id]
     const hostId = get().hosts[id] ?? null
+    const trimmedLabel = label?.trim()
+    const wireLabel = trimmedLabel
+      ? trimmedLabel.length > AGENT_INBOX_LIMITS.maxLabelChars
+        ? `${cutText(trimmedLabel, AGENT_INBOX_LIMITS.maxLabelChars - 1)}…`
+        : trimmedLabel
+      : undefined
     if (prev) {
       const at = Date.now()
       const optimistic: AgentInboxItem = {
@@ -202,7 +209,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
         done: {
           answer,
           at,
-          label: label?.trim() || defaultAgentInboxAnswerLabel(prev, answer),
+          label: wireLabel ?? defaultAgentInboxAnswerLabel(prev, answer),
           ...(prev.artifacts && prev.artifacts.length > 0 ? { artifacts: prev.artifacts } : {}),
         },
       }
@@ -212,7 +219,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
       const { item } = await hostAt(hostId, 'agentInbox.answer', {
         id,
         answer,
-        ...(label ? { label } : {}),
+        ...(wireLabel ? { label: wireLabel } : {}),
       })
       learnAgentInboxHost(item.id, hostId)
       set((state) => applyAgentInboxEvent(state, hostId, { item }))

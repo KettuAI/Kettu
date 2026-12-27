@@ -24,7 +24,12 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { isActivelyRunning } from '@shared/agent-host'
-import type { AgentInboxOption, AgentInboxOptionPreview } from '@shared/agent-inbox'
+import {
+  shouldNotifySessionOnInboxAnswer,
+  type AgentInboxAnswer,
+  type AgentInboxOption,
+  type AgentInboxOptionPreview,
+} from '@shared/agent-inbox'
 import type { DecisionOption } from '@shared/decision'
 import { createImeCompositionGuard, shouldSubmitOnEnterKeyDown } from '@shared/ime-guard'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -247,6 +252,10 @@ interface AttachmentRowSpec {
   onClick?: () => void
 }
 
+type SubmitReplyInput =
+  | { kind: 'text'; text: string }
+  | { kind: 'option'; optionId: string; optionLabel: string; noteText?: string }
+
 export function InboxMessageView({
   sender,
   narrow,
@@ -261,6 +270,7 @@ export function InboxMessageView({
   const { t, i18n } = useTranslation('overview')
   const now = useNow()
   const [ime] = useState(createImeCompositionGuard)
+  const [busyReminderId, setBusyReminderId] = useState<string | null>(null)
   const snoozeRef = useRef<HTMLButtonElement>(null)
 
   const draft = useInboxUiStore((s) => s.drafts[sender.key] ?? '')
@@ -274,13 +284,15 @@ export function InboxMessageView({
 
   const latest = sender.latest
   const itemKey = latest?.id ?? sender.key
-  const localReplies = useMemo(
-    () =>
-      sentReplies[sender.key]?.itemId === itemKey
-        ? sentReplies[sender.key]!.entries.map((entry) => entry.text)
-        : [],
+  const localReplyEntries = useMemo(
+    () => (sentReplies[sender.key]?.itemId === itemKey ? sentReplies[sender.key]!.entries : []),
     [sentReplies, sender.key, itemKey],
   )
+  const localReplies = useMemo(
+    () => localReplyEntries.map((entry) => entry.text),
+    [localReplyEntries],
+  )
+  const expectsOptimisticWork = localReplyEntries.some((entry) => entry.expectsWork !== false)
 
   const answerLabels = useMemo(
     () => ({
@@ -308,10 +320,16 @@ export function InboxMessageView({
   const shownReplies = localReplies.length > 0 ? localReplies : existingReply
   const hasReplied = shownReplies.length > 0
 
-  const isHandOff = latest?.kind === 'hand_off' || sender.dueReminder !== null
-  const isWaitingHandOff = sender.hasHandOff && !hasReplied
-  const isMarkedDone =
-    !isWaitingHandOff &&
+  const hasOpenHandOffItem = Boolean(
+    latest && latest.kind === 'hand_off' && latest.status === 'open',
+  )
+  const hasSeparateReminder = Boolean(latest && sender.dueReminder)
+  const isReminderOnly = !latest && sender.dueReminder !== null
+  const reminderBusy = Boolean(sender.dueReminder && busyReminderId === sender.dueReminder.id)
+
+  const isWaitingMessageHandOff = hasOpenHandOffItem && !hasReplied
+  const isMessageMarkedDone =
+    !hasOpenHandOffItem &&
     !hasReplied &&
     latest?.kind === 'hand_off' &&
     latest.status === 'done' &&
@@ -334,6 +352,7 @@ export function InboxMessageView({
     }
     if (
       out.length === 0 &&
+      latest.status === 'open' &&
       (latest.kind === 'default_chosen' || latest.kind === 'failed') &&
       latest.options &&
       latest.options.length > 0
@@ -460,31 +479,45 @@ export function InboxMessageView({
   }, [latest, sender, i18n.language, now, openFullTarget, t])
 
   const submitReply = useCallback(
-    async (text: string, optionId?: string) => {
-      const trimmed = text.trim()
+    async (input: SubmitReplyInput) => {
       const targetSenderKey = sender.key
       const targetItemKey = itemKey
-      if ((!trimmed && !optionId) || useInboxUiStore.getState().busyBySender[targetSenderKey]) {
+      const trimmedText = input.kind === 'text' ? input.text.trim() : (input.noteText ?? '').trim()
+      const optionId = input.kind === 'option' ? input.optionId : undefined
+      const optionLabel = input.kind === 'option' ? input.optionLabel.trim() : undefined
+
+      if ((!trimmedText && !optionId) || useInboxUiStore.getState().busyBySender[targetSenderKey]) {
         return
       }
+
+      const answer: AgentInboxAnswer = {
+        ...(optionId ? { option: optionId } : {}),
+        ...(trimmedText ? { text: trimmedText } : {}),
+      }
+      const bubbleText = trimmedText || optionLabel || optionId || ''
+      const willWakeSession =
+        latest && latest.status === 'open'
+          ? shouldNotifySessionOnInboxAnswer(latest, answer)
+          : Boolean(sender.sessionId && (trimmedText || optionLabel))
+
       setSenderBusy(targetSenderKey, true)
-      const shownText = trimmed || optionId || ''
-      const replyId = recordReply(targetSenderKey, targetItemKey, shownText)
+      const replyId = recordReply(targetSenderKey, targetItemKey, bubbleText, {
+        expectsWork: willWakeSession,
+      })
       setDraftForSender(targetSenderKey, '')
       try {
         if (latest && latest.status === 'open') {
-          await useAgentInboxStore.getState().answer(
-            latest.id,
-            {
-              ...(optionId ? { option: optionId } : {}),
-              ...(trimmed ? { text: trimmed } : {}),
-            },
-            shownText,
-          )
-        } else if (sender.sessionId && trimmed) {
-          await sendInboxNote(sender.sessionId, trimmed)
+          // Only pass an explicit display label for option picks; free-text replies omit `label`
+          // so replies up to 4,000 chars never violate the 160-char wire label cap.
+          await useAgentInboxStore.getState().answer(latest.id, answer, optionLabel || undefined)
+        } else if (sender.sessionId) {
+          const fallbackText = trimmedText || optionLabel || ''
+          if (fallbackText) {
+            await sendInboxNote(sender.sessionId, fallbackText)
+          }
         }
-        if (sender.dueReminder) {
+        // Only auto-complete a reminder when the sender view is exclusively for that reminder.
+        if (!latest && sender.dueReminder) {
           await completeReminder(
             { sessionId: sender.dueReminder.sessionId, id: sender.dueReminder.id },
             'done',
@@ -495,8 +528,8 @@ export function InboxMessageView({
         }
       } catch (caught) {
         removeReply(targetSenderKey, targetItemKey, replyId)
-        if (trimmed) {
-          restoreDraftIfEmpty(targetSenderKey, trimmed)
+        if (trimmedText) {
+          restoreDraftIfEmpty(targetSenderKey, trimmedText)
         }
         toast(sendErrorMessage(caught), undefined, { tone: 'warning' })
       } finally {
@@ -515,20 +548,13 @@ export function InboxMessageView({
     ],
   )
 
-  const handleMarkDone = useCallback(async () => {
+  const handleMarkHandOffDone = useCallback(async () => {
+    if (!latest || latest.kind !== 'hand_off' || latest.status !== 'open') return
     const targetSenderKey = sender.key
     if (useInboxUiStore.getState().busyBySender[targetSenderKey]) return
     setSenderBusy(targetSenderKey, true)
     try {
-      if (latest && latest.kind === 'hand_off' && latest.status === 'open') {
-        await useAgentInboxStore.getState().answer(latest.id, 'approve', t('inbox.actions.done'))
-      }
-      if (sender.dueReminder) {
-        await completeReminder(
-          { sessionId: sender.dueReminder.sessionId, id: sender.dueReminder.id },
-          'done',
-        ).catch(() => {})
-      }
+      await useAgentInboxStore.getState().answer(latest.id, 'approve', t('inbox.actions.done'))
       if (sender.sessionId) {
         await markSessionUnread(sender.sessionId, false).catch(() => {})
       }
@@ -537,7 +563,23 @@ export function InboxMessageView({
     } finally {
       setSenderBusy(targetSenderKey, false)
     }
-  }, [latest, sender, setSenderBusy, t])
+  }, [latest, sender.key, sender.sessionId, setSenderBusy, t])
+
+  const handleCompleteReminder = useCallback(async () => {
+    const reminder = sender.dueReminder
+    if (!reminder || busyReminderId === reminder.id) return
+    setBusyReminderId(reminder.id)
+    try {
+      await completeReminder({ sessionId: reminder.sessionId, id: reminder.id }, 'done')
+      if (!latest && sender.sessionId) {
+        await markSessionUnread(sender.sessionId, false).catch(() => {})
+      }
+    } catch (caught) {
+      toast(errorMessage(caught), undefined, { tone: 'warning' })
+    } finally {
+      setBusyReminderId((prev) => (prev === reminder.id ? null : prev))
+    }
+  }, [busyReminderId, latest, sender.dueReminder, sender.sessionId])
 
   const handleSnoozeReminder = useCallback(() => {
     if (!sender.dueReminder) return
@@ -550,8 +592,16 @@ export function InboxMessageView({
     )
   }, [sender])
 
-  const headerTime = formatInboxTime(sender.latestAt, i18n.language, now)
-  const bodyText = latest?.context ?? (sender.dueReminder && latest ? undefined : undefined)
+  const headerTime = formatInboxTime(
+    latest ? latest.createdAt : sender.latestAt,
+    i18n.language,
+    now,
+  )
+  const headingText = latest ? latest.title : sender.headline
+  const bodyText = latest?.context
+  const reminderTime = sender.dueReminder
+    ? formatInboxTime(sender.dueReminder.dueAt ?? sender.dueReminder.at, i18n.language, now)
+    : ''
 
   return (
     <div className="k-ib-sheet" data-kettu-region="inbox-message">
@@ -559,9 +609,54 @@ export function InboxMessageView({
 
       <div className="k-ib-talk">
         <article key={sender.key} className="k-ib-read">
+          {hasSeparateReminder && sender.dueReminder && (
+            <section
+              className="k-ib-reminder"
+              aria-label={t('inbox.reminder.heading')}
+              data-kettu-region="inbox-reminder"
+            >
+              <div className="k-ib-reminder__body">
+                <div className="k-ib-reminder__head">
+                  <span className="k-ib-reminder__icon" aria-hidden="true">
+                    <Icon icon={Clock01Icon} size={15} stroke={1.9} />
+                  </span>
+                  <span className="k-ib-reminder__label">{t('inbox.reminder.heading')}</span>
+                  {reminderTime && <time className="k-ib-reminder__time">{reminderTime}</time>}
+                </div>
+                <p className="k-ib-reminder__note" dir="auto" data-selectable="">
+                  {sender.dueReminder.note ?? t('inbox.reminder.due')}
+                </p>
+              </div>
+              <div className="k-ib-reminder__actions">
+                <button
+                  ref={snoozeRef}
+                  type="button"
+                  className="k-ib-btn"
+                  disabled={reminderBusy}
+                  aria-label={t('inbox.reminder.snooze')}
+                  onClick={handleSnoozeReminder}
+                >
+                  <Icon icon={Clock01Icon} size={14} stroke={1.9} />
+                  <span>{t('inbox.actions.snooze')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="k-ib-btn"
+                  data-kind="main"
+                  disabled={reminderBusy}
+                  aria-label={t('inbox.reminder.markDone')}
+                  onClick={() => void handleCompleteReminder()}
+                >
+                  <Icon icon={Tick02Icon} size={14} stroke={2.2} />
+                  <span>{t('inbox.actions.done')}</span>
+                </button>
+              </div>
+            </section>
+          )}
+
           {headerTime && <time className="k-ib-read__time">{headerTime}</time>}
           <h1 className="k-ib-read__title" dir="auto" data-selectable="">
-            {sender.headline}
+            {headingText}
           </h1>
           {bodyText && (
             <p className="k-ib-read__body" dir="auto" data-selectable="">
@@ -644,7 +739,7 @@ export function InboxMessageView({
                   {text}
                 </p>
               ))}
-              {(sessionRunning || localReplies.length > 0) && (
+              {(sessionRunning || expectsOptimisticWork) && (
                 <span className="k-ib-mine__status">
                   <TurnDots phase="working" />
                   <span>{liveDoingText}</span>
@@ -661,7 +756,18 @@ export function InboxMessageView({
                   type="button"
                   className="k-ib-chip"
                   disabled={busy}
-                  onClick={() => void submitReply(chip.label, chip.optionId)}
+                  onClick={() =>
+                    void submitReply(
+                      chip.optionId
+                        ? {
+                            kind: 'option',
+                            optionId: chip.optionId,
+                            optionLabel: chip.label,
+                            noteText: draft,
+                          }
+                        : { kind: 'text', text: chip.label },
+                    )
+                  }
                 >
                   {chip.label}
                 </button>
@@ -687,7 +793,7 @@ export function InboxMessageView({
                 onKeyDown={(e) => {
                   if (shouldSubmitOnEnterKeyDown(e, { imeGuard: ime }) && draft.trim()) {
                     e.preventDefault()
-                    void submitReply(draft)
+                    void submitReply({ kind: 'text', text: draft })
                   }
                 }}
               />
@@ -698,7 +804,7 @@ export function InboxMessageView({
                 disabled={busy}
                 aria-label={t('inbox.reply.send')}
                 onClick={() => {
-                  if (draft.trim()) void submitReply(draft)
+                  if (draft.trim()) void submitReply({ kind: 'text', text: draft })
                   else replyInputRef.current?.focus()
                 }}
               >
@@ -706,36 +812,49 @@ export function InboxMessageView({
               </button>
             </label>
 
-            {isWaitingHandOff && sender.dueReminder && (
-              <button
-                ref={snoozeRef}
-                type="button"
-                className="k-ib-btn"
-                disabled={busy}
-                onClick={handleSnoozeReminder}
-              >
-                <Icon icon={Clock01Icon} size={15} stroke={1.9} />
-                <span>{t('inbox.actions.snooze')}</span>
-              </button>
+            {isReminderOnly && (
+              <>
+                <button
+                  ref={snoozeRef}
+                  type="button"
+                  className="k-ib-btn"
+                  disabled={reminderBusy}
+                  onClick={handleSnoozeReminder}
+                >
+                  <Icon icon={Clock01Icon} size={15} stroke={1.9} />
+                  <span>{t('inbox.actions.snooze')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="k-ib-btn"
+                  data-kind="main"
+                  disabled={reminderBusy}
+                  onClick={() => void handleCompleteReminder()}
+                >
+                  <Icon icon={Tick02Icon} size={15} stroke={2.2} />
+                  <span>{t('inbox.actions.done')}</span>
+                </button>
+              </>
             )}
 
-            {isWaitingHandOff && isHandOff ? (
-              <button
-                type="button"
-                className="k-ib-btn"
-                data-kind="main"
-                disabled={busy}
-                onClick={() => void handleMarkDone()}
-              >
-                <Icon icon={Tick02Icon} size={15} stroke={2.2} />
-                <span>{t('inbox.actions.done')}</span>
-              </button>
-            ) : isMarkedDone ? (
-              <span className="k-ib-ok">
-                <Icon icon={Tick02Icon} size={15} stroke={2.2} />
-                <span>{t('inbox.actions.done')}</span>
-              </span>
-            ) : null}
+            {!isReminderOnly &&
+              (isWaitingMessageHandOff ? (
+                <button
+                  type="button"
+                  className="k-ib-btn"
+                  data-kind="main"
+                  disabled={busy}
+                  onClick={() => void handleMarkHandOffDone()}
+                >
+                  <Icon icon={Tick02Icon} size={15} stroke={2.2} />
+                  <span>{t('inbox.actions.done')}</span>
+                </button>
+              ) : isMessageMarkedDone ? (
+                <span className="k-ib-ok">
+                  <Icon icon={Tick02Icon} size={15} stroke={2.2} />
+                  <span>{t('inbox.actions.done')}</span>
+                </span>
+              ) : null)}
           </div>
 
           {sender.earlier.length > 0 && (
