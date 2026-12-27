@@ -321,6 +321,8 @@ function addInto(sum: TokenParts, add: TokenParts): void {
   sum.cacheRead += add.cacheRead
   sum.cacheWrite += add.cacheWrite
   sum.requests += add.requests
+  const unknown = (sum.unknownRequests ?? 0) + (add.unknownRequests ?? 0)
+  if (unknown > 0) sum.unknownRequests = unknown
   sum.turns += add.turns
   sum.unpricedTokens += add.unpricedTokens
   sum.cacheSaved += add.cacheSaved
@@ -369,7 +371,12 @@ export function figures(
     const date = dayOf(day.day)
     periods++
     dates.add(date)
-    if (day.total <= 0) continue
+    if (day.total <= 0) {
+      if (day.parts.unknownRequests) {
+        parts.unknownRequests = (parts.unknownRequests ?? 0) + day.parts.unknownRequests
+      }
+      continue
+    }
     activePeriods++
     activeDates.add(date)
     tokens += day.total

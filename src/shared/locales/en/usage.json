@@ -103,6 +103,10 @@
       "turns": "<b>{{value}}</b> a turn"
     },
     "unpricedShort": "{{tokens}} not priced",
+    "unknownShort_one": "{{count}} unknown",
+    "unknownShort_other": "{{count}} unknown",
+    "unknown_one": "{{count}} request with unknown usage is excluded from totals",
+    "unknown_other": "{{count}} requests with unknown usage are excluded from totals",
     "noPrice": "No model used had a price",
     "saved": "{{cost}} saved",
     "savedNone": "Nothing saved at API prices",
@@ -327,6 +331,7 @@
       "proxyHint": "Set a per-agent proxy in <link>Settings › Agents</link>",
       "verifyAccount": "Account verification required",
       "verifyAction": "Verify account",
+      "verifyFallbackHint": "Run <code>agy</code> in a terminal if verification does not prompt",
       "learnMore": "Learn more",
       "auth": "Sign-in expired; sign in again",
       "openAgentSettings": "Open Settings › Agents",
@@ -677,6 +682,8 @@
   "foot": {
     "prices": "Costs are estimates at API prices as of {{date}}",
     "unpriced": "{{tokens}} tokens without a price aren’t counted",
+    "unknown_one": "{{count}} request with unknown usage excluded",
+    "unknown_other": "{{count}} requests with unknown usage excluded",
     "logs": "{{agents}} from their own logs",
     "kettu": "{{agents}} from Kettu’s record",
     "zone": "Times in {{zone}}"
