@@ -275,6 +275,19 @@ export function BotFoldAvatars({
     return () => observer.disconnect()
   }, [fit, isPresent, size, shown])
 
+  useLayoutEffect(() => {
+    const parent = ref.current?.parentElement
+    if (!parent) return
+    if (shown) {
+      parent.setAttribute('data-has-bot-fold', '')
+      return () => {
+        parent.removeAttribute('data-has-bot-fold')
+      }
+    }
+    parent.removeAttribute('data-has-bot-fold')
+    return undefined
+  }, [shown])
+
   if (!shown) return null
 
   const stateLabel = (state: BotFoldState | null) => {

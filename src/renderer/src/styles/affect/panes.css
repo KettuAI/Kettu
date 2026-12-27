@@ -838,7 +838,7 @@
 }
 /* Reserve the full right-side close slot on all closable and editing tabs so short names never
    collide with the close button and switching tabs never shifts text horizontally. */
-.kp-stab:is(:has(.kp-stab__x), [data-editing]) .kp-stab__btn {
+.kp-stab:is([data-closable], [data-editing]) .kp-stab__btn {
   padding: 0 24px 0 9px;
 }
 .kp-stab__btn:focus-visible,
@@ -984,12 +984,12 @@
   width: 11px;
   height: 11px;
 }
-.kp-stab[data-selected]:not([data-editing], [data-dragging]):not(:has(.kp-stab__dot)) .kp-stab__x {
+.kp-stab[data-selected]:not([data-editing], [data-dragging], [data-has-dot]) .kp-stab__x {
   opacity: 0.54;
   visibility: visible;
   pointer-events: auto;
 }
-.kp-stab:is(:hover, :has(:focus-visible)):not([data-editing], [data-dragging]) .kp-stab__x {
+.kp-stab:is(:hover, [data-focus-visible-within]):not([data-editing], [data-dragging]) .kp-stab__x {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
@@ -1000,7 +1000,7 @@
     color var(--duration-xs) ease;
 }
 /* Status dots share the right-side close slot at rest and cross-fade out when close appears. */
-.kp-stab:has(.kp-stab__x) :is(.kp-stab__dot, .kp-stab__agent) {
+.kp-stab[data-closable] :is(.kp-stab__dot, .kp-stab__agent) {
   position: absolute;
   top: 50%;
   right: 10px;
@@ -1010,10 +1010,10 @@
     opacity var(--stab-out) var(--ease-out-quint),
     transform var(--stab-out) var(--ease-out-quint);
 }
-.kp-stab:has(.kp-stab__x) .kp-stab__agent {
+.kp-stab[data-closable] .kp-stab__agent {
   right: 6px;
 }
-.kp-stab:has(.kp-stab__x):is(:hover, :has(:focus-visible)):not([data-editing], [data-dragging])
+.kp-stab[data-closable]:is(:hover, [data-focus-visible-within]):not([data-editing], [data-dragging])
   :is(.kp-stab__dot, .kp-stab__agent) {
   opacity: 0;
   transform: translateY(-50%) scale(0.5);

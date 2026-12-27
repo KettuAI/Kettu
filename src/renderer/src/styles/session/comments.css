@@ -115,7 +115,7 @@
   padding: 6px 4px 6px 8px;
   border-radius: calc(var(--radius) * 4 / 3);
 }
-.ks-comments__row:has(:focus-visible) {
+.ks-comments__row[data-focus-visible-within] {
   background: var(--bg-selected);
 }
 .ks-comments__row > .ks-reply-num {
@@ -175,6 +175,6 @@
   opacity: 0;
 }
 .ks-comments__row:hover .ks-comments__remove,
-.ks-comments__row:has(:focus-visible) .ks-comments__remove {
+.ks-comments__row[data-focus-visible-within] .ks-comments__remove {
   opacity: 1;
 }

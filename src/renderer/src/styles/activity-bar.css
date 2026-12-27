@@ -426,7 +426,7 @@
 }
 /* R1: a heading shows its two tools while the pointer or focus is on the heading itself. */
 .kettu-ab-view__head:hover .kettu-ab-view__tools,
-.kettu-ab-view__head:has(:focus-visible) .kettu-ab-view__tools,
+.kettu-ab-view__head[data-focus-visible-within] .kettu-ab-view__tools,
 .kettu-ab-view[data-hot] > .kettu-ab-view__head .kettu-ab-view__tools {
   opacity: 1;
   pointer-events: auto;
@@ -438,7 +438,7 @@
   }
 }
 .kettu-ab-view__head:hover .kettu-ab-view__sum,
-.kettu-ab-view__head:has(:focus-visible) .kettu-ab-view__sum,
+.kettu-ab-view__head[data-focus-visible-within] .kettu-ab-view__sum,
 .kettu-ab-view[data-hot] > .kettu-ab-view__head .kettu-ab-view__sum {
   display: none;
 }
@@ -586,7 +586,7 @@
 .kettu-ab-panel__foot {
   flex: 0 0 auto;
 }
-.kettu-ab-panel__foot:has(> *) {
+.kettu-ab-panel__foot:not(:empty) {
   padding-top: 8px;
 }
 

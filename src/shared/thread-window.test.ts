@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  DESKTOP_GRID_WINDOW_CONFIG,
+  DESKTOP_SPLIT_WINDOW_CONFIG,
   DESKTOP_WINDOW_CONFIG,
   computeIdleWindow,
-  DESKTOP_GRID_WINDOW_CONFIG,
   estimateVisibleIndexRange,
   expandWindowForScroll,
   WEB_WINDOW_CONFIG,
+  windowConfigForPanes,
 } from './thread-window'
 
 describe('estimateVisibleIndexRange', () => {
@@ -251,5 +253,63 @@ describe('computeIdleWindow', () => {
       WEB_WINDOW_CONFIG,
     )
     expect(skipped).toBeNull()
+  })
+
+  it('activates virtualization on mid-length 96-item desktop threads while preserving visible band and tail', () => {
+    expect(DESKTOP_WINDOW_CONFIG.windowThreshold).toBeGreaterThanOrEqual(36)
+    expect(DESKTOP_WINDOW_CONFIG.windowThreshold).toBeLessThanOrEqual(40)
+    expect(DESKTOP_WINDOW_CONFIG.overscanItems).toBeGreaterThanOrEqual(16)
+    expect(DESKTOP_WINDOW_CONFIG.overscanItems).toBeLessThanOrEqual(20)
+    expect(DESKTOP_WINDOW_CONFIG.hardCapMounted).toBeGreaterThan(
+      DESKTOP_SPLIT_WINDOW_CONFIG.hardCapMounted,
+    )
+    expect(DESKTOP_SPLIT_WINDOW_CONFIG.hardCapMounted).toBeGreaterThan(
+      DESKTOP_GRID_WINDOW_CONFIG.hardCapMounted,
+    )
+    expect(windowConfigForPanes(1, false)).toBe(DESKTOP_WINDOW_CONFIG)
+    expect(windowConfigForPanes(2, false)).toBe(DESKTOP_SPLIT_WINDOW_CONFIG)
+    expect(windowConfigForPanes(4, false)).toBe(DESKTOP_GRID_WINDOW_CONFIG)
+
+    const total = 96
+    // Below threshold: no virtualization.
+    expect(computeIdleWindow(null, { start: 30, end: 37 }, 0, 38, DESKTOP_WINDOW_CONFIG)).toBeNull()
+
+    // At 96 items resting near the bottom, idle eviction keeps only the visible band + overscan.
+    const atBottom = computeIdleWindow(
+      null,
+      { start: 90, end: 95 },
+      0,
+      total,
+      DESKTOP_WINDOW_CONFIG,
+    )
+    expect(atBottom).toEqual({
+      start: 90 - DESKTOP_WINDOW_CONFIG.overscanItems,
+      end: 95,
+    })
+
+    // Scrolling upward expands seamlessly ahead of the viewport without unmounting visible items.
+    const scrolledUp = expandWindowForScroll(
+      atBottom,
+      { start: 65, end: 71 },
+      0,
+      total,
+      DESKTOP_WINDOW_CONFIG,
+    )
+    expect(scrolledUp).not.toBeNull()
+    expect(scrolledUp!.start).toBe(65 - DESKTOP_WINDOW_CONFIG.expandBufferItems)
+    expect(scrolledUp!.end).toBe(95)
+
+    // Settling mid-thread trims far tail and head items symmetrically around visible range.
+    const settledMid = computeIdleWindow(
+      scrolledUp,
+      { start: 42, end: 47 },
+      0,
+      total,
+      DESKTOP_WINDOW_CONFIG,
+    )
+    expect(settledMid).toEqual({
+      start: 42 - DESKTOP_WINDOW_CONFIG.overscanItems,
+      end: 47 + DESKTOP_WINDOW_CONFIG.overscanItems,
+    })
   })
 })

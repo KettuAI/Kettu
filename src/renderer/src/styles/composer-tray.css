@@ -915,7 +915,7 @@ button.ks-row:focus-visible {
 .ks-stash-item ~ .ks-stash-item {
   margin-top: 1px;
 }
-.ks-stash-item:is(:focus-visible, :has(:focus-visible)) {
+.ks-stash-item:is(:focus-visible, [data-focus-visible-within]) {
   background: var(--bg-hover);
 }
 .ks-stash-item:focus-visible {

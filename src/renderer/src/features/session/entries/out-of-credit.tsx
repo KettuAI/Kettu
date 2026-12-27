@@ -51,7 +51,7 @@ export function OutOfCreditEnd({
         )}
       </AlertTitle>
       {description && (
-        <CollapsibleContent className={cn(PANEL, 'col-start-2 min-w-0')}>
+        <CollapsibleContent className={cn(PANEL, 'col-start-2 min-w-0')} keepMounted={false}>
           <div
             className="relative mt-1.5 min-w-0 rounded-md bg-code-block py-2 pr-9 pl-2.5"
             data-selectable=""

@@ -135,7 +135,7 @@ import { SubagentBadge } from './subagent-badge'
 import { shownSessionOrder } from './shown-rows'
 import { useIsSessionTabStop } from './tab-stop-store'
 import { TreeLine } from './tree-line'
-import { useHoverOutputsPrefetch } from './use-hover-prefetch'
+import { useHoverOutputsPrefetch, useSessionPrefetch } from './use-hover-prefetch'
 import { useRenaming } from './use-renaming'
 import { RowHostName } from './row-host-name'
 
@@ -350,6 +350,7 @@ export const SessionRow = memo(function SessionRow({
     setBadgeMask((prev) => (open ? prev | bit : prev & ~bit))
   }, [])
   const outputsPrefetch = useHoverOutputsPrefetch(summary)
+  const sessionPrefetch = useSessionPrefetch(summary.id, !selecting && !away && !current)
   const touchingRef = useRef(false)
   const suppressClickUntilRef = useRef(0)
   const buttonRef = useRef<HTMLButtonElement | null>(null)
@@ -812,7 +813,7 @@ export const SessionRow = memo(function SessionRow({
   )
 
   const rowBody = (
-    <RowBody>
+    <RowBody botLogo={Boolean(owner)}>
       {mark}
       {titleText}
       <RowHostName hostId={hostId} />
@@ -991,10 +992,12 @@ export const SessionRow = memo(function SessionRow({
       data-multi-selected={marked ? '' : undefined}
       onPointerEnter={(event) => {
         outputsPrefetch.onPointerEnter(event)
+        sessionPrefetch.onPointerEnter(event)
         if (event.pointerType !== 'touch') scheduleCardOpen()
       }}
       onPointerLeave={() => {
         outputsPrefetch.onPointerLeave()
+        sessionPrefetch.onPointerLeave()
         scheduleCardClose()
       }}
       onFocus={(event) => {
@@ -1050,12 +1053,14 @@ export const SessionRow = memo(function SessionRow({
       }}
       onPointerDown={(event) => {
         outputsPrefetch.cancel()
+        sessionPrefetch.onPointerDown(event)
         cancelCardTimers()
         setCardOpen(false)
         if (event.pointerType === 'mouse') suppressClickUntilRef.current = 0
       }}
       onClick={(event) => {
         outputsPrefetch.cancel()
+        sessionPrefetch.cancel()
         cancelCardTimers()
         if (
           suppressClickUntilRef.current > 0 &&
@@ -1378,6 +1383,9 @@ export const SessionRow = memo(function SessionRow({
         data-kettu-slot="session-row"
         data-pick-id={summary.id}
         className="ui-as-chat-row"
+        data-activity-row={context ? '' : undefined}
+        data-has-archive={archiveTool && !drawn ? '' : undefined}
+        data-has-pin={hoverPinPlan && !drawn ? '' : undefined}
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || pinPopOpen || undefined}
         data-selecting={selecting ? (pickable ? '' : 'off') : undefined}

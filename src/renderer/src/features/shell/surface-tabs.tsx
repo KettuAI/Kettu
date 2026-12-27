@@ -1455,6 +1455,8 @@ function SurfaceTab({
         data-editing={editing || undefined}
         data-dim={item.dim || undefined}
         data-preview={item.preview || undefined}
+        data-closable={!editing && !surfaceLocked && !themed ? '' : undefined}
+        data-has-dot={item.dot ? '' : undefined}
       >
         {/* Stays mounted while renaming, hidden under the input, so the tab keeps its width. */}
         {themed ? (
