@@ -20,7 +20,6 @@ const NAMES = {
   codex: 'Codex',
   deepseek: 'DeepSeek Harness',
   'qoder-cn': 'Qoder CN',
-  muse: 'Muse Code',
 }
 
 /** The preferred interfaces, whose failures send a version back to the harness's other protocol. */

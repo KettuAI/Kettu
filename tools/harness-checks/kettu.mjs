@@ -13,7 +13,6 @@ const MODULES = {
   'src/shared/agents.ts': ['RETIRED_HARNESS_IDS'],
   'src/agent-host/catalog.ts': ['buildCatalog'],
   'src/agent-host/adapter-install.ts': ['installAdapter'],
-  'src/agent-host/archive-install.ts': ['installArchive', 'programPath'],
   'src/agent-host/find-command.ts': ['findCommand', 'isExecutableFile'],
   'src/agent-host/registry.ts': [
     'REGISTRY_URL',

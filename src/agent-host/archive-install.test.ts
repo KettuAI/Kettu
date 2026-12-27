@@ -19,6 +19,7 @@ import {
   extractArchive,
   extractSingleTarGzEntry,
   installArchive,
+  listArchiveInstalls,
   normalizeArchiveEntry,
   programPath,
 } from './archive-install'
@@ -804,5 +805,64 @@ describe('programPath and bare executable installs', () => {
       }),
     ).rejects.toThrow(/SHA-256|hash/i)
     expect(await readdir(path.join(root, 'gitlab-duo'))).toEqual(['10.11.0'])
+  })
+
+  it('downloads, hashes, places, chmods, and lists a bare Muse executable with ./cmd', async () => {
+    const root = await tempDir()
+    const payload = Buffer.from('#!/bin/sh\necho muse\n', 'utf8')
+    const sha256 = createHash('sha256').update(payload).digest('hex')
+    const url =
+      'https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-aarch64-macos'
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const cmd = platform === 'win32' ? './muse.exe' : './muse'
+
+    expect(programPath('/opt/kettu/agents/muse/1.5.5', './muse', 'darwin')).toBe(
+      '/opt/kettu/agents/muse/1.5.5/muse',
+    )
+    expect(programPath('/opt/kettu/agents/muse/1.5.5', './muse', 'linux')).toBe(
+      '/opt/kettu/agents/muse/1.5.5/muse',
+    )
+    expect(programPath('C:\\kettu\\agents\\muse\\1.5.5', './muse.exe', 'win32')).toBe(
+      'C:\\kettu\\agents\\muse\\1.5.5\\muse.exe',
+    )
+
+    const installed = await installArchive({
+      root,
+      agentId: 'muse',
+      version: '1.5.5',
+      url,
+      sha256,
+      cmd,
+      args: ['acp'],
+      bare: true,
+      platform,
+      env: {},
+      fetch: async () => new Response(payload, { status: 200 }),
+      timeoutMs: 10_000,
+    })
+
+    expect(installed).toMatchObject({
+      version: '1.5.5',
+      dir: path.join(root, 'muse', '1.5.5'),
+      url,
+      sha256,
+      cmd,
+      args: ['acp'],
+      bare: true,
+    })
+
+    const executable = programPath(installed.dir, installed.cmd, platform)
+    expect(executable).toBe(
+      path.join(root, 'muse', '1.5.5', platform === 'win32' ? 'muse.exe' : 'muse'),
+    )
+    expect(await readFile(executable)).toEqual(payload)
+    if (platform !== 'win32') {
+      const mode = (await stat(executable)).mode & 0o777
+      expect(mode).toBe(0o755)
+    }
+
+    const listed = await listArchiveInstalls(root, 'muse')
+    expect(listed).toHaveLength(1)
+    expect(listed[0]).toMatchObject({ version: '1.5.5', cmd, args: ['acp'], bare: true, sha256 })
   })
 })

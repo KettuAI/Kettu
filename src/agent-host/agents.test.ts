@@ -8968,6 +8968,165 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
       await agents.stopAll()
     }
   })
+
+  it('keeps @minimax-ai/code-acp and global @minimax-ai/code updates and uninstalls separate', async () => {
+    const root = await realpath(await tempFolder('kettu-minimax-split-'))
+    const prefix = path.join(root, 'prefix')
+    const cliEntry = path.join(prefix, 'lib', 'node_modules', '@minimax-ai', 'code', 'cli.js')
+    await mkdir(path.dirname(cliEntry), { recursive: true })
+    await writeFile(cliEntry, '#!/usr/bin/env node\n')
+    await chmod(cliEntry, 0o755)
+    const npm = path.join(root, 'bin', 'npm')
+    await mkdir(path.dirname(npm), { recursive: true })
+    await writeFile(npm, '#!/bin/sh\n')
+    await chmod(npm, 0o755)
+
+    const fetchedPackages: string[] = []
+    const ranPrograms: Array<{ program: string; args: string[] }> = []
+    let useUserMcode = true
+    const managedEntry = path.join(
+      root,
+      'adapters',
+      'minimax',
+      '0.9.2',
+      'node_modules',
+      '@minimax-ai',
+      'code-acp',
+      'acp.js',
+    )
+
+    const env = new EnvironmentService({
+      platform: 'darwin',
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: { PATH: path.dirname(npm), HOME: root },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: '22.19.0', npmPath: npm, nodePath: process.execPath }),
+    })
+
+    const agents = new AgentManager({
+      catalog: [MINIMAX],
+      platform: 'darwin',
+      nodeRuntime: { command: process.execPath, env: {} },
+      appVersion: '0.1.0-test',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('unexpected launch')
+        },
+      },
+      settings: () => makeSettings({ agents: { minimax: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: path.join(root, 'adapters'),
+      detect: async () =>
+        useUserMcode
+          ? {
+              state: 'available',
+              spec: {
+                command: cliEntry,
+                args: ['acp'],
+                env: {},
+                shell: false,
+                display: { command: cliEntry, args: ['acp'], env: {} },
+              },
+              adapter: null,
+              cli: { path: cliEntry, version: '0.9.2', variable: null, problem: null },
+            }
+          : {
+              state: 'available',
+              spec: {
+                command: process.execPath,
+                args: [managedEntry, 'acp'],
+                env: {},
+                shell: false,
+                display: { command: process.execPath, args: [managedEntry, 'acp'], env: {} },
+                version: '0.9.2',
+              },
+              adapter: {
+                package: '@minimax-ai/code-acp',
+                version: '0.9.2',
+                installed: true,
+                current: {
+                  version: '0.9.2',
+                  dir: path.join(root, 'adapters', 'minimax', '0.9.2'),
+                  entry: managedEntry,
+                  installedAt: 1,
+                },
+                node: process.execPath,
+                nodeVersion: '22.19.0',
+                npm,
+                fallback: null,
+              },
+            },
+      fetchLatest: async (options) => {
+        fetchedPackages.push(options.package)
+        return { adapterVersion: '0.9.3', cliVersion: null }
+      },
+      fetchRegistry: async () => BUNDLED.registry,
+      runProgram: async (options) => {
+        ranPrograms.push({ program: options.program, args: [...options.args] })
+        return {
+          code: 0,
+          signal: null,
+          stdout: '',
+          stderr: '',
+          output: new TextRing(1024),
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      // 1. User's global mcode (@minimax-ai/code): checks, updates and uninstalls @minimax-ai/code.
+      await agents.checkUpdates()
+      expect(fetchedPackages).toEqual(['@minimax-ai/code'])
+      const withUserCli = agents.status('minimax')
+      expect(withUserCli.package).toBeNull()
+      expect(withUserCli.automatic).toBeNull()
+      expect(withUserCli.cli?.command).toBe('mcode')
+      expect(withUserCli.cli?.newerVersion).toBe('0.9.3')
+      await vi.waitFor(() =>
+        expect(agents.status('minimax').cli?.update?.command).toBe(
+          `npm install -g --prefix ${prefix} @minimax-ai/code@latest`,
+        ),
+      )
+      expect(withUserCli.uninstallCommand).toBe(
+        `npm uninstall -g --prefix ${prefix} @minimax-ai/code`,
+      )
+
+      // 2. Managed @minimax-ai/code-acp (no user mcode): follows ACP Registry, never queries or
+      // uninstalls @minimax-ai/code globally.
+      fetchedPackages.length = 0
+      useUserMcode = false
+      await agents.check('minimax')
+      await agents.checkUpdates()
+      expect(fetchedPackages).toEqual([])
+      const withManaged = agents.status('minimax')
+      expect(withManaged.package).toEqual({
+        name: '@minimax-ai/code-acp',
+        version: '0.9.2',
+        installed: true,
+      })
+      expect(withManaged.automatic?.follows).toBe('registry')
+      expect(withManaged.uninstallCommand).toBeNull()
+
+      const uninstallResult = await agents.uninstall('minimax', true)
+      expect(uninstallResult).toEqual({ command: null, error: null })
+      expect(ranPrograms).toEqual([])
+    } finally {
+      await agents.stopAll()
+    }
+  })
 })
 
 describe('AgentManager.uninstall guard (#11235)', () => {
