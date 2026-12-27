@@ -1754,6 +1754,9 @@ function isDirectEntry(): boolean {
 }
 
 if (isDirectEntry()) {
+  // Suppress Node.js's built-in SIGUSR1 inspector activation without importing @shared into this
+  // self-contained single-file router bundle.
+  if (process.platform !== 'win32') process.on('SIGUSR1', () => {})
   const onEarlyStdoutError = (error: NodeJS.ErrnoException): void => {
     if (isBrokenPipeError(error)) {
       process.exit(0)

@@ -1,7 +1,7 @@
 import type { MessagePortMain, UtilityProcess, WebContents } from 'electron'
 import { STOP_TIMEOUT_MS } from '@shared/host-stop'
 import type { HostResetEvent } from '@shared/ipc'
-import { isInspectorMessage } from '@shared/log/debug-inspector'
+import { INSPECT_ENV, isInspectorMessage } from '@shared/log/debug-inspector'
 import { forwardOutputLines } from '@shared/log/forward-output'
 import { logEnvironment } from '@shared/log/process-log'
 import { flowAnswer } from '@shared/paced-port'
@@ -450,15 +450,16 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     this.record('start')
     let child: UtilityProcess
     try {
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...this.config.env,
+        ...logEnvironment(),
+      }
+      delete env[INSPECT_ENV]
       child = this.runtime.fork(this.config.modulePath, [], {
         serviceName: this.config.serviceName,
         stdio: 'pipe',
-        env: {
-          ...process.env,
-          ...this.config.env,
-          ...logEnvironment(),
-          ...this.runtime.inspectEnv(),
-        },
+        env: { ...env, ...this.runtime.inspectEnv() },
         ...(this.config.execArgv?.length ? { execArgv: this.config.execArgv } : {}),
       })
     } catch (error) {
