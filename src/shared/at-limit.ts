@@ -920,7 +920,10 @@ export function chooseAtLimitWait(input: ChooseAtLimitWaitInput): AtLimitWaitCho
         resetsAt = input.now + AT_LIMIT_FALLBACK_WAIT_MS
         source = 'fallback_30m'
       }
-    } else if (quota.exhausted || input.triedAgentIds?.has(step.agent)) {
+    } else if (
+      quota.exhausted ||
+      (input.triedAgentIds?.has(step.agent) && (candidate.limits?.length ?? 0) === 0)
+    ) {
       resetsAt = input.now + AT_LIMIT_FALLBACK_WAIT_MS
       source = 'fallback_30m'
     } else {

@@ -33418,7 +33418,7 @@ describe('limit cancelContinue and byAgent wakeup (#4766)', () => {
     const { sessions } = harness.makeManager(true)
     await sessions.load()
     const internals = sessions as unknown as {
-      continues: Map<string, unknown>
+      atLimit: { continues: Map<string, unknown> }
       continueSession: (sessionId: string) => Promise<void>
     }
     const stopAtLimit = async (): Promise<string> => {
@@ -33431,7 +33431,7 @@ describe('limit cancelContinue and byAgent wakeup (#4766)', () => {
         prompt: [{ type: 'text', text: 'Long running job' }],
       })
       await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.continuesAt).toBe(resetsAt5h))
-      expect(internals.continues.has(id)).toBe(true)
+      expect(internals.atLimit.continues.has(id)).toBe(true)
       return id
     }
     const prompt = vi.fn(async () => ({ stopReason: 'end_turn' as const, tokens: null }))
@@ -33441,7 +33441,7 @@ describe('limit cancelContinue and byAgent wakeup (#4766)', () => {
     const early = await stopAtLimit()
     harness.setPromptHandler(prompt)
     await carryOn(early)
-    expect(internals.continues.has(early)).toBe(false)
+    expect(internals.atLimit.continues.has(early)).toBe(false)
     await vi.waitFor(() => expect(sessions.summary(early).lastTurn?.reason).toBe('end_turn'))
     await internals.continueSession(early)
     expect(prompt).toHaveBeenCalledTimes(1)
@@ -34897,17 +34897,19 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
       })
       const snap = await onSessions.open(sOn.id)
       const infoNotices = snap.entries.filter((e) => e.kind === 'notice' && e.severity === 'info')
-      expect(infoNotices).toHaveLength(1)
-      expect(infoNotices[0]).toMatchObject({ kind: 'notice', severity: 'info' })
-      expect(infoNotices[0]!.kind === 'notice' && infoNotices[0]!.description).toContain(
-        'Antigravity',
+      expect(infoNotices).toHaveLength(0)
+      const takeover = snap.entries.find(
+        (e) => e.kind === 'takeover' && e.agentId === 'antigravity~2',
       )
-      expect(infoNotices[0]!.kind === 'notice' && infoNotices[0]!.description).toContain(
-        'Antigravity 2nd',
-      )
-      expect(snap.entries.some((e) => e.kind === 'takeover' && e.agentId === 'antigravity~2')).toBe(
-        true,
-      )
+      expect(takeover).toMatchObject({
+        kind: 'takeover',
+        agentId: 'antigravity~2',
+        atLimit: {
+          reason: 'limit',
+          fromAgentId: 'antigravity',
+          fromAgentName: 'Antigravity',
+        },
+      })
     } finally {
       onSessions.shutdown()
     }
@@ -35041,7 +35043,7 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
     ]
     h.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
       if (agentId === 'antigravity') {
-        throw new AgentRequestError('agent_error', LIMIT_ERR)
+        throw new AgentRequestError('agent_error', 'Temporary upstream error 503')
       }
       h.emitReply(target, 'Delayed relay succeeded.')
       return { stopReason: 'end_turn', tokens: null }
@@ -35078,10 +35080,12 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
         expect(sessions.summary(sid).lastTurn?.reason).toBe('end_turn')
       })
       const snap = await sessions.open(sid)
-      expect(snap.entries.some((e) => e.kind === 'notice' && e.severity === 'info')).toBe(true)
-      expect(snap.entries.some((e) => e.kind === 'takeover' && e.agentId === 'antigravity~2')).toBe(
-        true,
-      )
+      expect(
+        snap.entries.some(
+          (e) =>
+            e.kind === 'takeover' && e.agentId === 'antigravity~2' && e.atLimit?.reason === 'limit',
+        ),
+      ).toBe(true)
     } finally {
       sessions.shutdown()
     }
@@ -35260,7 +35264,7 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
         expect(enrichMgr.sessions.summary(created.id).lastTurn?.reason).toBe('limit')
       })
       expect(enrichMgr.sessions.summary(created.id).lastTurn?.limit?.resetsAt).toBeNull()
-      expect(enrichMgr.sessions.summary(created.id).lastTurn?.continuesAt).toBeUndefined()
+      expect(enrichMgr.sessions.summary(created.id).lastTurn?.continuesAt).toBe(now + 30 * 60_000)
 
       const realReset = now + 3 * 3_600_000
       const reachedLimitNow: PlanLimit = {
@@ -35332,13 +35336,20 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
       const createInfo = createSnap.entries.filter(
         (e) => e.kind === 'notice' && e.severity === 'info',
       )
-      expect(createInfo).toHaveLength(1)
-      expect(createInfo[0]!.kind === 'notice' && createInfo[0]!.description).toContain(
-        'Antigravity',
+      expect(createInfo).toHaveLength(0)
+      const createTakeover = createSnap.entries.find(
+        (e) => e.kind === 'takeover' && e.agentId === 'antigravity~2',
       )
-      expect(createInfo[0]!.kind === 'notice' && createInfo[0]!.description).toContain(
-        'Antigravity 2nd',
-      )
+      expect(createTakeover).toMatchObject({
+        kind: 'takeover',
+        agentId: 'antigravity~2',
+        atLimit: {
+          reason: 'limit',
+          preSend: true,
+          fromAgentId: 'antigravity',
+          fromAgentName: 'Antigravity',
+        },
+      })
 
       // Now antigravity~2 becomes exhausted while antigravity recovers -> follow-up queue() switches back pre-send.
       hExhausted.agentLimits.antigravity = [
@@ -35479,10 +35490,19 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
       expect(hRevoked.promptCalls.map((c) => c.agentId)).toEqual(['antigravity', 'antigravity~2'])
       const snap = await revokedSessions.open(created.id)
       const infoNotices = snap.entries.filter((e) => e.kind === 'notice' && e.severity === 'info')
-      expect(infoNotices).toHaveLength(1)
-      expect(infoNotices[0]!.kind === 'notice' && infoNotices[0]!.description).toContain(
-        'Antigravity 2nd',
+      expect(infoNotices).toHaveLength(0)
+      const takeover = snap.entries.find(
+        (e) => e.kind === 'takeover' && e.agentId === 'antigravity~2',
       )
+      expect(takeover).toMatchObject({
+        kind: 'takeover',
+        agentId: 'antigravity~2',
+        atLimit: {
+          reason: 'revoked',
+          preSend: true,
+          fromAgentId: 'antigravity',
+        },
+      })
     } finally {
       revokedSessions.shutdown()
     }

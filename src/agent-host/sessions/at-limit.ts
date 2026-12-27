@@ -1263,16 +1263,23 @@ export class AtLimitController {
     if (!isQuotaLimitLastTurn(turn)) return 'none'
     const now = this.host.now()
 
-    const currentWindow: CancelledLimitWindow | null =
+    const realWindow: CancelledLimitWindow | null =
       turn.limit?.resetsAt != null
         ? { window: turn.limit.window, resetsAt: turn.limit.resetsAt }
-        : { window: 'usage_limit', resetsAt: turn.retryAt ?? turn.endedAt }
+        : null
+    const currentWindow: CancelledLimitWindow = realWindow ?? {
+      window: 'usage_limit',
+      resetsAt: turn.retryAt ?? turn.endedAt,
+    }
 
     if (options?.forceWait) {
       delete record.cancelledLimit
       record.manualContinue = true
-    } else if (record.cancelledLimit && currentWindow) {
-      if (sameLimitWindow(record.cancelledLimit, currentWindow)) {
+    } else if (record.cancelledLimit) {
+      if (
+        sameLimitWindow(record.cancelledLimit, currentWindow) ||
+        (!realWindow && record.cancelledLimit.resetsAt > now)
+      ) {
         if (record.origin !== 'subagent' && !this.host.isArchived(record)) {
           turn.continuesAt = null
           delete turn.continuesBy
@@ -1282,7 +1289,9 @@ export class AtLimitController {
         this.continueRetries.delete(record.id)
         return 'none'
       }
-      delete record.cancelledLimit
+      if (realWindow || record.cancelledLimit.resetsAt <= now) {
+        delete record.cancelledLimit
+      }
     }
 
     if (
