@@ -70,8 +70,9 @@ export function Files({ card }: { card: ReplyCard }) {
 const FILE_ICON = { added: FileAddIcon, deleted: FileRemoveIcon, modified: FileEditIcon }
 
 function FileRow({ file, top, counted }: { file: ChangedFile; top: number; counted: boolean }) {
-  const { path, change, added, removed, note } = file
-  const ref = useFileRef(change === 'deleted' ? null : path, true)
+  const { path, target, change, added, removed, note } = file
+  const dest = target ?? path
+  const ref = useFileRef(change === 'deleted' ? null : dest, true)
   const cut = path.lastIndexOf('/', path.length - 2)
   const size = added + removed
   const width = size === 0 ? 0 : Math.max(2, Math.round((size / top) * BAR))
@@ -106,7 +107,7 @@ function FileRow({ file, top, counted }: { file: ChangedFile; top: number; count
   )
   if (!ref || ref.folder) {
     return (
-      <div className="rc-row rc-file" data-change={change} title={path}>
+      <div className="rc-row rc-file" data-change={change} title={dest}>
         {inside}
       </div>
     )
@@ -117,7 +118,7 @@ function FileRow({ file, top, counted }: { file: ChangedFile; top: number; count
       data-change={change}
       role="button"
       tabIndex={0}
-      title={path}
+      title={dest}
       onClick={(event) => {
         // A link in the note opens itself.
         if ((event.target as Element).closest('a, button')) return
