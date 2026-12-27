@@ -322,7 +322,14 @@ describe('Side-chat status propagation in sidebar, collapsed projects, and Activ
       useSidesStore.setState((s) => ({
         bySession: {
           ...s.bySession,
-          'main-2': { open: true, shown: 'side-2', setup: null, error: null, digesting: null },
+          'main-2': {
+            open: true,
+            shown: 'side-2',
+            openingFresh: false,
+            setup: null,
+            error: null,
+            digesting: null,
+          },
         },
       }))
     })
