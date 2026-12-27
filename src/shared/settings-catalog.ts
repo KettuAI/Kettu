@@ -1459,6 +1459,17 @@ const ENTRIES = {
     access: 'change',
     ...flag('appearance', 'backgroundMotion', (file) => file.appearance.backgroundMotion),
   },
+  'appearance.new-session-glow': {
+    section: 'appearance',
+    row: 'new-session-glow',
+    group: 'appearance.groups.motion',
+    name: 'appearance.newSessionGlow.name',
+    description: 'appearance.newSessionGlow.description',
+    keywords: 'appearance.newSessionGlow.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'newSessionGlow', (file) => file.appearance.newSessionGlow),
+  },
   'appearance.trust-in-kettu-look': {
     section: 'appearance',
     row: 'trust-in-kettu-look',

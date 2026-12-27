@@ -1356,6 +1356,7 @@
     "couldntStart": "无法启动 {{agent}}"
   },
   "newSession": {
+    "glow": { "label": "背景动效", "off": "关闭背景动效", "on": "打开背景动效" },
     "title": "新建会话",
     "subSessionTitle": "新建子会话",
     "subSessionProject": "子会话在父会话的项目中工作",
