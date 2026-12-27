@@ -1756,17 +1756,15 @@ export function BotEmptyComposer({
       <ThemeRegionBackground region="composer" />
       <ChatComposer
         top={
-          stash.items.length > 0 ? (
-            <PromptStashTray
-              scopeKey={draft}
-              items={stash.items}
-              draft={stash.draft}
-              disabled={stash.disabled}
-              onRestore={stash.restoreEntry}
-              onRemove={stash.removeEntry}
-              onClearAll={stash.clearAll}
-            />
-          ) : undefined
+          <PromptStashTray
+            scopeKey={draft}
+            items={stash.items}
+            draft={stash.draft}
+            disabled={stash.disabled}
+            onRestore={stash.restoreEntry}
+            onRemove={stash.removeEntry}
+            onClearAll={stash.clearAll}
+          />
         }
         field={
           <PromptBox
@@ -1803,8 +1801,10 @@ export function BotEmptyComposer({
         extra={
           <PromptStashTrigger
             draft={stash.draft}
+            count={stash.items.length}
             disabled={stash.disabled}
             onStash={stash.stashCurrent}
+            onToggleTray={stash.toggleTray}
           />
         }
         modelSlot={
