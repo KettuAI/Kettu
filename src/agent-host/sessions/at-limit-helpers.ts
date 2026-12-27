@@ -182,7 +182,7 @@ export interface AtLimitHost {
   tellStepLimit(record: SessionRecord): void
   beginHandoff(live: Live): { token: symbol; generation: number }
   isHandoffOwned(live: Live, token: symbol, generation: number): boolean
-  applyRewind(live: Live): Promise<void>
+  applyRewind(live: Live, options?: { skipDanglingProvider?: boolean }): Promise<void>
   handOver(
     live: Live,
     agentId: AgentId,

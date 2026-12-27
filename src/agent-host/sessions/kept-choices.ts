@@ -41,14 +41,22 @@ export function detachedModelOption(
   liveOption: ConfigOption | undefined,
   optionId: string,
   value: string | boolean,
-  options?: { pendingOfficial?: boolean },
+  options?: { pendingOfficial?: boolean; danglingProvider?: boolean },
 ): ConfigOption | undefined {
   const pendingOfficial = options?.pendingOfficial === true
+  const danglingProvider = options?.danglingProvider === true
   const connected = live.connection !== null && !live.connection.isClosed
-  if ((connected && !pendingOfficial) || typeof value !== 'string') return undefined
-  // While a provider is bound its models count, not the account's (unless queueing a switch back
-  // to the own account). Codex leaves a deleted one here.
-  if (live.record.provider && !pendingOfficial && harnessOf(live.record.agentId) !== 'codex') {
+  if ((connected && !pendingOfficial && !danglingProvider) || typeof value !== 'string') {
+    return undefined
+  }
+  // While a live provider is bound its models count, not the account's (unless queueing a switch
+  // back to the own account or recovering from a deleted provider). Codex leaves a deleted one here.
+  if (
+    live.record.provider &&
+    !pendingOfficial &&
+    !danglingProvider &&
+    harnessOf(live.record.agentId) !== 'codex'
+  ) {
     return undefined
   }
   if (

@@ -1188,6 +1188,11 @@ import {
   providerName,
   type SwitchTarget,
 } from './sessions/provider-line'
+import {
+  clearDanglingProviderBinding,
+  isDanglingProvider,
+  type DanglingProviderHost,
+} from './sessions/dangling-provider'
 import { shouldDisableDefaultModeRequestUserInput } from './sessions/default-mode-questions'
 import { WorkViews } from './sessions/work-views'
 
@@ -1795,7 +1800,7 @@ export class SessionManager {
       tellStepLimit: (record) => this.tellStepLimit(record),
       beginHandoff: (live) => this.beginHandoff(live),
       isHandoffOwned: (live, token, generation) => this.isHandoffOwned(live, token, generation),
-      applyRewind: (live) => this.applyRewind(live),
+      applyRewind: (live, options) => this.applyRewind(live, options),
       handOver: (
         live,
         agentId,
@@ -11860,6 +11865,23 @@ export class SessionManager {
       live.failure?.codexProvider === true ||
       parseCodexResumeProviderError(live.thread.session.error?.message) !== null
     )
+  }
+
+  private isDanglingProvider(record: Pick<SessionRecord, 'provider'>): Promise<boolean> {
+    return isDanglingProvider(this.deps.agentProviders, record)
+  }
+
+  private danglingProviderHost(): DanglingProviderHost {
+    return {
+      agentProviders: this.deps.agentProviders,
+      isCurrent: (live) => !live.closing && this.live.get(live.id) === live,
+      letGo: (live) => this.letGo(live),
+      isCodexExplicitOfficialAllowed: (agentId) => this.isCodexExplicitOfficialAllowed(agentId),
+      shouldIsolateOfficial: (agentId) => this.shouldIsolateOfficial(agentId),
+      clearPromptPrefix: (record) => this.clearPromptPrefix(record),
+      update: (live, changes) => this.update(live, changes),
+      save: (live) => this.save(live),
+    }
   }
 
   /**
@@ -21958,6 +21980,7 @@ export class SessionManager {
         : false
 
     const roleTransition = await this.resolveRoleTransition(live.record, switchAgent.role)
+    const danglingProvider = await this.isDanglingProvider(live.record)
     if (
       !this.isLiveCurrent(sessionId, live) ||
       live.turn ||
@@ -21977,10 +22000,11 @@ export class SessionManager {
       if (
         (live.record.agentId !== switchAgent.agentId ||
           providerChanged ||
-          roleTransition !== undefined) &&
+          roleTransition !== undefined ||
+          danglingProvider) &&
         live.record.rewound
       ) {
-        await this.applyRewind(live).catch((error: unknown) => {
+        await this.applyRewind(live, { skipDanglingProvider: true }).catch((error: unknown) => {
           throw agentError(error)
         })
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return false
@@ -21989,7 +22013,8 @@ export class SessionManager {
         live.record.agentId !== switchAgent.agentId ||
         live.record.carry ||
         providerChanged ||
-        roleTransition !== undefined
+        roleTransition !== undefined ||
+        danglingProvider
       ) {
         await this.handOver(
           live,
@@ -26579,7 +26604,13 @@ export class SessionManager {
         pending: false,
       }
     }
-    if (!hasTurns || sameProtocol || decision.kind !== 'handoff') {
+    if (
+      !hasTurns ||
+      sameProtocol ||
+      decision.kind !== 'handoff' ||
+      live.thread.session.status === 'failed' ||
+      live.thread.session.status === 'auth_required'
+    ) {
       // Disconnect the current agent process while keeping acpSessionId so the next turn respawns
       // and resumes with the newly selected provider/protocol configuration.
       await this.letGo(live)
@@ -26681,6 +26712,21 @@ export class SessionManager {
     }
     const prev = live.record.provider ?? null
     const providerChanged = (prev?.providerId ?? null) !== (provider?.providerId ?? null)
+    const danglingProvider =
+      providerChanged && (status === 'failed' || status === 'auth_required')
+        ? await this.isDanglingProvider(live.record)
+        : false
+    if (
+      danglingProvider &&
+      (live.closing ||
+        this.live.get(sessionId) !== live ||
+        live.opening ||
+        this.hasActiveTransition(live) ||
+        this.isTeardownPending(sessionId) ||
+        this.isTurnBusyForModelSwitch(live))
+    ) {
+      throw busyError(live.thread.session.status)
+    }
     const hasTurns = live.thread.order.some((id) => live.thread.byId[id]?.kind === 'user')
     const canRecoverCodexOfficial =
       harnessOf(live.record.agentId) === 'codex' &&
@@ -26689,8 +26735,9 @@ export class SessionManager {
       this.isCodexExplicitOfficialAllowed(live.record.agentId)
     const canRecoverWithProvider =
       (status === 'failed' || status === 'auth_required') &&
-      (providerChanged || canRecoverCodexOfficial) &&
-      (!hasTurns || sameProtocol || !this.isProviderHandoffWhileRunning(live, prev, provider))
+      (danglingProvider ||
+        ((providerChanged || canRecoverCodexOfficial) &&
+          (!hasTurns || sameProtocol || !this.isProviderHandoffWhileRunning(live, prev, provider))))
     if (!canSend(status) && !canRecoverWithProvider) throw busyError(status)
     live.pendingProviderSwitch = null
     return this.applyProviderSwitch(live, provider, sameProtocol)
@@ -26906,6 +26953,7 @@ export class SessionManager {
       }
     }
     const roleTransition = await this.resolveRoleTransition(live.record, params.role)
+    const danglingProvider = await this.isDanglingProvider(live.record)
     const { status } = live.thread.session
     const provider = this.providerFor(live.record, params)
     const providerChanged =
@@ -26916,7 +26964,8 @@ export class SessionManager {
       live.record.agentId !== agentId ||
       Boolean(live.record.carry) ||
       providerChanged ||
-      roleTransition !== undefined
+      roleTransition !== undefined ||
+      danglingProvider
     const canTakeOver =
       canSend(status) || (switching && (status === 'failed' || status === 'auth_required'))
     if (
@@ -26934,10 +26983,13 @@ export class SessionManager {
     try {
       // The agent it had keeps its session cut where the edit went back to, should it come back.
       if (
-        (live.record.agentId !== agentId || providerChanged || roleTransition !== undefined) &&
+        (live.record.agentId !== agentId ||
+          providerChanged ||
+          roleTransition !== undefined ||
+          danglingProvider) &&
         live.record.rewound
       ) {
-        await this.applyRewind(live).catch((error: unknown) => {
+        await this.applyRewind(live, { skipDanglingProvider: true }).catch((error: unknown) => {
           throw agentError(error)
         })
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
@@ -27058,6 +27110,11 @@ export class SessionManager {
       if (live.connection !== null) {
         throw busyError(live.thread.session.status)
       }
+      const danglingSourceProvider = await this.isDanglingProvider(record)
+      assertOwned()
+      const deletedProviderId = danglingSourceProvider
+        ? (record.provider?.providerId ?? null)
+        : null
       // Ensure any prior agent's MCP grant is revoked even when the session was already released,
       // and re-arm the Antigravity MCP-blocked warning for the incoming agent.
       this.deps.mcp?.detached(live.id)
@@ -27087,7 +27144,7 @@ export class SessionManager {
       const listed = earlier.some(
         (item) => item.agentId === from && item.acpSessionId === record.acpSessionId,
       )
-      if (record.acpSessionId !== '' && !listed) {
+      if (record.acpSessionId !== '' && !listed && !danglingSourceProvider) {
         earlier.push({
           agentId: from,
           // Role changes invalidate every prior native session's system prompt, so none may resume.
@@ -27120,11 +27177,21 @@ export class SessionManager {
           }
           nextExplicitOfficial = false
         }
-      } else if (from !== agentId) {
+      } else if (from !== agentId || danglingSourceProvider) {
         const def = this.resolveInitialProvider(agentId, undefined, effectiveValues)
         effectiveValues = def.options
         nextProvider = def.provider
         nextExplicitOfficial = def.provider ? false : def.explicitOfficial
+        if (nextProvider && (await this.isDanglingProvider({ provider: nextProvider }))) {
+          assertOwned()
+          nextProvider = null
+          const officialDisabled =
+            this.deps.agentProviders?.getConfig(agentId)?.officialDisabled === true
+          nextExplicitOfficial =
+            harnessOf(agentId) === 'codex'
+              ? this.isCodexExplicitOfficialAllowed(agentId)
+              : !officialDisabled && this.shouldIsolateOfficial(agentId)
+        }
       } else {
         nextProvider = record.provider ?? null
         nextExplicitOfficial = record.explicitOfficial === true
@@ -27138,12 +27205,13 @@ export class SessionManager {
       // An earlier native session may only resume when it ran under the same provider; legacy
       // entries without a recorded provider resume only when the target is the agent's default.
       const back =
-        isProviderHandoff || isRoleHandoff
+        isProviderHandoff || isRoleHandoff || (danglingSourceProvider && from === agentId)
           ? undefined
           : earlier.findLast(
               (item) =>
                 item.agentId === agentId &&
                 item.acpSessionId !== '' &&
+                (deletedProviderId === null || item.provider?.providerId !== deletedProviderId) &&
                 (item.provider === undefined
                   ? targetProviderId === defaultProviderId
                   : (item.provider?.providerId ?? null) === targetProviderId),
@@ -33013,7 +33081,8 @@ export class SessionManager {
     if (this.mcpBridgeFallback.noteTurnEndedForLive(live, stopReason, this.deps)) {
       void this.dropPreparedFor(live.record.agentId)
     }
-    for (const notice of mcpNotices(live, stopReason, this.deps)) {
+    const fellBackToStdio = this.mcpBridgeFallback.didSessionFallBack(live.id)
+    for (const notice of mcpNotices(live, stopReason, this.deps, { fellBackToStdio })) {
       const entry = { kind: 'notice' as const, id: this.nextId(live), ...notice }
       this.emit(live, [
         { op: 'entry.add', entry: { ...entry, after: agentEntryBefore(live.thread) } },
@@ -33845,10 +33914,23 @@ export class SessionManager {
   ): boolean {
     if (live.record.origin !== 'task') return false
     const output = turn ? this.turnAnswer(live, turn) : null
+    const mcpDisconnected =
+      !cancelled &&
+      !error &&
+      !live.stepStructuredReport &&
+      this.mcpBridgeFallback.didSessionFallBack(live.id)
+    const effectiveError =
+      error ||
+      (mcpDisconnected
+        ? t('notice.mcp.workflowFallback.description', {
+            agent: this.deps.agents.name(live.record.agentId),
+          })
+        : null)
     this.deps.task?.current?.turnEnded(live.id, {
       byUser: live.userTurn,
       ...(cancelled ? { cancelled: true } : {}),
-      ...(error ? { error } : {}),
+      ...(effectiveError ? { error: effectiveError } : {}),
+      ...(mcpDisconnected ? { mcpDisconnected: true } : {}),
       limit: stepLimit(live.record),
       ...(output !== null ? { output } : {}),
       ...(live.stepStructuredReport ? { structuredReport: true } : {}),
@@ -35157,9 +35239,12 @@ export class SessionManager {
   }
 
   /** Cuts the agent's own session where an edit went back to, once, before anything else reaches it. */
-  private applyRewind(live: Live, options?: { deferDrain?: boolean }): Promise<void> {
+  private applyRewind(
+    live: Live,
+    options?: { deferDrain?: boolean; skipDanglingProvider?: boolean },
+  ): Promise<void> {
     if (!live.record.rewound) return Promise.resolve()
-    live.rewinding ??= this.cutAgentSession(live).finally(() => {
+    live.rewinding ??= this.cutAgentSession(live, options).finally(() => {
       live.rewinding = null
       if (this.isLiveCurrent(live.id, live)) {
         this.refreshRelease(live)
@@ -35175,7 +35260,10 @@ export class SessionManager {
    * the pending rewind for Put back or another try; non-transient failures restore the set-aside
    * turns and clear the pending rewind so subsequent sends are not stuck.
    */
-  private async cutAgentSession(live: Live): Promise<void> {
+  private async cutAgentSession(
+    live: Live,
+    options?: { skipDanglingProvider?: boolean },
+  ): Promise<void> {
     await this.ensureWhole(live)
     const { record } = live
     const rewound = record.rewound
@@ -35183,7 +35271,11 @@ export class SessionManager {
     const agent = this.deps.agents.name(record.agentId)
     let from = record.acpSessionId
     let cut: RewoundSession = { sessionId: from }
-    if (from !== '') {
+    const skipDangling =
+      options?.skipDanglingProvider === true && (await this.isDanglingProvider(record))
+    if (skipDangling) {
+      cut = { sessionId: '' }
+    } else if (from !== '') {
       const runtime = await this.deps.agents.ensureReady(record.agentId)
       const { connection } = runtime
       if (!runtime.init.capabilities.rewind || !connection.rewindSession) {
@@ -35195,12 +35287,26 @@ export class SessionManager {
           t('rewind.failedMissing', { reason: t('rewind.unsupported', { agent }) }),
         )
       }
+      let skipRewind = false
       if (connection.rewindsOpen) {
-        await this.connect(live)
-        from = record.acpSessionId
-        cut = { sessionId: from }
+        try {
+          await this.connect(live)
+          from = record.acpSessionId
+          cut = { sessionId: from }
+        } catch (connectError) {
+          if (
+            options?.skipDanglingProvider === true &&
+            harnessOf(record.agentId) === 'codex' &&
+            parseCodexResumeProviderError(connectError)?.kind === 'missing'
+          ) {
+            skipRewind = true
+            cut = { sessionId: '' }
+          } else {
+            throw connectError
+          }
+        }
       }
-      if (from !== '') {
+      if (!skipRewind && from !== '') {
         if (live.proactiveCompact) {
           await this.abortProactiveCompact(live)
         }
@@ -38372,6 +38478,8 @@ export class SessionManager {
         await live.detaching.catch(() => {})
         if (live.closing || this.live.get(sessionId) !== live) return
       }
+      const hasDanglingProvider = await this.isDanglingProvider(live.record)
+      if (live.closing || this.live.get(sessionId) !== live) return
       this.refreshLocalizedOmpConfig(live)
       const status = live.thread.session.status
       if (live.opening || this.hasActiveTransition(live) || this.isTeardownPending(sessionId)) {
@@ -38390,7 +38498,7 @@ export class SessionManager {
           liveOptionFound,
           optionId,
           value,
-          { pendingOfficial },
+          { pendingOfficial, danglingProvider: hasDanglingProvider },
         ) ?? liveOptionFound
       if (!option) throw invalidParams(t('session.noConfigOption', { option: optionId }))
       if (!isValueOf(option, value)) {
@@ -38457,10 +38565,15 @@ export class SessionManager {
         !opts.fromPendingSwitch &&
         harnessOf(live.record.agentId) === 'omp' &&
         parseOmpModelRestoreError(live.thread.session.error?.message) !== null
+      const canRecoverDanglingProvider =
+        !live.connection &&
+        (status === 'failed' || status === 'auth_required') &&
+        hasDanglingProvider
       // OMP names a model to go on with only as it opens.
       const waits = (): boolean =>
         opts.byOwner === true && !canRecoverOmpModel && waitsForMessage(live, option)
-      const canRecoverModel = canRecoverCodexModel || canRecoverOmpModel || waits()
+      const canRecoverModel =
+        canRecoverCodexModel || canRecoverOmpModel || canRecoverDanglingProvider || waits()
       if (!live.connection && status !== 'closed' && status !== 'ready' && !canRecoverModel) {
         throw busyError(status)
       }
@@ -38581,32 +38694,9 @@ export class SessionManager {
           typeof value === 'string' &&
           !opts.fromPendingSwitch &&
           this.isCodexExplicitOfficialAllowed(live.record.agentId)
-        if (codexModelSwitch && live.record.provider && this.deps.agentProviders) {
-          const bound = await this.deps.agentProviders.getProvider(live.record.provider.providerId)
-          if (!bound) {
-            const hasTurns =
-              live.partial || live.thread.order.some((id) => live.thread.byId[id]?.kind === 'user')
-            await this.letGo(live)
-            delete live.record.provider
-            live.record.explicitOfficial = true
-            if (!live.record.imported || hasTurns) {
-              live.record.acpSessionId = ''
-              this.clearPromptPrefix(live.record)
-              if (hasTurns) {
-                live.record.carry = live.record.carry
-                  ? { ...live.record.carry, fromTurn: 1 }
-                  : { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
-              }
-            }
-            live.failure = null
-            this.update(live, {
-              provider: null,
-              acpSessionId: live.record.acpSessionId,
-              status: 'closed',
-              error: null,
-            })
-            this.save(live)
-          }
+        if (hasDanglingProvider) {
+          const cleared = await clearDanglingProviderBinding(this.danglingProviderHost(), live)
+          if (!cleared && (live.closing || this.live.get(sessionId) !== live)) return
         } else if (
           codexModelSwitch &&
           !live.record.provider &&
@@ -42897,12 +42987,16 @@ export class SessionManager {
       options: validatedOptions,
       provider: explicitProvider,
     })
+    const danglingProvider = await this.isDanglingProvider(live.record)
     const providerChanged =
       explicitProvider !== undefined &&
       ((live.record.provider?.providerId ?? null) !== (explicitProvider?.providerId ?? null) ||
         (live.record.provider?.model ?? null) !== (explicitProvider?.model ?? null))
     const switching =
-      live.record.agentId !== params.agentId || Boolean(live.record.carry) || providerChanged
+      live.record.agentId !== params.agentId ||
+      Boolean(live.record.carry) ||
+      providerChanged ||
+      danglingProvider
     const hasOptionChanges =
       normalizedExplicitMode !== undefined || Object.keys(validatedOptions).length > 0
 
@@ -42951,8 +43045,11 @@ export class SessionManager {
 
       const activeHandoff = this.beginHandoff(live)
       try {
-        if ((live.record.agentId !== params.agentId || providerChanged) && live.record.rewound) {
-          await this.applyRewind(live).catch((error: unknown) => {
+        if (
+          (live.record.agentId !== params.agentId || providerChanged || danglingProvider) &&
+          live.record.rewound
+        ) {
+          await this.applyRewind(live, { skipDanglingProvider: true }).catch((error: unknown) => {
             throw agentError(error)
           })
           if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
