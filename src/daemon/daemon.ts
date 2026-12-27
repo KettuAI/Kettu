@@ -15,6 +15,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { DEBUG_OFF, DEBUG_PORTS_FILE, type DebugStatus } from '@shared/debug'
 import {
+  blockInspectorSignal,
+  createBlockedInspectorLogger,
   DebugPortsFile,
   INSPECT_ENV,
   openInspector,
@@ -276,6 +278,9 @@ async function startDebugMode(
   debug: boolean,
   onChanged?: (status: DebugStatus) => void,
 ): Promise<DebugPortsFile | null> {
+  blockInspectorSignal({
+    onSignal: debug ? undefined : createBlockedInspectorLogger((message) => log.warn(message)),
+  })
   const file = debugFile()
   if (!debug) {
     if (file) await removePortsFile(file)
@@ -1071,17 +1076,19 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       log.warn(`Could not read the debug marker: ${(error as Error).message}`)
       return false
     })
-    debugPorts = await startDebugMode(options.debug || marked, (debug) =>
-      admin?.diagnosticsChanged(daemonDiagnosticsStatus(debug)),
+    const debug = options.debug || marked
+    debugPorts = await startDebugMode(debug, (status) =>
+      admin?.diagnosticsChanged(daemonDiagnosticsStatus(status)),
     )
     // The marker stays with the daemon, so a `kettu run` in a shell an agent or terminal starts is
-    // not taken for the service.
+    // not taken for the service. Strip any inherited INSPECT_ENV outside an explicit debug run.
     const hostEnv: NodeJS.ProcessEnv = {
       ...options.env,
       ...logEnvironment(),
-      ...(options.debug || marked ? { [INSPECT_ENV]: '1' } : {}),
     }
     delete hostEnv[SERVICE_ENV]
+    if (debug) hostEnv[INSPECT_ENV] = '1'
+    else delete hostEnv[INSPECT_ENV]
     const reportShelf = new ReportShelf(reportsFolder(options.dataPath))
     // The data folder is the user's alone, which is all that guards the keys without encryption.
     const marketKeys = await MarketKeys.load({
