@@ -1,7 +1,7 @@
 // A Bot's work sessions still going on or waiting for the user, as its sidebar row, its empty chat
 // and the Activity view list them.
 
-import type { SessionSummary } from './agent-host'
+import type { Project, SessionSummary } from './agent-host'
 import { botDeliveryWaits } from './bot-delivery'
 import { isLiveWorkRunning, isPendingInBackground } from './bot-sidebar-state'
 import {
@@ -11,6 +11,7 @@ import {
   type Bot,
   type BotRequest,
 } from './bots'
+import { findProjectForSession } from './project-ownership'
 import { subagentRunning, userWaitingCount } from './session-groups'
 
 /** A work session with its sub-sessions and sub-agents, as the session tree holds them. */
@@ -57,6 +58,24 @@ function openState(node: BotWorkNode, request: BotRequest | undefined): BotOpenW
 }
 
 /**
+ * Whether a `bot_work` session already appears under an active (unarchived) project in the
+ * sidebar, so the Bot's own sidebar row must not list a second copy of it.
+ */
+export function isBotWorkListedInProject(input: {
+  summary: Pick<SessionSummary, 'origin' | 'bot' | 'projectPath' | 'projectOwner' | 'scratch'>
+  bot: Pick<Bot, 'showWorkInProjects'> | null | undefined
+  projects: readonly Pick<Project, 'path' | 'folders' | 'archivedAt'>[]
+  /** Whether the session's computer is shown in the sidebar right now. */
+  hostShown?: boolean
+}): boolean {
+  if (input.hostShown === false) return false
+  if (input.summary.scratch) return false
+  if (!isBotWorkProjectVisible(input.summary, input.bot)) return false
+  const owner = findProjectForSession(input.projects, input.summary)
+  return owner !== undefined && owner.archivedAt == null
+}
+
+/**
  * The work sessions of one Bot to list, those waiting for the user first and the latest started
  * first among each, so a message never moves a row. `reachable` tells whether a session's computer
  * can be reached now, since one out of reach neither tells its state nor opens.
@@ -65,11 +84,14 @@ export function botOpenWork(input: {
   nodes: readonly BotWorkNode[]
   requests: readonly BotRequest[]
   reachable: (summary: SessionSummary) => boolean
+  /** Optional filter; returning false leaves out work already listed elsewhere (e.g. a project). */
+  include?: (summary: SessionSummary) => boolean
 }): BotOpenWork[] {
   const open: BotOpenWork[] = []
   for (const node of input.nodes) {
     const { summary } = node
     if (summary.archivedAt !== null || !input.reachable(summary)) continue
+    if (input.include && !input.include(summary)) continue
     const request = findBotWorkRequest(input.requests, summary.id)
     const state = openState(node, request)
     if (state) open.push({ id: summary.id, summary, request, state })

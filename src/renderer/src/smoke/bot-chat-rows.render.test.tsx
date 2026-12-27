@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
-import type { BotChat, BotView } from '@shared/bots'
+import type { BotChat, BotRequest, BotView } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { clearDraft, writeDraft } from '@renderer/features/session/composer/drafts'
@@ -67,6 +67,8 @@ async function mount() {
 
 const badge = (at: HTMLElement | null) => at?.querySelector('[data-subagent-badge]') ?? null
 const draftTag = (at: HTMLElement | null) => at?.querySelector('.kettu-draft-tag') ?? null
+const titles = (at: HTMLElement) =>
+  [...at.querySelectorAll('.kettu-bot-subchat')].map((row) => row.getAttribute('data-row-title'))
 const expand = (open: boolean) =>
   act(() => useViewStore.setState({ expandedBots: { [BOT_ID]: open } }))
 
@@ -89,6 +91,7 @@ afterEach(() => {
   cleanup()
   useViewStore.setState({ hidePausedBots: false })
   useBotChatListStore.setState({ all: {}, order: {} })
+  useBotsStore.setState({ requestsById: {} })
   for (const id of ['other', 'bot-main', `bot:${BOT_ID}:new`]) clearDraft(id)
 })
 
@@ -110,7 +113,7 @@ describe("a Bot's chat rows", () => {
     setSession('a3', { ...helper, parentId: 'bot-main', bot: undefined })
     const { row, botRow } = await mount()
     expect(badge(row('second'))?.textContent).toBe('2')
-    expect(badge(row('main'))?.textContent).toBe('1')
+    expect(badge(row('Main chat'))?.textContent).toBe('1')
     expect(badge(row('new'))).toBeNull()
     expect(badge(botRow())).toBeNull()
     expand(false)
@@ -137,15 +140,36 @@ describe("a Bot's chat rows", () => {
     expect(draftTag(botRow())).toBeNull()
   })
 
-  it('list the work under way of a Bot with one chat, until it is done (#9679)', async () => {
+  it('list the unlisted work under way of a Bot with one chat below its main chat (#9679, #12797)', async () => {
     patchBot({ chats: [chat('main', 'bot-main', 'main')] })
     const { container, row } = await mount()
     const toggle = () => container.querySelector('.kettu-bot-row__expand')
     expect(toggle()).toBeNull()
 
+    // Project-visible work already listed under an active project stays off the Bot row.
+    act(() =>
+      setWork('Fix project issue', {
+        status: 'running',
+        projectPath: '/Users/me/code/app',
+        bot: {
+          botId: BOT_ID,
+          role: 'work',
+          botName: 'Release Bot',
+          botHandle: 'release-bot',
+          visibility: 'project',
+        },
+      }),
+    )
+    await settle()
+    expect(toggle()).toBeNull()
+    expect(row('Fix project issue')).toBeNull()
+
+    // Private or Bot-workspace work stays reachable under the Bot row, with the main chat first.
     act(() => setWork('Fix the build', { status: 'running' }))
     expect(toggle()?.textContent).toContain('1 task')
-    expect(row('Fix the build')).not.toBeNull()
+    expect(titles(container)).toEqual(['Main chat', 'Fix the build'])
+    expect(row('Main chat')?.querySelector('[role="img"][aria-label="Running"]')).toBeNull()
+    expect(row('Fix the build')?.querySelector('[role="img"][aria-label="Running"]')).not.toBeNull()
     fireEvent.click(row('Fix the build')!)
     await settle()
     expect(useViewStore.getState().main).toMatchObject({
@@ -158,9 +182,75 @@ describe("a Bot's chat rows", () => {
     expect(toggle()).toBeNull()
   })
 
+  it('keeps the main chat label and idle status distinct from dispatched work sessions (#12797)', async () => {
+    patchBot({
+      chats: [
+        { ...chat('main', 'bot-main', 'main'), title: 'Fix ios#1099+#1100' },
+        chat('second', 'other'),
+      ],
+    })
+    useBotsStore.setState((s) => ({
+      requestsById: {
+        ...s.requestsById,
+        'req-running': {
+          id: 'req-running',
+          botId: BOT_ID,
+          sessionId: 'Fix ios#1099+#1100',
+          title: 'Fix ios#1099+#1100',
+          status: 'running',
+          targetHostId: null,
+          targetHostName: 'This Mac',
+          targetPlatform: 'darwin',
+          source: { kind: 'main', sessionId: 'bot-main', hostId: null },
+          archivedAt: null,
+          createdAt: 100,
+          updatedAt: 200,
+        } as unknown as BotRequest,
+      },
+    }))
+    setWork('Fix ios#1099+#1100', { status: 'running' })
+    const { row } = await mount()
+
+    // Unrenamed main chat shows its role label rather than the dispatched task title, and stays idle.
+    const mainRow = row('Main chat')
+    expect(mainRow).not.toBeNull()
+    expect(row('Fix ios#1099+#1100')).not.toBeNull()
+    expect(mainRow?.querySelector('[role="img"][aria-label="Running"]')).toBeNull()
+    expect(
+      row('Fix ios#1099+#1100')?.querySelector('[role="img"][aria-label="Running"]'),
+    ).not.toBeNull()
+
+    // An escalated approval still surfaces the waiting dot on the owning chat row.
+    act(() =>
+      useBotsStore.setState((s) => ({
+        requestsById: {
+          ...s.requestsById,
+          'req-running': {
+            ...s.requestsById['req-running']!,
+            status: 'waiting_user',
+          },
+        },
+      })),
+    )
+    expect(row('Main chat')?.querySelector('[data-status="waiting"]')).not.toBeNull()
+
+    // A manual rename on the main chat is still honored.
+    act(() =>
+      patchBot({
+        chats: [
+          {
+            ...chat('main', 'bot-main', 'main'),
+            title: 'Triage desk',
+            titleManuallySet: true,
+          },
+          chat('second', 'other'),
+        ],
+      }),
+    )
+    expect(row('Triage desk')).not.toBeNull()
+  })
+
   const many = Array.from({ length: 9 }, (_, at) => ({ ...chat(`c${at}`, null), updatedAt: at }))
-  const titles = (at: HTMLElement) =>
-    [...at.querySelectorAll('.kettu-bot-subchat')].map((row) => row.getAttribute('data-row-title'))
 
   it('list every chat in place, which the Bot remembers until it is deleted (#10224)', async () => {
     patchBot({ chats: [chat('main', 'bot-main', 'main'), ...many] })
@@ -187,15 +277,15 @@ describe("a Bot's chat rows", () => {
     const three = many.slice(0, 3)
     patchBot({ chats: [chat('main', 'bot-main', 'main'), ...three] })
     const { container } = await mount()
-    expect(titles(container)).toEqual(['main', 'c2', 'c1', 'c0'])
+    expect(titles(container)).toEqual(['Main chat', 'c2', 'c1', 'c0'])
     act(() => moveListedBotChat(BOT_ID, botListOf(three), 'c0', 'c2'))
-    expect(titles(container)).toEqual(['main', 'c0', 'c2', 'c1'])
+    expect(titles(container)).toEqual(['Main chat', 'c0', 'c2', 'c1'])
     patchBot({
       chats: [chat('main', 'bot-main', 'main'), ...three.map((c) => ({ ...c, updatedAt: 99 }))],
     })
-    expect(titles(container)).toEqual(['main', 'c0', 'c2', 'c1'])
+    expect(titles(container)).toEqual(['Main chat', 'c0', 'c2', 'c1'])
     act(() => sortBotChatsByActivity(BOT_ID))
-    expect(titles(container)).toEqual(['main', 'c0', 'c1', 'c2'])
+    expect(titles(container)).toEqual(['Main chat', 'c0', 'c1', 'c2'])
   })
 
   it('hides idle paused Bots with a quiet restore row, keeps waiting/finishing paused Bots, and preserves open selection (#9787)', async () => {

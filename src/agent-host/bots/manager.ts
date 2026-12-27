@@ -8587,7 +8587,7 @@ export class BotManager {
     return false
   }
 
-  /** Resolves the untitled or placeholder personal chat eligible for initial task naming. */
+  /** Resolves an untitled or placeholder non-default personal chat eligible for initial task naming. */
   private resolveAutoTitleChat(bot: Bot, request: BotRequest): BotChat | null {
     if (request.source.kind !== 'main') return null
     let rootRequest = request
@@ -8605,11 +8605,12 @@ export class BotManager {
         ? botChatOfSession(bot, bot.mainSessionId)
         : null
     if (!chat || !chat.sessionId || !isBotDefaultCandidate(chat)) return null
+    if (isBotDefaultChat(bot, chat)) return null
     if (chat.titleManuallySet || !isPlaceholderChatTitle(chat)) return null
     return chat
   }
 
-  /** Names an untitled or placeholder personal chat once from a dispatched or reworked task title. */
+  /** Names an untitled or placeholder non-default personal chat once from a dispatched or reworked task title. */
   private async syncChatTitleFromTask(
     bot: Bot,
     request: BotRequest,

@@ -84,7 +84,7 @@ export const BotSubChatRow = memo(function BotSubChatRow({
   external?: 'main' | 'other'
   selected: boolean
   isWaiting: boolean
-  /** A message is on its way, or work asked for in this chat goes on. */
+  /** A message is on its way in this chat. */
   isWorking: boolean
   isUnread: boolean
   at: number
