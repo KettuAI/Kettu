@@ -14,13 +14,27 @@ function textWidth(text: string, size: number, weight: number, family: string): 
 
 export interface CardSize {
   width: number
+  /** Whether the card lays itself out for a narrow place, which also gives it less padding. */
+  narrow: boolean
   scale: number
   family: string
 }
 
-const FIRST: CardSize = { width: 640, scale: 1, family: 'sans-serif' }
+const FIRST: CardSize = { width: 640, narrow: false, scale: 1, family: 'sans-serif' }
 /** The size a card's text is set in at the interface's normal size. */
 export const CARD_TEXT_PX = 13
+
+const NARROW = 480
+/** The padding of a framed card's two sides in its wide layout, `--rc-pad` twice. */
+const WIDE_PADDING = 40
+
+/**
+ * Judged by the box and the wide padding, never by the room inside: that grows as the narrow
+ * layout takes padding away, so a card near the limit would go back and forth on every frame.
+ */
+export function isNarrowCard(boxWidth: number, framed: boolean): boolean {
+  return boxWidth - (framed ? WIDE_PADDING : 0) < NARROW
+}
 
 /** The size of the card's box and of its text, read before the first paint and on every change. */
 export function useCardSize(box: RefObject<HTMLElement | null>): CardSize {
@@ -38,11 +52,18 @@ export function useCardSize(box: RefObject<HTMLElement | null>): CardSize {
       if (inner <= 0) return
       const next = {
         width: Math.floor(inner / scale),
+        narrow: isNarrowCard(
+          Math.floor(element.clientWidth / scale),
+          element.hasAttribute('data-framed'),
+        ),
         scale,
         family: style.fontFamily || FIRST.family,
       }
       setSize((old) =>
-        old.width === next.width && old.scale === next.scale && old.family === next.family
+        old.width === next.width &&
+        old.narrow === next.narrow &&
+        old.scale === next.scale &&
+        old.family === next.family
           ? old
           : next,
       )
