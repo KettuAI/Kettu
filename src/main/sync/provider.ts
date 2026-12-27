@@ -167,6 +167,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.effortStyle',
   'appearance.effortGlow',
   'appearance.effortTranslated',
+  'appearance.modelLine',
   'appearance.textSize',
   'appearance.codeSize',
   'appearance.codeLigatures',

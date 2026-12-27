@@ -1,6 +1,7 @@
 // Pure and store-level helpers shared by Bot creation, Bot settings, AgentModelPicker, and
 // BotWorkBar so core state transitions stay testable without DOM/platform imports.
 
+import { DEFAULT_MODEL_LINE, type ModelLine } from '@shared/model-line'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import type { SessionSummary } from '@shared/agent-host'
 import { botWorkExecutionLevel } from '@shared/bot-grants'
@@ -170,6 +171,7 @@ export function resolveTriggerModelName(
 export function formatBotModelDisplay(
   model: string | null | undefined,
   providers: readonly ModelProvider[] = [],
+  line: ModelLine = DEFAULT_MODEL_LINE,
 ): string | null {
   const raw = model?.trim()
   if (!raw) return null
@@ -178,7 +180,10 @@ export function formatBotModelDisplay(
   const provider = providers.find((p) => p.id === decoded.providerId)
   const entry = provider?.models.find((m) => m.id === decoded.modelId)
   const modelName = resolveProviderModelName(decoded.modelId, entry?.name)
-  return namedModelLine({ origin: providerModelOrigin(providers, decoded), name: modelName })
+  return namedModelLine(line, {
+    origin: providerModelOrigin(providers, decoded),
+    name: modelName,
+  })
 }
 
 export interface PickerHostHydrationDeps {

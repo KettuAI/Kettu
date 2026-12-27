@@ -16,6 +16,7 @@ import {
   providerModelOrigin,
   type NamedModel,
 } from '@renderer/features/agents/model-origins'
+import { useModelLine } from '@renderer/features/agents/model-line'
 import { useLevelName } from './level-name'
 import { type SelectOption } from './levels'
 import { modelLists, resolveProviderModelName, shownChoice, splitChoiceName } from './model-list'
@@ -109,6 +110,7 @@ export function SwitchStrip({
 }) {
   const { t } = useTranslation('composer')
   const levelName = useLevelName()
+  const line = useModelLine()
   const agentChanged = pending.agentId !== currentAgentId
   const roleChanged = pending.role !== undefined
   const model = provider ? shownProviderModel(provider, providers, config) : shownModel(config)
@@ -120,7 +122,7 @@ export function SwitchStrip({
     levelOption &&
     levelName(levelOption.pending?.value ?? String(levelOption.value), shownOption(levelOption))
   const mode = shown(config, 'mode')
-  const settings = [model ? namedModelLine(model, effort) : effort, mode]
+  const settings = [model ? namedModelLine(line, model, effort) : effort, mode]
     .filter(Boolean)
     .join(' · ')
   const exitedRole = pending.prevRoleTitle ?? currentRoleTitle ?? ''

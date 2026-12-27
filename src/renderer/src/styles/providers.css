@@ -494,8 +494,7 @@
   font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
 }
 
-/* Where a model comes from, muted before its name: its source is cut first, then its upstream, and
-   the name last. */
+/* Where a model comes from, muted beside its name and cut before the name is. */
 .kmp-prov {
   flex-shrink: 9999;
   /* Three or four letters stay, enough to tell two models of one name apart. */
@@ -507,9 +506,16 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.kmp-prov[data-first] {
+  margin-right: 2px;
+}
 .ui-mdpc__trigger > .kmp-prov {
   margin-left: -2px;
   color: var(--ui-mdpc-muted);
+}
+.ui-mdpc__trigger > .kmp-prov[data-first],
+.kettu-model-picker .ui-mdpc__trigger > .ui-mdpc__detail:has(~ .ui-mdpc__name) {
+  margin-left: 0;
 }
 
 /* More models fly card grouped headers & disabled rows */

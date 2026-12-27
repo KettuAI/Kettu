@@ -6,6 +6,7 @@ import {
   showsFailure,
   type SessionSummary,
 } from '@shared/agent-host'
+import { shownModelParts, type ModelLine } from '@shared/model-line'
 import type { ModelOrigin } from '@shared/provider-model-display'
 import type { ModelProvider } from '@shared/providers'
 import type { TokenUnit } from '@shared/settings'
@@ -29,7 +30,7 @@ import {
   type TaskView,
 } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
-import { nearestOrigin } from '@renderer/features/agents/model-origins'
+import { lineOrigin } from '@renderer/features/agents/model-origins'
 import { resolveProviderChoiceLabel } from '@renderer/features/session/new-session/start-options'
 import { pickNames, type PickNames } from '@renderer/features/session/new-session/workflow-picks'
 import { joinBackground, type RowStatus } from '@renderer/features/sidebar/row-status'
@@ -187,13 +188,15 @@ export function modelTextOf(
 
 const NO_MODEL: PickNames = { model: null, origin: null, effort: null }
 
-/** "Claude Code · Sonnet 5.5 · Medium", then where the model comes from, as far as each is known. */
+/** "Claude Code · Sonnet 5.5 · Medium", as the user arranged the model, as far as each is known. */
 export function pickLine(
+  line: ModelLine,
   pick: StepPick,
   hostId: string | null,
   text: { model: string | null; origin?: ModelOrigin | null; effort: string | null },
 ): string {
-  return [agentName(pick.agentId, hostId), text.model, text.effort, nearestOrigin(text.origin)]
+  const known = { model: text.model, effort: text.effort, source: lineOrigin(line, text.origin) }
+  return [agentName(pick.agentId, hostId), ...shownModelParts(line).map((part) => known[part])]
     .filter(Boolean)
     .join(t('separator'))
 }

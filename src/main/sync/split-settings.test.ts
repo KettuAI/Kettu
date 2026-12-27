@@ -29,6 +29,7 @@ const TAKES: Record<string, string> = {
   'appearance.conversationWidth': 'standard wide',
   'appearance.effortStyle': 'morph vernier spectrum harmonic classic',
   'appearance.fonts': 'ui prose code uiCjk proseCjk codeCjk',
+  'appearance.modelLine': 'model effort source nearest full',
   'appearance.projectSort': 'manual activity',
   'appearance.reduceMotion': 'system always',
   'appearance.sidebarArrangement': 'byHost flat',

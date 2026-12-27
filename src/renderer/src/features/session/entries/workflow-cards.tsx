@@ -11,6 +11,7 @@ import {
 import type { AgentId, ToolEntry } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { namedModelLine, namedModelText } from '@renderer/features/agents/model-origins'
+import { useModelLine } from '@renderer/features/agents/model-line'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -349,6 +350,7 @@ function PickCard({
   forceOpenNonce?: number
 }) {
   const levelName = useLevelName()
+  const line = useModelLine()
   const { t } = useTranslation('session')
   const { hostId, task } = useCaller(sessionId)
   const { nameOf } = useStepText(task)
@@ -407,7 +409,7 @@ function PickCard({
               {(names.model || effort) && (
                 <span className="text-secondary">
                   {names.model
-                    ? namedModelLine({ origin: names.origin, name: names.model }, effort)
+                    ? namedModelLine(line, { origin: names.origin, name: names.model }, effort)
                     : effort}
                 </span>
               )}

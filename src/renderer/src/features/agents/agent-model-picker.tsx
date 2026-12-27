@@ -96,13 +96,13 @@ import { UnifiedHead, type RowSource } from '@renderer/features/agents/agent-pic
 import {
   chosenOrigin,
   namedModelText,
-  nearestOrigin,
+  lineOrigin,
   originText,
   providerModelEnds,
   withOrigins,
   type RowFacts,
 } from '@renderer/features/agents/model-origins'
-import { OriginWords } from '@renderer/features/agents/model-words'
+import { ModelParts } from '@renderer/features/agents/model-words'
 import { NoModelFound } from '@renderer/features/agents/provider-menu'
 import {
   isNewInMenu,
@@ -117,6 +117,7 @@ import {
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { railKeyDown, usePickerFocus } from '@renderer/features/agents/picker-keys'
 import { ThemedModelButton } from '@renderer/features/agents/themed-model-button'
+import { useModelLine } from '@renderer/features/agents/model-line'
 import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
 import {
   LEADING_NEW_MODELS,
@@ -2446,6 +2447,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     return [model, originText(activeSource)].filter(Boolean).join(' · ')
   })()
 
+  const modelLine = useModelLine()
   const buttonTheme = useThemeComponent('composer.model')
   const drawTrigger =
     buttonTheme && !isBotMode && surface !== 'assign'
@@ -2461,11 +2463,13 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                 ? { agent: activeHarnessId!, agentName: nameOf(activeAgentId) }
                 : {}),
               model: triggerModelName,
-              ...(activeOrigin || effectiveActiveProvider
-                ? { provider: nearestOrigin(activeSource) }
+              ...((activeOrigin || effectiveActiveProvider) && !modelLine.hidden.includes('source')
+                ? { provider: lineOrigin(modelLine, activeSource) }
                 : {}),
               ...(shownRole ? { role: shownRole.title } : {}),
-              ...(triggerEffortLabel ? { effort: triggerEffortLabel } : {}),
+              ...(triggerEffortLabel && !modelLine.hidden.includes('effort')
+                ? { effort: triggerEffortLabel }
+                : {}),
               fast: triggerFlags.some((flag) => flag.on),
               badges: triggerBadges
                 .filter((badge) => badge.active)
@@ -2555,50 +2559,58 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                     </span>
                   </>
                 )}
-                <span className="ui-mdpc__name" data-accent={outOfCredit ? undefined : ''}>
-                  <Swap id={`${activeAgentId}:${triggerModelName}`}>{triggerModelName}</Swap>
-                </span>
-                {triggerFlags.map((flag) => (
-                  <span
-                    key={flag.id}
-                    className="ui-mdpc__flag"
-                    data-on={flag.on ? '' : undefined}
-                    aria-hidden="true"
-                  >
-                    <span>{flag.icon}</span>
-                  </span>
-                ))}
-                {triggerBadges.map((badge) => (
-                  <span
-                    key={badge.id}
-                    className="ui-mdpc__unfold"
-                    data-on={badge.active ? '' : undefined}
-                    aria-hidden="true"
-                  >
-                    <span className="ui-mdpc__unfold-inner">
-                      <span className="ui-mdpc__badge" data-tone={badge.tone}>
-                        {badge.icon}
-                        <span>{badge.label}</span>
+                <ModelParts
+                  model={
+                    <>
+                      <span className="ui-mdpc__name" data-accent={outOfCredit ? undefined : ''}>
+                        <Swap id={`${activeAgentId}:${triggerModelName}`}>{triggerModelName}</Swap>
                       </span>
+                      {triggerFlags.map((flag) => (
+                        <span
+                          key={flag.id}
+                          className="ui-mdpc__flag"
+                          data-on={flag.on ? '' : undefined}
+                          aria-hidden="true"
+                        >
+                          <span>{flag.icon}</span>
+                        </span>
+                      ))}
+                      {triggerBadges.map((badge) => (
+                        <span
+                          key={badge.id}
+                          className="ui-mdpc__unfold"
+                          data-on={badge.active ? '' : undefined}
+                          aria-hidden="true"
+                        >
+                          <span className="ui-mdpc__unfold-inner">
+                            <span className="ui-mdpc__badge" data-tone={badge.tone}>
+                              {badge.icon}
+                              <span>{badge.label}</span>
+                            </span>
+                          </span>
+                        </span>
+                      ))}
+                    </>
+                  }
+                  effort={
+                    triggerEffortLabel && (
+                      <span className="ui-mdpc__detail">
+                        <Swap id={triggerEffortLabel}>{triggerEffortLabel}</Swap>
+                      </span>
+                    )
+                  }
+                  extras={triggerIndicators.map((ind) => (
+                    <span
+                      key={ind.id}
+                      className="ui-mdpc__unfold"
+                      data-on={ind.on ? '' : undefined}
+                      aria-hidden="true"
+                    >
+                      <span className="ui-mdpc__detail">· {ind.node}</span>
                     </span>
-                  </span>
-                ))}
-                {triggerEffortLabel && (
-                  <span className="ui-mdpc__detail">
-                    <Swap id={triggerEffortLabel}>{triggerEffortLabel}</Swap>
-                  </span>
-                )}
-                {triggerIndicators.map((ind) => (
-                  <span
-                    key={ind.id}
-                    className="ui-mdpc__unfold"
-                    data-on={ind.on ? '' : undefined}
-                    aria-hidden="true"
-                  >
-                    <span className="ui-mdpc__detail">· {ind.node}</span>
-                  </span>
-                ))}
-                {activeSource && <OriginWords origin={activeSource} />}
+                  ))}
+                  origin={activeSource}
+                />
               </>
             ) : (
               <span className="ui-mdpc__name">

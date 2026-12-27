@@ -21,6 +21,7 @@ import type { IdleSessionsSettings } from './idle-release'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { LanguageSetting, Locale } from './locale'
 import type { MarketServer, MarketSkill } from './marketplace'
+import { DEFAULT_MODEL_LINE, type ModelLine } from './model-line'
 import type { ProjectSortMode } from './project-sort'
 import {
   DEFAULT_IN_APP_TOAST_DURATION,
@@ -404,6 +405,7 @@ export interface SettingsFile {
     effortStyle: EffortStyle // how the model picker draws adjustable effort levels
     effortGlow: boolean // ambient depth glow at the bottom of the model picker card
     effortTranslated: boolean // effort levels in the interface's language, not as the agent names them
+    modelLine: ModelLine // how a model reads in one line; replaced whole
     uiSize: UiSize // interface text in px (12-16, default 13); every step and row follows it
     textSize: TextSize // the composer in px (12-22, default 15); thread prose a pixel less
     codeSize: CodeSize // code blocks, inline code, editor and diffs in px (10-20, default 12)
@@ -1490,6 +1492,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     effortStyle: 'morph',
     effortGlow: false,
     effortTranslated: false,
+    modelLine: DEFAULT_MODEL_LINE,
     uiSize: DEFAULT_UI_SIZE,
     textSize: DEFAULT_TEXT_SIZE,
     codeSize: DEFAULT_CODE_SIZE,

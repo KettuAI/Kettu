@@ -45,6 +45,7 @@ import {
 import { IN_APP_TOAST_DURATIONS } from '@shared/attention-toast'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
 import { BROWSER_ENGINE_MODES, BROWSER_IDLE_DETACH_MODES } from '@shared/browser'
+import { checkModelLine, readModelLine } from '@shared/model-line'
 import { PROJECT_SORT_MODES } from '@shared/project-sort'
 import {
   isNotificationSoundPreset,
@@ -782,6 +783,7 @@ function readCustomLogPaths(value: unknown): Partial<Record<AgentId, string[]>> 
 // Stored values read leniently, so a file a later version wrote keeps what this one knows.
 const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknown) => unknown>>> = {
   appearance: {
+    modelLine: readModelLine,
     sidebarStyle: readSidebarStyle,
     sidebarOrder: readSidebarOrder,
     sidebarHidden: readSidebarPages,
@@ -799,7 +801,7 @@ const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknow
   },
 }
 
-const LENIENT_RECORD_KEYS = new Set(['pluginSlots', 'pluginKinds', 'customLogPaths'])
+const LENIENT_RECORD_KEYS = new Set(['modelLine', 'pluginSlots', 'pluginKinds', 'customLogPaths'])
 const LENIENT_STRING_KEYS = new Set(['sidebarStyle'])
 const APPEARANCE_NORMALIZERS: Record<string, (value: unknown) => unknown> = {
   codeSize: migrateCodeSize,
@@ -1039,6 +1041,7 @@ const SECTION_FIELDS = {
     effortStyle: oneOf(...EFFORT_STYLES),
     effortGlow: isBoolean,
     effortTranslated: isBoolean,
+    modelLine: checkModelLine,
     uiSize: isUiSizeChoice,
     textSize: isTextSizeChoice,
     codeSize: isCodeSizeChoice,

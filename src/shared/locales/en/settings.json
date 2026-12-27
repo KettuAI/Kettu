@@ -374,6 +374,27 @@
       "descriptionDisabled": "Applies only when restoring the last prompt after interrupting is turned on.",
       "keywords": "composer stop cancel interrupt restore attachments images files refill"
     },
+    "modelLine": {
+      "name": "Model label",
+      "description": "Drag to reorder, click to hide or show. @ mentions, workflow steps and other places that name a model follow it.",
+      "keywords": "model name effort source provider gateway upstream order arrange hide show label button composer display",
+      "parts": {
+        "model": "Model",
+        "effort": "Effort",
+        "source": "Source"
+      },
+      "always": "The model always shows. Drag it to another place.",
+      "sortHint": "Press the left or right arrow key to move it.",
+      "preview": "Preview",
+      "restore": "Restore default"
+    },
+    "modelLineSource": {
+      "name": "Source wording",
+      "description": "For a model behind a gateway, in full writes “gateway · upstream”. Without a gateway both read the same.",
+      "keywords": "model source provider gateway upstream nearest full wording label",
+      "nearest": "Nearest",
+      "full": "In full"
+    },
     "promptCacheExpiryNotice": {
       "name": "Prompt cache expiration reminder",
       "description": "Show a reminder row in the tray above the composer when starting a message after the prompt cache has expired, with what sending it reads again. Turn off to hide it; the cache status in the footer stays visible.",
