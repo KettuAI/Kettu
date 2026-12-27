@@ -162,6 +162,8 @@ export class ExternalBrowserManager {
 
   // Shared per-session state.
   private readonly sessions = new Map<string, ExternalSession>()
+  /** Owned tabs retained after `setSessions()` drops a session until `endSessions()` closes them. */
+  private readonly pendingEndedOwnedTabs = new Map<string, Set<string>>()
   private readonly sessionModes = new Map<string, SessionBrowserEngine>()
   private readonly isolatedSessions = new Set<string>()
   private isolationCheck: ((sessionId: string) => boolean) | null = null
@@ -1050,6 +1052,7 @@ export class ExternalBrowserManager {
     this.cdpToExtTabIds.clear()
     this.physicalTabOwners.clear()
     this.tabProtection.clearAll()
+    this.pendingEndedOwnedTabs.clear()
     this.client?.close()
     this.client = null
     this.activePort = null
@@ -2341,6 +2344,12 @@ export class ExternalBrowserManager {
     for (const sessionId of sessionIds) {
       this.clearIdleTimer(sessionId)
       this.clearAmbiguousDetachTakeoversForSession(sessionId)
+      const pendingOwned = this.pendingEndedOwnedTabs.get(sessionId)
+      if (pendingOwned) {
+        this.pendingEndedOwnedTabs.delete(sessionId)
+        for (const tabId of pendingOwned) ownedTabs.add(tabId)
+        touched = true
+      }
       const session = this.sessions.get(sessionId)
       if (session) {
         this.bumpSessionGeneration(session)
@@ -2383,7 +2392,7 @@ export class ExternalBrowserManager {
   }
 
   /** Releases all tracking for a session without closing any browser tabs. */
-  forget(sessionId: string): void {
+  forget(sessionId: string, retainOwnedForEnd = false): void {
     this.clearIdleTimer(sessionId)
     this.clearAmbiguousDetachTakeoversForSession(sessionId)
     const session = this.sessions.get(sessionId)
@@ -2395,6 +2404,16 @@ export class ExternalBrowserManager {
       for (const tabId of session.ownedTabs) tabsToRelease.add(tabId)
       for (const tabId of session.sharedTabs) tabsToRelease.add(tabId)
       if (session.agentTab) tabsToRelease.add(session.agentTab)
+    }
+    if (retainOwnedForEnd && session && session.ownedTabs.length > 0) {
+      const shared = new Set(session.sharedTabs.flatMap((id) => this.equivalentTabIds(id)))
+      const owned = session.ownedTabs.filter(
+        (id) => !this.equivalentTabIds(id).some((eqId) => shared.has(eqId)),
+      )
+      this.pendingEndedOwnedTabs.delete(sessionId)
+      if (owned.length > 0) this.pendingEndedOwnedTabs.set(sessionId, new Set(owned))
+    } else {
+      this.pendingEndedOwnedTabs.delete(sessionId)
     }
     this.sessions.delete(sessionId)
     this.sessionModes.delete(sessionId)
@@ -2440,6 +2459,8 @@ export class ExternalBrowserManager {
 
     this.sessionModes.delete(fromSessionId)
     this.isolatedSessions.delete(fromSessionId)
+    this.pendingEndedOwnedTabs.delete(fromSessionId)
+    this.pendingEndedOwnedTabs.delete(toSessionId)
     if (wasIsolated) {
       this.isolatedSessions.add(toSessionId)
     } else if (mode !== undefined) {
@@ -2486,13 +2507,14 @@ export class ExternalBrowserManager {
   /** Releases external browser tracking for sessions or draft keys no longer in the renderer list. */
   setSessions(sessionIds: readonly string[]): void {
     const live = new Set(sessionIds)
+    for (const sessionId of live) this.pendingEndedOwnedTabs.delete(sessionId)
     const tracked = new Set<string>([
       ...this.sessions.keys(),
       ...this.sessionModes.keys(),
       ...this.isolatedSessions.keys(),
     ])
     for (const sessionId of tracked) {
-      if (!live.has(sessionId)) this.forget(sessionId)
+      if (!live.has(sessionId)) this.forget(sessionId, true)
     }
   }
 
@@ -3150,6 +3172,7 @@ export class ExternalBrowserManager {
     this.clearPhysicalTabOwnerByTabId(extId)
     this.bumpTargetGeneration(extId)
     this.pendingSharedTabs = this.pendingSharedTabs.filter((id) => id !== extId)
+    this.prunePendingEndedOwnedTab(extId)
     this.extKnownTabs.delete(extId)
     const target = this.extTargets.get(extId)
     target?.markDestroyed()
@@ -4513,6 +4536,7 @@ export class ExternalBrowserManager {
     this.clearPhysicalTabOwnerByTabId(targetId)
     this.bumpTargetGeneration(targetId)
     this.allKnownPageTargets.delete(targetId)
+    this.prunePendingEndedOwnedTab(targetId)
     this.directOverlayWorlds.delete(targetId)
     this.targetCleanups.get(targetId)?.()
     this.targetCleanups.delete(targetId)
@@ -5923,7 +5947,14 @@ export class ExternalBrowserManager {
     }
   }
 
+  private prunePendingEndedOwnedTab(tabId: string): void {
+    for (const [sessionId, tabs] of this.pendingEndedOwnedTabs) {
+      if (tabs.delete(tabId) && tabs.size === 0) this.pendingEndedOwnedTabs.delete(sessionId)
+    }
+  }
+
   private ensureSession(sessionId: string): ExternalSession {
+    this.pendingEndedOwnedTabs.delete(sessionId)
     let session = this.sessions.get(sessionId)
     if (!session) {
       session = {

@@ -224,15 +224,17 @@ export function OpenedFrame({
       return
     }
     if (initializedPanelRef.current !== target.panel) {
-      saveArtifactScroll(
-        {
-          panel: initializedPanelRef.current,
-          artifactId: target.artifactId,
-          version: prevVersionRef.current,
-          page: target.page,
-        },
-        { x: 0, y: el.scrollTop },
-      )
+      if (el.isConnected) {
+        saveArtifactScroll(
+          {
+            panel: initializedPanelRef.current,
+            artifactId: target.artifactId,
+            version: prevVersionRef.current,
+            page: target.page,
+          },
+          { x: 0, y: el.scrollTop },
+        )
+      }
       initializedPanelRef.current = target.panel
       prevVersionRef.current = target.version
       const saved = savedArtifactScroll(target)
@@ -246,15 +248,17 @@ export function OpenedFrame({
       return
     }
     if (prevVersionRef.current !== target.version) {
-      saveArtifactScroll(
-        {
-          panel: target.panel,
-          artifactId: target.artifactId,
-          version: prevVersionRef.current,
-          page: target.page,
-        },
-        { x: 0, y: el.scrollTop },
-      )
+      if (el.isConnected) {
+        saveArtifactScroll(
+          {
+            panel: target.panel,
+            artifactId: target.artifactId,
+            version: prevVersionRef.current,
+            page: target.page,
+          },
+          { x: 0, y: el.scrollTop },
+        )
+      }
       prevVersionRef.current = target.version
     }
   }, [
@@ -265,10 +269,10 @@ export function OpenedFrame({
     scrollTarget.page,
     maxScroll,
   ])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scroller.current
     return () => {
-      if (el) saveArtifactScroll(scrollTargetRef.current, { x: 0, y: el.scrollTop })
+      if (el?.isConnected) saveArtifactScroll(scrollTargetRef.current, { x: 0, y: el.scrollTop })
     }
   }, [scroller])
   return (
@@ -277,8 +281,9 @@ export function OpenedFrame({
       className="k-ce-open"
       style={{ left: opened.x, width }}
       onScroll={(event) => {
-        const top = event.currentTarget.scrollTop
-        saveArtifactScroll(scrollTargetRef.current, { x: 0, y: top })
+        const el = event.currentTarget
+        const top = el.scrollTop
+        if (el.isConnected) saveArtifactScroll(scrollTargetRef.current, { x: 0, y: top })
         onScroll(top)
       }}
     >
