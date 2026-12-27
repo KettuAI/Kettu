@@ -15,9 +15,17 @@ import {
 } from '@shared/remote/pairing'
 import type { DirectAddress } from '@shared/remote/protocol'
 
+const ATTEMPT_BYTES = 16
+
+function newAttemptId(): string {
+  return Buffer.from(crypto.getRandomValues(new Uint8Array(ATTEMPT_BYTES))).toString('base64url')
+}
+
 export interface PairingAnswer {
   add: boolean
   name: string
+  /** Per-attempt nonce from the `confirm` event; must match the active attempt on the host. */
+  attempt: string
 }
 
 /**
@@ -31,11 +39,18 @@ export interface PairingCode {
   readonly secret: Uint8Array
 }
 
+/** One connection's exclusive hold on a pairing code, from handshake claim through decision. */
+export interface PairingAttempt {
+  readonly code: PairingCode
+  readonly id: string
+}
+
 interface Code extends PairingCode {
   expiresAt: number
   attempts: number
   state: CodeState
   timer: ReturnType<typeof setTimeout> | null
+  attempt: PairingAttempt | null
   answer: ((answer: PairingAnswer | null) => void) | null
 }
 
@@ -70,6 +85,7 @@ export class PairingCodes {
       attempts: 0,
       state: 'open',
       timer: null,
+      attempt: null,
       answer: null,
     }
     this.code = code
@@ -94,57 +110,70 @@ export class PairingCodes {
     if (this.code.attempts >= PAIRING_ATTEMPTS) this.end(this.code, 'attempts')
   }
 
-  /** Holds the code for the connection whose secret checked out; false when it is gone. */
-  claim(code: PairingCode): boolean {
+  /** Holds the code for the connection whose secret checked out; null when it is gone. */
+  claim(code: PairingCode): PairingAttempt | null {
     if (code !== this.code || this.code.state !== 'open' || this.now() >= this.code.expiresAt) {
-      return false
+      return null
     }
+    const attempt: PairingAttempt = { code, id: newAttemptId() }
     this.code.state = 'claimed'
-    return true
+    this.code.attempt = attempt
+    return attempt
   }
 
   /** Asks the asker about the device; resolves to its answer, or null once the code is void. */
   ask(
-    code: PairingCode,
+    attempt: PairingAttempt,
     device: PairingDevice,
     verificationCode?: string,
   ): Promise<PairingAnswer | null> {
     const held = this.code
-    if (code !== held || held.state !== 'claimed') return Promise.resolve(null)
+    if (!held || held !== attempt.code || held.attempt !== attempt || held.state !== 'claimed') {
+      return Promise.resolve(null)
+    }
     held.state = 'asking'
     return new Promise((resolve) => {
       held.answer = resolve
       this.options.send(held.codeId, {
         state: 'confirm',
         device,
+        attempt: attempt.id,
         ...(verificationCode !== undefined ? { code: verificationCode } : {}),
       })
     })
   }
 
-  /** The asker's answer; a rejection voids the code. */
-  answer(codeId: number, answer: PairingAnswer): void {
+  /** The asker's answer; rejects stale or mismatched attempts; a rejection voids the code. */
+  answer(codeId: number, answer: PairingAnswer): boolean {
     const code = this.code
-    if (code?.codeId !== codeId || code.state !== 'asking') return
-    const resolve = code.answer!
+    if (code?.codeId !== codeId || code.state !== 'asking' || !code.answer || !code.attempt) {
+      return false
+    }
+    if (typeof answer.attempt !== 'string' || answer.attempt !== code.attempt.id) return false
+    const resolve = code.answer
     code.answer = null
     resolve(answer)
     if (!answer.add) this.end(code, 'rejected')
+    return true
   }
 
   /** The device was added: the code has done its one pairing. */
-  added(code: PairingCode, device: PairedDevice): void {
-    if (code !== this.code) return
-    this.clear(this.code)
-    this.options.send(code.codeId, { state: 'added', device })
+  added(attempt: PairingAttempt, device: PairedDevice): void {
+    const held = this.code
+    if (!held || held !== attempt.code || held.attempt !== attempt) return
+    this.clear(held)
+    this.options.send(held.codeId, { state: 'added', device })
   }
 
   /** The connection holding the code ended before it was added: the code takes devices again. */
-  release(code: PairingCode): void {
+  release(attempt: PairingAttempt): void {
     const held = this.code
-    if (code !== held || held.state === 'open') return
+    if (!held || held !== attempt.code || held.attempt !== attempt || held.state === 'open') {
+      return
+    }
     held.answer?.(null)
     held.answer = null
+    held.attempt = null
     if (this.now() >= held.expiresAt) return this.end(held, 'expired')
     held.state = 'open'
     this.wait(held)
@@ -184,6 +213,7 @@ export class PairingCodes {
   private clear(code: Code): void {
     if (code.timer) clearTimeout(code.timer)
     code.timer = null
+    code.attempt = null
     code.answer = null
     this.code = null
   }

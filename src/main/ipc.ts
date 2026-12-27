@@ -41,7 +41,7 @@ import {
   type WslManageAction,
   type WslManageResult,
 } from '@shared/remote/hosts'
-import { parsePairingLink } from '@shared/remote/pairing'
+import { isPairingAttempt, parsePairingLink } from '@shared/remote/pairing'
 import {
   createShortPairingCode,
   redeemShortPairingCode,
@@ -1812,10 +1812,13 @@ export function registerIpcHandlers({
     codeOwners.release(owned)
     remoteHost.closePairing(owned)
   })
-  handle('remote:pair-answer', 3, ({ event }, codeId, add, name) => {
+  handle('remote:pair-answer', 4, ({ event }, codeId, add, name, attempt) => {
     if (typeof add !== 'boolean') throw new Error('"remote:pair-answer" takes whether to add')
+    if (attempt !== undefined && !isPairingAttempt(attempt)) {
+      throw new Error('"remote:pair-answer" takes a valid attempt id')
+    }
     const owned = ownCode(event.sender, codeId)
-    if (owned !== null) remoteHost.answerPairing(owned, add, add ? deviceName(name) : '')
+    if (owned !== null) remoteHost.answerPairing(owned, add, add ? deviceName(name) : '', attempt)
   })
   handle('remote:short-code-create', 2, async (_, value, expiresAt) => {
     if (!effectiveDesktopCloudEnabled(settings.get())) return null

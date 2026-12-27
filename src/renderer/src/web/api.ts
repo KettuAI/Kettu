@@ -730,8 +730,15 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       },
       pair: () => admin('remote.pair'),
       closePairing: (codeId) => done(admin('remote.closePairing', { codeId })),
-      answerPairing: (codeId, add, name) =>
-        done(admin('remote.answerPairing', { codeId, add, name })),
+      answerPairing: (codeId, add, name, attempt) =>
+        done(
+          admin('remote.answerPairing', {
+            codeId,
+            add,
+            name,
+            ...(attempt !== undefined ? { attempt } : {}),
+          }),
+        ),
       createShortCode: (link, expiresAt) =>
         HOSTED
           ? createShortPairingCode({ base: accountUrl, link, expiresAt })

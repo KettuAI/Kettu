@@ -511,11 +511,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       })
       return { codeId }
     },
-    'pair.answer': async ({ codeId, add, name }, connection) => {
+    'pair.answer': async ({ codeId, add, name, attempt }, connection) => {
       if (codeOwners.get(codeId) !== connection) {
         throw new ControlError('not_found', 'This connection opened no such code')
       }
-      starting().answerPairing(codeId, add, name)
+      starting().answerPairing(codeId, add, name, attempt)
       return null
     },
     'direct.get': async () => {

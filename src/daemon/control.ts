@@ -37,7 +37,7 @@ import {
   type HostStatus as RemoteHostStatus,
   type SshAddress,
 } from '@shared/remote/hosts'
-import { parsePairingLink, type PairingState } from '@shared/remote/pairing'
+import { isPairingAttempt, parsePairingLink, type PairingState } from '@shared/remote/pairing'
 import { isRelayHostId, isRelayRoutingMode, type RelayRoutingMode } from '@shared/remote/relay'
 import {
   parseReportRequest,
@@ -188,7 +188,10 @@ export interface ControlCalls {
    */
   'pair.open': { params: undefined; result: { codeId: number } }
   /** Adds the device this connection's code was asked about, under `name`, or rejects it. */
-  'pair.answer': { params: { codeId: number; add: boolean; name: string }; result: null }
+  'pair.answer': {
+    params: { codeId: number; add: boolean; name: string; attempt?: string }
+    result: null
+  }
   'direct.get': { params: undefined; result: DirectReport }
   /**
    * Listens on another port, or tries the same one again after it could not be opened; settles
@@ -486,14 +489,22 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
   },
   'pair.open': none,
   'pair.answer': (raw) => {
-    const { codeId, add, name } = record(raw)
+    const { codeId, add, name, attempt } = record(raw)
     if (!Number.isSafeInteger(codeId)) {
       throw new ControlError('invalid_params', 'codeId must be an integer')
     }
     if (typeof add !== 'boolean') throw new ControlError('invalid_params', 'add must be a boolean')
+    if (attempt !== undefined && !isPairingAttempt(attempt)) {
+      throw new ControlError('invalid_params', 'attempt must be a valid pairing attempt id')
+    }
     const kept = add ? normalizeDeviceName(name) : ''
     if (kept === null) throw new ControlError('invalid_params', 'The name must not be empty')
-    return { codeId: codeId as number, add, name: kept }
+    return {
+      codeId: codeId as number,
+      add,
+      name: kept,
+      ...(attempt !== undefined ? { attempt } : {}),
+    }
   },
   'direct.get': none,
   'direct.port': (raw) => {
