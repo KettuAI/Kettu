@@ -159,7 +159,7 @@ describe('the other files that could not be read', () => {
     const sharingPath = join(dir, 'published-artifacts.json')
     const vaultPath = join(dir, 'ssh-servers.json')
     const before = await AppStateStore.load(dir)
-    before.update({ lastRunVersion: '0.1.100' })
+    before.update({ lastRunVersion: '0.1.100', skippedUpdate: '0.1.99' })
     await before.flush()
     const stateText = await readFile(statePath, 'utf8')
     failing.set(statePath, Infinity)
@@ -205,13 +205,120 @@ describe('the other files that could not be read', () => {
 
     failing.clear()
     expect(await retryUnread()).toEqual([])
-    expect(state.get().lastRunVersion).toBe('0.1.100')
+    expect(state.get().lastRunVersion).toBe('0.1.104')
+    expect(state.get().skippedUpdate).toBe('0.1.99')
     expect(origins.origins('/p')).toEqual(['https://a.example'])
     expect(sharing.account()).toBeNull()
     expect(vault.snapshot().enabled).toBe(true)
     origins.add('/p', 'https://b.example')
-    await origins.flush()
+    await Promise.all([state.flush(), origins.flush()])
+    expect(JSON.parse(await readFile(statePath, 'utf8'))).toMatchObject({
+      lastRunVersion: '0.1.104',
+      skippedUpdate: '0.1.99',
+    })
     expect(JSON.parse(await readFile(originsPath, 'utf8')).projects['/p']).toHaveLength(2)
+  })
+
+  it('merges held AppStateStore updates and rolloutSeed over reloaded disk state and persists them after release (#12474)', async () => {
+    const statePath = join(dir, 'app-state.json')
+    await writeFile(
+      statePath,
+      JSON.stringify({
+        version: 1,
+        lastRunVersion: '0.1.100',
+        dismissedUpdate: null,
+        skippedUpdate: '0.1.98',
+        windowsPinnedAppId: 'kettu.pinned.id',
+        askedClients: ['client-disk'],
+        lastSignedOut: { reason: 'expired', at: 1_700_000_000_000 },
+        rolloutSeed: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      }),
+      'utf8',
+    )
+    const beforeText = await readFile(statePath, 'utf8')
+    failing.set(statePath, Infinity)
+
+    const store = await AppStateStore.load(dir)
+    const heldSeed = store.get().rolloutSeed
+    expect(heldSeed).toMatch(/^[0-9a-f]{32}$/)
+    expect(heldSeed).not.toBe('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
+
+    store.update({
+      dismissedUpdate: '0.1.110',
+      notifiedUpdate: '0.1.110',
+      askedClients: ['client-held'],
+      lastSignedOut: null,
+    })
+    await store.flush()
+    expect((await contents(statePath)).text).toBe(beforeText)
+
+    // Still unreadable: retry keeps held updates intact and writes nothing to disk.
+    expect(await retryUnread()).toEqual(['app-state.json'])
+    expect(store.get().dismissedUpdate).toBe('0.1.110')
+    expect(store.get().rolloutSeed).toBe(heldSeed)
+    expect((await contents(statePath)).text).toBe(beforeText)
+
+    // Readable again: held fields and rolloutSeed win over disk, unmutated disk fields return,
+    // and persistence is scheduled after writer.release().
+    failing.clear()
+    expect(await retryUnread()).toEqual([])
+    expect(store.get()).toMatchObject({
+      lastRunVersion: '0.1.100',
+      skippedUpdate: '0.1.98',
+      windowsPinnedAppId: 'kettu.pinned.id',
+      dismissedUpdate: '0.1.110',
+      notifiedUpdate: '0.1.110',
+      askedClients: ['client-disk', 'client-held'],
+      lastSignedOut: null,
+      rolloutSeed: heldSeed,
+    })
+
+    await store.flush()
+    const persisted = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>
+    expect(persisted).toMatchObject({
+      lastRunVersion: '0.1.100',
+      skippedUpdate: '0.1.98',
+      windowsPinnedAppId: 'kettu.pinned.id',
+      dismissedUpdate: '0.1.110',
+      notifiedUpdate: '0.1.110',
+      askedClients: ['client-disk', 'client-held'],
+      lastSignedOut: null,
+      rolloutSeed: heldSeed,
+    })
+  })
+
+  it('persists held AppStateStore updates when app-state.json had null rolloutSeed or disappears before retry (#12474)', async () => {
+    const statePath = join(dir, 'app-state.json')
+    await writeFile(
+      statePath,
+      JSON.stringify({
+        version: 1,
+        lastRunVersion: '0.1.95',
+        dismissedUpdate: null,
+        rolloutSeed: null,
+      }),
+      'utf8',
+    )
+    failing.set(statePath, Infinity)
+
+    const store = await AppStateStore.load(dir)
+    const heldSeed = store.get().rolloutSeed
+    expect(heldSeed).toMatch(/^[0-9a-f]{32}$/)
+    store.update({ dismissedUpdate: '0.1.111' })
+
+    // Remove the file before retry so holdUnread takes the missing-file release path.
+    failing.clear()
+    await rm(statePath)
+    expect(await retryUnread()).toEqual([])
+    expect(store.get().dismissedUpdate).toBe('0.1.111')
+    expect(store.get().rolloutSeed).toBe(heldSeed)
+
+    await store.flush()
+    const persisted = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>
+    expect(persisted).toMatchObject({
+      dismissedUpdate: '0.1.111',
+      rolloutSeed: heldSeed,
+    })
   })
 
   it('are not replaced by a new key or sign-in', async () => {

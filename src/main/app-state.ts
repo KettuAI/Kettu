@@ -205,11 +205,41 @@ function clientIds(value: unknown): string[] {
     .slice(-MAX_ASKED)
 }
 
+function mergeAskedClients(disk: readonly string[], held: readonly string[] | undefined): string[] {
+  if (!held) return disk.slice(-MAX_ASKED)
+  const seen = new Set<string>()
+  const merged: string[] = []
+  for (const id of [...disk, ...held]) {
+    if (seen.has(id)) continue
+    seen.add(id)
+    merged.push(id)
+  }
+  return merged.slice(-MAX_ASKED)
+}
+
+class AppStateWriter extends JsonFileWriter {
+  private onRelease: (() => void) | null = null
+
+  setOnRelease(callback: () => void): void {
+    this.onRelease = callback
+  }
+
+  override release(): void {
+    super.release()
+    const callback = this.onRelease
+    this.onRelease = null
+    callback?.()
+  }
+}
+
 /** Owns app-state.json: small facts main remembers between launches. */
 export class AppStateStore {
+  private held = false
+  private heldUpdates: Partial<AppState> = {}
+
   private constructor(
     private state: AppState,
-    private readonly writer: JsonFileWriter,
+    private readonly writer: AppStateWriter,
   ) {}
 
   static async load(userDataPath: string): Promise<AppStateStore> {
@@ -243,14 +273,16 @@ export class AppStateStore {
         log.error('Could not move the invalid app-state.json aside', error)
       }
     }
-    const writer = new JsonFileWriter(path, log)
+    const writer = new AppStateWriter(path, log)
     const store = new AppStateStore(state, writer)
     if (read.kind === 'failed') {
+      store.held = true
+      writer.setOnRelease(() => store.releaseHeld())
       holdUnread(path, read.reason, {
         writer,
         log,
         take: (value) => {
-          store.state = parseAppState(value) ?? store.state
+          store.mergeReloaded(value)
         },
       })
     }
@@ -274,6 +306,10 @@ export class AppStateStore {
 
   update(changes: Partial<AppState>): void {
     const next = { ...this.state, ...changes }
+    const askedClients = next.askedClients.slice(-MAX_ASKED)
+    if (this.held) {
+      this.recordHeldUpdates(changes, askedClients)
+    }
     if (
       next.lastRunVersion === this.state.lastRunVersion &&
       next.dismissedUpdate === this.state.dismissedUpdate &&
@@ -294,12 +330,48 @@ export class AppStateStore {
     ) {
       return
     }
-    this.state = { ...next, askedClients: next.askedClients.slice(-MAX_ASKED) }
-    const file: AppStateFile = { version: 1, ...this.state }
-    this.writer.schedule(file)
+    this.state = { ...next, askedClients }
+    this.schedulePersist()
   }
 
   flush(options?: JsonFileFlushOptions): Promise<void> {
     return this.writer.flush(options)
+  }
+
+  private schedulePersist(): void {
+    const file: AppStateFile = { version: 1, ...this.state }
+    this.writer.schedule(file)
+  }
+
+  private recordHeldUpdates(changes: Partial<AppState>, askedClients: string[]): void {
+    for (const [key, value] of Object.entries(changes) as Array<
+      [keyof AppState, AppState[keyof AppState] | undefined]
+    >) {
+      if (value === undefined) continue
+      if (key === 'askedClients') {
+        this.heldUpdates.askedClients = askedClients
+      } else {
+        ;(this.heldUpdates as Record<string, unknown>)[key] = value
+      }
+    }
+  }
+
+  private mergeReloaded(value: unknown): void {
+    const disk = parseAppState(value)
+    if (!disk) return
+    this.state = {
+      ...disk,
+      ...this.heldUpdates,
+      askedClients: mergeAskedClients(disk.askedClients, this.heldUpdates.askedClients),
+    }
+  }
+
+  private releaseHeld(): void {
+    const hasHeldUpdates = Object.keys(this.heldUpdates).length > 0
+    this.held = false
+    this.heldUpdates = {}
+    if (hasHeldUpdates) {
+      this.schedulePersist()
+    }
   }
 }
