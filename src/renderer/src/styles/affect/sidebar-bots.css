@@ -323,6 +323,16 @@
     width var(--duration-fast) ease,
     height var(--duration-fast) ease;
 }
+/* The empty section's New Bot: a Bot's row with a dashed place where the avatar goes. */
+.kettu-bot-slot__mark {
+  display: grid;
+  place-items: center;
+  width: var(--bot-avatar-size);
+  height: var(--bot-avatar-size);
+  border: 1px dashed var(--border-strong);
+  border-radius: calc(var(--bot-avatar-size) * 0.26);
+  color: var(--muted);
+}
 .kettu-bot-row__text {
   display: flex;
   flex: 1 1 auto;

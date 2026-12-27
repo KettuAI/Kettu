@@ -45,7 +45,7 @@
     "emptyInline": "· 暂无",
     "newShort": "新建",
     "add": "新建 Bot",
-    "empty": "创建一个常驻 Bot，统一承接 Telegram、飞书、GitHub 与定时任务，并按需跨项目或跨电脑调度工作会话。",
+    "empty": "常驻的帮手，能定时干活",
     "pendingHost": "{{count}} 条离线待办",
     "subReady": "常驻就绪",
     "subNeedsYou": "{{count}} 项等你拍板",

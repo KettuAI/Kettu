@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactElement, type ReactNode } from 'react'
 import { Add01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -60,8 +60,6 @@ export function NewBotHostPickerButton({
   onOpenChange?: (open: boolean) => void
 }) {
   const { t } = useTranslation('bots')
-  const [open, setOpen] = useState(false)
-  const [mounted, setMounted] = useState(false)
   const target = useNewBotTarget(hosts)
 
   if (target.kind === 'none') return null
@@ -91,6 +89,46 @@ export function NewBotHostPickerButton({
   }
 
   return (
+    <NewBotHostMenu
+      hostIds={target.hostIds}
+      align={align}
+      groupName={groupName}
+      onOpenChange={onOpenChange}
+      trigger={
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={label}
+          title={label}
+          className={buttonClassName}
+        />
+      }
+    >
+      <Glyph icon={Add01Icon} size={14} />
+    </NewBotHostMenu>
+  )
+}
+
+/** Asks which online computer the new Bot goes on. */
+function NewBotHostMenu({
+  hostIds,
+  align,
+  groupName,
+  onOpenChange,
+  trigger,
+  children,
+}: {
+  hostIds: readonly (string | null)[]
+  align: 'start' | 'end'
+  groupName?: string
+  onOpenChange?: (open: boolean) => void
+  trigger: ReactElement
+  children: ReactNode
+}) {
+  const { t } = useTranslation('bots')
+  const [open, setOpen] = useState(false)
+  const [mounted, setMounted] = useState(false)
+  return (
     <DropdownMenu
       open={open}
       onOpenChange={(next) => {
@@ -102,24 +140,12 @@ export function NewBotHostPickerButton({
         if (!next) setMounted(false)
       }}
     >
-      <DropdownMenuTrigger
-        render={
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label={label}
-            title={label}
-            className={buttonClassName}
-          />
-        }
-      >
-        <Glyph icon={Add01Icon} size={14} />
-      </DropdownMenuTrigger>
+      <DropdownMenuTrigger render={trigger}>{children}</DropdownMenuTrigger>
       {mounted && (
         <DropdownMenuContent align={align}>
           <DropdownMenuGroup>
             <DropdownMenuLabel>{t('sidebar.newOnHostTitle')}</DropdownMenuLabel>
-            {target.hostIds.map((hostId) => (
+            {hostIds.map((hostId) => (
               <HostPickerMenuItem
                 key={hostId ?? THIS_COMPUTER}
                 hostId={hostId}
@@ -130,5 +156,54 @@ export function NewBotHostPickerButton({
         </DropdownMenuContent>
       )}
     </DropdownMenu>
+  )
+}
+
+/**
+ * The place an empty Bot section holds, shaped like a Bot's row: New Bot and a line on what a Bot
+ * is. Nothing while no shown computer is online.
+ */
+export function NewBotSlot({ hosts }: { hosts: readonly (string | null)[] }) {
+  const { t } = useTranslation('bots')
+  const target = useNewBotTarget(hosts)
+  if (target.kind === 'none') return null
+
+  const row = {
+    type: 'button',
+    'data-sidebar-row': '',
+    'data-new-bot-slot': '',
+    tabIndex: -1,
+    title: t('sidebar.add'),
+    className: 'ui-as-side__item ui-as-chat-folder kettu-bot-row__item',
+  } as const
+  const face = (
+    <>
+      <span className="kettu-bot-row__avatar-wrap">
+        <span className="kettu-bot-card__avatar kettu-bot-slot__mark" aria-hidden>
+          <Glyph icon={Add01Icon} size={16} />
+        </span>
+      </span>
+      <span className="kettu-bot-row__text">
+        <span className="kettu-bot-row__head">
+          <span className="ui-as-side__text kettu-bot-row__name">{t('sidebar.add')}</span>
+        </span>
+        <span className="kettu-bot-row__sub">{t('sidebar.empty')}</span>
+      </span>
+    </>
+  )
+  return (
+    <div className="kettu-bot-list">
+      <div className="ui-as-chat-folder-row kettu-bot-row">
+        {target.kind === 'direct' ? (
+          <button {...row} onClick={() => openBotEditor(null, { hostId: target.hostId })}>
+            {face}
+          </button>
+        ) : (
+          <NewBotHostMenu hostIds={target.hostIds} align="start" trigger={<button {...row} />}>
+            {face}
+          </NewBotHostMenu>
+        )}
+      </div>
+    </div>
   )
 }

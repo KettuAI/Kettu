@@ -106,6 +106,7 @@ import {
   useHiddenPausedHoldsCurrent,
   useHostBots,
   useInGroupOrder,
+  useNewBotTarget,
 } from './bot-group-hooks'
 import { BotFoldAvatars, BotHeadMenuItems, BotHeadMoreButton } from './bot-head'
 import { BotSubChatRow } from './bot-chat-row'
@@ -115,7 +116,7 @@ import { BotWorkRows } from './bot-work-rows'
 import { DraftTag } from './draft-tag'
 import { SidebarBotList, type RenderBotRow } from './sidebar-bot-list'
 import { RemoteHostPill } from './host-pill'
-import { NewBotHostPickerButton } from './new-bot-button'
+import { NewBotHostPickerButton, NewBotSlot } from './new-bot-button'
 import { resolveRemoteHostPill } from './host-pill-model'
 
 const DeleteBotDialog = lazyPart(() =>
@@ -292,9 +293,11 @@ export const BotsGroup = memo(function BotsGroup({
   const listed = useMemo(() => bots.map((bot) => ({ bot, hostId, away })), [bots, hostId, away])
   const entries = useInGroupOrder(listed, hosts, false)
   const open = useViewStore((s) => isBotsGroupOpen(s.collapsedProjects, hostId))
-  if (!loaded || (entries.length === 0 && filteredAll.hiddenCount === 0 && !hasUnpinnedGroup)) {
-    return null
-  }
+  const canCreate = useNewBotTarget(hosts).kind !== 'none'
+  const empty = entries.length === 0 && filteredAll.hiddenCount === 0 && !hasUnpinnedGroup
+  if (!loaded || (empty && !canCreate)) return null
+  // The empty section's slot is its New Bot, so the heading leaves its own out while it shows.
+  const slotShown = empty && open
   const label = t('sidebar.section')
 
   return (
@@ -308,7 +311,7 @@ export const BotsGroup = memo(function BotsGroup({
         importHost={away ? undefined : hostId}
         hosts={hosts}
         addControl={
-          !away ? (
+          !away && !slotShown ? (
             <button
               type="button"
               tabIndex={-1}
@@ -323,7 +326,7 @@ export const BotsGroup = memo(function BotsGroup({
         }
       />
       <SidebarFold open={open}>
-        <BotList hostId={hostId} away={away} />
+        {empty ? <NewBotSlot hosts={hosts} /> : <BotList hostId={hostId} away={away} />}
       </SidebarFold>
     </section>
   )
@@ -369,9 +372,11 @@ export const GlobalBotsGroup = memo(function GlobalBotsGroup({
   const open = useViewStore((s) => isGlobalBotsGroupOpen(s.collapsedProjects))
   const importHost = useBotImportHost(hosts)
   const [addOpen, setAddOpen] = useState(false)
-  if (!loaded || (entries.length === 0 && filteredAll.hiddenCount === 0 && !hasUnpinnedGroup)) {
-    return null
-  }
+  const canCreate = useNewBotTarget(hosts).kind !== 'none'
+  const empty = entries.length === 0 && filteredAll.hiddenCount === 0 && !hasUnpinnedGroup
+  if (!loaded || (empty && !canCreate)) return null
+  // The empty section's slot is its New Bot, so the heading leaves its own out while it shows.
+  const slotShown = empty && open
   const label = t('sidebar.section')
 
   return (
@@ -387,15 +392,17 @@ export const GlobalBotsGroup = memo(function GlobalBotsGroup({
         hosts={hosts}
         merged
         addControl={
-          <NewBotHostPickerButton
-            hosts={hosts}
-            buttonClassName="ui-as-chat-row__tool"
-            onOpenChange={setAddOpen}
-          />
+          slotShown ? undefined : (
+            <NewBotHostPickerButton
+              hosts={hosts}
+              buttonClassName="ui-as-chat-row__tool"
+              onOpenChange={setAddOpen}
+            />
+          )
         }
       />
       <SidebarFold open={open}>
-        <GlobalBotList hosts={hosts} away={away} />
+        {empty ? <NewBotSlot hosts={hosts} /> : <GlobalBotList hosts={hosts} away={away} />}
       </SidebarFold>
     </section>
   )
