@@ -325,6 +325,26 @@ export interface SessionToolsDeps {
   /** The level work in `botId`'s own folder was given; null for any other session. */
   botFolderWorkLevel?(sessionId: string, botId: string): BotGrantLevel | null
   /**
+   * Whether `callerSessionId` is an owner-direct Bot chat holding an existing `full` grant for
+   * the Bot work order at `(targetHostId, sessionId)`, allowing in-place permission elevation.
+   */
+  botCanElevateWork?(
+    callerSessionId: string,
+    targetHostId: string | null,
+    sessionId: string,
+  ): boolean
+  /**
+   * Elevates an in-flight Bot work order's recorded permission ceiling in place after
+   * `switch_session_agent` switches its session mode under an existing `full` grant.
+   */
+  elevateBotWorkPermission?(params: {
+    callerSessionId: string
+    targetHostId: string | null
+    sessionId: string
+    agentId: AgentId
+    mode: string
+  }): Promise<boolean> | boolean
+  /**
    * The level a Bot's session reaches the user's own sessions in a project at, from the Bot's
    * grants and where the caller's work came from; null when no grant covers the project.
    */

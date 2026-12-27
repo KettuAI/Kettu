@@ -256,6 +256,7 @@ export function botTaskLists(requests: readonly BotRequest[], now: number): BotT
         lists.running.push(request)
         break
       case 'queued':
+      case 'paused':
         lists.queued.push(request)
         break
       case 'waiting_host':

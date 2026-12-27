@@ -1,8 +1,14 @@
 // Keeps the agent, model and level of a Bot's work requests as their sessions have them now, also
 // for work whose session was switched before requests followed it.
 
-import { harnessOf, isFullAccessMode } from '@shared/agents'
-import { grantLevelOfScope, minGrantLevel, requestedModeGrantLevel } from '@shared/bot-grants'
+import { harnessOf, isFullAccessMode, type AgentId } from '@shared/agents'
+import {
+  grantLevelOfScope,
+  grantLevelRank,
+  minGrantLevel,
+  requestedModeGrantLevel,
+  scopeLevelOf,
+} from '@shared/bot-grants'
 import { readBotWorker, type BotWorker } from '@shared/bot-worker'
 import type { BotGrantLevel, BotRequest, BotWorkSessionState } from '@shared/bots'
 
@@ -21,6 +27,32 @@ export function workPermissionCeiling(request: BotRequest): BotGrantLevel {
   if (modeLevel !== null) return minGrantLevel(base, modeLevel)
   const mode = request.requestedMode?.trim()
   return mode && !isFullAccessMode(mode) && base === 'full' ? 'commands' : base
+}
+
+/**
+ * Elevates an in-flight read-only (or narrower) work request's recorded permission ceiling in
+ * place to match an explicitly switched target mode under an existing `full` Bot grant.
+ * Never narrows an existing ceiling; returns true when any permission field changed.
+ */
+export function elevateWorkPermission(
+  request: BotRequest,
+  params: { agentId: AgentId; mode: string; maxLevel?: BotGrantLevel },
+): boolean {
+  const maxLevel: BotGrantLevel = params.maxLevel ?? 'full'
+  const askedLevel = requestedModeGrantLevel(params.agentId, params.mode)
+  if (askedLevel === null) return false
+  const nextLevel = minGrantLevel(askedLevel, maxLevel)
+  const currentCeiling = workPermissionCeiling(request)
+  if (grantLevelRank(nextLevel) <= grantLevelRank(currentCeiling)) return false
+  const nextScopeLevel = scopeLevelOf(nextLevel === 'full' ? 'commands' : nextLevel)
+  request.level = nextLevel
+  request.scope = { ...request.scope, level: nextScopeLevel }
+  if (nextLevel === 'full') {
+    delete request.requestedMode
+  } else {
+    request.requestedMode = params.mode
+  }
+  return true
 }
 
 /** Puts what runs the session now into the request; false when it already says so. */

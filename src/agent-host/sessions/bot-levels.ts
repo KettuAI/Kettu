@@ -2,12 +2,13 @@
 // is on hold, and a work session whose work goes on at a lower level. What someone outside sends runs
 // at its own level instead, turn by turn: see `outside-turns.ts`.
 
+import { isFullAccessMode, type AgentId } from '@shared/agents'
 import { botModeAllowedByCeiling, type WorkflowPermissionMode } from '@shared/permission-modes'
 import { grantLevelOfScope, grantLevelRank } from '@shared/bot-grants'
 import { readHoldOf } from '@shared/bot-read-agents'
 import type { BotGrantLevel } from '@shared/bots'
 import type { PermissionScope } from '@shared/routines'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import type { ConfigOption } from '@shared/thread'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { SessionRecord } from '../storage'
@@ -148,6 +149,20 @@ export class BotLevels {
     const option = modeOptionOf(live)
     const own = ownModeOf(live)
     if (typeof option?.value !== 'string' || own === null) return false
+    // Explicit full-access elevation after `switch_session_agent` already switched the live mode
+    // to full access: clear the stale read-only scope gate and persisted `requestedMode`.
+    if (level === 'full' && isFullAccessMode(option.value)) {
+      if (live.outsideTurn) live.outsideTurn.before = null
+      else live.routineScope = null
+      live.routineMode = null
+      live.startedMode = null
+      delete record.botTurnRestore
+      record.permissionPolicy = { source: 'explicit', level: 'full-access' }
+      record.botWorkPermission = { level: 'full' }
+      if (live.saved) this.host.save(live)
+      this.host.touch(sessionId)
+      return true
+    }
     const within = botModeAllowedByCeiling(record.agentId, own, level)
     if (!within && !botModeAllowedByCeiling(record.agentId, option.value, level)) {
       if (wanted === null || !option.choices?.some((choice) => choice.value === wanted)) {

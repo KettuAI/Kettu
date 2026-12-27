@@ -4614,6 +4614,74 @@ describe('SESSION_TOOLS outputSchema validation', () => {
     expectValidOutput('list_agents', out)
   })
 
+  it('exposes per-model service_tiers in list_agents when default model lacks Fast (#12284)', async () => {
+    const codexMixedSpeedOptions: AgentOptions = {
+      agentId: 'codex',
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'gpt-6.3-astra',
+          choices: [
+            { value: 'gpt-6.3-astra', name: '6.3 Astra' },
+            { value: 'gpt-6.2-sol', name: '6.2 Sol' },
+          ],
+        },
+      ],
+      levels: {},
+      speeds: {
+        'gpt-6.2-sol': {
+          id: 'fast-mode',
+          name: 'Fast',
+          description: '2x speed, increased usage',
+          category: 'model_config',
+          type: 'boolean',
+          value: false,
+        },
+      },
+      noSpeeds: ['gpt-6.3-astra'],
+      remembered: {},
+      observedAt: 1,
+    }
+    const { tools: t } = starting({
+      cached: codexMixedSpeedOptions,
+      starterRank: 4,
+      inheritanceScope: 'same-scope',
+    })
+
+    const listed = await t.call(caller, 'list_agents', {})
+    expect(listed.isError).toBeUndefined()
+    expectValidOutput('list_agents', listed)
+    expect(listed.structuredContent).toMatchObject({
+      agents: [
+        {
+          id: 'codex',
+          service_tiers: [
+            { id: 'standard', name: 'Standard' },
+            { id: 'fast', name: 'Fast', description: '2x speed, increased usage' },
+          ],
+          models: [
+            { id: 'gpt-6.3-astra', name: '6.3 Astra', efforts: null },
+            {
+              id: 'gpt-6.2-sol',
+              name: '6.2 Sol',
+              efforts: null,
+              service_tiers: [
+                { id: 'standard', name: 'Standard' },
+                { id: 'fast', name: 'Fast', description: '2x speed, increased usage' },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+    const outputText = text(listed)
+    expect(outputText).toContain('gpt-6.2-sol [tiers: standard, fast]')
+    expect(outputText).not.toContain('gpt-6.3-astra [tiers:')
+  })
+
   it('validates remaining SESSION_TOOLS structured outputs against their declared outputSchemas', async () => {
     const startedChild: ToolSession = { ...session('child-1', 'starter'), status: 'ready' }
     const archivedChild: ToolSession = {
@@ -13463,5 +13531,130 @@ describe('pending waiting requests and active work visibility (#8042)', () => {
     expect(reportText('Codex', 'child-1', 'end_turn', 1, null, { pendingWork: null })).toBe(
       'Kettu: the turn (round 1) you asked the Codex session child-1 for has ended. Read its reply with get_session.',
     )
+  })
+
+  it('allows an owner-direct Bot with an existing full grant to elevate a read-only work order via switch_session_agent (#12653)', async () => {
+    const botMain: ToolSession = {
+      ...session('bot-main', null),
+      origin: 'bot_main',
+      botId: 'bot-1',
+    }
+    const botWork: ToolSession = {
+      ...session('bot-work', 'bot-main'),
+      agentId: 'codex',
+      origin: 'bot_work',
+      botId: 'bot-1',
+      status: 'ready',
+      projectPath: '/repo',
+    }
+    const switchedCalls: { id: string; mode?: string; maxRank?: number }[] = []
+    const elevatedCalls: { sessionId: string; mode: string; agentId: AgentId }[] = []
+    let canElevate = true
+
+    const t = new SessionTools({
+      info: (sid: string) => (sid === 'bot-main' ? botMain : sid === 'bot-work' ? botWork : null),
+      list: () => [botMain, botWork],
+      lastReply: async () => null,
+      history: async () => ({ turns: [], total: 0 }),
+      rename: () => {},
+      work: () => [],
+      archiveAfterTurn: () => {},
+      archiveNow: async () => {},
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none' }),
+      start: async () => 'new',
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      send: async () => ({ delivered: 'sent' }),
+      switchAgent: async (sid: string, params: ToolSwitchAgentParams) => {
+        switchedCalls.push({ id: sid, mode: params.mode, maxRank: params.maxRank })
+        return {
+          summary: {
+            id: sid,
+            agentId: params.agentId,
+            title: 'Work',
+            projectPath: '/repo',
+            status: 'ready',
+            createdAt: 1,
+            updatedAt: 2,
+            archivedAt: null,
+            origin: 'bot_work',
+            bot: { botId: 'bot-1', role: 'work' },
+          } as unknown as SessionSummary,
+          previousAgentId: 'codex',
+          switched: true,
+          mode: { id: params.mode ?? 'agent-full-access', name: 'Full access' },
+          choices: { model: null, effort: null },
+        }
+      },
+      stop: async () => ({
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      started: () => [botWork],
+      limits: () => ({ maxWorking: 8, maxUnarchived: 24 }),
+      name: () => 'Bot',
+      agentName: () => 'Codex',
+      agentLabel: () => 'Codex',
+      agents: () => [
+        {
+          id: 'codex',
+          name: 'Codex',
+          harnessId: 'codex',
+          harnessName: 'Codex',
+          state: 'ready',
+          signIn: 'signed-in',
+        } as unknown as AgentStatus,
+      ],
+      roles: async () => [],
+      role: async () => null,
+      mode: async () => ({ id: 'read-only', name: 'Read-only' }),
+      // Bot main chat runs at workspace `commands` rank (3), while the project grant is `full`.
+      starterRank: (sid: string) => (sid === 'bot-main' ? 3 : 1),
+      inheritanceScope: () => 'same-scope',
+      offersFullAccess: () => true,
+      startMode: () => undefined,
+      botIdOfSession: () => 'bot-1',
+      isOwnerDirectBot: (sid: string) => sid === 'bot-main',
+      botUserSessionLevel: () => (canElevate ? 'full' : 'commands'),
+      botCanElevateWork: () => canElevate,
+      elevateBotWorkPermission: async (
+        params: Parameters<NonNullable<SessionToolsDeps['elevateBotWorkPermission']>>[0],
+      ) => {
+        elevatedCalls.push({
+          sessionId: params.sessionId,
+          mode: params.mode,
+          agentId: params.agentId,
+        })
+        return true
+      },
+    } as unknown as SessionToolsDeps)
+
+    const botCaller = { sessionId: 'bot-main', project: '/repo' }
+    const ok = await t.call(botCaller, 'switch_session_agent', {
+      id: 'bot-work',
+      mode: 'full-access',
+    })
+    expect(ok.isError).toBeUndefined()
+    expect(switchedCalls).toEqual([{ id: 'bot-work', mode: 'agent-full-access', maxRank: 4 }])
+    expect(elevatedCalls).toEqual([
+      { sessionId: 'bot-work', mode: 'agent-full-access', agentId: 'codex' },
+    ])
+
+    // Without an existing full grant, elevating to full-access stays refused fail-closed.
+    canElevate = false
+    const denied = await t.call(botCaller, 'switch_session_agent', {
+      id: 'bot-work',
+      mode: 'full-access',
+    })
+    expect(denied.isError).toBe(true)
+    expect(denied.structuredContent).toMatchObject({ code: 'not_allowed' })
   })
 })

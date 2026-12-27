@@ -12,7 +12,7 @@ import { WORKTREE_DEFAULT_REPO_LIMIT } from '@shared/git'
 import { hostStateText } from '@shared/host-reach'
 import { isReadOnlyModeValue } from '@shared/permission-modes'
 import type { SessionUsage } from '@shared/thread'
-import type { OfferedModel } from '../started-options'
+import type { OfferedModel, OfferedServiceTier } from '../started-options'
 import type {
   SessionContextUsage,
   IdleChildSummary,
@@ -241,9 +241,43 @@ export function formatTargetProjectText(project: HostTargetProject): string {
   return `${project.name} (${project.path}, multi-repo: ${count} repos, default worktree: ${defaultHint}${branchHint}${reposPart})`
 }
 
-export function modelsText(models: readonly OfferedModel[]): string {
+export interface ListAgentModel {
+  id: string
+  name: string
+  efforts: string[] | null
+  service_tiers?: OfferedServiceTier[]
+}
+
+export function mapListAgentModels(
+  models: readonly OfferedModel[] | null,
+): ListAgentModel[] | null {
+  if (!models) return null
+  return models.map((model) => ({
+    id: model.id,
+    name: model.name,
+    efforts: model.efforts,
+    ...(model.serviceTiers && model.serviceTiers.length > 0
+      ? { service_tiers: model.serviceTiers }
+      : {}),
+  }))
+}
+
+export function modelsText(models: readonly ListAgentModel[]): string {
+  const firstKey = models[0]?.service_tiers?.map((tier) => tier.id).join(',') ?? ''
+  const hasVaryingTiers =
+    models.some((model) => (model.service_tiers?.length ?? 0) > 0) &&
+    models.some(
+      (model) => (model.service_tiers?.map((tier) => tier.id).join(',') ?? '') !== firstKey,
+    )
   return models
-    .map((model) => (model.efforts ? `${model.id} [${model.efforts.join(', ')}]` : model.id))
+    .map((model) => {
+      const details: string[] = []
+      if (model.efforts) details.push(model.efforts.join(', '))
+      if (hasVaryingTiers && model.service_tiers && model.service_tiers.length > 0) {
+        details.push(`tiers: ${model.service_tiers.map((tier) => tier.id).join(', ')}`)
+      }
+      return details.length > 0 ? `${model.id} [${details.join('; ')}]` : model.id
+    })
     .join(', ')
 }
 

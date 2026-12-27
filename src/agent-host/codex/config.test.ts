@@ -31,7 +31,7 @@ import {
 } from './config'
 import type { Model } from './protocol'
 import { AgentOptionsStore, parseAgentOptionsFile, type AgentOptionsFile } from '../agent-options'
-import { pickedValues } from '../started-options'
+import { offered, pickedValues, remotePickedValues } from '../started-options'
 import type { JsonFile } from '../storage'
 
 const MULTI_TIER_MODEL: Model = {
@@ -246,6 +246,19 @@ describe('codex speed tiers config', () => {
       option: { id: FAST_ID },
       value: true,
     })
+    expect(resolveCrossSpeedOption(fastConfig, 'service_tier', 'fast')).toMatchObject({
+      option: { id: FAST_ID },
+      value: true,
+    })
+    expect(resolveCrossSpeedOption(fastConfig, 'service_tier', 'priority')).toMatchObject({
+      option: { id: FAST_ID },
+      value: true,
+    })
+    expect(resolveCrossSpeedOption(fastConfig, 'service_tier', 'default')).toMatchObject({
+      option: { id: FAST_ID },
+      value: false,
+    })
+    expect(resolveCrossSpeedOption(fastConfig, 'service_tier', 'ultrafast')).toBeNull()
     expect(resolveCrossSpeedOption(fastConfig, SERVICE_TIER_ID, 'default')).toMatchObject({
       option: { id: FAST_ID },
       value: false,
@@ -258,6 +271,18 @@ describe('codex speed tiers config', () => {
       value: 'priority',
     })
     expect(resolveCrossSpeedOption(multiConfig, FAST_ID, false)).toMatchObject({
+      option: { id: SERVICE_TIER_ID },
+      value: STANDARD_SERVICE_TIER,
+    })
+    expect(resolveCrossSpeedOption(multiConfig, 'service_tier', 'fast')).toMatchObject({
+      option: { id: SERVICE_TIER_ID },
+      value: 'priority',
+    })
+    expect(resolveCrossSpeedOption(multiConfig, 'service_tier', 'ultrafast')).toMatchObject({
+      option: { id: SERVICE_TIER_ID },
+      value: 'ultrafast',
+    })
+    expect(resolveCrossSpeedOption(multiConfig, 'service_tier', 'standard')).toMatchObject({
       option: { id: SERVICE_TIER_ID },
       value: STANDARD_SERVICE_TIER,
     })
@@ -982,5 +1007,67 @@ describe('Codex permission mode mapping and sandbox helpers (#7378, #8544)', () 
         [],
       ),
     ).toBeNull()
+  })
+
+  it('exposes per-model serviceTiers in offered() and remotePickedValues() when default model lacks Fast (#12284)', () => {
+    const store = new AgentOptionsStore({
+      file: {
+        load: async () => ({ version: 1 as const, agents: {} }),
+        save: () => {},
+        flush: async () => {},
+      } as unknown as JsonFile<AgentOptionsFile>,
+      changed: () => {},
+      now: () => 1_700_000_000_000,
+    })
+
+    // Default model has no speed tiers, while other models in the catalog declare Fast / Ultrafast.
+    const defaultConfig = buildConfig(baseSettings(NO_SPEED_MODEL.id), MODELS)
+    store.started(
+      'codex',
+      defaultConfig,
+      '/repo',
+      buildModelLevels(MODELS),
+      buildModelSpeeds(MODELS),
+    )
+
+    const offer = offered(store.get('codex'))
+    expect(offer.serviceTiers?.map((t) => t.id)).toContain('fast')
+    const noSpeedModel = offer.models?.find((m) => m.id === NO_SPEED_MODEL.id)
+    const fastModel = offer.models?.find((m) => m.id === FAST_ONLY_MODEL.id)
+    const multiModel = offer.models?.find((m) => m.id === MULTI_TIER_MODEL.id)
+    expect(noSpeedModel?.serviceTiers).toBeUndefined()
+    expect(fastModel?.serviceTiers?.map((t) => t.id)).toEqual(['standard', 'fast'])
+    expect(multiModel?.serviceTiers?.map((t) => t.id)).toEqual([
+      STANDARD_SERVICE_TIER,
+      'priority',
+      'ultrafast',
+    ])
+
+    const catalogEntry = {
+      id: 'codex' as const,
+      name: 'Codex',
+      models: offer.models,
+      efforts: offer.efforts,
+      serviceTiers: offer.serviceTiers,
+    }
+    expect(
+      remotePickedValues(catalogEntry, { model: FAST_ONLY_MODEL.id, serviceTier: 'fast' }, 'Desk'),
+    ).toEqual({
+      options: { model: FAST_ONLY_MODEL.id, service_tier: 'fast' },
+    })
+    expect(
+      remotePickedValues(
+        catalogEntry,
+        { model: MULTI_TIER_MODEL.id, serviceTier: 'ultrafast' },
+        'Desk',
+      ),
+    ).toEqual({
+      options: { model: MULTI_TIER_MODEL.id, service_tier: 'ultrafast' },
+    })
+    expect(
+      remotePickedValues(catalogEntry, { model: NO_SPEED_MODEL.id, serviceTier: 'fast' }, 'Desk'),
+    ).toEqual({
+      error: `Codex's model ${NO_SPEED_MODEL.id} on "Desk" offers no choice of service_tier. Leave service_tier out.`,
+    })
   })
 })
