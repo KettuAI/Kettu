@@ -2,7 +2,7 @@
 
 import type { TFunction } from 'i18next'
 import type { KnownExpiry } from '@shared/prompt-cache'
-import { backgroundText, hasNamedBackground, type RowStatus } from './row-status'
+import { backgroundText, hasNamedBackground, sideStatusLabel, type RowStatus } from './row-status'
 
 const SILENT = { status: '', statusLabel: '', waiting: 0 }
 
@@ -14,15 +14,27 @@ export function statusFields(
   label?: string,
 ): { status: string; statusLabel: string; waiting: number } {
   if (!status) return SILENT
-  const { waiting, background } = status
+  const { waiting, background, sideOrigin } = status
   const say = (kind: string, text: string) => ({
     status: kind,
     statusLabel: label ?? text,
     waiting,
   })
-  if (waiting > 0) return say('waiting', t('indicator.waiting', { count: waiting }))
+  if (waiting > 0) {
+    return say(
+      'waiting',
+      sideOrigin === 'waiting'
+        ? sideStatusLabel(t, 'waiting', waiting)
+        : t('indicator.waiting', { count: waiting }),
+    )
+  }
   if (status.failed) return say('failed', t('indicator.error'))
-  if (status.running) return say('running', t('indicator.running'))
+  if (status.running) {
+    return say(
+      'running',
+      sideOrigin === 'running' ? sideStatusLabel(t, 'running', 0) : t('indicator.running'),
+    )
+  }
   if (status.interrupted) return say('interrupted', t('indicator.interrupted'))
   if (background) {
     return say(
@@ -32,7 +44,17 @@ export function statusFields(
         : t('indicator.backgroundUnnamed'),
     )
   }
-  if (status.starting) return say('starting', t('indicator.starting'))
+  if (status.starting) {
+    return say(
+      'starting',
+      sideOrigin === 'starting' ? sideStatusLabel(t, 'starting', 0) : t('indicator.starting'),
+    )
+  }
   if (expiring) return { ...SILENT, status: 'expiring' }
-  return status.unread ? say('unread', t('indicator.unread')) : SILENT
+  return status.unread
+    ? say(
+        'unread',
+        sideOrigin === 'unread' ? sideStatusLabel(t, 'unread', 0) : t('indicator.unread'),
+      )
+    : SILENT
 }

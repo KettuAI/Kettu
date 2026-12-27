@@ -789,6 +789,8 @@ export type HostToMain =
   | {
       type: 'host:attention'
       sessionId: string
+      /** Originating side-chat session ID when this attention came from a side chat of `sessionId`. */
+      sideSessionId?: string
       kind: 'permission' | 'turn-ended' | 'error' | 'routine-ended'
       /** 触发通知的智能体标识，供移动端通知副标题展示。 */
       agentId?: AgentId

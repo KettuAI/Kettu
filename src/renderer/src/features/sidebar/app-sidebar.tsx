@@ -137,6 +137,7 @@ import {
   pinnedTree,
   projectGroupSummaries,
   groupSessionTree,
+  sideChatsForSummaries,
   sidebarTabStop,
   sortedSidebarRows,
   type SessionNode,
@@ -1855,10 +1856,15 @@ export const ProjectGroup = memo(function ProjectGroup({
   const summaries = useSessionsStore(
     useSameList((s) => projectGroupSummaries(s.byId, project, hostId, allProjects)),
   )
+  const sideChats = useSessionsStore(
+    useSameList((s) =>
+      sideChatsForSummaries(s.byId, projectGroupSummaries(s.byId, project, hostId, allProjects)),
+    ),
+  )
   const tree = useKeptNodes(
     useMemo(
-      () => groupSessionTree(summaries, project, hostId, allProjects, shownBotIds),
-      [summaries, project, allProjects, hostId, shownBotIds],
+      () => groupSessionTree(summaries, project, hostId, allProjects, shownBotIds, sideChats),
+      [summaries, project, allProjects, hostId, shownBotIds, sideChats],
     ),
   )
   const tasks = useTasksStore(

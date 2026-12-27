@@ -30,6 +30,9 @@ export function hasNamedBackground(background: Background): boolean {
   )
 }
 
+/** Which displayed status originated from a side chat of the session. */
+export type SideStatusOrigin = 'waiting' | 'running' | 'starting' | 'unread'
+
 /** What a row's status slot can show. */
 export interface RowStatus {
   /** Permission requests waiting for an answer, and a folder's question as one. */
@@ -49,6 +52,8 @@ export interface RowStatus {
   } | null
   starting: boolean
   unread: boolean
+  /** Present when the highest-priority displayed indicator originates from a side chat. */
+  sideOrigin?: SideStatusOrigin
 }
 
 function limitWaitOf(summary: SessionSummary): NonNullable<RowStatus['limitWait']> | null {
@@ -117,9 +122,88 @@ export function joinBackground(
 const sumBackground = (nodes: readonly SessionNode[]): Background | null =>
   joinBackground(nodes.map((node) => node.summary.stillRunning))
 
+interface SideStatusStats {
+  waiting: number
+  running: boolean
+  starting: boolean
+  unread: boolean
+}
+
+function sideWaitingCount(side: SessionSummary): number {
+  if (side.permissionCount > 0) return side.permissionCount
+  return side.status === 'awaiting_permission' ||
+    side.attention === 'permission' ||
+    Boolean(side.folderAsk)
+    ? 1
+    : 0
+}
+
+function collectSideStats(node: SessionNode, rolledUp: boolean): SideStatusStats {
+  let waiting = 0
+  let running = false
+  let starting = false
+  let unread = false
+
+  const visit = (sides: readonly SessionSummary[] | undefined) => {
+    if (!sides || sides.length === 0) return
+    for (const side of sides) {
+      if (side.archivedAt != null) continue
+      waiting += sideWaitingCount(side)
+      if (isActivelyRunning(side)) running = true
+      if (side.status === 'starting') starting = true
+      if (side.attention === 'unread' && !showsFailure(side)) unread = true
+    }
+  }
+
+  visit(node.sides)
+  if (rolledUp) {
+    for (const child of node.children) {
+      if (child.summary.archivedAt != null) continue
+      visit(child.sides)
+    }
+  }
+  return { waiting, running, starting, unread }
+}
+
+function mergeSideStatus(base: RowStatus, side: SideStatusStats): RowStatus {
+  if (side.waiting === 0 && !side.running && !side.starting && !side.unread) return base
+  const waiting = base.waiting + side.waiting
+  const running = base.running || side.running
+  const starting = base.starting || side.starting
+  const unread = base.unread || side.unread
+
+  let sideOrigin: SideStatusOrigin | undefined
+  if (waiting > 0) {
+    if (side.waiting > 0) sideOrigin = 'waiting'
+  } else if (base.failed) {
+    sideOrigin = undefined
+  } else if (running) {
+    if (!base.running && side.running) sideOrigin = 'running'
+  } else if (base.interrupted || base.background !== null) {
+    sideOrigin = undefined
+  } else if (starting) {
+    if (!base.starting && side.starting) sideOrigin = 'starting'
+  } else if (base.limitWait) {
+    sideOrigin = undefined
+  } else if (unread && !base.unread && side.unread) {
+    sideOrigin = 'unread'
+  }
+
+  return {
+    ...base,
+    waiting,
+    running,
+    starting,
+    unread,
+    ...(sideOrigin ? { sideOrigin } : {}),
+  }
+}
+
 /**
  * A row's status: its own, with its sub-agents' waits and runs; with `rolledUp`, as a collapsed
- * parent shows it, the loudest of it and its sub-sessions.
+ * parent shows it, the loudest of it and its sub-sessions. Also merges active/waiting/unread
+ * status from the session's side chats, noting `sideOrigin` when the displayed status comes from
+ * a side chat.
  */
 export function rowStatus(node: SessionNode, rolledUp: boolean): RowStatus {
   const own: RowStatus = {
@@ -132,22 +216,45 @@ export function rowStatus(node: SessionNode, rolledUp: boolean): RowStatus {
     starting: node.summary.status === 'starting',
     unread: node.summary.attention === 'unread',
   }
-  if (!rolledUp || node.children.length === 0) return own
-  return {
-    waiting:
-      node.permissionCount ||
-      own.waiting ||
-      (node.children.some((c) => c.summary.folderAsk) ? 1 : 0),
-    failed: own.failed || node.children.some(failed),
-    running: node.running,
-    interrupted: own.interrupted || node.children.some(interrupted),
-    background: sumBackground([node, ...node.children]),
-    limitWait:
-      own.limitWait ??
-      node.children.map((child) => limitWaitOf(child.summary)).find((wait) => wait !== null) ??
-      null,
-    starting: own.starting,
-    unread: own.unread || node.children.some((child) => child.summary.attention === 'unread'),
+  const base: RowStatus =
+    !rolledUp || node.children.length === 0
+      ? own
+      : {
+          waiting:
+            node.permissionCount ||
+            own.waiting ||
+            (node.children.some((c) => c.summary.folderAsk) ? 1 : 0),
+          failed: own.failed || node.children.some(failed),
+          running: node.running,
+          interrupted: own.interrupted || node.children.some(interrupted),
+          background: sumBackground([node, ...node.children]),
+          limitWait:
+            own.limitWait ??
+            node.children
+              .map((child) => limitWaitOf(child.summary))
+              .find((wait) => wait !== null) ??
+            null,
+          starting: own.starting,
+          unread: own.unread || node.children.some((child) => child.summary.attention === 'unread'),
+        }
+  return mergeSideStatus(base, collectSideStats(node, rolledUp))
+}
+
+/** Localized tooltip/aria label describing a status originating from a side chat. */
+export function sideStatusLabel(
+  t: TFunction<'sidebar'>,
+  origin: SideStatusOrigin,
+  waitingCount: number,
+): string {
+  switch (origin) {
+    case 'waiting':
+      return t('indicator.sideWaiting', { count: Math.max(1, waitingCount) })
+    case 'running':
+      return t('indicator.sideRunning')
+    case 'starting':
+      return t('indicator.sideStarting')
+    case 'unread':
+      return t('indicator.sideUnread')
   }
 }
 

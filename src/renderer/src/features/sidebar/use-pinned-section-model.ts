@@ -38,6 +38,7 @@ import {
   hostsWithNoProjectSessions,
   pinnedSummaries,
   pinnedTree,
+  sideChatsForSummaries,
   sortedSidebarRows,
   useSessionsStore,
   type SidebarRow,
@@ -309,15 +310,20 @@ export function usePinnedSectionModel({
 
   // ── 3. Sessions & tasks block ──
   const summaries = useSessionsStore(useShallow((s) => pinnedSummaries(s.byId)))
+  const sideChats = useSessionsStore(
+    useShallow((s) => sideChatsForSummaries(s.byId, pinnedSummaries(s.byId))),
+  )
   const tree = useMemo(() => {
     const scopeMatch = hasHostLayer ? isSidebarPinned : isGloballyPinned
-    return pinnedTree(Object.fromEntries(summaries.map((x) => [x.id, x]))).filter(
+    return pinnedTree(
+      Object.fromEntries([...summaries, ...sideChats].map((x) => [x.id, x])),
+    ).filter(
       (node) =>
         scopeMatch(node.summary) &&
         hosts.includes(hostOfSession(node.summary)) &&
         !isSessionInArchivedProject(node.summary, allProjects),
     )
-  }, [summaries, hasHostLayer, hosts, allProjects])
+  }, [summaries, sideChats, hasHostLayer, hosts, allProjects])
 
   const tasks = useTasksStore(
     useShallow((s) => {

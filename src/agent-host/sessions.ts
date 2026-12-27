@@ -14138,9 +14138,13 @@ export class SessionManager {
   }
 
   /** The ports that show the session in front now. */
-  showing(sessionId: string): string[] {
+  showing(sessionId: string, focusedOnly = false): string[] {
     const ports = new Set<string>()
-    for (const [portId, shown] of this.shown) if (shown.has(sessionId)) ports.add(portId)
+    for (const [portId, shown] of this.shown) {
+      if (shown.has(sessionId) && (!focusedOnly || !this.unfocusedPorts.has(portId))) {
+        ports.add(portId)
+      }
+    }
     const extra = this.deps.showingPorts?.(sessionId)
     if (extra) for (const portId of extra) ports.add(portId)
     return [...ports]

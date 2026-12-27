@@ -75,6 +75,19 @@ import {
   useProjectsStore,
 } from './projects'
 import { listedTasks, needingTasks, pinnedTasks, taskExpanded } from './tasks'
+import {
+  addSideActivityRoots,
+  applySideIndexUpdate,
+  collectSideChatsForSummaries,
+  collectSubtrees,
+  groupSideChatsByParent,
+  hasActiveSideChat,
+  inBotWorkTree,
+  sameSideList,
+  subtreeHasMatch,
+  topRootOf,
+  unarchivedSidesFor,
+} from './session-sides'
 import { NO_PROJECT_GROUP, PINNED_GROUP, THIS_COMPUTER, type MainView } from './view'
 
 interface SessionsStore {
@@ -518,90 +531,6 @@ function isActiveBotSession(summary: SessionSummary): boolean {
   return isActivelyRunning(summary) || summary.status === 'starting'
 }
 
-function topRootOf(byId: Record<string, SessionSummary>, s: SessionSummary): SessionSummary {
-  if (!s.parentId) return s
-  const parent = byId[s.parentId]
-  if (!parent || parent === s) return s
-  if (!parent.parentId || !byId[parent.parentId]) return parent
-  const seen = new Set<string>([s.id])
-  let root = parent
-  while (root.parentId && byId[root.parentId] && !seen.has(root.id)) {
-    seen.add(root.id)
-    root = byId[root.parentId]!
-  }
-  return root
-}
-
-function inBotWorkTree(byId: Record<string, SessionSummary>, s: SessionSummary): boolean {
-  if (s.origin === 'bot_work' && Boolean(s.bot)) return true
-  if (!s.parentId) return false
-  let current: SessionSummary | undefined = byId[s.parentId]
-  if (!current || current === s) return false
-  if (current.origin === 'bot_work' && Boolean(current.bot)) return true
-  if (!current.parentId || !byId[current.parentId]) return false
-  const seen = new Set<string>([s.id, current.id])
-  current = byId[current.parentId]
-  while (current && !seen.has(current.id)) {
-    if (current.origin === 'bot_work' && Boolean(current.bot)) return true
-    seen.add(current.id)
-    current = current.parentId ? byId[current.parentId] : undefined
-  }
-  return false
-}
-
-function subtreeHasMatch(
-  byId: Record<string, SessionSummary>,
-  byParent: ReadonlyMap<string, SessionSummary[]>,
-  rootId: string,
-  predicate: (summary: SessionSummary) => boolean,
-): boolean {
-  const seen = new Set<string>()
-  const stack = [rootId]
-  while (stack.length > 0) {
-    const id = stack.pop()!
-    if (seen.has(id)) continue
-    seen.add(id)
-    const summary = byId[id]
-    if (!summary || summary.archivedAt != null) continue
-    if (predicate(summary)) return true
-    const children = byParent.get(id)
-    if (!children) continue
-    for (const child of children) stack.push(child.id)
-  }
-  return false
-}
-
-function collectSubtrees(
-  byId: Record<string, SessionSummary>,
-  byParent: ReadonlyMap<string, SessionSummary[]>,
-  rootIds: ReadonlySet<string>,
-): SessionSummary[] {
-  const out: SessionSummary[] = []
-  const seen = new Set<string>()
-  const stack: string[] = []
-  for (const rootId of rootIds) {
-    if (byId[rootId] && !seen.has(rootId)) {
-      seen.add(rootId)
-      stack.push(rootId)
-    }
-  }
-  while (stack.length > 0) {
-    const id = stack.pop()!
-    const summary = byId[id]
-    if (!summary) continue
-    out.push(summary)
-    const children = byParent.get(id)
-    if (!children) continue
-    for (const child of children) {
-      if (!seen.has(child.id)) {
-        seen.add(child.id)
-        stack.push(child.id)
-      }
-    }
-  }
-  return out
-}
-
 function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
   let index = sessionIndexes.get(byId)
   if (index) return index
@@ -819,6 +748,12 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
     if (s.status === 'running' || s.status === 'awaiting_permission') counts.running++
   }
 
+  addSideActivityRoots(byId, asides, activityRoots, {
+    resolveRoot,
+    resolveArchived,
+    isActivityOrigin,
+  })
+
   const harnessCountsByHost = new Map<string | null, HarnessSessionCount[]>()
   for (const [hostId, hostMap] of countsByHost) {
     harnessCountsByHost.set(
@@ -1012,6 +947,17 @@ export function sideChatsOf(
   sessionId: string,
 ): readonly SessionSummary[] {
   return indexOf(byId as Record<string, SessionSummary>).asides.get(sessionId) ?? EMPTY_SUMMARIES
+}
+
+/** Collects side chats belonging to any session in `summaries` for sidebar tree builders. */
+export function sideChatsForSummaries(
+  byId: Readonly<Record<string, SessionSummary>>,
+  summaries: readonly SessionSummary[],
+): SessionSummary[] {
+  return collectSideChatsForSummaries(
+    indexOf(byId as Record<string, SessionSummary>).asides,
+    summaries,
+  )
 }
 
 /** A session's sub-agents with those they started, which belong to it too; no archived ones. */
@@ -1239,6 +1185,7 @@ function applyListedChanges(
   nextById: Record<string, SessionSummary>,
   prevIndex: SessionIndex,
   changes: IndexChanges,
+  asides: ReadonlyMap<string, SessionSummary[]> = prevIndex.asides,
 ): SessionIndex | null {
   const { updated, added, removed } = changes
   if (updated.length === 0 && added.length === 0 && removed.length === 0) return prevIndex
@@ -1817,7 +1764,12 @@ function applyListedChanges(
         root &&
         !root.archivedAt &&
         isActivityOrigin(root) &&
-        subtreeHasMatch(nextById, byParent, rootId, isActivityActiveNode),
+        subtreeHasMatch(
+          nextById,
+          byParent,
+          rootId,
+          (s) => isActivityActiveNode(s) || hasActiveSideChat(asides, s.id),
+        ),
       )
       if (stillActive !== wasActive) {
         if (activityRoots === prevIndex.activityRoots) {
@@ -2002,9 +1954,16 @@ function applyIndexChanges(
     added: added.filter((s) => beside(s) === side),
     removed: removed.filter((s) => beside(s) === side),
   })
-  const asides = updateGroupedMap(prevIndex.asides, (s) => s.parentId || undefined, ofKind(true))
-  const index = asides && applyListedChanges(prevById, nextById, prevIndex, ofKind(false))
-  return !index || asides === index.asides ? index : { ...index, asides }
+  const sideChanges = ofKind(true)
+  const asides = updateGroupedMap(prevIndex.asides, (s) => s.parentId || undefined, sideChanges)
+  const index = asides && applyListedChanges(prevById, nextById, prevIndex, ofKind(false), asides)
+  if (!index) return null
+  return applySideIndexUpdate(prevById, nextById, index, asides, sideChanges, {
+    hostOfSession,
+    isActivityOrigin,
+    isActivityActiveNode,
+    bumpActivityVersion: () => ++nextActivityBucketVersion,
+  })
 }
 
 interface PendingSetAllEntry {
@@ -2809,6 +2768,8 @@ export interface SessionNode {
   children: SessionNode[]
   /** The agent's sub-agents of this session, theirs included, shown as a badge, not as rows. */
   subagents: SessionSummary[]
+  /** Unarchived side chats of this session (never shown as rows; used to aggregate row status). */
+  sides?: readonly SessionSummary[]
   /** Pending permission requests here, in its sub-agents and in its sub-sessions. */
   permissionCount: number
   /** Whether this session or one of its sub-sessions is running; sub-agents run on its badge. */
@@ -2849,6 +2810,7 @@ export function sessionTree(
         index.scratchByHost.get(hostId) ?? EMPTY_SUMMARIES,
         (s) => listedOrigin(s) && s.scratch && hostOfSession(s) === hostId,
         (s) => !isGloballyPinned(s) && !s.archivedAt,
+        index.asides,
       ).sort(byLatest)
       index.scratchTrees.set(hostId, cached)
     }
@@ -2866,6 +2828,7 @@ export function sessionTree(
           !s.scratch &&
           normalizeProjectPathKey(s.projectPath) === projectKey,
         (s) => !isGloballyPinned(s) && !s.archivedAt,
+        index.asides,
       ).sort(byLatest)
       index.projectTrees.set(projectKey, cached)
     }
@@ -2879,6 +2842,7 @@ export function sessionTree(
       !s.scratch &&
       normalizeProjectPathKey(s.projectPath) === projectKey,
     (s) => !isGloballyPinned(s) && !s.archivedAt,
+    index.asides,
   ).sort(byLatest)
 }
 
@@ -2910,6 +2874,7 @@ export function projectSessionTree(
       !s.scratch &&
       sessionBelongsToProject(s, project, allProjects),
     (s) => !isGloballyPinned(s) && !s.archivedAt,
+    index.asides,
   ).sort(byLatest)
 }
 
@@ -2923,17 +2888,21 @@ export function groupSessionTree(
   project: Project | null,
   hostId: string | null,
   allProjects?: readonly Project[],
-  shownBotIds?: ReadonlySet<string>,
+  shownBotIds?: readonly string[] | ReadonlySet<string>,
+  sideChats?: readonly SessionSummary[],
 ): SessionNode[] {
+  const shownSet =
+    shownBotIds instanceof Set || shownBotIds === undefined ? shownBotIds : new Set(shownBotIds)
   if (
     project &&
     (projectFolders(project).length !== 1 || summaries.some((s) => s.projectOwner !== undefined))
   ) {
+    const combined = sideChats && sideChats.length > 0 ? [...summaries, ...sideChats] : summaries
     return projectSessionTree(
-      Object.fromEntries(summaries.map((s) => [s.id, s])),
+      Object.fromEntries(combined.map((s) => [s.id, s])),
       project,
       allProjects,
-      shownBotIds,
+      shownSet,
     )
   }
   const ids = new Set(summaries.map((s) => s.id))
@@ -2945,10 +2914,11 @@ export function groupSessionTree(
     projectKey === null
       ? (s) => listedOrigin(s) && s.scratch && hostOfSession(s) === hostId
       : (s) =>
-          projectListedSession(s, shownBotIds) &&
+          projectListedSession(s, shownSet) &&
           !s.scratch &&
           normalizeProjectPathKey(s.projectPath) === projectKey,
     (s) => !isGloballyPinned(s) && !s.archivedAt,
+    groupSideChatsByParent(sideChats),
   ).sort(byLatest)
 }
 
@@ -2960,6 +2930,7 @@ export function pinnedTree(byId: Record<string, SessionSummary>): SessionNode[] 
     index.pinnedRelated,
     (s) => listedOrigin(s),
     (s) => isGloballyPinned(s) && !s.archivedAt,
+    index.asides,
   ).sort((a, b) => (a.summary.pinnedAt ?? 0) - (b.summary.pinnedAt ?? 0))
   return index.pinnedTree
 }
@@ -3000,6 +2971,7 @@ export function activityBucketVersion(byId: Record<string, SessionSummary>): num
 function buildActivityRootNode(
   byId: Record<string, SessionSummary>,
   byParent: ReadonlyMap<string, SessionSummary[]>,
+  asides: ReadonlyMap<string, SessionSummary[]>,
   rootId: string,
   prevNode?: SessionNode,
 ): SessionNode | null {
@@ -3019,10 +2991,12 @@ function buildActivityRootNode(
       permissionCount: rootSummary.permissionCount,
       running: isActive(rootSummary),
     }
+    const sides = unarchivedSidesFor(asides, rootId)
     const built: SessionNode = {
       summary: rootSummary,
       children: [],
       subagents: [],
+      ...(sides.length > 0 ? { sides } : {}),
       permissionCount: own.permissionCount,
       running: own.running,
       own,
@@ -3036,6 +3010,7 @@ function buildActivityRootNode(
     candidates,
     (s) => isActivityOrigin(s),
     (s) => !s.archivedAt,
+    asides,
   )
   const built = nodes.find((node) => node.summary.id === rootId) ?? null
   if (!built) return null
@@ -3066,13 +3041,13 @@ export function activeActivityTree(byId: Record<string, SessionSummary>): readon
       if (!dirty.has(id)) {
         next.push(prevNode)
       } else {
-        const rebuilt = buildActivityRootNode(byId, index.byParent, id, prevNode)
+        const rebuilt = buildActivityRootNode(byId, index.byParent, index.asides, id, prevNode)
         if (rebuilt) next.push(rebuilt)
       }
     }
     for (const rootId of dirty) {
       if (seen.has(rootId) || !index.activityRoots.has(rootId)) continue
-      const rebuilt = buildActivityRootNode(byId, index.byParent, rootId)
+      const rebuilt = buildActivityRootNode(byId, index.byParent, index.asides, rootId)
       if (rebuilt) next.push(rebuilt)
     }
     index.activityTree = next
@@ -3087,6 +3062,7 @@ export function activeActivityTree(byId: Record<string, SessionSummary>): readon
     candidates,
     (s) => isActivityOrigin(s),
     (s) => !s.archivedAt,
+    index.asides,
   )
   const prevNodes = index.activityTreePrev ?? lastActivityTree
   index.activityTree = prevNodes.length > 0 ? keepSameNodes(prevNodes, built) : built
@@ -3217,6 +3193,7 @@ function buildTree(
   candidates: readonly SessionSummary[],
   within: (s: SessionSummary) => boolean,
   rootKept: (s: SessionSummary) => boolean,
+  asides?: ReadonlyMap<string, SessionSummary[]>,
 ): SessionNode[] {
   const listed = byId instanceof Set ? (id: string) => byId.has(id) : (id: string) => !!byId[id]
   const children = new Map<string, SessionSummary[]>()
@@ -3252,10 +3229,12 @@ function buildTree(
       permissionCount: summary.permissionCount + agentWaits(summary.id),
       running: isActive(summary),
     }
+    const sides = unarchivedSidesFor(asides, summary.id)
     return {
       summary,
       children: nested,
       subagents: sessionSubagents(kids, summary.id),
+      ...(sides.length > 0 ? { sides } : {}),
       permissionCount: own.permissionCount + nested.reduce((n, k) => n + k.permissionCount, 0),
       running: own.running || nested.some((k) => k.running),
       own,
@@ -3301,6 +3280,7 @@ function sameNode(a: SessionNode, b: SessionNode): boolean {
     a.own.running === b.own.running &&
     a.subagents.length === b.subagents.length &&
     a.subagents.every((agent, i) => agent === b.subagents[i]) &&
+    sameSideList(a.sides, b.sides) &&
     a.children.length === b.children.length &&
     a.children.every((child, i) => sameNode(child, b.children[i]!))
   )

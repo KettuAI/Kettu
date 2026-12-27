@@ -185,6 +185,9 @@ export function pickSide(sessionId: string, sideId: string): void {
   nextOpenSeq(sessionId)
   setSideWindow(sessionId, { open: true, shown: sideId, openingFresh: false, error: null })
   useSidesStore.setState({ arriving: { id: sideId, send: false } })
+  if (!useSessionsStore.getState().byId[sideId]) {
+    void loadSides(sessionId).catch(() => {})
+  }
 }
 
 const tell = (error: unknown): void => toast(errorMessage(error), undefined, { tone: 'warning' })
