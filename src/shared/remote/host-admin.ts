@@ -8,7 +8,9 @@ import { DEFAULT_CLI_SETTINGS, resolveCliSettings, type CliSettings } from '../c
 import {
   isComputerApp,
   isStopShortcut,
+  normalizeComputerApp,
   normalizeComputerAppId,
+  sameComputerAppGrant,
   sameComputerAppId,
   type ComputerApp,
   type ComputerUseStatus,
@@ -548,8 +550,15 @@ function sanitizeAllowedApps(raw: unknown): ComputerApp[] {
   const out: ComputerApp[] = []
   for (const app of raw) {
     if (!isComputerApp(app)) continue
-    if (out.some((known) => sameComputerAppId(known.id, app.id))) continue
-    out.push({ id: app.id, name: app.name })
+    if (out.some((known) => sameComputerAppGrant(known, app))) continue
+    const clean = normalizeComputerApp(app)
+    out.push({
+      id: app.id,
+      name: app.name,
+      ...(clean.installRoot ? { installRoot: clean.installRoot } : {}),
+      ...(clean.publisher ? { publisher: clean.publisher } : {}),
+      ...(clean.path ? { path: clean.path } : {}),
+    })
   }
   return out
 }

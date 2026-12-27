@@ -11,8 +11,8 @@ export interface Transport {
   close(): void
   /** Bytes sent that have not left for the other side yet; 0 when the carrier cannot tell. */
   buffered(): number
-  /** Settles once what was buffered has left, or the connection has ended. */
-  drained(): Promise<void>
+  /** Settles once buffered bytes drop to `lowWater` (default 0), or the connection has ended. */
+  drained(lowWater?: number): Promise<void>
   /** Hands over no message, and reads none from the other side, until `resume`. */
   pause(): void
   /** Hands over the messages that waited, then reads on. */

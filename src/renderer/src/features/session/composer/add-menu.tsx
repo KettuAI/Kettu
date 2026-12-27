@@ -84,6 +84,7 @@ export function useAddMenu({
     if (
       page.notice?.kind === 'crashed' ||
       page.notice?.kind === 'load-failed' ||
+      page.notice?.kind === 'media-range-unsupported' ||
       page.notice?.kind === 'cert-error'
     ) {
       return 'unavailable' as const

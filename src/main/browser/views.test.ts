@@ -295,6 +295,7 @@ class FakeBrowserWindow extends EventEmitter {
 
 const createdViews = vi.hoisted(() => [] as FakeWebContentsView[])
 const closeAllConnectionsSpy = vi.hoisted(() => vi.fn(async () => {}))
+const openExternalSpy = vi.hoisted(() => vi.fn(async () => {}))
 const webRequestHooks = vi.hoisted(() => ({
   onBeforeRequest: null as
     | ((
@@ -302,6 +303,8 @@ const webRequestHooks = vi.hoisted(() => ({
         callback: (response: Electron.CallbackResponse) => void,
       ) => void)
     | null,
+  onSendHeaders: null as ((details: Electron.OnSendHeadersListenerDetails) => void) | null,
+  onResponseStarted: null as ((details: Electron.OnResponseStartedListenerDetails) => void) | null,
   onBeforeRedirect: null as ((details: Electron.OnBeforeRedirectListenerDetails) => void) | null,
   onCompleted: null as ((details: Electron.OnCompletedListenerDetails) => void) | null,
   onErrorOccurred: null as ((details: Electron.OnErrorOccurredListenerDetails) => void) | null,
@@ -321,6 +324,16 @@ vi.mock('electron', () => ({
       setUserAgent: () => {},
       webRequest: {
         onBeforeSendHeaders: () => {},
+        onSendHeaders: (
+          listener: ((details: Electron.OnSendHeadersListenerDetails) => void) | null,
+        ) => {
+          webRequestHooks.onSendHeaders = listener
+        },
+        onResponseStarted: (
+          listener: ((details: Electron.OnResponseStartedListenerDetails) => void) | null,
+        ) => {
+          webRequestHooks.onResponseStarted = listener
+        },
         onBeforeRequest: (
           listener:
             | ((
@@ -357,7 +370,7 @@ vi.mock('electron', () => ({
     }),
   },
   shell: {
-    openExternal: vi.fn(async () => {}),
+    openExternal: openExternalSpy,
   },
 }))
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
@@ -3446,5 +3459,164 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     expect(idleOldest.webContents.isDestroyed()).toBe(true)
     expect(idleSecond.webContents.isDestroyed()).toBe(false)
     expect(newest.webContents.isDestroyed()).toBe(false)
+  })
+
+  it('surfaces media-range-unsupported on ERR_FAILED (-2) without retrying and opens the media URL externally (#12499)', async () => {
+    openExternalSpy.mockClear()
+    const win = new FakeBrowserWindow()
+    const { views, states } = await setup(win)
+    const sessionId = 'sess-media-range-fail'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 0, y: 0, width: 1200, height: 800, radius: 0 })
+
+    const videoUrl = 'http://127.0.0.1:8765/monte_cristo_10min_1080p.mp4'
+    views.navigate(sessionId, videoUrl)
+    const view = createdViews.at(-1)!
+    const loadSpy = vi.spyOn(view.webContents, 'loadURL')
+
+    // Simple static server (e.g. python3 -m http.server) answers 200 OK without Accept-Ranges or 206.
+    webRequestHooks.onResponseStarted?.({
+      id: 124991,
+      url: videoUrl,
+      method: 'GET',
+      webContentsId: view.webContents.id,
+      resourceType: 'mainFrame',
+      referrer: '',
+      timestamp: Date.now(),
+      fromCache: false,
+      statusCode: 200,
+      statusLine: 'HTTP/1.0 200 OK',
+      responseHeaders: { 'Content-Type': ['video/mp4'] },
+    })
+
+    // Chromium leaves webContents on chrome-error:// after main-frame ERR_FAILED (-2).
+    view.webContents.url = 'chrome-error://chromewebdata/'
+    view.webContents.emit('did-fail-load', {}, -2, 'ERR_FAILED', videoUrl, true)
+
+    expect(states.at(-1)?.notice).toEqual({
+      kind: 'media-range-unsupported',
+      url: videoUrl,
+    })
+    // No automatic reload or repeated navigation triggered.
+    expect(loadSpy).not.toHaveBeenCalled()
+
+    // One-click "Open in external browser" opens the original media URL even from chrome-error://.
+    views.openExternal(sessionId)
+    expect(openExternalSpy).toHaveBeenCalledWith(videoUrl)
+
+    // Navigating away clears the notice.
+    view.webContents.emit('did-start-navigation', {
+      url: 'http://127.0.0.1:8765/',
+      isMainFrame: true,
+      isSameDocument: false,
+    })
+    expect(states.at(-1)?.notice).toBeNull()
+  })
+
+  it('detects media subresource Range-206 failure and blank standalone MediaDocument errors without false positives (#12499)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, states } = await setup(win)
+    const sessionId = 'sess-media-range-subresource'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 0, y: 0, width: 1200, height: 800, radius: 0 })
+
+    // 1. Committed MediaDocument whose <video> Range request gets 200 OK and fails with ERR_FAILED.
+    const videoUrl = 'http://localhost:8765/clip.mp4'
+    views.navigate(sessionId, videoUrl)
+    const view = createdViews.at(-1)!
+    webRequestHooks.onSendHeaders?.({
+      id: 124992,
+      url: videoUrl,
+      method: 'GET',
+      webContentsId: view.webContents.id,
+      resourceType: 'media',
+      referrer: videoUrl,
+      timestamp: Date.now(),
+      requestHeaders: { Range: 'bytes=0-' },
+    })
+    webRequestHooks.onResponseStarted?.({
+      id: 124992,
+      url: videoUrl,
+      method: 'GET',
+      webContentsId: view.webContents.id,
+      resourceType: 'media',
+      referrer: videoUrl,
+      timestamp: Date.now(),
+      fromCache: false,
+      statusCode: 200,
+      statusLine: 'HTTP/1.0 200 OK',
+      responseHeaders: { 'Content-Type': ['video/mp4'] },
+    })
+    webRequestHooks.onErrorOccurred?.({
+      id: 124992,
+      url: videoUrl,
+      method: 'GET',
+      webContentsId: view.webContents.id,
+      resourceType: 'media',
+      referrer: videoUrl,
+      timestamp: Date.now(),
+      fromCache: false,
+      error: 'net::ERR_FAILED',
+    })
+    expect(states.at(-1)?.notice).toEqual({
+      kind: 'media-range-unsupported',
+      url: videoUrl,
+    })
+
+    // 2. Range-capable local server (Accept-Ranges: bytes / 206) never triggers media-range-unsupported.
+    const rangeOkUrl = 'http://127.0.0.1:8765/ranged.mp4'
+    view.webContents.emit('did-start-navigation', {
+      url: rangeOkUrl,
+      isMainFrame: true,
+      isSameDocument: false,
+    })
+    webRequestHooks.onResponseStarted?.({
+      id: 124993,
+      url: rangeOkUrl,
+      method: 'GET',
+      webContentsId: view.webContents.id,
+      resourceType: 'mainFrame',
+      referrer: '',
+      timestamp: Date.now(),
+      fromCache: false,
+      statusCode: 200,
+      statusLine: 'HTTP/1.1 200 OK',
+      responseHeaders: { 'Content-Type': ['video/mp4'], 'Accept-Ranges': ['bytes'] },
+    })
+    view.webContents.emit('did-fail-load', {}, -2, 'ERR_FAILED', rangeOkUrl, true)
+    expect(states.at(-1)?.notice).toEqual({
+      kind: 'load-failed',
+      description: 'ERR_FAILED',
+    })
+
+    // 3. Standalone MediaDocument finishing with an errored <video> element surfaces the notice.
+    const silentFailUrl = 'http://127.0.0.1:8765/silent-blank.mp4'
+    view.webContents.url = silentFailUrl
+    view.webContents.executeJavaScriptHandler = async () => true
+    view.webContents.emit('did-start-navigation', {
+      url: silentFailUrl,
+      isMainFrame: true,
+      isSameDocument: false,
+    })
+    webRequestHooks.onResponseStarted?.({
+      id: 124994,
+      url: silentFailUrl,
+      method: 'GET',
+      webContentsId: view.webContents.id,
+      resourceType: 'mainFrame',
+      referrer: '',
+      timestamp: Date.now(),
+      fromCache: false,
+      statusCode: 200,
+      statusLine: 'HTTP/1.0 200 OK',
+      responseHeaders: { 'Content-Type': ['video/mp4'] },
+    })
+    view.webContents.emit('did-stop-loading')
+    await vi.waitFor(() =>
+      expect(states.at(-1)?.notice).toEqual({
+        kind: 'media-range-unsupported',
+        url: silentFailUrl,
+      }),
+    )
   })
 })
