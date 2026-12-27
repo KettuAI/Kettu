@@ -4,7 +4,7 @@
 // Inbox list, Inbox page) so 300+ messages are computed once per store change without
 // periodic `useNow` thrashing.
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   agentInboxSenderKey,
   isArchivedInboxItem,
@@ -531,9 +531,8 @@ export function useInboxSenders(): {
 /** Lightweight badge selector for sidebar nav and Activity bar Inbox button (shares one projection). */
 export function useInboxBadge(): InboxBadgeState {
   const { badge } = useInboxSenders()
-  const ref = useRef(badge)
-  if (ref.current.handOffs !== badge.handOffs || ref.current.unread !== badge.unread) {
-    ref.current = badge
-  }
-  return ref.current
+  return useMemo(
+    () => ({ handOffs: badge.handOffs, unread: badge.unread }),
+    [badge.handOffs, badge.unread],
+  )
 }
