@@ -210,9 +210,10 @@ describe('Antigravity Kettu-triggered idle auto-compact setting (#10199)', () =>
 
     expect(request).not.toHaveBeenCalledWith('agents.autoCompact', expect.anything())
     expect(
-      screen.getAllByText(/Kettu automatically sends \/compact after a turn/i).length,
+      screen.getAllByText(
+        /Automatically send \/compact after a turn once context reaches this share \(default 85%\)/i,
+      ).length,
     ).toBeGreaterThan(0)
-    expect(screen.getAllByText(/separate from agy’s own compaction/i).length).toBeGreaterThan(0)
 
     const trigger = screen.getByRole('combobox', { name: 'Auto-compact: All models' })
     expect(trigger.textContent).toContain('85%')
