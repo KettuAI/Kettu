@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Caller } from '../artifacts/tools'
+import { guideText, kettuSkills } from '../guide/guide'
 import { INBOX_TOOLS, InboxTools, POST_INBOX_TOOL, type PostInboxRequest } from './tools'
 
 // Valid 1x1 PNG bytes.
@@ -192,12 +193,28 @@ describe('InboxTools (post_inbox)', () => {
     expect(posted.map((p) => p.renderKind)).toEqual(['report', 'approval', 'decision'])
   })
 
-  it('documents Inbox terminology and forbids routine turn-end recaps', () => {
+  it('documents Inbox terminology, forbids routine recaps, and does not claim finished turns auto-post', () => {
     const tool = INBOX_TOOLS.find((entry) => entry.name === POST_INBOX_TOOL)
     expect(tool).toBeDefined()
     expect(tool?.title).toContain('Inbox')
     expect(tool?.description).toContain('Inbox')
     expect(tool?.description).toContain('File Inbox')
     expect(tool?.description).toContain('NEVER')
+    expect(tool?.description).not.toMatch(/already post to Inbox automatically/i)
+
+    const guideFlags = {
+      computer: false,
+      market: false,
+      suggest: false,
+      memory: false,
+      passwords: false,
+    }
+    const sessionsGuide = guideText('sessions', guideFlags)
+    expect(sessionsGuide).toContain('post_inbox')
+    expect(sessionsGuide).not.toMatch(/already post to Inbox automatically/i)
+
+    const sessionsSkill = kettuSkills(guideFlags).find((skill) => skill.name === 'kettu-sessions')
+    expect(sessionsSkill?.text).toContain('post_inbox')
+    expect(sessionsSkill?.text).not.toMatch(/already post to Inbox automatically/i)
   })
 })

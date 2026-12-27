@@ -838,6 +838,14 @@ export interface SessionManagerDeps {
     add(input: CreateAgentInboxItemInput): void
     blobHashesForSession(sessionId: string): Set<string>
     resolveOpenForSessions?(sessionIds: readonly string[], options?: ResolveAgentInboxOptions): void
+    resolveOpenFailuresForScope?(
+      scope: { routineId?: string; botId?: string; projectPath?: string },
+      options?: {
+        excludeSessionTurn?: { sessionId: string; turnId: string }
+        label?: string
+        outcome?: string
+      },
+    ): void
     removeForSessions(sessionIds: readonly string[]): void
   }
   /** Whether the Inbox sender behind `record` is muted (suppresses unread dot). */

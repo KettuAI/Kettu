@@ -42,12 +42,13 @@ export const INBOX_TOOLS: Tool[] = [
     title: 'Post a non-blocking message to Inbox',
     description:
       'Posts a non-blocking message to the sidebar Inbox page (Chinese UI: "收件箱", distinct ' +
-      'from Settings > Remote Access > File Inbox) without pausing this turn. NEVER call post_inbox ' +
-      'after an ordinary turn for routine progress recaps ("finished / updated N files")—normal ' +
-      'completions already post to Inbox automatically when needed. Call it only when human ' +
-      'attention or a decision is genuinely needed: hand_off (external user step), default_chosen ' +
-      '(proceeded with a default so the user can keep or switch), report (explicit review/acceptance ' +
-      'of a key deliverable), or failed (unattended non-blocking failure recovery). Returns { id, status: "open" } immediately.',
+      'from Settings > Remote Access > File Inbox) without pausing this turn. Finished turns do ' +
+      'not post to Inbox automatically—the sidebar already marks them with an unread dot. NEVER ' +
+      'call post_inbox after an ordinary turn for routine progress recaps ("finished / updated N ' +
+      'files"). Call it only when human attention or a decision is genuinely needed: hand_off ' +
+      '(external user step), default_chosen (proceeded with a default so the user can keep or ' +
+      'switch), report (explicit review/acceptance of a key deliverable), or failed (unattended ' +
+      'non-blocking failure recovery). Returns { id, status: "open" } immediately.',
     inputSchema: {
       type: 'object',
       properties: {

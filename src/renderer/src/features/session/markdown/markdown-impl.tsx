@@ -647,51 +647,63 @@ function usePreprocessedMarkdown(
   markdown: string,
   live: boolean,
   appendEpoch: number,
+  rawHtml: boolean,
 ): { output: string; appendEpoch: number } {
   const [validator, setValidator] = useState<DisplayTexValidator | null>(loadedDisplayTexValidator)
   const [state, setState] = useState(() => ({
     inputEpoch: appendEpoch,
     outputEpoch: 0,
-    result: preprocessMarkdown(markdown, live, undefined, false, validator ?? undefined),
+    rawHtml,
+    result: rawHtml
+      ? preprocessMarkdown(markdown, live, undefined, false, validator ?? undefined)
+      : null,
   }))
   const activeValidator = validator ?? undefined
-  let currentResult = state.result
+  let currentResult = rawHtml ? state.result : null
   let currentOutputEpoch = state.outputEpoch
   if (
-    state.result.markdown !== markdown ||
-    state.result.live !== live ||
-    state.inputEpoch !== appendEpoch ||
-    state.result.bareMath.validate !== activeValidator
+    rawHtml &&
+    (!currentResult ||
+      !state.rawHtml ||
+      currentResult.markdown !== markdown ||
+      currentResult.live !== live ||
+      state.inputEpoch !== appendEpoch ||
+      currentResult.bareMath.validate !== activeValidator)
   ) {
-    const validatorChanged = state.result.bareMath.validate !== activeValidator
+    const prevResult = currentResult
+    const validatorChanged = !prevResult || prevResult.bareMath.validate !== activeValidator
     const trustedAppend =
+      prevResult !== null &&
       !validatorChanged &&
+      state.rawHtml &&
       state.inputEpoch === appendEpoch &&
-      markdown.length >= state.result.markdown.length
+      markdown.length >= prevResult.markdown.length
     const result = preprocessMarkdown(
       markdown,
       live,
-      trustedAppend ? state.result : undefined,
+      trustedAppend && prevResult ? prevResult : undefined,
       trustedAppend,
       activeValidator,
     )
     const outputEpoch =
       trustedAppend &&
+      prevResult !== null &&
       !result.svg.active &&
       !result.math.active &&
       !result.bareMath.active &&
       !result.tableMath.active &&
-      !state.result.svg.active &&
-      !state.result.math.active &&
-      !state.result.bareMath.active &&
-      !state.result.tableMath.active
+      !prevResult.svg.active &&
+      !prevResult.math.active &&
+      !prevResult.bareMath.active &&
+      !prevResult.tableMath.active
         ? state.outputEpoch
         : state.outputEpoch + 1
     currentResult = result
     currentOutputEpoch = outputEpoch
-    setState({ inputEpoch: appendEpoch, outputEpoch, result })
+    setState({ inputEpoch: appendEpoch, outputEpoch, rawHtml, result })
   }
-  const needsValidator = currentResult.bareMath.needsValidator && validator === null
+  const needsValidator =
+    rawHtml && currentResult?.bareMath.needsValidator === true && validator === null
   useEffect(() => {
     if (!needsValidator) return
     let mounted = true
@@ -704,6 +716,9 @@ function usePreprocessedMarkdown(
       mounted = false
     }
   }, [needsValidator])
+  if (!rawHtml || !currentResult) {
+    return { output: markdown, appendEpoch }
+  }
   return { output: currentResult.output, appendEpoch: currentOutputEpoch }
 }
 
@@ -748,6 +763,7 @@ function MarkdownImpl({
   components: customComponents,
   remarkPlugins: customRemarkPlugins,
   hardBreaks = true,
+  rawHtml = true,
   bareJson = false,
   progressive = false,
   windowed = false,
@@ -773,6 +789,7 @@ function MarkdownImpl({
     json ?? smoothText,
     live,
     json === null ? appendEpoch : -1 - appendEpoch,
+    rawHtml,
   )
   const rawChunks = useChunks(preprocessed.output, preprocessed.appendEpoch)
   const progressiveEnabled = progressive !== false

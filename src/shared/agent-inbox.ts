@@ -225,6 +225,8 @@ export interface AgentInboxItem {
   sender?: AgentInboxSender
   /** What the turn took and made, on automatic reports. */
   finished?: AgentInboxFinished
+  /** Number of failed runs merged into this item (omitted when 1). */
+  times?: number
 }
 
 export type AgentInboxCheck<T> = { ok: true; value: T } | { ok: false; error: string }
@@ -1327,5 +1329,6 @@ export function parseAgentInboxItem(raw: unknown): AgentInboxItem | null {
     ...(typeof raw.turnId === 'string' && raw.turnId !== '' ? { turnId: raw.turnId } : {}),
     sender,
     ...(finished ? { finished } : {}),
+    ...(isPositiveInt(raw.times) ? { times: raw.times } : {}),
   }
 }

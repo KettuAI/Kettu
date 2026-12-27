@@ -826,12 +826,39 @@
 }
 
 .k-ib-read__body {
-  margin: 9px 0 0;
+  min-width: 0;
+  margin: 12px 0 0;
   font-size: calc(14.5px * var(--ui-scale));
   line-height: 1.6;
   text-wrap: pretty;
-  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   color: var(--thread-text);
+}
+
+.k-ib-read__body .markdown {
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+
+.k-ib-read__body .markdown > :first-child {
+  margin-top: 0;
+}
+
+.k-ib-read__body .markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.k-ib-read__link {
+  color: var(--link);
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 2px;
+}
+
+.k-ib-read__link:hover {
+  color: var(--link-hover);
+  text-decoration-color: currentcolor;
 }
 
 .k-ib-art {
