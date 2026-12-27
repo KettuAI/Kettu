@@ -1,6 +1,7 @@
 // A kept model list of an agent that no file and no check of its own covers, over a fake ACP agent.
 
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
+import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
@@ -204,6 +205,7 @@ async function setup(id: 'qoder' | 'kimi' = 'qoder', { deletes = true, age = 6 *
     options?.config.find((option) => option.category === 'model')?.choices?.map((c) => c.value)
   return {
     agents,
+    program,
     vendor,
     seen,
     store,
@@ -263,6 +265,22 @@ describe('a model list kept for days', () => {
     expect(await run.agents.refreshOptions('qoder')).toBe('read')
     expect(run.kept()).toContain('newest')
     expect(run.saved()).toEqual(run.kept())
+  })
+
+  it("is read again once the agent's program was replaced, and not before", async () => {
+    const run = await setup()
+    await writeFile(run.program, 'one')
+    await run.listAgents()
+    run.vendor.models = [...run.vendor.models, 'newest']
+    const { launches } = run.seen
+    await run.agents.refreshStaleConfigOptions()
+    expect(await run.agents.hasStaleConfigOptions('qoder')).toBe(false)
+    expect(run.seen.launches).toBe(launches)
+
+    await writeFile(run.program, 'another version')
+    await run.agents.refreshStaleConfigOptions()
+    await vi.waitFor(() => expect(run.kept()).toContain('newest'))
+    expect(await run.agents.hasStaleConfigOptions('qoder')).toBe(false)
   })
 
   it("keeps the user's own model and pins when the vendor's default changes", async () => {

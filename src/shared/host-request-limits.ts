@@ -49,6 +49,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'agents.readOptions': AGENT_MS,
   'agents.readFirstOptions': AGENT_MS,
   'agents.refreshOptions': AGENT_MS,
+  'agents.checkOptions': HOST_MS,
   'agents.gatewayModels': HOST_MS,
   'agents.refreshGateway': AGENT_MS,
   'agents.updateGateway': HOST_MS,
