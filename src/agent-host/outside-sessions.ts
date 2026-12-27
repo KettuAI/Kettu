@@ -7,8 +7,11 @@ import { createHash } from 'node:crypto'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import { canonicalClaudeModel } from '@shared/agents'
+import { canonicalClaudeModel, type HarnessId } from '@shared/agents'
 import { harnessOf, type AgentId } from '@shared/thread'
+import type { SessionImportInfo } from '@shared/session-import'
+import { agyTranscriptFile } from './acp/agy-metrics'
+import { AGY_APP_DATA_DIRS, resolveAgyAppDataDir } from './acp/agy-store'
 import { findCodexRollout } from './model-requests/codex'
 import { findSessionFile as findPiSessionFile, piFolders } from './pi/session-files'
 import {
@@ -315,6 +318,78 @@ export async function readCodexTail(
   }
 }
 
+/**
+ * Scans an Antigravity `transcript.jsonl` file backwards and returns a stable tail fingerprint
+ * (`<endOffset>:<sha256-prefix>`) for the last valid JSON object line, skipping blank, partial,
+ * or malformed trailing lines.
+ */
+export async function readAgyTail(
+  file: string,
+  options: { limit?: number; chunk?: number } = {},
+): Promise<TranscriptTail | null> {
+  let uuid: string | null = null
+  await scanBackwards(
+    file,
+    (line, endOffset) => {
+      const raw = line.toString('utf8').trim()
+      if (!raw) return false
+      let json: unknown
+      try {
+        json = JSON.parse(raw)
+      } catch {
+        return false
+      }
+      if (!isRecord(json)) return false
+      const digest = createHash('sha256').update(raw).digest('hex').slice(0, 16)
+      uuid = `${endOffset}:${digest}`
+      return true
+    },
+    options,
+  )
+  if (!uuid) return null
+  const info = await stat(file).catch(() => null)
+  return {
+    uuid,
+    outside: true,
+    ...(info ? { updatedAt: info.mtimeMs } : {}),
+  }
+}
+
+/** Whether a harness uses tail-baseline comparison (no per-line entrypoint stamp). */
+export function usesTailBaselineHarness(harness: HarnessId): boolean {
+  return harness === 'pi' || harness === 'codex' || harness === 'antigravity'
+}
+
+/** Whether a harness may share a user session with an external process on disk. */
+export function isSharedOutsideHarness(harness: HarnessId): boolean {
+  return harness === 'claude-code' || usesTailBaselineHarness(harness)
+}
+
+/** Whether a harness supports periodic outside-update polling while a session is visible. */
+export function isOutsidePollableHarness(harness: HarnessId): boolean {
+  return harness === 'claude-code' || harness === 'antigravity'
+}
+
+/**
+ * Resolves the config directory passed to `OutsideReader` for a session record, falling back to
+ * `importInfo.sourceConfigDir` for imported Antigravity sessions whose `record.configDir` is unset.
+ */
+export function outsideConfigDirOf(record: {
+  agentId: AgentId
+  configDir?: string
+  importInfo?: Pick<SessionImportInfo, 'sourceHarness' | 'sourceConfigDir'>
+}): string | null {
+  if (record.configDir) return record.configDir
+  if (
+    harnessOf(record.agentId) === 'antigravity' &&
+    record.importInfo?.sourceHarness === 'antigravity' &&
+    record.importInfo.sourceConfigDir
+  ) {
+    return record.importInfo.sourceConfigDir
+  }
+  return null
+}
+
 /** Whether a process runs, as far as signal 0 can tell; one of another user's runs too. */
 function alive(pid: number): boolean {
   try {
@@ -365,6 +440,7 @@ export async function findHolder(
 
 const PI_PATH_CACHE_LIMIT = 1_000
 const CODEX_PATH_CACHE_LIMIT = 1_000
+const AGY_PATH_CACHE_LIMIT = 1_000
 
 async function isRegularFile(file: string): Promise<boolean> {
   try {
@@ -391,6 +467,7 @@ export function claudeOutside(deps: {
   const transcriptCache = deps.transcriptCache ?? createClaudeTranscriptPathCache()
   const piFound = new Map<string, string>()
   const codexFound = new Map<string, string>()
+  const agyFound = new Map<string, string>()
   const root = async (configDir: string | null): Promise<string> =>
     projectsFolder(await deps.env(), deps.home, deps.platform, configDir)
   const resolveClaude = (
@@ -445,6 +522,42 @@ export function claudeOutside(deps: {
     }
     return file
   }
+  const resolveAgy = async (
+    agentId: AgentId,
+    acpSessionId: string,
+    configDir: string | null,
+  ): Promise<string | null> => {
+    const key = `${agentId}\0${configDir ?? ''}\0${acpSessionId}`
+    let file = agyFound.get(key)
+    if (!file || !(await isRegularFile(file))) {
+      if (file) agyFound.delete(key)
+      const p = deps.platform === 'win32' ? path.win32 : path.posix
+      const chosen = configDir?.trim()
+      let baseHome = deps.home
+      if (chosen) {
+        const resolved = p.resolve(deps.home, chosen)
+        baseHome = p.basename(resolved).toLowerCase() === '.gemini' ? p.dirname(resolved) : resolved
+      }
+      const preferred = await resolveAgyAppDataDir(acpSessionId, baseHome)
+      const dirs = preferred
+        ? [preferred, ...AGY_APP_DATA_DIRS.filter((dir) => dir !== preferred)]
+        : AGY_APP_DATA_DIRS
+      for (const appDataDir of dirs) {
+        const candidate = agyTranscriptFile(acpSessionId, baseHome, appDataDir)
+        if (candidate && (await isRegularFile(candidate))) {
+          file = candidate
+          break
+        }
+      }
+      if (!file) return null
+      agyFound.delete(key)
+      agyFound.set(key, file)
+      if (agyFound.size > AGY_PATH_CACHE_LIMIT) {
+        agyFound.delete(agyFound.keys().next().value!)
+      }
+    }
+    return file
+  }
   return {
     async lastRequest(agentId, projectPath, acpSessionId, configDir) {
       if (harnessOf(agentId) !== 'claude-code') return null
@@ -465,6 +578,19 @@ export function claudeOutside(deps: {
     },
     async tail(agentId, projectPath, acpSessionId, configDir) {
       const harness = harnessOf(agentId)
+      if (harness === 'antigravity') {
+        try {
+          const file = await resolveAgy(agentId, acpSessionId, configDir)
+          if (!file) return null
+          return await readAgyTail(file)
+        } catch (error) {
+          deps.log(
+            'warn',
+            `Could not read Antigravity transcript ${acpSessionId}: ${(error as Error).message}`,
+          )
+          return null
+        }
+      }
       if (harness === 'codex') {
         try {
           const file = await resolveCodex(agentId, acpSessionId, configDir)

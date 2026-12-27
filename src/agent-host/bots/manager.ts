@@ -8457,30 +8457,74 @@ export class BotManager {
     return this.emitBotChanged(this.bots.get(botId) ?? next)
   }
 
-  /** 当用户直接通过 `sessions.rename` 重命名 Bot 对话底层会话时，同步标题与手动改名标记。 */
-  async syncChatRenamedFromSession(sessionId: string, title: string | null): Promise<void> {
+  /**
+   * Synchronizes linked Bot chat and Bot work request titles when an underlying session is
+   * renamed (via `sessions.rename`, `sessions.toolRename`, or `rename_session`).
+   */
+  async syncChatRenamedFromSession(
+    sessionId: string,
+    title: string | null,
+    targetHostId: string | null = null,
+  ): Promise<void> {
     await this.load()
     if (this.disposed) return
     const clean = cutText(title?.trim().replace(/\s+/g, ' ') ?? '', BOT_CHAT_TITLE_CHARS)
-    for (const bot of this.bots.values()) {
-      const chat = botChatOfSession(bot, sessionId)
-      if (!chat) continue
-      const now = this.now()
-      const updatedChat: BotChat = { ...chat, updatedAt: now }
-      if (clean) {
-        updatedChat.title = clean
-        updatedChat.titleManuallySet = true
-        delete updatedChat.titlePlaceholder
-      } else {
-        delete updatedChat.titleManuallySet
+    if (targetHostId === null) {
+      for (const bot of this.bots.values()) {
+        const chat = botChatOfSession(bot, sessionId)
+        if (!chat) continue
+        const now = this.now()
+        const updatedChat: BotChat = { ...chat, updatedAt: now }
+        if (clean) {
+          updatedChat.title = clean
+          updatedChat.titleManuallySet = true
+          delete updatedChat.titlePlaceholder
+        } else {
+          delete updatedChat.titleManuallySet
+        }
+        this.chatTitleTokens.delete(this.chatTitleKey(bot.id, chat.id))
+        const next = this.withChat(bot, updatedChat)
+        next.updatedAt = now
+        this.bots.set(bot.id, next)
+        await this.persistBot(bot.id)
+        await this.emitBotChanged(this.bots.get(bot.id) ?? next)
+        return
       }
-      this.chatTitleTokens.delete(this.chatTitleKey(bot.id, chat.id))
-      const next = this.withChat(bot, updatedChat)
-      next.updatedAt = now
-      this.bots.set(bot.id, next)
-      await this.persistBot(bot.id)
-      await this.emitBotChanged(this.bots.get(bot.id) ?? next)
-      return
+    }
+    await this.requests.recallSession(sessionId)
+    if (targetHostId === null) await this.recallWorkOf(sessionId)
+    if (this.disposed) return
+    const requestTitle =
+      clean ||
+      (targetHostId === null
+        ? cutText(
+            this.deps.sessions.sessionTitle?.(sessionId)?.trim().replace(/\s+/g, ' ') ?? '',
+            BOT_CHAT_TITLE_CHARS,
+          )
+        : '')
+    if (!requestTitle) return
+    const refId =
+      targetHostId === null ? (this.deps.sessions.botRefOf?.(sessionId)?.requestId ?? null) : null
+    const now = this.now()
+    const changed: BotRequest[] = []
+    for (const req of this.requests.values()) {
+      if (req.targetHostId !== targetHostId) continue
+      const matchesSession =
+        req.sessionId === sessionId ||
+        (refId !== null && req.id === refId && req.sessionId === null)
+      if (!matchesSession || req.title === requestTitle) continue
+      req.title = requestTitle
+      req.updatedAt = Math.max(req.updatedAt, now)
+      changed.push(req)
+    }
+    if (changed.length === 0) return
+    await this.persistRequests()
+    for (const req of changed) {
+      this.emitRequest(req)
+      if (req.archivedAt === null && !req.supersededBy) {
+        const bot = this.bots.get(req.botId)
+        if (bot) this.syncMainDispatchCard(bot, req)
+      }
     }
   }
 

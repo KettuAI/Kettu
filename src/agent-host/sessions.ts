@@ -898,7 +898,18 @@ import {
   DEFAULT_UPDATE_AUTO_RESUME_CONCURRENCY,
   DROPPED_CALLS_KEPT,
 } from './sessions/constants'
-import { sanitizedTitle, fallbackTitle, isIgnoredCodexTitle } from './sessions/titles'
+import {
+  sanitizedTitle,
+  fallbackTitle,
+  isIgnoredCodexTitle,
+  isIgnoredUpstreamTitle,
+} from './sessions/titles'
+import {
+  isOutsidePollableHarness,
+  isSharedOutsideHarness,
+  outsideConfigDirOf,
+  usesTailBaselineHarness,
+} from './outside-sessions'
 import {
   clearDiskFullSource,
   drainPendingCheckpoint,
@@ -2115,6 +2126,7 @@ export class SessionManager {
       removeThreads: (sessionIds) => this.removeThreads(sessionIds),
       refuseHeld: (agentId, acpSessionId, configDir) =>
         this.refuseHeld(agentId, acpSessionId, configDir),
+      syncLiveOutside: (sessionId) => this.syncLiveOutside(sessionId),
     })
     this.runningTurns = new RunningTurns({
       live: this.live,
@@ -13077,6 +13089,9 @@ export class SessionManager {
     const modelBefore =
       live.thread.session.config.find((option) => option.category === 'model')?.value ?? null
     const isCodex = harnessOf(live.record.agentId) === 'codex'
+    const isDroid = harnessOf(live.record.agentId) === 'droid'
+    const userTitleUpdate =
+      output.effects?.some((effect) => effect.kind === 'title' && effect.byUser === true) === true
     const keepTitle =
       live.record.customTitle !== undefined ||
       live.record.titleSource === 'given' ||
@@ -13093,14 +13108,16 @@ export class SessionManager {
       }
     }
     const patches =
-      this.deps.toolSkills || keepTitle || hasPendingModel || isCodex
+      this.deps.toolSkills || keepTitle || hasPendingModel || isCodex || isDroid
         ? output.patches.flatMap((patch): Patch[] => {
             if (patch.op !== 'session.update') return [patch]
             let changes = patch.changes
             const dropTitle =
               'title' in changes &&
               (keepTitle ||
-                isIgnoredCodexTitle(live.record.agentId, changes.title) ||
+                isIgnoredUpstreamTitle(live.record.agentId, changes.title, {
+                  byUser: userTitleUpdate,
+                }) ||
                 (isCodex &&
                   live.record.origin !== 'subagent' &&
                   changes.title === null &&
@@ -13387,7 +13404,7 @@ export class SessionManager {
           live.record.customTitle !== undefined ||
           live.record.titleSource === 'given' ||
           live.record.titleSource === 'written' ||
-          isIgnoredCodexTitle(agentId, effect.title) ||
+          isIgnoredUpstreamTitle(agentId, effect.title, { byUser: effect.byUser }) ||
           (harnessOf(agentId) === 'codex' &&
             live.record.origin !== 'subagent' &&
             effect.title === null &&
@@ -13694,7 +13711,7 @@ export class SessionManager {
     const madeAt = parent.replaying ? parent.thread.session.updatedAt : now
     let record = this.findByAcp(agentId, effect.sessionId)
     if (record && (record.id === parent.id || record.origin !== 'subagent')) return
-    const subagentTitle = isIgnoredCodexTitle(agentId, effect.title) ? undefined : effect.title
+    const subagentTitle = isIgnoredUpstreamTitle(agentId, effect.title) ? undefined : effect.title
     if (!record) {
       record = {
         id: randomUUID(),
@@ -14302,21 +14319,25 @@ export class SessionManager {
     return [...ids]
   }
 
-  /** Shown sessions whose harness supports live external-holder polling (Claude Code). */
+  /** Shown sessions whose harness supports live external-update polling (Claude Code / Antigravity). */
   private heldPollableShown(): string[] {
     return this.sharedShown().filter((id) => {
       const record = this.records.get(id)
-      return record !== undefined && harnessOf(record.agentId) === 'claude-code'
+      return record !== undefined && isOutsidePollableHarness(harnessOf(record.agentId))
     })
   }
 
-  /** Whether any focused port currently shows a session that needs periodic holder polling. */
+  /** Whether any focused port currently shows a session that needs periodic outside polling. */
   private hasFocusedHeldPollableShown(): boolean {
     for (const [portId, shown] of this.shown) {
       if (this.unfocusedPorts.has(portId)) continue
       for (const id of shown) {
         const record = this.records.get(id)
-        if (record && this.sharedOutside(record) && harnessOf(record.agentId) === 'claude-code') {
+        if (
+          record &&
+          this.sharedOutside(record) &&
+          isOutsidePollableHarness(harnessOf(record.agentId))
+        ) {
           return true
         }
       }
@@ -14408,7 +14429,7 @@ export class SessionManager {
     }
     if (holding) return
     if (live && held) this.update(live, { heldOutside: false })
-    if (!entered && !held) return
+    if (!entered && !held && harnessOf(record.agentId) !== 'antigravity') return
     if (live && (live.turn || live.agentTurn)) return
     if (!(await this.writtenOutside(record))) return
     await this.syncLiveOutside(sessionId)
@@ -21276,6 +21297,7 @@ export class SessionManager {
     this.clearModelsRefreshed(agentId)
     this.deps.agents.refusedLightModels?.clear(agentId)
     this.invalidateCommandProbeCache(agentId)
+    const isAntigravity = harnessOf(agentId) === 'antigravity'
     const waits: Promise<void>[] = []
     for (const live of [...this.live.values()]) {
       if (live.record.agentId !== agentId || live.record.origin === 'subagent') continue
@@ -21299,7 +21321,7 @@ export class SessionManager {
         !live.rewinding &&
         !live.handoff &&
         !live.background &&
-        live.scheduled === 0 &&
+        (isAntigravity || live.scheduled === 0) &&
         this.waitingCountOf(live) === 0 &&
         this.workingSubagents(live).length === 0
       ) {
@@ -21307,7 +21329,10 @@ export class SessionManager {
         waits.push(this.detachStale(live))
         continue
       }
-      if (live.saved && this.holdReason(live) === null) {
+      if (
+        live.saved &&
+        this.holdReason(live, isAntigravity ? { ignoreScheduledHold: true } : undefined) === null
+      ) {
         live.releaseAfterIdle = null
         this.release(live, ACCOUNT_CHANGED_REASON)
         const run = this.releasing.get(live.id)
@@ -22435,7 +22460,10 @@ export class SessionManager {
     return false
   }
 
-  private holdReason(live: Live, options?: { ignorePromptSubmitHold?: boolean }): string | null {
+  private holdReason(
+    live: Live,
+    options?: { ignorePromptSubmitHold?: boolean; ignoreScheduledHold?: boolean },
+  ): string | null {
     const { status } = live.thread.session
     if (status !== 'ready' && status !== 'closed') return status
     if (live.turn || live.agentTurn) return 'turn'
@@ -22458,7 +22486,7 @@ export class SessionManager {
     if (this.turnUndos.has(live.id)) return 'turn undo'
     if (live.unloadedStoredRetry) return 'unsaved thread'
     if (live.background || live.thread.session.waitingBackground === true) return 'background'
-    if (live.scheduled > 0) return 'scheduled'
+    if (!options?.ignoreScheduledHold && live.scheduled > 0) return 'scheduled'
     // Non-blocking decision cards survive idle release; only blocking or other waits hold the agent.
     if (this.nonDecisionWaitingCount(live) > 0) return 'waiting'
     // 未发送的 problem_report 草稿卡同样保活会话，避免用户切走后丢失草稿。
@@ -22484,8 +22512,19 @@ export class SessionManager {
     return null
   }
 
-  private holdsAgent(live: Live): boolean {
-    return this.holdReason(live) !== null || this.userActions.has(live.id)
+  private holdsAgent(
+    live: Live,
+    options?: { ignorePromptSubmitHold?: boolean; ignoreScheduledHold?: boolean },
+  ): boolean {
+    return this.holdReason(live, options) !== null || this.userActions.has(live.id)
+  }
+
+  /** Whether an idle scheduled timer must not block an Antigravity account-switch reconnect. */
+  private ignoresScheduledHoldForAccountSwitch(live: Live): boolean {
+    return (
+      live.releaseAfterIdle === ACCOUNT_CHANGED_REASON &&
+      harnessOf(live.record.agentId) === 'antigravity'
+    )
   }
 
   /**
@@ -22929,7 +22968,11 @@ export class SessionManager {
       live.releaseTimer = null
     }
     if (this.stopped || live.closing || !live.saved || live.record.origin === 'subagent') return
-    const held = this.holdReason(live) ?? (this.userActions.has(live.id) ? 'user action' : null)
+    const holdOptions = this.ignoresScheduledHoldForAccountSwitch(live)
+      ? { ignoreScheduledHold: true }
+      : undefined
+    const held =
+      this.holdReason(live, holdOptions) ?? (this.userActions.has(live.id) ? 'user action' : null)
     if (held !== null) {
       this.idleCompacts.hold(live.id)
       live.idleSince = null
@@ -22952,7 +22995,15 @@ export class SessionManager {
           live.releaseTimer = null
           if (this.live.get(live.id) !== live) return
           const current = this.releaseAt(live, this.now())
-          if (current && this.now() >= current.due && !live.closing && !this.holdsAgent(live)) {
+          const timerHoldOptions = this.ignoresScheduledHoldForAccountSwitch(live)
+            ? { ignoreScheduledHold: true }
+            : undefined
+          if (
+            current &&
+            this.now() >= current.due &&
+            !live.closing &&
+            !this.holdsAgent(live, timerHoldOptions)
+          ) {
             this.release(live, current.why)
           } else this.refreshRelease(live)
         },
@@ -23283,15 +23334,14 @@ export class SessionManager {
 
   /** Whether a harness uses tail-baseline comparison (no per-line entrypoint stamp). */
   private usesTailBaseline(harness: HarnessId): boolean {
-    return harness === 'pi' || harness === 'codex'
+    return usesTailBaselineHarness(harness)
   }
 
-  /** Whether a program outside Kettu may share the session: a user's Claude Code, Codex, or Pi session. */
+  /** Whether a program outside Kettu may share the session: a user's Claude Code, Codex, Pi, or Antigravity session. */
   private sharedOutside(record: SessionRecord): boolean {
-    const harness = harnessOf(record.agentId)
     return (
       this.deps.outside !== undefined &&
-      (harness === 'claude-code' || harness === 'codex' || harness === 'pi') &&
+      isSharedOutsideHarness(harnessOf(record.agentId)) &&
       record.origin === 'user' &&
       record.acpSessionId !== '' &&
       this.deps.agents.has(record.agentId)
@@ -23302,7 +23352,7 @@ export class SessionManager {
   private async heldBy(record: SessionRecord): Promise<boolean> {
     if (!this.sharedOutside(record)) return false
     const holder = await this.deps
-      .outside!.holder(record.agentId, record.acpSessionId, record.configDir ?? null)
+      .outside!.holder(record.agentId, record.acpSessionId, outsideConfigDirOf(record))
       .catch(() => null)
     return holder !== null
   }
@@ -23313,7 +23363,12 @@ export class SessionManager {
     const pendingNote = this.notingTail.get(record.id)
     if (pendingNote) await pendingNote.catch(() => {})
     const tail = await this.deps
-      .outside!.tail(record.agentId, workDir(record), record.acpSessionId, record.configDir ?? null)
+      .outside!.tail(
+        record.agentId,
+        workDir(record),
+        record.acpSessionId,
+        outsideConfigDirOf(record),
+      )
       .catch(() => null)
     if (!tail?.outside) return false
     if (this.usesTailBaseline(harnessOf(record.agentId))) {
@@ -23359,7 +23414,7 @@ export class SessionManager {
           record.agentId,
           workDir(record),
           record.acpSessionId,
-          record.configDir ?? null,
+          outsideConfigDirOf(record),
         )
         .catch(() => null)
       if (!tail?.outside || tail.uuid === record.outsideTail) return
@@ -27553,7 +27608,8 @@ export class SessionManager {
             ?.catch(() => {})
         }
       }
-      if (this.usesTailBaseline(harnessOf(live.record.agentId))) {
+      const harness = harnessOf(live.record.agentId)
+      if (this.usesTailBaseline(harness) && harness !== 'antigravity') {
         await this.noteOutsideTail(live.record)
       }
     } finally {
@@ -31189,7 +31245,7 @@ export class SessionManager {
           live.releaseAfterIdle !== null &&
           live.connection !== null &&
           !live.background &&
-          live.scheduled === 0 &&
+          (live.scheduled === 0 || this.ignoresScheduledHoldForAccountSwitch(live)) &&
           this.workingSubagents(live).length === 0 &&
           this.canReopen(live)
         ) {
@@ -33668,7 +33724,7 @@ export class SessionManager {
       const listed = await connection.listSessions(projectPath, null)
       const rawListed =
         listed.sessions.find((item) => item.sessionId === acpSessionId)?.title ?? null
-      title = isIgnoredCodexTitle(agentId, rawListed)
+      title = isIgnoredUpstreamTitle(agentId, rawListed)
         ? null
         : listedTitle(rawListed, firstUserMessage(live.thread))
     } catch (error) {
@@ -40934,18 +40990,32 @@ export class SessionManager {
    * `customTitle` directly and flushes the index so the rename persists immediately and cannot be
    * clobbered by in-flight or late title updates.
    */
-  renameByAgent(sessionId: string, title: string, options?: { ownSession?: boolean }): void {
+  renameByAgent(sessionId: string, title: string, options?: { ownSession?: boolean }): boolean {
     const value = title.trim().replace(/\s+/g, ' ')
-    if (!value) return
+    if (!value) return false
     if (options?.ownSession) {
       this.rename(sessionId, value)
       if (this.records.has(sessionId)) this.writeIndexNow()
-      return
+      return true
     }
     const record = this.recordOf(sessionId)
-    if (record.customTitle !== undefined) return
+    if (
+      record.customTitle !== undefined ||
+      (record.origin === 'task' && record.task?.titleLocked)
+    ) {
+      return false
+    }
     this.titles.bumpTitleMutation(sessionId)
     record.titleSource = 'given'
+    if (record.origin === 'task' && record.task) {
+      record.task = { ...record.task, generatedTitle: value, titleLocked: true }
+    }
+    const stored = this.records.get(sessionId)
+    if (stored && stored !== record) {
+      stored.titleSource = 'given'
+      stored.title = value
+      if (record.origin === 'task' && record.task) stored.task = { ...record.task }
+    }
     const live = this.live.get(sessionId)
     if (live) {
       live.titlePrompt = null
@@ -40953,12 +41023,15 @@ export class SessionManager {
       this.update(live, { title: value })
       this.persist(live)
       this.touch(sessionId)
-      this.syncUpstreamTitle(sessionId, value)
-      return
+    } else {
+      record.title = value
+      this.saveRecord(sessionId)
     }
-    record.title = value
-    this.saveRecord(sessionId)
+    if (record.origin === 'task' && record.task) {
+      this.deps.task?.current?.stepRenamed?.(sessionId, value)
+    }
     this.syncUpstreamTitle(sessionId, value)
+    return true
   }
 
   /** Archives the session when its running turn ends, however it ends; at once when none runs. */
@@ -44743,10 +44816,12 @@ export class SessionManager {
     if (kept) {
       // Refresh the JSONL tail baseline after closing a connected Codex/Pi session so Kettu's own
       // writes are never mistaken for external appends, unless closing to resync outside writes.
+      const closeHarness = harnessOf(live.record.agentId)
       if (
         !options?.preserveOutsideTail &&
         connection !== null &&
-        this.usesTailBaseline(harnessOf(live.record.agentId))
+        this.usesTailBaseline(closeHarness) &&
+        closeHarness !== 'antigravity'
       ) {
         await this.noteOutsideTail(live.record)
       }

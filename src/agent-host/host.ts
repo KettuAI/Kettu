@@ -684,7 +684,11 @@ import {
   browserApp,
   BY_USER,
 } from './host/helpers'
-import { sessionChangeRequests } from './host/session-changes'
+import {
+  renameSessionByAgentWithSync,
+  renameSessionWithSync,
+  sessionChangeRequests,
+} from './host/session-changes'
 import { BridgeCalls } from './host/bridge-calls'
 import { mainPausedCheck } from './host/main-paused'
 import { McpProblems } from './host/mcp-problems'
@@ -3038,12 +3042,10 @@ export class AgentHost {
         list: (projectPath) => this.sessions.toolSessions(projectPath),
         listAll: () => this.sessions.allToolSessions(),
         lastReply: (sessionId) => this.sessions.lastReply(sessionId),
-        rename: (sessionId, title, options) => {
-          this.sessions.renameByAgent(sessionId, title, options)
-          if (options?.ownSession) {
-            void this.bots.syncChatRenamedFromSession(sessionId, title)
-          }
-        },
+        rename: (sessionId, title, options) =>
+          renameSessionByAgentWithSync(this.sessions, this.bots, sessionId, title, options),
+        onRemoteRenamed: (hostId, sessionId, title) =>
+          this.bots.syncChatRenamedFromSession(sessionId, title, hostId),
         work: (sessionId) => this.sessions.runningWork([sessionId]),
         archiveAfterTurn: (sessionId, agentName) =>
           this.sessions.archiveWhenIdle(sessionId, agentName),
@@ -11901,7 +11903,8 @@ export class AgentHost {
         ),
       'sessions.toolArchive': ({ sessionId, subSessions }) =>
         sessions.archiveFromTool(sessionId, subSessions ?? true),
-      'sessions.toolRename': ({ sessionId, title }) => sessions.rename(sessionId, title),
+      'sessions.toolRename': ({ sessionId, title }) =>
+        renameSessionWithSync(sessions, this.bots, sessionId, title),
       'sessions.toolMarkRead': ({ sessionId }) =>
         sessions.markReadFromTool(sessionId, { allowBotMain: false }),
       'sessions.toolSwitchAgent': (params, { device }) =>
@@ -12061,11 +12064,6 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return this.sessionMcpServer(sessionId, serverId, action)
       },
-      'sessions.rename': async ({ sessionId, title }) => {
-        sessions.assertUserWritable(sessionId)
-        sessions.rename(sessionId, title)
-        await this.bots.syncChatRenamedFromSession(sessionId, title)
-      },
       'sessions.regenerateTitle': async ({ sessionId, language }) => {
         sessions.assertUserWritable(sessionId)
         const result = await sessions.regenerateTitle(sessionId, language)
@@ -12082,6 +12080,7 @@ export class AgentHost {
       },
       ...sessionChangeRequests({
         sessions,
+        bots: this.bots,
         deleted: async (sessionId) => {
           await this.bots.removeEndedRequestsForSession(null, sessionId)
           this.options.send({ type: 'host:media-revoke', sessionId })
