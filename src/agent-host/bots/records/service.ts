@@ -49,6 +49,11 @@ export class BotRecordsService {
     return db
   }
 
+  /** Shrinks page cache on an already-open Bots database without opening it lazily. */
+  shrinkMemory(): void {
+    this.db?.shrinkMemory()
+  }
+
   close(): void {
     this.stopFolding?.()
     this.stopFolding = null

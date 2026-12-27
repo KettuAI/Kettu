@@ -1884,6 +1884,16 @@ export class UsageDb {
     return { autoVacuum, before, after }
   }
 
+  /** Releases unused SQLite page cache memory while idle; safe no-op if closed. */
+  shrinkMemory(): void {
+    if (!this.db) return
+    try {
+      this.db.exec('PRAGMA shrink_memory')
+    } catch {
+      // Ignore closed or unavailable handles during idle memory shrink.
+    }
+  }
+
   close(checkpoint = true): void {
     const db = this.db
     this.db = null

@@ -401,6 +401,7 @@ import {
 import { agentError, agentGone, handsOverPage } from './agent-manager/errors'
 import { UsageLimits } from './agent-manager/limits'
 import { mergeObserved } from './agent-manager/observed-limits'
+import { agentStatusBroadcastKey } from './agent-manager/status-dedup'
 import {
   accountMoved,
   limitsPending,
@@ -2430,18 +2431,7 @@ export class AgentManager {
       if (!this.stopped && !this.givenUpRuns(slot) && slot.runtime) this.cleanUpVersions(slot)
     }
     if (slot.launched !== launched) return
-    slot.launched = null
-    slot.runtime = null
-    slot.startedAt = 0
-    slot.terminatingLaunched = null
-    slot.livenessCheck = null
-    const unresponsiveReason = slot.unresponsiveReason
-    slot.unresponsiveReason = null
-    this.configWatch.clearOpenCodeRuntimeState(slot)
-    this.configWatch.clearCodexRuntimeState(slot)
-    this.configWatch.clearClaudeRuntimeState(slot)
-    slot.proxyRestartPending = false
-    slot.unhealthyRestartPending = false
+    const unresponsiveReason = this.clearReleasedRuntime(slot)
     if (!slot.starting) {
       slot.optionsRefreshPending = false
       slot.agyOptionsRefreshPending = false
@@ -5215,14 +5205,10 @@ export class AgentManager {
    * closed, so its runtime is never handed out again, and the next start runs a new process. It
    * stays listed for main until it exits, and its tree is stopped once more now and at quit.
    */
-  private letGo(slot: Slot, launched: AgentRun, info: ExitInfo): void {
-    if (slot.launched !== launched) return
-    const { diagnostics } = this.deps
-    diagnostics.event(slot.id, 'stop failed', describeExit(info))
-    diagnostics.log('warn', `${slot.name} did not stop: ${describeExit(info)}`)
-    slot.runtime?.connection.close()
+  private clearReleasedRuntime(slot: Slot): string | null {
     slot.launched = null
     slot.runtime = null
+    this.deps.diagnostics.releaseAgent(slot.id)
     slot.startedAt = 0
     slot.terminatingLaunched = null
     slot.livenessCheck = null
@@ -5233,6 +5219,16 @@ export class AgentManager {
     this.configWatch.clearClaudeRuntimeState(slot)
     slot.proxyRestartPending = false
     slot.unhealthyRestartPending = false
+    return unresponsiveReason
+  }
+
+  private letGo(slot: Slot, launched: AgentRun, info: ExitInfo): void {
+    if (slot.launched !== launched) return
+    const { diagnostics } = this.deps
+    diagnostics.event(slot.id, 'stop failed', describeExit(info))
+    diagnostics.log('warn', `${slot.name} did not stop: ${describeExit(info)}`)
+    slot.runtime?.connection.close()
+    const unresponsiveReason = this.clearReleasedRuntime(slot)
     slot.optionsRefreshPending = false
     slot.agyOptionsRefreshPending = false
     this.givenUp.set(launched, slot)
@@ -6017,7 +6013,7 @@ export class AgentManager {
     const targets = agentId !== undefined ? [this.slots.get(agentId)] : [...this.slots.values()]
     for (const slot of targets) {
       if (!slot) continue
-      if (JSON.stringify(this.status(slot.id)) !== slot.lastStatus) {
+      if (agentStatusBroadcastKey(this.status(slot.id)) !== slot.lastStatus) {
         this.emit(slot)
       }
     }
@@ -6060,7 +6056,7 @@ export class AgentManager {
     if (disabled) {
       this.clearOfficialLimits(slot)
       if (
-        JSON.stringify(this.status(slot.id)) !== slot.lastStatus ||
+        agentStatusBroadcastKey(this.status(slot.id)) !== slot.lastStatus ||
         rememberedJson(slot, true) !== slot.remembered
       ) {
         this.emit(slot)
@@ -10084,7 +10080,7 @@ export class AgentManager {
     for (const agent of this.agentsOf(h)) {
       const status = this.status(agent.id)
       this.signInCommandsOf.set(agent.id, signInCommandsIn(status))
-      const json = JSON.stringify(status)
+      const json = agentStatusBroadcastKey(status)
       if (json !== agent.lastStatus) {
         agent.lastStatus = json
         this.deps.status(status)

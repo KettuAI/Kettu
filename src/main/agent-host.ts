@@ -2,8 +2,8 @@ import type { McpInstallEntry } from '@shared/mcp-discovery'
 import { isProjectMoves, type ProjectFolderMove } from '@shared/project-move'
 import type { DeviceCall, DeviceCallAnswer } from '@shared/device-agent'
 import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
-import { isAbsolute, join } from 'node:path'
-import { app, MessageChannelMain, shell, type MessagePortMain, type WebContents } from 'electron'
+import { join } from 'node:path'
+import { app, MessageChannelMain, type MessagePortMain, type WebContents } from 'electron'
 import {
   errorAnswer,
   isLastAnswer,
@@ -41,20 +41,20 @@ import type {
   HostSyncApplyResult,
   HostSyncSnapshot,
 } from '@shared/config-sync-bridge'
-import { HOLD_TASKS_AFTER } from '@shared/host-control'
-import type {
-  ArtifactBrief,
-  ArtifactContentResult,
-  ArtifactEmbeddedDiagramsResult,
-  ArtifactExportResult,
-  BackgroundWork,
-  BusyCounts,
-  BusySession,
-  ComputerControlAction,
-  HostToMain,
-  MainToHost,
-  SettingsCallAnswer,
-  ThemeCallAnswer,
+import {
+  HOLD_TASKS_AFTER,
+  type ArtifactBrief,
+  type ArtifactContentResult,
+  type ArtifactEmbeddedDiagramsResult,
+  type ArtifactExportResult,
+  type BackgroundWork,
+  type BusyCounts,
+  type BusySession,
+  type ComputerControlAction,
+  type HostToMain,
+  type MainToHost,
+  type SettingsCallAnswer,
+  type ThemeCallAnswer,
 } from '@shared/host-control'
 import {
   isComputerApp,
@@ -107,6 +107,8 @@ import { saveFileAccessReopen } from '../agent-host/file-access/reopen'
 import type { AgentId } from '@shared/thread'
 import { GrantRequests } from './grant-requests'
 import { HostAckRequests } from './host-ack-requests'
+import { AGENT_HOST_EXEC_ARGV } from './idle-gc'
+import { openExternalHttpUrl, revealLocalPath, trashAll } from './agent-host-shell'
 import type { MarketKeysPush } from './market-keys'
 import { marketCallOf } from './market-api'
 import { t } from './i18n'
@@ -131,58 +133,6 @@ import {
 } from './utility-host'
 
 const log = createLogger('agent-host')
-
-/** Moves each absolute path to the system's trash, in turn; null once all are, else why not. */
-async function trashAll(paths: unknown): Promise<string | null> {
-  if (!Array.isArray(paths) || !paths.every((p) => typeof p === 'string' && isAbsolute(p))) {
-    return 'Not a list of absolute paths.'
-  }
-  for (const path of paths as string[]) {
-    try {
-      await shell.trashItem(path)
-    } catch (error) {
-      return error instanceof Error ? error.message : String(error)
-    }
-  }
-  return null
-}
-
-/** 在桌面系统文件管理器中打开目录或高亮文件；路径非法或打开失败时安全返回 false。 */
-async function revealLocalPath(target: unknown, isDirectory: unknown): Promise<boolean> {
-  if (typeof target !== 'string' || !target || !isAbsolute(target) || target.includes('\0')) {
-    return false
-  }
-  try {
-    if (isDirectory === true) {
-      const error = await shell.openPath(target)
-      return error === ''
-    }
-    shell.showItemInFolder(target)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/** 在系统默认浏览器中安全打开受信任的 http/https 链接；协议非法或失败时返回 false。 */
-async function openExternalHttpUrl(
-  target: unknown,
-  openBrowser: (url: string) => Promise<void> = (url) => shell.openExternal(url),
-): Promise<boolean> {
-  if (typeof target !== 'string' || target.length === 0 || target.length > 16_384) {
-    return false
-  }
-  const parsed = URL.parse(target)
-  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
-    return false
-  }
-  try {
-    await openBrowser(target)
-    return true
-  } catch {
-    return false
-  }
-}
 
 export interface AgentHostDeps {
   settings(): HostSettings
@@ -658,6 +608,7 @@ export class AgentHost {
       channel: 'agent-host',
       modulePath: agentHostPath,
       serviceName: 'Kettu Agent Host',
+      execArgv: [...AGENT_HOST_EXEC_ARGV],
       env: { UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE || '16' },
       initMessage: (failedStarts, replacesSilent) => ({
         type: 'host:init',
