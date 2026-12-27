@@ -42,6 +42,7 @@ import { ProjectConfigSkippedBanner } from './project-config-banner'
 import { RestartBanner } from './restart-banner'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { errorMessage, host, resolveSessionHost } from '@renderer/lib/host'
+import { scheduleAfterPaintIdle } from '@renderer/lib/idle-defer'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { useMissingCopy } from '@renderer/features/settings/harness-install'
@@ -357,9 +358,11 @@ function SessionBody({
   const running = (status === 'running' && !waitingBackground) || status === 'awaiting_permission'
   // Keep every active workspace root's file index fresh while this session is shown, even when
   // the Files pane is closed, so newly generated reply file links resolve and expose context menus.
+  // Register live tracking immediately, but defer initial `files.list` / freshness hydration until
+  // after first paint + idle so switching sessions never fights the opening frame for IPC or CPU.
   useEffect(() => {
     const roots = workspaceRootsKey.split('\0').filter(Boolean)
-    const stops = roots.map((root) => keepFilesFresh(root))
+    const stops = roots.map((root) => keepFilesFresh(root, { deferInitial: true }))
     return () => {
       for (const stop of stops) stop()
     }
@@ -370,11 +373,17 @@ function SessionBody({
     const roots = workspaceRootsKey.split('\0').filter(Boolean)
     const turnEnded = wasRunningRef.current && !running
     wasRunningRef.current = running
-    for (const root of roots) {
-      if (running) ensureFiles(root)
-      else if (turnEnded) refreshFiles(root)
-      else ensureFreshFiles(root)
+    if (roots.length === 0) return
+    if (turnEnded) {
+      for (const root of roots) refreshFiles(root)
+      return
     }
+    return scheduleAfterPaintIdle(() => {
+      for (const root of roots) {
+        if (running) ensureFiles(root)
+        else ensureFreshFiles(root)
+      }
+    })
   }, [workspaceRootsKey, running])
   const fail = useCallback((e: unknown) => setActionError(errorMessage(e)), [])
   // Settings › Agents of the host the agent is on.
@@ -439,7 +448,7 @@ function SessionBody({
       onAppEvent((event) => {
         if (event.kind !== 'reveal-entry' || event.sessionId !== sessionId) return
         const root = sessionRootRef.current
-        if (!root) return
+        if (!root || root.closest('[inert]')) return
         const selector = `[data-entry-id="${CSS.escape(event.entryId)}"]`
         const scroll = () => {
           const el = root.querySelector<HTMLElement>(selector)
@@ -789,20 +798,18 @@ function SessionBody({
                           {hasCustomComposer ? (
                             composer
                           ) : (
-                            <EachVisit>
-                              <Composer
-                                key={sessionId}
-                                sessionId={sessionId}
-                                agentName={name}
-                                mustSwitch={agentRemoved || agentOff}
-                                swarmWorker={swarmDirect && swarmMember ? swarmMember : undefined}
-                                trayState={stateRow}
-                                trayAgentId={summary.agentId}
-                                trayHostId={hostId}
-                                trayShowComputer={computer}
-                                trayShowBackground={!showFloatingBoard && !swarmDirect}
-                              />
-                            </EachVisit>
+                            <Composer
+                              key={sessionId}
+                              sessionId={sessionId}
+                              agentName={name}
+                              mustSwitch={agentRemoved || agentOff}
+                              swarmWorker={swarmDirect && swarmMember ? swarmMember : undefined}
+                              trayState={stateRow}
+                              trayAgentId={summary.agentId}
+                              trayHostId={hostId}
+                              trayShowComputer={computer}
+                              trayShowBackground={!showFloatingBoard && !swarmDirect}
+                            />
                           )}
                         </div>
                       ) : (

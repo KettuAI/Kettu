@@ -1937,7 +1937,10 @@ export function layoutSessions(layout: Layout): string[] {
  * The projects the panes in view work in, joined, for their git status: a New session pane's
  * included, which falls back to the selected or first project when it has none of its own.
  */
-export function shownProjects(state: ViewStore, projects: readonly Project[]): string {
+export function shownProjects(
+  state: Pick<ViewStore, 'layout' | 'visiblePanes' | 'projectPath'>,
+  projects: readonly Project[],
+): string {
   const panes = new Set(state.visiblePanes.length ? state.visiblePanes : paneOrder(state.layout))
   const paths = allPanes(state.layout).flatMap((pane) => {
     if (!panes.has(pane.id)) return []
@@ -1965,7 +1968,11 @@ export function layoutProjects(layout: Layout): string[] {
 }
 
 /** The sessions the host counts as seen: those of the panes in view, while sessions show. */
-export function shownLayoutSessions(state: ViewStore): string[] {
+export function shownLayoutSessions(
+  state: Pick<ViewStore, 'main' | 'layout' | 'visiblePanes'> & {
+    settings: Pick<ViewStore['settings'], 'open'>
+  },
+): string[] {
   if (state.settings.open || !sessionsShown(state.main)) return []
   // Before the split has measured its box, every pane counts, so a launch marks nothing unread.
   const panes = new Set(state.visiblePanes.length ? state.visiblePanes : paneOrder(state.layout))
@@ -2119,9 +2126,11 @@ export function closeSplitPane(paneId: string, refocusComposer = false): void {
     requestAnimationFrame(() => {
       const focused = useViewStore.getState().layout.focus
       const pane = document.querySelector<HTMLElement>(`[data-split-pane="${CSS.escape(focused)}"]`)
-      const composer = pane?.querySelector<HTMLElement>(
-        '[data-split-pane] .cm-content, .cm-content',
-      )
+      const composer = pane
+        ? [...pane.querySelectorAll<HTMLElement>('.cm-content')].find(
+            (el) => !el.closest('[inert]') && el.checkVisibility?.() !== false,
+          )
+        : null
       ;(composer ?? pane)?.focus()
     })
   }
