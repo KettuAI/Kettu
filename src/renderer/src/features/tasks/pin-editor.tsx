@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
+import { Link01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import {
@@ -14,15 +15,19 @@ import {
   SelectContent,
   SelectGroup,
   SelectItem,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from '@renderer/components/ui/select'
 import { pinOf, pinValues } from '@renderer/features/marketplace/workflow-model'
+import { MODE_GLYPH, modeLook } from '@renderer/features/session/composer/modes'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { applyMenuModelChoice } from '@renderer/features/session/new-session/start-options'
 import { StepSpeedNote } from '@renderer/features/session/new-session/step-speed-note'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { cn } from '@renderer/lib/utils'
 import {
   optionsOn,
   picksOf,
@@ -60,10 +65,17 @@ function PinSelect({
 }: {
   label: string
   value: string
-  options: { value: string; label: string }[]
+  options: {
+    value: string
+    label: string
+    icon?: ReactNode
+    danger?: boolean
+    divider?: boolean
+  }[]
   onChange: (value: string) => void
 }) {
-  const shown = options.find((option) => option.value === value)?.label ?? value
+  const chosen = options.find((option) => option.value === value)
+  const shown = chosen?.label ?? value
   return (
     <span className="flex max-w-44 min-w-0 items-center rounded-lg bg-(--thread-chip)">
       <Select
@@ -80,15 +92,24 @@ function PinSelect({
           className="min-w-0 gap-1 rounded-(--button-radius) px-2.25 text-foreground data-placeholder:text-foreground data-[size=default]:h-(--control-height)"
         >
           <SelectValue className="min-w-0">
-            <span className="truncate">{shown}</span>
+            {chosen?.icon}
+            <span className={cn('truncate', chosen?.danger && 'text-danger')}>{shown}</span>
           </SelectValue>
         </SelectTrigger>
         <SelectContent className="max-w-88">
           <SelectGroup>
             {options.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
+              <Fragment key={option.value}>
+                {option.divider && <SelectSeparator />}
+                <SelectItem
+                  value={option.value}
+                  data-variant={option.danger ? 'destructive' : undefined}
+                  className={option.danger ? 'text-danger focus:text-danger' : undefined}
+                >
+                  {option.icon}
+                  <span className="truncate">{option.label}</span>
+                </SelectItem>
+              </Fragment>
             ))}
           </SelectGroup>
         </SelectContent>
@@ -266,11 +287,27 @@ export function PinEditor({
           label={t('pin.permission')}
           value={permissionMode}
           options={[
-            { value: '', label: t('pin.permissionFollow') },
-            ...WORKFLOW_PERMISSION_MODES.map((level) => ({
-              value: level,
-              label: t(`session:workflow.permission.modes.${level}.name`),
-            })),
+            {
+              value: '',
+              label: t('pin.permissionFollow'),
+              icon: <Glyph icon={Link01Icon} size={14} className="shrink-0 text-icon" />,
+            },
+            ...WORKFLOW_PERMISSION_MODES.map((level, index) => {
+              const danger = level === 'full-access'
+              return {
+                value: level,
+                label: t(`session:workflow.permission.modes.${level}.name`),
+                icon: (
+                  <Glyph
+                    icon={MODE_GLYPH[modeLook(level)]}
+                    size={14}
+                    className={cn('shrink-0', danger ? 'text-danger' : 'text-icon')}
+                  />
+                ),
+                ...(index === 0 || danger ? { divider: true } : {}),
+                ...(danger ? { danger: true } : {}),
+              }
+            }),
           ]}
           onChange={(next) => {
             setPermissionMode(isWorkflowPermissionMode(next) ? next : '')

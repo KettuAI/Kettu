@@ -575,7 +575,11 @@ export function SelectFace({
   return (
     <>
       <SecurityStyles />
-      {mark && <span className="k-select__lead">{mark}</span>}
+      {mark && (
+        <span className="k-select__lead" data-danger={danger || undefined}>
+          {mark}
+        </span>
+      )}
       <ModelParts
         model={
           <span
