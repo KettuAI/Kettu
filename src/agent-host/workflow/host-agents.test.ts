@@ -5,6 +5,8 @@ import type { ModelProvider } from '@shared/providers'
 import { isStepPick, type StepPick } from '@shared/workflow'
 import { createValidators } from '../validate'
 import {
+  fallbackOptionIds,
+  mergeWorkflowOptions,
   optionsOfPick,
   pickOfOptions,
   workflowAgents,
@@ -698,5 +700,277 @@ describe('a step pinned to Ultrafast (#9938)', () => {
 
   it('runs at Standard rather than Fast on a model without it', () => {
     expect(optionsOfPick(codexMultiTierOptions(), pin)['service-tier']).toBe('default')
+  })
+})
+
+describe('cross-agent workflow handoff into DeepSeek Harness (#12813)', () => {
+  const dshOptions = (): AgentOptions => ({
+    agentId: 'deepseek',
+    config: [
+      {
+        id: 'model',
+        name: 'Model',
+        type: 'select',
+        category: 'model',
+        value: 'deepseek-flash',
+        choices: [
+          { value: 'deepseek-flash', name: 'DeepSeek V4.1 Flash' },
+          { value: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro' },
+        ],
+      },
+      {
+        id: 'effort',
+        name: 'Reasoning',
+        type: 'select',
+        category: 'thought_level',
+        value: 'high',
+        choices: [
+          { value: 'off', name: 'Off' },
+          { value: 'low', name: 'Low' },
+          { value: 'high', name: 'High' },
+          { value: 'max', name: 'Max' },
+        ],
+      },
+    ],
+    levels: {
+      'deepseek-flash': {
+        id: 'effort',
+        name: 'Reasoning',
+        type: 'select',
+        category: 'thought_level',
+        value: 'high',
+        choices: [
+          { value: 'off', name: 'Off' },
+          { value: 'low', name: 'Low' },
+          { value: 'high', name: 'High' },
+          { value: 'max', name: 'Max' },
+        ],
+      },
+    },
+    remembered: {},
+    observedAt: 0,
+  })
+
+  it('includes deepseek in fallbackOptionIds and drops stale inherited effort on model override', () => {
+    expect(fallbackOptionIds('deepseek')).toEqual({
+      model: 'model',
+      level: 'effort',
+      fast: null,
+    })
+    expect(fallbackOptionIds('deepseek~work')).toEqual({
+      model: 'model',
+      level: 'effort',
+      fast: null,
+    })
+    expect(
+      mergeWorkflowOptions(
+        null,
+        'deepseek',
+        { model: 'deepseek-flash', effort: 'high' },
+        { model: 'deepseek-v4-pro' },
+      ),
+    ).toEqual({ model: 'deepseek-v4-pro' })
+  })
+
+  it('clamps Codex medium, xhigh, and none reasoning efforts across optionsOfPick, remoteSessionOptions, and workflowOptionsFromConfig', () => {
+    // Cached options clamp medium -> low, xhigh -> high, none -> off.
+    expect(
+      optionsOfPick(dshOptions(), {
+        agentId: 'deepseek',
+        model: 'deepseek-flash',
+        effort: 'medium',
+      }),
+    ).toEqual({ model: 'deepseek-flash', effort: 'low' })
+    expect(
+      optionsOfPick(dshOptions(), {
+        agentId: 'deepseek',
+        model: 'deepseek-flash',
+        effort: 'xhigh',
+      }),
+    ).toEqual({ model: 'deepseek-flash', effort: 'high' })
+    expect(
+      optionsOfPick(dshOptions(), {
+        agentId: 'deepseek',
+        model: 'deepseek-flash',
+        effort: 'none',
+      }),
+    ).toEqual({ model: 'deepseek-flash', effort: 'off' })
+
+    // Cold/uncached options also clamp native DeepSeek picks and remote handoffs.
+    expect(
+      optionsOfPick(null, { agentId: 'deepseek', model: 'deepseek-flash', effort: 'medium' }),
+    ).toEqual({ model: 'deepseek-flash', effort: 'low' })
+    expect(
+      optionsOfPick(null, { agentId: 'deepseek', model: 'deepseek-flash', effort: 'xhigh' }),
+    ).toEqual({ model: 'deepseek-flash', effort: 'high' })
+    expect(
+      optionsOfPick(null, { agentId: 'deepseek', model: 'deepseek-flash', effort: 'none' }),
+    ).toEqual({ model: 'deepseek-flash', effort: 'off' })
+
+    expect(
+      remoteSessionOptions(
+        { agentId: 'deepseek', model: 'deepseek-flash', effort: 'medium' },
+        null,
+        null,
+      ),
+    ).toEqual({ model: 'deepseek-flash', effort: 'low' })
+    expect(
+      remoteSessionOptions(
+        { agentId: 'deepseek', model: 'deepseek-flash', effort: 'xhigh' },
+        null,
+        null,
+      ),
+    ).toEqual({ model: 'deepseek-flash', effort: 'high' })
+
+    // Cross-agent Codex -> DeepSeek workflow handoff clamps shared model effort and stale remembered effort.
+    const codexSharedConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        type: 'select' as const,
+        category: 'model' as const,
+        value: 'deepseek-flash',
+        choices: [{ value: 'deepseek-flash', name: 'DeepSeek Flash' }],
+      },
+      {
+        id: 'reasoning_effort',
+        name: 'Effort',
+        type: 'select' as const,
+        category: 'thought_level' as const,
+        value: 'medium',
+        choices: [
+          { value: 'none', name: 'None' },
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+          { value: 'xhigh', name: 'Xhigh' },
+        ],
+      },
+    ]
+    expect(
+      workflowOptionsFromConfig(
+        'codex',
+        codexSharedConfig,
+        'deepseek-flash',
+        'deepseek',
+        dshOptions(),
+      ),
+    ).toEqual({ model: 'deepseek-flash', effort: 'low' })
+
+    const codexDifferentModelConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        type: 'select' as const,
+        category: 'model' as const,
+        value: 'gpt-5.4',
+        choices: [{ value: 'gpt-5.4', name: 'GPT-5.4' }],
+      },
+      {
+        id: 'reasoning_effort',
+        name: 'Effort',
+        type: 'select' as const,
+        category: 'thought_level' as const,
+        value: 'xhigh',
+        choices: [{ value: 'xhigh', name: 'Xhigh' }],
+      },
+    ]
+    const dshWithStaleRemembered: AgentOptions = {
+      ...dshOptions(),
+      remembered: { effort: 'medium' },
+    }
+    expect(
+      workflowOptionsFromConfig(
+        'codex',
+        codexDifferentModelConfig,
+        'gpt-5.4',
+        'deepseek',
+        dshWithStaleRemembered,
+      ),
+    ).toEqual({ effort: 'low' })
+  })
+
+  it('exposes DeepSeek provider default efforts without medium/xhigh and clamps inherited Codex effort in resolveStepPick', () => {
+    const provider = makeProvider({
+      id: 'ds-gateway',
+      name: 'DeepSeek Gateway',
+      icon: 'deepseek',
+      endpoints: { chat: 'https://gateway.example.com/v1' },
+      models: [
+        {
+          id: 'deepseek-reasoner',
+          name: 'DeepSeek Reasoner',
+          contextWindow: 128_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const encoded = encodeProviderModelChoice(provider.id, 'deepseek-reasoner')
+    const [dshAgent] = workflowAgents({
+      statuses: [
+        makeStatus({
+          id: 'deepseek',
+          harnessId: 'deepseek',
+          harnessName: 'DeepSeek Harness',
+          name: 'DeepSeek Harness',
+          account: { kind: 'api_key', label: 'API Key', email: null },
+        }),
+      ],
+      options: () => null,
+      catalog: [],
+      marketplace: { mcp: [], skills: [] },
+      agentProviders: () => ({
+        bindings: [{ providerId: provider.id }],
+        officialDisabled: true,
+      }),
+      providers: [provider],
+    })
+    expect(dshAgent?.models).toEqual([
+      {
+        value: encoded,
+        name: 'DeepSeek Gateway · DeepSeek Reasoner',
+        modelId: 'deepseek-reasoner',
+        note: null,
+        efforts: ['off', 'low', 'high', 'max'],
+      },
+    ])
+
+    // Cross-agent Codex -> DeepSeek handoff sharing the same provider model clamps medium -> low.
+    expect(
+      resolveStepPick(
+        { agentId: 'deepseek', model: null, effort: null },
+        { agentId: 'codex', model: encoded, effort: 'medium' },
+        dshAgent,
+      ),
+    ).toEqual({
+      agentId: 'deepseek',
+      model: encoded,
+      effort: 'low',
+    })
+    expect(
+      resolveStepPick(
+        { agentId: 'deepseek', model: null, effort: null },
+        { agentId: 'codex', model: encoded, effort: 'xhigh' },
+        dshAgent,
+      ),
+    ).toEqual({
+      agentId: 'deepseek',
+      model: encoded,
+      effort: 'high',
+    })
+    expect(
+      resolveStepPick(
+        { agentId: 'deepseek', model: null, effort: null },
+        { agentId: 'codex', model: encoded, effort: 'none' },
+        dshAgent,
+      ),
+    ).toEqual({
+      agentId: 'deepseek',
+      model: encoded,
+      effort: 'off',
+    })
   })
 })

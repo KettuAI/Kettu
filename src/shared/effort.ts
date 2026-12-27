@@ -27,6 +27,9 @@ const DEFAULT_EFFORT_VALUE = 'default'
  */
 export function carriedEffort(offered: readonly string[], wanted: string): string | null {
   if (offered.includes(wanted)) return wanted
+  // `none` and `off` both mean disabled reasoning across harnesses (e.g. Codex `none` vs DSH `off`).
+  if (wanted === 'none' && offered.includes('off')) return 'off'
+  if (wanted === 'off' && offered.includes('none')) return 'none'
   const rank = EFFORT_ORDER.indexOf(wanted)
   if (rank < 0) return null
   let best: string | null = null

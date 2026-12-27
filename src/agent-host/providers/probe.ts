@@ -27,6 +27,7 @@ import { createRedactor } from '@shared/log/redact'
 import { hostFetch } from '../network'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
+import { isValidModelId } from './backup'
 import { listedModelId, realModelId } from './disguised-ids'
 import { readModelPages } from './model-list-pages'
 import { createProviderProbeFetch, isProviderRedirectError } from './probe-fetch'
@@ -270,8 +271,11 @@ function extractDiscoveredModels(body: unknown): ProviderDiscoveredModel[] | nul
     ) {
       continue
     }
-    const id = rawId.trim().replace(/^models\//, '')
-    if (id.length === 0 || id.length > 256 || /\s|\0/.test(id) || seen.has(id)) continue
+    const id = rawId
+      .trim()
+      .replace(/^models\//, '')
+      .trim()
+    if (!isValidModelId(id) || seen.has(id)) continue
     seen.add(id)
     const contextWindow =
       parsePositiveInt(item.context_window) ??

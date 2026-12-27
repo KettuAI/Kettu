@@ -25,7 +25,7 @@ import {
   serverName,
   turnError,
 } from './connection'
-import { configOptions } from './options'
+import { configOptions, listedModelChoices, modelChoices } from './options'
 import type { QuestionRequest } from './protocol'
 import { mergeRoutes } from './routes'
 
@@ -4845,5 +4845,74 @@ describe('dsh write-handle ownership serialization (#8278)', () => {
       for (const p of procs) p.finishExit(0)
       connection.close()
     }
+  })
+
+  it('clamps invalid medium, xhigh, and none efforts in modelChoices and listedModelChoices (#12813)', () => {
+    const routesWithMedium = mergeRoutes([
+      [
+        '- id: llm-deepseek',
+        '  config:',
+        '    reasoningEffort: medium',
+        '- id: agent-default-model',
+        '  config:',
+        '    provider: deepseek-official',
+        '    model: deepseek-flash',
+        '    reasoningEffort: xhigh',
+      ].join('\n'),
+    ])
+    const choices = modelChoices(routesWithMedium, 'deepseek-official')
+    expect(choices.find((c) => c.value === 'deepseek-flash')?.effort).toBe('high')
+    expect(choices.find((c) => c.value === 'deepseek-v4-pro')?.effort).toBe('low')
+
+    const routesWithNone = mergeRoutes([
+      [
+        '- id: agent-default-model',
+        '  config:',
+        '    provider: deepseek-official',
+        '    model: deepseek-flash',
+        '    reasoningEffort: none',
+      ].join('\n'),
+    ])
+    const listed = listedModelChoices(
+      [
+        {
+          provider: 'deepseek-official',
+          group: 'DeepSeek',
+          model: 'deepseek-flash',
+          name: 'DeepSeek V4.1 Flash',
+          efforts: [
+            { id: 'off', name: 'Off' },
+            { id: 'low', name: 'Low' },
+            { id: 'high', name: 'High' },
+            { id: 'max', name: 'Max' },
+          ],
+          effort: 'medium',
+        },
+      ],
+      routesWithNone,
+      'deepseek-official',
+    )
+    expect(listed[0]?.effort).toBe('off')
+
+    const listedFallback = listedModelChoices(
+      [
+        {
+          provider: 'deepseek-official',
+          group: 'DeepSeek',
+          model: 'deepseek-v4-pro',
+          name: 'DeepSeek V4 Pro',
+          efforts: [
+            { id: 'off', name: 'Off' },
+            { id: 'low', name: 'Low' },
+            { id: 'high', name: 'High' },
+            { id: 'max', name: 'Max' },
+          ],
+          effort: 'medium',
+        },
+      ],
+      routesWithNone,
+      'deepseek-official',
+    )
+    expect(listedFallback[0]?.effort).toBe('low')
   })
 })

@@ -2,6 +2,7 @@
 
 import type { StartNotice } from '@shared/agent-host'
 import { canonicalClaudeModel, type HarnessId } from '@shared/agents'
+import { DROID_MODE_OPTION_ID } from '@shared/permission-modes'
 import { harnessOf, type AgentId, type ConfigOption, type PermissionOption } from '@shared/thread'
 import { MODE_OPTION as AGY_MODE_OPTION } from '../acp/agy-plan'
 import { GROK_MODE_OPTION } from '../acp/grok-access'
@@ -213,6 +214,8 @@ export function modeOptionId(agentId: AgentId): string | null {
       return PI_CONFIG.mode
     case 'omp':
       return OMP_MODE_OPTION
+    case 'droid':
+      return DROID_MODE_OPTION_ID
     default:
       return null
   }
