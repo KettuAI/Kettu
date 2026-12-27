@@ -47,7 +47,6 @@ import { OWNER } from '@shared/artifact-comments'
 import { carriesTool } from '@shared/bot-tools'
 import { flushLog, logFolder, logSecrets, redactLogText, writeLog } from '@shared/log/process-log'
 import {
-  carryOf,
   servedInProject,
   toolInfos,
   turnTokens,
@@ -3755,7 +3754,7 @@ export class AgentHost {
         stopped: (sessionId) => this.fileAccessTools.stopped(sessionId),
       },
       mcp: {
-        servers: (sessionId, record, connection, suggests, plan = true, bridge = false) => {
+        servers: (sessionId, record, conn, suggests, plan = true, bridge = false, ver) => {
           // Third-party custom providers on Claude Code often do not support Anthropic's Tool
           // Search `defer_loading` beta and fall back to eagerly declaring every MCP tool schema
           // on every turn. Use Kettu's compact `core` gateway listing for them so only core tools
@@ -3765,13 +3764,13 @@ export class AgentHost {
           const listing =
             record.provider && harness === 'claude-code'
               ? 'core'
-              : this.agents.toolListing(record.agentId)
+              : this.agents.toolListing(record.agentId, ver)
           const skills = this.marketSkills.loadsSkills(record.agentId)
           const geminiSchema = harness === 'antigravity' || harness === 'gemini'
           const bridgePath = bridge ? this.mcpBridge : null
           return this.agents.mcpServersByName(record.agentId)
             ? this.artifactService.folderServers(
-                connection,
+                conn,
                 record.projectPath,
                 sessionId,
                 listing,
@@ -3794,7 +3793,7 @@ export class AgentHost {
         },
         hasBridge: () => this.mcpBridge !== null,
         directTools: (sessionId) => this.artifactService.directToolsForSession(sessionId),
-        library: async (sessionId, record, connection, transports, taken, project, aside) => {
+        library: async (sessionId, record, conn, transports, taken, project, aside, ver) => {
           const handed = new Map<string, McpHanded>()
           if (!aside) {
             this.mcpProblems.start(sessionId)
@@ -3847,10 +3846,10 @@ export class AgentHost {
             router: this.artifactService.routerAccess(
               sessionId,
               record.projectPath,
-              this.agents.mcpServersByName(record.agentId) ? connection : null,
+              this.agents.mcpServersByName(record.agentId) ? conn : null,
             ),
             bridge: this.mcpBridge,
-            ...(this.agents.toolGateway(record.agentId)
+            ...(this.agents.toolGateway(record.agentId, ver)
               ? { gateway: { known: (server) => this.mcpRouter.knownTools(server) } }
               : {}),
             fellBack: (server, why) =>
@@ -3905,11 +3904,11 @@ export class AgentHost {
         toolsChanged: (sessionId) => {
           void this.artifactService.notifySessionToolsChanged(sessionId)
         },
-        guide: (agentId, suggests, plan = true, record, sessionId) => {
+        guide: (agentId, suggests, plan = true, record, sessionId, version) => {
           const listing =
             record?.provider && harnessOf(agentId) === 'claude-code'
               ? 'core'
-              : this.agents.toolListing(agentId)
+              : this.agents.toolListing(agentId, version)
           return this.artifactService.guidePrompt(
             this.marketSkills.loadsSkills(agentId),
             listing,
@@ -8041,7 +8040,7 @@ export class AgentHost {
         const tools = this.mcpToolInfos(server, known, changes)
         const big = known === null || JSON.stringify(known).length > GATED_SERVER_BYTES
         const agents = this.agents.ids().map((agentId) => {
-          const carry = carryOf(agentId, this.agents.toolGateway(agentId) && big)
+          const carry = this.agents.mcpCarry(agentId, this.agents.toolGateway(agentId) && big)
           return { agentId, carry, tokens: tools ? turnTokens(tools, carry, server.name) : 0 }
         })
         return { serverId: server.id, state: this.mcpState(server), tools, agents, changes }
@@ -8159,7 +8158,8 @@ export class AgentHost {
       const known = this.mcpRouter.knownTools(server)
       const changes = this.mcpToolChanges.changes(server.id, toolGuard(server))
       const tools = this.mcpToolInfos(server, known, changes)
-      const carry = agentId ? carryOf(agentId, how === 'gateway') : 'full'
+      const ver = agentId ? this.agents.runtime(agentId)?.init.version : null
+      const carry = agentId ? this.agents.mcpCarry(agentId, how === 'gateway', ver) : 'full'
       const project = this.projectServers.has(id)
       out.push({
         serverId: id,

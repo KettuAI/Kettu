@@ -11460,8 +11460,14 @@ export class SessionManager {
         ? frozen.systemPromptAppend
         : kettuAhead(
             reached
-              ? (this.deps.mcp?.guide(record.agentId, suggestMode, planTool, record, sessionId) ??
-                  null)
+              ? (this.deps.mcp?.guide(
+                  record.agentId,
+                  suggestMode,
+                  planTool,
+                  record,
+                  sessionId,
+                  runtime?.init.version,
+                ) ?? null)
               : null,
             memory?.text ?? null,
             role,
@@ -12429,6 +12435,7 @@ export class SessionManager {
           this.suggestModeFor(record, runtime, freshPrefix),
           this.usesPlanTool(record, runtime),
           this.mcpBridgeFallback.useBridge(record.agentId, runtime, this.deps),
+          runtime.init.version,
         )
       : []
   }
@@ -12596,6 +12603,7 @@ export class SessionManager {
       own.map((server) => server.name),
       project,
       aside,
+      runtime.init.version,
     )
     // Remembered while they are in the library, to count what a restart takes away.
     this.deps.mcp.toolNames?.(sessionId)
@@ -27575,6 +27583,7 @@ export class SessionManager {
           this.usesPlanTool(record, runtime),
           record,
           live.id,
+          runtime?.init.version,
         ) ?? '')
     const memory = (await this.memoryFor(live.id, record, tools))?.text ?? null
     const role = record.role ? roleBlock(record.role.title, record.role.instructions) : null
