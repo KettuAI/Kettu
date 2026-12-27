@@ -1,6 +1,8 @@
 // Round-break and turn-timer helpers when Claude Code resumes activity after a result.
 
-import type { MapperEffect } from '../session-updates'
+import type { Patch } from '@shared/thread'
+import type { MapperContext, MapperEffect, MapperOutput } from '../session-updates'
+import { callsRunningOn } from '../sessions/agent-tasks'
 
 export interface ResumableTurn {
   awaitingSteer: boolean
@@ -41,4 +43,33 @@ export function resumeTurnActivity(turn: ResumableTurn, fromSteer = false): Mapp
  */
 export function resumedBeforeSteer(aborted: boolean): MapperEffect | null {
   return aborted ? null : { kind: 'roundResumed', background: false }
+}
+
+/**
+ * Cancels open `pending`/`in_progress` tool entries after a steer-aborted result, skipping calls
+ * still listed as running in the background so live background tasks stay active.
+ */
+export function cancelOpenTools(ctx: MapperContext): MapperOutput {
+  const runningOn = callsRunningOn(ctx.thread.session)
+  const patches: Patch[] = []
+  for (const id of ctx.thread.order) {
+    const entry = ctx.thread.byId[id]
+    if (
+      entry?.kind === 'tool' &&
+      (entry.status === 'pending' || entry.status === 'in_progress') &&
+      !runningOn.has(id)
+    ) {
+      patches.push({ op: 'entry.update', id, changes: { status: 'cancelled' } })
+    }
+  }
+  return { patches, effects: [] }
+}
+
+/**
+ * Produces the delivery for a pre-steer result: cancels open non-background tools when the
+ * segment was aborted, or emits `roundResumed` when the pre-steer round completed normally.
+ */
+export function preSteerResult(ctx: MapperContext, aborted: boolean): MapperOutput {
+  const resumed = resumedBeforeSteer(aborted)
+  return resumed ? { patches: [], effects: [resumed] } : cancelOpenTools(ctx)
 }

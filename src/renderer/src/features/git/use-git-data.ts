@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type {
-  BranchList,
-  ChangedFile,
-  CommitDetails,
-  FileDiff,
-  LogCommit,
-  StashEntry,
+import {
+  changedFileCount,
+  type BranchList,
+  type ChangedFile,
+  type CommitDetails,
+  type FileDiff,
+  type LogCommit,
+  type StashEntry,
 } from '@shared/git'
 import { BoundedMap } from '@renderer/lib/bounded-map'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -40,7 +41,12 @@ export interface FileDiffState extends Loaded<FileDiff> {
 }
 
 // One git.changes request per project per git status update, shared across cards and side panes.
-const changesCache = new BoundedMap<string, { updatedAt: number; load: Promise<ChangedFile[]> }>(64)
+interface CachedChangesEntry {
+  updatedAt: number
+  load: Promise<ChangedFile[]>
+  value?: ChangedFile[]
+}
+const changesCache = new BoundedMap<string, CachedChangesEntry>(64)
 
 // One git.fileDiff request per working-tree file per status revision, bounded so large repos stay light.
 const MAX_CACHED_DIFFS = 64
@@ -198,10 +204,16 @@ function loadChanges(
   const cached = changesCache.get(cacheKey)
   if (cached && cached.updatedAt === updatedAt) return cached.load
   const load = host('git.changes', { projectPath })
-  load.catch(() => {
-    if (changesCache.get(cacheKey)?.load === load) changesCache.delete(cacheKey)
-  })
-  changesCache.set(cacheKey, { updatedAt, load })
+  const entry: CachedChangesEntry = { updatedAt, load }
+  changesCache.set(cacheKey, entry)
+  load.then(
+    (value) => {
+      if (changesCache.get(cacheKey) === entry) entry.value = value
+    },
+    () => {
+      if (changesCache.get(cacheKey) === entry) changesCache.delete(cacheKey)
+    },
+  )
   return load
 }
 
@@ -255,6 +267,136 @@ export function useChanges(projectPath: string, enabled: boolean): Loaded<Change
   const repoRoot = useGitStore((s) => s.status[projectPath]?.repo?.root ?? null)
   const key = changesRepoKey(projectPath, repoRoot)
   return useLive(projectPath, enabled, (updatedAt) => loadChanges(projectPath, key, updatedAt), key)
+}
+
+export interface RepoChangesTarget {
+  key: string
+  projectPath: string
+}
+
+export interface RepoChangesEntry {
+  data: ChangedFile[] | null
+  error: string | null
+}
+
+const EMPTY_REPO_CHANGES_MAP: Readonly<Record<string, RepoChangesEntry>> = {}
+
+/**
+ * Reads live working-tree change lists for one or more dirty Git repositories, sharing
+ * `changesCache` with `useChanges` and triggering zero requests for clean repositories.
+ */
+export function useRepoChangesMap(
+  targets: readonly RepoChangesTarget[],
+): Readonly<Record<string, RepoChangesEntry>> {
+  const planSig = useGitStore((s) => {
+    const items: [string, string, string, number][] = []
+    for (let i = 0; i < targets.length; i++) {
+      const target = targets[i]!
+      const status = s.status[target.projectPath]
+      if (!status?.repo || status.stale || changedFileCount(status.changes) === 0) continue
+      items.push([
+        target.key,
+        target.projectPath,
+        changesRepoKey(target.projectPath, status.repo.root),
+        status.updatedAt,
+      ])
+    }
+    return items.length === 0 ? '' : JSON.stringify(items)
+  })
+
+  const dirtyPlans = useMemo((): {
+    key: string
+    projectPath: string
+    cacheKey: string
+    updatedAt: number
+  }[] => {
+    if (!planSig) return []
+    const parsed = JSON.parse(planSig) as [string, string, string, number][]
+    return parsed.map(([key, projectPath, cacheKey, updatedAt]) => ({
+      key,
+      projectPath,
+      cacheKey,
+      updatedAt,
+    }))
+  }, [planSig])
+
+  const [loaded, setLoaded] = useState<
+    Record<
+      string,
+      { cacheKey: string; updatedAt: number; data: ChangedFile[] | null; error: string | null }
+    >
+  >({})
+
+  useEffect(() => {
+    if (dirtyPlans.length === 0) return
+    let live = true
+    for (const plan of dirtyPlans) {
+      loadChanges(plan.projectPath, plan.cacheKey, plan.updatedAt).then(
+        (data) => {
+          if (!live) return
+          setLoaded((prev) => {
+            const existing = prev[plan.key]
+            if (
+              existing &&
+              existing.cacheKey === plan.cacheKey &&
+              existing.updatedAt === plan.updatedAt &&
+              existing.data === data &&
+              existing.error === null
+            ) {
+              return prev
+            }
+            return {
+              ...prev,
+              [plan.key]: {
+                cacheKey: plan.cacheKey,
+                updatedAt: plan.updatedAt,
+                data,
+                error: null,
+              },
+            }
+          })
+        },
+        (error: unknown) => {
+          if (!live) return
+          const message = errorMessage(error)
+          setLoaded((prev) => {
+            const existing = prev[plan.key]
+            return {
+              ...prev,
+              [plan.key]: {
+                cacheKey: plan.cacheKey,
+                updatedAt: plan.updatedAt,
+                data: existing?.cacheKey === plan.cacheKey ? existing.data : null,
+                error: message,
+              },
+            }
+          })
+        },
+      )
+    }
+    return () => {
+      live = false
+    }
+  }, [dirtyPlans])
+
+  return useMemo(() => {
+    if (dirtyPlans.length === 0) return EMPTY_REPO_CHANGES_MAP
+    const out: Record<string, RepoChangesEntry> = {}
+    for (const plan of dirtyPlans) {
+      const cached = changesCache.get(plan.cacheKey)
+      if (cached && cached.updatedAt === plan.updatedAt && cached.value !== undefined) {
+        out[plan.key] = { data: cached.value, error: null }
+        continue
+      }
+      const entry = loaded[plan.key]
+      if (entry && entry.cacheKey === plan.cacheKey) {
+        out[plan.key] = { data: entry.data, error: entry.error }
+      } else {
+        out[plan.key] = { data: null, error: null }
+      }
+    }
+    return out
+  }, [dirtyPlans, loaded])
 }
 
 /** Loads commits on the upstream that HEAD does not have yet while `enabled`. */

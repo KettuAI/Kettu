@@ -1,19 +1,13 @@
 // Renders per-region theme backgrounds (image, animated image, muted looping video, blur, overlay).
 
 import { useEffect, useState, useSyncExternalStore, type CSSProperties } from 'react'
-import { readThemeMix, resolveMixOwner } from '@shared/theme-mix'
 import { isThemeAnimatedImageAsset, isThemeVideoAsset } from '@shared/theme-protocol'
-import { resolveEffectiveTheme } from '@shared/theme-tweaks'
-import {
-  resolveThemeBackgrounds,
-  type ThemeBackground,
-  type ThemeBackgroundRegion,
-} from '@shared/themes'
+import type { ThemeBackground, ThemeBackgroundRegion } from '@shared/themes'
 import { ThemeVideo } from '@renderer/components/theme-video'
-import { useDark } from '@renderer/hooks/use-dark'
+import { useThemeBackground } from '@renderer/hooks/use-theme-background'
 import { useLowPowerOrBattery } from '@renderer/lib/power-state'
 import { useThemeAssetUrl } from '@renderer/lib/theme-assets'
-import { usePrefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
+import { usePrefersReducedMotion } from '@renderer/stores/settings'
 import { useThemesStore } from '@renderer/stores/themes'
 
 function subscribeReducedTransparency(listener: () => void): () => void {
@@ -111,24 +105,11 @@ function FrozenAnimatedImage({
 }
 
 export function ThemeRegionBackground({ region }: { region: ThemeBackgroundRegion }) {
-  const dark = useDark()
-  const mode = dark ? 'dark' : 'light'
-  const state = useThemesStore((s) => s.state)
+  const { owner, spec } = useThemeBackground(region)
   const revision = useThemesStore((s) => s.revision)
-  const appearance = useSettingsStore((s) => s.settings.appearance)
   const reducedMotion = usePrefersReducedMotion()
   const reducedTransparency = useReducedTransparency()
   const lowPower = useLowPowerOrBattery()
-
-  const safeMode = state.safeMode?.active === true
-  const installedIds = state.installed.map((entry) => entry.id)
-  const mix = readThemeMix(appearance)
-  const owner = safeMode ? null : resolveMixOwner(state.chosen, mix.backgrounds, installedIds)
-  const targetTheme = owner
-    ? resolveEffectiveTheme(state, owner.id, { includeTweaks: owner.useTweaks })
-    : null
-
-  const spec = targetTheme ? resolveThemeBackgrounds(targetTheme, mode)?.[region] : undefined
   const url = useThemeAssetUrl(spec && owner ? owner.id : null, spec?.src, revision)
 
   if (!spec || !url || !owner) return null

@@ -3566,6 +3566,7 @@ export class AgentHost {
       scratch: this.scratch,
       worktrees: this.worktrees,
       stepGit: createTaskGit(this.execRunner.exec),
+      gitExec: this.execRunner.exec,
       artifactAccount: () => this.artifacts.account(),
       onThreadHistoryChanged: (sessionId) => this.media.forgetSession(sessionId),
       onThreadEntry: (_sessionId, _agentId, entry) => {
@@ -8898,6 +8899,11 @@ export class AgentHost {
     }
   }
 
+  /** Stops active processes and cancels/settles refreshes for `agentId` before deleting its folder. */
+  prepareAgentRemove(agentId: AgentId, release = false): Promise<void> {
+    return this.agents.prepareRemove(agentId, release)
+  }
+
   /** Resolves once startup post-update auto-resume dispatch has settled. */
   updateResumeReady(): Promise<void> {
     return this.updateResumePromise
@@ -8928,7 +8934,9 @@ export class AgentHost {
   /** The floating label's buttons and the stop shortcut, from main. */
   computerControl(sessionId: string, action: ComputerControlAction): void {
     this.computer?.control(sessionId, action)
-    this.computerRouter.control(sessionId, action)
+    void this.computerRouter.control(sessionId, action).catch((error: unknown) => {
+      this.diagnostics.log('warn', `Computer control (${action}) failed: ${String(error)}`)
+    })
   }
 
   /** `host:computer-frame-request`: where the window the holding session uses is now. */
@@ -13237,20 +13245,20 @@ export class AgentHost {
       'memory.backendStatus': ({ backendId }) => memoryCall(() => memory.backendStatus(backendId)),
       'memory.importScan': () => memoryCall(() => memory.importScan()),
       'memory.import': ({ sources, global }) => memoryCall(() => memory.import(sources, global)),
-      'computer.stop': ({ sessionId }) => {
+      'computer.stop': async ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
         this.computer?.stop(sessionId)
-        this.computerRouter.control(sessionId, 'stop')
+        await this.computerRouter.control(sessionId, 'stop')
       },
-      'computer.takeOver': ({ sessionId }) => {
+      'computer.takeOver': async ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
         this.computer?.takeOver(sessionId)
-        this.computerRouter.control(sessionId, 'take-over')
+        await this.computerRouter.control(sessionId, 'take-over')
       },
-      'computer.handBack': ({ sessionId }) => {
+      'computer.handBack': async ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
         this.computer?.handBack(sessionId)
-        this.computerRouter.control(sessionId, 'hand-back')
+        await this.computerRouter.control(sessionId, 'hand-back')
       },
       'computer.show': async ({ sessionId }, { device }) => {
         // The window comes forward on this computer, for someone in front of it.

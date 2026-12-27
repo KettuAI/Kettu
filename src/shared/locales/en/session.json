@@ -1238,6 +1238,7 @@
     "undone": "Undone",
     "alreadyUndone": "This turn’s file changes were already undone",
     "undoBusy": "Wait until the session finishes running to undo",
+    "undoPartiallyCommitted": "Some files in this turn are already committed or reverted, so the whole turn cannot be undone",
     "review": "View diff",
     "reviewRepo": "View diff in {{repo}}",
     "commit": "Commit and open PR",
@@ -1351,7 +1352,8 @@
       "symlink_not_allowed": "Symbolic links cannot be modified or deleted by turn undo.",
       "directory_in_way": "A directory exists at this path.",
       "too_large": "This file is too large to verify safely.",
-      "unsupported_operation": "This file operation cannot be reversed automatically."
+      "unsupported_operation": "This file operation cannot be reversed automatically.",
+      "already_committed": "This file has already been committed or reverted in Git."
     }
   },
   "queue": {
@@ -1430,6 +1432,11 @@
     "couldntStart": "Couldn't start {{agent}}"
   },
   "newSession": {
+    "glow": {
+      "label": "Background glow",
+      "off": "Turn off background glow",
+      "on": "Turn on background glow"
+    },
     "title": "New session",
     "subSessionTitle": "New sub-session",
     "subSessionProject": "A sub-session works in its parent's project",

@@ -183,7 +183,7 @@ export type ComposerToolControl = {
 };
 /** Kettu: the row's controls, and the row as it is drawn here */
 export type ComposerToolRow = {
-  add: ComposerToolControl;
+  add: ComposerToolControl | null;
   mode: (ComposerToolControl & Pick<ComposerMode, "id" | "icon" | "tone">) | null;
   start: ReactNode;
   extra: ReactNode;
@@ -293,6 +293,7 @@ export function ChatComposer({
     ownModes ?? builtInModes.map(({ Icon, ...m }) => ({ ...m, icon: <Icon /> }));
   const addSections: ComposerAddSection[] =
     ownAdd ?? builtInAdd.map((section) => ({ title: section.title, rows: section.rows.map(({ Icon, ...r }) => ({ ...r, icon: <Icon /> })) }));
+  const hasAddItems = addSections.some((section) => section.rows.length > 0);
   const [approval, setApproval] = useState<string>(firstApproval);
   const [approvalMorph, setApprovalMorph] = useState(false);
   // A mode set from outside, such as a key that cycles them, shows on the button with the same morph
@@ -326,23 +327,25 @@ export function ChatComposer({
   ].join(" ");
   // One menu at a time: the plus menu, the approval modes, the models, the folders or the apps
   const [menu, setMenu] = useState<Menu | null>(null);
+  if (!hasAddItems && menu === "add") setMenu(null);
   // The plus menu a shortcut opened hands the focus back to the field, not to its button
   const [addByRequest, setAddByRequest] = useState(false);
   const toggleMenu = (which: Menu) => {
+    if (which === "add" && !hasAddItems) return;
     setAddByRequest(false);
     setMenu((open) => (open === which ? null : which));
   };
   const [seenAddRequest, setSeenAddRequest] = useState(addRequest);
   if (addRequest !== seenAddRequest) {
     setSeenAddRequest(addRequest);
-    if (!addDisabled) {
+    if (!addDisabled && hasAddItems) {
       setMenu("add");
       setAddByRequest(true);
     }
   }
   // Arrow Down or Up on a menu's button opens it, like Enter and Space
   const openOnArrow = (which: Menu) => (e: KeyboardEvent<HTMLElement>) => {
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    if ((which === "add" && !hasAddItems) || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
     e.preventDefault();
     setAddByRequest(false);
     setMenu(which);
@@ -547,7 +550,7 @@ export function ChatComposer({
   };
 
   const toolControls: Omit<ComposerToolRow, "row"> = {
-    add: { label: labels.add, disabled: addDisabled, open: menu === "add", ref: addButton, onToggle: () => toggleMenu("add"), onKeyDown: openOnArrow("add") },
+    add: hasAddItems ? { label: labels.add, disabled: addDisabled, open: menu === "add", ref: addButton, onToggle: () => toggleMenu("add"), onKeyDown: openOnArrow("add") } : null,
     mode: mode ? { ...mode, disabled: undefined, open: menu === "approval", ref: approvalButton, onToggle: () => toggleMenu("approval"), onKeyDown: openOnArrow("approval") } : null,
     start,
     extra,
@@ -557,6 +560,7 @@ export function ChatComposer({
   const toolRow = (
     <div className="ui-ccc__tools">
       <div className="ui-ccc__group">
+        {hasAddItems && (
         <button
           ref={addButton}
           type="button"
@@ -571,6 +575,7 @@ export function ChatComposer({
         >
           <PlusIcon />
         </button>
+        )}
         {mode && (
         <button
           ref={approvalButton}
@@ -759,6 +764,7 @@ export function ChatComposer({
           </div>
         )}
 
+        {hasAddItems && (
         <PopMenu
           open={menu === "add"}
           role="menu"
@@ -783,6 +789,7 @@ export function ChatComposer({
           onPick={pickAdd}
           onClose={closeMenu(addButton)}
         />
+        )}
         {mode && (
         <PopMenu
           open={menu === "approval"}

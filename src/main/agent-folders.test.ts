@@ -189,4 +189,84 @@ describe('AgentFolders.remove', () => {
     expect(trash).not.toHaveBeenCalled()
     expect(store.get().agents['claude-code']?.enabled).toBe(false)
   })
+
+  it('stops active processes/refreshes before trashing and retries handle release on Windows (#12892)', async () => {
+    const store = await SettingsStore.load(dataDir)
+    const events: string[] = []
+    const logs: string[] = []
+    let attempts = 0
+    const trash = vi.fn<(folder: string) => Promise<void>>(async (folder) => {
+      attempts++
+      events.push(`trash:${attempts}`)
+      if (attempts < 3) {
+        const busy = Object.assign(new Error('Failed to perform delete operation'), {
+          code: 'EBUSY',
+          errno: -4082,
+          syscall: 'unlink',
+        })
+        throw busy
+      }
+      await rm(folder, { recursive: true, force: true })
+    })
+    const beforeRemove = vi.fn(async (agentId: string) => {
+      events.push(`beforeRemove:${agentId}`)
+    })
+    const onRemoveFailed = vi.fn(async (agentId: string) => {
+      events.push(`onRemoveFailed:${agentId}`)
+    })
+    const folders = new AgentFolders(store, agentsRoot, trash, (msg) => logs.push(msg), homeDir, {
+      beforeRemove,
+      onRemoveFailed,
+      platform: 'win32',
+      trashRetryDelaysMs: [0, 0, 0],
+    })
+
+    const id = await folders.add('codebuddy', 'Agent', null)
+    await folders.remove(id, true)
+
+    expect(events).toEqual([`beforeRemove:${id}`, 'trash:1', 'trash:2', 'trash:3'])
+    expect(onRemoveFailed).not.toHaveBeenCalled()
+    expect(store.get().addedAgents).toEqual([])
+    expect(
+      logs.some((line) => line.includes('Retrying folder removal') && line.includes('EBUSY')),
+    ).toBe(true)
+  })
+
+  it('releases the removal hold and logs/surfaces underlying deletion error details on failure (#12892)', async () => {
+    const store = await SettingsStore.load(dataDir)
+    const logs: string[] = []
+    const locked = Object.assign(new Error('Failed to perform delete operation'), {
+      code: 'EPERM',
+      syscall: 'rmdir',
+    })
+    const trash = vi.fn<(folder: string) => Promise<void>>().mockRejectedValue(locked)
+    const beforeRemove = vi.fn(async () => {})
+    const onRemoveFailed = vi.fn(async () => {})
+    const folders = new AgentFolders(store, agentsRoot, trash, (msg) => logs.push(msg), homeDir, {
+      beforeRemove,
+      onRemoveFailed,
+      platform: 'win32',
+      trashRetryDelaysMs: [0, 0],
+    })
+
+    const id = await folders.add('codebuddy', 'Locked', null)
+    const folder = store.get().addedAgents[0]!.configDir
+
+    await expect(folders.remove(id, true)).rejects.toThrow(
+      /Could not delete folder.*Failed to perform delete operation.*code=EPERM.*syscall=rmdir/,
+    )
+    expect(trash).toHaveBeenCalledTimes(3)
+    expect(beforeRemove).toHaveBeenCalledWith(id)
+    expect(onRemoveFailed).toHaveBeenCalledWith(id)
+    expect(store.get().addedAgents.some((agent) => agent.id === id)).toBe(true)
+    expect(
+      logs.some(
+        (line) =>
+          line.includes(id) &&
+          line.includes(folder) &&
+          line.includes('Failed to perform delete operation') &&
+          line.includes('code=EPERM'),
+      ),
+    ).toBe(true)
+  })
 })

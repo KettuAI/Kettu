@@ -9,12 +9,14 @@ import {
   type SettingId,
 } from '@shared/settings-catalog'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SettingsContent } from '@renderer/features/settings/settings-page'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
 import { useClientParts, useSettingsSections } from '@renderer/features/settings/pages'
 import { hostScope, useSettingsHostStore } from '@renderer/stores/host-scope'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
+import { useAgentsStore } from '@renderer/stores/agents'
 import { hostSettingsPart } from '@shared/remote/host-admin'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -39,7 +41,7 @@ function SectionIds({ onIds }: { onIds: (ids: SettingsPart[]) => void }) {
 }
 
 describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (locale) => {
-  it('opens each of the 24 sections and legacy aliases without a crash', async () => {
+  it('opens each of the 25 sections and legacy aliases without a crash', async () => {
     applyLanguage(locale)
     seedStores()
 
@@ -47,7 +49,7 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
     const probe = render(<SectionIds onIds={(found) => (ids = found)} />)
     probe.unmount()
     expect(ids).toEqual([...SETTINGS_SECTIONS])
-    expect(ids).toHaveLength(24)
+    expect(ids).toHaveLength(25)
 
     // Opened as the section list opens one, starting from the first so no earlier run's choice
     // carries over.
@@ -62,7 +64,6 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
         guard.expectNoCrash(`Settings › ${id}`)
       }
       for (const [alias, expectedSection, expectedRow] of [
-        ['bots', 'workflows', 'bots-manage'],
         ['usage', 'storage', 'from-computer'],
         ['migration', 'storage', 'migration-orca'],
       ] as const) {
@@ -151,7 +152,8 @@ describe.each(['en', 'zh-CN'] as const)(
         const expectedBySection = [
           ['appearance', ['ui-size', 'zoom', 'text-size', 'code-size', 'terminal-size']],
           ['agents', ['started-working', 'started-reports', 'started-unarchived']],
-          ['workflows', ['workflow-steps', 'bots-max-concurrent']],
+          ['workflows', ['workflow-steps']],
+          ['bots', ['bots-max-concurrent']],
           ['devtools', ['autofix-max-failures']],
         ] as const
 
@@ -282,6 +284,14 @@ describe('Settings links', () => {
       render(<SettingsContent />, guard.rootOptions)
       for (const [from, row, section, item, shown] of [
         ['browser', 'proxy', 'advanced', null, 'browser-proxy'],
+        ['workflows', 'bots-manage', 'bots', null, 'bots-manage'],
+        [
+          'workflows',
+          'auto-archive-finished-bot-work',
+          'bots',
+          null,
+          'auto-archive-finished-bot-work',
+        ],
         ['workflows', 'workflow-custom-models', 'agents', 'codex', 'workflow-custom-models'],
         ['agents', 'workflow-custom-models', 'agents', 'codex', 'workflow-custom-models'],
         ['computer-use', 'no-allowed-apps', 'permissions', null, 'always-allow-apps'],
@@ -601,4 +611,59 @@ describe('Settings links', () => {
       guard.restore()
     }
   })
+
+  it.each(['en', 'zh-CN'] as const)(
+    'mounts Settings › Harnesses and agent marks for Doubao CLI and GitLab Duo (%s)',
+    async (locale) => {
+      applyLanguage(locale)
+      seedStores()
+      const base = useAgentsStore.getState().byId['claude-code']!
+      const doubao = {
+        ...base,
+        id: 'doubao' as const,
+        harnessId: 'doubao' as const,
+        harnessName: 'Doubao CLI',
+        name: 'Doubao CLI',
+        launchCommand: 'doubao acp serve',
+        state: 'not-installed' as const,
+      }
+      const gitlabDuo = {
+        ...base,
+        id: 'gitlab-duo' as const,
+        harnessId: 'gitlab-duo' as const,
+        harnessName: 'GitLab Duo',
+        name: 'GitLab Duo',
+        launchCommand: 'duo acp',
+        state: 'not-installed' as const,
+      }
+      useAgentsStore.setState((s) => ({
+        byId: { ...s.byId, doubao, 'gitlab-duo': gitlabDuo },
+        order: [...s.order, 'doubao', 'gitlab-duo'],
+      }))
+      openSettings('harnesses')
+
+      const guard = mountGuard()
+      try {
+        render(
+          <>
+            <AgentMark agent="doubao" size={16} />
+            <AgentMark agent="doubao" size={16} mono />
+            <AgentMark agent="gitlab-duo" size={16} />
+            <AgentMark agent="gitlab-duo" size={16} mono />
+            <SettingsContent />
+          </>,
+          guard.rootOptions,
+        )
+        await settle()
+        guard.expectNoCrash(`Settings › harnesses (${locale})`)
+        for (const id of ['doubao', 'gitlab-duo'] as const) {
+          act(() => openSettingsItem('harnesses', id))
+          await settle()
+          guard.expectNoCrash(`Settings › harnesses › ${id} (${locale})`)
+        }
+      } finally {
+        guard.restore()
+      }
+    },
+  )
 })

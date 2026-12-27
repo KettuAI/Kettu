@@ -128,6 +128,7 @@ export function FigureCards({
   const per = hours?.unit ?? 'day'
   const perPeriod = (value: number) => (span.activePeriods > 0 ? value / span.activePeriods : null)
   const unpriced = facts.parts.unpricedTokens
+  const unknownRequests = facts.parts.unknownRequests ?? 0
   const cache = fromCache(facts.parts)
 
   /**
@@ -251,15 +252,22 @@ export function FigureCards({
             used ? formatCount(requests) : null,
             requestChange,
             requestAverage === null || requests <= 0
-              ? none
-              : plain(
-                  t(`figures.requestsPer.${requestKind}.${per}`, {
-                    value: formatCount(
-                      requestAverage < 10 ? requestAverage : Math.round(requestAverage),
-                    ),
-                    tokens: formatCount(facts.tokens / requests),
-                  }),
-                ),
+              ? unknownRequests > 0
+                ? t('figures.unknownShort', { count: unknownRequests })
+                : none
+              : [
+                  plain(
+                    t(`figures.requestsPer.${requestKind}.${per}`, {
+                      value: formatCount(
+                        requestAverage < 10 ? requestAverage : Math.round(requestAverage),
+                      ),
+                      tokens: formatCount(facts.tokens / requests),
+                    }),
+                  ),
+                  unknownRequests > 0 && t('figures.unknownShort', { count: unknownRequests }),
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
           ),
           figure(
             'cost',
@@ -371,19 +379,45 @@ export function FigureCards({
           versus={requestChange}
           detail={
             requestAverage === null || requests <= 0 ? (
-              t('figures.none')
+              unknownRequests > 0 ? (
+                <Tooltip>
+                  <TooltipTrigger render={<span className="k-u-fig__hint" />}>
+                    {t('figures.unknownShort', { count: unknownRequests })}
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-72">
+                    {t('figures.unknown', { count: unknownRequests })}
+                  </TooltipContent>
+                </Tooltip>
+              ) : (
+                t('figures.none')
+              )
             ) : (
-              <Trans
-                t={t}
-                i18nKey={`figures.requestsPer.${requestKind}.${per}`}
-                values={{
-                  value: formatCount(
-                    requestAverage < 10 ? requestAverage : Math.round(requestAverage),
-                  ),
-                  tokens: formatCount(facts.tokens / requests),
-                }}
-                components={{ b: <b /> }}
-              />
+              <>
+                <Trans
+                  t={t}
+                  i18nKey={`figures.requestsPer.${requestKind}.${per}`}
+                  values={{
+                    value: formatCount(
+                      requestAverage < 10 ? requestAverage : Math.round(requestAverage),
+                    ),
+                    tokens: formatCount(facts.tokens / requests),
+                  }}
+                  components={{ b: <b /> }}
+                />
+                {unknownRequests > 0 && (
+                  <>
+                    {' · '}
+                    <Tooltip>
+                      <TooltipTrigger render={<span className="k-u-fig__hint" />}>
+                        {t('figures.unknownShort', { count: unknownRequests })}
+                      </TooltipTrigger>
+                      <TooltipContent className="max-w-72">
+                        {t('figures.unknown', { count: unknownRequests })}
+                      </TooltipContent>
+                    </Tooltip>
+                  </>
+                )}
+              </>
             )
           }
         />

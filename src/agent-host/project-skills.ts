@@ -20,6 +20,7 @@ const SKILL_FOLDERS = [
   '.agent/skills',
   '.dsh/skills',
   '.deveco/skills',
+  '.gitlab/duo/skills',
   '.pi/skills',
 ] as const
 

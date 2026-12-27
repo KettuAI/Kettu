@@ -3,6 +3,7 @@
 // chips, and manual delegation target) without changing the host `UserContent[]` wire contract.
 
 import { isSessionMentionRef, type SessionMentionRef } from './bot-session-mentions'
+import { isHostMentionRef, referencedHostMentions, type HostMentionRef } from './host-mentions'
 import { isModelMentionRef, referencedModelMentions, type ModelMentionRef } from './model-mentions'
 import {
   isDelegateTarget,
@@ -21,6 +22,7 @@ const CLOSE_TAG = '</kettu-rewound-draft>'
 export interface RewoundDraftMetadata {
   quotes: readonly DraftQuote[]
   modelMentions: readonly ModelMentionRef[]
+  hostMentions: readonly HostMentionRef[]
   sessionMentions: readonly SessionMentionRef[]
   delegateTarget: DelegateTarget | null
 }
@@ -34,6 +36,7 @@ interface SerializedRewoundDraftMetadata {
   v: 1
   quotes?: DraftQuote[]
   modelMentions?: ModelMentionRef[]
+  hostMentions?: HostMentionRef[]
   sessionMentions?: SessionMentionRef[]
   delegateTarget?: DelegateTarget
 }
@@ -64,6 +67,23 @@ function cloneModelMentionRef(ref: ModelMentionRef): ModelMentionRef {
     ...(ref.modeLabel !== undefined ? { modeLabel: ref.modeLabel } : {}),
     ...(ref.providerId !== undefined ? { providerId: ref.providerId } : {}),
     ...(ref.providerName !== undefined ? { providerName: ref.providerName } : {}),
+    ...(ref.hostId !== undefined ? { hostId: ref.hostId } : {}),
+    ...(ref.clientHostId !== undefined ? { clientHostId: ref.clientHostId } : {}),
+    ...(ref.hostName !== undefined ? { hostName: ref.hostName } : {}),
+    ...(ref.hostPlatform !== undefined ? { hostPlatform: ref.hostPlatform } : {}),
+  }
+}
+
+function cloneHostMentionRef(ref: HostMentionRef): HostMentionRef {
+  return {
+    kind: 'host',
+    id: ref.id,
+    hostId: ref.hostId,
+    ...(ref.clientHostId !== undefined ? { clientHostId: ref.clientHostId } : {}),
+    name: ref.name,
+    platform: ref.platform,
+    ...(ref.hostName !== undefined ? { hostName: ref.hostName } : {}),
+    ...(ref.status !== undefined ? { status: ref.status } : {}),
   }
 }
 
@@ -111,6 +131,10 @@ export function formatRewoundDraftMetadata(
     tokenSourceText,
     (metadata.modelMentions ?? []).filter(isModelMentionRef),
   ).map(cloneModelMentionRef)
+  const hostMentions = referencedHostMentions(
+    tokenSourceText,
+    (metadata.hostMentions ?? []).filter(isHostMentionRef),
+  ).map(cloneHostMentionRef)
   const sessionMentions = referencedDraftSessionMentions(
     tokenSourceText,
     (metadata.sessionMentions ?? []).filter(isSessionMentionRef),
@@ -122,6 +146,7 @@ export function formatRewoundDraftMetadata(
   if (
     quotes.length === 0 &&
     modelMentions.length === 0 &&
+    hostMentions.length === 0 &&
     sessionMentions.length === 0 &&
     delegateTarget === null
   ) {
@@ -132,6 +157,7 @@ export function formatRewoundDraftMetadata(
     v: 1,
     ...(quotes.length > 0 ? { quotes } : {}),
     ...(modelMentions.length > 0 ? { modelMentions } : {}),
+    ...(hostMentions.length > 0 ? { hostMentions } : {}),
     ...(sessionMentions.length > 0 ? { sessionMentions } : {}),
     ...(delegateTarget !== null ? { delegateTarget } : {}),
   }
@@ -174,6 +200,7 @@ export function splitRewoundDraftMetadata(raw: string): ParsedRewoundDraftMetada
 
   if (parsed.quotes !== undefined && !Array.isArray(parsed.quotes)) return null
   if (parsed.modelMentions !== undefined && !Array.isArray(parsed.modelMentions)) return null
+  if (parsed.hostMentions !== undefined && !Array.isArray(parsed.hostMentions)) return null
   if (parsed.sessionMentions !== undefined && !Array.isArray(parsed.sessionMentions)) return null
   if (
     parsed.delegateTarget !== undefined &&
@@ -191,6 +218,11 @@ export function splitRewoundDraftMetadata(raw: string): ParsedRewoundDraftMetada
         cloneModelMentionRef,
       )
     : []
+  const hostMentions = Array.isArray(parsed.hostMentions)
+    ? referencedHostMentions(body, parsed.hostMentions.filter(isHostMentionRef)).map(
+        cloneHostMentionRef,
+      )
+    : []
   const sessionMentions = Array.isArray(parsed.sessionMentions)
     ? referencedDraftSessionMentions(body, parsed.sessionMentions.filter(isSessionMentionRef)).map(
         cloneSessionMentionRef,
@@ -203,6 +235,7 @@ export function splitRewoundDraftMetadata(raw: string): ParsedRewoundDraftMetada
   if (
     quotes.length === 0 &&
     modelMentions.length === 0 &&
+    hostMentions.length === 0 &&
     sessionMentions.length === 0 &&
     delegateTarget === null
   ) {
@@ -213,6 +246,7 @@ export function splitRewoundDraftMetadata(raw: string): ParsedRewoundDraftMetada
     text: body,
     quotes,
     modelMentions,
+    hostMentions,
     sessionMentions,
     delegateTarget,
   }

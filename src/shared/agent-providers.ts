@@ -2,6 +2,7 @@
 // 仅直连上游（或用户自用的本地反代如 Magpie / CLIProxy），不包含内置本地网关概念。
 
 import { canonicalClaudeModel, harnessOf } from './agents'
+import { antigravityListedEffortGroup } from './antigravity-provider-models'
 import { documentedClaudeEfforts } from './claude-efforts'
 import { applyRememberedEffort, carriedEffort, normalizeEffortOption } from './effort'
 import {
@@ -1199,6 +1200,8 @@ const HERMES_EFFORT_LEVELS: readonly string[] = [
   'max',
 ]
 const HERMES_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
+const GOOSE_EFFORT_LEVELS: readonly string[] = ['off', 'low', 'medium', 'high', 'max']
+const GOOSE_DEFAULT_EFFORT_LEVELS: readonly string[] = ['off', 'low', 'medium', 'high', 'max']
 
 /**
  * Built-in Antigravity (`agy`) gateway models whose `-<level>` variants `agy` groups under the
@@ -1213,6 +1216,13 @@ const ANTIGRAVITY_CATALOG_EFFORT_LEVELS: Readonly<Record<string, readonly string
   'gemini-4-argon': ['low', 'medium', 'high'],
   'gemini-3.8-flash': ['low', 'medium', 'high'],
 }
+
+export {
+  antigravityListedEffortGroup,
+  groupAntigravityProviderModels,
+  offeredProviderModelsForHarness,
+  parseAntigravityEffortVariant,
+} from './antigravity-provider-models'
 
 /**
  * Returns the ordered effort levels that Antigravity (`agy`) natively supports as `-<level>`
@@ -1239,6 +1249,7 @@ export function providerEffortOptionId(harnessId: HarnessId): string | null {
       return 'effort'
     case 'pi':
     case 'antigravity':
+    case 'goose':
       return 'thought_level'
     case 'omp':
       return 'thinking'
@@ -1436,6 +1447,17 @@ export function providerModelEffortLevels(
         if (levels.length > 0) return levels
       }
       if (model?.reasoning === true) return [...HERMES_DEFAULT_EFFORT_LEVELS]
+      return []
+    }
+    case 'goose': {
+      if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
+        const levels = normalize(model.reasoningLevels, GOOSE_EFFORT_LEVELS, {
+          none: 'off',
+          xhigh: 'max',
+        })
+        if (levels.length > 0) return levels
+      }
+      if (model?.reasoning === true) return [...GOOSE_DEFAULT_EFFORT_LEVELS]
       return []
     }
     case 'antigravity': {
@@ -1653,22 +1675,45 @@ export function resolveProviderEffortOption({
       resolved = normalizeEffortOption({ ...known, value: carried ?? String(known.value) })
     }
   }
+  let groupedAntigravityBaseId: string | null = null
   if (!resolved) {
-    const startLevels =
-      harnessId === 'pi' || harnessId === 'codex'
-        ? providerStartLevels(harnessId, providerView, providerRecord, knownLevels)
-        : undefined
-    const built = buildProviderEffortOption(
-      harnessId,
-      modelMeta ?? { id: providerView.model },
-      effectivePicked,
-      startLevels,
-    )
-    resolved = built?.type === 'select' && built.choices ? (built as SelectConfigOption) : undefined
+    const antigravityGroup =
+      harnessId === 'antigravity' && providerRecord
+        ? antigravityListedEffortGroup(providerRecord.models, providerView.model)
+        : null
+    if (antigravityGroup) {
+      groupedAntigravityBaseId = antigravityGroup.baseId
+      const built = buildProviderEffortOption(
+        harnessId,
+        modelMeta ?? { id: providerView.model },
+        effectivePicked ?? antigravityGroup.matchedLevel ?? undefined,
+        antigravityGroup.levels,
+      )
+      resolved =
+        built?.type === 'select' && built.choices ? (built as SelectConfigOption) : undefined
+    } else {
+      const startLevels =
+        harnessId === 'pi' || harnessId === 'codex'
+          ? providerStartLevels(harnessId, providerView, providerRecord, knownLevels)
+          : undefined
+      const built = buildProviderEffortOption(
+        harnessId,
+        modelMeta ?? { id: providerView.model },
+        effectivePicked,
+        startLevels,
+      )
+      resolved =
+        built?.type === 'select' && built.choices ? (built as SelectConfigOption) : undefined
+    }
   }
   if (pickedValue !== undefined) return resolved
   const key = encodeProviderModelChoice(providerView.providerId, providerView.model)
-  return applyRememberedEffort(resolved, rememberedEfforts, key)
+  const restored = applyRememberedEffort(resolved, rememberedEfforts, key)
+  if (groupedAntigravityBaseId && restored === resolved) {
+    const baseKey = encodeProviderModelChoice(providerView.providerId, groupedAntigravityBaseId)
+    return applyRememberedEffort(resolved, rememberedEfforts, baseKey)
+  }
+  return restored
 }
 
 export interface ResolvePickerEffortParams extends ResolveProviderEffortParams {

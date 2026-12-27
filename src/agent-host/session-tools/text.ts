@@ -30,7 +30,7 @@ export function contextUsageOf(usage: SessionUsage | null | undefined): SessionC
   if (!usage || usage.pending || !Number.isFinite(usage.used)) return null
   const used = Math.max(0, Math.round(usage.used))
   const size = Number.isFinite(usage.size) ? Math.max(0, Math.round(usage.size)) : 0
-  if (size > 0) return { used, size, percent: Math.round((used / size) * 100) }
+  if (size > 0) return { used, size, percent: Math.min(100, Math.round((used / size) * 100)) }
   if (used > 0) return { used, size: null, percent: null }
   return null
 }

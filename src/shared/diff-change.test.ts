@@ -5,9 +5,12 @@ import {
   extractDiffChangeRefs,
   hashDiffChange,
   isValidDiffChangeRef,
+  mergeRestoredChangeSelection,
   reconcileExcludedChanges,
   revertChangeInLines,
   selectIncludedChanges,
+  shiftExcludedKeysAfterRemoval,
+  shiftExcludedKeysAfterRestore,
   splitLinesKeepEol,
   validateChangesAgainstLines,
 } from './diff-change'
@@ -218,5 +221,101 @@ describe('diff-change locators and splicing', () => {
     const keys = diffChangeIdentityKeys(changes)
     expect(selectIncludedChanges(changes, keys, [`${hA}:0`, `${hC}:0`])).toEqual([changes[1]])
     expect(selectIncludedChanges(changes, keys, [])).toEqual(changes)
+  })
+
+  it('shifts later identical excluded occurrences when an earlier identical change is reverted (#11394)', () => {
+    const hSame = hashDiffChange(['enabled=false\n'], ['enabled=true\n'])
+    const hGamma = hashDiffChange(['level=0\n'], ['level=1\n'])
+
+    // [alpha(H:0, ticked), beta(H:1, unticked), gamma(G:0, ticked)] -> revert alpha(H:0).
+    expect(shiftExcludedKeysAfterRemoval([`${hSame}:1`], `${hSame}:0`)).toEqual([`${hSame}:0`])
+    expect(
+      reconcileExcludedChanges([`${hSame}:0`, `${hGamma}:0`], [`${hSame}:1`], {
+        removedKey: `${hSame}:0`,
+      }),
+    ).toEqual({
+      kind: 'partial',
+      excludedKeys: [`${hSame}:0`],
+    })
+
+    // Reverting an excluded occurrence drops only that occurrence and shifts later ones down.
+    expect(shiftExcludedKeysAfterRemoval([`${hSame}:0`, `${hSame}:2`], `${hSame}:0`)).toEqual([
+      `${hSame}:1`,
+    ])
+    expect(shiftExcludedKeysAfterRemoval([`${hSame}:0`, `${hSame}:2`], `${hSame}:2`)).toEqual([
+      `${hSame}:0`,
+    ])
+    // Reverting the only ticked occurrence when only an identical unticked one survives -> none.
+    expect(
+      reconcileExcludedChanges([`${hSame}:0`], [`${hSame}:1`], {
+        removedKey: `${hSame}:0`,
+      }),
+    ).toEqual({ kind: 'none' })
+  })
+
+  it('merges a restored change into current selection on undo without dropping intervening toggles (#11396)', () => {
+    const hSame = hashDiffChange(['enabled=false\n'], ['enabled=true\n'])
+    const hA = hashDiffChange(['enabled=false\n'], ['enabled=auto\n'])
+    const hB = hashDiffChange(['enabled=false\n'], ['enabled=true\n'])
+    const hG = hashDiffChange(['level=0\n'], ['level=1\n'])
+
+    // Distinct edits: revert alpha (was ticked), untick gamma, then Undo -> [true, true, false].
+    expect(
+      mergeRestoredChangeSelection(
+        [`${hA}:0`, `${hB}:0`, `${hG}:0`],
+        [`${hG}:0`],
+        `${hA}:0`,
+        false,
+      ),
+    ).toEqual({
+      kind: 'partial',
+      excludedKeys: [`${hG}:0`],
+    })
+
+    // Identical alpha/beta: beta was unticked, alpha reverted, gamma unticked (wholly left out),
+    // then Undo -> alpha returns ticked while beta and gamma stay unticked.
+    expect(
+      mergeRestoredChangeSelection(
+        [`${hSame}:0`, `${hSame}:1`, `${hG}:0`],
+        [],
+        `${hSame}:0`,
+        false,
+        true,
+      ),
+    ).toEqual({
+      kind: 'partial',
+      excludedKeys: [`${hSame}:1`, `${hG}:0`],
+    })
+
+    // Identical alpha/beta: both ticked -> revert alpha -> untick beta (now H:0) -> Undo shifts
+    // beta back to H:1 while alpha (H:0) stays ticked.
+    expect(shiftExcludedKeysAfterRestore([`${hSame}:0`], `${hSame}:0`)).toEqual([`${hSame}:1`])
+    expect(
+      mergeRestoredChangeSelection(
+        [`${hSame}:0`, `${hSame}:1`, `${hG}:0`],
+        [`${hSame}:0`],
+        `${hSame}:0`,
+        false,
+      ),
+    ).toEqual({
+      kind: 'partial',
+      excludedKeys: [`${hSame}:1`],
+    })
+
+    // Restoring an originally unticked alpha while gamma was also unticked after revert keeps both.
+    expect(
+      mergeRestoredChangeSelection([`${hA}:0`, `${hB}:0`, `${hG}:0`], [`${hG}:0`], `${hA}:0`, true),
+    ).toEqual({
+      kind: 'partial',
+      excludedKeys: [`${hA}:0`, `${hG}:0`],
+    })
+
+    // Single-change file restores its own pre-revert ticked/unticked state cleanly.
+    expect(mergeRestoredChangeSelection([`${hA}:0`], [], `${hA}:0`, true, false)).toEqual({
+      kind: 'none',
+    })
+    expect(mergeRestoredChangeSelection([`${hA}:0`], [], `${hA}:0`, false, true)).toEqual({
+      kind: 'all',
+    })
   })
 })

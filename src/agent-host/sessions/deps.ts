@@ -61,6 +61,7 @@ import type { CommandExpansion } from '../commands/service'
 import type { FoundRole } from '../roles/service'
 import type { applyTurnUndo } from '../turn-undo'
 import type { GitServiceApi } from '../git/api'
+import type { Exec } from '../git/exec'
 import type { SessionWatch } from '../plugin-runtime/session-watch'
 import type { ProjectHooksAnswers } from '../project-hooks'
 import type { ProjectMcpAnswers } from '../project-mcp'
@@ -852,6 +853,8 @@ export interface SessionManagerDeps {
   isSessionMuted?(record: Pick<SessionRecord, 'id' | 'routine' | 'task' | 'bot'>): boolean
   /** Optional turn-undo executor override for deterministic lifecycle concurrency tests. */
   applyTurnUndo?: typeof applyTurnUndo
+  /** Shared hardened git command executor used by turn undo to verify live Git status. */
+  gitExec?: Exec
   timings?: Partial<SessionTimings>
   now?: () => number
 }

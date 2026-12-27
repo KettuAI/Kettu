@@ -186,6 +186,61 @@ if (mode === 'read_file_enoent') {
 
 const sepIdx = args.indexOf('--')
 const remoteCmd = sepIdx >= 0 ? args[sepIdx + 2] || '' : ''
+if (mode === 'windows_cmd_en') {
+  if (remoteCmd.includes('__KETTU_OS__=')) {
+    process.stderr.write(
+      'The system cannot find the path specified.\r\nThe system cannot find the path specified.\r\n',
+    )
+    process.exit(255)
+  }
+  if (remoteCmd === 'echo __KETTU_SHELL__=%OS%') {
+    process.stdout.write('__KETTU_SHELL__=Windows_NT\r\n')
+    process.exit(0)
+  }
+}
+if (mode === 'windows_cmd_gbk') {
+  if (remoteCmd.includes('__KETTU_OS__=')) {
+    process.stderr.write(
+      Buffer.from([
+        0xcf, 0xb5, 0xcd, 0xb3, 0xd5, 0xd2, 0xb2, 0xbb, 0xb5, 0xbd, 0xd6, 0xb8, 0xb6, 0xa8, 0xb5,
+        0xc4, 0xc2, 0xb7, 0xbe, 0xb6, 0xa1, 0xa3, 0x0d, 0x0a,
+      ]),
+    )
+    process.exit(255)
+  }
+  if (remoteCmd === 'echo __KETTU_SHELL__=%OS%') {
+    process.stdout.write('__KETTU_SHELL__=Windows_NT\r\n')
+    process.exit(0)
+  }
+}
+if (mode === 'windows_cmd_interactive') {
+  if (!controlPath || controlPath === 'none') {
+    process.stderr.write('deploy@10.0.1.11: Permission denied (publickey,keyboard-interactive).\n')
+    process.exit(255)
+  }
+  if (remoteCmd.includes('__KETTU_OS__=')) {
+    process.stderr.write('The system cannot find the path specified.\r\n')
+    process.exit(255)
+  }
+  if (remoteCmd === 'echo __KETTU_SHELL__=%OS%') {
+    process.stdout.write('__KETTU_SHELL__=Windows_NT\r\n')
+    process.exit(0)
+  }
+}
+if (mode === 'unknown_ssh_fail') {
+  process.stderr.write('Unable to negotiate with 10.0.1.11 port 22: no matching cipher found\n')
+  process.exit(255)
+}
+if (mode === 'posix_255_non_windows') {
+  if (remoteCmd.includes('__KETTU_OS__=')) {
+    process.stderr.write('unexpected shell init failure\n')
+    process.exit(255)
+  }
+  if (remoteCmd === 'echo __KETTU_SHELL__=%OS%') {
+    process.stdout.write('__KETTU_SHELL__=%OS%\n')
+    process.exit(0)
+  }
+}
 if (remoteCmd.includes('__KETTU_OS__=')) {
   process.stdout.write('__KETTU_OS__=Linux|Ubuntu 24.04.1 LTS\n')
   process.exit(0)
@@ -1626,5 +1681,155 @@ describe('SystemSshTransport and SSH problem classification', () => {
       fingerprint: FAKE_PUBKEY_FP,
       hostPattern: '[10.0.1.11]:2222',
     })
+  })
+
+  it('probes Windows cmd.exe servers via fallback shell check for key and interactive flows without retrying known SSH errors (#12200)', async () => {
+    const userKh = path.join(dir, 'win_user_kh')
+    await writeFile(userKh, `10.0.1.11 ssh-ed25519 ${FAKE_PUBKEY_B64}\n`)
+    const server = makeServer()
+
+    // 1. Key-based Windows cmd.exe probe with English stderr -> fallback identifies Windows_NT.
+    await writeFile(logFile, '')
+    const winEnTransport = new SystemSshTransport({
+      dataPath: dir,
+      program: fakeProgram('windows_cmd_en'),
+      resolve: makeResolver(userKh),
+      home: dir,
+      platform: 'darwin',
+    })
+    const winEnRes = await winEnTransport.probe(server)
+    expect(winEnRes).toMatchObject({
+      status: 'verified',
+      remoteOs: 'windows',
+      remoteOsLabel: 'Windows',
+      fingerprint: FAKE_PUBKEY_FP,
+      trustSource: 'user_known_hosts',
+    })
+    const winEnCalls = await readLoggedCalls()
+    expect(winEnCalls).toHaveLength(2)
+    expect(winEnCalls[1]!.at(-1)).toBe('echo __KETTU_SHELL__=%OS%')
+
+    // 2. Key-based Windows cmd.exe probe with GBK-encoded stderr -> fallback still identifies Windows_NT.
+    await writeFile(logFile, '')
+    const winGbkTransport = new SystemSshTransport({
+      dataPath: dir,
+      program: fakeProgram('windows_cmd_gbk'),
+      resolve: makeResolver(userKh),
+      home: dir,
+      platform: 'darwin',
+    })
+    const winGbkRes = await winGbkTransport.probe(server)
+    expect(winGbkRes).toMatchObject({
+      status: 'verified',
+      remoteOs: 'windows',
+      remoteOsLabel: 'Windows',
+    })
+    const winGbkCalls = await readLoggedCalls()
+    expect(winGbkCalls).toHaveLength(2)
+    expect(winGbkCalls[1]!.at(-1)).toBe('echo __KETTU_SHELL__=%OS%')
+
+    // 3. Interactive sign-in Windows cmd.exe probe runs fallback over the same signed-in ControlPath.
+    await writeFile(logFile, '')
+    const interactiveTransport = new SystemSshTransport({
+      dataPath: dir,
+      controlDir: path.join(dir, 'ctl-win-signin'),
+      program: fakeProgram('windows_cmd_interactive'),
+      resolve: makeResolver(userKh),
+      home: dir,
+      platform: 'darwin',
+    })
+    const signInsInternal = (
+      interactiveTransport as unknown as {
+        signIns: {
+          signInMaster: (
+            controlPath: string | null,
+            target: unknown,
+            signIn: SshSignIn,
+            signal: AbortSignal,
+          ) => Promise<{ answered: boolean; close: () => void; closed: Promise<void> }>
+        }
+      }
+    ).signIns
+    let masterClosed = false
+    let capturedControlPath: string | null = null
+    const signInMasterSpy = vi
+      .spyOn(signInsInternal, 'signInMaster')
+      .mockImplementation(async (controlPath) => {
+        capturedControlPath = controlPath
+        return {
+          answered: true,
+          close: () => {
+            masterClosed = true
+          },
+          closed: Promise.resolve(),
+        }
+      })
+    const signIn = vi.fn<SshSignIn>()
+    const winInteractiveRes = await interactiveTransport.probe(server, { signIn })
+    expect(winInteractiveRes).toMatchObject({
+      status: 'verified',
+      remoteOs: 'windows',
+      remoteOsLabel: 'Windows',
+      fingerprint: FAKE_PUBKEY_FP,
+    })
+    expect(signInMasterSpy).toHaveBeenCalledTimes(1)
+    expect(masterClosed).toBe(true)
+    expect(capturedControlPath).toBeTruthy()
+    const interactiveCalls = await readLoggedCalls()
+    expect(interactiveCalls).toHaveLength(3)
+    expect(interactiveCalls[0]).toContain('ControlPath=none')
+    expect(interactiveCalls[1]).toContain(`ControlPath=${capturedControlPath}`)
+    expect(interactiveCalls[2]).toContain(`ControlPath=${capturedControlPath}`)
+    expect(interactiveCalls[2]!.at(-1)).toBe('echo __KETTU_SHELL__=%OS%')
+
+    // 4. Unknown SSH failure retries once, fails, and preserves original unreachable error.
+    await writeFile(logFile, '')
+    const unknownTransport = new SystemSshTransport({
+      dataPath: dir,
+      program: fakeProgram('unknown_ssh_fail'),
+      resolve: makeResolver(userKh),
+      home: dir,
+      platform: 'darwin',
+    })
+    const unknownRes = await unknownTransport.probe(server)
+    expect(unknownRes).toMatchObject({
+      status: 'unreachable',
+      errorCode: 'unknown',
+    })
+    expect(unknownRes.error).toContain('Unable to negotiate')
+    expect(await readLoggedCalls()).toHaveLength(2)
+
+    // 5. Non-Windows shell echoing literal %OS% is not misclassified as Windows.
+    await writeFile(logFile, '')
+    const posix255Transport = new SystemSshTransport({
+      dataPath: dir,
+      program: fakeProgram('posix_255_non_windows'),
+      resolve: makeResolver(userKh),
+      home: dir,
+      platform: 'darwin',
+    })
+    const posix255Res = await posix255Transport.probe(server)
+    expect(posix255Res).toMatchObject({
+      status: 'unreachable',
+      errorCode: 'unknown',
+    })
+    expect(posix255Res.error).toContain('unexpected shell init failure')
+    expect(await readLoggedCalls()).toHaveLength(2)
+
+    // 6. Known SSH errors (timeout, auth failure, bad key format) never run the fallback probe.
+    for (const mode of ['unreachable_timeout', 'auth_password', 'bad_key_format'] as const) {
+      await writeFile(logFile, '')
+      const knownErrTransport = new SystemSshTransport({
+        dataPath: dir,
+        program: fakeProgram(mode),
+        resolve: makeResolver(userKh),
+        home: dir,
+        platform: 'darwin',
+      })
+      await knownErrTransport.probe(server)
+      const calls = await readLoggedCalls()
+      expect(calls).toHaveLength(1)
+      expect(calls.some((argv) => argv.at(-1) === 'echo __KETTU_SHELL__=%OS%')).toBe(false)
+    }
   })
 })

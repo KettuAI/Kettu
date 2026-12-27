@@ -17,6 +17,8 @@ export interface MentionMenuLayoutInput {
   fileBrowseMode: boolean
   /** True when the user opened the dedicated "Reference sessions" browse view. */
   sessionBrowseMode?: boolean
+  /** True when the user opened the dedicated "Computers" browse view. */
+  hostBrowseMode?: boolean
   /** True when the user opened the dedicated "Reference artifacts" browse view. */
   artifactBrowseMode?: boolean
   /** Number of matching Bot rows in the top section. */
@@ -27,6 +29,10 @@ export interface MentionMenuLayoutInput {
   hasModelAssignEntry?: boolean
   /** Number of keyword-matched `agent × model` candidate rows in the top section. */
   modelCandidateCount?: number
+  /** True when the "Browse all computers ›" entry or overflow row is displayed. */
+  hasBrowseHostsEntry?: boolean
+  /** Number of matching computer rows in the top section. */
+  hostCount?: number
   /** True when the "Reference sessions ›" entry or overflow row is displayed. */
   hasBrowseSessionsEntry?: boolean
   /** Number of matching session rows in the top section. */
@@ -62,14 +68,16 @@ export interface MentionMenuLayout {
   showAgentsGroup: boolean
   /** Whether the inline "Assign agent & model" sub-group is rendered inside the upper zone. */
   showModelAssignGroup: boolean
+  /** Whether the "Computers" sub-group is rendered inside the upper zone. */
+  showHostsGroup: boolean
   /** Whether the "Project sessions" sub-group is rendered inside the upper zone (Bot chat only). */
   showSessionsGroup: boolean
 }
 
 /**
  * Decides which sections and dividers appear in the unified `@` popup menu so delegation / Bot /
- * project-session targets sit cleanly above a visual divider and "Reference files" workspace
- * resources sit below it without duplicate or orphaned dividers.
+ * computer / project-session targets sit cleanly above a visual divider and "Reference files"
+ * workspace resources sit below it without duplicate or orphaned dividers.
  */
 export function resolveMentionMenuLayout(input: MentionMenuLayoutInput): MentionMenuLayout {
   if (input.artifactBrowseMode) {
@@ -81,6 +89,20 @@ export function resolveMentionMenuLayout(input: MentionMenuLayoutInput): Mention
       showBotsGroup: false,
       showAgentsGroup: false,
       showModelAssignGroup: false,
+      showHostsGroup: false,
+      showSessionsGroup: false,
+    }
+  }
+  if (input.hostBrowseMode) {
+    return {
+      showTopZone: true,
+      showBottomZone: false,
+      showDivider: false,
+      showReferenceFilesHeading: false,
+      showBotsGroup: false,
+      showAgentsGroup: false,
+      showModelAssignGroup: false,
+      showHostsGroup: true,
       showSessionsGroup: false,
     }
   }
@@ -93,6 +115,7 @@ export function resolveMentionMenuLayout(input: MentionMenuLayoutInput): Mention
       showBotsGroup: false,
       showAgentsGroup: false,
       showModelAssignGroup: false,
+      showHostsGroup: false,
       showSessionsGroup: true,
     }
   }
@@ -105,17 +128,20 @@ export function resolveMentionMenuLayout(input: MentionMenuLayoutInput): Mention
       showBotsGroup: false,
       showAgentsGroup: false,
       showModelAssignGroup: false,
+      showHostsGroup: false,
       showSessionsGroup: false,
     }
   }
 
+  const showHostsGroup = Boolean(input.hasBrowseHostsEntry) || (input.hostCount ?? 0) > 0
   const showSessionsGroup =
     Boolean(input.hasBrowseSessionsEntry) || input.sessionCount > 0 || input.showEmptySessionsNote
   const showBotsGroup = input.botCount > 0
   const showModelAssignGroup =
     Boolean(input.hasModelAssignEntry) || (input.modelCandidateCount ?? 0) > 0
   const showAgentsGroup = !input.inBotChat && input.agentCount > 0
-  const showTopZone = showSessionsGroup || showBotsGroup || showModelAssignGroup || showAgentsGroup
+  const showTopZone =
+    showHostsGroup || showSessionsGroup || showBotsGroup || showModelAssignGroup || showAgentsGroup
 
   const hasFileSection = input.hasBrowseFilesEntry || input.fileCount > 0
   const showBottomZone =
@@ -134,6 +160,7 @@ export function resolveMentionMenuLayout(input: MentionMenuLayoutInput): Mention
     showBotsGroup,
     showAgentsGroup,
     showModelAssignGroup,
+    showHostsGroup,
     showSessionsGroup,
   }
 }
@@ -231,6 +258,7 @@ export interface MentionBreadcrumbTrail {
 export type MentionArrowAction =
   | 'none'
   | 'enter_browse_files'
+  | 'enter_browse_hosts'
   | 'enter_browse_sessions'
   | 'enter_browse_artifacts'
   | 'enter_folder'
@@ -425,10 +453,12 @@ export function resolveMentionArrowNavigation(input: {
   caret: number | null
   query: string
   fileBrowseMode: boolean
+  hostBrowseMode?: boolean
   sessionBrowseMode?: boolean
   artifactBrowseMode?: boolean
   hasBrowseFolder: boolean
   activeIsBrowseFiles: boolean
+  activeIsBrowseHosts?: boolean
   activeIsBrowseSessions?: boolean
   activeIsBrowseArtifacts?: boolean
   activeIsFolder: boolean
@@ -440,6 +470,7 @@ export function resolveMentionArrowNavigation(input: {
 
   if (input.key === 'ArrowRight') {
     if (input.activeIsModelAssign) return 'open_model_picker'
+    if (input.activeIsBrowseHosts) return 'enter_browse_hosts'
     if (input.activeIsBrowseSessions) return 'enter_browse_sessions'
     if (input.activeIsBrowseArtifacts) return 'enter_browse_artifacts'
     if (input.activeIsFolder) return 'enter_folder'
@@ -451,6 +482,7 @@ export function resolveMentionArrowNavigation(input: {
   if (
     input.query === '' &&
     (input.fileBrowseMode ||
+      input.hostBrowseMode ||
       input.sessionBrowseMode ||
       input.artifactBrowseMode ||
       input.hasBrowseFolder)

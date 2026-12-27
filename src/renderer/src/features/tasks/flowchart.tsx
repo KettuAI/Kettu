@@ -452,7 +452,7 @@ function Canvas({
       ref={box}
       role="group"
       aria-label={view.title}
-      className="relative min-h-80 flex-1 origin-top-left overflow-hidden rounded-2xl bg-(--thread-card) shadow-(--thread-card-shadow)"
+      className="relative isolate min-h-80 flex-1 origin-top-left overflow-hidden rounded-2xl bg-(--thread-card) shadow-(--thread-card-shadow)"
     >
       {labelProbe}
       {size && (

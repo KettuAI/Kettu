@@ -334,6 +334,48 @@ describe('Settings › Sync action error placement', () => {
     })
   })
 
+  it('renders SyncRemoteBotBackupsRow with wrapping/stacking layout classes for multiple takeover buttons (#12898)', async () => {
+    const baseBackup = makeSyncState().remoteBotBackups![0]!
+    const state = makeSyncState({
+      remoteBotBackups: [
+        baseBackup,
+        { ...baseBackup, id: 'bot-remote-2', name: 'Release Bot', homeHostName: 'Studio Mac' },
+        {
+          ...baseBackup,
+          id: 'bot-remote-3',
+          name: 'Issue Triage Bot',
+          homeHostName: 'Workstation',
+        },
+      ],
+    })
+    installFakeConfigSync(state)
+    useConfigSyncStore.setState({ state, loaded: true })
+
+    const view = render(<SyncPage />, guard.rootOptions)
+    await settle()
+
+    const row = view.container.querySelector(
+      '[data-setting-row="remote-bot-backups"] .ui-sg-row.ks-remote-bot-backups',
+    )
+    expect(row).not.toBeNull()
+    const actions = row!.querySelector(
+      '.ui-sg-control > .ks-inline-actions.ks-inline-actions--wrap',
+    )
+    expect(actions).not.toBeNull()
+    expect(actions!.querySelectorAll('button')).toHaveLength(3)
+
+    await act(async () => {
+      await useConfigSyncStore
+        .getState()
+        .takeoverBot('bot-remote-2')
+        .catch(() => {})
+    })
+    await settle()
+    const alert = row!.querySelector('[role="alert"]')
+    expect(alert?.textContent).toBe('saveConfig failed: disk full')
+    expect(alert?.hasAttribute('data-wrap')).toBe(true)
+  })
+
   it('keeps onboarding hero errors separate from SyncBackendRow errors', async () => {
     const state = makeSyncState({
       enabled: false,

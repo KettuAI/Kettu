@@ -92,6 +92,30 @@ A run whose checks fail still succeeds, so its artifact is the latest result. A 
 
 When a version has failed twice in a row, `report.mjs` opens one issue for it in this repository, titled `Harness check fails: <harness> <version>`, of type Bug, carrying the step and the end of the log; for a preferred interface the title names it, as in `Harness check fails: OpenCode server 2.5.1`. It opens none when an issue of that title exists, open or closed, so a version gets at most one. Only runs on `main` open issues; on another branch the step prints what it would open.
 
+## Drift and advisory checks
+
+A second job in `.github/workflows/harness-checks.yml` runs `check-drift.mjs` in parallel with `check.mjs` and writes a separate `harness-drift` artifact (`harness-drift.json`). Nothing it detects enters `harness-checks.json`'s `results` or `interfaces`, so lookahead releases, ACP Registry drift, and advisory failures never alter published compatibility manifests or mark working versions broken. Every step of the drift job runs with `continue-on-error: true` so transient upstream issues never block the `harness-checks` artifact.
+
+`check-drift.mjs` covers three areas:
+
+1. **Out-of-range lookahead (`outOfRange`)**: scans every catalog harness with `launch.kind === 'package' && launch.fromVendor && launch.updates` (such as `claude-code` and `deepseek`), reads npm `dist-tags.latest` (ignoring `0.0.0-*` internal stage/dev builds), and reports when `latest` moves past the upper bound of `launch.updates`.
+2. **ACP Registry drift (`registryDrift`)**: fetches the live ACP Registry (`registry.json`) and its `quarantine.json` (logging a warning on a fetch failure without crashing the run), and compares them with Kettu's catalog and `RETIRED_HARNESS_IDS`:
+   - `new-in-registry`: agents listed in the Registry that are neither in Kettu's catalog nor retired or explicitly ignored (such as legacy aliases `kimi` and `opencode-v2`).
+   - `distribution-drift`: non-direct harnesses marked `fromVendor: true` or bare `binary` without an `archive` that now appear in the Registry (matched by `registryId` or unique normalized display name), or Registry-following harnesses whose Registry distribution no longer matches Kettu's launch config.
+   - `quarantined-lag`: Registry-following harnesses listed in `quarantine.json` whose upstream release (npm, PyPI, or GitHub Releases) is newer than the frozen Registry version.
+   - `registry-lag`: non-quarantined Registry-following harnesses backed by npm where npm `latest` is ahead of the Registry version and the earliest newer stable npm release has been published for at least 7 days (configurable via `--lag-days`).
+3. **Direct-harness advisories (`advisory`)**:
+   - Probes every catalog harness with `installs.versionCheck` to verify that at least one HTTPS update endpoint still returns a valid semantic version.
+   - Installs the latest `@earendil-works/pi-coding-agent` without install scripts and runs a credential-free `pi --mode rpc --no-session` handshake (`get_state`, `get_available_models`, `get_commands`).
+
+### Drift artifact and issue filing
+
+`harness-drift.json` holds `{ generatedAt, commit, warnings, outOfRange, registryDrift, advisory }`. `report.mjs --drift harness-drift.json` deduplicates against both open and closed issues before opening reminders on `main` (and prints what it would open under `--dry-run` on other branches):
+
+- `Harness update out of range: <name> <version>` (Task; also skipped while another open out-of-range issue for the same `<name>` exists)
+- `Harness registry drift: <id> (<kind>)` (Task)
+- `Harness check advisory: <name> version check` or `Harness check advisory: <name> <version>` (Bug; filed after 2 consecutive advisory failures across runs)
+
 ## Running it
 
 After `pnpm install`:
@@ -106,8 +130,12 @@ node tools/harness-checks/check.mjs --only codex --version 0.169.0 --out codex.j
 # A preferred interface, by its harness's id
 node tools/harness-checks/check.mjs --only opencode --version 2.4.1 --out opencode.json
 
+# Drift and advisory checks (add --skip-pi for a quick network-only pass)
+node tools/harness-checks/check-drift.mjs --out harness-drift.json
+
 # What a run would file
 GH_REPO=KettuAI/Kettu node tools/harness-checks/report.mjs harness-checks.json --dry-run
+GH_REPO=KettuAI/Kettu node tools/harness-checks/report.mjs --drift harness-drift.json --dry-run
 ```
 
 When the Codex mapping reads something new, or is moved to a newer Codex, write the cut again from the version it is written against, and compare a schema with it:

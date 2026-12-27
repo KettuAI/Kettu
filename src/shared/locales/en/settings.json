@@ -419,7 +419,7 @@
     },
     "autoArchiveFinishedBotWork": {
       "name": "Auto-archive finished Bot work sessions",
-      "description": "Archive finished Bot work sessions automatically. When off, they stay in the sidebar.",
+      "description": "Archive Bot work sessions when they finish. When off, they stay in the sidebar.",
       "keywords": "archive auto archive bot work finished sidebar keep manual"
     },
     "autoArchiveFinishedSessions": {
@@ -733,6 +733,11 @@
       "system": "System",
       "always": "Always",
       "descriptionOther": "System follows your operating system. Always removes movement everywhere."
+    },
+    "newSessionGlow": {
+      "name": "New session background",
+      "description": "A soft glow that drifts around the composer. It stays still with Reduce motion on or on battery.",
+      "keywords": "new session page background glow light animation wallpaper composer plain"
     },
     "backgroundMotion": {
       "name": "Keep animations in the background",
@@ -1910,6 +1915,7 @@
     "verifyAccount": {
       "antigravityTitle": "Verify your Google account",
       "antigravityBody": "Google requires account verification before using Antigravity or reading plan limits. After verifying, click \"Check plan limits\" again.",
+      "antigravityFallbackBody": "Google requires account verification before using Antigravity or reading plan limits. Open your Google account security page to verify, or run `agy` in a terminal if verification does not prompt automatically, then click \"Check plan limits\" again.",
       "title": "Verify your account",
       "body": "Your provider requires account verification before reading plan limits. Try again after verifying.",
       "verify": "Verify account",
@@ -2632,21 +2638,21 @@
     },
     "bots": {
       "group": "Bots",
-      "note": "Optional guardrails apply across every Bot on this computer.",
-      "keywords": "bot bots coordinator dispatch concurrent handoff",
+      "note": "These settings apply to every Bot on this computer. Set per-Bot limits in each Bot’s settings.",
+      "keywords": "bot bots coordinator dispatch concurrent handoff handoff_to_bot channel external",
       "unlimited": "No limit",
       "invalid": "Leave empty for no limit, or enter a whole number from {{min}} to {{max}}.",
       "manage": {
         "name": "Your Bots",
-        "description": "Create persistent Bots to coordinate projects and connect Telegram, Feishu, GitHub or Routines."
+        "description": "Create persistent Bots to coordinate projects, connect Telegram, Feishu, GitHub or Routines, or link external accounts."
       },
       "maxConcurrent": {
         "name": "Bot sessions working at once",
-        "description": "Optional cap on active work sessions across all Bots on this computer at the same time."
+        "description": "How many work sessions all Bots on this computer can run at the same time."
       },
       "allowHandoff": {
         "name": "Agents can hand off to Bots",
-        "description": "Allow regular sessions to call handoff_to_bot to delegate work to your Bots."
+        "description": "Allow agents in regular sessions to delegate work to your Bots."
       }
     },
     "signOutShared": {
@@ -3040,8 +3046,8 @@
     "system-permissions_web": "macOS permissions granted to Kettu on {{host}}, inherited by its agents and terminals.",
     "project-config": "Allow or skip decisions for each project’s local settings, skills, hooks, and MCP servers.",
     "project-config_web": "Allow or skip decisions for each project’s local settings, skills, hooks, and MCP servers on {{host}}.",
-    "workflows": "Let agents work through multi-step tasks. Bot settings live here too.",
-    "workflows_web": "Let agents on {{host}} work through multi-step tasks. Bot settings live here too.",
+    "workflows": "Let agents work through multi-step tasks.",
+    "workflows_web": "Let agents on {{host}} work through multi-step tasks.",
     "bots": "The Bots on this computer and the work sessions they start.",
     "bots_web": "The Bots on {{host}} and the work sessions they start.",
     "devtools": "The Git, worktrees and terminal agents work with.",

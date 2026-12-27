@@ -8,12 +8,14 @@ import {
 } from '@shared/bot-session-mentions'
 import { parseLeadingBotMention } from '@shared/bots'
 import type { BrowserElementAnnotation } from '@shared/browser'
+import { serializeHostMentionsPrompt, type HostMentionRef } from '@shared/host-mentions'
 import { formatBotHandoffResources, type HandoffWorkspaceResource } from '@shared/mention-menu'
 import { serializeModelMentionsPrompt, type ModelMentionRef } from '@shared/model-mentions'
 import type { AttachedArtifact, DraftQuote } from '@shared/prompt-stash'
 import { formatAttachedArtifactsPrompt } from './artifact-attachments'
 import { formatBrowserAnnotationsPrompt } from './browser-annotations'
 import { draftQuotes, serializeComposerQuotes } from './draft-quotes'
+import { draftHostMentions } from './host-mentions'
 import { draftModelMentions } from './model-mentions'
 import { deletedSessionMentionIds, draftSessionMentions } from './session-mentions'
 
@@ -21,6 +23,7 @@ export interface ExpandComposerTokensInput {
   text: string
   quotes?: readonly DraftQuote[]
   modelMentions?: readonly ModelMentionRef[]
+  hostMentions?: readonly HostMentionRef[]
   sessionMentions?: readonly SessionMentionRef[]
   /** Whether inline model chips include permission mode labels (omitted in Bot chats). */
   includeModelMode?: boolean
@@ -37,6 +40,7 @@ export function draftInlineRefs(draft: string, includeModelMode = true) {
   return {
     quotes: draftQuotes(draft),
     modelMentions: draftModelMentions(draft),
+    hostMentions: draftHostMentions(draft),
     sessionMentions: draftSessionMentions(draft),
     includeModelMode,
   }
@@ -44,12 +48,13 @@ export function draftInlineRefs(draft: string, includeModelMode = true) {
 
 /**
  * Expands inline composer chip tokens in canonical order:
- * inline quote chips -> inline model mentions -> inline session mentions.
+ * inline quote chips -> inline model mentions -> inline host mentions -> inline session mentions.
  */
 export function expandComposerInlineTokens({
   text,
   quotes = [],
   modelMentions = [],
+  hostMentions = [],
   sessionMentions = [],
   includeModelMode = true,
 }: ExpandComposerTokensInput): string {
@@ -57,7 +62,8 @@ export function expandComposerInlineTokens({
   const withModels = serializeModelMentionsPrompt(expandedQuotes, modelMentions, {
     includeMode: includeModelMode,
   })
-  return serializeSessionMentionsPrompt(withModels, sessionMentions, {
+  const withHosts = serializeHostMentionsPrompt(withModels, hostMentions)
+  return serializeSessionMentionsPrompt(withHosts, sessionMentions, {
     omitSessionIds: deletedSessionMentionIds(sessionMentions),
   })
 }
@@ -85,6 +91,7 @@ export function expandComposerPrompt({
 export interface ComposerInlineRefs {
   quotes?: readonly DraftQuote[]
   modelMentions?: readonly ModelMentionRef[]
+  hostMentions?: readonly HostMentionRef[]
   sessionMentions?: readonly SessionMentionRef[]
   includeModelMode?: boolean
 }

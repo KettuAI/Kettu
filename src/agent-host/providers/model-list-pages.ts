@@ -11,7 +11,7 @@ const MAX_PAGES = 20
 /** What one request for a list came to. */
 export interface ModelsPage {
   models: ProviderDiscoveredModel[]
-  result: { status: string; httpStatus?: number | null }
+  result: { status: string; httpStatus?: number | null; errorKind?: string | null }
   /** The parsed answer, when it is JSON. */
   body?: unknown
   networkFailed?: boolean
@@ -59,8 +59,16 @@ function following(
 /** Whether a service may have failed a request because of a parameter it does not know. */
 function mayRefuseLimit(page: ModelsPage): boolean {
   const status = page.result.httpStatus ?? null
-  if (page.networkFailed || page.noModelsEndpoint || status === null || status < 400) return false
-  return ![401, 402, 403, 429].includes(status)
+  if (
+    page.networkFailed ||
+    page.noModelsEndpoint ||
+    page.result.errorKind === 'region_blocked' ||
+    status === null ||
+    status < 400
+  ) {
+    return false
+  }
+  return ![401, 402, 403, 429, 451].includes(status)
 }
 
 /** Google leaves an empty list out of its answer. */
@@ -113,4 +121,66 @@ export async function readModelPages<Page extends ModelsPage>(
     ;({ more, next } = following(page.body, protocol))
   }
   return { ...first, models }
+}
+
+/**
+ * Reads a plain (non-`anthropic-version`) `/v1/models` list to resolve disguised Anthropic ids.
+ * Starts from `url` without adding `limit` (or reuses an already-fetched `initial` page) so plain
+ * OpenAI endpoints work in one request, and follows Anthropic-style `has_more`/`last_id` cursors
+ * when the gateway paginates its plain list too.
+ */
+export async function readPlainModelPages<Page extends ModelsPage>(
+  url: string,
+  read: (url: string) => Promise<Page>,
+  initial?: Page,
+): Promise<Page> {
+  const first = initial && initial.result.status === 'ok' ? initial : await read(url)
+  if (first.result.status !== 'ok') return first
+
+  let { more, next } = following(first.body, 'anthropic')
+  if (!more) return first
+
+  const models = [...first.models]
+  const seen = new Set(models.map((model) => model.id))
+  const cursors = new Set<string>()
+  const partial = (): Page => ({ ...first, models, modelsPartial: true })
+  let pageBaseUrl = withParameter(url, 'limit', ANTHROPIC_PAGE_SIZE)
+  let limitRefused = pageBaseUrl === url
+  let triedWide = false
+
+  for (let pages = 1; more; pages += 1) {
+    if (next === null) {
+      if (!triedWide && !limitRefused && isRecord(first.body) && first.body.has_more === true) {
+        triedWide = true
+        const wide = await read(pageBaseUrl)
+        if (wide.redirectBlocked) return wide
+        if (wide.result.status !== 'ok') return partial()
+        const added = wide.models.filter((model) => !seen.has(model.id))
+        if (wide.models.length > 0 && added.length === 0) return partial()
+        for (const model of added) seen.add(model.id)
+        models.push(...added)
+        ;({ more, next } = following(wide.body, 'anthropic'))
+        continue
+      }
+      return partial()
+    }
+    if (cursors.has(next[1]) || pages === MAX_PAGES) return partial()
+    cursors.add(next[1])
+    let page = await read(withParameter(pageBaseUrl, ...next))
+    if (page.redirectBlocked) return page
+    if (!limitRefused && mayRefuseLimit(page)) {
+      limitRefused = true
+      pageBaseUrl = url
+      page = await read(withParameter(url, ...next))
+      if (page.redirectBlocked) return page
+    }
+    if (page.result.status !== 'ok') return partial()
+    const added = page.models.filter((model) => !seen.has(model.id))
+    if (page.models.length > 0 && added.length === 0) return partial()
+    for (const model of added) seen.add(model.id)
+    models.push(...added)
+    ;({ more, next } = following(page.body, 'anthropic'))
+  }
+
+  return { ...first, models, modelsPartial: undefined }
 }

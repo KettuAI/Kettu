@@ -9,7 +9,15 @@ import { CardButton, CardFooter, CardText, WaitRows } from './parts'
 import { draftBody } from './readers'
 
 /** Words that go out in the user's name. A press on them edits; what goes on is the edited text. */
-export function Draft({ card, draftName = null }: { card: ReplyCard; draftName?: string | null }) {
+export function Draft({
+  card,
+  draftName = null,
+  plain = false,
+}: {
+  card: ReplyCard
+  draftName?: string | null
+  plain?: boolean
+}) {
   const { t } = useTranslation('session')
   const { sessionId, memory, remember, send, width, measure } = useCard()
   const [editing, setEditing] = useState(false)
@@ -19,7 +27,8 @@ export function Draft({ card, draftName = null }: { card: ReplyCard; draftName?:
   const { to, cc, subject, kind = '' } = card.set
   const mono = /^(?:commit|提交)/i.test(kind)
   const edited = body.trim() !== written
-  const editable = card.done && sessionId !== null
+  const editable = !plain && card.done && sessionId !== null
+  const isEditing = !plain && editing
 
   const submit = () => {
     send(
@@ -53,7 +62,7 @@ export function Draft({ card, draftName = null }: { card: ReplyCard; draftName?:
           )}
         </dl>
       )}
-      {editing ? (
+      {isEditing ? (
         <textarea
           className="rc-draft-body"
           data-mono={mono || undefined}
@@ -67,7 +76,7 @@ export function Draft({ card, draftName = null }: { card: ReplyCard; draftName?:
             if (event.key === 'Escape' && !event.nativeEvent.isComposing) setEditing(false)
           }}
         />
-      ) : (
+      ) : body !== '' ? (
         <div
           className="rc-draft-body"
           data-mono={mono || undefined}
@@ -100,9 +109,9 @@ export function Draft({ card, draftName = null }: { card: ReplyCard; draftName?:
             ),
           )}
         </div>
-      )}
+      ) : null}
       {!card.done && body === '' && <WaitRows count={3} height={24} />}
-      {card.done && (
+      {!plain && card.done && (
         <CardFooter
           hint={
             sessionId !== null && (

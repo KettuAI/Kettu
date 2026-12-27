@@ -964,7 +964,7 @@ export function DocumentSheet({
     if (programmaticTop !== null) {
       lastProgrammaticTopRef.current = null
       if (Math.abs(sc.scrollTop - programmaticTop) <= 2) {
-        if (readyToSaveRef.current) {
+        if (readyToSaveRef.current && sc.isConnected) {
           saveArtifactScroll(latestTargetRef.current, { x: sc.scrollLeft, y: sc.scrollTop })
         }
         syncView()
@@ -972,7 +972,7 @@ export function DocumentSheet({
       }
     }
     movedByUser()
-    if (readyToSaveRef.current) {
+    if (readyToSaveRef.current && sc.isConnected) {
       saveArtifactScroll(latestTargetRef.current, { x: sc.scrollLeft, y: sc.scrollTop })
     }
     syncView()
@@ -1050,7 +1050,7 @@ export function DocumentSheet({
     }
     if (initializedPanelRef.current !== panel) {
       const sc = scroller.current
-      if (readyToSaveRef.current && !restoreRef.current && sc) {
+      if (readyToSaveRef.current && !restoreRef.current && sc?.isConnected) {
         saveArtifactScroll(
           {
             panel: initializedPanelRef.current,
@@ -1079,7 +1079,7 @@ export function DocumentSheet({
     }
     if (prevVersionRef.current !== version) {
       const sc = scroller.current
-      if (readyToSaveRef.current && !restoreRef.current && sc) {
+      if (readyToSaveRef.current && !restoreRef.current && sc?.isConnected) {
         saveArtifactScroll(
           {
             panel,
@@ -1126,11 +1126,11 @@ export function DocumentSheet({
   }, [room, embedded, layout, version, panel, id, clearPendingRestore, syncView])
 
   const hasScroller = room > 0
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!hasScroller) return
     const sc = scroller.current
     return () => {
-      if (readyToSaveRef.current && !restoreRef.current && sc) {
+      if (readyToSaveRef.current && !restoreRef.current && sc?.isConnected) {
         saveArtifactScroll(latestTargetRef.current, { x: sc.scrollLeft, y: sc.scrollTop })
       }
     }

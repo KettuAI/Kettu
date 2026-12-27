@@ -1077,6 +1077,8 @@ export class UsageManager {
       byAgent[row.agentId] = (byAgent[row.agentId] ?? 0) + tokens
       sum.total += tokens
       sum.requests += row.requests
+      const unknown = (sum.unknownRequests ?? 0) + (row.unknownRequests ?? 0)
+      if (unknown > 0) sum.unknownRequests = unknown
       sum.turns += row.turns
       sum.unpricedTokens += row.unpricedTokens
       sum.cacheSaved += row.cacheSaved
@@ -1153,6 +1155,8 @@ function mergeProjects(rows: ProjectUsage[]): ProjectUsage[] {
       continue
     }
     known.requests += row.requests
+    const unknown = (known.unknownRequests ?? 0) + (row.unknownRequests ?? 0)
+    if (unknown > 0) known.unknownRequests = unknown
     known.turns += row.turns
     known.cost =
       known.cost === null && row.cost === null ? null : (known.cost ?? 0) + (row.cost ?? 0)

@@ -1330,6 +1330,14 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     expect(ext.closedTabs).not.toContain(sharedOwnedNumeric)
     expect(ext.attached.has(sharedOwnedNumeric)).toBe(true)
 
+    // Sidebar archive/delete order in extension mode: setSessions() already dropped s-reconcile
+    // above without closing recNumeric; subsequent endSessions(['s-reconcile']) closes it.
+    external.endSessions(['s-reconcile'])
+    await vi.waitFor(() => {
+      expect(ext.closedTabs).toContain(recNumeric)
+    })
+    expect(ext.tabs.has(recNumeric)).toBe(false)
+
     const latestState = ext.receivedStates.at(-1) as Record<string, unknown> | undefined
     expect(latestState?.sessionId).toBeNull()
     expect(latestState?.ownedTabIds).toEqual([])

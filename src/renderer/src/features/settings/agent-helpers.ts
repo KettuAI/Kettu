@@ -34,6 +34,8 @@ export const VENDORS: Partial<Record<HarnessId, string>> = {
   kiro: 'Amazon',
   trae: 'ByteDance',
   deveco: 'Huawei',
+  doubao: 'ByteDance',
+  'gitlab-duo': 'GitLab',
   auggie: 'Augment',
   nova: 'Compass',
 }

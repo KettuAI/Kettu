@@ -39,6 +39,8 @@ export interface UsageRow {
   modelTurn?: number
   /** Confirmed USD cost reported by the agent's own log; null or omitted to estimate from PRICES. */
   cost?: number | null
+  /** True when the reported token counts are unknown or gateway-estimated and excluded from totals. */
+  usageUnknown?: boolean
   /** Read from a line a fork copied; the session it was copied from keeps the row. Not stored. */
   copied?: boolean
 }

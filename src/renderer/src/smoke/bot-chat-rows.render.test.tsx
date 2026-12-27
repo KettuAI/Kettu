@@ -274,6 +274,55 @@ describe("a Bot's chat rows", () => {
     expect(useBotChatListStore.getState().all).toEqual({})
   })
 
+  it('lists running work before MoreChatsRow and puts the tree-line last flag on the final row (#11110)', async () => {
+    patchBot({ chats: [chat('main', 'bot-main', 'main'), ...many] })
+    setWork('Run nightly build', { status: 'running' })
+    const { container } = await mount()
+
+    const rowEntries = () =>
+      [...container.querySelectorAll<HTMLElement>('.kettu-bot-subchat-row')].map((rowEl) => {
+        const btn = rowEl.querySelector<HTMLElement>('.kettu-bot-subchat')
+        const line = rowEl.querySelector<HTMLElement>('.kettu-tree-line')
+        return {
+          title: btn?.getAttribute('data-row-title') ?? btn?.textContent ?? '',
+          more: btn?.classList.contains('kettu-bot-subchat--more') ?? false,
+          last: line?.hasAttribute('data-last') ?? false,
+        }
+      })
+
+    // With hidden chats ("4 more"): running work appears BEFORE "4 more", and only "4 more" is last.
+    const collapsed = rowEntries()
+    const workIdx = collapsed.findIndex((entry) => entry.title === 'Run nightly build')
+    const moreIdx = collapsed.findIndex((entry) => entry.more)
+    expect(workIdx).toBeGreaterThan(0)
+    expect(moreIdx).toBe(collapsed.length - 1)
+    expect(workIdx).toBeLessThan(moreIdx)
+    expect(collapsed[workIdx]!.last).toBe(false)
+    expect(collapsed[moreIdx]!.last).toBe(true)
+    expect(collapsed.filter((entry) => entry.last)).toHaveLength(1)
+
+    // After expanding ("Show less"): running work still appears BEFORE "Show less", and only "Show less" is last.
+    fireEvent.click(container.querySelector<HTMLElement>('.kettu-bot-subchat--more')!)
+    const expanded = rowEntries()
+    const expandedWorkIdx = expanded.findIndex((entry) => entry.title === 'Run nightly build')
+    const fewerIdx = expanded.findIndex((entry) => entry.more)
+    expect(fewerIdx).toBe(expanded.length - 1)
+    expect(expandedWorkIdx).toBeLessThan(fewerIdx)
+    expect(expanded[expandedWorkIdx]!.last).toBe(false)
+    expect(expanded[fewerIdx]!.last).toBe(true)
+    expect(expanded.filter((entry) => entry.last)).toHaveLength(1)
+
+    // Without a MoreChatsRow: the final work row owns the tree-line last flag.
+    act(() => {
+      patchBot({ chats: [chat('main', 'bot-main', 'main'), chat('second', 'other')] })
+      setWork('Second work item', { status: 'running' })
+    })
+    const noMore = rowEntries()
+    expect(noMore.some((entry) => entry.more)).toBe(false)
+    expect(noMore[noMore.length - 1]!.last).toBe(true)
+    expect(noMore.filter((entry) => entry.last)).toHaveLength(1)
+  })
+
   it('keep the order they were moved into, the main chat first (#9962)', async () => {
     const three = many.slice(0, 3)
     patchBot({ chats: [chat('main', 'bot-main', 'main'), ...three] })

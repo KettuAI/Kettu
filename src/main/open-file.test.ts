@@ -145,6 +145,8 @@ describe('openLocalFile', () => {
     'launcher.desktop',
     'shortcut.lnk',
     'site.webloc',
+    'shortcut.fileloc',
+    'SHORTCUT.FILELOC',
     'site.url',
     'profile.mobileconfig',
     'PROFILE.MOBILECONFIG',
@@ -190,6 +192,46 @@ describe('openLocalFile', () => {
     expect(
       isBlockedExecutablePath('C:\\Work\\report.xlsx', 'win32', { PATHEXT: '.EXE;.BAT;.JS' }),
     ).toBe(false)
+    expect(winOpenPath).not.toHaveBeenCalled()
+  })
+
+  it('blocks .chm, .py, .pyw, .pyc, and .pyz on Windows without relying on PATHEXT while allowing non-executable copies on POSIX (#12169)', async () => {
+    const dir = await makeTempDir()
+    const winOpenPath = vi.fn(async () => '')
+    const winStat = vi.fn(async () => ({
+      isFile: () => true,
+      isDirectory: () => false,
+      mode: 0o666,
+    }))
+
+    for (const filename of ['help.chm', 'script.py', 'gui.pyw', 'mod.pyc', 'app.pyz']) {
+      // Blocked on Windows even when PATHEXT is empty, including uppercase and trailing dots.
+      expect(isBlockedExecutablePath(`C:\\Work\\${filename}`, 'win32', { PATHEXT: '' })).toBe(true)
+      expect(
+        isBlockedExecutablePath(`C:\\Work\\${filename.toUpperCase()}. `, 'win32', { PATHEXT: '' }),
+      ).toBe(true)
+      await expect(
+        openLocalFile(`C:\\Work\\${filename}`, {
+          platform: 'win32',
+          env: { PATHEXT: '' },
+          stat: winStat,
+          realpath: async (p) => p,
+          openPath: winOpenPath,
+        }),
+      ).rejects.toThrow(/executable/i)
+
+      // Allowed on POSIX when the regular file does not have execute bits set.
+      const posixFile = path.join(dir, filename)
+      await writeFile(posixFile, 'print("ok")\n', { mode: 0o644 })
+      const posixOpenPath = vi.fn(async () => '')
+      await openLocalFile(posixFile, { platform: 'darwin', openPath: posixOpenPath })
+      expect(posixOpenPath).toHaveBeenCalledTimes(1)
+    }
+
+    // .fileloc is blocked across platforms (macOS, Linux, Windows).
+    expect(isBlockedExecutablePath('/Users/dev/Link.fileloc', 'darwin', {})).toBe(true)
+    expect(isBlockedExecutablePath('/home/dev/Link.fileloc', 'linux', {})).toBe(true)
+    expect(isBlockedExecutablePath('C:\\Work\\Link.fileloc', 'win32', { PATHEXT: '' })).toBe(true)
     expect(winOpenPath).not.toHaveBeenCalled()
   })
 

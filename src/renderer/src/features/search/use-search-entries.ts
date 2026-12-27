@@ -1200,7 +1200,12 @@ function useSectionEntries(): SearchEntry[] {
       const description = t(
         id === 'artifacts' ? 'settings:pages.artifactsSection' : `settings:pages.${id}`,
       )
-      const extra = id === 'providers' ? t('settings:providers.keywords') : ''
+      const extra =
+        id === 'providers'
+          ? t('settings:providers.keywords')
+          : id === 'bots'
+            ? t('settings:agents.bots.keywords')
+            : ''
       return {
         kind: 'section',
         key: `section:${id}`,

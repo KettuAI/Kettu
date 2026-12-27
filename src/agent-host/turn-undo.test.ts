@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { access, link, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -2722,5 +2723,341 @@ describe('turn-undo byte-exact preservation and safe write handling', () => {
     })
     expect(apply3.status).toBe('applied')
     expect((await readFile(updatedCrlf)).equals(Buffer.from('a=1\r\nb=2\r\n', 'utf8'))).toBe(true)
+  })
+})
+
+describe('turn-undo live Git working-tree verification (#11353)', () => {
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Test Author',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test Author',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+    GIT_CONFIG_NOSYSTEM: '1',
+    LC_ALL: 'C',
+  }
+
+  function git(cwd: string, ...args: string[]): string {
+    return execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' }).trim()
+  }
+
+  async function initRepo(files: Record<string, string>): Promise<string> {
+    const root = await makeWorkspace()
+    git(root, 'init')
+    for (const [rel, content] of Object.entries(files)) {
+      const full = path.join(root, rel)
+      await mkdir(path.dirname(full), { recursive: true })
+      await writeFile(full, content, 'utf8')
+    }
+    git(root, 'add', '--all')
+    git(root, 'commit', '-m', 'initial')
+    return root
+  }
+
+  it('blocks preview and apply when turn edits are already committed in Git', async () => {
+    const root = await initRepo({ 'a.ts': 'export const a = 1\n', 'b.ts': 'export const b = 1\n' })
+    const fileA = path.join(root, 'a.ts')
+    const fileB = path.join(root, 'b.ts')
+    await writeFile(fileA, 'export const a = 2\n', 'utf8')
+    await writeFile(fileB, 'export const b = 2\n', 'utf8')
+    git(root, 'add', 'a.ts', 'b.ts')
+    git(root, 'commit', '-m', 'commit turn')
+
+    const entries = [
+      tool({
+        id: 't1',
+        content: [
+          {
+            type: 'diff',
+            path: fileA,
+            oldText: 'export const a = 1',
+            newText: 'export const a = 2',
+          },
+          {
+            type: 'diff',
+            path: fileB,
+            oldText: 'export const b = 1',
+            newText: 'export const b = 2',
+          },
+        ],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(false)
+    expect(preview.conflicts).toEqual([
+      { path: 'a.ts', reason: 'already_committed' },
+      { path: 'b.ts', reason: 'already_committed' },
+    ])
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('conflict')
+    expect(await readFile(fileA, 'utf8')).toBe('export const a = 2\n')
+    expect(await readFile(fileB, 'utf8')).toBe('export const b = 2\n')
+  })
+
+  it('blocks whole-turn undo without writing either file when only one file was committed', async () => {
+    const root = await initRepo({ 'a.ts': 'export const a = 1\n', 'b.ts': 'export const b = 1\n' })
+    const fileA = path.join(root, 'a.ts')
+    const fileB = path.join(root, 'b.ts')
+    await writeFile(fileA, 'export const a = 2\n', 'utf8')
+    await writeFile(fileB, 'export const b = 2\n', 'utf8')
+    git(root, 'add', 'a.ts')
+    git(root, 'commit', '-m', 'commit A only')
+
+    const entries = [
+      tool({
+        id: 't1',
+        content: [
+          {
+            type: 'diff',
+            path: fileA,
+            oldText: 'export const a = 1',
+            newText: 'export const a = 2',
+          },
+          {
+            type: 'diff',
+            path: fileB,
+            oldText: 'export const b = 1',
+            newText: 'export const b = 2',
+          },
+        ],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(false)
+    expect(preview.affectedFiles.find((f) => f.path === 'a.ts')).toMatchObject({
+      status: 'conflict',
+      reason: 'already_committed',
+    })
+    expect(preview.affectedFiles.find((f) => f.path === 'b.ts')).toMatchObject({
+      status: 'ready',
+    })
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('conflict')
+    expect(await readFile(fileA, 'utf8')).toBe('export const a = 2\n')
+    expect(await readFile(fileB, 'utf8')).toBe('export const b = 2\n')
+  })
+
+  it('rechecks Git state on confirm and mid-apply rollback when files are committed after preview', async () => {
+    const root = await initRepo({ 'a.ts': 'export const a = 1\n', 'b.ts': 'export const b = 1\n' })
+    const fileA = path.join(root, 'a.ts')
+    const fileB = path.join(root, 'b.ts')
+    await writeFile(fileA, 'export const a = 2\n', 'utf8')
+    await writeFile(fileB, 'export const b = 2\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't1',
+        content: [
+          {
+            type: 'diff',
+            path: fileA,
+            oldText: 'export const a = 1',
+            newText: 'export const a = 2',
+          },
+          {
+            type: 'diff',
+            path: fileB,
+            oldText: 'export const b = 1',
+            newText: 'export const b = 2',
+          },
+        ],
+      }),
+    ]
+
+    // 1. Preview passes while both files are dirty.
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    // 2. User commits a.ts externally without changing disk bytes; confirm must reject cleanly.
+    git(root, 'add', 'a.ts')
+    git(root, 'commit', '-m', 'commit after preview')
+    const afterCommit = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(afterCommit.status).toBe('conflict')
+    if (afterCommit.status === 'conflict') {
+      expect(afterCommit.preview.conflicts).toEqual([{ path: 'a.ts', reason: 'already_committed' }])
+    }
+    expect(await readFile(fileA, 'utf8')).toBe('export const a = 2\n')
+    expect(await readFile(fileB, 'utf8')).toBe('export const b = 2\n')
+
+    // 3. Mid-apply TOCTOU race: commit b.ts after a.ts is written -> rolls back a.ts too.
+    const root2 = await initRepo({ 'a.ts': 'export const a = 1\n', 'b.ts': 'export const b = 1\n' })
+    const fileA2 = path.join(root2, 'a.ts')
+    const fileB2 = path.join(root2, 'b.ts')
+    await writeFile(fileA2, 'export const a = 2\n', 'utf8')
+    await writeFile(fileB2, 'export const b = 2\n', 'utf8')
+    const entries2 = [
+      tool({
+        id: 't2',
+        content: [
+          {
+            type: 'diff',
+            path: fileA2,
+            oldText: 'export const a = 1',
+            newText: 'export const a = 2',
+          },
+          {
+            type: 'diff',
+            path: fileB2,
+            oldText: 'export const b = 1',
+            newText: 'export const b = 2',
+          },
+        ],
+      }),
+    ]
+    const preview2 = await previewTurnUndo({
+      workRoot: root2,
+      entries: entries2,
+      platform: process.platform,
+    })
+    expect(preview2.canApply).toBe(true)
+    const raced = await applyTurnUndo({
+      workRoot: root2,
+      entries: entries2,
+      expectedDigests: preview2.fileDigests,
+      platform: process.platform,
+      beforeWrite: (relative) => {
+        if (relative === 'b.ts') {
+          git(root2, 'add', 'b.ts')
+          git(root2, 'commit', '-m', 'mid-apply commit b')
+        }
+      },
+    })
+    expect(raced.status).toBe('conflict')
+    expect(await readFile(fileA2, 'utf8')).toBe('export const a = 2\n')
+    expect(await readFile(fileB2, 'utf8')).toBe('export const b = 2\n')
+  })
+
+  it('allows undo for staged, untracked, gitignored, literal-glob, unborn, and worktree dirty files, and blocks committed deletions', async () => {
+    const root = await initRepo({
+      '.gitignore': 'ignored_dir/\n*.log\n',
+      'staged.ts': 'const s = 1\n',
+      'src/[id]/page.ts': 'const p = 1\n',
+      'gone.ts': 'const g = 1\n',
+    })
+    const stagedFile = path.join(root, 'staged.ts')
+    const globFile = path.join(root, 'src/[id]/page.ts')
+    const untrackedFile = path.join(root, 'brand-new.ts')
+    const ignoredFile = path.join(root, 'ignored_dir/cache.txt')
+    const goneFile = path.join(root, 'gone.ts')
+
+    await writeFile(stagedFile, 'const s = 2\n', 'utf8')
+    git(root, 'add', 'staged.ts') // staged but NOT committed
+    await writeFile(globFile, 'const p = 2\n', 'utf8')
+    await writeFile(untrackedFile, 'export const fresh = true\n', 'utf8')
+    await mkdir(path.dirname(ignoredFile), { recursive: true })
+    await writeFile(ignoredFile, 'temp\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't1',
+        content: [
+          { type: 'diff', path: stagedFile, oldText: 'const s = 1', newText: 'const s = 2' },
+          { type: 'diff', path: globFile, oldText: 'const p = 1', newText: 'const p = 2' },
+          {
+            type: 'diff',
+            path: untrackedFile,
+            oldText: null,
+            newText: 'export const fresh = true\n',
+          },
+          { type: 'diff', path: ignoredFile, oldText: null, newText: 'temp\n' },
+        ],
+      }),
+    ]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('applied')
+    expect(await readFile(stagedFile, 'utf8')).toBe('const s = 1\n')
+    expect(await readFile(globFile, 'utf8')).toBe('const p = 1\n')
+    expect(await exists(untrackedFile)).toBe(false)
+    expect(await exists(ignoredFile)).toBe(false)
+
+    // Committed deletion must be blocked rather than resurrecting the deleted file.
+    await rm(goneFile)
+    git(root, 'add', 'gone.ts')
+    git(root, 'commit', '-m', 'remove gone.ts')
+    const deleteEntry = [
+      tool({
+        id: 't-del',
+        toolKind: 'delete',
+        content: [{ type: 'diff', path: goneFile, oldText: 'const g = 1\n', newText: '' }],
+      }),
+    ]
+    const delPreview = await previewTurnUndo({
+      workRoot: root,
+      entries: deleteEntry,
+      platform: process.platform,
+    })
+    expect(delPreview.canApply).toBe(false)
+    expect(delPreview.conflicts).toEqual([{ path: 'gone.ts', reason: 'already_committed' }])
+
+    // Unborn repo (0 commits) allows undo cleanly.
+    const unborn = await makeWorkspace()
+    git(unborn, 'init')
+    const unbornFile = path.join(unborn, 'hello.ts')
+    await writeFile(unbornFile, 'export const hi = 1\n', 'utf8')
+    const unbornEntries = [
+      tool({
+        id: 't-unborn',
+        content: [
+          { type: 'diff', path: unbornFile, oldText: null, newText: 'export const hi = 1\n' },
+        ],
+      }),
+    ]
+    const unbornPreview = await previewTurnUndo({
+      workRoot: unborn,
+      entries: unbornEntries,
+      platform: process.platform,
+    })
+    expect(unbornPreview.canApply).toBe(true)
+
+    // Linked git worktree checks its own working tree/index independently from main repo.
+    const wtRoot = path.join(await makeWorkspace(), 'wt')
+    git(root, 'worktree', 'add', '-b', 'wt-branch', wtRoot)
+    const wtFile = path.join(wtRoot, 'staged.ts')
+    await writeFile(wtFile, 'const s = 9\n', 'utf8')
+    const wtEntries = [
+      tool({
+        id: 't-wt',
+        content: [{ type: 'diff', path: wtFile, oldText: 'const s = 1', newText: 'const s = 9' }],
+      }),
+    ]
+    expect(
+      (await previewTurnUndo({ workRoot: wtRoot, entries: wtEntries, platform: process.platform }))
+        .canApply,
+    ).toBe(true)
+    git(wtRoot, 'add', 'staged.ts')
+    git(wtRoot, 'commit', '-m', 'commit in worktree')
+    const wtCommitted = await previewTurnUndo({
+      workRoot: wtRoot,
+      entries: wtEntries,
+      platform: process.platform,
+    })
+    expect(wtCommitted.canApply).toBe(false)
+    expect(wtCommitted.conflicts).toEqual([{ path: 'staged.ts', reason: 'already_committed' }])
   })
 })

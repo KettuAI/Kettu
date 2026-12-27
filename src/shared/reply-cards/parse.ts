@@ -1,3 +1,4 @@
+import { findCodeNotes } from './fences'
 import { isReplyCardKind, type ReplyCard } from './types'
 
 // Reads a card's block. Models say one thing in several ways, so what they usually write is taken
@@ -108,18 +109,25 @@ function readRaw(card: Draft, all: string[]): string[] {
       card.set[key!.toLowerCase()] = unquoted(value!)
     }
   }
+  if (card.type === 'code') {
+    if (at > 0 && /^\s*$/.test(lines[at] ?? 'x')) at++
+    // The line being written may still turn out to be a setting.
+    else if (!card.done && at >= lines.length - 1) at = lines.length
+    if (!card.done && /^`+$/.test(lines.at(-1) ?? '')) lines = lines.slice(0, -1)
+    const notes = findCodeNotes(lines, at, card.done)
+    card.raw = lines.slice(at, notes < 0 ? undefined : notes).join('\n')
+    return notes < 0 ? [] : lines.slice(notes)
+  }
   if (/^(?:-{3,})?\s*$/.test(lines[at] ?? 'x')) at++
   // The line being written may still turn out to be a setting.
   else if (!card.done && at >= lines.length - 1) at = lines.length
   if (!card.done && /^`+$/.test(lines.at(-1) ?? '')) lines = lines.slice(0, -1)
-  const notes =
-    card.type === 'code' ? lines.findIndex((line, i) => i >= at && /^\|/.test(line)) : -1
   card.raw = lines
-    .slice(at, notes < 0 ? undefined : notes)
+    .slice(at)
     .join('\n')
     .replace(/^(?:-{3,}|\s*```\w*)\s*\n/, '')
     .replace(/\n\s*```\s*$/, '')
-  return notes < 0 ? [] : lines.slice(notes)
+  return []
 }
 
 function readLines(card: Draft, lines: readonly string[]): void {
@@ -147,11 +155,13 @@ function readLines(card: Draft, lines: readonly string[]): void {
         text!,
         box !== undefined && /x/i.test(box)
           ? 'done'
-          : /中$|^正在|ing\b/.test(text!)
-            ? 'running'
-            : box !== undefined
-              ? 'waiting'
-              : '',
+          : box === ' '
+            ? 'waiting'
+            : /中$|^正在|ing\b/.test(text!)
+              ? 'running'
+              : box !== undefined
+                ? 'waiting'
+                : '',
       ])
       return
     }

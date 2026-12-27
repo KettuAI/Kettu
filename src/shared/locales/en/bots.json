@@ -198,7 +198,7 @@
     "copyConfirmSub": "“{{bot}}”’s original session stops and stays under its name; it won’t touch your copy."
   },
   "channels": {
-    "managePlugins": "Plugins",
+    "managePlugins": "Channel plugins",
     "routineAssignTitle": "Run as a Bot",
     "routineAssignHint": "Each run is a session of this Bot, with its persona, memory and grants; its level is the Bot’s grant, which you can narrow here. Runs stay under this routine and also show in the Bot’s Tasks.",
     "routineAssignNone": "No Bot"
@@ -2065,6 +2065,11 @@
     "importFailedTitle": "Import failed",
     "importFailed": "Could not create the imported Bot.",
     "importedToast": "Imported standalone Bot “{{name}}”",
+    "importedWithWarningsTitle": "Imported “{{name}}” with warnings",
+    "importedWithWarningsSummary_one": "The Bot was created, but {{count}} item was skipped or could not be imported:",
+    "importedWithWarningsSummary_other": "The Bot was created, but {{count}} items were skipped or could not be imported:",
+    "importedWithWarningsMore": "+{{count}} more",
+    "footerImportedWithWarnings": "Created standalone Bot “{{name}}” with warnings",
     "footerSummaryWithRoutines": "Will create standalone Bot “{{name}}” · routines stay paused",
     "footerSummary": "Will create standalone Bot “{{name}}”",
     "footerIdle": "Creates a new standalone Bot without modifying existing ones",

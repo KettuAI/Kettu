@@ -22,11 +22,13 @@ import * as deveco from './deveco'
 import * as devin from './devin'
 import * as dimcode from './dimcode'
 import * as dirac from './dirac'
+import * as doubao from './doubao'
 import * as droid from './droid'
 import * as external from './external'
 import * as fakeAgent from './fake-agent'
 import * as fastAgent from './fast-agent'
 import * as gemini from './gemini'
+import * as gitlabDuo from './gitlab-duo'
 import * as glm from './glm'
 import * as goose from './goose'
 import * as grok from './grok'
@@ -119,6 +121,8 @@ export const AGENT_MARKS: Record<HarnessId, AgentMarkModule> = {
   kiro,
   trae,
   deveco,
+  doubao,
+  'gitlab-duo': gitlabDuo,
   plugin,
   external,
   'fake-agent': fakeAgent,

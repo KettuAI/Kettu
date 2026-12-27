@@ -4,6 +4,7 @@ import {
   carriedEffort,
   clampConfigThoughtLevel,
   effectiveEffortOf,
+  effortRank,
   formatEffortLabel,
   isFastModeOption,
   loweredEffort,
@@ -503,5 +504,22 @@ describe('effort selection helpers', () => {
     expect(carriedEffort(deepseekLevels, 'ultra')).toBe('max')
     expect(carriedEffort(['none', 'low', 'high', 'max'], 'off')).toBe('none')
     expect(carriedEffort(['low', 'high'], 'none')).toBeNull()
+  })
+
+  it('orders standard effort ranks consistently and treats none/off as equivalent (#12960)', () => {
+    expect(effortRank('none')).toBe(0)
+    expect(effortRank('off')).toBe(0)
+    expect(effortRank('minimal')).toBeGreaterThan(effortRank('off'))
+    expect(effortRank('low')).toBeGreaterThan(effortRank('minimal'))
+    expect(effortRank('medium')).toBeGreaterThan(effortRank('low'))
+    expect(effortRank('high')).toBeGreaterThan(effortRank('medium'))
+    expect(effortRank('xhigh')).toBeGreaterThan(effortRank('high'))
+    expect(effortRank('max')).toBeGreaterThan(effortRank('xhigh'))
+    expect(effortRank('ultra')).toBeGreaterThan(effortRank('max'))
+    expect(effortRank('persistent')).toBeGreaterThan(effortRank('ultra'))
+    expect(effortRank('HIGH')).toBe(effortRank('high'))
+    expect(effortRank('default')).toBe(-1)
+    expect(effortRank('custom')).toBe(-1)
+    expect(effortRank(null)).toBe(-1)
   })
 })

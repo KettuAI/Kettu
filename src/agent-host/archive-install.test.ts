@@ -737,8 +737,85 @@ describe('extractArchive', () => {
   })
 })
 
-describe('bare archive installs and programPath', () => {
-  it('resolves ./cmd cleanly inside the install directory on POSIX and Windows', () => {
+describe('programPath and bare executable installs', () => {
+  it('resolves ./-prefixed bare commands on POSIX and Windows and rejects escapes', () => {
+    expect(programPath('/agents/gitlab-duo/10.11.0', './duo-darwin-arm64', 'darwin')).toBe(
+      '/agents/gitlab-duo/10.11.0/duo-darwin-arm64',
+    )
+    expect(
+      programPath('C:\\agents\\gitlab-duo\\10.11.0', './duo-windows-x64-baseline.exe', 'win32'),
+    ).toBe('C:\\agents\\gitlab-duo\\10.11.0\\duo-windows-x64-baseline.exe')
+    expect(() => programPath('/agents/gitlab-duo/10.11.0', '../escape', 'darwin')).toThrow()
+    expect(() => programPath('/agents/gitlab-duo/10.11.0', '/usr/bin/duo', 'darwin')).toThrow()
+    expect(() =>
+      programPath('C:\\agents\\gitlab-duo\\10.11.0', 'C:\\Windows\\duo.exe', 'win32'),
+    ).toThrow()
+  })
+
+  it('installs a bare ./-prefixed executable with SHA-256 verification and executable mode', async () => {
+    const root = await tempDir()
+    const payload = Buffer.from('#!/bin/sh\necho duo 10.11.0\n', 'utf8')
+    const sha256 = createHash('sha256').update(payload).digest('hex')
+    const cmd =
+      process.platform === 'win32' ? './duo-windows-x64-baseline.exe' : './duo-darwin-arm64'
+    const fakeFetch: typeof fetch = async () => new Response(payload, { status: 200 })
+
+    const installed = await installArchive({
+      root,
+      agentId: 'gitlab-duo',
+      version: '10.11.0',
+      url: 'https://gitlab.example.com/duo-darwin-arm64',
+      sha256,
+      cmd,
+      args: ['acp'],
+      bare: true,
+      platform: process.platform,
+      env: {},
+      fetch: fakeFetch,
+      timeoutMs: 10_000,
+    })
+
+    expect(installed.version).toBe('10.11.0')
+    expect(installed.bare).toBe(true)
+    expect(installed.cmd).toBe(cmd)
+    expect(installed.args).toEqual(['acp'])
+    expect(installed.sha256).toBe(sha256)
+
+    const binary = programPath(installed.dir, installed.cmd, process.platform)
+    expect(await readFile(binary)).toEqual(payload)
+    if (process.platform !== 'win32') {
+      expect((await stat(binary)).mode & 0o111).not.toBe(0)
+    }
+
+    // Hash mismatches fail before placing the version directory.
+    await expect(
+      installArchive({
+        root,
+        agentId: 'gitlab-duo',
+        version: '10.11.1',
+        url: 'https://gitlab.example.com/duo-darwin-arm64',
+        sha256: '0'.repeat(64),
+        cmd,
+        args: ['acp'],
+        bare: true,
+        platform: process.platform,
+        env: {},
+        fetch: fakeFetch,
+        timeoutMs: 10_000,
+      }),
+    ).rejects.toThrow(/SHA-256|hash/i)
+    expect(await readdir(path.join(root, 'gitlab-duo'))).toEqual(['10.11.0'])
+  })
+
+  it('downloads, hashes, places, chmods, and lists a bare Muse executable with ./cmd', async () => {
+    const root = await tempDir()
+    const payload = Buffer.from('#!/bin/sh\necho muse\n', 'utf8')
+    const sha256 = createHash('sha256').update(payload).digest('hex')
+    const url =
+      'https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-aarch64-macos'
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const cmd = platform === 'win32' ? './muse.exe' : './muse'
+
     expect(programPath('/opt/kettu/agents/muse/1.5.5', './muse', 'darwin')).toBe(
       '/opt/kettu/agents/muse/1.5.5/muse',
     )
@@ -748,18 +825,6 @@ describe('bare archive installs and programPath', () => {
     expect(programPath('C:\\kettu\\agents\\muse\\1.5.5', './muse.exe', 'win32')).toBe(
       'C:\\kettu\\agents\\muse\\1.5.5\\muse.exe',
     )
-    expect(() => programPath('/opt/kettu/agents/muse/1.5.5', '../muse', 'darwin')).toThrow()
-    expect(() => programPath('/opt/kettu/agents/muse/1.5.5', '/usr/bin/muse', 'darwin')).toThrow()
-  })
-
-  it('downloads, hashes, places, and chmods a bare executable with ./cmd', async () => {
-    const root = await tempDir()
-    const payload = Buffer.from('#!/bin/sh\necho muse\n', 'utf8')
-    const sha256 = createHash('sha256').update(payload).digest('hex')
-    const url =
-      'https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-aarch64-macos'
-    const platform = process.platform === 'win32' ? 'win32' : process.platform
-    const cmd = platform === 'win32' ? './muse.exe' : './muse'
 
     const installed = await installArchive({
       root,

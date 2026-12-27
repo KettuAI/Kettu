@@ -232,7 +232,7 @@ import {
 import type { PortErrorCode } from '@shared/port-rpc'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
 import type { WorktreeInspection } from '@shared/git'
-import { hostReachable, hostStateText, seenHost, unreachableText } from '@shared/host-reach'
+import { hostReachable, seenHost, unreachableText } from '@shared/host-reach'
 import type { Platform } from '@shared/platform'
 import {
   DEFAULT_ROUTINE_REPORT_POLICY,
@@ -284,12 +284,14 @@ import {
   deliveryFromReport,
   deliveryNextText,
   deliveryPassed,
+  deliveryStartTriage,
   DeliveryGoesOnError,
   refusalOf,
   deliveryStopped,
   isMissingWorktreeOrRepoError,
   type BotDeliveryReport,
 } from './delivery'
+import { DeliveryTriage } from './delivery-triage'
 import {
   BOT_HANDOFF_RESULT_CHARS,
   BOT_ID_RE,
@@ -368,10 +370,7 @@ import {
   applyOpenedChatTitle,
   withChatTitleState,
   userBlocksOf,
-  channelChatLines,
-  chatLevelLabel,
   cleanText,
-  TEMP_FOLDER_LINE,
 } from './chat-text'
 import {
   RUNTIME_SAVE_MS,
@@ -408,7 +407,6 @@ import {
   legacyScopeOf,
   withoutGrantHold,
   botAuthorizesRemoteHost,
-  describeGrants,
 } from './grants'
 import { markRequestWaitingLimit, plannedLimitContinueAt } from './work-state'
 import { assertNotReplaced, assertReplaceable, couldStillStart, isInLine } from './replaced-work'
@@ -455,6 +453,8 @@ import {
 } from './webhook-fields'
 import { BotTargets, stillAway } from './bot-targets'
 import { handoffCard } from './handoff-card'
+import { buildHandoffOutcome, formatChildHandoffOutcome } from './handoff-outcome'
+import { formatMainContextPreamble } from './main-preamble'
 import type { RemoteStops } from '../sessions/remote-cascade'
 import { ChannelInbound } from './channel-inbound'
 import { ChannelReplies, stillAnswers } from './channel-replies'
@@ -789,6 +789,7 @@ export class BotManager {
   private readonly workers: RequestWorkers
   private readonly routineRuns: BotRoutineRuns
   private readonly deliveryActions: DeliveryActions
+  private readonly deliveryTriage: DeliveryTriage
   private readonly failures: UnseenFailures
   private readonly workStall: WorkStall
   readonly groups: BotGroups
@@ -842,6 +843,20 @@ export class BotManager {
       deps: this.deps,
       loadedAt: () => this.loadedAt,
       save: () => void this.persistRequests().catch(() => {}),
+    })
+    this.deliveryTriage = new DeliveryTriage({
+      disposed: () => this.disposed,
+      now: () => this.now(),
+      bots: this.bots,
+      requests: this.requests,
+      isChatRunning: (sessionId) => this.deps.sessions.isSessionRunning(sessionId),
+      chatSessionOfRequest: (bot, request) => this.chatCards.sessionOf(bot, request),
+      persistRequests: () => this.persistRequests(),
+      syncDeliveryCard: (bot, request) => this.syncDeliveryCard(bot, request),
+      emitRequest: (request) => this.emitRequest(request),
+      emitBotChanged: (bot) => this.emitBotChanged(bot),
+      syncRemoteDelivery: (request) => this.syncRemoteDelivery(request),
+      noteDeliveryStuck: (bot, request, waited) => this.noteDeliveryStuck(bot, request, waited),
     })
     this.deliveryActions = new DeliveryActions({
       deps: this.deps,
@@ -1269,6 +1284,11 @@ export class BotManager {
     this.armWaitExpiry()
     this.armWaitingHostReconcile()
     this.armApprovalTimer()
+    const pendingReportIds = new Set<string>()
+    for (const items of this.pendingReports.values()) {
+      for (const item of items) pendingReportIds.add(item.id)
+    }
+    if (this.deliveryTriage.reconcileOnStart(pendingReportIds)) await this.persistRequests()
     this.startDeliverySweep()
     for (const botId of this.pendingReports.keys()) this.armReportTimer(botId)
     void this.runStartupRecovery().then(
@@ -1633,6 +1653,7 @@ export class BotManager {
     if (this.deliverySweepTimer) clearInterval(this.deliverySweepTimer)
     this.deliverySweepTimer = null
     this.deliveryActions.heldCleanups.stop()
+    this.deliveryTriage.clearAll()
     this.targets.remoteTargetsInFlight = null
     this.deliveryCleanupFailures.clear()
     this.finishingRequests.clear()
@@ -2198,7 +2219,7 @@ export class BotManager {
       this.resetUnattendedRounds(botId, 'zero')
       this.unattendedLimitNoticed.delete(botId)
       this.recordBotWork(botId)
-      void this.settleWaitingDeliveriesInChat(botId, sessionId).catch((error: unknown) => {
+      void this.deliveryTriage.settleWaitingInChat(botId, sessionId).catch((error: unknown) => {
         this.deps.log(
           'warn',
           `Could not settle waiting deliveries for chat ${sessionId}: ${String(error)}`,
@@ -2212,69 +2233,15 @@ export class BotManager {
       workReq.archivedAt === null &&
       !workReq.supersededBy &&
       workReq.delivery &&
-      botDeliveryWaits(workReq.delivery)
+      (botDeliveryWaits(workReq.delivery) || workReq.delivery.triaging === true)
     ) {
-      void this.settleWaitingDeliveryRequest(workReq.id).catch((error: unknown) => {
+      void this.deliveryTriage.settleWaitingRequest(workReq.id).catch((error: unknown) => {
         this.deps.log(
           'warn',
           `Could not settle waiting delivery for work session ${sessionId}: ${String(error)}`,
         )
       })
     }
-  }
-
-  /**
-   * Marks waiting delivery cards belonging to `chatSessionId` as continued in chat so they stop
-   * showing the waiting ring and sidebar attention dot once the user replies via prompt.
-   */
-  private async settleWaitingDeliveriesInChat(botId: string, chatSessionId: string): Promise<void> {
-    if (this.disposed) return
-    const bot = this.bots.get(botId)
-    if (!bot) return
-    const now = this.now()
-    const settled: BotRequest[] = []
-    for (const req of this.requests.values()) {
-      if (req.botId !== botId || req.archivedAt !== null || req.supersededBy) continue
-      if (!req.delivery || !botDeliveryWaits(req.delivery)) continue
-      if (this.chatCards.sessionOf(bot, req) !== chatSessionId) continue
-      if (req.delivery.reportedAt > now) continue
-      const next = deliveryPassed(req.delivery, now)
-      if (next === req.delivery) continue
-      req.delivery = next
-      req.updatedAt = now
-      settled.push(req)
-    }
-    if (settled.length === 0) return
-    await this.persistRequests()
-    if (this.disposed) return
-    const latestBot = this.bots.get(botId) ?? bot
-    for (const req of settled) {
-      this.syncDeliveryCard(latestBot, req)
-      this.emitRequest(req)
-      void this.syncRemoteDelivery(req).catch(() => {})
-    }
-    await this.emitBotChanged(this.bots.get(botId) ?? latestBot)
-  }
-
-  /** Marks a single work request's waiting delivery card as continued outside the card. */
-  private async settleWaitingDeliveryRequest(requestId: string): Promise<void> {
-    if (this.disposed) return
-    const req = this.requests.get(requestId)
-    if (!req || req.archivedAt !== null || req.supersededBy) return
-    if (!req.delivery || !botDeliveryWaits(req.delivery)) return
-    const now = this.now()
-    if (req.delivery.reportedAt > now) return
-    const next = deliveryPassed(req.delivery, now)
-    if (next === req.delivery) return
-    req.delivery = next
-    req.updatedAt = now
-    await this.persistRequests()
-    if (this.disposed) return
-    const bot = this.bots.get(req.botId)
-    if (bot) this.syncDeliveryCard(bot, req)
-    this.emitRequest(req)
-    if (bot) await this.emitBotChanged(this.bots.get(req.botId) ?? bot)
-    void this.syncRemoteDelivery(req).catch(() => {})
   }
 
   /**
@@ -5146,6 +5113,7 @@ export class BotManager {
     if (next.paused && !current.paused) {
       // What came while it was paused before is old news once it is paused again.
       this.pausedCalls.delete(botId)
+      await this.deliveryTriage.escalateBotPending(botId)
     }
     if (Boolean(next.paused) !== Boolean(current.paused)) this.external.pausedChanged(next)
     if (Boolean(next.paused) !== Boolean(current.paused) && next.mainSessionId) {
@@ -7992,6 +7960,7 @@ export class BotManager {
     await this.persistBot(botId)
     this.resetUnattendedRounds(botId, 'delete')
     this.unattendedLimitNoticed.delete(botId)
+    if (previousMainSessionId) await this.deliveryTriage.onChatUnavailable(previousMainSessionId)
     await this.handleMainSessionResetForHandoffs(botId, previousMainSessionId)
     return this.emitBotChanged(this.bots.get(botId)!)
   }
@@ -8303,6 +8272,7 @@ export class BotManager {
       this.notifyShownSessionsDiff(beforeShown, [sessionId])
       await this.moveChatCardsToMain(botId, sessionId)
       await this.channelReplies.dropChat(botId, sessionId)
+      await this.deliveryTriage.onChatUnavailable(sessionId)
       if (wasDefault || this.mainTurns.has(sessionId) || this.external.jobs.has(sessionId)) {
         await this.handleMainSessionResetForHandoffs(botId, sessionId)
       }
@@ -8384,6 +8354,8 @@ export class BotManager {
     if (this.disposed || !this.bots.has(botId)) return true
     await this.channelReplies.dropChat(botId, sessionId)
     if (this.disposed || !this.bots.has(botId)) return true
+    await this.deliveryTriage.onChatUnavailable(sessionId)
+    if (this.disposed || !this.bots.has(botId)) return true
     if (wasDefault || this.mainTurns.has(sessionId) || this.external.jobs.has(sessionId)) {
       await this.handleMainSessionResetForHandoffs(botId, sessionId)
       if (this.disposed || !this.bots.has(botId)) return true
@@ -8437,6 +8409,7 @@ export class BotManager {
       this.chatUnreadArmed.delete(sessionId)
       await this.moveChatCardsToMain(botId, sessionId)
       await this.channelReplies.dropChat(botId, sessionId)
+      await this.deliveryTriage.onChatUnavailable(sessionId)
       this.retiringMainSessions.add(sessionId)
       try {
         await this.deps.sessions.deleteSession(sessionId).catch(() => {})
@@ -8870,97 +8843,26 @@ export class BotManager {
       )
       .slice(0, 12)
 
-    const modeByHost = new Map(info.authorizedHosts.map((h) => [h.hostId, h.projectMode]))
-    const targetLines = info.authorized.map((t) => {
-      const state = hostStateText(t)
-      const tag = t.self ? 'Home Host (local)' : `Remote (${t.hostId})`
-      const scopeTag =
-        modeByHost.get(t.hostId) === 'all_projects' ? 'all projects' : 'selected projects'
-      const projects =
-        t.projects.length > 0
-          ? t.projects
-              .map((p) => {
-                const branch = p.botsOnCurrentBranch ? ', worktree: false allowed' : ''
-                if (!p.multiRepo) return `${p.name} [${p.path}${branch}]`
-                const count = p.repositories?.length ?? 0
-                const hint =
-                  p.defaultWorktreeRepositories === 'explicit_required'
-                    ? ', pass repositories — see list_targets'
-                    : ''
-                return `${p.name} [${p.path}, multi-repo: ${count} repos${hint}${branch}]`
-              })
-              .join(', ')
-          : '(none)'
-      const extraPart =
-        t.extraFolders && t.extraFolders.length > 0
-          ? `; extra_folders=${t.extraFolders
-              .map(
-                (f) =>
-                  `${f.name ?? botProjectBasename(f.path, t.platform)} [${f.path}, ${f.access === 'write' ? 'read-write' : 'read-only'}]`,
-              )
-              .join(', ')}`
-          : ''
-      return `- ${t.name} [${tag}, ${t.platform}, ${state}, ${scopeTag}]: projects=${projects}${extraPart}`
-    })
-    const workLines = activeWork.map(
-      (r) =>
-        `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, status=${r.status}${isBotRequestWaitingLimit(r) ? ', waiting for limit reset' : ''}${r.waitsFor ? `, after ${r.waitsFor}` : ''})`,
-    )
-    return [
-      '<kettu-bot-context>',
-      `You are Kettu Bot "${bot.name}" (@${bot.handle}, id=${bot.id}).`,
-      otherChat
-        ? `This is one of your chats beside the main one${agentTitle ? ` ("${agentTitle}")` : ''}: it has its own context but shares your role, memory, folder, grants and work. Work you hand out from here reports back here.`
-        : 'This is your main chat. The user may open other chats beside it; they share your role, memory, folder, grants and work.',
-      chat?.kind === 'channel' ? channelChatLines(bot, chat, level) : '',
-      `Your current working directory is this Bot’s own folder, where this chat runs at ${chatLevelLabel(level)}; keep your notes in notes/, find what the user sent you in inbox/, and put scratch files and command output in tmp/.`,
-      TEMP_FOLDER_LINE,
-      'You may read the granted projects and folders on this computer, and operate the granted SSH servers with the Kettu SSH tools.',
-      'Do NOT modify project code from this chat. To change a project, run long or parallel work, or use another agent, start a work session with the unified Kettu session tools (list_targets, list_agents, list_sessions, start_session, get_session, read_session_history, send_message, switch_session_agent, stop_session, rename_session, archive_session, unarchive_session, set_session_visibility) together with read_bot_work, then report clearly to the user.',
-      'For non-project work (server/SSH/Docker ops, research, or general tasks that belong to no granted project), omit project (or pass project: null) in start_session on this computer so it runs in this Bot’s own workspace — never pick an unrelated project from Computers & projects. Only pass a project or extra folder when the task actually belongs to it; for an unregistered local directory, pass its actual path so Kettu asks the user to grant it as an extra folder.',
-      'In authorized projects, all sessions (both user-created and your work sessions) belong to that project. Calling list_sessions without project returns sessions across all your granted projects plus all of your own work sessions (including bot_private). When chatting directly with the owner and holding a non-read grant on a project, you may manage sessions in that project (switch_session_agent, stop_session, rename_session, archive_session, unarchive_session, send_message with now: true, and read archived sessions); read-only grants remain strictly read-only.',
-      'Project work sessions default to your Bot’s configured visibility (bot_private unless "Show work sessions under projects" is enabled). Pass visibility ("bot_private" or "project") on start_session to override per task, or call set_session_visibility on one of your own project work sessions to move it between bot_private (hidden from outer project lists, read-only to user) and project (shown in the outer project list where the user can collaborate directly) without interrupting it.',
-      'Desktop automation uses Kettu’s built-in computer_* MCP tools (even on Codex — never Codex Desktop’s @Computer). Kettu itself, System Settings, password managers, terminals, and browsers are on the Computer Use safety denylist; to change Kettu settings or your own profile, use Kettu’s settings/Bot tools instead of clicking Kettu’s UI.',
-      isBotOutsideChat(chat)
-        ? ''
-        : 'Bots are peers: you may hand one job belonging to another Bot’s role to it with list_bots and handoff_to_bot, like a ticket: only that job’s answer and files come back. Work the user started may be passed on again, but never back to a Bot already on its chain; work from someone else in a chat, or from a webhook, is handed on at their permission. Only propose creating a new Bot with create_bot when the user explicitly asks for one for a recurring role; run one-off work in a work session.',
-      chat?.kind === 'channel'
-        ? ''
-        : 'To split a distinct topic into its own sibling conversation under yourself during a user turn, call open_bot_chat(title, brief, start_turn?) (at most 2 per turn; default start_turn=false opens a ready chat with the brief without burning an agent turn).',
+    const hasPairedChannelTargets =
       chat?.kind !== 'channel' && this.channels.listPairedTargets(bot.id, botChats(bot)).length > 0
-        ? 'When the owner explicitly asks you to push a message to a paired external channel (e.g. Telegram or Feishu), discover verified targets with list_bot_channel_targets and deliver with send_bot_channel_message(channelKey, chatId, body, title?). Never proactively push without the owner asking.'
-        : '',
-      'You own your work sessions; the user views them read-only and talks to you here. When a work session pauses on a question, plan review, or permission request beyond its grant, Kettu wakes you here: answer questions or plans yourself with answer_work_request when you know the answer, or write one brief sentence explaining why it needs the user and call escalate_work_request so the card appears in this chat (you cannot self-approve risky, outside-scope, above-grant, or elicitation requests).',
-      "Each work session runs at the lower of its grant and who asked for the work; you may ask for less with start_session's mode. A project, folder or computer that is not granted does not exist for you: start_session to it, or request_bot_target_access, shows the user a card to grant it instead of failing.",
-      'Work sessions do not inherit your ROLE.md orchestration instructions (worktree sessions only receive code-change delivery and check rules); include any task-specific executor constraints directly in start_session\'s prompt, and pass mode: "read-only" for read-only inspection tasks.',
-      'When you name work in a reply, link it as [title](kettu://request/<request id>) or [title](kettu://session/<session id>), with <host id>/ before the id for a session on another computer: Kettu shows its live status and opens it on a click.',
-      'Extra folders listed under a computer are granted non-project directories (never added to the sidebar); pass their path to start_session.',
-      'When a target computer is offline, start_session (with the project name or path) saves the work on this computer as waiting for it: it starts by itself once that computer is back, or expires if it is not back within 24 hours, and the user is notified once at each.',
-      "To start work only once earlier work is done, such as a review of a change still being made, pass that work's request id as start_session's after: it waits in the queue without taking a slot, and fails if that work is not done.",
-      bot.description ? `Summary: ${bot.description}` : '',
-      role ? `\n## Role instructions (ROLE.md)\n${role}` : '',
-      memory
-        ? this.deps.globalMemoryEnabled?.() === false
-          ? `\n## Bot memory (layer: bot)\n${memory}`
-          : `\n## Bot memory (layer: bot, priority: project > bot > global)\n${memory}`
-        : '',
-      (() => {
-        const seeded =
-          (chatSessionId ? this.siblingBriefs.get(chatSessionId) : undefined) ??
-          (chat ? this.pendingSiblingBriefs.get(chat.id) : undefined)
-        if (!seeded) return ''
-        const heading = seeded.sourceTitle
-          ? `\n## Handoff brief from sibling chat ("${seeded.sourceTitle}")`
-          : '\n## Handoff brief from sibling chat'
-        return `${heading}\n${seeded.brief}`
-      })(),
-      `\n## Computers & projects\n${targetLines.join('\n') || '(none)'}`,
-      `\n## Grants\n${describeGrants(bot) || '(none)'}`,
-      workLines.length > 0 ? `\n## Active & pending work\n${workLines.join('\n')}` : '',
-      '</kettu-bot-context>',
-    ]
-      .filter(Boolean)
-      .join('\n')
+    const siblingBrief =
+      (chatSessionId ? this.siblingBriefs.get(chatSessionId) : undefined) ??
+      (chat ? this.pendingSiblingBriefs.get(chat.id) : undefined)
+
+    return formatMainContextPreamble({
+      bot,
+      chat,
+      otherChat,
+      agentTitle,
+      level,
+      role,
+      memory,
+      globalMemoryEnabled: this.deps.globalMemoryEnabled?.() !== false,
+      hasPairedChannelTargets,
+      siblingBrief,
+      targets: info,
+      activeWork,
+    })
   }
 
   /** Sends a user message into the Bot's main conversation (lazily creating & priming it). */
@@ -12673,7 +12575,7 @@ export class BotManager {
     // 重新开始运行的回合不再处于停滞或等待卡片选择状态，清除 stoppedAt 并标记已由后续指令接管。
     if (request.delivery) {
       let nextDelivery = request.delivery
-      if (botDeliveryWaits(nextDelivery)) {
+      if (botDeliveryWaits(nextDelivery) || nextDelivery.triaging === true) {
         nextDelivery = deliveryPassed(nextDelivery, rearmedUpdatedAt)
       } else if (nextDelivery.stoppedAt !== undefined) {
         nextDelivery = { ...nextDelivery }
@@ -14879,6 +14781,7 @@ export class BotManager {
       this.bots.set(botId, updated)
       this.deps.sessions.shownChanged?.(sessionId)
       await this.persistBot(botId)
+      await this.deliveryTriage.onChatUnavailable(sessionId)
       await this.handleMainSessionResetForHandoffs(botId, sessionId)
       const latest = this.bots.get(botId)
       if (latest) await this.emitBotChanged(latest)
@@ -14916,6 +14819,8 @@ export class BotManager {
     await this.moveChatCardsToMain(botId, sessionId)
     if (this.disposed || !this.bots.has(botId)) return
     await this.channelReplies.dropChat(botId, sessionId)
+    if (this.disposed || !this.bots.has(botId)) return
+    await this.deliveryTriage.onChatUnavailable(sessionId)
     if (this.disposed || !this.bots.has(botId)) return
     if (wasDefault || this.mainTurns.has(sessionId) || this.external.jobs.has(sessionId)) {
       await this.handleMainSessionResetForHandoffs(botId, sessionId)
@@ -14994,6 +14899,7 @@ export class BotManager {
           update.status === 'awaiting_permission'
         ) {
           this.mainTurns.arm(update.sessionId)
+          this.deliveryTriage.onChatActive(update.sessionId)
         }
         // A turn that ends while its subagents still run is not the end of the Bot's answer,
         // unless the active turn itself failed.
@@ -15025,6 +14931,10 @@ export class BotManager {
               reason: t('session.botWork.autoEscalated'),
             })
           }
+          await this.deliveryTriage.onChatTurnEnded(
+            update.sessionId,
+            !turnFailed && update.lastTurnReason !== 'cancelled',
+          )
           await this.answerEndedTurn(bot, update, endedTurn)
         }
       }
@@ -15096,6 +15006,7 @@ export class BotManager {
     ) {
       this.chatUnreadArmed.add(update.sessionId)
       if (this.mainTurns.has(update.sessionId)) this.mainTurns.arm(update.sessionId)
+      this.deliveryTriage.onChatActive(update.sessionId)
     }
     const endedTurn = turnEnded ? this.mainTurns.end(update.sessionId) : null
     if (chat.kind === 'channel') {
@@ -15119,6 +15030,10 @@ export class BotManager {
           reason: t('session.botWork.autoEscalated'),
         })
       }
+      await this.deliveryTriage.onChatTurnEnded(
+        update.sessionId,
+        !turnFailed && update.lastTurnReason !== 'cancelled',
+      )
       await this.answerEndedTurn(bot, update, endedTurn)
     }
     await this.emitBotChanged(this.bots.get(botId) ?? bot)
@@ -17356,8 +17271,17 @@ export class BotManager {
       const hadChildOutcomes = this.requestChildHandoffs.delete(request.id)
       this.releaseStartupAutoResumeSlot(request.id)
       this.recordBotWork(bot.id, request.endedAt ?? this.now())
+      const stuckOnFinish =
+        request.status === 'delivered' && botDeliveryStuck(request.delivery) !== null
+      const willScheduleReport =
+        !request.parentRequestId && this.canScheduleMainReport(bot, request)
+      if (stuckOnFinish && willScheduleReport && request.delivery) {
+        request.delivery = deliveryStartTriage(request.delivery)
+        this.deliveryTriage.markPending(request.id)
+      }
       await this.persistRequests()
       this.syncMainDispatchCard(bot, request)
+      if (request.delivery) this.syncDeliveryCard(bot, request)
       this.emitRequest(request)
       if (request.delivery) void this.deliveryActions.cleanUpDelivery(request)
       else if (request.worktree) {
@@ -17387,9 +17311,15 @@ export class BotManager {
       }
       this.markCallResult(request)
       this.noteWebhookEnd(this.bots.get(request.botId) ?? bot, request)
+      if (stuckOnFinish && !willScheduleReport) {
+        this.noteDeliveryStuck(this.bots.get(request.botId) ?? bot, request, false)
+      }
       await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
       void this.deliverExternalOutcome(bot, request)
       scheduled = request.parentRequestId ? false : this.scheduleMainReport(bot, request)
+      if (stuckOnFinish && willScheduleReport && !scheduled) {
+        await this.deliveryTriage.escalateRequests([request.id])
+      }
       await this.reconcileHandoffsForRequest(request, { allowSettle: !scheduled, finishing: true })
       if (hadChildOutcomes) await this.persistHandoffs()
       if (scheduled) {
@@ -17570,6 +17500,7 @@ export class BotManager {
     const delivery = deliveryFromReport(previous, report, change, this.now(), fallbackBase)
     if (delivery.base && !request.worktreeBase) request.worktreeBase = delivery.base
     request.delivery = delivery
+    this.deliveryTriage.clear(request.id)
     request.updatedAt = this.now()
     this.workStall.syncWorkStallMonitor(request, { deliveryReported: true })
     await this.persistRequests()
@@ -17595,7 +17526,7 @@ export class BotManager {
    * worktree still holds the change waits for the user. A local worktree left with nothing in it
    * is left to the cleanup, which tells a merge.
    */
-  private async markDeliveryStopped(bot: Bot, request: BotRequest): Promise<void> {
+  private async markDeliveryStopped(_bot: Bot, request: BotRequest): Promise<void> {
     const delivery = request.delivery
     if (!delivery || !request.sessionId) return
     const stopped = deliveryStopped(delivery, this.now())
@@ -17607,7 +17538,6 @@ export class BotManager {
       const holds = !change || change.files !== 0 || (change.uncommitted ?? 0) !== 0
       if (holds && request.delivery === delivery) request.delivery = stopped
     }
-    this.noteDeliveryStuck(bot, request, false)
   }
 
   /** Whether ended work's delivery waits for the user because its steps stopped short. */
@@ -17656,10 +17586,13 @@ export class BotManager {
     delete reported.choice
     delete reported.cleanedAt
     delete reported.passedAt
+    delete reported.triaging
     // A newer report starts the steps afresh; this computer marks a turn that stopped short.
     delete reported.stoppedAt
     const keepPassed =
       previous?.passedAt !== undefined && reported.reportedAt <= previous.reportedAt
+    const keepTriaging = previous?.triaging === true && reported.reportedAt <= previous.reportedAt
+    if (!keepTriaging) this.deliveryTriage.clear(latest.id)
     const fallbackBase = normalizeWorktreeBaseBranch(latest.worktreeBase ?? latest.baseBranch)
     const resolvedBase =
       normalizeWorktreeBaseBranch(reported.base) ??
@@ -17672,6 +17605,7 @@ export class BotManager {
       ...(previous?.held ? { held: true as const } : {}),
       ...(previous?.choice ? { choice: previous.choice } : {}),
       ...(keepPassed ? { passedAt: previous.passedAt } : {}),
+      ...(keepTriaging ? { triaging: true as const } : {}),
     }
     if (resolvedBase && !latest.worktreeBase) latest.worktreeBase = resolvedBase
     latest.updatedAt = this.now()
@@ -17834,12 +17768,15 @@ export class BotManager {
     return true
   }
 
-  /** Coalesces near-simultaneous completions into one wakeup message to the Bot main thread. */
-  private scheduleMainReport(bot: Bot, finished: BotRequest): boolean {
-    // A job another session handed over reports to that session through its hand-off.
+  private canScheduleMainReport(bot: Bot, finished: BotRequest): boolean {
     if (finished.source.kind === 'handoff') return false
     if (!this.shouldScheduleRoutineReport(finished)) return false
-    if (!this.chatSessionOfRequest(bot, finished) || bot.paused) return false
+    return Boolean(this.chatSessionOfRequest(bot, finished)) && !bot.paused
+  }
+
+  /** Coalesces near-simultaneous completions into one wakeup message to the Bot main thread. */
+  private scheduleMainReport(bot: Bot, finished: BotRequest): boolean {
+    if (!this.canScheduleMainReport(bot, finished)) return false
     const list = this.pendingReports.get(bot.id) ?? []
     const existingIdx = list.findIndex((item) => item.id === finished.id)
     if (existingIdx >= 0) list[existingIdx] = finished
@@ -17884,6 +17821,7 @@ export class BotManager {
     if (!rawItems || rawItems.length === 0) return
 
     const deferred: BotRequest[] = []
+    const droppedTriaging: string[] = []
     const items: BotRequest[] = []
     for (const item of rawItems) {
       if (
@@ -17892,6 +17830,11 @@ export class BotManager {
         item.archivedAt !== null ||
         !this.shouldScheduleRoutineReport(item)
       ) {
+        if (item.status === 'delivered' && item.archivedAt === null && item.delivery?.triaging) {
+          droppedTriaging.push(item.id)
+        } else {
+          this.deliveryTriage.clear(item.id)
+        }
         continue
       }
       if (item.sessionId && this.isStoppingSession(item.targetHostId, item.sessionId)) {
@@ -17900,6 +17843,7 @@ export class BotManager {
       }
       items.push(item)
     }
+    if (droppedTriaging.length > 0) await this.deliveryTriage.escalateRequests(droppedTriaging)
     if (deferred.length > 0) {
       const current = this.pendingReports.get(botId) ?? []
       this.pendingReports.set(botId, [...deferred, ...current])
@@ -17996,6 +17940,7 @@ export class BotManager {
       !this.isChatSessionActive(currentBot, currentBot.mainSessionId)
     ) {
       if (currentBot?.mainSessionId) touched.add(currentBot.mainSessionId)
+      await this.deliveryTriage.escalateRequests(items.map((r) => r.id))
       for (const handoff of readyHandoffs) {
         await this.settleHandoffFromRequests(handoff)
       }
@@ -18031,6 +17976,7 @@ export class BotManager {
           )
         }
       }
+      await this.deliveryTriage.escalateRequests(items.map((r) => r.id))
       for (const handoff of readyHandoffs) {
         await this.settleHandoffFromRequests(handoff)
       }
@@ -18061,6 +18007,10 @@ export class BotManager {
         handoffId: exclusiveHandoff.id,
       })
       this.mainTurns.arm(mainSessionId)
+      const rollbackTriage = this.deliveryTriage.beforeSend(
+        mainSessionId,
+        items.map((r) => r.id),
+      )
       try {
         await this.deps.sessions.sendMessage(mainSessionId, [{ type: 'text', text: reportText }], {
           kettu: true,
@@ -18072,6 +18022,7 @@ export class BotManager {
         this.deps.log('warn', `Failed to deliver report to bot ${currentBot.id}: ${String(error)}`)
         this.mainTurns.removeHandoff(exclusiveHandoff.id)
         this.mainTurns.disarmIdle(mainSessionId)
+        await rollbackTriage()
         await this.settleHandoffFromRequests(exclusiveHandoff)
       }
       return
@@ -18087,15 +18038,20 @@ export class BotManager {
     if (this.disposed) return
     const pushedOther = this.mainTurns.enqueue(mainSessionId, { kind: 'other' })
     this.mainTurns.arm(mainSessionId)
+    const rollbackTriage = this.deliveryTriage.beforeSend(
+      mainSessionId,
+      items.map((r) => r.id),
+    )
     await this.deps.sessions
       .sendMessage(mainSessionId, [{ type: 'text', text: reportText }], {
         kettu: true,
         from: reportFrom,
       })
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         this.rollbackUnattendedRound(currentBot.id, resetGen)
         this.deps.log('warn', `Failed to deliver report to bot ${currentBot.id}: ${String(error)}`)
         this.mainTurns.takeBackOther(mainSessionId, pushedOther)
+        await rollbackTriage()
       })
   }
 
@@ -18112,6 +18068,7 @@ export class BotManager {
   ): Promise<void> {
     const currentBot = this.bots.get(bot.id)
     if (!currentBot || currentBot.paused) {
+      await this.deliveryTriage.escalateRequests(items.map((r) => r.id))
       this.deps.sessions.refreshRelease?.(chatSessionId)
       return
     }
@@ -18129,11 +18086,16 @@ export class BotManager {
       currentBot.limits.maxUnattendedRounds !== null &&
       rounds >= currentBot.limits.maxUnattendedRounds
     ) {
+      await this.deliveryTriage.escalateRequests(items.map((r) => r.id))
       this.deps.sessions.refreshRelease?.(chatSessionId)
       return
     }
     const resetGen = this.unattendedRoundsResetGen.get(currentBot.id) ?? 0
     this.unattendedRounds.set(currentBot.id, rounds + 1)
+    const rollbackTriage = this.deliveryTriage.beforeSend(
+      chatSessionId,
+      items.map((r) => r.id),
+    )
     try {
       await this.deps.sessions.sendMessage(
         chatSessionId,
@@ -18157,6 +18119,7 @@ export class BotManager {
         !this.isChatSessionActive(latestBot, chatSessionId) ||
         isArchivedOrMissingChatError(error)
       if (latestBot && !latestBot.paused && chatUnavailable) {
+        await rollbackTriage({ requeue: true })
         const reason = this.unavailableChatReason(latestBot, chatSessionId, error)
         await this.deliverRedirectedReportToMain(latestBot, chatSessionId, items, reason, touched, {
           roundClaimed: true,
@@ -18169,6 +18132,7 @@ export class BotManager {
           'warn',
           `Failed to deliver report to a chat of bot ${currentBot.id}: ${String(error)}`,
         )
+        await rollbackTriage()
       }
     }
     this.deps.sessions.refreshRelease?.(chatSessionId)
@@ -18203,6 +18167,7 @@ export class BotManager {
         'warn',
         `Failed to deliver report to ${reason} chat ${sourceChatSessionId} of bot ${bot.id} and no active default chat is available${detail}`,
       )
+      await this.deliveryTriage.escalateRequests(items.map((r) => r.id))
       return false
     }
 
@@ -18233,6 +18198,7 @@ export class BotManager {
             )
           }
         }
+        await this.deliveryTriage.escalateRequests(items.map((r) => r.id))
         return false
       }
       resetGen = this.unattendedRoundsResetGen.get(bot.id) ?? 0
@@ -18245,6 +18211,10 @@ export class BotManager {
     const reportFrom = this.mainReportFrom(bot, items)
     const pushedOther = this.mainTurns.enqueue(fallbackSessionId, { kind: 'other' })
     this.mainTurns.arm(fallbackSessionId)
+    const rollbackTriage = this.deliveryTriage.beforeSend(
+      fallbackSessionId,
+      items.map((r) => r.id),
+    )
     try {
       await this.deps.sessions.sendMessage(
         fallbackSessionId,
@@ -18266,6 +18236,7 @@ export class BotManager {
         'warn',
         `Failed to deliver redirected report to default chat ${fallbackSessionId} of bot ${bot.id}: ${String(error)}`,
       )
+      await rollbackTriage()
       return false
     }
   }
@@ -18670,26 +18641,7 @@ export class BotManager {
   ): { status: 'completed' | 'failed'; summary: string } | null {
     const children = this.requestChildHandoffs.get(request.id)
     if (!children || children.length === 0) return null
-    const status: 'completed' | 'failed' = this.didChildHandoffsAllFail(request)
-      ? 'failed'
-      : 'completed'
-    if (children.length === 1) {
-      const child = children[0]!
-      return {
-        status,
-        summary:
-          cleanText(child.summary) ??
-          (child.status === 'completed'
-            ? `Completed "${child.title}".`
-            : `Delegated handoff "${child.title}" failed.`),
-      }
-    }
-    const lines = children.map((child) =>
-      child.status === 'completed'
-        ? `- ${child.title}: ${cleanText(child.summary) ?? 'Completed.'}`
-        : `- ${child.title} (failed): ${cleanText(child.summary) ?? 'Failed.'}`,
-    )
-    return { status, summary: lines.join('\n') }
+    return formatChildHandoffOutcome(children, this.didChildHandoffsAllFail(request))
   }
 
   /** Why handed-off work failed; what began outside may end up in the answer that goes there. */
@@ -18701,77 +18653,11 @@ export class BotManager {
     status: 'completed' | 'failed'
     summary: string
   } {
-    const linked = this.resolveHandoffRequests(handoff)
-    const childHandoffs = handoff.childHandoffs ?? []
-    if (linked.length === 0 && childHandoffs.length === 0) {
-      return {
-        status: 'failed',
-        summary: 'Dispatched work records are no longer available.',
-      }
-    }
-    const deliveredCount =
-      linked.filter((r) => r.status === 'delivered').length +
-      childHandoffs.filter((child) => child.status === 'completed').length
-    const status: 'completed' | 'failed' = deliveredCount > 0 ? 'completed' : 'failed'
-
-    if (linked.length === 1 && childHandoffs.length === 0) {
-      const req = linked[0]!
-      if (req.status === 'delivered') {
-        return {
-          status,
-          summary: cleanText(req.summary) ?? `Completed "${req.title}".`,
-        }
-      }
-      if (req.status === 'cancelled') {
-        return { status, summary: `Task "${req.title}" was cancelled.` }
-      }
-      if (req.status === 'expired') {
-        return { status, summary: `Task "${req.title}" expired.` }
-      }
-      return {
-        status,
-        summary:
-          cleanText(this.handoffErrorOf(req)) ??
-          cleanText(req.summary) ??
-          `Task "${req.title}" failed.`,
-      }
-    }
-
-    if (linked.length === 0 && childHandoffs.length === 1) {
-      const child = childHandoffs[0]!
-      if (child.status === 'completed') {
-        return {
-          status,
-          summary: cleanText(child.summary) ?? `Completed "${child.title}".`,
-        }
-      }
-      return {
-        status,
-        summary: cleanText(child.summary) ?? `Delegated handoff "${child.title}" failed.`,
-      }
-    }
-
-    const lines = [
-      ...linked.map((req) => {
-        if (req.status === 'delivered') {
-          return `- ${req.title}: ${cleanText(req.summary) ?? 'Completed.'}`
-        }
-        if (req.status === 'cancelled') {
-          return `- ${req.title} (cancelled)`
-        }
-        if (req.status === 'expired') {
-          return `- ${req.title} (expired)`
-        }
-        return `- ${req.title} (failed): ${cleanText(this.handoffErrorOf(req)) ?? cleanText(req.summary) ?? 'Failed.'}`
-      }),
-      ...childHandoffs.map((child) => {
-        if (child.status === 'completed') {
-          return `- ${child.title}: ${cleanText(child.summary) ?? 'Completed.'}`
-        }
-        return `- ${child.title} (failed): ${cleanText(child.summary) ?? 'Failed.'}`
-      }),
-    ]
-    return { status, summary: lines.join('\n') }
+    return buildHandoffOutcome(
+      this.resolveHandoffRequests(handoff),
+      handoff.childHandoffs ?? [],
+      (request) => this.handoffErrorOf(request),
+    )
   }
 
   private async applyHandoffEntryUpdate(

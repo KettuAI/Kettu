@@ -10,11 +10,23 @@ import { build, runnerImport } from 'vite'
 export const ROOT = path.resolve(import.meta.dirname, '../..')
 
 const MODULES = {
+  'src/shared/agents.ts': ['RETIRED_HARNESS_IDS'],
   'src/agent-host/catalog.ts': ['buildCatalog'],
   'src/agent-host/adapter-install.ts': ['installAdapter'],
   'src/agent-host/find-command.ts': ['findCommand', 'isExecutableFile'],
+  'src/agent-host/registry.ts': [
+    'REGISTRY_URL',
+    'followsRegistry',
+    'parseRegistry',
+    'registryRelease',
+  ],
   'src/agent-host/shell-env.ts': ['satisfiesNode'],
-  'src/agent-host/versions.ts': ['compareVersions', 'versionAtLeast'],
+  'src/agent-host/versions.ts': [
+    'compareVersions',
+    'versionAtLeast',
+    'isVersion',
+    'normalizeVersion',
+  ],
   'src/agent-host/dsh/listing.ts': ['readListing', 'listingRows'],
   'src/agent-host/harness-versions.ts': ['BUNDLED'],
   'src/agent-host/opencode/connection.ts': ['OpenCodeConnection'],

@@ -3,7 +3,13 @@
 // non-Git directories and folders to safe Files-panel preview actions.
 
 import type { ProjectRepository } from '@shared/agent-host'
-import type { GitStatus, RepositorySummary } from '@shared/git'
+import {
+  changedFileCount,
+  GIT_CHANGES_LIMIT,
+  type ChangedFile,
+  type GitStatus,
+  type RepositorySummary,
+} from '@shared/git'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
 
 const HOST_PREFIX = 'kettu-host:'
@@ -92,7 +98,46 @@ export interface TurnChangeOpenFileAction {
   root?: string
 }
 
-export type TurnChangePrimaryAction = TurnChangeDiffAction | TurnChangeOpenFileAction
+export interface TurnChangeRecordedDiffAction {
+  kind: 'recorded-diff'
+  /** Group key whose recorded inline diffs should be expanded for read-only review. */
+  groupKey: string
+}
+
+export type TurnChangePrimaryAction =
+  TurnChangeDiffAction | TurnChangeOpenFileAction | TurnChangeRecordedDiffAction
+
+export interface TurnChangeGroupGitLiveState {
+  /** Live `GitStatus` for this group's repository, when loaded. */
+  status?: GitStatus | null
+  /** Live working-tree/index `ChangedFile[]` from `git.changes`, when loaded. */
+  changes?: readonly ChangedFile[] | null
+  /** True when loading `git.changes` failed; falls back conservatively to unknown. */
+  changesError?: boolean
+  /** Optional `RepositorySummary` fallback for unwatched sub-repositories without a live status. */
+  summary?: RepositorySummary | null
+}
+
+export type TurnChangeGroupDirtyState =
+  | { kind: 'unknown' }
+  | {
+      kind: 'known'
+      /** Repository-relative paths from this group that still have uncommitted Git changes. */
+      dirtyPaths: string[]
+      /** Total distinct repository-relative paths in this group. */
+      totalCount: number
+      /** True when every file in this group still has uncommitted Git changes. */
+      allDirty: boolean
+      /** True when some files in this group remain dirty while others are already clean. */
+      partial: boolean
+      /** True when zero files in this group remain dirty (all committed or reverted). */
+      clean: boolean
+    }
+
+export type TurnUndoCardState =
+  | { visibility: 'hidden' }
+  | { visibility: 'disabled'; reason: 'partiallyCommitted' }
+  | { visibility: 'enabled' }
 
 export interface TurnChangeCommitAction {
   /** Repository-relative paths to pre-select in the Git commit box. */
@@ -121,6 +166,8 @@ export interface ResolveTurnChangeGroupActionsInput<T extends TurnChangeRef = Tu
   isDeleted?: (change: T, gitRoot: string | null) => boolean
   /** When `true`, `commit.repoRoot` is always populated so the Git pane targets that group's repo. */
   grouped?: boolean
+  /** Live Git working-tree/index state used to filter commit and diff actions against dirty files. */
+  gitLiveState?: TurnChangeGroupGitLiveState | null
 }
 
 interface CandidateRoot {
@@ -535,10 +582,195 @@ function resolveFirstOpenFileAction<T extends TurnChangeRef>(
   return null
 }
 
+function isWindowsQualifiedPath(value: string): boolean {
+  const raw = stripHost(value)
+  return raw.includes('\\') || WINDOWS_DRIVE.test(raw)
+}
+
+function normalizeRepoRelativeKey(relPath: string, caseInsensitive: boolean): string {
+  const slashed = relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  return caseInsensitive ? slashed.toLowerCase() : slashed
+}
+
+function buildLiveDirtyPathLookup(
+  changes: readonly ChangedFile[],
+  caseInsensitive: boolean,
+): Map<string, string> {
+  const lookup = new Map<string, string>()
+  for (const file of changes) {
+    const pathKey = normalizeRepoRelativeKey(file.path, caseInsensitive)
+    if (pathKey && !lookup.has(pathKey)) lookup.set(pathKey, file.path)
+  }
+  for (const file of changes) {
+    if (!file.oldPath) continue
+    const oldKey = normalizeRepoRelativeKey(file.oldPath, caseInsensitive)
+    if (oldKey && !lookup.has(oldKey)) lookup.set(oldKey, file.path)
+  }
+  return lookup
+}
+
+/**
+ * Finds the matching live `GitStatus` for `group` across host-qualified, unqualified, Windows,
+ * and subdirectory status keys.
+ */
+export function matchLiveGitStatus<T extends TurnChangeRef>(
+  group: Pick<TurnChangeRepoGroup<T>, 'git' | 'repoRoot' | 'gitRoot'>,
+  liveStatuses: Readonly<Record<string, GitStatus | undefined>> | null | undefined,
+  projectPath: string,
+): GitStatus | null {
+  if (!group.git || !liveStatuses) return null
+  const hostId = hostOf(projectPath)
+  const qualify = (raw: string): string =>
+    hostId !== null && hostOf(raw) === null ? qualifyHost(hostId, raw) : raw
+  const targetKeys = new Set<string>()
+  if (group.repoRoot) targetKeys.add(normalizePathKey(qualify(group.repoRoot)))
+  if (group.gitRoot) targetKeys.add(normalizePathKey(qualify(group.gitRoot)))
+  if (targetKeys.size === 0) return null
+
+  const entries = Object.entries(liveStatuses)
+  for (const [key, status] of entries) {
+    if (!status) continue
+    if (hostOf(key) !== hostId) continue
+    if (targetKeys.has(normalizePathKey(key))) return status
+  }
+  for (const [key, status] of entries) {
+    if (!status) continue
+    const entryHost = hostOf(status.projectPath) ?? hostOf(key)
+    if (entryHost !== hostId) continue
+    const statusPath =
+      hostOf(status.projectPath) !== null
+        ? status.projectPath
+        : qualifyHost(entryHost, status.projectPath)
+    if (targetKeys.has(normalizePathKey(statusPath))) return status
+    if (status.repo?.root) {
+      const repoRoot =
+        hostOf(status.repo.root) !== null
+          ? status.repo.root
+          : qualifyHost(entryHost, status.repo.root)
+      if (targetKeys.has(normalizePathKey(repoRoot))) return status
+    }
+  }
+  return null
+}
+
+/**
+ * Evaluates which turn-changed files in a Git group still have uncommitted working-tree or index
+ * changes against live Git status and `git.changes`.
+ */
+export function evaluateTurnChangeGroupDirtyState<T extends TurnChangeRef>(
+  group: TurnChangeRepoGroup<T>,
+  liveState: TurnChangeGroupGitLiveState | null | undefined,
+): TurnChangeGroupDirtyState {
+  if (!group.git || group.gitRoot === null || !liveState) return { kind: 'unknown' }
+
+  const caseInsensitive = isWindowsQualifiedPath(group.gitRoot)
+  const trackedKeys: { rel: string; key: string }[] = []
+  const seen = new Set<string>()
+  for (const item of group.items) {
+    if (item.repoRelativePath === null) continue
+    const key = normalizeRepoRelativeKey(item.repoRelativePath, caseInsensitive)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    trackedKeys.push({ rel: item.repoRelativePath, key })
+  }
+  if (trackedKeys.length === 0) return { kind: 'unknown' }
+
+  const status = liveState.status
+  if (status) {
+    if (status.stale || status.repo === null) return { kind: 'unknown' }
+    const repoDirtyCount = changedFileCount(status.changes)
+    if (repoDirtyCount === 0) {
+      return {
+        kind: 'known',
+        dirtyPaths: [],
+        totalCount: trackedKeys.length,
+        allDirty: false,
+        partial: false,
+        clean: true,
+      }
+    }
+    if (liveState.changesError || liveState.changes == null) return { kind: 'unknown' }
+
+    const lookup = buildLiveDirtyPathLookup(liveState.changes, caseInsensitive)
+    const dirtyPaths: string[] = []
+    const addedDirty = new Set<string>()
+    let matchedCount = 0
+    for (const { key } of trackedKeys) {
+      const livePath = lookup.get(key)
+      if (!livePath) continue
+      matchedCount++
+      const dedupeKey = normalizeRepoRelativeKey(livePath, caseInsensitive)
+      if (!addedDirty.has(dedupeKey)) {
+        addedDirty.add(dedupeKey)
+        dirtyPaths.push(livePath)
+      }
+    }
+
+    const maybeTruncated =
+      liveState.changes.length >= GIT_CHANGES_LIMIT || repoDirtyCount > GIT_CHANGES_LIMIT
+    if (maybeTruncated && matchedCount < trackedKeys.length) {
+      return { kind: 'unknown' }
+    }
+
+    return {
+      kind: 'known',
+      dirtyPaths,
+      totalCount: trackedKeys.length,
+      allDirty: matchedCount === trackedKeys.length,
+      partial: matchedCount > 0 && matchedCount < trackedKeys.length,
+      clean: matchedCount === 0,
+    }
+  }
+
+  const summary = liveState.summary
+  if (summary && !summary.failed && summary.changed === 0) {
+    return {
+      kind: 'known',
+      dirtyPaths: [],
+      totalCount: trackedKeys.length,
+      allDirty: false,
+      partial: false,
+      clean: true,
+    }
+  }
+
+  return { kind: 'unknown' }
+}
+
+/**
+ * Derives whether the whole-turn Undo button on a changes card should be enabled, disabled with
+ * explanation, or hidden based on live Git dirty states across all groups in the turn.
+ */
+export function resolveTurnUndoCardState<T extends TurnChangeRef>(
+  groups: readonly TurnChangeRepoGroup<T>[],
+  dirtyStatesByGroupKey: Readonly<Record<string, TurnChangeGroupDirtyState | undefined>>,
+): TurnUndoCardState {
+  const gitGroups = groups.filter((group) => group.git && group.gitRoot !== null)
+  if (gitGroups.length === 0) return { visibility: 'enabled' }
+  const hasNonGit = gitGroups.length < groups.length
+
+  let allKnownClean = true
+  let anyKnownCleanFile = false
+  for (const group of gitGroups) {
+    const state = dirtyStatesByGroupKey[group.key]
+    if (!state || state.kind !== 'known') {
+      allKnownClean = false
+      continue
+    }
+    if (!state.clean) allKnownClean = false
+    if (state.clean || state.partial) anyKnownCleanFile = true
+  }
+
+  if (!hasNonGit && allKnownClean) return { visibility: 'hidden' }
+  if (anyKnownCleanFile) return { visibility: 'disabled', reason: 'partiallyCommitted' }
+  return { visibility: 'enabled' }
+}
+
 /**
  * Derives the header actions (primary inspect/preview action and optional Commit action) for a
- * single `TurnChangeRepoGroup` according to its Git capability:
- * - Git-capable groups keep Git Diff Review + Commit (when allowed and committable files exist).
+ * single `TurnChangeRepoGroup` according to its Git capability and optional live Git state:
+ * - Git-capable groups filter Commit to remaining dirty files (hiding Commit when all files are
+ *   clean/committed) and switch Diff review to read-only recorded diffs when clean.
  * - Non-Git groups hide Commit completely and route the primary action to opening the first
  *   non-deleted changed file in Kettu's right-hand Files panel preview.
  */
@@ -549,6 +781,7 @@ export function resolveTurnChangeGroupActions<T extends TurnChangeRef>({
   canCommitRepo,
   isDeleted = (change) => Boolean(change.deleted),
   grouped = false,
+  gitLiveState = null,
 }: ResolveTurnChangeGroupActionsInput<T>): TurnChangeGroupActions {
   if (!group.git || group.gitRoot === null) {
     return {
@@ -565,6 +798,58 @@ export function resolveTurnChangeGroupActions<T extends TurnChangeRef>({
     (projectGitRoot !== null && sameQualifiedPath(group.gitRoot, projectGitRoot))
   const externalRepoPath = sameAsProject ? undefined : targetRepoRoot
 
+  const dirtyState = evaluateTurnChangeGroupDirtyState(group, gitLiveState)
+  const commitAllowed = canCommitRepo ? canCommitRepo(targetRepoRoot) : true
+  const commitRepoRoot = grouped ? targetRepoRoot : externalRepoPath
+
+  if (dirtyState.kind === 'known') {
+    if (dirtyState.clean) {
+      return {
+        git: true,
+        primary: { kind: 'recorded-diff', groupKey: group.key },
+        commit: null,
+      }
+    }
+
+    const caseInsensitive = isWindowsQualifiedPath(group.gitRoot)
+    const liveChanges = gitLiveState?.changes ?? null
+    const lookup = liveChanges ? buildLiveDirtyPathLookup(liveChanges, caseInsensitive) : null
+    let primary: TurnChangePrimaryAction | null = null
+    for (const item of group.items) {
+      if (item.repoRelativePath === null) continue
+      const key = normalizeRepoRelativeKey(item.repoRelativePath, caseInsensitive)
+      const matchedPath = lookup?.get(key)
+      if (!matchedPath) continue
+      const fileInProject = relativeToQualifiedRoot(item.change.path, projectPath)
+      const deleted = isDeleted(item.change, group.gitRoot)
+      primary = {
+        kind: 'diff',
+        path: matchedPath,
+        projectFile: deleted ? null : fileInProject,
+        ...(externalRepoPath ? { repoPath: externalRepoPath } : {}),
+      }
+      break
+    }
+    if (!primary && dirtyState.dirtyPaths[0]) {
+      primary = {
+        kind: 'diff',
+        path: dirtyState.dirtyPaths[0],
+        projectFile: null,
+        ...(externalRepoPath ? { repoPath: externalRepoPath } : {}),
+      }
+    }
+
+    const commit =
+      commitAllowed && dirtyState.dirtyPaths.length > 0
+        ? {
+            only: dirtyState.dirtyPaths,
+            ...(commitRepoRoot ? { repoRoot: commitRepoRoot } : {}),
+          }
+        : null
+
+    return { git: true, primary, commit }
+  }
+
   const firstTracked = group.items.find((item) => item.repoRelativePath !== null)
   let primary: TurnChangePrimaryAction | null
   if (firstTracked && firstTracked.repoRelativePath !== null) {
@@ -580,7 +865,6 @@ export function resolveTurnChangeGroupActions<T extends TurnChangeRef>({
     primary = resolveFirstOpenFileAction(group, projectPath, isDeleted)
   }
 
-  const commitAllowed = canCommitRepo ? canCommitRepo(targetRepoRoot) : true
   let commit: TurnChangeCommitAction | null = null
   if (commitAllowed) {
     const seen = new Set<string>()
@@ -591,7 +875,6 @@ export function resolveTurnChangeGroupActions<T extends TurnChangeRef>({
       only.push(item.repoRelativePath)
     }
     if (only.length > 0) {
-      const commitRepoRoot = grouped ? targetRepoRoot : externalRepoPath
       commit = {
         only,
         ...(commitRepoRoot ? { repoRoot: commitRepoRoot } : {}),

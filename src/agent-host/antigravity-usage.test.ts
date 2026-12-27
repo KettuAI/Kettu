@@ -19,6 +19,7 @@ import {
   antigravityLimitsErrorAction,
   AntigravityRegionError,
   DEFAULT_AGY_USAGE_RETRY_DELAYS_MS,
+  GOOGLE_VALIDATION_URL_FALLBACK,
   parseAgyAccountVerification,
   readAntigravityUsage,
   withForcedFileTokenEnv,
@@ -241,7 +242,7 @@ describe('readAntigravityUsage account verification classification', () => {
     })
   })
 
-  it('ignores stale CLI logs and falls back to the Google help link when verification is required', async () => {
+  it('ignores stale CLI logs and falls back to Google account security and help links when verification is required (#11531)', async () => {
     const home = await tempFolder('kettu-agy-usage-stale-')
     const logDir = path.join(home, '.gemini', 'antigravity-cli', 'log')
     await mkdir(logDir, { recursive: true })
@@ -281,6 +282,49 @@ describe('readAntigravityUsage account verification classification', () => {
     expect(caught).toBeInstanceOf(AntigravityLimitsError)
     expect(antigravityLimitsErrorAction(caught)).toEqual({
       kind: 'verify-account',
+      url: GOOGLE_VALIDATION_URL_FALLBACK,
+      learnMoreUrl: VALID_LEARN_MORE_URL,
+    })
+  })
+
+  it('falls back to Google account security page when fresh CLI validation log omits validation_url (#11531)', async () => {
+    const home = await tempFolder('kettu-agy-usage-no-url-')
+    const logDir = path.join(home, '.gemini', 'antigravity-cli', 'log')
+
+    let caught: unknown = null
+    try {
+      await readAntigravityUsage(
+        {
+          name: 'Google Antigravity',
+          program: '/usr/local/bin/agy',
+          args: [],
+          env: { HOME: home },
+          cwd: home,
+          platform: 'darwin',
+          timeoutMs: 5_000,
+          version: '1.6.4',
+          run: async () => {
+            await mkdir(logDir, { recursive: true })
+            await writeFile(
+              path.join(logDir, 'cli-20261228_010203.log'),
+              makeValidationLog({ learnMoreUrl: VALID_LEARN_MORE_URL }),
+              'utf8',
+            )
+            const stderr =
+              'Error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.\n'
+            return makeProgramRun('', stderr, 1)
+          },
+        },
+        Date.now(),
+      )
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(AntigravityLimitsError)
+    expect(antigravityLimitsErrorAction(caught)).toEqual({
+      kind: 'verify-account',
+      url: GOOGLE_VALIDATION_URL_FALLBACK,
       learnMoreUrl: VALID_LEARN_MORE_URL,
     })
   })

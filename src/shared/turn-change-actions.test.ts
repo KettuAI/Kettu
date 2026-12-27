@@ -1,11 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import type { ProjectRepository } from '@shared/agent-host'
-import type { GitStatus, RepositorySummary } from '@shared/git'
+import {
+  GIT_CHANGES_LIMIT,
+  type ChangedFile,
+  type GitStatus,
+  type RepositorySummary,
+} from '@shared/git'
 import {
   buildGitStatusHints,
+  evaluateTurnChangeGroupDirtyState,
   groupTurnChanges,
+  matchLiveGitStatus,
   resolveFileOpenTarget,
   resolveTurnChangeGroupActions,
+  resolveTurnUndoCardState,
   type TurnChangeRef,
 } from './turn-change-actions'
 
@@ -820,5 +828,285 @@ describe('cross-platform and remote host path handling', () => {
         path: 'src/index.ts',
       },
     )
+  })
+})
+
+describe('live Git working-tree filtering for turn change actions (#11353)', () => {
+  const dirtyFile = (
+    path: string,
+    status: ChangedFile['status'] = 'modified',
+    oldPath: string | null = null,
+  ): ChangedFile => ({
+    path,
+    oldPath,
+    status,
+    insertions: 1,
+    deletions: 0,
+  })
+
+  function makeDirtyStatus(
+    projectPath: string,
+    repoRoot: string,
+    counts: Partial<GitStatus['changes']>,
+    stale = false,
+  ): GitStatus {
+    const base = makeStatus(projectPath, repoRoot, 'feat/demo')
+    return {
+      ...base,
+      changes: { ...base.changes, ...counts },
+      stale,
+    }
+  }
+
+  it('hides commit and undo while keeping read-only diff review when all turn files are committed', () => {
+    const projectPath = '/work/repo'
+    const cleanStatus = makeDirtyStatus(projectPath, projectPath, {
+      staged: 0,
+      unstaged: 0,
+      untracked: 0,
+      conflicted: 0,
+    })
+    const grouping = groupTurnChanges({
+      changes: [{ path: '/work/repo/a.ts' }, { path: '/work/repo/b.ts' }],
+      projectPath,
+      gitStatuses: buildGitStatusHints({ [projectPath]: cleanStatus }),
+    })
+    const group = grouping.groups[0]!
+    const liveState = { status: cleanStatus, changes: null }
+    const dirtyState = evaluateTurnChangeGroupDirtyState(group, liveState)
+
+    expect(dirtyState).toEqual({
+      kind: 'known',
+      dirtyPaths: [],
+      totalCount: 2,
+      allDirty: false,
+      partial: false,
+      clean: true,
+    })
+    expect(
+      resolveTurnChangeGroupActions({
+        group,
+        projectPath,
+        projectGitRoot: projectPath,
+        gitLiveState: liveState,
+      }),
+    ).toEqual({
+      git: true,
+      primary: { kind: 'recorded-diff', groupKey: group.key },
+      commit: null,
+    })
+    expect(resolveTurnUndoCardState(grouping.groups, { [group.key]: dirtyState })).toEqual({
+      visibility: 'hidden',
+    })
+  })
+
+  it('preselects only remaining dirty files and disables whole-turn undo after a partial commit', () => {
+    const projectPath = '/work/repo'
+    const status = makeDirtyStatus(projectPath, projectPath, { unstaged: 2 })
+    const grouping = groupTurnChanges({
+      changes: [{ path: '/work/repo/a.ts' }, { path: '/work/repo/b.ts' }],
+      projectPath,
+      gitStatuses: buildGitStatusHints({ [projectPath]: status }),
+    })
+    const group = grouping.groups[0]!
+    // File a.ts was committed; b.ts and an unrelated c.ts remain dirty.
+    const liveState = {
+      status,
+      changes: [dirtyFile('b.ts'), dirtyFile('c.ts', 'untracked')],
+    }
+    const dirtyState = evaluateTurnChangeGroupDirtyState(group, liveState)
+
+    expect(dirtyState).toEqual({
+      kind: 'known',
+      dirtyPaths: ['b.ts'],
+      totalCount: 2,
+      allDirty: false,
+      partial: true,
+      clean: false,
+    })
+    expect(
+      resolveTurnChangeGroupActions({
+        group,
+        projectPath,
+        projectGitRoot: projectPath,
+        gitLiveState: liveState,
+      }),
+    ).toEqual({
+      git: true,
+      primary: { kind: 'diff', path: 'b.ts', projectFile: 'b.ts' },
+      commit: { only: ['b.ts'] },
+    })
+    expect(resolveTurnUndoCardState(grouping.groups, { [group.key]: dirtyState })).toEqual({
+      visibility: 'disabled',
+      reason: 'partiallyCommitted',
+    })
+  })
+
+  it('hides commit and undo when only unrelated files are dirty in the repository', () => {
+    const projectPath = '/work/repo'
+    const status = makeDirtyStatus(projectPath, projectPath, { untracked: 1 })
+    const grouping = groupTurnChanges({
+      changes: [{ path: '/work/repo/a.ts' }, { path: '/work/repo/b.ts' }],
+      projectPath,
+      gitStatuses: buildGitStatusHints({ [projectPath]: status }),
+    })
+    const group = grouping.groups[0]!
+    const liveState = { status, changes: [dirtyFile('unrelated.ts', 'untracked')] }
+    const dirtyState = evaluateTurnChangeGroupDirtyState(group, liveState)
+
+    expect(dirtyState.kind === 'known' && dirtyState.clean).toBe(true)
+    expect(
+      resolveTurnChangeGroupActions({
+        group,
+        projectPath,
+        projectGitRoot: projectPath,
+        gitLiveState: liveState,
+      }),
+    ).toEqual({
+      git: true,
+      primary: { kind: 'recorded-diff', groupKey: group.key },
+      commit: null,
+    })
+    expect(resolveTurnUndoCardState(grouping.groups, { [group.key]: dirtyState })).toEqual({
+      visibility: 'hidden',
+    })
+  })
+
+  it('falls back safely to unknown when git.changes is truncated, errored, or status is stale', () => {
+    const projectPath = '/work/repo'
+    const status = makeDirtyStatus(projectPath, projectPath, { unstaged: GIT_CHANGES_LIMIT + 5 })
+    const grouping = groupTurnChanges({
+      changes: [{ path: '/work/repo/a.ts' }],
+      projectPath,
+      gitStatuses: buildGitStatusHints({ [projectPath]: status }),
+    })
+    const group = grouping.groups[0]!
+
+    const truncatedChanges = Array.from({ length: GIT_CHANGES_LIMIT }, (_, i) =>
+      dirtyFile(`other-${i}.ts`),
+    )
+    expect(evaluateTurnChangeGroupDirtyState(group, { status, changes: truncatedChanges })).toEqual(
+      { kind: 'unknown' },
+    )
+    expect(
+      evaluateTurnChangeGroupDirtyState(group, { status, changes: null, changesError: true }),
+    ).toEqual({ kind: 'unknown' })
+    expect(
+      evaluateTurnChangeGroupDirtyState(group, {
+        status: makeDirtyStatus(projectPath, projectPath, { unstaged: 0 }, true),
+        changes: null,
+      }),
+    ).toEqual({ kind: 'unknown' })
+  })
+
+  it('handles multi-repo partial commit and preserves non-Git directory behavior', () => {
+    const projectPath = '/workspace'
+    const cleanA = makeDirtyStatus('/workspace/repo-a', '/workspace/repo-a', { unstaged: 0 })
+    const dirtyB = makeDirtyStatus('/workspace/repo-b', '/workspace/repo-b', { staged: 1 })
+    const grouping = groupTurnChanges({
+      changes: [
+        { path: '/workspace/repo-a/a.ts' },
+        { path: '/workspace/repo-b/b.ts' },
+        { path: '/workspace/notes.md' },
+      ],
+      projectPath,
+      repositories: [
+        { path: '/workspace', name: 'workspace', source: 'root', git: false },
+        { path: '/workspace/repo-a', name: 'repo-a', source: 'discovered', git: true },
+        { path: '/workspace/repo-b', name: 'repo-b', source: 'discovered', git: true },
+      ],
+      gitStatuses: buildGitStatusHints({
+        '/workspace': makeStatus('/workspace', null),
+        '/workspace/repo-a': cleanA,
+        '/workspace/repo-b': dirtyB,
+      }),
+    })
+    const groupA = grouping.groups.find((g) => g.repoRoot === '/workspace/repo-a')!
+    const groupB = grouping.groups.find((g) => g.repoRoot === '/workspace/repo-b')!
+    const groupRoot = grouping.groups.find((g) => g.repoRoot === '/workspace')!
+
+    const liveA = { status: cleanA, changes: null }
+    const liveB = { status: dirtyB, changes: [dirtyFile('b.ts', 'added')] }
+    const stateA = evaluateTurnChangeGroupDirtyState(groupA, liveA)
+    const stateB = evaluateTurnChangeGroupDirtyState(groupB, liveB)
+
+    expect(
+      resolveTurnChangeGroupActions({
+        group: groupA,
+        projectPath,
+        grouped: true,
+        gitLiveState: liveA,
+      }),
+    ).toEqual({
+      git: true,
+      primary: { kind: 'recorded-diff', groupKey: groupA.key },
+      commit: null,
+    })
+    expect(
+      resolveTurnChangeGroupActions({
+        group: groupB,
+        projectPath,
+        grouped: true,
+        gitLiveState: liveB,
+      }),
+    ).toEqual({
+      git: true,
+      primary: {
+        kind: 'diff',
+        path: 'b.ts',
+        projectFile: 'repo-b/b.ts',
+        repoPath: '/workspace/repo-b',
+      },
+      commit: { only: ['b.ts'], repoRoot: '/workspace/repo-b' },
+    })
+    expect(resolveTurnChangeGroupActions({ group: groupRoot, projectPath, grouped: true })).toEqual(
+      {
+        git: false,
+        primary: { kind: 'open-file', path: 'notes.md' },
+        commit: null,
+      },
+    )
+    expect(
+      resolveTurnUndoCardState(grouping.groups, { [groupA.key]: stateA, [groupB.key]: stateB }),
+    ).toEqual({
+      visibility: 'disabled',
+      reason: 'partiallyCommitted',
+    })
+  })
+
+  it('matches remote kettu-host statuses without leaking local statuses on the same path', () => {
+    const hostA = '0123456789abcdef0123456789abcdef'
+    const remoteProject = `kettu-host:${hostA}:/home/dev/repo`
+    const remoteSub = `kettu-host:${hostA}:/home/dev/repo/packages/web`
+    const localSamePath = '/home/dev/repo'
+
+    const remoteClean = makeDirtyStatus(remoteSub, '/home/dev/repo', { unstaged: 0 })
+    const localDirty = makeDirtyStatus(localSamePath, localSamePath, { unstaged: 3 })
+
+    const grouping = groupTurnChanges({
+      changes: [{ path: '/home/dev/repo/packages/web/index.ts' }],
+      projectPath: remoteSub,
+      gitStatuses: buildGitStatusHints({ [remoteSub]: remoteClean }),
+    })
+    const group = grouping.groups[0]!
+
+    // Strictly ignores local status even when its filesystem path matches the remote repo root.
+    expect(matchLiveGitStatus(group, { [localSamePath]: localDirty }, remoteSub)).toBeNull()
+    expect(
+      matchLiveGitStatus(
+        group,
+        { [localSamePath]: localDirty, [remoteSub]: remoteClean },
+        remoteSub,
+      ),
+    ).toBe(remoteClean)
+
+    const actions = resolveTurnChangeGroupActions({
+      group,
+      projectPath: remoteSub,
+      projectGitRoot: remoteProject,
+      gitLiveState: { status: remoteClean, changes: null },
+    })
+    expect(actions.commit).toBeNull()
+    expect(actions.primary).toEqual({ kind: 'recorded-diff', groupKey: group.key })
   })
 })

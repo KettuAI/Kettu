@@ -188,4 +188,119 @@ describe('LeadingThinkingStream and splitLeadingThinking (#10978)', () => {
     expect(splitLeadingThinking(withBrackets)).toEqual(expected)
     expect(streamChunks(oneCharChunks(withBrackets))).toMatchObject(expected)
   })
+
+  it('loops over consecutive leading <thinking> blocks and strips placeholders block-by-block (#12059)', () => {
+    const twoReal = '<thinking>A</thinking>\n<thinking>B</thinking>'
+    expect(splitLeadingThinking(twoReal)).toEqual({ thought: 'A\n\nB', body: '' })
+    expect(streamChunks(oneCharChunks(twoReal))).toMatchObject({
+      thought: 'A\n\nB',
+      body: '',
+      thoughtDoneCount: 1,
+    })
+
+    const realThenPlaceholder =
+      '<thinking>A</thinking>\n<thinking>[reasoning unavailable]</thinking>\nDone.'
+    expect(splitLeadingThinking(realThenPlaceholder)).toEqual({ thought: 'A', body: 'Done.' })
+    expect(streamChunks(oneCharChunks(realThenPlaceholder))).toMatchObject({
+      thought: 'A',
+      body: 'Done.',
+      thoughtDoneCount: 1,
+    })
+
+    const placeholderThenReal =
+      '<thinking>[reasoning unavailable]</thinking>\n\n  <THINKING>B</THINKING>\n\nDone.'
+    expect(splitLeadingThinking(placeholderThenReal)).toEqual({ thought: 'B', body: 'Done.' })
+    expect(streamChunks(oneCharChunks(placeholderThenReal))).toMatchObject({
+      thought: 'B',
+      body: 'Done.',
+      thoughtDoneCount: 1,
+    })
+
+    const twoPlaceholders =
+      '<thinking>[reasoning unavailable]</thinking>\n<thinking>[reasoning redacted]</thinking>'
+    expect(splitLeadingThinking(twoPlaceholders)).toEqual({ thought: null, body: '' })
+    expect(streamChunks(oneCharChunks(twoPlaceholders))).toMatchObject({
+      thought: null,
+      body: '',
+      thoughtDoneCount: 0,
+    })
+
+    const sandwitchedPlaceholder =
+      '<thinking>First</thinking><thinking>[reasoning omitted]</thinking> <thinking>Third</thinking>\nDone.'
+    expect(splitLeadingThinking(sandwitchedPlaceholder)).toEqual({
+      thought: 'First\n\nThird',
+      body: 'Done.',
+    })
+    expect(streamChunks(oneCharChunks(sandwitchedPlaceholder))).toMatchObject({
+      thought: 'First\n\nThird',
+      body: 'Done.',
+      thoughtDoneCount: 1,
+    })
+  })
+
+  it('handles unclosed, false-alarm, and code-block tags after a closed leading <thinking> (#12059)', () => {
+    // 4-space or tab-indented <thinking> after a leading block stays in body as a code block.
+    const indentedAfter = '<thinking>A</thinking>\n    <thinking>code</thinking>'
+    expect(splitLeadingThinking(indentedAfter)).toEqual({
+      thought: 'A',
+      body: '    <thinking>code</thinking>',
+    })
+    expect(streamChunks(oneCharChunks(indentedAfter))).toMatchObject({
+      thought: 'A',
+      body: '    <thinking>code</thinking>',
+      thoughtDoneCount: 1,
+    })
+
+    const tabbedAfter = '<thinking>A</thinking>\n\t<thinking>code</thinking>'
+    expect(splitLeadingThinking(tabbedAfter)).toEqual({
+      thought: 'A',
+      body: '\t<thinking>code</thinking>',
+    })
+    expect(streamChunks(oneCharChunks(tabbedAfter))).toMatchObject({
+      thought: 'A',
+      body: '\t<thinking>code</thinking>',
+      thoughtDoneCount: 1,
+    })
+
+    // False-alarm tag after a closed block keeps exact indentation and tag text.
+    const falseAlarmAfter = '<thinking>A</thinking>\n  <div>Hello</div>'
+    expect(splitLeadingThinking(falseAlarmAfter)).toEqual({
+      thought: 'A',
+      body: '  <div>Hello</div>',
+    })
+    expect(streamChunks(oneCharChunks(falseAlarmAfter))).toMatchObject({
+      thought: 'A',
+      body: '  <div>Hello</div>',
+      thoughtDoneCount: 1,
+    })
+
+    // Unclosed second block with placeholder drops the placeholder and still closes thought once.
+    const unclosedPlaceholderSecond = '<thinking>A</thinking>\n<thinking>[reasoning unavailable]'
+    expect(splitLeadingThinking(unclosedPlaceholderSecond)).toEqual({ thought: 'A', body: '' })
+    expect(streamChunks(oneCharChunks(unclosedPlaceholderSecond))).toMatchObject({
+      thought: 'A',
+      body: '',
+      thoughtDoneCount: 1,
+    })
+
+    // Unclosed second block with bare <thinking> restores verbatim to body and closes thought once.
+    const bareSecond = '<thinking>A</thinking>\n<thinking>'
+    expect(splitLeadingThinking(bareSecond)).toEqual({ thought: 'A', body: '<thinking>' })
+    expect(streamChunks(oneCharChunks(bareSecond))).toMatchObject({
+      thought: 'A',
+      body: '<thinking>',
+      thoughtDoneCount: 1,
+    })
+
+    // Inline code and fenced code <thinking> after consecutive leading blocks remain untouched.
+    const inlineAndFence =
+      '<thinking>A</thinking>\n<thinking>[reasoning unavailable]</thinking>\n`<thinking>inline</thinking>`\n```xml\n<thinking>fence</thinking>\n```'
+    const expectedBody = '`<thinking>inline</thinking>`\n```xml\n<thinking>fence</thinking>\n```'
+    expect(splitLeadingThinking(inlineAndFence)).toEqual({ thought: 'A', body: expectedBody })
+    expect(streamChunks(oneCharChunks(inlineAndFence))).toMatchObject({
+      thought: 'A',
+      body: expectedBody,
+      thoughtDoneCount: 1,
+    })
+  })
 })
