@@ -468,6 +468,68 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     expect(changeEvents).toBe(1)
   })
 
+  it('serializes concurrent update() and remove() so deleted providers never resurrect (#12436)', async () => {
+    const dir = await makeTempDir()
+    const providersFile = path.join(dir, 'state', 'providers.json')
+    const persistedKeys = new Map<string, string>()
+
+    const makeLibrary = () =>
+      new ProviderLibrary({
+        userDataPath: dir,
+        saveSecretKey: async (id, key) => {
+          if (key === null) persistedKeys.delete(id)
+          else persistedKeys.set(id, key)
+        },
+      })
+
+    // Case 1: update() queued before remove(). Both succeed and final state is deleted.
+    const lib1 = makeLibrary()
+    await lib1.load()
+    const first = await lib1.create({
+      name: 'Alpha',
+      endpoints: { chat: 'https://api.example.com/v1' },
+      apiKey: 'sk-race-alpha-12436',
+    })
+    const [updateFirst, removeSecond] = await Promise.allSettled([
+      lib1.update(first.id, { name: 'Edited' }),
+      lib1.remove(first.id),
+    ])
+    await lib1.flush()
+    expect(updateFirst.status).toBe('fulfilled')
+    expect(removeSecond.status).toBe('fulfilled')
+    expect(lib1.list()).toEqual([])
+    expect(lib1.getSecretKey(first.id)).toBeNull()
+    expect(persistedKeys.has(first.id)).toBe(false)
+    expect(JSON.parse(await readFile(providersFile, 'utf8')).providers).toEqual([])
+
+    const reloaded1 = makeLibrary()
+    await reloaded1.load()
+    expect(reloaded1.list()).toEqual([])
+
+    // Case 2: remove() queued before update(). remove() succeeds, update() rejects with not_found,
+    // and the provider stays deleted on disk and in memory.
+    const second = await reloaded1.create({
+      name: 'Beta',
+      endpoints: { chat: 'https://api.example.com/v1' },
+      apiKey: 'sk-race-beta-12436',
+    })
+    const [removeFirst, updateSecond] = await Promise.allSettled([
+      reloaded1.remove(second.id),
+      reloaded1.update(second.id, { name: 'Edited After Remove' }),
+    ])
+    await reloaded1.flush()
+    expect(removeFirst.status).toBe('fulfilled')
+    expect(updateSecond.status).toBe('rejected')
+    expect(reloaded1.list()).toEqual([])
+    expect(reloaded1.getSecretKey(second.id)).toBeNull()
+    expect(persistedKeys.has(second.id)).toBe(false)
+    expect(JSON.parse(await readFile(providersFile, 'utf8')).providers).toEqual([])
+
+    const reloaded2 = makeLibrary()
+    await reloaded2.load()
+    expect(reloaded2.list()).toEqual([])
+  })
+
   it('keeps providers of one preset apart: own ids, keys and log masks (#8988)', async () => {
     const dir = await makeTempDir()
     const persistedKeys = new Map<string, string>()

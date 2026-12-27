@@ -1910,6 +1910,7 @@
     "verifyAccount": {
       "antigravityTitle": "Verify your Google account",
       "antigravityBody": "Google requires account verification before using Antigravity or reading plan limits. After verifying, click \"Check plan limits\" again.",
+      "antigravityFallbackBody": "Google requires account verification before using Antigravity or reading plan limits. Open your Google account security page to verify, or run `agy` in a terminal if verification does not prompt automatically, then click \"Check plan limits\" again.",
       "title": "Verify your account",
       "body": "Your provider requires account verification before reading plan limits. Try again after verifying.",
       "verify": "Verify account",

@@ -1901,6 +1901,7 @@
     "verifyAccount": {
       "antigravityTitle": "需要先验证 Google 账号",
       "antigravityBody": "Google 要求先完成账号验证，才能继续使用 Antigravity 并读取套餐限额。验证通过后再点「查看套餐限额」。",
+      "antigravityFallbackBody": "Google 要求先完成账号验证，才能继续使用 Antigravity 并读取套餐限额。请打开 Google 账号安全页面完成验证；如果未自动提示验证，可在终端运行 `agy` 触发，完成后再点「查看套餐限额」。",
       "title": "需要先验证账号",
       "body": "服务商要求先完成账号验证，才能读取套餐限额。验证通过后再试一次。",
       "verify": "验证账号",

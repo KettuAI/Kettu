@@ -1443,9 +1443,9 @@ export class ProviderLibrary implements ProviderLibraryService {
 
   async remove(providerId: string): Promise<void> {
     const prev = this.inFlightRemovals.get(providerId)
-    const run = (prev ? prev.catch(() => {}) : Promise.resolve()).then(() =>
-      this.removeOnce(providerId),
-    )
+    const run = prev
+      ? prev.catch(() => {}).then(() => this.removeOnce(providerId))
+      : this.removeOnce(providerId)
     this.inFlightRemovals.set(providerId, run)
     try {
       await run
@@ -1458,22 +1458,21 @@ export class ProviderLibrary implements ProviderLibraryService {
 
   private async removeOnce(providerId: string): Promise<void> {
     this.assertWritable()
-    const existing = this.entries.get(providerId)
-    if (existing) {
-      this.entries.delete(providerId)
-      try {
-        await this.persist()
-      } catch (error) {
-        if (!this.entries.has(providerId)) {
-          this.entries.set(providerId, existing)
-        }
-        throw error
+    await this.runSerializedWrite(async () => {
+      this.assertWritable()
+      const existing = this.entries.get(providerId)
+      if (!existing) return
+      const remaining: StoredProvider[] = []
+      for (const [id, entry] of this.entries) {
+        if (id !== providerId) remaining.push(cloneProvider(entry))
       }
+      await this.writeEntriesSnapshot(remaining)
+      this.entries.delete(providerId)
       this.forgetModelChecks(providerId)
       this.forgetBalanceReads(providerId)
       this.configGeneration.delete(providerId)
       this.pendingRemovalNotify.add(providerId)
-    }
+    })
 
     // Always clear any stored secret even if metadata was already missing.
     await this.deps.saveSecretKey(providerId, null)
