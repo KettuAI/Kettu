@@ -1034,6 +1034,7 @@ function ComposerInner({
       const found = agentsOn(s, hostId).byId[session.agentId]
       return {
         steering: !!found?.capabilities.steering,
+        quickReply: !!found?.capabilities.quickReply,
         context: found?.capabilities.context ?? false,
         liveContext: found?.capabilities.liveContext ?? false,
         contextEstimates: found?.capabilities.contextEstimates,
@@ -1050,7 +1051,9 @@ function ComposerInner({
   const steering = isSwarmWorker
     ? agentInfo.steering && session.turnStartedAt !== null
     : agentInfo.steering
-  const steerDefault = steering && runningSend === 'steer'
+  const quickReplyCapable = steering && agentInfo.quickReply && !isSwarmWorker
+  const steerDefault = steering && (runningSend === 'steer' || runningSend === 'quickReply')
+  const quickReplyDefault = quickReplyCapable && runningSend === 'quickReply'
   // A phone has no keys to name.
   const phone = usePhoneWindow()
   const rolesEnabled = !isBotMain && !isSwarmWorker && session.origin !== 'task'
@@ -1732,6 +1735,7 @@ function ComposerInner({
     model?.pending || session.pendingProvider || optimisticProvider !== undefined,
   )
   const effectiveSteerDefault = steerDefault && !hasPendingModelSwitch
+  const effectiveQuickReplyDefault = quickReplyDefault && !hasPendingModelSwitch
 
   const showBlockedHandoffToast = (reason: ProviderHandoffReason, targetLabel: string): void => {
     const keys = runningHandoffToastKeys(reason)
@@ -2490,7 +2494,7 @@ function ComposerInner({
   }
 
   /** With `shown`, the session is free, so the message shows in the thread as it goes. */
-  const queue = (steer: boolean, shown = false, carriesOn = false) => {
+  const queue = (steer: boolean | 'quickReply', shown = false, carriesOn = false) => {
     const message = takeContent(carriesOn)
     const { taken, sent, content, commentIds, summary } = message
     const { again, run, giveBack } = sendTaken(message, ['queue', runsWith(session)], carriesOn)
@@ -2527,7 +2531,11 @@ function ComposerInner({
         if (itemId && carriesOn) endContinue(sessionId)
         // Once queued, a failed steer leaves the message in the queue, not lost.
         if (steer && itemId) {
-          host('sessions.steer', { sessionId, itemId })
+          host('sessions.steer', {
+            sessionId,
+            itemId,
+            ...(steer === 'quickReply' ? { quickReply: true as const } : {}),
+          })
             .then(() => {
               const stillQueued =
                 useThreadsStore
@@ -2620,7 +2628,11 @@ function ComposerInner({
       }
     } else if (now.canSend || now.canQueue) {
       queue(
-        now.canQueue && !waitingBackground && effectiveSteerDefault,
+        now.canQueue && !waitingBackground
+          ? effectiveQuickReplyDefault
+            ? 'quickReply'
+            : effectiveSteerDefault
+          : false,
         now.canSend || waitingBackground,
       )
     }
@@ -2888,13 +2900,17 @@ function ComposerInner({
                   ? side
                     ? side.runningLine
                     : t(
-                        steerDefault
+                        effectiveQuickReplyDefault
                           ? phone || !effectiveEscapeCancels
-                            ? 'prompt.placeholder.runningSteerTouch'
-                            : 'prompt.placeholder.runningSteer'
-                          : phone || !effectiveEscapeCancels
-                            ? 'prompt.placeholder.runningTouch'
-                            : 'prompt.placeholder.runningQueue',
+                            ? 'prompt.placeholder.runningQuickReplyTouch'
+                            : 'prompt.placeholder.runningQuickReply'
+                          : steerDefault
+                            ? phone || !effectiveEscapeCancels
+                              ? 'prompt.placeholder.runningSteerTouch'
+                              : 'prompt.placeholder.runningSteer'
+                            : phone || !effectiveEscapeCancels
+                              ? 'prompt.placeholder.runningTouch'
+                              : 'prompt.placeholder.runningQueue',
                       )
                   : taskRunning
                     ? t('prompt.placeholder.taskRunning')
@@ -2938,6 +2954,10 @@ function ComposerInner({
       <QueueButton
         steering={steering && !hasPendingModelSwitch}
         steerDefault={effectiveSteerDefault}
+        quickReply={quickReplyCapable && !hasPendingModelSwitch}
+        defaultMode={
+          effectiveQuickReplyDefault ? 'quickReply' : effectiveSteerDefault ? 'steer' : 'queue'
+        }
         queueKey={queueKey}
         steerKey={steerKey}
         onQueue={() => {
@@ -2953,6 +2973,13 @@ function ComposerInner({
             return
           }
           if (!openSwarmBoardLocally()) queue(!hasPendingModelSwitch)
+        }}
+        onQuickReply={() => {
+          if (providerSwitch?.mode === 'handoff') {
+            showStagedHandoffBlocked(providerSwitch)
+            return
+          }
+          if (!openSwarmBoardLocally()) queue(hasPendingModelSwitch ? false : 'quickReply')
         }}
       />
     ) : blocked && holds ? (

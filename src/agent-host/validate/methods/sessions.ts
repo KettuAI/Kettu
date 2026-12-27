@@ -1333,7 +1333,21 @@ export function sessionsValidators(
     },
     'sessions.restoreUnqueued': queueItem,
     'sessions.discardUnqueued': queueItem,
-    'sessions.steer': queueItem,
+    'sessions.steer': (params) => {
+      const o = fields(params)
+      if (o.quickReply !== undefined && o.quickReply !== true) {
+        throw invalidParams('quickReply must be true')
+      }
+      return {
+        sessionId: sessionId(o),
+        itemId: string(o, 'itemId', ID_CHARS),
+        ...(o.quickReply === true ? { quickReply: true as const } : {}),
+      }
+    },
+    'sessions.interruptSteer': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS) }
+    },
     'sessions.sendOriginal': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS) }

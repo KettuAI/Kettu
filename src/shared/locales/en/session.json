@@ -1166,6 +1166,12 @@
     "editSteered": "Can't edit a steered message. Edit the one that started this turn.",
     "editShort": "Edit"
   },
+  "quickReply": {
+    "label": "Quick reply",
+    "waitingMain": "Main task handles next",
+    "replying": "Replying…",
+    "interruptNow": "Interrupt now"
+  },
   "editFrom": {
     "title": "Edit from here?",
     "body_one": "This message and everything after it leave the conversation, {{count}} turn in all. The message goes back to the composer.",

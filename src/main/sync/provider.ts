@@ -128,6 +128,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'general.defaultAgentUnset',
   'general.sendKey',
   'general.runningSend',
+  'general.runningSend.choice',
   'general.restoreLastSession',
   'general.newSessionList',
   'general.confirmQuitWhileRunning',

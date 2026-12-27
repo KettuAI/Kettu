@@ -16,6 +16,8 @@
       "runningTouch": "Queue a message",
       "runningSteer": "Send into this turn · Esc stops",
       "runningSteerTouch": "Send into this turn",
+      "runningQuickReply": "Send for a quick reply · Esc stops",
+      "runningQuickReplyTouch": "Send for a quick reply",
       "waitingBackground": "Reply… · Esc stops",
       "waitingBackgroundTouch": "Reply…",
       "pickAgent": "Pick an agent to carry on with…"
@@ -33,10 +35,13 @@
     "queueTooltip": "Queue <shortcut>{{shortcut}}</shortcut>",
     "queueHoldTooltip": "Queue <shortcut>{{shortcut}}</shortcut> · hold to send now",
     "steerHoldTooltip": "Send now <shortcut>{{shortcut}}</shortcut> · hold to queue",
+    "quickReplyHoldTooltip": "Quick reply <shortcut>{{shortcut}}</shortcut> · hold for other options",
     "queueIt": "Queue it",
     "queueItHint": "Sends when this turn ends",
     "sendNow": "Send now",
-    "sendNowHint": "Sends it into this turn straight away"
+    "sendNowHint": "Sends it into this turn straight away",
+    "quickReply": "Quick reply",
+    "quickReplyHint": "Replies briefly now; main task handles it next"
   },
   "controls": {
     "model": "Model",

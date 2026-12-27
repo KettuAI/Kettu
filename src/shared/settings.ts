@@ -196,8 +196,8 @@ export interface OnboardingState {
 export const NEW_SESSION_LISTS = ['sessions', 'artifacts', 'off'] as const
 export type NewSessionList = (typeof NEW_SESSION_LISTS)[number]
 
-/** What sending while a turn runs does by default: queue it, or steer into the turn. */
-export const RUNNING_SENDS = ['queue', 'steer'] as const
+/** What sending while a turn runs does by default: queue it, steer now, or quick-reply first. */
+export const RUNNING_SENDS = ['queue', 'steer', 'quickReply'] as const
 export type RunningSend = (typeof RUNNING_SENDS)[number]
 
 /** Which tool calls and runs open by default in a session's thread. */

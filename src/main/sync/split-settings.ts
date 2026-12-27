@@ -68,6 +68,7 @@ function choice(parent: string, later: readonly string[]): SplitSetting {
 
 export const SPLIT_SETTINGS = {
   'appearance.appIcon.choice': choice('appearance.appIcon', CURLED_APP_ICONS),
+  'general.runningSend.choice': choice('general.runningSend', ['quickReply']),
   'idleSessions.compact': field('idleSessions', 'compact'),
   'idleSessions.compactMinPercent': field('idleSessions', 'compactMinPercent'),
   'idleSessions.compactLeadMinutes': field('idleSessions', 'compactLeadMinutes'),

@@ -12010,9 +12010,15 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.discardUnqueued(sessionId, itemId)
       },
-      'sessions.steer': ({ sessionId, itemId }) => {
+      'sessions.steer': ({ sessionId, itemId, quickReply }) => {
         sessions.assertUserWritable(sessionId)
-        return this.userSends.run(sessionId, () => sessions.steer(sessionId, itemId))
+        return this.userSends.run(sessionId, () =>
+          sessions.steer(sessionId, itemId, quickReply ? { quickReply: true } : undefined),
+        )
+      },
+      'sessions.interruptSteer': ({ sessionId, entryId }) => {
+        sessions.assertUserWritable(sessionId)
+        return this.userSends.run(sessionId, () => sessions.interruptSteer(sessionId, entryId))
       },
       'sessions.retryEmpty': (params, { portId, device }) => {
         sessions.assertUserWritable(params.sessionId)

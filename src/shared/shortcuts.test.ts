@@ -1009,6 +1009,9 @@ describe('shortcut list desktopOnly filtering (#8073)', () => {
     expect(defaultDesktop.find((row) => row.action === 'send')?.keys).toBe('Mod+Enter')
     expect(defaultDesktop.find((row) => row.action === 'queue')?.keys).toBe('Mod+Shift+Enter')
     expect(defaultDesktop.find((row) => row.action === 'newLine')?.keys).toBe('Enter')
+
+    const quickReplyDesktop = buildShortcutList({ sendKey: 'enter', runningSend: 'quickReply' })
+    expect(quickReplyDesktop.find((row) => row.action === 'queue')?.keys).toBe('Mod+Enter')
   })
 
   it('places editable shortcuts before fixed shortcuts within every group', () => {

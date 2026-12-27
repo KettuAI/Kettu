@@ -45,6 +45,7 @@ const ON_DEMAND_WAKE_METHODS: ReadonlySet<string> = new Set([
   'sessions.send',
   'sessions.queue',
   'sessions.steer',
+  'sessions.interruptSteer',
   'sessions.fork',
   'sessions.cancel',
   'sessions.cancelContinue',

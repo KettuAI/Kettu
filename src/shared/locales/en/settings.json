@@ -93,10 +93,14 @@
     },
     "runningSend": {
       "name": "While a turn is running",
-      "description": "What sending does mid-turn. The other shortcut does the opposite; agents that cannot steer still queue.",
-      "keywords": "queue steer send now running turn interrupt composer shortcut",
+      "description": "What sending does mid-turn. Quick reply answers briefly without interrupting the running step (uses an extra full-context request).",
+      "descriptionQueue": "Waits until the current turn finishes; the other shortcut sends now.",
+      "descriptionSteer": "Steers straight into the running turn; the other shortcut queues it. Agents that cannot steer still queue.",
+      "descriptionQuickReply": "Replies briefly right away while the main turn continues and handles it next (uses an extra full-context request). Falls back to Send now when unsupported.",
+      "keywords": "queue steer send now quick reply running turn interrupt composer shortcut",
       "queue": "Queue",
-      "steer": "Send now"
+      "steer": "Send now",
+      "quickReply": "Quick reply"
     },
     "restore": {
       "name": "Restore the last session on launch",

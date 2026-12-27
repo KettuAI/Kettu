@@ -6,6 +6,7 @@ import { press } from '@renderer/features/theme-components/press'
 import { Themed } from '@renderer/features/theme-components/themed'
 import { useNow } from '@renderer/lib/use-now'
 import { useEditable, useEditFrom } from './edit-from-here'
+import { QuickReplyNote } from './quick-reply-note'
 import { turnEndTagText } from './turn-end'
 import { useCopied } from './use-copied'
 import { userText } from './user-text'
@@ -90,6 +91,9 @@ export function ThemedUser({
         root={{ 'data-kettu-slot': 'message-user', className: animation }}
         fallback={fallback}
       />
+      {entry.quickReply && (
+        <QuickReplyNote sessionId={sessionId} entryId={entry.id} quickReply={entry.quickReply} />
+      )}
       {edit.popover}
     </>
   )

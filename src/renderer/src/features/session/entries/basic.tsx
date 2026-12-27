@@ -79,6 +79,7 @@ import { RewrittenNote } from './plugin-marks'
 import { ChannelSource } from './channel-source'
 import { CommentBatchCard } from './comment-batch-card'
 import { UserActions } from './message-actions'
+import { QuickReplyNote } from './quick-reply-note'
 import { ReplyRunChip } from './reply-run-chip'
 import { GenUiActionRow } from '../genui/genui-action-row'
 import { SentCommandNote } from './sent-command'
@@ -267,6 +268,9 @@ export const UserEntry = memo(function UserEntry({
         ))}
       {notes}
       {actions}
+      {entry.quickReply && (
+        <QuickReplyNote sessionId={sessionId} entryId={entryId} quickReply={entry.quickReply} />
+      )}
     </div>
   )
   if (!themed) return own

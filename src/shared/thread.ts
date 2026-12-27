@@ -1,6 +1,7 @@
 // Kettu's own session and thread model, shared by the agent host and the renderer.
 // It never imports ACP types; only the mapper in src/agent-host/acp/ does.
 
+import { isValidUserRefAndQuickReply, type UserQuickReply } from './quick-reply'
 import { isAtLimitTakeoverDetails, type AtLimitTakeoverDetails } from './at-limit'
 import { isBotToolReceipt, type BotToolReceipt } from './bot-tools'
 import { isAgentId, type AgentId } from './agents'
@@ -1420,6 +1421,7 @@ export type ThreadEntry =
        * report while reports are paused: the agent's replay never sends it, so the host keeps it.
        */
       shown?: true
+      quickReply?: UserQuickReply | null
     }
   | {
       kind: 'agent'
@@ -4492,7 +4494,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
     case 'user':
       return (
         isListOf(value.content, isUserContent) &&
-        (value.agentRef === undefined || typeof value.agentRef === 'string') &&
+        isValidUserRefAndQuickReply(value) &&
         (value.attached === undefined || isListOf(value.attached, isPluginAttached)) &&
         (value.rewritten === undefined || isPluginRewritten(value.rewritten)) &&
         (value.channel === undefined || parseFromChannel(value.channel) !== undefined)

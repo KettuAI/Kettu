@@ -1,7 +1,8 @@
 import { useRef, useState, type PointerEvent } from 'react'
 import { Menu as MenuPrimitive } from '@base-ui/react/menu'
-import { ArrowUp02Icon, Clock01Icon } from '@hugeicons/core-free-icons'
+import { ArrowUp02Icon, Clock01Icon, FlashIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { RunningSend } from '@shared/settings'
 import { Trans } from '@renderer/components/trans'
 import {
   DropdownMenu,
@@ -172,17 +173,23 @@ export function StopButton({
 export function QueueButton({
   steering,
   steerDefault,
+  quickReply = false,
+  defaultMode,
   queueKey,
   steerKey,
   onQueue,
   onSteer,
+  onQuickReply,
 }: {
   steering: boolean
   steerDefault: boolean
+  quickReply?: boolean
+  defaultMode?: RunningSend
   queueKey: string
   steerKey: string
   onQueue: () => void
   onSteer: () => void
+  onQuickReply?: () => void
 }) {
   const { t } = useTranslation('composer')
   const anchor = useRef<HTMLButtonElement>(null)
@@ -190,7 +197,15 @@ export function QueueButton({
   // The press that opened the menu, whose click must not send the message.
   const held = useRef(false)
   const [open, setOpen] = useState(false)
-  const steers = steering && steerDefault
+  const resolvedMode: RunningSend = !steering
+    ? 'queue'
+    : defaultMode === 'quickReply' && quickReply && onQuickReply
+      ? 'quickReply'
+      : defaultMode === 'steer' || (defaultMode === undefined && steerDefault)
+        ? 'steer'
+        : defaultMode === 'quickReply'
+          ? 'steer'
+          : 'queue'
 
   const release = () => window.clearTimeout(timer.current)
   const press = (event: PointerEvent) => {
@@ -215,10 +230,26 @@ export function QueueButton({
     icon: ArrowUp02Icon,
     name: t('prompt.sendNow'),
     description: t('prompt.sendNowHint'),
-    shortcut: steerKey,
+    shortcut: resolvedMode === 'quickReply' ? undefined : steerKey,
     onClick: onSteer,
   }
-  const items = steers ? [steerItem, queueItem] : [queueItem, steerItem]
+  const quickReplyItem =
+    quickReply && onQuickReply
+      ? {
+          key: 'quickReply',
+          icon: FlashIcon,
+          name: t('prompt.quickReply'),
+          description: t('prompt.quickReplyHint'),
+          shortcut: resolvedMode === 'quickReply' ? steerKey : undefined,
+          onClick: onQuickReply,
+        }
+      : null
+  const items =
+    resolvedMode === 'quickReply' && quickReplyItem
+      ? [quickReplyItem, steerItem, queueItem]
+      : resolvedMode === 'steer'
+        ? [steerItem, ...(quickReplyItem ? [quickReplyItem] : []), queueItem]
+        : [queueItem, steerItem, ...(quickReplyItem ? [quickReplyItem] : [])]
 
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
@@ -235,7 +266,8 @@ export function QueueButton({
               onPointerCancel={release}
               onClick={() => {
                 if (held.current) held.current = false
-                else if (steers) onSteer()
+                else if (resolvedMode === 'quickReply' && onQuickReply) onQuickReply()
+                else if (resolvedMode === 'steer') onSteer()
                 else onQueue()
               }}
             />
@@ -249,11 +281,13 @@ export function QueueButton({
             i18nKey={
               !steering
                 ? 'prompt.queueTooltip'
-                : steers
-                  ? 'prompt.steerHoldTooltip'
-                  : 'prompt.queueHoldTooltip'
+                : resolvedMode === 'quickReply'
+                  ? 'prompt.quickReplyHoldTooltip'
+                  : resolvedMode === 'steer'
+                    ? 'prompt.steerHoldTooltip'
+                    : 'prompt.queueHoldTooltip'
             }
-            values={{ shortcut: formatShortcut(steers ? steerKey : queueKey) }}
+            values={{ shortcut: formatShortcut(resolvedMode === 'queue' ? queueKey : steerKey) }}
             components={{ shortcut: <span className="opacity-60" /> }}
           />
         </TooltipContent>
@@ -277,7 +311,9 @@ export function QueueButton({
                 <DropdownMenuItem key={item.key} className={DESCRIBED_ROW} onClick={item.onClick}>
                   <Glyph icon={item.icon} />
                   <ItemText name={item.name} description={item.description} />
-                  <DropdownMenuShortcut>{formatShortcut(item.shortcut)}</DropdownMenuShortcut>
+                  {item.shortcut && (
+                    <DropdownMenuShortcut>{formatShortcut(item.shortcut)}</DropdownMenuShortcut>
+                  )}
                 </DropdownMenuItem>
               ))}
             </MenuPrimitive.Popup>

@@ -1286,6 +1286,7 @@ export interface AgentStatus {
     /** 上游仅原生支持末尾分叉时，历史消息点分叉自动降级为携带截断上下文的新会话。 */
     forkAtMessageFallback?: boolean
     steering: boolean // `_session/steering` into a running turn
+    quickReply?: boolean // non-interrupting mid-turn quick reply (e.g. Claude Code `quick_reply_v1`)
     rewind?: boolean // cuts a session's conversation before a turn, for an edit from a message
     rewindFiles?: boolean // that cut also takes back the files the agent changed since
     branches?: boolean // browses and switches native conversation branches inside one session
@@ -4207,7 +4208,15 @@ export interface HostContract
     params: { sessionId: string; itemId: string }
     result: void
   }
-  'sessions.steer': { params: { sessionId: string; itemId: string }; result: void }
+  'sessions.steer': {
+    params: { sessionId: string; itemId: string; quickReply?: true }
+    result: void
+  }
+  /** Escalates an unread non-interrupting quick-reply steer to an immediate interrupting steer. */
+  'sessions.interruptSteer': {
+    params: { sessionId: string; entryId: string }
+    result: { interrupted: boolean }
+  }
   /** Sends a message plugins changed again as the user wrote it, queued while a turn runs. */
   'sessions.sendOriginal': { params: { sessionId: string; entryId: string }; result: void }
   /**
@@ -5065,7 +5074,7 @@ export interface HostContract
       sessionId: string
       entryId: string
       path?: string
-      runningSend?: 'queue' | 'steer'
+      runningSend?: 'queue' | 'steer' | 'quickReply'
     }
     result: { cancelled: boolean; copiedPath?: string }
   }
@@ -5082,7 +5091,11 @@ export interface HostContract
     result: void
   }
   'fileAccess.completeFallback': {
-    params: { sessionId: string; entryId: string; runningSend?: 'queue' | 'steer' }
+    params: {
+      sessionId: string
+      entryId: string
+      runningSend?: 'queue' | 'steer' | 'quickReply'
+    }
     result: { sent: boolean }
   }
   // Managed SSH Servers: session approval card answers, active leases, and live connection probes.
@@ -5587,6 +5600,7 @@ export const HOST_METHODS = [
   'sessions.restoreUnqueued',
   'sessions.discardUnqueued',
   'sessions.steer',
+  'sessions.interruptSteer',
   'sessions.sendOriginal',
   'sessions.retryEmpty',
   'sessions.sendNow',

@@ -2993,6 +2993,164 @@ describe('a turn', () => {
     await expect(read).resolves.toBe(false)
   })
 
+  it('sends quick_reply with priority next when quick_reply_v1 is advertised, and resolves read on command_lifecycle started', async () => {
+    s.sdk.init = { ...s.sdk.init, capabilities: ['quick_reply_v1'] }
+    const quickSession = await s.connection.newSession('/repo')
+    s.connection.register(quickSession.sessionId, new Target())
+    let query!: FakeQuery
+    s.sdk.script = (q) => {
+      query = q
+      if (q.inputs.length === 1) q.running()
+    }
+    const turn = s.connection.prompt(quickSession.sessionId, [{ type: 'text', text: 'start' }])
+    await settle()
+    const refs: string[] = []
+    let read!: Promise<boolean>
+    expect(
+      await s.connection.steer(quickSession.sessionId, [{ type: 'text', text: 'check tests' }], {
+        quickReply: true,
+        onQuickReplySent: (ref) => refs.push(ref),
+        read: (told) => (read = told),
+      }),
+    ).toBe('injected')
+    await settle()
+    expect(refs).toHaveLength(1)
+    expect(query.inputs[1]).toMatchObject({
+      priority: 'next',
+      quick_reply: true,
+      uuid: refs[0],
+      message: { content: [{ type: 'text', text: 'check tests' }] },
+    })
+
+    // First turn completes without having consumed the steer: connection waits for the steer turn.
+    query.emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      stop_reason: 'end_turn',
+      user_message_uuid: query.inputs[0]!.uuid,
+      total_cost_usd: 0,
+      usage: {},
+      modelUsage: {},
+      session_id: query.sessionId,
+    } as SdkMessage)
+    query.emit({
+      type: 'command_lifecycle',
+      command_uuid: refs[0]!,
+      state: 'started',
+      session_id: query.sessionId,
+    } as SdkMessage)
+    await expect(read).resolves.toBe(true)
+
+    query.emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      stop_reason: 'end_turn',
+      user_message_uuid: refs[0]!,
+      total_cost_usd: 0,
+      usage: {},
+      modelUsage: {},
+      session_id: query.sessionId,
+    } as SdkMessage)
+    query.emit({
+      type: 'system',
+      subtype: 'session_state_changed',
+      state: 'idle',
+      session_id: query.sessionId,
+    } as SdkMessage)
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
+  it('falls back to priority now without quick_reply when quick_reply_v1 is absent', async () => {
+    let query!: FakeQuery
+    s.sdk.script = (q) => {
+      query = q
+      if (q.inputs.length === 1) q.running()
+    }
+    const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+    await settle()
+    const refs: string[] = []
+    expect(
+      await s.connection.steer(sessionId, [{ type: 'text', text: 'also' }], {
+        quickReply: true,
+        onQuickReplySent: (ref) => refs.push(ref),
+      }),
+    ).toBe('injected')
+    await settle()
+    expect(refs).toEqual([])
+    expect(query.inputs[1]).toMatchObject({ priority: 'now' })
+    expect(query.inputs[1]!.quick_reply).toBeUndefined()
+    query.finish()
+    await turn
+  })
+
+  it('promotes an unread quick_reply steer to priority now, and skips when already read', async () => {
+    s.sdk.init = { ...s.sdk.init, capabilities: ['quick_reply_v1'] }
+    const quickSession = await s.connection.newSession('/repo')
+    s.connection.register(quickSession.sessionId, new Target())
+    let query!: FakeQuery
+    let allowCancel = true
+    const cancelledUuids: string[] = []
+    s.sdk.script = (q) => {
+      query = q
+      if (q.inputs.length > 1) return
+      q.running()
+      Object.assign(q, {
+        cancelAsyncMessage: async (uuid: string) => {
+          cancelledUuids.push(uuid)
+          return allowCancel
+        },
+      })
+    }
+    const turn = s.connection.prompt(quickSession.sessionId, [{ type: 'text', text: 'start' }])
+    await settle()
+    let sentRef = ''
+    let read!: Promise<boolean>
+    await s.connection.steer(quickSession.sessionId, [{ type: 'text', text: 'urgent change' }], {
+      quickReply: true,
+      onQuickReplySent: (ref) => (sentRef = ref),
+      read: (told) => (read = told),
+    })
+    await settle()
+
+    const promoted = await s.connection.promoteSteer!(quickSession.sessionId, sentRef)
+    await settle()
+    expect(cancelledUuids).toEqual([sentRef])
+    expect(promoted.interrupted).toBe(true)
+    expect(promoted.ref).toBeTruthy()
+    expect(promoted.ref).not.toBe(sentRef)
+    expect(query.inputs[2]).toMatchObject({
+      priority: 'now',
+      uuid: promoted.ref,
+      message: { content: [{ type: 'text', text: 'urgent change' }] },
+    })
+    expect(query.inputs[2]!.quick_reply).toBeUndefined()
+    await expect(read).resolves.toBe(true)
+
+    // Second promote on an already-promoted ref does nothing.
+    expect(await s.connection.promoteSteer!(quickSession.sessionId, sentRef)).toEqual({
+      interrupted: false,
+    })
+
+    // When cancelAsyncMessage returns false (already read), no duplicate priority: 'now' is sent.
+    allowCancel = false
+    let secondRef = ''
+    await s.connection.steer(quickSession.sessionId, [{ type: 'text', text: 'second' }], {
+      quickReply: true,
+      onQuickReplySent: (ref) => (secondRef = ref),
+    })
+    await settle()
+    const countBefore = query.inputs.length
+    expect(await s.connection.promoteSteer!(quickSession.sessionId, secondRef)).toEqual({
+      interrupted: false,
+    })
+    expect(query.inputs).toHaveLength(countBefore)
+
+    query.finish()
+    await turn
+  })
+
   it('gives a quiet note with the next tool result, and drops it with its turn', async () => {
     let query!: FakeQuery
     s.sdk.script = (q) => {

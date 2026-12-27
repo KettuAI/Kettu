@@ -1381,7 +1381,7 @@ export function buildShortcutList({
     { group: 'composer', action: 'send', keys: sendKey === 'enter' ? 'Enter' : 'Mod+Enter' },
     {
       group: 'composer',
-      action: runningSend === 'steer' ? 'queue' : 'sendNow',
+      action: runningSend === 'queue' ? 'sendNow' : 'queue',
       keys: sendKey === 'enter' ? 'Mod+Enter' : 'Mod+Shift+Enter',
     },
     { group: 'composer', action: 'newLine', keys: sendKey === 'enter' ? 'Shift+Enter' : 'Enter' },
