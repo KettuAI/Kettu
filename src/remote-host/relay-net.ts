@@ -4,6 +4,7 @@
 // whatever the certificate's issuer, name or dates.
 
 import { createHash, type X509Certificate } from 'node:crypto'
+import type { IncomingMessage } from 'node:http'
 import https from 'node:https'
 import net from 'node:net'
 import type { Duplex } from 'node:stream'
@@ -215,12 +216,42 @@ export function checkRelayHere(
   return checkOwnRelay({ ...options, fetchInfo: readRelayInfo, openSocket: openRelaySocket })
 }
 
+/** Maximum response body size buffered by `createPinnedRelayFetch` (32 MiB, above sync payloads). */
+export const DEFAULT_PINNED_RELAY_FETCH_MAX_BYTES = 32 * 1024 * 1024
+
+/** Default overall request and response-body timeout for `createPinnedRelayFetch`. */
+export const DEFAULT_PINNED_RELAY_FETCH_TIMEOUT_MS = 30_000
+
+export interface PinnedRelayFetchOptions {
+  /** Maximum response body bytes before destroying the request and rejecting. */
+  maxResponseBytes?: number
+  /** Maximum total request and response-body duration in milliseconds before timing out. */
+  timeoutMs?: number
+}
+
 /**
  * Creates a `fetch`-compatible client for a self-hosted relay that validates `pin` on every HTTPS
- * connection (supporting binary `Uint8Array` bodies for `/v1/sync/*` as well as JSON).
+ * connection (supporting binary `Uint8Array` bodies for `/v1/sync/*` as well as JSON), enforcing
+ * a strict response byte cap and request/body timeout.
  */
-export function createPinnedRelayFetch(pin: string | null): typeof fetch {
+export function createPinnedRelayFetch(
+  pin: string | null,
+  options: PinnedRelayFetchOptions = {},
+): typeof fetch {
   if (!pin) return fetch
+  const maxResponseBytes =
+    typeof options.maxResponseBytes === 'number' &&
+    Number.isSafeInteger(options.maxResponseBytes) &&
+    options.maxResponseBytes > 0
+      ? options.maxResponseBytes
+      : DEFAULT_PINNED_RELAY_FETCH_MAX_BYTES
+  const timeoutMs =
+    typeof options.timeoutMs === 'number' &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_PINNED_RELAY_FETCH_TIMEOUT_MS
+
   return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const rawUrl =
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
@@ -251,7 +282,13 @@ export function createPinnedRelayFetch(pin: string | null): typeof fetch {
     }
     return new Promise<Response>((resolve, reject) => {
       let settled = false
+      let activeRes: IncomingMessage | null = null
+      let timeoutTimer: ReturnType<typeof setTimeout> | null = null
       const cleanup = () => {
+        if (timeoutTimer !== null) {
+          clearTimeout(timeoutTimer)
+          timeoutTimer = null
+        }
         signal?.removeEventListener('abort', onAbort)
       }
       const settleResolve = (response: Response) => {
@@ -270,9 +307,52 @@ export function createPinnedRelayFetch(pin: string | null): typeof fetch {
         parsed,
         { method, headers, agent: agentFor(parsed, pin) },
         (res) => {
+          if (settled) {
+            res.destroy()
+            return
+          }
+          activeRes = res
+          const resStatus = res.statusCode ?? 502
+          const contentLengthHeader = res.headers['content-length']
+          const rawContentLength = Array.isArray(contentLengthHeader)
+            ? contentLengthHeader[0]
+            : contentLengthHeader
+          if (
+            method !== 'HEAD' &&
+            resStatus !== 204 &&
+            resStatus !== 304 &&
+            rawContentLength !== undefined
+          ) {
+            const parsedLength = Number(rawContentLength.trim())
+            if (Number.isFinite(parsedLength) && parsedLength > maxResponseBytes) {
+              const error = new Error(
+                `The pinned relay response exceeded ${maxResponseBytes} bytes`,
+              )
+              settleReject(error)
+              req.destroy(error)
+              res.destroy(error)
+              return
+            }
+          }
           const chunks: Buffer[] = []
-          res.on('data', (chunk: Buffer) => chunks.push(chunk))
+          let totalBytes = 0
+          res.on('data', (chunk: Buffer) => {
+            if (settled) return
+            totalBytes += chunk.length
+            if (totalBytes > maxResponseBytes) {
+              chunks.length = 0
+              const error = new Error(
+                `The pinned relay response exceeded ${maxResponseBytes} bytes`,
+              )
+              settleReject(error)
+              req.destroy(error)
+              res.destroy(error)
+              return
+            }
+            chunks.push(chunk)
+          })
           res.on('end', () => {
+            if (settled) return
             const outHeaders = new Headers()
             for (const [k, v] of Object.entries(res.headers)) {
               if (typeof v === 'string') outHeaders.append(k, v)
@@ -281,26 +361,51 @@ export function createPinnedRelayFetch(pin: string | null): typeof fetch {
               }
             }
             const status = res.statusCode ?? 502
-            const payload = Buffer.concat(chunks)
-            const body = status === 204 || status === 304 ? null : new Uint8Array(payload)
+            const payload = Buffer.concat(chunks, totalBytes)
+            chunks.length = 0
+            const body =
+              status === 204 || status === 304
+                ? null
+                : new Uint8Array(
+                    payload.buffer as ArrayBuffer,
+                    payload.byteOffset,
+                    payload.byteLength,
+                  )
             settleResolve(new Response(body, { status, headers: outHeaders }))
           })
           res.on('error', settleReject)
+          res.on('close', () => {
+            if (!settled && !res.complete) {
+              settleReject(new Error('The pinned relay closed before completing the response'))
+            }
+          })
         },
       )
       req.on('error', settleReject)
       const onAbort = () => {
         const reason = signal?.reason ?? new DOMException('Request aborted', 'AbortError')
         settleReject(reason)
-        req.destroy(reason instanceof Error ? reason : new Error('Request aborted'))
+        const cause = reason instanceof Error ? reason : new Error('Request aborted')
+        req.destroy(cause)
+        activeRes?.destroy(cause)
       }
+      const onTimeout = () => {
+        const error = new DOMException(
+          `The pinned relay request timed out after ${timeoutMs}ms`,
+          'TimeoutError',
+        )
+        settleReject(error)
+        req.destroy(error)
+        activeRes?.destroy(error)
+      }
+      timeoutTimer = setTimeout(onTimeout, timeoutMs)
+      req.on('close', cleanup)
       if (signal) {
         if (signal.aborted) {
           onAbort()
           return
         }
         signal.addEventListener('abort', onAbort, { once: true })
-        req.on('close', cleanup)
       }
       req.end(bodyBuf)
     })

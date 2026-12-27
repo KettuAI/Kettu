@@ -213,4 +213,112 @@ describe('a relay at an IP address, reached by its pin', () => {
       PinMismatch,
     )
   })
+
+  it('rejects oversized pinned relay responses by Content-Length and while streaming chunks (#12428)', async () => {
+    const chunkedServer = https.createServer(credentials, (req, res) => {
+      if (req.url === '/exact') {
+        const body = Buffer.alloc(1024, 0x61)
+        res.writeHead(200, { 'content-length': String(body.byteLength) })
+        res.end(body)
+        return
+      }
+      if (req.url === '/oversized-header') {
+        res.writeHead(200, { 'content-length': '2048' })
+        res.write(Buffer.alloc(2048, 0x62))
+        res.end()
+        return
+      }
+      if (req.url === '/oversized-stream') {
+        res.writeHead(200, { 'content-type': 'application/octet-stream' })
+        const chunk = Buffer.alloc(512, 0x63)
+        let sent = 0
+        const pushNext = () => {
+          if (res.destroyed || sent >= 8) {
+            res.end()
+            return
+          }
+          sent++
+          res.write(chunk)
+          setTimeout(pushNext, 5)
+        }
+        pushNext()
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    chunkedServer.on('secureConnection', (socket) => {
+      sockets.add(socket)
+      socket.on('error', () => {})
+    })
+    servers.push(chunkedServer)
+    await new Promise<void>((done) => chunkedServer.listen(0, '127.0.0.1', done))
+    const port = (chunkedServer.address() as AddressInfo).port
+
+    const pinnedFetch = createPinnedRelayFetch(pin, { maxResponseBytes: 1024, timeoutMs: 5_000 })
+
+    // Exact cap succeeds.
+    const exactRes = await pinnedFetch(`https://127.0.0.1:${port}/exact`)
+    expect(exactRes.status).toBe(200)
+    expect((await exactRes.arrayBuffer()).byteLength).toBe(1024)
+
+    // Oversized Content-Length rejects immediately.
+    await expect(pinnedFetch(`https://127.0.0.1:${port}/oversized-header`)).rejects.toThrow(
+      /exceeded 1024 bytes/i,
+    )
+
+    // Oversized chunked stream without Content-Length rejects once cumulative bytes cross the cap.
+    await expect(pinnedFetch(`https://127.0.0.1:${port}/oversized-stream`)).rejects.toThrow(
+      /exceeded 1024 bytes/i,
+    )
+  })
+
+  it('times out silent and slow-dripping pinned relay responses even without a caller AbortSignal (#12428)', async () => {
+    const timers: ReturnType<typeof setInterval>[] = []
+    const slowServer = https.createServer(credentials, (req, res) => {
+      if (req.url === '/silent') {
+        // Accept TLS and request headers, never send a response.
+        return
+      }
+      if (req.url === '/drip') {
+        res.writeHead(200, { 'content-type': 'application/octet-stream' })
+        res.write('x')
+        const interval = setInterval(() => {
+          if (res.destroyed) {
+            clearInterval(interval)
+            return
+          }
+          res.write('x')
+        }, 25)
+        timers.push(interval)
+        res.on('close', () => clearInterval(interval))
+      }
+    })
+    slowServer.on('secureConnection', (socket) => {
+      sockets.add(socket)
+      socket.on('error', () => {})
+    })
+    servers.push(slowServer)
+    await new Promise<void>((done) => slowServer.listen(0, '127.0.0.1', done))
+    const port = (slowServer.address() as AddressInfo).port
+
+    try {
+      const pinnedFetch = createPinnedRelayFetch(pin, { timeoutMs: 120 })
+
+      await expect(pinnedFetch(`https://127.0.0.1:${port}/silent`)).rejects.toMatchObject({
+        name: 'TimeoutError',
+      })
+
+      const controller = new AbortController()
+      const removeListenerSpy = vi.spyOn(controller.signal, 'removeEventListener')
+      await expect(
+        pinnedFetch(`https://127.0.0.1:${port}/drip`, { signal: controller.signal }),
+      ).rejects.toMatchObject({
+        name: 'TimeoutError',
+      })
+      expect(removeListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function))
+    } finally {
+      for (const t of timers) clearInterval(t)
+    }
+  })
 })

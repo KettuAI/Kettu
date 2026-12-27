@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1954,5 +1954,96 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     expect((await readAccount(file, () => {}))?.token).toBe('refresh-b')
     // The token that refresh brought back is of an ended sign-in, so it is ended too.
     expect(revoked).toEqual(kind === 'successful' ? ['refresh-1', 'refresh-2'] : ['refresh-1'])
+  })
+
+  it('waits past 35s for a live cross-process refresh lock and reloads rotated credentials after release (#12287)', async () => {
+    const lockPath = `${file}.refresh.lock`
+    const otherPid = process.pid + 40_000
+    await mkdir(join(dir, 'remote'), { recursive: true })
+    await writeFile(
+      lockPath,
+      JSON.stringify({
+        pid: otherPid,
+        owner: 'daemon-process',
+        createdAt: now,
+        updatedAt: now,
+      }),
+      'utf8',
+    )
+
+    const tokensSent: string[] = []
+    const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
+      if (new URL(url).pathname === '/api/oauth/token') {
+        const params = new URLSearchParams(String(init.body))
+        tokensSent.push(params.get('refresh_token') ?? '')
+        return json({ access_token: 'access-3', refresh_token: 'refresh-3', expires_in: 3600 })
+      }
+      return new Response(null, { status: 200 })
+    })
+
+    const account = await loadAccount(fetchMock, {
+      api: new AccountApi('https://www.kettu.sh', fetchMock, () => now),
+      now: () => now,
+      refreshLock: {
+        retryMs: 10,
+        isPidRunning: (pid) => pid === otherPid,
+      },
+    })
+
+    const pending = account.currentToken()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    // Past the old 35s timeout: desktop must still be waiting and must not spend refresh-1.
+    now += 45_000
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(tokensSent).toEqual([])
+
+    // The other process finishes rotating refresh-1 -> refresh-2 on disk and releases the lock.
+    await seedStored('refresh-2')
+    await rm(lockPath, { force: true })
+
+    const token = await pending
+    expect(token?.token).toBe('access-3')
+    expect(tokensSent).toEqual(['refresh-2'])
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-3')
+  })
+
+  it('fails closed without double-spending or signing out when a live cross-process lock times out (#12287)', async () => {
+    const lockPath = `${file}.refresh.lock`
+    const otherPid = process.pid + 40_001
+    await mkdir(join(dir, 'remote'), { recursive: true })
+    await writeFile(
+      lockPath,
+      JSON.stringify({
+        pid: otherPid,
+        owner: 'slow-daemon',
+        createdAt: now,
+        updatedAt: now,
+      }),
+      'utf8',
+    )
+
+    const fetchMock = vi.fn<AccountFetch>(async () => {
+      throw new Error('Refresh HTTP call must never run without acquiring the refresh lock')
+    })
+
+    const account = await loadAccount(fetchMock, {
+      api: new AccountApi('https://www.kettu.sh', fetchMock, () => now),
+      now: () => now,
+      refreshLock: {
+        waitMs: 5_000,
+        retryMs: 10,
+        isPidRunning: (pid) => pid === otherPid,
+      },
+    })
+
+    const pending = account.currentToken()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    now += 6_000
+
+    expect(await pending).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(account.status().state).toBe('signed-in')
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
   })
 })
