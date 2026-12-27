@@ -490,6 +490,54 @@ export function narrowTaskPermissionPolicy(
 }
 
 /**
+ * Whether `policy` has no ranked level applicable to `targetAgentId` and should fall back to
+ * `targetAgentId`'s configured default mode before applying any step ceiling.
+ */
+export function needsStepDefaultPermissionFallback(
+  policy: TaskPermissionPolicy | null,
+  targetAgentId: AgentId,
+): boolean {
+  return (
+    policy === null ||
+    (policy.level === null &&
+      (policy.agentId === undefined || harnessOf(policy.agentId) !== harnessOf(targetAgentId)))
+  )
+}
+
+/**
+ * Combines a resolved agent default `fallback` with any `ceiling` / `readOnly` cap carried on
+ * `policy`, narrowing without ever widening beyond the agent default.
+ */
+export function applyStepDefaultPermissionFallback(
+  policy: TaskPermissionPolicy | null,
+  fallback: TaskPermissionPolicy | null,
+): TaskPermissionPolicy | null {
+  if (fallback === null) return policy
+  const cap =
+    policy?.ceiling !== undefined
+      ? { level: policy.ceiling, ...(policy.readOnly ? { readOnly: true } : {}) }
+      : policy?.readOnly === true
+        ? { level: 'ask' as const, readOnly: true }
+        : null
+  return cap !== null ? narrowTaskPermissionPolicy(fallback, cap) : fallback
+}
+
+/**
+ * Resolves a workflow step's effective permission policy from an explicit pin override, the task
+ * policy, an optional agent-default fallback, and any step-declared ceiling cap.
+ */
+export function resolveStepEffectivePermission(
+  taskPolicy: TaskPermissionPolicy | null,
+  override: WorkflowPermissionMode | null,
+  fallback: TaskPermissionPolicy | null,
+  cap: { level: WorkflowPermissionMode; readOnly?: boolean } | null,
+): TaskPermissionPolicy | null {
+  if (override !== null) return resolveStepPermissionPolicy(taskPolicy, override)
+  const base = applyStepDefaultPermissionFallback(taskPolicy, fallback)
+  return cap ? narrowTaskPermissionPolicy(base, cap) : resolveStepPermissionPolicy(base, null)
+}
+
+/**
  * Computes the effective cross-harness permission level governing a workflow step session from its
  * live config and persisted task policy. Plan mode and read-only policies always clamp to `'ask'`,
  * and any unranked ceiling narrows without widening.

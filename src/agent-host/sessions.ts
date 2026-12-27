@@ -131,6 +131,7 @@ import {
   type HarnessId,
 } from '@shared/agents'
 import {
+  applyStepDefaultPermissionFallback,
   botModeAllowedByCeiling,
   captureTaskPermissionFromConfig,
   CODEX_COLLABORATION_OPTION_ID,
@@ -141,7 +142,7 @@ import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
   modeOptionIdFor,
-  narrowTaskPermissionPolicy,
+  needsStepDefaultPermissionFallback,
   resolveInheritedParentMode,
   resolveSessionAlwaysAllowAction,
   resolveWorkflowStepPermission,
@@ -15339,27 +15340,13 @@ export class SessionManager {
     // Fall back to Settings > Harness > New session mode (or remembered mode) when the task
     // carries no policy or an unranked policy from another harness that cannot map to this step,
     // then apply any step-declared ceiling/readOnly strictly as a narrowing cap.
-    const needsDefaultFallback =
+    const rawFallback =
       givenResolved.mode === null &&
-      (givenPermission === null ||
-        (givenPermission.level === null &&
-          (isRanked(harness) ||
-            givenPermission.agentId === undefined ||
-            harnessOf(givenPermission.agentId) !== harness)))
-    const rawFallback = needsDefaultFallback ? this.workflowDefaultPermission(params.agentId) : null
-    const givenCap =
-      givenPermission?.ceiling !== undefined
-        ? {
-            level: givenPermission.ceiling,
-            ...(givenPermission.readOnly ? { readOnly: true } : {}),
-          }
-        : givenPermission?.readOnly === true
-          ? { level: 'ask' as const, readOnly: true }
-          : null
+      needsStepDefaultPermissionFallback(givenPermission, params.agentId)
+        ? this.workflowDefaultPermission(params.agentId)
+        : null
     const fallbackPermission =
-      rawFallback !== null && givenCap !== null
-        ? narrowTaskPermissionPolicy(rawFallback, givenCap)
-        : rawFallback
+      rawFallback !== null ? applyStepDefaultPermissionFallback(givenPermission, rawFallback) : null
     const effectivePermission = fallbackPermission ?? givenPermission
     const resolved =
       fallbackPermission !== null
