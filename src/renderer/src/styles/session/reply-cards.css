@@ -252,10 +252,15 @@
 .rc-loading {
   min-height: calc(120px * var(--ui-scale));
 }
-/* In the dialog the card fills the window's width and scrolls when it is longer than it. */
+/* In the dialog the card fills the window's width and scrolls when it is longer than it.
+   Inline padding matches .rc-row / .rc-table-box negative margin-inline and overflow-x: clip
+   keeps hovering rows from toggling horizontal scrollbars or ResizeObserver oscillation. */
 .rc-large > .rc {
+  --rc-pad: calc(10 * var(--rc-px));
   max-height: calc(100vh - 180px);
-  padding-block: calc(10 * var(--rc-px));
+  margin-inline: calc(-10 * var(--rc-px));
+  padding: calc(12 * var(--rc-px)) calc(10 * var(--rc-px));
+  overflow-x: clip;
   overflow-y: auto;
 }
 
