@@ -84,6 +84,9 @@ export type SyncUnavailableScope =
   | 'secrets.ownRelay'
   | 'secrets.cloudflare'
   | 'hostsNetwork.hostAliases'
+  | 'commandsRoles.commands'
+  | 'commandsRoles.roles'
+  | 'workflows'
 
 /** 自建纯文本 Skill 目录中的单个文件读取输入。 */
 export interface HostSyncCustomSkillFile {
