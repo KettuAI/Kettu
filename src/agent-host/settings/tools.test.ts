@@ -327,10 +327,10 @@ describe('dedicated global Updates settings section', () => {
   })
 })
 
-describe('24-entry Settings nav regrouping, aliases, and zh-CN Model providers rename (#8599, #8602)', () => {
+describe('25-entry Settings nav regrouping, aliases, and zh-CN section labels (#8599, #8602)', () => {
   const caller = { sessionId: 's1', agentId: 'codex' as const, project: '/project' }
 
-  it('lists the exact 24 sections in three blocks and keeps every alias working', () => {
+  it('lists the exact 25 sections in three blocks and keeps every alias working', () => {
     expect(SETTINGS_SECTIONS).toEqual([
       'general',
       'appearance',
@@ -347,6 +347,7 @@ describe('24-entry Settings nav regrouping, aliases, and zh-CN Model providers r
       'providers',
       'memory',
       'workflows',
+      'bots',
       'devtools',
       'artifacts',
       'remote',
@@ -357,10 +358,11 @@ describe('24-entry Settings nav regrouping, aliases, and zh-CN Model providers r
       'updates',
       'about',
     ])
-    expect(SETTINGS_SECTIONS).toHaveLength(24)
+    expect(SETTINGS_SECTIONS).toHaveLength(25)
 
     expect(Object.hasOwn(SETTINGS_PARTS, 'hosts')).toBe(false)
     expect(Object.hasOwn(SETTINGS_PARTS, 'ssh-servers')).toBe(false)
+    expect(Object.hasOwn(SETTINGS_PARTS, 'bots')).toBe(false)
     expect(settingsPlace('layout', null)).toEqual({ section: 'layout', item: null })
     expect(settingsPlace('hosts', null)).toEqual({ section: 'hosts', item: null })
     expect(settingsPlace('hosts', 'mac-2')).toEqual({ section: 'hosts', item: 'mac-2' })
@@ -370,8 +372,8 @@ describe('24-entry Settings nav regrouping, aliases, and zh-CN Model providers r
       item: 'servers',
     })
 
-    expect(settingsPlace('bots', null)).toEqual({ section: 'workflows', item: null })
-    expect(defaultRowOfPart('bots')).toBe('bots-manage')
+    expect(settingsPlace('bots', null)).toEqual({ section: 'bots', item: null })
+    expect(defaultRowOfPart('bots')).toBeNull()
     expect(settingsPlace('usage', null)).toEqual({ section: 'storage', item: null })
     expect(defaultRowOfPart('usage')).toBe('from-computer')
     expect(settingsPlace('migration', null)).toEqual({ section: 'storage', item: null })
@@ -402,8 +404,16 @@ describe('24-entry Settings nav regrouping, aliases, and zh-CN Model providers r
     expect(CATALOG['usage.indicators'].section).toBe('conversation')
     expect(CATALOG['general.prompt-cache-drop-notice'].section).toBe('notifications')
     expect(CATALOG['conversation.prompt-cache-expiry-notice'].section).toBe('notifications')
-    expect(CATALOG['agents.bots-manage'].section).toBe('workflows')
-    expect(CATALOG['conversation.auto-archive-finished-bot-work'].section).toBe('workflows')
+    expect(CATALOG['agents.bots-manage'].section).toBe('bots')
+    expect(CATALOG['agents.bots-manage'].group).toBeUndefined()
+    expect(CATALOG['agents.bots-max-concurrent'].section).toBe('bots')
+    expect(CATALOG['agents.bots-max-concurrent'].group).toBe('bots.groups.work')
+    expect(CATALOG['agents.bots-allow-handoff'].section).toBe('bots')
+    expect(CATALOG['agents.bots-allow-handoff'].group).toBe('bots.groups.work')
+    expect(CATALOG['conversation.auto-archive-finished-bot-work'].section).toBe('bots')
+    expect(CATALOG['conversation.auto-archive-finished-bot-work'].group).toBe('bots.groups.work')
+    expect(zhSettings.sections.bots).toBe('Bot')
+    expect(enSettings.sections.bots).toBe('Bots')
     expect(CATALOG['agents.workflow-auto'].section).toBe('workflows')
     expect(CATALOG['agents.workflow-auto'].row).toBe('workflow-auto')
     expect(CATALOG['ssh-servers.servers'].section).toBe('ssh-servers')

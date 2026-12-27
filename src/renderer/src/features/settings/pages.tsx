@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from 'react'
 import {
+  BotIcon,
   ComputerPhoneSyncIcon,
   ComputerTerminal01Icon,
   Cursor01Icon,
@@ -505,17 +506,25 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       [agents],
     )
 
-    const botsRows = agents.rows.filter((r) => r.id.startsWith('bots-'))
-    const botsGroup = botsRows[0]?.group ?? group('bots', t('agents.bots.group'))
     const workflowsPage: SectionDef = {
       id: 'workflows',
       title: t('sections.workflows'),
       description: t('pages.workflows', onHost),
       icon: WorkflowSquare03Icon,
+      rows: agents.rows.filter((r) => r.id.startsWith('workflow-')),
+    }
+
+    const botsRows = agents.rows.filter((r) => r.id.startsWith('bots-'))
+    const botsWorkGroup =
+      botsRows.find((r) => r.group?.id === 'work')?.group ?? group('work', t('bots.groups.work'))
+    const botsPage: SectionDef = {
+      id: 'bots',
+      title: t('sections.bots'),
+      description: t('pages.bots', onHost),
+      icon: BotIcon,
       rows: [
-        ...agents.rows.filter((r) => r.id.startsWith('workflow-')),
         ...botsRows,
-        ...under(botsGroup, take(conversation, ['auto-archive-finished-bot-work'])),
+        ...under(botsWorkGroup, take(conversation, ['auto-archive-finished-bot-work'])),
       ],
     }
 
@@ -874,6 +883,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         providers,
         memory,
         workflowsPage,
+        botsPage,
         devtoolsPage,
         artifactsPage,
         remotePage,
