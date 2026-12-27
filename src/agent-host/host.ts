@@ -8898,6 +8898,11 @@ export class AgentHost {
     }
   }
 
+  /** Stops active processes and cancels/settles refreshes for `agentId` before deleting its folder. */
+  prepareAgentRemove(agentId: AgentId, release = false): Promise<void> {
+    return this.agents.prepareRemove(agentId, release)
+  }
+
   /** Resolves once startup post-update auto-resume dispatch has settled. */
   updateResumeReady(): Promise<void> {
     return this.updateResumePromise

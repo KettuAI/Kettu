@@ -44,6 +44,7 @@ import {
   hasUsableEffortChoices,
   isKettuManagedModelChoice,
   isProviderKeyQuota,
+  offeredProviderModelsForHarness,
   providerEffortOptionId,
   resolveAgentDefaultProviderView,
   resolveBotActiveProvider,
@@ -59,7 +60,6 @@ import {
 import { recentFillIds, resolveModelPickerFillList } from '@shared/model-picker-fill'
 import {
   defaultProviderModelId,
-  offeredProviderModels,
   providerModelsCleared,
   type ModelProvider,
   type ProviderProtocol,
@@ -1467,7 +1467,11 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         balance: !trouble && balance ? provider.balance : null,
         warn: trouble !== null,
       }
-      const candidateModels = offeredProviderModels(provider)
+      const candidateModels = offeredProviderModelsForHarness(
+        shownHarnessId,
+        provider,
+        shownActiveProvider?.providerId === provider.id ? shownActiveProvider.model : null,
+      )
       const ensureIds = [
         shownActiveProvider?.providerId === provider.id ? shownActiveProvider.model : '',
         candidateModels.length === 0 ? mainModel : '',

@@ -62,7 +62,8 @@ export type DaemonHosts = Pick<
   | 'inboxStatus'
   | 'onForwardsChanged'
   | 'onInboxChanged'
->
+> &
+  Partial<Pick<Hosts, 'prepareAgentRemove'>>
 
 export interface DaemonAdminOptions {
   dataPath: string
@@ -204,6 +205,13 @@ export async function startDaemonAdmin({
     settings,
     path.join(home ?? dataPath, KETTU_HOME_FOLDER, AGENTS_FOLDER),
     (folder) => setAside(folder, removed),
+    undefined,
+    home,
+    {
+      beforeRemove: (id) => hosts.prepareAgentRemove?.(id) ?? Promise.resolve(),
+      onRemoveFailed: (id) =>
+        hosts.prepareAgentRemove?.(id, { release: true }) ?? Promise.resolve(),
+    },
   )
   onAgentFolders?.(agentFolders)
   await agentFolders.moveCreatedAgents(path.join(dataPath, 'agent-config'))

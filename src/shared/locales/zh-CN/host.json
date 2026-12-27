@@ -365,6 +365,7 @@
     },
     "effortLowered": {
       "title": "思考强度已从 {{from}} 降至 {{to}}",
+      "titleChanged": "思考强度已从 {{from}} 调整为 {{to}}",
       "titleCleared": "思考强度 {{from}} 当前不可用",
       "description": "该模型当前不再提供 {{from}} 档位。如果后续恢复提供，Kettu 会自动还原为 {{from}}。"
     },

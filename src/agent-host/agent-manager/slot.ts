@@ -212,6 +212,10 @@ export class Slot {
   startedAt = 0
   /** Cancels in-flight transient spawn retry backoff when the agent or host stops. */
   launchAbort: AbortController | null = null
+  /** True while main/daemon is removing this agent's managed folder; blocks starts and refreshes. */
+  removing = false
+  /** In-flight `refreshAccount` runs for this slot, awaited before trashing its managed folder. */
+  accountRefreshRuns = new Set<Promise<void>>()
   intentionalStop = false
   failures: number[] = []
   signIn: AgentStatus['signIn'] = 'unknown'

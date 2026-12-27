@@ -6706,7 +6706,9 @@ export class AcpConnection implements AgentConnection {
       config,
       options,
       gemini: this.gemini,
-      setModel: (optionId, model) => this.applyConfigOption(sessionId, optionId, model, config),
+      agy: this.agy,
+      setModel: (optionId, model, current) =>
+        this.applyConfigOption(sessionId, optionId, model, current ?? config),
       log: (level, message) => this.hooks.log(level, message),
     })
   }
