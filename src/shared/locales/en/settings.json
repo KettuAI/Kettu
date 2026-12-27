@@ -3467,7 +3467,16 @@
         "stopped_externally": "Stopped externally"
       },
       "ssh": {
-        "idle": "Standby"
+        "idle": "Standby",
+        "failed": "Offline · SSH connection failed",
+        "failedDetail": "Offline · {{detail}}",
+        "missing": "Offline · ssh is not installed",
+        "unreachable": "Offline · SSH host unreachable",
+        "auth": "Offline · SSH authentication failed",
+        "host_unknown": "Offline · SSH host key not trusted",
+        "host_changed": "Offline · SSH host key changed",
+        "forwarding": "Offline · SSH port forwarding disabled",
+        "refused": "Offline · remote Kettu daemon is not running"
       }
     },
     "note": "To let other devices reach this computer, open <link>Remote control</link>. Use “Add computer…” to connect to other computers.",

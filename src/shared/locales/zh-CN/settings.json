@@ -3432,7 +3432,16 @@
         "stopped_externally": "已在外部停止"
       },
       "ssh": {
-        "idle": "待机"
+        "idle": "待机",
+        "failed": "离线 · SSH 连接失败",
+        "failedDetail": "离线 · {{detail}}",
+        "missing": "离线 · 未安装 ssh 客户端",
+        "unreachable": "离线 · SSH 主机不可达或超时",
+        "auth": "离线 · SSH 认证失败",
+        "host_unknown": "离线 · 尚未信任 SSH 主机密钥",
+        "host_changed": "离线 · SSH 主机密钥已变更",
+        "forwarding": "离线 · SSH 服务端未开启端口转发",
+        "refused": "离线 · 远端 Kettu 服务未运行"
       }
     },
     "note": "要让其他设备连这台电脑，请到<link>远程控制</link>；「添加电脑…」用于连其他电脑。",

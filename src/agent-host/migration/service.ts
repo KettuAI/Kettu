@@ -82,6 +82,44 @@ export interface MigrationServiceAgentInfo {
   configDir: string | null
 }
 
+/**
+ * Coalesces bursts of `projects.changed` notifications (such as bulk migration imports) into a
+ * single final callback carrying the latest snapshot once the outermost batch finishes.
+ */
+export interface ProjectChangeBatcher {
+  wrap<Args extends unknown[]>(listener: (...args: Args) => void): (...args: Args) => void
+  run<T>(fn: () => Promise<T>): Promise<T>
+}
+
+export function createProjectChangeBatcher(): ProjectChangeBatcher {
+  let depth = 0
+  let pending: (() => void) | null = null
+  return {
+    wrap(listener) {
+      return (...args) => {
+        if (depth > 0) {
+          pending = () => listener(...args)
+          return
+        }
+        listener(...args)
+      }
+    },
+    async run(fn) {
+      depth += 1
+      try {
+        return await fn()
+      } finally {
+        depth -= 1
+        if (depth === 0 && pending !== null) {
+          const flush = pending
+          pending = null
+          flush()
+        }
+      }
+    },
+  }
+}
+
 export interface MigrationServiceDeps {
   platform: Platform
   homeDir: string
@@ -90,6 +128,8 @@ export interface MigrationServiceDeps {
   listProjects: () => Project[]
   addProject: (folderPath: string) => Promise<Project>
   updateProjectScripts: (projectPath: string, scripts: ProjectScript[]) => Promise<Project>
+  /** Batches `projects.changed` broadcasts across a bulk apply into one final notification. */
+  batchProjectChanges?: <T>(fn: () => Promise<T>) => Promise<T>
   listAgents: () => MigrationServiceAgentInfo[]
   defaultAgentId: () => AgentId | null
   findImportedSession: (lookup: {
@@ -656,6 +696,17 @@ export class MigrationService {
   }
 
   private async applyPlan(
+    plan: MigrationPlanV1,
+    options: MigrationApplyOptions,
+    offlinePackage: { path: string; onRestored: () => void } | null,
+  ): Promise<MigrationApplyResult> {
+    const run = async (): Promise<MigrationApplyResult> => {
+      return this.applyPlanInner(plan, options, offlinePackage)
+    }
+    return this.deps.batchProjectChanges ? this.deps.batchProjectChanges(run) : run()
+  }
+
+  private async applyPlanInner(
     plan: MigrationPlanV1,
     options: MigrationApplyOptions,
     offlinePackage: { path: string; onRestored: () => void } | null,

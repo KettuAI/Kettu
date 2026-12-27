@@ -110,8 +110,10 @@ import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
 import type { BotAvatar, BotCreatedBy, BotExampleId, BotGrant, BotLimits } from '@shared/bots'
 import type { ExternalProvider } from '@shared/external-bots'
 import { isNarrowWindow, isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
+import { isAutomaticNavigation } from '@renderer/app/navigation-context'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { triggerOnDemandHostWake } from './host-wake'
 import { normalizeOpenSessionId } from '@renderer/lib/host-session-routing'
 import { ensureSessionStorageMigrated } from '@renderer/lib/session-storage-migration'
 import { readJson, writeRaw } from '@renderer/lib/storage'
@@ -3668,6 +3670,16 @@ export function closeHiddenArtifacts(hidden: ReadonlySet<string>): void {
  * when opening without a project (null for this computer). `target` opens it on a Bot, or with No
  * project in an existing scratch folder.
  */
+function wakeExplicitNewSessionHost(view: Extract<PaneView, { kind: 'new' }>): void {
+  if (isAutomaticNavigation()) return
+  const targetHost = view.noProject
+    ? (view.hostId ?? null)
+    : view.projectPath !== null
+      ? hostOfPath(view.projectPath)
+      : (view.hostId ?? null)
+  if (targetHost) triggerOnDemandHostWake(targetHost)
+}
+
 export function openNewSession(
   projectPath: string | null,
   agentId: AgentId | null,
@@ -3677,17 +3689,18 @@ export function openNewSession(
 ): void {
   guardViewChange(() => {
     let targetPaneId: string | null = null
+    let openedView: Extract<PaneView, { kind: 'new' }> | null = null
     useViewStore.setState((s) => {
-      const nextLayout = showViewInLayout(
-        s.layout,
-        newSessionView(s, projectPath, agentId, noProject, hostId, target),
-      )
+      const view = newSessionView(s, projectPath, agentId, noProject, hostId, target)
+      openedView = view
+      const nextLayout = showViewInLayout(s.layout, view)
       targetPaneId = focusedPane(nextLayout).id
       return {
         ...withLayout(s, nextLayout, true),
         settings: { ...s.settings, open: false },
       }
     })
+    if (openedView) wakeExplicitNewSessionHost(openedView)
     // 显式进入新建会话页时，解绑该 pane 上正在启动的会话（转为后台完成），避免被 PendingSessionView 卡住。
     detachPendingPane(targetPaneId)
   })
@@ -3699,7 +3712,7 @@ export function openNewSubSession(
   agentId: AgentId,
 ): void {
   guardViewChange(() => {
-    const view: PaneView = {
+    const view: Extract<PaneView, { kind: 'new' }> = {
       kind: 'new',
       agentId,
       projectPath: parent.projectPath,
@@ -3716,6 +3729,7 @@ export function openNewSubSession(
         settings: { ...s.settings, open: false },
       }
     })
+    wakeExplicitNewSessionHost(view)
     detachPendingPane(targetPaneId)
   })
 }
@@ -3752,7 +3766,7 @@ function newSessionView(
   noProject: boolean,
   requestedHostId?: string | null,
   target: NewSessionTarget = {},
-): PaneView {
+): Extract<PaneView, { kind: 'new' }> {
   const draft =
     s.main.kind === 'new' ? { ...s.main, projectPath: s.projectPath } : s.newSessionDraft
   const kept = noProject || (projectPath === null && !!draft?.noProject)
@@ -3848,17 +3862,20 @@ export function chooseNewSessionProject(
   projectOwner?: string,
 ): void {
   const pane = newSessionPane(useViewStore.getState().layout)
+  const targetHost = projectPath === null ? (hostId ?? null) : hostOfPath(projectPath)
   chooseNewSession({
-    hostId: projectPath === null ? (hostId ?? null) : hostOfPath(projectPath),
+    hostId: targetHost,
     noProject: projectPath === null,
     projectPath: projectPath ?? (pane?.view.kind === 'new' ? pane.view.projectPath : null),
     ...(projectPath !== null && projectOwner ? { projectOwner } : {}),
   })
+  if (targetHost && !isAutomaticNavigation()) triggerOnDemandHostWake(targetHost)
 }
 
 /** Chooses the host New session starts on, with the project it starts in there, if it has one. */
 export function chooseNewSessionHost(hostId: string | null, projectPath: string | null): void {
   chooseNewSession({ hostId, noProject: false, projectPath })
+  if (hostId && !isAutomaticNavigation()) triggerOnDemandHostWake(hostId)
 }
 
 /**
@@ -3878,15 +3895,11 @@ export function reconcileNewSessionHostForWorkspace(
       ? hostOfPath(pane.view.projectPath)
       : (pane.view.hostId ?? null)
   if (allowedHostIds.includes(currentHost)) return
-  if (pane.view.noProject) {
-    chooseNewSession({
-      hostId: defaultHostId,
-      noProject: true,
-      projectPath: firstProjectOnDefault,
-    })
-  } else {
-    chooseNewSessionHost(defaultHostId, firstProjectOnDefault)
-  }
+  chooseNewSession({
+    hostId: defaultHostId,
+    noProject: pane.view.noProject,
+    projectPath: firstProjectOnDefault,
+  })
 }
 
 /** Chooses a Bot target in New session, keeping the underlying project/host for switching back. */

@@ -830,6 +830,7 @@ export function parseUninstallReport(stdout: string): UninstallReport {
 export class SshForward {
   private stderr = ''
   private exitCode: number | null = null
+  private closed: Promise<void> | null = null
 
   constructor(
     private readonly program: SshProgram,
@@ -839,12 +840,33 @@ export class SshForward {
   /** Why the last ssh failed, or null while it runs or when it said nothing known. */
   problem(): SshProblem | null {
     if (this.exitCode === -1) return 'missing'
-    return this.exitCode === 255 ? sshProblem(this.stderr) : null
+    if (this.exitCode === 255) return sshProblem(this.stderr)
+    return this.exitCode === null && this.stderr ? sshProblem(this.stderr) : null
   }
 
   /** The end of what the last ssh said. */
   detail(): string {
     return lastLines(this.stderr)
+  }
+
+  /** Waits briefly for ssh's exit and stderr stream to finish closing after a failed dial. */
+  async settle(timeoutMs = 500, signal?: AbortSignal): Promise<void> {
+    if (!this.closed || signal?.aborted) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let onAbort: (() => void) | undefined
+    await Promise.race([
+      this.closed,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs)
+        timer.unref()
+        if (signal) {
+          onAbort = () => resolve()
+          signal.addEventListener('abort', onAbort, { once: true })
+        }
+      }),
+    ])
+    clearTimeout(timer)
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort)
   }
 
   /** Starts ssh; the transport is its standard input and output, closed once ssh exits. */
@@ -853,6 +875,10 @@ export class SshForward {
       if (signal.aborted) return reject(signal.reason)
       this.stderr = ''
       this.exitCode = null
+      let markClosed!: () => void
+      this.closed = new Promise<void>((done) => {
+        markClosed = done
+      })
       const forward = `${address.host}:${address.port}`
       const child = spawn(
         this.program.command,
@@ -865,6 +891,7 @@ export class SshForward {
       )
       const abort = (): void => {
         child.kill()
+        markClosed()
         reject(signal.reason)
       }
       signal.addEventListener('abort', abort, { once: true })
@@ -874,9 +901,16 @@ export class SshForward {
       child.once('error', (error: NodeJS.ErrnoException) => {
         signal.removeEventListener('abort', abort)
         if (error.code === 'ENOENT') this.exitCode = -1
+        markClosed()
         reject(error)
       })
-      child.once('exit', (code) => (this.exitCode = code))
+      child.once('exit', (code) => {
+        this.exitCode = code
+      })
+      child.once('close', (code) => {
+        if (this.exitCode === null) this.exitCode = code
+        markClosed()
+      })
       child.once('spawn', () => {
         signal.removeEventListener('abort', abort)
         const stream = Duplex.from({ readable: child.stdout, writable: child.stdin })

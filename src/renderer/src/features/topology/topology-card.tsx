@@ -7,14 +7,13 @@ import { SetButton } from '../settings/controls'
 import { RowGroup } from '../settings/rows'
 import { remoteOffText } from './labels'
 import { TopologyGraph, TopologyLegend } from './topology-graph'
-import { useLocalTopology } from './use-topology'
+import { useLiveTopology } from './use-topology'
 
 /** Settings › Remote control's first card: the computer Settings shows, live, as a graph. */
 export function TopologyCard() {
   const { t } = useTranslation('settings')
-  const { hostId, useRemoteStore } = useHostScope()
-  const topology = useLocalTopology(hostId)
-  const remoteOn = useRemoteStore((s) => s.status?.state === 'on')
+  const { hostId } = useHostScope()
+  const { topology, remoteOn } = useLiveTopology(hostId)
   const linked = new Set(topology.links.flatMap((link) => [link.from, link.to]))
   const devices = topology.ends.filter((e) => e.kind === 'device' && (e.online || linked.has(e.id)))
   const offline = topology.ends.some((e) => e.kind === 'device' && !e.online && !linked.has(e.id))

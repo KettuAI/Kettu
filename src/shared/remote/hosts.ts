@@ -200,6 +200,25 @@ export function isHostOnDemandStandby(
   return false
 }
 
+/**
+ * Whether an explicit user action (such as opening New session, choosing the host, or retrying
+ * prepare) may wake an `on_demand` host: covers idle standby as well as a previously failed
+ * explicit SSH wake, while still never waking `manual` or manually disconnected hosts.
+ */
+export function isHostOnDemandWakeable(
+  host: Pick<HostStatus, 'ssh' | 'wsl' | 'connection'> | null | undefined,
+): boolean {
+  if (isHostOnDemandStandby(host)) return true
+  return Boolean(
+    host &&
+    host.ssh &&
+    sshStartupMode(host.ssh) === 'on_demand' &&
+    host.connection.state === 'offline' &&
+    !host.connection.disconnected &&
+    host.connection.sshFailure !== undefined,
+  )
+}
+
 /** The most machines Add host lists from the user's SSH config. */
 export const MAX_SSH_CONFIG_HOSTS = 200
 
@@ -360,6 +379,33 @@ export type HostChangeFailure = 'not_connected' | 'unknown_host'
  */
 export type HostStop = 'removed' | 'update_client' | 'update_host' | 'other_account'
 
+/** Why an SSH connection attempt failed, surfaced in host status and logs. */
+export type SshConnectionProblem =
+  | 'missing'
+  | 'unreachable'
+  | 'auth'
+  | 'host_unknown'
+  | 'host_changed'
+  | 'forwarding'
+  | 'refused'
+  | 'failed'
+
+const SSH_CONNECTION_PROBLEMS: readonly string[] = [
+  'missing',
+  'unreachable',
+  'auth',
+  'host_unknown',
+  'host_changed',
+  'forwarding',
+  'refused',
+  'failed',
+]
+
+export interface SshConnectionFailure {
+  problem: SshConnectionProblem
+  detail?: string
+}
+
 export type HostConnection =
   /** Trying the addresses, until the first try since the host was last online settles. */
   | { state: 'connecting' }
@@ -382,14 +428,16 @@ export type HostConnection =
   /**
    * Not reached; tried again with backoff unless `wslPaused` names why a local WSL host is waiting
    * for an explicit wake, or the user `disconnected` it, which lasts until they reconnect it or
-   * Kettu restarts. `relay` says what the relay answered, if anything. `retrying` is set while an
-   * explicit reconnect attempt is under way.
+   * Kettu restarts. `relay` says what the relay answered, if anything. `sshFailure` surfaces why an
+   * explicit SSH wake/reconnect failed instead of silently falling back to standby. `retrying` is
+   * set while an explicit reconnect attempt is under way.
    */
   | {
       state: 'offline'
       relay?: RelayProblem
       wslPaused?: WslPauseReason
       sshPaused?: SshPauseReason
+      sshFailure?: SshConnectionFailure
       disconnected?: true
       retrying?: true
     }
@@ -1209,6 +1257,25 @@ function parseConnectionFeatures(value: unknown): string[] | undefined {
   return kept.length > 0 ? kept : undefined
 }
 
+function parseSshFailure(value: unknown): SshConnectionFailure | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const { problem, detail } = value as Record<string, unknown>
+  if (typeof problem !== 'string' || !SSH_CONNECTION_PROBLEMS.includes(problem)) return undefined
+  const cleanedDetail =
+    typeof detail === 'string'
+      ? detail
+          .replace(/[\r\n]+/g, ' ')
+          // eslint-disable-next-line no-control-regex
+          .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+          .trim()
+          .slice(0, MAX_FAILURE_DETAIL)
+      : ''
+  return {
+    problem: problem as SshConnectionProblem,
+    ...(cleanedDetail ? { detail: cleanedDetail } : {}),
+  }
+}
+
 function parseConnection(value: unknown): HostConnection | null {
   if (typeof value !== 'object' || value === null) return null
   const {
@@ -1224,6 +1291,7 @@ function parseConnection(value: unknown): HostConnection | null {
     features,
     wslPaused,
     sshPaused,
+    sshFailure,
     disconnected,
     retrying,
     rtt,
@@ -1237,11 +1305,13 @@ function parseConnection(value: unknown): HostConnection | null {
     const sshPause = SSH_PAUSE_REASONS.includes(sshPaused as string)
       ? (sshPaused as SshPauseReason)
       : undefined
+    const parsedSshFailure = parseSshFailure(sshFailure)
     return {
       state,
       ...(RELAY_PROBLEMS.includes(relay as string) ? { relay: relay as RelayProblem } : {}),
       ...(paused ? { wslPaused: paused } : {}),
       ...(sshPause ? { sshPaused: sshPause } : {}),
+      ...(parsedSshFailure ? { sshFailure: parsedSshFailure } : {}),
       ...(disconnected === true ? { disconnected } : {}),
       ...(retrying === true ? { retrying } : {}),
     }
