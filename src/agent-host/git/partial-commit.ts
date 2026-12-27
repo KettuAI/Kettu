@@ -12,8 +12,9 @@ import {
   type DiffChangeRef,
   type PartialFileCommit,
 } from '@shared/diff-change'
-import { formatGitDiffPath } from '@shared/diff-hunks'
+import { diffLinesMyers, formatGitDiffPath, type DiffLineOp } from '@shared/diff-hunks'
 import type { ChangedFile } from '@shared/git'
+import type { TextEncoding } from '@shared/text-encoding'
 import { HostError, invalidParams } from '../errors'
 import { t } from '../i18n'
 import { decodeSides, NO_CHOICE, type EncodingChoice } from '../text-encoding/decode'
@@ -25,6 +26,7 @@ import {
   spliceSliceToTargetEncoding,
   splitRawByteLines,
   type ChangeByteErrors,
+  type RawByteLines,
 } from './change-bytes'
 import { blobSide, DIFF_SIDE_LIMIT, sha256Hex } from './details'
 import { failureText, type Exec } from './exec'
@@ -47,6 +49,15 @@ export interface PreparedPartialFile {
   oldDecodedLines: string[]
   newDecodedLines: string[]
   changes: readonly DiffChangeRef[]
+  headMode: string | null
+  headOid: string | null
+  oldBytes: Buffer
+  newBytes: Buffer
+  oldEncoding: TextEncoding
+  newEncoding: TextEncoding
+  oldRaw: RawByteLines
+  newRaw: RawByteLines
+  choice: EncodingChoice
 }
 
 export interface CommitWithPartialOptions {
@@ -92,11 +103,11 @@ async function runGit(
   return log
 }
 
-async function readHeadEntryMode(
+async function readHeadEntry(
   exec: Exec,
   root: string,
   relPath: string,
-): Promise<string | null> {
+): Promise<{ mode: string; oid: string } | null> {
   const res = await exec('git', literal('ls-tree', '-z', 'HEAD', '--', relPath), {
     cwd: root,
     timeoutMs: COMMIT_TIMEOUT_MS,
@@ -104,9 +115,9 @@ async function readHeadEntryMode(
   if (res.failure !== null || res.code !== 0) return null
   const record = res.stdout.split('\0').find(Boolean)
   if (!record) return null
-  const match = /^(\d{6}) (\w+) [0-9a-f]+\t([^]*)$/.exec(record)
-  if (!match || match[3] !== relPath) return null
-  return match[1]!
+  const match = /^(\d{6}) (\w+) ([0-9a-f]+)\t([^]*)$/.exec(record)
+  if (!match || match[4] !== relPath) return null
+  return { mode: match[1]!, oid: match[3]! }
 }
 
 async function readIndexStageModes(
@@ -138,7 +149,15 @@ function buildPartialBytes(
   changes: readonly DiffChangeRef[],
   choice: EncodingChoice,
   relPath: string,
-): { partialBytes: Buffer; oldDecodedLines: string[]; newDecodedLines: string[] } {
+): {
+  partialBytes: Buffer
+  oldDecodedLines: string[]
+  newDecodedLines: string[]
+  oldEncoding: TextEncoding
+  newEncoding: TextEncoding
+  oldRaw: RawByteLines
+  newRaw: RawByteLines
+} {
   const decoded = decodeSides(oldBytes, newBytes, choice)
   if (decoded.before === null || decoded.after === null) {
     throw PARTIAL_ERRORS.binary(relPath)
@@ -174,7 +193,15 @@ function buildPartialBytes(
     if (partialBytes.byteLength > DIFF_SIDE_LIMIT) {
       throw PARTIAL_ERRORS.tooLarge(relPath)
     }
-    return { partialBytes, oldDecodedLines, newDecodedLines }
+    return {
+      partialBytes,
+      oldDecodedLines,
+      newDecodedLines,
+      oldEncoding,
+      newEncoding,
+      oldRaw,
+      newRaw,
+    }
   }
 
   // Deleted file (`!hasNew`): every remaining line comes straight from HEAD.
@@ -184,7 +211,15 @@ function buildPartialBytes(
     if (partialBytes.byteLength > DIFF_SIDE_LIMIT) {
       throw PARTIAL_ERRORS.tooLarge(relPath)
     }
-    return { partialBytes, oldDecodedLines, newDecodedLines }
+    return {
+      partialBytes,
+      oldDecodedLines,
+      newDecodedLines,
+      oldEncoding,
+      newEncoding,
+      oldRaw,
+      newRaw,
+    }
   }
 
   // Two-sided file: keep unchanged lines from `oldRaw` and splice selected slices from `newRaw`,
@@ -232,7 +267,15 @@ function buildPartialBytes(
   if (partialBytes.byteLength > DIFF_SIDE_LIMIT) {
     throw PARTIAL_ERRORS.tooLarge(relPath)
   }
-  return { partialBytes, oldDecodedLines, newDecodedLines }
+  return {
+    partialBytes,
+    oldDecodedLines,
+    newDecodedLines,
+    oldEncoding,
+    newEncoding,
+    oldRaw,
+    newRaw,
+  }
 }
 
 /**
@@ -261,11 +304,14 @@ export async function preparePartialFile(
 
   const oldName = partial.oldPath ?? partial.path
   let headMode: string | null = null
+  let headOid: string | null = null
   let oldBytes: Buffer = EMPTY_BYTES
   let actualOldVersion: string | null = null
 
   if (!unborn) {
-    headMode = await readHeadEntryMode(exec, root, oldName)
+    const headEntry = await readHeadEntry(exec, root, oldName)
+    headMode = headEntry?.mode ?? null
+    headOid = headEntry?.oid ?? null
     if (headMode !== null && headMode !== '100644' && headMode !== '100755') {
       throw PARTIAL_ERRORS.notRegularFile(partial.path)
     }
@@ -338,6 +384,15 @@ export async function preparePartialFile(
     oldDecodedLines: built.oldDecodedLines,
     newDecodedLines: built.newDecodedLines,
     changes: partial.changes,
+    headMode,
+    headOid,
+    oldBytes,
+    newBytes,
+    oldEncoding: built.oldEncoding,
+    newEncoding: built.newEncoding,
+    oldRaw: built.oldRaw,
+    newRaw: built.newRaw,
+    choice,
   }
 }
 
@@ -384,12 +439,387 @@ async function isUnbornHead(exec: Exec, root: string): Promise<boolean> {
   return res.failure === null && res.code !== 0
 }
 
+interface StagedLineEdit {
+  oldStart: number
+  oldEnd: number
+  indexStart: number
+  indexEnd: number
+}
+
+function extractStagedEdits(ops: readonly DiffLineOp[]): StagedLineEdit[] {
+  const edits: StagedLineEdit[] = []
+  let oldIdx = 0
+  let indexIdx = 0
+  let i = 0
+  while (i < ops.length) {
+    if (ops[i]!.type === 'equal') {
+      oldIdx++
+      indexIdx++
+      i++
+      continue
+    }
+    const oldStart = oldIdx
+    const indexStart = indexIdx
+    while (i < ops.length && ops[i]!.type !== 'equal') {
+      if (ops[i]!.type === 'delete') oldIdx++
+      else indexIdx++
+      i++
+    }
+    const delCount = oldIdx - oldStart
+    const insCount = indexIdx - indexStart
+    // Split equal-length multi-line replacements into 1-to-1 line edits so committing one line
+    // preserves an adjacent staged replacement on another line.
+    if (delCount === insCount && delCount > 1) {
+      for (let k = 0; k < delCount; k++) {
+        edits.push({
+          oldStart: oldStart + k,
+          oldEnd: oldStart + k + 1,
+          indexStart: indexStart + k,
+          indexEnd: indexStart + k + 1,
+        })
+      }
+    } else {
+      edits.push({ oldStart, oldEnd: oldIdx, indexStart, indexEnd: indexIdx })
+    }
+  }
+  return edits
+}
+
+function editsOverlap(
+  a: { oldStart: number; oldEnd: number },
+  b: { oldStart: number; oldEnd: number },
+): boolean {
+  const aInsert = a.oldStart === a.oldEnd
+  const bInsert = b.oldStart === b.oldEnd
+  if (aInsert && bInsert) return a.oldStart === b.oldStart
+  if (aInsert) return a.oldStart > b.oldStart && a.oldStart < b.oldEnd
+  if (bInsert) return b.oldStart > a.oldStart && b.oldStart < a.oldEnd
+  return a.oldStart < b.oldEnd && b.oldStart < a.oldEnd
+}
+
+function containsContiguousLines(haystack: readonly string[], needle: readonly string[]): boolean {
+  if (needle.length === 0) return true
+  if (needle.length > haystack.length) return false
+  outer: for (let i = 0; i <= haystack.length - needle.length; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (haystack[i + j] !== needle[j]) continue outer
+    }
+    return true
+  }
+  return false
+}
+
+// Reconciles the user's pre-commit staged bytes (`indexBytes`) with the subset of changes just
+// committed in `prepared`, returning the new staged bytes to store in the real index (or `null`
+// to leave the existing real index entry untouched when the staged blob cannot be merged safely).
+function mergeStagedWithPartialCommit(
+  prepared: PreparedPartialFile,
+  indexBytes: Buffer,
+): Buffer | null {
+  if (indexBytes.byteLength > DIFF_SIDE_LIMIT) return null
+  const hasOld = prepared.oldVersion !== null
+  const hasNew = prepared.newVersion !== null
+
+  if (!hasOld) {
+    if (!hasNew) return null
+    const decoded = decodeSides(prepared.newBytes, indexBytes, prepared.choice)
+    if (decoded.before === null || decoded.after === null) return null
+    const newDecoded = splitLinesKeepEol(decoded.before.text)
+    const indexDecoded = splitLinesKeepEol(decoded.after.text)
+    const indexEncoding = decoded.after.encoding
+    const indexRaw = splitRawByteLines(indexBytes, indexEncoding)
+    if (
+      newDecoded.length !== prepared.newDecodedLines.length ||
+      indexRaw.lines.length !== indexDecoded.length
+    ) {
+      return null
+    }
+    const ops = diffLinesMyers(newDecoded, indexDecoded)
+    if (ops === null) return null
+
+    const selectedMask = new Uint8Array(newDecoded.length)
+    for (const ch of prepared.changes) {
+      for (let j = ch.newStart; j < ch.newStart + ch.newCount; j++) {
+        selectedMask[j] = 1
+      }
+    }
+
+    const outLines: Buffer[] = []
+    let wIdx = 0
+    let iIdx = 0
+    let opIdx = 0
+    const convertNewSlice = (indices: readonly number[]): Buffer[] => {
+      if (indices.length === 0) return []
+      const sliceRaw = indices.map((idx) => prepared.newRaw.lines[idx]!)
+      const sliceText = indices.map((idx) => prepared.newDecodedLines[idx]!)
+      return spliceSliceToTargetEncoding({
+        sourceBytes: prepared.newBytes,
+        sourceEncoding: prepared.newEncoding,
+        targetEncoding: indexEncoding,
+        sliceStart: indices[0]!,
+        sliceRaw,
+        sliceText,
+        keptTargetRaw: indexRaw.lines,
+        relPath: prepared.path,
+        errors: PARTIAL_ERRORS,
+      })
+    }
+
+    try {
+      while (opIdx < ops.length) {
+        if (ops[opIdx]!.type === 'equal') {
+          outLines.push(indexRaw.lines[iIdx]!)
+          wIdx++
+          iIdx++
+          opIdx++
+          continue
+        }
+        const wStart = wIdx
+        const iStart = iIdx
+        while (opIdx < ops.length && ops[opIdx]!.type !== 'equal') {
+          if (ops[opIdx]!.type === 'delete') wIdx++
+          else iIdx++
+          opIdx++
+        }
+        const selectedIndices: number[] = []
+        for (let j = wStart; j < wIdx; j++) {
+          if (selectedMask[j] === 1) selectedIndices.push(j)
+        }
+        if (selectedIndices.length === 0) {
+          for (let j = iStart; j < iIdx; j++) outLines.push(indexRaw.lines[j]!)
+        } else if (selectedIndices.length === wIdx - wStart) {
+          for (const line of convertNewSlice(selectedIndices)) outLines.push(line)
+        } else {
+          for (let j = iStart; j < iIdx; j++) outLines.push(indexRaw.lines[j]!)
+          for (const line of convertNewSlice(selectedIndices)) outLines.push(line)
+        }
+      }
+    } catch {
+      return null
+    }
+
+    const outBom =
+      indexRaw.bom.length > 0
+        ? indexRaw.bom
+        : prepared.newEncoding === indexEncoding
+          ? prepared.newRaw.bom
+          : EMPTY_BYTES
+    const merged = Buffer.concat([outBom, ...outLines])
+    return merged.byteLength > DIFF_SIDE_LIMIT ? null : merged
+  }
+
+  const decoded = decodeSides(prepared.oldBytes, indexBytes, prepared.choice)
+  if (decoded.before === null || decoded.after === null) return null
+  const oldDecoded = splitLinesKeepEol(decoded.before.text)
+  const indexDecoded = splitLinesKeepEol(decoded.after.text)
+  const indexEncoding = decoded.after.encoding
+  const indexRaw = splitRawByteLines(indexBytes, indexEncoding)
+  if (
+    oldDecoded.length !== prepared.oldDecodedLines.length ||
+    indexRaw.lines.length !== indexDecoded.length
+  ) {
+    return null
+  }
+  const ops = diffLinesMyers(oldDecoded, indexDecoded)
+  if (ops === null) return null
+
+  const stagedEdits = extractStagedEdits(ops)
+  const committedEdits = prepared.changes.map((ch) => ({
+    oldStart: ch.oldStart,
+    oldEnd: ch.oldStart + ch.oldCount,
+    newStart: ch.newStart,
+    newEnd: ch.newStart + ch.newCount,
+  }))
+
+  const suppressedCommitted = new Set<number>()
+  const keptStaged: StagedLineEdit[] = []
+  for (const s of stagedEdits) {
+    const overlappingIndices: number[] = []
+    for (let ci = 0; ci < committedEdits.length; ci++) {
+      if (editsOverlap(s, committedEdits[ci]!)) overlappingIndices.push(ci)
+    }
+    if (overlappingIndices.length === 0) {
+      keptStaged.push(s)
+      continue
+    }
+    // If user staged an insertion block and committed a contiguous subset of those inserted lines
+    // at the same point, keep the full staged insertion so the unselected lines remain staged.
+    if (overlappingIndices.length === 1) {
+      const ci = overlappingIndices[0]!
+      const c = committedEdits[ci]!
+      if (
+        s.oldStart === s.oldEnd &&
+        c.oldStart === c.oldEnd &&
+        s.oldStart === c.oldStart &&
+        hasNew &&
+        containsContiguousLines(
+          indexDecoded.slice(s.indexStart, s.indexEnd),
+          prepared.newDecodedLines.slice(c.newStart, c.newEnd),
+        )
+      ) {
+        keptStaged.push(s)
+        suppressedCommitted.add(ci)
+      }
+    }
+  }
+
+  type MergedEdit =
+    | { kind: 'staged'; oldStart: number; oldEnd: number; indexStart: number; indexEnd: number }
+    | { kind: 'committed'; oldStart: number; oldEnd: number; newStart: number; newEnd: number }
+
+  const mergedEdits: MergedEdit[] = [
+    ...keptStaged.map((s) => ({ kind: 'staged' as const, ...s })),
+    ...committedEdits.flatMap((c, ci) =>
+      suppressedCommitted.has(ci) ? [] : [{ kind: 'committed' as const, ...c }],
+    ),
+  ].sort((a, b) => a.oldStart - b.oldStart || a.oldEnd - b.oldEnd)
+
+  const keptTargetRaw = indexRaw.lines
+  const convertOldSlice = (start: number, end: number): Buffer[] => {
+    if (start >= end) return []
+    const sliceRaw = prepared.oldRaw.lines.slice(start, end)
+    if (prepared.oldEncoding === indexEncoding) return sliceRaw
+    return spliceSliceToTargetEncoding({
+      sourceBytes: prepared.oldBytes,
+      sourceEncoding: prepared.oldEncoding,
+      targetEncoding: indexEncoding,
+      sliceStart: start,
+      sliceRaw,
+      sliceText: prepared.oldDecodedLines.slice(start, end),
+      keptTargetRaw,
+      relPath: prepared.path,
+      errors: PARTIAL_ERRORS,
+    })
+  }
+  const convertCommittedSlice = (start: number, end: number): Buffer[] => {
+    if (!hasNew || start >= end) return []
+    const sliceRaw = prepared.newRaw.lines.slice(start, end)
+    if (prepared.newEncoding === indexEncoding) return sliceRaw
+    return spliceSliceToTargetEncoding({
+      sourceBytes: prepared.newBytes,
+      sourceEncoding: prepared.newEncoding,
+      targetEncoding: indexEncoding,
+      sliceStart: start,
+      sliceRaw,
+      sliceText: prepared.newDecodedLines.slice(start, end),
+      keptTargetRaw,
+      relPath: prepared.path,
+      errors: PARTIAL_ERRORS,
+    })
+  }
+
+  const outLines: Buffer[] = []
+  let oldCursor = 0
+  try {
+    for (const edit of mergedEdits) {
+      if (edit.oldStart < oldCursor) return null
+      for (const line of convertOldSlice(oldCursor, edit.oldStart)) outLines.push(line)
+      if (edit.kind === 'staged') {
+        for (let j = edit.indexStart; j < edit.indexEnd; j++) outLines.push(indexRaw.lines[j]!)
+      } else {
+        for (const line of convertCommittedSlice(edit.newStart, edit.newEnd)) outLines.push(line)
+      }
+      oldCursor = edit.oldEnd
+    }
+    for (const line of convertOldSlice(oldCursor, prepared.oldRaw.lines.length)) {
+      outLines.push(line)
+    }
+  } catch {
+    return null
+  }
+
+  const outBom =
+    indexRaw.bom.length > 0
+      ? indexRaw.bom
+      : prepared.oldEncoding === indexEncoding
+        ? prepared.oldRaw.bom
+        : EMPTY_BYTES
+  const merged = Buffer.concat([outBom, ...outLines])
+  return merged.byteLength > DIFF_SIDE_LIMIT ? null : merged
+}
+
+async function syncPartialRealIndex(
+  exec: Exec,
+  root: string,
+  prepared: PreparedPartialFile,
+  committedOid: string | null,
+  preCommitIndexEntry: { mode: string; oid: string } | undefined,
+): Promise<void> {
+  // File was completely deleted in the new HEAD: remove it from the real index too.
+  if (committedOid === null) {
+    await runGit(exec, root, literal('update-index', '--force-remove', '--', prepared.path))
+    return
+  }
+
+  if (!preCommitIndexEntry) {
+    // If the file existed at this same path in HEAD before commit and was absent from the index,
+    // the user had explicitly staged its deletion; leave it absent so that staged deletion stays.
+    if (prepared.oldPath === null && prepared.oldVersion !== null) return
+    await runGit(exec, root, literal('reset', '--quiet', 'HEAD', '--', prepared.path))
+    return
+  }
+
+  // Already holds the exact committed content (keep any staged mode difference intact).
+  if (preCommitIndexEntry.oid === committedOid) return
+
+  // No staged content change before commit: sync content to HEAD while keeping any staged chmod.
+  const hasOld = prepared.oldVersion !== null
+  if (hasOld && prepared.headOid !== null && preCommitIndexEntry.oid === prepared.headOid) {
+    const targetMode =
+      prepared.headMode !== null && preCommitIndexEntry.mode !== prepared.headMode
+        ? preCommitIndexEntry.mode
+        : prepared.mode
+    if (targetMode === prepared.mode) {
+      await runGit(exec, root, literal('reset', '--quiet', 'HEAD', '--', prepared.path))
+    } else {
+      await runGit(exec, root, [
+        'update-index',
+        '--add',
+        '--replace',
+        '--cacheinfo',
+        targetMode,
+        committedOid,
+        prepared.path,
+      ])
+    }
+    return
+  }
+
+  const indexSide = await blobSide(exec, root, ':0', prepared.path, true)
+  if (!indexSide.present || indexSide.binary || indexSide.tooLarge || !indexSide.bytes) return
+
+  const mergedBytes = mergeStagedWithPartialCommit(prepared, indexSide.bytes)
+  if (mergedBytes === null || mergedBytes.equals(indexSide.bytes)) return
+
+  const nextOid = mergedBytes.equals(prepared.partialBytes)
+    ? committedOid
+    : (
+        await runGit(exec, root, ['hash-object', '-w', `--path=${prepared.path}`, '--stdin'], {
+          stdin: mergedBytes,
+        })
+      ).trim()
+  if (nextOid === preCommitIndexEntry.oid) return
+
+  if (nextOid === committedOid && preCommitIndexEntry.mode === prepared.mode) {
+    await runGit(exec, root, literal('reset', '--quiet', 'HEAD', '--', prepared.path))
+    return
+  }
+  await runGit(exec, root, [
+    'update-index',
+    '--add',
+    '--replace',
+    '--cacheinfo',
+    preCommitIndexEntry.mode,
+    nextOid,
+    prepared.path,
+  ])
+}
+
 /**
  * Commits a mix of whole files (`files`) and partial files (`partialFiles`) inside an isolated
  * temporary index (`GIT_INDEX_FILE`). Leaves the user's real index and working tree completely
- * untouched on failure, runs commit hooks normally, and after a successful commit syncs only the
- * committed paths in the real index to `HEAD` so unselected staged changes stay intact and the
- * remaining working-tree hunks show cleanly as unstaged changes.
+ * untouched on failure, runs commit hooks normally, and after a successful commit syncs whole
+ * paths to `HEAD` while preserving unselected staged changes in partially committed files.
  */
 export async function commitWithPartialFiles(
   exec: Exec,
@@ -472,9 +902,8 @@ export async function commitWithPartialFiles(
     }
   }
 
-  const allCommittedPaths = [
-    ...new Set([...wholePaths, ...partialRemoveOldPaths, ...[...preparedMap.keys()]]),
-  ]
+  const preCommitPartialIndex = await readIndexStageModes(exec, root, [...preparedMap.keys()])
+  const committedPartialOids = new Map<string, string | null>()
 
   const folder = await mkdtemp(join(tmpdir(), 'kettu-commit-'))
   let committed: string
@@ -514,6 +943,7 @@ export async function commitWithPartialFiles(
 
     for (const prepared of preparedMap.values()) {
       if (prepared.newVersion === null && prepared.partialBytes.byteLength === 0) {
+        committedPartialOids.set(prepared.path, null)
         await runGit(exec, root, literal('update-index', '--force-remove', '--', prepared.path), {
           env: indexEnv,
         })
@@ -524,6 +954,7 @@ export async function commitWithPartialFiles(
           stdin: prepared.partialBytes,
         })
       ).trim()
+      committedPartialOids.set(prepared.path, oid)
       await runGit(
         exec,
         root,
@@ -539,10 +970,29 @@ export async function commitWithPartialFiles(
     await rm(folder, { recursive: true, force: true })
   }
 
-  // Sync only the committed paths in the real index to the new HEAD, leaving unselected staged
-  // paths and every working-tree file completely untouched.
-  if (allCommittedPaths.length > 0) {
-    await runGit(exec, root, literal('reset', '--quiet', 'HEAD', '--', ...allCommittedPaths))
+  // Sync non-partial committed paths in the real index to the new HEAD, using exact-path removal
+  // for removed paths so directory replacements never unstage unselected children.
+  const wholePresentSet = new Set(wholePresentPaths)
+  const removedNonPartial = [...new Set([...wholeRemovePaths, ...partialRemoveOldPaths])].filter(
+    (path) => !preparedMap.has(path) && !wholePresentSet.has(path),
+  )
+  const resetWholePaths = [...new Set(wholePresentPaths)].filter((path) => !preparedMap.has(path))
+  if (removedNonPartial.length > 0) {
+    await runGit(exec, root, literal('update-index', '--force-remove', '--', ...removedNonPartial))
+  }
+  if (resetWholePaths.length > 0) {
+    await runGit(exec, root, literal('reset', '--quiet', 'HEAD', '--', ...resetWholePaths))
+  }
+
+  // Reconcile each partially committed file in the real index so unselected staged changes stay.
+  for (const prepared of preparedMap.values()) {
+    await syncPartialRealIndex(
+      exec,
+      root,
+      prepared,
+      committedPartialOids.get(prepared.path) ?? null,
+      preCommitPartialIndex.get(prepared.path),
+    )
   }
   return committed
 }

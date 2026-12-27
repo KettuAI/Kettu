@@ -2389,3 +2389,176 @@ describe('amendCommit and unborn branch status', () => {
     expect(await readFile(path.join(root, 'readme.md'), 'utf8')).toBe('hello\n')
   })
 })
+
+describe('tracked file-to-directory replacements in commitFiles (#13008)', () => {
+  const cleanups: (() => Promise<void>)[] = []
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!()
+  })
+
+  async function replaceFileWithDir(repo: string, stageBoth = false): Promise<void> {
+    await rm(path.join(repo, 'config'))
+    await mkdir(path.join(repo, 'config'))
+    await writeFile(path.join(repo, 'config', 'draft.txt'), 'new draft\n')
+    if (stageBoth) {
+      gitSync(repo, 'add', '-A', 'config')
+    }
+  }
+
+  it('commits unstaged and pre-staged file-to-directory replacements atomically without disturbing unrelated staged files', async () => {
+    for (const staged of [false, true]) {
+      const fixture = await createRepoFixture({
+        config: 'old content\n',
+        'base.txt': 'base\n',
+      })
+      cleanups.push(fixture.cleanup)
+      await replaceFileWithDir(fixture.repo, staged)
+
+      // Keep both an unrelated staged file and an unselected staged sibling inside `config/`.
+      await writeFile(path.join(fixture.repo, 'other-staged.txt'), 'keep\n')
+      gitSync(fixture.repo, 'add', 'other-staged.txt')
+      if (staged) {
+        await writeFile(path.join(fixture.repo, 'config', 'unselected.txt'), 'stay-staged\n')
+        gitSync(fixture.repo, 'add', 'config/unselected.txt')
+      }
+
+      const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+      cleanups.push(() => service.dispose())
+
+      await service.commitChanges(fixture.repo, 'Replace config file with directory', [
+        'config',
+        'config/draft.txt',
+      ])
+
+      expect(gitSync(fixture.repo, 'cat-file', '-t', 'HEAD:config')).toBe('tree')
+      expect(gitSync(fixture.repo, 'ls-tree', '-r', '--name-only', 'HEAD').split('\n')).toEqual([
+        'base.txt',
+        'config/draft.txt',
+      ])
+      expect(gitShow(fixture.repo, 'HEAD:config/draft.txt')).toBe('new draft')
+      expect(gitShow(fixture.repo, 'HEAD:base.txt')).toBe('base')
+      expect(gitShow(fixture.repo, 'HEAD:other-staged.txt')).toBeNull()
+      expect(gitShow(fixture.repo, ':other-staged.txt')).toBe('keep')
+      if (staged) {
+        expect(gitShow(fixture.repo, 'HEAD:config/unselected.txt')).toBeNull()
+        expect(gitShow(fixture.repo, ':config/unselected.txt')).toBe('stay-staged')
+      } else {
+        expect(gitShortStatus(fixture.repo)).toBe('A  other-staged.txt')
+      }
+    }
+  })
+
+  it('amends unstaged and pre-staged file-to-directory replacements atomically', async () => {
+    for (const staged of [false, true]) {
+      const fixture = await createRepoFixture({
+        config: 'old content\n',
+        'base.txt': 'base\n',
+      })
+      cleanups.push(fixture.cleanup)
+      const headBefore = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+      await replaceFileWithDir(fixture.repo, staged)
+
+      const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+      cleanups.push(() => service.dispose())
+
+      await service.amendCommit(
+        fixture.repo,
+        'Amended with config directory',
+        ['config', 'config/draft.txt'],
+        headBefore,
+      )
+
+      expect(gitSync(fixture.repo, 'rev-parse', 'HEAD')).not.toBe(headBefore)
+      expect(gitSync(fixture.repo, 'rev-list', '--count', 'HEAD')).toBe('1')
+      expect(gitSync(fixture.repo, 'cat-file', '-t', 'HEAD:config')).toBe('tree')
+      expect(gitSync(fixture.repo, 'ls-tree', '-r', '--name-only', 'HEAD').split('\n')).toEqual([
+        'base.txt',
+        'config/draft.txt',
+      ])
+      expect(gitShow(fixture.repo, 'HEAD:config/draft.txt')).toBe('new draft')
+      expect(gitShow(fixture.repo, 'HEAD:base.txt')).toBe('base')
+      expect(gitShortStatus(fixture.repo)).toBe('')
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'preserves the real index intact when a hook rejects file-to-directory commit or amend',
+    async () => {
+      for (const amend of [false, true]) {
+        for (const staged of [false, true]) {
+          const fixture = await createRepoFixture({
+            config: 'old content\n',
+            'base.txt': 'base\n',
+          })
+          cleanups.push(fixture.cleanup)
+          const headBefore = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+          await replaceFileWithDir(fixture.repo, staged)
+
+          const hook = path.join(fixture.repo, '.git', 'hooks', 'pre-commit')
+          await mkdir(path.dirname(hook), { recursive: true })
+          await writeFile(hook, '#!/bin/sh\necho "hook refused" >&2\nexit 1\n')
+          await chmod(hook, 0o755)
+
+          const cachedBefore = gitSync(fixture.repo, 'diff', '--cached', '--name-status')
+          const statusBefore = gitShortStatus(fixture.repo)
+
+          const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+          cleanups.push(() => service.dispose())
+
+          await expect(
+            amend
+              ? service.amendCommit(
+                  fixture.repo,
+                  'Should fail',
+                  ['config', 'config/draft.txt'],
+                  headBefore,
+                )
+              : service.commitChanges(fixture.repo, 'Should fail', ['config', 'config/draft.txt']),
+          ).rejects.toThrow(/hook refused/)
+
+          expect(gitSync(fixture.repo, 'rev-parse', 'HEAD')).toBe(headBefore)
+          expect(gitSync(fixture.repo, 'diff', '--cached', '--name-status')).toBe(cachedBefore)
+          expect(gitShortStatus(fixture.repo)).toBe(statusBefore)
+        }
+      }
+    },
+  )
+
+  it('commits deletion-only file-to-directory and reverse directory-to-file replacements cleanly', async () => {
+    // 1. Deletion-only commit while `config/` holds an unselected untracked child.
+    const delFixture = await createRepoFixture({
+      config: 'old content\n',
+      'base.txt': 'base\n',
+    })
+    cleanups.push(delFixture.cleanup)
+    await replaceFileWithDir(delFixture.repo, false)
+
+    const delService = createGitService({ env: ENV, log: () => {} }, { exec: delFixture.exec })
+    cleanups.push(() => delService.dispose())
+
+    await delService.commitChanges(delFixture.repo, 'Delete config file only', ['config'])
+    expect(gitShow(delFixture.repo, 'HEAD:config')).toBeNull()
+    expect(gitShow(delFixture.repo, 'HEAD:config/draft.txt')).toBeNull()
+    expect(gitShortStatus(delFixture.repo)).toBe('?? config/')
+    expect(await readFile(path.join(delFixture.repo, 'config', 'draft.txt'), 'utf8')).toBe(
+      'new draft\n',
+    )
+
+    // 2. Reverse: tracked directory child `dir/old.txt` replaced by regular file `dir`.
+    const revFixture = await createRepoFixture({
+      'dir/old.txt': 'nested\n',
+      'base.txt': 'base\n',
+    })
+    cleanups.push(revFixture.cleanup)
+    await rm(path.join(revFixture.repo, 'dir'), { recursive: true, force: true })
+    await writeFile(path.join(revFixture.repo, 'dir'), 'now a file\n')
+
+    const revService = createGitService({ env: ENV, log: () => {} }, { exec: revFixture.exec })
+    cleanups.push(() => revService.dispose())
+
+    await revService.commitChanges(revFixture.repo, 'Replace dir with file', ['dir/old.txt', 'dir'])
+    expect(gitShow(revFixture.repo, 'HEAD:dir/old.txt')).toBeNull()
+    expect(gitShow(revFixture.repo, 'HEAD:dir')).toBe('now a file')
+    expect(gitShortStatus(revFixture.repo)).toBe('')
+  })
+})

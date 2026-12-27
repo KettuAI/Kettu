@@ -316,11 +316,63 @@ describe('unpushed tag detection and atomic push against real git repositories',
     await service.push(fixture.local, { remote: 'origin', branch: 'main' })
 
     const pushCall = fixture.calls.find((call) => call.args[0] === 'push')
+    expect(pushCall!.args).toContain('--no-follow-tags')
     expect(pushCall!.args).not.toContain('--atomic')
 
     const refs = bareRefs(fixture.bare)
     expect(refs.get('refs/heads/main')).toBe(headOid)
     expect(refs.has('refs/tags/v1.2.3')).toBe(false)
+  })
+
+  it('does not implicitly push annotated tags when push.followTags is enabled (#13007)', async () => {
+    const fixture = await createRepoFixture()
+    cleanups.push(() => fixture.cleanup())
+
+    gitSync(fixture.local, 'config', 'push.followTags', 'true')
+    await writeFile(path.join(fixture.local, 'a.txt'), 'follow-tags\n')
+    gitSync(fixture.local, 'add', '.')
+    gitSync(fixture.local, 'commit', '-q', '-m', 'Commit with annotated tag')
+    const headOid = gitSync(fixture.local, 'rev-parse', 'HEAD')
+    gitSync(fixture.local, 'tag', '-a', 'rc1', '-m', 'Candidate')
+    gitSync(fixture.local, 'tag', 'light')
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => service.dispose())
+
+    // 1. Explicit branch-only push updates the branch and leaves both local tags unpushed.
+    fixture.calls.length = 0
+    await service.push(fixture.local, { remote: 'origin', branch: 'main' })
+
+    const pushCall = fixture.calls.find((call) => call.args[0] === 'push')
+    expect(pushCall).toBeDefined()
+    expect(pushCall!.args).toContain('--no-follow-tags')
+    expect(pushCall!.args).not.toContain('--atomic')
+
+    const refsAfterBranchOnly = bareRefs(fixture.bare)
+    expect(refsAfterBranchOnly.get('refs/heads/main')).toBe(headOid)
+    expect(refsAfterBranchOnly.has('refs/tags/rc1')).toBe(false)
+    expect(refsAfterBranchOnly.has('refs/tags/light')).toBe(false)
+
+    // 2. Pushing a selected tag pushes only that tag, not other local annotated tags.
+    gitSync(fixture.local, 'tag', '-a', 'rc2', '-m', 'Second candidate')
+    await service.push(fixture.local, { remote: 'origin', branch: 'main', tags: ['light'] })
+    const refsAfterSelected = bareRefs(fixture.bare)
+    expect(refsAfterSelected.get('refs/tags/light')).toBe(headOid)
+    expect(refsAfterSelected.has('refs/tags/rc1')).toBe(false)
+    expect(refsAfterSelected.has('refs/tags/rc2')).toBe(false)
+
+    // 3. Publishing a new branch without tags also keeps annotated tags local.
+    gitSync(fixture.local, 'checkout', '-q', '-b', 'feat/no-follow')
+    await writeFile(path.join(fixture.local, 'feat.txt'), 'feat\n')
+    gitSync(fixture.local, 'add', '.')
+    gitSync(fixture.local, 'commit', '-q', '-m', 'Feature commit')
+    const featOid = gitSync(fixture.local, 'rev-parse', 'HEAD')
+    gitSync(fixture.local, 'tag', '-a', 'feat-rc1', '-m', 'Feature candidate')
+
+    await service.publishBranch(fixture.local, 'origin')
+    const refsAfterPublish = bareRefs(fixture.bare)
+    expect(refsAfterPublish.get('refs/heads/feat/no-follow')).toBe(featOid)
+    expect(refsAfterPublish.has('refs/tags/feat-rc1')).toBe(false)
   })
 
   it('rolls back branch update atomically when a tag ref fails on the remote', async () => {
