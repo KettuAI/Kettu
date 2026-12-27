@@ -17,6 +17,7 @@ import {
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeRef } from '@shared/host-dispatch'
 import { hostReachable, unreachableText } from '@shared/host-reach'
 import type { ComputerUseView } from '@shared/thread'
+import { HostError } from '../errors'
 import type { LogFn } from '../storage'
 import type { ComputerUse } from './service'
 import { ComputerToolError, extractComputerHost } from './tools'
@@ -44,6 +45,22 @@ interface ActiveRemoteHold {
   hostName: string
   hold: RemoteComputerHoldSnapshot
 }
+
+interface PendingRemoteCall {
+  hostId: string
+  hostName: string
+  count: number
+}
+
+interface AppliedRemoteControl {
+  seq: number
+  hostId: string
+  action: 'take-over' | 'hand-back' | 'stop'
+}
+
+type RemoteControlOutcome =
+  | { ok: true; hold: RemoteComputerHoldSnapshot | null }
+  | { ok: false; code: 'offline' | 'failed'; message: string }
 
 function failure(code: ComputerToolErrorCode, message: string): CallToolResult {
   return {
@@ -81,12 +98,20 @@ function toView(
 export class ComputerToolsRouter {
   /** Which paired remote computer each local session currently holds, if any. */
   private readonly activeRemote = new Map<string, ActiveRemoteHold>()
+  /** In-flight remote calls so control actions still reach a host before the first call settles. */
+  private readonly pendingRemote = new Map<string, PendingRemoteCall>()
   /** Local sessions holding this computer via full-screen Remote Desktop vision. */
   private readonly activeLocalScreen = new Set<string>()
   /** Remote hosts stopped by the user during a local session's current turn. */
   private readonly stoppedRemote = new Map<string, Set<string>>()
   /** Local sessions stopped from local full-screen vision for the current turn. */
   private readonly stoppedLocalScreen = new Set<string>()
+  /** Per-session sequence bumped on each control action to drop stale out-of-order replies. */
+  private readonly controlSeq = new Map<string, number>()
+  /** Per-session sequence bumped on turn end so late replies never resurrect a finished turn. */
+  private readonly turnSeq = new Map<string, number>()
+  /** Latest confirmed remote control action per session for reconciling overlapping calls. */
+  private readonly appliedControl = new Map<string, AppliedRemoteControl>()
 
   constructor(private readonly deps: ComputerToolsRouterDeps) {}
 
@@ -170,10 +195,13 @@ export class ComputerToolsRouter {
       this.activeRemote.delete(sessionId)
       this.deps.using(sessionId, null)
       this.publishOutgoingHold()
-      void this.sendRemoteControl(previous.hostId, sessionId, 'release')
+      void this.sendRemoteControl(previous.hostId, previous.hostName, sessionId, 'release')
     }
 
     const caller = this.callerOf(sessionId)
+    const callTurnSeq = this.turnSeq.get(sessionId) ?? 0
+    const callControlSeq = this.controlSeq.get(sessionId) ?? 0
+    this.trackPendingRemote(sessionId, target.hostId, target.name)
 
     let answer: HostBridgeAnswer
     try {
@@ -187,6 +215,8 @@ export class ComputerToolsRouter {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       return failure('failed', `Remote computer use failed on “${target.name}”: ${message}`)
+    } finally {
+      this.releasePendingRemote(sessionId, target.hostId)
     }
 
     if (!answer.ok) {
@@ -203,24 +233,33 @@ export class ComputerToolsRouter {
         ? remote.structuredContent.code
         : null
 
-    if (errorCode === 'stopped') {
-      const set = this.stoppedRemote.get(sessionId) ?? new Set<string>()
-      set.add(target.hostId)
-      this.stoppedRemote.set(sessionId, set)
-      if (this.activeRemote.get(sessionId)?.hostId === target.hostId) {
+    const turnActive = (this.turnSeq.get(sessionId) ?? 0) === callTurnSeq
+    const alreadyStopped = this.stoppedRemote.get(sessionId)?.has(target.hostId) === true
+    if (turnActive && !alreadyStopped) {
+      if (errorCode === 'stopped') {
+        const set = this.stoppedRemote.get(sessionId) ?? new Set<string>()
+        set.add(target.hostId)
+        this.stoppedRemote.set(sessionId, set)
+        if (this.activeRemote.get(sessionId)?.hostId === target.hostId) {
+          this.activeRemote.delete(sessionId)
+          this.deps.using(sessionId, null)
+          this.publishOutgoingHold()
+        }
+      } else if (remote.hold) {
+        if (!this.isStaleCallHold(sessionId, target.hostId, callControlSeq, remote.hold)) {
+          const remoteHost = { hostId: target.hostId, hostName: target.name }
+          this.activeRemote.set(sessionId, { ...remoteHost, hold: remote.hold })
+          this.deps.using(sessionId, toView(remote.hold, remoteHost))
+          this.publishOutgoingHold()
+        }
+      } else if (
+        (this.controlSeq.get(sessionId) ?? 0) === callControlSeq &&
+        this.activeRemote.get(sessionId)?.hostId === target.hostId
+      ) {
         this.activeRemote.delete(sessionId)
         this.deps.using(sessionId, null)
         this.publishOutgoingHold()
       }
-    } else if (remote.hold) {
-      const remoteHost = { hostId: target.hostId, hostName: target.name }
-      this.activeRemote.set(sessionId, { ...remoteHost, hold: remote.hold })
-      this.deps.using(sessionId, toView(remote.hold, remoteHost))
-      this.publishOutgoingHold()
-    } else if (this.activeRemote.get(sessionId)?.hostId === target.hostId) {
-      this.activeRemote.delete(sessionId)
-      this.deps.using(sessionId, null)
-      this.publishOutgoingHold()
     }
 
     return {
@@ -231,58 +270,119 @@ export class ComputerToolsRouter {
   }
 
   /** Forwards Take over / Hand back / Stop from the local composer row or shortcut to remote or local screen holds. */
-  control(sessionId: string, action: 'take-over' | 'hand-back' | 'stop'): void {
+  async control(sessionId: string, action: 'take-over' | 'hand-back' | 'stop'): Promise<void> {
+    const seq = this.bumpControlSeq(sessionId)
+    const turnSeq = this.turnSeq.get(sessionId) ?? 0
+    const tasks: Promise<void>[] = []
+
     if (this.activeLocalScreen.has(sessionId)) {
       if (action === 'stop') {
         this.stoppedLocalScreen.add(sessionId)
         this.activeLocalScreen.delete(sessionId)
         this.deps.using(sessionId, null)
         this.deps.stopped(sessionId)
-        void this.sendLocalScreenControl(sessionId, 'stop')
+        tasks.push(this.sendLocalScreenControl(sessionId, 'stop').then(() => {}))
       } else {
-        void this.sendLocalScreenControl(sessionId, action).then((hold) => {
-          if (!this.activeLocalScreen.has(sessionId)) return
-          if (hold) {
-            this.deps.using(sessionId, toView(hold, null))
-          } else {
-            this.activeLocalScreen.delete(sessionId)
-            this.deps.using(sessionId, null)
-          }
-        })
-      }
-    }
-    const active = this.activeRemote.get(sessionId)
-    if (!active) return
-    if (action === 'stop') {
-      const set = this.stoppedRemote.get(sessionId) ?? new Set<string>()
-      set.add(active.hostId)
-      this.stoppedRemote.set(sessionId, set)
-      this.activeRemote.delete(sessionId)
-      this.deps.using(sessionId, null)
-      this.publishOutgoingHold()
-      this.deps.stopped(sessionId)
-      void this.sendRemoteControl(active.hostId, sessionId, 'stop')
-      return
-    }
-    void this.sendRemoteControl(active.hostId, sessionId, action).then((hold) => {
-      if (this.activeRemote.get(sessionId)?.hostId !== active.hostId) return
-      if (hold) {
-        this.activeRemote.set(sessionId, { ...active, hold })
-        this.deps.using(
-          sessionId,
-          toView(hold, { hostId: active.hostId, hostName: active.hostName }),
+        tasks.push(
+          this.sendLocalScreenControl(sessionId, action).then((result) => {
+            if (!result.ok) {
+              throw new HostError(
+                result.code === 'offline' ? 'unavailable' : 'internal',
+                result.message,
+              )
+            }
+            if (
+              (this.turnSeq.get(sessionId) ?? 0) !== turnSeq ||
+              (this.controlSeq.get(sessionId) ?? 0) !== seq ||
+              !this.activeLocalScreen.has(sessionId)
+            ) {
+              return
+            }
+            if (result.hold) {
+              this.deps.using(sessionId, toView(result.hold, null))
+            } else {
+              this.activeLocalScreen.delete(sessionId)
+              this.deps.using(sessionId, null)
+            }
+          }),
         )
-        this.publishOutgoingHold()
-      } else {
-        this.activeRemote.delete(sessionId)
-        this.deps.using(sessionId, null)
-        this.publishOutgoingHold()
       }
-    })
+    }
+
+    const active = this.activeRemote.get(sessionId)
+    const target = active ?? this.pendingRemote.get(sessionId)
+    if (target) {
+      if (action === 'stop') {
+        const set = this.stoppedRemote.get(sessionId) ?? new Set<string>()
+        set.add(target.hostId)
+        this.stoppedRemote.set(sessionId, set)
+        this.appliedControl.set(sessionId, { seq, hostId: target.hostId, action: 'stop' })
+        if (active) {
+          this.activeRemote.delete(sessionId)
+          this.deps.using(sessionId, null)
+          this.publishOutgoingHold()
+        }
+        this.deps.stopped(sessionId)
+        tasks.push(
+          this.sendRemoteControl(target.hostId, target.hostName, sessionId, 'stop').then(() => {}),
+        )
+      } else {
+        tasks.push(
+          this.sendRemoteControl(target.hostId, target.hostName, sessionId, action).then(
+            (result) => {
+              if (!result.ok) {
+                throw new HostError(
+                  result.code === 'offline' ? 'unavailable' : 'internal',
+                  result.message,
+                )
+              }
+              if (
+                (this.turnSeq.get(sessionId) ?? 0) !== turnSeq ||
+                (this.controlSeq.get(sessionId) ?? 0) !== seq ||
+                this.stoppedRemote.get(sessionId)?.has(target.hostId)
+              ) {
+                return
+              }
+              const current = this.activeRemote.get(sessionId)
+              if (current && current.hostId !== target.hostId) return
+              this.appliedControl.set(sessionId, { seq, hostId: target.hostId, action })
+              if (result.hold) {
+                this.activeRemote.set(sessionId, {
+                  hostId: target.hostId,
+                  hostName: target.hostName,
+                  hold: result.hold,
+                })
+                this.deps.using(
+                  sessionId,
+                  toView(result.hold, { hostId: target.hostId, hostName: target.hostName }),
+                )
+                this.publishOutgoingHold()
+                if (action === 'hand-back' && result.hold.control === 'you') {
+                  throw new HostError(
+                    'internal',
+                    `Computer control on “${target.hostName}” is still held by the user.`,
+                  )
+                }
+              } else if (current?.hostId === target.hostId) {
+                this.activeRemote.delete(sessionId)
+                this.deps.using(sessionId, null)
+                this.publishOutgoingHold()
+              }
+            },
+          ),
+        )
+      }
+    }
+
+    if (tasks.length > 0) await Promise.all(tasks)
   }
 
   /** Releases any remote or local screen hold when the local session's turn ends. */
   turnEnded(sessionId: string): void {
+    this.turnSeq.set(sessionId, (this.turnSeq.get(sessionId) ?? 0) + 1)
+    this.bumpControlSeq(sessionId)
+    this.appliedControl.delete(sessionId)
+    this.pendingRemote.delete(sessionId)
     this.stoppedRemote.delete(sessionId)
     this.stoppedLocalScreen.delete(sessionId)
     if (this.activeLocalScreen.delete(sessionId)) {
@@ -294,12 +394,14 @@ export class ComputerToolsRouter {
     this.activeRemote.delete(sessionId)
     this.deps.using(sessionId, null)
     this.publishOutgoingHold()
-    void this.sendRemoteControl(active.hostId, sessionId, 'release')
+    void this.sendRemoteControl(active.hostId, active.hostName, sessionId, 'release')
   }
 
   /** Cleans up when the local session leaves memory. */
   forget(sessionId: string): void {
     this.turnEnded(sessionId)
+    this.turnSeq.delete(sessionId)
+    this.controlSeq.delete(sessionId)
   }
 
   /** Releases every active remote or local screen hold when the host shuts down. */
@@ -307,13 +409,17 @@ export class ComputerToolsRouter {
     const remoteEntries = [...this.activeRemote.entries()]
     const localEntries = [...this.activeLocalScreen]
     this.activeRemote.clear()
+    this.pendingRemote.clear()
     this.activeLocalScreen.clear()
     this.stoppedRemote.clear()
     this.stoppedLocalScreen.clear()
+    this.appliedControl.clear()
+    this.controlSeq.clear()
+    this.turnSeq.clear()
     this.publishOutgoingHold()
     await Promise.allSettled([
       ...remoteEntries.map(([sessionId, active]) =>
-        this.sendRemoteControl(active.hostId, sessionId, 'release'),
+        this.sendRemoteControl(active.hostId, active.hostName, sessionId, 'release'),
       ),
       ...localEntries.map((sessionId) => this.sendLocalScreenControl(sessionId, 'release')),
     ])
@@ -410,10 +516,44 @@ export class ComputerToolsRouter {
     })
   }
 
+  private bumpControlSeq(sessionId: string): number {
+    const next = (this.controlSeq.get(sessionId) ?? 0) + 1
+    this.controlSeq.set(sessionId, next)
+    return next
+  }
+
+  private trackPendingRemote(sessionId: string, hostId: string, hostName: string): void {
+    const existing = this.pendingRemote.get(sessionId)
+    if (existing && existing.hostId === hostId) {
+      existing.count += 1
+      existing.hostName = hostName
+      return
+    }
+    this.pendingRemote.set(sessionId, { hostId, hostName, count: 1 })
+  }
+
+  private releasePendingRemote(sessionId: string, hostId: string): void {
+    const existing = this.pendingRemote.get(sessionId)
+    if (!existing || existing.hostId !== hostId) return
+    if (existing.count <= 1) this.pendingRemote.delete(sessionId)
+    else existing.count -= 1
+  }
+
+  private isStaleCallHold(
+    sessionId: string,
+    hostId: string,
+    callControlSeq: number,
+    hold: RemoteComputerHoldSnapshot,
+  ): boolean {
+    const applied = this.appliedControl.get(sessionId)
+    if (!applied || applied.seq <= callControlSeq || applied.hostId !== hostId) return false
+    return applied.action === 'hand-back' && hold.control === 'you'
+  }
+
   private async sendLocalScreenControl(
     sourceSessionId: string,
     action: RemoteComputerControlAction,
-  ): Promise<RemoteComputerHoldSnapshot | null> {
+  ): Promise<RemoteControlOutcome> {
     try {
       const answer = await this.deps.bridge({
         kind: 'remote_desktop_agent_control',
@@ -421,18 +561,30 @@ export class ComputerToolsRouter {
         sourceSessionId,
         action,
       })
-      if (!answer.ok || typeof answer.data !== 'object' || answer.data === null) return null
-      return (answer.data as { hold?: RemoteComputerHoldSnapshot | null }).hold ?? null
-    } catch {
-      return null
+      if (!answer.ok) {
+        return {
+          ok: false,
+          code: answer.code === 'offline' ? 'offline' : 'failed',
+          message: answer.message || `Screen control (${action}) failed.`,
+        }
+      }
+      const hold =
+        typeof answer.data === 'object' && answer.data !== null
+          ? ((answer.data as { hold?: RemoteComputerHoldSnapshot | null }).hold ?? null)
+          : null
+      return { ok: true, hold }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      return { ok: false, code: 'failed', message: `Screen control (${action}) failed: ${detail}` }
     }
   }
 
   private async sendRemoteControl(
     hostId: string,
+    hostName: string,
     sourceSessionId: string,
     action: RemoteComputerControlAction,
-  ): Promise<RemoteComputerHoldSnapshot | null> {
+  ): Promise<RemoteControlOutcome> {
     try {
       const answer = await this.deps.bridge({
         kind: 'computer_control',
@@ -440,16 +592,33 @@ export class ComputerToolsRouter {
         sourceSessionId,
         action,
       })
-      if (!answer.ok || typeof answer.data !== 'object' || answer.data === null) return null
-      return (answer.data as { hold?: RemoteComputerHoldSnapshot | null }).hold ?? null
+      if (!answer.ok) {
+        this.deps.log(
+          'warn',
+          `Remote computer control (${action}) on host ${hostId} failed: ${answer.message}`,
+        )
+        return {
+          ok: false,
+          code: answer.code === 'offline' ? 'offline' : 'failed',
+          message: answer.message || `Remote computer control (${action}) failed on “${hostName}”.`,
+        }
+      }
+      const hold =
+        typeof answer.data === 'object' && answer.data !== null
+          ? ((answer.data as { hold?: RemoteComputerHoldSnapshot | null }).hold ?? null)
+          : null
+      return { ok: true, hold }
     } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
       this.deps.log(
         'warn',
-        `Remote computer control (${action}) on host ${hostId} failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
+        `Remote computer control (${action}) on host ${hostId} failed: ${detail}`,
       )
-      return null
+      return {
+        ok: false,
+        code: 'failed',
+        message: `Remote computer control (${action}) failed on “${hostName}”: ${detail}`,
+      }
     }
   }
 }
