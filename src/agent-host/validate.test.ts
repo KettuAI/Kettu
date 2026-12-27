@@ -330,6 +330,19 @@ describe('createValidators', () => {
     rejects(() => posix['sessions.taskLog']({ sessionId: 's', taskId: 'b1', beforeOffset: -1 }))
   })
 
+  it('validates sessionId and action for sessions.goalAction', () => {
+    const goalAction = posix['sessions.goalAction']
+    for (const action of ['pause', 'resume', 'cancel'] as const) {
+      expect(goalAction({ sessionId: 's', action, extra: 1 })).toEqual({
+        sessionId: 's',
+        action,
+      })
+    }
+    rejects(() => goalAction({ sessionId: 's' }))
+    rejects(() => goalAction({ sessionId: 's', action: 'stop' }))
+    rejects(() => goalAction({ action: 'pause' }))
+  })
+
   it('takes a side question, its quote and the agent picked to answer it', () => {
     expect(posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', other: 1 })).toEqual({
       sessionId: 's',

@@ -2,6 +2,7 @@
 // acts on. Every protocol's mapper produces these, and the helpers here hold for each of them.
 
 import type { PlanLimit } from '@shared/agent-host'
+import type { SessionGoal } from '@shared/session-goal'
 import type { Platform } from '@shared/platform'
 import { startsWithPromptHeader, stripPromptHeaders } from '@shared/prompt-headers'
 import type { SwarmMemberInfo } from '@shared/swarm'
@@ -242,6 +243,12 @@ export type MapperEffect =
       attachmentId: string
       mimeType: string
       data: string // base64
+    }
+  // Native harness goal state observed via tool calls, ACP events, or durable wire logs.
+  | {
+      kind: 'goal'
+      goal: SessionGoal | null
+      source?: 'tool' | 'event' | 'wire'
     }
 
 export interface MapperOutput {

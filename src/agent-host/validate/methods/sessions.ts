@@ -73,6 +73,7 @@ import {
 import type { RemoteStarterRef } from '@shared/host-dispatch'
 import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
 import { inspection, worktreeRequest } from '../git'
+import { isSessionGoalAction } from '@shared/session-goal'
 import {
   isSessionImportTier,
   MAX_DISCOVER_LIMIT,
@@ -734,6 +735,13 @@ export function sessionsValidators(
     },
     'sessions.attachEarly': session,
     'sessions.cancel': session,
+    'sessions.goalAction': (params) => {
+      const o = fields(params)
+      if (!isSessionGoalAction(o.action)) {
+        throw invalidParams('action must be pause, resume or cancel')
+      }
+      return { sessionId: sessionId(o), action: o.action }
+    },
     'sessions.runningWork': (params) => {
       const o = fields(params)
       if (!Array.isArray(o.sessionIds)) throw invalidParams('sessionIds must be a list')

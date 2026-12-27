@@ -153,6 +153,7 @@ import {
   titleOf,
   formatStructuredTargetProject,
   formatTargetProjectText,
+  goalHeaderText,
   targetLine,
   result,
   sessionActiveWork,
@@ -1686,7 +1687,7 @@ export class SessionTools {
         : ''
     const header =
       `${titleOf(session)} (id: ${session.id}, agent: ${session.agentId}${hostSuffix}), ` +
-      `${toolStatus(session.status)}${waitSuffix}${session.pinned ? ', pinned' : ''}${session.archived ? ', archived' : ''}` +
+      `${toolStatus(session.status)}${waitSuffix}${goalHeaderText(session.goal)}${session.pinned ? ', pinned' : ''}${session.archived ? ', archived' : ''}` +
       `${resolvedMode.text}${choicesText(choices)}${worktreeText(session)}${contextSuffix}, updated ${iso(session.updatedAt)}.` +
       `${activeWorkSuffix}${errorSuffix}${worktreeSuffix}`
     let text = header

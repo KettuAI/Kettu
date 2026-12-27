@@ -541,6 +541,8 @@ import type { AgentColor } from './settings'
 import type { CatalogSection } from './settings-catalog'
 import type { SwarmBadgeSummary } from './swarm'
 export type { SwarmBadgeSummary } from './swarm'
+import type { SessionGoal, SessionGoalAction } from './session-goal'
+export type { SessionGoal, SessionGoalAction } from './session-goal'
 import type {
   AllowProjectConfigResult,
   ProjectConfigConsentRow,
@@ -1874,6 +1876,8 @@ export interface SessionSummary {
   interrupted?: SessionInterrupted | null
   /** 活跃或历史 Swarm 协同的轻量徽标摘要；非 Swarm 会话缺省或为 null。 */
   swarm?: SwarmBadgeSummary | null
+  /** Active or paused native harness goal (e.g. Kimi Code); absent or null when none. */
+  goal?: SessionGoal | null
 }
 
 /**
@@ -3918,6 +3922,10 @@ export interface HostContract
   // the message need not wait for its start. Nothing is sent; unused, it is let go again.
   'sessions.attachEarly': { params: { sessionId: string }; result: void }
   'sessions.cancel': { params: { sessionId: string }; result: void }
+  'sessions.goalAction': {
+    params: { sessionId: string; action: SessionGoalAction }
+    result: SessionGoal | null
+  }
   // What ending these sessions and their sub-sessions would stop, for the ones with any.
   'sessions.runningWork': { params: { sessionIds: string[] }; result: { sessions: RunningWork[] } }
   // Live or stored usage for these sessions, for rolling up a session family's tokens and cost.
@@ -5542,6 +5550,7 @@ export const HOST_METHODS = [
   'sessions.checkSend',
   'sessions.attachEarly',
   'sessions.cancel',
+  'sessions.goalAction',
   'sessions.runningWork',
   'sessions.usages',
   'sessions.idleRelease',

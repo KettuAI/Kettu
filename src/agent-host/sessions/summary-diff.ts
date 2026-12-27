@@ -1,6 +1,7 @@
 // Comparing summaries, so that only a real change is sent.
 
 import type { SessionSummary, StillRunning } from '@shared/agent-host'
+import { cloneSessionGoal } from '@shared/session-goal'
 import type { SessionUsage } from '@shared/thread'
 
 export function sameStillRunning(a: StillRunning | null, b: StillRunning | null): boolean {
@@ -79,7 +80,8 @@ export function snapshotSummaryForDiff(summary: SessionSummary): SessionSummary 
     !summary.cache &&
     !summary.activity &&
     !summary.prepared &&
-    !summary.importInfo
+    !summary.importInfo &&
+    !summary.goal
   ) {
     return summary
   }
@@ -100,5 +102,6 @@ export function snapshotSummaryForDiff(summary: SessionSummary): SessionSummary 
     ...(summary.activity ? { activity: { ...summary.activity } } : {}),
     ...(summary.prepared ? { prepared: structuredClone(summary.prepared) } : {}),
     ...(summary.importInfo ? { importInfo: { ...summary.importInfo } } : {}),
+    ...(summary.goal ? { goal: cloneSessionGoal(summary.goal) } : {}),
   }
 }

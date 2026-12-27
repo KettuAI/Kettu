@@ -491,9 +491,12 @@ function SessionBody({
     syncSessionStopping(sessionId, running, turnStartedAt)
   }, [sessionId, running, turnStartedAt])
 
+  const activeGoal = summary.goal?.status === 'active' && !away && !sessionIsArchived && !isBotWork
+
   useEscapeToCancel({
     sessionId,
     running: !!session && running && canCancelTurn,
+    activeGoal: !!session && activeGoal && canCancelTurn,
     focused,
     hostId,
     projectPath: folder,
@@ -956,6 +959,7 @@ function usePermissionKeys(
 function useEscapeToCancel({
   sessionId,
   running,
+  activeGoal,
   focused,
   hostId,
   projectPath,
@@ -965,6 +969,7 @@ function useEscapeToCancel({
 }: {
   sessionId: string
   running: boolean
+  activeGoal: boolean
   focused: boolean
   hostId: string | null
   projectPath: string | null
@@ -973,7 +978,7 @@ function useEscapeToCancel({
   containerRef: RefObject<HTMLElement | null>
 }): void {
   useEffect(() => {
-    if (!running || !focused) return
+    if ((!running && !activeGoal) || !focused) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return
       // 处于视频等 HTML 全屏态时，首次按 Esc 仅用于退出全屏，不取消会话或拒绝审批卡。
@@ -1002,6 +1007,11 @@ function useEscapeToCancel({
       if (outcome !== 'stop') return
       // One Stop key does one thing: this one is not also taken as leaving the sidebar's Activity.
       event.preventDefault()
+      if (activeGoal && useSessionsStore.getState().byId[sessionId]?.goal?.status === 'active') {
+        void host('sessions.goalAction', { sessionId, action: 'pause' }).catch(onError)
+        return
+      }
+      if (!running) return
       cancelTurnWithRestore({
         sessionId,
         hostId,
@@ -1016,5 +1026,15 @@ function useEscapeToCancel({
       window.removeEventListener('keydown', onKeyDown)
       resetStopSessionArm()
     }
-  }, [sessionId, running, focused, hostId, projectPath, allowRestore, onError, containerRef])
+  }, [
+    sessionId,
+    running,
+    activeGoal,
+    focused,
+    hostId,
+    projectPath,
+    allowRestore,
+    onError,
+    containerRef,
+  ])
 }

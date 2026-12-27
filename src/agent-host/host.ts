@@ -11682,6 +11682,10 @@ export class AgentHost {
       'sessions.checkSend': ({ scope, requestId }) => sessions.sends.check(scope, requestId),
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
       'sessions.cancel': ({ sessionId }) => sessions.cancel(sessionId),
+      'sessions.goalAction': ({ sessionId, action }, { portId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.kimiGoals.performAction(sessionId, action, portId)
+      },
       'sessions.runningWork': ({ sessionIds }) => ({ sessions: sessions.runningWork(sessionIds) }),
       'sessions.usages': ({ sessionIds }) =>
         sessions.usages(sessionIds).then((list) => ({ sessions: list })),

@@ -1106,6 +1106,65 @@
       "done": "已完成"
     }
   },
+  "goalChip": {
+    "title": "目标",
+    "chipLabel": "目标（{{status}}）：{{objective}}",
+    "activeTurns": "进行中 · {{count}} 轮",
+    "objective": "目标内容",
+    "criteria": "完成条件",
+    "criteriaProgress": "条件进度",
+    "criteriaCount": "{{done}}/{{total}}",
+    "criteriaMeterLabel": "已完成 {{done}}/{{total}} 条目标条件",
+    "turnsSummary_other": "已续跑 {{count}} 轮",
+    "status": {
+      "active": "进行中",
+      "paused": "已暂停",
+      "blocked": "已阻塞",
+      "complete": "已完成"
+    },
+    "fact": {
+      "autoContinuing": "自动续跑中",
+      "inherited": "继承自旧会话",
+      "completed": "目标达成",
+      "overBudget": "已达预算上限"
+    },
+    "actor": {
+      "user": "由用户操作",
+      "model": "由智能体更新",
+      "runtime": "由运行时触发",
+      "system": "由系统触发"
+    },
+    "budget": {
+      "tokensTitle": "Token 预算",
+      "tokensLabel": "Token 预算：已用 {{used}} / {{limit}}（{{percent}}%）",
+      "turnsTitle": "轮次预算",
+      "turnsLabel": "轮次预算：已用 {{used}} / {{limit}}（{{percent}}%）",
+      "timeTitle": "时长预算",
+      "timeLabel": "时长预算：已用 {{used}} / {{limit}}（{{percent}}%）",
+      "none": "未设预算上限"
+    },
+    "metrics": {
+      "turns": "续跑轮次",
+      "tokens": "已用 Token",
+      "elapsed": "已用时长"
+    },
+    "actions": {
+      "pause": "暂停目标",
+      "resume": "恢复目标",
+      "cancel": "取消目标",
+      "clear": "清除目标"
+    }
+  },
+  "goalBar": {
+    "gapTitle": "目标进行中 · 即将自动续跑下一轮",
+    "gapMetrics": "{{turns}} 轮 · {{tokens}} token · {{elapsed}}",
+    "pause": "暂停目标",
+    "cancel": "取消",
+    "inheritedTitle": "继承的目标已暂停",
+    "inheritedHint": "来自旧会话 · 确认恢复前不会自动续跑",
+    "resume": "恢复目标",
+    "clear": "清除目标"
+  },
   "userActions": {
     "steered": "已插入当前对话",
     "copyMessage": "复制消息",

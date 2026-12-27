@@ -404,6 +404,7 @@ import {
   streamedWrite,
   type McpNaming,
 } from './kettu-calls'
+import { createKimiGoalTracker, tryDeliverKimiGoalUpdate, type KimiGoalTracker } from './kimi-goal'
 import { OmpBackgroundWait } from './omp-background-wait'
 import { ownTitles } from './own-titles'
 import { applyOpenedProviderModel } from './provider-model'
@@ -1165,6 +1166,7 @@ export class AcpConnection implements AgentConnection {
   private agyStreamRetry: AgyStreamRetryWatcher | null = null
   /** Detects when OMP finished replying and is held open waiting on async background jobs. */
   private ompWait: OmpBackgroundWait | null = null
+  private kimiGoal: KimiGoalTracker | null = null
   /** Per-session streaming strippers for agy's hidden `<!--kettu-next: ...-->` marker. */
   private readonly agySuggestions = new Map<string, AgySuggestionState>()
   /** Trailing inline warning notice observed during the current agy prompt (`id` is null while suppressed for auto-retry). */
@@ -2047,6 +2049,7 @@ export class AcpConnection implements AgentConnection {
               this.deliverModelRetry(sessionId, retry)
               return
             }
+            if (tryDeliverKimiGoalUpdate(this.kimiGoal, sessionId, params.update)) return
             hooks.ignored(sessionId, `session update ${variant}`)
             return
           }
@@ -2680,6 +2683,7 @@ export class AcpConnection implements AgentConnection {
         this.agyWait?.onUpdate(sessionId, update, replaying)
       }
       this.ompWait?.onUpdate(sessionId, update, replaying)
+      this.kimiGoal?.onUpdate(sessionId, update, target, replaying, this.prompting.has(sessionId))
       this.applyUpdate(sessionId, update, target)
       if (
         !replaying &&
@@ -2910,6 +2914,7 @@ export class AcpConnection implements AgentConnection {
     this.agyWait?.forget(sessionId)
     this.agyStreamRetry?.forget(sessionId)
     this.ompWait?.forget(sessionId)
+    this.kimiGoal?.forget(sessionId)
     this.agySwarm?.forget(sessionId)
     this.clearLoadedSubagentsOf(sessionId)
     this.agyWindows.delete(sessionId)
@@ -2971,6 +2976,7 @@ export class AcpConnection implements AgentConnection {
     this.agyWait?.stop()
     this.agyStreamRetry?.stop()
     this.ompWait?.stop()
+    this.kimiGoal?.stop()
     this.agySwarm?.stop()
     this.loadedSubagents.clear()
     this.healingSubagents.clear()
@@ -3531,6 +3537,12 @@ export class AcpConnection implements AgentConnection {
       const wait = this.ompWait
       void this.connection.closed.then(() => wait.stop())
     }
+    this.kimiGoal?.stop()
+    this.kimiGoal = createKimiGoalTracker(
+      this.hooks,
+      (id) => this.targets.get(id),
+      this.connection.closed,
+    )
     return result
   }
 
@@ -4489,6 +4501,7 @@ export class AcpConnection implements AgentConnection {
     this.agyWait?.forget(sessionId)
     this.agyStreamRetry?.forget(sessionId)
     this.ompWait?.forget(sessionId)
+    this.kimiGoal?.forget(sessionId)
     this.agySuggestions.delete(sessionId)
     this.agyTurnNotice.delete(sessionId)
     this.agyPendingCompact.delete(sessionId)
@@ -4955,6 +4968,7 @@ export class AcpConnection implements AgentConnection {
         this.agyStreamRetry?.onPromptEnd(sessionId)
         const aborted = failed || answer?.response.stopReason === 'cancelled'
         this.ompWait?.onPromptEnd(sessionId, aborted)
+        this.kimiGoal?.onPromptEnd(sessionId)
         chunked = this.chunkUsage.get(sessionId) ?? null
         this.chunkUsage.delete(sessionId)
         called = this.gooseCalls.get(sessionId)?.tokens ?? null
@@ -6920,6 +6934,7 @@ export class AcpConnection implements AgentConnection {
     config: ConfigOption[],
     full = false,
   ): ConfigOption[] {
+    if (!options.hidden) this.kimiGoal?.onSessionOpened(sessionId, cwd)
     if (!this.agy) return config
     const rawMode = currentMode(config)
     const state = { full, managedAuto: false }

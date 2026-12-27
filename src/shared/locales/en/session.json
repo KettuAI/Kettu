@@ -1158,6 +1158,66 @@
       "done": "Done"
     }
   },
+  "goalChip": {
+    "title": "Goal",
+    "chipLabel": "Goal ({{status}}): {{objective}}",
+    "activeTurns": "Active · {{count}}t",
+    "objective": "Objective",
+    "criteria": "Completion criteria",
+    "criteriaProgress": "Criteria progress",
+    "criteriaCount": "{{done}}/{{total}}",
+    "criteriaMeterLabel": "{{done}} of {{total}} completion criteria met",
+    "turnsSummary_one": "{{count}} turn",
+    "turnsSummary_other": "{{count}} turns",
+    "status": {
+      "active": "Active",
+      "paused": "Paused",
+      "blocked": "Blocked",
+      "complete": "Complete"
+    },
+    "fact": {
+      "autoContinuing": "Auto-continuing",
+      "inherited": "Inherited",
+      "completed": "Goal met",
+      "overBudget": "Budget reached"
+    },
+    "actor": {
+      "user": "by user",
+      "model": "by agent",
+      "runtime": "by runtime",
+      "system": "by system"
+    },
+    "budget": {
+      "tokensTitle": "Token budget",
+      "tokensLabel": "Token budget: {{used}} of {{limit}} ({{percent}}%)",
+      "turnsTitle": "Turn budget",
+      "turnsLabel": "Turn budget: {{used}} of {{limit}} ({{percent}}%)",
+      "timeTitle": "Time budget",
+      "timeLabel": "Time budget: {{used}} of {{limit}} ({{percent}}%)",
+      "none": "No budget limit"
+    },
+    "metrics": {
+      "turns": "Turns",
+      "tokens": "Tokens",
+      "elapsed": "Elapsed"
+    },
+    "actions": {
+      "pause": "Pause goal",
+      "resume": "Resume goal",
+      "cancel": "Cancel goal",
+      "clear": "Clear goal"
+    }
+  },
+  "goalBar": {
+    "gapTitle": "Goal active · continuing next turn",
+    "gapMetrics": "{{turns}} turns · {{tokens}} tokens · {{elapsed}}",
+    "pause": "Pause goal",
+    "cancel": "Cancel",
+    "inheritedTitle": "Inherited goal paused",
+    "inheritedHint": "From an earlier session · won't auto-continue until resumed",
+    "resume": "Resume goal",
+    "clear": "Clear goal"
+  },
   "userActions": {
     "steered": "Steered",
     "copyMessage": "Copy message",
