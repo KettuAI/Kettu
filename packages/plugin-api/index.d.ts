@@ -2046,7 +2046,11 @@ export interface ViewRequest {
   subject?: ViewSubject
 }
 
-/** What a view in a slot is shown for. A card of Overview or Usage is told its entry alone. */
+/**
+ * What a view in a slot is shown for. A card of Usage is told its entry alone.
+ * `overview.card` is kept in the type for compatibility and is no longer shown (Overview was
+ * replaced by Inbox; use `usage.card` or `sidebar.page`).
+ */
 export interface ViewSubject {
   slot: 'overview.card' | 'usage.card' | 'file.preview' | 'code.fence' | 'thread.tool-card'
   /** The entry's `id` in the manifest. */
@@ -4699,7 +4703,10 @@ export interface PluginManifestPageSlot extends PluginManifestSlotCommon {
   view: string
 }
 
-/** A card of Overview or of the Usage page. */
+/**
+ * A card of the Usage page. `overview.card` is kept in the type for compatibility and is no longer
+ * shown (Overview was replaced by Inbox; use `usage.card` or `sidebar.page`).
+ */
 export interface PluginManifestCardSlot extends PluginManifestSlotMore {
   slot: 'overview.card' | 'usage.card'
   view: string

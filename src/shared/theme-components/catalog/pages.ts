@@ -191,7 +191,8 @@ export const PAGES_COMPONENTS = {
     },
   },
   'overview.card': {
-    about: 'One of the cards at the top of the overview. A press on a card opens what it sums up.',
+    about:
+      'Retired: Overview was replaced by Inbox, so this component is no longer drawn. Kept in the catalog for theme compatibility.',
     fields: {
       id: text('`review`, `live`, `computers` or `limits`'),
       title: text('Its name'),
@@ -209,7 +210,7 @@ export const PAGES_COMPONENTS = {
   },
   'overview.row': {
     about:
-      'A row of the overview: what waits for you, what runs, what was delivered, the Bots, the next routines and what is done. A press on a row opens it.',
+      'Retired: Overview was replaced by Inbox, so this component is no longer drawn. Kept in the catalog for theme compatibility.',
     fields: {
       place: text('`queue`, `live`, `delivery`, `bots`, `routines` or `done`'),
       kind: text(
@@ -241,7 +242,7 @@ export const PAGES_COMPONENTS = {
   },
   'artifacts.card': {
     about:
-      'An artifact: on the Artifacts page, in a conversation, on the overview, in the side panel and in the card of a session. A press on it opens it.',
+      'An artifact: on the Artifacts page, in a conversation, in the side panel and in the card of a session. A press on it opens it.',
     fields: {
       place: text('`page`, `thread`, `overview`, `panel` or `sidebar`'),
       title: text('Its title'),

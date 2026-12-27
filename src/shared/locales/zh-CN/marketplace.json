@@ -661,9 +661,6 @@
         "island": {
           "item_other": "{{count}} 行灵动岛内容"
         },
-        "overview": {
-          "card_other": "{{count}} 张总览卡片"
-        },
         "usage": {
           "card_other": "{{count}} 张用量卡片"
         },
@@ -719,9 +716,6 @@
         },
         "island": {
           "item": "你打开后才会显示"
-        },
-        "overview": {
-          "card": "由 Kettu 绘制，插件只提供数据"
         },
         "usage": {
           "card": "由 Kettu 绘制，插件只提供数据"
@@ -953,9 +947,6 @@
         },
         "island": {
           "item": "灵动岛"
-        },
-        "overview": {
-          "card": "总览"
         },
         "usage": {
           "card": "用量"

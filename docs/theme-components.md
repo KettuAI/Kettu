@@ -2076,7 +2076,7 @@ To start from:
 
 ### `overview.card`
 
-One of the cards at the top of the overview. A press on a card opens what it sums up.
+Retired: Overview was replaced by Inbox, so this component is no longer drawn. Kept in the catalog for theme compatibility.
 
 | Field | Type | What it is |
 | --- | --- | --- |
@@ -2118,7 +2118,7 @@ To start from:
 
 ### `overview.row`
 
-A row of the overview: what waits for you, what runs, what was delivered, the Bots, the next routines and what is done. A press on a row opens it.
+Retired: Overview was replaced by Inbox, so this component is no longer drawn. Kept in the catalog for theme compatibility.
 
 | Field | Type | What it is |
 | --- | --- | --- |
@@ -2201,7 +2201,7 @@ To start from:
 
 ### `artifacts.card`
 
-An artifact: on the Artifacts page, in a conversation, on the overview, in the side panel and in the card of a session. A press on it opens it.
+An artifact: on the Artifacts page, in a conversation, in the side panel and in the card of a session. A press on it opens it.
 
 | Field | Type | What it is |
 | --- | --- | --- |

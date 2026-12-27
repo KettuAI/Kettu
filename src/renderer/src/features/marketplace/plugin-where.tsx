@@ -135,6 +135,8 @@ export function PluginWhereSection({ plugin }: { plugin: InstalledKettuPlugin })
   }
   const slots = contents.slots ?? []
   for (const slot of slots) {
+    // Overview was replaced by Inbox; `overview.card` stays accepted for compatibility without being shown.
+    if (slot.slot === 'overview.card') continue
     const view = contents.views.find((item) => item.id === slot.view)
     const title = languageText(slot.title, locale)
     const entry = { decl: slot, plugin: { pluginId: plugin.id }, offered: slotOffered(slot, slots) }

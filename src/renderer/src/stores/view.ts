@@ -197,7 +197,7 @@ type PageView =
       botId?: string | null
     }
   | { kind: 'usage' } // the usage page, opened from the sidebar
-  // The Overview page, opened from the sidebar: every task and session that has something to say.
+  // The Inbox page (keeps the 'overview' id for persisted settings and layouts), opened from the sidebar.
   | { kind: 'overview' }
   // The Routines page, opened from the sidebar; with a null routine id, New routine, which an
   // example on the empty Routines page or a duplicate draft fills in.
@@ -583,6 +583,8 @@ interface ViewStore {
   }
   projectPath: string | null
   main: MainView
+  /** Bot currently displayed inside Inbox (`main.kind === 'overview'`), or null. */
+  inboxBotId: string | null
   /** Most recently viewed regular session or Bot conversation for Activity bar Sessions return (not persisted). */
   lastViewedSession: LastViewedSessionTarget | null
   /** Columns of panes, and the pane in focus; the pane's view mirrors `main`. */
@@ -805,6 +807,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   sidebarResetSeq: { overview: 0, usage: 0, routines: 0, artifacts: 0 },
   projectPath: saved.projectPath ?? null,
   main: { kind: 'launch' },
+  inboxBotId: null,
   lastViewedSession: null,
   layout: readLayout(saved.layout) ?? createLayout(),
   visiblePanes: [],
@@ -1971,11 +1974,20 @@ export function shownLayoutSessions(state: ViewStore): string[] {
   )
 }
 
-/** The Bot whose workbench is currently shown in front, or null when viewing another page. */
-export function shownBotId(state: Pick<ViewStore, 'main' | 'settings'>): string | null {
+/** Updates the Bot currently displayed inside Inbox (`main.kind === 'overview'`). */
+export function setInboxShownBot(botId: string | null): void {
+  if (useViewStore.getState().inboxBotId === botId) return
+  useViewStore.setState({ inboxBotId: botId })
+}
+
+/** The Bot currently shown in front (Bot page, Bot edit, or Bot open inside Inbox), or null. */
+export function shownBotId(
+  state: Pick<ViewStore, 'main' | 'settings'> & Partial<Pick<ViewStore, 'inboxBotId'>>,
+): string | null {
   if (state.settings.open) return null
   if (state.main.kind === 'bot') return state.main.botId
   if (state.main.kind === 'bot-edit' && state.main.botId !== null) return state.main.botId
+  if (state.main.kind === 'overview') return state.inboxBotId ?? null
   return null
 }
 

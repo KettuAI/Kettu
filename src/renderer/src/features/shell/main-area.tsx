@@ -40,7 +40,7 @@ import { useTasksStore } from '@renderer/stores/tasks'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSessionFolder } from '@renderer/lib/session-folder'
 
-const OverviewPage = lazyPart(() => import('@renderer/features/overview/overview-page'))
+const OverviewPage = lazyPart(() => import('@renderer/features/inbox/inbox-page'))
 const UsagePage = lazyPart(() => import('@renderer/features/usage/usage-page'))
 const RoutinesPage = lazyPart(() => import('@renderer/features/routines/routines-page'))
 const RoutinePage = lazyPart(() => import('@renderer/features/routines/routine-page'))
@@ -93,7 +93,7 @@ function mainResetKey(main: MainView): string {
 }
 
 /**
- * What the main area shows: the split of sessions and New session, the Overview, the usage page, the routines
+ * What the main area shows: the split of sessions and New session, Inbox, the usage page, the routines
  * pages, the Artifacts page, an artifact, the Marketplace or a task. A page shows alone, and the
  * split waits as it was.
  */

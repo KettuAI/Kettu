@@ -1,4 +1,4 @@
-// Cards plugins add to Overview and to the Usage page, after Kettu's own: one size, side by side
+// Cards plugins add to the Usage page, after Kettu's own: one size, side by side
 // where there is room, each its plugin's view with its own scroll and its own error.
 
 import { useMemo } from 'react'

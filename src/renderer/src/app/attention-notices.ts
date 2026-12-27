@@ -17,6 +17,10 @@ import type { Locale } from '@shared/locale'
 import { sessionKey } from '@shared/session-keys'
 import { dismissToast, eventToast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import {
+  clearPendingInboxNotices,
+  tryHandleNoticeViaInbox,
+} from '@renderer/features/inbox/inbox-notify'
 import { noticeOfReminder } from '@renderer/features/reminders/notices'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
@@ -174,11 +178,16 @@ export function noticeOf(notice: AttentionNotice): void {
     )
     return
   }
+  if (isNoticeVisible(notice)) return
+  if (tryHandleNoticeViaInbox(notice, resolveNoticeSessionId, () => controller.push(notice))) {
+    return
+  }
   controller.push(notice)
 }
 
 /** Dismisses the active attention toast and clears all merged notices at once. */
 export function dismissAllAttentionNotices(): boolean {
+  clearPendingInboxNotices()
   return controller.dismissAll()
 }
 
