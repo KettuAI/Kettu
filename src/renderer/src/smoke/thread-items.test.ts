@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { FromKettuEvent, ThreadEntry, ThreadState } from '@shared/thread'
-import { buildItems, lastSent, signatureOf } from './thread-items'
+import { buildItems, lastSent, signatureOf } from '../features/session/thread-items'
 
 function threadState(entries: ThreadEntry[]): ThreadState {
   return {
