@@ -274,9 +274,15 @@ const FALLBACK_SUPPORTED_EFFORT_LEVELS = ['low', 'medium', 'high'] as const
 
 // Claude Code's documented default effort per model (code.claude.com/docs/en/model-config).
 const MODEL_DEFAULT_EFFORT: [pattern: RegExp, level: string][] = [
-  [/(opus|sonnet|haiku)-5-5/, 'medium'],
-  [/fable-5-2/, 'medium'],
-  [/opus-4-7/, 'xhigh'],
+  [
+    /(?:^|[^a-z0-9])(?:opus|sonnet|haiku)-(?:5-(?:[5-9]|[1-9]\d+)|(?:[6-9]|[1-9]\d+)(?:-\d+)?)(?=$|[^0-9])/,
+    'medium',
+  ],
+  [
+    /(?:^|[^a-z0-9])fable-(?:5-(?:[2-9]|[1-9]\d+)|(?:[6-9]|[1-9]\d+)(?:-\d+)?)(?=$|[^0-9])/,
+    'medium',
+  ],
+  [/(?:^|[^a-z0-9])opus-4-7(?=$|[^0-9])/, 'xhigh'],
 ]
 const DOCUMENTED_DEFAULT_EFFORT = 'high'
 
@@ -576,7 +582,7 @@ function modelDefaultEffort(model: ModelInfo): string {
   for (const [candidate, restrict] of candidates) {
     if (!candidate) continue
     if (documentedClaudeEfforts(candidate, restrict) === null) continue
-    const normalized = canonicalClaudeModel(candidate).replace(/[\s.]+/g, '-')
+    const normalized = canonicalClaudeModel(candidate).replace(/[\s._]+/g, '-')
     return (
       MODEL_DEFAULT_EFFORT.find(([pattern]) => pattern.test(normalized))?.[1] ??
       DOCUMENTED_DEFAULT_EFFORT
@@ -718,4 +724,23 @@ export function buildConfig(
 export function settingsModel(models: readonly ModelInfo[], model: unknown): string {
   if (typeof model !== 'string' || model === '') return DEFAULT_MODEL
   return resolveListedModel(models, model, { allowDefault: true })?.value ?? model
+}
+
+/**
+ * Whether an explicit start effort value must still be sent to Claude Code even when the active
+ * option's displayed value already matches it: a fresh Claude Code session opens at
+ * `DEFAULT_EFFORT` and only infers `option.value` from `MODEL_DEFAULT_EFFORT` / settings, so
+ * skipping `setConfigOption` leaves Turn 1 on Claude Code's own runtime default.
+ */
+export function shouldApplyClaudeStartEffort(
+  option: Pick<ConfigOption, 'id' | 'category'> | undefined,
+  value: string | boolean | undefined,
+): boolean {
+  return (
+    option !== undefined &&
+    (option.id === OPTION_IDS.effort || option.category === 'thought_level') &&
+    typeof value === 'string' &&
+    value !== '' &&
+    value !== DEFAULT_EFFORT
+  )
 }

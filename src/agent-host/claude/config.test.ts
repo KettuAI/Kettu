@@ -12,6 +12,7 @@ import {
   modelInfo,
   resolveListedModel,
   settingsModel,
+  shouldApplyClaudeStartEffort,
   type SessionChoices,
 } from './config'
 import type { ModelInfo } from './sdk'
@@ -563,5 +564,117 @@ describe('Claude model effort levels and fallbacks', () => {
       (o) => o.id === 'effort',
     )
     expect(disabled).toBeUndefined()
+  })
+
+  it('defaults Claude 5.5+ models (including 5.6 and 6.x) to medium effort (#12600)', () => {
+    const models: ModelInfo[] = [
+      {
+        value: 'default',
+        resolvedModel: 'claude-sonnet-5-6',
+        displayName: 'Default (recommended)',
+        description: 'Sonnet 5.6',
+      },
+      {
+        value: 'sonnet',
+        resolvedModel: 'claude-sonnet-5-6',
+        displayName: 'Sonnet 5.6',
+        description: '',
+      },
+      {
+        value: 'opus',
+        resolvedModel: 'claude-opus-5-6-20261101',
+        displayName: 'Opus 5.6',
+        description: '',
+      },
+      {
+        value: 'haiku',
+        resolvedModel: 'claude-haiku-5-6',
+        displayName: 'Haiku 5.6',
+        description: '',
+      },
+      {
+        value: 'sonnet-5-7',
+        displayName: 'Sonnet 5.7',
+        description: '',
+      },
+      {
+        value: 'claude-opus-5-10',
+        displayName: 'Opus 5.10',
+        description: '',
+      },
+      {
+        value: 'claude-sonnet-6-0',
+        displayName: 'Sonnet 6.0',
+        description: '',
+      },
+      {
+        value: 'gw/claude-opus-5-6[1m]',
+        displayName: 'Gateway Opus 5.6',
+        description: '',
+      },
+      {
+        value: 'us.anthropic.claude-sonnet-5-6-v1:0',
+        displayName: 'Bedrock Sonnet 5.6',
+        description: '',
+      },
+      {
+        value: 'claude-fable-5-3',
+        displayName: 'Fable 5.3',
+        description: '',
+      },
+      {
+        value: 'claude-opus-5-4',
+        displayName: 'Opus 5.4',
+        description: '',
+      },
+      {
+        value: 'claude-opus-4-7',
+        displayName: 'Opus 4.7',
+        description: '',
+      },
+      {
+        value: 'claude-opus-4-6',
+        displayName: 'Opus 4.6',
+        description: '',
+      },
+      {
+        value: 'claude-fable-5-1',
+        displayName: 'Fable 5.1',
+        description: '',
+      },
+    ]
+
+    for (const model of [
+      'default',
+      'sonnet',
+      'opus',
+      'haiku',
+      'sonnet-5-7',
+      'claude-opus-5-10',
+      'claude-sonnet-6-0',
+      'gw/claude-opus-5-6[1m]',
+      'us.anthropic.claude-sonnet-5-6-v1:0',
+      'claude-fable-5-3',
+    ]) {
+      expect(effortOf(models, model)?.value, model).toBe('medium')
+    }
+    expect(effortOf(models, 'claude-opus-5-4')?.value).toBe('high')
+    expect(effortOf(models, 'claude-opus-4-6')?.value).toBe('high')
+    expect(effortOf(models, 'claude-fable-5-1')?.value).toBe('high')
+    expect(effortOf(models, 'claude-opus-4-7')?.value).toBe('xhigh')
+  })
+
+  it('requires applying explicit non-default Claude start effort values (#12600)', () => {
+    const effortOption = { id: 'effort', category: 'thought_level' as const }
+    const modelOption = { id: 'model', category: 'model' as const }
+    expect(shouldApplyClaudeStartEffort(effortOption, 'medium')).toBe(true)
+    expect(shouldApplyClaudeStartEffort(effortOption, 'high')).toBe(true)
+    expect(shouldApplyClaudeStartEffort(effortOption, 'xhigh')).toBe(true)
+    expect(shouldApplyClaudeStartEffort(effortOption, 'max')).toBe(true)
+    expect(shouldApplyClaudeStartEffort(effortOption, 'default')).toBe(false)
+    expect(shouldApplyClaudeStartEffort(effortOption, '')).toBe(false)
+    expect(shouldApplyClaudeStartEffort(effortOption, undefined)).toBe(false)
+    expect(shouldApplyClaudeStartEffort(modelOption, 'sonnet')).toBe(false)
+    expect(shouldApplyClaudeStartEffort(undefined, 'high')).toBe(false)
   })
 })

@@ -500,6 +500,7 @@ import { AGY_FORK_MIN_VERSION, isAgyForkInvalidPointError } from './acp/agy-fork
 import {
   allowsBypassPermissions as allowsClaudeBypass,
   OPTION_IDS as CLAUDE_OPTION_IDS,
+  shouldApplyClaudeStartEffort,
 } from './claude/config'
 import { isCodexLimitRejectionError } from './codex/account'
 import { cursorTurnOutcome } from './vendor-usage/cursor'
@@ -15907,9 +15908,14 @@ export class SessionManager {
           const ownConfig = held.thread.session.config
           const mergedWanted = mergeStartValues(ownConfig, plan.startValues)
           const changedOptions: Record<string, string | boolean> = {}
+          const isClaude = harnessOf(held.record.agentId) === 'claude-code'
           for (const [id, value] of Object.entries(mergedWanted)) {
             const resolved = resolveStartOption(ownConfig, id, value)
-            if (!resolved || resolved.option.value !== resolved.value) {
+            if (
+              !resolved ||
+              resolved.option.value !== resolved.value ||
+              (isClaude && shouldApplyClaudeStartEffort(resolved.option, resolved.value))
+            ) {
               changedOptions[id] = value
             }
           }
@@ -16404,9 +16410,14 @@ export class SessionManager {
       const ownConfig = live.thread.session.config
       const mergedWanted = mergeStartValues(ownConfig, plan.startValues)
       const changedOptions: Record<string, string | boolean> = {}
+      const isClaude = harnessOf(live.record.agentId) === 'claude-code'
       for (const [id, value] of Object.entries(mergedWanted)) {
         const resolved = resolveStartOption(ownConfig, id, value)
-        if (!resolved || resolved.option.value !== resolved.value) {
+        if (
+          !resolved ||
+          resolved.option.value !== resolved.value ||
+          (isClaude && shouldApplyClaudeStartEffort(resolved.option, resolved.value))
+        ) {
           changedOptions[id] = value
         }
       }
@@ -17312,9 +17323,14 @@ export class SessionManager {
     const requestedOptions = params.options ?? {}
     const ownConfig = live.thread.session.config
     const changedOptions: Record<string, string | boolean> = {}
+    const isClaude = harnessOf(live.record.agentId) === 'claude-code'
     for (const [id, value] of Object.entries(requestedOptions)) {
       const resolved = resolveStartOption(ownConfig, id, value)
-      if (!resolved || resolved.option.value !== resolved.value) {
+      if (
+        !resolved ||
+        resolved.option.value !== resolved.value ||
+        (isClaude && shouldApplyClaudeStartEffort(resolved.option, resolved.value))
+      ) {
         changedOptions[id] = value
       }
     }
@@ -18167,11 +18183,14 @@ export class SessionManager {
         restore &&
         activeOption?.category === 'model' &&
         Object.keys(options).some((wanted) => !activeConfig.some((o) => o.id === wanted))
+      const forceClaudeEffort =
+        harness === 'claude-code' && shouldApplyClaudeStartEffort(activeOption, value)
       if (
         value === undefined ||
         ((activeOption?.value === value || alreadyOnProviderModel) &&
           !offerMissing &&
-          !resend?.has(targetId))
+          !resend?.has(targetId) &&
+          !forceClaudeEffort)
       ) {
         if (
           !restore &&

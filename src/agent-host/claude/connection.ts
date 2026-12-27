@@ -2881,14 +2881,12 @@ export class ClaudeConnection implements AgentConnection {
       result.terminal_reason === 'aborted_streaming' || result.terminal_reason === 'aborted_tools'
     const resultUuids = resultMessageUuids(result)
     markSteersRead(session, resultUuids)
-    if (!aborted) {
-      if (resultUuids.length > 0) {
-        for (const uuid of resultUuids) turn.pendingSteers.delete(uuid)
-      } else {
-        // Older CLIs without `user_message_uuid(s)` cannot distinguish pre-steer from post-steer
-        // completed results, so a non-aborted result completes any pending steers.
-        turn.pendingSteers.clear()
-      }
+    if (resultUuids.length > 0) {
+      for (const uuid of resultUuids) turn.pendingSteers.delete(uuid)
+    } else if (!aborted) {
+      // Older CLIs without `user_message_uuid(s)` cannot distinguish pre-steer from post-steer
+      // completed results, so a non-aborted result completes any pending steers.
+      turn.pendingSteers.clear()
     }
     const waitingForSteer =
       !turn.cancelled && turn.pendingSteers.size > 0 && (aborted || resultUuids.length > 0)
