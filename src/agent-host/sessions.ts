@@ -5570,9 +5570,14 @@ export class SessionManager {
     return this.decisions.decisionUpdated(sessionId, entryId, req, waitMs)
   }
 
-  /** Snapshot of session metadata for posting a non-blocking inbox item (`post_inbox` or auto-report). */
+  /** Snapshot of session metadata for posting a non-blocking inbox item (`post_inbox` or auto-failure). */
   inboxSessionMeta(sessionId: string): InboxSessionMeta | null {
     return this.decisions.inboxSessionMeta(sessionId)
+  }
+
+  /** Records that the active turn explicitly posted a `failed` Inbox message via `post_inbox`. */
+  noteTurnPostedFailedInbox(sessionId: string): void {
+    this.decisions.noteTurnPostedFailedInbox(sessionId)
   }
 
   /** Stores preview image/HTML blobs on the session so `sessions.blob` serves them across restarts. */
@@ -28349,6 +28354,7 @@ export class SessionManager {
         this.decisions.resolveInboxOnContinuation(sessionId, {
           ...(excludeTurnId !== undefined ? { excludeTurnId } : {}),
           outcome: 'Continued in session',
+          keepOpenFailures: true,
         })
       }
       if (portId !== undefined) live.queuedBy.set(item.id, portId)
@@ -29484,6 +29490,7 @@ export class SessionManager {
       excludeTurnId: turn.turnId,
       outcome: 'Continued in session',
       includeBotWork: !interSession && live.userTurn,
+      keepOpenFailures: true,
     })
     if (live.record.origin === 'routine' && !live.routineTurnStarted) {
       live.routineTurnStarted = true

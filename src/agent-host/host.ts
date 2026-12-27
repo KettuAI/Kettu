@@ -1699,6 +1699,7 @@ export class AgentHost {
       sessions: () => ({
         has: (id) => this.sessions.has(id),
         inboxSessionMeta: (id) => this.sessions.inboxSessionMeta(id),
+        noteTurnPostedFailedInbox: (id) => this.sessions.noteTurnPostedFailedInbox(id),
         storeSessionBlobs: (id, blobs) => this.sessions.storeSessionBlobs(id, blobs),
         deliverInboxAnswer: (id, prompt, event, portId, device) =>
           this.sessions.deliverInboxAnswer(id, prompt, event, portId, device),
@@ -4189,6 +4190,9 @@ export class AgentHost {
         blobHashesForSession: (sessionId) => this.agentInbox.blobHashesForSession(sessionId),
         resolveOpenForSessions: (sessionIds, options) => {
           this.agentInbox.resolveOpenForSessions(sessionIds, options)
+        },
+        resolveOpenFailuresForScope: (scope, options) => {
+          this.agentInbox.resolveOpenFailuresForScope(scope, options)
         },
         removeForSessions: (sessionIds) => {
           this.agentInbox.removeForSessions(sessionIds)

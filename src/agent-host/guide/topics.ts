@@ -246,7 +246,7 @@ Use \`request_decision\` when the user must choose between 2-4 visible options (
 ## Posting non-blocking messages to Inbox (\`post_inbox\`)
 
 Use \`post_inbox\` to surface a structured, non-blocking message in the sidebar's **Inbox** page (Chinese UI: "收件箱"; distinct from Settings › Remote Access › File Inbox / 文件收件箱) without blocking your turn or inflating the approval badge:
-- **Never** call \`post_inbox\` after an ordinary turn to send routine progress recaps ("finished" or "updated N files")—normal completions already post to Inbox automatically when needed.
+- Finished turns do not post to Inbox automatically (the sidebar already marks them with a dot). **Never** call \`post_inbox\` after an ordinary turn to send routine progress recaps ("finished" or "updated N files").
 - Call \`post_inbox\` only when human attention, sign-off, or a decision is genuinely needed:
   - \`hand_off\`: an external step only the user can complete (e.g. submitting a build or confirming a third-party action), with optional \`link\` (\`http://\` or \`https://\`), \`suggestions\` quick replies, and \`context\`.
   - \`default_chosen\`: you chose a sensible default (\`recommended: true\`) and kept working, while offering alternatives (\`options\`, optionally with \`preview\`, \`pros\`, \`cons\`) so the user can keep the default silently or switch.

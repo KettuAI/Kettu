@@ -43,6 +43,7 @@ import {
 import { showToast, toast } from '@renderer/components/ui/toast'
 import { openTimeMenu, sessionTimeAsk } from '@renderer/features/reminders/model'
 import { DecisionPreviewMedia } from '@renderer/features/session/decision/decision-preview'
+import { SafeMarkdown } from '@renderer/features/session/markdown/safe-markdown'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
@@ -659,9 +660,16 @@ export function InboxMessageView({
             {headingText}
           </h1>
           {bodyText && (
-            <p className="k-ib-read__body" dir="auto" data-selectable="">
-              {bodyText}
-            </p>
+            <SafeMarkdown
+              markdown={bodyText}
+              sessionId={latest?.sessionId ?? sender.sessionId ?? null}
+              className="k-ib-read__body"
+              linkClassName="k-ib-read__link"
+              hardBreaks
+              rawHtml={false}
+              dir="auto"
+              selectable
+            />
           )}
 
           {previewOption && latest && (

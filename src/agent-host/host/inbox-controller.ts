@@ -22,6 +22,7 @@ import type { StoredBlob } from '../threads/model'
 export interface HostInboxSessions {
   has(sessionId: string): boolean
   inboxSessionMeta(sessionId: string): InboxSessionMeta | null
+  noteTurnPostedFailedInbox?(sessionId: string): void
   storeSessionBlobs(sessionId: string, blobs: readonly StoredBlob[]): boolean
   deliverInboxAnswer(
     sessionId: string,
@@ -170,6 +171,9 @@ export class HostInboxController {
     if (!meta) return null
     if (req.blobs.length > 0) {
       sessions.storeSessionBlobs(sessionId, req.blobs)
+    }
+    if (req.kind === 'failed') {
+      sessions.noteTurnPostedFailedInbox?.(sessionId)
     }
     const created = this.deps.store.add({
       ...meta,

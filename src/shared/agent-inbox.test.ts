@@ -588,6 +588,11 @@ describe('shared agent-inbox contract', () => {
     expect(parseAgentInboxItem({ ...item, status: 'done' })).toBeNull()
     // Unknown kind is rejected
     expect(parseAgentInboxItem({ ...item, kind: 'unknown' })).toBeNull()
+    // Optional `times` field is preserved when positive integer and ignored otherwise.
+    expect(parseAgentInboxItem({ ...item, kind: 'failed', times: 3 })?.times).toBe(3)
+    expect(parseAgentInboxItem({ ...item, kind: 'failed', times: 0 })?.times).toBeUndefined()
+    expect(parseAgentInboxItem({ ...item, kind: 'failed', times: -2 })?.times).toBeUndefined()
+    expect(parseAgentInboxItem({ ...item, kind: 'failed', times: '3' })?.times).toBeUndefined()
   })
 
   it('rejects external frame, embed, and object previews in inbox option HTML (#12210)', () => {
