@@ -295,15 +295,37 @@
   color: var(--thread-ink);
 }
 
+.ks-at-limit-sw__skip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  margin-right: 12px;
+}
+
 .ks-at-limit-sw__actions {
   margin-top: 10px;
+}
+
+/* The marks on a button that switches the agent, in place of its icon. */
+.ks-limit-faces {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+/* A button sets its icons' size by its own; the marks keep theirs. */
+.ks-limit-faces svg {
+  width: 15px;
+  height: 15px;
 }
 
 /* Waiting / stopped quota card styling aligned with the thread hold card. */
 .ks-limit-hold {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
-  gap: 0 10px;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 0 12px;
   margin-top: 14px;
   padding: 12px 14px;
   border-radius: var(--radius-card);
@@ -314,8 +336,23 @@
   font-size: calc(13.5px * var(--ui-scale));
 }
 
-.ks-limit-hold__icon {
-  margin-top: 3px;
+.ks-limit-hold__mark {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  margin-top: 1px;
+}
+
+.ks-limit-hold__badge {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--bg-surface);
   color: var(--warning);
 }
 

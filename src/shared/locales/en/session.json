@@ -1908,7 +1908,6 @@
       "turns_other": "with {{count}} earlier turns",
       "unchanged": "{{value}}, unchanged",
       "changed": "{{from}} → {{to}}",
-      "skipSep": ", ",
       "skipItem": "{{agent}} ({{reason}})",
       "skip": {
         "exhausted": "quota used up",
