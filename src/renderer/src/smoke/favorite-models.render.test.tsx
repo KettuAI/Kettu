@@ -210,7 +210,7 @@ describe('Antigravity Kettu-triggered idle auto-compact setting (#10199)', () =>
 
     expect(request).not.toHaveBeenCalledWith('agents.autoCompact', expect.anything())
     expect(
-      screen.getAllByText(/Kettu sends \/compact while a session is idle/i).length,
+      screen.getAllByText(/Kettu automatically sends \/compact after a turn/i).length,
     ).toBeGreaterThan(0)
     expect(screen.getAllByText(/separate from agy’s own compaction/i).length).toBeGreaterThan(0)
 

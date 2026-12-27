@@ -796,11 +796,13 @@ import {
   type TurnCostSample,
   type TurnUsage,
 } from '@shared/turn-usage'
+import type { BackgroundCompactOutcome, BackgroundCompactTrigger } from './sessions/compact-usage'
 import {
   IDLE_COMPACT_MIN_LEFT_MS,
   IdleCompacts,
   idleCompactPlan,
-  type IdleCompactOutcome,
+  resolveIdleCompactPolicy,
+  type IdleCompactPolicy,
 } from './sessions/idle-compact'
 import { isUncontinuedOneOff, isWrittenMessage } from './sessions/one-off'
 import {
@@ -1480,6 +1482,7 @@ export class SessionManager {
   /** The sessions to compact before their prompt cache expires, while the setting is on. */
   private readonly idleCompacts = new IdleCompacts({
     enabled: () => this.idleCompactOn(),
+    policy: () => this.idleCompactPolicy(),
     now: () => this.now(),
     due: (sessionId) => void this.idleCompactDue(sessionId),
   })
@@ -4361,9 +4364,14 @@ export class SessionManager {
           )
           patch = { op: 'entry.add', entry: { ...patch.entry, id: repairedId } }
         }
-        if (patch.entry.kind === 'compaction' && patch.entry.trigger === undefined) {
-          const trigger = this.compactionTrigger(live)
-          if (trigger) patch = { op: 'entry.add', entry: { ...patch.entry, trigger } }
+        if (patch.entry.kind === 'compaction') {
+          if (patch.entry.trigger === undefined) {
+            const trigger = this.compactionTrigger(live)
+            if (trigger) patch = { op: 'entry.add', entry: { ...patch.entry, trigger } }
+          }
+          if (!live.replaying && live.proactiveCompact !== null) {
+            live.proactiveCompact.entryIds.add(patch.entry.id)
+          }
         }
       }
       if (
@@ -4450,7 +4458,7 @@ export class SessionManager {
   /** What set off a compaction that begins now; undefined when the agent or an overflow did. */
   private compactionTrigger(live: Live): CompactionTrigger | undefined {
     if (live.replaying) return undefined
-    if (live.proactiveCompact !== null) return 'idle'
+    if (live.proactiveCompact !== null) return live.proactiveCompact.trigger
     const { turn } = live
     return turn &&
       !turn.ended &&
@@ -11273,6 +11281,7 @@ export class SessionManager {
       contextOverflowNoticeShown: false,
       agyAutoCompact: createAgyAutoCompactState(),
       proactiveCompact: null,
+      backgroundCompactInFlight: 0,
       modelsReadAt: null,
       modelsRead: null,
       refreshedModels: new Set(),
@@ -31673,10 +31682,11 @@ export class SessionManager {
   }
 
   /**
-   * Whether an idle session meets all host-side gates to run a `/compact` nobody asked for without
-   * disturbing user turns, queued work, or lifecycle transitions.
+   * Whether a quiet session meets all host-side gates to run a background `/compact` (either
+   * post-turn threshold compaction or idle cache-expiry compaction) without disturbing user turns,
+   * queued work, or lifecycle transitions.
    */
-  private canStartIdleCompact(live: Live): boolean {
+  private canStartBackgroundCompact(live: Live): boolean {
     if (
       this.stopped ||
       this.runsHeld() ||
@@ -31687,6 +31697,7 @@ export class SessionManager {
       live.record.rewound !== undefined ||
       live.replaying ||
       live.proactiveCompact !== null ||
+      live.backgroundCompactInFlight > 0 ||
       live.turn !== null ||
       live.agentTurn ||
       live.thread.session.status !== 'ready' ||
@@ -31725,17 +31736,17 @@ export class SessionManager {
     return this.agentSupportsCompact(live)
   }
 
-  /** Configured Kettu idle `/compact` threshold (%) for Antigravity, or null when turned off. */
+  /** Configured Kettu post-turn threshold (%) for Antigravity `/compact`, or null when turned off. */
   private agyAutoCompactThreshold(): number | null {
     return antigravityAutoCompactThreshold(this.deps.settings())
   }
 
-  /** Triggers an idle-boundary proactive `/compact` for Antigravity if all gates and guards pass. */
+  /** Triggers a post-turn threshold `/compact` for Antigravity if all gates and guards pass. */
   private maybeStartProactiveAgyAutoCompact(live: Live): boolean {
     if (harnessOf(live.record.agentId) !== 'antigravity') return false
     const thresholdPercent = this.agyAutoCompactThreshold()
     if (thresholdPercent === null) return false
-    if (!this.canStartIdleCompact(live)) return false
+    if (!this.canStartBackgroundCompact(live)) return false
     const usage = effectiveAgyContextUsage(
       live.thread.session.usage,
       live.thread.session.context?.breakdown,
@@ -31746,19 +31757,24 @@ export class SessionManager {
     const state = live.agyAutoCompact
     const turnCount = state.cleanTurnCount
     state.eligibleTurn = null
-    this.startIdleCompact(live, `Proactive Antigravity /compact (${usage.used}/${usage.size})`, {
-      settled: (outcome) =>
-        recordAgyAutoCompactAttempt(live.agyAutoCompact, {
-          turnCount,
-          outcome,
-          preUsage: usage,
-          postUsage: effectiveAgyContextUsage(
-            live.thread.session.usage,
-            live.thread.session.context?.breakdown,
-          ),
-          thresholdPercent: this.agyAutoCompactThreshold(),
-        }),
-    })
+    this.startBackgroundCompact(
+      live,
+      'threshold',
+      `Threshold Antigravity /compact (${usage.used}/${usage.size})`,
+      {
+        settled: (outcome) =>
+          recordAgyAutoCompactAttempt(live.agyAutoCompact, {
+            turnCount,
+            outcome,
+            preUsage: usage,
+            postUsage: effectiveAgyContextUsage(
+              live.thread.session.usage,
+              live.thread.session.context?.breakdown,
+            ),
+            thresholdPercent: this.agyAutoCompactThreshold(),
+          }),
+      },
+    )
     return true
   }
 
@@ -31768,13 +31784,17 @@ export class SessionManager {
     return !this.stopped && this.deps.settings().idleSessions?.compact === true
   }
 
+  private idleCompactPolicy(): IdleCompactPolicy {
+    return resolveIdleCompactPolicy(this.deps.settings().idleSessions)
+  }
+
   /** Sets the time an idle session is looked at, by its context and cache as they are now. */
   private scheduleIdleCompact(live: Live): void {
     if (!this.idleCompacts.has(live.id)) return
-    this.idleCompacts.schedule(
-      live.id,
-      idleCompactPlan(live.record.agentId, live.thread.session.usage),
-    )
+    this.idleCompacts.schedule(live.id, {
+      agentId: live.record.agentId,
+      usage: live.thread.session.usage,
+    })
   }
 
   /** Something that kept the session from being compacted is gone, and there may still be time. */
@@ -31809,7 +31829,7 @@ export class SessionManager {
       if (!live || !this.mayIdleCompact(sessionId)) return
       const { agentId } = live.record
       const usage = live.thread.session.usage
-      const plan = idleCompactPlan(agentId, usage)
+      const plan = idleCompactPlan(agentId, usage, this.idleCompactPolicy())
       const now = this.now()
       // The computer may have slept past it, which leaves no cache to read.
       if (!usage || !plan || plan.expiresAt - now < IDLE_COMPACT_MIN_LEFT_MS) return
@@ -31821,14 +31841,14 @@ export class SessionManager {
         this.holdReason(live) !== null ||
         this.waitingCountOf(live) > 0 ||
         this.nearPlanLimit(live) ||
-        !this.canStartIdleCompact(live)
+        !this.canStartBackgroundCompact(live)
       ) {
         return
       }
       this.idleCompacts.disarm(sessionId)
       // What the next request reads is the summary, which says nothing about the resume.
       live.resumeRead = null
-      this.startIdleCompact(live, `Idle /compact (${usage.used}/${usage.size})`, {
+      this.startBackgroundCompact(live, 'idle', `Idle /compact (${usage.used}/${usage.size})`, {
         settled: (outcome, result) => {
           if (result) this.recordIdleCompactUsage(live, result)
           if (outcome === 'succeeded') this.refreshContext(live, 0, true)
@@ -31883,13 +31903,15 @@ export class SessionManager {
   }
 
   /**
-   * Sends an internal `/compact` on an idle session without entering a user-visible `running` turn
-   * or emitting completion/error notifications. `settled` hears how it went, once.
+   * Sends an internal background `/compact` (post-turn threshold or idle cache-expiry) without
+   * entering a user-visible `running` turn or emitting completion/error notifications. `settled`
+   * hears how it went, once.
    */
-  private startIdleCompact(
+  private startBackgroundCompact(
     live: Live,
+    trigger: BackgroundCompactTrigger,
     label: string,
-    { settled }: { settled(outcome: IdleCompactOutcome, result: PromptResult | null): void },
+    { settled }: { settled(outcome: BackgroundCompactOutcome, result: PromptResult | null): void },
   ): void {
     const connection = live.connection
     const acpSessionId = live.record.acpSessionId
@@ -31902,16 +31924,19 @@ export class SessionManager {
       })
     const failedBefore = new Set(failedCompactions())
     const run: ProactiveCompactRun = {
+      trigger,
       connection,
       acpSessionId,
       aborted: false,
       cancelling: false,
+      entryIds: new Set(),
       promise: Promise.resolve(),
     }
     live.proactiveCompact = run
+    live.backgroundCompactInFlight++
     this.refreshRelease(live)
     run.promise = (async () => {
-      let outcome: IdleCompactOutcome = 'aborted'
+      let outcome: BackgroundCompactOutcome = 'aborted'
       let result: PromptResult | null = null
       try {
         if (
@@ -31926,11 +31951,20 @@ export class SessionManager {
           return
         }
         result = await connection.prompt(acpSessionId, [{ type: 'text', text: '/compact' }])
-        const failed = failedCompactions().some((id) => !failedBefore.has(id))
+        const failed =
+          [...run.entryIds].some((id) => {
+            const entry = live.thread.byId[id]
+            return entry?.kind === 'compaction' && entry.status === 'failed'
+          }) || failedCompactions().some((id) => !failedBefore.has(id))
         if (result.stopReason === 'end_turn' && !failed) {
           outcome = 'succeeded'
           this.deps.diagnostics.log('info', `${label} completed for session ${live.id}`)
-          if (!this.stopped && this.isLiveCurrent(live.id, live)) {
+          if (
+            !run.aborted &&
+            live.proactiveCompact === run &&
+            !this.stopped &&
+            this.isLiveCurrent(live.id, live)
+          ) {
             this.persist(live)
             this.checkpoint(live)
           }
@@ -31949,9 +31983,10 @@ export class SessionManager {
           `${label} failed for session ${live.id}: ${agentError(error).message}`,
         )
       } finally {
-        if (outcome !== 'succeeded') this.endIdleCompactions(live, outcome)
+        if (outcome !== 'succeeded') this.endBackgroundCompactions(live, run, outcome)
         settled(outcome, result)
         if (live.proactiveCompact === run) live.proactiveCompact = null
+        live.backgroundCompactInFlight = Math.max(0, live.backgroundCompactInFlight - 1)
         if (!this.stopped && this.live.get(live.id) === live && !live.closing) {
           this.refreshRelease(live)
         }
@@ -31959,14 +31994,16 @@ export class SessionManager {
     })()
   }
 
-  /** Ends the divider of a compaction that did not finish, which no turn's end does. */
-  private endIdleCompactions(live: Live, outcome: 'failed' | 'aborted'): void {
+  /** Ends only the dividers belonging to `run` that did not finish, which no turn's end does. */
+  private endBackgroundCompactions(
+    live: Live,
+    run: ProactiveCompactRun,
+    outcome: 'failed' | 'aborted',
+  ): void {
     if (this.live.get(live.id) !== live) return
-    const patches = live.thread.order.flatMap((id): Patch[] => {
+    const patches = [...run.entryIds].flatMap((id): Patch[] => {
       const entry = live.thread.byId[id]
-      return entry?.kind === 'compaction' &&
-        entry.status === 'in_progress' &&
-        entry.trigger === 'idle'
+      return entry?.kind === 'compaction' && entry.status === 'in_progress'
         ? [
             {
               op: 'entry.update',

@@ -14,7 +14,7 @@ import {
   sentCompact,
   shouldTriggerAgyAutoCompact,
 } from './agy-compact'
-import { isKnownContextUsage } from '../sessions/idle-compact'
+import { isKnownContextUsage } from '../sessions/compact-usage'
 
 describe('agy-compact helpers', () => {
   it('checks agy version support and /compact prompt prefix', () => {

@@ -286,14 +286,41 @@ describe('when an idle session is due for a compaction', () => {
     ...(autoCompactWindow ? { autoCompactWindow } : {}),
   })
 
-  it('comes 5 minutes before an hour of cache ends and 1 minute before 5 minutes do', () => {
+  it('comes 5 minutes before an hour of cache ends and skips 5-minute short caches unless opted in', () => {
     expect(idleCompactPlan('claude-code', usage(100_000, HOUR))).toEqual({
       due: 1_000 + 55 * MINUTE,
       expiresAt: 1_000 + HOUR,
     })
-    expect(idleCompactPlan('claude-code', usage(100_000, 5 * MINUTE))).toEqual({
+    expect(idleCompactPlan('claude-code', usage(100_000, 5 * MINUTE))).toBeNull()
+    expect(
+      idleCompactPlan('claude-code', usage(100_000, 5 * MINUTE), {
+        minPercent: 50,
+        leadMinutes: 5,
+        shortCache: true,
+      }),
+    ).toEqual({
       due: 1_000 + 4 * MINUTE,
       expiresAt: 1_000 + 5 * MINUTE,
+    })
+  })
+
+  it('respects configured minPercent and leadMinutes thresholds', () => {
+    expect(
+      idleCompactPlan('claude-code', usage(139_999, HOUR), {
+        minPercent: 70,
+        leadMinutes: 10,
+        shortCache: false,
+      }),
+    ).toBeNull()
+    expect(
+      idleCompactPlan('claude-code', usage(140_000, HOUR), {
+        minPercent: 70,
+        leadMinutes: 10,
+        shortCache: false,
+      }),
+    ).toEqual({
+      due: 1_000 + 50 * MINUTE,
+      expiresAt: 1_000 + HOUR,
     })
   })
 
@@ -626,5 +653,29 @@ describe('a session whose agent was let go before it was due (#9167)', () => {
     await pass(2 * HOUR)
     expect(h.compacts()).toBe(0)
     expect(h.connection.resumeSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('reschedules a released session when idle-compaction policy settings change', async () => {
+    const h = setup({
+      release,
+      used: 140_000,
+    })
+    h.idleSessions.compactMinPercent = 80
+    h.idleSessions.compactLeadMinutes = 5
+    const id = await h.start()
+    await letGo(h)
+    await h.sessions.prompt(id, say('turn 2'))
+    await h.ready(id, 2)
+    await letGo(h)
+    // Context is 70%, below the 80% threshold, so nothing runs yet.
+    await pass(45 * MINUTE)
+    expect(h.compacts()).toBe(0)
+    // Lower threshold to 70% and raise lead time to 10 minutes while the session is released.
+    h.idleSessions.compactMinPercent = 70
+    h.idleSessions.compactLeadMinutes = 10
+    h.idleRelease.notify()
+    await pass(2 * MINUTE)
+    await vi.waitFor(() => expect(h.compacts()).toBe(1))
+    expect(await h.dividers(id)).toEqual([{ status: 'completed', trigger: 'idle' }])
   })
 })
