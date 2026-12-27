@@ -2049,6 +2049,8 @@ export type BotRequestStatus =
   | 'waiting_host'
   | 'running'
   | 'waiting_user'
+  /** Paused by `stop_session(cascade: false)`: idle and resumable via follow-up or mode switch. */
+  | 'paused'
   /** Waited too long for the user's answer: its slot was given up, its card is still open. */
   | 'approval_timeout'
   | 'delivered'

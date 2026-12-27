@@ -3125,6 +3125,9 @@ export class AgentHost {
         },
         botFolderWork: (sessionId) => this.bots.isFolderWorkSession(sessionId),
         botFolderWorkLevel: (sessionId, botId) => this.bots.folderWorkLevel(sessionId, botId),
+        botCanElevateWork: (callerId, targetHostId, sessionId) =>
+          this.bots.canElevateWorkPermission(callerId, targetHostId, sessionId),
+        elevateBotWorkPermission: (params) => this.bots.elevateWorkPermission(params),
         botUserSessionLevel: (callerId, target) => {
           const botId =
             this.bots.botIdOfMainSession(callerId) ?? this.sessions.botIdOfSession(callerId)
@@ -11850,7 +11853,9 @@ export class AgentHost {
                   serviceTierOptionId: tierMeta.optionId,
                   serviceTierOptionType: tierMeta.type,
                 }
-              : {}),
+              : offer.serviceTiers
+                ? { serviceTiers: offer.serviceTiers }
+                : {}),
           }
         })
         const roles = (await this.roles.list()).map((role) => ({

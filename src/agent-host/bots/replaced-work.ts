@@ -7,6 +7,7 @@ const NOT_UNDER_WAY: ReadonlySet<BotRequestStatus> = new Set([
   'received',
   'queued',
   'waiting_host',
+  'paused',
   'approval_timeout',
 ])
 

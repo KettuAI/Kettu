@@ -472,7 +472,14 @@ export interface RemoteAgentCatalogEntry {
   defaultMode?: string | null
   /** Optional native mode choices for unranked harnesses that expose a select mode option. */
   modes?: { id: string; name: string; description: string }[]
-  models: { id: string; name: string; efforts: string[] | null }[] | null
+  models:
+    | {
+        id: string
+        name: string
+        efforts: string[] | null
+        serviceTiers?: { id: string; name: string; description?: string }[]
+      }[]
+    | null
   efforts: string[] | null
   /** Underlying config option id for `thought_level` (e.g. `effort` or `reasoning_effort`). */
   effortOptionId?: string

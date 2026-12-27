@@ -461,6 +461,15 @@ import { ChannelReplies, stillAnswers } from './channel-replies'
 import type { TurnSender } from '../sessions/outside-turns'
 import { readNotHeld } from '../sessions/read-hold'
 import { RequestWorkers, workPermissionCeiling } from './request-worker'
+import {
+  canElevateWorkOrder,
+  clearWorkEscalationState,
+  elevateWorkOrder,
+  finalizeStoppedWork,
+  settleClosedOrArchivedWaitingState,
+  settleDetachedWork,
+  type WorkLifecycleHost,
+} from './work-lifecycle'
 import { WorkLevels } from './work-levels'
 import { OnceGrants } from './once-grants'
 import {
@@ -3251,6 +3260,83 @@ export class BotManager {
     void this.persistRequests()
   }
 
+  private workLifecycleHost(): WorkLifecycleHost {
+    return {
+      deps: this.deps,
+      bots: this.bots,
+      requests: this.requests,
+      pendingReports: this.pendingReports,
+      reportTimers: this.reportTimers,
+      readingWorkReply: this.readingWorkReply,
+      suppressedDeliveries: this.suppressedDeliveries,
+      folderReported: this.folderReported,
+      heldAnswers: this.heldAnswers,
+      pendingRework: this.pendingRework,
+      wakeBoundaries: this.wakeBoundaries,
+      lastWaitingProbeFailure: this.lastWaitingProbeFailure,
+      requestChildHandoffs: this.requestChildHandoffs,
+      disposed: () => this.disposed,
+      now: () => this.now(),
+      load: () => this.load(),
+      findLatestRequestForSession: (hostId, sessionId) =>
+        this.findLatestRequestForSession(hostId, sessionId),
+      botIdOfChat: (sessionId) => this.botIdOfChat(sessionId),
+      botIdOfMainSession: (sessionId) => this.botIdOfMainSession(sessionId),
+      isOutsideChat: (bot, sessionId) => this.outsideChatOf(bot, sessionId) !== null,
+      isNarrowTurn: (sessionId) => this.narrowTurn(sessionId) !== null,
+      isRequestFromOutside: (request) => this.isRequestFromOutside(request),
+      platformForTarget: (hostId, fallback) =>
+        hostId === null
+          ? this.deps.platform
+          : (this.targets.remoteTargetsCache.find((h) => h.hostId === hostId)?.platform ??
+            fallback ??
+            this.deps.platform),
+      temporaryGrantsFor: (botId, sessionId) => this.getTemporaryGrants(botId, sessionId),
+      chatSessionOfRequest: (bot, request) => this.chatSessionOfRequest(bot, request),
+      releaseStopGuard: (stopId) => void this.releaseStopGuard(stopId),
+      collectStoppedRequests: (hostId, ids, cascade) =>
+        this.collectStoppedRequests(hostId, ids, cascade),
+      dropPendingReport: (botId, reqId) => this.dropPendingReport(botId, reqId),
+      dropQueuedMainReports: (botId, mainId, ids, hostId) =>
+        this.dropQueuedMainReports(botId, mainId, ids, hostId),
+      releaseStartupAutoResumeSlot: (reqId) => this.releaseStartupAutoResumeSlot(reqId),
+      syncClock: (request) => this.syncClock(request),
+      clearWorkStallMonitor: (reqId) => this.clearWorkStallMonitor(reqId),
+      settleAllWorkPermissions: (sid, res) => this.settleAllWorkPermissions(sid, res),
+      callRemote: (call) => this.callRemote(call),
+      armReportTimer: (botId) => this.armReportTimer(botId),
+      syncMainDispatchCard: (bot, request) => this.syncMainDispatchCard(bot, request),
+      emitRequest: (request) => this.emitRequest(request),
+      emitBotChanged: (bot) => this.emitBotChanged(bot),
+      persistRequests: () => this.persistRequests(),
+      persistHandoffs: () => this.persistHandoffs(),
+      reconcileHandoffsForRequest: (req, opts) => this.reconcileHandoffsForRequest(req, opts),
+      refreshReleaseForRequest: (bot, req) => this.refreshReleaseForRequest(bot, req),
+      drainAfter: (req) => this.drainAfter(req),
+      scheduleDrainForBots: (botIds) => this.scheduleDrainForBots(botIds),
+    }
+  }
+
+  /** Whether an owner-direct Bot chat may elevate an in-flight read-only work order under a `full` grant. */
+  canElevateWorkPermission(
+    callerSessionId: string,
+    targetHostId: string | null,
+    sessionId: string,
+  ): boolean {
+    return canElevateWorkOrder(this.workLifecycleHost(), callerSessionId, targetHostId, sessionId)
+  }
+
+  /** Elevates an in-flight read-only work order's permission ceiling in place under an existing `full` grant. */
+  elevateWorkPermission(params: {
+    callerSessionId: string
+    targetHostId: string | null
+    sessionId: string
+    agentId: AgentId
+    mode: string
+  }): Promise<boolean> {
+    return elevateWorkOrder(this.workLifecycleHost(), params)
+  }
+
   /**
    * Returns the effective Bot work permission ceiling for `(targetHostId, sessionId)` from the
    * Bot dispatch ledger so `get_session` stays consistent with `read_bot_work` locally and across
@@ -4087,13 +4173,10 @@ export class BotManager {
     request.status = 'expired'
     request.error = 'No one answered within 24 hours.'
     request.summary = null
-    request.waitingTitle = null
-    request.escalatedEntryId = null
-    request.escalatedSessionId = null
+    clearWorkEscalationState(request)
     request.endedAt = now
     request.updatedAt = now
     this.heldAnswers.delete(request.id)
-    delete request.releasedAt
     if (request.sessionId) {
       await this.settleAllWorkPermissions(request.sessionId, 'cancelled')
       if (request.targetHostId === null) {
@@ -5689,6 +5772,7 @@ export class BotManager {
     let releasedStartupSlot = false
     for (const [reqId, req] of this.requests.entries()) {
       if (req.botId === botId) {
+        if (req.sessionId) this.clearTrackedWorkPermissionsSync(req.sessionId, 'cancelled')
         if (this.startupAutoResuming.delete(reqId)) releasedStartupSlot = true
         const clock = this.clocks.get(reqId)
         if (clock) {
@@ -5762,12 +5846,15 @@ export class BotManager {
     )
     for (const request of open) {
       request.status = 'cancelled'
+      clearWorkEscalationState(request)
       request.endedAt = now
       request.updatedAt = now
+      this.heldAnswers.delete(request.id)
       this.dropPendingReport(botId, request.id)
     }
     for (const request of open) {
       if (!request.sessionId) continue
+      await this.settleAllWorkPermissions(request.sessionId, 'cancelled')
       if (request.targetHostId === null) {
         await this.deps.sessions.stopSession?.(request.sessionId).catch(() => {})
       } else {
@@ -5833,18 +5920,12 @@ export class BotManager {
     await this.load()
     await this.recallWorkOf(sessionId)
     const ok = (await this.deps.sessions.detachSession?.(sessionId)) ?? false
-    const req = [...this.requests.values()].find(
-      (r) => r.targetHostId === null && r.sessionId === sessionId,
-    )
-    if (req && req.archivedAt === null) {
-      req.archivedAt = this.now()
-      req.updatedAt = this.now()
-      await this.persistRequests()
-      this.emitRequest(req)
-      const bot = this.bots.get(req.botId)
-      if (bot) await this.emitBotChanged(bot)
-    }
+    await this.settleDetachedWorkSession(sessionId)
     return { ok }
+  }
+
+  private settleDetachedWorkSession(sessionId: string): Promise<void> {
+    return settleDetachedWork(this.workLifecycleHost(), sessionId)
   }
 
   /**
@@ -5882,9 +5963,7 @@ export class BotManager {
     await this.settleAllWorkPermissions(sessionId, 'cancelled')
     if (req && !BOT_TERMINAL_STATUSES.has(req.status)) {
       req.status = 'cancelled'
-      req.waitingTitle = null
-      req.escalatedEntryId = null
-      req.escalatedSessionId = null
+      clearWorkEscalationState(req)
       req.endedAt = this.now()
       req.updatedAt = this.now()
       await this.persistRequests()
@@ -6469,7 +6548,8 @@ export class BotManager {
         }
         if (
           (req.status === 'waiting_user' || req.status === 'approval_timeout') &&
-          !BOT_TERMINAL_STATUSES.has(req.status)
+          !BOT_TERMINAL_STATUSES.has(req.status) &&
+          req.archivedAt === null
         ) {
           delete req.releasedAt
           req.status = 'running'
@@ -11525,7 +11605,10 @@ export class BotManager {
       if (request.targetHostId === null) {
         const extraOptions: Record<string, string | boolean> = {}
         if (request.serviceTier) {
-          const meta = offeredServiceTierMeta(this.deps.agentOptions?.(request.agentId) ?? null)
+          const meta = offeredServiceTierMeta(
+            this.deps.agentOptions?.(request.agentId) ?? null,
+            request.model,
+          )
           if (meta) {
             const matched = matchServiceTier(meta.tiers, request.serviceTier)
             if (matched) {
@@ -12137,9 +12220,7 @@ export class BotManager {
     // Establish the terminal cancelled state and drop pending reports before stopping the session
     // so synchronous session updates emitted during teardown cannot mark it delivered.
     request.status = 'cancelled'
-    request.waitingTitle = null
-    request.escalatedEntryId = null
-    request.escalatedSessionId = null
+    clearWorkEscalationState(request)
     request.summary = null
     request.error = null
     this.heldAnswers.delete(request.id)
@@ -12363,177 +12444,17 @@ export class BotManager {
   }
 
   /**
-   * Finalizes `stop_session` for matching Bot work requests: establishes a terminal `cancelled`
-   * state, cancels pending or queued completion reports, and reconciles handoffs and queues.
+   * Finalizes `stop_session` for matching Bot work requests: `cascade: false` pauses open work in
+   * a resumable `paused` state, while `cascade: true` establishes terminal `cancelled`.
    */
-  async finishSessionStop(params: {
+  finishSessionStop(params: {
     stopId?: string
     callerSessionId: string
     targetHostId: string | null
     sessionIds: readonly string[]
     cascade: boolean
   }): Promise<RemoteStops> {
-    const elsewhere: RemoteStops = { stopped: [], failed: [] }
-    this.releaseStopGuard(params.stopId)
-    if (this.disposed) return elsewhere
-    await this.load()
-    if (this.disposed) return elsewhere
-
-    const idSet = new Set(params.sessionIds)
-    const matched = this.collectStoppedRequests(params.targetHostId, idSet, params.cascade)
-    const matchedIds = new Set(matched.map((req) => req.id))
-    const touchedBots = new Set<string>()
-    const cancelledRequests: BotRequest[] = []
-    let clearedChildOutcomes = false
-
-    for (const request of matched) {
-      const bot = this.bots.get(request.botId)
-      const droppedPending = this.dropPendingReport(request.botId, request.id)
-      const wasReading = this.readingWorkReply.has(request.id)
-      const wasSuppressed = this.suppressedDeliveries.delete(request.id)
-      const reportChat = bot ? this.chatSessionOfRequest(bot, request) : null
-      const droppedMain =
-        bot && reportChat && request.sessionId
-          ? this.dropQueuedMainReports(
-              bot.id,
-              reportChat,
-              [request.sessionId],
-              request.targetHostId,
-            )
-          : 0
-      const parent = request.parentRequestId
-        ? this.requests.get(request.parentRequestId)
-        : undefined
-      const droppedFolder =
-        parent?.sessionId && request.sessionId && this.deps.sessions.dropPendingReports
-          ? this.deps.sessions.dropPendingReports(
-              parent.sessionId,
-              [request.sessionId],
-              request.targetHostId,
-            )
-          : 0
-      const unReportedChild =
-        Boolean(request.parentRequestId) &&
-        parent !== undefined &&
-        !BOT_TERMINAL_STATUSES.has(parent.status) &&
-        !this.folderReported.has(request.id)
-      const shouldCancel =
-        !BOT_TERMINAL_STATUSES.has(request.status) ||
-        droppedPending ||
-        wasReading ||
-        wasSuppressed ||
-        droppedMain > 0 ||
-        droppedFolder > 0 ||
-        unReportedChild
-
-      if (!shouldCancel) continue
-
-      const now = this.now()
-      const wasOpen = !BOT_TERMINAL_STATUSES.has(request.status)
-      request.status = 'cancelled'
-      request.waitingTitle = null
-      request.escalatedEntryId = null
-      request.escalatedSessionId = null
-      request.summary = null
-      request.error = null
-      this.pendingRework.delete(request.id)
-      this.wakeBoundaries.delete(request.id)
-      this.lastWaitingProbeFailure.delete(request.id)
-      if (this.requestChildHandoffs.delete(request.id)) clearedChildOutcomes = true
-      this.releaseStartupAutoResumeSlot(request.id)
-      delete request.cutAt
-      delete request.reconnectedAt
-      delete request.queuedSince
-      delete request.queueAt
-      request.endedAt = now
-      request.updatedAt = now
-      this.syncClock(request)
-      this.clearWorkStallMonitor(request.id)
-
-      if (request.parentRequestId) {
-        const stoppedByParent =
-          parent?.sessionId === params.callerSessionId ||
-          matchedIds.has(request.parentRequestId) ||
-          (parent !== undefined && BOT_TERMINAL_STATUSES.has(parent.status))
-        if (stoppedByParent) {
-          this.folderReported.add(request.id)
-        }
-      }
-
-      if (request.sessionId) {
-        await this.settleAllWorkPermissions(request.sessionId, 'cancelled')
-        // Cascaded nested hand-off sessions are not direct sub-sessions of the stopped session,
-        // so SessionManager.stopSession did not stop them yet.
-        const alreadyStoppedBySessionManager =
-          request.targetHostId === params.targetHostId && idSet.has(request.sessionId)
-        if (!alreadyStoppedBySessionManager) {
-          if (request.targetHostId === null) {
-            if (this.deps.sessions.stopSession) {
-              await this.deps.sessions.stopSession(request.sessionId).catch(() => {})
-            } else {
-              await this.deps.sessions.archiveSession(request.sessionId).catch(() => {})
-            }
-          } else {
-            const answer = await this.callRemote({
-              kind: 'stop_session',
-              hostId: request.targetHostId,
-              sessionId: request.sessionId,
-            })
-            const ref = {
-              id: request.sessionId,
-              title: request.title,
-              hostId: request.targetHostId,
-              hostName: request.targetHostName,
-            }
-            if (!answer.ok) elsewhere.failed.push({ ...ref, reason: answer.message })
-            else if (wasOpen) elsewhere.stopped.push(ref)
-          }
-        }
-      }
-      if (this.disposed) return elsewhere
-
-      cancelledRequests.push(request)
-      touchedBots.add(request.botId)
-      if (bot) this.syncMainDispatchCard(bot, request)
-      this.emitRequest(request)
-    }
-
-    // Also drop any queued reports in the caller's Bot main session if the stopped session was
-    // outside the Bot request ledger.
-    const callerBotId = this.botIdOfChat(params.callerSessionId)
-    if (callerBotId && params.sessionIds.length > 0) {
-      this.dropQueuedMainReports(
-        callerBotId,
-        params.callerSessionId,
-        params.sessionIds,
-        params.targetHostId,
-      )
-    }
-
-    // Re-arm report timers for any unrelated pending reports that were deferred during the stop.
-    for (const [botId, items] of this.pendingReports) {
-      if (items.length > 0 && !this.reportTimers.has(botId)) {
-        this.armReportTimer(botId)
-      }
-    }
-
-    if (cancelledRequests.length > 0) {
-      await this.persistRequests()
-      if (clearedChildOutcomes) await this.persistHandoffs()
-      if (this.disposed) return elsewhere
-      for (const botId of touchedBots) {
-        const bot = this.bots.get(botId)
-        if (bot) {
-          await this.emitBotChanged(bot)
-        }
-      }
-      for (const request of cancelledRequests) {
-        await this.reconcileHandoffsForRequest(request, { allowSettle: true })
-        this.refreshReleaseForRequest(this.bots.get(request.botId), request)
-      }
-      this.scheduleDrainForBots(queuedBotIds(this.requests.values(), { include: touchedBots }))
-    }
-    return elsewhere
+    return finalizeStoppedWork(this.workLifecycleHost(), params)
   }
 
   /** 将任务原地重新武装为运行中状态，并返回用于发送失败时恢复的完整快照。 */
@@ -12741,7 +12662,11 @@ export class BotManager {
       const ref = this.deps.sessions.botRefOf(sessionId)
       if (!ref || ref.role !== 'work' || ref.botId !== request.botId) return null
     }
-    if (!BOT_TERMINAL_STATUSES.has(request.status) && request.archivedAt === null) {
+    if (
+      !BOT_TERMINAL_STATUSES.has(request.status) &&
+      request.status !== 'paused' &&
+      request.archivedAt === null
+    ) {
       return null
     }
 
@@ -12962,6 +12887,7 @@ export class BotManager {
         continue
       }
       if (req.sessionId) {
+        await this.settleAllWorkPermissions(req.sessionId, 'cancelled')
         if (req.targetHostId === null) {
           await this.deps.sessions.archiveSession(req.sessionId).catch(() => {})
         } else {
@@ -12972,10 +12898,13 @@ export class BotManager {
           }).catch(() => {})
         }
       }
+      this.heldAnswers.delete(req.id)
+      clearWorkEscalationState(req)
       req.archivedAt = now
       req.updatedAt = now
       this.dropPendingReport(req.botId, req.id)
       archived++
+      this.syncMainDispatchCard(bot, req)
       this.emitRequest(req)
       this.refreshReleaseForRequest(bot, req)
     }
@@ -12998,9 +12927,29 @@ export class BotManager {
         allowApplyFound: false,
       })
     }
+    const now = this.now()
+    const releasedStartupSlot = this.releaseStartupAutoResumeSlot(req.id)
+    this.heldAnswers.delete(req.id)
+    this.pendingRework.delete(req.id)
+    this.wakeBoundaries.delete(req.id)
+    this.clearWorkStallMonitor(req.id)
+    const hadChildOutcomes = this.requestChildHandoffs.delete(req.id)
+    this.dropPendingReport(req.botId, req.id)
+    delete req.cutAt
+    delete req.continuesAt
+    delete req.reconnectedAt
+    settleClosedOrArchivedWaitingState(req, now)
+    this.syncClock(req)
+    req.archivedAt = now
+    req.updatedAt = now
     if (req.sessionId) {
+      await this.settleAllWorkPermissions(req.sessionId, 'cancelled')
       if (req.targetHostId === null) {
         await this.deps.sessions.archiveSession(req.sessionId).catch(() => {})
+        this.deps.sessions.resolveWorkAutoInbox?.([req.sessionId], {
+          label: AGENT_INBOX_ARCHIVED_LABEL,
+          outcome: 'Session archived',
+        })
       } else {
         await this.callRemote({
           kind: 'archive_session',
@@ -13009,20 +12958,11 @@ export class BotManager {
         }).catch(() => {})
       }
     }
-    const releasedStartupSlot = this.releaseStartupAutoResumeSlot(req.id)
-    this.pendingRework.delete(req.id)
-    this.wakeBoundaries.delete(req.id)
-    const hadChildOutcomes = this.requestChildHandoffs.delete(req.id)
-    this.dropPendingReport(req.botId, req.id)
-    delete req.cutAt
-    delete req.continuesAt
-    delete req.reconnectedAt
-    req.archivedAt = this.now()
-    req.updatedAt = this.now()
     await this.persistRequests()
     if (hadChildOutcomes) await this.persistHandoffs()
-    this.emitRequest(req)
     const bot = this.bots.get(req.botId)
+    if (bot) this.syncMainDispatchCard(bot, req)
+    this.emitRequest(req)
     if (bot) await this.emitBotChanged(bot)
     await this.reconcileHandoffsForRequest(req, { allowSettle: true })
     this.refreshReleaseForRequest(this.bots.get(req.botId) ?? bot, req)
@@ -13061,14 +13001,19 @@ export class BotManager {
           !(req.status === 'delivered' && botDeliveryWaits(req.delivery))) ||
         req.status === 'approval_timeout'
       if (!dismissible) continue
+      this.heldAnswers.delete(req.id)
+      const clearedEsc = clearWorkEscalationState(req)
       req.archivedAt = now
+      if (req.sessionId) await this.settleAllWorkPermissions(req.sessionId, 'cancelled')
       this.failures.dismiss(req)
       req.updatedAt = now
       this.dropPendingReport(req.botId, req.id)
       updated.push(req)
       affectedBots.add(req.botId)
+      const bot = this.bots.get(req.botId)
+      if (bot && clearedEsc) this.syncMainDispatchCard(bot, req)
       this.emitRequest(req)
-      this.refreshReleaseForRequest(this.bots.get(req.botId), req)
+      this.refreshReleaseForRequest(bot, req)
     }
     if (updated.length > 0) {
       const dismissedWorkSessions = updated
@@ -13134,13 +13079,11 @@ export class BotManager {
       const wasActive = !BOT_TERMINAL_STATUSES.has(req.status)
       if (wasActive) {
         req.status = 'cancelled'
-        req.waitingTitle = null
-        req.escalatedEntryId = null
-        req.escalatedSessionId = null
         req.summary = null
         req.error = null
         req.endedAt = now
       }
+      clearWorkEscalationState(req)
       this.heldAnswers.delete(req.id)
       this.pendingRework.delete(req.id)
       this.wakeBoundaries.delete(req.id)
@@ -13148,11 +13091,8 @@ export class BotManager {
       this.releaseStartupAutoResumeSlot(req.id)
       delete req.cutAt
       delete req.reconnectedAt
-      delete req.releasedAt
       delete req.queuedSince
       delete req.queueAt
-      delete req.waitingUserSince
-      delete req.askedAt
       this.syncClock(req)
       this.clearWorkStallMonitor(req.id)
       this.dropPendingReport(req.botId, req.id)
@@ -14986,6 +14926,10 @@ export class BotManager {
 
     const request = this.findLatestRequestForSession(null, update.sessionId)
     if (!request) return
+    if (update.origin !== undefined && update.origin !== 'bot_work') {
+      await this.settleDetachedWorkSession(update.sessionId)
+      return
+    }
     this.workers.seen(null, update.sessionId, {
       ...update.worker,
       lastTurnEndedAt: update.lastTurnEndedAt,
@@ -15871,14 +15815,9 @@ export class BotManager {
     delete request.cutAt
     delete request.continuesAt
     delete request.reconnectedAt
-    delete request.releasedAt
     delete request.queuedSince
     delete request.queueAt
-    delete request.waitingUserSince
-    delete request.askedAt
-    request.waitingTitle = null
-    request.escalatedEntryId = null
-    request.escalatedSessionId = null
+    clearWorkEscalationState(request)
     this.rememberIgnoredRemoteSession(request)
     request.sessionId = null
     request.status = 'failed'
@@ -16841,6 +16780,7 @@ export class BotManager {
     if (update.branch) request.branch = update.branch
     if (update.archivedAt) request.archivedAt = update.archivedAt
     const newlyArchived = prevArchivedAt === null && request.archivedAt !== null
+    let clearedStaleEscalation = false
     // 处于终态或已归档的任务绝不因被动会话状态更新重新打开；
     // 仅由 sendToWorkSession 与 rearmForRework 在显式返工发送前重新武装。
     const wasTerminalOrArchived =
@@ -16853,12 +16793,20 @@ export class BotManager {
       delete request.reconnectedAt
       if (newlyArchived) {
         this.clearWorkStallMonitor(request.id)
+        this.heldAnswers.delete(request.id)
         delete request.queuedSince
         delete request.queueAt
         this.dropPendingReport(request.botId, request.id)
         if (request.sessionId) {
           this.clearTrackedWorkPermissionsSync(request.sessionId, 'cancelled')
         }
+        if (settleClosedOrArchivedWaitingState(request, this.now())) clearedStaleEscalation = true
+        this.syncClock(request)
+      } else if (request.escalatedEntryId || request.escalatedSessionId || request.waitingTitle) {
+        if (request.sessionId) {
+          this.clearTrackedWorkPermissionsSync(request.sessionId, 'cancelled')
+        }
+        if (clearWorkEscalationState(request)) clearedStaleEscalation = true
       }
       // Reused delivered work sessions (e.g. follow-up `send_message` running a local merge)
       // never leave terminal status, so recheck delivery convergence when a newer turn ends.
@@ -17011,10 +16959,16 @@ export class BotManager {
         (turnFailure !== null || (update.workPending !== true && !this.hasOpenChildWork(request)))
       // Cut off too often, still carrying an unresolved restart interruption, or idle without a
       // finished turn: keep waiting for the user instead of falsely delivering unfinished work.
+      const closedCleanly =
+        update.status === 'closed' &&
+        update.interrupted == null &&
+        update.permissionCount === 0 &&
+        !isLeftToUser(request)
       const interruptedIdle =
         request.status === 'waiting_user' &&
         idle &&
         turnFailure === null &&
+        !closedCleanly &&
         ((isLeftToUser(request) &&
           !(
             update.interrupted == null &&
@@ -17231,7 +17185,8 @@ export class BotManager {
       request.branch === prevBranch &&
       request.archivedAt === prevArchivedAt &&
       request.cutAt === cutBefore &&
-      request.continuesAt === prevContinuesAt
+      request.continuesAt === prevContinuesAt &&
+      !clearedStaleEscalation
     ) {
       return
     }

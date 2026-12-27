@@ -2115,4 +2115,112 @@ describe('offline Bot preview contract limits (#11969)', () => {
     expect(second.projectsSkipped).toBe(5)
     expect(snapshots).toHaveLength(1)
   })
+
+  it('normalizes bare Windows drive-root paths (D:) to D:\\ before addProject and deduplicates drive roots (#12490)', async () => {
+    const dir = await makeTempDir()
+    const addedPaths: string[] = []
+    const importedSessions: { projectPath?: string | null; overrideCwd?: string }[] = []
+    const { service } = testService(dir, {
+      platform: 'win32',
+      dirExists: async (folderPath) => folderPath === 'D:\\' || folderPath === 'E:\\',
+      listProjects: () => [
+        {
+          path: 'E:\\',
+          name: 'E:',
+          missing: false,
+          lastOpenedAt: 1,
+          pinnedAt: null,
+          archivedAt: null,
+          order: null,
+        },
+      ],
+      addProject: async (folderPath) => {
+        expect(folderPath).toMatch(/^[A-Za-z]:\\/)
+        addedPaths.push(folderPath)
+        return {
+          path: folderPath,
+          name: folderPath,
+          missing: false,
+          lastOpenedAt: 1,
+          pinnedAt: null,
+          archivedAt: null,
+          order: null,
+        }
+      },
+      importSession: async (params) => {
+        importedSessions.push({
+          projectPath: params.projectPath,
+          overrideCwd: params.overrideCwd,
+        })
+        return {
+          id: 'sess-drive-1',
+          agentId: params.agentId,
+          projectPath: params.projectPath ?? '',
+        } as unknown as SessionSummary
+      },
+    })
+
+    const plan: MigrationPlanV1 = {
+      schemaVersion: 1,
+      migratorVersion: '0.1.0',
+      generatedAt: '2026-12-27T00:00:00.000Z',
+      sources: [
+        {
+          source: 't3',
+          label: 'T3 Code',
+          detected: true,
+          inspectedPaths: ['C:\\Users\\me\\.t3'],
+          foundPaths: ['C:\\Users\\me\\.t3'],
+        },
+      ],
+      projects: [
+        { id: 'p-bare', source: 't3', name: 'D:\\', path: 'D:', worktreePaths: [] },
+        { id: 'p-root', source: 't3', name: 'D:\\', path: 'D:\\', worktreePaths: [] },
+        { id: 'p-existing', source: 't3', name: 'E:\\', path: 'E:', worktreePaths: [] },
+      ],
+      sessions: [
+        {
+          dedupeKey: 'codex\0\0drive-sess-1',
+          source: 't3',
+          harnessId: 'codex',
+          canonicalConfigDir: null,
+          nativeSessionId: 'drive-sess-1',
+          title: 'Drive root thread',
+          cwd: 'D:',
+          projectRoot: 'D:',
+          externalWorktree: false,
+          tier: 'C',
+          transcript: [{ role: 'user', text: 'hello from D:\\' }],
+        },
+      ],
+      bots: [],
+      repoInitScripts: [],
+      skipped: [],
+      warnings: [],
+    }
+
+    const summary = await service.buildSummary(plan)
+    expect(summary.projectsTotal).toBe(2)
+    expect(summary.projectsNew).toBe(1)
+    expect(summary.projectsAlreadyAdded).toBe(1)
+    expect(summary.projectsRepeated).toBe(1)
+
+    const receipt = await service.apply({
+      plan,
+      options: {
+        importProjects: true,
+        importSessions: true,
+        importBots: false,
+        importRepoInitScripts: false,
+        clearCacheAfter: false,
+      },
+    })
+    expect(receipt.projectsAdded).toBe(1)
+    expect(receipt.projectsRepeated).toBe(1)
+    expect(receipt.projectsSkipped).toBe(1)
+    expect(receipt.projectsFailed).toBe(0)
+    expect(receipt.errors).toEqual([])
+    expect(addedPaths).toEqual(['D:\\'])
+    expect(importedSessions).toEqual([{ projectPath: 'D:\\', overrideCwd: 'D:\\' }])
+  })
 })

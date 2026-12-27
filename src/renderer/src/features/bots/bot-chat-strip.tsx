@@ -113,6 +113,7 @@ function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, 
       if (state) state.waiting = true
     }
     for (const request of requests) {
+      if (request.archivedAt !== null) continue
       const sessionId =
         request.status === 'waiting_user'
           ? (request.escalatedSessionId ?? botRequestChatSession(bot, request))

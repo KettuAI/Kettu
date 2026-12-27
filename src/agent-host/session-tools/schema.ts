@@ -484,7 +484,22 @@ export const SESSION_TOOLS: Tool[] = [
               models: {
                 type: ['array', 'null'],
                 items: object(
-                  { id: { type: 'string' }, name: { type: 'string' }, efforts: EFFORTS },
+                  {
+                    id: { type: 'string' },
+                    name: { type: 'string' },
+                    efforts: EFFORTS,
+                    service_tiers: {
+                      type: 'array',
+                      items: object(
+                        {
+                          id: { type: 'string' },
+                          name: { type: 'string' },
+                          description: { type: 'string' },
+                        },
+                        ['id', 'name'],
+                      ),
+                    },
+                  },
                   ['id', 'name', 'efforts'],
                 ),
               },

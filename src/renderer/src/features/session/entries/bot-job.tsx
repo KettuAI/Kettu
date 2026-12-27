@@ -90,6 +90,13 @@ export function JobState({
       </span>
     )
   }
+  if (status === 'paused') {
+    return (
+      <span className="ks-botst" data-tone="muted">
+        {t('receipt.status.paused')}
+      </span>
+    )
+  }
   if (status === 'waiting_host') {
     return (
       <span className="ks-botst" data-tone="wait">
