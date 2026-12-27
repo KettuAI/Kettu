@@ -1,4 +1,15 @@
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -31,7 +42,7 @@ vi.mock('electron', () => ({
   },
 }))
 
-const { ArtifactFiles, copyOutName } = await import('./files')
+const { ArtifactFiles, UnsafeArtifactStagingError, copyOutName } = await import('./files')
 
 function assertWindowsSafeRelativePath(rootDir: string, targetPath: string): void {
   const rel = path.relative(rootDir, targetPath)
@@ -487,5 +498,244 @@ describe('ArtifactFiles remote artifact handling (#7549)', () => {
     await expect(files.exportAs(null, missingId, 1, 'pdf', async () => [])).rejects.toMatchObject({
       code: 'not_found',
     })
+  })
+})
+
+describe('ArtifactFiles private staging security (#12774)', () => {
+  const isPosix = process.platform !== 'win32'
+  let root: string
+  let contentDir: string
+  let tempDir: string
+  let extraDirs: string[]
+
+  beforeEach(async () => {
+    openExternalMock.mockReset()
+    showItemInFolderMock.mockReset()
+    showSaveDialogMock.mockReset()
+    extraDirs = []
+    root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-artifact-sec-')))
+    contentDir = path.join(root, 'content')
+    tempDir = path.join(root, 'staged')
+    await mkdir(contentDir, { recursive: true })
+  })
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true })
+    await Promise.all(extraDirs.map((dir) => rm(dir, { recursive: true, force: true })))
+  })
+
+  async function makeSingleFileSetup(opts?: { tempDir?: string; expectedUid?: number }) {
+    const src = path.join(contentDir, 'index')
+    await writeFile(src, '<h1>Private Artifact</h1>', 'utf8')
+    const files = new ArtifactFiles({
+      contentDir,
+      ...(opts?.tempDir !== undefined ? { tempDir: opts.tempDir } : {}),
+      ...(opts?.expectedUid !== undefined ? { expectedUid: opts.expectedUid } : {}),
+      content: async () => ({
+        kind: 'found',
+        version: 1,
+        title: 'Private Page',
+        key: 'a'.repeat(64),
+        strict: false,
+        files: [{ path: 'index.html', file: src, size: 25 }],
+      }),
+      importFile: async () => ({ failed: 'unavailable' }),
+    })
+    return { src, files }
+  }
+
+  async function makeMultiFileSetup(opts?: { tempDir?: string; expectedUid?: number }) {
+    const indexSrc = path.join(contentDir, 'multi-index')
+    const assetSrc = path.join(contentDir, 'multi-app')
+    await writeFile(indexSrc, '<script src="assets/app.js"></script>', 'utf8')
+    await writeFile(assetSrc, 'console.log(1)', 'utf8')
+    const files = new ArtifactFiles({
+      contentDir,
+      ...(opts?.tempDir !== undefined ? { tempDir: opts.tempDir } : {}),
+      ...(opts?.expectedUid !== undefined ? { expectedUid: opts.expectedUid } : {}),
+      content: async () => ({
+        kind: 'found',
+        version: 1,
+        title: 'Multi Page',
+        key: 'b'.repeat(64),
+        strict: false,
+        files: [
+          { path: 'index.html', file: indexSrc, size: 37 },
+          { path: 'assets/app.js', file: assetSrc, size: 14 },
+        ],
+      }),
+      importFile: async () => ({ failed: 'unavailable' }),
+    })
+    return { files }
+  }
+
+  it('defaults to an unguessable 0700 mkdtemp folder instead of predictable /tmp/kettu-artifacts', async () => {
+    const { files } = await makeSingleFileSetup()
+
+    await files.openExternal(ARTIFACT_ID, 1)
+    expect(openExternalMock).toHaveBeenCalledTimes(1)
+    const openedPath = fileURLToPath(openExternalMock.mock.calls[0]![0])
+    const stagedDir = path.dirname(openedPath)
+    extraDirs.push(stagedDir)
+
+    const predictableDir = path.join(os.tmpdir(), 'kettu-artifacts')
+    expect(stagedDir).not.toBe(predictableDir)
+    expect(path.basename(stagedDir)).toMatch(/^kettu-artifacts-.+/)
+    expect(await readFile(openedPath, 'utf8')).toBe('<h1>Private Artifact</h1>')
+
+    if (isPosix) {
+      expect((await lstat(stagedDir)).mode & 0o777).toBe(0o700)
+      expect((await lstat(openedPath)).mode & 0o777).toBe(0o600)
+    }
+
+    // Reuses the same private staging directory across calls while it exists.
+    await files.reveal(ARTIFACT_ID, 1)
+    expect(path.dirname(showItemInFolderMock.mock.calls[0]![0])).toBe(stagedDir)
+
+    // Re-allocates a fresh random directory if the previous temp folder was removed.
+    await rm(stagedDir, { recursive: true, force: true })
+    await files.openExternal(ARTIFACT_ID, 1)
+    const nextPath = fileURLToPath(openExternalMock.mock.calls[1]![0])
+    const nextDir = path.dirname(nextPath)
+    extraDirs.push(nextDir)
+    expect(nextDir).not.toBe(stagedDir)
+    expect(nextDir).not.toBe(predictableDir)
+    expect(path.basename(nextDir)).toMatch(/^kettu-artifacts-.+/)
+  })
+
+  it('rejects symlink, non-directory, foreign-owned, or group/world-writable staging directories and tightens 0755', async () => {
+    const victimDir = path.join(root, 'victim-dir')
+    await mkdir(victimDir, { mode: 0o700 })
+
+    // Existing symlink pointing to a real directory.
+    const linkDir = path.join(root, 'symlink-stage')
+    await symlink(victimDir, linkDir)
+    const linked = await makeSingleFileSetup({ tempDir: linkDir })
+    await expect(linked.files.openExternal(ARTIFACT_ID, 1)).rejects.toThrow(
+      UnsafeArtifactStagingError,
+    )
+    await expect(linked.files.reveal(ARTIFACT_ID, 1)).rejects.toThrow(UnsafeArtifactStagingError)
+    expect(await readdir(victimDir)).toEqual([])
+    expect(openExternalMock).not.toHaveBeenCalled()
+    expect(showItemInFolderMock).not.toHaveBeenCalled()
+
+    // Dangling symlink at tempDir.
+    const danglingDir = path.join(root, 'dangling-stage')
+    await symlink(path.join(root, 'does-not-exist'), danglingDir)
+    const dangling = await makeSingleFileSetup({ tempDir: danglingDir })
+    await expect(dangling.files.openExternal(ARTIFACT_ID, 1)).rejects.toThrow(
+      UnsafeArtifactStagingError,
+    )
+
+    // Regular file at tempDir.
+    const fileAsDir = path.join(root, 'file-as-stage')
+    await writeFile(fileAsDir, 'not-a-dir', 'utf8')
+    const nonDir = await makeSingleFileSetup({ tempDir: fileAsDir })
+    await expect(nonDir.files.openExternal(ARTIFACT_ID, 1)).rejects.toThrow(
+      UnsafeArtifactStagingError,
+    )
+
+    if (!isPosix) return
+
+    // Group-writable and world-writable staging directories are refused.
+    for (const [label, mode] of [
+      ['group-writable', 0o775],
+      ['world-writable', 0o777],
+    ] as const) {
+      const dir = path.join(root, label)
+      await mkdir(dir, { mode })
+      await chmod(dir, mode)
+      const setup = await makeSingleFileSetup({ tempDir: dir })
+      await expect(setup.files.openExternal(ARTIFACT_ID, 1)).rejects.toThrow(
+        UnsafeArtifactStagingError,
+      )
+    }
+
+    // Foreign-owned staging directory is refused.
+    const foreignDir = path.join(root, 'foreign-owned')
+    await mkdir(foreignDir, { mode: 0o700 })
+    const wrongUid = (process.getuid?.() ?? 0) + 1
+    const foreign = await makeSingleFileSetup({ tempDir: foreignDir, expectedUid: wrongUid })
+    await expect(foreign.files.openExternal(ARTIFACT_ID, 1)).rejects.toThrow(
+      UnsafeArtifactStagingError,
+    )
+
+    // Owner-only-writable 0755 directory is tightened to 0700 and allowed.
+    const legacyDir = path.join(root, 'legacy-0755')
+    await mkdir(legacyDir, { mode: 0o755 })
+    await chmod(legacyDir, 0o755)
+    const legacy = await makeSingleFileSetup({ tempDir: legacyDir })
+    await legacy.files.openExternal(ARTIFACT_ID, 1)
+    expect((await lstat(legacyDir)).mode & 0o777).toBe(0o700)
+  })
+
+  it('refuses symlink targets when staging single-file artifacts without modifying victim files', async () => {
+    await mkdir(tempDir, { mode: 0o700 })
+    const victimFile = path.join(root, 'victim.txt')
+    await writeFile(victimFile, 'precious-victim', 'utf8')
+
+    const stagedFile = path.join(tempDir, `${ARTIFACT_ID}-v1.html`)
+    await symlink(victimFile, stagedFile)
+
+    const { files } = await makeSingleFileSetup({ tempDir })
+    await expect(files.openExternal(ARTIFACT_ID, 1)).rejects.toThrow(UnsafeArtifactStagingError)
+    await expect(files.reveal(ARTIFACT_ID, 1)).rejects.toThrow(UnsafeArtifactStagingError)
+    expect(await readFile(victimFile, 'utf8')).toBe('precious-victim')
+    expect((await lstat(stagedFile)).isSymbolicLink()).toBe(true)
+    expect(openExternalMock).not.toHaveBeenCalled()
+    expect(showItemInFolderMock).not.toHaveBeenCalled()
+
+    // Dangling symlink target must also be refused without creating the destination file.
+    await rm(stagedFile)
+    const missingVictim = path.join(root, 'must-not-be-created.txt')
+    await symlink(missingVictim, stagedFile)
+    await expect(files.openExternal(ARTIFACT_ID, 1)).rejects.toThrow(UnsafeArtifactStagingError)
+    await expect(lstat(missingVictim)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('refuses symlink folders and nested symlinks when staging multi-file artifacts and enforces private permissions', async () => {
+    await mkdir(tempDir, { mode: 0o700 })
+    const victimDir = path.join(root, 'victim-multi')
+    const victimFile = path.join(root, 'victim-entry.html')
+    await mkdir(victimDir, { mode: 0o700 })
+    await writeFile(path.join(victimDir, 'keep.txt'), 'keep', 'utf8')
+    await writeFile(victimFile, 'keep-entry', 'utf8')
+
+    const { files } = await makeMultiFileSetup({ tempDir })
+    const folder = path.join(tempDir, `${ARTIFACT_ID}-v1`)
+
+    // Pre-planted symlink at the version folder itself.
+    await symlink(victimDir, folder)
+    await expect(files.openExternal(ARTIFACT_ID, 1)).rejects.toThrow(UnsafeArtifactStagingError)
+    expect(await readdir(victimDir)).toEqual(['keep.txt'])
+    expect((await lstat(folder)).isSymbolicLink()).toBe(true)
+    await rm(folder)
+
+    // Pre-planted symlink file inside an existing version folder.
+    await mkdir(folder, { mode: 0o700 })
+    await symlink(victimFile, path.join(folder, 'index.html'))
+    await expect(files.openExternal(ARTIFACT_ID, 1)).rejects.toThrow(UnsafeArtifactStagingError)
+    expect(await readFile(victimFile, 'utf8')).toBe('keep-entry')
+    await rm(folder, { recursive: true, force: true })
+
+    // Pre-planted symlink subdirectory inside an existing version folder.
+    await mkdir(folder, { mode: 0o700 })
+    await symlink(victimDir, path.join(folder, 'assets'))
+    await expect(files.openExternal(ARTIFACT_ID, 1)).rejects.toThrow(UnsafeArtifactStagingError)
+    expect(await readdir(victimDir)).toEqual(['keep.txt'])
+    await rm(folder, { recursive: true, force: true })
+
+    // Clean staging succeeds with private permissions on POSIX.
+    await files.openExternal(ARTIFACT_ID, 1)
+    expect(openExternalMock).toHaveBeenCalledTimes(1)
+    const entryPath = fileURLToPath(openExternalMock.mock.calls[0]![0])
+    expect(entryPath).toBe(path.join(folder, 'index.html'))
+    expect(await readFile(entryPath, 'utf8')).toBe('<script src="assets/app.js"></script>')
+    if (isPosix) {
+      expect((await lstat(folder)).mode & 0o777).toBe(0o700)
+      expect((await lstat(path.join(folder, 'assets'))).mode & 0o777).toBe(0o700)
+      expect((await lstat(entryPath)).mode & 0o777).toBe(0o600)
+      expect((await lstat(path.join(folder, 'assets', 'app.js'))).mode & 0o777).toBe(0o600)
+    }
   })
 })

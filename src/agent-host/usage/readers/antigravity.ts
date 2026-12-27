@@ -31,7 +31,7 @@ import {
   isSafeAgyAppDataDir,
   isSafeAgySessionId,
 } from '../../acp/agy-store'
-import { normalizeLocalPath } from '../../paths'
+import { normalizeLocalPath, pathKey } from '../../paths'
 import { FailedReads } from '../failed-reads'
 import { eachLine, openLog, resumeOffset, tailHash, unchanged, type OpenedLog } from '../lines'
 import {
@@ -126,8 +126,77 @@ function extraGeminiBaseDirs(env: ScanContext['env'], platform: Platform): Gemin
   }
 }
 
-function dedupeKey(dir: string, platform: Platform): string {
-  return platform === 'win32' ? dir.toLowerCase() : dir
+function canResolveOnCurrentOs(platform: Platform): boolean {
+  return (platform === 'win32') === (process.platform === 'win32')
+}
+
+/**
+ * Normalizes a canonical path into a deduplication key: strips Windows extended-length prefixes,
+ * normalizes separators, trims trailing slashes, and folds case on `win32` and `darwin`.
+ */
+function canonicalPathKey(target: string, platform: Platform): string {
+  const key = pathKey(target, platform)
+  return platform === 'win32' || platform === 'darwin' ? key.toLowerCase() : key
+}
+
+/**
+ * Resolves symlinks on the deepest existing ancestor of `rawPath` synchronously, then rejoins any
+ * missing trailing segments so aliased folders deduplicate even before creation.
+ */
+function resolveCanonicalSync(rawPath: string, platform: Platform): string {
+  const p = pathModule(platform)
+  const resolved = p.resolve(rawPath)
+  if (!canResolveOnCurrentOs(platform)) return resolved
+  const realpathFn = realpathSync.native ?? realpathSync
+  const tail: string[] = []
+  let current = resolved
+  for (;;) {
+    try {
+      const real = realpathFn(current)
+      return tail.length === 0 ? real : p.join(real, ...tail.reverse())
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return resolved
+      const parent = p.dirname(current)
+      if (parent === current) return resolved
+      tail.push(p.basename(current))
+      current = parent
+    }
+  }
+}
+
+/** Async counterpart of `resolveCanonicalSync` for usage scanning. */
+async function resolveCanonical(rawPath: string, platform: Platform): Promise<string> {
+  const p = pathModule(platform)
+  const resolved = p.resolve(rawPath)
+  if (!canResolveOnCurrentOs(platform)) return resolved
+  const tail: string[] = []
+  let current = resolved
+  for (;;) {
+    try {
+      const real = await realpath(current)
+      return tail.length === 0 ? real : p.join(real, ...tail.reverse())
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return resolved
+      const parent = p.dirname(current)
+      if (parent === current) return resolved
+      tail.push(p.basename(current))
+      current = parent
+    }
+  }
+}
+
+function dedupePathsSync(paths: readonly string[], platform: Platform): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const target of paths) {
+    const key = canonicalPathKey(resolveCanonicalSync(target, platform), platform)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(target)
+  }
+  return out
 }
 
 /** Auto-discovers third-party isolated Antigravity ACP roots (e.g. T3 Code). */
@@ -228,17 +297,10 @@ function expandExtraRootsSync(
 }
 
 function dedupeProductRootsSync(roots: readonly ProductRoot[], platform: Platform): ProductRoot[] {
-  const p = pathModule(platform)
   const seen = new Set<string>()
   const out: ProductRoot[] = []
   for (const item of roots) {
-    let canonical: string
-    try {
-      canonical = realpathSync(item.root)
-    } catch {
-      canonical = p.resolve(item.root)
-    }
-    const key = dedupeKey(canonical, platform)
+    const key = canonicalPathKey(resolveCanonicalSync(item.root, platform), platform)
     if (seen.has(key)) continue
     seen.add(key)
     out.push(item)
@@ -250,12 +312,10 @@ async function dedupeProductRoots(
   roots: readonly ProductRoot[],
   platform: Platform,
 ): Promise<ProductRoot[]> {
-  const p = pathModule(platform)
   const seen = new Set<string>()
   const out: ProductRoot[] = []
   for (const item of roots) {
-    const canonical = await realpath(item.root).catch(() => p.resolve(item.root))
-    const key = dedupeKey(canonical, platform)
+    const key = canonicalPathKey(await resolveCanonical(item.root, platform), platform)
     if (seen.has(key)) continue
     seen.add(key)
     out.push(item)
@@ -385,10 +445,15 @@ export async function readWorkspaceMap(
   platform: Platform,
   log: ScanContext['log'],
 ): Promise<Map<string, string>> {
+  const p = pathModule(platform)
   const map = new Map<string, string>()
+  const seenDbFiles = new Set<string>()
   for (const root of roots) {
-    const dbFile = path.join(root, 'conversation_summaries.db')
-    const cacheKey = `${platform}\0${dbFile}`
+    const dbFile = p.join(root, 'conversation_summaries.db')
+    const dbKey = canonicalPathKey(await resolveCanonical(dbFile, platform), platform)
+    if (seenDbFiles.has(dbKey)) continue
+    seenDbFiles.add(dbKey)
+    const cacheKey = `${platform}\0${dbKey}`
     let info: SqliteWalStat | null
     try {
       info = await statSqliteWithWal(dbFile)
@@ -1568,18 +1633,23 @@ export const antigravityReader: LogReader = {
   locations(env, home, platform = process.platform, extraPaths) {
     const p = pathModule(platform)
     const roots = productRootsSync(env, home, platform, extraPaths)
-    const existing = roots
-      .map((entry) => p.join(entry.root, 'conversations'))
-      .filter((dir) => existsSync(dir))
+    const existing = dedupePathsSync(
+      roots.map((entry) => p.join(entry.root, 'conversations')).filter((dir) => existsSync(dir)),
+      platform,
+    )
     if (existing.length > 0) return existing
     const base = geminiBaseDir(env, home, platform)
-    return [
-      p.join(base, DEFAULT_AGY_APP_DATA_DIR, 'conversations'),
-      p.join(base, IDE_AGY_APP_DATA_DIR, 'conversations'),
-    ]
+    return dedupePathsSync(
+      [
+        p.join(base, DEFAULT_AGY_APP_DATA_DIR, 'conversations'),
+        p.join(base, IDE_AGY_APP_DATA_DIR, 'conversations'),
+      ],
+      platform,
+    )
   },
 
   async scan(context) {
+    const p = pathModule(context.platform)
     const roots = await productRoots(
       context.env,
       context.home,
@@ -1589,10 +1659,16 @@ export const antigravityReader: LogReader = {
     let foundAnyRoot = false
     const pendingDbs: PendingDb[] = []
     const dbSessionsWithUsage = new Set<string>()
+    const seenConvDirs = new Set<string>()
+    const seenDbFiles = new Set<string>()
 
-    // 1. 收集各产品目录下已就绪的 conversations/*.db 文件。
+    // 1. Collect ready conversations/*.db files across deduplicated directories and files.
     for (const { agentId, root } of roots) {
-      const convDir = path.join(root, 'conversations')
+      const convDir = p.join(root, 'conversations')
+      const canonicalConvDir = await resolveCanonical(convDir, context.platform)
+      const convKey = canonicalPathKey(canonicalConvDir, context.platform)
+      if (seenConvDirs.has(convKey)) continue
+      seenConvDirs.add(convKey)
       const entries = await safeReaddir(convDir, context.log)
       if (entries !== null) foundAnyRoot = true
       if (!entries) continue
@@ -1602,7 +1678,14 @@ export const antigravityReader: LogReader = {
         const match = SESSION_DB_RE.exec(entry.name)
         if (!match?.[1]) continue
         const sessionId = match[1].toLowerCase()
-        const file = path.join(convDir, entry.name)
+        const file = p.join(convDir, entry.name)
+        const canonicalFile =
+          entry.isFile() && !entry.isSymbolicLink()
+            ? p.join(canonicalConvDir, entry.name)
+            : await resolveCanonical(file, context.platform)
+        const fileKey = canonicalPathKey(canonicalFile, context.platform)
+        if (seenDbFiles.has(fileKey)) continue
+        seenDbFiles.add(fileKey)
         if (!isSqliteReadyForRead(file)) continue
 
         const info = await statSqliteWithWal(file)
@@ -1692,11 +1775,17 @@ export const antigravityReader: LogReader = {
       }
     }
 
-    // 2. 对没有可用或未产出用量的 `.db` 会话，回退检查 brain/<id>/.system_generated/logs/transcript.jsonl。
+    // 2. Fall back to brain/<id>/.system_generated/logs/transcript.jsonl when no .db usage exists.
+    const seenBrainDirs = new Set<string>()
+    const seenTranscriptFiles = new Set<string>()
     const pendingTranscripts: PendingTranscript[] = []
     for (const { agentId, root } of roots) {
       if (context.signal.aborted) break
-      const brainDir = path.join(root, 'brain')
+      const brainDir = p.join(root, 'brain')
+      const canonicalBrainDir = await resolveCanonical(brainDir, context.platform)
+      const brainKey = canonicalPathKey(canonicalBrainDir, context.platform)
+      if (seenBrainDirs.has(brainKey)) continue
+      seenBrainDirs.add(brainKey)
       const entries = await safeReaddir(brainDir, context.log)
       if (entries !== null) foundAnyRoot = true
       if (!entries) continue
@@ -1707,13 +1796,7 @@ export const antigravityReader: LogReader = {
         const sessionId = entry.name.toLowerCase()
         if (dbSessionsWithUsage.has(sessionId)) continue
 
-        const file = path.join(
-          brainDir,
-          entry.name,
-          '.system_generated',
-          'logs',
-          'transcript.jsonl',
-        )
+        const file = p.join(brainDir, entry.name, '.system_generated', 'logs', 'transcript.jsonl')
         let info
         try {
           info = await stat(file, { bigint: true })
@@ -1723,6 +1806,12 @@ export const antigravityReader: LogReader = {
         if (!info.isFile()) continue
         const size = Number(info.size)
         if (size <= 0) continue
+        const fileKey = canonicalPathKey(
+          await resolveCanonical(file, context.platform),
+          context.platform,
+        )
+        if (seenTranscriptFiles.has(fileKey)) continue
+        seenTranscriptFiles.add(fileKey)
         const cursor = context.cursor(file)
         const effectiveCursor = cursor && cursor.agentId === agentId ? cursor : null
         const prevState = parseTranscriptCursorState(effectiveCursor?.state)
