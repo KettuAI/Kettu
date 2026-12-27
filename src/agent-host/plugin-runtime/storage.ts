@@ -23,6 +23,7 @@ export class PluginStorage {
     private readonly folder: (pluginId: string) => string,
     private readonly log: LogFn,
     private readonly name = STORAGE_FILE,
+    private readonly readText: (file: string) => Promise<string> = (file) => readFile(file, 'utf8'),
   ) {}
 
   async get(pluginId: string, key: string): Promise<unknown> {
@@ -60,29 +61,43 @@ export class PluginStorage {
   }
 
   private read(pluginId: string): Promise<Entries> {
-    let held = this.loaded.get(pluginId)
-    if (!held) {
-      held = readFile(this.file(pluginId), 'utf8').then(
-        (text) => {
-          try {
-            const parsed: unknown = JSON.parse(text)
-            if (isRecord(parsed)) return parsed
-          } catch {
-            // Treated as empty below.
-          }
-          this.log('warn', `The storage of ${pluginId} is not JSON; it starts empty`)
-          return {}
-        },
-        (error: NodeJS.ErrnoException) => {
-          if (error.code !== 'ENOENT') {
-            this.log('warn', `Could not read the storage of ${pluginId}: ${error.message}`)
-          }
-          return {}
-        },
-      )
-      this.loaded.set(pluginId, held)
-    }
+    const cached = this.loaded.get(pluginId)
+    if (cached) return cached
+    const held = this.load(pluginId).catch((error: unknown) => {
+      if (this.loaded.get(pluginId) === held) this.loaded.delete(pluginId)
+      throw error
+    })
+    this.loaded.set(pluginId, held)
     return held
+  }
+
+  private async load(pluginId: string): Promise<Entries> {
+    let text: string
+    try {
+      text = await this.readText(this.file(pluginId))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
+      const message = error instanceof Error ? error.message : String(error)
+      this.log('warn', `Could not read ${this.name} of ${pluginId}: ${message}`)
+      throw new Error(`Could not read storage "${this.name}" of ${pluginId}: ${message}`, {
+        cause: error,
+      })
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.log('warn', `The storage ${this.name} of ${pluginId} is not valid JSON: ${message}`)
+      throw new Error(`Storage "${this.name}" of ${pluginId} is corrupt and cannot be read`, {
+        cause: error,
+      })
+    }
+    if (!isRecord(parsed)) {
+      this.log('warn', `The storage ${this.name} of ${pluginId} is not a JSON object`)
+      throw new Error(`Storage "${this.name}" of ${pluginId} is corrupt and cannot be read`)
+    }
+    return parsed
   }
 
   /** Changes run one at a time per plugin, so none is lost to another. */
