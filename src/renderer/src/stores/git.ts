@@ -1921,31 +1921,14 @@ export function setLeftOut(projectPath: string, paths: string[]): void {
   useGitStore.setState((s) => ({ leftOut: { ...s.leftOut, [projectPath]: paths } }))
 }
 
-export function updateCommitBox(projectPath: string, change: Partial<CommitBox>): void {
-  useGitStore.setState((s) => ({
-    box: { ...s.box, [projectPath]: { ...(s.box[projectPath] ?? EMPTY_BOX), ...change } },
-  }))
-}
-
-/** 清理指定仓库提交输入框上残留的生成或提交报错，保留用户已输入的草稿文本。 */
-export function clearCommitBoxProblem(projectPath: string): void {
-  useGitStore.setState((s) => {
-    const current = s.box[projectPath]
-    if (!current || current.problem === null) return s
-    return { box: { ...s.box, [projectPath]: { ...current, problem: null } } }
-  })
-}
-
-/** 记录用户手动编辑的提交信息，并顺带清除过时的生成/提交报错。 */
-export function editCommitBoxMessage(projectPath: string, message: string): void {
-  updateCommitBox(projectPath, { message, edited: true, problem: null })
-}
-
 export {
+  clearCommitBoxProblem,
+  editCommitBoxMessage,
   generateCommitMessage,
   getCommitAction,
   loadAmendMessage,
   setCommitAction,
+  updateCommitBox,
   useCommitAction,
   useCommitActionStore,
 } from './git-commit-action'

@@ -41,6 +41,7 @@ import {
   clearAllPartialForProject,
   clearPartialForFiles,
   collectPartialFileCommits,
+  reconcilePartialSelections,
   usePartialSelections,
 } from '@renderer/stores/git-partial-selection'
 import { GitBar } from '../parts/bar'
@@ -192,11 +193,9 @@ export function CommitBox({
 
   const write = async (): Promise<void> => {
     if (busy || changesUnavailable || commitPlan.paths.length === 0) return
-    const partialFiles = collectPartialFileCommits(projectPath, commitPlan.paths)
     await generateCommitMessage(projectPath, commitPlan.paths, {
       isVisible: () => alive.current,
       onConflict: () => refreshFiles(projectPath),
-      ...(partialFiles.length > 0 ? { partialFiles } : {}),
     })
   }
 
@@ -240,6 +239,9 @@ export function CommitBox({
         refuse(errorMessage(failure))
         return
       }
+      await reconcilePartialSelections(projectPath, now, [
+        ...new Set(ticked.map((file) => file.path)),
+      ])
       const check = checkCommit(ticked, now, leftOutNow())
       if (check.kind !== 'ok') {
         refuse(
@@ -270,17 +272,19 @@ export function CommitBox({
             },
         { quietFailure: true, noNext: action === 'push' || action === 'pr' },
       )
-      settle()
       if (!done) {
         if (partialFiles.length > 0) {
           refreshFiles(projectPath)
           refreshGitProject(projectPath)
+          await reconcilePartialSelections(projectPath, undefined, paths)
         }
+        settle()
         updateCommitBox(projectPath, {
           problem: useGitStore.getState().failed[projectPath]?.log ?? '',
         })
         return
       }
+      settle()
       // If Amend fell back to Commit (e.g. after pushing HEAD), keep Commit as the remembered
       // action so the button does not unexpectedly jump back to Amend on the fresh local commit.
       if (remembered === 'amend' && action === 'commit') {
