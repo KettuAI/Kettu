@@ -181,6 +181,7 @@ import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import { useCaptioned, useCornered } from './corner'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { moveTerminalPlacement } from './open-surfaces'
+import { SurfaceCards } from './surface-cards'
 import { SurfaceList, SurfaceMenuItems } from './surface-list'
 import {
   focusSurfaceList,
@@ -1938,6 +1939,15 @@ export function SurfacesPane({
   projectPath: string | null
 }) {
   const { t } = useTranslation(['shell'])
+  // A theme that draws the list's rows keeps the list: its template is made for a row.
+  const themed = useThemeComponent('panel.launcher')
+  if (!themed) {
+    return (
+      <PaneBody>
+        <SurfaceCards panel={panel} projectPath={projectPath} />
+      </PaneBody>
+    )
+  }
   return (
     <PaneBody>
       <div className="kp-body">
