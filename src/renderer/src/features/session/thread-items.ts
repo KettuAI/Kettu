@@ -1,7 +1,9 @@
 import {
   diffPathOf,
+  isKettuDividerEvent,
   isMemoryStep,
   isStepInfoNotice,
+  kettuEventFrom,
   toolContentItems,
   type SshExecEntry,
   type ThreadEntry,
@@ -147,7 +149,14 @@ export function sshExecOfCall(
 
 function charOf(entry: ThreadEntry | undefined): string {
   if (!entry) return 'o'
-  if (entry.kind === 'user') return entry.approval ? 'v' : entry.steered ? 's' : 'u'
+  if (entry.kind === 'user') {
+    if (entry.approval) return 'v'
+    if (entry.steered) return 's'
+    const event = kettuEventFrom(entry)
+    // System resume/retry/file-access dividers continue the current user turn rather than starting a new one.
+    if (event && isKettuDividerEvent(event)) return 'o'
+    return 'u'
+  }
   if (entry.kind === 'agent') return 'a'
   if (entry.kind === 'turn_end') return entry.stopReason === 'end_turn' ? 'e' : 'E'
   if (entry.kind === 'thought') return 'h'
