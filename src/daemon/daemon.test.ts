@@ -1,6 +1,7 @@
 // Unit tests for daemon start-up rollback of control socket, lock, runtime pointer, and services.
 
 import http from 'node:http'
+import inspector from 'node:inspector'
 import {
   chmod,
   lstat,
@@ -16,6 +17,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocketServer } from 'ws'
+import { INSPECT_ENV } from '@shared/log/debug-inspector'
 import { RELAY_LINK_ENV } from '@shared/remote/own-relay'
 import { newRelayToken } from '@shared/remote/relay'
 import {
@@ -1827,6 +1829,69 @@ describe('collectDaemonBusyWork (#7472)', () => {
       wss.close()
       server.closeAllConnections?.()
       await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+})
+
+describeUnix('startDaemon debug mode and SIGUSR1 hardening (#12385)', () => {
+  it('blocks SIGUSR1 and strips inherited KETTU_INSPECT when debug is false, and opens inspector when debug is true', async () => {
+    const hostEnvs: NodeJS.ProcessEnv[] = []
+    vi.spyOn(Hosts.prototype, 'start').mockImplementation(function (this: Hosts) {
+      hostEnvs.push((this as unknown as { options: { env: NodeJS.ProcessEnv } }).options.env)
+    })
+    vi.spyOn(Hosts.prototype, 'stop').mockResolvedValue()
+
+    const noDebugFixture = await createDaemonFixture()
+    const noDebugDaemon = await startDaemon({
+      dataPath: noDebugFixture.dataPath,
+      controlSocket: noDebugFixture.controlSocket,
+      version: '0.1.0-test',
+      bundleDir: noDebugFixture.dataPath,
+      env: { XDG_RUNTIME_DIR: noDebugFixture.xdgRun, [INSPECT_ENV]: '1' },
+      debug: false,
+    })
+    try {
+      const status = (await callControl(
+        noDebugFixture.controlSocket,
+        'status',
+        undefined,
+        2_000,
+      )) as DaemonStatus
+      expect(status.debug).toBeNull()
+      expect(inspector.url()).toBeUndefined()
+      expect(process.listenerCount('SIGUSR1')).toBeGreaterThanOrEqual(1)
+      expect(hostEnvs).toHaveLength(1)
+      expect(hostEnvs[0]?.[INSPECT_ENV]).toBeUndefined()
+    } finally {
+      await noDebugDaemon.stop()
+    }
+
+    const debugFixture = await createDaemonFixture()
+    const debugDaemon = await startDaemon({
+      dataPath: debugFixture.dataPath,
+      controlSocket: debugFixture.controlSocket,
+      version: '0.1.0-test',
+      bundleDir: debugFixture.dataPath,
+      env: { XDG_RUNTIME_DIR: debugFixture.xdgRun },
+      debug: true,
+    })
+    try {
+      const status = (await callControl(
+        debugFixture.controlSocket,
+        'status',
+        undefined,
+        2_000,
+      )) as DaemonStatus
+      expect(status.debug?.inspectors).toEqual([
+        { name: 'daemon', url: expect.stringMatching(/^ws:\/\/127\.0\.0\.1:\d+\//) },
+      ])
+      expect(inspector.url()).toBe(status.debug?.inspectors[0]?.url)
+      expect(process.listenerCount('SIGUSR1')).toBeGreaterThanOrEqual(1)
+      expect(hostEnvs).toHaveLength(2)
+      expect(hostEnvs[1]?.[INSPECT_ENV]).toBe('1')
+    } finally {
+      inspector.close()
+      await debugDaemon.stop()
     }
   })
 })

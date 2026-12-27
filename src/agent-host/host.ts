@@ -178,19 +178,11 @@ import type {
   AgentId,
   FormValues,
   FromDevice,
-  FromKettuEvent,
   FromSession,
   QuestionAnswer,
   UserContent,
 } from '@shared/thread'
 import { TranslationRuns } from '@shared/thought-auto-translate'
-import {
-  defaultAgentInboxAnswerLabel,
-  formatAgentInboxFollowUpPrompt,
-  shouldNotifySessionOnInboxAnswer,
-  type AgentInboxAnswer,
-  type AgentInboxItem,
-} from '@shared/agent-inbox'
 import { AgentFiles } from './agent-files'
 import { agentOptionsFile, AgentOptionsStore, startModeIn } from './agent-options'
 import { endStaysQuiet } from './attention'
@@ -237,10 +229,12 @@ import { ArtifactService, SERVICE_NAME } from './artifacts/service'
 import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import { DECISION_WAIT_MS, DecisionTools, type DecisionRenderedPng } from './decision/tools'
+import { senderOfSessionRecord } from './inbox/auto-report'
 import { agentInboxFile, AgentInboxStore, reconcileOpenAgentInbox } from './inbox/store'
 import { ReminderService } from './reminders/service'
 import { remindersFile } from './reminders/store'
-import { InboxTools, type PostInboxRequest, type PostInboxResult } from './inbox/tools'
+import { InboxTools } from './inbox/tools'
+import { HostInboxController } from './host/inbox-controller'
 import {
   classifyProtectedPath,
   type FileAccessCopiedFile,
@@ -534,6 +528,7 @@ import { routineSessions, runViewed } from './host/routine-sessions'
 import { AutoFixService } from './autofix/service'
 import { taskWorktreeRemoval } from './workflow/branch-worktrees'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
+import { TaskUpdates } from './workflow/updates'
 import {
   DEFAULT_WORKFLOW_STEP_AGENT,
   keptTool,
@@ -568,6 +563,7 @@ import { ComputerToolsRouter } from './computer/remote-router'
 import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
 import { SessionToolSets, toolProject } from './sessions/session-tool-sets'
+import { atLimitSettingsChanged } from './sessions/at-limit'
 import { SessionManager } from './sessions'
 import type { SessionMcp } from './sessions/deps'
 import {
@@ -771,6 +767,9 @@ export class AgentHost {
   private readonly activeWorkflowPlans = new Map<string, AbortController>()
   /** The tasks that run through workflows. */
   readonly tasks: TaskEngine
+  private readonly taskUpdates = new TaskUpdates((task) =>
+    this.broadcast({ type: 'task.changed', task }),
+  )
   /** Automated PR CI / Review monitor and repair orchestrator. */
   readonly autofix: AutoFixService
   /** The cards the workflow tools leave in sessions, their answers and Start. */
@@ -1099,6 +1098,7 @@ export class AgentHost {
   private readonly decisionTools: DecisionTools
   /** Persistent non-blocking Agent inbox store (`post_inbox` and auto turn reports). */
   readonly agentInbox: AgentInboxStore
+  private readonly inboxController: HostInboxController
   readonly reminders: ReminderService
   /** Non-blocking Agent inbox (`post_inbox`) tool group. */
   private readonly inboxTools: InboxTools
@@ -1491,7 +1491,7 @@ export class AgentHost {
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       ...systemProxySources(
         options,
-        () => this.providerLibrary.list(),
+        () => this.providerLibrary.current(),
         () => this.settings.marketplace.mcp,
       ),
     })
@@ -1692,7 +1692,24 @@ export class AgentHost {
     })
     this.agentInbox = new AgentInboxStore({
       file: agentInboxFile(options.userDataPath, log),
-      onChanged: (event) => this.hub.broadcast(event),
+      onChanged: (event, meta) => this.inboxController.onStoreChanged(event, meta),
+    })
+    this.inboxController = new HostInboxController({
+      store: this.agentInbox,
+      hub: () => this.hub,
+      sessions: () => ({
+        has: (id) => this.sessions.has(id),
+        inboxSessionMeta: (id) => this.sessions.inboxSessionMeta(id),
+        storeSessionBlobs: (id, blobs) => this.sessions.storeSessionBlobs(id, blobs),
+        deliverInboxAnswer: (id, prompt, event, portId, device) =>
+          this.sessions.deliverInboxAnswer(id, prompt, event, portId, device),
+        isMarkedUnread: (id) => this.sessions.isMarkedUnread(id),
+        markUnread: (id, unread, byUser) => this.sessions.markUnread(id, unread, byUser),
+        senderOf: (id) => this.sessions.decisions.senderOf(id),
+        touchSenderSessions: (sender) => this.sessions.decisions.touchSenderSessions(sender),
+      }),
+      bots: () => this.bots,
+      routines: () => this.routines,
     })
     this.reminders = new ReminderService({
       file: remindersFile(options.userDataPath, log),
@@ -1717,7 +1734,7 @@ export class AgentHost {
       resolveArtifactInfo: (projectPath, artifactId) =>
         this.resolveInboxArtifactInfo(projectPath, artifactId),
       renderPreviewPng: (target) => this.renderDecisionPreviewPng(target),
-      post: (sessionId, request) => this.postInboxFromTool(sessionId, request),
+      post: (sessionId, request) => this.inboxController.postFromTool(sessionId, request),
     })
     this.sshTools = new SshTools({
       hostName: () => this.localHostName() || 'This computer',
@@ -1814,6 +1831,7 @@ export class AgentHost {
       settle: (sessionId, entryId, outcome) =>
         this.sessions.routineSettled(sessionId, entryId, outcome),
       directApply: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      sessionRank: (sessionId) => this.sessions.sessionPermissionRank(sessionId),
       gate: (sessionId, action) => this.sessions.gate(sessionId, action),
       recordApplied: (sessionId, ask, outcome) =>
         this.sessions.routineApplied(sessionId, ask, outcome),
@@ -2620,7 +2638,7 @@ export class AgentHost {
         remove: (pluginId, keep) => this.workflowLibrary.removePlugin(pluginId, keep),
         changed: () => this.workflowLibrary.pluginChanged(),
       },
-      kettu: (id) => this.marketCommunity.download(id, 'agent-plugin'),
+      kettu: (id) => this.marketCommunity.downloadPlugin(id, (e) => this.hub.broadcast(e)),
       listing: (id) => this.marketCommunity.listing(id),
       listingNamed: (publisher, name) =>
         findListing((query) => this.marketCommunity.directory(query), publisher, name),
@@ -4177,6 +4195,7 @@ export class AgentHost {
           this.agentInbox.removeForSessions(sessionIds)
         },
       },
+      isSessionMuted: (record) => this.agentInbox.isMuted(senderOfSessionRecord(record)),
       events: {
         patches: (counted, portIds, legacy, withImageRefs) => {
           sendSessionPatches(this.hub, this.epoch, counted, portIds, legacy, withImageRefs)
@@ -4286,6 +4305,7 @@ export class AgentHost {
           // a Bot's chats and opted-in work still obey the Bot's own notification switches.
           const bot = this.sessions.botRefOf(sessionId)
           if (endStaysQuiet(kind, this.sessions, sessionId, this.settings)) return
+          if (kind !== 'permission' && this.inboxController.isSessionMuted(sessionId)) return
           const moment =
             kind === 'turn-ended'
               ? 'done'
@@ -4324,6 +4344,7 @@ export class AgentHost {
         seen: (sessionId) => {
           options.send({ type: 'host:seen', sessionId })
           this.scheduleActivity()
+          this.inboxController.onSessionSeen(sessionId)
           void this.bots.onSessionSeen(sessionId)
         },
         viewed: (sessionId) => {
@@ -4333,6 +4354,8 @@ export class AgentHost {
         busy: (counts) => options.send({ type: 'host:busy-changed', ...counts }),
         subagentEnded: () => options.send({ type: 'host:sound', scenario: 'subtask' }),
         completed: () => void this.star.turnCompleted(),
+        planLimitNotice: (notice) =>
+          this.attend({ type: 'host:attention', kind: 'plan-limit', usedPercent: null, ...notice }),
       },
     })
     // Watch every state file under userDataPath so ENOSPC on sessions.json, agent-processes.json,
@@ -4375,6 +4398,7 @@ export class AgentHost {
         run: (run) => this.broadcast({ type: 'routine.run', run }),
         working: (working) => options.send({ type: 'host:routines-working', working }),
         attention: (kind, sessionId, title, body, full) => {
+          if (kind !== 'permission' && this.inboxController.isSessionMuted(sessionId)) return
           const front = this.front(sessionId)
           this.attend({ type: 'host:attention', sessionId, kind, title, body, front }, null, full)
         },
@@ -4705,7 +4729,8 @@ export class AgentHost {
       toolsGiven: (items) => botLibrary.given(items),
       releaseTools: (items, others) => botLibrary.released(items, others),
       routineReportPolicy: (routineId) => this.routines.reportPolicyOf(routineId),
-      notify: ({ mainSessionId, title, body }) =>
+      notify: ({ mainSessionId, title, body }) => {
+        if (this.inboxController.isSessionMuted(mainSessionId)) return
         this.attend({
           type: 'host:attention',
           sessionId: mainSessionId,
@@ -4714,7 +4739,9 @@ export class AgentHost {
           title,
           body,
           front: this.front(mainSessionId),
-        }),
+        })
+      },
+      isBotMuted: (botId) => this.agentInbox.isMuted({ kind: 'bot', id: botId }),
       channelCredentials,
       external: this.externalBots.accounts,
       legacyChannelSettings: {
@@ -4959,10 +4986,11 @@ export class AgentHost {
       defaultPermission: (agentId) => this.sessions.workflowDefaultPermission(agentId),
       events: {
         changed: (task) => {
-          this.broadcast({ type: 'task.changed', task })
+          this.taskUpdates.changed(task)
           this.scheduleActivity()
         },
         removed: (taskId) => {
+          this.taskUpdates.removed(taskId)
           this.broadcast({ type: 'task.removed', taskId })
           this.scheduleActivity()
         },
@@ -5324,13 +5352,21 @@ export class AgentHost {
     // Before anything starts a session, so the agents plugins added are there.
     const startedUp = Promise.withResolvers<void>()
     await startup.run('plugin-domains', () => host.pluginDomains.start(startedUp.promise))
-    void host.sessions.syncSearchIndexExclusions().catch((error: unknown) => {
-      writeLog('warn', 'host', `Could not sync initial search index exclusions: ${String(error)}`)
-    })
+    // Not before the start is over: its first read goes over every thread, and what the start asks
+    // of the same worker would wait for it.
+    void startedUp.promise
+      .then(() => host.sessions.syncSearchIndexExclusions())
+      .catch((error: unknown) => {
+        writeLog('warn', 'host', `Could not sync initial search index exclusions: ${String(error)}`)
+      })
     if (!piPermissionModesEnabled(host.settings)) host.agentOptions.dropModeOption('pi')
     const { value: interruptedIds } = await startup.bounded(
       'interrupted-sessions',
-      () => host.sessions.reconcileInterruptedOnStartup(pendingUpdateResume),
+      () =>
+        host.sessions.reconcileInterruptedOnStartup(
+          pendingUpdateResume,
+          given.replacesSilent === true,
+        ),
       {
         fallback: [] as string[],
         onError: (error) =>
@@ -5360,13 +5396,17 @@ export class AgentHost {
         sessionSummary: (sessionId) => host.sessions.summary(sessionId),
         tasksById: host.threads ? new Map(host.tasks.list().map((task) => [task.id, task])) : null,
       })
-    const tasksStep = await startup.run('tasks', () => host.tasks.load({ deferRemote: true }), {
-      onLateSuccess: () => {
-        reconcileInbox()
-        host.tasks.startRemote()
-        void host.workflowSuggestions.sweep().catch(() => {})
+    const tasksStep = await startup.run(
+      'tasks',
+      () => host.tasks.load({ deferRemote: true, hold: given.holdTasks }),
+      {
+        onLateSuccess: () => {
+          reconcileInbox()
+          host.tasks.startRemote()
+          void host.workflowSuggestions.sweep().catch(() => {})
+        },
       },
-    })
+    )
     host.tasksReady = tasksStep.settled
     if (!tasksStep.timedOut) reconcileInbox()
     await startup.measure('reminders', () => host.reminders.store.load())
@@ -5699,6 +5739,7 @@ export class AgentHost {
    * which open sessions, get it through its latest step's session.
    */
   private taskAttention(task: TaskSummary, kind: 'needs-you' | 'ended'): void {
+    if (kind === 'ended' && this.agentInbox.isMuted({ kind: 'task', id: task.id })) return
     const steps = [...task.steps].reverse()
     const step =
       steps.find((s) => s.question) ??
@@ -5795,7 +5836,7 @@ export class AgentHost {
         if (applies) {
           sessionId = failed.sessionId
           this.stoppedBy.set(notice.key, sessionId)
-          this.sessions.turnLimited(sessionId, status, notice.limit)
+          if (this.sessions.turnLimited(sessionId, status, notice.limit)) return
         }
       }
     } else if (notice.level === 'reset') {
@@ -5984,6 +6025,7 @@ export class AgentHost {
       this.emitBrowserTabs(sessionId, tabs)
     }
     this.bots.portClosed(portId)
+    this.inboxController.portClosed(portId)
     this.sessions.portClosed(portId)
     this.artifacts.portClosed(portId)
     this.gitRetains.dropPort(portId)
@@ -6163,8 +6205,8 @@ export class AgentHost {
     ) {
       this.tasks.recheck()
     }
-    if (previous.continueAfterLimit !== next.continueAfterLimit) {
-      this.sessions.continueSettingChanged(next.continueAfterLimit)
+    if (atLimitSettingsChanged(previous, next)) {
+      this.sessions.atLimitSettingChanged()
     }
     if (previous.autoResumeAfterUpdate !== next.autoResumeAfterUpdate) {
       this.sessions.autoResumeAfterUpdateSettingChanged(
@@ -6584,74 +6626,6 @@ export class AgentHost {
     } catch {
       return null
     }
-  }
-
-  private postInboxFromTool(sessionId: string, req: PostInboxRequest): PostInboxResult | null {
-    const meta = this.sessions.inboxSessionMeta(sessionId)
-    if (!meta) return null
-    if (req.blobs.length > 0) {
-      this.sessions.storeSessionBlobs(sessionId, req.blobs)
-    }
-    if (req.kind === 'report' || req.kind === 'failed') {
-      this.agentInbox.resolveOpenForSessions([sessionId], {
-        kinds: ['report', 'failed'],
-        autoGeneratedOnly: true,
-        ...(meta.turnId !== undefined ? { excludeTurnId: meta.turnId } : {}),
-        label: 'Superseded',
-        outcome: 'Superseded by a newer turn',
-      })
-    }
-    const created = this.agentInbox.add({
-      ...meta,
-      kind: req.kind,
-      renderKind: req.renderKind,
-      title: req.title,
-      ...(req.context !== undefined ? { context: req.context } : {}),
-      ...(req.options ? { options: req.options } : {}),
-      ...(req.facts ? { facts: req.facts } : {}),
-      ...(req.suggestions ? { suggestions: req.suggestions } : {}),
-      ...(req.link ? { link: req.link } : {}),
-      ...(req.artifacts ? { artifacts: req.artifacts } : {}),
-      unread: true,
-    })
-    return { id: created.id, title: created.title, status: 'open' }
-  }
-
-  private async answerAgentInbox(
-    params: { id: string; answer: AgentInboxAnswer; label?: string },
-    portId?: string,
-    device?: FromDevice,
-  ): Promise<{ item: AgentInboxItem }> {
-    const open = this.agentInbox.requireAnswerable(params.id, params.answer)
-    const notify = shouldNotifySessionOnInboxAnswer(open, params.answer)
-    const resolvedLabel = params.label?.trim() || defaultAgentInboxAnswerLabel(open, params.answer)
-    const outcome = notify
-      ? 'Sent follow-up to session'
-      : params.answer === 'archive'
-        ? 'Archived'
-        : open.kind === 'default_chosen' && params.answer !== 'decline'
-          ? 'Kept the default'
-          : params.answer === 'decline'
-            ? 'Declined'
-            : 'Archived'
-    const item = this.agentInbox.markAnswered(params.id, params.answer, {
-      label: resolvedLabel,
-      outcome,
-    })
-    if (notify) {
-      const text = typeof params.answer === 'object' ? params.answer.text?.trim() : undefined
-      const prompt = formatAgentInboxFollowUpPrompt(open, params.answer, resolvedLabel)
-      const event: FromKettuEvent = {
-        kind: 'inbox_answer',
-        inboxId: open.id,
-        inboxKind: open.kind,
-        title: open.title,
-        label: resolvedLabel,
-        ...(text ? { note: text } : {}),
-      }
-      await this.sessions.deliverInboxAnswer(open.sessionId, prompt, event, portId, device)
-    }
-    return { item }
   }
 
   private renderDecisionPreviewPng(
@@ -9125,7 +9099,7 @@ export class AgentHost {
     return hasUsableBoundProvider(
       agentId,
       this.agentProviders.getConfig(agentId),
-      this.providers.list(),
+      this.providerLibrary.current(),
     )
   }
 
@@ -11013,6 +10987,7 @@ export class AgentHost {
         await this.gateways.refresh(agentId, true, false)
         return this.readModelsAgain(agentId)
       },
+      'agents.checkOptions': () => void agents.refreshStaleConfigOptions(),
       'agents.gatewayModels': ({ agentId }) => this.gateways.models(agentId),
       'agents.refreshGateway': ({ agentId, force }) => this.gateways.refresh(agentId, force),
       'agents.updateGateway': (update) => this.gateways.update(update),
@@ -11198,16 +11173,17 @@ export class AgentHost {
         this.sessions.answerDecision(params, portId, fromDevice(device)),
       'decisions.undo': ({ sessionId, entryId }, { portId, device }) =>
         this.sessions.undoDecision(sessionId, entryId, portId, fromDevice(device)),
-      'agentInbox.list': (params) => this.agentInbox.read(params),
+      'agentInbox.list': (params, { portId }) => this.inboxController.list(params, portId),
       'agentInbox.answer': (params, { portId, device }) =>
-        this.answerAgentInbox(params, portId, fromDevice(device)),
-      'agentInbox.markRead': ({ id, unread }) => ({
-        item: this.agentInbox.markRead(id, unread ?? false),
-      }),
-      'agentInbox.markAllRead': () => ({ count: this.agentInbox.markAllRead() }),
+        this.inboxController.answer(params, portId, fromDevice(device)),
+      'agentInbox.markRead': ({ id, unread }) => this.inboxController.markRead(id, unread ?? false),
+      'agentInbox.markAllRead': () => this.inboxController.markAllRead(),
       'agentInbox.later': ({ id, until }) => ({ item: this.agentInbox.later(id, until) }),
       'agentInbox.reopen': ({ id }) => ({ item: this.agentInbox.reopen(id) }),
       'agentInbox.archive': ({ id }) => ({ item: this.agentInbox.archive(id) }),
+      'agentInbox.mute': ({ sender, muted }) => this.inboxController.mute(sender, muted),
+      'agentInbox.removeSender': ({ sender }) => this.inboxController.removeSender(sender),
+      'agentInbox.restoreSender': ({ sender }) => this.inboxController.restoreSender(sender),
       'reminders.list': (_, { device }) => this.reminders.list(device?.id ?? null),
       'reminders.set': (params) => this.reminders.set(params),
       'reminders.cancel': (params) => this.reminders.cancel(params),
@@ -11686,7 +11662,8 @@ export class AgentHost {
       'sessions.unwatch': ({ sessionId }, { portId }) => sessions.unwatch(sessionId, portId),
       'sessions.show': ({ sessionIds, focused, opened, reminders }, { portId, device }) => {
         this.reminders.shown(opened ?? sessionIds, device?.id ?? null, reminders)
-        return sessions.show(sessionIds, portId, focused, opened)
+        sessions.show(sessionIds, portId, focused, opened)
+        for (const id of opened ?? []) this.inboxController.onSessionSeen(id)
       },
       'sessions.prompt': ({ sessionId, content, language, requestId }, { portId, device }) => {
         sessions.assertUserWritable(sessionId)
@@ -11726,6 +11703,7 @@ export class AgentHost {
         return sessions.retry(sessionId, portId, switchAgent)
       },
       'sessions.cancelContinue': ({ sessionId }) => sessions.cancelContinue(sessionId),
+      'sessions.planContinue': ({ sessionId }) => sessions.planContinueNow(sessionId),
       'sessions.resumeInterrupted': ({ sessionId }, { portId, device }) => {
         sessions.assertUserWritable(sessionId)
         return this.userSends.run(sessionId, () =>
@@ -12114,7 +12092,8 @@ export class AgentHost {
         }),
       'sessions.markUnread': ({ sessionId, unread }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.markUnread(sessionId, unread, true)
+        sessions.markUnread(sessionId, unread, true)
+        this.inboxController.onSessionMarkUnread(sessionId, unread)
       },
       'sessions.dismissReference': ({ sessionId, url }) => {
         sessions.assertUserWritable(sessionId)
@@ -12209,8 +12188,8 @@ export class AgentHost {
         }),
       'bots.retryPending': ({ requestId }) => this.bots.retryPending(requestId),
       'bots.cancelRequest': ({ requestId }) => this.bots.cancelRequest(requestId),
-      'bots.deliveryAction': ({ requestId, action, expected }) =>
-        this.bots.deliveryAction(requestId, action, expected),
+      'bots.deliveryAction': ({ requestId, action, expected, note }) =>
+        this.bots.deliveryAction(requestId, action, expected, note),
       'bots.moveRequest': ({ requestId, hostId }) => this.bots.moveRequest(requestId, hostId),
       'bots.moveToFront': ({ requestId }) => this.bots.moveToFront(requestId),
       'bots.moveHome': ({ botId, hostId }) => this.bots.moveHome(botId, hostId),

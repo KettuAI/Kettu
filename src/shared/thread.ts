@@ -1,6 +1,7 @@
 // Kettu's own session and thread model, shared by the agent host and the renderer.
 // It never imports ACP types; only the mapper in src/agent-host/acp/ does.
 
+import { isAtLimitTakeoverDetails, type AtLimitTakeoverDetails } from './at-limit'
 import { isBotToolReceipt, type BotToolReceipt } from './bot-tools'
 import { isAgentId, type AgentId } from './agents'
 import type { CommentBatchMessage } from './artifact-comments'
@@ -408,6 +409,8 @@ export interface SessionInterrupted {
   scheduled?: boolean
   /** Previous app version when interrupted by an update restart. */
   fromVersion?: string
+  /** With `restart`: the user restarted the agent host alone, which did not answer any more. */
+  hostOnly?: boolean
 }
 
 /** Placement of an agent extension text widget relative to the session composer. */
@@ -1370,7 +1373,7 @@ export interface CommandRun {
 }
 
 /** What set a compaction off; clients take one they do not know as none. */
-export type CompactionTrigger = 'idle' | 'user'
+export type CompactionTrigger = 'idle' | 'threshold' | 'user'
 
 export type ThreadEntry =
   // `at`: when the message was sent or began, for live messages only; a replay carries no times.
@@ -1484,8 +1487,9 @@ export type ThreadEntry =
       status: 'in_progress' | 'completed' | 'failed' | 'cancelled'
       summary: string
       /**
-       * What set it off: Kettu while the session was idle, or the user's own command. Absent when
-       * neither is known, as in older threads and for one the agent ran on its own.
+       * What set it off: Kettu while the session was idle (`idle`), Kettu after a turn reached the
+       * configured context threshold (`threshold`), or the user's own command (`user`). Absent when
+       * none is known, as in older threads and for one the agent ran on its own.
        */
       trigger?: CompactionTrigger
     }
@@ -1607,6 +1611,8 @@ export interface TakeoverEntry {
   clearedRoleTitle?: string
   /** The model provider it runs on, null once it left one for its own sign-in; absent without one. */
   provider?: string | null
+  /** Structured details for an automatic quota-limit takeover. */
+  atLimit?: AtLimitTakeoverDetails
   after: string | null
 }
 
@@ -3728,15 +3734,6 @@ export function failedTurnRetryContent(
  * 判断指定错误提示卡是否为当前应挂载「限额自动继续 / 不会自动继续」状态行的最新失败卡：
  * 仅在会话空闲（`ready` / `closed`）且该条目为线程中最后一条错误提示卡时返回 `true`。
  */
-export function isLatestLimitContinueNotice(
-  state: ThreadState | null | undefined,
-  entryId: string,
-): boolean {
-  if (!state) return false
-  if (state.session.status !== 'ready' && state.session.status !== 'closed') return false
-  return latestErrorNotice(state)?.id === entryId
-}
-
 /** Whether `entry` represents real agent output or work (excluding empty streaming placeholders). */
 export function isAgentOutputEntry(entry: ThreadEntry): boolean {
   switch (entry.kind) {
@@ -4596,6 +4593,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.summarize === undefined || typeof value.summarize === 'boolean') &&
         (value.roleTitle === undefined || typeof value.roleTitle === 'string') &&
         (value.clearedRoleTitle === undefined || typeof value.clearedRoleTitle === 'string') &&
+        (value.atLimit === undefined || isAtLimitTakeoverDetails(value.atLimit)) &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'git':

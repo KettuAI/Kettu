@@ -688,6 +688,7 @@
 .mkt .mkt-get {
   display: inline-flex;
   flex: none;
+  gap: 5px;
   align-items: center;
   justify-content: center;
   min-width: 52px;

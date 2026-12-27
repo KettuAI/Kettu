@@ -137,6 +137,16 @@ describe("the list's Tab stop", () => {
   })
 })
 
+describe('a parent that waits for its quota', () => {
+  it('shows it with its sub-sessions folded', async () => {
+    const lastTurn = { reason: 'limit', endedAt: 1, continuesAt: Date.now() + 60_000 } as const
+    setSessions({ id: 'P', lastTurn }, { id: 'C', parentId: 'P' })
+    const { row } = await mount()
+    expect(row('C')).toBeNull()
+    expect(row('P')!.querySelector('[data-status="limit-wait"]')).not.toBeNull()
+  })
+})
+
 describe('opening a read parent in Activity', () => {
   const unread = { attention: 'unread', parentId: 'P' } as const
   const attention = () => ['A', 'B'].map((id) => useSessionsStore.getState().byId[id]!.attention)

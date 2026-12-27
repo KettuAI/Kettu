@@ -327,6 +327,7 @@ import {
   updateJson,
   type Move,
   rememberedJson,
+  signInCommandsIn,
   runsPerSession,
   rememberedCapabilities,
   unavailable,
@@ -415,6 +416,8 @@ export class AgentManager {
   private readonly givenUp = new Map<AgentRun, Slot>()
   private readonly timings: AgentTimings
   private detected: Promise<void> | null = null
+  /** The sign-in commands each agent's last status named. */
+  private readonly signInCommandsOf = new Map<AgentId, string[]>()
   private lastAuthCommands = '[]'
   private updateCheck: Promise<UpdateCheck> | null = null
   private updateCheckAll = false
@@ -1292,7 +1295,7 @@ export class AgentManager {
     }
     // A rename or a switch for Kettu's server shows in the status; the switch changes what a
     // start gets, and waits for the next one.
-    for (const slot of this.slots.values()) this.emit(slot)
+    this.emitAll()
     if (this.configWatch.openCodeWatchEnabled && !this.stopped)
       this.configWatch.syncOpenCodeWatchers()
     return removed
@@ -3626,7 +3629,7 @@ export class AgentManager {
         void this.autoUpdate(h)
       }),
     )
-    for (const slot of this.slots.values()) this.emit(slot)
+    this.emitAll()
   }
 
   /**
@@ -3801,7 +3804,7 @@ export class AgentManager {
     const { checked, failures } = await this.runUpdateCheck(true)
     if (!this.checkedByHand && !this.updateChecksOn()) {
       this.checkedByHand = true
-      for (const slot of this.slots.values()) this.emit(slot)
+      this.emitAll()
     }
     if (checked === 0) throw new HostError('agent_unavailable', t('agent.update.noNpm'))
     if (failures.length === checked) {
@@ -10062,6 +10065,7 @@ export class AgentManager {
     void this.refreshCliCommand(h)
     for (const agent of this.agentsOf(h)) {
       const status = this.status(agent.id)
+      this.signInCommandsOf.set(agent.id, signInCommandsIn(status))
       const json = JSON.stringify(status)
       if (json !== agent.lastStatus) {
         agent.lastStatus = json
@@ -10078,25 +10082,33 @@ export class AgentManager {
       h.rememberedUpdate = update
       this.rememberUpdates()
     }
-    const commands = [
-      ...new Set(
-        this.statuses().flatMap((s) => [
-          ...s.authMethods.flatMap((method) => (method.command ? [method.command] : [])),
-          ...(s.providers ?? []).flatMap((provider) =>
-            provider.loginCommand ? [provider.loginCommand] : [],
-          ),
-          ...(s.isolation?.terminalCommand ? [s.isolation.terminalCommand] : []),
-          ...(s.isolation
-            ? Object.values(s.isolation.loginCommands).filter((cmd) => cmd.length > 0)
-            : []),
-        ]),
-      ),
-    ]
+    const commands = this.signInCommands()
     const commandsJson = JSON.stringify(commands)
     if (commandsJson !== this.lastAuthCommands) {
       this.lastAuthCommands = commandsJson
       this.deps.authCommands(commands)
     }
+  }
+
+  /** Sends what changed in any agent, once for each harness, as an emit covers all of its agents. */
+  private emitAll(): void {
+    const slots = [...this.slots.values()].filter((slot) => !slot.def.external)
+    for (const slot of slots) {
+      slot.agyAcceptedEmail ??= this.usageLimits.sharedAntigravityEmail(slot)
+    }
+    for (const slot of new Map(slots.map((slot) => [slot.h, slot])).values()) this.emit(slot)
+  }
+
+  /** The sign-in commands of all agents; only what an emit does not cover is worked out here. */
+  private signInCommands(): string[] {
+    const of = (id: AgentId): string[] => {
+      const known = this.slot(id).def.external ? undefined : this.signInCommandsOf.get(id)
+      if (known) return known
+      const commands = signInCommandsIn(this.status(id))
+      this.signInCommandsOf.set(id, commands)
+      return commands
+    }
+    return [...new Set(this.ids(true).flatMap(of))]
   }
 
   /**

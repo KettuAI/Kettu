@@ -4,11 +4,17 @@
 import { createHash } from 'node:crypto'
 import type { PluginAllowance } from '@shared/plugin-allowances'
 import type { PluginContents, PluginHeldServer } from '@shared/plugins'
+import { t } from '../i18n'
 import { addedAllowances } from './allowances'
-import { packagePath } from './manifest'
+import { packagePath, refusal } from './manifest'
 import type { PortableServer } from './mcp'
-import type { PluginPackage } from './package'
+import { MANIFEST_FILE, safePackagePath, type PackageFile, type PluginPackage } from './package'
 import type { PluginAccessDigests } from './store'
+
+/** Schema version for `PluginAccessDigests`; v2 covers the full loadable package tree for stdio MCP servers. */
+export const ACCESS_DIGESTS_VERSION = 2 as const
+
+const MCP_FILE = 'mcp.json'
 
 /** The file extensions of native binaries, whose arrival holds an update for the user. */
 const NATIVE_BINARY_EXTENSIONS = new Set([
@@ -32,48 +38,158 @@ function sha256Hex(value: string | Buffer): string {
   return createHash('sha256').update(value).digest('hex')
 }
 
-function stableJson(value: unknown): string {
+function compareStrings(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+function stableJson(value: unknown, compare = compareStrings): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value)
-  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(',')}]`
+  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item, compare)).join(',')}]`
   const entries = Object.entries(value as Record<string, unknown>)
     .filter(([, item]) => item !== undefined)
-    .sort(([a], [b]) => a.localeCompare(b))
-  return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`).join(',')}}`
+    .sort(([a], [b]) => compare(a, b))
+  return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item, compare)}`).join(',')}}`
 }
 
 /** Package-relative paths referenced by a stdio server's arguments (`./...` or `${PLUGIN_ROOT}/...`). */
-function serverReferencedPaths(server: Extract<PortableServer, { type: 'stdio' }>): string[] {
+function serverReferencedPaths(
+  server: Extract<PortableServer, { type: 'stdio' }>,
+  inspectFlagValues = true,
+): string[] {
   const paths = new Set<string>()
   const add = (candidate: string): void => {
     const resolved = packagePath(candidate)
     if (resolved !== null) paths.add(resolved)
   }
-  for (const arg of server.args) {
-    if (arg.startsWith('./')) {
-      add(arg)
-    } else if (arg.startsWith('${PLUGIN_ROOT}/')) {
-      add(`./${arg.slice('${PLUGIN_ROOT}/'.length)}`)
+  const inspect = (value: string): void => {
+    if (value.startsWith('./')) {
+      add(value)
+    } else if (value.startsWith('${PLUGIN_ROOT}/')) {
+      add(`./${value.slice('${PLUGIN_ROOT}/'.length)}`)
     }
   }
-  return [...paths].sort()
+  for (const arg of server.args) {
+    inspect(arg)
+    if (inspectFlagValues) {
+      const eq = arg.indexOf('=')
+      if (eq > 0) inspect(arg.slice(eq + 1))
+    }
+  }
+  return [...paths].sort(compareStrings)
 }
 
-/**
- * Computes canonical SHA-256 digests of every MCP server definition (including `env`, `headers`,
- * `command`, `args`, `cwd`, `url`, and bundled executable/script file contents) and any Tier 3
- * `native` declaration or native binary files in the package.
- */
-export function computePackageAccessDigests(pkg: PluginPackage): PluginAccessDigests {
+function makeFileHasher(files: readonly PackageFile[]): (relPath: string) => string | null {
+  const filesByPath = new Map<string, PackageFile>()
+  for (const file of files) filesByPath.set(file.path, file)
   const fileHashes = new Map<string, string>()
-  const hashFile = (relPath: string): string | null => {
+  return (relPath: string): string | null => {
     const cached = fileHashes.get(relPath)
     if (cached !== undefined) return cached
-    const file = pkg.files.find((entry) => entry.path === relPath)
+    const file = filesByPath.get(relPath)
     if (!file) return null
     const digest = sha256Hex(file.data)
     fileHashes.set(relPath, digest)
     return digest
   }
+}
+
+/**
+ * Deterministic SHA-256 digest of every package file a stdio MCP server can load: the whole
+ * package tree outside the sandboxed plugin script (excluding `plugin.json` and `mcp.json`,
+ * whose privileged fields and per-server definitions are already hashed individually).
+ * Rejects escaping or colliding paths so malformed inputs fail closed.
+ */
+function loadablePackageTreeHash(
+  pkg: PluginPackage,
+  hashFile: (relPath: string) => string | null,
+): string {
+  const scriptPath = pkg.manifest.kettu?.script ?? null
+  const seen = new Set<string>()
+  const entries: [string, string][] = []
+  for (const file of pkg.files) {
+    if (!safePackagePath(file.path)) {
+      throw refusal(t('plugins.unsafePath', { path: file.path.slice(0, 200) }))
+    }
+    const key = file.path.normalize('NFC').toLowerCase()
+    if (seen.has(key)) {
+      throw refusal(t('plugins.unsafePath', { path: file.path.slice(0, 200) }))
+    }
+    seen.add(key)
+    if (file.path === MANIFEST_FILE || file.path === MCP_FILE) continue
+    if (scriptPath !== null && file.path === scriptPath) continue
+    const digest = hashFile(file.path)
+    if (digest !== null) entries.push([file.path, digest])
+  }
+  entries.sort(([a], [b]) => compareStrings(a, b))
+  return sha256Hex(stableJson(entries))
+}
+
+/** Legacy v1 server digests (command/args files only), used to migrate persisted records cleanly. */
+function legacyServerDigests(pkg: PluginPackage): Record<string, string> {
+  const hashFile = makeFileHasher(pkg.files)
+  const localeCompare = (a: string, b: string): number => a.localeCompare(b)
+  const servers: Record<string, string> = {}
+  for (const srv of pkg.servers) {
+    const payload =
+      srv.type === 'stdio'
+        ? {
+            type: srv.type,
+            command: srv.command,
+            bundled: srv.bundled,
+            bundledHash: srv.bundled ? hashFile(srv.command) : null,
+            args: srv.args,
+            argFiles: serverReferencedPaths(srv, false)
+              .map((relPath) => [relPath, hashFile(relPath)] as const)
+              .filter(([, digest]) => digest !== null),
+            env: [...srv.env].sort(([a], [b]) => a.localeCompare(b)),
+            cwd: srv.cwd,
+          }
+        : {
+            type: srv.type,
+            url: srv.url,
+            headers: [...srv.headers].sort(([a], [b]) =>
+              a.toLowerCase().localeCompare(b.toLowerCase()),
+            ),
+          }
+    servers[srv.name] = sha256Hex(stableJson(payload, localeCompare))
+  }
+  return servers
+}
+
+/**
+ * Upgrades a pre-v2 persisted `PluginAccessDigests` record for an already-unpacked package on disk:
+ * any server whose v1 digest still matches the disk package adopts its v2 digest without a spurious
+ * hold, while mismatches remain mismatched and hold for approval.
+ */
+export function upgradeLegacyAccessDigests(
+  legacy: PluginAccessDigests,
+  pkg: PluginPackage,
+  current: PluginAccessDigests,
+): PluginAccessDigests {
+  const expectedLegacy = legacyServerDigests(pkg)
+  const servers: Record<string, string> = {}
+  for (const [name, digest] of Object.entries(legacy.servers)) {
+    const currentDigest = current.servers[name]
+    servers[name] =
+      currentDigest !== undefined && expectedLegacy[name] === digest ? currentDigest : digest
+  }
+  return {
+    version: ACCESS_DIGESTS_VERSION,
+    servers,
+    native: legacy.native,
+  }
+}
+
+/**
+ * Computes canonical SHA-256 digests of every MCP server definition (including `env`, `headers`,
+ * `command`, `args`, `cwd`, `url`, bundled executable/script file contents, and for stdio servers
+ * the full loadable package tree outside the sandboxed plugin script) and any Tier 3 `native`
+ * declaration or native binary files in the package.
+ */
+export function computePackageAccessDigests(pkg: PluginPackage): PluginAccessDigests {
+  const hashFile = makeFileHasher(pkg.files)
+  const hasStdio = pkg.servers.some((srv) => srv.type === 'stdio')
+  const packageFilesHash = hasStdio ? loadablePackageTreeHash(pkg, hashFile) : null
 
   const servers: Record<string, string> = {}
   for (const srv of pkg.servers) {
@@ -88,14 +204,15 @@ export function computePackageAccessDigests(pkg: PluginPackage): PluginAccessDig
             argFiles: serverReferencedPaths(srv)
               .map((relPath) => [relPath, hashFile(relPath)] as const)
               .filter(([, digest]) => digest !== null),
-            env: [...srv.env].sort(([a], [b]) => a.localeCompare(b)),
+            packageFilesHash,
+            env: [...srv.env].sort(([a], [b]) => compareStrings(a, b)),
             cwd: srv.cwd,
           }
         : {
             type: srv.type,
             url: srv.url,
             headers: [...srv.headers].sort(([a], [b]) =>
-              a.toLowerCase().localeCompare(b.toLowerCase()),
+              compareStrings(a.toLowerCase(), b.toLowerCase()),
             ),
           }
     servers[srv.name] = sha256Hex(stableJson(payload))
@@ -107,7 +224,7 @@ export function computePackageAccessDigests(pkg: PluginPackage): PluginAccessDig
   const nativeBinaries = pkg.files
     .filter((entry) => isNativeBinaryPackagePath(entry.path))
     .map((entry) => [entry.path, hashFile(entry.path)] as const)
-    .sort(([a], [b]) => a.localeCompare(b))
+    .sort(([a], [b]) => compareStrings(a, b))
   const manifestNative = pkg.manifest.kettu?.native ?? null
   const hasNative = pkg.contents.native === true || nativeBinaries.length > 0
   const native = hasNative
@@ -120,7 +237,7 @@ export function computePackageAccessDigests(pkg: PluginPackage): PluginAccessDig
       )
     : null
 
-  return { servers, native }
+  return { version: ACCESS_DIGESTS_VERSION, servers, native }
 }
 
 export interface AddedAccess {

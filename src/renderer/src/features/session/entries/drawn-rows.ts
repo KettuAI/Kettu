@@ -148,3 +148,38 @@ const heightOf = (rows: readonly DrawnRow[]): number =>
 export function drawnHeight(tiles: readonly DrawnTile[]): number {
   return tiles.length === 0 ? 0 : heightOf(drawnLayout(tiles, false).rows) + 2 * GAP
 }
+
+const KNOWN_RATIOS: readonly [number, string][] = [
+  [3, '3:1'],
+  [21 / 9, '21:9'],
+  [2, '2:1'],
+  [16 / 9, '16:9'],
+  [16 / 10, '16:10'],
+  [3 / 2, '3:2'],
+  [4 / 3, '4:3'],
+  [5 / 4, '5:4'],
+  [1, '1:1'],
+  [4 / 5, '4:5'],
+  [3 / 4, '3:4'],
+  [2 / 3, '2:3'],
+  [10 / 16, '10:16'],
+  [9 / 16, '9:16'],
+  [1 / 2, '1:2'],
+]
+
+/** Formats a numeric aspect ratio into a short corner label such as `16:9` or `3:2`. */
+export function formatAspectRatio(ratio: number | undefined): string | null {
+  if (!ratio || !Number.isFinite(ratio) || ratio <= 0) return null
+  let bestLabel: string | null = null
+  let bestError = Infinity
+  for (const [value, label] of KNOWN_RATIOS) {
+    const err = Math.abs(Math.log(ratio / value))
+    if (err < bestError) {
+      bestError = err
+      bestLabel = label
+    }
+  }
+  if (bestLabel && bestError <= 0.06) return bestLabel
+  if (ratio >= 1) return `${Number(ratio.toFixed(1))}:1`
+  return `1:${Number((1 / ratio).toFixed(1))}`
+}

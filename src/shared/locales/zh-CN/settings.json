@@ -373,6 +373,27 @@
       "descriptionDisabled": "仅在上方开启「打断输出后回填上一条提示词到输入框」时生效。",
       "keywords": "输入框 打断 停止 取消 回填 附件 图片 文件 composer stop cancel interrupt restore attachments"
     },
+    "modelLine": {
+      "name": "模型显示",
+      "description": "拖动换顺序，点一下隐藏或显示。@ 提及、工作流步骤等写模型的地方也照这个来。",
+      "keywords": "模型 名称 强度 来源 服务商 网关 上游 顺序 排列 隐藏 显示 按钮 输入框 model effort source provider order label",
+      "parts": {
+        "model": "模型",
+        "effort": "强度",
+        "source": "来源"
+      },
+      "always": "模型名一直显示，可以拖动换位置",
+      "sortHint": "按左右方向键移动。",
+      "preview": "预览",
+      "restore": "恢复默认"
+    },
+    "modelLineSource": {
+      "name": "来源写法",
+      "description": "经过网关时，写全是「网关 · 上游」；没有网关的两种一样。",
+      "keywords": "模型 来源 服务商 网关 上游 最近 写全 model source provider gateway upstream",
+      "nearest": "最近一家",
+      "full": "写全"
+    },
     "promptCacheExpiryNotice": {
       "name": "提示词缓存过期提醒",
       "description": "提示词缓存过期后开始输入时，在输入框上方的托盘里显示一行提醒和重新读取的代价。关闭后不再显示，底栏的缓存状态仍可查看。",
@@ -777,7 +798,7 @@
       "descriptionClassic": "列在侧边栏顶部，拖动调整先后。隐藏后仍能从搜索打开。",
       "descriptionActivity": "显示为活动栏的图标，拖动调整先后。隐藏后仍能从搜索打开。新建会话固定在最上面。",
       "plugins": "插件的页面",
-      "overview": "总览",
+      "overview": "收件箱",
       "artifacts": "产物",
       "routines": "定时任务",
       "marketplace": "市场",
@@ -811,7 +832,7 @@
         "search": "搜索",
         "activity": "活动",
         "new-session": "新建会话",
-        "overview": "总览",
+        "overview": "收件箱",
         "all-history": "历史记录",
         "terminal": "终端",
         "settings": "设置"
@@ -1298,6 +1319,11 @@
         "description": "默认不向智能体列出或读取你桌面浏览器中的其他私人标签与网址。",
         "keywords": "外部浏览器 标签 隐私 隔离 共享 私人 chrome",
         "warning": "允许智能体列出你桌面 Chrome 中打开的全部标签（操作前仍会询问许可）。"
+      },
+      "autoCloseTabs": {
+        "name": "回合结束后自动关闭临时标签",
+        "description": "回合结束后自动关闭智能体新建的临时外部标签页。显式保留、经你接管或切换查看、拖出 Kettu 标签组以及你共享或点击打开的标签不会被关闭。",
+        "keywords": "外部浏览器 自动关闭 临时标签 清理 回合结束 kettu 标签组 chrome edge"
       },
       "idleDetach": {
         "name": "空闲后自动断开调试",
@@ -1908,6 +1934,49 @@
       "unoffered": "{{mode}}（已不再提供）",
       "readFailed": "读取这个智能体的模式失败。"
     },
+    "atLimit": {
+      "name": "额度用完后",
+      "catalogDescription": "设置这个智能体额度用完后，会话是等刷新后继续、按顺序换给其他智能体，还是停下等你处理。",
+      "keywords": "额度 限额 套餐 自动继续 备用账号 自动切换 接力 重置 刷新 停下 at limit quota auto continue backup account swap wait stop",
+      "stepsLabel": "换智能体顺序",
+      "stepFirst": "先换",
+      "stepThen": "再换",
+      "stepTo": "换给",
+      "stepAria": "第 {{index}} 个：{{name}}",
+      "sameModel": "模型不变",
+      "effortChip": "强度{{level}}",
+      "addStep": "再加一个",
+      "modes": {
+        "wait": {
+          "label": "刷新后继续",
+          "description": "等额度刷新，会话自己接着跑。"
+        },
+        "swap": {
+          "label": "换智能体继续",
+          "description": "按顺序换给第一个能用的；都用完时，谁先刷新谁接着跑。"
+        },
+        "stop": {
+          "label": "停下",
+          "description": "会话停下，等你处理。"
+        }
+      },
+      "status": {
+        "left": "剩 {{percent}}%",
+        "resets": "{{time}} 刷新",
+        "usedUp": "已用完",
+        "signedOut": "没登录",
+        "off": "已停用",
+        "removed": "已移除"
+      },
+      "menu": {
+        "model": "模型",
+        "effort": "推理强度",
+        "unchanged": "不变",
+        "effortFallback": "没有同一档时低一档",
+        "moveEarlier": "往前移",
+        "remove": "移除"
+      }
+    },
     "proxy": {
       "name": "代理",
       "description": "仅作用于这个智能体，包括它的安装和更新，不影响 Kettu、其他智能体和 npx。",
@@ -1955,12 +2024,13 @@
     "autoCompact": {
       "name": "自动压缩",
       "catalog": "智能体的 Harness 什么时候自己压缩对话，按它自己设置的单位。",
+      "keywords": "自动压缩 上下文 阈值 窗口 Antigravity agy",
       "description": {
         "window": "{{harness}} 按多大的上下文（token）工作，快到时压缩对话。Auto 由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
         "trigger": "对话累积到多少 token 时，{{harness}} 开始压缩它。Auto 由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
         "percent": "上下文窗口用到多少时，{{harness}} 开始压缩对话。Auto 由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
         "reserve": "{{harness}} 在上下文窗口里留出多少 token 不用，剩下的不够时就压缩对话。Auto 由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
-        "kettuIdle": "会话空闲时，上下文窗口用到多少由 Kettu 主动发送 /compact（默认 85%）；选关闭则不再自动触发。这是由 Kettu 发起的压缩，与 agy 自己的压缩无关。"
+        "kettuThreshold": "回合结束后，上下文窗口用到多少由 Kettu 自动发送 /compact（默认 85%）；选关闭则不再自动触发。这是 Kettu 按阈值发起的压缩，与 agy 自身的压缩及「空闲会话」开关无关。"
       },
       "off": "关闭",
       "older": "{{host}} 需要升级到 Kettu {{version}} 或更高版本才能修改此项。",
@@ -2403,9 +2473,22 @@
       "never": "空闲的会话一直留着智能体，只在归档、删除、换智能体和退出时结束。",
       "compact": {
         "name": "会话空闲时压缩上下文",
-        "description": "会话空闲、prompt cache 快要过期，而且上下文已用掉一半以上时，自动压缩一次。压缩会用掉一些额度，早期细节会变成摘要；完整记录仍然可以查看。",
-        "support": "支持 Claude Code。其他智能体不提供缓存时长，暂不支持。Google Antigravity 在上下文快满时有自己的自动压缩，不受这个开关影响。",
-        "keywords": "空闲 压缩 上下文 摘要 额度 缓存 prompt cache Claude Code"
+        "description": "会话空闲、prompt cache 快要过期且上下文达到设定占比时，自动压缩一次。压缩会用掉一些额度，早期细节会变成摘要；完整记录仍然可以查看。",
+        "support": "支持 Claude Code（默认仅对 1 小时等长缓存生效，5 分钟短缓存默认跳过）。其他智能体不提供缓存时长，暂不支持。Google Antigravity 的达阈值自动压缩在其智能体页单独配置，不受这个开关影响。",
+        "keywords": "空闲 压缩 上下文 摘要 额度 阈值 缓存 prompt cache Claude Code",
+        "minPercent": {
+          "name": "最低上下文占用",
+          "description": "上下文至少用到这个比例时，才会在空闲时自动压缩。"
+        },
+        "leadMinutes": {
+          "name": "缓存过期前触发",
+          "description": "在长缓存（如 1 小时）到期前提前多久触发压缩。",
+          "option": "{{minutes}} 分钟"
+        },
+        "shortCache": {
+          "name": "对 5 分钟短缓存也生效",
+          "description": "同时对 5 分钟 prompt cache 的会话生效（到期前 1 分钟触发）。默认关闭，避免短暂停顿被误压缩。"
+        }
       },
       "minutes_other": "{{count}} 分钟",
       "hours_other": "{{count}} 小时",
@@ -6523,7 +6606,8 @@
           "modelTiers": "自定义模型档位",
           "linkSites": "网站链接的打开位置",
           "trayWidgets": "菜单栏面板小组件",
-          "startModes": "启动模式"
+          "startModes": "启动模式",
+          "atLimit": "额度用完后"
         },
         "kind": {
           "automatic": "自动同步前",

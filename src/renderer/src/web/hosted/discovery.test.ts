@@ -83,6 +83,7 @@ async function setupHost(
     platform?: Platform
     token?: string
     refusal?: 'busy' | 'cooling_down' | 'drop'
+    prematureWelcome?: 'after-reveal' | 'after-hello'
   } = {},
 ) {
   const hostKey = await generateKeyPair()
@@ -92,6 +93,7 @@ async function setupHost(
   const platform = options.platform ?? 'darwin'
   let discoverable = true
   let refusal = options.refusal ?? null
+  let closedCount = 0
   const requests: HostRequest[] = []
 
   const accept = (transport: Transport): void => {
@@ -112,18 +114,14 @@ async function setupHost(
       transport.close()
     }
 
-    const maybeWelcome = async (): Promise<void> => {
-      if (stage !== 'confirming' || !activeReq || !ownerApproved || !activeReq.deviceConfirmed) {
-        return
-      }
-      stage = 'closed'
+    const sendWelcome = async (deviceName: string): Promise<void> => {
       const welcome: Welcome = {
         type: 'welcome',
         protocol: PROTOCOL_VERSION,
         host: { name, platform, version: '0.1.0-test' },
         features: [],
         role: 'owner',
-        device: { id: '0123456789abcdef0123456789abcdef', name: ownerApproved },
+        device: { id: '0123456789abcdef0123456789abcdef', name: deviceName },
         terminal: false,
         addresses: [],
         relay: { id: relayId, urls: [MAIN] },
@@ -132,7 +130,16 @@ async function setupHost(
       await channel?.send({ kind: 'json', value: welcome })
     }
 
+    const maybeWelcome = async (): Promise<void> => {
+      if (stage !== 'confirming' || !activeReq || !ownerApproved || !activeReq.deviceConfirmed) {
+        return
+      }
+      stage = 'closed'
+      await sendWelcome(ownerApproved)
+    }
+
     transport.onClose(() => {
+      closedCount++
       if (activeReq && stage === 'confirming') activeReq.cancelled = true
       stage = 'closed'
     })
@@ -197,6 +204,11 @@ async function setupHost(
           return closeWith('invalid')
         }
         code = await pairCode(handshakeHash!, hostNonce!, deviceNonce)
+        if (options.prematureWelcome === 'after-reveal') {
+          stage = 'closed'
+          await sendWelcome('Chrome')
+          return
+        }
         stage = 'hello'
         return
       }
@@ -204,6 +216,11 @@ async function setupHost(
         const hello = parseHello(value)
         if (!hello?.device) return closeWith('invalid')
         if (hello.account && hello.account !== ACCOUNT_ID) return closeWith('other_account')
+        if (options.prematureWelcome === 'after-hello') {
+          stage = 'closed'
+          await sendWelcome(hello.device.name)
+          return
+        }
         stage = 'confirming'
         const req: HostRequest = {
           code,
@@ -251,6 +268,7 @@ async function setupHost(
     hostKey,
     relayId,
     requests,
+    closedCount: () => closedCount,
     setDiscoverable: (on: boolean) => {
       discoverable = on
       relay.profileChanged()
@@ -690,4 +708,40 @@ describe('pairDiscoveredHost', () => {
     expect(aborted).toBe(true)
     expect(states).toEqual([{ state: 'connecting' }])
   })
+
+  it.each(['after-hello', 'after-reveal'] as const)(
+    'rejects a premature welcome (%s) before confirm() and closes the transport',
+    async (when) => {
+      const relays = new FakeRelays()
+      relays.accounts.set('host-token', ACCOUNT_ID)
+      relays.accounts.set('web-token', ACCOUNT_ID)
+      const studio = await setupHost(relays, { name: 'Studio', prematureWelcome: when })
+      const target: HostedDiscoveredHost = {
+        relayId: studio.relayId,
+        hostKey: studio.hostKey.publicKey,
+        key: encodeRelayBytes(studio.hostKey.publicKey),
+        name: 'Studio',
+        platform: 'darwin',
+        relays: [MAIN],
+      }
+
+      const states: DiscoveryPairProgress[] = []
+      const session = pairDiscoveredHost(
+        {
+          host: target,
+          dial: dialThroughFakeRelay(relays, target, 'web-token'),
+          key: await generateKeyPair(),
+          client: { kind: 'web', version: '0.1.0', platform: 'macOS' },
+          device: { name: 'Chrome · macOS', model: 'Chrome' },
+          account: ACCOUNT_ID,
+        },
+        (state) => states.push(state),
+      )
+
+      // Never call session.confirm(): premature welcome must fail with 'void' and return null.
+      expect(await session.done).toBeNull()
+      expect(states.at(-1)).toEqual({ state: 'failed', reason: 'void' })
+      await expect.poll(() => studio.closedCount(), POLL).toBeGreaterThanOrEqual(1)
+    },
+  )
 })

@@ -11,12 +11,17 @@ const GAP = 40
 export function Facts({ card }: { card: ReplyCard }) {
   const { t } = useTranslation('session')
   const { width, measure } = useCard()
-  const two = width > 540 && (card.rows.length >= 4 || !card.done)
   const facts = card.rows.map((row) => ({
     name: row[0] ?? '',
-    value: [row[1], row[2]].filter(Boolean).join(' · '),
+    value: row.slice(1).filter(Boolean).join(' · '),
   }))
-  const names = Math.ceil(Math.max(40, ...facts.map(({ name }) => measure(name)))) + 22
+  const measuredNames = Math.ceil(Math.max(40, ...facts.map(({ name }) => measure(name)))) + 22
+  const two =
+    width > 540 &&
+    measuredNames <= Math.floor(((width - GAP) / 2) * 0.48) &&
+    (card.rows.length >= 4 || !card.done)
+  const nameCap = Math.max(80, Math.min(220, Math.floor(width * 0.42)))
+  const names = Math.min(nameCap, measuredNames)
   const room = (width - GAP) / 2 - names - 30
   const whole = facts.map(({ value }) => two && measure(plainCell(value), 13.5) > room)
   // The facts of the last line have no rule under them.

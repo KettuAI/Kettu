@@ -120,7 +120,7 @@ export function parseServer(
       return say('plugins.reason.entry')
     }
     const env = strings(raw.env, ENV_NAME)
-    if (env === null || env.some(([key]) => RESERVED.includes(key))) {
+    if (env === null || env.some(([key]) => RESERVED.includes(key.toUpperCase()))) {
       return say('plugins.reason.entry')
     }
     if (cwd !== undefined) {

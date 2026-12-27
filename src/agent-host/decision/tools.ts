@@ -39,7 +39,7 @@ export const DECISION_TOOLS: Tool[] = [
     description:
       'Posts a visual decision card with 2-4 options (each with an artifact canvas frame, a ' +
       'project image, or sandboxed HTML preview) so the user can compare and pick in the thread ' +
-      'or Overview inbox. Returns immediately by default; Kettu sends the answer back to this ' +
+      'or Inbox. Returns immediately by default; Kettu sends the answer back to this ' +
       'session. Pass id to post a new version (version +1) or id with withdraw: true to withdraw.',
     inputSchema: {
       type: 'object',

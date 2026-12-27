@@ -5,19 +5,31 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { Channel } from '@shared/remote/channel'
 import {
+  DISCOVER_PROLOGUE,
   accountComputers,
   attachClientKinds,
+  discoveryNonce,
+  parsePairCommit,
+  parsePairReveal,
   parseReverseHost,
+  revealMatches,
   type DiscoveryRequestEvent,
   type ReverseGrant,
   type ReverseHost,
 } from '@shared/remote/discovery'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import type { HostPairingState } from '@shared/remote/hosts'
-import { generateKeyPair } from '@shared/remote/noise'
-import { BROWSER_FEATURE } from '@shared/remote/protocol'
+import { Handshake, generateKeyPair } from '@shared/remote/noise'
 import {
+  BROWSER_FEATURE,
+  PROTOCOL_VERSION,
+  parseHello,
+  type Welcome,
+} from '@shared/remote/protocol'
+import {
+  decodeRelayBytes,
   encodeRelayBytes,
   hostProfile,
   importRelayKey,
@@ -25,6 +37,7 @@ import {
   relayHostId,
 } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
+import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import { ActivityLog } from './activity'
 import { HostClient } from './client'
@@ -812,4 +825,151 @@ describe('pairing with a host of the account through the relay', { timeout: 60_0
     expect(unauthorizedCalls).toEqual([])
     expect(clientHosts.list()[0]?.relay?.own).toEqual({ url: OWN })
   })
+
+  it.each(['after-hello', 'after-reveal'] as const)(
+    'rejects a premature welcome (%s) before 6-digit code confirmation without saving the host',
+    async (when) => {
+      const relays = new FakeRelays()
+      relays.accounts.set('host-token', 'account')
+      relays.accounts.set('laptop-token', 'account')
+
+      const hostKey = await generateKeyPair()
+      const relayKey = await importRelayKey(await newRelaySeed())
+      const relayId = await relayHostId(relayKey.publicKey)
+      let peerClosed = false
+
+      const acceptPremature = (transport: Transport): void => {
+        let channel: Channel | null = null
+        let stage: 'handshake' | 'commit' | 'reveal' | 'hello' | 'done' = 'handshake'
+        let commit = ''
+        let steps = Promise.resolve()
+
+        const sendPrematureWelcome = async (): Promise<void> => {
+          stage = 'done'
+          const welcome: Welcome = {
+            type: 'welcome',
+            protocol: PROTOCOL_VERSION,
+            host: { name: 'Untrusted', platform: 'darwin', version: '1.0.0' },
+            features: [],
+            role: 'owner',
+            device: { id: '0123456789abcdef0123456789abcdef', name: 'Laptop' },
+            terminal: false,
+            addresses: [],
+            relay: { id: relayId, urls: [MAIN] },
+            account: 'account',
+          }
+          await channel?.send({ kind: 'json', value: welcome }).catch(() => {})
+        }
+
+        transport.onClose(() => {
+          peerClosed = true
+          stage = 'done'
+        })
+
+        transport.onMessage((frame) => {
+          steps = steps.then(async () => {
+            if (stage === 'done') return
+            if (stage === 'handshake') {
+              const responder = await Handshake.create({
+                pattern: 'IK',
+                role: 'responder',
+                staticKey: hostKey,
+                prologue: DISCOVER_PROLOGUE,
+                accept: () => true,
+              })
+              await responder.readMessage(frame)
+              const reply = await responder.writeMessage()
+              const ciphers = await responder.split()
+              channel = new Channel(ciphers, {
+                write: (out) => transport.send(out),
+                message: (msg) => {
+                  if (msg.kind !== 'json') return
+                  steps = steps.then(async () => {
+                    if (stage === 'commit') {
+                      const parsed = parsePairCommit(msg.value)
+                      if (!parsed) return transport.close()
+                      commit = parsed.commit
+                      stage = 'reveal'
+                      await channel?.send({
+                        kind: 'json',
+                        value: { type: 'pair-nonce', nonce: encodeRelayBytes(discoveryNonce()) },
+                      })
+                      return
+                    }
+                    if (stage === 'reveal') {
+                      const parsed = parsePairReveal(msg.value)
+                      const deviceNonce = parsed && decodeRelayBytes(parsed.nonce)
+                      if (!deviceNonce || !(await revealMatches(commit, deviceNonce))) {
+                        return transport.close()
+                      }
+                      if (when === 'after-reveal') {
+                        await sendPrematureWelcome()
+                        return
+                      }
+                      stage = 'hello'
+                      return
+                    }
+                    if (stage === 'hello') {
+                      if (!parseHello(msg.value)) return transport.close()
+                      await sendPrematureWelcome()
+                    }
+                  })
+                },
+                end: () => transport.close(),
+              })
+              stage = 'commit'
+              transport.send(reply)
+              return
+            }
+            if (channel) await channel.receive(frame)
+          })
+        })
+      }
+
+      const relay = new RelayHost({
+        main: MAIN,
+        id: relayId,
+        key: relayKey,
+        openSocket: relays.openSocket,
+        fetchInfo: relays.fetchInfo,
+        accepted: (socket) => void webSocketTransport(socket, true).then(acceptPremature),
+        profile: () => hostProfile(hostKey.publicKey, 'Untrusted', 'darwin'),
+        changed: () => {},
+        log,
+      })
+      relay.start()
+      relay.setToken('host-token')
+      relay.profileChanged()
+      cleanups.push(() => relay.stop())
+      await expect.poll(() => relays.relay(MAIN).hosts.get(relayId)?.profile, POLL).toBeTruthy()
+
+      const states: HostPairingState[] = []
+      const clientHosts = await HostStore.load(tempDir(), log)
+      const client = new HostClient({
+        key: await generateKeyPair(),
+        hosts: clientHosts,
+        client: { kind: 'desktop', version: '1.0.0', platform: 'macOS 26.1' },
+        name: () => 'Laptop',
+        changed: () => {},
+        pairing: (_, state) => states.push(state),
+        log,
+        relay: {
+          main: MAIN,
+          token: () => 'laptop-token',
+          openSocket: relays.openSocket,
+          fetchJson: relays.fetchJson,
+        },
+        timeoutMs: 15_000,
+      })
+      cleanups.push(() => client.stop())
+
+      // Never call matchPairing(1, true): premature welcome must fail pairing and save nothing.
+      client.pairDiscovered(1, relayId, null, 'MacBook Air')
+      await expect.poll(() => states.at(-1), POLL).toEqual({ state: 'failed', reason: 'void' })
+      await expect.poll(() => peerClosed, POLL).toBe(true)
+      expect(states.some((state) => state.state === 'added')).toBe(false)
+      expect(clientHosts.list()).toEqual([])
+      expect(client.list()).toEqual([])
+    },
+  )
 })

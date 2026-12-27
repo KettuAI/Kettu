@@ -86,6 +86,7 @@ const MAX_ITEMS = 500
 
 /** Canonical SHA-256 digests of an installed package's MCP servers and native declaration/files. */
 export interface PluginAccessDigests {
+  version?: 2
   servers: Record<string, string>
   native: string | null
 }
@@ -759,7 +760,7 @@ function accessDigestsOf(value: unknown): PluginAccessDigests | undefined {
   }
   const native =
     typeof value.native === 'string' && SHA256_HEX.test(value.native) ? value.native : null
-  return { servers, native }
+  return { ...(value.version === 2 ? { version: 2 as const } : {}), servers, native }
 }
 
 function heldOf(value: unknown): PluginHeldUpdate | null {

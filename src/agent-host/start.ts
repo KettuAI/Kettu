@@ -113,6 +113,8 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       ...(typeof message.liveActivityEnabled === 'boolean'
         ? { liveActivityEnabled: message.liveActivityEnabled }
         : {}),
+      holdTasks: message.holdTasks === true,
+      replacesSilent: message.replacesSilent === true,
       send,
       exit: () => setImmediate(() => process.exit(0)),
       onCreated: (created) => {
@@ -165,6 +167,9 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
     switch (message.type) {
       case 'host:init':
         init(message)
+        break
+      case 'host:alive':
+        send({ type: 'host:alive' })
         break
       case 'host:settings':
         withHost((h) => h.updateSettings(message.settings))

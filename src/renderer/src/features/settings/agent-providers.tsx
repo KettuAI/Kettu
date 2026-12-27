@@ -22,6 +22,7 @@ import { officialSourceOff, useAgentProviderConfig } from '@renderer/stores/agen
 import { usePlanReadings } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { Fact, UsageGroup } from './agent-parts'
+import { AtLimitRow } from './at-limit-row'
 import { useAction } from './agent-helpers'
 import {
   CommandLine,
@@ -414,7 +415,8 @@ function ProviderUsage({
   running: boolean
 }) {
   const { t } = useTranslation('settings')
-  const { hostId } = useHostScope()
+  const { hostId, useSettingsStore } = useHostScope()
+  const showAtLimit = useSettingsStore((s) => s.settings.atLimit !== undefined)
   const officialDisabled = officialSourceOff(useAgentProviderConfig(hostId, status.id), status)
   const readings = usePlanReadings()
   const limits = officialDisabled ? [] : newestLimits(readings, status)
@@ -457,6 +459,7 @@ function ProviderUsage({
             </RowFrame>
           )
         })}
+        {showAtLimit && <AtLimitRow status={status} />}
       </RowGroup>
     </section>
   )

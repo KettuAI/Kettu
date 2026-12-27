@@ -274,6 +274,11 @@
     "body": "Sessions and limits are paused",
     "restart": "Restart"
   },
+  "hostSilent": {
+    "title": "Background not responding",
+    "body": "Sessions and limits don't update for now",
+    "open": "Open Kettu"
+  },
   "settings": "Settings…",
   "restart": "Restart Kettu",
   "restartShort": "Restart",

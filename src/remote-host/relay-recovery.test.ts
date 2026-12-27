@@ -302,7 +302,12 @@ describe('recovering an already-paired host via a new pairing link', () => {
           timeout: 15_000,
         })
         .toBe(true)
-      t.pairing.answer(12, { add: true, name: 'Laptop' })
+      const confirm = t.hostPairingEvents.find((event) => event.state === 'confirm')!
+      t.pairing.answer(12, {
+        add: true,
+        name: 'Laptop',
+        attempt: confirm.state === 'confirm' ? (confirm.attempt ?? '') : '',
+      })
 
       await expect
         .poll(() => t.clientPairingEvents.get(3)?.at(-1)?.state, { timeout: 15_000 })
@@ -449,7 +454,12 @@ describe('recovering an already-paired host via a new pairing link', () => {
           timeout: 15_000,
         })
         .toBe(true)
-      freshPairing.answer(20, { add: true, name: 'Laptop' })
+      const confirm = hostPairingEvents.find((event) => event.state === 'confirm')!
+      freshPairing.answer(20, {
+        add: true,
+        name: 'Laptop',
+        attempt: confirm.state === 'confirm' ? (confirm.attempt ?? '') : '',
+      })
 
       await expect
         .poll(() => t.clientPairingEvents.get(6)?.at(-1)?.state, { timeout: 15_000 })

@@ -492,7 +492,7 @@ export const FavoriteModelsGroup = memo(
       hasHarnessCompact && compact.perModel && compact.settings !== null && compact.spec !== null
     const compactName = hasKettuCompact ? t('agents.autoCompact.name') : compact.name
     const compactDescription = hasKettuCompact
-      ? t('agents.autoCompact.description.kettuIdle')
+      ? t('agents.autoCompact.description.kettuThreshold')
       : compact.description
     const agyCompactOlderNote =
       hasKettuCompact && !agyCompactSupported

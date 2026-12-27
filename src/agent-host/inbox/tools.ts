@@ -1,6 +1,6 @@
-// Kettu's non-blocking Overview review (`post_inbox`) MCP tool.
-// Lets any agent post hand_off, default_chosen, report, or failed items to the user's Overview
-// review queue without blocking the running turn or inflating blocking approval badge counts.
+// Kettu's non-blocking Inbox (`post_inbox`) MCP tool.
+// Lets any agent post hand_off, default_chosen, report, or failed items to the user's Inbox
+// without blocking the running turn or inflating blocking approval badge counts.
 
 import { createHash } from 'node:crypto'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
@@ -39,15 +39,15 @@ export const INBOX_TOOL_NAMES = [POST_INBOX_TOOL]
 export const INBOX_TOOLS: Tool[] = [
   {
     name: POST_INBOX_TOOL,
-    title: 'Post a non-blocking review item to Overview',
+    title: 'Post a non-blocking message to Inbox',
     description:
-      'Posts a non-blocking review item to the sidebar Overview page (Chinese UI: "总览", distinct ' +
+      'Posts a non-blocking message to the sidebar Inbox page (Chinese UI: "收件箱", distinct ' +
       'from Settings > Remote Access > File Inbox) without pausing this turn. NEVER call post_inbox ' +
       'after an ordinary turn for routine progress recaps ("finished / updated N files")—normal ' +
-      'completions already show in the sidebar and Activity feed. Call it only when human attention ' +
-      'or a decision is genuinely needed: hand_off (external user step), default_chosen (proceeded ' +
-      'with a default so the user can keep or switch), report (explicit review/acceptance of a key ' +
-      'deliverable), or failed (unattended non-blocking failure recovery). Returns { id, status: "open" } immediately.',
+      'completions already post to Inbox automatically when needed. Call it only when human ' +
+      'attention or a decision is genuinely needed: hand_off (external user step), default_chosen ' +
+      '(proceeded with a default so the user can keep or switch), report (explicit review/acceptance ' +
+      'of a key deliverable), or failed (unattended non-blocking failure recovery). Returns { id, status: "open" } immediately.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -63,7 +63,7 @@ export const INBOX_TOOLS: Tool[] = [
           type: 'string',
           minLength: 1,
           maxLength: AGENT_INBOX_LIMITS.maxTitleChars,
-          description: 'Concise one-line Overview headline.',
+          description: 'Concise one-line Inbox headline.',
         },
         renderKind: {
           type: 'string',
@@ -355,11 +355,11 @@ export class InboxTools {
     })
 
     if (!posted) {
-      throw new Refusal('This session is not available, so no Overview item can be posted.')
+      throw new Refusal('This session is not available, so no Inbox message can be posted.')
     }
 
     return reply(
-      `Posted "${posted.title}" to Overview (${posted.id}). ` +
+      `Posted "${posted.title}" to Inbox (${posted.id}). ` +
         'Continue your turn; Kettu will notify this session if the user replies or changes the choice.',
       { id: posted.id, status: posted.status },
     )

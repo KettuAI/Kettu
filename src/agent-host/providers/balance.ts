@@ -16,6 +16,7 @@ import { createRedactor } from '@shared/log/redact'
 import { hostFetch } from '../network'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
+import { createProviderProbeFetch } from './probe-fetch'
 
 const BALANCE_TIMEOUT_MS = 10_000
 const AUTO_DETECT_TIMEOUT_MS = 5_000
@@ -87,7 +88,7 @@ async function fetchBalanceJson(
   fetchFn: Fetch,
   timeoutMs = BALANCE_TIMEOUT_MS,
 ): Promise<JsonFetchResult> {
-  const response = await fetchFn(url, {
+  const response = await createProviderProbeFetch(fetchFn)(url, {
     method: 'GET',
     headers,
     signal: AbortSignal.timeout(timeoutMs),

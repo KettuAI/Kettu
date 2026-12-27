@@ -11,6 +11,7 @@ import { CardButton, CardFooter, Icon, WaitRows } from './parts'
 import {
   formLines,
   outputsOf,
+  rangeWidthValues,
   readFields,
   valueOf,
   written,
@@ -21,22 +22,30 @@ import {
 /** Values the user may change, with what comes of them worked out as they do. */
 export function Form({ card }: { card: ReplyCard }) {
   const { t } = useTranslation('session')
-  const { sessionId, memory, remember, send, measure } = useCard()
+  const { sessionId, memory, remember, send, width, narrow, measure } = useCard()
   const fields = readFields(card)
   const outputs = card.done ? outputsOf(card, fields, memory) : []
   const changed = fields.some((field) => valueOf(field, memory) !== field.start)
   const set = (key: string, value: CardValue) =>
     remember({ values: { ...memory.values, [key]: value } })
-  const names = Math.ceil(Math.max(40, ...fields.map(({ name }) => measure(name)))) + 2
+  const fieldsWidth = outputs.length > 0 && !narrow ? Math.max(180, width - 224) : width
+  const nameCap = Math.max(60, Math.min(180, Math.floor(fieldsWidth * 0.42)))
+  const names = Math.min(
+    nameCap,
+    Math.ceil(Math.max(40, ...fields.map(({ name }) => measure(name)))) + 2,
+  )
   const values =
     Math.ceil(
       Math.max(
         0,
-        ...fields.flatMap(({ control, unit }) =>
-          control.type === 'range'
-            ? [measure(withUnit(formatNumber(control.max), unit), 13, 600)]
-            : [],
-        ),
+        ...fields.flatMap((field) => {
+          if (field.control.type !== 'range') return []
+          const current = valueOf(field, memory)
+          return rangeWidthValues(
+            field.control,
+            typeof current === 'number' ? current : undefined,
+          ).map((value) => measure(withUnit(written(value), field.unit), 13, 600))
+        }),
       ),
     ) + 6
   const submit = () => {
@@ -87,10 +96,12 @@ export function Form({ card }: { card: ReplyCard }) {
 
 function Amount({ text, unit }: { text: string; unit: string }) {
   if (isCurrency(unit)) {
+    const signed = text.startsWith('-') || text.startsWith('−')
     return (
       <>
+        {signed && text[0]}
         <small data-currency="">{unit}</small>
-        {text}
+        {signed ? text.slice(1) : text}
       </>
     )
   }
@@ -151,10 +162,10 @@ function FieldRow({
   const { t } = useTranslation('session')
   const { name, unit, start, control } = field
   const number = typeof value === 'number' ? value : 0
-  const bump = (by: number) =>
-    onChange(
-      +Math.max(typeof start === 'number' && start >= 0 ? 0 : -Infinity, number + by).toFixed(6),
-    )
+  const bump = (by: number) => {
+    const next = Math.max(typeof start === 'number' && start >= 0 ? 0 : -Infinity, number + by)
+    onChange(Number.isInteger(next) ? next : Number(next.toPrecision(12)))
+  }
   const place = (at: number) =>
     control.type === 'range'
       ? `${((at - control.min) / (control.max - control.min || 1)) * 100}%`
@@ -174,7 +185,7 @@ function FieldRow({
             <input
               type="range"
               aria-label={name}
-              aria-valuetext={withUnit(formatNumber(number), unit)}
+              aria-valuetext={withUnit(written(number), unit)}
               min={control.min}
               max={control.max}
               step={control.step}
@@ -184,7 +195,7 @@ function FieldRow({
             />
           </span>
           <b className="rc-field-value">
-            <Amount text={formatNumber(number)} unit={unit} />
+            <Amount text={written(number)} unit={unit} />
           </b>
         </>
       )}

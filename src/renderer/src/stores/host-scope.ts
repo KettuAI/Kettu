@@ -65,6 +65,7 @@ import {
   createMarketplaceStore,
   marketConnectionChanged,
   marketKeysChanged,
+  pluginProgressed,
   skillProgressed,
   marketPluginsChanged,
   useMarketplaceStore,
@@ -585,6 +586,9 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
     case 'market.skillProgress':
       skillProgressed(event, other.scope.useMarketplaceStore)
       break
+    case 'market.pluginProgress':
+      pluginProgressed(event, other.scope.useMarketplaceStore)
+      break
     case 'market.skillTerminalChanged':
       if (other.scope.useMarketplaceStore.getState().skillTerminal)
         void other.scope.useMarketplaceStore.getState().loadSkillTerminal()
@@ -756,6 +760,14 @@ function overlay(value: unknown, patch: unknown, key = ''): unknown {
       patch as NonNullable<SettingsPatch['marketplace']>,
     )
   }
+  if (key === 'atLimit' && isRecord(value) && isRecord(patch)) {
+    const next: Record<string, unknown> = { ...value }
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === null) delete next[k]
+      else if (v !== undefined) next[k] = structuredClone(v)
+    }
+    return next
+  }
   if (key === 'proxy' || !isRecord(value) || !isRecord(patch)) return structuredClone(patch)
   const next: Record<string, unknown> = { ...value }
   for (const [k, v] of Object.entries(patch)) {
@@ -875,8 +887,15 @@ function createScope(hostId: string): OtherScope {
     status: () => admin('remote.status'),
     pair: () => admin('remote.pair'),
     closePairing: (codeId) => done(admin('remote.closePairing', { codeId })),
-    answerPairing: (codeId, add, name) =>
-      done(admin('remote.answerPairing', { codeId, add, name })),
+    answerPairing: (codeId, add, name, attempt) =>
+      done(
+        admin('remote.answerPairing', {
+          codeId,
+          add,
+          name,
+          ...(attempt !== undefined ? { attempt } : {}),
+        }),
+      ),
     createShortCode: (link, expiresAt) => window.kettu.remote.createShortCode(link, expiresAt),
     redeemShortCode: (code) => window.kettu.remote.redeemShortCode(code),
     revokeShortCode: (code) => window.kettu.remote.revokeShortCode(code),

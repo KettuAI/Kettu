@@ -129,22 +129,9 @@ class Refusal extends Error {
   }
 }
 
-/**
- * A frame with an address of its own, looked for outside the quotes of its other attributes. The
- * card's policy loads none, so it would show as an empty box.
- */
-const FRAME_WITH_ADDRESS =
-  /<(?:iframe|frame|embed)\b(?:[^<>"']|"[^"]*"|'[^']*'){0,400}?\ssrc\s*=(?!\s*["']?\s*about:)/i
-
 function checkHtml(input: unknown): string {
   const check = validateGenUiHtml(input)
   if (!check.ok) throw new Refusal(`Invalid html: ${check.error}`)
-  if (FRAME_WITH_ADDRESS.test(check.value)) {
-    throw new Refusal(
-      'Invalid html: a frame with a src stays empty, as the card is offline. Draw it with ' +
-        'HTML/SVG/Canvas, or give the user the address as a link in your reply.',
-    )
-  }
   return check.value
 }
 

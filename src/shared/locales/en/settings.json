@@ -374,6 +374,27 @@
       "descriptionDisabled": "Applies only when restoring the last prompt after interrupting is turned on.",
       "keywords": "composer stop cancel interrupt restore attachments images files refill"
     },
+    "modelLine": {
+      "name": "Model label",
+      "description": "Drag to reorder, click to hide or show. @ mentions, workflow steps and other places that name a model follow it.",
+      "keywords": "model name effort source provider gateway upstream order arrange hide show label button composer display",
+      "parts": {
+        "model": "Model",
+        "effort": "Effort",
+        "source": "Source"
+      },
+      "always": "The model always shows. Drag it to another place.",
+      "sortHint": "Press the left or right arrow key to move it.",
+      "preview": "Preview",
+      "restore": "Restore default"
+    },
+    "modelLineSource": {
+      "name": "Source wording",
+      "description": "For a model behind a gateway, in full writes “gateway · upstream”. Without a gateway both read the same.",
+      "keywords": "model source provider gateway upstream nearest full wording label",
+      "nearest": "Nearest",
+      "full": "In full"
+    },
     "promptCacheExpiryNotice": {
       "name": "Prompt cache expiration reminder",
       "description": "Show a reminder row in the tray above the composer when starting a message after the prompt cache has expired, with what sending it reads again. Turn off to hide it; the cache status in the footer stays visible.",
@@ -779,7 +800,7 @@
       "descriptionClassic": "Listed at the top of the sidebar; drag to reorder. Hidden pages still open from Search.",
       "descriptionActivity": "Shown as icons in the Activity bar; drag to reorder. Hidden pages still open from Search. New session stays at the top.",
       "plugins": "Pages from plugins",
-      "overview": "Overview",
+      "overview": "Inbox",
       "artifacts": "Artifacts",
       "routines": "Routines",
       "marketplace": "Marketplace",
@@ -813,7 +834,7 @@
         "search": "Search",
         "activity": "Activity",
         "new-session": "New session",
-        "overview": "Overview",
+        "overview": "Inbox",
         "all-history": "History",
         "terminal": "Terminal",
         "settings": "Settings"
@@ -1301,6 +1322,11 @@
         "description": "By default agents never see or list your other private tabs and URLs in desktop Chrome.",
         "keywords": "external browser tabs privacy isolate share private chrome",
         "warning": "Lets agents list all open tabs in your desktop Chrome window (they still ask before using one)."
+      },
+      "autoCloseTabs": {
+        "name": "Auto-close temporary tabs when turn ends",
+        "description": "Closes temporary external browser tabs opened by the agent after a turn finishes. Tabs marked to keep open, interacted with by you, dragged out of the Kettu group, or shared by you stay open.",
+        "keywords": "external browser auto close temporary tabs cleanup turn end kettu group chrome edge"
       },
       "idleDetach": {
         "name": "Auto-detach debugging when idle",
@@ -1917,6 +1943,49 @@
       "unoffered": "{{mode}} (no longer offered)",
       "readFailed": "Couldn’t read this agent’s modes."
     },
+    "atLimit": {
+      "name": "When the quota runs out",
+      "catalogDescription": "Choose whether this agent’s sessions wait for reset, switch in order to another agent, or stop when its quota runs out.",
+      "keywords": "quota plan limit reset auto continue backup account auto switch handoff relay swap wait stop 自动继续 备用账号",
+      "stepsLabel": "Fallback order",
+      "stepFirst": "First",
+      "stepThen": "Then",
+      "stepTo": "To",
+      "stepAria": "Step {{index}}: {{name}}",
+      "sameModel": "Same model",
+      "effortChip": "{{level}}",
+      "addStep": "Add another",
+      "modes": {
+        "wait": {
+          "label": "Continue after reset",
+          "description": "Wait for the quota to reset, then continue automatically."
+        },
+        "swap": {
+          "label": "Switch agent",
+          "description": "Switch in order to the first ready agent. If all are used up, whichever resets first continues."
+        },
+        "stop": {
+          "label": "Stop",
+          "description": "Stop the session and wait for you."
+        }
+      },
+      "status": {
+        "left": "{{percent}}% left",
+        "resets": "Resets {{time}}",
+        "usedUp": "Used up",
+        "signedOut": "Signed out",
+        "off": "Turned off",
+        "removed": "Removed"
+      },
+      "menu": {
+        "model": "Model",
+        "effort": "Reasoning effort",
+        "unchanged": "Unchanged",
+        "effortFallback": "Steps down if unavailable",
+        "moveEarlier": "Move earlier",
+        "remove": "Remove"
+      }
+    },
     "proxy": {
       "name": "Proxy",
       "description": "Applies only to this agent, including installing and updating it. Does not affect Kettu, other agents, or npx.",
@@ -1964,12 +2033,13 @@
     "autoCompact": {
       "name": "Auto-compact",
       "catalog": "When the agent’s harness compacts a conversation on its own, in the unit its own setting takes.",
+      "keywords": "auto compact context threshold window Antigravity agy",
       "description": {
         "window": "The context size in tokens {{harness}} works within, compacting the conversation as it nears it. Auto lets {{harness}} decide. A project’s own settings win in that project, and a change applies from the next session.",
         "trigger": "How many tokens of a conversation {{harness}} lets build up before it compacts it. Auto lets {{harness}} decide. A project’s own settings win in that project, and a change applies from the next session.",
         "percent": "How full {{harness}} lets the context window get before it compacts the conversation. Auto lets {{harness}} decide. A project’s own settings win in that project, and a change applies from the next session.",
         "reserve": "How many tokens of the context window {{harness}} keeps free; it compacts the conversation once less is left. Auto lets {{harness}} decide. A project’s own settings win in that project, and a change applies from the next session.",
-        "kettuIdle": "Context usage at which Kettu sends /compact while a session is idle (defaults to 85%). Turn off to stop Kettu from compacting on its own. This is separate from agy’s own compaction."
+        "kettuThreshold": "How full the context window gets before Kettu automatically sends /compact after a turn (85% by default); choose Off to disable. This is Kettu’s threshold compaction, separate from agy’s own compaction and the Idle sessions switch."
       },
       "off": "Off",
       "older": "{{host}} needs Kettu {{version}} or later to change this.",
@@ -2418,9 +2488,22 @@
       "never": "Idle sessions keep their agent. Archiving, deleting, switching agent and quitting Kettu still end it.",
       "compact": {
         "name": "Compact context while idle",
-        "description": "Compacts an idle session once, shortly before its prompt cache expires, when at least half of its context is in use. It uses some of your quota, and early details become a summary. The full record stays viewable.",
-        "support": "Works with Claude Code. Other agents do not report how long their cache lasts, so they are not supported. Google Antigravity keeps its own automatic compaction as its context fills up, with this on or off.",
-        "keywords": "idle compact context summary prompt cache quota Claude Code"
+        "description": "Compacts an idle session once, shortly before its prompt cache expires, once its context reaches the configured threshold. It uses some of your quota, and early details become a summary. The full record stays viewable.",
+        "support": "Works with Claude Code (long caches such as 1 hour by default; 5-minute caches stay skipped unless enabled below). Other agents do not report how long their cache lasts, so they are not supported. Google Antigravity’s post-turn threshold auto-compaction is configured on its own agent page and is unaffected by this switch.",
+        "keywords": "idle compact context summary prompt cache quota threshold Claude Code",
+        "minPercent": {
+          "name": "Minimum context usage",
+          "description": "Only compact while idle once context usage reaches this share."
+        },
+        "leadMinutes": {
+          "name": "Compact before cache expires",
+          "description": "How long before a long prompt cache expires to trigger compaction.",
+          "option": "{{minutes}} minutes"
+        },
+        "shortCache": {
+          "name": "Include 5-minute short caches",
+          "description": "Also compact sessions with a 5-minute prompt cache (1 minute before expiry). Off by default so brief pauses are left alone."
+        }
       },
       "minutes_one": "{{count}} minute",
       "minutes_other": "{{count}} minutes",
@@ -6655,7 +6738,8 @@
           "modelTiers": "Custom model tier",
           "linkSites": "Where links of a site open",
           "trayWidgets": "Menu bar panel widget",
-          "startModes": "Start mode"
+          "startModes": "Start mode",
+          "atLimit": "When the quota runs out"
         },
         "kind": {
           "automatic": "Before an automatic sync",

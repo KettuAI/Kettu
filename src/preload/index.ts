@@ -9,7 +9,7 @@ import { REMOTE_DESKTOP_METHODS, type RemoteDesktopEvent } from '@shared/remote-
 import { hostRequestLimit } from '@shared/host-request-limits'
 import { filePaths } from './attachments'
 import { HostsClient } from './hosts-client'
-import { hostTransport, invoke, send, subscribe } from './ipc'
+import { followSilentHost, hostTransport, invoke, send, subscribe } from './ipc'
 import { PortClient, type ClientPort } from './port-client'
 import { openRemoteDesktopBinaryViewer, ownClipboard } from './rd-viewer'
 
@@ -20,6 +20,8 @@ const agents = new PortClient<HostEvent>({
   lazy: false,
   limitMs: hostRequestLimit,
 })
+
+const onSilentHost = followSilentHost()
 
 const requestHost = agents.request.bind(agents) as AgentsApi['request']
 
@@ -256,7 +258,8 @@ const api: KettuApi = {
     status: () => invoke('remote:status'),
     pair: () => invoke('remote:pair'),
     closePairing: (codeId) => invoke('remote:pair-close', codeId),
-    answerPairing: (codeId, add, name) => invoke('remote:pair-answer', codeId, add, name),
+    answerPairing: (codeId, add, name, attempt) =>
+      invoke('remote:pair-answer', codeId, add, name, attempt),
     createShortCode: (link, expiresAt) => invoke('remote:short-code-create', link, expiresAt),
     redeemShortCode: (code) => invoke('remote:short-code-redeem', code),
     revokeShortCode: (code) => invoke('remote:short-code-revoke', code),
@@ -656,6 +659,7 @@ const api: KettuApi = {
     externalRevokeTab: (id, targetId) => invoke('browser:external-revoke-tab', id, targetId),
     externalFocusTab: (targetId) => invoke('browser:external-focus-tab', targetId),
     externalCloseTab: (id, targetId) => invoke('browser:external-close-tab', id, targetId),
+    externalCloseAllTabs: (id) => invoke('browser:external-close-all-tabs', id),
     externalRegisterHost: () => invoke('browser:external-register-host'),
     externalSetDefaultInstance: (instanceId) =>
       invoke('browser:external-set-default-instance', instanceId),
@@ -723,6 +727,7 @@ const api: KettuApi = {
     request: (method, params) => agents.request(method, params),
     onEvent: (listener) => agents.onEvent(listener),
     onConnection: (listener) => agents.onConnection(listener),
+    onSilent: onSilentHost,
     restart: () => invoke('agent-host:restart'),
   } as AgentsApi,
   providers: {

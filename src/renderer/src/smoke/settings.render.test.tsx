@@ -199,6 +199,7 @@ const CONDITIONAL_ROWS: ReadonlySet<SettingId> = new Set<SettingId>([
   'hosts.relay-nodes',
   'browser.external-connection',
   'browser.isolate-tabs',
+  'browser.auto-close-tabs',
   'browser.idle-detach',
   'browser.remembered-sites',
   'computer-use.allow-remote-agent-automation',

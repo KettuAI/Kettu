@@ -11,10 +11,12 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { fadeExit } from '@renderer/lib/motion'
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
-  namedModelText,
+  namedModelLine,
   ownModelName,
   providerModelOrigin,
+  type NamedModel,
 } from '@renderer/features/agents/model-origins'
+import { useModelLine } from '@renderer/features/agents/model-line'
 import { useLevelName } from './level-name'
 import { type SelectOption } from './levels'
 import { modelLists, resolveProviderModelName, shownChoice, splitChoiceName } from './model-list'
@@ -28,12 +30,11 @@ function shownOption(option: SelectOption | undefined): string | null {
   return choice ? splitChoiceName(choice)[1] : value
 }
 
-function shownModel(config: readonly ConfigOption[]): string | null {
+function shownModel(config: readonly ConfigOption[]): NamedModel | null {
   const option = config.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
   if (!option) return null
   const value = option.pending?.value ?? String(option.value)
-  const named = ownModelName(option.choices, value)
-  return named ? namedModelText(named) : value
+  return ownModelName(option.choices, value) ?? { origin: null, name: value }
 }
 
 function shown(config: readonly ConfigOption[], category: ConfigOption['category']): string | null {
@@ -45,10 +46,13 @@ function shownProviderModel(
   provider: SessionProviderView,
   providers: readonly ModelProvider[],
   config: readonly ConfigOption[],
-): string | null {
+): NamedModel | null {
   const record = providers.find((p) => p.id === provider.providerId)
   const rawModelId = provider.model.trim()
-  if (!rawModelId) return record?.name?.trim() || provider.providerId || null
+  if (!rawModelId) {
+    const name = record?.name?.trim() || provider.providerId
+    return name ? { origin: null, name } : null
+  }
   const modelEntry = record?.models.find((m) => m.id === rawModelId)
   const modelOption = config.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
   const officialChoices = modelOption?.choices.filter(
@@ -58,12 +62,12 @@ function shownProviderModel(
     officialChoices && officialChoices.length > 0
       ? modelLists(officialChoices, undefined).all
       : undefined
-  const displayName = resolveProviderModelName(rawModelId, modelEntry?.name, officialModels)
+  const name = resolveProviderModelName(rawModelId, modelEntry?.name, officialModels)
   const origin = providerModelOrigin(providers, {
     providerId: provider.providerId,
     modelId: rawModelId,
   })
-  return [origin || provider.providerId, displayName].filter(Boolean).join(' · ')
+  return { origin: origin ?? { source: provider.providerId, upstream: '' }, name }
 }
 
 /**
@@ -106,6 +110,7 @@ export function SwitchStrip({
 }) {
   const { t } = useTranslation('composer')
   const levelName = useLevelName()
+  const line = useModelLine()
   const agentChanged = pending.agentId !== currentAgentId
   const roleChanged = pending.role !== undefined
   const model = provider ? shownProviderModel(provider, providers, config) : shownModel(config)
@@ -117,7 +122,9 @@ export function SwitchStrip({
     levelOption &&
     levelName(levelOption.pending?.value ?? String(levelOption.value), shownOption(levelOption))
   const mode = shown(config, 'mode')
-  const settings = [model, effort, mode].filter(Boolean).join(' · ')
+  const settings = [model ? namedModelLine(line, model, effort) : effort, mode]
+    .filter(Boolean)
+    .join(' · ')
   const exitedRole = pending.prevRoleTitle ?? currentRoleTitle ?? ''
 
   const headline = pending.role

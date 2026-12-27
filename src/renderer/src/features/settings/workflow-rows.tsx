@@ -86,6 +86,7 @@ import { NumberField } from './number-field'
 import { BlockLine, ItemLine, PendingItemRow, RowLine, RowText, Thing } from './rows'
 import { supportsModelProviders } from '@shared/agent-providers'
 import { clearedBoundProvidersFor, useHostModelProviders } from '@renderer/stores/agent-providers'
+import { UpstreamWord } from '@renderer/features/agents/model-words'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { modelGroups, modelName, pinnedFace, pinnedValue, rowValue } from './model-picker-options'
 import { ModelRadioGroups } from './model-radio-groups'
@@ -896,7 +897,7 @@ export function AutoPickRow({
                 </SetButton>
               }
             />
-            <PopoverContent align="end" sideOffset={6} className="w-72 gap-2 p-2.5">
+            <PopoverContent align="end" sideOffset={6} className="w-88 gap-2 p-2.5">
               <div className="flex items-center justify-between gap-2 text-small">
                 <span className="font-medium text-primary">
                   {t('agents.workflow.auto.pool.agentModelsTitle', { agent: name })}
@@ -963,6 +964,7 @@ export function AutoPickRow({
                             {model.name}
                           </span>
                         </span>
+                        <UpstreamWord upstream={model.origin?.line} />
                       </button>
                     )
                   })

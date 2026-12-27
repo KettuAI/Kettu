@@ -78,3 +78,23 @@ export function hostTransport(
     },
   }
 }
+
+/**
+ * Since when the agent host has not answered, as main last said: null while it does. A listener
+ * hears the current state at once and then every change.
+ */
+export function followSilentHost(): (listener: (since: number | null) => void) => () => void {
+  const listeners = new Set<(since: number | null) => void>()
+  let silentSince: number | null = null
+  ipcRenderer.on('agent-host:silent', (_, event: PreloadEventContract['agent-host:silent']) => {
+    silentSince = typeof event?.since === 'number' ? event.since : null
+    for (const listener of listeners) listener(silentSince)
+  })
+  return (listener) => {
+    listeners.add(listener)
+    listener(silentSince)
+    return () => {
+      listeners.delete(listener)
+    }
+  }
+}

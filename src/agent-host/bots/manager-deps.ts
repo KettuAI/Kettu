@@ -611,6 +611,8 @@ export interface BotManagerDeps {
   routineReportPolicy?(routineId: string): RoutineReportPolicy | null
   /** Shows a system notification about a Bot's work, opening its main conversation. */
   notify?(params: { botId: string; mainSessionId: string; title: string; body: string }): void
+  /** Whether this Bot's Inbox sender is muted (suppresses unread dot). */
+  isBotMuted?(botId: string): boolean
   webhooks?: BotWebhookDeps
 }
 

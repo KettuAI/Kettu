@@ -124,6 +124,12 @@ export async function refreshAgentOptions(
   return result
 }
 
+/** Has the host look for model lists that are out of date; what it reads again comes by itself. */
+export function checkAgentOptions(hostId: string | null): void {
+  // A host from before the request still looks now and then.
+  hostAt(hostId, 'agents.checkOptions', undefined).catch(() => {})
+}
+
 export function forgetHostAgentOptions(hostId: string): void {
   hostOptionReads.delete(hostId)
   useAgentOptionsStore.setState((s) => {

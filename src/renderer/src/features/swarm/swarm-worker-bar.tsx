@@ -28,7 +28,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { ModelWords, OriginWords } from '@renderer/features/agents/model-words'
+import { ModelParts, ModelWords } from '@renderer/features/agents/model-words'
 import { backToSession, botOfChatSession } from '@renderer/features/bots/open-bot-chat'
 import { TrayStyles } from '@renderer/features/session/composer/affect-styles'
 import { ContextButton } from '@renderer/features/session/composer/usage'
@@ -167,11 +167,15 @@ export function SwarmWorkerModelControl({
                 <AgentMark agent={session.agentId} size={14} hostId={hostId} />
               </AgentDotWrap>
             </span>
-            {model?.origin && <OriginWords origin={model.origin} />}
-            <span className="ui-ccc__model-name" dir="auto">
-              {displayName}
-            </span>
-            {model?.effort && <span className="ui-ccc__model-detail">{model.effort}</span>}
+            <ModelParts
+              model={
+                <span className="ui-ccc__model-name" dir="auto">
+                  {displayName}
+                </span>
+              }
+              effort={model?.effort && <span className="ui-ccc__model-detail">{model.effort}</span>}
+              origin={model?.origin}
+            />
           </span>
           <span className="ui-ccc__chevron" aria-hidden="true">
             <Glyph icon={ArrowDown01Icon} size={14} />
@@ -265,7 +269,8 @@ export function SwarmWorkerKilledBar({
                 <ModelWords
                   className={cn('kettu-tray-link__text', model.origin && 'text-secondary')}
                   origin={model.origin}
-                  name={[model.name, model.effort].filter(Boolean).join(' · ')}
+                  name={model.name}
+                  effort={model.effort}
                 />
               </span>
             )}

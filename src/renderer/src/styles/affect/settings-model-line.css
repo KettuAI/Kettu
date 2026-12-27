@@ -1,0 +1,56 @@
+/* Settings > Conversation > Model label: its parts, dragged into order, and the line they give. */
+:is(.kettu-settings, .kettu-sd) .k-model-line__part {
+  gap: calc(3px * var(--spacing-scale));
+  padding-left: 4px;
+  cursor: grab;
+  touch-action: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-model-line__part:not([data-active]) {
+  color: var(--text-tertiary);
+}
+:is(.kettu-settings, .kettu-sd) .k-model-line__part > :first-child {
+  flex: none;
+  color: var(--text-tertiary);
+}
+:is(.kettu-settings, .kettu-sd) .k-model-line__part[data-dragging] {
+  background: var(--card);
+  box-shadow: var(--elevation-float);
+  cursor: grabbing;
+}
+:is(.kettu-settings, .kettu-sd) .k-model-line__preview {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+  min-height: calc(40px * var(--ui-scale));
+  padding-block: 4px;
+}
+:is(.kettu-settings, .kettu-sd) .k-model-line__preview > span:first-child {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-small);
+}
+/* The composer's model button, still. */
+:is(.kettu-settings, .kettu-sd) .k-model-line__button {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-model-line__button > svg:last-child {
+  flex: none;
+  color: var(--composer-muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-model-line__name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--control-on);
+  text-overflow: ellipsis;
+}
+:is(.kettu-settings, .kettu-sd) .k-model-line__effort {
+  flex: none;
+  color: var(--composer-muted);
+  font-weight: var(--weight-normal);
+}

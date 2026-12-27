@@ -93,6 +93,10 @@ describe('a plugin package', () => {
     ['a program by an absolute path', { type: 'stdio', command: '/bin/sh' }],
     ['a bundled program that is not in it', { type: 'stdio', command: './bin/missing' }],
     ['a reserved variable', { type: 'stdio', command: 'npx', env: { PLUGIN_ROOT: '/' } }],
+    [
+      'a case-variant reserved variable',
+      { type: 'stdio', command: 'npx', env: { plugin_root: '/' } },
+    ],
     ['a folder outside the package', { type: 'stdio', command: 'npx', cwd: './../..' }],
     [
       'a folder escaping through backslashes',

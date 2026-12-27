@@ -4,6 +4,7 @@
 // such as the one that makes Electron run as Node.js: they are dropped before the SDK loads, so no
 // command the agent runs inherits them. It is never imported.
 
+import { blockInspectorSignal } from '@shared/log/debug-inspector'
 import { createInterface } from 'node:readline'
 import { pathToFileURL } from 'node:url'
 import { Host, HostError, messageOf } from './host-sessions'
@@ -32,6 +33,8 @@ function ask<T>(method: string, params: unknown): Promise<T> {
 }
 
 async function main(): Promise<void> {
+  // Suppress Node.js's built-in SIGUSR1 inspector activation in this standalone host process.
+  blockInspectorSignal()
   const [entry, ...own] = process.argv.slice(2)
   if (!entry) throw new Error('No SDK entry module was given')
   for (const name of own) delete process.env[name]

@@ -129,7 +129,11 @@ export const COMPOSER_COMPONENTS = {
       agent: optional(text('Agent, such as `claude-code`; missing until one is chosen')),
       agentName: optional(text('Name of the agent')),
       model: text('Name of the model, or a call to choose an agent'),
-      provider: optional(text('Name of the model provider, when it is not the agent’s own')),
+      provider: optional(
+        text(
+          'Who serves the model or the provider it comes from, when that is not the agent’s own',
+        ),
+      ),
       role: optional(text('Role the agent has taken')),
       effort: optional(text('Reasoning effort, when it is not the usual one')),
       fast: flag('Whether the faster mode is on'),

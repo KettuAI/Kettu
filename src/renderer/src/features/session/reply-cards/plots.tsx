@@ -104,6 +104,21 @@ function Grid({
   ))
 }
 
+/** Shortens an SVG label with an ellipsis when it would cross `maxPx`. */
+function fitText(
+  text: string,
+  maxPx: number,
+  size: number,
+  weight: number,
+  measure: (text: string, size?: number, weight?: number) => number,
+): string {
+  if (maxPx <= 0 || measure(text, size, weight) <= maxPx) return text
+  const chars = [...text]
+  let end = chars.length
+  while (end > 1 && measure(`${chars.slice(0, end).join('')}…`, size, weight) > maxPx) end--
+  return `${chars.slice(0, Math.max(1, end)).join('')}…`
+}
+
 /** The names under a plot, as many as fit, always with the last one. */
 function Names({
   names,
@@ -118,20 +133,17 @@ function Names({
 }) {
   const { measure } = useCard()
   const n = names.length
-  const widest = Math.max(...names.map((name) => measure(name, 11))) + 18
+  const maxLabelW = Math.max(36, Math.min(140, Math.floor(right * 0.45)))
+  const fitted = names.map((name) => fitText(name, maxLabelW, 11, 400, measure))
+  const widest = Math.max(...fitted.map((name) => measure(name, 11))) + 18
   const span = Math.abs(x(n - 1) - x(0)) || 1
   const step = Math.max(1, Math.ceil((n - 1) / Math.max(1, Math.floor(span / widest))))
-  return names.map((name, i) => {
+  return fitted.map((name, i) => {
     if ((n - 1 - i) % step !== 0) return null
     const half = measure(name, 11) / 2
+    const cx = half * 2 >= right ? right / 2 : Math.max(half, Math.min(right - half, x(i)))
     return (
-      <text
-        key={i}
-        x={one(Math.max(half, Math.min(right - half, x(i))))}
-        y={y}
-        textAnchor="middle"
-        className="rc-tick"
-      >
+      <text key={i} x={one(cx)} y={y} textAnchor="middle" className="rc-tick">
         {name}
       </text>
     )
@@ -179,17 +191,23 @@ export function Lines({ card }: { card: ReplyCard }) {
   const marks = ticks(Math.min(0, ...all), Math.max(...all, limit?.value ?? 0), 3.6)
   const [low, high] = [marks[0]!, marks.at(-1)!]
   const several = series.length > 1
-  const right =
+  const top = mark ? 34 : 18
+  const left = Math.min(
+    Math.floor(width * 0.22),
+    Math.max(0, ...marks.filter(Boolean).map((value) => measure(show(value), 11))) + 12,
+  )
+  const valueWidth = Math.max(0, ...all.map((value) => measure(show(value), 12.5, 500)))
+  const rawRight =
     Math.ceil(
       Math.max(...series.map(({ name }) => (several ? measure(name, 12.5, 600) + 6 : 0))) +
-        Math.max(...all.map((value) => measure(show(value), 12.5, 500))),
+        valueWidth,
     ) + 16
-  const top = mark ? 34 : 18
-  const left = Math.max(0, ...marks.filter(Boolean).map((value) => measure(show(value), 11))) + 12
-  const plotWidth = Math.max(40, width - right - left)
+  const right = Math.min(rawRight, Math.max(72, Math.floor((width - left) * 0.42)))
+  const plotWidth = Math.max(80, width - right - left)
   const plotHeight = height - top - 24
   const bottom = top + plotHeight
   const end = left + plotWidth
+  const labelRoom = Math.max(24, width - (end + 13) - valueWidth - 6)
   const y = (value: number) => top + plotHeight - ((value - low) / (high - low)) * plotHeight
   const x = (i: number) => left + (n > 1 ? (plotWidth * i) / (n - 1) : plotWidth / 2)
   const points = (values: readonly number[]): Point[] =>
@@ -204,9 +222,19 @@ export function Lines({ card }: { card: ReplyCard }) {
   const labels = drawn
     .map((line) => ({ line, y: y(lastOf(line.values)) }))
     .sort((a, b) => a.y - b.y)
+  const minLabelY = top + 6
+  const maxLabelY = bottom - 4
+  const stepY = labels.length > 1 ? Math.min(18, (maxLabelY - minLabelY) / (labels.length - 1)) : 18
   labels.forEach((label, i) => {
-    if (i > 0) label.y = Math.max(label.y, labels[i - 1]!.y + 18)
+    label.y = Math.max(minLabelY, Math.min(maxLabelY, label.y))
+    if (i > 0) label.y = Math.max(label.y, labels[i - 1]!.y + stepY)
   })
+  if (labels.length > 0 && labels.at(-1)!.y > maxLabelY) {
+    labels.at(-1)!.y = maxLabelY
+    for (let i = labels.length - 2; i >= 0; i--) {
+      labels[i]!.y = Math.max(minLabelY, Math.min(labels[i]!.y, labels[i + 1]!.y - stepY))
+    }
+  }
   const markAt = mark ? names.indexOf(mark[0]) : -1
   const markWidth = mark ? measure(mark[1], 11.5, 500) + 14 : 0
   const nearest = (place: number) =>
@@ -296,13 +324,13 @@ export function Lines({ card }: { card: ReplyCard }) {
             >
               {several ? (
                 <>
-                  {line.name}
+                  {fitText(line.name, labelRoom, 12.5, 600, measure)}
                   <tspan dx={6} className="rc-end-value">
                     {show(value)}
                   </tspan>
                 </>
               ) : (
-                show(value)
+                fitText(show(value), Math.max(32, width - (end + 13)), 12.5, 600, measure)
               )}
             </text>
           )
@@ -430,6 +458,9 @@ export function Columns({ card }: { card: ReplyCard }) {
   const each =
     stacked || series.length === 1 ? bar : (group - 2 * (series.length - 1)) / series.length
   const fits = n * (Math.max(...names.map((name) => measure(name, 12))) + 8) < width - left
+  const showColumnValues =
+    few &&
+    Math.max(0, ...sums.map((sum) => measure(show(sum).replace(/\s.*$/, ''), 12, 500))) + 6 <= band
 
   return (
     <>
@@ -507,7 +538,7 @@ export function Columns({ card }: { card: ReplyCard }) {
                   />
                 )
               })}
-              {few && (
+              {(showColumnValues || (few && (at === i || (at === null && focus === name)))) && (
                 <text
                   x={one(x(i))}
                   y={one(sums[i]! < 0 ? y(sums[i]!) + 15 : y(sums[i]!) - 8)}
@@ -603,16 +634,32 @@ export function Scatter({ card }: { card: ReplyCard }) {
   return (
     <Plot width={width} height={height} label={card.set.title}>
       <Grid marks={up} y={y} width={width} show={show} />
-      {across.map((mark) => (
-        <text key={mark} x={one(x(mark))} y={height - 24} textAnchor="middle" className="rc-tick">
-          {mark.toLocaleString('en-US')}
-        </text>
-      ))}
+      {across.map((mark) => {
+        const text = mark.toLocaleString('en-US')
+        const half = measure(text, 11) / 2
+        return (
+          <text
+            key={mark}
+            x={one(Math.max(half, Math.min(width - half, x(mark))))}
+            y={height - 24}
+            textAnchor="middle"
+            className="rc-tick"
+          >
+            {text}
+          </text>
+        )
+      })}
       <text x={width} y={height - 4} textAnchor="end" className="rc-tick">
         {card.head?.[1]} →
       </text>
       {dots.map((dot, i) => {
-        const flip = x(dot.x) > width * 0.62
+        const dx = x(dot.x)
+        const dy = y(dot.y)
+        const flip = dx > width * 0.55
+        const valueText = show(dot.y)
+        const sideRoom = flip ? Math.max(40, dx - 14) : Math.max(40, width - dx - 14)
+        const nameRoom = Math.max(24, sideRoom - measure(valueText, 12.5, 400) - 6)
+        const labelY = Math.max(14, Math.min(height - 38, dy + 4.5))
         const loud = dot.name === focus || at === i
         return (
           <g
@@ -622,21 +669,19 @@ export function Scatter({ card }: { card: ReplyCard }) {
             onPointerEnter={() => setAt(i)}
             onPointerLeave={() => setAt(null)}
           >
-            <circle cx={one(x(dot.x))} cy={one(y(dot.y))} r={14} fill="transparent" />
-            {loud && (
-              <circle cx={one(x(dot.x))} cy={one(y(dot.y))} r={10} className="rc-dot-halo" />
-            )}
-            <circle cx={one(x(dot.x))} cy={one(y(dot.y))} r={5} className="rc-dot-mark" />
+            <circle cx={one(dx)} cy={one(dy)} r={14} fill="transparent" />
+            {loud && <circle cx={one(dx)} cy={one(dy)} r={10} className="rc-dot-halo" />}
+            <circle cx={one(dx)} cy={one(dy)} r={5} className="rc-dot-mark" />
             {shown === i && (
               <text
-                x={one(x(dot.x) + (flip ? -14 : 14))}
-                y={one(y(dot.y) + 4.5)}
+                x={one(dx + (flip ? -14 : 14))}
+                y={one(labelY)}
                 textAnchor={flip ? 'end' : 'start'}
                 className="rc-end rc-halo"
               >
-                {dot.name}
+                {fitText(dot.name, nameRoom, 12.5, 600, measure)}
                 <tspan dx={6} className="rc-end-value">
-                  {show(dot.y)}
+                  {valueText}
                 </tspan>
               </text>
             )}

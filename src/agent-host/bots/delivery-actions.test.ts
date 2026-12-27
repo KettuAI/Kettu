@@ -582,6 +582,47 @@ describe(
       expect(h.sessions.summary(w1.sessionId).archivedAt).not.toBeNull()
       expect(h.sessions.summary(w2.sessionId).archivedAt).not.toBeNull()
     })
+
+    it('delivers the user note with bots.deliveryAction into a read-only bot_private work session without weakening assertUserWritable (#12188)', async () => {
+      const { dir, repo } = await makeTempRepo()
+      const h = await startHost(dir, repo, { autoArchiveFinishedBotWork: false })
+      const w = await h.finishCommittedWork('deliver-with-note')
+
+      await h.bots.reportDelivery(w.sessionId, {
+        summary: 'Ready to deliver',
+        checks: [{ name: 'typecheck', ok: true }],
+        checksMs: 500,
+        rule: null,
+        steps: [],
+      })
+
+      expect(h.sessions.isBotWorkReadOnly(w.sessionId)).toBe(true)
+      expect(() => h.sessions.assertUserWritable(w.sessionId)).toThrow()
+
+      await h.bots.deliveryAction(w.requestId, 'push_pr', undefined, 'mark PR as draft')
+
+      const snap = await h.sessions.snapshot(w.sessionId)
+      const delivered = snap.entries.some(
+        (e) =>
+          e.kind === 'user' &&
+          e.content.some(
+            (c) =>
+              c.type === 'text' &&
+              c.text.includes('open a pull request') &&
+              c.text.includes('User note: mark PR as draft'),
+          ),
+      )
+      const queued = snap.session.queue.some((q) =>
+        q.content.some(
+          (c) =>
+            c.type === 'text' &&
+            c.text.includes('open a pull request') &&
+            c.text.includes('User note: mark PR as draft'),
+        ),
+      )
+      expect(delivered || queued).toBe(true)
+      expect(() => h.sessions.assertUserWritable(w.sessionId)).toThrow()
+    })
   },
 )
 

@@ -16,12 +16,70 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function ui() {
+function ui(
+  overrides: {
+    workflowEnabled?: boolean
+  } = {},
+) {
   const sent: { ports: readonly string[]; event: HostEvent }[] = []
   const badges = vi.fn()
   const tell = vi.fn(() => 2)
   const told = vi.fn()
+  const projectList = [
+    { path: '/work/alpha', name: 'Alpha', missing: false, archivedAt: null },
+    { path: '/work/gone', name: 'Gone', missing: true, archivedAt: null },
+    { path: '/work/old', name: 'Old', missing: false, archivedAt: 1_700_000_000_000 },
+  ]
+  const keyByPath: Record<string, { projectKey: string; projectName: string }> = {
+    '/work/alpha': { projectKey: 'repo:alpha', projectName: 'Alpha' },
+    '/work/gone': { projectKey: 'repo:gone', projectName: 'Gone' },
+    '/work/old': { projectKey: 'repo:old', projectName: 'Old' },
+  }
+  const workflowList = [
+    {
+      id: 'bugfix',
+      name: 'Bugfix',
+      workflow: { steps: [] },
+      problems: [],
+      approval: 'approved',
+      enabled: true,
+    },
+    {
+      id: 'off',
+      name: 'Off',
+      workflow: { steps: [] },
+      problems: [],
+      approval: 'approved',
+      enabled: false,
+    },
+    {
+      id: 'unapproved',
+      name: 'Unapproved',
+      workflow: { steps: [] },
+      problems: [],
+      approval: 'pending',
+      enabled: true,
+    },
+    {
+      id: 'changed',
+      name: 'Changed',
+      workflow: { steps: [] },
+      problems: [],
+      approval: 'changed',
+      enabled: true,
+    },
+    {
+      id: 'broken',
+      name: 'Broken',
+      workflow: null,
+      problems: [{ line: 1 }],
+      approval: 'approved',
+      enabled: true,
+    },
+  ]
   const parts = {
+    platform: 'darwin',
+    settings: { workflow: { enabled: overrides.workflowEnabled ?? true } },
     hub: {
       interactivePorts: () => ['one', 'two'],
       send: (ports: readonly string[], event: HostEvent) => sent.push({ ports, event }),
@@ -39,6 +97,17 @@ function ui() {
         { slot: 'statusbar.item', id: 'line', title },
         { slot: 'tray.widget', id: 'tile', title },
       ],
+    },
+    projects: {
+      list: () => projectList,
+      find: (folder: string) => projectList.find((item) => item.path === folder),
+    },
+    projectRefs: {
+      of: async (folders: readonly string[]) =>
+        folders.map((folder) => keyByPath[folder] ?? { projectKey: null, projectName: null }),
+    },
+    workflows: {
+      list: async () => workflowList,
     },
     sessions: { pluginSessions: { get: (id: string) => (id === 's1' ? { id } : null) } },
     artifacts: {
@@ -247,5 +316,90 @@ describe('the line an entry shows', () => {
       await expect(call('ui.setItem', 'line', line, more)).rejects.toThrow()
     }
     expect(told).not.toHaveBeenCalled()
+  })
+})
+
+describe('opening New session with a draft', () => {
+  it('is refused without a click and spends the click once in the clicked window', async () => {
+    const { call, clicked, requests } = ui()
+    await expect(call('ui.compose', { text: 'Fix #1' })).rejects.toThrow('answer to a user')
+    expect(requests()).toEqual([])
+
+    await clicked(async () => {
+      expect(
+        await call('ui.compose', {
+          project: 'repo:alpha',
+          workflowId: 'bugfix',
+          text: '/review\nCheck login',
+        }),
+      ).toBeNull()
+      await expect(call('ui.compose', { text: 'again' })).rejects.toThrow('answer to a user')
+    })
+
+    expect(requests()).toEqual([
+      {
+        ports: ['two'],
+        kind: 'compose',
+        text: '/review\nCheck login',
+        projectPath: '/work/alpha',
+        workflowId: 'bugfix',
+        focus: true,
+      },
+    ])
+  })
+
+  it('supports No project, omitted options, focus: false, and paths with projects.paths', async () => {
+    const { call, clicked, requests, permissions } = ui()
+    await clicked(() => call('ui.compose', { project: null, text: 'Scratch', focus: false }))
+    await clicked(() => call('ui.compose'))
+    await clicked(async () => {
+      await expect(call('ui.compose', { project: '/work/alpha', text: 'Hi' })).rejects.toThrow(
+        'projects.paths',
+      )
+      permissions.push('projects.paths')
+      await call('ui.compose', { project: '/work/alpha', text: 'Hi' })
+    })
+    expect(requests()).toEqual([
+      { ports: ['two'], kind: 'compose', text: 'Scratch', projectPath: null, focus: false },
+      { ports: ['two'], kind: 'compose', focus: true },
+      { ports: ['two'], kind: 'compose', text: 'Hi', projectPath: '/work/alpha', focus: true },
+    ])
+  })
+
+  it('refuses unavailable projects, unapproved workflows, and bad options without spending the click', async () => {
+    const { call, clicked, requests } = ui()
+    await clicked(async () => {
+      await expect(call('ui.compose', { project: 'repo:missing' })).rejects.toThrow(
+        'No project here has the key',
+      )
+      await expect(call('ui.compose', { project: 'repo:old' })).rejects.toThrow('archived')
+      await expect(call('ui.compose', { project: 'repo:gone' })).rejects.toThrow('not available')
+      await expect(call('ui.compose', { workflowId: 'missing' })).rejects.toThrow(
+        'There is no workflow',
+      )
+      await expect(call('ui.compose', { workflowId: 'off' })).rejects.toThrow('turned off')
+      await expect(call('ui.compose', { workflowId: 'unapproved' })).rejects.toThrow('not approved')
+      await expect(call('ui.compose', { workflowId: 'changed' })).rejects.toThrow('not approved')
+      await expect(call('ui.compose', { workflowId: 'broken' })).rejects.toThrow('has errors')
+      await expect(call('ui.compose', { project: null, workflowId: 'bugfix' })).rejects.toThrow(
+        'cannot be used with project: null',
+      )
+      await expect(call('ui.compose', { text: '   ' })).rejects.toThrow('non-blank')
+      await expect(call('ui.compose', { focus: 'yes' })).rejects.toThrow('true or false')
+      await expect(call('ui.compose', { autoSend: true })).rejects.toThrow('no option autoSend')
+      // Click is still intact after validation failures.
+      await call('ui.compose', { project: 'repo:alpha', text: 'Valid' })
+    })
+    expect(requests()).toHaveLength(1)
+  })
+
+  it('refuses workflowId when workflows are turned off in Settings', async () => {
+    const { call, clicked, requests } = ui({ workflowEnabled: false })
+    await clicked(async () => {
+      await expect(
+        call('ui.compose', { project: 'repo:alpha', workflowId: 'bugfix' }),
+      ).rejects.toThrow('turned off in Settings')
+    })
+    expect(requests()).toEqual([])
   })
 })

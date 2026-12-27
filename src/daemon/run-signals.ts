@@ -1,8 +1,17 @@
 // Signal lifecycle and bounded shutdown helpers for foreground `kettu run`.
 
+import os from 'node:os'
 import type { Logger } from '../main/log'
 
-export const SHUTDOWN_SIGNALS: readonly NodeJS.Signals[] = ['SIGTERM', 'SIGINT', 'SIGHUP']
+// Include SIGUSR2 so POSIX's default disposition cannot kill the daemon abruptly without bounded
+// teardown and shutdown logs. SIGUSR1 is blocked separately in `debug-inspector.ts` so Node.js
+// cannot open an unauthenticated inspector outside `--debug`.
+export const SHUTDOWN_SIGNALS: readonly NodeJS.Signals[] = [
+  'SIGTERM',
+  'SIGINT',
+  'SIGHUP',
+  'SIGUSR2',
+]
 
 /** Window after the first shutdown signal during which duplicate signals do not force exit. */
 export const FORCE_EXIT_DEBOUNCE_MS = 1_000
@@ -16,6 +25,8 @@ export function signalExitCode(signal: NodeJS.Signals): number {
       return 130
     case 'SIGTERM':
       return 143
+    case 'SIGUSR2':
+      return 128 + (os.constants.signals.SIGUSR2 ?? 12)
     default:
       return 1
   }
@@ -201,9 +212,10 @@ export interface RunWithShutdownSignalsOptions<D extends { stop(): Promise<void>
 }
 
 /**
- * Installs SIGTERM/SIGINT/SIGHUP handlers before daemon startup begins. The first signal triggers
- * graceful teardown (rolling back partial startup or calling `daemon.stop()`); a second signal
- * forces immediate non-zero exit so a wedged shutdown never traps the terminal.
+ * Installs SIGTERM/SIGINT/SIGHUP/SIGUSR2 handlers before daemon startup begins. The first signal
+ * triggers graceful teardown (rolling back partial startup or calling `daemon.stop()`); a second
+ * SIGINT/SIGTERM after the debounce window forces immediate non-zero exit so a wedged shutdown
+ * never traps the terminal.
  */
 export async function runWithShutdownSignals<D extends { stop(): Promise<void> }>(
   options: RunWithShutdownSignalsOptions<D>,
@@ -225,9 +237,9 @@ export async function runWithShutdownSignals<D extends { stop(): Promise<void> }
   const handleSignal = (signal: NodeJS.Signals): void => {
     if (firstSignal !== null) {
       if (forcedCode !== null) return
-      // Terminal teardown and wrapper scripts often deliver duplicate SIGHUP/SIGINT bursts;
-      // never force-exit on SIGHUP or on signals arriving within the debounce window.
-      if (signal === 'SIGHUP') return
+      // Terminal teardown, wrapper scripts, and operator signals may deliver repeated SIGHUP or
+      // SIGUSR2 bursts; never force-exit on them or on signals arriving within the debounce window.
+      if (signal === 'SIGHUP' || signal === 'SIGUSR2') return
       if (now() - firstSignalAt < debounceMs) return
       const code = signalExitCode(signal)
       forcedCode = code

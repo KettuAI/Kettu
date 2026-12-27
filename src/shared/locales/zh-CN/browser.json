@@ -281,6 +281,7 @@
     "skip": "跳过",
     "revoke": "收回",
     "closeTab": "关闭",
+    "closeAllTabs": "全部关闭",
     "running": "运行中",
     "takenOver": "你接管了",
     "agentOperating": "{{agent}} 正在操作「{{title}}」",

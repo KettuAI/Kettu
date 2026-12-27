@@ -75,7 +75,7 @@ import {
 import { estimateWindowsCommandLineLength } from './windows-launch'
 import { PiRpc } from './rpc'
 import { PI_SESSION_ALLOW_OPTION_ID } from './policy'
-import { scopeAnswer } from '../routines/scope'
+import { resolvedScopeAnswer, scopeAnswer } from '../routines/scope'
 import stored from './fixtures/entries.json'
 import old from './fixtures/old-081.json'
 import failed from './fixtures/provider-error.json'
@@ -2807,6 +2807,60 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
         type: 'extension_ui_response',
         id: 'req-escape',
         confirmed: false,
+      }),
+    )
+
+    // 3b. Pi 1.11+ literal `@`, Unicode NBSP, and macOS curly-quote symlink escapes are also held.
+    await symlink(outside, path.join(cwd, '@draft.md'))
+    await symlink(outside, path.join(cwd, 'notes\u00A0v2.md'))
+    await symlink(outside, path.join(cwd, 'it\u2019s.md'))
+    for (const [reqId, callId, targetPath] of [
+      ['req-escape-at', 'call-escape-at', '@draft.md'],
+      ['req-escape-nbsp', 'call-escape-nbsp', 'notes\u00A0v2.md'],
+      ['req-escape-curly', 'call-escape-curly', "it's.md"],
+    ] as const) {
+      sendGate(reqId, callId, 'read', { path: targetPath })
+      await vi.waitFor(() => expect(pendingResolve).not.toBeNull())
+      const entry = seen.thread().byId[`t:${callId}`]
+      expect(entry?.kind).toBe('tool')
+      if (entry?.kind === 'tool') {
+        expect(
+          resolvedScopeAnswer(
+            readScope,
+            cwd,
+            {
+              toolKind: entry.toolKind,
+              locations: entry.locations.map((loc) => loc.path),
+              options: [
+                { id: 'allow-once', kind: 'allow_once' },
+                { id: 'reject', kind: 'reject_once' },
+              ],
+            },
+            process.platform as 'darwin' | 'linux' | 'win32',
+          ),
+        ).toBeNull()
+      }
+      pendingResolve!({ optionId: 'reject' })
+      pendingResolve = null
+      pendingSignal = null
+      await vi.waitFor(() =>
+        expect(pi.sent('extension_ui_response')).toContainEqual({
+          type: 'extension_ui_response',
+          id: reqId,
+          confirmed: false,
+        }),
+      )
+    }
+
+    // 3c. Benign in-workspace literal `@` file auto-allows in read scope.
+    await mkdir(path.join(cwd, '@types'), { recursive: true })
+    await writeFile(path.join(cwd, '@types', 'global.d.ts'), 'export {}\n')
+    sendGate('req-at-ok', 'call-at-ok', 'read', { path: '@types/global.d.ts' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-at-ok',
+        confirmed: true,
       }),
     )
 

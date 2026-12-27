@@ -10,6 +10,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { TaskView, WorkflowStep } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { useModelLine } from '@renderer/features/agents/model-line'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { runningFor } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -58,6 +59,7 @@ function StepRow({ view, step }: { view: TaskView; step: WorkflowStep }) {
   const rounds = view.rounds.filter((r) => r.stepId === step.id && r.startedAt !== null)
   const round = latestRound(view, step.id)
   const models = useModelText(hostId, round?.by ?? null)
+  const line = useModelLine()
   const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))
   const ran = rounds.length > 0
   const time = rounds.reduce((sum, r) => sum + ((r.endedAt ?? r.startedAt!) - r.startedAt!), 0)
@@ -71,7 +73,7 @@ function StepRow({ view, step }: { view: TaskView; step: WorkflowStep }) {
   const who = !ran
     ? t('steps.notRun')
     : [
-        round?.by ? pickLine(round.by, hostId, models) : t('flow.you'),
+        round?.by ? pickLine(line, round.by, hostId, models) : t('flow.you'),
         rounds.length > 1 ? t('steps.rounds', { count: rounds.length }) : null,
       ]
         .filter(Boolean)

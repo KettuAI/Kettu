@@ -1179,9 +1179,34 @@ describe('the sample plugin and the published types', () => {
         views: () => pkg.contents.views,
         permissionsOf: () => [],
       },
+      platform: 'darwin',
+      projects: {
+        list: () => [{ path: '/work', name: 'Work', missing: false, archivedAt: null }],
+        find: (folder: string) => (folder === '/work' ? { path: '/work' } : undefined),
+      },
+      projectRefs: {
+        of: async (folders: readonly string[]) =>
+          folders.map((folder) =>
+            folder === '/work'
+              ? { projectKey: 'repo:work', projectName: 'Work' }
+              : { projectKey: null, projectName: null },
+          ),
+      },
+      workflows: {
+        list: async () => [
+          {
+            id: 'bugfix',
+            name: 'Bugfix',
+            workflow: { steps: [] },
+            problems: [],
+            approval: 'approved',
+            enabled: true,
+          },
+        ],
+      },
       artifacts: { get: async () => null },
       sessions: { pluginSessions: { get: (id: string) => (id === 's1' ? session : null) } },
-      settings: { locale: 'en' },
+      settings: { locale: 'en', workflow: { enabled: true } },
       log: () => {},
     } as unknown as PluginHostParts
     const hold: { ui?: PluginInterface } = {}
@@ -1219,6 +1244,13 @@ describe('the sample plugin and the published types', () => {
         told.push(asked)
         await kettu.call('ui.setBadge', 'digest', told.length)
         if (asked.text === 'go') await kettu.call('ui.focusSession', 's1')
+        if (asked.text === 'compose') {
+          await kettu.call('ui.compose', {
+            project: 'repo:work',
+            workflowId: 'bugfix',
+            text: 'From click',
+          })
+        }
       })`)
     const click = (text: string, port = 'window') =>
       ui.run(
@@ -1260,6 +1292,23 @@ describe('the sample plugin and the published types', () => {
     await click('one')
     expect(await client.call('sample', 'jump', [])).toBe('went')
     expect(sent).toHaveLength(2)
+
+    await click('compose')
+    expect(sent.at(-1)).toEqual({
+      ports: ['window'],
+      event: {
+        type: 'plugins.ui',
+        pluginId: 'sample',
+        title: 'Digest',
+        request: {
+          kind: 'compose',
+          projectPath: '/work',
+          workflowId: 'bugfix',
+          text: 'From click',
+          focus: true,
+        },
+      },
+    })
   })
 
   it('shows the line it set, lists its results and makes a file of a long text, part by part', async () => {

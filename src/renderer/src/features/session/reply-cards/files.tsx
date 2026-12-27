@@ -106,7 +106,7 @@ function FileRow({ file, top, counted }: { file: ChangedFile; top: number; count
   )
   if (!ref || ref.folder) {
     return (
-      <div className="rc-row rc-file" data-change={change}>
+      <div className="rc-row rc-file" data-change={change} title={path}>
         {inside}
       </div>
     )

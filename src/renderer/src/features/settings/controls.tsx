@@ -1,3 +1,4 @@
+import type { ModelOrigin } from '@shared/provider-model-display'
 import {
   useRef,
   useState,
@@ -30,7 +31,7 @@ import { ThemedLabelButton } from '@renderer/components/ui/themed-button'
 import { SheetInput } from '@renderer/components/ui/themed-field'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useUiPart } from '@renderer/components/ui/ui-part'
-import { OriginWords } from '@renderer/features/agents/model-words'
+import { ModelParts } from '@renderer/features/agents/model-words'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { errorMessage, reloadAppWindow } from '@renderer/lib/host'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
@@ -468,8 +469,8 @@ export function SettingSelect<T extends string>({
     icon?: ReactNode
     /** Quiet inline badge shown next to the chosen value on the trigger (such as a version). */
     meta?: string
-    /** Muted words before the chosen value on the trigger, such as where a model comes from. */
-    lead?: string
+    /** Where a model comes from, beside the chosen value on the trigger. */
+    from?: ModelOrigin
     hint?: string
     divider?: boolean
     disabled?: boolean
@@ -495,7 +496,7 @@ export function SettingSelect<T extends string>({
 }) {
   const chosen = options.find((o) => o.value === value)
   const shown = chosen ?? selected
-  const lead = chosen?.lead
+  const from = chosen?.from
   const isPlaceholder = !shown && Boolean(placeholder)
   const isFull = fullWidth || !!className?.split(/\s+/).includes('k-select--full')
   return (
@@ -528,7 +529,7 @@ export function SettingSelect<T extends string>({
           >
             <SelectFace
               mark={shown?.icon}
-              {...(lead ? { lead } : {})}
+              {...(from ? { from } : {})}
               value={shown?.label ?? placeholder ?? ''}
               meta={shown?.meta}
               danger={shown?.danger}
@@ -548,8 +549,9 @@ export function SettingSelect<T extends string>({
  */
 export function SelectFace({
   mark,
-  lead,
   value,
+  effort,
+  from,
   title,
   meta,
   danger,
@@ -557,9 +559,10 @@ export function SelectFace({
   chevrons,
 }: {
   mark?: ReactNode
-  /** Muted words before the value, such as where a model comes from; cut before the value is. */
-  lead?: string
   value: string
+  /** The effort and the origin of a model, beside its name as the user arranged them. */
+  effort?: string | null | undefined
+  from?: ModelOrigin | null | undefined
   /** The whole of it, for a field too narrow to show both. */
   title?: string
   meta?: string
@@ -573,17 +576,23 @@ export function SelectFace({
     <>
       <SecurityStyles />
       {mark && <span className="k-select__lead">{mark}</span>}
-      {lead && <OriginWords origin={lead} title={title} />}
-      <span
+      <ModelParts
+        model={
+          <span
+            title={title}
+            className={cn(
+              'k-select__value',
+              danger && 'text-danger',
+              placeholder && 'k-select__value--placeholder',
+            )}
+          >
+            {value}
+          </span>
+        }
+        effort={effort && <span className="k-select__effort">{effort}</span>}
+        origin={from}
         title={title}
-        className={cn(
-          'k-select__value',
-          danger && 'text-danger',
-          placeholder && 'k-select__value--placeholder',
-        )}
-      >
-        {value}
-      </span>
+      />
       {meta && <span className="k-select__meta">{meta}</span>}
       <Icon icon={chevrons ? UnfoldMoreIcon : ArrowDown01Icon} size={14} />
     </>

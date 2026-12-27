@@ -44,26 +44,203 @@ export const MAX_SERVER_TOOLS = 2_000
 export const MAX_TOOLS_BYTES = 8 * 1024 * 1024
 
 const REGISTRY_ID = /^[A-Za-z0-9.-]+\/[A-Za-z0-9._-]+$/
-const PACKAGE_RUNNERS = new Set(['npx', 'bunx', 'uvx', 'pnpx'])
+type PackageRunner = 'npx' | 'bunx' | 'uvx' | 'pnpx'
+const PACKAGE_RUNNERS = new Set<PackageRunner>(['npx', 'bunx', 'uvx', 'pnpx'])
 const EXACT_NPM = /^(@[a-z0-9._~-]+\/)?[a-z0-9._~-]+@\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/i
 const EXACT_PYPI = /^[A-Za-z0-9._-]+==\d+(?:\.\d+)*(?:[-+.][0-9A-Za-z.-]+)?$/
 
 /**
+ * Boolean runner flags allowed before the pinned package specifier (and before `--`).
+ * Unknown or value-taking flags before the target are rejected so registry, index, alternate
+ * package, or config overrides cannot masquerade as a pinned server.
+ */
+const SAFE_RUNNER_FLAGS: Record<PackageRunner, ReadonlySet<string>> = {
+  npx: new Set(['-y', '--yes', '-q', '--quiet']),
+  bunx: new Set(['-y', '--yes', '-q', '--quiet', '--bun', '-b']),
+  pnpx: new Set(['-y', '--yes', '-q', '--quiet']),
+  uvx: new Set(['-q', '--quiet', '--no-progress', '--isolated']),
+}
+
+/**
+ * Runner flags that override registries, indexes, package sources, config files, or execution
+ * behavior when appearing before `--` (including after the target, where `npx` still parses them).
+ */
+const OVERRIDE_LONG_FLAGS = new Set([
+  '--registry',
+  '--index',
+  '--index-url',
+  '--default-index',
+  '--extra-index-url',
+  '--find-links',
+  '--no-index',
+  '--index-strategy',
+  '--allow-insecure-host',
+  '--keyring-provider',
+  '--package',
+  '--from',
+  '--with',
+  '--with-editable',
+  '--with-requirements',
+  '--constraints',
+  '--build-constraints',
+  '--overrides',
+  '--requirements',
+  '--editable',
+  '--userconfig',
+  '--globalconfig',
+  '--config',
+  '--config-file',
+  '--no-config',
+  '--env-file',
+  '--call',
+  '--shell',
+  '--shell-mode',
+  '--script-shell',
+  '--node-arg',
+  '--node-options',
+  '--preload',
+  '--prefix',
+  '--cache',
+  '--cache-dir',
+  '--workspace',
+  '--workspaces',
+  '--include-workspace-root',
+  '--directory',
+  '--project',
+  '--python',
+  '--torch-backend',
+  '--allow-build',
+  '--allow-scripts',
+  '--dangerously-allow-all-scripts',
+])
+
+const RUNTIME_OVERRIDE_ENV = new Set([
+  'home',
+  'userprofile',
+  'xdg_config_home',
+  'appdata',
+  'localappdata',
+  'programdata',
+  'node_options',
+  'node_path',
+  'pythonpath',
+  'pythonstartup',
+  'pythonuserbase',
+  'pythonhome',
+  'virtual_env',
+  'ld_preload',
+  'ld_library_path',
+  'dyld_insert_libraries',
+  'dyld_library_path',
+  'npmrc',
+  'bunfig',
+  'index_url',
+  'extra_index_url',
+  'default_index',
+  'find_links',
+])
+
+const RUNNER_ENV_PREFIX_RE = /^(?:npm|pnpm|bun|pip|uv|yarn)_/
+const RUNNER_OVERRIDE_TOKEN_RE =
+  /(?:registry|index|find_links|config|npmrc|bunfig|env_file|constraint|override|insecure|trusted_host|keyring|cache|store|prefix|project|working_dir|tool_dir|mirror|source|offline|prerelease|resolution|python|pypy|torch|install|shell|script|preload|target|requirements|home)/
+
+function isOverrideRunnerFlag(arg: string): boolean {
+  if (!arg.startsWith('-') || arg === '-') return false
+  const eq = arg.indexOf('=')
+  const rawFlag = eq === -1 ? arg : arg.slice(0, eq)
+  if (rawFlag.startsWith('--')) {
+    const flag = rawFlag.toLowerCase()
+    if (OVERRIDE_LONG_FLAGS.has(flag)) return true
+    return (
+      flag.endsWith(':registry') ||
+      flag.startsWith('--config.') ||
+      flag.startsWith('--npm-config-') ||
+      flag.includes('registry') ||
+      flag.includes('index-url')
+    )
+  }
+  return /[pcfiwrbC]/.test(rawFlag.slice(1))
+}
+
+function isOverrideRunnerEnvKey(name: string): boolean {
+  const key = name.trim().toLowerCase()
+  if (key === '') return false
+  if (RUNTIME_OVERRIDE_ENV.has(key)) return true
+  if (
+    key.startsWith('npm_config_') ||
+    key.startsWith('pnpm_config_') ||
+    key.startsWith('bun_config_') ||
+    key.startsWith('pip_')
+  ) {
+    return true
+  }
+  return RUNNER_ENV_PREFIX_RE.test(key) && RUNNER_OVERRIDE_TOKEN_RE.test(key)
+}
+
+function pinnedRunnerArgs(runner: PackageRunner, args: readonly string[]): boolean {
+  const safeBeforeTarget = SAFE_RUNNER_FLAGS[runner]
+  let i = 0
+  let sawSeparator = false
+
+  while (i < args.length) {
+    const arg = args[i]!
+    if (arg === '--') {
+      sawSeparator = true
+      i++
+      break
+    }
+    if (arg.startsWith('-')) {
+      if (!safeBeforeTarget.has(arg)) return false
+      i++
+      continue
+    }
+    break
+  }
+
+  const target = args[i]
+  if (target === undefined) return false
+  const exact = runner === 'uvx' ? EXACT_PYPI : EXACT_NPM
+  if (!exact.test(target)) return false
+  i++
+
+  if (sawSeparator) return true
+
+  for (; i < args.length; i++) {
+    const arg = args[i]!
+    if (arg === '--') return true
+    if (isOverrideRunnerFlag(arg)) return false
+  }
+  return true
+}
+
+/**
  * Whether a plugin's server runs a fixed version: a program inside the plugin's own folder, which
- * changes only with the plugin, or a package pinned to one exact version.
+ * changes only with the plugin, or a package pinned to one exact version from its default registry
+ * without registry, index, package, or config overrides in `args` or `env`.
  */
 export function pinnedPluginServer(server: MarketServer): boolean {
   if (server.source !== 'plugin' || server.spec.type !== 'stdio') return false
   const { command, args, env } = server.spec
-  const root = env.find((value) => value.name === 'PLUGIN_ROOT')
+  const root = env.findLast((value) => value.name === 'PLUGIN_ROOT')
   if (root && 'value' in root && root.value) {
     const inside = path.relative(root.value, command)
-    if (path.isAbsolute(command) && inside !== '' && !inside.startsWith('..')) return true
+    if (
+      path.isAbsolute(command) &&
+      inside !== '' &&
+      inside !== '..' &&
+      !inside.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(inside)
+    ) {
+      return true
+    }
   }
-  const runner = path.basename(command).replace(/\.(cmd|exe)$/i, '')
-  if (!PACKAGE_RUNNERS.has(runner)) return false
-  const target = args.find((arg) => !arg.startsWith('-'))
-  return target !== undefined && (EXACT_NPM.test(target) || EXACT_PYPI.test(target))
+  const runner = path
+    .basename(command)
+    .replace(/\.(cmd|exe)$/i, '')
+    .toLowerCase()
+  if (!PACKAGE_RUNNERS.has(runner as PackageRunner)) return false
+  if (env.some((entry) => isOverrideRunnerEnvKey(entry.name))) return false
+  return pinnedRunnerArgs(runner as PackageRunner, args)
 }
 
 /**

@@ -33,7 +33,9 @@ export function InterruptedRow({
       ? 'view.interrupted.titleUpdate'
       : interrupted.reason === 'crash'
         ? 'view.interrupted.titleCrash'
-        : 'view.interrupted.titleRestart'
+        : interrupted.hostOnly
+          ? 'view.interrupted.titleHost'
+          : 'view.interrupted.titleRestart'
   const noteKey = interrupted.waitingForUser
     ? 'view.interrupted.noteWaiting'
     : interrupted.scheduled

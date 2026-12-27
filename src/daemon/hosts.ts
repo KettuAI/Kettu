@@ -37,6 +37,7 @@ import {
 import { statfs } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { HOLD_TASKS_AFTER } from '@shared/host-control'
 import type {
   AdminAnswer,
   BusySession,
@@ -512,8 +513,9 @@ export class Hosts {
       },
       inspector: (url) => options.inspector?.('agent-host', url),
       timings: options.timings,
-      initMessage: (socketPath) => ({
+      initMessage: (socketPath, failedStarts) => ({
         type: 'host:init',
+        holdTasks: failedStarts >= HOLD_TASKS_AFTER,
         userDataPath: options.dataPath,
         appVersion: options.version,
         platform: process.platform,
@@ -1899,9 +1901,15 @@ export class Hosts {
   }
 
   /** The answer to the device the code's asker was asked about. */
-  answerPairing(codeId: number, add: boolean, name: string): void {
+  answerPairing(codeId: number, add: boolean, name: string, attempt?: string): void {
     if (!this.askers.has(codeId)) throw new ControlError('not_found', 'The code is not open')
-    this.remote.post({ type: 'remote-host:pair-answer', codeId, add, name })
+    this.remote.post({
+      type: 'remote-host:pair-answer',
+      codeId,
+      add,
+      name,
+      ...(attempt !== undefined ? { attempt } : {}),
+    })
   }
 
   /** Outbound paired hosts reported by the remote host. */

@@ -17,6 +17,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { namedModelText, ownModelName } from '@renderer/features/agents/model-origins'
+import { ModelParts } from '@renderer/features/agents/model-words'
 import {
   dialStops,
   shownLevel,
@@ -57,7 +59,9 @@ export function SideModelSlot({
   )
   const [value, pick] = useSelectPick(effort, onSelect, { scopeKey })
   if (!chat || !agent) return null
-  const name = nameOfModel(model) ?? agentName(agent.id, agent.hostId)
+  const named = model ? ownModelName(model.choices, String(model.value)) : null
+  const name = named?.name ?? nameOfModel(model) ?? agentName(agent.id, agent.hostId)
+  const whole = namedModelText({ origin: named?.origin ?? null, name })
   const level = effort ? shownLevel(effort, value) : null
   const dial = effort ? dialStops(effort, value) : null
   return (
@@ -68,8 +72,8 @@ export function SideModelSlot({
             <button
               type="button"
               className="ui-ccc__model ks-side-model"
-              title={name}
-              aria-label={t('side.model.label', { model: name })}
+              title={whole}
+              aria-label={t('side.model.label', { model: whole })}
             />
           }
         >
@@ -77,12 +81,19 @@ export function SideModelSlot({
             <span className="ui-ccc__model-logo" aria-hidden="true">
               <AgentMark agent={agent.id} size={14} hostId={agent.hostId} />
             </span>
-            <span className="ui-ccc__model-name" dir="auto">
-              {name}
-            </span>
-            {level && (
-              <span className="ui-ccc__model-detail">{levelName(level.value, level.name)}</span>
-            )}
+            <ModelParts
+              model={
+                <span className="ui-ccc__model-name" dir="auto">
+                  {name}
+                </span>
+              }
+              effort={
+                level && (
+                  <span className="ui-ccc__model-detail">{levelName(level.value, level.name)}</span>
+                )
+              }
+              origin={named?.origin}
+            />
           </span>
           <span className="ui-ccc__chevron" aria-hidden="true">
             <Glyph icon={ArrowDown01Icon} size={14} />

@@ -255,7 +255,7 @@ Scripts interact with Kettu exclusively through `kettu.call(name, ...args)` and 
 ### Zero-Permission Primitives
 
 - **Metadata & Settings**: `api.version`, `app.locale`, `app.colorMode`, `settings.get(key)`, `settings.secret(key)`, `status.set(text | null)`, `views.refresh({ view?, params? })`
-- **Interface**: `ui.toast(text, tone?)`, `ui.setBadge(entry, value)`, `ui.openView(view, params?)`, `ui.postMessage(message, to?)` to the plugin's own pages ([custom views](plugin-api/custom-views.md)), and as the answer to a user's click `ui.focusSession(id)` and `ui.openArtifact(id)` ([the interface](plugin-api/interface.md))
+- **Interface**: `ui.toast(text, tone?)`, `ui.setBadge(entry, value)`, `ui.openView(view, params?)`, `ui.postMessage(message, to?)` to the plugin's own pages ([custom views](plugin-api/custom-views.md)), and as the answer to a user's click `ui.focusSession(id)`, `ui.openArtifact(id)` and `ui.compose(options?)` ([the interface](plugin-api/interface.md))
 - **Storage**: `storage.get(key)`, `storage.set(key, value)`, `storage.delete(key)`, `storage.keys()`
 - **Cryptography & Encoding** (Node built-in `crypto` & `Buffer`, 1 MiB cap per call):
   - `kettu.call('random.bytes', length)` -> lowercase hex string (`1..256` bytes)
@@ -308,7 +308,7 @@ Handle `view.data` (30 s deadline) to supply data and `view.action` to handle cl
 
 ### Slots (`slots`)
 
-Declare entries under `slots`, each naming its place. An entry holds one of the plugin's views (`sidebar.page`, `overview.card`, `usage.card`, `file.preview`, `code.fence`, `thread.tool-card`), an action whose click `slot.run` answers (`topbar.action`, `message.action`, `composer.action`, `artifact.action`, `browser.action`, `menu.item`), a line its script sets with `ui.setItem` or gives on `slot.item` (`statusbar.item`, `board.status`, `tray.widget`, `island.item`), an export format (`export.format`, `slot.export`), results in Search (`search.source`, `slot.search`) or a kind of notification the user can turn off alone (`notice.kind`, named as `kind` in `system.notify`). A script is told only what was clicked or shown. A feature takes one slot; more are offered for the user to turn on. See [slots](plugin-api/slots.md).
+Declare entries under `slots`, each naming its place. An entry holds one of the plugin's views (`sidebar.page`, `usage.card`, `file.preview`, `code.fence`, `thread.tool-card`; `overview.card` is kept for compatibility and is no longer shown), an action whose click `slot.run` answers (`topbar.action`, `message.action`, `composer.action`, `artifact.action`, `browser.action`, `menu.item`), a line its script sets with `ui.setItem` or gives on `slot.item` (`statusbar.item`, `board.status`, `tray.widget`, `island.item`), an export format (`export.format`, `slot.export`), results in Search (`search.source`, `slot.search`) or a kind of notification the user can turn off alone (`notice.kind`, named as `kind` in `system.notify`). A script is told only what was clicked or shown. A feature takes one slot; more are offered for the user to turn on. See [slots](plugin-api/slots.md).
 
 ### Search Actions (`actions`)
 

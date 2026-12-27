@@ -1,9 +1,24 @@
 // What the cells of a card's table say: numbers with their units, and states in the words models use.
 
+const CURRENCY_TOKEN = '(?:US\\$|HK\\$|[$¥￥€£₩₹])'
+const LEADING_SIGNED = new RegExp(
+  `^\\s*[~≈<>]*\\s*([-−])\\s*(?:${CURRENCY_TOKEN}\\s*)?([\\d,]*\\.?\\d+)`,
+)
+const ANY_NUMBER = new RegExp(`([-−](?:${CURRENCY_TOKEN}\\s*)?)?([\\d,]*\\.?\\d+)`)
+const LEADING_CURRENCY = new RegExp(`^[~≈<>+\\-−\\s]*(${CURRENCY_TOKEN})\\s*[+\\-−]?$`)
+const UNIT_PARTS = /^((?:(?!\.\d)[^\d])*)([\d,]*\.?\d+)\s*(\D.*)?$/
+const NUMERIC = new RegExp(
+  `^[~≈<>]*\\s*(?:[+\\-−]\\s*(?:${CURRENCY_TOKEN})?|(?:${CURRENCY_TOKEN})\\s*[+\\-−]?)?\\s*[\\d,]*\\.?\\d+\\s*(?:%|\\p{L}{1,3}|\\p{Script=Han}{1,2}|(?:min|mins|hours?|days?|weeks?|months?|times|items|users))?$`,
+  'u',
+)
+
 /** The first number in `text`, or NaN. */
 export function toNumber(text: string | undefined): number {
-  const match = /-?[\d,]*\.?\d+/.exec(text ?? '')
-  return match ? Number.parseFloat(match[0].replaceAll(',', '')) : Number.NaN
+  const raw = text ?? ''
+  const match = LEADING_SIGNED.exec(raw) ?? ANY_NUMBER.exec(raw)
+  if (!match) return Number.NaN
+  const value = Number.parseFloat(match[2]!.replaceAll(',', ''))
+  return match[1] && value !== 0 ? -value : value
 }
 
 /** A number as a card writes it: grouped, and with fewer decimals the larger it is. */
@@ -25,20 +40,26 @@ export function isCurrency(unit: string): boolean {
 
 /** A formatted number with its unit where that unit goes. */
 export function withUnit(value: string, unit = ''): string {
-  if (isCurrency(unit)) return value.startsWith('-') ? `-${unit}${value.slice(1)}` : unit + value
+  if (isCurrency(unit)) {
+    return value.startsWith('-') || value.startsWith('−')
+      ? `${value[0]!}${unit}${value.slice(1)}`
+      : unit + value
+  }
   return unit === '' || unit === '%' ? value + unit : `${value} ${unit}`
 }
 
-/** What follows the number in `text`, such as `ms` in "180 ms". */
+/** What follows the number in `text`, such as `ms` in "180 ms", or its currency prefix. */
 export function unitOf(text: string | undefined): string {
-  return /^[^\d]*[\d.,]+\s*(\D.*)?$/.exec(text ?? '')?.[1]?.trim() ?? ''
+  const match = UNIT_PARTS.exec(text ?? '')
+  if (!match) return ''
+  const trailing = match[3]?.trim() ?? ''
+  if (trailing !== '') return trailing
+  return LEADING_CURRENCY.exec(match[1] ?? '')?.[1] ?? ''
 }
 
 /** Whether a cell is a number with at most a short unit, so its column is one of numbers. */
 export function isNumeric(text: string): boolean {
-  return /^[~≈<>+\-−$¥￥€£]*\s*[\d,]*\.?\d+\s*(?:%|\p{L}{1,3}|\p{Script=Han}{1,2}|(?:min|mins|hours?|days?|weeks?|months?|times|items|users))?$/u.test(
-    text.trim(),
-  )
+  return NUMERIC.test(text.trim())
 }
 
 /** Units in which less is better: times, sizes and places to change. */

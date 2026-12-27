@@ -1,7 +1,8 @@
-import { gateFor } from '../permission-gates'
+import { gateFor, type AccessTier } from '../permission-gates'
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentOptions, AgentStatus } from '@shared/agent-host'
 import { encodeProviderModelChoice, type AgentProvidersConfig } from '@shared/agent-providers'
+import type { ModeRank } from '@shared/permission-modes'
 import type { ModelProvider } from '@shared/providers'
 import type { RoutineRun, RoutineView } from '@shared/routines'
 import { mergeProviderToolOptions } from '../providers/tool-options'
@@ -167,6 +168,324 @@ describe('RoutineTools directApply vs Strict permissions', () => {
     expect(asks[1]!.action).toBe('create')
     resolveAsk!({ decision: 'decline' })
     await pendingCreate
+  })
+
+  it('caps directApply at the caller permission rank and requires confirmation for privilege, root, subsession, or project escalation (#12170)', async () => {
+    const opsBot: RoutineBotInfo = {
+      id: 'bot-ops',
+      handle: 'ops',
+      name: 'Ops Coordinator',
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+    }
+    const schedule = { kind: 'every', minutes: 60 }
+
+    function makeHarness(config: {
+      rank: ModeRank | null
+      tier: AccessTier
+      directApply?: boolean
+      sessionProject?: string | null
+      sessionBot?: string | null
+      initial?: RoutineView[]
+      decision?: 'confirm' | 'decline'
+    }) {
+      const store = new Map<string, RoutineView>((config.initial ?? []).map((r) => [r.id, r]))
+      const asks: RoutineAsk[] = []
+      const receipts: RoutineAsk[] = []
+      const runs: string[] = []
+      let seq = 1
+      const tools = new RoutineTools({
+        list: async () => ({ routines: [...store.values()], problem: null }),
+        create: async (draft) => {
+          const id = `r-1217000000${String(seq++).padStart(2, '0')}`
+          const created = makeRoutine({
+            ...draft,
+            id,
+            name: draft.name || draft.prompt.slice(0, 60),
+            botId: draft.botId ?? undefined,
+            permissionMode: draft.permissionMode ?? undefined,
+          })
+          store.set(id, created)
+          return created
+        },
+        update: async (id, changes) => {
+          const cur = store.get(id)!
+          const next: RoutineView = { ...cur, ...changes }
+          if (changes.permissionMode === null) delete next.permissionMode
+          if (changes.botId === null) delete next.botId
+          store.set(id, next)
+          return next
+        },
+        delete: async (id) => {
+          store.delete(id)
+        },
+        runNow: async (id) => {
+          runs.push(id)
+          return { id: `run-${runs.length}`, status: 'running' } as RoutineRun
+        },
+        agents: () => [makeAgent('claude-code'), makeAgent('codex')],
+        agentOptions: () => null,
+        optionsStale: async () => false,
+        readOptions: async () => {},
+        sessionAgent: () => 'claude-code',
+        sessionProject: () =>
+          config.sessionProject === undefined ? '/repo/app' : config.sessionProject,
+        sessionBot: () => config.sessionBot ?? null,
+        listBots: () => [opsBot],
+        project: async (p) => p,
+        folder: async (p) => p,
+        directApply: () => config.directApply ?? true,
+        sessionRank: () => config.rank,
+        gate: (_sid, action) => gateFor(config.tier, action),
+        recordApplied: (_sid, ask) => {
+          receipts.push(ask)
+          return `rcpt-${receipts.length}`
+        },
+        ask: (_sid, ask) => {
+          asks.push(ask)
+          return {
+            entryId: `card-${asks.length}`,
+            answer: Promise.resolve<RoutineAnswer>({ decision: config.decision ?? 'decline' }),
+          }
+        },
+        settle: () => {},
+        now: () => 1_700_000_000_000,
+      })
+      const caller = {
+        sessionId: 'sess-caller',
+        project: config.sessionProject === undefined ? '/repo/app' : (config.sessionProject ?? ''),
+      }
+      return { tools, caller, store, asks, receipts, runs }
+    }
+
+    // 1. Ask caller (rank 1): safe read/ask routine in same project applies directly; any wider
+    //    scope, permissionMode, readRoots, allowSubsessions, other project, or Bot opens a card.
+    const readRoutine = makeRoutine({
+      id: 'r-000000000001',
+      projectPath: '/repo/app',
+      scope: { level: 'read', web: false },
+    })
+    const fullRoutine = makeRoutine({
+      id: 'r-000000000002',
+      projectPath: '/repo/app',
+      scope: { level: 'commands', web: false },
+      permissionMode: 'full-access',
+    })
+    const rootsRoutine = makeRoutine({
+      id: 'r-000000000003',
+      projectPath: '/repo/app',
+      scope: { level: 'read', web: false },
+      readRoots: ['/outside/docs'],
+    })
+    const subsRoutine = makeRoutine({
+      id: 'r-000000000004',
+      projectPath: '/repo/app',
+      scope: { level: 'read', web: false },
+      allowSubsessions: true,
+    })
+    const otherProjRoutine = makeRoutine({
+      id: 'r-000000000005',
+      projectPath: '/repo/other',
+      scope: { level: 'read', web: false },
+    })
+    const ask = makeHarness({
+      rank: 1,
+      tier: 'ask',
+      initial: [readRoutine, fullRoutine, rootsRoutine, subsRoutine, otherProjRoutine],
+    })
+
+    // Non-escalating create, update, and run apply directly.
+    const askCreateSafe = await ask.tools.call(ask.caller, CREATE_ROUTINE, {
+      name: 'Safe Read',
+      prompt: 'Inspect status',
+      schedule,
+      permissionMode: 'ask',
+    })
+    expect(askCreateSafe.structuredContent).toMatchObject({ done: true, appliedDirectly: true })
+    const askUpdateSafe = await ask.tools.call(ask.caller, UPDATE_ROUTINE, {
+      routine: readRoutine.id,
+      prompt: 'Inspect git status',
+    })
+    expect(askUpdateSafe.structuredContent).toMatchObject({ done: true, appliedDirectly: true })
+    const askRunSafe = await ask.tools.call(ask.caller, RUN_ROUTINE, { routine: readRoutine.id })
+    expect(askRunSafe.structuredContent).toMatchObject({ done: true, appliedDirectly: true })
+    expect(ask.asks).toHaveLength(0)
+    expect(ask.receipts).toHaveLength(3)
+
+    // Escalating create calls all require a confirmation card and do not create when declined.
+    const escalatingCreates: Record<string, unknown>[] = [
+      { prompt: 'Edit', schedule, scope: 'edit' },
+      { prompt: 'Cmd', schedule, scope: 'commands' },
+      { prompt: 'Accept', schedule, permissionMode: 'accept-edits' },
+      { prompt: 'Auto', schedule, permissionMode: 'auto' },
+      { prompt: 'Full', schedule, permissionMode: 'full-access' },
+      { prompt: 'Roots', schedule, readRoots: ['/outside/docs'] },
+      { prompt: 'Subs', schedule, allowSubsessions: true },
+      { prompt: 'Other', schedule, project: '/repo/other' },
+      { prompt: 'Scratch', schedule, project: null },
+      { prompt: 'Bot', schedule, bot: '@ops' },
+    ]
+    const storeBeforeEscalate = ask.store.size
+    for (const args of escalatingCreates) {
+      const res = await ask.tools.call(ask.caller, CREATE_ROUTINE, args)
+      expect(res.structuredContent).toMatchObject({ done: false })
+    }
+    expect(ask.asks).toHaveLength(escalatingCreates.length)
+    expect(ask.store.size).toBe(storeBeforeEscalate)
+
+    // Escalating updates (raising mode/scope, adding readRoots/allowSubsessions, targeting another
+    // project, OR mutating prompt/enabled on an existing privileged routine) all require a card.
+    const asksBeforeUpdate = ask.asks.length
+    const escalatingUpdates: Record<string, unknown>[] = [
+      { routine: readRoutine.id, scope: 'edit' },
+      { routine: readRoutine.id, scope: 'commands' },
+      { routine: readRoutine.id, permissionMode: 'accept-edits' },
+      { routine: readRoutine.id, permissionMode: 'full-access' },
+      { routine: readRoutine.id, readRoots: ['/outside/docs'] },
+      { routine: readRoutine.id, allowSubsessions: true },
+      { routine: readRoutine.id, project: '/repo/other' },
+      { routine: fullRoutine.id, prompt: 'Hijacked prompt' },
+      { routine: rootsRoutine.id, prompt: 'Read outside folder' },
+      { routine: subsRoutine.id, prompt: 'Spawn subsession' },
+      { routine: otherProjRoutine.id, name: 'Tampered' },
+    ]
+    for (const args of escalatingUpdates) {
+      const res = await ask.tools.call(ask.caller, UPDATE_ROUTINE, args)
+      expect(res.structuredContent).toMatchObject({ done: false })
+    }
+    expect(ask.asks).toHaveLength(asksBeforeUpdate + escalatingUpdates.length)
+
+    // Running any existing privileged routine from Ask requires a card.
+    const asksBeforeRun = ask.asks.length
+    for (const id of [fullRoutine.id, rootsRoutine.id, subsRoutine.id, otherProjRoutine.id]) {
+      const res = await ask.tools.call(ask.caller, RUN_ROUTINE, { routine: id })
+      expect(res.structuredContent).toMatchObject({ done: false })
+    }
+    expect(ask.asks).toHaveLength(asksBeforeRun + 4)
+    expect(ask.runs).toEqual([readRoutine.id])
+
+    // 2. Read-only / Plan caller (directApply: false): even safe read routines open a card.
+    const readOnly = makeHarness({
+      rank: 1,
+      tier: 'ask',
+      directApply: false,
+      initial: [readRoutine],
+    })
+    await readOnly.tools.call(readOnly.caller, CREATE_ROUTINE, { prompt: 'Check', schedule })
+    await readOnly.tools.call(readOnly.caller, UPDATE_ROUTINE, {
+      routine: readRoutine.id,
+      name: 'Renamed',
+    })
+    await readOnly.tools.call(readOnly.caller, RUN_ROUTINE, { routine: readRoutine.id })
+    expect(readOnly.asks).toHaveLength(3)
+    expect(readOnly.receipts).toHaveLength(0)
+
+    // 3. Accept-edits caller (rank 2): edit/accept-edits in same project applies directly;
+    //    commands/auto/full-access/readRoots/allowSubsessions/other project asks.
+    const acceptEdits = makeHarness({ rank: 2, tier: 'ask', initial: [readRoutine] })
+    const acceptOk = await acceptEdits.tools.call(acceptEdits.caller, CREATE_ROUTINE, {
+      prompt: 'Format code',
+      schedule,
+      scope: 'edit',
+      permissionMode: 'accept-edits',
+    })
+    expect(acceptOk.structuredContent).toMatchObject({ done: true, appliedDirectly: true })
+    const acceptEsc = await acceptEdits.tools.call(acceptEdits.caller, CREATE_ROUTINE, {
+      prompt: 'Run shell',
+      schedule,
+      scope: 'commands',
+    })
+    expect(acceptEsc.structuredContent).toMatchObject({ done: false })
+    expect(acceptEdits.asks).toHaveLength(1)
+
+    // 4. Auto caller (rank 3, gate: auto -> allow): commands/auto in same project applies directly,
+    //    while full-access, readRoots, allowSubsessions, and cross-project still require a card.
+    const auto = makeHarness({
+      rank: 3,
+      tier: 'auto',
+      initial: [fullRoutine, otherProjRoutine],
+    })
+    const autoCmd = await auto.tools.call(auto.caller, CREATE_ROUTINE, {
+      prompt: 'Run tests',
+      schedule,
+      scope: 'commands',
+      permissionMode: 'auto',
+    })
+    expect(autoCmd.structuredContent).toMatchObject({ done: true, appliedDirectly: true })
+    const autoCreatedId = (autoCmd.structuredContent as { routine: string }).routine
+    const autoRunOwn = await auto.tools.call(auto.caller, RUN_ROUTINE, { routine: autoCreatedId })
+    expect(autoRunOwn.structuredContent).toMatchObject({ done: true, appliedDirectly: true })
+    expect(auto.asks).toHaveLength(0)
+
+    for (const args of [
+      { prompt: 'Full', schedule, permissionMode: 'full-access' },
+      { prompt: 'Roots', schedule, readRoots: ['/outside/docs'] },
+      { prompt: 'Subs', schedule, allowSubsessions: true },
+      { prompt: 'Other', schedule, project: '/repo/other' },
+    ]) {
+      const res = await auto.tools.call(auto.caller, CREATE_ROUTINE, args)
+      expect(res.structuredContent).toMatchObject({ done: false })
+    }
+    const autoRunFull = await auto.tools.call(auto.caller, RUN_ROUTINE, { routine: fullRoutine.id })
+    expect(autoRunFull.structuredContent).toMatchObject({ done: false })
+    expect(auto.asks).toHaveLength(5)
+
+    // 5. Full-access caller (rank 4, gate: full -> allow): all operations apply directly.
+    const full = makeHarness({
+      rank: 4,
+      tier: 'full',
+      initial: [fullRoutine, otherProjRoutine],
+    })
+    const fullCreate = await full.tools.call(full.caller, CREATE_ROUTINE, {
+      prompt: 'Full cross-project',
+      schedule,
+      scope: 'commands',
+      permissionMode: 'full-access',
+      readRoots: ['/outside/docs'],
+      allowSubsessions: true,
+      project: '/repo/other',
+    })
+    expect(fullCreate.structuredContent).toMatchObject({ done: true, appliedDirectly: true })
+    const fullRun = await full.tools.call(full.caller, RUN_ROUTINE, { routine: fullRoutine.id })
+    expect(fullRun.structuredContent).toMatchObject({ done: true, appliedDirectly: true })
+    expect(full.asks).toHaveLength(0)
+
+    // 6. Unranked / unknown rank caller (rank: null): fails closed to rank 1.
+    const unranked = makeHarness({ rank: null, tier: 'ask' })
+    const unrankedSafe = await unranked.tools.call(unranked.caller, CREATE_ROUTINE, {
+      prompt: 'Read status',
+      schedule,
+    })
+    expect(unrankedSafe.structuredContent).toMatchObject({ done: true, appliedDirectly: true })
+    const unrankedEsc = await unranked.tools.call(unranked.caller, CREATE_ROUTINE, {
+      prompt: 'Run shell',
+      schedule,
+      permissionMode: 'auto',
+    })
+    expect(unrankedEsc.structuredContent).toMatchObject({ done: false })
+    expect(unranked.asks).toHaveLength(1)
+
+    // 7. Bot chat caller targeting its own Bot/workspace within rank applies directly, while
+    //    exceeding rank or targeting another project asks in a card.
+    const botAsk = makeHarness({
+      rank: 1,
+      tier: 'ask',
+      sessionProject: null,
+      sessionBot: 'bot-ops',
+    })
+    const botSafe = await botAsk.tools.call(botAsk.caller, CREATE_ROUTINE, {
+      prompt: 'Own workspace check',
+      schedule,
+    })
+    expect(botSafe.structuredContent).toMatchObject({ done: true, appliedDirectly: true })
+    const botEsc = await botAsk.tools.call(botAsk.caller, CREATE_ROUTINE, {
+      prompt: 'Escalate in workspace',
+      schedule,
+      permissionMode: 'full-access',
+    })
+    expect(botEsc.structuredContent).toMatchObject({ done: false })
+    expect(botAsk.asks).toHaveLength(1)
   })
 })
 

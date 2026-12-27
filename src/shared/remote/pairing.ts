@@ -634,10 +634,17 @@ export async function pairingCode(handshakeHash: Uint8Array): Promise<string> {
   return String(number % 1_000_000).padStart(6, '0')
 }
 
+const PAIRING_ATTEMPT = /^[A-Za-z0-9_-]{1,64}$/
+
+/** Whether `value` is a valid per-attempt pairing confirmation nonce/id. */
+export function isPairingAttempt(value: unknown): value is string {
+  return typeof value === 'string' && PAIRING_ATTEMPT.test(value)
+}
+
 /** A code's progress, for whoever opened Add device. */
 export type PairingState =
   | { state: 'waiting'; link: string; expiresAt: number }
-  | { state: 'confirm'; device: PairingDevice; code?: string }
+  | { state: 'confirm'; device: PairingDevice; code?: string; attempt?: string }
   | { state: 'added'; device: PairedDevice }
   | { state: 'void'; reason: PairingEnd }
 
@@ -662,8 +669,10 @@ export function isPairingState(value: unknown): value is PairingState {
       const codeValid =
         pairing.code === undefined ||
         (typeof pairing.code === 'string' && /^\d{6}$/.test(pairing.code))
+      const attemptValid = pairing.attempt === undefined || isPairingAttempt(pairing.attempt)
       return (
         codeValid &&
+        attemptValid &&
         typeof device === 'object' &&
         device !== null &&
         ['name', 'model', 'kind', 'platform'].every((key) => typeof device[key] === 'string') &&

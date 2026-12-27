@@ -29,6 +29,7 @@ import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
 import { listedModelId, realModelId } from './disguised-ids'
 import { readModelPages } from './model-list-pages'
+import { createProviderProbeFetch, isProviderRedirectError } from './probe-fetch'
 
 const PROBE_TIMEOUT_MS = 15_000
 const LOCAL_MODELS_REFRESH_TIMEOUT_MS = 5_000
@@ -633,6 +634,9 @@ function classifyNetworkFailure(
   const err = error as Error & { code?: string; cause?: { code?: string } }
   const code = err?.code ?? err?.cause?.code ?? ''
   const rawMessage = err?.message ?? 'Connection failed'
+  if (isProviderRedirectError(error)) {
+    return { errorKind: 'invalid_address', message: rawMessage }
+  }
   if (isLocal) {
     return {
       errorKind: 'not_running',
@@ -727,7 +731,7 @@ async function runMinimalProbe(
           : { model, max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] }
 
   try {
-    const response = await (options.fetch ?? hostFetch)(url, {
+    const response = await createProviderProbeFetch(options.fetch ?? hostFetch)(url, {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
@@ -817,6 +821,7 @@ async function runMinimalProbe(
     }
   } catch (error) {
     const net = classifyNetworkFailure(error, isLocal)
+    const redirectBlocked = isProviderRedirectError(error)
     return {
       outcome: 'unreachable',
       errorKind: net.errorKind,
@@ -824,7 +829,8 @@ async function runMinimalProbe(
       latencyMs: Date.now() - started,
       models: [],
       httpStatus: null,
-      message: isLocal ? net.message : sanitizeErrorText(net.message, options.apiKey),
+      message:
+        isLocal && !redirectBlocked ? net.message : sanitizeErrorText(net.message, options.apiKey),
     }
   }
 }
@@ -847,6 +853,7 @@ interface SingleProbeOutcome {
   /** The service may have models that are not in `models`. */
   modelsPartial?: boolean
   networkFailed?: boolean
+  redirectBlocked?: boolean
   noModelsEndpoint?: boolean
   modelRejected?: boolean
 }
@@ -882,6 +889,32 @@ function isModelsCatalogComplete(states: ReadonlyMap<string, ModelsUrlProbeState
   return anyOk
 }
 
+function networkFailureOutcome(
+  protocol: ProviderProtocol,
+  baseUrl: string,
+  started: number,
+  error: unknown,
+  isLocal: boolean,
+  apiKey: string | null,
+): SingleProbeOutcome {
+  const net = classifyNetworkFailure(error, isLocal)
+  const redirectBlocked = isProviderRedirectError(error)
+  return {
+    models: [],
+    networkFailed: true,
+    ...(redirectBlocked ? { redirectBlocked: true } : {}),
+    result: {
+      protocol,
+      status: 'error',
+      url: baseUrl,
+      latencyMs: Date.now() - started,
+      httpStatus: null,
+      error: isLocal && !redirectBlocked ? net.message : sanitizeErrorText(net.message, apiKey),
+      errorKind: net.errorKind,
+    },
+  }
+}
+
 /**
  * Probes an inference endpoint with a zero-token payload (`{}` or `{ model }` without messages/input)
  * to detect whether the protocol route exists and accepts credentials without generating tokens.
@@ -903,7 +936,7 @@ async function probeInferenceRoute(
   const body =
     probeModelId && protocol !== 'gemini' ? JSON.stringify({ model: probeModelId }) : '{}'
   try {
-    const response = await (options.fetch ?? hostFetch)(url, {
+    const response = await createProviderProbeFetch(options.fetch ?? hostFetch)(url, {
       method: 'POST',
       headers,
       body,
@@ -1046,20 +1079,7 @@ async function probeInferenceRoute(
       },
     }
   } catch (error) {
-    const net = classifyNetworkFailure(error, isLocal)
-    return {
-      models: [],
-      networkFailed: true,
-      result: {
-        protocol,
-        status: 'error',
-        url: baseUrl,
-        latencyMs: Date.now() - started,
-        httpStatus: null,
-        error: isLocal ? net.message : sanitizeErrorText(net.message, options.apiKey),
-        errorKind: net.errorKind,
-      },
-    }
+    return networkFailureOutcome(protocol, baseUrl, started, error, isLocal, options.apiKey)
   }
 }
 
@@ -1104,7 +1124,9 @@ async function probeModelsRoute(
     return list
   }
   // The gateway says itself which ids it made up: it lists the real ones to other clients.
-  const plain = new Set((await readAs('chat')).models.map((model) => model.id))
+  const plainProbe = await readAs('chat')
+  if (plainProbe.redirectBlocked) return plainProbe
+  const plain = new Set(plainProbe.models.map((model) => model.id))
   const models = list.models.map((model) => ({
     ...model,
     id: listedModelId(model.id, (id) => plain.has(id)),
@@ -1129,7 +1151,7 @@ async function probeModelsPage(
     options.headers,
   )
   try {
-    const response = await (options.fetch ?? hostFetch)(url, {
+    const response = await createProviderProbeFetch(options.fetch ?? hostFetch)(url, {
       method: 'GET',
       headers,
       signal,
@@ -1285,20 +1307,7 @@ async function probeModelsPage(
       },
     }
   } catch (error) {
-    const net = classifyNetworkFailure(error, isLocal)
-    return {
-      models: [],
-      networkFailed: true,
-      result: {
-        protocol,
-        status: 'error',
-        url: baseUrl,
-        latencyMs: Date.now() - started,
-        httpStatus: null,
-        error: isLocal ? net.message : sanitizeErrorText(net.message, options.apiKey),
-        errorKind: net.errorKind,
-      },
-    }
+    return networkFailureOutcome(protocol, baseUrl, started, error, isLocal, options.apiKey)
   }
 }
 

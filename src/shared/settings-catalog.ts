@@ -4,9 +4,10 @@
 
 import { defaultAgentChoice, defaultAgentPatch } from './agent-availability'
 import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
+import { atLimitEntries } from './settings-catalog-at-limit'
+import { compactEntries } from './settings-catalog-compact'
 import { IN_APP_TOAST_DURATIONS } from './attention-toast'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
-import { takesAutoCompact, takesKettuAutoCompact } from './auto-compact'
 import {
   CLOSE_BEHAVIORS,
   chooseCloseBehavior,
@@ -25,6 +26,7 @@ import {
 } from './notification-sounds'
 import type { Platform } from './platform'
 import type { PluginSetting } from './plugin-settings'
+import { modelLineEntries } from './settings-catalog-model-line'
 import { pluginSettingEntries } from './settings-catalog-plugins'
 import { remoteDesktopEntries } from './settings-catalog-remote-desktop'
 import { replyCardEntries } from './settings-catalog-reply-cards'
@@ -586,17 +588,6 @@ const ENTRIES = {
     access: 'change',
     ...flag('general', 'sessionTitles', (file) => file.general.sessionTitles),
   },
-  'general.continue-after-limit': {
-    section: 'agents',
-    row: 'continue-after-limit',
-    group: 'agents.groups.limits',
-    name: 'general.continueAfterLimit.name',
-    description: 'general.continueAfterLimit.description',
-    keywords: 'general.continueAfterLimit.keywords',
-    part: 'host',
-    access: 'change',
-    ...flag('general', 'continueAfterLimit', (file) => file.general.continueAfterLimit),
-  },
   'general.prompt-suggestions': {
     section: 'conversation',
     row: 'prompt-suggestions',
@@ -819,6 +810,7 @@ const ENTRIES = {
     ...flag('thread', 'webLinkPreviews', (file) => file.thread.webLinkPreviews),
   },
   ...replyCardEntries,
+  ...modelLineEntries,
   'general.open-at-login': {
     section: 'general',
     row: 'open-at-login',
@@ -969,17 +961,6 @@ const ENTRIES = {
     part: 'desktop',
     access: 'change',
     ...flag('thread', 'promptCacheExpiryNotice', (file) => file.thread.promptCacheExpiryNotice),
-  },
-  'conversation.auto-switch-account-on-limit': {
-    section: 'agents',
-    row: 'auto-switch-account-on-limit',
-    group: 'agents.groups.limits',
-    name: 'conversation.autoSwitchAccountOnLimit.name',
-    description: 'conversation.autoSwitchAccountOnLimit.description',
-    keywords: 'conversation.autoSwitchAccountOnLimit.keywords',
-    part: 'host',
-    access: 'change',
-    ...flag('general', 'autoSwitchAccountOnLimit', (file) => file.general.autoSwitchAccountOnLimit),
   },
   'conversation.auto-archive-finished-bot-work': {
     section: 'workflows',
@@ -2251,6 +2232,17 @@ const ENTRIES = {
     warning: 'browser.externalSafety.isolateTabs.warning',
     ...flag('browser', 'isolateTabs', (file) => file.browser.isolateTabs),
   },
+  'browser.auto-close-tabs': {
+    section: 'browser',
+    row: 'auto-close-tabs',
+    group: 'browser.groups.externalSafety',
+    name: 'browser.externalSafety.autoCloseTabs.name',
+    description: 'browser.externalSafety.autoCloseTabs.description',
+    keywords: 'browser.externalSafety.autoCloseTabs.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('browser', 'autoCloseTabs', (file) => file.browser.autoCloseTabs),
+  },
   'browser.idle-detach': {
     section: 'browser',
     row: 'idle-detach',
@@ -2698,6 +2690,7 @@ const ENTRIES = {
     get: (file, item) => file.startModes[item as AgentId] ?? null,
     patch: (value, _, item) => ({ startModes: { [item as AgentId]: value as string | null } }),
   },
+  ...atLimitEntries,
   'agents.proxy': {
     section: 'agents',
     row: 'proxy',
@@ -2786,26 +2779,7 @@ const ENTRIES = {
     item: 'agent',
     on: isAgent,
   },
-  'agents.auto-compact': {
-    section: 'agents',
-    row: 'auto-compact',
-    name: 'agents.autoCompact.name',
-    description: 'agents.autoCompact.catalog',
-    part: 'host',
-    kind: 'info',
-    item: 'agent',
-    on: (ctx, item) => ctx.agents.some((a) => a.id === item && takesAutoCompact(a.id)),
-  },
-  'agents.antigravity-auto-compact': {
-    section: 'agents',
-    row: 'auto-compact',
-    name: 'agents.autoCompact.name',
-    description: 'agents.autoCompact.description.kettuIdle',
-    part: 'host',
-    kind: 'info',
-    item: 'agent',
-    on: (ctx, item) => ctx.agents.some((a) => a.id === item && takesKettuAutoCompact(a.id)),
-  },
+  ...compactEntries,
   'agents.prompt-cache': {
     section: 'agents',
     row: 'prompt-cache',
@@ -2854,22 +2828,6 @@ const ENTRIES = {
       (file) => file.idleSessions.release,
       choices(IDLE_RELEASE_MODES, (mode) => `agents.idle.release.${mode}`),
     ),
-  },
-  'agents.idle-compact': {
-    section: 'agents',
-    row: 'idle-compact',
-    group: 'agents.idle.group',
-    name: 'agents.idle.compact.name',
-    description: 'agents.idle.compact.description',
-    keywords: 'agents.idle.compact.keywords',
-    part: 'host',
-    access: 'ask',
-    plugins: 'open',
-    warning: 'agentSettings.warning.idleCompact',
-    kind: 'switch',
-    options: ON_OFF,
-    get: (file) => file.idleSessions.compact === true,
-    patch: (value) => ({ idleSessions: { compact: value === true } }),
   },
   'agents.idle-fallback': {
     section: 'agents',

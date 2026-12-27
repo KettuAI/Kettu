@@ -8,6 +8,7 @@ import { deriveBrowserExtensionUpdateOffer } from '@shared/browser-extension-upd
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
 import {
+  BrowserAutoCloseTabs,
   BrowserDefaultEngine,
   BrowserExternalConnectionRow,
   BrowserIdleDetach,
@@ -79,6 +80,14 @@ export function useBrowserSection(): SectionDef {
                 group: externalSafetyGroup,
                 render: () => (
                   <BrowserIsolateTabs label={t('browser.externalSafety.isolateTabs.name')} />
+                ),
+              },
+              {
+                id: 'auto-close-tabs',
+                setting: 'browser.auto-close-tabs',
+                group: externalSafetyGroup,
+                render: () => (
+                  <BrowserAutoCloseTabs label={t('browser.externalSafety.autoCloseTabs.name')} />
                 ),
               },
               {

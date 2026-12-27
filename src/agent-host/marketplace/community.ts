@@ -72,6 +72,8 @@ const DIRECTORIES = 30
 const SEARCH_MS = 20_000
 const MAX_PATH = 512
 const PARALLEL = 4
+const DOWNLOAD_PARALLEL = 16
+const PROGRESS_MS = 100
 const SHA256 = /^[0-9a-f]{64}$/
 const PARTIAL = '.partial-'
 
@@ -985,6 +987,7 @@ export class MarketCommunityService {
   async download(
     id: string,
     kind: PublishableKind,
+    onProgress?: (done: number, total: number) => void,
   ): Promise<{ listing: MarketListing; files: DownloadedFile[] }> {
     if (!isPublishableKind(kind)) throw refuse(t('marketCommunity.otherKind'))
     const listing = await this.listed(id)
@@ -995,40 +998,100 @@ export class MarketCommunityService {
     )
     checkFileList(version.files, kind)
     const maxKindBytes = publishLimitsFor(kind).bytes
-    const files: DownloadedFile[] = new Array<DownloadedFile>(version.files.length)
+    const total = version.files.length
+    const files: DownloadedFile[] = new Array<DownloadedFile>(total)
     let next = 0
-    const worker = async (): Promise<void> => {
-      while (next < version.files.length) {
-        const at = next++
-        const file = version.files[at]!
-        const answer = await this.api(
-          async () => {
-            try {
-              return await this.deps.call({
-                kind: 'file',
-                id: listing.id,
-                version: listing.version,
-                path: file.path,
-                maxBytes: Math.min(file.size, maxKindBytes),
-              })
-            } catch (error) {
-              if (error instanceof MarketCallError && error.failure.code === 'too_large') {
-                throw refuse(t('marketCommunity.mismatch', { path: file.path }))
-              }
-              throw error
-            }
-          },
-          { anonymousNotFoundAsAuth: true },
-        )
-        const data = Buffer.from(answer.data, 'base64')
-        if (!matches(file, data, answer.sha256)) {
-          throw refuse(t('marketCommunity.mismatch', { path: file.path }))
-        }
-        files[at] = { path: file.path, data }
+    let done = 0
+    let failed = false
+    let reportedAt = 0
+    let reportedDone = -1
+    let progressTimer: ReturnType<typeof setTimeout> | null = null
+    const clearProgressTimer = (): void => {
+      if (progressTimer !== null) {
+        clearTimeout(progressTimer)
+        progressTimer = null
       }
     }
-    await Promise.all(Array.from({ length: Math.min(PARALLEL, files.length) }, worker))
+    const flushProgress = (): void => {
+      clearProgressTimer()
+      if (!onProgress || failed || total === 0 || done === reportedDone) return
+      reportedAt = this.now()
+      reportedDone = done
+      onProgress(done, total)
+    }
+    const report = (force = false): void => {
+      if (!onProgress || failed || total === 0) return
+      const now = this.now()
+      const elapsed = reportedAt > 0 ? now - reportedAt : PROGRESS_MS
+      if (force || elapsed >= PROGRESS_MS) {
+        flushProgress()
+      } else if (progressTimer === null) {
+        progressTimer = setTimeout(flushProgress, PROGRESS_MS - elapsed)
+      }
+    }
+    report(true)
+    const worker = async (): Promise<void> => {
+      while (!failed && next < total) {
+        const at = next++
+        const file = version.files[at]!
+        try {
+          const answer = await this.api(
+            async () => {
+              try {
+                return await this.deps.call({
+                  kind: 'file',
+                  id: listing.id,
+                  version: listing.version,
+                  path: file.path,
+                  maxBytes: Math.min(file.size, maxKindBytes),
+                })
+              } catch (error) {
+                if (error instanceof MarketCallError && error.failure.code === 'too_large') {
+                  throw refuse(t('marketCommunity.mismatch', { path: file.path }))
+                }
+                throw error
+              }
+            },
+            { anonymousNotFoundAsAuth: true },
+          )
+          if (failed) return
+          const data = Buffer.from(answer.data, 'base64')
+          if (!matches(file, data, answer.sha256)) {
+            throw refuse(t('marketCommunity.mismatch', { path: file.path }))
+          }
+          files[at] = { path: file.path, data }
+          done += 1
+          report(done === total)
+        } catch (error) {
+          failed = true
+          clearProgressTimer()
+          throw error
+        }
+      }
+    }
+    try {
+      await Promise.all(Array.from({ length: Math.min(DOWNLOAD_PARALLEL, total) }, worker))
+    } finally {
+      clearProgressTimer()
+    }
     return { listing, files }
+  }
+
+  /** Downloads a plugin listing while reporting per-file progress events when a listener is attached. */
+  downloadPlugin(
+    id: string,
+    emit?: (event: {
+      type: 'market.pluginProgress'
+      id: string
+      done: number
+      total: number
+    }) => void,
+  ): Promise<{ listing: MarketListing; files: DownloadedFile[] }> {
+    return this.download(
+      id,
+      'agent-plugin',
+      emit ? (done, total) => emit({ type: 'market.pluginProgress', id, done, total }) : undefined,
+    )
   }
 
   /**

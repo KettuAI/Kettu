@@ -86,12 +86,14 @@ export function ItemButton({
   deed,
   busy = false,
   disabled = false,
+  ariaLabel,
   children,
   onClick,
 }: {
   deed?: MarketDeed
   busy?: boolean
   disabled?: boolean
+  ariaLabel?: string
   children: ReactNode
   onClick: () => void
 }) {
@@ -102,6 +104,7 @@ export function ItemButton({
       className="mkt-go"
       busy={busy}
       disabled={disabled}
+      aria-label={ariaLabel}
       onClick={onClick}
     >
       {children}

@@ -426,7 +426,14 @@ export function pairDiscoveredHost(
     activeChannel = exchange.channel
     code = exchange.code
 
+    let prematureWelcome = false
     const waiting = awaitWelcome({ channel: exchange.channel, transport }, null)
+    void waiting.then((answer) => {
+      if ('welcome' in answer && !matched) {
+        prematureWelcome = true
+        fail('void')
+      }
+    })
     const baseHello = hello(options.client, options.device, options.account)
     const firstHello: Hello =
       options.features && options.features.length > 0
@@ -458,6 +465,7 @@ export function pairDiscoveredHost(
       return null
     }
     if ('welcome' in answer) {
+      if (!matched || prematureWelcome) return fail('void')
       settled = true
       return {
         opened: { channel: exchange.channel, transport },

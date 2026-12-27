@@ -87,6 +87,8 @@ import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { isBetaPromptEligible } from '@shared/updates'
+import { HostNoticeCard } from '@renderer/features/shell/host-notice-card'
+import { useHostNotice } from '@renderer/features/shell/use-host-notice'
 import { BetaVerifyCard } from '@renderer/features/updates/beta-verify-card'
 import { UpdateCardView } from '@renderer/features/updates/update-card'
 import { FleetSidebarCard } from '@renderer/features/updates/fleet-sidebar-card'
@@ -150,14 +152,22 @@ import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@r
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import {
   openAgentSettings,
+  openBot,
   openBotEditor,
+  openNewSession,
+  openSession,
   openSettings,
   PINNED_GROUP,
   showAllRows,
   THIS_COMPUTER,
   useViewStore,
 } from '@renderer/stores/view'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
+import { resolveLastViewedSessionTarget } from '@shared/sidebar-activity-signals'
 import { dismissSignIn } from '@renderer/stores/sign-in-notice'
+
+const LazyInboxSenderList = lazyPart(() => import('@renderer/features/inbox/inbox-sidebar-list'))
 import { StarCard } from '@renderer/features/github-star/star-prompts'
 import { IdleBotsCard } from '@renderer/features/bots/idle-bots-card'
 import { useIdleBots } from '@renderer/features/bots/use-idle-bots'
@@ -499,6 +509,33 @@ export function SidebarList() {
     ),
     [nameHints, shownBotIds, importSessions, archiveProject, removeProject, createGroup],
   )
+
+  const isInboxOpen = useViewStore((s) => s.main.kind === 'overview')
+  const backToSessions = useCallback(() => {
+    const view = useViewStore.getState()
+    const resolved = resolveLastViewedSessionTarget({
+      target: view.lastViewedSession,
+      sessionsById: useSessionsStore.getState().byId,
+      botsById: useBotsStore.getState().byId,
+      isSessionProjectArchived: (session) =>
+        isSessionInArchivedProject(session, useProjectsStore.getState().projects),
+      sessionTitleOf: (s) => s.title?.trim() || s.task?.taskTitle?.trim() || '',
+    })
+    if (resolved) {
+      if (resolved.target.kind === 'bot') openBot(resolved.target.botId)
+      else openSession(resolved.target.sessionId, resolved.target.projectPath)
+    } else {
+      openNewSession(null, null)
+    }
+  }, [])
+
+  if (isInboxOpen) {
+    return (
+      <PartBoundary>
+        <LazyInboxSenderList variant="classic" onBackToSessions={backToSessions} />
+      </PartBoundary>
+    )
+  }
 
   return (
     <div ref={listRef} className="kettu-side-list" role="presentation" onKeyDown={moveRowFocus}>
@@ -2473,6 +2510,7 @@ export function SidebarNotices() {
   const insecure = useInsecureState() === 'shown'
   const offer = useRemoteOffer()
   const idleBots = useIdleBots()
+  const hostAway = useHostNotice() !== null
   const beta = useUpdatesStore((s) => s.beta)
   const [betaHolding, setBetaHolding] = useState(false)
   const hasUpdateCard = Boolean(fleet || card)
@@ -2521,10 +2559,12 @@ export function SidebarNotices() {
           signIn.length > 0 ||
           !!offer ||
           idleBots.length > 0 ||
+          hostAway ||
           hasUpdateCard ||
           betaEligible
         }
       />
+      <HostNoticeCard />
     </div>
   )
 }

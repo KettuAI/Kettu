@@ -1,16 +1,32 @@
-// Compacting a session while it is idle. Two rules use it: Antigravity's, which has no compaction
-// of its own and is compacted as its context fills up (`acp/agy-compact.ts`), and the user's
-// setting, which compacts a session once just before its prompt cache expires, while reading the
-// context still costs what a cache read does. This file has the second rule and what both share.
+// Compacting an idle session once just before its prompt cache expires, while reading the context
+// still costs what a cache read does. Completely separate from post-turn threshold auto-compaction
+// (`acp/agy-compact.ts`).
 
+import {
+  DEFAULT_IDLE_COMPACT_LEAD_MINUTES,
+  DEFAULT_IDLE_COMPACT_MIN_PERCENT,
+  IDLE_COMPACT_LEAD_MINUTES,
+  IDLE_COMPACT_MIN_PERCENTS,
+  type IdleSessionsSettings,
+} from '@shared/idle-release'
 import { harnessOf, type AgentId, type SessionUsage } from '@shared/thread'
+import {
+  isContextAtLeast,
+  isKnownContextUsage,
+  type BackgroundCompactOutcome,
+  type ContextUsageSample,
+} from './compact-usage'
 import { MINUTE } from './constants'
 
-/** The share of the context (%) from which an idle session is compacted before its cache expires. */
-export const IDLE_COMPACT_MIN_PERCENT = 50
+export { isContextAtLeast, isKnownContextUsage, type ContextUsageSample }
 
-/** How long before the cache expires, at most: a fifth of a short cache's lifetime is less. */
-const IDLE_COMPACT_LEAD_MS = 5 * MINUTE
+/** The default share of the context (%) from which an idle session is compacted before cache expiry. */
+export const IDLE_COMPACT_MIN_PERCENT = DEFAULT_IDLE_COMPACT_MIN_PERCENT
+
+/** Short prompt caches below this duration (such as 5-minute caches) are skipped unless opted in. */
+export const IDLE_COMPACT_LONG_CACHE_MIN_MS = 15 * MINUTE
+
+/** Short caches trigger at most one fifth of their lifetime before expiry when opted in. */
 const IDLE_COMPACT_LEAD_SHARE = 0.2
 
 /** With less than this left, the request might reach the provider after the cache is gone. */
@@ -23,30 +39,42 @@ export const IDLE_COMPACT_MIN_LEFT_MS = 10_000
 const IDLE_COMPACT_HARNESSES: ReadonlySet<string> = new Set(['claude-code'])
 
 /** How a compaction of an idle session went; `aborted` when it gave way to something else. */
-export type IdleCompactOutcome = 'succeeded' | 'failed' | 'aborted'
+export type IdleCompactOutcome = BackgroundCompactOutcome
 
-export type ContextUsageSample = Pick<SessionUsage, 'used' | 'size' | 'pending'>
-
-/** Whether a context usage sample carries a live, non-pending positive used/size measurement. */
-export function isKnownContextUsage(
-  usage: ContextUsageSample | null | undefined,
-): usage is { used: number; size: number; pending?: false } {
-  return (
-    usage != null &&
-    usage.pending !== true &&
-    Number.isFinite(usage.size) &&
-    usage.size > 0 &&
-    Number.isFinite(usage.used) &&
-    usage.used > 0
-  )
+export interface IdleCompactPolicy {
+  /** Minimum share of the context window (%) required before compacting while idle. */
+  minPercent: number
+  /** Minutes before prompt cache expiry when compaction triggers for long caches. */
+  leadMinutes: number
+  /** Whether short prompt caches (< 15 minutes, such as 5-minute caches) are also eligible. */
+  shortCache: boolean
 }
 
-/** Whether a known context usage has reached `percent` of its window. */
-export function isContextAtLeast(
-  usage: ContextUsageSample | null | undefined,
-  percent: number,
-): boolean {
-  return isKnownContextUsage(usage) && usage.used * 100 >= usage.size * percent
+export const DEFAULT_IDLE_COMPACT_POLICY: Readonly<IdleCompactPolicy> = {
+  minPercent: DEFAULT_IDLE_COMPACT_MIN_PERCENT,
+  leadMinutes: DEFAULT_IDLE_COMPACT_LEAD_MINUTES,
+  shortCache: false,
+}
+
+/** Resolves effective idle compaction settings, filling safe defaults for omitted fields. */
+export function resolveIdleCompactPolicy(
+  settings?: Partial<IdleSessionsSettings> | null,
+): IdleCompactPolicy {
+  const minPercent =
+    typeof settings?.compactMinPercent === 'number' &&
+    (IDLE_COMPACT_MIN_PERCENTS as readonly number[]).includes(settings.compactMinPercent)
+      ? settings.compactMinPercent
+      : DEFAULT_IDLE_COMPACT_MIN_PERCENT
+  const leadMinutes =
+    typeof settings?.compactLeadMinutes === 'number' &&
+    (IDLE_COMPACT_LEAD_MINUTES as readonly number[]).includes(settings.compactLeadMinutes)
+      ? settings.compactLeadMinutes
+      : DEFAULT_IDLE_COMPACT_LEAD_MINUTES
+  return {
+    minPercent,
+    leadMinutes,
+    shortCache: settings?.compactShortCache === true,
+  }
 }
 
 export interface IdleCompactPlan {
@@ -55,25 +83,33 @@ export interface IdleCompactPlan {
   expiresAt: number
 }
 
+export interface IdleCompactTarget {
+  agentId: AgentId
+  usage: SessionUsage | null | undefined
+}
+
 /** When an idle session is to be compacted; null when its agent, cache or context rule it out. */
 export function idleCompactPlan(
   agentId: AgentId,
   usage: SessionUsage | null | undefined,
+  policy: IdleCompactPolicy = DEFAULT_IDLE_COMPACT_POLICY,
 ): IdleCompactPlan | null {
   const ttl = usage?.cache?.ttl
   if (!usage?.cache || !ttl || ttl <= 0) return null
   if (!IDLE_COMPACT_HARNESSES.has(harnessOf(agentId))) return null
+  if (ttl < IDLE_COMPACT_LONG_CACHE_MIN_MS && !policy.shortCache) return null
   const size = Math.min(usage.size, usage.autoCompactWindow ?? usage.size)
-  if (!isContextAtLeast({ ...usage, size }, IDLE_COMPACT_MIN_PERCENT)) return null
+  if (!isContextAtLeast({ ...usage, size }, policy.minPercent)) return null
   const expiresAt = usage.cache.lastRequestAt + ttl
+  const leadMs = Math.min(policy.leadMinutes * MINUTE, ttl * IDLE_COMPACT_LEAD_SHARE)
   return {
-    due: expiresAt - Math.min(IDLE_COMPACT_LEAD_MS, ttl * IDLE_COMPACT_LEAD_SHARE),
+    due: expiresAt - leadMs,
     expiresAt,
   }
 }
 
 interface Armed {
-  plan: IdleCompactPlan | null
+  target: IdleCompactTarget | null
   timer: ReturnType<typeof setTimeout> | null
 }
 
@@ -81,7 +117,8 @@ interface Armed {
  * The sessions that may still be compacted in their current idle stretch: armed as a turn ends,
  * and taken off as the next one starts or a compaction is tried, so a stretch has one at most and a
  * failed one is not repeated. In memory only: a host that starts again waits for a turn. The timers
- * outlive the session's agent, which is often let go before the cache expires.
+ * outlive the session's agent, which is often let go before the cache expires, and recompute their
+ * schedule when the user changes idle-compaction settings.
  */
 export class IdleCompacts {
   private readonly armed = new Map<string, Armed>()
@@ -89,6 +126,7 @@ export class IdleCompacts {
   constructor(
     private readonly deps: {
       enabled(): boolean
+      policy?(): IdleCompactPolicy
       now(): number
       due(sessionId: string): void
     },
@@ -96,7 +134,7 @@ export class IdleCompacts {
 
   arm(sessionId: string): void {
     this.disarm(sessionId)
-    this.armed.set(sessionId, { plan: null, timer: null })
+    this.armed.set(sessionId, { target: null, timer: null })
   }
 
   disarm(sessionId: string): void {
@@ -120,21 +158,27 @@ export class IdleCompacts {
     armed.timer = null
   }
 
-  /** The session is idle: its timer runs by `plan`, or by the last one when it is not live. */
-  schedule(sessionId: string, plan?: IdleCompactPlan | null): void {
+  /**
+   * The session is idle: its timer runs by `target`, or by its last known usage snapshot when the
+   * session's agent has been released and settings changed.
+   */
+  schedule(sessionId: string, target?: IdleCompactTarget | null): void {
     const armed = this.armed.get(sessionId)
     if (!armed) return
     this.hold(sessionId)
-    if (plan !== undefined) armed.plan = plan
-    if (!armed.plan || !this.deps.enabled()) return
+    if (target !== undefined) armed.target = target
+    if (!armed.target || !this.deps.enabled()) return
+    const policy = this.deps.policy?.() ?? DEFAULT_IDLE_COMPACT_POLICY
+    const plan = idleCompactPlan(armed.target.agentId, armed.target.usage, policy)
+    if (!plan) return
     const now = this.deps.now()
-    if (now >= armed.plan.expiresAt) return
+    if (now >= plan.expiresAt) return
     armed.timer = setTimeout(
       () => {
         armed.timer = null
         this.deps.due(sessionId)
       },
-      Math.max(0, armed.plan.due - now),
+      Math.max(0, plan.due - now),
     )
     armed.timer.unref?.()
   }

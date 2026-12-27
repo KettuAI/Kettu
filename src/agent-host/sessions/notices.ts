@@ -1,5 +1,6 @@
 // The errors and notices a session shows, and telling an agent's errors apart.
 
+import { isQuotaLimitLastTurn } from '@shared/at-limit'
 import type { SessionImportItemErrorCode } from '@shared/session-import'
 import {
   harnessOf,
@@ -76,13 +77,9 @@ export function isListAllFallbackError(error: unknown): boolean {
 /** The plan limit that stopped a session's last turn, and when it carries on; null for none. */
 export function stepLimit(record: SessionRecord): StepLimit | null {
   const turn = record.lastTurn
-  if (turn?.reason !== 'limit') return null
+  if (!isQuotaLimitLastTurn(turn)) return null
   return {
     continuesAt: turn.continuesAt ?? null,
-    ...(turn.continuePaused ? { continuePaused: { ...turn.continuePaused } } : {}),
-    ...(turn.continuePaused && typeof turn.limit?.resetsAt === 'number'
-      ? { limitResetsAt: turn.limit.resetsAt }
-      : {}),
   }
 }
 

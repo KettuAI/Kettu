@@ -43,7 +43,9 @@ import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui
 import { MODE_GLYPH, modeLook } from '@renderer/features/session/composer/modes'
 import { Markdown } from '@renderer/features/session/markdown'
 import { useAutoPoolCatalog } from '@renderer/features/session/new-session/workflow-auto-pool'
+import { namedModelLine } from '@renderer/features/agents/model-origins'
 import { ModelWords } from '@renderer/features/agents/model-words'
+import { useModelLine } from '@renderer/features/agents/model-line'
 import { AutoModelPoolPicker } from '@renderer/features/session/new-session/workflow-auto-pool-picker'
 import { SessionView } from '@renderer/features/session/session-view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -497,6 +499,7 @@ function StepDetailBody({
     round?.by ??
     null
   const models = useModelText(effectiveHostId, pick)
+  const line = useModelLine()
   const homeLabel = useLocalHostLabel(t('pin.thisComputer'))
   const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))
 
@@ -631,8 +634,12 @@ function StepDetailBody({
                 ? t('flow.yourCall')
                 : pick
                   ? models.model
-                    ? [models.origin, models.model].filter(Boolean).join(' · ')
-                    : pickLine(pick, effectiveHostId, models)
+                    ? namedModelLine(
+                        line,
+                        { origin: models.origin, name: models.model },
+                        models.effort,
+                      )
+                    : pickLine(line, pick, effectiveHostId, models)
                   : t('flow.picksAtStart')}
             </div>
           </div>

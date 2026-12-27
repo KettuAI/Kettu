@@ -39,6 +39,7 @@ export function formatActivityBadgeCount(count: number): string {
 
 export interface ActivityPageSignalsInput {
   overviewWaiting: number
+  overviewUnread?: number
   routineSignal:
     | { kind: 'waiting'; count: number }
     | { kind: 'failed' }
@@ -72,6 +73,12 @@ export function resolveActivityPageSignal(
             count: input.overviewWaiting,
             label: formatActivityBadgeCount(input.overviewWaiting),
           },
+        }
+      }
+      if ((input.overviewUnread ?? 0) > 0) {
+        return {
+          priority: SIGNAL_PRIORITY.update,
+          badge: { kind: 'dot', tone: 'blue' },
         }
       }
       return null

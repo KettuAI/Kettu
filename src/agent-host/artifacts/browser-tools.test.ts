@@ -185,4 +185,40 @@ describe('BrowserTools browser_take_screenshot MIME type emission', () => {
     expect(relaxedRes.isError).toBe(true)
     expect(askUploadRelaxed).toHaveBeenCalledTimes(1)
   })
+
+  it('validates and forwards keep_open on browser_navigate (#12799)', async () => {
+    const received: Record<string, unknown>[] = []
+    const tools = new BrowserTools({
+      call: async (req) => {
+        received.push(req.args)
+        return {
+          result: {
+            text: 'Opened http://localhost:3000.',
+            value: { url: 'http://localhost:3000', title: 'App', status: 200, snapshot: '' },
+          },
+        }
+      },
+      pageOf: (sessionId) => sessionId,
+      projectOf: () => '/repo',
+    })
+
+    const kept = await tools.call(CALLER, 'browser_navigate', {
+      url: 'http://localhost:3000',
+      keep_open: true,
+    })
+    expect(kept.isError).toBeUndefined()
+    expect(received[0]).toEqual({ url: 'http://localhost:3000', keep_open: true })
+
+    const temporary = await tools.call(CALLER, 'browser_navigate', {
+      url: 'http://localhost:3000',
+    })
+    expect(temporary.isError).toBeUndefined()
+    expect(received[1]).toEqual({ url: 'http://localhost:3000' })
+
+    const invalid = await tools.call(CALLER, 'browser_navigate', {
+      url: 'http://localhost:3000',
+      keep_open: 'yes',
+    })
+    expect(invalid.isError).toBe(true)
+  })
 })

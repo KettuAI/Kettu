@@ -198,6 +198,7 @@ export class DeliveryActions {
     requestId: string,
     action: BotDeliveryAction,
     expected?: WorktreeInspection,
+    note?: string,
   ): Promise<BotRequest> {
     await this.host.load()
     this.host.deliveryCleanupFailures.delete(requestId)
@@ -297,7 +298,7 @@ export class DeliveryActions {
       const baseAwareDelivery =
         effectiveBase !== delivery.base ? { ...delivery, base: effectiveBase } : delivery
       const next = deliveryAfterAction(baseAwareDelivery, action)
-      const text = deliveryActionText(action, next)
+      const text = deliveryActionText(action, next, note)
       request.delivery = next
       // The session there answers its next report with what the user chose here.
       await this.host.syncRemoteDelivery(request)

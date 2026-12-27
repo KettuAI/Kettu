@@ -43,16 +43,3 @@
   --ui-crsc-focus: var(--focus-ring-color);
   --ui-crsc-shadow: 0 0 0 0.5px var(--border-subtle), var(--elevation-card);
 }
-
-/* Agent Trail keeps the palette, card and dark mode it ships with; only its font hook takes the
-   app's interface face. */
-.ui-atrc {
-  --aui-font: var(--font-sans);
-}
-:root[data-reduce-motion='always'] .ui-atrc .ui-atrc__spark {
-  display: none;
-}
-:root[data-reduce-motion='always'] .ui-atrc .ui-atrc__status {
-  background: none;
-  color: var(--ui-atrc-accent);
-}

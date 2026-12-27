@@ -38,6 +38,7 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { WHOLE_MODEL_LINE, type ModelLine } from '@shared/model-line'
 import {
   stepModeOf,
   stepPrefixOf,
@@ -51,6 +52,7 @@ import {
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Badge } from '@renderer/components/ui/badge'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { useModelLine } from '@renderer/features/agents/model-line'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { hostNoticeRoom } from '@renderer/features/shell/host-notice'
@@ -167,6 +169,7 @@ function whoLine(
   facts: StepFacts,
   hostId: string | null,
   models: { model: string | null; effort: string | null },
+  line: ModelLine,
   t: TFunction<['tasks', 'session']>,
 ): string {
   const effectiveHostId = facts.stepHostId ?? hostId
@@ -174,7 +177,7 @@ function whoLine(
     facts.by === 'you'
       ? t('session:workflow.card.node.yours')
       : facts.pick
-        ? pickLine(facts.pick, effectiveHostId, { model: models.model, effort: null })
+        ? pickLine(line, facts.pick, effectiveHostId, { model: models.model, effort: null })
         : t('flow.picksAtStart')
   const parts = [who]
   if (facts.remoteHost) parts.push(facts.remoteHost)
@@ -312,12 +315,13 @@ function Canvas({
     }),
     [view.workflow],
   )
+  const line = useModelLine()
   const who = useAgentOptionsStore(
     useShallow((s) =>
       view.workflow.steps.map((step) => {
         const facts = factsOf(view, step.id)
         const effectiveHost = facts.stepHostId ?? hostId
-        return whoLine(facts, hostId, modelTextOf(s, effectiveHost, facts.pick), t)
+        return whoLine(facts, hostId, modelTextOf(s, effectiveHost, facts.pick), line, t)
       }),
     ),
   )
@@ -709,7 +713,7 @@ function StepCard({
       : null
   const title = [
     facts.name,
-    facts.pick ? pickLine(facts.pick, hostId, models) : who,
+    facts.pick ? pickLine(WHOLE_MODEL_LINE, facts.pick, hostId, models) : who,
     facts.remoteHost ? t('flow.onHost', { host: facts.remoteHost }) : null,
     picked,
     now,

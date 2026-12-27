@@ -266,6 +266,11 @@
     "body": "会话和限额都已暂停",
     "restart": "重启"
   },
+  "hostSilent": {
+    "title": "后台没有响应",
+    "body": "会话和限额暂时不更新",
+    "open": "打开 Kettu"
+  },
   "settings": "设置…",
   "restart": "重启 Kettu",
   "restartShort": "重启",

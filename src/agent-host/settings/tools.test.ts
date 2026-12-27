@@ -901,4 +901,69 @@ describe('SettingsTools for a plugin, which asks nobody', () => {
     expect(session.get('remote.remote')).toMatchObject({ change: 'asks' })
     expect(session.get('agents.start-mode:claude-code')!.values).toHaveLength(4)
   })
+
+  it('exposes Antigravity threshold auto-compact and idle-compact policy controls for change_settings', async () => {
+    const applied: SettingsPatch[] = []
+    let file = structuredClone(DEFAULT_SETTINGS)
+    const snapshot = (): SettingsSnapshot => ({
+      file: structuredClone(file),
+      facts: {},
+      desktop: true,
+    })
+    const tools = new SettingsTools({
+      platform: 'darwin',
+      read: async () => snapshot(),
+      apply: async (patch) => {
+        applied.push(patch)
+        file = mergeSettings(file, patch)
+        return snapshot()
+      },
+      setPluginSetting: vi.fn(async () => {}),
+      local: async () => ({
+        agents: [
+          { id: 'antigravity', name: 'Google Antigravity', harnessId: 'antigravity' },
+          { id: 'claude-code', name: 'Claude Code', harnessId: 'claude-code' },
+        ],
+        harnesses: [
+          { id: 'antigravity', name: 'Google Antigravity' },
+          { id: 'claude-code', name: 'Claude Code' },
+        ],
+        modes: {},
+        plugins: [],
+        facts: {},
+      }),
+      directAccess: () => true,
+      ask: () => ({ entryId: 'ask-1', answer: Promise.resolve({ decision: 'change' }) }),
+      recorded: () => 'rec-1',
+      settle: () => {},
+      open: () => true,
+      words: (key) => key,
+      english: (key) => key,
+    })
+    const caller = { sessionId: 's1', project: '/project' }
+    const res = await tools.call(caller, CHANGE_SETTINGS, {
+      changes: [
+        { id: 'agents.antigravity-auto-compact:antigravity', value: 75 },
+        { id: 'agents.idle-compact-min-percent', value: 70 },
+        { id: 'agents.idle-compact-lead-minutes', value: 10 },
+        { id: 'agents.idle-compact-short-cache', value: true },
+      ],
+    })
+    expect(res.isError).toBeUndefined()
+    expect(applied).toEqual([
+      {
+        agents: { antigravity: { autoCompactThreshold: 75 } },
+        idleSessions: {
+          compactMinPercent: 70,
+          compactLeadMinutes: 10,
+          compactShortCache: true,
+        },
+      },
+    ])
+    const offRes = await tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.antigravity-auto-compact:antigravity', value: false }],
+    })
+    expect(offRes.isError).toBeUndefined()
+    expect(file.agents.antigravity?.autoCompactThreshold).toBe(false)
+  })
 })

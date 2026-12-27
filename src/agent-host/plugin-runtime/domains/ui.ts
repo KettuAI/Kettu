@@ -21,10 +21,13 @@ import {
   PLUGIN_VIEW_TONES,
   type PluginViewTone,
 } from '@shared/plugin-views'
+import { usableWorkflow } from '@shared/workflow'
 import type { PluginHostParts } from '../../host/plugin-domains'
-import { oneOf, options, text } from '../args'
+import { isAbsolutePath, pathKey } from '../../paths'
+import { oneOf, options, text, uiCompose } from '../args'
 import type { PluginDomain } from '../call'
 import { Paced } from '../paced'
+import { PATHS_PERMISSION } from '../session-info'
 import { parseItems, parseRefresh } from '../slot-items'
 import { parseParams } from '../view-data'
 
@@ -37,6 +40,45 @@ function clickNeeded(call: string): Error {
     `${call} works only as the answer to a user's click: call it from your listener of ` +
       'slot.run, view.action, action.run or ui.message, once for each click',
   )
+}
+
+/** Resolves a project ref for `ui.compose`, rejecting unavailable, archived, or unknown targets. */
+async function resolveComposeProject(
+  ref: string,
+  permissions: readonly string[],
+  {
+    platform,
+    projects,
+    projectRefs,
+  }: Pick<PluginHostParts, 'platform' | 'projects' | 'projectRefs'>,
+): Promise<string> {
+  const list = projects.list()
+  let found: (typeof list)[number] | undefined
+  if (isAbsolutePath(ref, platform)) {
+    if (!permissions.includes(PATHS_PERMISSION)) {
+      throw new Error('A project path needs the permission projects.paths; pass projectKey instead')
+    }
+    const record = projects.find(ref)
+    if (record) {
+      const targetKey = pathKey(record.path, platform)
+      found = list.find((item) => pathKey(item.path, platform) === targetKey)
+    }
+    if (!found) {
+      throw new Error(
+        `${ref.slice(0, ID_CHARS)} is not one of the user's projects on this computer`,
+      )
+    }
+  } else {
+    const refs = await projectRefs.of(list.map((item) => item.path))
+    const at = refs.findIndex((known) => known.projectKey === ref)
+    if (at < 0) throw new Error(`No project here has the key ${ref.slice(0, ID_CHARS)}`)
+    found = list[at]!
+  }
+  if (found.archivedAt !== null) throw new Error('That project is archived')
+  if (found.missing) {
+    throw new Error('The folder of that project is not available on this computer')
+  }
+  return found.path
 }
 
 export function uiDomain(parts: () => PluginHostParts): PluginDomain {
@@ -193,6 +235,45 @@ export function uiDomain(parts: () => PluginHostParts): PluginDomain {
           const portId = userActions.take(pluginId)
           if (portId === null) throw clickNeeded('ui.openArtifact')
           send(pluginId, portId, { kind: 'artifact', artifactId: id })
+          return null
+        },
+      },
+      'ui.compose': {
+        permission: null,
+        run: async ({ pluginId, permissions }, [given]) => {
+          const { text: draftText, project, workflowId, focus } = uiCompose(given)
+          const hostParts = parts()
+          const { settings, userActions, workflows } = hostParts
+          if (userActions.latest(pluginId) === null) throw clickNeeded('ui.compose')
+          let projectPath: string | null | undefined
+          if (project === null) {
+            projectPath = null
+          } else if (project !== undefined) {
+            projectPath = await resolveComposeProject(project, permissions, hostParts)
+          }
+          if (workflowId !== undefined) {
+            if (settings.workflow.enabled === false) {
+              throw new Error('Workflows are turned off in Settings')
+            }
+            const entry = (await workflows.list()).find((item) => item.id === workflowId)
+            if (!entry) throw new Error(`There is no workflow ${workflowId}`)
+            if (entry.enabled === false) throw new Error(`Workflow ${workflowId} is turned off`)
+            if (entry.workflow === null || entry.problems.length > 0) {
+              throw new Error(`Workflow ${workflowId} has errors and cannot be used`)
+            }
+            if (!usableWorkflow(entry)) {
+              throw new Error(`Workflow ${workflowId} is not approved`)
+            }
+          }
+          const portId = userActions.take(pluginId)
+          if (portId === null) throw clickNeeded('ui.compose')
+          send(pluginId, portId, {
+            kind: 'compose',
+            ...(draftText !== undefined ? { text: draftText } : {}),
+            ...(projectPath !== undefined ? { projectPath } : {}),
+            ...(workflowId !== undefined ? { workflowId } : {}),
+            focus,
+          })
           return null
         },
       },

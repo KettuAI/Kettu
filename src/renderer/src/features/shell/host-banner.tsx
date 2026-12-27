@@ -9,54 +9,37 @@ import { errorMessage, reloadAppWindow } from '@renderer/lib/host'
 import { fadeExit } from '@renderer/lib/motion'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { useConnectionStore } from '@renderer/stores/connection'
 import { openReport } from '@renderer/stores/report'
-import { useOtherHosts } from '@renderer/stores/hosts'
-import { useSettingsStore } from '@renderer/stores/settings'
-import { useWebHostStore } from '@renderer/stores/web-host'
-import { useActiveHostId } from '@renderer/stores/window-host'
 import { RefreshCacheButton } from '@renderer/web/refresh-cache-action'
 import { Glyph } from './glyph'
-import { isHostReturning, setHostNoticeRoom, useHostAwaySaid } from './host-notice'
+import { setHostNoticeRoom } from './host-notice'
 import { usePhoneWindow } from './narrow'
+import { useHostNotice } from './use-host-notice'
 
 /** What is free above and below the notice, in pixels: it centers one line in the title row. */
 const GAP = 9
 
 /**
- * The agent host's state while it is away, and a recording of steps to reproduce: small status
- * pills in the title row. While the host's state shows, the shell starts the main area below it, so
- * it covers none of a page's tabs and buttons, and the window's own buttons and the corner's
- * controls stay where they are, with the pills centered in the row's free part. Where a view says
- * itself that the host is away, as the artifact viewer does while it comes back, that is not said
- * again.
+ * On a phone, whose sidebar is a drawer: the agent host's state while it is away, as a small status
+ * pill above the page, which starts below it. Elsewhere the sidebar's foot says it and nothing of
+ * the page moves (host-notice-card.tsx). On every window: a recording of steps to reproduce.
  */
 export function HostBanner() {
   const { t } = useTranslation('shell')
-  const state = useConnectionStore((s) => s.agentHost)
-  // In a browser it is the connection that went, and to which of several computers matters.
-  const away = useWebHostStore((s) =>
-    isWeb && s.host && s.host.connection.state !== 'online' ? s.host.name : null,
-  )
-  // While another one is connected and shows, the sidebar says enough: the page goes on.
-  const others = useOtherHosts().some((host) => host.connection.state === 'online')
-  const elsewhere = useActiveHostId() !== null
+  const phone = usePhoneWindow()
+  const notice = useHostNotice()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const said = useHostAwaySaid()
-  const phone = usePhoneWindow()
-  const sidebarStyle = useSettingsStore((s) => s.settings.appearance.sidebarStyle)
-  const waiting = isHostReturning(state)
-  const revoked = state === 'revoked'
-  const shown =
-    state !== 'connected' && !(waiting && (said || (away !== null && others && elsewhere)))
-  const root = useRef<HTMLDivElement>(null)
+  // A browser is never told of a host that hangs.
+  const shown = phone && notice !== null && notice.kind !== 'silent' ? notice : null
+  const kind = shown?.kind
+  const revoked = kind === 'revoked'
   const pill = useRef<HTMLDivElement>(null)
 
   // Measured, since the revoked window's words wrap where the window is narrow.
   useLayoutEffect(() => {
     const el = pill.current
-    if (!el || !shown) return
+    if (!el || !kind) return
     const measure = () => setHostNoticeRoom(el.offsetHeight + 2 * GAP)
     measure()
     const observer = new ResizeObserver(measure)
@@ -65,29 +48,7 @@ export function HostBanner() {
       observer.disconnect()
       setHostNoticeRoom(0)
     }
-  }, [shown, state])
-
-  // Beside the sidebar and the corner's controls. On a phone the whole workbench moves down.
-  useLayoutEffect(() => {
-    const row = root.current
-    const main = document.querySelector('[data-kettu-region="main"]')
-    const corner = document.querySelector('.ui-as-corner')
-    if (!row || !main || !corner || !shown || phone) return
-    const place = () => {
-      // With the sidebar hidden the row's box still reaches where its edge was.
-      const controls = Array.from(corner.children, (el) => el.getBoundingClientRect().right)
-      const left = Math.max(main.getBoundingClientRect().left, ...controls)
-      row.style.left = `${left}px`
-    }
-    place()
-    const observer = new ResizeObserver(place)
-    observer.observe(main)
-    observer.observe(corner)
-    return () => {
-      observer.disconnect()
-      row.style.left = ''
-    }
-  }, [shown, phone, sidebarStyle])
+  }, [kind])
 
   const restart = async () => {
     setBusy(true)
@@ -102,14 +63,11 @@ export function HostBanner() {
   }
 
   return (
-    <div
-      ref={root}
-      className="pointer-events-none fixed top-[calc(env(safe-area-inset-top,0px)+9px)] right-(--caption-room) left-0 z-[70] flex items-start justify-center gap-2 px-4"
-    >
+    <div className="pointer-events-none fixed top-[calc(env(safe-area-inset-top,0px)+9px)] right-(--caption-room) left-0 z-[70] flex items-start justify-center gap-2 px-4">
       <AnimatePresence initial={false}>
         {shown && (
           <motion.div
-            key={state}
+            key={shown.kind}
             ref={pill}
             role="status"
             data-overlay-layer=""
@@ -123,13 +81,13 @@ export function HostBanner() {
                 : 'min-h-[calc(26px*var(--ui-scale))] gap-1.5 rounded-2xl pr-1 pl-3 phone:flex-wrap phone:justify-center phone:py-1',
             )}
           >
-            {waiting ? (
+            {shown.kind === 'returning' ? (
               <>
                 <Spinner className="size-3" />
                 <span className="pr-2">
-                  {away
-                    ? t('hostBanner.reconnectingTo', { name: away })
-                    : t(state === 'resuming' ? 'hostBanner.reconnecting' : 'hostBanner.restarting')}
+                  {shown.away
+                    ? t('hostBanner.reconnectingTo', { name: shown.away })
+                    : t(shown.resuming ? 'hostBanner.reconnecting' : 'hostBanner.restarting')}
                 </span>
               </>
             ) : revoked ? (

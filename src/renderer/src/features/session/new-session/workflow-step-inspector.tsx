@@ -256,14 +256,14 @@ export function WorkflowStepInspector({
                     <ModelWords
                       origin={sessionNames.origin}
                       name={sessionNames.model}
+                      effort={
+                        sessionNames.effort &&
+                        levelName(sessionPick.effort ?? sessionNames.effort, sessionNames.effort)
+                      }
+                      effortClass="text-tertiary"
                       className="text-secondary"
                     />
                   </>
-                )}
-                {sessionNames?.effort && (
-                  <span className="ml-auto shrink-0 text-small text-tertiary">
-                    {levelName(sessionPick?.effort ?? sessionNames.effort, sessionNames.effort)}
-                  </span>
                 )}
               </div>
             ) : (

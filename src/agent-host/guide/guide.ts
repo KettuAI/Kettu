@@ -476,7 +476,7 @@ export function serviceInstructions(
     }
     const extras: string[] = []
     if (hasTool('request_decision')) extras.push('request_decision compares 2-4 visual previews')
-    if (hasTool('post_inbox')) extras.push('post_inbox posts non-blocking review items to Overview')
+    if (hasTool('post_inbox')) extras.push('post_inbox posts non-blocking messages to Inbox')
     if (extras.length > 0) parts.push(`${extras.join('; ')}.`)
     const body =
       parts.length > 0
@@ -489,9 +489,9 @@ export function serviceInstructions(
     const tabsOn = hasTool('browser_tabs')
     const tail =
       navOn && tabsOn
-        ? ' Reuse your active tab with browser_navigate, keep user-facing tabs open, and close temporary verification tabs with browser_tabs (action: "close").'
+        ? ' Reuse your active tab; external temporary tabs close at turn end unless keep_open is true (or browser_tabs (action: "close")).'
         : navOn
-          ? ' Reuse your active tab with browser_navigate and keep user-facing tabs open.'
+          ? ' Reuse your active tab; external temporary tabs close at turn end unless keep_open is true.'
           : tabsOn
             ? ' Keep user-facing tabs open, and close temporary verification tabs with browser_tabs (action: "close").'
             : ''

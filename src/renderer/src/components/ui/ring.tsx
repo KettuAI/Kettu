@@ -1,4 +1,6 @@
-import { memo, type SVGProps } from 'react'
+import { memo, type CSSProperties, type SVGProps } from 'react'
+import { Tick02Icon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import type { ActiveComponent } from '@renderer/features/theme-components/active'
 import { Themed } from '@renderer/features/theme-components/themed'
 import { useUiPart } from './ui-part'
@@ -122,17 +124,22 @@ export interface RingStep {
 interface StepRingProps {
   /** In order. */
   steps: readonly RingStep[]
+  /** `segments` draws one separated arc per step; `track` draws one continuous ring with a done tick. */
+  look?: 'segments' | 'track'
   size?: number
   className?: string
 }
 
 /**
  * A ring with a piece for each step, clockwise from the top, each in the color its class gives.
- * Past twelve steps the pieces join.
+ * Past twelve steps the pieces join. With `look="track"`, it draws one continuous ring without gaps
+ * and swaps to a green tick once every step is done; themes replacing `ui.steps` still get the same data.
  */
 export function StepRing(props: StepRingProps) {
   const of = useUiPart('ui.steps')
-  if (!of) return <KettuStepRing {...props} />
+  const fallback =
+    props.look === 'track' ? <KettuTrackStepRing {...props} /> : <KettuStepRing {...props} />
+  if (!of) return fallback
   const { steps, size = 14, className } = props
   return (
     <Themed
@@ -143,7 +150,7 @@ export function StepRing(props: StepRingProps) {
         done: steps.filter((step) => step.state === 'done').length,
         steps: steps.map(({ state }) => ({ state })),
       }}
-      fallback={<KettuStepRing {...props} />}
+      fallback={fallback}
       root={{
         render: (
           <span
@@ -154,6 +161,71 @@ export function StepRing(props: StepRingProps) {
         ),
       }}
     />
+  )
+}
+
+const TRACK_RING_CIRCUMFERENCE = 2 * Math.PI * 6
+
+function trackRingDash(shareValue: number): string {
+  return `${(TRACK_RING_CIRCUMFERENCE * shareValue).toFixed(2)} ${shareValue >= 1 ? 0 : 60}`
+}
+
+function KettuTrackStepRing({ steps, size = 14, className }: StepRingProps) {
+  const count = steps.length
+  const done = steps.filter((step) => step.state === 'done').length
+  const active = steps.filter(
+    (step) => step.state === 'running' || step.state === 'needs_you' || step.state === 'off',
+  ).length
+  const allDone = count > 0 && done === count
+  const tone = allDone
+    ? 'done'
+    : steps.some((step) => step.state === 'needs_you')
+      ? 'waiting'
+      : steps.some((step) => step.state === 'running')
+        ? 'running'
+        : steps.some((step) => step.state === 'off')
+          ? 'ended'
+          : 'running'
+  const doneShare = count > 0 ? done / count : 0
+  const activeShare = count > 0 && active > 0 ? Math.min((done + active) / count, 1) : 0
+  const style = size === 14 ? undefined : ({ '--ks-plan-ring-size': `${size}px` } as CSSProperties)
+
+  return (
+    <span
+      aria-hidden
+      data-slot="step-ring"
+      data-tone={tone}
+      style={style}
+      className={`ks-plan-ring ${className ?? ''}`}
+    >
+      <svg className="ks-plan-ring__arc" viewBox="0 0 16 16">
+        <circle className="ks-plan-ring__track" cx="8" cy="8" r="6" />
+        <circle
+          className="ks-plan-ring__on"
+          cx="8"
+          cy="8"
+          r="6"
+          transform="rotate(-90 8 8)"
+          strokeDasharray={trackRingDash(activeShare)}
+          opacity={activeShare > 0 ? undefined : 0}
+        />
+        <circle
+          className="ks-plan-ring__done"
+          cx="8"
+          cy="8"
+          r="6"
+          transform="rotate(-90 8 8)"
+          strokeDasharray={trackRingDash(doneShare)}
+          opacity={doneShare > 0 ? undefined : 0}
+        />
+      </svg>
+      <HugeiconsIcon
+        icon={Tick02Icon}
+        strokeWidth={2.6}
+        className="ks-plan-ring__end"
+        aria-hidden
+      />
+    </span>
   )
 }
 

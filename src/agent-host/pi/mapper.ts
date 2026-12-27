@@ -99,49 +99,140 @@ function normalizeWindowsShellPath(filePath: string): string {
 }
 
 /**
- * Resolves a path the exact same way Pi's built-in file and search tools do (`resolveToCwd` /
- * `normalizePath` in `@earendil-works/pi-coding-agent`):
- * - normalizes Unicode whitespace to ASCII spaces
- * - strips a leading `@` prefix
+ * Candidate lexical paths Pi may open for one tool argument:
+ * - `primary`: direct paths in Pi 1.11+ literal-first order, followed by legacy Pi <= 1.10
+ *   normalized forms (leading `@` stripped and/or Unicode spaces folded to ASCII).
+ * - `variants`: macOS / Unicode spelling fallbacks Pi's `resolveReadPath` tries when the literal
+ *   path does not exist (narrow no-break space before AM/PM, NFD/NFC, curly/straight apostrophe,
+ *   and combinations).
+ */
+export interface PiPathCandidates {
+  primary: string[]
+  variants: string[]
+}
+
+function resolveSinglePiPath(
+  input: string,
+  cwd: string,
+  platform: Platform,
+  home: string,
+): string | null {
+  if (input === '' || input.includes('\0')) return null
+  const pathApi = platform === 'win32' ? path.win32 : path.posix
+  let target = input
+  if (platform === 'win32') target = normalizeWindowsShellPath(target)
+
+  if (target === '~') {
+    target = home
+  } else if (target.startsWith('~/') || (platform === 'win32' && target.startsWith('~\\'))) {
+    target = pathApi.join(home, target.slice(2))
+  } else if (/^file:\/\//i.test(target)) {
+    try {
+      target = fileURLToPath(target)
+    } catch {
+      return null
+    }
+  }
+
+  return pathApi.isAbsolute(target) ? pathApi.resolve(target) : pathApi.resolve(cwd, target)
+}
+
+/**
+ * Resolves a path literally as written, matching Pi 1.11+ `resolveToCwd`:
+ * - preserves literal leading `@` and Unicode spaces (for example `@types/global.d.ts`)
  * - converts Git Bash / MSYS / Cygwin / WSL drive paths on Windows
  * - expands `~` and `~/` (and `~\` on Windows) against `homeDir`
  * - decodes `file://` URLs via `fileURLToPath`
  * - resolves relative paths against `cwd`
  *
- * Returns `null` when the input is empty or contains an invalid `file://` URL (fail-closed).
+ * Returns `null` when the input is empty, contains a NUL byte, or has an invalid `file://` URL.
  */
 export function resolvePiPath(
   raw: string,
   cwd: string,
   options: { homeDir?: string; platform?: Platform } = {},
 ): string | null {
-  if (raw === '') return null
+  if (raw === '' || raw.includes('\0')) return null
   const platform = options.platform ?? (process.platform as Platform)
-  const pathApi = platform === 'win32' ? path.win32 : path.posix
-  let normalized = raw.replace(UNICODE_SPACES, ' ')
-  if (normalized.startsWith('@')) normalized = normalized.slice(1)
-  if (normalized === '') return null
-  if (platform === 'win32') normalized = normalizeWindowsShellPath(normalized)
-
   const home = options.homeDir ?? os.homedir()
-  if (normalized === '~') {
-    normalized = home
-  } else if (
-    normalized.startsWith('~/') ||
-    (platform === 'win32' && normalized.startsWith('~\\'))
-  ) {
-    normalized = pathApi.join(home, normalized.slice(2))
-  } else if (/^file:\/\//i.test(normalized)) {
-    try {
-      normalized = fileURLToPath(normalized)
-    } catch {
-      return null
+  return resolveSinglePiPath(raw, cwd, platform, home)
+}
+
+/**
+ * Expands a raw Pi tool path into every direct and macOS/Unicode spelling candidate that Pi
+ * (both 1.11+ literal-first and <= 1.10 normalized) may open. Fails closed (`null`) if the input
+ * or any direct interpretation is empty, contains NUL, or has a malformed `file://` URL.
+ */
+export function resolvePiPathCandidates(
+  raw: string,
+  cwd: string,
+  options: { homeDir?: string; platform?: Platform } = {},
+): PiPathCandidates | null {
+  if (raw === '' || raw.includes('\0')) return null
+  const platform = options.platform ?? (process.platform as Platform)
+  const home = options.homeDir ?? os.homedir()
+
+  const rawForms: string[] = [raw]
+  const foldedSpaces = raw.replace(UNICODE_SPACES, ' ')
+  const strippedAt = raw.startsWith('@') ? raw.slice(1) : raw
+  const legacyNormalized = foldedSpaces.startsWith('@') ? foldedSpaces.slice(1) : foldedSpaces
+
+  for (const form of [legacyNormalized, strippedAt, foldedSpaces]) {
+    if (!rawForms.includes(form)) rawForms.push(form)
+  }
+
+  const primarySet = new Set<string>()
+  const primary: string[] = []
+  for (const form of rawForms) {
+    const resolved = resolveSinglePiPath(form, cwd, platform, home)
+    if (resolved === null) return null
+    if (!primarySet.has(resolved)) {
+      primarySet.add(resolved)
+      primary.push(resolved)
     }
   }
 
-  return pathApi.isAbsolute(normalized)
-    ? pathApi.resolve(normalized)
-    : pathApi.resolve(cwd, normalized)
+  const variantSet = new Set<string>()
+  const addVariant = (candidate: string): void => {
+    if (candidate !== '' && !primarySet.has(candidate)) variantSet.add(candidate)
+  }
+  for (const base of primary) {
+    const seeds = new Set<string>([base])
+    const asciiSpaces = base.replace(UNICODE_SPACES, ' ')
+    if (asciiSpaces !== base) {
+      seeds.add(asciiSpaces)
+      addVariant(asciiSpaces)
+    }
+    const nfd = base.normalize('NFD')
+    const nfc = base.normalize('NFC')
+    if (nfd !== base) {
+      seeds.add(nfd)
+      addVariant(nfd)
+    }
+    if (nfc !== base) {
+      seeds.add(nfc)
+      addVariant(nfc)
+    }
+    for (const seed of [...seeds]) {
+      const nnbspDot = seed.replace(/ (AM|PM)\./g, '\u202F$1.')
+      const nnbspWord = seed.replace(/ (AM|PM)(?=[.\s_-]|$)/g, '\u202F$1')
+      const nbspDot = seed.replace(/ (AM|PM)\./g, '\u00A0$1.')
+      for (const spaceVariant of [nnbspDot, nnbspWord, nbspDot]) {
+        if (spaceVariant !== seed) {
+          seeds.add(spaceVariant)
+          addVariant(spaceVariant)
+        }
+      }
+    }
+    for (const seed of seeds) {
+      const curly = seed.replace(/'/g, '\u2019')
+      if (curly !== seed) addVariant(curly)
+      const straight = seed.replace(/[\u2018\u2019]/g, "'")
+      if (straight !== seed) addVariant(straight)
+    }
+  }
+
+  return { primary, variants: [...variantSet] }
 }
 
 /** Whether a tool call changes the file its `path` names. */

@@ -1,7 +1,7 @@
 // Kettu's own pages of the sidebar, as entries of the slot plugins add theirs to.
 
 import {
-  KanbanIcon,
+  InboxIcon,
   PieChartIcon,
   StackStarIcon,
   Store01Icon,
@@ -20,7 +20,7 @@ import {
 export const KETTU_PAGES: readonly OwnPage[] = [
   {
     key: 'overview',
-    icon: KanbanIcon,
+    icon: InboxIcon,
     label: () => i18n.t('sidebar:nav.overview'),
     open: openOverview,
     shows: (main) => main.kind === 'overview',

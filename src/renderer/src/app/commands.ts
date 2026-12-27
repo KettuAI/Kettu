@@ -15,7 +15,7 @@ import { openBotChat, openSessionHome } from '@renderer/features/bots/open-bot-c
 import { runGitMenuAction } from '@renderer/features/git/git-menu'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
 import { openMarketplaceLink } from '@renderer/features/marketplace/open-link'
-import { openOverviewDecision } from '@renderer/features/overview/use-overview'
+import { openInboxRequest } from '@renderer/features/inbox/inbox-store'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
 import { recordAction, watchNavigation } from '@renderer/lib/action-log'
@@ -365,7 +365,7 @@ export function useAppCommands(): void {
           break
         case 'open-overview-request':
           coordinator.cancel()
-          openOverviewDecision(
+          openInboxRequest(
             commandSessionId(command.sessionId, command.hostId),
             command.entryId,
             Boolean(command.enlarge),

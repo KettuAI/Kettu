@@ -1,3 +1,9 @@
+import {
+  applyAtLimitPatch,
+  checkAtLimit,
+  readAtLimit,
+  removeAgentFromAtLimit,
+} from './settings-at-limit'
 import { startingAgent } from '@shared/agent-availability'
 import { join } from 'node:path'
 import {
@@ -39,6 +45,7 @@ import {
 import { IN_APP_TOAST_DURATIONS } from '@shared/attention-toast'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
 import { BROWSER_ENGINE_MODES, BROWSER_IDLE_DETACH_MODES } from '@shared/browser'
+import { checkModelLine, readModelLine } from '@shared/model-line'
 import { PROJECT_SORT_MODES } from '@shared/project-sort'
 import {
   isNotificationSoundPreset,
@@ -172,12 +179,7 @@ import {
   validateGlobalShortcut,
   type CustomShortcutOverrides,
 } from '@shared/shortcuts'
-import {
-  IDLE_LIMITS,
-  IDLE_RELEASE_MODES,
-  IN_VIEW_MINUTES,
-  OUT_OF_VIEW_MINUTES,
-} from '@shared/idle-release'
+import { IDLE_SESSIONS_FIELDS } from './settings-schema-idle'
 import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
 import { LANGUAGE_SETTINGS, resolveLocale, type Locale } from '@shared/locale'
 import {
@@ -776,6 +778,7 @@ function readCustomLogPaths(value: unknown): Partial<Record<AgentId, string[]>> 
 // Stored values read leniently, so a file a later version wrote keeps what this one knows.
 const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknown) => unknown>>> = {
   appearance: {
+    modelLine: readModelLine,
     sidebarStyle: readSidebarStyle,
     sidebarOrder: readSidebarOrder,
     sidebarHidden: readSidebarPages,
@@ -793,7 +796,7 @@ const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknow
   },
 }
 
-const LENIENT_RECORD_KEYS = new Set(['pluginSlots', 'pluginKinds', 'customLogPaths'])
+const LENIENT_RECORD_KEYS = new Set(['modelLine', 'pluginSlots', 'pluginKinds', 'customLogPaths'])
 const LENIENT_STRING_KEYS = new Set(['sidebarStyle'])
 const APPEARANCE_NORMALIZERS: Record<string, (value: unknown) => unknown> = {
   codeSize: migrateCodeSize,
@@ -1015,6 +1018,7 @@ const SECTION_FIELDS = {
   browser: {
     defaultEngine: oneOf(...BROWSER_ENGINE_MODES),
     isolateTabs: isBoolean,
+    autoCloseTabs: isBoolean,
     autoTakeOverOnInteract: isBoolean,
     idleDetach: oneOf(...BROWSER_IDLE_DETACH_MODES),
     proxy: (value, path) => checkBrowserProxy(value, path),
@@ -1032,6 +1036,7 @@ const SECTION_FIELDS = {
     effortStyle: oneOf(...EFFORT_STYLES),
     effortGlow: isBoolean,
     effortTranslated: isBoolean,
+    modelLine: checkModelLine,
     uiSize: isUiSizeChoice,
     textSize: isTextSizeChoice,
     codeSize: isCodeSizeChoice,
@@ -1105,13 +1110,7 @@ const SECTION_FIELDS = {
     turnDisplay: oneOf(...TURN_USAGE_DISPLAYS),
     indicators: isUsageIndicators,
   },
-  idleSessions: {
-    release: oneOf(...IDLE_RELEASE_MODES),
-    outOfView: oneOf(...OUT_OF_VIEW_MINUTES),
-    inView: oneOf(...IN_VIEW_MINUTES),
-    limit: oneOf(...IDLE_LIMITS),
-    compact: isBoolean,
-  },
+  idleSessions: IDLE_SESSIONS_FIELDS,
   workflow: {
     enabled: isBoolean,
     maxWorkingSteps: oneOf(...WORKING_STEP_LIMITS),
@@ -2611,6 +2610,9 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
     } else if (section === 'startModes') {
       const problem = checkStartModes(value, 'startModes')
       if (problem) problems.push(problem)
+    } else if (section === 'atLimit') {
+      const problem = checkAtLimit(value, 'atLimit')
+      if (problem) problems.push(problem)
     } else if (section === 'remote') {
       checkRemote(value, problems)
     } else if (section === 'terminal') {
@@ -2958,6 +2960,7 @@ export function mergeSettings(
       else startModes[id] = mode
     }
   }
+  if (patch.atLimit) applyAtLimitPatch(edit('atLimit'), patch.atLimit)
   if (patch.agents) {
     const agents = edit('agents')
     for (const harnessId of Object.keys(patch.agents) as HarnessId[]) {
@@ -3302,6 +3305,7 @@ export function withMovedAgent(
   next.agentOrder = next.agentOrder.filter((id) => id !== agentId)
   delete next.agentProxies[agentId]
   delete next.startModes[agentId]
+  removeAgentFromAtLimit(next.atLimit, agentId)
   if (next.general.defaultAgent === agentId) next.general.defaultAgent = null
   if (
     next.general.thinkingTranslationModel.mode === 'pinned' &&
@@ -3570,6 +3574,7 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     else settings.hostWorkspaces = sanitizeHostWorkspaces(raw.hostWorkspaces)
   }
   if (raw.startModes !== undefined) settings.startModes = readStartModes(raw.startModes, problems)
+  if (raw.atLimit !== undefined) settings.atLimit = readAtLimit(raw.atLimit, problems)
   if (raw.remote !== undefined) {
     if (!isRecord(raw.remote)) problems.push('"remote" must be an object')
     else settings.remote = readRemote(raw.remote, problems)
@@ -4095,6 +4100,7 @@ export function hostSettings(
     cli: resolveCliSettings(settings.cli ?? DEFAULT_CLI_SETTINGS),
     marketplace: structuredClone(settings.marketplace),
     startModes: { ...settings.startModes },
+    atLimit: structuredClone(settings.atLimit),
     idleSessions: { ...settings.idleSessions },
     workflow: structuredClone(settings.workflow),
     startedSessions: { ...settings.startedSessions },
@@ -4169,6 +4175,7 @@ const HOST_SECTIONS: ReadonlySet<SettingsSection> = new Set([
   'cli',
   'marketplace',
   'startModes',
+  'atLimit',
   'idleSessions',
   'workflow',
   'startedSessions',

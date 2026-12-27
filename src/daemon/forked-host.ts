@@ -60,7 +60,8 @@ export interface ForkedHostConfig<ToChild, FromChild extends { type: string }> {
   env: NodeJS.ProcessEnv
   /** Extra Node.js flags for the forked host process (never inherits the daemon's own flags). */
   execArgv?: readonly string[]
-  initMessage(socketPath: string | null): ToChild
+  /** `failedStarts` counts as main's UtilityHost counts it. */
+  initMessage(socketPath: string | null, failedStarts: number): ToChild
   /** What follows init at each start, before any other message, as main's UtilityHost sends. */
   startMessages?(): ToChild[]
   shutdownMessage: ToChild
@@ -362,7 +363,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     this.lastStartStep = null
     this.awaitReady(child, this.timings.readyMs, false)
     try {
-      const init = this.config.initMessage(socketPath)
+      const init = this.config.initMessage(socketPath, this.policy.failedStarts)
       const startMessages = this.config.startMessages?.() ?? []
       child.send(init as object)
       for (const message of startMessages) child.send(message as object)

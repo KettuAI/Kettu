@@ -308,6 +308,13 @@
       "models_other": "{{count}} 个模型",
       "toggleView": "切换为显示{{view}}"
     },
+    "atLimit": {
+      "swapTo": "用完后换 {{agent}}继续",
+      "wait": "用完后等刷新，再自动继续",
+      "stop": "用完后停下，等你处理",
+      "allUsedUp": "用完后等最先刷新的继续",
+      "change": "更改"
+    },
     "cache": {
       "title": "提示词缓存",
       "expired": "已过期",

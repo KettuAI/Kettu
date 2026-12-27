@@ -119,6 +119,7 @@ describe('merging synced settings (#8680)', () => {
     expect(whole).toEqual([
       'general.lightModel',
       'general.thinkingTranslationModel',
+      'appearance.modelLine',
       'appearance.sidebarOrder',
       'workflow.defaultStepAgent',
     ])
@@ -189,6 +190,13 @@ describe('merging synced settings (#8680)', () => {
   it.each([
     ['workflow.customModelTiers', { m: 'fast' }, { m: 'strong' }, { m: 'balanced' }, ['m']],
     ['startModes', {}, { codex: 'auto' }, { codex: 'read-only' }, ['codex']],
+    [
+      'atLimit',
+      {},
+      { codex: { mode: 'stop', to: [] } },
+      { codex: { mode: 'wait', to: [] } },
+      ['codex', 'mode'],
+    ],
     ['thread.alwaysOpenIn', {}, { 'a.com': 'browser' }, { 'a.com': 'session' }, ['a.com']],
     [
       'appearance.trayWidgets',

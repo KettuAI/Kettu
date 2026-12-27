@@ -53,7 +53,7 @@ export function cloudFieldsOf(group: PersistedSettingsGroupState): SettingFields
 }
 
 /** Settings applied item by item, where leaving an item out keeps it and only `null` removes it. */
-const ITEM_MERGED_SETTINGS: ReadonlySet<string> = new Set(['startModes'])
+const ITEM_MERGED_SETTINGS: ReadonlySet<string> = new Set(['startModes', 'atLimit'])
 
 /** A value as the local adapter takes it, with the items it takes from `previous` set to `null`. */
 export function settingToApply(key: string, previous: unknown, value: unknown): unknown {
