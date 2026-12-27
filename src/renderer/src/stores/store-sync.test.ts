@@ -34098,4 +34098,156 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(filesMod.asksBeforeClose(s1, project, 'a.ts')).toBe(true)
     })
   })
+
+  describe('session switching performance helpers (S1/S2/S4)', () => {
+    it('enforces desktop vs web kept-session slot budgets, LRU eviction, start pruning, and host filters', async () => {
+      const keptViews = await import('@renderer/features/split/kept-views')
+      const { ONLINE_HOSTS, THIS_COMPUTER } = await import('./view')
+
+      expect(keptViews.keptSessionCap({ isWeb: false, panes: 1 })).toBe(keptViews.MAX_KEPT_DESKTOP)
+      expect(keptViews.keptSessionCap({ isWeb: false, panes: 2 })).toBe(1)
+      expect(keptViews.keptSessionCap({ isWeb: true, panes: 1 })).toBe(keptViews.MAX_KEPT_WEB)
+      expect(keptViews.keptSessionCap({ isWeb: true, panes: 2 })).toBe(1)
+
+      // Desktop single pane: 1 active + 2 offscreen = 3 kept sessions.
+      const keep = keptViews.keptSessionCap({ isWeb: false, panes: 1 })
+      let state = keptViews.showView(keptViews.NO_VIEWS, 's1', keep)
+      state = keptViews.showView(state, 's2', keep)
+      state = keptViews.showView(state, 's3', keep)
+      expect(state.views.map((v) => v.sessionId)).toEqual(['s1', 's2', 's3'])
+
+      // Revisiting s1 refreshes its recency; opening s4 evicts s2 (the least recently used).
+      state = keptViews.showView(state, 's1', keep)
+      state = keptViews.showView(state, 's4', keep)
+      expect(state.shown).toBe('s4')
+      expect(state.views.map((v) => v.sessionId)).toEqual(['s1', 's3', 's4'])
+
+      // Web budget keeps only 1 offscreen besides the active session.
+      const webKeep = keptViews.keptSessionCap({ isWeb: true, panes: 1 })
+      let webState = keptViews.showView(keptViews.NO_VIEWS, 'w1', webKeep)
+      webState = keptViews.showView(webState, 'w2', webKeep)
+      expect(webState.views.map((v) => v.sessionId)).toEqual(['w1', 'w2'])
+      webState = keptViews.showView(webState, 'w3', webKeep)
+      expect(webState.views.map((v) => v.sessionId)).toEqual(['w2', 'w3'])
+
+      // dropViews releases inactive sessions while keeping the shown one, and pruneKeptStarts drops stale map keys.
+      const dropped = keptViews.dropViews(state, (id) => id === 's1' || id === 's4')
+      expect(dropped.views.map((v) => v.sessionId)).toEqual(['s3', 's4'])
+      const starts = new Map<string, string | undefined>([
+        ['s1', 'e1'],
+        ['s2', 'e2'],
+        ['s3', 'e3'],
+        ['s4', 'e4'],
+      ])
+      keptViews.pruneKeptStarts(starts, dropped.views)
+      expect([...starts.keys()]).toEqual(['s3', 's4'])
+
+      // Host filter exclusion matches switched hosts without dropping on global/online filters.
+      expect(keptViews.isHostExcludedByFilter(null, null, THIS_COMPUTER, ONLINE_HOSTS)).toBe(false)
+      expect(
+        keptViews.isHostExcludedByFilter('h1', ONLINE_HOSTS, THIS_COMPUTER, ONLINE_HOSTS),
+      ).toBe(false)
+      expect(
+        keptViews.isHostExcludedByFilter('h1', THIS_COMPUTER, THIS_COMPUTER, ONLINE_HOSTS),
+      ).toBe(true)
+      expect(
+        keptViews.isHostExcludedByFilter(null, THIS_COMPUTER, THIS_COMPUTER, ONLINE_HOSTS),
+      ).toBe(false)
+      expect(keptViews.isHostExcludedByFilter('h1', 'h2', THIS_COMPUTER, ONLINE_HOSTS)).toBe(true)
+      expect(keptViews.isHostExcludedByFilter('h2', 'h2', THIS_COMPUTER, ONLINE_HOSTS)).toBe(false)
+    })
+
+    it('defers initial files.list when keepFilesFresh opts into deferInitial and cancels scheduleAfterPaintIdle on quick switch', async () => {
+      vi.useFakeTimers()
+      const filesMod = await import('./files')
+      const { POST_PAINT_IDLE_DELAY_MS, scheduleAfterPaintIdle } =
+        await import('@renderer/lib/idle-defer')
+
+      const projectA = '/project-s4-cancelled'
+      const projectB = '/project-s4-landed'
+      const requested: string[] = []
+      hostMock.mockImplementation((method: string, params?: { projectPath?: string }) => {
+        if (method === 'files.list' && params?.projectPath) {
+          requested.push(params.projectPath)
+          return Promise.resolve({
+            paths: ['README.md'],
+            folders: [],
+            ignored: [],
+            ignoredFolders: [],
+            truncated: false,
+          })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Mounting session A with deferInitial registers live tracking without firing files.list immediately.
+      const stopA = filesMod.keepFilesFresh(projectA, { deferInitial: true })
+      const cancelA = scheduleAfterPaintIdle(() => filesMod.ensureFreshFiles(projectA))
+      await flushMicrotasks()
+      expect(requested).toEqual([])
+
+      // Switching away before the idle window cancels the pending refresh completely.
+      vi.advanceTimersByTime(Math.floor(POST_PAINT_IDLE_DELAY_MS / 2))
+      cancelA()
+      stopA()
+      vi.advanceTimersByTime(POST_PAINT_IDLE_DELAY_MS * 2)
+      await flushMicrotasks()
+      expect(requested).toEqual([])
+
+      // Landing on session B runs ensureFreshFiles after the post-paint idle window elapses.
+      const stopB = filesMod.keepFilesFresh(projectB, { deferInitial: true })
+      const cancelB = scheduleAfterPaintIdle(() => filesMod.ensureFreshFiles(projectB))
+      vi.advanceTimersByTime(POST_PAINT_IDLE_DELAY_MS + 300)
+      await flushMicrotasks()
+      expect(requested).toEqual([projectB])
+      expect(filesMod.useFilesStore.getState().byProject[projectB]?.known.has('README.md')).toBe(
+        true,
+      )
+
+      cancelB()
+      stopB()
+    })
+
+    it('keeps useViewStore.getState() synchronously up-to-date across rapid consecutive openSession calls', async () => {
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+      const { focusedPane } = await import('@renderer/features/split/layout')
+
+      const project = '/project-s2-rapid'
+      const ids = ['rapid-1', 'rapid-2', 'rapid-3', 'rapid-4', 'rapid-5']
+      sessionsMod.useSessionsStore.getState().setAll(
+        ids.map((id) => ({
+          id,
+          agentId: 'claude-code' as const,
+          projectPath: project,
+          scratch: false,
+          title: id,
+          status: 'ready' as const,
+          attention: 'none' as const,
+          permissionCount: 0,
+          createdAt: 1,
+          updatedAt: 1,
+          parentId: null,
+          origin: 'user' as const,
+          routine: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: null,
+        })),
+      )
+
+      for (const id of ids) {
+        viewMod.openSession(id, project)
+        expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'session', sessionId: id })
+        const focused = focusedPane(viewMod.useViewStore.getState().layout).view
+        expect(focused).toEqual({ kind: 'session', sessionId: id, projectPath: project })
+      }
+    })
+  })
 })

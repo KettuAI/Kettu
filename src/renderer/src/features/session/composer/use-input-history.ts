@@ -226,5 +226,7 @@ export function useInputHistory({
     return seek()
   })
 
-  return { position, move, cancel, close, leave }
+  const isBrowsing = useCallback(() => browsing.current !== null, [])
+
+  return { position, isBrowsing, move, cancel, close, leave }
 }

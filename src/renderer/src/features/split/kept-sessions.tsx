@@ -12,10 +12,19 @@ import {
 import { SessionView } from '@renderer/features/session/session-view'
 import { onTextLayoutChange } from '@renderer/features/session/thread-item-height'
 import { hasVisibleOverlay } from '@renderer/lib/overlay-layers'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { isAway, otherHosts, useHostsStore } from '@renderer/stores/hosts'
+import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'
+import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { useViewStore } from '@renderer/stores/view'
-import { dropViews, NO_VIEWS, showView } from './kept-views'
+import { ONLINE_HOSTS, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
+import { useWebHostStore } from '@renderer/stores/web-host'
+import {
+  dropViews,
+  isHostExcludedByFilter,
+  NO_VIEWS,
+  pruneKeptStarts,
+  showView,
+} from './kept-views'
 import { allPanes } from './layout'
 import { PaneContext, usePane, VisitContext, type PaneContextValue } from './pane-context'
 
@@ -46,11 +55,12 @@ export function KeptSessions({
   }
 
   const latest = useRef(kept)
-  useLayoutEffect(() => {
-    latest.current = kept
-  }, [kept])
   // The first entry each session at rest had loaded when it was left.
   const starts = useRef(new Map<string, string | undefined>())
+  useLayoutEffect(() => {
+    latest.current = kept
+    pruneKeptStarts(starts.current, kept.views)
+  }, [kept])
   const leave = useCallback((left: string, element: HTMLElement) => {
     starts.current.set(left, firstEntry(left))
     if (isBusy(element)) setState((now) => dropViews(now, (id) => id === left))
@@ -62,14 +72,59 @@ export function KeptSessions({
         setState((now) => dropViews(now, gone))
       }
     }
+    const dropInactiveSessions = () => {
+      const { byId } = useSessionsStore.getState()
+      const { projects } = useProjectsStore.getState()
+      drop((id) => {
+        const summary = byId[id]
+        if (!summary) return true
+        return sessionArchived(byId, id) || isSessionInArchivedProject(summary, projects)
+      })
+    }
+    const dropUnavailableHostSessions = () => {
+      const hostsState = useHostsStore.getState()
+      if (!hostsState.status) return
+      const activeIds = new Set(
+        otherHosts(hostsState)
+          .filter((item) => !isAway(item.connection))
+          .map((item) => item.id),
+      )
+      const { byId } = useSessionsStore.getState()
+      drop((id) => {
+        const summary = byId[id]
+        const hostId = summary ? hostOfSession(summary) : null
+        return hostId !== null && !activeIds.has(hostId)
+      })
+    }
+    let lastWebHostId = useWebHostStore.getState().host?.id ?? null
     const stops = [
       // Its thread was let go or cut to its latest pages, so the place it was read at is gone.
       useThreadsStore.subscribe(() => drop((id) => starts.current.get(id) !== firstEntry(id))),
-      useSessionsStore.subscribe(({ byId }) => drop((id) => !(id in byId))),
-      // It is drawn in another pane, where it is read on.
-      useViewStore.subscribe(({ layout }) => {
-        const others = allPanes(layout).filter((pane) => pane.id !== paneId)
-        drop((id) => others.some(({ view }) => view.kind === 'session' && view.sessionId === id))
+      // Deleted or archived sessions must release their offscreen DOM immediately.
+      useSessionsStore.subscribe(dropInactiveSessions),
+      useProjectsStore.subscribe(dropInactiveSessions),
+      // Remote hosts going away/removed or switching connected web host evicts hidden slots.
+      useHostsStore.subscribe(dropUnavailableHostSessions),
+      useWebHostStore.subscribe(({ host }) => {
+        const nextId = host?.id ?? null
+        if (nextId === lastWebHostId) return
+        lastWebHostId = nextId
+        drop(() => true)
+      }),
+      // Evict sessions drawn in another pane or excluded after switching host filter.
+      useViewStore.subscribe((viewState, previous) => {
+        if (viewState.layout !== previous.layout) {
+          const others = allPanes(viewState.layout).filter((pane) => pane.id !== paneId)
+          drop((id) => others.some(({ view }) => view.kind === 'session' && view.sessionId === id))
+        }
+        if (viewState.hostFilter !== previous.hostFilter) {
+          const { byId } = useSessionsStore.getState()
+          drop((id) => {
+            const summary = byId[id]
+            const hostId = summary ? hostOfSession(summary) : null
+            return isHostExcludedByFilter(hostId, viewState.hostFilter, THIS_COMPUTER, ONLINE_HOSTS)
+          })
+        }
       }),
       // The heights its thread measured hold no more.
       onTextLayoutChange(() => drop(() => true)),
@@ -122,11 +177,18 @@ const KeptSession = memo(function KeptSession({
   const view = useMemo(() => <SessionView sessionId={sessionId} />, [sessionId])
   return (
     <Activity mode={shown ? 'visible' : 'hidden'}>
-      <div ref={attach} className="h-full min-h-0">
-        <Settle visit={visit} box={box} />
+      <div
+        ref={attach}
+        data-kept-slot={shown ? 'active' : 'hidden'}
+        inert={!shown || undefined}
+        className="h-full min-h-0"
+      >
         <VisitContext value={shown ? visit : null}>
           <PaneContext value={pane}>{view}</PaneContext>
         </VisitContext>
+        {/* Placed after `{view}` so its `getAnimations` read runs once after child layout effects
+            finish mutating DOM instead of forcing a premature full-subtree style recalc. */}
+        <Settle visit={visit} box={box} />
         <Leave sessionId={sessionId} box={box} onLeave={onLeave} />
       </div>
     </Activity>

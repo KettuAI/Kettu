@@ -77,6 +77,7 @@ import { attachHostFiles, attachHostFolder, attachMention } from './attachments'
 import { BrowserAnnotationChips } from './browser-annotation-chips'
 import { DelegateAgentPickerPopover, DelegateRecipientChip } from './delegate-picker'
 import { setDraftDelegateTarget, type DelegateTarget } from './delegation'
+import { readDraft } from './drafts'
 import { ComposerEditor } from './editor'
 import {
   formatGitHubRefInsertion,
@@ -2090,6 +2091,7 @@ export const PromptBox = memo(function PromptBox({
           <ComposerEditor
             ref={editor}
             initialText={source.text}
+            readInitialText={() => readDraft(draft)}
             label={label}
             placeholder={placeholder}
             suggestion={suggestion}
