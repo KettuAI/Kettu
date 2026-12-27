@@ -2036,13 +2036,7 @@ export function buildGenUiSandboxedSrcDoc(
   theme: GenUiHostTheme,
 ): string {
   const bridge = buildGenUiBridgeScript(token, initialState, readOnly, theme)
-  // Without a doctype Quirks mode stretches body to the iframe height, preventing shrink updates.
-  const whole = /^\s*(?:<!--[^]*?-->\s*)*<!doctype\b/i.test(html)
-    ? html
-    : /^\s*(?:<!--[^]*?-->\s*)*<(?:html|head)\b/i.test(html)
-      ? `<!doctype html>\n${html}`
-      : html
-  return injectSandboxedHtmlHead(whole, bridge)
+  return injectSandboxedHtmlHead(html, bridge)
 }
 
 /** Wraps an HTML preview option for `request_decision` with the offline sandbox CSP and base styles. */

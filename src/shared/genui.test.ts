@@ -247,8 +247,14 @@ describe('genui Tier-2 HTML validator and artifact promotion', () => {
     expect(bridge).not.toContain('Math.ceil(Math.max(body.scrollHeight, body.offsetHeight))')
     expect(bridge).toContain('Math.abs(h - lastHeight) < 0.25')
 
-    const srcDoc = buildGenUiSandboxedSrcDoc(
-      '<html><body><div>ok</div></body></html>',
+    const fragmentDoc = buildGenUiSandboxedSrcDoc('<div>ok</div>', 'tok', {}, false, {
+      mode: 'light',
+      vars: {},
+    })
+    expect(fragmentDoc.startsWith('<!doctype html><html><head><meta ')).toBe(true)
+
+    const headOnlyDoc = buildGenUiSandboxedSrcDoc(
+      '<head lang="en"><title>Card</title></head><body>ok</body>',
       'tok',
       {},
       false,
@@ -257,6 +263,6 @@ describe('genui Tier-2 HTML validator and artifact promotion', () => {
         vars: {},
       },
     )
-    expect(srcDoc.startsWith('<!doctype html>')).toBe(true)
+    expect(headOnlyDoc.startsWith('<head lang="en"><meta ')).toBe(true)
   })
 })
