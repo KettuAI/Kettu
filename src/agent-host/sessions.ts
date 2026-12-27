@@ -527,6 +527,7 @@ import {
   type PermissionAnswer,
   type PermissionRequest,
   type PromptBlock,
+  type PromptOptions,
   type PromptResult,
   type RequeuedMessage,
   type OpenedSession,
@@ -9848,7 +9849,7 @@ export class SessionManager {
     options: {
       mode: 'fda' | 'copied'
       copied?: FileAccessCopiedFile[]
-      runningSend?: 'queue' | 'steer'
+      runningSend?: 'queue' | 'steer' | 'quickReply'
       portId?: string
     },
   ): Promise<boolean> {
@@ -9891,7 +9892,10 @@ export class SessionManager {
       undefined,
       { kettu: true, from: fileAccessAllowedFrom(label) },
     )
-    if (queued.itemId !== null && options.runningSend === 'steer') {
+    if (
+      queued.itemId !== null &&
+      (options.runningSend === 'steer' || options.runningSend === 'quickReply')
+    ) {
       await this.steer(sessionId, queued.itemId).catch(() => {})
     }
     return true
@@ -28824,30 +28828,80 @@ export class SessionManager {
   }
 
   /** Steers a queued prompt; falls back to cancel+sendNext on promptRequired or defers pre-dispatch. */
-  async steer(sessionId: string, itemId: string): Promise<void> {
+  async steer(sessionId: string, itemId: string, options?: { quickReply?: true }): Promise<void> {
     this.assertRegistered(sessionId)
     const live = await this.revive(sessionId)
-    await this.steerOrInterrupt(live, itemId)
+    await this.steerOrInterrupt(live, itemId, options)
     this.flushPatches(live)
   }
 
-  private async steerOrInterrupt(live: Live, itemId: string): Promise<void> {
-    const outcome = await this.steerItemWithOutcome(live, itemId, true)
+  /**
+   * Escalates an unread non-interrupting quick-reply steer to an immediate interrupting steer
+   * (`priority: 'now'`). Always clears the entry's pending quick-reply state even if the main turn
+   * already read the message or finished first.
+   */
+  async interruptSteer(sessionId: string, entryId: string): Promise<{ interrupted: boolean }> {
+    this.assertRegistered(sessionId)
+    const live = await this.revive(sessionId)
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'user' || !entry.quickReply?.pendingRead || !entry.agentRef) {
+      this.settleUserQuickReply(live, entryId)
+      this.flushPatches(live)
+      return { interrupted: false }
+    }
+    if (!live.turn || live.turn.ended || !live.connection?.promoteSteer) {
+      this.settleUserQuickReply(live, entryId)
+      this.flushPatches(live)
+      return { interrupted: false }
+    }
+    const result = await live.connection.promoteSteer(live.record.acpSessionId, entry.agentRef)
+    this.settleUserQuickReply(live, entryId, result.ref)
+    this.flushPatches(live)
+    return { interrupted: result.interrupted }
+  }
+
+  private settleUserQuickReply(live: Live, entryId: string, replacementRef?: string): void {
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'user') return
+    const qr = entry.quickReply
+    const needsSettle = qr?.pendingRead === true || qr?.pendingReply === true
+    const needsRef = replacementRef !== undefined && replacementRef !== entry.agentRef
+    if (!needsSettle && !needsRef) return
+    const nextQuickReply = qr?.text ? { text: qr.text } : null
+    this.emit(live, [
+      {
+        op: 'entry.update',
+        id: entryId,
+        changes: {
+          ...(needsSettle ? { quickReply: nextQuickReply } : {}),
+          ...(needsRef ? { agentRef: replacementRef } : {}),
+        },
+      },
+    ])
+    this.persist(live)
+  }
+
+  private async steerOrInterrupt(
+    live: Live,
+    itemId: string,
+    options?: { quickReply?: true },
+  ): Promise<void> {
+    const outcome = await this.steerItemWithOutcome(live, itemId, true, options)
     if (outcome === 'promptRequired') await this.fallbackCancelForQueuedItem(live, itemId)
     else if (outcome === 'deferred' && live.turn && !live.turn.ended) {
-      ;(live.turn.deferredSteers ??= new Set()).add(itemId)
+      ;(live.turn.deferredSteers ??= new Map()).set(itemId, options ?? {})
     }
   }
 
   private drainDeferredSteers(live: Live, turn: Turn): void {
-    const ids = [...(turn.deferredSteers ?? [])]
+    const entries = [...(turn.deferredSteers?.entries() ?? [])]
     turn.deferredSteers?.clear()
     void (async () => {
-      for (const itemId of ids) {
+      for (const [itemId, options] of entries) {
         if (live.turn !== turn || turn.ended) return
         if (!live.thread.session.queue.some((item) => item.id === itemId)) continue
         try {
-          await this.steerOrInterrupt(live, itemId)
+          await this.steerOrInterrupt(live, itemId, options.quickReply ? options : undefined)
           this.flushPatches(live)
         } catch (error) {
           this.deps.diagnostics.log(
@@ -28878,6 +28932,7 @@ export class SessionManager {
     live: Live,
     itemId: string,
     byUser = false,
+    options?: { quickReply?: true },
   ): Promise<SteerOutcome> {
     const attempts = this.steeringInFlightOf(live)
     const existing = attempts.get(itemId)
@@ -28987,12 +29042,35 @@ export class SessionManager {
         if (added) steerWire = [...steerWire, ...added.blocks]
         steerWire = this.withChannelBlocks(steerWire, item.channel)
         const requeueContent = steerRequeueContent(resolved.shown)
+        const wantQuickReply =
+          options?.quickReply === true &&
+          byUser &&
+          !fromWaiting &&
+          !isAutomatic(item) &&
+          !opensWithSlash(resolved.wire)
+        const quickReplyState: { ref: string | null; read: Promise<boolean> | null } = {
+          ref: null,
+          read: null,
+        }
+        const baseSteerOptions = steerOptions(requeueContent, isAutomatic(item) && !byUser)
+        const callSteerOptions: PromptOptions | undefined = wantQuickReply
+          ? {
+              ...baseSteerOptions,
+              quickReply: true,
+              onQuickReplySent: (ref) => {
+                quickReplyState.ref = ref
+              },
+              read: (promise) => {
+                quickReplyState.read = promise
+              },
+            }
+          : baseSteerOptions
         let outcome
         try {
           outcome = await live.connection.steer(
             live.record.acpSessionId,
             steerWire,
-            steerOptions(requeueContent, isAutomatic(item) && !byUser),
+            callSteerOptions,
           )
         } catch (error) {
           throw agentError(error)
@@ -29016,6 +29094,12 @@ export class SessionManager {
           content: resolved.shown,
           at: now,
           ...(fromWaiting ? {} : { steered: true as const }),
+          ...(quickReplyState.ref
+            ? {
+                agentRef: quickReplyState.ref,
+                quickReply: { pendingRead: true as const, pendingReply: true as const },
+              }
+            : {}),
           ...(item.from ? { from: item.from } : {}),
           ...(item.device ? { device: item.device } : {}),
           ...(item.approval ? { approval: item.approval } : {}),
@@ -29026,6 +29110,16 @@ export class SessionManager {
           ...(added ? { attached: added.attached } : {}),
         }
         this.emit(live, [{ op: 'entry.add', entry: steered }])
+        if (quickReplyState.ref) {
+          const steeredId = steered.id
+          const settle = () => {
+            if (!this.isLiveCurrent(live.id, live)) return
+            this.settleUserQuickReply(live, steeredId)
+            this.flushPatches(live)
+          }
+          live.turn?.ends.push(settle)
+          if (quickReplyState.read) void quickReplyState.read.then(settle, settle)
+        }
         this.keepOrigin(live, steered)
         commentBatches.bindTurnCommentBatch(live, item.commentBatch, this.deps.commentBatches)
         this.commitAttachments(live, resolved)

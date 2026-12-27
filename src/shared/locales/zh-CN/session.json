@@ -1114,6 +1114,12 @@
     "editSteered": "插进去的话不能单独改，请改这一轮开头那条",
     "editShort": "重新编辑"
   },
+  "quickReply": {
+    "label": "快速回复",
+    "waitingMain": "下一步由主任务处理",
+    "replying": "正在快速回复…",
+    "interruptNow": "现在就打断"
+  },
   "editFrom": {
     "title": "从这里重新编辑？",
     "body_other": "这条消息和它之后的对话都会拿掉，一共 {{count}} 轮。消息回到输入框。",

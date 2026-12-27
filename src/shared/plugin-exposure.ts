@@ -324,6 +324,7 @@ export const HOST_METHODS_OPEN = {
     'sessions.restoreUnqueued',
     'sessions.discardUnqueued',
     'sessions.steer',
+    'sessions.interruptSteer',
     'sessions.sendNow',
     'sessions.resumeQueue',
     'sessions.setConfigOption',

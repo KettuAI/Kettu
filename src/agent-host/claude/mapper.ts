@@ -84,6 +84,7 @@ import { workflowToolStructured } from '../workflow/tools'
 import { backgroundKind, readsOutput } from './background-kind'
 import type { ResolvedContextWindow } from './compact-window'
 import { claudeModelName } from './model-rows'
+import { mapQuickReply } from './quick-reply'
 import { refusalDetails, refusalReasons, RepliesByUuid } from './refusal'
 import { ThinkingTokens } from './thinking-tokens'
 import { PLAN_TOOLS, resultContent, startsBackgroundWork, SUBAGENT_TOOLS, toolView } from './tools'
@@ -1567,6 +1568,8 @@ export class ClaudeMapper {
         return this.backgroundChanged(message)
       case 'session_title_changed':
         return this.sessionTitleChanged(message)
+      case 'quick_reply':
+        return [{ sessionId: parent, map: (ctx) => mapQuickReply(ctx, message) }]
       case 'task_progress':
       case 'commands_changed':
         return []

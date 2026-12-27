@@ -16,6 +16,8 @@
       "runningTouch": "排队一条消息",
       "runningSteer": "立即发送一条消息 · Esc 停止",
       "runningSteerTouch": "立即发送一条消息",
+      "runningQuickReply": "插话并先快速回复 · Esc 停止",
+      "runningQuickReplyTouch": "插话并先快速回复",
       "waitingBackground": "回复… · Esc 停止",
       "waitingBackgroundTouch": "回复…",
       "pickAgent": "选一个智能体接着做…"
@@ -33,10 +35,13 @@
     "queueTooltip": "排队 <shortcut>{{shortcut}}</shortcut>",
     "queueHoldTooltip": "排队 <shortcut>{{shortcut}}</shortcut> · 按住可立即发送",
     "steerHoldTooltip": "立即发送 <shortcut>{{shortcut}}</shortcut> · 按住可加入队列",
+    "quickReplyHoldTooltip": "先快速回复 <shortcut>{{shortcut}}</shortcut> · 按住可切换发送方式",
     "queueIt": "加入队列",
     "queueItHint": "本轮结束后发送",
     "sendNow": "立即发送",
-    "sendNowHint": "立即插入当前这一轮"
+    "sendNowHint": "立即插入当前这一轮",
+    "quickReply": "先快速回复",
+    "quickReplyHint": "先简短回复，主任务不打断并在下一步处理"
   },
   "controls": {
     "model": "模型",
