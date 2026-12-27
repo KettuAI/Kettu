@@ -36,7 +36,10 @@ export async function syncWritableDaemonSettings(
   try {
     await settings.syncFromDisk({ strict: true })
   } catch (error) {
-    throw new ControlError('unavailable', error instanceof Error ? error.message : String(error))
+    throw new ControlError(
+      'unavailable',
+      `Could not save settings.json: ${error instanceof Error ? error.message : String(error)}`,
+    )
   }
   requireWritableDaemonSettings(settings)
 }

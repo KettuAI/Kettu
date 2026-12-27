@@ -450,7 +450,7 @@ describe('HostLink stop settles pending work and cleans up (#11852)', () => {
     })
     let drainBlocked = true
     const fake = makeFakeOpened({
-      buffered: () => (drainBlocked ? 512 * 1024 : 0),
+      buffered: () => (drainBlocked ? 4 * 1024 * 1024 : 0),
       drained: () => {
         uploadStarted()
         // Never resolves on its own, proving stop() does not hang on a blocked upload drain.
@@ -785,7 +785,7 @@ describe('HostLink welcomed() backlog replay ordering and deduplication (#11851)
         onMessage: (listener) => void (toDevice = listener),
         onClose: (listener) => void (closed = listener),
         close: () => {},
-        buffered: () => (currentAttempt === 1 ? 512 * 1024 : 0),
+        buffered: () => (currentAttempt === 1 ? 4 * 1024 * 1024 : 0),
         drained: () =>
           currentAttempt === 1
             ? new Promise<void>((resolve) => {
