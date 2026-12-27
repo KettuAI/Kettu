@@ -624,6 +624,17 @@ export function rememberedCapabilities(
     : undefined
 }
 
+/** The commands a status offers for signing in, which a terminal may run without asking. */
+export function signInCommandsIn(status: AgentStatus): string[] {
+  const { authMethods, providers, isolation } = status
+  return [
+    ...authMethods.flatMap(({ command }) => (command ? [command] : [])),
+    ...(providers ?? []).flatMap(({ loginCommand }) => (loginCommand ? [loginCommand] : [])),
+    ...(isolation?.terminalCommand ? [isolation.terminalCommand] : []),
+    ...Object.values(isolation?.loginCommands ?? {}).filter((command) => command.length > 0),
+  ]
+}
+
 export function rememberedJson(slot: Slot, officialDisabled = false): string {
   return JSON.stringify(rememberedEntry(slot, officialDisabled))
 }
