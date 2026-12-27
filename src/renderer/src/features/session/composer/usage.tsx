@@ -656,7 +656,7 @@ export function ContextButton({
                 }}
               />
             )}
-            {subscribed && limits.length === 0 && !subagent && !externalSourceKey && (
+            {(!subscribed || limits.length === 0) && !subagent && !externalSourceKey && (
               <UsageAtLimitFooter
                 sessionId={sessionId}
                 agentId={agentId}

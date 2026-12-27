@@ -270,7 +270,8 @@
 
 .ks-at-limit-sw__dl {
   display: grid;
-  grid-template-columns: calc(88px * var(--ui-scale)) minmax(0, 1fr);
+  grid-template-columns: minmax(calc(88px * var(--ui-scale)), max-content) minmax(0, 1fr);
+  column-gap: 16px;
   margin: 0;
 }
 

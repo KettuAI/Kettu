@@ -25,6 +25,7 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -318,7 +319,7 @@ export function AtLimitRow({ status }: { status: AgentStatus }) {
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="start" className="k-at-limit__menu">
                       {(sameHarness || models.length > 0 || unlistedModel) && (
-                        <>
+                        <DropdownMenuGroup>
                           <DropdownMenuLabel>{t('agents.atLimit.menu.model')}</DropdownMenuLabel>
                           {sameHarness && (
                             <DropdownMenuCheckboxItem
@@ -357,11 +358,11 @@ export function AtLimitRow({ status }: { status: AgentStatus }) {
                               {choice.name}
                             </DropdownMenuCheckboxItem>
                           ))}
-                        </>
+                        </DropdownMenuGroup>
                       )}
 
                       {(efforts.length > 0 || step.effort) && (
-                        <>
+                        <DropdownMenuGroup>
                           <DropdownMenuLabel>{t('agents.atLimit.menu.effort')}</DropdownMenuLabel>
                           <DropdownMenuCheckboxItem
                             checked={!step.effort}
@@ -393,7 +394,7 @@ export function AtLimitRow({ status }: { status: AgentStatus }) {
                               {levelName(choice.value, choice.name)}
                             </DropdownMenuCheckboxItem>
                           ))}
-                        </>
+                        </DropdownMenuGroup>
                       )}
 
                       <DropdownMenuSeparator />
