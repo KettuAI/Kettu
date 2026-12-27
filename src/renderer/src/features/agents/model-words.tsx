@@ -61,7 +61,10 @@ export function ModelWords({
   effort,
   effortMark,
   effortClass,
+  speed,
+  speedClass,
   extras,
+  originClass,
   className,
 }: {
   origin?: ModelOrigin | null
@@ -70,13 +73,36 @@ export function ModelWords({
   /** Drawn before the effort, such as its arc. */
   effortMark?: ReactNode
   effortClass?: string
+  /** Non-default speed tier (e.g. Fast), kept untruncated after effort/model and before origin. */
+  speed?: string | null | undefined
+  speedClass?: string
   extras?: ReactNode
+  originClass?: string
   className?: string
 }) {
+  const speedNode = speed ? (
+    <span className={cn('shrink-0', speedClass)} data-model-speed="">
+      <span aria-hidden className="text-tertiary">
+        ·{' '}
+      </span>
+      {speed}
+    </span>
+  ) : null
+  const combinedExtras =
+    speedNode && extras ? (
+      <>
+        {speedNode}
+        {extras}
+      </>
+    ) : (
+      (speedNode ?? extras)
+    )
   return (
     <span
-      className={cn('flex min-w-0 gap-1', className)}
-      title={origin || effort ? namedModelText({ origin, name }, effort) : undefined}
+      className={cn('kmp-model-words flex min-w-0 overflow-hidden gap-1', className)}
+      title={
+        origin || effort || speed ? namedModelText({ origin, name }, effort, speed) : undefined
+      }
     >
       <ModelParts
         model={<span className="min-w-0 truncate">{name}</span>}
@@ -88,8 +114,9 @@ export function ModelWords({
             </span>
           )
         }
-        extras={extras}
+        extras={combinedExtras}
         origin={origin}
+        originClass={originClass}
       />
     </span>
   )
