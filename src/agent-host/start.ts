@@ -10,6 +10,7 @@ import { ARTIFACT_ID } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
 import { parseSessionBrowserTabs, type SessionBrowserTab } from '@shared/browser'
 import { isControlOutcome } from '@shared/control'
+import { isAgentId } from '@shared/thread'
 import type { HostToMain, MainToHost } from '@shared/host-control'
 import type { AgentToPluginHost } from '@shared/plugin-host'
 import { isProtocolBridgeFailureCode } from '@shared/protocol-bridge'
@@ -420,6 +421,26 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
               ok: false,
               error: 'Agent host is not ready',
             })
+          }
+        }
+        break
+      case 'host:prepare-agent-remove-request':
+        if (Number.isSafeInteger(message.requestId) && isAgentId(message.agentId)) {
+          const { requestId, agentId, release } = message
+          const dispatched = withHost((h) => {
+            void h.prepareAgentRemove(agentId, release === true).then(
+              () => send({ type: 'host:prepare-agent-remove', requestId, ok: true }),
+              (error: unknown) =>
+                send({
+                  type: 'host:prepare-agent-remove',
+                  requestId,
+                  ok: false,
+                  error: error instanceof Error ? error.message : String(error),
+                }),
+            )
+          })
+          if (!dispatched) {
+            send({ type: 'host:prepare-agent-remove', requestId, ok: true })
           }
         }
         break

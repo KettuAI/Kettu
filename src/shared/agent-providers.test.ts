@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   antigravityCatalogEffortLevels,
+  antigravityListedEffortGroup,
   buildProviderEffortOption,
+  groupAntigravityProviderModels,
+  offeredProviderModelsForHarness,
   classifyProviderSwitch,
   encodeProviderModelChoice,
   hasUsableBoundProvider,
@@ -2839,5 +2842,105 @@ describe('Claude Code provider default effort (#7481)', () => {
         pickedValue: undefined,
       }),
     ).toBe(officialFallback)
+  })
+
+  it('groups provider-listed Antigravity effort-suffixed models and resolves their thought_level catalog (#12234)', () => {
+    const model = (id: string, name: string) => ({
+      id,
+      name,
+      enabled: true,
+      contextWindow: null,
+      price: null,
+      source: 'synced' as const,
+    })
+    const models = [
+      model('omnigravity/gemini-4-neon-high', 'Gemini Neon (High)'),
+      model('omnigravity/gemini-4-neon-xhigh', 'Gemini Neon (XHigh)'),
+      model('omnigravity/gemini-4-neon-medium', 'Gemini Neon (Medium)'),
+      model('omnigravity/gemini-4-neon-low', 'Gemini Neon (Low)'),
+      model('omnigravity/gemini-4-helium-high', 'Gemini Helium (High)'),
+      model('omnigravity/gemini-4-helium-low', 'Gemini Helium (Low)'),
+      model('omnigravity/gemini-4-carbon-high', 'Gemini Carbon (High)'),
+      model('omnigravity/claude-opus-5-5', 'Claude Opus'),
+    ]
+
+    const grouped = groupAntigravityProviderModels(models)
+    expect(
+      grouped.map((m) => ({
+        id: m.id,
+        name: m.name,
+        levels: (m as { reasoningLevels?: readonly string[] }).reasoningLevels,
+      })),
+    ).toEqual([
+      {
+        id: 'omnigravity/gemini-4-neon-medium',
+        name: 'Gemini Neon',
+        levels: ['low', 'medium', 'high', 'xhigh'],
+      },
+      {
+        id: 'omnigravity/gemini-4-helium-high',
+        name: 'Gemini Helium',
+        levels: ['low', 'high'],
+      },
+      {
+        id: 'omnigravity/gemini-4-carbon-high',
+        name: 'Gemini Carbon (High)',
+        levels: undefined,
+      },
+      {
+        id: 'omnigravity/claude-opus-5-5',
+        name: 'Claude Opus',
+        levels: undefined,
+      },
+    ])
+
+    // Keeps the active variant as the representative when a legacy session/favorite names -high.
+    const withActive = groupAntigravityProviderModels(models, 'omnigravity/gemini-4-neon-high')
+    expect(withActive[0]?.id).toBe('omnigravity/gemini-4-neon-high')
+    expect(withActive[0]?.name).toBe('Gemini Neon')
+
+    // Mixing the bare base ID with suffixed variants cancels agy grouping.
+    const mixed = [...models, model('omnigravity/gemini-4-neon', 'Gemini Neon')]
+    expect(antigravityListedEffortGroup(mixed, 'omnigravity/gemini-4-neon-high')).toBeNull()
+    expect(groupAntigravityProviderModels(mixed).map((m) => m.id)).toContain(
+      'omnigravity/gemini-4-neon-high',
+    )
+    expect(groupAntigravityProviderModels(mixed).map((m) => m.id)).toContain(
+      'omnigravity/gemini-4-neon-low',
+    )
+
+    // resolveProviderEffortOption exposes the grouped thought_level choices and preserves suffixed default.
+    const resolved = resolveProviderEffortOption({
+      harnessId: 'antigravity',
+      providerView: {
+        providerId: 'magpie',
+        protocol: 'chat',
+        model: 'omnigravity/gemini-4-neon-high',
+      },
+      providerRecord: { models },
+      knownLevels: undefined,
+      fallbackOption: undefined,
+      pickedValue: undefined,
+    })
+    expect(resolved).toEqual({
+      id: 'thought_level',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'high',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+        { value: 'xhigh', name: 'Xhigh' },
+      ],
+    })
+
+    // Non-Antigravity harnesses do not collapse provider-listed suffixed models.
+    const providerSelection = { models }
+    expect(offeredProviderModelsForHarness('claude-code', providerSelection)).toHaveLength(
+      models.length,
+    )
+    expect(offeredProviderModelsForHarness('antigravity', providerSelection)).toHaveLength(4)
   })
 })

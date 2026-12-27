@@ -25,6 +25,7 @@ import {
   effectiveDefaultSelection,
   encodeProviderModelChoice,
   isKettuManagedModelChoice,
+  offeredProviderModelsForHarness,
   providerEffortOptionId,
   resolveProviderEffortOption,
   supportsModelProviders,
@@ -32,11 +33,7 @@ import {
 } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
 import type { ModelOrigin } from '@shared/provider-model-display'
-import {
-  defaultProviderModelId,
-  offeredProviderModels,
-  type ModelProvider,
-} from '@shared/providers'
+import { defaultProviderModelId, type ModelProvider } from '@shared/providers'
 import { booleanConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
@@ -348,7 +345,7 @@ export function AgentMenu({
 
       const providerChoices: NonNullable<ConfigOption['choices']> = []
       for (const { provider, binding } of usableBound) {
-        const candidates = offeredProviderModels(provider)
+        const candidates = offeredProviderModelsForHarness(harnessOf(status.id), provider)
         const list =
           candidates.length > 0
             ? candidates

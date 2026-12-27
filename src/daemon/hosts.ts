@@ -111,6 +111,8 @@ import {
 import type { SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
 import { readOsSystemProxy } from '../agent-host/proxy-resolve'
+import type { AgentId } from '@shared/thread'
+import { HostAckRequests } from '../main/host-ack-requests'
 import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../main/bot-remote-dispatch'
 import { handleHostBridgeCall } from '../main/host-bridge'
 import { t } from '../main/i18n'
@@ -301,11 +303,8 @@ export class Hosts {
     (answer: PluginSyncBackendAnswer) => void
   >()
   private nextSyncBackendId = 1
-  private readonly rebuildSearchRequests = new Map<
-    number,
-    (result: { ok: boolean; error?: string }) => void
-  >()
-  private nextRebuildSearchId = 1
+  private readonly rebuildSearchRequests = new HostAckRequests()
+  private readonly prepareAgentRemoveRequests = new HostAckRequests()
   private readonly ownRelayCaps: OwnRelayCapabilities
 
   constructor(private readonly options: HostsOptions) {
@@ -896,28 +895,25 @@ export class Hosts {
 
   /** Asks agent-host to rebuild and compact search.db online without modifying threads.db. */
   rebuildSearchIndex(timeoutMs = 120_000): Promise<void> {
-    if (this.agent.state !== 'ready') {
-      return Promise.reject(new Error('Agent host is not ready'))
-    }
-    const requestId = this.nextRebuildSearchId++
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.rebuildSearchRequests.delete(requestId)
-        reject(new Error(`Search index rebuild timed out after ${timeoutMs} ms`))
-      }, timeoutMs)
-      this.rebuildSearchRequests.set(requestId, (result) => {
-        clearTimeout(timer)
-        if (result.ok) resolve()
-        else reject(new Error(result.error ?? 'Failed to rebuild search index'))
-      })
-      if (!this.agent.post({ type: 'host:storage-rebuild-search-request', requestId })) {
-        this.rebuildSearchRequests.get(requestId)?.({
-          ok: false,
-          error: 'Agent host is not ready',
-        })
-        this.rebuildSearchRequests.delete(requestId)
-      }
-    })
+    return this.rebuildSearchRequests.sendRebuildSearch(
+      this.agent.state === 'ready',
+      timeoutMs,
+      (requestId) => this.agent.post({ type: 'host:storage-rebuild-search-request', requestId }),
+    )
+  }
+
+  /** Stops active processes and settles refreshes for `agentId` before deleting its folder. */
+  prepareAgentRemove(
+    agentId: AgentId,
+    options?: { release?: boolean; timeoutMs?: number },
+  ): Promise<void> {
+    return this.prepareAgentRemoveRequests.sendPrepareAgentRemove(
+      this.agent.state === 'ready',
+      agentId,
+      options,
+      (requestId, release) =>
+        this.agent.post({ type: 'host:prepare-agent-remove-request', requestId, agentId, release }),
+    )
   }
 
   /** 经 agent-host 调用指定第三方同步后端插件的 `sync.*` 事件处理器。 */
@@ -2990,14 +2986,12 @@ export class Hosts {
         }
         break
       }
-      case 'host:storage-rebuild-search': {
-        const resolve = this.rebuildSearchRequests.get(message.requestId)
-        if (resolve) {
-          this.rebuildSearchRequests.delete(message.requestId)
-          resolve({ ok: message.ok, ...(message.error ? { error: message.error } : {}) })
-        }
+      case 'host:storage-rebuild-search':
+        this.rebuildSearchRequests.answer(message.requestId, message.ok, message.error)
         break
-      }
+      case 'host:prepare-agent-remove':
+        this.prepareAgentRemoveRequests.answer(message.requestId, message.ok, message.error)
+        break
       default:
         log.warn(`Ignored unknown message "${(message as { type: string }).type}"`)
     }
@@ -3141,10 +3135,8 @@ export class Hosts {
       answer({ ok: false, code: 'unavailable', message: 'Agent host exited' })
     }
     this.syncBackendRequests.clear()
-    for (const answer of [...this.rebuildSearchRequests.values()]) {
-      answer({ ok: false, error: 'Agent host exited' })
-    }
-    this.rebuildSearchRequests.clear()
+    this.rebuildSearchRequests.failAll('Agent host exited')
+    this.prepareAgentRemoveRequests.failAll('Agent host exited')
     if (this.pluginSyncBackends.length > 0) {
       this.pluginSyncBackends = []
       this.options.pluginSyncBackendsChanged?.()

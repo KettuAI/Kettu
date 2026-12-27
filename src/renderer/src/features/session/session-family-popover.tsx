@@ -716,7 +716,9 @@ function FamilyMemberRow({
                   {tokens(usageState.usage.used, tokenUnit)}
                 </span>
                 <span className="ks-family__usage-secondary">
-                  {t('sessionFamily.usage.contextShort', { percent: Math.round(context * 100) })}
+                  {t('sessionFamily.usage.contextShort', {
+                    percent: Math.min(100, Math.max(0, Math.round(context * 100))),
+                  })}
                 </span>
               </>
             ) : !tokOk && !costOk ? (

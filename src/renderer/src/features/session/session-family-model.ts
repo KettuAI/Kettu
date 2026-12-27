@@ -430,7 +430,7 @@ export function formatMemberUsageTooltip(
 
 /** How full a session's context is, from 0 to 1; null while its size is unknown. */
 export function contextShare(usage: SessionUsage | null | undefined): number | null {
-  return usage && usage.used > 0 && usage.size > 0 ? usage.used / usage.size : null
+  return usage && usage.used > 0 && usage.size > 0 ? Math.min(1, usage.used / usage.size) : null
 }
 
 /** Total input tokens of a session (`input + cacheRead + cacheWrite`), matching per-session UI. */

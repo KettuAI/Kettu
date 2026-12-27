@@ -366,6 +366,7 @@
     },
     "effortLowered": {
       "title": "Effort lowered from {{from}} to {{to}}",
+      "titleChanged": "Effort changed from {{from}} to {{to}}",
       "titleCleared": "Effort {{from}} is no longer available",
       "description": "This model currently does not list {{from}}. Kettu will restore {{from}} automatically if the model offers it again."
     },

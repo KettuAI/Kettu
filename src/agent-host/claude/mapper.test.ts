@@ -1761,4 +1761,97 @@ describe('system/quick_reply mapping', () => {
     } as SdkMessage)
     expect(thread.byId['e:1']).toMatchObject({ quickReply: null })
   })
+
+  it('filters initial streaming placeholder usage records until real token usage arrives (#12887)', () => {
+    const initialUsage = {
+      used: 340_000,
+      size: 1_000_000,
+      cost: null,
+      tokens: null,
+    }
+    // Streaming placeholder on message_start and intermediate assistant record exceeds 1M window.
+    const midStream = run(
+      [
+        {
+          type: 'stream_event',
+          uuid: 's-placeholder',
+          event: {
+            type: 'message_start',
+            message: {
+              id: 'msg-1m',
+              model: 'claude-opus-5',
+              usage: {
+                input_tokens: 1_570_000,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+                output_tokens: 0,
+              },
+            },
+          },
+        },
+        {
+          type: 'assistant',
+          uuid: 'a-placeholder-1',
+          message: {
+            id: 'msg-1m',
+            model: 'claude-opus-5',
+            stop_reason: null,
+            content: [{ type: 'thinking', thinking: 'Checking...' }],
+            usage: {
+              input_tokens: 1_570_000,
+              cache_read_input_tokens: 0,
+              cache_creation_input_tokens: 0,
+              output_tokens: 0,
+            },
+          },
+        },
+        {
+          type: 'assistant',
+          uuid: 'a-placeholder-2',
+          message: {
+            id: 'msg-1m',
+            model: 'claude-opus-5',
+            stop_reason: null,
+            content: [{ type: 'text', text: 'Working' }],
+            usage: {
+              input_tokens: 720_000,
+              cache_read_input_tokens: 0,
+              cache_creation_input_tokens: 0,
+              output_tokens: 0,
+            },
+          },
+        },
+      ],
+      initialUsage,
+    )
+    expect(midStream.thread.session.usage?.used).toBe(340_000)
+    expect(midStream.thread.session.lastRequest?.input).toBeNull()
+
+    // Once real token usage arrives on the final assistant message, usage and lastRequest update.
+    const settled = run(
+      [
+        {
+          type: 'assistant',
+          uuid: 'a-final',
+          message: {
+            id: 'msg-1m',
+            model: 'claude-opus-5',
+            stop_reason: 'end_turn',
+            content: [{ type: 'text', text: 'Done.' }],
+            usage: {
+              input_tokens: 120,
+              cache_read_input_tokens: 345_000,
+              cache_creation_input_tokens: 1_200,
+              output_tokens: 480,
+            },
+          },
+        },
+      ],
+      midStream.thread.session.usage,
+    )
+    expect(settled.thread.session.usage).toMatchObject({
+      used: 346_800,
+      size: 1_000_000,
+    })
+  })
 })

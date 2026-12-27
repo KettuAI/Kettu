@@ -3073,6 +3073,11 @@ async function start(): Promise<void> {
     join(homedir(), KETTU_HOME_FOLDER, AGENTS_FOLDER),
     (folder) => shell.trashItem(folder),
     (message) => log.warn(message),
+    homedir(),
+    {
+      beforeRemove: (id) => agentHost.prepareAgentRemove(id),
+      onRemoveFailed: (id) => agentHost.prepareAgentRemove(id, { release: true }),
+    },
   )
   agentFoldersRef = agentFolders
   await agentFolders.moveCreatedAgents(join(userDataPath, 'agent-config'))
