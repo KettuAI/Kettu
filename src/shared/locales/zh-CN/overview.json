@@ -54,6 +54,12 @@
       "snooze": "稍后",
       "undo": "撤销"
     },
+    "reminder": {
+      "heading": "提醒",
+      "due": "这条会话的提醒",
+      "snooze": "推迟提醒",
+      "markDone": "完成提醒"
+    },
     "answers": {
       "done": "完成",
       "approved": "同意",

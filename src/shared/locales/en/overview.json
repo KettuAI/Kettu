@@ -57,6 +57,12 @@
       "snooze": "Later",
       "undo": "Undo"
     },
+    "reminder": {
+      "heading": "Reminder",
+      "due": "Reminder for this session",
+      "snooze": "Snooze reminder",
+      "markDone": "Mark reminder done"
+    },
     "answers": {
       "done": "Done",
       "approved": "Approved",

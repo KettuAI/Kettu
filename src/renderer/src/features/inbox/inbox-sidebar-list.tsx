@@ -171,9 +171,19 @@ export function InboxSenderList({
               localReply.entries.length > 0
                 ? localReply.entries[localReply.entries.length - 1]!.text
                 : userReplyTextOfItem(sender.latest, answerLabels)
-            const preview = replyText
-              ? t('inbox.list.youPrefix', { text: replyText })
-              : sender.headline
+            const reminderAt = sender.dueReminder
+              ? (sender.dueReminder.dueAt ?? sender.dueReminder.at)
+              : 0
+            const showReminderPreview =
+              sender.dueReminder !== null &&
+              (!sender.latest ||
+                sender.latest.status === 'done' ||
+                reminderAt > sender.latest.createdAt)
+            const preview = showReminderPreview
+              ? sender.dueReminder!.note || t('inbox.reminder.heading')
+              : replyText
+                ? t('inbox.list.youPrefix', { text: replyText })
+                : sender.headline
             const isFresh = !sender.isMuted && (sender.isUnread || sender.hasHandOff)
             const timeLabel = formatInboxTime(sender.latestAt, i18n.language, now)
 
@@ -200,7 +210,11 @@ export function InboxSenderList({
                   <span className="k-ib-row__line">
                     <span
                       className="k-ib-row__sub"
-                      data-bad={sender.isUnreadFailure && !replyText ? '' : undefined}
+                      data-bad={
+                        sender.isUnreadFailure && !replyText && !showReminderPreview
+                          ? ''
+                          : undefined
+                      }
                       dir="auto"
                     >
                       {preview}

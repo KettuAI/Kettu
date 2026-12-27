@@ -7902,6 +7902,21 @@ describe('static model provider requests', () => {
       answer: { option: 'opt-b', text: 'use B' },
       label: 'Switched to B',
     })
+    // Replies over the 160-char label cap (up to 4,000 chars) are valid when label is omitted or bounded (#12952).
+    const reply161 = 'a'.repeat(161)
+    const reply4000 = 'b'.repeat(4_000)
+    expect(posix['agentInbox.answer']({ id: 'ibx-1', answer: { text: reply161 } })).toEqual({
+      id: 'ibx-1',
+      answer: { text: reply161 },
+    })
+    expect(posix['agentInbox.answer']({ id: 'ibx-1', answer: { text: reply4000 } })).toEqual({
+      id: 'ibx-1',
+      answer: { text: reply4000 },
+    })
+    rejects(() =>
+      posix['agentInbox.answer']({ id: 'ibx-1', answer: { text: reply161 }, label: reply161 }),
+    )
+    rejects(() => posix['agentInbox.answer']({ id: 'ibx-1', answer: { text: 'c'.repeat(4_001) } }))
     rejects(() => posix['agentInbox.answer']({ id: '', answer: 'approve' }))
     rejects(() => posix['agentInbox.answer']({ id: 'ibx-1', answer: {} }))
     rejects(() => posix['agentInbox.answer']({ id: 'ibx-1', answer: { text: '   ' } }))
