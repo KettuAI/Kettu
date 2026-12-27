@@ -50,7 +50,11 @@ import {
   type RelayRoutingMode,
 } from './remote/relay'
 import type { ReplyCardMode } from './reply-cards/types'
-import type { CustomShortcutOverrides } from './shortcuts'
+import {
+  DEFAULT_STOP_SESSION_SHORTCUT,
+  type CustomShortcutOverrides,
+  type StopSessionShortcut,
+} from './shortcuts'
 import type { HostWorkspace } from './host-workspaces'
 
 export { MAX_ENABLED_OWN_RELAYS, MAX_SAVED_OWN_RELAYS, type RelayRoutingMode }
@@ -650,6 +654,8 @@ export interface SettingsFile {
     captureArea: string
     // Whether it works while Kettu is in the background too.
     captureAreaGlobal: boolean
+    // Keyboard trigger for stopping a running session ('esc', 'double-esc', 'off', or custom shortcut).
+    stopSession: StopSessionShortcut
   }
   // Client-local saved multi-host workspaces for sidebar switching (not synced across devices).
   hostWorkspaces: HostWorkspace[]
@@ -1659,7 +1665,13 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     stopShortcut: '',
   },
   remoteDesktop: { ...DEFAULT_REMOTE_DESKTOP_SETTINGS },
-  shortcuts: { overrides: {}, toggleWindow: '', captureArea: '', captureAreaGlobal: false },
+  shortcuts: {
+    overrides: {},
+    toggleWindow: '',
+    captureArea: '',
+    captureAreaGlobal: false,
+    stopSession: DEFAULT_STOP_SESSION_SHORTCUT,
+  },
   hostWorkspaces: [],
   cloud: { enabled: true, marketplaceCatalog: false },
   onboarding: { done: false, step: 'welcome' },

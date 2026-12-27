@@ -3,13 +3,16 @@ import { ArrowTurnBackwardIcon, Cancel01Icon, Search01Icon } from '@hugeicons/co
 import { useTranslation } from 'react-i18next'
 import {
   CUSTOMIZABLE_SHORTCUT_MAP,
+  customStopSessionBinding,
   eventToShortcut,
   findShortcutConflict,
   formatShortcutForPlatform,
   isCustomizableShortcutId,
   isCustomizedShortcut,
   resolveShortcut,
+  sanitizeStopSessionShortcut,
   shortcutKeyCapsForPlatform,
+  stopSessionMode,
   tryResetShortcutOverride,
   validateCustomShortcut,
   validateGlobalShortcut,
@@ -19,6 +22,8 @@ import {
   type Shortcut,
   type ShortcutConflict,
   type ShortcutGroupName,
+  type StopSessionMode,
+  type StopSessionShortcut,
   type GlobalShortcutId,
   type GlobalShortcutStatus,
 } from '@shared/shortcuts'
@@ -31,7 +36,7 @@ import { isMac, isWeb, platform } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettingsRow } from '@renderer/stores/view'
-import { ControlError, Pill, SetButton } from './controls'
+import { ControlError, Pill, SetButton, SettingSelect } from './controls'
 import { FlashMark, RowGroup } from './rows'
 
 /** Formats a conflict object into a user-facing localized message. */
@@ -47,6 +52,9 @@ function conflictLabel(
   if (conflict.kind === 'stop-shortcut') {
     return tSettings('shortcuts.errors.conflictStopShortcut')
   }
+  if (conflict.kind === 'stop-session') {
+    return tSettings('shortcuts.errors.conflictStopSession')
+  }
   if (conflict.kind === 'toggle-window') {
     return tSettings('shortcuts.errors.conflictToggleWindow')
   }
@@ -58,9 +66,7 @@ function conflictLabel(
       ? tSettings('shortcuts.builtin.filesSearch')
       : conflict.builtinId === 'devTools'
         ? tSettings('shortcuts.builtin.devTools')
-        : conflict.builtinId === 'newBrowserTab'
-          ? tSettings('shortcuts.builtin.newBrowserTab')
-          : tShell(`shortcuts.${conflict.builtinId}`)
+        : tShell(`shortcuts.${conflict.builtinId}`)
   return tSettings('shortcuts.errors.conflictBuiltin', { name: builtinName })
 }
 
@@ -165,6 +171,7 @@ function EditableShortcutRow({
   recording,
   persistedConflict,
   stopShortcut,
+  stopSessionShortcut,
   toggleWindowShortcut,
   captureAreaShortcut,
   onRecordingChange,
@@ -173,6 +180,7 @@ function EditableShortcutRow({
   recording: boolean
   persistedConflict?: ShortcutConflict
   stopShortcut?: string
+  stopSessionShortcut?: StopSessionShortcut
   toggleWindowShortcut?: string
   captureAreaShortcut?: string
   onRecordingChange: (id: CustomizableShortcutId | null) => void
@@ -186,6 +194,7 @@ function EditableShortcutRow({
     text: string
     overrides: typeof overrides
     stopShortcut: typeof stopShortcut
+    stopSessionShortcut: typeof stopSessionShortcut
     toggleWindowShortcut: typeof toggleWindowShortcut
     captureAreaShortcut: typeof captureAreaShortcut
   } | null>(null)
@@ -195,6 +204,7 @@ function EditableShortcutRow({
     feedback &&
     feedback.overrides === overrides &&
     feedback.stopShortcut === stopShortcut &&
+    feedback.stopSessionShortcut === stopSessionShortcut &&
     feedback.toggleWindowShortcut === toggleWindowShortcut &&
     feedback.captureAreaShortcut === captureAreaShortcut
       ? feedback.text
@@ -202,7 +212,16 @@ function EditableShortcutRow({
 
   const setMessage = (text: string | null) => {
     setFeedback(
-      text ? { text, overrides, stopShortcut, toggleWindowShortcut, captureAreaShortcut } : null,
+      text
+        ? {
+            text,
+            overrides,
+            stopShortcut,
+            stopSessionShortcut,
+            toggleWindowShortcut,
+            captureAreaShortcut,
+          }
+        : null,
     )
   }
 
@@ -250,6 +269,7 @@ function EditableShortcutRow({
     const conflict = findShortcutConflict(def.id, checked.normalized, overrides, platform, {
       desktop: !isWeb,
       stopShortcut,
+      stopSessionShortcut,
       toggleWindowShortcut,
       captureAreaShortcut,
     })
@@ -269,6 +289,7 @@ function EditableShortcutRow({
     const result = tryResetShortcutOverride(overrides, def.id, platform, {
       desktop: !isWeb,
       stopShortcut,
+      stopSessionShortcut,
       toggleWindowShortcut,
       captureAreaShortcut,
     })
@@ -362,7 +383,13 @@ function FixedShortcutRow({ shortcut }: { shortcut: Shortcut }) {
   const { t: tShell } = useTranslation('shell')
   const caps = keyCaps(shortcut.keys)
   const label = tShell(`shortcuts.${shortcut.action}`)
-  const display = caps.join(isMac ? '' : '+')
+  const display = shortcut.keys === 'Esc Esc' ? 'Esc Esc' : caps.join(isMac ? '' : '+')
+  const tooltip =
+    shortcut.action === 'newBrowserTab'
+      ? t('shortcuts.browserPaneOnlyHint')
+      : shortcut.action === 'cancelTurn'
+        ? t('shortcuts.stopSessionHint')
+        : t('shortcuts.fixedHint')
 
   return (
     <div data-setting-row={`shortcut-${shortcut.action}`} className="k-row k-sc-item">
@@ -372,7 +399,7 @@ function FixedShortcutRow({ shortcut }: { shortcut: Shortcut }) {
         </span>
         <Tooltip>
           <TooltipTrigger render={<span className="k-sc-fixed">{display}</span>} />
-          <TooltipContent>{t('shortcuts.fixedHint')}</TooltipContent>
+          <TooltipContent>{tooltip}</TooltipContent>
         </Tooltip>
       </div>
     </div>
@@ -388,6 +415,7 @@ export function ShortcutsCheatSheet({
   recordingId,
   persistedConflicts,
   stopShortcut,
+  stopSessionShortcut,
   toggleWindowShortcut,
   captureAreaShortcut,
   onRecordingChange,
@@ -396,6 +424,7 @@ export function ShortcutsCheatSheet({
   recordingId: CustomizableShortcutId | null
   persistedConflicts: Partial<Record<CustomizableShortcutId, ShortcutConflict>>
   stopShortcut?: string
+  stopSessionShortcut?: StopSessionShortcut
   toggleWindowShortcut?: string
   captureAreaShortcut?: string
   onRecordingChange: (id: CustomizableShortcutId | null) => void
@@ -405,11 +434,20 @@ export function ShortcutsCheatSheet({
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const runningSend = useSettingsStore((s) => s.settings.general.runningSend)
   const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
+  const stopSession = useSettingsStore((s) =>
+    sanitizeStopSessionShortcut(s.settings.shortcuts?.stopSession),
+  )
 
   const rows = useMemo(() => {
-    const all = shortcutList(sendKey, runningSend, !isWeb, overrides).filter(
-      (row) => row.action !== 'toggleWindow',
-    )
+    const all = shortcutList(
+      sendKey,
+      runningSend,
+      !isWeb,
+      overrides,
+      undefined,
+      undefined,
+      stopSession,
+    ).filter((row) => row.action !== 'toggleWindow')
     return all.filter((row) => {
       const name = isCustomizableShortcutId(row.action)
         ? t(`shortcuts.items.${row.action}.name`)
@@ -419,7 +457,7 @@ export function ShortcutsCheatSheet({
         : ''
       return shortcutMatches(filter, row.keys, name, desc)
     })
-  }, [filter, overrides, runningSend, sendKey, t, tShell])
+  }, [filter, overrides, runningSend, sendKey, stopSession, t, tShell])
 
   const renderGroup = (group: ShortcutGroupName) => {
     const mine = rows.filter((row) => row.group === group)
@@ -436,6 +474,7 @@ export function ShortcutsCheatSheet({
                 recording={recordingId === shortcut.action}
                 persistedConflict={persistedConflicts[shortcut.action]}
                 stopShortcut={stopShortcut}
+                stopSessionShortcut={stopSessionShortcut}
                 toggleWindowShortcut={toggleWindowShortcut}
                 captureAreaShortcut={captureAreaShortcut}
                 onRecordingChange={onRecordingChange}
@@ -649,6 +688,168 @@ export function GlobalShortcutControl({
           {t('shortcuts.global.waylandLimited')}
         </span>
       )}
+    </div>
+  )
+}
+
+/** Control for `shortcuts.stopSession`: single Esc (default), double Esc, custom shortcut, or off. */
+export function StopSessionShortcutControl({
+  recording,
+  persistedConflict,
+  findConflict,
+  onRecordingChange,
+}: {
+  recording: boolean
+  persistedConflict?: ShortcutConflict
+  findConflict: (candidate: string) => ShortcutConflict | null
+  onRecordingChange: (recording: boolean) => void
+}) {
+  const { t } = useTranslation('settings')
+  const { t: tShell } = useTranslation('shell')
+  const saved = useSettingsStore((s) =>
+    sanitizeStopSessionShortcut(s.settings.shortcuts?.stopSession),
+  )
+  const savedMode = stopSessionMode(saved)
+  const customBinding = customStopSessionBinding(saved)
+  const [message, setMessage] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const persist = (next: StopSessionShortcut) => {
+    setBusy(true)
+    setMessage(null)
+    useSettingsStore
+      .getState()
+      .update({ shortcuts: { stopSession: next } })
+      .catch((error: unknown) => setMessage(errorMessage(error)))
+      .finally(() => setBusy(false))
+  }
+
+  const onModeChange = (next: StopSessionMode) => {
+    setMessage(null)
+    if (next === 'custom') {
+      onRecordingChange(true)
+      return
+    }
+    onRecordingChange(false)
+    if (next !== saved) persist(next)
+  }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (!recording) return
+    event.preventDefault()
+    event.stopPropagation()
+
+    const recorded = eventToShortcut(event.nativeEvent, platform)
+    if (recorded.kind === 'cancel') {
+      onRecordingChange(false)
+      setMessage(null)
+      return
+    }
+    if (recorded.kind === 'modifier-only') return
+    if (recorded.kind === 'unsupported') {
+      setMessage(t(isMac ? 'shortcuts.errors.unsupportedMac' : 'shortcuts.errors.unsupported'))
+      return
+    }
+
+    const checked = validateCustomShortcut(recorded.shortcut, platform)
+    if (!checked.ok) {
+      if (checked.reason === 'missing-modifier') {
+        setMessage(
+          t(isMac ? 'shortcuts.errors.missingModifierMac' : 'shortcuts.errors.missingModifier'),
+        )
+      } else if (checked.reason === 'reserved-system') {
+        setMessage(t('shortcuts.errors.reservedSystem'))
+      } else {
+        setMessage(t('shortcuts.errors.invalid'))
+      }
+      return
+    }
+
+    const conflict = findConflict(checked.normalized)
+    if (conflict) {
+      setMessage(conflictLabel(conflict, t, tShell))
+      return
+    }
+
+    onRecordingChange(false)
+    setMessage(null)
+    if (checked.normalized !== saved) persist(checked.normalized)
+  }
+
+  const caps = customBinding ? shortcutKeyCapsForPlatform(customBinding, platform) : []
+  const alertText =
+    message ?? (persistedConflict ? conflictLabel(persistedConflict, t, tShell) : null)
+  const selectValue: StopSessionMode = recording ? 'custom' : savedMode
+
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {!recording && persistedConflict && (
+          <Pill tone="warning">{t('shortcuts.conflictBadge')}</Pill>
+        )}
+        {(recording || customBinding !== null) && (
+          <ShortcutRecorderButton
+            actionId="stopSession"
+            ariaLabel={t('shortcuts.change', {
+              name: t('shortcuts.items.stopSession.name'),
+            })}
+            recording={recording}
+            conflict={Boolean(alertText)}
+            customized={customBinding !== null}
+            busy={busy}
+            onToggle={() => {
+              setMessage(null)
+              onRecordingChange(!recording)
+            }}
+            onCancel={() => {
+              onRecordingChange(false)
+              setMessage(null)
+            }}
+            onKeyDown={onKeyDown}
+          >
+            {customBinding ? (
+              <KbdGroup>
+                {caps.map((cap, index) => (
+                  <Kbd key={index}>{cap}</Kbd>
+                ))}
+              </KbdGroup>
+            ) : (
+              <span className={cn('px-1 text-small text-tertiary')}>
+                {t('shortcuts.global.notSet')}
+              </span>
+            )}
+          </ShortcutRecorderButton>
+        )}
+        <SettingSelect<StopSessionMode>
+          label={t('shortcuts.items.stopSession.name')}
+          value={selectValue}
+          disabled={busy}
+          options={[
+            {
+              value: 'esc',
+              label: t('shortcuts.stopSession.modes.esc'),
+              hint: t('shortcuts.stopSession.modes.escHint'),
+            },
+            {
+              value: 'double-esc',
+              label: t('shortcuts.stopSession.modes.doubleEsc'),
+              hint: t('shortcuts.stopSession.modes.doubleEscHint'),
+            },
+            {
+              value: 'custom',
+              label: t('shortcuts.stopSession.modes.custom'),
+              hint: t('shortcuts.stopSession.modes.customHint'),
+            },
+            {
+              value: 'off',
+              label: t('shortcuts.stopSession.modes.off'),
+              hint: t('shortcuts.stopSession.modes.offHint'),
+            },
+          ]}
+          onChange={onModeChange}
+        />
+      </div>
+      {alertText && <ControlError error={alertText} wrap />}
     </div>
   )
 }

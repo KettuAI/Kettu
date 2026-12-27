@@ -15,6 +15,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { formatShortcut } from '@renderer/lib/platform'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { TurnDots } from '../turn-dots'
+import { formatStopSessionHint, useStopSessionShortcut } from '../stop-session-shortcut'
 import { DESCRIBED_ROW, ItemText } from './menu-parts'
 import { SendFace } from './send-face'
 import { isStopGuarded } from './stop-guard'
@@ -123,6 +124,8 @@ export function StopButton({
   stopping?: boolean
 }) {
   const { t } = useTranslation(['composer', 'session'])
+  const stopSession = useStopSessionShortcut()
+  const stopShortcutHint = formatStopSessionHint(stopSession, t('prompt.doubleEscShortcut'))
   const stoppingLabel = t('session:status.stopping')
   return (
     <Tooltip>
@@ -152,13 +155,15 @@ export function StopButton({
       <TooltipContent>
         {stopping ? (
           stoppingLabel
-        ) : (
+        ) : stopShortcutHint ? (
           <Trans
             t={t}
             i18nKey="prompt.stopTooltip"
-            values={{ shortcut: 'Esc' }}
+            values={{ shortcut: stopShortcutHint }}
             components={{ shortcut: <span className="opacity-60" /> }}
           />
+        ) : (
+          t('prompt.stop')
         )}
       </TooltipContent>
     </Tooltip>

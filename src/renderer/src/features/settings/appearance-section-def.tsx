@@ -368,13 +368,13 @@ export function useAppearanceSection(): SectionDef {
         ),
       },
       // Drawn by the group's card, which puts them in the sidebar's order.
-      ...shownPages.map(({ key, label, plugin }): RowDef => ({
+      ...shownPages.map(({ key, label, title, plugin }): RowDef => ({
         id: pageRow(key),
         ...(isOwnSidebarPage(key)
           ? { setting: `appearance.sidebar-${key}` as const }
           : {
               setting: 'appearance.sidebar-plugin-pages',
-              item: { name: label, description: plugin?.title },
+              item: { name: title ?? label, description: plugin?.title },
             }),
         group: sidebar,
         render: () => null,

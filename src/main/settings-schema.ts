@@ -166,9 +166,11 @@ import {
   CUSTOMIZABLE_SHORTCUT_MAP,
   isCustomizableShortcutId,
   sanitizeShortcutOverrides,
+  sanitizeStopSessionShortcut,
   sanitizeToggleWindowShortcut,
   validateCustomShortcut,
   validateGlobalShortcut,
+  validateStopSessionShortcut,
   type CustomShortcutOverrides,
 } from '@shared/shortcuts'
 import { IDLE_SESSIONS_FIELDS } from './settings-schema-idle'
@@ -499,6 +501,17 @@ const isOptionalGlobalShortcut: Check = (value, path) => {
     return `"${path}" uses a reserved system shortcut`
   }
   return `"${path}" must be empty or a valid shortcut such as Alt+Space`
+}
+
+/** Validates `shortcuts.stopSession`: `'esc'`, `'double-esc'`, `'off'`, or a custom shortcut. */
+const isStopSessionSetting: Check = (value, path) => {
+  const checked = validateStopSessionShortcut(value)
+  if (checked.ok) return null
+  if (checked.reason === 'missing-modifier') {
+    return `"${path}" must be "esc", "double-esc", "off", or include Mod, Ctrl or Alt (or use F1-F12)`
+  }
+  if (checked.reason === 'reserved-system') return `"${path}" uses a reserved system shortcut`
+  return `"${path}" must be "esc", "double-esc", "off", or a valid shortcut`
 }
 
 /** 校验用户自定义快捷键覆写表：仅接受已知动作 ID 及合法、非系统保留的快捷键字符串。 */
@@ -1115,6 +1128,7 @@ const SECTION_FIELDS = {
     toggleWindow: isOptionalGlobalShortcut,
     captureArea: isOptionalGlobalShortcut,
     captureAreaGlobal: isBoolean,
+    stopSession: isStopSessionSetting,
   },
   cloud: { enabled: isBoolean, marketplaceCatalog: isBoolean },
   onboarding: { done: isBoolean, step: oneOf(...ONBOARDING_STEPS) },
@@ -2797,6 +2811,9 @@ export function mergeSettings(
   if (patch.shortcuts?.captureArea !== undefined) {
     edit('shortcuts').captureArea = sanitizeToggleWindowShortcut(patch.shortcuts.captureArea)
   }
+  if (patch.shortcuts?.stopSession !== undefined) {
+    edit('shortcuts').stopSession = sanitizeStopSessionShortcut(patch.shortcuts.stopSession)
+  }
   if (patch.proxy) {
     next.proxy = normalizeProxy(patch.proxy)
     cloned.add('proxy')
@@ -3355,6 +3372,12 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
         const problem = isOptionalGlobalShortcut(value[key], `shortcuts.${key}`)
         if (problem) problems.push(problem)
         else target[key] = sanitizeToggleWindowShortcut(value[key])
+        continue
+      }
+      if (section === 'shortcuts' && key === 'stopSession') {
+        const problem = isStopSessionSetting(value[key], 'shortcuts.stopSession')
+        if (problem) problems.push(problem)
+        else target[key] = sanitizeStopSessionShortcut(value[key])
         continue
       }
       if (section === 'browser' && key === 'proxy') {

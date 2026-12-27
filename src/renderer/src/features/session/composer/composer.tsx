@@ -38,6 +38,11 @@ import {
   parseLeadingBotMention,
 } from '@shared/bots'
 import { stripLeadingBotMention } from '@shared/mention-menu'
+import {
+  resetStopSessionArm,
+  resolveComposerStopAction,
+  useRunningComposerPlaceholder,
+} from '../stop-session-shortcut'
 import { botModeAllowedByCeiling, CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
 import { isGeminiUntrustedFolderError } from '@shared/project-config-consent'
 import { continueResends } from '@shared/continue-turn'
@@ -2683,6 +2688,7 @@ function ComposerInner({
   }, [sessionId, stoppedKey])
 
   const cancel = () => {
+    resetStopSessionArm()
     cancelTurnWithRestore({
       sessionId,
       hostId,
@@ -2766,14 +2772,19 @@ function ComposerInner({
       useSuggestionsStore.getState().stopEditing(sessionId, editingSuggestion.card.id)
       return
     }
-    if (event.key === 'Escape' && effectiveEscapeCancels) {
-      event.preventDefault()
-      // A card waiting for the user takes Esc as its Deny, as its button shows, and the turn goes on;
-      // with a message being written, Esc answers nothing, as Enter and the number keys do.
-      if (firstWaiting(sessionId)) {
-        if (!live().holds) pressWaitingCard(sessionId, 'escape', event.repeat)
-      } else cancel()
-      return
+    if (effectiveEscapeCancels) {
+      const stopAction = resolveComposerStopAction(
+        event,
+        sessionId,
+        Boolean(firstWaiting(sessionId)),
+        live().holds,
+      )
+      if (stopAction !== 'none') {
+        event.preventDefault()
+        if (stopAction === 'deny') pressWaitingCard(sessionId, 'escape', event.repeat)
+        else if (stopAction === 'stop') cancel()
+        return
+      }
     }
     if (event.key !== 'Enter') return
     if (event.isComposing || event.keyCode === 229) return
@@ -2861,6 +2872,12 @@ function ComposerInner({
     else if (now.holds) blockedEnter.enter()
   }
 
+  const runningPlaceholder = useRunningComposerPlaceholder(
+    sessionId,
+    effectiveQuickReplyDefault ? 'quickReply' : steerDefault ? 'steer' : 'queue',
+    phone,
+    effectiveEscapeCancels,
+  )
   // The idle line, which the agent's guess at the next message takes the place of.
   const idleLine = side
     ? side.idleLine
@@ -2900,19 +2917,7 @@ function ComposerInner({
                 : activeRunning
                   ? side
                     ? side.runningLine
-                    : t(
-                        effectiveQuickReplyDefault
-                          ? phone || !effectiveEscapeCancels
-                            ? 'prompt.placeholder.runningQuickReplyTouch'
-                            : 'prompt.placeholder.runningQuickReply'
-                          : steerDefault
-                            ? phone || !effectiveEscapeCancels
-                              ? 'prompt.placeholder.runningSteerTouch'
-                              : 'prompt.placeholder.runningSteer'
-                            : phone || !effectiveEscapeCancels
-                              ? 'prompt.placeholder.runningTouch'
-                              : 'prompt.placeholder.runningQueue',
-                      )
+                    : runningPlaceholder
                   : taskRunning
                     ? t('prompt.placeholder.taskRunning')
                     : idleLine

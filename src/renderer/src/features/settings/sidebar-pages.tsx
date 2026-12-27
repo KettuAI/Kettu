@@ -558,7 +558,7 @@ function PageLine({
       <span className="ui-sg-label">
         <b>
           {name}
-          {entry.plugin && entry.plugin.title !== name && (
+          {entry.plugin && entry.plugin.title !== entry.label && (
             <span className="k-sort-from">{entry.plugin.title}</span>
           )}
         </b>

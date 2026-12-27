@@ -93,7 +93,9 @@ export function HiddenPagesMenu({
             onClick={() => onOpen(page)}
           >
             <MenuGlyph icon={page.icon} />
-            <span className="min-w-0 flex-1 truncate">{page.label}</span>
+            <span className="min-w-0 flex-1 truncate" title={page.title ?? page.label}>
+              {page.title ?? page.label}
+            </span>
             {page.key === 'marketplace' && marketplaceSignal && (
               <MarketplaceSignalMark signal={marketplaceSignal} />
             )}

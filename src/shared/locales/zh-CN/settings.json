@@ -6676,7 +6676,24 @@
     "captureArea": {
       "clearTitle": "清除快捷键"
     },
+    "stopSession": {
+      "modes": {
+        "esc": "单击 Esc",
+        "escHint": "按一次 Esc 停止（默认）",
+        "doubleEsc": "双击 Esc",
+        "doubleEscHint": "快速连按两次 Esc 停止，避免误触",
+        "custom": "自定义快捷键",
+        "customHint": "改用其他按键组合来停止",
+        "off": "关闭",
+        "offHint": "关闭键盘快捷键，仅通过停止按钮停止"
+      }
+    },
     "items": {
+      "stopSession": {
+        "name": "停止运行中的会话",
+        "description": "设置用键盘停止当前会话的方式。若第三方语音浮窗会用到 Esc，可改为双击 Esc、自定义快捷键或关闭。",
+        "keywords": "停止 取消 中断 会话 esc escape 双击 语音 浮窗 输入法 快捷键 stop cancel"
+      },
       "toggleWindow": {
         "name": "呼出或隐藏 Kettu",
         "description": "在任意应用中将 Kettu 主窗口呼出到最前；窗口已聚焦时再次按下可快速隐藏。",
@@ -6789,11 +6806,14 @@
       "conflictCustom": "与“{{name}}”冲突，请先修改该项或改用其他按键。",
       "conflictBuiltin": "与内置快捷键“{{name}}”冲突，请改用其他按键。",
       "conflictStopShortcut": "与 Computer use 紧急停止快捷键冲突，请改用其他按键。",
+      "conflictStopSession": "与“停止运行中的会话”快捷键冲突，请改用其他按键。",
       "conflictToggleWindow": "与全局“呼出或隐藏 Kettu”快捷键冲突，请改用其他按键。",
       "conflictCaptureArea": "与“截取区域到输入框”快捷键冲突。"
     },
     "filterPlaceholder": "筛选快捷键…",
     "fixedHint": "固定的快捷键，不能改",
+    "browserPaneOnlyHint": "仅在浏览器面板激活时生效，仍可将该快捷键分配给其他操作",
+    "stopSessionHint": "可在上方“停止运行中的会话”中修改",
     "noMatch": "没有匹配的快捷键。",
     "sendKeyNote": "发送与换行跟随输入框偏好。",
     "sendKeyLink": "对话 › 输入框"

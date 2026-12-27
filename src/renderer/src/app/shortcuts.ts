@@ -400,18 +400,28 @@ export function useKeyboardShortcuts(): void {
         return run(event, step === 'back' ? back : forward)
       }
 
-      // 3. 固定内置：内置浏览器 DevTools。
+      // 3. Built-in browser DevTools and new browser tab (scoped to the active browser pane so Mod+T stays free for main-session shortcuts).
       const inBrowser =
         closestMatch(event.target, '[data-browser-panel]') ||
         closestMatch(document.activeElement, '[data-browser-panel]')
+      const browserPaneActive = inBrowser || usedPane(fromBrowserPage)?.kind === 'browser'
       if (
         isDevToolsShortcut(event, platform) &&
         !inTerminal &&
         !view.settings.open &&
         !layerOpen() &&
-        (inBrowser || usedPane()?.kind === 'browser')
+        browserPaneActive
       ) {
         return run(event, () => emitAppEvent({ kind: 'toggle-browser-devtools' }))
+      }
+      if (
+        matchesShortcutEvent(event, 'Mod+T', platform) &&
+        !inTerminal &&
+        !view.settings.open &&
+        !layerOpen() &&
+        browserPaneActive
+      ) {
+        return run(event, () => emitAppEvent({ kind: 'new-browser-tab' }))
       }
 
       // 4. Customizable: toggle Swarm panel (default Alt+S).
@@ -597,10 +607,6 @@ export function useKeyboardShortcuts(): void {
       }
 
       const key = event.key.toLowerCase()
-      // A new tab in the browser the user used last; elsewhere the key is left alone.
-      if (key === 't' && !event.shiftKey && usedPane()?.kind === 'browser' && !layerOpen()) {
-        return run(event, () => emitAppEvent({ kind: 'new-browser-tab' }))
-      }
       // Find a file in the active Files workspace, even when focus is outside the pane or on a
       // non-editable preview (empty state, rendered Markdown, images, etc.).
       if (
