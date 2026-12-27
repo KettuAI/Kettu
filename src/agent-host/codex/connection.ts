@@ -28,7 +28,6 @@ import {
   type ForkPoint,
   type HistoryMessage,
   type ListedSession,
-  type McpServer,
   type OpenedSession,
   type PermissionAnswer,
   type PromptBlock,
@@ -133,13 +132,7 @@ import {
   type ModeId,
   type Settings,
 } from './config'
-import {
-  CODEX_BUNDLED_COMPUTER_USE_PLUGINS,
-  CODEX_COMPUTER_USE_MCP_SERVERS,
-  extractConfiguredMcp,
-  isRecord,
-  type ConfiguredMcpServers,
-} from './configured-mcp'
+import { extractConfiguredMcp, isRecord, type ConfiguredMcpServers } from './configured-mcp'
 import { estimateMcpServers, estimateSkills } from './context'
 import { CodexRolloutContextTracker, resolveCodexActiveContextTokens } from './context-usage'
 import {
@@ -211,7 +204,13 @@ import type {
 } from './protocol'
 import { neutralCodexCwd } from './neutral-cwd'
 import { readCodexDefaultMode } from './originator'
-import { codexContextWindows, type CodexContextWindows, type ThreadWindow } from './context-windows'
+import { codexContextWindows, type CodexContextWindows } from './context-windows'
+import {
+  ensureResumedKettuMcp,
+  logMcpStartupFailure,
+  sessionConfig,
+  type BuiltSessionConfig,
+} from './resume-mcp'
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
 import {
   shouldWrapSubagentNotification,
@@ -229,7 +228,7 @@ import {
   type ThreadLifecycleHost,
 } from './thread-lifecycle'
 import { ranOn } from './ran-on'
-import { SkillLists, type SkillPlan } from './skill-lists'
+import { SkillLists } from './skill-lists'
 import { firstUserItemText, listedTitle, subagentParentId, subagentTitle } from './thread-titles'
 
 /** What the driver knows of the launch, for the sign-in and sign-out Codex runs in a terminal. */
@@ -521,141 +520,6 @@ function extractConfiguredPermissionConfig(
     if (entry.present) resolved[snake] = entry.value
   }
   return resolved
-}
-
-/**
- * Per-session config Codex takes at start: the folder trusted only once the user let its own
- * `.codex` settings apply, and otherwise untrusted, which loads none of them and keeps app-server
- * from writing the folder as trusted into the user's own `config.toml`; Kettu's MCP, with the
- * folder's own servers off, since Kettu runs those the user let start; the question tool in
- * Default mode for interactive user sessions (including manually created sub-sessions; turned off
- * via `disableDefaultModeRequestUserInput` on delegated child sessions and automated runs so they
- * report blockers back to their parent instead of emitting dangling async question cards); `mcp_tool_list_changed` so
- * Codex refreshes MCP tools mid-session after `notifications/tools/list_changed`; and with Kettu's
- * memory Codex's own off, so it neither reads its memories nor makes them from it.
- */
-interface BuiltSessionConfig {
-  config: Record<string, JsonValue>
-  /** MCP server keys injected dynamically for this thread only (absent from `config.toml`). */
-  dynamicMcpServers: ReadonlySet<string>
-  /** `config/read` response reused when checking Codex's configured `service_tier`. */
-  configResponse?: ConfigReadResponse | null
-  window?: ThreadWindow
-  skills?: SkillPlan
-}
-
-function sessionConfig(
-  cwd: string,
-  options: SessionOptions,
-  folders: readonly string[] = [cwd],
-  configured: ConfiguredMcpServers | null = null,
-): BuiltSessionConfig {
-  const trust_level = options.projectTrusted ? 'trusted' : 'untrusted'
-  const features: Record<string, JsonValue> = {
-    default_mode_request_user_input: !options.disableDefaultModeRequestUserInput,
-    // Codex gates `notifications/tools/list_changed` catalog refreshes behind this flag
-    // (off by default since 0.165.0; Kettu requires >= 0.166.0).
-    mcp_tool_list_changed: true,
-  }
-  const config: Record<string, JsonValue> = {
-    // Codex keeps a folder's trust by its repository's root, which the user may have trusted.
-    projects: Object.fromEntries(
-      [...new Set([cwd, ...folders])].map((folder) => [folder, { trust_level }]),
-    ),
-    features,
-    // Codex warns in the thread that an under-development feature is on.
-    suppress_unstable_features_warning: true,
-    // app-server otherwise keeps a thread loaded, and its writer lock held, for 60 s after Kettu
-    // lets go of it, so the user's own Codex cannot open it for that minute.
-    thread_unload_delay_secs: 0,
-  }
-  const reserved = new Set<string>([
-    ...(configured?.names ?? []),
-    ...(options.mcpServers ?? []).flatMap((server) => server.replaces ?? []),
-    ...(options.projectServers ?? []),
-  ])
-  const used = new Set<string>()
-  const entries: [string, JsonValue][] = []
-  const autoReplaced: string[] = []
-  for (const server of options.mcpServers ?? []) {
-    const entry = codexServer(server)
-    if (!entry) continue
-    const base = server.name.replace(/\s+/g, '_')
-    const taken = (candidate: string) => reserved.has(candidate) || used.has(candidate)
-    let name = base
-    if (taken(name)) {
-      if (configured?.enabled.has(base)) autoReplaced.push(base)
-      name = `${base}-kettu`
-      for (let n = 2; taken(name); n++) name = `${base}-kettu-${n}`
-    }
-    used.add(name)
-    entries.push([name, entry])
-  }
-  // Codex merges an entry into its own one of the same name, so its own copy is only turned off.
-  // When Codex reported its active layers, omit `{ enabled: false }` for keys absent from those
-  // layers (such as an untrusted `.codex/config.toml`), and preserve the active layer's minimal
-  // transport (`command` or `url`) so Codex 0.177.1+ workspace routing reloads still deserialize a
-  // valid disabled `McpServerConfig` instead of rejecting a transport-less `{ enabled: false }`.
-  const off = [
-    ...(options.mcpServers ?? []).flatMap((server) => server.replaces ?? []),
-    ...(options.projectServers ?? []),
-    ...autoReplaced,
-    ...(options.disableNativeComputerUse && configured !== null
-      ? CODEX_COMPUTER_USE_MCP_SERVERS.filter((name) => configured.names.has(name))
-      : []),
-    ...(options.leaveOwnOut ? (configured?.own ?? []) : []),
-  ].filter((name) => !used.has(name) && (configured === null || configured.names.has(name)))
-  for (const name of new Set(off)) {
-    const transport = configured?.transports.get(name)
-    entries.push([name, transport ? { ...transport, enabled: false } : { enabled: false }])
-  }
-  if (entries.length > 0) config.mcp_servers = Object.fromEntries(entries)
-  if (options.memory) {
-    features.memories = false
-    config.memories = { use_memories: false, generate_memories: false }
-  }
-  if (options.disableNativeComputerUse) {
-    features.computer_use = false
-    const disabledPlugins: Record<string, JsonValue> = Object.fromEntries(
-      CODEX_BUNDLED_COMPUTER_USE_PLUGINS.map((id) => [id, { enabled: false }]),
-    )
-    for (const pluginId of configured?.computerUsePlugins ?? []) {
-      disabledPlugins[pluginId] = { enabled: false }
-    }
-    config.plugins = disabledPlugins
-  }
-  if (options.leaveOwnOut) {
-    // Codex's apps are the user's own connectors.
-    features.apps = false
-    const plugins = [...(configured?.ownPlugins ?? [])].map((id) => [id, { enabled: false }])
-    config.plugins = { ...(config.plugins as object), ...Object.fromEntries(plugins) }
-  }
-  return { config, dynamicMcpServers: used }
-}
-
-/** A server as a thread's `mcp_servers` entry; none for SSE, which Codex cannot speak. */
-function codexServer(server: McpServer): JsonValue | null {
-  if (server.type === 'stdio') {
-    return {
-      command: server.command,
-      args: [...server.args],
-      ...(server.env.length > 0
-        ? { env: Object.fromEntries(server.env.map((v) => [v.name, v.value])) }
-        : {}),
-    }
-  }
-  if (server.type === 'sse') return null
-  return {
-    url: server.url,
-    http_headers: Object.fromEntries(server.headers.map((h) => [h.name, h.value])),
-    ...(server.autoAllow && server.autoAllow.length > 0
-      ? {
-          tools: Object.fromEntries(
-            server.autoAllow.map((tool) => [tool, { approval_mode: 'approve' }]),
-          ),
-        }
-      : {}),
-  }
 }
 
 /** What a side question's read-only fork looked at, as the side chat lists it. */
@@ -965,6 +829,10 @@ export interface CodexConnectionTimings {
   rpcStallProbeMs?: number
   /** How long a liveness probe (`account/read`) waits before declaring app-server unresponsive. */
   livenessTimeoutMs?: number
+  /** How long post-`thread/resume` Kettu MCP verification waits for `starting` state. */
+  kettuMcpStartupWaitMs?: number
+  /** How long post-`thread/resume` Kettu MCP recovery waits for `thread/closed` after unsubscribe. */
+  kettuMcpCloseWaitMs?: number
 }
 
 const DEFAULT_RPC_STALL_PROBE_MS = 15_000
@@ -1037,10 +905,14 @@ export class CodexConnection implements AgentConnection {
   private accountReadSeq = 0
   private accountAppliedSeq = 0
   private readonly startup = new McpStartup()
+  /** Last successful `config/read` MCP layers by `(cwd, projectTrusted)` for transient-error fallback. */
+  private readonly lastConfiguredMcp = new Map<string, ConfiguredMcpServers>()
   private readonly suggestions = new Map<string, CodexSuggestionState>()
   private readonly windows: CodexContextWindows
   private readonly rpcStallProbeMs: number
   private readonly livenessTimeoutMs: number
+  private readonly kettuMcpStartupWaitMs: number | undefined
+  private readonly kettuMcpCloseWaitMs: number | undefined
   private readonly stallTimers = new Set<ReturnType<typeof setTimeout>>()
   private livenessProbe: Promise<boolean> | null = null
   private unresponsiveReported = false
@@ -1053,6 +925,8 @@ export class CodexConnection implements AgentConnection {
   ) {
     this.rpcStallProbeMs = timings.rpcStallProbeMs ?? DEFAULT_RPC_STALL_PROBE_MS
     this.livenessTimeoutMs = timings.livenessTimeoutMs ?? DEFAULT_LIVENESS_TIMEOUT_MS
+    this.kettuMcpStartupWaitMs = timings.kettuMcpStartupWaitMs
+    this.kettuMcpCloseWaitMs = timings.kettuMcpCloseWaitMs
     this.windows = codexContextWindows(launch, (level, message) => hooks.log(level, message))
     const { stream, close } = messageStream(transport)
     this.closeTransport = close
@@ -1639,6 +1513,9 @@ export class CodexConnection implements AgentConnection {
       if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed')) {
         throw error
       }
+      if (!isUnsupportedRpcError(error)) {
+        this.hooks.log('warn', `Codex config/read failed for ${cwd}: ${(error as Error).message}`)
+      }
       // Older Codex releases without `config/read` fall back cleanly.
       return null
     }
@@ -1656,11 +1533,18 @@ export class CodexConnection implements AgentConnection {
     ) {
       return { mcp: null, response: null }
     }
+    const cacheKey = `${options.projectTrusted === true ? '1' : '0'}:${cwd}`
     const response = await this.readConfigForSession(cwd)
-    return {
-      mcp: response ? extractConfiguredMcp(response, options.projectTrusted === true) : null,
-      response,
+    if (response) {
+      const mcp = extractConfiguredMcp(response, options.projectTrusted === true)
+      this.lastConfiguredMcp.delete(cacheKey)
+      this.lastConfiguredMcp.set(cacheKey, mcp)
+      if (this.lastConfiguredMcp.size > 32) {
+        this.lastConfiguredMcp.delete(this.lastConfiguredMcp.keys().next().value!)
+      }
+      return { mcp, response }
     }
+    return { mcp: this.lastConfiguredMcp.get(cacheKey) ?? null, response: null }
   }
 
   /**
@@ -1724,9 +1608,17 @@ export class CodexConnection implements AgentConnection {
         : undefined
       const providerConfig = provider.config as Record<string, JsonValue>
       return {
-        config: { ...built.config, ...providerConfig, ...window?.config },
+        config: {
+          ...built.config,
+          ...providerConfig,
+          ...window?.config,
+          ...(built.config.mcp_servers !== undefined
+            ? { mcp_servers: built.config.mcp_servers }
+            : {}),
+        },
         window,
         dynamicMcpServers: built.dynamicMcpServers,
+        kettuMcpName: built.kettuMcpName,
         configResponse: configured.response,
       }
     }
@@ -1735,6 +1627,7 @@ export class CodexConnection implements AgentConnection {
       return {
         config: { ...built.config, model_provider: explicitProvider },
         dynamicMcpServers: built.dynamicMcpServers,
+        kettuMcpName: built.kettuMcpName,
         configResponse: configured.response,
       }
     }
@@ -2001,30 +1894,34 @@ export class CodexConnection implements AgentConnection {
       !(seen?.customProvider && !isCustomModelProvider(explicitProvider))
         ? known.model
         : null
-    const response = await this.resumeThread({
-      threadId,
-      cwd,
-      ...(mode
-        ? {
-            approvalPolicy: mode.approvalPolicy,
-            approvalsReviewer: mode.approvalsReviewer,
-            sandbox: sandboxMode(mode.sandbox),
-          }
-        : {}),
-      config: builtConfig.config,
-      ...(codexProvider
-        ? {
-            modelProvider: codexProvider.modelProvider,
-            model: codexProvider.model,
-            serviceTier: STANDARD_SERVICE_TIER,
-          }
-        : {
-            ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
-            ...(resumeKnownModel ? { model: resumeKnownModel } : {}),
-          }),
-      ...developerInstructions(options),
-      excludeTurns: true,
-    })
+    const response = await this.resumeThreadWithKettuMcp(
+      {
+        threadId,
+        cwd,
+        ...(mode
+          ? {
+              approvalPolicy: mode.approvalPolicy,
+              approvalsReviewer: mode.approvalsReviewer,
+              sandbox: sandboxMode(mode.sandbox),
+            }
+          : {}),
+        config: builtConfig.config,
+        ...(codexProvider
+          ? {
+              modelProvider: codexProvider.modelProvider,
+              model: codexProvider.model,
+              serviceTier: STANDARD_SERVICE_TIER,
+            }
+          : {
+              ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
+              ...(resumeKnownModel ? { model: resumeKnownModel } : {}),
+            }),
+        ...developerInstructions(options),
+        excludeTurns: true,
+      },
+      hidden ? null : builtConfig.kettuMcpName,
+      options.signal,
+    )
     this.activeThreads.note(threadId, response.thread.status)
     const resumedKnown = known && followSeen ? { ...known, mode: modeFromPolicy(response) } : known
     const baseSettings: Settings | undefined =
@@ -2096,6 +1993,61 @@ export class CodexConnection implements AgentConnection {
       }
     }
     return record
+  }
+
+  /** Runs `thread/resume` and verifies/recovers the injected Kettu MCP server when expected. */
+  private async resumeThreadWithKettuMcp(
+    params: { threadId: string } & Record<string, unknown>,
+    kettuMcpName: string | null,
+    signal?: AbortSignal,
+  ): Promise<ThreadResponse> {
+    const beforeStartupVersion = this.startup.version()
+    const response = await this.resumeThread(params)
+    if (kettuMcpName === null || this.isClosed || signal?.aborted) return response
+    return ensureResumedKettuMcp({
+      threadId: params.threadId,
+      kettuMcpName,
+      response,
+      beforeStartupVersion,
+      startup: this.startup,
+      listMcpServers: async (id) => {
+        try {
+          return await this.mcpPages(id)
+        } catch (error) {
+          if (this.isClosed) return null
+          if (
+            !isUnsupportedRpcError(error) &&
+            !(error instanceof AgentRequestError && error.code === RESOURCE_NOT_FOUND)
+          ) {
+            this.hooks.log(
+              'warn',
+              `Could not verify Codex MCP server "${kettuMcpName}" on ${id}: ${(error as Error).message}`,
+            )
+          }
+          return null
+        }
+      },
+      unsubscribe: (id) =>
+        this.call<{ status?: string }>('thread/unsubscribe', { threadId: id }).catch(
+          (error: unknown) => {
+            if (this.isClosed) return null
+            this.hooks.log(
+              'warn',
+              `Codex thread/unsubscribe before "${kettuMcpName}" retry failed for ${id}: ${(error as Error).message}`,
+            )
+            return null
+          },
+        ),
+      waitClosed: (id, ms) => this.closedOrAfter(id, ms),
+      retryResume: () => this.resumeThread(params),
+      isClosed: () => this.isClosed,
+      log: (level, message) => this.hooks.log(level, message),
+      signal,
+      ...(this.kettuMcpStartupWaitMs !== undefined
+        ? { startupWaitMs: this.kettuMcpStartupWaitMs }
+        : {}),
+      ...(this.kettuMcpCloseWaitMs !== undefined ? { closeWaitMs: this.kettuMcpCloseWaitMs } : {}),
+    })
   }
 
   /**
@@ -3191,6 +3143,7 @@ export class CodexConnection implements AgentConnection {
       }
       this.pending.delete(id)
       this.suggestions.delete(id)
+      this.startup.clearThread(id)
     }
   }
 
@@ -3784,9 +3737,12 @@ export class CodexConnection implements AgentConnection {
       case 'skills/changed':
         for (const id of this.targets.keys()) void this.publishCommands(id)
         return
-      case 'mcpServer/startupStatus/updated':
-        this.startup.record(params as McpServerStartupNotification)
+      case 'mcpServer/startupStatus/updated': {
+        const update = params as McpServerStartupNotification
+        this.startup.record(update)
+        logMcpStartupFailure(update, (level, message) => this.hooks.log(level, message))
         return
+      }
       case 'error':
         this.turnError(p)
         return
@@ -4590,15 +4546,18 @@ export class CodexConnection implements AgentConnection {
       options.providerLaunch?.codexThreadConfig?.modelProvider ??
       explicitCodexModelProvider(options)
     await this.call('thread/unsubscribe', { threadId: record.id })
-    await this.resumeThread({
-      threadId: record.id,
-      cwd,
-      config: built.config,
-      ...(provider ? { modelProvider: provider } : {}),
-      ...(record.settings.model ? { model: record.settings.model } : {}),
-      ...developerInstructions(options),
-      excludeTurns: true,
-    })
+    await this.resumeThreadWithKettuMcp(
+      {
+        threadId: record.id,
+        cwd,
+        config: built.config,
+        ...(provider ? { modelProvider: provider } : {}),
+        ...(record.settings.model ? { model: record.settings.model } : {}),
+        ...developerInstructions(options),
+        excludeTurns: true,
+      },
+      record.hidden ? null : built.kettuMcpName,
+    )
     this.noteOpened(record, cwd, options, built)
     void this.publishCommands(record.id)
   }

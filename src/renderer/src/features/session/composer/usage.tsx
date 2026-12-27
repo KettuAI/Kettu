@@ -547,6 +547,7 @@ export function ContextButton({
           <McpToolChangesDialog
             server={{ id: reviewing.serverId, title: reviewing.title }}
             changes={reviewing.changes ?? null}
+            hostId={sessionHost(sessionId)}
             open
             onOpenChange={(next) => {
               if (!next) setReviewing(null)
