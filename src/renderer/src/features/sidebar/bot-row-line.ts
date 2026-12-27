@@ -222,12 +222,17 @@ export function botUnreadState(
   }
 }
 
+/** Returns the Bot's concise plain-text role summary from description or ROLE.md first sentence. */
+export function botRoleSummary(bot: Pick<BotView, 'description' | 'roleMarkdown'>): string {
+  return plainLine(bot.description) || roleSummaryOf(bot.roleMarkdown)
+}
+
 /**
  * 计算 Bot 空闲态的高可读摘要：
  * 1. 最新对话的回复摘要 (`lastTurn.summary`)
  * 2. 最近一条已完成任务的摘要或标题
  * 3. Bot 的职责简介 (`description` / `roleMarkdown` 首句)
- * 4. 私密标记或 `@handle` 兜底
+ * 4. 私密标记或空态兜底
  */
 export function botIdleSummary(
   bot: Pick<BotView, 'handle' | 'description' | 'roleMarkdown' | 'collab'>,
@@ -256,7 +261,7 @@ export function botIdleSummary(
   const deliveredText = plainLine(delivered?.summary ?? '') || cleanOneLine(delivered?.title)
   if (deliveredText) return { kind: 'preview', text: deliveredText }
 
-  const roleText = plainLine(bot.description) || roleSummaryOf(bot.roleMarkdown)
+  const roleText = botRoleSummary(bot)
   if (roleText) return { kind: 'role', text: roleText }
 
   if (isBotPrivate(bot)) return { kind: 'private' }

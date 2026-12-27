@@ -166,7 +166,8 @@ describe("a Bot's chat rows", () => {
 
     // Private or Bot-workspace work stays reachable under the Bot row, with the main chat first.
     act(() => setWork('Fix the build', { status: 'running' }))
-    expect(toggle()?.textContent).toContain('1 task')
+    expect(toggle()?.textContent).toBe('1')
+    expect(toggle()?.getAttribute('aria-label')).toContain('1 task')
     expect(titles(container)).toEqual(['Main chat', 'Fix the build'])
     expect(row('Main chat')?.querySelector('[role="img"][aria-label="Running"]')).toBeNull()
     expect(row('Fix the build')?.querySelector('[role="img"][aria-label="Running"]')).not.toBeNull()
@@ -344,5 +345,47 @@ describe("a Bot's chat rows", () => {
         .querySelector<HTMLElement>('.kettu-bot-row__item[aria-current="page"]')
         ?.querySelector('.kettu-bot-row__name')?.textContent,
     ).toBe('Paused Idle')
+  })
+
+  it('keeps @handle on line 1 across active and empty states and marks external Bots (#13042)', async () => {
+    patchBot({
+      name: 'Release Bot',
+      handle: 'release-bot',
+      description: '',
+      roleMarkdown: '',
+      chats: [chat('main', null, 'main')],
+    })
+    const { botRow } = await mount()
+    expect(botRow().querySelector('.kettu-bot-row__handle')?.textContent).toBe('@release-bot')
+    expect(botRow().querySelector('.kettu-bot-row__sub')?.textContent).toBe('Ready to chat')
+    expect(botRow().querySelector('.kettu-bot-row__agent')).not.toBeNull()
+    expect(botRow().querySelector('.kettu-bot-row__external')).toBeNull()
+
+    // Once a Bot has a reply summary, @handle still remains visible on line 1.
+    act(() => {
+      patchBot({ chats: [chat('main', 'bot-main', 'main')] })
+      setSession('bot-main', {
+        lastTurn: {
+          endedAt: 100,
+          summary: 'Published v0.1.111 Beta',
+        } as SessionSummary['lastTurn'],
+      })
+    })
+    expect(botRow().querySelector('.kettu-bot-row__handle')?.textContent).toBe('@release-bot')
+    expect(botRow().querySelector('.kettu-bot-row__sub')?.textContent).toBe(
+      'Published v0.1.111 Beta',
+    )
+
+    // External Bots show a subtle External badge instead of an internal Agent mark.
+    act(() => {
+      patchBot({
+        name: 'Muse',
+        handle: 'muse',
+        external: { provider: 'muse' },
+      })
+    })
+    expect(botRow().querySelector('.kettu-bot-row__handle')?.textContent).toBe('@muse')
+    expect(botRow().querySelector('.kettu-bot-row__agent')).toBeNull()
+    expect(botRow().querySelector('.kettu-bot-row__external')?.textContent).toBe('External')
   })
 })

@@ -37,7 +37,7 @@ import {
   type BotRequest,
   type BotView,
 } from '@shared/bots'
-import { canStartChat, externalPlace } from '@shared/external-bots'
+import { canStartChat, EXTERNAL_NAMES, externalPlace } from '@shared/external-bots'
 import { botChatDraftId } from '@shared/sidebar-drafts'
 import { sortPinnedEntries } from '@shared/sidebar-pin-model'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -745,6 +745,7 @@ export const BotRow = memo(function BotRow({
   const expandable = hasMultipleChats || openWork.length > 0
   const showSubchats = expandable && expanded
   // With one chat the pill counts the unlisted work, the only reason the row opens then.
+  const expandCount = hasMultipleChats ? chatCount : openWork.length
   const [toggleLabel, countLabel] = hasMultipleChats
     ? [
         t('bots:sidebar.toggleChats', { name: bot.name, count: chatCount }),
@@ -923,8 +924,13 @@ export const BotRow = memo(function BotRow({
       <span className="kettu-bot-row__text">
         <span className="kettu-bot-row__head">
           <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
+          {bot.handle && <span className="kettu-bot-row__handle">@{bot.handle}</span>}
           <RowHostName hostId={home} />
-          {!bot.external && (
+          {bot.external ? (
+            <span className="kettu-bot-row__external" title={EXTERNAL_NAMES[bot.external.provider]}>
+              {t('bots:sidebar.externalBadge')}
+            </span>
+          ) : (
             <span className="kettu-bot-row__agent" title={modelShort}>
               <AgentMark agent={bot.agentId} hostId={home} size={12} className="shrink-0" />
             </span>
@@ -1043,7 +1049,7 @@ export const BotRow = memo(function BotRow({
         data-has-badges={subagents.length > 0 ? '' : undefined}
         data-badge-open={badgeOpen || undefined}
         data-draft={hasDraft ? '' : undefined}
-        data-expandable={expandable ? (chatCount > 999 ? 'wide' : '') : undefined}
+        data-expandable={expandable ? (expandCount > 99 ? 'wide' : '') : undefined}
       >
         <ContextMenu
           onOpenChange={(next) => {
@@ -1072,7 +1078,7 @@ export const BotRow = memo(function BotRow({
             }}
             className="kettu-bot-row__expand"
           >
-            <span>{countLabel}</span>
+            <span>{expandCount}</span>
             <Glyph icon={ArrowRight01Icon} size={11} />
           </button>
         )}
@@ -1204,8 +1210,6 @@ function BotRowSub({
   }
 
   let content: ReactNode
-  // The ready hint after the handle drops as a whole when line 2 is too narrow for it.
-  let fit = false
   switch (line.kind) {
     case 'needs':
       content = (
@@ -1323,24 +1327,14 @@ function BotRowSub({
           content = <span className="kettu-bot-row__summary">{t('sidebar.line.private')}</span>
           break
         case 'empty':
-          fit = true
-          content = (
-            <>
-              <span className="kettu-bot-row__summary">@{idleSummary.handle}</span>
-              <span className="kettu-bot-row__summary">{t('sidebar.line.readyHint')}</span>
-            </>
-          )
+          content = <span className="kettu-bot-row__summary">{t('sidebar.line.readyHint')}</span>
           break
       }
       break
   }
 
   return (
-    <span
-      className="kettu-bot-row__sub"
-      data-unread={unread ? '' : undefined}
-      data-fit={fit ? '' : undefined}
-    >
+    <span className="kettu-bot-row__sub" data-unread={unread ? '' : undefined}>
       {content}
     </span>
   )
