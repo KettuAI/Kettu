@@ -449,7 +449,7 @@ Theme stylesheets should target these documented `data-kettu-region`, `data-kett
 | `[data-kettu-region="settings"]`        | Settings modal container                                                             |
 | `[data-kettu-region="settings-nav"]`    | Settings left navigation rail                                                        |
 | `[data-kettu-region="settings-body"]`   | Settings active section scroller                                                     |
-| `[data-kettu-region="overview"]`        | Overview page (Review, Panorama, and Resolved views)                                 |
+| `[data-kettu-region="overview"]`        | Inbox page (keeps the `overview` region id for theme compatibility)                  |
 | `[data-kettu-region="usage"]`           | Usage and Plan Limits page                                                           |
 | `[data-kettu-region="routines"]`        | Routines list, routine detail, and new routine pages                                 |
 | `[data-kettu-region="artifacts"]`       | Artifacts directory and Recently deleted page                                        |
@@ -536,7 +536,7 @@ Each side-panel pane kind exposes a `data-kettu-pane` attribute on `[data-kettu-
 | `[data-kettu-slot="marketplace-card"]`       | Marketplace item, featured, search hit, theme, and avatar pack cards    | -                                                                                                |
 | `[data-kettu-slot="artifact-card"]`          | Artifact grid tile, thread artifact card, and starter cards             | `[data-kind]`, `[data-form]`, `[data-open]`, `[data-selected]`, `[data-gone]`                    |
 | `[data-kettu-slot="usage-chart"]`            | Usage page chart and summary metric sections                            | -                                                                                                |
-| `[data-kettu-slot="overview-card"]`          | Overview pulse tiles, surface cards, and review card hosts              | `[data-risk]`                                                                                    |
+| `[data-kettu-slot="overview-card"]`          | Retired (Overview was replaced by Inbox; no longer rendered)            | —                                                                                                |
 | `[data-kettu-slot="dialog"]`                 | Dialog or non-trust AlertDialog popup surface                           | -                                                                                                |
 | `[data-kettu-slot="popover"]`                | Popover, menu, select, combobox, or hover card popup                    | -                                                                                                |
 | `[data-kettu-slot="tooltip"]`                | Tooltip popup                                                           | -                                                                                                |

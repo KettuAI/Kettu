@@ -689,10 +689,6 @@
           "item_one": "{{count}} line for the Dynamic Island",
           "item_other": "{{count}} lines for the Dynamic Island"
         },
-        "overview": {
-          "card_one": "{{count}} card in Overview",
-          "card_other": "{{count}} cards in Overview"
-        },
         "usage": {
           "card_one": "{{count}} card in Usage",
           "card_other": "{{count}} cards in Usage"
@@ -757,9 +753,6 @@
         },
         "island": {
           "item": "Not shown until you turn it on"
-        },
-        "overview": {
-          "card": "Drawn by Kettu; the plugin only gives the data"
         },
         "usage": {
           "card": "Drawn by Kettu; the plugin only gives the data"
@@ -995,9 +988,6 @@
         },
         "island": {
           "item": "Dynamic Island"
-        },
-        "overview": {
-          "card": "Overview"
         },
         "usage": {
           "card": "Usage"

@@ -235,6 +235,8 @@ export function contentsCan(
     })
   }
   for (const slot of PLUGIN_SLOT_IDS) {
+    // Overview was replaced by Inbox; `overview.card` stays accepted for compatibility without being shown.
+    if (slot === 'overview.card') continue
     const entries = (contents.slots ?? []).filter((entry) => entry.slot === slot)
     if (entries.length === 0) continue
     const takes = [

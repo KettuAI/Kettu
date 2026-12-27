@@ -93,7 +93,7 @@ function mainResetKey(main: MainView): string {
 }
 
 /**
- * What the main area shows: the split of sessions and New session, the Overview, the usage page, the routines
+ * What the main area shows: the split of sessions and New session, Inbox, the usage page, the routines
  * pages, the Artifacts page, an artifact, the Marketplace or a task. A page shows alone, and the
  * split waits as it was.
  */

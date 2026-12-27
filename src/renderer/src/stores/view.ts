@@ -197,7 +197,7 @@ type PageView =
       botId?: string | null
     }
   | { kind: 'usage' } // the usage page, opened from the sidebar
-  // The Overview page, opened from the sidebar: every task and session that has something to say.
+  // The Inbox page (keeps the 'overview' id for persisted settings and layouts), opened from the sidebar.
   | { kind: 'overview' }
   // The Routines page, opened from the sidebar; with a null routine id, New routine, which an
   // example on the empty Routines page or a duplicate draft fills in.
