@@ -1,4 +1,3 @@
-import type { McpInstallEntry } from '@shared/mcp-discovery'
 import type { ConfigSyncOnlinePeer } from '@shared/config-sync'
 import type {
   HostSyncApplyRequest,
@@ -10,7 +9,6 @@ import type {
   PluginSyncBackendCall,
   PluginSyncBackendInfo,
 } from '@shared/plugin-sync'
-import type { PluginRecallList } from '@shared/plugin-recalls'
 // The daemon's side of the hosts, as main's AgentHost, TerminalHost and RemoteHost are the app's:
 // their init, what they ask of main, and what is left after a crash. The daemon has no windows,
 // notifications, tray or browser, so what serves those is not answered; remote access is always on,
@@ -30,7 +28,7 @@ import {
   type HostBridgeCall,
 } from '@shared/host-dispatch'
 import { formatPortErrorMessage } from '@shared/port-rpc'
-import { isProjectMoves, type ProjectFolderMove } from '@shared/project-move'
+import { isProjectMoves } from '@shared/project-move'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
 import { withoutDesktop } from '@shared/plugin-system'
 import {
@@ -45,7 +43,6 @@ import type {
   AdminAnswer,
   BusySession,
   BusyTerminal,
-  DaemonClientMeta,
   DirectStatus,
   HostToMain,
   MainToHost,
@@ -57,7 +54,6 @@ import type {
   RelayInit,
   RemoteHostStatus,
   RemoteHostToMain,
-  RemoteSyncHandoffConfirmPrompt,
   RemoteSyncHandoffResult,
   RemoteSyncPeerNotificationWire,
   SettingsCallAnswer,
@@ -69,7 +65,6 @@ import { mcpBridgeFile } from '@shared/mcp-bridge'
 import { BROWSER_UNAVAILABLE } from '@shared/browser'
 import { resolveLocale, type Locale } from '@shared/locale'
 import type { DeviceActivity } from '@shared/remote/activity'
-import { isDirectStatus, isPort } from '@shared/remote/address'
 import { deviceId, otherAccount, type NewDevice } from '@shared/remote/device'
 import {
   parseDiscoveredHosts,
@@ -81,12 +76,7 @@ import {
   type ReverseGrant,
   type ReverseHost,
 } from '@shared/remote/discovery'
-import {
-  parseJoined,
-  type HostAdminEvent,
-  type JoinedDevice,
-  type JoinedVia,
-} from '@shared/remote/host-admin'
+import { parseJoined, type HostAdminEvent } from '@shared/remote/host-admin'
 import {
   hostDisplayName,
   parseClientRelayNodes,
@@ -100,16 +90,10 @@ import {
 } from '@shared/remote/hosts'
 import { isPairingState, type PairingState } from '@shared/remote/pairing'
 import type { RelayGroup, RelayRoutingMode } from '@shared/remote/relay'
-import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/relay-host'
-import {
-  relayReport,
-  type OwnRelayReport,
-  type RelayReport,
-  type RemoteStatus,
-} from '@shared/remote/status'
+import type { RelayReport, RemoteStatus } from '@shared/remote/status'
 import { withSessions } from '@shared/remote/sessions'
 import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
-import type { MarketAccount, MarketCall, MarketCallAnswer } from '@shared/market-publish'
+import type { MarketCallAnswer } from '@shared/market-publish'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
 import type { HostInboxStatus, InboxRecentItem } from '@shared/remote/inbox'
 import type {
@@ -124,12 +108,7 @@ import {
   type RemoteInboxSettings,
   type SettingsFile,
 } from '@shared/settings'
-import type {
-  SshAuditRecord,
-  SshSecretsPush,
-  SshTestResult,
-  SshVaultSnapshot,
-} from '@shared/ssh-vault'
+import type { SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
 import { readOsSystemProxy } from '../agent-host/proxy-resolve'
 import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../main/bot-remote-dispatch'
@@ -157,25 +136,28 @@ import {
 import { ControlError, type DeviceSummary, type HostName, type HostStatus } from './control'
 import { DaemonHostPool } from './host-pool'
 import { PluginHost } from './plugin-host'
-import { ForkedHost, type HostState, type HostTimings } from './forked-host'
+import { ForkedHost } from './forked-host'
+import {
+  MAX_STRING,
+  buildDaemonRelayReport,
+  isInactiveHostState,
+  isRemoteStatus,
+  isStringList,
+  validTimeoutMs,
+  type HostsOptions,
+} from './hosts-support'
 import { daemonUserAgent } from './update'
+
+export type { HostsOptions } from './hosts-support'
 
 type Attention = Extract<HostToMain, { type: 'host:attention' }>
 type ReportParams = Omit<Extract<MainToHost, { type: 'host:report-request' }>, 'type' | 'requestId'>
-
-/** Host states with no live child process where empty busy work is confirmed rather than unknown. */
-function isInactiveHostState(state: HostState): boolean {
-  return state === 'idle' || state === 'stopped' || state === 'failed'
-}
 
 const log = createLogger('daemon')
 // What each host logs carries its own name, as in the app's log.
 const agentLog = createLogger('agent-host')
 const remoteLog = createLogger('remote-host')
 
-const MAX_LIST = 10_000
-const MAX_STRING = 8192
-const MAX_DEVICES = 1000
 /** How long an agent's tree gets between SIGTERM and SIGKILL after its host died, as in main. */
 const GRACE_MS = 2_000
 /** How long a removal waits for the remote host to report the device gone, or an addition added. */
@@ -184,7 +166,7 @@ const REMOVE_TIMEOUT_MS = 10_000
 const DIRECT_WAIT_MS = 2_000
 /** How long a request to the remote host may take before it is answered with nothing, as in main. */
 const REQUEST_TIMEOUT_MS = 10_000
-/** 发现同账号在线主机的等待超时毫秒数。 */
+/** Timeout in milliseconds when discovering online same-account hosts. */
 const DISCOVER_TIMEOUT_MS = 15_000
 /** How long probing latency to every official relay region may take. */
 const MEASURE_TIMEOUT_MS = 20_000
@@ -194,184 +176,11 @@ const REPORT_TIMEOUT_MS = 120_000
 const MAX_PENDING_ENDED_DEVICE_SESSIONS = 2_000
 const DEVICE_LEASE_RECONCILE_TIMEOUT_MS = 5_000
 
-function isStringList(value: unknown): value is string[] {
-  return (
-    Array.isArray(value) &&
-    value.length <= MAX_LIST &&
-    value.every((item) => typeof item === 'string' && item.length <= MAX_STRING)
-  )
-}
-
-function isRemoteStatus(value: unknown): value is RemoteHostStatus {
-  if (typeof value !== 'object' || value === null) return false
-  const {
-    publicKey,
-    plainTextKey,
-    devices,
-    online,
-    refused,
-    direct,
-    sshPort,
-    relays,
-    officialRelays,
-    communityRelays,
-    availableRelays,
-  } = value as Record<string, unknown>
-  const isText = (item: unknown): boolean => typeof item === 'string' && item.length <= MAX_STRING
-  return (
-    typeof publicKey === 'string' &&
-    typeof plainTextKey === 'boolean' &&
-    Array.isArray(devices) &&
-    devices.length <= MAX_DEVICES &&
-    devices.every((device: unknown) => {
-      if (typeof device !== 'object' || device === null) return false
-      const { id, name, kind, platform, lastConnectedAt } = device as Record<string, unknown>
-      return (
-        [id, name, kind, platform].every(isText) &&
-        (lastConnectedAt === null || Number.isFinite(lastConnectedAt))
-      )
-    }) &&
-    Array.isArray(online) &&
-    online.length <= MAX_DEVICES &&
-    online.every(isText) &&
-    Number.isSafeInteger(refused) &&
-    isDirectStatus(direct) &&
-    (sshPort === undefined || sshPort === null || isPort(sshPort)) &&
-    parseRelayStatuses(relays) !== null &&
-    (officialRelays === undefined || parseRelayStatuses(officialRelays) !== null) &&
-    (communityRelays === undefined || parseRelayStatuses(communityRelays) !== null) &&
-    (availableRelays === undefined || parseRelayRegionStatuses(availableRelays) !== null)
-  )
-}
-
-export interface HostsOptions {
-  /** The folder of the daemon's build, which holds each host's bundle. */
-  bundleDir: string
-  dataPath: string
-  version: string
-  systemLocale: Locale
-  settings(): SettingsFile
-  /** The Marketplace's key store, values and OAuth sign-ins, which follows the agent host's init. */
-  marketKeys(): MarketKeysPush
-  /** Managed SSH servers topology snapshot pushed to agent-host at start and on change. */
-  sshVault?(): SshVaultSnapshot
-  /** Managed SSH secrets pushed strictly into agent-host memory at start and on change. */
-  sshSecrets?(): SshSecretsPush
-  /** Appends an SSH audit record emitted by agent-host to the host-local audit log. */
-  onSshAudit?(record: SshAuditRecord): void
-  /** Persists Managed SSH probe results emitted by agent-host into ssh-servers.json. */
-  onSshProbeResults?(results: SshTestResult[]): void
-  /** Something cloud sync covers may have changed in the agent host's stores. */
-  onSyncedDataChanged?(): void
-  /** The agent host asks to keep or clear a server's OAuth sign-in, checked against the settings. */
-  marketOAuth?(serverId: unknown, state: unknown): void
-  /** 可选：宿主外部浏览器打开回调；无头 daemon 默认不提供并返回 false。 */
-  openBrowser?(url: string): Promise<boolean>
-  /** The Kettu account the Marketplace tools publish with, which follows the agent host's init. */
-  marketAccount(): MarketAccount | null
-  /** Makes a Marketplace API call of the agent host's with the account's access token. */
-  marketCall?(call: MarketCall): Promise<MarketCallAnswer>
-  /** Projects given another folder, for what the settings hold by the old one. */
-  projectMoves?(moves: ProjectFolderMove[]): void
-  /** An agent's settings tool reads or changes the daemon's settings. */
-  settingsCall?(call: unknown): SettingsCallAnswer | Promise<SettingsCallAnswer>
-  /** An agent's extension tools list, install, or undo themes via the daemon's ThemeStore. */
-  themeCall?(call: unknown): Promise<ThemeCallAnswer>
-  /** The installed protocol converter's binary, downloaded first when missing. */
-  ensureProtocolBridge?(onProgress: (percent: number) => void): Promise<string>
-  /** Keeps a plugin's secret in the key store, or clears it; null once the store holds it. */
-  installMcp?(entries: McpInstallEntry[]): Promise<string | null>
-  /** Makes the key store's backup key if it has none: null once it is there, else why not. */
-  mcpBackupKey?(): Promise<string | null>
-  pluginSecret?(pluginId: unknown, key: unknown, value: unknown): Promise<string | null>
-  /** Keeps a Bot webhook entry's secret in the key store, or clears it; null once it holds it. */
-  botWebhookSecret?(entryId: unknown, value: unknown): Promise<string | null>
-  botChannelSecret?(connectionId: unknown, values: unknown): Promise<string | null>
-  providerKey?(providerId: unknown, value: unknown, addresses: unknown): Promise<string | null>
-  /** The agent host's first start found the programs of these harnesses; the daemon adds their agents. */
-  firstStart?(harnesses: unknown): void
-  /** The user started a session with this agent, or switched one to it. */
-  agentUsed?(agentId: unknown): void
-  /** The themes plugins bring changed, so the daemon reads them again. */
-  pluginThemes?(): void
-  /** The recalls of malicious plugins, for the native ones the daemon runs. */
-  pluginRecalls?(list: PluginRecallList): void
-  /** The host's X25519 private key, in base64, for the remote host alone. */
-  privateKey: string
-  /** daemon 出向连接其他主机使用的独立设备 X25519 私钥（base64）；缺失时不启用出向客户端。 */
-  deviceKey?: string | null
-  /** daemon 出向连接在握手里声明的系统平台文本，缺省为 process.platform。 */
-  devicePlatform?: string
-  /** 获取当前账号访问令牌，供 Bot 远端桥 account_context 使用。 */
-  accessToken?(): Promise<string | null>
-  /** Replaces the host's identity with a new key, as resetting remote access does; its private key. */
-  newIdentity(): Promise<string>
-  /** The Ed25519 seed the host signs in to the relay with, in base64; null without one. */
-  relayKey: string | null
-  /** The own relay's access key now, null for none (legacy single-key accessor). */
-  accessKey(): string | null
-  /** Per-entry self-hosted relay access keys keyed by `OwnRelayConfig.id`. */
-  accessKeys?(): Readonly<Record<string, string>>
-  /** Account relay groups currently granted (e.g. `['official', 'community']`), or undefined until learned. */
-  relayGroups?(): RelayGroup[] | undefined
-  /** Replaces the relay key, as resetting remote access does; its seed. */
-  newRelayKey(): Promise<string>
-  /** The main relay's origin. */
-  relayUrl: string
-  /** The push gateway's origin. */
-  pushUrl: string
-  /** Whether the daemon is signed in to a Kettu account now. */
-  signedIn(): boolean
-  /** Why no Kettu account can be used here, null when one can. */
-  accountProblem?: string | null
-  /** The id of the Kettu account the daemon is signed in to now, null for none. */
-  accountId?(): string | null
-  /** The system's name for this computer, which devices show unless the owner names it. */
-  hostName: string
-  /** daemon 主机的静态系统与用户元数据，供 remote-host 随 Welcome 下发。 */
-  daemonInfo?: DaemonClientMeta
-  env: NodeJS.ProcessEnv
-  timings?: HostTimings
-  /** Answers an owner's call beyond its sessions, which a device made through the remote host. */
-  admin?(deviceId: unknown, method: unknown, params: unknown): Promise<AdminAnswer>
-  /** The port the last run took channels from SSH on, or null for any free one. */
-  sshPort: number | null
-  /** The remote host listens for SSH on another port, to keep for the next run. */
-  sshPortChanged?(port: number): void
-  /** A host's inspector in a debug run, by its name, or null once the host is gone. */
-  inspector?(name: string, url: string | null): void
-  /** A device of the account asks to be added, or that request ended. */
-  discoveryChanged?(event: DiscoveryRequestEvent): void
-  /** A device that was not paired was added, by any path. */
-  deviceJoined?(device: JoinedDevice, via: JoinedVia): void
-  /** An official relay refused the active credential (4401); parent refreshes if still current. */
-  relayUnauthorized?(token: string): void
-  /** 同账号已配对主机经 Noise 推送的配置同步增量通知。 */
-  syncPeerNotified?(notification: RemoteSyncPeerNotificationWire): void
-  /** 入站同步主密钥转交确认请求（高信任开启时自动放行）。 */
-  syncHandoffConfirm?(prompt: RemoteSyncHandoffConfirmPrompt): void
-  /** agent-host 已启用第三方同步后端插件列表发生变化。 */
-  pluginSyncBackendsChanged?(): void
-  /** 自建中继特性能力列表探测或更新完成。 */
-  ownRelayCapsChanged?(): void
-  /** Optional overrides for sub-host RPC timeouts (defaults to shared timeout constants). */
-  callTimeouts?: {
-    terminalMs?: number
-    deviceMs?: number
-  }
-  /** 可选自定义自建中继能力探测缓存（主要用于单测注入无网络探针）。 */
-  ownRelayCaps?: OwnRelayCapabilities
-}
-
 type AnyHost = ForkedHost<unknown, { type: string }>
 
 interface PendingSubhostCall<Answer> {
   settle(answer: Answer): void
   cancel(): void
-}
-
-function validTimeoutMs(value: number | undefined, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
 }
 
 export class Hosts {
@@ -943,59 +752,14 @@ export class Hosts {
 
   /** The relays as Settings and `kettu status` show them. */
   relayReport(): RelayReport {
-    const remote = this.settings().remote
-    const keys = this.ownRelayKeys()
-    const liveOwnById = new Map(
-      (this.remoteStatus?.ownRelays ?? []).map((entry) => [entry.id ?? 'default', entry]),
-    )
-    const liveOwnByUrl = new Map(
-      (this.remoteStatus?.ownRelays ?? [])
-        .filter((entry) => typeof entry.url === 'string')
-        .map((entry) => [entry.url!, entry]),
-    )
-    const ownRelays: OwnRelayReport[] = remote.ownRelays.map((config) => {
-      const live = liveOwnById.get(config.id) ?? liveOwnByUrl.get(config.url) ?? null
-      const cachedFeatures = this.ownRelayCaps.peek(config.url, config.pin)
-      const features = live?.features ?? (cachedFeatures ? [...cachedFeatures] : undefined)
-      return {
-        id: config.id,
-        name: config.name,
-        url: config.url,
-        enabled: config.enabled,
-        pinned: config.pin !== null,
-        version: live?.version ?? null,
-        rtt: live?.rtt ?? null,
-        web: live?.web ?? false,
-        keyEnd: accessKeyEnd(keys[config.id] ?? null),
-        ...(live?.connection ? { connection: live.connection } : {}),
-        ...(features ? { features } : {}),
-      }
-    })
-    return relayReport({
-      official: remote.relay,
-      officialEnabled: remote.officialRelay,
-      communityEnabled: remote.communityRelay,
-      mode: remote.relayMode,
-      order: remote.relayOrder,
-      ownEnabled: remote.ownRelayEnabled,
-      // The daemon has no switch for Kettu's services.
-      cloud: true,
+    return buildDaemonRelayReport({
+      remote: this.settings().remote,
+      keys: this.ownRelayKeys(),
+      primaryOwnRelayKey: this.primaryOwnRelayKey(),
+      remoteStatus: this.remoteStatus,
       signedIn: this.options.signedIn(),
       accountProblem: this.options.accountProblem ?? null,
-      relays: this.remoteStatus?.relays ?? [],
-      ...(this.remoteStatus?.officialRelays
-        ? { officialRelays: this.remoteStatus.officialRelays }
-        : {}),
-      ...(this.remoteStatus?.communityRelays
-        ? { communityRelays: this.remoteStatus.communityRelays }
-        : {}),
-      ...(this.remoteStatus?.availableRelays
-        ? { available: this.remoteStatus.availableRelays }
-        : {}),
-      own: remote.ownRelay,
-      ownStatus: this.remoteStatus?.ownRelay ?? null,
-      keyEnd: accessKeyEnd(this.primaryOwnRelayKey()),
-      ...(ownRelays.length > 0 ? { ownRelays } : {}),
+      peekOwnRelayFeatures: (url, pin) => this.ownRelayCaps.peek(url, pin),
     })
   }
 
