@@ -998,13 +998,17 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+/* Let the description wrap before squeezing a framed agent/model or project menu. */
+.k-routine__form .ui-sg-row:has(> .k-frame) > .ui-sg-label {
+  flex: 1 1 calc(140px * var(--ui-scale));
+}
 /* A richer menu of the app's own (a project, an agent and its model) framed as the selects are. */
 .k-frame {
   display: inline-flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: center;
   max-width: 100%;
-  min-width: calc(160px * var(--ui-scale));
+  min-width: min(calc(160px * var(--ui-scale)), 100%);
   height: calc(32px * var(--ui-scale));
   border-radius: calc(var(--radius) * 4 / 3);
   background: var(--card);
@@ -1740,6 +1744,16 @@ button.k-run:focus-visible {
   }
   .k-rrow__actions {
     flex-wrap: wrap;
+  }
+}
+@container ui-as-main (max-width: 600px) {
+  .k-routine__form .ui-sg-row:has(> .k-frame) > .ui-sg-label {
+    flex: none;
+  }
+  .k-frame {
+    flex: none;
+    width: 100%;
+    min-width: 0;
   }
 }
 @container k-page (max-width: 600px) {
