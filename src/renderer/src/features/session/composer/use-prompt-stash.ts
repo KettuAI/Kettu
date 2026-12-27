@@ -7,6 +7,7 @@ import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef } from '
 import { ArrowTurnBackwardIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
+import { referencedHostMentions } from '@shared/host-mentions'
 import { referencedModelMentions } from '@shared/model-mentions'
 import { referencedDraftSessionMentions } from '@shared/prompt-stash'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
@@ -53,6 +54,7 @@ import { draftBrowserAnnotations, setDraftBrowserAnnotations } from './browser-a
 import { draftDelegateTarget, setDraftDelegateTarget } from './delegation'
 import { draftQuotes, referencedDraftQuotes, setDraftQuotes } from './draft-quotes'
 import { flushDraft, hasMessage } from './drafts'
+import { draftHostMentions, setDraftHostMentions } from './host-mentions'
 import { draftModelMentions, setDraftModelMentions } from './model-mentions'
 import { draftMentions, setDraftMentions } from './plugin-mentions'
 import { draftSessionMentions, setDraftSessionMentions } from './session-mentions'
@@ -321,6 +323,7 @@ export function usePromptStash({
     const quotes = referencedDraftQuotes(text, draftQuotes(box.draft))
     const sessionMentions = referencedDraftSessionMentions(text, draftSessionMentions(box.draft))
     const modelMentions = referencedModelMentions(text, draftModelMentions(box.draft))
+    const hostMentions = referencedHostMentions(text, draftHostMentions(box.draft))
     const artifacts = draftArtifactAttachments(box.draft)
     const browserAnnotations = draftBrowserAnnotations(box.draft)
     const comments = commentsOf(box.draft)
@@ -333,6 +336,7 @@ export function usePromptStash({
       quotes,
       sessionMentions,
       modelMentions,
+      hostMentions,
       artifacts,
       browserAnnotations,
       comments,
@@ -377,6 +381,7 @@ export function usePromptStash({
       setDraftMentions(box.draft, restored.mentions)
       setDraftSessionMentions(box.draft, restored.sessionMentions)
       setDraftModelMentions(box.draft, restored.modelMentions ?? [])
+      setDraftHostMentions(box.draft, restored.hostMentions ?? [])
       setDraftArtifactAttachments(box.draft, restored.artifacts)
       setDraftBrowserAnnotations(box.draft, restored.browserAnnotations)
       setReplyComments(box.draft, resolveRestoredComments(restored, scopeKey))

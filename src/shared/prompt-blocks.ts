@@ -3,6 +3,7 @@
 // what may change the user's words never touches the rest.
 
 import { SESSION_MENTION_HEADERS } from './bot-session-mentions'
+import { HOST_MENTION_HEADERS } from './host-mentions'
 import { MODEL_MENTION_HEADERS } from './model-mentions'
 
 export const BROWSER_ELEMENT_HEADERS = {
@@ -17,6 +18,7 @@ export const ATTACHED_ARTIFACT_HEADERS = {
 
 const HEADERS: readonly string[] = [
   ...MODEL_MENTION_HEADERS,
+  ...HOST_MENTION_HEADERS,
   ...SESSION_MENTION_HEADERS,
   ...Object.values(BROWSER_ELEMENT_HEADERS),
   ...Object.values(ATTACHED_ARTIFACT_HEADERS),

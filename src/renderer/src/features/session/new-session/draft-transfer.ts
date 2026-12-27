@@ -50,8 +50,18 @@ import {
 } from '../composer/attachments'
 import { setDraftBrowserAnnotations } from '../composer/browser-annotations'
 import { setDraftDelegateTarget } from '../composer/delegation'
-import { referencedModelMentions, type ModelMentionRef } from '@shared/model-mentions'
+import {
+  rebaseHostMentions,
+  referencedHostMentions,
+  type HostMentionRef,
+} from '@shared/host-mentions'
+import {
+  rebaseModelMentions,
+  referencedModelMentions,
+  type ModelMentionRef,
+} from '@shared/model-mentions'
 import { referencedDraftQuotes, setDraftQuotes } from '../composer/draft-quotes'
+import { setDraftHostMentions } from '../composer/host-mentions'
 import { setDraftModelMentions } from '../composer/model-mentions'
 import {
   clearDraft,
@@ -62,6 +72,7 @@ import {
   readDraftArtifacts,
   readDraftAttachments,
   readDraftBrowserAnnotations,
+  readDraftHostMentions,
   readDraftMentions,
   readDraftModelMentions,
   readDraftQuotes,
@@ -148,6 +159,7 @@ interface FullDraftSnapshot {
   quotes: DraftQuote[]
   sessionMentions: SessionMentionRef[]
   modelMentions: ModelMentionRef[]
+  hostMentions: HostMentionRef[]
   browserAnnotations: ReturnType<typeof readDraftBrowserAnnotations>
   hasContent: boolean
 }
@@ -172,6 +184,7 @@ function readFullDraftSnapshot(draftKey: string, liveText?: string): FullDraftSn
   const quotes = referencedDraftQuotes(text, readDraftQuotes(draftKey))
   const sessionMentions = referencedSessionMentions(text, readDraftSessionMentions(draftKey))
   const modelMentions = referencedModelMentions(text, readDraftModelMentions(draftKey))
+  const hostMentions = referencedHostMentions(text, readDraftHostMentions(draftKey))
   const browserAnnotations = readDraftBrowserAnnotations(draftKey)
   const effectiveAttachments = liveAttachments ?? savedAttachments
   return {
@@ -183,6 +196,7 @@ function readFullDraftSnapshot(draftKey: string, liveText?: string): FullDraftSn
     quotes,
     sessionMentions,
     modelMentions,
+    hostMentions,
     browserAnnotations,
     hasContent: hasMessage(text, effectiveAttachments, artifacts, browserAnnotations),
   }
@@ -195,6 +209,7 @@ function toStashInput(snapshot: {
   quotes: readonly DraftQuote[]
   sessionMentions?: readonly SessionMentionRef[]
   modelMentions?: readonly ModelMentionRef[]
+  hostMentions?: readonly HostMentionRef[]
   artifacts: readonly AttachedArtifact[]
   browserAnnotations: readonly ReturnType<typeof readDraftBrowserAnnotations>[number][]
 }): StashedPromptInput {
@@ -205,6 +220,7 @@ function toStashInput(snapshot: {
     quotes: referencedDraftQuotes(snapshot.text, snapshot.quotes),
     sessionMentions: referencedSessionMentions(snapshot.text, snapshot.sessionMentions ?? []),
     modelMentions: referencedModelMentions(snapshot.text, snapshot.modelMentions ?? []),
+    hostMentions: referencedHostMentions(snapshot.text, snapshot.hostMentions ?? []),
     artifacts: snapshot.artifacts,
     browserAnnotations: snapshot.browserAnnotations,
   }
@@ -260,6 +276,7 @@ export function clearNewSessionDraft(draftKey: string): void {
   setDraftQuotes(draftKey, [])
   setDraftSessionMentions(draftKey, [])
   setDraftModelMentions(draftKey, [])
+  setDraftHostMentions(draftKey, [])
   setDraftArtifactAttachments(draftKey, [])
   setDraftBrowserAnnotations(draftKey, [])
   setDraftDelegateTarget(draftKey, null)
@@ -279,12 +296,14 @@ function writeFullDraftToKey(
     quotes: readonly DraftQuote[]
     sessionMentions?: readonly SessionMentionRef[]
     modelMentions?: readonly ModelMentionRef[]
+    hostMentions?: readonly HostMentionRef[]
     browserAnnotations: readonly ReturnType<typeof readDraftBrowserAnnotations>[number][]
   },
 ): void {
   setDraftQuotes(draftKey, payload.quotes)
   setDraftSessionMentions(draftKey, payload.sessionMentions ?? [])
   setDraftModelMentions(draftKey, payload.modelMentions ?? [])
+  setDraftHostMentions(draftKey, payload.hostMentions ?? [])
   setDraftMentions(draftKey, payload.mentions)
   setDraftArtifactAttachments(draftKey, payload.artifacts)
   setDraftBrowserAnnotations(draftKey, payload.browserAnnotations)
@@ -317,6 +336,7 @@ function restoreStashedEntryToDraft(
     quotes: entry.quotes,
     sessionMentions: entry.sessionMentions ?? [],
     modelMentions: entry.modelMentions ?? [],
+    hostMentions: entry.hostMentions ?? [],
     browserAnnotations: entry.browserAnnotations,
   })
 }
@@ -533,21 +553,33 @@ export function transferNewSessionDraft(
 
   // 引用里的主机 ID 以输入框所在主机为准，换主机时须重新换算。
   // Returning references were named for the host the draft had before it went to the Bot.
-  const moved =
+  const fromPerspective = composerHostPerspective(fromHostId)
+  const toPerspective = composerHostPerspective(toHostId)
+  const movedSessions =
     sameHost && !returning
       ? { text: allowed.text, refs: allowed.refs }
-      : rebaseSessionMentions(
-          allowed.text,
-          allowed.refs,
-          composerHostPerspective(fromHostId),
-          composerHostPerspective(toHostId),
-        )
+      : rebaseSessionMentions(allowed.text, allowed.refs, fromPerspective, toPerspective)
+  const movedHosts = sameHost
+    ? { text: movedSessions.text, refs: from.hostMentions }
+    : rebaseHostMentions(movedSessions.text, from.hostMentions, fromPerspective, toPerspective)
+  const movedModels = sameHost
+    ? { text: movedHosts.text, refs: from.modelMentions }
+    : rebaseModelMentions(movedHosts.text, from.modelMentions, fromPerspective, toPerspective)
+  const moved = {
+    text: movedModels.text,
+    sessionMentions: movedSessions.refs,
+    hostMentions: movedHosts.refs,
+    modelMentions: movedModels.refs,
+  }
 
   const incomingStashView = toStashInput({
     text: moved.text,
     savedAttachments: moveSavedAttachments,
     mentions: from.mentions,
     quotes: from.quotes,
+    sessionMentions: moved.sessionMentions,
+    modelMentions: moved.modelMentions,
+    hostMentions: moved.hostMentions,
     artifacts: moveArtifacts,
     browserAnnotations: from.browserAnnotations,
   })
@@ -613,8 +645,9 @@ export function transferNewSessionDraft(
     artifacts: moveArtifacts,
     mentions: from.mentions,
     quotes: from.quotes,
-    sessionMentions: moved.refs,
-    modelMentions: from.modelMentions,
+    sessionMentions: moved.sessionMentions,
+    modelMentions: moved.modelMentions,
+    hostMentions: moved.hostMentions,
     browserAnnotations: from.browserAnnotations,
   })
   withheldByDraft.delete(fromDraftKey)
@@ -627,6 +660,7 @@ export function transferNewSessionDraft(
     setDraftQuotes(fromDraftKey, [])
     setDraftSessionMentions(fromDraftKey, [])
     setDraftModelMentions(fromDraftKey, [])
+    setDraftHostMentions(fromDraftKey, [])
     setDraftArtifactAttachments(fromDraftKey, [])
     setDraftBrowserAnnotations(fromDraftKey, [])
     setDraftDelegateTarget(fromDraftKey, null)
