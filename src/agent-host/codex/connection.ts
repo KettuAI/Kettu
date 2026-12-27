@@ -218,12 +218,9 @@ import {
   wrapSubagentNotification,
 } from './subagent-notification'
 import {
-  CLOSING,
-  CLOSING_RETRY_MS,
   CLOSING_WAIT_MS,
   isUnsupportedRpcError,
   METHOD_NOT_FOUND,
-  NOT_ARCHIVED,
   ThreadLifecycle,
   type ThreadLifecycleHost,
 } from './thread-lifecycle'
@@ -301,20 +298,9 @@ const NOT_FOUND = /no rollout found|thread not loaded|thread not found|unknown t
 // an editor that has it loaded, which app-server keeps for a minute after its last client leaves.
 const HELD_ELSEWHERE = /already has an active writer|writer lock/i
 const HELD_NOTE_MS = 60_000
-const THREAD_ARCHIVED =
-  /(?:\b(?:session|thread)\b[^.\n]{0,128}\bis\s+(?:already\s+)?archived\b|\bcannot\s+resume\s+(?:an?\s+)?archived\s+(?:session|thread)\b)/i
 const INVALID_TURN_REF =
   /\b(?:before_?turn_?id|turn(?:_?id)?)\b.{0,48}\b(?:not found|unknown|invalid|missing|does not exist|no longer exists|not in thread|cannot be found|not belong)\b|\b(?:unknown|invalid|missing|no such|cannot find|could not find)\s+(?:before_?turn_?id|turn(?:_?id)?)\b/i
 const SCHEMA_MISMATCH_FIELD = /\b(?:unknown|unexpected|missing) field\b/i
-
-function isArchivedThreadError(error: unknown): boolean {
-  return (
-    error instanceof AgentRequestError &&
-    error.kind === 'agent_error' &&
-    !NOT_ARCHIVED.test(error.message) &&
-    THREAD_ARCHIVED.test(error.message)
-  )
-}
 
 function isInvalidTurnRefError(error: unknown, ref: string): boolean {
   if (!(error instanceof AgentRequestError) || error.kind !== 'agent_error') return false
@@ -591,6 +577,8 @@ interface ThreadRecord {
   id: string
   /** The folder the session was opened in; null for a thread Kettu only saw. */
   cwd: string | null
+  /** Last open arguments kept so a closing thread can be re-resumed before retrying `turn/start`. */
+  opened?: { cwd: string; options: SessionOptions }
   /** Extra directories outside `cwd` granted to this thread's writable sandbox. */
   additionalDirectories: string[]
   /** Whether history uses paginated item listing or legacy `thread/read` turns. */
@@ -1590,6 +1578,7 @@ export class CodexConnection implements AgentConnection {
     built: BuiltSessionConfig,
     saved = true,
   ): void {
+    record.opened = { cwd, options }
     record.dynamicMcpServers = built.dynamicMcpServers
     this.windows.opened(record.id, built.window)
     if (built.skills) this.skillLists.opened(record.id, cwd, options, built.skills, saved)
@@ -2000,9 +1989,10 @@ export class CodexConnection implements AgentConnection {
     params: { threadId: string } & Record<string, unknown>,
     kettuMcpName: string | null,
     signal?: AbortSignal,
+    until?: number,
   ): Promise<ThreadResponse> {
     const beforeStartupVersion = this.startup.version()
-    const response = await this.resumeThread(params)
+    const response = await this.resumeThread(params, until, signal)
     if (kettuMcpName === null || this.isClosed || signal?.aborted) return response
     return ensureResumedKettuMcp({
       threadId: params.threadId,
@@ -2038,8 +2028,8 @@ export class CodexConnection implements AgentConnection {
             return null
           },
         ),
-      waitClosed: (id, ms) => this.closedOrAfter(id, ms),
-      retryResume: () => this.resumeThread(params),
+      waitClosed: (id, ms) => this.closedOrAfter(id, ms, signal),
+      retryResume: () => this.resumeThread(params, until, signal),
       isClosed: () => this.isClosed,
       log: (level, message) => this.hooks.log(level, message),
       signal,
@@ -2050,53 +2040,12 @@ export class CodexConnection implements AgentConnection {
     })
   }
 
-  /**
-   * `thread/resume`, retrying once via `thread/unarchive` if Codex reports the thread is still
-   * archived, and retrying while app-server finishes closing the thread for up to 10 s.
-   */
-  private async resumeThread(
+  private resumeThread(
     params: { threadId: string } & Record<string, unknown>,
+    until?: number,
+    signal?: AbortSignal,
   ): Promise<ThreadResponse> {
-    const until = Date.now() + CLOSING_WAIT_MS
-    let unarchiveAttempted = false
-    for (;;) {
-      try {
-        return await this.call<ThreadResponse>('thread/resume', params)
-      } catch (error) {
-        this.noteHeld(params.threadId, error)
-        if (
-          !unarchiveAttempted &&
-          !this.isClosed &&
-          !this.lifecycle.unarchiveUnsupported &&
-          isArchivedThreadError(error)
-        ) {
-          unarchiveAttempted = true
-          this.hooks.log(
-            'warn',
-            `Codex thread/resume reported archived thread ${params.threadId}; unarchiving and retrying once`,
-          )
-          try {
-            await this.lifecycle.call('thread/unarchive', params.threadId)
-          } catch (unarchiveError) {
-            if (this.lifecycle.noteUnsupported('thread/unarchive', unarchiveError)) throw error
-            if (!(
-              unarchiveError instanceof AgentRequestError &&
-              NOT_ARCHIVED.test(unarchiveError.message)
-            )) {
-              this.hooks.log(
-                'warn',
-                `Codex thread/unarchive retry failed for ${params.threadId}: ${(unarchiveError as Error).message}`,
-              )
-              throw unarchiveError
-            }
-          }
-          continue
-        }
-        const closing = error instanceof AgentRequestError && CLOSING.test(error.message)
-        if (!closing || this.isClosed || Date.now() >= until) throw error
-        await this.closedOrAfter(params.threadId, CLOSING_RETRY_MS)
-      }
-    }
+    return this.lifecycle.resume(params, until, signal)
   }
 
   /** Has who holds the thread logged, once a minute for each: a sync tries a held one again. */
@@ -2116,22 +2065,26 @@ export class CodexConnection implements AgentConnection {
         return closed()
       },
       call: (method, params) => this.call(method, params),
-      closedOrAfter: (threadId, ms) => this.closedOrAfter(threadId, ms),
+      closedOrAfter: (threadId, ms, signal) => this.closedOrAfter(threadId, ms, signal),
+      noteHeld: (threadId, error) => this.noteHeld(threadId, error),
       codexHome: () => this.effectiveCodexHome(),
       log: (message) => this.hooks.log('warn', message),
     }
   }
 
-  private closedOrAfter(threadId: string, ms: number): Promise<void> {
+  private closedOrAfter(threadId: string, ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.resolve()
     return new Promise((resolve) => {
       const waiters = this.closedWaiters.get(threadId) ?? new Set<() => void>()
       const done = (): void => {
         clearTimeout(timer)
+        signal?.removeEventListener('abort', done)
         waiters.delete(done)
         if (waiters.size === 0) this.closedWaiters.delete(threadId)
         resolve()
       }
       const timer = setTimeout(done, ms)
+      signal?.addEventListener('abort', done, { once: true })
       waiters.add(done)
       this.closedWaiters.set(threadId, waiters)
     })
@@ -2155,7 +2108,7 @@ export class CodexConnection implements AgentConnection {
       return { modelProvider: seen.modelProvider, model: seen.settings.model || null }
     }
     try {
-      const { thread } = await this.call<ThreadReadResponse>('thread/read', { threadId: sessionId })
+      const { thread } = await this.lifecycle.call<ThreadReadResponse>('thread/read', sessionId)
       const modelProvider = thread.modelProvider?.trim()
       if (!modelProvider) return null
       return { modelProvider, model: thread.model ?? null }
@@ -2237,8 +2190,7 @@ export class CodexConnection implements AgentConnection {
       entries: ThreadItemsListResponse['data']
       thread: Thread | null
     }> => {
-      const { thread } = await this.call<ThreadReadResponse>('thread/read', {
-        threadId,
+      const { thread } = await this.lifecycle.call<ThreadReadResponse>('thread/read', threadId, {
         includeTurns: true,
       })
       return {
@@ -2254,9 +2206,10 @@ export class CodexConnection implements AgentConnection {
       const entries: ThreadItemsListResponse['data'] = []
       let cursor: string | null = null
       do {
-        const page: ThreadItemsListResponse = await this.call<ThreadItemsListResponse>(
+        const page: ThreadItemsListResponse = await this.lifecycle.call<ThreadItemsListResponse>(
           'thread/items/list',
-          { threadId, cursor, limit: 200, sortDirection: 'asc' },
+          threadId,
+          { cursor, limit: 200, sortDirection: 'asc' },
         )
         entries.push(...page.data)
         cursor = page.nextCursor
@@ -2319,8 +2272,7 @@ export class CodexConnection implements AgentConnection {
     let thread = loadedThread
     if (!thread) {
       try {
-        const response = await this.call<ThreadReadResponse>('thread/read', {
-          threadId: childId,
+        const response = await this.lifecycle.call<ThreadReadResponse>('thread/read', childId, {
           includeTurns: false,
         })
         thread = response.thread
@@ -2460,34 +2412,39 @@ export class CodexConnection implements AgentConnection {
       explicitProvider !== null &&
       from !== undefined &&
       from.customProvider !== explicitCustomProvider
-    const response = await this.call<ThreadResponse>('thread/fork', {
-      threadId: sessionId,
-      ...(lastTurnId ? { lastTurnId } : {}),
-      cwd,
-      ...(mode
-        ? {
-            approvalPolicy: mode.approvalPolicy,
-            approvalsReviewer: mode.approvalsReviewer,
-            sandbox: sandboxMode(mode.sandbox),
-          }
-        : {}),
-      // A fork takes the model and effort of the configuration, not of its source.
-      ...(codexProvider
-        ? {
-            modelProvider: codexProvider.modelProvider,
-            model: codexProvider.model,
-            serviceTier: STANDARD_SERVICE_TIER,
-          }
-        : {
-            ...(source && !switchingProviderKind ? { model: source.model } : {}),
-            ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
-            ...(explicitCustomProvider ? { serviceTier: STANDARD_SERVICE_TIER } : {}),
-          }),
-      config: builtConfig.config,
-      ...developerInstructions(options),
-      ephemeral: hidden,
-      excludeTurns: true,
-    })
+    const response = await this.lifecycle.run(
+      sessionId,
+      () =>
+        this.call<ThreadResponse>('thread/fork', {
+          threadId: sessionId,
+          ...(lastTurnId ? { lastTurnId } : {}),
+          cwd,
+          ...(mode
+            ? {
+                approvalPolicy: mode.approvalPolicy,
+                approvalsReviewer: mode.approvalsReviewer,
+                sandbox: sandboxMode(mode.sandbox),
+              }
+            : {}),
+          // A fork takes the model and effort of the configuration, not of its source.
+          ...(codexProvider
+            ? {
+                modelProvider: codexProvider.modelProvider,
+                model: codexProvider.model,
+                serviceTier: STANDARD_SERVICE_TIER,
+              }
+            : {
+                ...(source && !switchingProviderKind ? { model: source.model } : {}),
+                ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
+                ...(explicitCustomProvider ? { serviceTier: STANDARD_SERVICE_TIER } : {}),
+              }),
+          config: builtConfig.config,
+          ...developerInstructions(options),
+          ephemeral: hidden,
+          excludeTurns: true,
+        }),
+      { signal: options.signal },
+    )
     const { baseSettings, effectiveResponse, isCustom, customEffortLevels } =
       await this.resolveForkProviderState(from, response, options)
     const record = await this.record(
@@ -2541,7 +2498,7 @@ export class CodexConnection implements AgentConnection {
 
   /** Only a paginated thread's history can be cut; a legacy one keeps it in one rollout. */
   async canRewind(sessionId: string): Promise<boolean> {
-    const { thread } = await this.call<ThreadReadResponse>('thread/read', { threadId: sessionId })
+    const { thread } = await this.lifecycle.call<ThreadReadResponse>('thread/read', sessionId)
     return thread.historyMode === 'paginated'
   }
 
@@ -2556,7 +2513,7 @@ export class CodexConnection implements AgentConnection {
     let customProvider =
       this.isCustomProviderThread(sessionId) || isCustomModelProvider(known?.modelProvider)
     if (!known && !customProvider) {
-      const response = await this.call<ThreadReadResponse>('thread/read', { threadId: sessionId })
+      const response = await this.lifecycle.call<ThreadReadResponse>('thread/read', sessionId)
       readThread = response.thread
       customProvider = isCustomModelProvider(readThread.modelProvider)
     }
@@ -2647,9 +2604,10 @@ export class CodexConnection implements AgentConnection {
       const ids = new Set<string>()
       let cursor: string | null = null
       do {
-        const page: ThreadTurnsListResponse = await this.call<ThreadTurnsListResponse>(
+        const page: ThreadTurnsListResponse = await this.lifecycle.call<ThreadTurnsListResponse>(
           'thread/turns/list',
-          { threadId, cursor, limit: 200, itemsView: 'notLoaded' },
+          threadId,
+          { cursor, limit: 200, itemsView: 'notLoaded' },
         )
         for (const turn of page.data) ids.add(turn.id)
         cursor = page.nextCursor
@@ -2663,8 +2621,7 @@ export class CodexConnection implements AgentConnection {
 
   private async readTurnIds(threadId: string): Promise<Set<string> | null> {
     try {
-      const { thread } = await this.call<ThreadReadResponse>('thread/read', {
-        threadId,
+      const { thread } = await this.lifecycle.call<ThreadReadResponse>('thread/read', threadId, {
         includeTurns: true,
       })
       const ids = new Set<string>()
@@ -2751,24 +2708,29 @@ export class CodexConnection implements AgentConnection {
     const skillRoots = options.skillRoots ?? this.skillLists.rootsOf(sessionId)
     const sideOptions = { ...options, mcpServers: servers, ...(skillRoots ? { skillRoots } : {}) }
     const builtConfig = await this.buildSessionConfig(cwd, sideOptions)
-    const response = await this.call<ThreadResponse>('thread/fork', {
-      threadId: sessionId,
-      cwd,
-      approvalPolicy: 'never',
-      approvalsReviewer: 'user',
-      sandbox: 'read-only',
-      ...(codexProvider
-        ? { modelProvider: codexProvider.modelProvider }
-        : explicitProvider
-          ? { modelProvider: explicitProvider }
-          : {}),
-      ...(forkModel ? { model: forkModel } : {}),
-      ...(forkServiceTier !== undefined ? { serviceTier: forkServiceTier } : {}),
-      config: builtConfig.config,
-      ...developerInstructions(options),
-      ephemeral: true,
-      excludeTurns: true,
-    })
+    const response = await this.lifecycle.run(
+      sessionId,
+      () =>
+        this.call<ThreadResponse>('thread/fork', {
+          threadId: sessionId,
+          cwd,
+          approvalPolicy: 'never',
+          approvalsReviewer: 'user',
+          sandbox: 'read-only',
+          ...(codexProvider
+            ? { modelProvider: codexProvider.modelProvider }
+            : explicitProvider
+              ? { modelProvider: explicitProvider }
+              : {}),
+          ...(forkModel ? { model: forkModel } : {}),
+          ...(forkServiceTier !== undefined ? { serviceTier: forkServiceTier } : {}),
+          config: builtConfig.config,
+          ...developerInstructions(options),
+          ephemeral: true,
+          excludeTurns: true,
+        }),
+      { signal },
+    )
     const { baseSettings, effectiveResponse, isCustom, customEffortLevels } =
       await this.resolveForkProviderState(parent, response, options, wantedModel, models)
     const record = await this.record(
@@ -3326,7 +3288,9 @@ export class CodexConnection implements AgentConnection {
   /** Pushes updated model settings to Codex app-server without changing permission mode policy. */
   private async syncThreadSettings(record: ThreadRecord): Promise<void> {
     try {
-      await this.call('thread/settings/update', this.settingsParams(record, true))
+      await this.lifecycle.run(record.id, () =>
+        this.call('thread/settings/update', this.settingsParams(record, true)),
+      )
     } catch (error) {
       if (this.isClosed) throw error
       this.hooks.log(
@@ -3347,7 +3311,9 @@ export class CodexConnection implements AgentConnection {
     record.deferredModeSync = midTurnRestrictedUpgrade
     const approvalPolicy = this.approvalPolicyFor(record, mode, true)
     try {
-      await this.call('thread/settings/update', this.settingsParams(record, true))
+      await this.lifecycle.run(record.id, () =>
+        this.call('thread/settings/update', this.settingsParams(record, true)),
+      )
     } catch (error) {
       if (this.isClosed) throw error
       this.hooks.log(
@@ -3362,19 +3328,20 @@ export class CodexConnection implements AgentConnection {
         child.settings = { ...child.settings, mode: record.settings.mode }
       }
       if (this.isClosed) break
-      await this.call('thread/settings/update', {
-        threadId: childId,
-        approvalPolicy,
-        approvalsReviewer: mode.approvalsReviewer,
-        sandboxPolicy: sandboxPolicyFor(mode, record.additionalDirectories),
-      }).catch((error: unknown) => {
-        if (!this.isClosed) {
-          this.hooks.log(
-            'warn',
-            `Could not update Codex subagent settings for ${childId}: ${(error as Error).message}`,
-          )
-        }
-      })
+      await this.lifecycle
+        .call('thread/settings/update', childId, {
+          approvalPolicy,
+          approvalsReviewer: mode.approvalsReviewer,
+          sandboxPolicy: sandboxPolicyFor(mode, record.additionalDirectories),
+        })
+        .catch((error: unknown) => {
+          if (!this.isClosed) {
+            this.hooks.log(
+              'warn',
+              `Could not update Codex subagent settings for ${childId}: ${(error as Error).message}`,
+            )
+          }
+        })
     }
   }
 
@@ -3805,9 +3772,11 @@ export class CodexConnection implements AgentConnection {
         break
       }
       case 'thread/closed': {
-        for (const done of [...(this.closedWaiters.get(threadId) ?? [])]) done()
+        const waiters = this.closedWaiters.get(threadId)
+        const awaited = (waiters?.size ?? 0) > 0
+        for (const done of [...(waiters ?? [])]) done()
         const rec = this.threads.get(threadId)
-        if (rec && !this.targets.has(threadId) && !this.hasActiveTurn(rec)) {
+        if (rec && !awaited && !this.targets.has(threadId) && !this.hasActiveTurn(rec)) {
           this.dropThread(threadId)
         }
         break
@@ -4562,13 +4531,71 @@ export class CodexConnection implements AgentConnection {
     void this.publishCommands(record.id)
   }
 
-  private startTurn(
+  /** Re-resumes a thread after `turn/start` raced with teardown so the retried turn finds it loaded. */
+  private async reopenClosingThread(record: ThreadRecord, until: number): Promise<void> {
+    const cwd = record.opened?.cwd ?? record.cwd
+    const options = record.opened?.options ?? {}
+    const built = cwd ? await this.buildSessionConfig(cwd, options) : null
+    const mode = !record.followConfigPolicy ? modeOf(record.settings.mode) : null
+    const codexProvider = options.providerLaunch?.codexThreadConfig
+    const explicitProvider = explicitCodexModelProvider(options)
+    const modelProvider =
+      codexProvider?.modelProvider ??
+      explicitProvider ??
+      (record.customProvider ? record.modelProvider : null)
+    const model = record.settings.model || codexProvider?.model || ''
+    const response = await this.resumeThreadWithKettuMcp(
+      {
+        threadId: record.id,
+        ...(cwd ? { cwd } : {}),
+        ...(mode
+          ? {
+              approvalPolicy: mode.approvalPolicy,
+              approvalsReviewer: mode.approvalsReviewer,
+              sandbox: sandboxMode(mode.sandbox),
+            }
+          : {}),
+        ...(built ? { config: built.config } : {}),
+        ...(modelProvider ? { modelProvider } : {}),
+        ...(model ? { model } : {}),
+        ...(codexProvider || isCustomModelProvider(modelProvider)
+          ? { serviceTier: STANDARD_SERVICE_TIER }
+          : {}),
+        ...developerInstructions(options),
+        excludeTurns: true,
+      },
+      record.hidden ? null : (built?.kettuMcpName ?? null),
+      options.signal,
+      until,
+    )
+    this.activeThreads.note(record.id, response.thread.status)
+    if (cwd && built) this.noteOpened(record, cwd, options, built)
+    this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
+  }
+
+  private async startTurn(
     record: ThreadRecord,
     input: Parameters<CodexConnection['turnParams']>[1],
-  ): Promise<{ turn: Turn }> {
-    return this.skillLists.startTurn(record.id, () =>
-      this.call('turn/start', this.turnParams(record, input)),
-    )
+    prompting?: Prompting,
+  ): Promise<{ turn: Turn } | null> {
+    const until = Date.now() + CLOSING_WAIT_MS
+    try {
+      return await this.lifecycle.run(
+        record.id,
+        () =>
+          this.skillLists.startTurn(record.id, () =>
+            this.call<{ turn: Turn }>('turn/start', this.turnParams(record, input)),
+          ),
+        {
+          until,
+          shouldRetry: () => !prompting?.cancel,
+          beforeRetry: () => this.reopenClosingThread(record, until),
+        },
+      )
+    } catch (error) {
+      if (prompting && this.cancelPendingTurn(record, prompting)) return null
+      throw error
+    }
   }
 
   private promptTurn(
@@ -4589,7 +4616,8 @@ export class CodexConnection implements AgentConnection {
         : mode.sandbox.type
       record.activeTurnSandbox = record.sandboxConstrained ? 'workspaceWrite' : turnSandbox
       record.deferredModeSync = false
-      const response = await this.startTurn(record, userInputs(prompt, options))
+      const response = await this.startTurn(record, userInputs(prompt, options), prompting)
+      if (!response) return null
       sent?.(response.turn.id)
       return response.turn.id
     })
@@ -5053,7 +5081,16 @@ export class CodexConnection implements AgentConnection {
     return this.runTurn(record, async (prompting) => {
       await this.listModels()
       if (this.cancelPendingTurn(record, prompting)) return null
-      await this.call('thread/settings/update', this.settingsParams(record))
+      try {
+        await this.lifecycle.run(
+          record.id,
+          () => this.call('thread/settings/update', this.settingsParams(record)),
+          { shouldRetry: () => !prompting.cancel },
+        )
+      } catch (error) {
+        if (this.cancelPendingTurn(record, prompting)) return null
+        throw error
+      }
       if (this.cancelPendingTurn(record, prompting)) return null
       return start(prompting)
     })
@@ -5103,10 +5140,12 @@ export class CodexConnection implements AgentConnection {
       await this.call<ThreadGoalSetResponse>('thread/goal/set', { threadId: record.id, ...goal })
       if (await this.goalStarted(record, prompting)) return null
       if (this.cancelPendingTurn(record, prompting)) return null
-      const response = await this.startTurn(record, [
-        { type: 'text', text: GOAL_CONTINUATION, text_elements: [] },
-      ])
-      return response.turn.id
+      const response = await this.startTurn(
+        record,
+        [{ type: 'text', text: GOAL_CONTINUATION, text_elements: [] }],
+        prompting,
+      )
+      return response ? response.turn.id : null
     })
   }
 

@@ -5,7 +5,7 @@ import { stat } from 'node:fs/promises'
 import { AgentRequestError, type UpstreamSync } from '../connection'
 import { t } from '../i18n'
 import { findCodexRollout } from '../model-requests/codex'
-import type { ThreadReadResponse } from './protocol'
+import type { ThreadReadResponse, ThreadResponse } from './protocol'
 
 export const METHOD_NOT_FOUND = -32601
 // A thread Kettu let go of a moment ago and app-server still unloads, until `thread/closed`.
@@ -15,6 +15,8 @@ export const CLOSING_WAIT_MS = 10_000
 export const CLOSING_RETRY_MS = 200
 export const NOT_ARCHIVED = /not archived|already unarchived/i
 const ALREADY_ARCHIVED = /already archived/i
+const THREAD_ARCHIVED =
+  /(?:\b(?:session|thread)\b[^.\n]{0,128}\bis\s+(?:already\s+)?archived\b|\bcannot\s+resume\s+(?:an?\s+)?archived\s+(?:session|thread)\b)/i
 const UNSUPPORTED_RPC_METHOD =
   /\bmethod not found\b|\bunknown method\b|\bunhandled method\b|\bnot supported(?:\s+yet)?\b|\bunsupported\b|\bnot implemented\b/i
 
@@ -26,6 +28,19 @@ const RETRY_WAITS_MS = [300, 1_000, 2_000]
 /** The same for a thread that is nowhere, which waiting rarely brings back. */
 const MISSING_WAIT_MS = 200
 const RETRIES_WITHIN_MS = 5_000
+
+export function isClosingError(error: unknown): boolean {
+  return error instanceof AgentRequestError && CLOSING.test(error.message)
+}
+
+export function isArchivedThreadError(error: unknown): boolean {
+  return (
+    error instanceof AgentRequestError &&
+    error.kind === 'agent_error' &&
+    !NOT_ARCHIVED.test(error.message) &&
+    THREAD_ARCHIVED.test(error.message)
+  )
+}
 
 export function isUnsupportedRpcError(error: unknown): boolean {
   return (
@@ -41,8 +56,9 @@ type ThreadPlace = 'active' | 'archived' | 'missing' | 'unknown'
 export interface ThreadLifecycleHost {
   readonly isClosed: boolean
   call<T>(method: string, params?: unknown): Promise<T>
-  /** Settles when Codex says it closed the thread, or after `ms`. */
-  closedOrAfter(threadId: string, ms: number): Promise<void>
+  /** Settles when Codex says it closed the thread, after `ms`, or when `signal` aborts. */
+  closedOrAfter(threadId: string, ms: number, signal?: AbortSignal): Promise<void>
+  noteHeld?(threadId: string, error: unknown): void
   codexHome(): string | null
   log(message: string): void
 }
@@ -81,22 +97,113 @@ export class ThreadLifecycle {
     return true
   }
 
+  /** Runs a thread-scoped operation, waiting for `thread/closed` and retrying while closing. */
+  async run<T>(
+    threadId: string,
+    fn: () => Promise<T>,
+    options?: {
+      until?: number
+      signal?: AbortSignal
+      shouldRetry?: () => boolean
+      beforeRetry?: () => Promise<void>
+    },
+  ): Promise<T> {
+    const until = options?.until ?? Date.now() + CLOSING_WAIT_MS
+    for (;;) {
+      options?.signal?.throwIfAborted()
+      try {
+        return await fn()
+      } catch (error) {
+        if (
+          !isClosingError(error) ||
+          this.host.isClosed ||
+          options?.signal?.aborted ||
+          options?.shouldRetry?.() === false ||
+          Date.now() >= until
+        ) {
+          throw error
+        }
+        await this.host.closedOrAfter(threadId, CLOSING_RETRY_MS, options?.signal)
+        options?.signal?.throwIfAborted()
+        if (this.host.isClosed || options?.shouldRetry?.() === false) throw error
+        if (options?.beforeRetry) {
+          await options.beforeRetry()
+          options?.signal?.throwIfAborted()
+          if (this.host.isClosed || options?.shouldRetry?.() === false) throw error
+        }
+      }
+    }
+  }
+
+  /**
+   * `thread/resume`, retrying once via `thread/unarchive` if Codex reports the thread is still
+   * archived, and retrying while app-server finishes closing the thread for up to `CLOSING_WAIT_MS`.
+   */
+  async resume(
+    params: { threadId: string } & Record<string, unknown>,
+    until = Date.now() + CLOSING_WAIT_MS,
+    signal?: AbortSignal,
+  ): Promise<ThreadResponse> {
+    let unarchiveAttempted = false
+    for (;;) {
+      signal?.throwIfAborted()
+      try {
+        return await this.host.call<ThreadResponse>('thread/resume', params)
+      } catch (error) {
+        this.host.noteHeld?.(params.threadId, error)
+        if (
+          !unarchiveAttempted &&
+          !this.host.isClosed &&
+          !signal?.aborted &&
+          !this.unarchiveUnsupported &&
+          isArchivedThreadError(error)
+        ) {
+          unarchiveAttempted = true
+          this.host.log(
+            `Codex thread/resume reported archived thread ${params.threadId}; unarchiving and retrying once`,
+          )
+          try {
+            await this.call('thread/unarchive', params.threadId, undefined, until, signal)
+          } catch (unarchiveError) {
+            if (this.noteUnsupported('thread/unarchive', unarchiveError)) throw error
+            if (!(
+              unarchiveError instanceof AgentRequestError &&
+              NOT_ARCHIVED.test(unarchiveError.message)
+            )) {
+              this.host.log(
+                `Codex thread/unarchive retry failed for ${params.threadId}: ${(unarchiveError as Error).message}`,
+              )
+              throw unarchiveError
+            }
+          }
+          continue
+        }
+        if (
+          !isClosingError(error) ||
+          this.host.isClosed ||
+          signal?.aborted ||
+          Date.now() >= until
+        ) {
+          throw error
+        }
+        await this.host.closedOrAfter(params.threadId, CLOSING_RETRY_MS, signal)
+      }
+    }
+  }
+
   /** Asks Codex once, retrying only while it finishes closing the thread. */
-  async call<T>(
+  call<T>(
     method: string,
     threadId: string,
     extra?: Record<string, unknown>,
     until = Date.now() + CLOSING_WAIT_MS,
+    signal?: AbortSignal,
   ): Promise<T> {
-    for (;;) {
-      try {
-        return await this.host.call<T>(method, extra ? { threadId, ...extra } : { threadId })
-      } catch (error) {
-        const closing = error instanceof AgentRequestError && CLOSING.test(error.message)
-        if (!closing || this.host.isClosed || Date.now() >= until) throw error
-        await this.host.closedOrAfter(threadId, CLOSING_RETRY_MS)
-      }
-    }
+    return this.run(
+      threadId,
+      () => this.host.call<T>(method, extra ? { threadId, ...extra } : { threadId }),
+      { until, signal },
+    )
   }
 
   async archive(threadId: string): Promise<UpstreamSync> {
@@ -192,7 +299,7 @@ export class ThreadLifecycle {
   private async place(threadId: string, until: number): Promise<ThreadPlace> {
     const read = await within(
       until,
-      this.host.call<ThreadReadResponse>('thread/read', { threadId }),
+      this.call<ThreadReadResponse>('thread/read', threadId, undefined, until),
     )
     const told = read?.thread?.path ?? null
     // Codex names the file of a thread it has not written yet, so the file has to be there.
