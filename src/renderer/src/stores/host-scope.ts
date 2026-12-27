@@ -760,6 +760,14 @@ function overlay(value: unknown, patch: unknown, key = ''): unknown {
       patch as NonNullable<SettingsPatch['marketplace']>,
     )
   }
+  if (key === 'atLimit' && isRecord(value) && isRecord(patch)) {
+    const next: Record<string, unknown> = { ...value }
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === null) delete next[k]
+      else if (v !== undefined) next[k] = structuredClone(v)
+    }
+    return next
+  }
   if (key === 'proxy' || !isRecord(value) || !isRecord(patch)) return structuredClone(patch)
   const next: Record<string, unknown> = { ...value }
   for (const [k, v] of Object.entries(patch)) {

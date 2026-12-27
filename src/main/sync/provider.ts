@@ -235,6 +235,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'workflow.customModels',
   'workflow.customModelTiers',
   'startModes',
+  'atLimit',
   'idleSessions',
   'idleSessions.compact',
   'startedSessions',
@@ -966,6 +967,7 @@ const AGENT_KEYED_SETTINGS: ReadonlyMap<string, (itemKey: string) => string> = n
   (itemKey: string) => string
 >([
   ['startModes', (itemKey) => itemKey],
+  ['atLimit', (itemKey) => itemKey],
   ['workflow.customModels', (itemKey) => itemKey],
   ['workflow.customModelTiers', agentOfModelKey],
 ])
@@ -979,6 +981,20 @@ function agentItems(
   return Object.fromEntries(
     Object.entries(value).filter(([itemKey]) => isPortableAgent(agentOf(itemKey)) === portable),
   )
+}
+
+function sanitizePortableAtLimit(items: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [agentId, rawRule] of Object.entries(items)) {
+    if (!isRecord(rawRule) || !Array.isArray(rawRule.to)) continue
+    const portableTo = rawRule.to.filter(
+      (step) => isRecord(step) && typeof step.agent === 'string' && isPortableAgent(step.agent),
+    )
+    // Skip a swap rule whose targets all belong to local added agents so it stays local.
+    if (rawRule.mode === 'swap' && portableTo.length === 0 && rawRule.to.length > 0) continue
+    out[agentId] = cloneJson({ ...rawRule, to: portableTo })
+  }
+  return out
 }
 
 function sanitizePinnedAgentObject(value: unknown): unknown {
@@ -1064,7 +1080,10 @@ export function extractPortableSettings(
 
     const agentOf = AGENT_KEYED_SETTINGS.get(key)
     if (agentOf) {
-      if (isRecord(raw)) out[key] = cloneJson(agentItems(raw, agentOf, true))
+      if (isRecord(raw)) {
+        const items = agentItems(raw, agentOf, true)
+        out[key] = key === 'atLimit' ? sanitizePortableAtLimit(items) : cloneJson(items)
+      }
       continue
     }
 

@@ -6523,7 +6523,8 @@
           "modelTiers": "自定义模型档位",
           "linkSites": "网站链接的打开位置",
           "trayWidgets": "菜单栏面板小组件",
-          "startModes": "启动模式"
+          "startModes": "启动模式",
+          "atLimit": "额度用完后"
         },
         "kind": {
           "automatic": "自动同步前",

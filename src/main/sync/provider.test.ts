@@ -179,6 +179,16 @@ describe('sync provider whitelist & sanitization', () => {
         'claude-code': 'plan',
         'claude-code~work': 'bypassPermissions',
       },
+      atLimit: {
+        codex: {
+          mode: 'swap',
+          to: [
+            { agent: 'claude-code', model: 'claude-opus-4-6' },
+            { agent: 'claude-code~work', model: 'claude-opus-4-6' },
+          ],
+        },
+        'claude-code~work': { mode: 'stop', to: [] },
+      },
       workflow: {
         enabled: true,
         maxWorkingSteps: 4,
@@ -218,6 +228,9 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['git.backgroundFetch']).toBe(true)
     expect(portable['git.newSessionWorkspace']).toBe('worktree')
     expect(portable['startModes']).toEqual({ 'claude-code': 'plan' })
+    expect(portable['atLimit']).toEqual({
+      codex: { mode: 'swap', to: [{ agent: 'claude-code', model: 'claude-opus-4-6' }] },
+    })
     expect(portable['workflow.customModels']).toEqual({ codex: ['custom-model-1'] })
     expect(portable['workflow.customModelTiers']).toEqual({ 'codex:custom-model-1': 'strong' })
     expect(portable['updates.automatic']).toBe('notify')

@@ -6655,7 +6655,8 @@
           "modelTiers": "Custom model tier",
           "linkSites": "Where links of a site open",
           "trayWidgets": "Menu bar panel widget",
-          "startModes": "Start mode"
+          "startModes": "Start mode",
+          "atLimit": "When the quota runs out"
         },
         "kind": {
           "automatic": "Before an automatic sync",

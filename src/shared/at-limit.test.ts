@@ -1,0 +1,619 @@
+import { describe, expect, it } from 'vitest'
+import type { PlanLimit } from './agent-host'
+import {
+  AT_LIMIT_FALLBACK_WAIT_MS,
+  atLimitStandInChoices,
+  chooseAtLimitTakeover,
+  chooseAtLimitWait,
+  defaultAtLimitSteps,
+  isQuotaLimitLastTurn,
+  resolveAtLimitRule,
+  type AtLimitCandidate,
+  type SessionHome,
+} from './at-limit'
+import type { AgentId, ConfigOption } from './thread'
+
+const NOW = Date.UTC(2026, 11, 27, 10, 0, 0)
+const MIN = 60_000
+const HOUR = 60 * MIN
+
+function modelOpt(
+  value: string,
+  choices: NonNullable<ConfigOption['choices']>,
+  id = 'model',
+): ConfigOption {
+  return { id, name: 'Model', category: 'model', type: 'select', value, choices }
+}
+
+function effortOpt(value: string, values: string[], id = 'thought_level'): ConfigOption {
+  return {
+    id,
+    name: 'Effort',
+    category: 'thought_level',
+    type: 'select',
+    value,
+    choices: values.map((v) => ({ value: v, name: v })),
+  }
+}
+
+function modeOpt(value: string, values: string[], id = 'mode'): ConfigOption {
+  return {
+    id,
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    value,
+    choices: values.map((v) => ({ value: v, name: v })),
+  }
+}
+
+function limit(overrides: Partial<PlanLimit> = {}): PlanLimit {
+  return {
+    window: 'five_hour',
+    label: '5-hour',
+    usedPercent: 100,
+    resetsAt: NOW + 2 * HOUR,
+    state: 'reached',
+    observedAt: NOW - MIN,
+    ...overrides,
+  }
+}
+
+function candidate(
+  overrides: Partial<AtLimitCandidate> & { id: AgentId; name: string },
+): AtLimitCandidate {
+  return {
+    state: 'ready',
+    registered: true,
+    disabled: false,
+    hidden: false,
+    signIn: 'signed-in',
+    startable: true,
+    ...overrides,
+  }
+}
+
+const CLAUDE_MODELS: NonNullable<ConfigOption['choices']> = [
+  { value: 'claude-opus-4-6', name: 'Opus 4.6', modelId: 'claude-opus-4-6' },
+  { value: 'claude-sonnet-4-6', name: 'Sonnet 4.6', modelId: 'claude-sonnet-4-6' },
+]
+
+const CODEX_MODELS: NonNullable<ConfigOption['choices']> = [
+  { value: 'gpt-5.4', name: 'GPT-5.4', modelId: 'gpt-5.4' },
+  { value: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', modelId: 'gpt-5.3-codex' },
+]
+
+const AGY_MODELS: NonNullable<ConfigOption['choices']> = [
+  { value: 'gemini-4-neon', name: 'Gemini 4 Neon', modelId: 'gemini-4-neon' },
+  { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon', modelId: 'gemini-4-carbon' },
+]
+
+describe('resolveAtLimitRule', () => {
+  const order: AgentId[] = ['claude-code', 'claude-code~alt', 'codex', 'antigravity']
+
+  it('uses an agent own rule directly when set', () => {
+    const rule = resolveAtLimitRule({
+      agentId: 'codex',
+      atLimit: {
+        codex: {
+          mode: 'swap',
+          to: [
+            { agent: 'claude-code', model: 'claude-opus-4-6' },
+            { agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' },
+          ],
+        },
+      },
+      continueAfterLimit: false,
+      autoSwitchAccountOnLimit: false,
+      agentOrder: order,
+    })
+    expect(rule).toEqual({
+      mode: 'swap',
+      to: [
+        { agent: 'claude-code', model: 'claude-opus-4-6' },
+        { agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' },
+      ],
+      waitWhenAllExhausted: true,
+      legacy: false,
+    })
+  })
+
+  it('falls back to same-harness swap in agentOrder when legacy autoSwitchAccountOnLimit is on', () => {
+    const withWait = resolveAtLimitRule({
+      agentId: 'claude-code',
+      atLimit: {},
+      continueAfterLimit: true,
+      autoSwitchAccountOnLimit: true,
+      agentOrder: order,
+    })
+    expect(withWait).toEqual({
+      mode: 'swap',
+      to: [{ agent: 'claude-code~alt' }],
+      waitWhenAllExhausted: true,
+      legacy: true,
+    })
+
+    const withoutWait = resolveAtLimitRule({
+      agentId: 'claude-code',
+      atLimit: {},
+      continueAfterLimit: false,
+      autoSwitchAccountOnLimit: true,
+      agentOrder: order,
+    })
+    expect(withoutWait).toEqual({
+      mode: 'swap',
+      to: [{ agent: 'claude-code~alt' }],
+      waitWhenAllExhausted: false,
+      legacy: true,
+    })
+
+    // No other same-harness account falls through to continueAfterLimit.
+    expect(
+      resolveAtLimitRule({
+        agentId: 'codex',
+        atLimit: {},
+        continueAfterLimit: false,
+        autoSwitchAccountOnLimit: true,
+        agentOrder: order,
+      }),
+    ).toEqual({
+      mode: 'stop',
+      to: [],
+      waitWhenAllExhausted: false,
+      legacy: true,
+    })
+  })
+
+  it('falls back to stop when continueAfterLimit is false, else wait', () => {
+    expect(
+      resolveAtLimitRule({
+        agentId: 'codex',
+        atLimit: {},
+        continueAfterLimit: false,
+        autoSwitchAccountOnLimit: false,
+        agentOrder: order,
+      }),
+    ).toEqual({ mode: 'stop', to: [], waitWhenAllExhausted: false, legacy: true })
+
+    expect(
+      resolveAtLimitRule({
+        agentId: 'codex',
+        atLimit: {},
+        continueAfterLimit: true,
+        autoSwitchAccountOnLimit: false,
+        agentOrder: order,
+      }),
+    ).toEqual({ mode: 'wait', to: [], waitWhenAllExhausted: true, legacy: true })
+  })
+})
+
+describe('defaultAtLimitSteps', () => {
+  it('picks other accounts of the same harness first, else the first other agent with its default model', () => {
+    expect(
+      defaultAtLimitSteps({
+        agentId: 'claude-code',
+        candidates: [
+          { id: 'claude-code', defaultModel: 'claude-opus-4-6' },
+          { id: 'codex', defaultModel: 'gpt-5.4' },
+          { id: 'claude-code~work', defaultModel: 'claude-opus-4-6' },
+        ],
+      }),
+    ).toEqual([{ agent: 'claude-code~work' }])
+
+    expect(
+      defaultAtLimitSteps({
+        agentId: 'codex',
+        candidates: [
+          { id: 'codex', defaultModel: 'gpt-5.4' },
+          { id: 'claude-code', defaultModel: 'claude-opus-4-6' },
+        ],
+      }),
+    ).toEqual([{ agent: 'claude-code', model: 'claude-opus-4-6' }])
+  })
+})
+
+describe('chooseAtLimitTakeover', () => {
+  const codexHome: SessionHome = {
+    agentId: 'codex',
+    model: 'gpt-5.4',
+    effort: 'xhigh',
+    mode: 'workspace-write',
+  }
+  const codexRule = resolveAtLimitRule({
+    agentId: 'codex',
+    atLimit: {
+      codex: {
+        mode: 'swap',
+        to: [
+          { agent: 'claude-code', model: 'claude-opus-4-6' },
+          { agent: 'antigravity', model: 'gemini-4-neon' },
+        ],
+      },
+    },
+    agentOrder: ['codex', 'claude-code', 'antigravity'],
+  })
+
+  it('follows chain order, downgrades effort without raising it, and maps permissions no wider', () => {
+    const result = chooseAtLimitTakeover({
+      home: codexHome,
+      currentAgentId: 'codex',
+      rule: codexRule,
+      homeConfig: [
+        modelOpt('gpt-5.4', CODEX_MODELS),
+        effortOpt('xhigh', ['low', 'medium', 'high', 'xhigh']),
+        modeOpt('workspace-write', ['read-only', 'workspace-write', 'agent', 'agent-full-access']),
+      ],
+      candidates: [
+        candidate({
+          id: 'codex',
+          name: 'Codex',
+          config: [modelOpt('gpt-5.4', CODEX_MODELS)],
+          limits: [limit({ resetsAt: NOW + 3 * HOUR })],
+        }),
+        candidate({
+          id: 'claude-code',
+          name: 'Claude Code',
+          config: [
+            modelOpt('claude-opus-4-6', CLAUDE_MODELS),
+            effortOpt('medium', ['low', 'medium', 'high']),
+            modeOpt('default', ['default', 'acceptEdits', 'auto', 'bypassPermissions']),
+          ],
+          limits: [limit({ usedPercent: 25, state: 'ok' })],
+        }),
+        candidate({
+          id: 'antigravity',
+          name: 'Google Antigravity',
+          config: [modelOpt('gemini-4-neon', AGY_MODELS)],
+          limits: [],
+        }),
+      ],
+      now: NOW,
+    })
+
+    expect(result.skipped).toEqual([])
+    expect(result.target).toMatchObject({
+      agentId: 'claude-code',
+      isHome: false,
+      modelValue: 'claude-opus-4-6',
+      effortValue: 'high',
+      modeValue: 'acceptEdits',
+      maxRank: 2,
+      options: {
+        model: 'claude-opus-4-6',
+        thought_level: 'high',
+        mode: 'acceptEdits',
+      },
+    })
+  })
+
+  it('never raises effort when target only offers higher levels than home', () => {
+    const result = chooseAtLimitTakeover({
+      home: { agentId: 'codex', model: 'gpt-5.4', effort: 'low', mode: 'read-only' },
+      currentAgentId: 'codex',
+      rule: codexRule,
+      candidates: [
+        candidate({
+          id: 'claude-code',
+          name: 'Claude Code',
+          config: [
+            modelOpt('claude-opus-4-6', CLAUDE_MODELS),
+            effortOpt('high', ['medium', 'high']),
+            modeOpt('default', ['default', 'acceptEdits', 'auto']),
+          ],
+          limits: [],
+        }),
+      ],
+      now: NOW,
+    })
+
+    expect(result.target?.effortValue).toBeNull()
+    expect(result.target?.options.thought_level).toBeUndefined()
+    expect(result.target?.modeValue).toBe('default')
+    expect(result.target?.maxRank).toBe(1)
+  })
+
+  it('returns to home at the next exhaustion once home has reset, restoring home model, effort, and mode', () => {
+    const result = chooseAtLimitTakeover({
+      home: codexHome,
+      currentAgentId: 'claude-code',
+      rule: codexRule,
+      candidates: [
+        candidate({
+          id: 'codex',
+          name: 'Codex',
+          config: [
+            modelOpt('gpt-5.3-codex', CODEX_MODELS),
+            effortOpt('medium', ['low', 'medium', 'high', 'xhigh']),
+            modeOpt('read-only', ['read-only', 'workspace-write', 'agent', 'agent-full-access']),
+          ],
+          limits: [limit({ usedPercent: 0, state: 'ok' })],
+        }),
+        candidate({
+          id: 'claude-code',
+          name: 'Claude Code',
+          config: [modelOpt('claude-opus-4-6', CLAUDE_MODELS)],
+          limits: [limit({ resetsAt: NOW + 4 * HOUR })],
+        }),
+        candidate({
+          id: 'antigravity',
+          name: 'Google Antigravity',
+          config: [modelOpt('gemini-4-neon', AGY_MODELS)],
+          limits: [],
+        }),
+      ],
+      now: NOW,
+    })
+
+    expect(result.target).toMatchObject({
+      agentId: 'codex',
+      isHome: true,
+      modelValue: 'gpt-5.4',
+      effortValue: 'xhigh',
+      modeValue: 'workspace-write',
+    })
+  })
+
+  it('skips exhausted, signed-out, disabled, model-unavailable, and already-tried steps with reasons, and tries agents with unreadable limits', () => {
+    const rule = resolveAtLimitRule({
+      agentId: 'codex',
+      atLimit: {
+        codex: {
+          mode: 'swap',
+          to: [
+            { agent: 'claude-code', model: 'claude-opus-4-6' },
+            { agent: 'claude-code~alt', model: 'claude-opus-4-6' },
+            { agent: 'codex~off' },
+            { agent: 'codex~nomodel' },
+            { agent: 'antigravity', model: 'gemini-4-neon' },
+          ],
+        },
+      },
+      agentOrder: [
+        'codex',
+        'claude-code',
+        'claude-code~alt',
+        'codex~off',
+        'codex~nomodel',
+        'antigravity',
+      ],
+    })
+
+    const result = chooseAtLimitTakeover({
+      home: codexHome,
+      currentAgentId: 'codex',
+      rule,
+      candidates: [
+        candidate({
+          id: 'claude-code',
+          name: 'Claude Code',
+          config: [modelOpt('claude-opus-4-6', CLAUDE_MODELS)],
+          limits: [limit({ resetsAt: NOW + 2 * HOUR })],
+        }),
+        candidate({
+          id: 'claude-code~alt',
+          name: 'Claude Alt',
+          signIn: 'required',
+          config: [modelOpt('claude-opus-4-6', CLAUDE_MODELS)],
+        }),
+        candidate({
+          id: 'codex~off',
+          name: 'Codex Off',
+          disabled: true,
+          config: [modelOpt('gpt-5.4', CODEX_MODELS)],
+        }),
+        candidate({
+          id: 'codex~nomodel',
+          name: 'Codex No Model',
+          config: [modelOpt('gpt-5.3-codex', [{ value: 'gpt-5.3-codex', name: 'GPT-5.3 Codex' }])],
+        }),
+        candidate({
+          id: 'antigravity',
+          name: 'Google Antigravity',
+          config: [modelOpt('gemini-4-neon', AGY_MODELS)],
+          limits: [],
+        }),
+      ],
+      now: NOW,
+    })
+
+    expect(result.target?.agentId).toBe('antigravity')
+    expect(result.target?.remainingPercent).toBeNull()
+    expect(result.skipped).toEqual([
+      {
+        agentId: 'claude-code',
+        agentName: 'Claude Code',
+        reason: 'exhausted',
+        resetsAt: NOW + 2 * HOUR,
+      },
+      { agentId: 'claude-code~alt', agentName: 'Claude Alt', reason: 'signed_out' },
+      { agentId: 'codex~off', agentName: 'Codex Off', reason: 'disabled' },
+      { agentId: 'codex~nomodel', agentName: 'Codex No Model', reason: 'model_unavailable' },
+    ])
+
+    // Already tried in this round is skipped and prevents loops.
+    const secondPass = chooseAtLimitTakeover({
+      home: codexHome,
+      currentAgentId: 'antigravity',
+      rule,
+      candidates: [
+        candidate({
+          id: 'codex',
+          name: 'Codex',
+          config: [modelOpt('gpt-5.4', CODEX_MODELS)],
+          limits: [],
+        }),
+      ],
+      excludeAgentIds: new Set<AgentId>(['codex']),
+      now: NOW,
+    })
+    expect(secondPass.target).toBeNull()
+    expect(secondPass.skipped[0]).toMatchObject({ agentId: 'codex', reason: 'tried' })
+  })
+
+  it('returns stand-in choices in chain order without hidden quota ranking', () => {
+    const standIns = atLimitStandInChoices({
+      home: codexHome,
+      currentAgentId: 'codex',
+      rule: codexRule,
+      candidates: [
+        candidate({
+          id: 'claude-code',
+          name: 'Claude Code',
+          config: [modelOpt('claude-opus-4-6', CLAUDE_MODELS)],
+          limits: [limit({ usedPercent: 90, state: 'ok' })],
+        }),
+        candidate({
+          id: 'antigravity',
+          name: 'Google Antigravity',
+          config: [modelOpt('gemini-4-neon', AGY_MODELS)],
+          limits: [limit({ usedPercent: 5, state: 'ok' })],
+        }),
+      ],
+      now: NOW,
+    })
+    expect(standIns.map((c) => c.agentId)).toEqual(['claude-code', 'antigravity'])
+  })
+})
+
+describe('chooseAtLimitWait', () => {
+  const codexHome: SessionHome = { agentId: 'codex', model: 'gpt-5.4', effort: 'high' }
+  const swapRule = resolveAtLimitRule({
+    agentId: 'codex',
+    atLimit: {
+      codex: {
+        mode: 'swap',
+        to: [
+          { agent: 'claude-code', model: 'claude-opus-4-6' },
+          { agent: 'antigravity', model: 'gemini-4-neon' },
+        ],
+      },
+    },
+    agentOrder: ['codex', 'claude-code', 'antigravity'],
+  })
+
+  it('waits for whichever step in [home, ...steps] resets earliest', () => {
+    const wait = chooseAtLimitWait({
+      home: codexHome,
+      currentAgentId: 'antigravity',
+      rule: swapRule,
+      candidates: [
+        candidate({
+          id: 'codex',
+          name: 'Codex',
+          config: [modelOpt('gpt-5.4', CODEX_MODELS)],
+          limits: [limit({ resetsAt: NOW + 3 * HOUR })],
+        }),
+        candidate({
+          id: 'claude-code',
+          name: 'Claude Code',
+          config: [modelOpt('claude-opus-4-6', CLAUDE_MODELS)],
+          limits: [limit({ resetsAt: NOW + HOUR })],
+        }),
+        candidate({
+          id: 'antigravity',
+          name: 'Google Antigravity',
+          config: [modelOpt('gemini-4-neon', AGY_MODELS)],
+          limits: [limit({ resetsAt: NOW + 4 * HOUR })],
+        }),
+      ],
+      now: NOW,
+    })
+
+    expect(wait).toMatchObject({
+      agentId: 'claude-code',
+      isHome: false,
+      resetsAt: NOW + HOUR,
+      source: 'limit',
+      modelValue: 'claude-opus-4-6',
+    })
+  })
+
+  it('uses retryAt when limit reset is absent, else falls back to 30 minutes', () => {
+    const waitRule = resolveAtLimitRule({
+      agentId: 'codex',
+      atLimit: { codex: { mode: 'wait', to: [] } },
+      agentOrder: ['codex'],
+    })
+
+    const fromRetryAt = chooseAtLimitWait({
+      home: codexHome,
+      currentAgentId: 'codex',
+      rule: waitRule,
+      candidates: [
+        candidate({ id: 'codex', name: 'Codex', config: [modelOpt('gpt-5.4', CODEX_MODELS)] }),
+      ],
+      currentRetryAt: NOW + 45 * MIN,
+      now: NOW,
+    })
+    expect(fromRetryAt).toMatchObject({
+      agentId: 'codex',
+      resetsAt: NOW + 45 * MIN,
+      source: 'retry_at',
+    })
+
+    const fallback = chooseAtLimitWait({
+      home: codexHome,
+      currentAgentId: 'codex',
+      rule: waitRule,
+      candidates: [
+        candidate({ id: 'codex', name: 'Codex', config: [modelOpt('gpt-5.4', CODEX_MODELS)] }),
+      ],
+      now: NOW,
+    })
+    expect(fallback).toMatchObject({
+      agentId: 'codex',
+      resetsAt: NOW + AT_LIMIT_FALLBACK_WAIT_MS,
+      source: 'fallback_30m',
+    })
+  })
+
+  it('returns null for stop unless forceWait is set', () => {
+    const stopRule = resolveAtLimitRule({
+      agentId: 'codex',
+      atLimit: { codex: { mode: 'stop', to: [] } },
+      agentOrder: ['codex'],
+    })
+    const candidates = [
+      candidate({
+        id: 'codex',
+        name: 'Codex',
+        config: [modelOpt('gpt-5.4', CODEX_MODELS)],
+        limits: [limit({ resetsAt: NOW + HOUR })],
+      }),
+    ]
+    expect(
+      chooseAtLimitWait({
+        home: codexHome,
+        currentAgentId: 'codex',
+        rule: stopRule,
+        candidates,
+        now: NOW,
+      }),
+    ).toBeNull()
+
+    expect(
+      chooseAtLimitWait({
+        home: codexHome,
+        currentAgentId: 'codex',
+        rule: stopRule,
+        candidates,
+        forceWait: true,
+        now: NOW,
+      }),
+    ).toMatchObject({
+      agentId: 'codex',
+      resetsAt: NOW + HOUR,
+      source: 'limit',
+    })
+  })
+})
+
+describe('isQuotaLimitLastTurn', () => {
+  it('matches limit and failed usage_limit, never out_of_credit or auth failures', () => {
+    expect(isQuotaLimitLastTurn({ reason: 'limit' })).toBe(true)
+    expect(isQuotaLimitLastTurn({ reason: 'failed', failureReason: 'usage_limit' })).toBe(true)
+    expect(isQuotaLimitLastTurn({ reason: 'failed', failureReason: 'out_of_credit' })).toBe(false)
+    expect(isQuotaLimitLastTurn({ reason: 'failed', failureReason: 'auth_required' })).toBe(false)
+    expect(isQuotaLimitLastTurn({ reason: 'end_turn' })).toBe(false)
+  })
+})

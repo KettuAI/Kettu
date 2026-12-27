@@ -148,6 +148,7 @@ export const HOST_SETTING_KEYS = {
   mcp: 'all',
   marketplace: 'all',
   startModes: 'all',
+  atLimit: 'all',
   idleSessions: 'all',
   workflow: 'all',
   startedSessions: 'all',
@@ -263,6 +264,8 @@ export interface HostSettingsPart {
   mcp: SettingsFile['mcp']
   marketplace: SettingsFile['marketplace']
   startModes: SettingsFile['startModes']
+  /** Per-agent quota-exhausted rules; absent from older hosts. */
+  atLimit?: SettingsFile['atLimit']
   idleSessions: SettingsFile['idleSessions']
   workflow: Pick<SettingsFile['workflow'], 'maxWorkingSteps'> & {
     /** Workflow 功能总开关；旧版宿主缺省时默认开启。 */
@@ -685,6 +688,11 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
     }
     if (section === 'remoteDesktop') {
       next.remoteDesktop = remoteDesktopOf(value as HostSettingsPart['remoteDesktop'] | undefined)
+      continue
+    }
+    if (section === 'atLimit') {
+      if (value === undefined) delete next.atLimit
+      else next.atLimit = structuredClone(value)
       continue
     }
     if (keys === 'all') {
