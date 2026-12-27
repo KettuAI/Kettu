@@ -40,7 +40,7 @@ import {
   sanitizeMigrationPlanSecrets,
   scanMigrationFileForSecrets,
 } from './secret-scan'
-import { BOT_ZIP_LIMITS, openZip, ZipLimitError } from './zip-reader'
+import { BOT_ZIP_LIMITS, declaredZipEntrySize, openZip, ZipLimitError } from './zip-reader'
 
 const MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 const MAX_BOT_FILE_BYTES = 512 * 1024
@@ -564,7 +564,7 @@ function zipPathParts(entryName: string): string[] {
 }
 
 async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectResult> {
-  const { entries, folders, read } = await openZip(zipPath)
+  const { entries, folders, read, verify } = await openZip(zipPath)
   const archiveSizeBytes = (await stat(zipPath)).size
 
   const checked = checkZipEntries(entries)
@@ -633,26 +633,7 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
       content: files.memory.slice(0, MIGRATION_MAX_TEXT_CHARS),
     })
   }
-  let workspaceFileCount = 0
-  let workspaceMarkdownCount = 0
-  let skippedSpace = 0
-  const tooManyFiles = (): string => t('migration.workspaceTooManyFiles', { max: MAX_SPACE_FILES })
   for (const file of readable) {
-    const spaceRel = spacePath(file, files.spaceFolder)
-    if (spaceRel !== null) {
-      workspaceFileCount += 1
-      if (spaceRel.toLowerCase().endsWith('.md')) workspaceMarkdownCount += 1
-      if (workspaceFileCount > MAX_SPACE_FILES && skippedSpace < MAX_SKIPPED_SPACE_ITEMS) {
-        skippedSpace += 1
-        skipped.push({
-          source: 'orca',
-          category: 'unsupported',
-          label: `${name}/space/${spaceRel}`,
-          reason: tooManyFiles(),
-          path: spaceRel,
-        })
-      }
-    }
     const inMemory = files.memoryFolder ? pathInside(file.parts, files.memoryFolder) : null
     const base = inMemory?.length === 1 ? inMemory[0]! : null
     if (base === null || !base.toLowerCase().endsWith('.md')) continue
@@ -663,6 +644,69 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
       filename: `memory/${base}`,
       content: content.slice(0, MIGRATION_MAX_TEXT_CHARS),
     })
+  }
+
+  let workspaceFileCount = 0
+  let workspaceMarkdownCount = 0
+  let eligibleSpaceFiles = 0
+  let spaceBytes = 0
+  let skippedSpace = 0
+  const fileTooLarge = (): string =>
+    t('migration.fileTooLarge', { mb: MAX_SPACE_FILE_BYTES / 1024 / 1024 })
+  const tooManyFiles = (): string => t('migration.workspaceTooManyFiles', { max: MAX_SPACE_FILES })
+  const skipSpace = (rel: string, reason: string): void => {
+    if (skippedSpace >= MAX_SKIPPED_SPACE_ITEMS) return
+    skippedSpace += 1
+    skipped.push({
+      source: 'orca',
+      category: 'unsupported',
+      label: `${name}/space/${rel}`,
+      reason,
+      path: rel,
+    })
+  }
+  for (const file of readable) {
+    const spaceRel = spacePath(file, files.spaceFolder)
+    if (spaceRel === null) continue
+    const declaredSize = declaredZipEntrySize(file.entry)
+    if (declaredSize !== undefined && declaredSize > MAX_SPACE_FILE_BYTES) {
+      skipSpace(spaceRel, fileTooLarge())
+      continue
+    }
+    if (eligibleSpaceFiles >= MAX_SPACE_FILES) {
+      workspaceFileCount += 1
+      if (spaceRel.toLowerCase().endsWith('.md')) workspaceMarkdownCount += 1
+      skipSpace(spaceRel, tooManyFiles())
+      continue
+    }
+    if (declaredSize !== undefined && spaceBytes + declaredSize > MAX_SPACE_TOTAL_BYTES) {
+      skipSpace(spaceRel, t('migration.workspaceFull'))
+      break
+    }
+    let actualBytes: number
+    try {
+      actualBytes = await verify(file.entry)
+    } catch (error) {
+      if (!(error instanceof ZipLimitError)) throw error
+      if (error.limit === 'entry') {
+        skipSpace(spaceRel, fileTooLarge())
+        continue
+      }
+      skipSpace(spaceRel, t('migration.workspaceFull'))
+      break
+    }
+    if (actualBytes > MAX_SPACE_FILE_BYTES) {
+      skipSpace(spaceRel, fileTooLarge())
+      continue
+    }
+    if (spaceBytes + actualBytes > MAX_SPACE_TOTAL_BYTES) {
+      skipSpace(spaceRel, t('migration.workspaceFull'))
+      break
+    }
+    spaceBytes += actualBytes
+    eligibleSpaceFiles += 1
+    workspaceFileCount += 1
+    if (spaceRel.toLowerCase().endsWith('.md')) workspaceMarkdownCount += 1
   }
 
   const bot: MigratedBot = {
@@ -764,6 +808,11 @@ export async function extractBotWorkspaceFilesFromTarget(
           label: `${botName}/space/${rel}`,
           reason: 'Credential file excluded from workspace import',
         })
+        continue
+      }
+      const declaredSize = declaredZipEntrySize(file.entry)
+      if (declaredSize !== undefined && declaredSize > MAX_SPACE_FILE_BYTES) {
+        skipOversized(rel, fileTooLarge())
         continue
       }
       if (files.length >= MAX_SPACE_FILES) {
