@@ -92,6 +92,7 @@ import { ensureSharedAgyConfig } from '@shared/antigravity-config-link'
 import { signsInWithKeyOnly } from '@shared/agents'
 import { takesAutoCompact } from '@shared/auto-compact'
 import type { AgentProcess } from '@shared/host-control'
+import { isHarnessInstalled } from '@shared/harness-install-state'
 import { offersTerminalFollow } from '@shared/kettu-builtin'
 import {
   agentColor,
@@ -2673,29 +2674,27 @@ export class AgentManager {
   ): Promise<{ command: string | null; error: string | null }> {
     const { h } = this.slot(agentId)
     await this.detectAll()
+    if (!h.detection) await (h.detecting ?? this.detect(h))
     if (h.task?.state === 'running') {
       throw invalidParams(t('agent.uninstall.busy', { agent: h.def.name }))
+    }
+    const adapterDir = path.join(this.deps.adaptersDir, h.def.id)
+    const hasAdapter = (await stat(adapterDir).catch(() => null)) !== null
+    if (!isHarnessInstalled(this.status(h.home)) && !hasAdapter) {
+      throw invalidParams(t('agent.notInstalled', { agent: h.def.name }))
     }
     const program = removeProgram ? this.programUninstall(h) : null
     await this.stopAutoUpdate(h)
     for (const slot of this.agentsOf(h)) await this.stopProcess(slot)
-    await rm(path.join(this.deps.adaptersDir, h.def.id), { recursive: true, force: true })
+    await rm(adapterDir, { recursive: true, force: true })
     // What the stopped processes reported belongs to the install that is gone.
     for (const slot of this.agentsOf(h)) {
       slot.init = null
       slot.initRecord = null
     }
     this.deps.diagnostics.event(h.def.id, 'uninstall', 'removed what Kettu installed')
-    h.latest = null
-    h.skipped = null
-    h.cliSkipped = null
-    h.task = null
-    h.detection = null
-    h.installedCli = null
-    h.ran = null
-    h.stay = null
-    h.failed = null
-    h.moved = null
+    h.latest = h.skipped = h.cliSkipped = h.task = h.detection = null
+    h.installedCli = h.ran = h.stay = h.failed = h.moved = null
     if (!program) return { command: null, error: null }
     await this.deps.env.ready()
     const { platform } = this.deps

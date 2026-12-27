@@ -1200,6 +1200,8 @@ const HERMES_EFFORT_LEVELS: readonly string[] = [
   'max',
 ]
 const HERMES_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
+const GOOSE_EFFORT_LEVELS: readonly string[] = ['off', 'low', 'medium', 'high', 'max']
+const GOOSE_DEFAULT_EFFORT_LEVELS: readonly string[] = ['off', 'low', 'medium', 'high', 'max']
 
 /**
  * Built-in Antigravity (`agy`) gateway models whose `-<level>` variants `agy` groups under the
@@ -1247,6 +1249,7 @@ export function providerEffortOptionId(harnessId: HarnessId): string | null {
       return 'effort'
     case 'pi':
     case 'antigravity':
+    case 'goose':
       return 'thought_level'
     case 'omp':
       return 'thinking'
@@ -1444,6 +1447,17 @@ export function providerModelEffortLevels(
         if (levels.length > 0) return levels
       }
       if (model?.reasoning === true) return [...HERMES_DEFAULT_EFFORT_LEVELS]
+      return []
+    }
+    case 'goose': {
+      if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
+        const levels = normalize(model.reasoningLevels, GOOSE_EFFORT_LEVELS, {
+          none: 'off',
+          xhigh: 'max',
+        })
+        if (levels.length > 0) return levels
+      }
+      if (model?.reasoning === true) return [...GOOSE_DEFAULT_EFFORT_LEVELS]
       return []
     }
     case 'antigravity': {

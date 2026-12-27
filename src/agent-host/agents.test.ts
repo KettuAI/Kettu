@@ -8969,3 +8969,147 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
     }
   })
 })
+
+describe('AgentManager.uninstall guard (#11235)', () => {
+  it('fails cleanly without logging removal when a harness is already not-installed with nothing to remove', async () => {
+    const root = await tempFolder('kettu-uninstall-guard-')
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const diagnostics = new Diagnostics()
+    const eventSpy = vi.spyOn(diagnostics, 'event')
+    let currentSettings = makeSettings({ locale: 'en' })
+    let detectResult: Detection = {
+      state: 'not-installed',
+      detail: 'Google Antigravity is not installed.',
+      reason: { kind: 'not-installed' },
+    }
+
+    const agents = new AgentManager({
+      catalog: [ANTIGRAVITY, CLAUDE_CODE],
+      platform: 'linux',
+      nodeRuntime,
+      appVersion: '0.1.109',
+      env: new EnvironmentService({
+        platform: 'linux',
+        nodeRuntime,
+        baseEnv: { PATH: '', HOME: root },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.19.0',
+          npmPath: '/usr/local/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics,
+      detect: async (def): Promise<Detection> =>
+        def.id === 'antigravity'
+          ? detectResult
+          : {
+              state: 'available',
+              spec: null,
+              adapter: {
+                package: '@anthropic-ai/claude-agent-sdk',
+                version: '0.3.0',
+                installed: false,
+                current: null,
+                node: process.execPath,
+                nodeVersion: '22.19.0',
+                npm: '/usr/local/bin/npm',
+                fallback: null,
+              },
+            },
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch real agent')
+        },
+      },
+      settings: () => currentSettings,
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: path.join(root, 'adapters'),
+      fetchRegistry: emptyRegistry,
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      expect(agents.status('antigravity')).toMatchObject({
+        state: 'not-installed',
+        uninstalled: false,
+        release: null,
+        binaryOverride: null,
+      })
+
+      // 1. Not-installed binary harness with no CLI, release, override, or adapter folder fails cleanly.
+      await expect(agents.uninstall('antigravity', false)).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+      expect(eventSpy).not.toHaveBeenCalledWith('antigravity', 'uninstall', expect.anything())
+
+      // 2. Package harness awaiting initial install (no package on disk, no CLI, no override) also fails cleanly.
+      await expect(agents.uninstall('claude-code', false)).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+      expect(eventSpy).not.toHaveBeenCalledWith('claude-code', 'uninstall', expect.anything())
+
+      // 3. When a Kettu adapter folder exists on disk, uninstall succeeds and removes it; a second call fails cleanly.
+      const adapterDir = path.join(root, 'adapters', 'antigravity')
+      await mkdir(adapterDir, { recursive: true })
+      await writeFile(path.join(adapterDir, 'marker'), 'installed', 'utf8')
+      await expect(agents.uninstall('antigravity', false)).resolves.toEqual({
+        command: null,
+        error: null,
+      })
+      expect(eventSpy).toHaveBeenCalledWith(
+        'antigravity',
+        'uninstall',
+        'removed what Kettu installed',
+      )
+
+      eventSpy.mockClear()
+      await expect(agents.uninstall('antigravity', false)).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+      expect(eventSpy).not.toHaveBeenCalledWith('antigravity', 'uninstall', expect.anything())
+
+      // 4. Custom binaryPath override allows uninstall even when detection reports not-installed.
+      currentSettings = makeSettings({
+        locale: 'en',
+        agents: { antigravity: { binaryPath: '/custom/missing/agy' } },
+      })
+      await agents.redetect()
+      await expect(agents.uninstall('antigravity', false)).resolves.toEqual({
+        command: null,
+        error: null,
+      })
+      expect(eventSpy).toHaveBeenCalledWith(
+        'antigravity',
+        'uninstall',
+        'removed what Kettu installed',
+      )
+
+      // 5. Installed binary on PATH still allows uninstall (to remove from Kettu).
+      currentSettings = makeSettings({ locale: 'en' })
+      detectResult = availableBinaryDetection('/usr/local/bin/agy', ['acp'])
+      await agents.redetect()
+      eventSpy.mockClear()
+      await expect(agents.uninstall('antigravity', false)).resolves.toEqual({
+        command: null,
+        error: null,
+      })
+      expect(eventSpy).toHaveBeenCalledWith(
+        'antigravity',
+        'uninstall',
+        'removed what Kettu installed',
+      )
+    } finally {
+      await agents.stopAll()
+    }
+  })
+})

@@ -1776,16 +1776,10 @@ describe('resolveProviderRoute on plain ACP harnesses', () => {
 })
 
 describe('provider effort on plain ACP harnesses', () => {
-  it('maps only Dirac to a tunable effort option', () => {
+  it('maps Dirac and Goose to tunable effort options', () => {
     expect(providerEffortOptionId('dirac')).toBe('reasoning_effort')
-    for (const harness of [
-      'goose',
-      'fast-agent',
-      'codewhale',
-      'poolside',
-      'sigit',
-      'glm',
-    ] as const) {
+    expect(providerEffortOptionId('goose')).toBe('thought_level')
+    for (const harness of ['fast-agent', 'codewhale', 'poolside', 'sigit', 'glm'] as const) {
       expect(providerEffortOptionId(harness)).toBeNull()
       expect(providerModelEffortLevels(harness, { id: 'm', reasoning: true })).toEqual([])
     }
@@ -2942,5 +2936,149 @@ describe('Claude Code provider default effort (#7481)', () => {
       models.length,
     )
     expect(offeredProviderModelsForHarness('antigravity', providerSelection)).toHaveLength(4)
+  })
+
+  it('exposes thought_level effort selection for custom-provider Goose models before starting (#12113)', () => {
+    expect(providerEffortOptionId('goose')).toBe('thought_level')
+
+    expect(
+      providerModelEffortLevels('goose', {
+        id: 'o3',
+        reasoning: true,
+      }),
+    ).toEqual(['off', 'low', 'medium', 'high', 'max'])
+
+    expect(
+      providerModelEffortLevels('goose', {
+        id: 'claude-opus-4-6',
+        reasoning: true,
+        reasoningLevels: ['none', 'low', 'high', 'xhigh'],
+      }),
+    ).toEqual(['off', 'low', 'high', 'max'])
+
+    expect(
+      providerModelEffortLevels('goose', {
+        id: 'gpt-4o-mini',
+        reasoning: false,
+        reasoningLevels: ['low', 'high'],
+      }),
+    ).toEqual([])
+
+    expect(providerModelEffortLevels('goose', { id: 'unspecified-model' })).toEqual([])
+
+    const built = buildProviderEffortOption('goose', {
+      id: 'o3',
+      reasoning: true,
+    })
+    expect(built).toEqual({
+      id: 'thought_level',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'medium',
+      choices: [
+        { value: 'off', name: 'Off' },
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+        { value: 'max', name: 'Max' },
+      ],
+    })
+
+    const magpieProvider = {
+      models: [
+        {
+          id: 'o3',
+          name: 'o3',
+          contextWindow: null,
+          price: null,
+          enabled: true,
+          source: 'custom' as const,
+          reasoning: true,
+        },
+        {
+          id: 'gpt-4o-mini',
+          name: 'GPT-4o mini',
+          contextWindow: null,
+          price: null,
+          enabled: true,
+          source: 'custom' as const,
+          reasoning: false,
+        },
+      ],
+    }
+
+    // Before session start (no sessionConfig, no knownLevels), effort is available and honors picks/memory.
+    const preStart = resolveProviderEffortOption({
+      harnessId: 'goose',
+      providerView: { providerId: 'magpie', protocol: 'chat', model: 'o3' },
+      providerRecord: magpieProvider,
+      knownLevels: undefined,
+      fallbackOption: undefined,
+      pickedValue: 'high',
+    })
+    expect(preStart).toEqual({
+      id: 'thought_level',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'high',
+      choices: [
+        { value: 'off', name: 'Off' },
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+        { value: 'max', name: 'Max' },
+      ],
+    })
+
+    const remembered = resolveProviderEffortOption({
+      harnessId: 'goose',
+      providerView: { providerId: 'magpie', protocol: 'chat', model: 'o3' },
+      providerRecord: magpieProvider,
+      knownLevels: undefined,
+      fallbackOption: undefined,
+      pickedValue: undefined,
+      rememberedEfforts: { [encodeProviderModelChoice('magpie', 'o3')]: 'max' },
+    })
+    expect(remembered?.id).toBe('thought_level')
+    expect(remembered?.value).toBe('max')
+
+    // Non-reasoning model hides effort selection.
+    expect(
+      resolveProviderEffortOption({
+        harnessId: 'goose',
+        providerView: { providerId: 'magpie', protocol: 'chat', model: 'gpt-4o-mini' },
+        providerRecord: magpieProvider,
+        knownLevels: undefined,
+        fallbackOption: undefined,
+        pickedValue: 'high',
+      }),
+    ).toBeUndefined()
+
+    // Live sessionConfig still takes precedence once the Goose session starts.
+    const liveOption: SelectConfigOption = {
+      id: 'thinking_effort',
+      name: 'Thinking effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'low',
+      choices: [
+        { value: 'off', name: 'Off' },
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+      ],
+    }
+    expect(
+      resolveProviderEffortOption({
+        harnessId: 'goose',
+        providerView: { providerId: 'magpie', protocol: 'chat', model: 'o3' },
+        providerRecord: magpieProvider,
+        knownLevels: undefined,
+        fallbackOption: undefined,
+        pickedValue: 'max',
+        sessionConfig: [liveOption],
+      }),
+    ).toEqual(liveOption)
   })
 })
