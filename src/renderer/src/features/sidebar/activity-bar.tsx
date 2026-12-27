@@ -248,7 +248,8 @@ function ActivityPageButton({
 }) {
   const { t } = useTranslation('sidebar')
   const [menuOpen, setMenuOpen] = useState(false)
-  const { key, label } = page
+  const { key } = page
+  const label = page.title ?? page.label
   const detail = usePageSignalDetail(page, nav, usageDetail)
   const ariaLabel = detail ? `${label} \u00b7 ${detail}` : label
   const ranked = resolveActivityPageSignal(key, signalsInput)
@@ -306,7 +307,7 @@ function ActivityPageButton({
                 closeOnClick={false}
                 onClick={() => togglePageVisibility(candidate.key)}
               >
-                <span>{candidate.label}</span>
+                <span>{candidate.title ?? candidate.label}</span>
                 {shown && (
                   <span aria-hidden className="kettu-ab-menu-chk">
                     <Glyph icon={Tick02Icon} size={14} />

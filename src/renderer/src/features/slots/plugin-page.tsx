@@ -34,6 +34,7 @@ import { openPluginMain } from '@renderer/stores/plugin-page'
 import { usePluginSurfaces, usePluginSurfacesStore } from '@renderer/stores/plugin-surfaces'
 import { useHostAway, useHostName } from '@renderer/stores/window-host'
 import { pluginPlace } from './place'
+import { useSidebarPages } from './sidebar-slot'
 import { useSlotHosts } from './use-slot-hosts'
 import './slots.css'
 
@@ -51,6 +52,8 @@ export default function PluginPage({
   const { t, i18n } = useTranslation('plugin-views')
   const { loaded } = usePluginSurfaces(hostId)
   const byHost = usePluginSurfacesStore((s) => s.byHost)
+  const shown = useSlotHosts()
+  const sidebarPages = useSidebarPages()
   const { surface, title, icon } = pluginPlace(
     { byHost },
     { hostId, pluginId, viewId },
@@ -61,7 +64,25 @@ export default function PluginPage({
     () => (method, given) => hostAt(hostId, method, given),
     [hostId],
   )
-  const name = title ?? t('slots.page.title')
+  const matchedSidebarPage = sidebarPages.find((page) =>
+    page.shows({ kind: 'plugin-page', hostId, pluginId, viewId }),
+  )
+  const singleHost = useMemo(() => {
+    let count = 0
+    for (const id of shown) {
+      if (
+        byHost[id ?? '']?.plugins.some(
+          (plugin) =>
+            plugin.pluginId === pluginId && plugin.views.some((view) => view.id === viewId),
+        )
+      ) {
+        count += 1
+      }
+    }
+    return count < 2
+  }, [byHost, pluginId, shown, viewId])
+  const name =
+    (singleHost ? matchedSidebarPage?.title : undefined) ?? title ?? t('slots.page.title')
   const tools = (
     <>
       <HostMenu hostId={hostId} pluginId={pluginId} viewId={viewId} />

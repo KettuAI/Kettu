@@ -5872,6 +5872,47 @@ describe('global toggle window shortcut setting (#4242)', () => {
   })
 })
 
+describe('stop running session shortcut setting (#12224)', () => {
+  it('defaults to esc, validates presets and custom shortcuts, and persists cleanly', async () => {
+    expect(DEFAULT_SETTINGS.shortcuts.stopSession).toBe('esc')
+    expect(CATALOG['shortcuts.stopSession']?.section).toBe('shortcuts')
+    expect(CATALOG['shortcuts.stopSession']?.get?.(DEFAULT_SETTINGS, null)).toBe('esc')
+
+    const doubleEsc = mergeSettings(
+      DEFAULT_SETTINGS,
+      validateSettingsPatch({ shortcuts: { stopSession: 'double-esc' } }),
+    )
+    expect(doubleEsc.shortcuts.stopSession).toBe('double-esc')
+    expect(changedSections(DEFAULT_SETTINGS, doubleEsc).has('shortcuts')).toBe(true)
+
+    const custom = mergeSettings(
+      doubleEsc,
+      validateSettingsPatch({ shortcuts: { stopSession: 'cmd+.' } }),
+    )
+    expect(custom.shortcuts.stopSession).toBe('Mod+.')
+
+    const off = mergeSettings(custom, validateSettingsPatch({ shortcuts: { stopSession: 'off' } }))
+    expect(off.shortcuts.stopSession).toBe('off')
+
+    for (const bad of ['K', 'Shift+A', 'Mod+C', 'Mod+Q', 'Esc', '', null, 123, {}]) {
+      expect(() => validateSettingsPatch({ shortcuts: { stopSession: bad as never } })).toThrow()
+    }
+
+    const legacy = parseSettingsFile({ version: 1, shortcuts: { overrides: {} } })
+    expect(legacy.settings.shortcuts.stopSession).toBe('esc')
+    expect(legacy.problems).toEqual([])
+
+    const invalidDisk = parseSettingsFile({ version: 1, shortcuts: { stopSession: 'Mod+C' } })
+    expect(invalidDisk.settings.shortcuts.stopSession).toBe('esc')
+    expect(invalidDisk.problems.length).toBeGreaterThan(0)
+
+    const store = await SettingsStore.load(dir)
+    store.update({ shortcuts: { stopSession: 'double-esc' } })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().shortcuts.stopSession).toBe('double-esc')
+  })
+})
+
 describe('area capture shortcut setting', () => {
   it('starts unset and in the foreground only, and keeps valid values across a restart', async () => {
     expect(DEFAULT_SETTINGS.shortcuts).toMatchObject({ captureArea: '', captureAreaGlobal: false })

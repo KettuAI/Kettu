@@ -112,6 +112,8 @@ import { BotWorkBar } from './bot-work-bar'
 import { SubagentBar } from './subagent-bar'
 import { Thread } from './thread'
 import { ThreadWidthGrips } from './thread-width-grips'
+import { isPlainEscapeEvent } from '@shared/shortcuts'
+import { handleStopSessionKey, resetStopSessionArm } from './stop-session-shortcut'
 import { awaitsAnswer } from './turn-phase'
 import { useSessionView } from './use-thread'
 import { useWaitingPause } from './use-waiting-pause'
@@ -973,19 +975,32 @@ function useEscapeToCancel({
   useEffect(() => {
     if (!running || !focused) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (event.defaultPrevented) return
       // 处于视频等 HTML 全屏态时，首次按 Esc 仅用于退出全屏，不取消会话或拒绝审批卡。
       if (document.fullscreenElement) return
       if (isSessionOverlayOpen(containerRef.current)) return
       const target = event.target
-      // The composer handles its own Esc; other fields keep theirs.
+      // The composer handles its own Esc and Stop shortcut; other fields keep theirs.
       if (isEditable(target)) return
-      if (firstWaiting(sessionId)) {
+      if (
+        target instanceof Element &&
+        target.closest('[data-terminal], [data-bottom-terminal], [data-code-editor]') !== null
+      ) {
+        return
+      }
+      const hasWaitingCard = Boolean(firstWaiting(sessionId))
+      if (isPlainEscapeEvent(event) && hasWaitingCard) {
         event.preventDefault()
         pressWaitingCard(sessionId, 'escape', event.repeat)
         return
       }
-      // One Escape does one thing: this one is not also taken as leaving the sidebar's Activity.
+      const outcome = handleStopSessionKey(event, sessionId, { hasWaitingCard })
+      if (outcome === 'arm') {
+        event.preventDefault()
+        return
+      }
+      if (outcome !== 'stop') return
+      // One Stop key does one thing: this one is not also taken as leaving the sidebar's Activity.
       event.preventDefault()
       cancelTurnWithRestore({
         sessionId,
@@ -997,6 +1012,9 @@ function useEscapeToCancel({
       })
     }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      resetStopSessionArm()
+    }
   }, [sessionId, running, focused, hostId, projectPath, allowRestore, onError, containerRef])
 }

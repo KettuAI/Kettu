@@ -297,16 +297,21 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
       ),
     },
     ...visiblePages.map((page) => {
-      const { key: id, label, icon } = page
+      const { key: id, icon } = page
+      const label = page.title ?? page.label
       const { end, ariaLabel, detail } = endOf(page)
       return {
         id,
         label,
         icon,
         end,
-        ariaLabel,
+        ariaLabel: ariaLabel ?? page.title,
         wrap: (row: ReactElement) => (
-          <NavMenu row={draw(row, { id, label, icon }, end, detail)} page={page} />
+          <NavMenu
+            row={draw(row, { id, label, icon }, end, detail)}
+            page={page}
+            tooltip={page.hostLabel ? label : undefined}
+          />
         ),
       }
     }),

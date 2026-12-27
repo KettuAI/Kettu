@@ -72,3 +72,50 @@ export function isDefaultSidebar(
 ): boolean {
   return hidden.length === 0 && order.every((page, i) => page === SIDEBAR_PAGES[i])
 }
+
+export interface SidebarPluginNameInput {
+  label: string
+  hostNames: readonly string[]
+}
+
+export interface SidebarPluginNameResult {
+  /** Joined unique host computer names when another sidebar entry shares the same display name. */
+  hostLabel?: string
+  /** Disambiguated tooltip/title (`${label} (${hostLabel})`) when duplicate. */
+  title?: string
+}
+
+/**
+ * Appends host computer name(s) to sidebar plugin entries whenever multiple sidebar entries share
+ * the same display name, keeping source-qualified cross-host plugin entries separate.
+ */
+export function disambiguateSidebarPluginEntries(
+  entries: readonly SidebarPluginNameInput[],
+  otherLabels: readonly string[] = [],
+): SidebarPluginNameResult[] {
+  const counts = new Map<string, number>()
+  const norm = (text: string) => text.trim().toLowerCase()
+  for (const label of otherLabels) {
+    const key = norm(label)
+    if (key) counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  for (const entry of entries) {
+    const key = norm(entry.label)
+    if (key) counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  return entries.map((entry) => {
+    const key = norm(entry.label)
+    if (!key || (counts.get(key) ?? 0) < 2) return {}
+    const uniqueHosts: string[] = []
+    const seen = new Set<string>()
+    for (const raw of entry.hostNames) {
+      const name = raw.trim()
+      if (!name || seen.has(name)) continue
+      seen.add(name)
+      uniqueHosts.push(name)
+    }
+    if (uniqueHosts.length === 0) return {}
+    const hostLabel = uniqueHosts.join(', ')
+    return { hostLabel, title: `${entry.label} (${hostLabel})` }
+  })
+}

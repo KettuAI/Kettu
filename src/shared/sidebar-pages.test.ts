@@ -3,6 +3,7 @@ import { pluginSlotKey } from './plugin-slot-key'
 import { PLUGIN_SLOT_ENTRY_ID } from './plugin-slots'
 import { PLUGIN_ID } from './plugins'
 import {
+  disambiguateSidebarPluginEntries,
   fullSidebarOrder,
   isDefaultSidebar,
   isPluginSidebarPage,
@@ -57,5 +58,44 @@ describe('the order of the sidebar’s pages', () => {
     expect(isDefaultSidebar([...SIDEBAR_PAGES], [])).toBe(true)
     expect(isDefaultSidebar([BOARD, ...SIDEBAR_PAGES], [])).toBe(false)
     expect(isDefaultSidebar([...SIDEBAR_PAGES], [BOARD])).toBe(false)
+  })
+
+  it('appends host computer names whenever multiple sidebar entries share a display name (#12219)', () => {
+    expect(
+      disambiguateSidebarPluginEntries([
+        { label: 'Desktop Customizer', hostNames: ['This Mac'] },
+        { label: 'Desktop Customizer', hostNames: ['Windows PC'] },
+        { label: 'Unique Tool', hostNames: ['This Mac'] },
+      ]),
+    ).toEqual([
+      { hostLabel: 'This Mac', title: 'Desktop Customizer (This Mac)' },
+      { hostLabel: 'Windows PC', title: 'Desktop Customizer (Windows PC)' },
+      {},
+    ])
+
+    // Single entry spanning multiple hosts needs no suffix; adding a second source entry disambiguates both.
+    expect(
+      disambiguateSidebarPluginEntries([
+        { label: 'Session Summary', hostNames: ['This Mac', 'Windows PC'] },
+      ]),
+    ).toEqual([{}])
+
+    expect(
+      disambiguateSidebarPluginEntries([
+        { label: 'Session Summary', hostNames: ['This Mac', 'Windows PC', 'This Mac'] },
+        { label: 'session summary', hostNames: ['Linux Box'] },
+      ]),
+    ).toEqual([
+      { hostLabel: 'This Mac, Windows PC', title: 'Session Summary (This Mac, Windows PC)' },
+      { hostLabel: 'Linux Box', title: 'session summary (Linux Box)' },
+    ])
+
+    // Matching a built-in sidebar page label also disambiguates the plugin entry.
+    expect(
+      disambiguateSidebarPluginEntries(
+        [{ label: 'Usage', hostNames: ['Studio'] }],
+        ['Overview', 'Usage'],
+      ),
+    ).toEqual([{ hostLabel: 'Studio', title: 'Usage (Studio)' }])
   })
 })

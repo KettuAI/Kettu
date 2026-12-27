@@ -6827,7 +6827,24 @@
     "captureArea": {
       "clearTitle": "Clear shortcut"
     },
+    "stopSession": {
+      "modes": {
+        "esc": "Single Esc",
+        "escHint": "Stop with one press of Esc (default)",
+        "doubleEsc": "Double Esc",
+        "doubleEscHint": "Press Esc twice quickly to avoid accidental stops",
+        "custom": "Custom shortcut",
+        "customHint": "Bind another key combination to stop",
+        "off": "Off",
+        "offHint": "Disable the shortcut and use the Stop button only"
+      }
+    },
     "items": {
+      "stopSession": {
+        "name": "Stop running session",
+        "description": "Choose how the keyboard stops an active turn. Use Double Esc, a custom shortcut, or Off if a voice overlay uses Esc.",
+        "keywords": "stop cancel turn esc escape double voice input overlay interrupt shortcut"
+      },
       "toggleWindow": {
         "name": "Show or hide Kettu",
         "description": "Bring Kettu’s main window to the front from any app, or hide it when already focused.",
@@ -6940,11 +6957,14 @@
       "conflictCustom": "Conflicts with “{{name}}”. Change it first or pick another shortcut.",
       "conflictBuiltin": "Conflicts with built-in shortcut “{{name}}”. Pick another shortcut.",
       "conflictStopShortcut": "Conflicts with the Computer use emergency stop shortcut.",
+      "conflictStopSession": "Conflicts with the “Stop running session” shortcut.",
       "conflictToggleWindow": "Conflicts with the global “Show or hide Kettu” shortcut.",
       "conflictCaptureArea": "Conflicts with the “Capture an area to the composer” shortcut."
     },
     "filterPlaceholder": "Filter shortcuts…",
     "fixedHint": "Fixed shortcut, cannot be changed",
+    "browserPaneOnlyHint": "Browser pane only; this key can still be bound to other shortcuts",
+    "stopSessionHint": "Configured under “Stop running session” above",
     "noMatch": "No shortcuts match your filter.",
     "sendKeyNote": "Send and New line follow your composer preference.",
     "sendKeyLink": "Conversation › Composer"

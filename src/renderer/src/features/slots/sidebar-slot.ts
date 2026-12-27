@@ -5,10 +5,11 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { PluginBadge } from '@shared/plugin-slots'
 import type { SidebarPage } from '@shared/settings'
-import type { PluginSidebarPage } from '@shared/sidebar-pages'
+import { disambiguateSidebarPluginEntries, type PluginSidebarPage } from '@shared/sidebar-pages'
 import { joinBadges, usePluginBadgesStore } from '@renderer/stores/plugin-badges'
 import { openPluginMain } from '@renderer/stores/plugin-page'
 import type { MainView } from '@renderer/stores/view'
+import { useHostName } from '@renderer/stores/window-host'
 import { pluginEntry, type SlotEntry } from './entry'
 import { useOwnPages } from './own-slots'
 import { useWindowSources, type PlacedSource } from './use-entries'
@@ -19,6 +20,10 @@ export interface SidebarPageEntry extends SlotEntry {
   shows: (main: MainView) => boolean
   /** What a plugin's script says waits there. */
   badge: PluginBadge | null
+  /** Host computer name(s) shown when multiple sidebar entries share the same display name. */
+  hostLabel?: string
+  /** Disambiguated tooltip/title with host computer name(s) appended when duplicate. */
+  title?: string
 }
 
 /** The page of one entry, which each of `placed` gives on a computer of its own. */
@@ -48,30 +53,43 @@ export function useSidebarPages(): SidebarPageEntry[] {
   const own = useOwnPages()
   const sources = useWindowSources('sidebar.page')
   const badges = usePluginBadgesStore((s) => s.byHost)
+  const hostName = useHostName()
 
   const locale = i18n.language
-  const added = useMemo(() => {
+  const raw = useMemo(() => {
     return [...sources].map(([key, placed]) => {
       const badge = joinBadges(
         placed.map(
           ({ hostId, decl, plugin }) => badges[hostId ?? '']?.[plugin.pluginId]?.[decl.id],
         ),
       )
-      return pluginPage(key, placed, badge, locale)
+      return {
+        entry: pluginPage(key, placed, badge, locale),
+        hostNames: placed.map(({ hostId }) => hostName(hostId)),
+      }
     })
-  }, [sources, badges, locale])
+  }, [sources, badges, locale, hostName])
+
+  const ownEntries = own.map((page): SidebarPageEntry => ({
+    key: page.key,
+    id: page.key,
+    label: page.label(),
+    icon: page.icon,
+    open: page.open,
+    plugin: null,
+    shows: page.shows,
+    badge: null,
+  }))
+  const disambiguated = disambiguateSidebarPluginEntries(
+    raw.map(({ entry, hostNames }) => ({ label: entry.label, hostNames })),
+    ownEntries.map((entry) => entry.label),
+  )
 
   return [
-    ...own.map((page): SidebarPageEntry => ({
-      key: page.key,
-      id: page.key,
-      label: page.label(),
-      icon: page.icon,
-      open: page.open,
-      plugin: null,
-      shows: page.shows,
-      badge: null,
+    ...ownEntries,
+    ...raw.map(({ entry }, index) => ({
+      ...entry,
+      ...disambiguated[index],
     })),
-    ...added,
   ]
 }
