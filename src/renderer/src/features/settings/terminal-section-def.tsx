@@ -8,6 +8,7 @@ import type { RowDef, SectionDef } from './model'
 import {
   AutoFixMaxFailures,
   BackgroundFetch,
+  BotsOnCurrentBranchPointer,
   GhTool,
   GitTool,
   NewSessionWorkspaceChoice,
@@ -91,6 +92,12 @@ export function useGitSection(): SectionDef {
         setting: 'git.worktree-root',
         group: worktrees,
         render: () => <WorktreeLocation />,
+      },
+      {
+        id: 'bots-on-current-branch',
+        setting: 'git.bots-on-current-branch',
+        group: worktrees,
+        render: () => <BotsOnCurrentBranchPointer />,
       },
       {
         id: 'autofix-max-failures',

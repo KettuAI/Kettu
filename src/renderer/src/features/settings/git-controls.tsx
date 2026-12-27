@@ -5,10 +5,15 @@ import { useTranslation } from 'react-i18next'
 import { AUTOFIX_FAILURES_NUMBER_FIELD } from '@shared/number-field'
 import { NEW_SESSION_WORKSPACES, normalizeNewSessionWorkspace } from '@shared/settings'
 import { errorMessage } from '@renderer/lib/host'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { useHostPlatform } from '@renderer/lib/host-platform'
 import { isWeb } from '@renderer/lib/platform'
+import { openProjectSettings } from '@renderer/features/project-settings/project-settings-model'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHost } from '@renderer/stores/hosts'
+import { isProjectRepository } from '@renderer/stores/project-repos'
+import { useProjectsStore } from '@renderer/stores/projects'
+import { closeSettings, useViewStore } from '@renderer/stores/view'
 import { homeStart } from '@renderer/web/host-path'
 import { askHostPath } from '@renderer/web/host-path-request'
 import {
@@ -190,6 +195,33 @@ export function WorktreeLocation() {
         </SetButton>
       )}
     </>
+  )
+}
+
+/** Pointer to the per-project "Let Bots work on the current branch" switch in Project settings. */
+export function BotsOnCurrentBranchPointer() {
+  const { t } = useTranslation('settings')
+  const { hostId } = useHostScope()
+  const activePath = useViewStore((s) => s.projectPath)
+  const project = useProjectsStore((s) => {
+    if (!activePath) return null
+    const found = s.projects.find((item) => item.path === activePath)
+    if (!found || found.missing || hostOfPath(found.path) !== hostId) return null
+    if (found.repositories && !isProjectRepository(found)) return null
+    return found
+  })
+  if (!project) {
+    return <span className="k-value">{t('git.botsOnCurrentBranch.value')}</span>
+  }
+  return (
+    <SetButton
+      onClick={() => {
+        closeSettings()
+        openProjectSettings(project, 'worktrees')
+      }}
+    >
+      {t('git.botsOnCurrentBranch.openProject', { name: project.name })}
+    </SetButton>
   )
 }
 

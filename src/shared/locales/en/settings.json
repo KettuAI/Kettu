@@ -989,6 +989,13 @@
       "choose": "Choose…",
       "reset": "Reset"
     },
+    "botsOnCurrentBranch": {
+      "name": "Let Bots work on the current branch",
+      "description": "Set per project in Project settings › Worktrees. Off by default; turn it on for a Git project to let Bots run with worktree: false.",
+      "keywords": "bot bots current branch worktree project settings worktrees worktree:false in place direct",
+      "value": "Project settings › Worktrees",
+      "openProject": "Open {{name}}"
+    },
     "autoFixMaxFailures": {
       "name": "Default AutoFix circuit breaker",
       "description": "Consecutive failed AutoFix attempts before halting a watched pull request automatically.",

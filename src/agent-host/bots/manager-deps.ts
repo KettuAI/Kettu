@@ -187,6 +187,7 @@ export interface BotSessionBridge {
     sessionId: string
     branch: string | null
     worktree?: boolean
+    currentBranch?: boolean
     baseBranch?: string | null
   }>
   /** Work was asked for in `sessionId`, whose desktop app its session opens pages in. */

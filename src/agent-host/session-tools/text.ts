@@ -411,7 +411,7 @@ export function infoOf(
       ? {
           model_wait: {
             since: iso(wait.since),
-            idle_ms: Math.max(0, now - wait.since),
+            idle_ms: Math.max(0, Math.round(now - wait.since)),
             ...(wait.attempt !== undefined ? { attempt: wait.attempt } : {}),
             ...(wait.maxAttempts !== undefined ? { max_attempts: wait.maxAttempts } : {}),
             ...(wait.error ? { error: wait.error } : {}),

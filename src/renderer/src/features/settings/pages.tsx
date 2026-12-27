@@ -532,7 +532,10 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
           group('git', t('git.groups.gitAndGithub'), { description: git.description }),
           take(git, ['git', 'gh', 'fetch', 'autofix-max-failures']),
         ),
-        ...under(worktrees, take(git, ['new-session-workspace', 'worktree-root'])),
+        ...under(
+          worktrees,
+          take(git, ['new-session-workspace', 'worktree-root', 'bots-on-current-branch']),
+        ),
         ...headed(terminal.rows, 'terminal', terminal.title),
       ],
       [git, terminal],

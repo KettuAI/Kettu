@@ -5215,6 +5215,7 @@ export class AgentHost {
       this.sendFolders()
       this.system.forgetMounts()
       this.scheduleActivity()
+      this.bots.onLocalProjectsChanged(projects)
       void this.bots
         .reconcileRegisteredProjects(projects)
         .catch((error: unknown) =>

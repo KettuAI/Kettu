@@ -3033,6 +3033,7 @@ export type BotRemoteEvent =
   | { kind: 'host_online'; hostId: string; hostName: string }
   | { kind: 'host_offline'; hostId: string }
   | { kind: 'host_renamed'; hostId: string; hostName: string }
+  | { kind: 'projects_changed'; hostId: string; projects?: HostTargetProject[] }
   | ({
       kind: 'session_update'
       hostId: string
@@ -3728,9 +3729,10 @@ export function isRestrictedBotScope(scope: PermissionScope): boolean {
 
 /** Strips Windows extended-length prefixes (`\\?\` and `\\?\UNC\`). */
 function stripWindowsExtendedPrefix(value: string): string {
-  if (value.startsWith('\\\\?\\UNC\\')) return `\\\\${value.slice(8)}`
-  if (value.startsWith('\\\\?\\')) return value.slice(4)
-  return value
+  const slashed = value.replace(/\//g, '\\')
+  if (/^\\\\\?\\UNC\\/i.test(slashed)) return `\\\\${slashed.slice(8)}`
+  if (slashed.startsWith('\\\\?\\')) return slashed.slice(4)
+  return slashed
 }
 
 /** Normalizes dot segments (`.` and `..`) inside path segments after the root. */

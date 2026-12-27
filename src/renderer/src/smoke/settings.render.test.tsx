@@ -17,6 +17,8 @@ import { useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { hostSettingsPart } from '@shared/remote/host-admin'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import { useProjectsStore } from '@renderer/stores/projects'
+import { useProjectSettings } from '@renderer/features/project-settings/project-settings-model'
 import { receiveSshVault } from '@renderer/stores/ssh-vault'
 import {
   openSettings,
@@ -518,6 +520,84 @@ describe('Settings links', () => {
       Object.defineProperty(window.kettu, 'agents', { value: originalAgents, configurable: true })
       Object.defineProperty(window.kettu, 'hosts', { value: originalHosts, configurable: true })
       useSettingsHostStore.setState({ hostId: null })
+      guard.restore()
+    }
+  })
+
+  it('indexes the per-project Bots current-branch pointer in Settings search and opens Project settings > Worktrees (#12668)', async () => {
+    seedStores()
+    useSettingsHostStore.setState({ hostId: null })
+    useProjectSettings.setState({ shown: null })
+    useProjectsStore.setState({
+      projects: [
+        {
+          path: '/work/demo',
+          name: 'demo',
+          missing: false,
+          lastOpenedAt: 1,
+          repositories: [{ path: '/work/demo', name: 'demo', source: 'root', git: true }],
+        },
+      ],
+    })
+    useViewStore.setState({ projectPath: '/work/demo' })
+    openSettings('general')
+
+    const guard = mountGuard()
+    try {
+      applyLanguage('en')
+      const view = render(<SettingsContent />, guard.rootOptions)
+      await settle()
+      const search = view.baseElement.querySelector<HTMLInputElement>(
+        '.kettu-settings__search input',
+      )
+      expect(search).not.toBeNull()
+
+      for (const query of ['current branch', 'worktree', 'project worktree', 'bot']) {
+        act(() => {
+          fireEvent.change(search!, { target: { value: query } })
+        })
+        await settle()
+        const names = [...view.baseElement.querySelectorAll('.k-result b')].map(
+          (el) => el.textContent,
+        )
+        expect(names, `en query "${query}"`).toContain('Let Bots work on the current branch')
+      }
+
+      applyLanguage('zh-CN')
+      for (const query of ['当前分支', 'worktree', '项目工作树', 'Bot']) {
+        act(() => {
+          fireEvent.change(search!, { target: { value: query } })
+        })
+        await settle()
+        const names = [...view.baseElement.querySelectorAll('.k-result b')].map(
+          (el) => el.textContent,
+        )
+        expect(names, `zh-CN query "${query}"`).toContain('允许 Bot 直接改当前分支')
+      }
+
+      // Clicking the search result jumps to Developer tools › Worktrees where the pointer opens Project settings › Worktrees.
+      const matchButton = [
+        ...view.baseElement.querySelectorAll<HTMLButtonElement>('.k-result'),
+      ].find((btn) => btn.textContent?.includes('允许 Bot 直接改当前分支'))
+      expect(matchButton).not.toBeNull()
+      act(() => {
+        fireEvent.click(matchButton!)
+      })
+      await settle()
+      expect(useViewStore.getState().settings.section).toBe('devtools')
+      const row = view.baseElement.querySelector('[data-setting-row="bots-on-current-branch"]')
+      expect(row).not.toBeNull()
+      const openBtn = row!.querySelector('button')
+      expect(openBtn).not.toBeNull()
+      act(() => {
+        fireEvent.click(openBtn!)
+      })
+      await settle()
+      expect(useViewStore.getState().settings.open).toBe(false)
+      expect(useProjectSettings.getState().shown).toEqual({ path: '/work/demo', page: 'worktrees' })
+      guard.expectNoCrash('Settings › search › bots-on-current-branch')
+    } finally {
+      useProjectSettings.setState({ shown: null })
       guard.restore()
     }
   })
