@@ -7,7 +7,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react'
-import { Image01Icon, ImageNotFound01Icon } from '@hugeicons/core-free-icons'
+import { AiImageIcon, ImageNotFound01Icon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { ToolEntry } from '@shared/thread'
@@ -24,7 +24,8 @@ import { MessagePicture } from '../media/message-picture'
 import { useFilePicture } from '../media/use-file-picture'
 import { imageSurface } from '../media/surface'
 import { useMediaFile } from '../media/use-media-file'
-import { allFailed, drawnLayout } from './drawn-rows'
+import { allFailed, drawnLayout, formatAspectRatio } from './drawn-rows'
+import { DrawnFailedCanvas, DrawnWaitCanvas } from './drawn-matrix'
 import { rememberPictureSize, usePictureSizes } from './picture-sizes'
 import { drawingOfEntry, drawnTiles, type DrawnTile, type RowPicture } from './row-pictures'
 
@@ -97,38 +98,43 @@ export const DrawnGallery = memo(function DrawnGallery({
           className="ks-drawn__row"
           style={{ '--ks-row': row.width } as CSSProperties}
         >
-          {row.tiles.map(({ tile, ratio }) => (
-            <div
-              key={tile.key}
-              className="ks-drawn__tile"
-              style={{ '--ks-ratio': ratio } as CSSProperties}
-            >
-              <div className="size-full" inert={tile.key === lastKey}>
-                <DrawnPlace
-                  sessionId={sessionId}
-                  tile={tile}
-                  order={shown.length > 1 ? tiles.indexOf(tile) + 1 : null}
-                  failed={
-                    shown.length > 1 && allFailed(shown)
-                      ? t('drawing.allFailed')
-                      : t('drawing.failed')
-                  }
-                  onGone={markGone}
-                  onShowError={onShowError}
-                />
+          {row.tiles.map(({ tile, ratio }) => {
+            const tileIndex = tiles.indexOf(tile)
+            return (
+              <div
+                key={tile.key}
+                className="ks-drawn__tile"
+                style={{ '--ks-ratio': ratio, '--ks-idx': Math.max(0, tileIndex) } as CSSProperties}
+              >
+                <div className="size-full" inert={tile.key === lastKey}>
+                  <DrawnPlace
+                    sessionId={sessionId}
+                    tile={tile}
+                    index={Math.max(0, tileIndex)}
+                    ratio={ratio}
+                    order={shown.length > 1 ? tileIndex + 1 : null}
+                    failed={
+                      shown.length > 1 && allFailed(shown)
+                        ? t('drawing.allFailed')
+                        : t('drawing.failed')
+                    }
+                    onGone={markGone}
+                    onShowError={onShowError}
+                  />
+                </div>
+                {tile.key === lastKey && (
+                  <button
+                    type="button"
+                    className="ks-drawn__more tabular focus-ring"
+                    aria-label={t('drawing.showMore', { count: more })}
+                    onClick={() => showAll(true)}
+                  >
+                    +{more}
+                  </button>
+                )}
               </div>
-              {tile.key === lastKey && (
-                <button
-                  type="button"
-                  className="ks-drawn__more tabular focus-ring"
-                  aria-label={t('drawing.showMore', { count: more })}
-                  onClick={() => showAll(true)}
-                >
-                  +{more}
-                </button>
-              )}
-            </div>
-          ))}
+            )
+          })}
         </div>
       ))}
       {all && folds && (
@@ -159,6 +165,8 @@ function reasonText(t: TFunction<'session'>, reason: string): string {
 function DrawnPlace({
   sessionId,
   tile,
+  index,
+  ratio,
   order,
   failed,
   onGone,
@@ -166,6 +174,8 @@ function DrawnPlace({
 }: {
   sessionId: string
   tile: DrawnTile
+  index: number
+  ratio: number
   order: number | null
   /** The words on a place whose picture was not made. */
   failed: string
@@ -184,15 +194,26 @@ function DrawnPlace({
         title={tile.reason}
         onClick={() => onShowError?.(tile.entryId)}
       >
-        <span className="ks-drawn__icon">
-          <Icon icon={ImageNotFound01Icon} size={18} />
+        <div className="ks-drawn__mist" aria-hidden />
+        <DrawnFailedCanvas index={index} />
+        <div className="ks-drawn__grain" aria-hidden />
+        <span className="ks-drawn__failed-body">
+          <span className="ks-drawn__failed-orb" aria-hidden>
+            <Icon icon={ImageNotFound01Icon} size={17} />
+          </span>
+          <span className="ks-drawn__failed-name">{failed}</span>
+          {tile.reason && <span className="ks-drawn__reason">{reasonText(t, tile.reason)}</span>}
         </span>
-        <span className="ks-drawn__failed-name">{failed}</span>
-        {tile.reason && <span className="ks-drawn__reason">{reasonText(t, tile.reason)}</span>}
+        {onShowError && (
+          <span className="ks-drawn__failed-hint" aria-hidden>
+            {t('drawing.viewError')}
+          </span>
+        )}
       </button>
     )
   }
   if (!picture) {
+    const ratioLabel = formatAspectRatio(tile.ratio ?? ratio)
     return (
       <div
         role="img"
@@ -200,9 +221,24 @@ function DrawnPlace({
         className="ks-drawn__wait"
         title={tile.prompt}
       >
-        <span className="ks-drawn__icon">
-          <Icon icon={Image01Icon} size={18} />
+        <div className="ks-drawn__ambient" aria-hidden>
+          <div className="ks-drawn__cloud ks-drawn__cloud--1" />
+          <div className="ks-drawn__cloud ks-drawn__cloud--2" />
+          <div className="ks-drawn__cloud ks-drawn__cloud--3" />
+          <div className="ks-drawn__cloud ks-drawn__cloud--4" />
+        </div>
+        <DrawnWaitCanvas index={index} />
+        <div className="ks-drawn__grain" aria-hidden />
+        <span className="ks-drawn__center" aria-hidden>
+          <span className="ks-drawn__orb">
+            <Icon icon={AiImageIcon} size={18} />
+          </span>
         </span>
+        {ratioLabel && (
+          <span className="ks-drawn__ratio tabular" aria-hidden>
+            {ratioLabel}
+          </span>
+        )}
       </div>
     )
   }

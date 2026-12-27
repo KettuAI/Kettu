@@ -34,6 +34,34 @@
   aspect-ratio: var(--ks-ratio);
   container-type: size;
 }
+/* Active image-generation group/step header: luminous violet tint while running, neutral once done. */
+.ks-thread .ks-drawn-run[data-running] {
+  --ui-tcc-shine: var(--composer-ultra-shine);
+  & .ui-tcc-group__label.ui-tcc__shine {
+    color: color-mix(in oklab, var(--composer-ultra-text) 78%, var(--thread-quiet));
+  }
+  & .ui-tcc-group__stack > .ui-tcc__icon:last-child {
+    color: var(--composer-ultra-text);
+    background: color-mix(in oklab, var(--composer-ultra-text) 7%, var(--ui-tcc-card));
+    box-shadow:
+      inset 0 0 0 var(--hairline) color-mix(in oklab, var(--composer-ultra-text) 28%, transparent),
+      0 1px 4px color-mix(in oklab, var(--composer-ultra-text) 14%, transparent);
+  }
+}
+.ks-thread .ks-drawn-step[data-status='running'] {
+  --ui-tcc-shine: var(--composer-ultra-shine);
+  & > .ui-tcc__top > .ui-tcc__head[data-chevron='before'] .ui-tcc__main {
+    color: color-mix(in oklab, var(--composer-ultra-text) 78%, var(--thread-quiet));
+  }
+  & > .ui-tcc__top > .ui-tcc__head[data-chevron='before'] .ui-tcc__icon {
+    color: var(--composer-ultra-text);
+    background: color-mix(in oklab, var(--composer-ultra-text) 7%, var(--ui-tcc-card));
+    box-shadow:
+      inset 0 0 0 var(--hairline) color-mix(in oklab, var(--composer-ultra-text) 28%, transparent),
+      0 1px 4px color-mix(in oklab, var(--composer-ultra-text) 14%, transparent);
+  }
+}
+
 .ks-drawn__wait,
 .ks-drawn__failed {
   position: relative;
@@ -43,55 +71,370 @@
   width: 100%;
   height: 100%;
   overflow: hidden;
-  border-radius: var(--radius-code);
-  background: var(--ui-tcc-wash, var(--bg-hover));
-  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+  isolation: isolate;
+  border-radius: calc(var(--radius-code) + 2px);
   font-size: var(--text-small);
   color: var(--text-tertiary);
 }
-.ks-drawn__wait::before {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    100deg,
-    transparent 30%,
-    color-mix(in oklab, var(--text-primary) 6%, transparent) 50%,
-    transparent 70%
-  );
-  content: '';
-  transform: translateX(-100%);
-  animation: ks-drawn-sweep calc(1.8s * var(--motion-scale)) linear infinite;
+.ks-drawn__wait {
+  --ks-drawn-c0: var(--composer-ultra-3);
+  --ks-drawn-c1: color-mix(in srgb, var(--composer-ultra-3) 50%, var(--composer-ultra-2));
+  --ks-drawn-c2: var(--composer-ultra-2);
+  --ks-drawn-c3: color-mix(in srgb, var(--composer-ultra-2) 45%, var(--composer-ultra-1));
+  --ks-drawn-c4: var(--composer-ultra-1);
+  --ks-drawn-core: var(--canvas);
+  background: color-mix(in oklab, var(--composer-ultra-2) 5%, var(--bg-app));
+  box-shadow:
+    inset 0 0 0 var(--hairline)
+      color-mix(in oklab, var(--composer-ultra-2) 24%, var(--border-subtle)),
+    inset 0 1px 0 rgb(from var(--canvas) r g b / 62%);
 }
-.ks-drawn__icon {
-  display: block;
-  flex: none;
-  opacity: 0.55;
+[data-theme='dark'] .ks-drawn__wait {
+  background: color-mix(in oklab, var(--composer-ultra-2) 5%, var(--bg-app));
+  box-shadow:
+    inset 0 0 0 var(--hairline)
+      color-mix(in oklab, var(--composer-ultra-2) 30%, var(--border-subtle)),
+    inset 0 1px 0 rgb(from var(--canvas) r g b / 8%);
 }
-.ks-drawn__failed {
-  flex-direction: column;
-  padding: 0 var(--space-3);
-  text-align: center;
-  cursor: pointer;
-  transition: box-shadow var(--duration-fast);
-  &:hover {
-    box-shadow: inset 0 0 0 var(--hairline) var(--border-strong);
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .ks-drawn__wait {
+    box-shadow:
+      inset 0 0 0 var(--hairline)
+        color-mix(in oklab, var(--composer-ultra-2) 30%, var(--border-subtle)),
+      inset 0 1px 0 rgb(from var(--canvas) r g b / 8%);
   }
 }
+
+/* Wandering non-directional ambient clouds beneath the generative pixel dot-matrix. */
+.ks-drawn__ambient {
+  position: absolute;
+  inset: -14%;
+  z-index: 1;
+  filter: blur(20px);
+  pointer-events: none;
+}
+.ks-drawn__cloud {
+  position: absolute;
+  border-radius: 50%;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+.ks-drawn__cloud--1 {
+  width: 78%;
+  height: 98%;
+  left: -8%;
+  top: 8%;
+  background: radial-gradient(
+    closest-side,
+    rgb(from var(--composer-ultra-2) r g b / 40%) 0%,
+    rgb(from var(--composer-ultra-2) r g b / 16%) 52%,
+    transparent 100%
+  );
+  animation: ks-drawn-wander-1 calc(4.8s * var(--motion-scale)) ease-in-out infinite;
+  animation-delay: calc(var(--ks-idx, 0) * -1.7s);
+}
+.ks-drawn__cloud--2 {
+  width: 74%;
+  height: 94%;
+  right: -6%;
+  bottom: -12%;
+  background: radial-gradient(
+    closest-side,
+    rgb(from var(--composer-ultra-3) r g b / 36%) 0%,
+    rgb(from var(--composer-ultra-3) r g b / 14%) 54%,
+    transparent 100%
+  );
+  animation: ks-drawn-wander-2 calc(5.6s * var(--motion-scale)) ease-in-out infinite;
+  animation-delay: calc(var(--ks-idx, 0) * -1.3s - 0.8s);
+}
+.ks-drawn__cloud--3 {
+  width: 64%;
+  height: 84%;
+  left: 22%;
+  top: -12%;
+  background: radial-gradient(
+    closest-side,
+    rgb(from var(--composer-ultra-1) r g b / 32%) 0%,
+    rgb(from var(--composer-ultra-1) r g b / 12%) 56%,
+    transparent 100%
+  );
+  animation: ks-drawn-wander-3 calc(4.1s * var(--motion-scale)) ease-in-out infinite;
+  animation-delay: calc(var(--ks-idx, 0) * -1.1s - 1.5s);
+}
+.ks-drawn__cloud--4 {
+  width: 76%;
+  height: 76%;
+  left: 12%;
+  bottom: -24%;
+  background: radial-gradient(
+    closest-side,
+    rgb(from var(--composer-ultra-2) r g b / 32%) 0%,
+    rgb(from var(--composer-ultra-3) r g b / 12%) 58%,
+    transparent 100%
+  );
+  animation: ks-drawn-wander-2 calc(6.2s * var(--motion-scale)) ease-in-out infinite reverse;
+  animation-delay: calc(var(--ks-idx, 0) * -1.9s);
+}
+[data-theme='dark'] .ks-drawn__cloud--1 {
+  background: radial-gradient(
+    closest-side,
+    rgb(from var(--composer-ultra-2) r g b / 44%) 0%,
+    rgb(from var(--composer-ultra-2) r g b / 18%) 54%,
+    transparent 100%
+  );
+}
+[data-theme='dark'] .ks-drawn__cloud--2 {
+  background: radial-gradient(
+    closest-side,
+    rgb(from var(--composer-ultra-3) r g b / 40%) 0%,
+    rgb(from var(--composer-ultra-3) r g b / 16%) 54%,
+    transparent 100%
+  );
+}
+[data-theme='dark'] .ks-drawn__cloud--3 {
+  background: radial-gradient(
+    closest-side,
+    rgb(from var(--composer-ultra-1) r g b / 34%) 0%,
+    rgb(from var(--composer-ultra-1) r g b / 13%) 56%,
+    transparent 100%
+  );
+}
+
+.ks-drawn__matrix,
+.ks-drawn__matrix-fail {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* Subtle film grain to prevent 8-bit gradient banding across large tiles. */
+.ks-drawn__grain {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  opacity: 0.028;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+  mix-blend-mode: overlay;
+}
+[data-theme='dark'] .ks-drawn__grain {
+  opacity: 0.045;
+}
+
+.ks-drawn__center {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.ks-drawn__orb {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: calc(var(--radius) + 2px);
+  background: color-mix(in oklab, var(--bg-app) 68%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow:
+    inset 0 0 0 var(--hairline)
+      color-mix(in oklab, var(--composer-ultra-2) 22%, rgb(from var(--canvas) r g b / 60%)),
+    0 4px 16px -4px rgb(from var(--composer-ultra-2) r g b / 22%);
+  color: color-mix(in oklab, var(--composer-ultra-text) 82%, var(--text-primary));
+  animation: ks-drawn-orb calc(3s * var(--motion-scale)) ease-in-out infinite;
+  animation-delay: calc(var(--ks-idx, 0) * -0.9s);
+}
+[data-theme='dark'] .ks-drawn__orb {
+  background: color-mix(in oklab, var(--bg-app) 64%, transparent);
+  box-shadow:
+    inset 0 0 0 var(--hairline) rgb(from var(--composer-ultra-2) r g b / 30%),
+    0 4px 18px -4px rgb(from var(--scrim) r g b / 45%);
+  color: color-mix(in oklab, var(--composer-ultra-text) 88%, var(--canvas));
+}
+.ks-drawn__ratio {
+  position: absolute;
+  right: 9px;
+  bottom: 8px;
+  z-index: 4;
+  padding: 1px 6px;
+  border-radius: calc(var(--radius) * 0.625);
+  background: color-mix(in oklab, var(--bg-app) 62%, transparent);
+  backdrop-filter: blur(6px);
+  color: color-mix(in oklab, var(--composer-ultra-text) 65%, var(--text-tertiary));
+  font-family: var(--font-mono);
+  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: 16px;
+  letter-spacing: 0.01em;
+  pointer-events: none;
+}
+
+/* Failed tile: halted crimson-rose mist + static scattered dots + matching frosted error icon pill. */
+.ks-drawn__failed {
+  --ks-drawn-f0: var(--danger);
+  --ks-drawn-f1: color-mix(in srgb, var(--danger) 72%, var(--composer-ultra-1));
+  --ks-drawn-f2: color-mix(in srgb, var(--danger) 28%, var(--text-tertiary));
+  flex-direction: column;
+  padding: 10px var(--space-3);
+  text-align: center;
+  cursor: pointer;
+  background: color-mix(in oklab, var(--danger) 3.5%, var(--bg-app));
+  box-shadow:
+    inset 0 0 0 var(--hairline) color-mix(in oklab, var(--danger) 22%, var(--border-subtle)),
+    inset 0 1px 0 rgb(from var(--canvas) r g b / 55%);
+  transition:
+    background-color var(--duration-fast),
+    box-shadow var(--duration-fast);
+  &:hover {
+    background: color-mix(in oklab, var(--danger) 5.5%, var(--bg-app));
+    box-shadow:
+      inset 0 0 0 var(--hairline) color-mix(in oklab, var(--danger) 38%, var(--border-strong)),
+      inset 0 1px 0 rgb(from var(--canvas) r g b / 60%);
+  }
+}
+[data-theme='dark'] .ks-drawn__failed {
+  background: color-mix(in oklab, var(--danger) 6%, var(--bg-app));
+  box-shadow:
+    inset 0 0 0 var(--hairline) color-mix(in oklab, var(--danger) 26%, var(--border-subtle)),
+    inset 0 1px 0 rgb(from var(--canvas) r g b / 6%);
+  &:hover {
+    background: color-mix(in oklab, var(--danger) 9%, var(--bg-app));
+    box-shadow:
+      inset 0 0 0 var(--hairline) color-mix(in oklab, var(--danger) 44%, var(--border-strong)),
+      inset 0 1px 0 rgb(from var(--canvas) r g b / 8%);
+  }
+}
+.ks-drawn__mist {
+  position: absolute;
+  inset: -12%;
+  z-index: 1;
+  filter: blur(22px);
+  pointer-events: none;
+  background:
+    radial-gradient(
+      ellipse 68% 64% at 18% 88%,
+      rgb(from var(--danger) r g b / 16%) 0%,
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 62% 58% at 86% 18%,
+      rgb(from var(--danger) r g b / 13%) 0%,
+      transparent 68%
+    ),
+    radial-gradient(
+      ellipse 52% 48% at 76% 90%,
+      rgb(from var(--danger) r g b / 10%) 0%,
+      transparent 68%
+    );
+}
+[data-theme='dark'] .ks-drawn__mist {
+  background:
+    radial-gradient(
+      ellipse 68% 64% at 18% 88%,
+      rgb(from var(--danger) r g b / 24%) 0%,
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 62% 58% at 86% 18%,
+      rgb(from var(--danger) r g b / 18%) 0%,
+      transparent 68%
+    ),
+    radial-gradient(
+      ellipse 52% 48% at 76% 90%,
+      rgb(from var(--danger) r g b / 14%) 0%,
+      transparent 68%
+    );
+}
+.ks-drawn__failed-body {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  max-width: 100%;
+}
+.ks-drawn__failed-orb {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  margin-bottom: 4px;
+  border-radius: calc(var(--radius) + 2px);
+  background: color-mix(in oklab, var(--bg-app) 76%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow:
+    inset 0 0 0 var(--hairline)
+      color-mix(in oklab, var(--danger) 24%, rgb(from var(--canvas) r g b / 60%)),
+    0 4px 12px -4px rgb(from var(--danger) r g b / 16%);
+  color: var(--danger);
+}
+[data-theme='dark'] .ks-drawn__failed-orb {
+  background: color-mix(in oklab, var(--bg-app) 72%, transparent);
+  box-shadow:
+    inset 0 0 0 var(--hairline) rgb(from var(--danger) r g b / 30%),
+    0 4px 14px -4px rgb(from var(--scrim) r g b / 40%);
+}
 .ks-drawn__failed-name {
-  margin-top: var(--space-1);
   font-size: var(--text-ui);
+  font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
 .ks-drawn__reason {
+  color: var(--text-secondary);
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow-wrap: anywhere;
 }
+.ks-drawn__failed-hint {
+  position: absolute;
+  right: 9px;
+  bottom: 8px;
+  z-index: 4;
+  padding: 1px 6px;
+  border-radius: calc(var(--radius) * 0.625);
+  background: color-mix(in oklab, var(--bg-app) 70%, transparent);
+  backdrop-filter: blur(6px);
+  color: color-mix(in oklab, var(--danger) 76%, var(--text-tertiary));
+  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: 16px;
+  opacity: 0;
+  transition: opacity var(--duration-fast) ease;
+  pointer-events: none;
+}
+.ks-drawn__failed:is(:hover, :focus-visible) .ks-drawn__failed-hint {
+  opacity: 1;
+}
 /* A small place keeps what fits: its words first, or its icon where it is narrow. */
+@container (max-width: 112px) {
+  .ks-drawn__ratio,
+  .ks-drawn__failed-hint {
+    display: none;
+  }
+}
+@container (max-height: 104px) {
+  .ks-drawn__failed-orb {
+    width: 28px;
+    height: 28px;
+    margin-bottom: 2px;
+    border-radius: var(--radius);
+  }
+  .ks-drawn__failed-hint {
+    display: none;
+  }
+}
 @container (max-height: 76px) {
-  .ks-drawn__failed > .ks-drawn__icon {
+  .ks-drawn__failed-orb {
     display: none;
   }
   .ks-drawn__reason {
@@ -104,10 +447,11 @@
   }
 }
 @container (max-width: 88px) {
-  .ks-drawn__failed > .ks-drawn__icon {
-    display: block;
+  .ks-drawn__failed-orb {
+    display: grid;
+    margin-bottom: 0;
   }
-  .ks-drawn__failed > :not(.ks-drawn__icon) {
+  .ks-drawn__failed-body > :not(.ks-drawn__failed-orb) {
     display: none;
   }
 }
@@ -115,7 +459,8 @@
 .ks-drawn__more {
   position: absolute;
   inset: 0;
-  border-radius: var(--radius-code);
+  z-index: 6;
+  border-radius: calc(var(--radius-code) + 2px);
   background: var(--media-badge);
   font-size: var(--text-title);
   color: var(--media-foreground);
@@ -135,28 +480,92 @@
   }
 }
 .ks-drawn__fresh {
-  animation: ks-drawn-in var(--duration-slow) var(--ease-out-quint) backwards;
+  animation: ks-drawn-in calc(520ms * var(--motion-scale)) var(--ease-out-quint) backwards;
 }
-@keyframes ks-drawn-sweep {
-  to {
-    transform: translateX(100%);
+@keyframes ks-drawn-wander-1 {
+  0%,
+  100% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+    opacity: 0.78;
+  }
+  28% {
+    transform: translate3d(24%, -18%, 0) scale(1.12);
+    opacity: 1;
+  }
+  61% {
+    transform: translate3d(14%, 20%, 0) scale(0.92);
+    opacity: 0.72;
+  }
+  84% {
+    transform: translate3d(-10%, 8%, 0) scale(1.06);
+    opacity: 0.92;
+  }
+}
+@keyframes ks-drawn-wander-2 {
+  0%,
+  100% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+    opacity: 0.82;
+  }
+  31% {
+    transform: translate3d(-26%, -16%, 0) scale(1.08);
+    opacity: 0.96;
+  }
+  67% {
+    transform: translate3d(-8%, -28%, 0) scale(0.94);
+    opacity: 0.7;
+  }
+  87% {
+    transform: translate3d(12%, -6%, 0) scale(1.1);
+    opacity: 0.9;
+  }
+}
+@keyframes ks-drawn-wander-3 {
+  0%,
+  100% {
+    transform: translate3d(0%, 0%, 0) scale(0.94);
+    opacity: 0.65;
+  }
+  37% {
+    transform: translate3d(-20%, 24%, 0) scale(1.15);
+    opacity: 0.95;
+  }
+  71% {
+    transform: translate3d(18%, 14%, 0) scale(0.98);
+    opacity: 0.78;
+  }
+}
+@keyframes ks-drawn-orb {
+  0%,
+  100% {
+    transform: scale(0.97);
+    opacity: 0.8;
+  }
+  50% {
+    transform: scale(1.03);
+    opacity: 1;
   }
 }
 @keyframes ks-drawn-in {
   from {
     opacity: 0;
-    transform: scale(1.02);
+    filter: blur(14px) saturate(1.12);
+    transform: scale(1.035);
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ks-drawn__wait::before,
+  .ks-drawn__cloud,
+  .ks-drawn__orb,
   .ks-drawn__fresh {
     animation: none;
   }
 }
-:root:is([data-reduce-motion='always'], [data-motion-none]) .ks-drawn__wait::before,
-:root:is([data-reduce-motion='always'], [data-motion-none]) .ks-drawn__fresh {
+:root:is([data-reduce-motion='always'], [data-motion-none])
+  :is(.ks-drawn__cloud, .ks-drawn__orb, .ks-drawn__fresh) {
   animation: none;
+}
+:root:is([data-page-hidden], [data-window-blurred]) :is(.ks-drawn__cloud, .ks-drawn__orb) {
+  animation-play-state: paused;
 }
 /* An opened step that made one: its picture, its prompt, and where it is from. */
 .ks-drawing {
