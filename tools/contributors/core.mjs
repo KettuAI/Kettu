@@ -36,19 +36,26 @@ export const EXCLUDED_LOGINS = new Set([
   'ghost',
 ])
 
-/** 开启中的 Issue 若带以下任意标签，则暂不计入已采纳社区贡献（小写）。 */
-export const EXCLUDED_ISSUE_LABELS = new Set(['needs-info', 'invalid', 'duplicate', 'wontfix'])
+/** Open issues with any of these labels are excluded from accepted contributions (lowercase). */
+export const EXCLUDED_ISSUE_LABELS = new Set([
+  'needs-info',
+  'needs-decision',
+  'needs-design',
+  'invalid',
+  'duplicate',
+  'wontfix',
+])
 
-/** 各类公开贡献的权重配置，用于计算综合贡献值并排序。 */
+/** Weights used to compute each contributor's composite score for ranking. */
 export const CONTRIBUTION_WEIGHTS = Object.freeze({
-  /** 每次代码提交的贡献值 */
+  /** Weight per commit. */
   commit: 1,
-  /** 每个已合并 PR 的贡献值 */
-  pr: 5,
-  /** 每个已解决关闭（completed）公开 Issue 的贡献值 */
+  /** Weight per merged pull request. */
+  pr: 8,
+  /** Weight per closed (completed) public issue. */
   completedIssue: 2,
-  /** 每个已采纳开启中公开 Issue 的贡献值 */
-  openIssue: 1,
+  /** Open issues earn zero ranking weight until resolved or merged. */
+  openIssue: 0,
 })
 
 /** 允许输出的 GitHub 头像 CDN 源。 */
@@ -315,7 +322,7 @@ export function calculateContributionScore(counts) {
 }
 
 /**
- * 稳定排序比较器：综合贡献值降序 -> 已合并 PR 数降序 -> 代码提交数降序 -> 已解决 Issue 数降序 -> 有效 Issue 总数降序 -> 登录名字典序。
+ * Deterministic comparator: score desc -> merged PRs desc -> commits desc -> completed issues desc -> login asc.
  *
  * @param {Contributor} a
  * @param {Contributor} b
@@ -326,7 +333,6 @@ export function compareContributors(a, b) {
   if (b.prs !== a.prs) return b.prs - a.prs
   if (b.commits !== a.commits) return b.commits - a.commits
   if (b.completedIssues !== a.completedIssues) return b.completedIssues - a.completedIssues
-  if (b.issues !== a.issues) return b.issues - a.issues
   const aLower = a.login.toLowerCase()
   const bLower = b.login.toLowerCase()
   if (aLower !== bLower) return aLower < bLower ? -1 : 1

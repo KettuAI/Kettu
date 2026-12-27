@@ -302,5 +302,5 @@ export function bugIssueUrl(
   return `${NEW_ISSUE_URL}?${query}`
 }
 
-/** The code repository's feature request form. */
-export const FEATURE_ISSUE_URL = `${NEW_ISSUE_URL}?template=feature.yml`
+/** The code repository's Ideas discussion category for feature requests. */
+export const FEATURE_ISSUE_URL = 'https://github.com/KettuAI/Kettu/discussions/categories/ideas'

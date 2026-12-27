@@ -7,14 +7,14 @@ body:
   - type: markdown
     attributes:
       value: |
+        This form is for **reproducible bugs** in Desktop, Web, or Daemon. For feature ideas use [Discussions › Ideas](https://github.com/KettuAI/Kettu/discussions/categories/ideas), for questions use [Discussions › Q&A](https://github.com/KettuAI/Kettu/discussions/categories/q-a), for bulk non-security static code audits group findings by module in [Discussions](https://github.com/KettuAI/Kettu/discussions/categories/general) or open a PR with tests, and report security vulnerabilities privately via [Security Advisories](https://github.com/KettuAI/Kettu/security/advisories/new).
+        此表单仅用于桌面端、网页端或守护进程的**可复现 Bug**。功能建议请前往 [Discussions › Ideas](https://github.com/KettuAI/Kettu/discussions/categories/ideas)，使用提问请前往 [Discussions › Q&A](https://github.com/KettuAI/Kettu/discussions/categories/q-a)，非安全类批量静态代码审查请按模块汇总至 [Discussions](https://github.com/KettuAI/Kettu/discussions/categories/general) 或提交附带测试的 PR，安全漏洞请通过 [Security Advisories](https://github.com/KettuAI/Kettu/security/advisories/new) 私下报告。
+
         For mobile-only issues, please file directly in [KettuAI/ios](https://github.com/KettuAI/ios/issues/new/choose), [KettuAI/android](https://github.com/KettuAI/android/issues/new/choose), or [KettuAI/harmonyos](https://github.com/KettuAI/harmonyos/issues/new/choose).
         仅限移动端的问题，请直接前往 [KettuAI/ios](https://github.com/KettuAI/ios/issues/new/choose)、[KettuAI/android](https://github.com/KettuAI/android/issues/new/choose) 或 [KettuAI/harmonyos](https://github.com/KettuAI/harmonyos/issues/new/choose) 提交。
 
         In Kettu, **Report a Problem…** fills in this form for you.
         在 Kettu 里用「报告问题…」，会自动帮你填好这张表。
-
-        Link GitHub to your Kettu account on [kettu.sh](https://www.kettu.sh/account/sign-in/) and you earn points when this issue is accepted.
-        在 [kettu.sh](https://www.kettu.sh/account/sign-in/) 的账号里绑定 GitHub，这条 issue 被采纳后你会得到积分。
   - type: textarea
     id: what-happened
     attributes:
@@ -57,3 +57,10 @@ body:
     attributes:
       label: Error text · 报错
       render: text
+  - type: checkboxes
+    id: reproducible
+    attributes:
+      label: Reproduction confirmation · 复现确认
+      options:
+        - label: I reproduced this bug in a real run (or provided a minimal failing reproduction / test), and this is not a bulk unverified static scan. · 我已在实际运行中复现该问题（或提供了最小可复现用例 / 失败测试），且非未经验证的批量静态扫描报告。
+          required: true
