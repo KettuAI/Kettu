@@ -169,8 +169,8 @@ export async function exportVersion(
 }
 
 /**
- * The version as the file it was opened from is written back. A CSV holds its hidden rows too, and
- * keeps how `file`, the one it goes over, writes what is still the same.
+ * The version as the file it was opened from is written back. A CSV holds its hidden rows and
+ * columns too, and keeps how `file`, the one it goes over, writes what is still the same.
  */
 export async function savedVersion(
   store: ArtifactStore,
@@ -178,12 +178,15 @@ export async function savedVersion(
   format: ArtifactExportFormat,
   file: Uint8Array | null,
 ): Promise<Uint8Array> {
-  const entry = found.files.find((each) => each.path === CONTENT_ENTRIES.sheet)
-  if (format !== 'csv' || !file || !entry) {
+  const entry =
+    found.type?.name === 'sheet'
+      ? found.files.find((each) => each.path === CONTENT_ENTRIES.sheet)
+      : undefined
+  if (format !== 'csv' || !entry) {
     return (await exportVersion(store, found, format))[0]!.bytes
   }
   const parsed = parseWorkbook((await store.bytes(found, entry)).toString('utf8'))
   if ('problems' in parsed) throw new ExportError(parsed.problems.join(' '))
-  const was = new TextDecoder('utf-8', { ignoreBOM: true }).decode(file)
+  const was = file ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(file) : '\uFEFF'
   return Buffer.from(csvOver(was, csvCells(parsed.book, parsed.book.sheets[0]!)), 'utf8')
 }
