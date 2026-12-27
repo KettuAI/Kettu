@@ -95,6 +95,8 @@ import { openHarnessPage } from '@renderer/features/agents/problem-fix'
 import { UnifiedHead, type RowSource } from '@renderer/features/agents/agent-picker-head'
 import {
   chosenOrigin,
+  namedModelText,
+  nearestOrigin,
   originText,
   providerModelEnds,
   withOrigins,
@@ -122,6 +124,7 @@ import {
   modelHaystack,
   modelLists,
   nameParts,
+  nameWithUpstream,
   resolveProviderModelName,
   shownValues,
 } from '@renderer/features/session/composer/model-list'
@@ -859,10 +862,11 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   )
   const activeSource =
     activeOrigin ??
-    effectiveActiveProvider?.providerId ??
-    (surface === 'session' && activeProviderConfig?.bindings.length && !activeOfficialDisabled
-      ? activeStatus?.account?.label || t('providers.officialGroup')
-      : null)
+    (effectiveActiveProvider
+      ? { source: effectiveActiveProvider.providerId, upstream: '' }
+      : surface === 'session' && activeProviderConfig?.bindings.length && !activeOfficialDisabled
+        ? { source: activeStatus?.account?.label || t('providers.officialGroup'), upstream: '' }
+        : null)
   const triggerModelName = (() => {
     if (!activeAgentId) return tSession('newSession.chooseAgentShort')
     if (effectiveActiveProvider) {
@@ -990,7 +994,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     effectiveActiveProvider?.providerId ?? '',
     shownRole?.name ?? '',
     shownRole?.title ?? '',
-    activeSource ?? '',
+    originText(activeSource),
     triggerModelName,
     triggerEffortLabel ?? '',
     triggerFlags.map((f) => (f.on ? f.id : '')).join(','),
@@ -2358,7 +2362,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           provider: null,
           protocol: null,
           modelId: pickedId,
-          modelName: read?.name ?? pickedId,
+          modelName: read ? nameWithUpstream(read) : pickedId,
           modelOptionId: shownModelOpt?.id ?? null,
           mode,
         },
@@ -2420,7 +2424,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       : t('agentPicker.reading', { agent: shownId ? nameOf(shownId) : '' })
     : undefined
 
-  const triggerFullName = [activeSource, triggerModelName].filter(Boolean).join(' · ')
+  const triggerFullName = namedModelText({ origin: activeSource, name: triggerModelName })
   const triggerAriaLabel = (() => {
     if (outOfCredit) return t('controls.modelOutOfCredit')
     if (!activeAgentId) return t('agentPicker.labelEmpty')
@@ -2435,7 +2439,11 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const triggerTitle = (() => {
     if (!activeAgentId) return tSession('newSession.chooseAgentShort')
     if (!triggerEffortLabel) return triggerFullName
-    return t('controls.modelTriggerTitle', { model: triggerFullName, effort: triggerEffortLabel })
+    const model = t('controls.modelTriggerTitle', {
+      model: triggerModelName,
+      effort: triggerEffortLabel,
+    })
+    return [model, originText(activeSource)].filter(Boolean).join(' · ')
   })()
 
   const buttonTheme = useThemeComponent('composer.model')
@@ -2453,8 +2461,8 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                 ? { agent: activeHarnessId!, agentName: nameOf(activeAgentId) }
                 : {}),
               model: triggerModelName,
-              ...(effectiveActiveProvider
-                ? { provider: activeProviderRecord?.name ?? effectiveActiveProvider.providerId }
+              ...(activeOrigin || effectiveActiveProvider
+                ? { provider: nearestOrigin(activeSource) }
                 : {}),
               ...(shownRole ? { role: shownRole.title } : {}),
               ...(triggerEffortLabel ? { effort: triggerEffortLabel } : {}),
@@ -2547,7 +2555,6 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                     </span>
                   </>
                 )}
-                {activeSource && <OriginWords origin={activeSource} />}
                 <span className="ui-mdpc__name" data-accent={outOfCredit ? undefined : ''}>
                   <Swap id={`${activeAgentId}:${triggerModelName}`}>{triggerModelName}</Swap>
                 </span>
@@ -2591,6 +2598,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                     <span className="ui-mdpc__detail">· {ind.node}</span>
                   </span>
                 ))}
+                {activeSource && <OriginWords origin={activeSource} />}
               </>
             ) : (
               <span className="ui-mdpc__name">

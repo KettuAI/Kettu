@@ -167,11 +167,11 @@ export function SwarmWorkerModelControl({
                 <AgentMark agent={session.agentId} size={14} hostId={hostId} />
               </AgentDotWrap>
             </span>
-            {model?.origin && <OriginWords origin={model.origin} />}
             <span className="ui-ccc__model-name" dir="auto">
               {displayName}
             </span>
             {model?.effort && <span className="ui-ccc__model-detail">{model.effort}</span>}
+            {model?.origin && <OriginWords origin={model.origin} />}
           </span>
           <span className="ui-ccc__chevron" aria-hidden="true">
             <Glyph icon={ArrowDown01Icon} size={14} />
@@ -265,8 +265,10 @@ export function SwarmWorkerKilledBar({
                 <ModelWords
                   className={cn('kettu-tray-link__text', model.origin && 'text-secondary')}
                   origin={model.origin}
-                  name={[model.name, model.effort].filter(Boolean).join(' · ')}
-                />
+                  name={model.name}
+                >
+                  {model.effort && <span className="shrink-0">{model.effort}</span>}
+                </ModelWords>
               </span>
             )}
             {usage && (

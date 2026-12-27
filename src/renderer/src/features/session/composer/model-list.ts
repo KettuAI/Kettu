@@ -45,8 +45,10 @@ export function keptAs(choices: Choices, values: readonly string[], row: string)
 export interface ModelRead {
   choice: Choice
   value: string
-  /** The name without a `provider/` prefix. */
+  /** The name without a `provider/` prefix, and without the `upstream` after it. */
   name: string
+  /** Who serves the model, where a gateway writes that after its name. */
+  upstream?: string
   /** The agent's group for it, else the part of its name, or its value, before the last `/`. */
   provider: string
   /** The family within the provider, lower case; a model without a version is one of its own. */
@@ -246,6 +248,42 @@ const newFirst = (reads: readonly ModelRead[]): ModelRead[] => [
   ...reads.filter((read) => !isNewModel(read)),
 ]
 
+// What a gateway writes after a model's name, up to any part in parentheses.
+const AFTER_NAME = /\s·\s+(.+?)(?=\s+\(|$)/
+
+/**
+ * Takes who serves a model off its name, as in "GPT-6.1 Terra · ChatGPT" of `codex/gpt-6.1-terra`:
+ * the words that all models of one ID prefix have there, or that are the prefix. An alias without
+ * a prefix has the same words as the others, and Default is served by whom the model it runs is.
+ */
+function readUpstreams(reads: readonly ModelRead[]): void {
+  const plain = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+  const byPrefix = new Map<string, Set<string>>()
+  for (const read of reads) {
+    const prefix = modelIdNamespace(read.choice.modelId ?? read.value)
+    if (read.isDefault || !prefix) continue
+    const key = `${read.provider}\0${prefix}`
+    byPrefix.set(key, (byPrefix.get(key) ?? new Set()).add(AFTER_NAME.exec(read.name)?.[1] ?? ''))
+  }
+  const upstreams = new Set(
+    [...byPrefix].flatMap(([key, said]) => {
+      const prefix = plain(key.slice(key.indexOf('\0')))
+      return said.size === 1 ? [...said] : [...said].filter((words) => plain(words) === prefix)
+    }),
+  )
+  for (const read of reads) {
+    const words = AFTER_NAME.exec(read.name)?.[1]
+    if (read.isDefault || !words || !upstreams.has(words)) continue
+    read.name = read.name.replace(AFTER_NAME, '')
+    read.upstream = words
+  }
+  for (const read of reads) {
+    const id = read.isDefault && read.choice.modelId
+    const runs = id && reads.find((r) => !r.isDefault && (r.choice.modelId ?? r.value) === id)
+    if (runs && runs.upstream) read.upstream = runs.upstream
+  }
+}
+
 /** Marks the models below the newest version of their provider's family as older. */
 function markOlder(reads: ModelRead[]): void {
   const families = new Map<string, ModelRead[]>()
@@ -311,6 +349,7 @@ export function modelLists(
 ): ModelLists {
   const cap = Math.max(1, limit)
   const all = choices.filter((c) => !c.shownAs).map((c, i) => readModel(c, i))
+  readUpstreams(all)
   markOlder(all)
   const byValue = new Map(all.map((r) => [r.value, r]))
   for (const choice of choices) {
@@ -505,16 +544,14 @@ export function resolveProviderModelName(
   return modelId
 }
 
-/**
- * A model's name and what qualifies it, without the upstream a gateway writes after the name:
- * "GLM-5.4 · opencode" of `opencode/glm-5.4` is GLM-5.4.
- */
+/** A model's name and who serves it, for a sentence that says nothing else of where it comes from. */
+export function nameWithUpstream({ name, upstream }: Pick<ModelRead, 'name' | 'upstream'>): string {
+  return upstream ? `${name} · ${upstream}` : name
+}
+
+/** A model's name, and the name and what qualifies it apart. */
 export function nameParts(read: ModelRead): { name: string; short: string; qualifier: string } {
-  if (read.isDefault) return { name: read.name, short: read.name, qualifier: '' }
-  const [short, qualifier] = splitQualifier(read.name)
-  const upstream = modelIdNamespace(rawChoiceModelId(read.choice))?.toLowerCase()
-  const [first = '', ...rest] = qualifier.split(/\s+(?=\()/)
-  if (!upstream || first.toLowerCase() !== upstream) return { name: read.name, short, qualifier }
-  const left = rest.join(' ').replace(/^\((.*)\)$/, '$1')
-  return { name: left ? `${short} (${left})` : short, short, qualifier: left }
+  const { name } = read
+  const [short, qualifier] = read.isDefault ? [name, ''] : splitQualifier(name)
+  return { name, short, qualifier }
 }

@@ -132,6 +132,30 @@ describe('provider-model-display', () => {
       expect(read(items.slice(2))).toEqual(['Magpie · workbuddy', 'Magpie', 'DeepSeek'])
     })
 
+    it("names an upstream by its source's own word for it (#12789)", () => {
+      const said = (upstreamName: string, ...of: Parameters<typeof row>) => ({
+        ...row(...of),
+        upstreamName,
+      })
+      expect(
+        read([
+          said('ChatGPT', 'magpie', 'magpie/codex/gpt-6.1-terra', 'GPT-6.1 Terra'),
+          said('Google Gemini', 'magpie', 'magpie/google/models/gemini-4-neon', 'Gemini 4 Neon'),
+          said('routing group', 'magpie', 'opus', 'DeepSeek V4.1 Flash (Opus)'),
+          row('magpie', 'magpie/workbuddy/kimi-k3', 'Kimi K3'),
+          said('ChatGPT', 'Relay', 'codex/gpt-6.1-terra', 'GPT-6.1 Terra'),
+          said('ChatGPT', 'Relay', 'codex/gpt-6.1-sol', 'GPT-6.1 Sol'),
+        ]),
+      ).toEqual([
+        'magpie · ChatGPT',
+        'magpie · Google Gemini',
+        'magpie · routing group',
+        'magpie · workbuddy',
+        'Relay',
+        'Relay',
+      ])
+    })
+
     it('leaves out the upstream of a source with one', () => {
       expect(
         read([

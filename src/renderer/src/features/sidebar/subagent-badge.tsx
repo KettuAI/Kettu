@@ -177,10 +177,7 @@ function SubagentItem({ child }: { child: SessionSummary }) {
             {child.description && <span className="text-tertiary"> · {child.description}</span>}
           </span>
           <span className="flex min-w-0 text-caption text-tertiary tabular-nums">
-            <SubagentRanText
-              names={names}
-              className="shrink-0 [&_.kmp-prov>:not(:last-child)]:hidden"
-            />
+            <SubagentRanText names={names} className="shrink-0" />
             <span className="min-w-0 truncate whitespace-pre">
               {names.model && meta && ' · '}
               {meta}

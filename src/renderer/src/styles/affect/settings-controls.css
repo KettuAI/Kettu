@@ -15,11 +15,14 @@
   min-width: calc(210px * var(--ui-scale));
   max-width: min(100%, calc(360px * var(--ui-scale)));
 }
-.ui-ss-select.k-select > .kmp-prov {
-  margin-right: 0;
+.ui-ss-select.k-select > .k-select__value:has(+ .kmp-prov) {
+  flex: 0 1 auto;
 }
-.ui-ss-select.k-select > .kmp-prov + .k-select__value {
-  flex: 1 1 auto;
+.ui-ss-select.k-select > .kmp-prov {
+  flex: 1 9999 auto;
+  min-width: 0;
+  /* Half of the field's gap: it reads on from the name. */
+  margin-left: -4px;
 }
 .ui-ss-select.k-select > .k-select__lead {
   display: grid;

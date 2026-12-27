@@ -92,11 +92,10 @@ export function ModelSetting({ setting, value, onCommit }: FieldProps) {
         ? pinnedFace(
             '',
             {
-              origin:
-                providerModelOrigin(providers, {
-                  providerId: choice.provider,
-                  modelId: choice.model,
-                }) || choice.provider,
+              origin: providerModelOrigin(providers, {
+                providerId: choice.provider,
+                modelId: choice.model,
+              }) ?? { source: choice.provider, upstream: '' },
               name:
                 provider?.models.find((model) => model.id === choice.model)?.name || choice.model,
             },

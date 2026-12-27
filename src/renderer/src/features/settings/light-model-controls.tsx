@@ -32,6 +32,7 @@ import { readFirstOptions } from '@renderer/features/session/new-session/prepare
 import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName, menuAgents } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { namedModelText } from '@renderer/features/agents/model-origins'
 import { ControlError, SetInput, SelectFace, SettingSwitch } from './controls'
 import { harnessOf } from '@shared/agents'
 import { supportsModelProviders, type AgentProvidersConfig } from '@shared/agent-providers'
@@ -445,7 +446,7 @@ export function ThinkingTranslationModelChoice({
       }
     : undefined
   const named = pinned ? modelName(options[pinned.agentId], pinned.model, pinnedProviderCtx) : null
-  const pinnedDisplayName = named && [named.origin, named.name].filter(Boolean).join(' · ')
+  const pinnedDisplayName = named && namedModelText(named)
   const face = pinned
     ? pinnedFace(agentName(pinned.agentId, hostId), named, pinned.model)
     : { value: t('general.thinkingTranslationModel.follow') }

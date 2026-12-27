@@ -341,7 +341,7 @@ describe('The role editor', () => {
     )
     await settle()
     guard.expectNoCrash('roles list')
-    expect(listView.container.textContent).toContain('Acme Relay · Opus 4.7')
+    expect(listView.container.textContent).toContain('Opus 4.7 Xhigh · Acme Relay')
     expect(listView.container.textContent).not.toContain('kettu-provider:prov-acme')
     listView.unmount()
 

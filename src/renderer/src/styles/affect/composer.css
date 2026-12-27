@@ -773,9 +773,15 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   clip-path: none;
   text-overflow: ellipsis;
 }
-/* The effort gives way to where the model comes from, which tells two models of one name apart. */
+/* The effort gives way to where the model comes from, which tells two models of one name apart, and
+   that in turn to the name. */
 @container (max-width: 440px) {
-  .kettu-composer .kmp-prov ~ :is(.ui-ccc__model-detail, .ui-mdpc__detail) {
+  .kettu-composer :is(.ui-ccc__model-detail, .ui-mdpc__detail):has(~ .kmp-prov) {
+    display: none;
+  }
+}
+@container (max-width: 360px) {
+  .kettu-composer :is(.ui-ccc__model, .ui-mdpc__trigger) .kmp-prov {
     display: none;
   }
 }

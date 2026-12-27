@@ -59,6 +59,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { SheetTextarea } from '@renderer/components/ui/themed-field'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
+import { namedModelText, nearestOrigin, originText } from '@renderer/features/agents/model-origins'
 import { UpstreamWord } from '@renderer/features/agents/model-words'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
@@ -340,19 +341,15 @@ export function RoleEditorPage({
     model && !listedModel
       ? {
           label: chosenModelName?.name ?? model,
-          origin: chosenModelName?.origin ?? '',
-          title: [chosenModelName?.origin, chosenModelName?.name ?? model]
-            .filter(Boolean)
-            .join(' · '),
+          origin: originText(chosenModelName?.origin),
+          title: chosenModelName ? namedModelText(chosenModelName) : model,
         }
       : null
   const selectedModelFace = model
     ? {
-        lead: chosenModelName?.origin || undefined,
         value: chosenModelName?.name ?? model,
-        title: [chosenModelName?.origin, chosenModelName?.name ?? model]
-          .filter(Boolean)
-          .join(' · '),
+        from: nearestOrigin(chosenModelName?.origin),
+        title: chosenModelName ? namedModelText(chosenModelName) : model,
       }
     : { value: t('roles.editor.followAgentDefault') }
 
@@ -771,8 +768,8 @@ export function RoleEditorPage({
                     aria-label={t('roles.editor.modelLabel')}
                   >
                     <SelectFace
-                      {...(selectedModelFace.lead ? { lead: selectedModelFace.lead } : {})}
                       value={selectedModelFace.value}
+                      {...(selectedModelFace.from ? { from: selectedModelFace.from } : {})}
                       {...(selectedModelFace.title ? { title: selectedModelFace.title } : {})}
                       chevrons
                     />

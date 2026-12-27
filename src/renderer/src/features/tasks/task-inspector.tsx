@@ -43,6 +43,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui
 import { MODE_GLYPH, modeLook } from '@renderer/features/session/composer/modes'
 import { Markdown } from '@renderer/features/session/markdown'
 import { useAutoPoolCatalog } from '@renderer/features/session/new-session/workflow-auto-pool'
+import { namedModelLine } from '@renderer/features/agents/model-origins'
 import { ModelWords } from '@renderer/features/agents/model-words'
 import { AutoModelPoolPicker } from '@renderer/features/session/new-session/workflow-auto-pool-picker'
 import { SessionView } from '@renderer/features/session/session-view'
@@ -631,7 +632,7 @@ function StepDetailBody({
                 ? t('flow.yourCall')
                 : pick
                   ? models.model
-                    ? [models.origin, models.model].filter(Boolean).join(' · ')
+                    ? namedModelLine({ origin: models.origin, name: models.model })
                     : pickLine(pick, effectiveHostId, models)
                   : t('flow.picksAtStart')}
             </div>

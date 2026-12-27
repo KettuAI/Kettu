@@ -497,24 +497,19 @@
 /* Where a model comes from, muted before its name: its source is cut first, then its upstream, and
    the name last. */
 .kmp-prov {
-  display: flex;
   flex-shrink: 9999;
-  /* Three or four letters of the upstream stay, enough to tell two models of one name apart. */
+  /* Three or four letters stay, enough to tell two models of one name apart. */
   min-width: 0;
-  min-width: calc-size(max-content, min(size, 3.4em));
-  margin-right: 4px;
+  min-width: calc-size(max-content, min(size, 3.7em));
   overflow: hidden;
   color: var(--text-tertiary);
-  white-space: pre;
-}
-.kmp-prov > * {
-  min-width: 0;
-  overflow: hidden;
+  font-weight: var(--weight-normal);
+  white-space: nowrap;
   text-overflow: ellipsis;
 }
-.kmp-prov__source {
-  flex-shrink: 9999;
-  margin-right: 0.25em;
+.ui-mdpc__trigger > .kmp-prov {
+  margin-left: -2px;
+  color: var(--ui-mdpc-muted);
 }
 
 /* More models fly card grouped headers & disabled rows */
