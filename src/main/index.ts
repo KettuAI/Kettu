@@ -13,12 +13,14 @@ import {
   powerSaveBlocker,
   protocol,
   safeStorage,
+  screen,
   session,
   shell,
   systemPreferences,
   webContents,
   type MessagePortMain,
 } from 'electron'
+import type { IslandDisplayInfo } from '@shared/island'
 import { ATTENTION_SETTING } from '@shared/attention'
 import { hostOfSessionKey, rawSessionId } from '@shared/session-keys'
 import { electronApp } from '@electron-toolkit/utils'
@@ -1325,6 +1327,7 @@ async function start(): Promise<void> {
     colorMode,
     reduceMotion: () => shownReduceMotion(settings.get().appearance),
     style: () => settings.get().notifications.islandStyle,
+    display: () => settings.get().notifications.islandDisplay,
     version: app.getVersion(),
     locale: () => currentLocale(),
     limitView: () => settings.get().usage.limits,
@@ -3559,6 +3562,27 @@ async function start(): Promise<void> {
     }
   })
 
+  const listIslandDisplays = (): IslandDisplayInfo[] => {
+    if (process.platform !== 'darwin') return []
+    const primaryId = screen.getPrimaryDisplay().id
+    return screen.getAllDisplays().map((display) => ({
+      id: display.id,
+      name: display.label?.trim() ?? '',
+      width: Math.round(display.size.width),
+      height: Math.round(display.size.height),
+      primary: display.id === primaryId,
+      internal: display.internal,
+    }))
+  }
+  if (process.platform === 'darwin') {
+    const pushIslandDisplays = (): void => {
+      broadcast('island:displays-changed', listIslandDisplays())
+    }
+    screen.on('display-added', pushIslandDisplays)
+    screen.on('display-removed', pushIslandDisplays)
+    screen.on('display-metrics-changed', pushIslandDisplays)
+  }
+
   registerIpcHandlers({
     settings,
     account,
@@ -3624,6 +3648,7 @@ async function start(): Promise<void> {
     reports,
     storage: storageCleanup,
     island,
+    islandDisplays: listIslandDisplays,
     nativePlugins,
     globalShortcuts: { toggleWindow: globalToggleShortcut, captureArea: globalCaptureShortcut },
     areaCapture,
@@ -3746,6 +3771,23 @@ async function start(): Promise<void> {
     // 主窗口进入/退出 HTML 全屏（如视频全屏）时暂隐并无损恢复内置浏览器视图，防止原生子视图压盖全屏内容。
     window.on('enter-html-full-screen', () => browserViews.setHtmlFullscreen(window, true))
     window.on('leave-html-full-screen', () => browserViews.setHtmlFullscreen(window, false))
+    if (process.platform === 'darwin') {
+      let lastDisplayId: number | null = null
+      window.on('moved', () => {
+        if (window.isDestroyed() || !window.isFocused()) return
+        const nextId = screen.getDisplayMatching(window.getBounds()).id
+        if (nextId !== lastDisplayId) {
+          lastDisplayId = nextId
+          island.windowDisplayChanged(nextId)
+        }
+      })
+      window.on('focus', () => {
+        if (window.isDestroyed()) return
+        const nextId = screen.getDisplayMatching(window.getBounds()).id
+        lastDisplayId = nextId
+        island.windowDisplayChanged(nextId)
+      })
+    }
     // A real app window receives Windows session-end directly, so the tray-only fallback is not needed.
     windowsSessionEnd?.dispose()
     // Handle revoked-window recovery reloads and dev/debug DevTools shortcuts without globally

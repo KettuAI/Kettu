@@ -66,6 +66,7 @@ import {
   CONVERSATION_WIDTHS,
   DEFAULT_SETTINGS,
   EFFORT_STYLES,
+  ISLAND_DISPLAY_MODES,
   ISLAND_STYLES,
   INBOX_MIN_FREE_BYTES_MAX,
   INBOX_MIN_FREE_BYTES_MIN,
@@ -506,6 +507,33 @@ const isOptionalGlobalShortcut: Check = (value, path) => {
     return `"${path}" uses a reserved system shortcut`
   }
   return `"${path}" must be empty or a valid shortcut such as Alt+Space`
+}
+
+/** 校验灵动岛显示屏幕配置（follow / cursor / fixed + 正整数 CGDirectDisplayID）。 */
+const MAX_ISLAND_DISPLAY_NAME_CHARS = 120
+const MAX_DISPLAY_ID = 0xffff_ffff
+const isIslandDisplay: Check = (value, path) => {
+  if (!isRecord(value)) return `"${path}" must be an object`
+  const mode = value.mode
+  if (typeof mode !== 'string' || !(ISLAND_DISPLAY_MODES as readonly string[]).includes(mode)) {
+    return `"${path}.mode" must be one of ${ISLAND_DISPLAY_MODES.join(', ')}`
+  }
+  const allowedKeys = mode === 'fixed' ? new Set(['mode', 'displayId', 'name']) : new Set(['mode'])
+  for (const key of Object.keys(value)) {
+    if (!allowedKeys.has(key)) return `"${path}" has unknown key "${key}"`
+  }
+  if (mode === 'fixed') {
+    const id = value.displayId
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || id > MAX_DISPLAY_ID) {
+      return `"${path}.displayId" must be a positive integer`
+    }
+    if (value.name !== undefined) {
+      if (typeof value.name !== 'string' || value.name.length > MAX_ISLAND_DISPLAY_NAME_CHARS) {
+        return `"${path}.name" must be a string up to ${MAX_ISLAND_DISPLAY_NAME_CHARS} characters`
+      }
+    }
+  }
+  return null
 }
 
 /** 校验用户自定义快捷键覆写表：仅接受已知动作 ID 及合法、非系统保留的快捷键字符串。 */
@@ -1084,6 +1112,7 @@ const SECTION_FIELDS = {
     badge: isBoolean,
     island: isBoolean,
     islandStyle: oneOf(...ISLAND_STYLES),
+    islandDisplay: isIslandDisplay,
   },
   git: {
     backgroundFetch: isBoolean,

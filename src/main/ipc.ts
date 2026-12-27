@@ -154,6 +154,7 @@ import { registerGitMenuIpc } from './git-menu'
 import type { MediaGrants } from './media'
 import { copyImage, openExternalMedia, revealMedia, saveMediaAs } from './media-actions'
 import { requestQuitByShortcut } from './menu'
+import type { IslandDisplayInfo } from '@shared/island'
 import type { IslandBridge } from './island/bridge'
 import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
 import { registerConfigSyncIpc, type ConfigSyncIpcHost } from './sync/ipc'
@@ -306,6 +307,7 @@ export interface IpcDeps {
   reports: Reports
   storage: AdminStorage
   island: Pick<IslandBridge, 'state' | 'retry'>
+  islandDisplays?: () => IslandDisplayInfo[]
   nativePlugins: NativePluginIpcHost
   globalShortcuts: Record<
     GlobalShortcutId,
@@ -1092,6 +1094,7 @@ export function registerIpcHandlers({
   reports,
   storage,
   island,
+  islandDisplays,
   nativePlugins,
   globalShortcuts,
   areaCapture,
@@ -1587,6 +1590,7 @@ export function registerIpcHandlers({
   )
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())
+  handle('island:displays', 0, () => islandDisplays?.() ?? [])
   registerNativePluginIpc(handle, nativePlugins)
   registerUnreadFilesIpc(handle)
   registerCaretIpc(handle)

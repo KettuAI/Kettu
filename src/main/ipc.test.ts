@@ -421,6 +421,7 @@ describe('mayUse', () => {
       'genui:open-plugin-frame',
       'genui:close-frame',
       'island:retry',
+      'island:displays',
     ]) {
       expect(mayUse(eventFrom(contents), channel)).toBe(false)
     }

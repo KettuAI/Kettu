@@ -277,6 +277,27 @@ export function isSessionTitleConstraints(value: unknown): value is string {
 export const ISLAND_STYLES = ['auto', 'notch', 'pill'] as const
 export type IslandStyle = (typeof ISLAND_STYLES)[number]
 
+/**
+ * macOS Dynamic Island target display mode:
+ * - `follow`: follow the focused display (active window / clicks / drags)
+ * - `cursor`: follow whichever display contains the mouse cursor
+ * - `fixed`: pin to a specific macOS CGDirectDisplayID (falls back to `follow` when disconnected)
+ */
+export const ISLAND_DISPLAY_MODES = ['follow', 'cursor', 'fixed'] as const
+export type IslandDisplayMode = (typeof ISLAND_DISPLAY_MODES)[number]
+
+export type IslandDisplay =
+  { mode: 'follow' } | { mode: 'cursor' } | { mode: 'fixed'; displayId: number; name?: string }
+
+export const DEFAULT_ISLAND_DISPLAY: IslandDisplay = { mode: 'follow' }
+
+/** Whether two Dynamic Island display preferences target the same behavior. */
+export function sameIslandDisplay(a: IslandDisplay, b: IslandDisplay): boolean {
+  if (a.mode !== b.mode) return false
+  if (a.mode === 'fixed' && b.mode === 'fixed') return a.displayId === b.displayId
+  return true
+}
+
 export type ReduceMotion = 'system' | 'always'
 
 /** What Reduce motion comes to: power saving stops all motion, whatever the user chose there. */
@@ -462,6 +483,8 @@ export interface SettingsFile {
     island: boolean
     // macOS: cutout presentation style — auto-detect, top-attached notch, or floating pill
     islandStyle: IslandStyle
+    // macOS: target display — follow window focus, follow mouse cursor, or pin to a monitor
+    islandDisplay: IslandDisplay
   }
   // 按 Harness 存储：所选可执行文件、默认 Agent 的自定义名称/目录与可见性。
   // name: 默认 Agent 的自定义展示名，缺省时回退为 Harness 原名。
@@ -1545,6 +1568,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     badge: true,
     island: true,
     islandStyle: 'auto',
+    islandDisplay: { mode: 'follow' },
   },
   agents: {},
   addedAgents: [],
