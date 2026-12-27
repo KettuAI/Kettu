@@ -256,6 +256,7 @@ const setDraftQuotesMock = vi.fn()
 const setDraftMentionsMock = vi.fn()
 const setDraftSessionMentionsMock = vi.fn()
 const setDraftModelMentionsMock = vi.fn()
+const setDraftHostMentionsMock = vi.fn()
 const setDraftArtifactAttachmentsMock = vi.fn()
 const setDraftBrowserAnnotationsMock = vi.fn()
 const setDraftDelegateTargetMock = vi.fn()
@@ -323,6 +324,11 @@ vi.mock('./draft-quotes', () => ({
   draftQuotes: () => [],
   referencedDraftQuotes: () => [],
   setDraftQuotes: (...args: unknown[]) => setDraftQuotesMock(...args),
+}))
+
+vi.mock('./host-mentions', () => ({
+  draftHostMentions: () => [],
+  setDraftHostMentions: (...args: unknown[]) => setDraftHostMentionsMock(...args),
 }))
 
 vi.mock('./model-mentions', () => ({
@@ -432,6 +438,7 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
     setDraftMentionsMock.mockReset()
     setDraftSessionMentionsMock.mockReset()
     setDraftModelMentionsMock.mockReset()
+    setDraftHostMentionsMock.mockReset()
     setDraftArtifactAttachmentsMock.mockReset()
     setDraftBrowserAnnotationsMock.mockReset()
     setDraftDelegateTargetMock.mockReset()
@@ -504,6 +511,7 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
     expect(setDraftMentionsMock).not.toHaveBeenCalled()
     expect(setDraftSessionMentionsMock).not.toHaveBeenCalled()
     expect(setDraftModelMentionsMock).not.toHaveBeenCalled()
+    expect(setDraftHostMentionsMock).not.toHaveBeenCalled()
     expect(setDraftArtifactAttachmentsMock).not.toHaveBeenCalled()
     expect(setDraftBrowserAnnotationsMock).not.toHaveBeenCalled()
     expect(setDraftDelegateTargetMock).not.toHaveBeenCalled()

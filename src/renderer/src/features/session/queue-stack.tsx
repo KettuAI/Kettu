@@ -17,6 +17,16 @@ import {
 import { useTranslation } from 'react-i18next'
 import { splitSessionMentionsPrompt } from '@shared/bot-session-mentions'
 import {
+  findHostMentionTokens,
+  formatHostMentionInlineMarker,
+  splitHostMentionsPrompt,
+} from '@shared/host-mentions'
+import {
+  findModelMentionTokens,
+  formatModelMentionInlineMarker,
+  splitModelMentionsPrompt,
+} from '@shared/model-mentions'
+import {
   kettuEventFrom,
   sessionReportFrom,
   type FromKettuEvent,
@@ -52,7 +62,28 @@ function promptText(item: QueuedPrompt): string {
     .map((c) => (c.type === 'text' ? c.text : c.ref.kind === 'link' ? c.ref.uri : ''))
     .join(' ')
     .trim()
-  return splitSessionMentionsPrompt(raw)?.text ?? raw
+  const afterSessions = splitSessionMentionsPrompt(raw)?.text ?? raw
+  const parsedHosts = splitHostMentionsPrompt(afterSessions)
+  let text = parsedHosts ? parsedHosts.text : afterSessions
+  const parsedModels = splitModelMentionsPrompt(text)
+  if (parsedModels) text = parsedModels.text
+  if (parsedHosts && parsedHosts.hosts.length > 0) {
+    const byId = new Map(parsedHosts.hosts.map((h) => [h.id, h]))
+    for (const token of findHostMentionTokens(text, (id) => byId.get(id) ?? null).reverse()) {
+      text =
+        text.slice(0, token.from) + formatHostMentionInlineMarker(token.host) + text.slice(token.to)
+    }
+  }
+  if (parsedModels && parsedModels.models.length > 0) {
+    const byId = new Map(parsedModels.models.map((m) => [m.id, m]))
+    for (const token of findModelMentionTokens(text, (id) => byId.get(id) ?? null).reverse()) {
+      text =
+        text.slice(0, token.from) +
+        formatModelMentionInlineMarker(token.model) +
+        text.slice(token.to)
+    }
+  }
+  return text
 }
 
 type Translate = ReturnType<typeof useTranslation<'session'>>['t']

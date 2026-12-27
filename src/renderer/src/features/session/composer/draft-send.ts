@@ -27,6 +27,7 @@ import {
   readPendingSend,
   writePendingSend,
 } from './drafts'
+import { setDraftHostMentions } from './host-mentions'
 import { setDraftModelMentions } from './model-mentions'
 import { setDraftMentions } from './plugin-mentions'
 import { normalizeLineBreaks } from './editor-selection'
@@ -97,6 +98,7 @@ function emptyDraft(draft: string): void {
   setDraftQuotes(draft, [])
   setDraftSessionMentions(draft, [])
   setDraftModelMentions(draft, [])
+  setDraftHostMentions(draft, [])
   setDraftArtifactAttachments(draft, [])
   setDraftBrowserAnnotations(draft, [])
   setDraftDelegateTarget(draft, null)
