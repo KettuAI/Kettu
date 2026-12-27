@@ -1139,7 +1139,10 @@ export interface HostAdminContract {
   /** Closes an active pairing code owned by the calling device. */
   'remote.closePairing': { params: { codeId: number }; result: null }
   /** Answers a pairing confirmation owned by the calling device. */
-  'remote.answerPairing': { params: { codeId: number; add: boolean; name: string }; result: null }
+  'remote.answerPairing': {
+    params: { codeId: number; add: boolean; name: string; attempt?: string }
+    result: null
+  }
   /**
    * The request of a device of the account that waits now, if any; returned only to paired native
    * mobile clients permitted to approve discovery requests, and null to other device kinds.

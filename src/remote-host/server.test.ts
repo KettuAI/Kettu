@@ -1266,7 +1266,7 @@ describe('pairing', () => {
     expect(clientHash).not.toBeNull()
     const expectedCode = await pairingCode(clientHash!)
     expect(expectedCode).toMatch(/^\d{6}$/)
-    expect(asked).toEqual({
+    expect(asked).toMatchObject({
       state: 'confirm',
       code: expectedCode,
       device: {
@@ -1277,9 +1277,10 @@ describe('pairing', () => {
         known: false,
       },
     })
+    if (asked.state !== 'confirm' || !asked.attempt) throw new Error('Expected confirm attempt')
     // Nothing is added before the answer.
     expect(t.devices.list()).toHaveLength(1)
-    t.pairing.answer(1, { add: true, name: 'My iPad' })
+    expect(t.pairing.answer(1, { add: true, name: 'My iPad', attempt: asked.attempt })).toBe(true)
 
     const id = await deviceId(padKey.publicKey)
     expect(await pad.first).toMatchObject({ type: 'welcome', device: { id, name: 'My iPad' } })
@@ -1361,8 +1362,9 @@ describe('pairing', () => {
     const t = await setup()
     const secret = t.openCode()
     const pad = await t.pairWith(secret, await generateKeyPair())
-    await t.until(1, 'confirm')
-    t.pairing.answer(1, { add: false, name: 'iPad Air' })
+    const asked = await t.until(1, 'confirm')
+    if (asked.state !== 'confirm' || !asked.attempt) throw new Error('Expected confirm attempt')
+    expect(t.pairing.answer(1, { add: false, name: 'iPad Air', attempt: asked.attempt })).toBe(true)
     expect(await pad.first).toEqual({ type: 'closing', reason: 'rejected' })
     expect(await t.until(1, 'void')).toEqual({ state: 'void', reason: 'rejected' })
     expect(t.devices.list()).toHaveLength(1)
@@ -1382,12 +1384,67 @@ describe('pairing', () => {
     next.close()
   })
 
+  it('rejects stale or missing attempt answers after a different device claims the reopened code', async () => {
+    const t = await setup()
+    const secret = t.openCode()
+    const first = await t.pairWith(secret, await generateKeyPair(), 'First iPhone')
+    const firstConfirm = await t.until(1, 'confirm')
+    if (firstConfirm.state !== 'confirm' || !firstConfirm.attempt) {
+      throw new Error('Expected first confirm attempt')
+    }
+    const firstAttempt = firstConfirm.attempt
+
+    // First device drops before the owner answers; the same code returns to waiting.
+    first.close()
+    expect(await t.until(1, 'waiting')).toMatchObject({ state: 'waiting' })
+
+    // A second device claims the same code and gets a distinct attempt nonce.
+    const secondKey = await generateKeyPair()
+    const second = await t.pairWith(secret, secondKey, 'Second iPhone')
+    const secondConfirm = await t.until(1, 'confirm')
+    if (secondConfirm.state !== 'confirm' || !secondConfirm.attempt) {
+      throw new Error('Expected second confirm attempt')
+    }
+    const secondAttempt = secondConfirm.attempt
+    expect(secondAttempt).not.toBe(firstAttempt)
+
+    // Stale approval/rejection for the first attempt and missing attempt are all rejected.
+    expect(t.pairing.answer(1, { add: true, name: 'First iPhone', attempt: firstAttempt })).toBe(
+      false,
+    )
+    expect(t.pairing.answer(1, { add: false, name: '', attempt: firstAttempt })).toBe(false)
+    expect(t.pairing.answer(1, { add: true, name: 'First iPhone', attempt: '' })).toBe(false)
+    expect(t.devices.list()).toHaveLength(1)
+
+    // Answering with the second attempt's nonce adds the second device; duplicate answers are ignored.
+    expect(t.pairing.answer(1, { add: true, name: 'Second iPhone', attempt: secondAttempt })).toBe(
+      true,
+    )
+    expect(t.pairing.answer(1, { add: true, name: 'Duplicate', attempt: secondAttempt })).toBe(
+      false,
+    )
+    const secondId = await deviceId(secondKey.publicKey)
+    expect(await second.first).toMatchObject({
+      type: 'welcome',
+      device: { id: secondId, name: 'Second iPhone' },
+    })
+    expect(await t.until(1, 'added')).toMatchObject({
+      state: 'added',
+      device: { id: secondId, name: 'Second iPhone' },
+    })
+    second.close()
+  })
+
   it('pairs a known key again, replacing its entry', async () => {
     const t = await setup()
     const secret = t.openCode()
     const phone = await t.pairWith(secret, t.phoneKey, 'Phone again')
-    expect(await t.until(1, 'confirm')).toMatchObject({ device: { known: true } })
-    t.pairing.answer(1, { add: true, name: 'Phone again' })
+    const asked = await t.until(1, 'confirm')
+    expect(asked).toMatchObject({ device: { known: true } })
+    if (asked.state !== 'confirm' || !asked.attempt) throw new Error('Expected confirm attempt')
+    expect(t.pairing.answer(1, { add: true, name: 'Phone again', attempt: asked.attempt })).toBe(
+      true,
+    )
     expect(await phone.first).toMatchObject({ type: 'welcome', device: { id: t.phone.id } })
     expect(t.devices.list()).toEqual([
       expect.objectContaining({ id: t.phone.id, name: 'Phone again', model: 'iPad Air' }),
@@ -1399,8 +1456,12 @@ describe('pairing', () => {
     await t.server.removeDevice(t.phone.id)
     const secret = t.openCode()
     const phone = await t.pairWith(secret, t.phoneKey, 'Phone again')
-    expect(await t.until(1, 'confirm')).toMatchObject({ device: { known: false } })
-    t.pairing.answer(1, { add: true, name: 'Phone again' })
+    const asked = await t.until(1, 'confirm')
+    expect(asked).toMatchObject({ device: { known: false } })
+    if (asked.state !== 'confirm' || !asked.attempt) throw new Error('Expected confirm attempt')
+    expect(t.pairing.answer(1, { add: true, name: 'Phone again', attempt: asked.attempt })).toBe(
+      true,
+    )
     expect(await phone.first).toMatchObject({ type: 'welcome', device: { id: t.phone.id } })
     phone.close()
     const again = await t.connect()
@@ -1451,7 +1512,9 @@ describe('pairing', () => {
     expect(asked.code).toMatch(/^\d{6}$/)
     expect(clientWaiting.code).toBe(asked.code)
 
-    t.pairing.answer(1, { add: true, name: 'Chrome · macOS' })
+    expect(
+      t.pairing.answer(1, { add: true, name: 'Chrome · macOS', attempt: asked.attempt! }),
+    ).toBe(true)
     const paired = await pairingPromise
     expect(paired).not.toBeNull()
     expect(await pairingCode(paired!.opened.channel.handshakeHash)).toBe(asked.code)
@@ -1524,7 +1587,9 @@ describe('pairing', () => {
       .poll(() => secondProgress.find((state) => state.state === 'waiting'))
       .toEqual({ state: 'waiting', code: secondConfirm.code })
 
-    t.pairing.answer(2, { add: true, name: 'Edge · Windows' })
+    expect(
+      t.pairing.answer(2, { add: true, name: 'Edge · Windows', attempt: secondConfirm.attempt! }),
+    ).toBe(true)
     const paired = await secondAttempt
     expect(paired).not.toBeNull()
     paired!.opened.channel.close()
@@ -2671,8 +2736,9 @@ describe('a device of another account', () => {
       },
       secret,
     )
-    await t.until(1, 'confirm')
-    t.pairing.answer(1, { add: true, name: 'iPad Air' })
+    const asked = await t.until(1, 'confirm')
+    if (asked.state !== 'confirm' || !asked.attempt) throw new Error('Expected confirm attempt')
+    expect(t.pairing.answer(1, { add: true, name: 'iPad Air', attempt: asked.attempt })).toBe(true)
     expect(await pad.first).toMatchObject({ type: 'welcome', account: 'account-a' })
     expect(t.devices.get(await deviceId(padKey.publicKey))!.account).toBe('account-a')
   })

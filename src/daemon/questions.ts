@@ -18,8 +18,8 @@ export function canConfirm(terminal: Pick<ConfirmTerminal, 'stdinIsTTY' | 'stdou
 }
 
 export interface Questions {
-  /** Asks with `initial` typed for the owner to edit; null once input ends. */
-  ask(question: string, initial?: string): Promise<string | null>
+  /** Asks with `initial` typed for the owner to edit; null once input ends or `signal` aborts. */
+  ask(question: string, initial?: string, signal?: AbortSignal): Promise<string | null>
   /** Lets go of the input, so the command can exit. */
   close(): void
 }
@@ -36,6 +36,7 @@ export function terminalQuestions(
   let ended = false
   const ahead: string[] = []
   let pending: ((answer: string | null) => void) | null = null
+  const typed = input.isTTY === true
 
   const answer = (value: string | null): void => {
     const resolve = pending
@@ -46,8 +47,11 @@ export function terminalQuestions(
   const open = (): Interface => {
     if (lines) return lines
     const opened = createInterface({ input, output })
-    // Lines that come while no question waits answer the next ones.
-    opened.on('line', (line) => ahead.push(line))
+    // Lines that come while no question waits answer the next ones for piped input only; on a
+    // TTY, stray keystrokes between prompts must not auto-answer a future confirmation.
+    opened.on('line', (line) => {
+      if (!typed) ahead.push(line)
+    })
     opened.on('close', () => {
       ended = true
       answer(null)
@@ -63,11 +67,11 @@ export function terminalQuestions(
   }
 
   return {
-    ask(question, initial) {
+    ask(question, initial, signal) {
+      if (signal?.aborted) return Promise.resolve(null)
       if (ended) return Promise.resolve(ahead.shift() ?? null)
       const opened = open()
       // Typed ahead only on a terminal; piped input would be read after it on the same line.
-      const typed = input.isTTY === true
       const prompt = initial && !typed ? `${question}[${initial}] ` : question
       const next = ahead.shift()
       if (next !== undefined) {
@@ -75,8 +79,25 @@ export function terminalQuestions(
         return Promise.resolve(next)
       }
       return new Promise<string | null>((resolve) => {
-        pending = resolve
-        opened.question(prompt, answer)
+        const questionAbort = new AbortController()
+        let done = false
+        const finish = (value: string | null): void => {
+          if (done) return
+          done = true
+          signal?.removeEventListener('abort', onAbort)
+          if (pending === finish) pending = null
+          resolve(value)
+        }
+        const onAbort = (): void => {
+          ahead.length = 0
+          // Clear any pre-filled or partially typed text before cancelling readline's question.
+          if (opened.terminal) opened.write(null, { ctrl: true, name: 'u' })
+          questionAbort.abort()
+          finish(null)
+        }
+        pending = finish
+        signal?.addEventListener('abort', onAbort, { once: true })
+        opened.question(prompt, { signal: questionAbort.signal }, finish)
         if (initial && typed) opened.write(initial)
       })
     },

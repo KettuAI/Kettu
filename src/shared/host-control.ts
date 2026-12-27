@@ -1452,7 +1452,13 @@ export type MainToRemoteHost =
   // The asker closed Add device, which voids its code.
   | { type: 'remote-host:pair-close'; codeId: number }
   // The asker's answer to a device whose secret checked out, with the name to add it under.
-  | { type: 'remote-host:pair-answer'; codeId: number; add: boolean; name: string }
+  | {
+      type: 'remote-host:pair-answer'
+      codeId: number
+      add: boolean
+      name: string
+      attempt?: string
+    }
   // A device's activity; answered by remote-host:activity.
   | { type: 'remote-host:activity'; requestId: number; id: string }
   | { type: 'remote-host:host-name'; name: string }

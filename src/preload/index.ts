@@ -256,7 +256,8 @@ const api: KettuApi = {
     status: () => invoke('remote:status'),
     pair: () => invoke('remote:pair'),
     closePairing: (codeId) => invoke('remote:pair-close', codeId),
-    answerPairing: (codeId, add, name) => invoke('remote:pair-answer', codeId, add, name),
+    answerPairing: (codeId, add, name, attempt) =>
+      invoke('remote:pair-answer', codeId, add, name, attempt),
     createShortCode: (link, expiresAt) => invoke('remote:short-code-create', link, expiresAt),
     redeemShortCode: (code) => invoke('remote:short-code-redeem', code),
     revokeShortCode: (code) => invoke('remote:short-code-revoke', code),

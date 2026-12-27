@@ -118,14 +118,14 @@ describe('P0 connection and relay fixes', () => {
 
     // Open a pairing code and verify it encodes as v4 carrying both official and pinned own relay.
     let waitingLink = ''
-    let confirmReady = false
+    let confirmAttempt: string | null = null
     const pairingWithListener = new PairingCodes({
       hostKey: hostKey.publicKey,
       addresses: () => [],
       relay: () => hostRelay,
       send: (_codeId, state) => {
         if (state.state === 'waiting') waitingLink = state.link
-        if (state.state === 'confirm') confirmReady = true
+        if (state.state === 'confirm') confirmAttempt = state.attempt ?? null
       },
     })
     ;(server.options as { pairing: PairingCodes }).pairing = pairingWithListener
@@ -161,8 +161,8 @@ describe('P0 connection and relay fixes', () => {
     cleanups.push(() => client.stop())
 
     client.pair(1, decoded, 'MacBook Air')
-    await expect.poll(() => confirmReady, POLL).toBe(true)
-    pairingWithListener.answer(1, { add: true, name: 'Laptop' })
+    await expect.poll(() => confirmAttempt, POLL).not.toBeNull()
+    pairingWithListener.answer(1, { add: true, name: 'Laptop', attempt: confirmAttempt! })
     await expect.poll(() => states.at(-1)?.state, POLL).toBe('added')
 
     expect(relays.relay(OWN).deviceTokens.length).toBeGreaterThan(0)
@@ -182,7 +182,7 @@ describe('P0 connection and relay fixes', () => {
     const hostKey = await generateKeyPair()
     const relayKey = await importRelayKey(await newRelaySeed())
     const relayId = await relayHostId(relayKey.publicKey)
-    let confirmReady = false
+    let confirmAttempt: string | null = null
     let waitingLink = ''
     const pairing = new PairingCodes({
       hostKey: hostKey.publicKey,
@@ -190,7 +190,7 @@ describe('P0 connection and relay fixes', () => {
       relay: () => ({ id: relayId, urls: [MAIN] }),
       send: (_codeId, state) => {
         if (state.state === 'waiting') waitingLink = state.link
-        if (state.state === 'confirm') confirmReady = true
+        if (state.state === 'confirm') confirmAttempt = state.attempt ?? null
       },
     })
     const server = new RemoteServer({
@@ -276,8 +276,8 @@ describe('P0 connection and relay fixes', () => {
     cleanups.push(() => client.stop())
 
     client.pair(1, payload, 'MacBook Air')
-    await expect.poll(() => confirmReady, POLL).toBe(true)
-    pairing.answer(1, { add: true, name: 'Laptop' })
+    await expect.poll(() => confirmAttempt, POLL).not.toBeNull()
+    pairing.answer(1, { add: true, name: 'Laptop', attempt: confirmAttempt! })
     await expect.poll(() => states.at(-1)?.state, POLL).toBe('added')
 
     // Joined directly via pinned SH node with verified pin without waiting on silent MAIN.
