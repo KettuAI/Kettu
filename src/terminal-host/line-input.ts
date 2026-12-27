@@ -533,6 +533,65 @@ export async function prepareAgentBusyInput<P extends { readonly process: string
   }
 }
 
+export interface AgentInputTarget<P extends { readonly process: string }> extends LineInputHost {
+  pty: P | null
+  generation: number
+  info: LineInputHost['info'] & {
+    owner: unknown
+    waiting: 'password' | null
+  }
+}
+
+export type VerifiedAgentInput<P> =
+  | { kind: 'ok'; pty: P }
+  | { kind: 'gone' }
+  | { kind: 'restarted' }
+  | { kind: 'exited' }
+  | { kind: 'held'; waiting?: 'password' }
+  | { kind: 'stopped' }
+  | { kind: 'password' }
+
+/**
+ * Runs `prepareAgentBusyInput` and synchronously re-verifies terminal identity, pty instance,
+ * generation, exit state, control, ownership, and password wait before writing so a restart,
+ * revocation, turn end, or user takeover during the tty mode probe cannot write to the wrong shell.
+ */
+export async function prepareAndVerifyAgentInput<
+  P extends { readonly process: string },
+  TTarget extends AgentInputTarget<P>,
+>(
+  terminal: TTarget,
+  options: {
+    passwords?: boolean
+    refresh: () => void
+    isLive: () => boolean
+    owned: () => TTarget
+    controlKind: () => 'idle' | 'agent' | 'you' | 'asks'
+  },
+  env: BusyTtyProbeEnv<P>,
+): Promise<VerifiedAgentInput<P>> {
+  const pty = terminal.pty
+  if (!pty || terminal.info.exitCode !== null) return { kind: 'exited' }
+  const generation = terminal.generation
+  await prepareAgentBusyInput(terminal, options.refresh, env)
+  if (!options.isLive()) return { kind: 'gone' }
+  if (terminal.pty !== pty || terminal.generation !== generation) {
+    return terminal.pty ? { kind: 'restarted' } : { kind: 'exited' }
+  }
+  if (terminal.info.exitCode !== null) return { kind: 'exited' }
+  const control = options.controlKind()
+  if (control === 'you' || control === 'asks') {
+    return {
+      kind: 'held',
+      ...(terminal.info.waiting === 'password' ? { waiting: 'password' as const } : {}),
+    }
+  }
+  if (control !== 'agent') return { kind: 'stopped' }
+  if (options.owned() !== terminal) return { kind: 'gone' }
+  if (!options.passwords && terminal.info.waiting === 'password') return { kind: 'password' }
+  return { kind: 'ok', pty }
+}
+
 export function unsubmittedInputMessage(terminalId: string): string {
   return `Terminal ${terminalId} has unsubmitted input on its command line. Leave the user's input intact and omit terminalId to open a new terminal, or wait until the user submits or clears it.`
 }

@@ -15,6 +15,7 @@ export interface ModelsPage {
   /** The parsed answer, when it is JSON. */
   body?: unknown
   networkFailed?: boolean
+  redirectBlocked?: boolean
   noModelsEndpoint?: boolean
   /** The service may have models that are not in `models`. */
   modelsPartial?: boolean
@@ -85,6 +86,7 @@ export async function readModelPages<Page extends ModelsPage>(
   const first = await read(listUrl)
   if (listUrl !== url && mayRefuseLimit(first)) {
     const plain = await read(url)
+    if (plain.redirectBlocked) return plain
     if (plain.result.status === 'ok') return { ...plain, modelsPartial: true }
     // An outage is no word on the limit, so what it said stands: a 404 now would pass for a service
     // that has no list.
@@ -101,6 +103,7 @@ export async function readModelPages<Page extends ModelsPage>(
     if (next === null || cursors.has(next[1]) || pages === MAX_PAGES) return partial()
     cursors.add(next[1])
     const page = await read(withParameter(listUrl, ...next))
+    if (page.redirectBlocked) return page
     if (page.result.status !== 'ok' && !isEmptyGeminiPage(page, protocol)) return partial()
     const added = page.models.filter((model) => !seen.has(model.id))
     // A service that ignores the cursor sends the same page again.

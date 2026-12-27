@@ -583,4 +583,29 @@ describe('shared agent-inbox contract', () => {
     // Unknown kind is rejected
     expect(parseAgentInboxItem({ ...item, kind: 'unknown' })).toBeNull()
   })
+
+  it('rejects external frame, embed, and object previews in inbox option HTML (#12210)', () => {
+    const makeOptions = (html: string) => [
+      { id: 'a', title: 'Option A', preview: { html } },
+      { id: 'b', title: 'Option B' },
+    ]
+    for (const bad of [
+      '<iframe src="https://example.com"></iframe>',
+      '<iframe/src="https://example.com"></iframe>',
+      '<iframe title=a\'b src="https://example.com"></iframe>',
+      '<frame src="https://example.com">',
+      '<embed src="https://example.com/a.svg">',
+      '<object data="https://example.com/a.pdf"></object>',
+      '<object/data="https://example.com/a.pdf"></object>',
+    ]) {
+      const checked = validateAgentInboxOptionsInput(makeOptions(bad))
+      expect(checked.ok, `expected rejection for: ${bad}`).toBe(false)
+      if (!checked.ok) expect(checked.error).toContain('options[0].preview.html')
+    }
+
+    expect(
+      validateAgentInboxOptionsInput(makeOptions('<iframe srcdoc="<p>Inline</p>"></iframe>')).ok,
+    ).toBe(true)
+    expect(validateAgentInboxOptionsInput(makeOptions('<div>Safe preview</div>')).ok).toBe(true)
+  })
 })
