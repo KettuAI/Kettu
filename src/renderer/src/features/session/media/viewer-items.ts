@@ -3,6 +3,7 @@
 
 import { GFM, parser } from '@lezer/markdown'
 import { mediaKindOfName, type MediaGrant } from '@shared/media'
+import { galleryItemsOf, parseReplyCard, replyCardName } from '@shared/reply-cards'
 import type { Attachment, ContentRef, ThreadEntry, ThreadState, UserContent } from '@shared/thread'
 import type { DraftAttachment } from '@renderer/stores/attachments'
 import { isLocalImage, spacedImages } from '../markdown/local-images'
@@ -59,13 +60,36 @@ const NESTED = new Set([
   'HTMLBlock',
 ])
 const SKIPPED = new Set([
-  'FencedCode',
   'CodeBlock',
   'HTMLBlock',
   'CommentBlock',
   'ProcessingInstructionBlock',
   'LinkReference',
 ])
+const GALLERY_FENCE = /^ {0,3}(`{3,}|~{3,})[ \t]*ui(?:[ \t]+(.*))?$/i
+
+/** Extracts local image entries from a `ui gallery` fenced block for the thread media viewer. */
+function galleryFiles(rawFence: string): ShownFile[] {
+  const newline = rawFence.indexOf('\n')
+  if (newline <= 0) return []
+  const open = GALLERY_FENCE.exec(rawFence.slice(0, newline))
+  if (!open) return []
+  const name = replyCardName(open[2]?.trim())
+  const mark = open[1]!
+  const closes = new RegExp(`^ {0,3}${mark[0] === '`' ? '`' : '~'}{${mark.length},}[ \\t]*$`)
+  const bodyLines = rawFence.slice(newline + 1).split('\n')
+  if (bodyLines.length > 0 && closes.test(bodyLines[bodyLines.length - 1]!)) {
+    bodyLines.pop()
+  }
+  const card = parseReplyCard(name, bodyLines.join('\n'), true)
+  const items: ShownFile[] = []
+  for (const item of galleryItemsOf(card)) {
+    if (!isLocalImage(item.path)) continue
+    if (mediaKindOfName(fileName(item.path)) !== 'image') continue
+    items.push({ path: item.path, alt: item.caption })
+  }
+  return items
+}
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
 
 /** A destination or label as CommonMark reads it: backslash escapes and entities resolved. */
@@ -135,6 +159,10 @@ export function markdownFiles(text: string, workspaceRoot?: string | null): Show
   }
   const walk = (node: SyntaxNode, tight: boolean): void => {
     if (SKIPPED.has(node.name)) return
+    if (node.name === 'FencedCode') {
+      for (const file of galleryFiles(slice(node))) events.push({ image: file })
+      return
+    }
     if (node.name === 'Image') {
       const url = destination(node)
       if (url === null || !isLocalImage(url)) return
