@@ -68,14 +68,24 @@ describe('agy-context', () => {
   })
 
   it('按工具 schema 字节数估算 MCP 工具列表 token', () => {
-    const count = estimateMcpToolList([
+    const tools = [
+      {
+        name: 'create_artifact',
+        description: 'Create an artifact with full schema.',
+        inputSchema: { type: 'object', properties: { title: { type: 'string' } } },
+        _meta: { 'antigravity/alwaysLoad': true },
+      },
       {
         name: 'read_artifact',
-        description: 'Read an artifact',
+        description: 'Read an artifact '.repeat(20),
         inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
       },
-    ])
-    expect(count).toBeGreaterThan(10)
+    ]
+    const fullCount = estimateMcpToolList(tools)
+    const lazyCount = estimateMcpToolList(tools, { lazy: true })
+    expect(fullCount).toBeGreaterThan(100)
+    expect(lazyCount).toBeGreaterThan(10)
+    expect(lazyCount!).toBeLessThan(fullCount!)
     expect(estimateMcpToolList([{ bad: true }])).toBeNull()
   })
 
@@ -242,6 +252,29 @@ describe('agy-context', () => {
           !msg.includes('secret-path') && !msg.includes('dont-log') && !msg.includes('secret-hdr'),
       ),
     ).toBe(true)
+
+    const lazyEstimator = new AgyContextEstimator({
+      home,
+      fetch: fetchMock,
+      lazyMcp: () => true,
+    })
+    const lazyResult = await lazyEstimator.read('/repo', [
+      {
+        type: 'http',
+        name: 'paged-http',
+        url: 'http://127.0.0.1:9999/lazy',
+        headers: [],
+      },
+    ])
+    const expectedLazy = estimateMcpToolList(
+      [
+        { name: 'one', description: 'First', inputSchema: { type: 'object' } },
+        { name: 'two', description: 'Second', inputSchema: { type: 'object' } },
+      ],
+      { lazy: true },
+    )
+    expect(lazyResult.mcpServers).toEqual([{ name: 'paged-http', tokens: expectedLazy }])
+    expect(expectedLazy!).toBeLessThan(expected!)
   })
 
   it('agy CLI 未登录或失败时自动回退扫描磁盘上的技能目录', async () => {

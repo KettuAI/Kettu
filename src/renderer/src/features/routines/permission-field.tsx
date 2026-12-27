@@ -1,13 +1,14 @@
 // A routine's permission scope card plus optional session permission mode override and
 // sub-session spawn toggle.
 
-import { useId, useState } from 'react'
+import { Fragment, useId, useState } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
   Cancel01Icon,
   Folder01Icon,
   FolderAddIcon,
+  Link01Icon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -31,10 +32,13 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { SheetInput } from '@renderer/components/ui/themed-field'
+import { MODE_GLYPH, modeLook } from '@renderer/features/session/composer/modes'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { isWeb } from '@renderer/lib/platform'
+import { cn } from '@renderer/lib/utils'
 import { Row, Toggle } from './kit'
 
 const glideRoots = pageGlide('.k-roots__item:not([data-disabled])')
@@ -136,22 +140,12 @@ export function PermissionField({
   const modeOptions: readonly {
     value: WorkflowPermissionMode
     label: string
-    desc: string
     danger?: boolean
   }[] = [
-    { value: 'ask', label: t('permission.mode.ask'), desc: t('permission.mode.askDesc') },
-    {
-      value: 'accept-edits',
-      label: t('permission.mode.acceptEdits'),
-      desc: t('permission.mode.acceptEditsDesc'),
-    },
-    { value: 'auto', label: t('permission.mode.auto'), desc: t('permission.mode.autoDesc') },
-    {
-      value: 'full-access',
-      label: t('permission.mode.fullAccess'),
-      desc: t('permission.mode.fullAccessDesc'),
-      danger: true,
-    },
+    { value: 'ask', label: t('permission.mode.ask') },
+    { value: 'accept-edits', label: t('permission.mode.acceptEdits') },
+    { value: 'auto', label: t('permission.mode.auto') },
+    { value: 'full-access', label: t('permission.mode.fullAccess'), danger: true },
   ]
 
   const effectivePermissionMode = botBound
@@ -337,20 +331,29 @@ export function PermissionField({
                       />
                     }
                   >
-                    <span className="truncate">{modeButtonLabel}</span>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <Glyph
+                        icon={
+                          effectivePermissionMode !== null
+                            ? MODE_GLYPH[modeLook(effectivePermissionMode)]
+                            : Link01Icon
+                        }
+                        size={14}
+                        className={cn('shrink-0', isFullAccess ? 'text-danger' : 'text-icon')}
+                      />
+                      <span className="truncate">{modeButtonLabel}</span>
+                    </span>
                     <Icon icon={ArrowDown01Icon} size={14} />
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="min-w-60">
+                  <DropdownMenuContent align="end" className="min-w-52">
                     <DropdownMenuItem
                       onClick={() => onPermissionMode(null)}
                       className="flex items-center justify-between gap-3 py-1.5"
                     >
-                      <span className="min-w-0">
-                        <span className="block text-[calc(12.5px*var(--ui-scale))] font-medium text-primary">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <Glyph icon={Link01Icon} size={14} className="shrink-0 text-icon" />
+                        <span className="truncate text-[calc(12.5px*var(--ui-scale))] font-medium text-primary">
                           {t('permission.mode.followScope')}
-                        </span>
-                        <span className="block text-[calc(11px*var(--ui-scale))] text-tertiary">
-                          {t('permission.mode.followScopeDesc')}
                         </span>
                       </span>
                       {permissionMode === null && (
@@ -363,37 +366,56 @@ export function PermissionField({
                     {modeOptions.map((opt) => {
                       const optionDisabled =
                         botBound && !botRoutinePermissionAllowed(opt.value, botGrantLevel)
+                      const showDanger = Boolean(opt.danger && !optionDisabled)
                       return (
-                        <DropdownMenuItem
-                          key={opt.value}
-                          disabled={optionDisabled}
-                          onClick={() => {
-                            if (!optionDisabled) onPermissionMode(opt.value)
-                          }}
-                          className="flex items-center justify-between gap-3 py-1.5"
-                        >
-                          <span className="min-w-0">
+                        <Fragment key={opt.value}>
+                          {opt.value === 'full-access' && <DropdownMenuSeparator />}
+                          <DropdownMenuItem
+                            disabled={optionDisabled}
+                            onClick={() => {
+                              if (!optionDisabled) onPermissionMode(opt.value)
+                            }}
+                            className="flex items-center justify-between gap-3 py-1.5"
+                          >
                             <span
-                              className={
-                                opt.danger && !optionDisabled
-                                  ? 'block text-[calc(12.5px*var(--ui-scale))] font-medium text-(--danger)'
-                                  : 'block text-[calc(12.5px*var(--ui-scale))] font-medium text-primary'
-                              }
+                              className={cn(
+                                'flex min-w-0 gap-2',
+                                optionDisabled ? 'items-start' : 'items-center',
+                              )}
                             >
-                              {opt.label}
+                              <Glyph
+                                icon={MODE_GLYPH[modeLook(opt.value)]}
+                                size={14}
+                                className={cn(
+                                  'shrink-0',
+                                  optionDisabled && 'mt-0.5',
+                                  showDanger ? 'text-danger' : 'text-icon',
+                                )}
+                              />
+                              <span className="min-w-0">
+                                <span
+                                  className={
+                                    showDanger
+                                      ? 'block truncate text-[calc(12.5px*var(--ui-scale))] font-medium text-(--danger)'
+                                      : 'block truncate text-[calc(12.5px*var(--ui-scale))] font-medium text-primary'
+                                  }
+                                >
+                                  {opt.label}
+                                </span>
+                                {optionDisabled && (
+                                  <span className="block text-[calc(11px*var(--ui-scale))] text-tertiary">
+                                    {t('permission.mode.botOptionExceedsGrant')}
+                                  </span>
+                                )}
+                              </span>
                             </span>
-                            <span className="block text-[calc(11px*var(--ui-scale))] text-tertiary">
-                              {optionDisabled
-                                ? t('permission.mode.botOptionExceedsGrant')
-                                : opt.desc}
-                            </span>
-                          </span>
-                          {permissionMode === opt.value && (
-                            <span className="shrink-0 text-(--control-on)">
-                              <Icon icon={Tick02Icon} size={14} />
-                            </span>
-                          )}
-                        </DropdownMenuItem>
+                            {permissionMode === opt.value && (
+                              <span className="shrink-0 text-(--control-on)">
+                                <Icon icon={Tick02Icon} size={14} />
+                              </span>
+                            )}
+                          </DropdownMenuItem>
+                        </Fragment>
                       )
                     })}
                   </DropdownMenuContent>
