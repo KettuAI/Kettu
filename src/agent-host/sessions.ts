@@ -1,6 +1,7 @@
 // Live sessions: the authoritative thread state, prompts, permissions, cancellation, the
 // session lifecycle, sub-sessions, and the session index.
 
+import { AGENT_INBOX_ARCHIVED_LABEL } from '@shared/agent-inbox'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import { evaluateExistingWorktreeAccess } from './sessions/external-worktree-policy'
 import { shouldPreservePendingRewind } from './sessions/rewind-failure'
@@ -40737,10 +40738,10 @@ export class SessionManager {
       const all = [...this.descendants(sessionId).filter((item) => !staying.has(item.id)), record]
       this.deps.agentInbox?.resolveOpenForSessions?.(
         all.map((item) => item.id),
-        { label: 'Archived', outcome: 'Session archived' },
+        { label: AGENT_INBOX_ARCHIVED_LABEL, outcome: 'Session archived' },
       )
       this.decisions.resolveBotWorkAutoInboxForContinuation(record.id, {
-        label: 'Archived',
+        label: AGENT_INBOX_ARCHIVED_LABEL,
         outcome: 'Session archived',
       })
       for (const item of all) {

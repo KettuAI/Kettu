@@ -9,6 +9,7 @@ import { realpath, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { ALREADY_ANSWERED, type Project, type SessionSummary } from '@shared/agent-host'
+import { AGENT_INBOX_ARCHIVED_LABEL } from '@shared/agent-inbox'
 import {
   harnessOf,
   isAgentId,
@@ -13126,7 +13127,7 @@ export class BotManager {
         .map((req) => req.sessionId!)
       if (dismissedWorkSessions.length > 0) {
         this.deps.sessions.resolveWorkAutoInbox?.(dismissedWorkSessions, {
-          label: 'Archived',
+          label: AGENT_INBOX_ARCHIVED_LABEL,
           outcome: 'Session archived',
         })
       }
@@ -13171,7 +13172,7 @@ export class BotManager {
         req.updatedAt = now
         if (req.targetHostId === null && req.sessionId) {
           this.deps.sessions.resolveWorkAutoInbox?.([req.sessionId], {
-            label: 'Archived',
+            label: AGENT_INBOX_ARCHIVED_LABEL,
             outcome: 'Session archived',
           })
         }

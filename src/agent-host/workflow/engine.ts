@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { ContinuePausedInfo, SessionPinScope } from '@shared/agent-host'
+import { AGENT_INBOX_ARCHIVED_LABEL } from '@shared/agent-inbox'
 import {
   MAX_CHECKED_STEP_PATHS,
   MAX_OUTSIDE_LISTED,
@@ -8499,7 +8500,7 @@ export class TaskEngine implements TaskSessionHooks {
       this.save(task, { touchUpdatedAt })
       if (change.archived === true) {
         this.deps.agentInbox?.resolveOpenForTask(task.id, this.localSessionIdsOf(task), {
-          label: 'Archived',
+          label: AGENT_INBOX_ARCHIVED_LABEL,
           outcome: 'Task archived',
         })
       }

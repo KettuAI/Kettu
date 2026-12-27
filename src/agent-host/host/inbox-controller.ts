@@ -1,8 +1,9 @@
 // Coordinates AgentInboxStore with PortHub, SessionManager, BotManager, and RoutinesManager:
-// per-port `finished: true` filtering for automatic reports, bidirectional read-state sync
+// per-port `finished: true` filtering for Inbox-only auto messages, bidirectional read-state sync
 // without feedback loops, sender muting, and sender removal/restoration.
 
 import {
+  AGENT_INBOX_ARCHIVED_LABEL,
   defaultAgentInboxAnswerLabel,
   formatAgentInboxFollowUpPrompt,
   shouldNotifySessionOnInboxAnswer,
@@ -44,7 +45,7 @@ export interface HostInboxControllerDeps {
 }
 
 export class HostInboxController {
-  /** Ports that requested `agentInbox.list({ finished: true })` and accept automatic reports. */
+  /** Ports that requested `agentInbox.list({ finished: true })` and accept Inbox-only auto items. */
   private readonly finishedPorts = new Set<string>()
   /** Re-entry guard so bidirectional read-state sync never loops or duplicates events. */
   private syncingReadState = false
@@ -57,8 +58,9 @@ export class HostInboxController {
 
   onStoreChanged(event: AgentInboxChangedEvent, meta?: AgentInboxChangedMeta): void {
     const hub = this.deps.hub()
-    if (meta?.autoReport === true) {
-      // Legacy clients without `finished: true` receive neither list entries nor events for auto reports.
+    if (meta?.hiddenFromLegacy === true) {
+      // Legacy clients without `finished: true` receive neither list entries nor events for
+      // items added for Inbox (auto completion reports and session/bot auto failures).
       if (this.finishedPorts.size > 0) hub.send(this.finishedPorts, event)
       return
     }
@@ -196,12 +198,12 @@ export class HostInboxController {
     const outcome = notify
       ? 'Sent follow-up to session'
       : params.answer === 'archive'
-        ? 'Archived'
+        ? AGENT_INBOX_ARCHIVED_LABEL
         : open.kind === 'default_chosen' && params.answer !== 'decline'
           ? 'Kept the default'
           : params.answer === 'decline'
             ? 'Declined'
-            : 'Archived'
+            : AGENT_INBOX_ARCHIVED_LABEL
     const item = this.deps.store.markAnswered(params.id, params.answer, {
       label: resolvedLabel,
       outcome,
