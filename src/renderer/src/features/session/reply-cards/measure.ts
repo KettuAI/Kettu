@@ -32,7 +32,7 @@ const WIDE_PADDING = 40
  * Judged by the box and the wide padding, never by the room inside: that grows as the narrow
  * layout takes padding away, so a card near the limit would go back and forth on every frame.
  */
-export function isNarrowCard(boxWidth: number, framed: boolean): boolean {
+function isNarrowCard(boxWidth: number, framed: boolean): boolean {
   return boxWidth - (framed ? WIDE_PADDING : 0) < NARROW
 }
 
