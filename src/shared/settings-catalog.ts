@@ -26,6 +26,7 @@ import {
 } from './notification-sounds'
 import type { Platform } from './platform'
 import type { PluginSetting } from './plugin-settings'
+import { modelLineEntries } from './settings-catalog-model-line'
 import { pluginSettingEntries } from './settings-catalog-plugins'
 import { remoteDesktopEntries } from './settings-catalog-remote-desktop'
 import { replyCardEntries } from './settings-catalog-reply-cards'
@@ -809,6 +810,7 @@ const ENTRIES = {
     ...flag('thread', 'webLinkPreviews', (file) => file.thread.webLinkPreviews),
   },
   ...replyCardEntries,
+  ...modelLineEntries,
   'general.open-at-login': {
     section: 'general',
     row: 'open-at-login',

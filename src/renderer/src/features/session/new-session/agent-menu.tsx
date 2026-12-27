@@ -1275,9 +1275,12 @@ function AgentButtonLabel({
         {agentName(agentId, hostId)}
       </span>
       {modelName && (
-        <ModelWords origin={origin} name={modelName} className="shrink-100 text-secondary">
-          {level && <span className="shrink-0">{levelName(level.value, level.name)}</span>}
-        </ModelWords>
+        <ModelWords
+          origin={origin}
+          name={modelName}
+          effort={level && levelName(level.value, level.name)}
+          className="mr-auto shrink-100 text-secondary"
+        />
       )}
       {!modelName && level && (
         <span className="shrink-0 text-secondary">{levelName(level.value, level.name)}</span>
@@ -1316,15 +1319,12 @@ function ModelButtonLabel({
     origins,
   })
   return (
-    <>
-      <ModelWords
-        origin={origin}
-        name={modelName ?? t('newSession.modelMenu.model')}
-        className="text-secondary"
-      >
-        {level && <span className="shrink-0">{levelName(level.value, level.name)}</span>}
-      </ModelWords>
-    </>
+    <ModelWords
+      origin={origin}
+      name={modelName ?? t('newSession.modelMenu.model')}
+      effort={level && levelName(level.value, level.name)}
+      className="text-secondary"
+    />
   )
 }
 

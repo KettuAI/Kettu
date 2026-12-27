@@ -1,6 +1,7 @@
 // How every list, field and button tells where a model comes from: the line under its name, a
 // list's headings and the words at a row's end, and the words after a name in one line.
 
+import { shownModelParts, type ModelLine } from '@shared/model-line'
 import {
   resolveModelOrigins,
   type ModelOriginItem,
@@ -46,9 +47,15 @@ const words = (parts: readonly (string | undefined)[]): string => parts.filter(B
 export const originText = (origin: ModelOrigin | null | undefined): string =>
   words([origin?.source, origin?.upstream])
 
-/** What a line with the model's name has room for: the nearest to it, its upstream or its source. */
-export const nearestOrigin = (origin: ModelOrigin | null | undefined): string =>
+/** The nearest to the model of where it comes from: its upstream, or its source without one. */
+const nearestOrigin = (origin: ModelOrigin | null | undefined): string =>
   origin?.upstream || origin?.source || ''
+
+/** As much of where a model comes from as its line tells. */
+export const lineOrigin = (
+  { source }: Pick<ModelLine, 'source'>,
+  origin: ModelOrigin | null | undefined,
+): string => (source === 'full' ? originText(origin) : nearestOrigin(origin))
 
 /**
  * The rows with where they come from: `source · upstream · context length` under the name, leaving
@@ -311,20 +318,28 @@ export function ranModelName(
   )
 }
 
-/** The nearest in a mention's `source · upstream`, which is kept as text. */
-export const nearestIn = (text: string): string =>
-  text.slice(text.lastIndexOf(' · ')).replace(/^ · /, '')
+/** Where a mention's model comes from, which it keeps as the text `source · upstream`. */
+export function originIn(text: string): ModelOrigin {
+  const at = text.lastIndexOf(' · ')
+  return at < 0
+    ? { source: text, upstream: '' }
+    : { source: text.slice(0, at), upstream: text.slice(at + 3) }
+}
 
-const withEffort = (name: string, effort: string | null | undefined): string =>
-  effort ? `${name} ${effort}` : name
+/** A model in a line of text, as the user arranged it. */
+export function namedModelLine(line: ModelLine, model: NamedModel, effort?: string | null): string {
+  const drawn = { model: model.name, effort, source: lineOrigin(line, model.origin) }
+  const parts = shownModelParts(line).filter((part) => drawn[part])
+  return parts.reduce((text, part, i) => {
+    if (i === 0) return drawn[part] ?? ''
+    const apart = part === 'source' || parts[i - 1] === 'source'
+    return `${text}${apart ? ' · ' : ' '}${drawn[part]}`
+  }, '')
+}
 
-/** A model in a line of text: its name, its effort and the nearest of where it comes from. */
-export const namedModelLine = (model: NamedModel, effort?: string | null): string =>
-  words([withEffort(model.name, effort), nearestOrigin(model.origin)])
-
-/** The same with all of where it comes from, for a sentence, a hover text or a screen reader. */
+/** All about a model, for a sentence, a hover text or a screen reader, however it is arranged. */
 export const namedModelText = (model: NamedModel, effort?: string | null): string =>
-  words([withEffort(model.name, effort), originText(model.origin)])
+  words([[model.name, effort].filter(Boolean).join(' '), originText(model.origin)])
 
 /** Where a model of one of `providers` comes from; null for a provider they do not hold. */
 export function providerModelOrigin(

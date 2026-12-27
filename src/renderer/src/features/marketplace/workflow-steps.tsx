@@ -237,15 +237,11 @@ function PinLabel({ pick }: { pick: StepPick }) {
       <ModelWords
         origin={names.origin}
         name={names.model ?? agentName(pick.agentId, hostId)}
+        effort={names.effort && levelName(pick.effort ?? names.effort, names.effort)}
+        effortClass="k-workflow-agent__effort"
+        extras={speed && <span className="k-workflow-agent__effort">{speed}</span>}
         className="k-workflow-agent__model"
-      >
-        {names.effort && (
-          <span className="k-workflow-agent__effort">
-            {levelName(pick.effort ?? names.effort, names.effort)}
-          </span>
-        )}
-        {speed && <span className="k-workflow-agent__effort">{speed}</span>}
-      </ModelWords>
+      />
       {hostName && <span className="k-workflow-agent__effort">@{hostName}</span>}
     </span>
   )

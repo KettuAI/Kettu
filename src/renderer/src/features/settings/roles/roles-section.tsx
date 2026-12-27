@@ -33,6 +33,7 @@ import {
   providerModelOrigin,
   type NamedModel,
 } from '@renderer/features/agents/model-origins'
+import { useModelLine } from '@renderer/features/agents/model-line'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { resolveProviderModelName } from '@renderer/features/session/composer/model-list'
 import { useHostContext } from '@renderer/lib/host-features'
@@ -104,6 +105,7 @@ function renderRoleMetaPills(
     needsMcp: (items: string) => string
     levelName: (value: string) => string
     namedModel: (agent: string | undefined, model: string | undefined) => NamedModel | null
+    modelLine: (model: NamedModel, effort: string | null) => string
   },
 ) {
   const { agent, model, effort } = role.suggests
@@ -112,7 +114,7 @@ function renderRoleMetaPills(
   const effortLabel = effort ? labels.levelName(effort) : null
   const configParts = [
     agentLabel || agent,
-    named ? namedModelLine(named, effortLabel) : effortLabel,
+    named ? labels.modelLine(named, effortLabel) : effortLabel,
   ].filter(Boolean)
   return (
     <div className="kro-row__meta">
@@ -178,6 +180,7 @@ export function resolveRolesViewState(
 export function useRolesSection(): SectionDef {
   const { t } = useTranslation(['settings', 'common'])
   const levelName = useLevelName()
+  const line = useModelLine()
   const onHost = useHostContext()
   const scope = useHostScope()
   const { hostId, request } = scope
@@ -310,6 +313,7 @@ export function useRolesSection(): SectionDef {
     needsSkills: (items: string) => t('roles.needsSkills', { items }),
     needsMcp: (items: string) => t('roles.needsMcp', { items }),
     levelName,
+    modelLine: (model: NamedModel, effort: string | null) => namedModelLine(line, model, effort),
     namedModel: (agent: string | undefined, model: string | undefined) =>
       resolveRoleModel(agent, model, {
         options,

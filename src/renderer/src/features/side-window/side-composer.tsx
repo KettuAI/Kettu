@@ -18,7 +18,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { namedModelText, ownModelName } from '@renderer/features/agents/model-origins'
-import { OriginWords } from '@renderer/features/agents/model-words'
+import { ModelParts } from '@renderer/features/agents/model-words'
 import {
   dialStops,
   shownLevel,
@@ -81,13 +81,19 @@ export function SideModelSlot({
             <span className="ui-ccc__model-logo" aria-hidden="true">
               <AgentMark agent={agent.id} size={14} hostId={agent.hostId} />
             </span>
-            <span className="ui-ccc__model-name" dir="auto">
-              {name}
-            </span>
-            {level && (
-              <span className="ui-ccc__model-detail">{levelName(level.value, level.name)}</span>
-            )}
-            {named?.origin && <OriginWords origin={named.origin} />}
+            <ModelParts
+              model={
+                <span className="ui-ccc__model-name" dir="auto">
+                  {name}
+                </span>
+              }
+              effort={
+                level && (
+                  <span className="ui-ccc__model-detail">{levelName(level.value, level.name)}</span>
+                )
+              }
+              origin={named?.origin}
+            />
           </span>
           <span className="ui-ccc__chevron" aria-hidden="true">
             <Glyph icon={ArrowDown01Icon} size={14} />

@@ -14,7 +14,6 @@ import { offeredProviderModels, providerModelsCleared, type ModelProvider } from
 import type { AgentId, ConfigOption } from '@shared/thread'
 import {
   listedOrigins,
-  nearestOrigin,
   originText,
   providerModelOrigin,
   type BoundSource,
@@ -166,7 +165,7 @@ export function modelName(
 }
 
 /**
- * What a field with the agent's mark shows for its model: the name and effort, then where that
+ * What a field with the agent's mark shows for its model: the name, the effort, and where that
  * comes from, or the agent when it is of its own account. `title` says it whole.
  */
 export function pinnedFace(
@@ -174,12 +173,14 @@ export function pinnedFace(
   named: NamedModel | null,
   model: string,
   effort?: string | null,
-): { value: string; from: string; title: string } {
-  const value = [named?.name ?? model, effort].filter(Boolean).join(' ')
+): { value: string; effort: string | null; from: ModelOrigin; title: string } {
+  const value = named?.name ?? model
+  const from = originText(named?.origin)
   return {
     value,
-    from: nearestOrigin(named?.origin) || agent,
-    title: [agent, value, originText(named?.origin)].filter(Boolean).join(' · '),
+    effort: effort ?? null,
+    from: (from && named?.origin) || { source: agent, upstream: '' },
+    title: [agent, [value, effort].filter(Boolean).join(' '), from].filter(Boolean).join(' · '),
   }
 }
 

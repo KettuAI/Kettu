@@ -18,8 +18,8 @@ import { isSameSessionProject } from '@shared/bot-session-mentions'
 import { githubReferenceFromLink, type GitHubReference } from '@shared/git'
 import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
 import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
-import { nearestIn } from '@renderer/features/agents/model-origins'
-import { OriginWords } from '@renderer/features/agents/model-words'
+import { originIn } from '@renderer/features/agents/model-origins'
+import { ModelParts } from '@renderer/features/agents/model-words'
 import { SiteIconImage } from '@renderer/components/site-icon-image'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { ProjectPathContext } from '@renderer/features/files/file-refs'
@@ -333,13 +333,18 @@ function ModelBody({
         <span aria-hidden className="shrink-0 text-tertiary">
           ·
         </span>
-        <span className="min-w-0 truncate font-medium text-control-on">{chip.model.modelName}</span>
-        {effortLabel && <span className="shrink-0 text-small text-secondary">{effortLabel}</span>}
-        {chip.model.providerName && (
-          <span className="flex min-w-0 shrink-9999 text-small">
-            <OriginWords origin={nearestIn(chip.model.providerName)} />
-          </span>
-        )}
+        <ModelParts
+          model={
+            <span className="min-w-0 truncate font-medium text-control-on">
+              {chip.model.modelName}
+            </span>
+          }
+          effort={
+            effortLabel && <span className="shrink-0 text-small text-secondary">{effortLabel}</span>
+          }
+          origin={chip.model.providerName ? originIn(chip.model.providerName) : null}
+          originClass="text-small"
+        />
       </span>
       {modeId && modeLabel && look && (
         <>

@@ -25,6 +25,7 @@ import {
   RestorePromptOnCancel,
 } from './conversation-controls'
 import { GeneralSwitch } from './general-controls'
+import { ModelLineChoice, ModelLineSourceChoice } from './model-line-rows'
 import { UsageIndicatorsChoice } from './usage-section'
 import { group } from './section-group'
 
@@ -39,6 +40,9 @@ export function useConversationSection(): SectionDef {
   const boardPlacement = useViewStore((s) => s.boardPlacement)
   const restorePromptOnCancel = useSettingsStore(
     (s) => s.settings.thread.restorePromptOnCancel ?? DEFAULT_SETTINGS.thread.restorePromptOnCancel,
+  )
+  const namesSource = useSettingsStore(
+    (s) => !s.settings.appearance.modelLine.hidden.includes('source'),
   )
   const sessionTitles = useSettingsStore(
     (s) => s.settings.general.sessionTitles ?? DEFAULT_SETTINGS.general.sessionTitles,
@@ -109,6 +113,25 @@ export function useConversationSection(): SectionDef {
         group: composer,
         render: () => <UsageIndicatorsChoice />,
       },
+      {
+        id: 'model-line',
+        setting: 'conversation.model-line',
+        group: composer,
+        layout: 'block',
+        render: (text) => <ModelLineChoice text={text} />,
+      },
+      ...(namesSource
+        ? [
+            {
+              id: 'model-line-source',
+              setting: 'conversation.model-line-source',
+              group: composer,
+              render: () => (
+                <ModelLineSourceChoice label={t('conversation.modelLineSource.name')} />
+              ),
+            } satisfies RowDef,
+          ]
+        : []),
       {
         id: 'prompt-suggestions',
         setting: 'general.prompt-suggestions',

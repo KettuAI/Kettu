@@ -9,20 +9,31 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-/* A model with where it comes from: the field takes more room, and the name is cut last. */
-.ui-ss-select.k-select:not(.k-select--full):has(> .kmp-prov) {
+/* A model with its effort or where it comes from: the field takes more room, and the name is cut
+   last. The parts stand in the order the user gave them. */
+.ui-ss-select.k-select:not(.k-select--full):has(> :is(.kmp-prov, .k-select__effort)) {
   width: max-content;
   min-width: calc(210px * var(--ui-scale));
   max-width: min(100%, calc(360px * var(--ui-scale)));
 }
-.ui-ss-select.k-select > .k-select__value:has(+ .kmp-prov) {
+.ui-ss-select.k-select:has(> :is(.kmp-prov, .k-select__effort)) > .k-select__value {
   flex: 0 1 auto;
 }
+.ui-ss-select.k-select > .k-select__effort {
+  flex: none;
+}
 .ui-ss-select.k-select > .kmp-prov {
-  flex: 1 9999 auto;
+  flex: 0 9999 auto;
   min-width: 0;
-  /* Half of the field's gap: it reads on from the name. */
+}
+/* Half of the field's gap: the parts read on from one another. */
+.ui-ss-select.k-select
+  > :is(.k-select__value, .k-select__effort, .kmp-prov)
+  + :is(.k-select__value, .k-select__effort, .kmp-prov) {
   margin-left: -4px;
+}
+.ui-ss-select.k-select:has(> :is(.kmp-prov, .k-select__effort)) > svg:last-child {
+  margin-left: auto;
 }
 .ui-ss-select.k-select > .k-select__lead {
   display: grid;

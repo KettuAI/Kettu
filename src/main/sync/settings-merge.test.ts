@@ -119,6 +119,7 @@ describe('merging synced settings (#8680)', () => {
     expect(whole).toEqual([
       'general.lightModel',
       'general.thinkingTranslationModel',
+      'appearance.modelLine',
       'appearance.sidebarOrder',
       'workflow.defaultStepAgent',
     ])

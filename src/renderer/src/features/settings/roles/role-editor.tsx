@@ -59,7 +59,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { SheetTextarea } from '@renderer/components/ui/themed-field'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
-import { namedModelText, nearestOrigin, originText } from '@renderer/features/agents/model-origins'
+import { namedModelText, originText } from '@renderer/features/agents/model-origins'
 import { UpstreamWord } from '@renderer/features/agents/model-words'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
@@ -348,7 +348,7 @@ export function RoleEditorPage({
   const selectedModelFace = model
     ? {
         value: chosenModelName?.name ?? model,
-        from: nearestOrigin(chosenModelName?.origin),
+        from: chosenModelName?.origin,
         title: chosenModelName ? namedModelText(chosenModelName) : model,
       }
     : { value: t('roles.editor.followAgentDefault') }

@@ -6470,6 +6470,58 @@ describe('notifications.islandStyle setting', () => {
   })
 })
 
+describe('how a model reads in one line', () => {
+  const load = async () => (await SettingsStore.load(dir)).get().appearance.modelLine
+  const line = { order: ['source', 'model', 'effort'], hidden: ['effort'], source: 'full' }
+
+  it('starts with the model, its effort and the nearest source, and keeps a stored choice', async () => {
+    expect(await load()).toEqual({
+      order: ['model', 'effort', 'source'],
+      hidden: [],
+      source: 'nearest',
+    })
+    await save({ version: 1, appearance: { modelLine: line } })
+    expect(await load()).toEqual(line)
+  })
+
+  it('keeps what it knows of a stored line, and never hides the model', async () => {
+    await save({
+      version: 1,
+      appearance: {
+        modelLine: {
+          order: ['effort', 'speed', 'effort', 'source'],
+          hidden: ['model', 'speed', 'source'],
+          source: 'middle',
+        },
+      },
+    })
+    expect(await load()).toEqual({
+      order: ['effort', 'source', 'model'],
+      hidden: ['source'],
+      source: 'nearest',
+    })
+  })
+
+  it('takes a whole line only', () => {
+    expect(validateSettingsPatch({ appearance: { modelLine: line } })).toEqual({
+      appearance: { modelLine: line },
+    })
+    for (const bad of [
+      null,
+      [],
+      { ...line, order: ['model', 'effort'] },
+      { ...line, order: ['model', 'effort', 'effort'] },
+      { ...line, order: ['model', 'effort', 'speed'] },
+      { ...line, hidden: ['model'] },
+      { ...line, hidden: ['effort', 'effort'] },
+      { ...line, source: 'all' },
+      { ...line, more: true },
+    ]) {
+      expect(() => validateSettingsPatch({ appearance: { modelLine: bad } })).toThrow()
+    }
+  })
+})
+
 describe('appearance effort picker settings', () => {
   it('defaults to morph with glow off, validates styles, persists, and ignores legacy trigger bars', async () => {
     const store = await SettingsStore.load(dir)

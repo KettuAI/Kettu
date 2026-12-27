@@ -373,6 +373,27 @@
       "descriptionDisabled": "仅在上方开启「打断输出后回填上一条提示词到输入框」时生效。",
       "keywords": "输入框 打断 停止 取消 回填 附件 图片 文件 composer stop cancel interrupt restore attachments"
     },
+    "modelLine": {
+      "name": "模型显示",
+      "description": "拖动换顺序，点一下隐藏或显示。@ 提及、工作流步骤等写模型的地方也照这个来。",
+      "keywords": "模型 名称 强度 来源 服务商 网关 上游 顺序 排列 隐藏 显示 按钮 输入框 model effort source provider order label",
+      "parts": {
+        "model": "模型",
+        "effort": "强度",
+        "source": "来源"
+      },
+      "always": "模型名一直显示，可以拖动换位置",
+      "sortHint": "按左右方向键移动。",
+      "preview": "预览",
+      "restore": "恢复默认"
+    },
+    "modelLineSource": {
+      "name": "来源写法",
+      "description": "经过网关时，写全是「网关 · 上游」；没有网关的两种一样。",
+      "keywords": "模型 来源 服务商 网关 上游 最近 写全 model source provider gateway upstream",
+      "nearest": "最近一家",
+      "full": "写全"
+    },
     "promptCacheExpiryNotice": {
       "name": "提示词缓存过期提醒",
       "description": "提示词缓存过期后开始输入时，在输入框上方的托盘里显示一行提醒和重新读取的代价。关闭后不再显示，底栏的缓存状态仍可查看。",
