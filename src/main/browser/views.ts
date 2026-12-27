@@ -1589,6 +1589,7 @@ export class BrowserViews {
         throw new NoBrowserWindowError(result.error)
       }
     }
+    this.size(tab)
     await this.pointScale(tab.id)
   }
 
@@ -3291,9 +3292,16 @@ export class BrowserViews {
   /** Whether `tab` needs CDP device metrics emulation for its current viewport and scale. */
   private needsEmulation(tab: Tab, viewport: PageSize | null, scale: number): boolean {
     if (!viewport) return false
-    // A desktop page in a wide pane fills natively at 1:1; only emulate when width-locked mid-turn
-    // so shrinking the panel during an agent turn never triggers a narrow responsive breakpoint.
-    if (viewport.name === 'desktop' && scale === 1 && tab.frozenDesktopWidth === null) return false
+    // A desktop page in a wide pane fills natively at 1:1 once its browser is framed and shown on
+    // a visible host window; keep CDP metrics active while unframed or hidden so Windows never
+    // collapses the viewport to 0x0, and while width-locked mid-turn.
+    if (viewport.name === 'desktop' && scale === 1 && tab.frozenDesktopWidth === null) {
+      const browser = this.browsers.get(tab.sessionId)
+      const onVisibleWindow =
+        this.isWindowVisible() &&
+        (tab.hostWindow === null || tab.hostWindow === this.visibleWindow())
+      if (browser?.framed && this.isShown(tab) && onVisibleWindow) return false
+    }
     return true
   }
 
@@ -3815,6 +3823,7 @@ export class BrowserViews {
     const wasTabFocused = !visible && this.isContentsFocused(this.contentsOf(tab))
     view.setVisible(visible)
     if (keepHostFocus || wasTabFocused) this.restoreHostFocus(hostWindow)
+    this.size(tab)
   }
 
   private destroy(tab: Tab): void {

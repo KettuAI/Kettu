@@ -23,7 +23,6 @@ import {
   normalizeSshForwardRemoteHost,
   normalizeSshText,
   resolveSshTargets,
-  serverSignInMode,
   sshServerDisplayName,
   validateSshCommand,
   validateSshForwardLocalPort,
@@ -1046,16 +1045,15 @@ export class SshTools {
     }
   }
 
-  private handleList(
+  private async handleList(
     args: Record<string, unknown>,
     caller: Caller,
     snap: SessionVault,
     bot: BotSshContext,
-  ): CallToolResult {
+  ): Promise<CallToolResult> {
     const groupFilter = typeof args.group === 'string' ? args.group.trim().toLowerCase() : ''
     const tierFilter = args.tier === 'standard' || args.tier === 'production' ? args.tier : null
     const query = typeof args.query === 'string' ? normalizeSshText(args.query).toLowerCase() : ''
-
     const filtered = snap.servers.filter((s) => {
       if (tierFilter && s.tier !== tierFilter) return false
       if (groupFilter && !s.groups.some((g) => g.toLowerCase() === groupFilter)) return false
@@ -1065,29 +1063,29 @@ export class SshTools {
       }
       return true
     })
-
-    const items = filtered.map((s) => {
-      const granted = bot?.servers.find((g) => g.serverId === s.id)
-      const lease = granted
-        ? { id: 'bot-grant', level: granted.level, expiresAt: null }
-        : this.leases.leaseFor(caller.sessionId, s.id)
-      return {
-        alias: s.alias,
-        name: sshServerDisplayName(s),
-        groups: s.groups,
-        tier: s.tier,
-        note: s.note,
-        username: s.username,
-        port: s.port,
-        fingerprintVerified:
-          Boolean(s.hostKey) ||
-          (serverSignInMode(s) === 'ssh_config' && s.lastCheck?.status === 'ready'),
-        activeLease: lease
-          ? { leaseId: lease.id, level: lease.level, expiresAt: lease.expiresAt }
-          : null,
-      }
-    })
-
+    const generation = this.disconnects
+    const items = await Promise.all(
+      filtered.map(async (s) => {
+        const granted = bot?.servers.find((g) => g.serverId === s.id)
+        const lease = granted
+          ? { id: 'bot-grant', level: granted.level, expiresAt: null }
+          : this.leases.leaseFor(caller.sessionId, s.id)
+        return {
+          alias: s.alias,
+          name: sshServerDisplayName(s),
+          groups: s.groups,
+          tier: s.tier,
+          note: s.note,
+          username: s.username,
+          port: s.port,
+          fingerprintVerified: await this.pool.isServerHostTrusted(s),
+          activeLease: lease
+            ? { leaseId: lease.id, level: lease.level, expiresAt: lease.expiresAt }
+            : null,
+        }
+      }),
+    )
+    if (generation !== this.disconnects) return turnedOff()
     const summary =
       items.length === 0
         ? 'No managed SSH servers matched.'
