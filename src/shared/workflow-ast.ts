@@ -344,9 +344,14 @@ function stepMapById(
   return null
 }
 
-function replaceStepIdInScalarOrSeq(pair: Pair | undefined, oldId: string, newId: string): void {
+function replaceStepIdInScalarOrSeq(
+  pair: Pair | undefined,
+  oldId: string,
+  newId: string,
+  skipScalar = false,
+): void {
   if (!pair) return
-  if (isScalar(pair.value) && String(pair.value.value) === oldId) {
+  if (!skipScalar && isScalar(pair.value) && String(pair.value.value) === oldId) {
     pair.value.value = newId
   } else if (isSeq(pair.value)) {
     for (const item of pair.value.items) {
@@ -379,6 +384,7 @@ function pruneEmptyChildMap(parent: YAMLMap, key: string): void {
 }
 
 function renameStepReferences(root: YAMLMap, oldId: string, newId: string): void {
+  const isTerminalId = oldId === 'done' || oldId === 'dropped'
   const seq = getStepsSeq(root)
   if (seq) {
     for (const item of seq.items) {
@@ -388,7 +394,8 @@ function renameStepReferences(root: YAMLMap, oldId: string, newId: string): void
       if (optionsPair && isMap(optionsPair.value)) {
         replaceStepIdInScalarOrSeq(pairOf(optionsPair.value, 'review_of'), oldId, newId)
       }
-      replaceStepIdInScalarOrSeq(pairOf(item, 'next'), oldId, newId)
+      // Scalar `next: done` / `next: dropped` are terminal sentinels; sequence `next` still targets step IDs.
+      replaceStepIdInScalarOrSeq(pairOf(item, 'next'), oldId, newId, isTerminalId)
       for (const routingKey of ['outcomes', 'branches'] as const) {
         const listPair = pairOf(item, routingKey)
         if (listPair && isSeq(listPair.value)) {

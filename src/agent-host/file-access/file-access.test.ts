@@ -349,6 +349,128 @@ describe('protected-location and EPERM classifier', () => {
       hasDirectory: false,
     })
   })
+
+  it('classifies write-intent and ambiguous execute EPERM failures as write to suppress read-only copy offers (#11400)', () => {
+    const userEntry: ThreadEntry = {
+      id: 'u-1',
+      kind: 'user',
+      content: [{ type: 'text', text: 'Run tests' }],
+    }
+    const logFile = `${HOME}/Documents/demo/logs/app.log`
+
+    // Ambiguous test runner (`pytest`) failing to append a log must NOT default to read-only.
+    const pytestFail = makeToolEntry({
+      id: 't-pytest',
+      toolKind: 'execute',
+      status: 'completed',
+      title: 'Run pytest',
+      rawInput: JSON.stringify({ CommandLine: 'pytest' }),
+      content: [
+        {
+          type: 'markdown',
+          markdown: [
+            'Command exited with code 4.',
+            'Command output:',
+            `PermissionError: [Errno 1] Operation not permitted: '${logFile}'`,
+          ].join('\n'),
+        },
+      ],
+    })
+    expect(extractProtectedEpermFromTurn([userEntry, pytestFail], HOME)).toEqual({
+      paths: [logFile],
+      access: 'write',
+      hasDirectory: false,
+    })
+
+    // Explicit write shell commands and output redirections classify as write.
+    const writeCommands = [
+      `echo hello >> "${logFile}"`,
+      `cat /tmp/in.txt > "${logFile}"`,
+      `touch "${logFile}"`,
+      `sed -i '' 's/a/b/' "${logFile}"`,
+      `cat "${logFile}" | tee "${HOME}/Documents/demo/copy.log"`,
+      `find "${HOME}/Documents/demo" -delete`,
+      `python3 run.py`,
+      `git -C "${HOME}/Documents/demo" checkout -- .`,
+    ]
+    for (const [idx, command] of writeCommands.entries()) {
+      const entry = makeToolEntry({
+        id: `t-write-${idx}`,
+        toolKind: 'execute',
+        status: 'failed',
+        title: `Run ${command}`,
+        rawInput: JSON.stringify({ command }),
+        content: [
+          {
+            type: 'markdown',
+            markdown: `Error: EPERM: operation not permitted, open '${logFile}'`,
+          },
+        ],
+      })
+      expect(extractProtectedEpermFromTurn([userEntry, entry], HOME)?.access, command).toBe('write')
+    }
+
+    // Missing rawInput with an ambiguous title defaults to write rather than read-only.
+    const ambiguousExecute = makeToolEntry({
+      id: 't-ambiguous',
+      toolKind: 'execute',
+      status: 'failed',
+      title: 'Run command',
+      content: [
+        {
+          type: 'markdown',
+          markdown: `PermissionError: [Errno 1] Operation not permitted: '${logFile}'`,
+        },
+      ],
+    })
+    expect(extractProtectedEpermFromTurn([userEntry, ambiguousExecute], HOME)).toEqual({
+      paths: [logFile],
+      access: 'write',
+      hasDirectory: false,
+    })
+
+    // Write syscall hint in output overrides even a read-like wrapper title.
+    const writeSyscallHint = makeToolEntry({
+      id: 't-syscall',
+      toolKind: 'execute',
+      status: 'failed',
+      title: 'Run cat',
+      content: [
+        {
+          type: 'markdown',
+          markdown: `Error: EPERM: operation not permitted, unlink '${logFile}'`,
+        },
+      ],
+    })
+    expect(extractProtectedEpermFromTurn([userEntry, writeSyscallHint], HOME)?.access).toBe('write')
+
+    // Confirmed read-only commands (including harmless stderr redirects, pipelines, and shell -lc wrappers)
+    // still preserve read access so single-file read copy remains available where appropriate.
+    const readCommands = [
+      `cat "${logFile}" 2>/dev/null`,
+      `cat "${logFile}" | head -n 20`,
+      `/bin/zsh -lc 'cat "${logFile}"'`,
+      `sed -n '1,10p' "${logFile}"`,
+      `rg "a > b" "${logFile}"`,
+      `git -C "${HOME}/Documents/My Repo" status`,
+    ]
+    for (const [idx, command] of readCommands.entries()) {
+      const entry = makeToolEntry({
+        id: `t-read-${idx}`,
+        toolKind: 'execute',
+        status: 'failed',
+        title: `Run ${command}`,
+        rawInput: JSON.stringify({ command }),
+        content: [
+          {
+            type: 'markdown',
+            markdown: `cat: ${logFile}: Operation not permitted`,
+          },
+        ],
+      })
+      expect(extractProtectedEpermFromTurn([userEntry, entry], HOME)?.access, command).toBe('read')
+    }
+  })
 })
 
 describe('request_file_access MCP tool protocol', () => {
