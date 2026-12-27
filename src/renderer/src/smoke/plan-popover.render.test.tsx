@@ -254,8 +254,14 @@ describe('Plan popover render smoke', () => {
 
     const { trigger, body } = await openPlanPopover('awaiting_permission')
     expect(trigger.dataset.tone).toBe('waiting')
+    expect(trigger.getAttribute('aria-label')).toContain('needs your answer')
     expect(body.dataset.tone).toBe('waiting')
     expect(segmentStates(body)).toEqual(['done', 'waiting', 'pending'])
+    expect(body.querySelector('[role="list"]')).not.toBeNull()
+    expect(body.querySelectorAll('[role="listitem"]').length).toBe(3)
+    expect(body.querySelector('[role="listitem"][aria-current="step"]')?.textContent).toContain(
+      'Needs your answer',
+    )
     expect(body.querySelector('[data-testid="plan-panel-fact"]')?.className).toContain(
       'ks-plan-ask',
     )
@@ -328,5 +334,73 @@ describe('Plan popover render smoke', () => {
     act(() => void fireEvent.click(foldBtn!))
     await settle()
     expect(foldBtn!.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('keeps an ended main turn active while an in-progress step sub-session runs or waits', async () => {
+    applyLanguage('zh-CN')
+    const subRunning = makeSummary('sub-active', {
+      parentId: SESSION_ID,
+      origin: 'subagent',
+      agentId: 'codex' as AgentId,
+      title: '看发票怎么算总价',
+      status: 'running',
+    })
+    const finishedFailed = makeSummary('sub-done-err', {
+      parentId: SESSION_ID,
+      origin: 'subagent',
+      title: '复现旧订单',
+      status: 'failed',
+      attention: 'error',
+    })
+    seedPlanSession({
+      status: 'ready',
+      lastTurnEndedAt: NOW - 11 * 60_000,
+      children: [finishedFailed, subRunning],
+      items: [
+        {
+          content: '复现差一分钱的订单',
+          priority: 'high',
+          status: 'completed',
+          sessionIds: ['sub-done-err'],
+        },
+        {
+          content: '检查发票和退款',
+          priority: 'medium',
+          status: 'in_progress',
+          sessionIds: ['sub-active'],
+        },
+        { content: '跑一遍全部测试', priority: 'low', status: 'pending' },
+      ],
+    })
+
+    const { trigger, body } = await openPlanPopover('ready')
+    expect(trigger.dataset.tone).toBe('running')
+    expect(body.dataset.tone).toBe('running')
+    expect(segmentStates(body)).toEqual(['done', 'running', 'pending'])
+    const factBefore = body.querySelector('[data-testid="plan-panel-fact"]')
+    expect(factBefore?.textContent ?? '').not.toContain('停下')
+    expect(factBefore?.textContent ?? '').not.toContain('出错')
+
+    act(() => {
+      useSessionsStore.setState((s) => ({
+        byId: {
+          ...s.byId,
+          'sub-active': {
+            ...subRunning,
+            status: 'awaiting_permission',
+            attention: 'permission',
+            permissionCount: 1,
+          },
+        },
+      }))
+    })
+    await settle()
+
+    expect(trigger.dataset.tone).toBe('running')
+    expect(body.dataset.tone).toBe('running')
+    expect(segmentStates(body)).toEqual(['done', 'running', 'pending'])
+    const factAfter = body.querySelector('[data-testid="plan-panel-fact"]')
+    expect(factAfter?.textContent).toBe('1 个等你确认')
+    expect(factAfter?.className).toContain('ks-plan-ask')
   })
 })

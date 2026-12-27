@@ -43,6 +43,8 @@ import {
 } from './branch-navigator-model'
 import {
   buildSessionFamily,
+  familyMemberStatus,
+  isActiveFamilyMemberStatus,
   selectSessionFamilyMembers,
   type SessionFamily,
 } from './session-family-model'
@@ -386,18 +388,39 @@ export function useSessionPlanState(
   const waitingBackground = useThreadsStore(
     (s) => enabled && s.replicas[sessionId]?.state?.session.waitingBackground === true,
   )
+  // Narrow boolean selector over explicitly linked sub-sessions on in-progress steps so the chip
+  // never subscribes to the full thread or unrelated sessions.
+  const hasActiveSubsession = useSessionsStore((s) => {
+    if (!enabled || !plan) return false
+    for (const item of plan.items) {
+      if (item.status !== 'in_progress' || !item.sessionIds?.length) continue
+      for (const id of item.sessionIds) {
+        const summary = s.byId[id]
+        if (
+          summary &&
+          !summary.prepared &&
+          isActiveFamilyMemberStatus(familyMemberStatus(summary, false))
+        ) {
+          return true
+        }
+      }
+    }
+    return false
+  })
 
   return useMemo(() => {
     if (!enabled || !status || !plan || plan.items.length === 0) return null
     const items = plan.items
+    // Keep chip exit behavior unchanged: once all steps are done and the turn stops running, leave.
     const running =
       ownTurn && ((status === 'running' && !waitingBackground) || status === 'awaiting_permission')
     const done = items.filter((item) => item.status === 'completed').length
     const allDone = done === items.length
     if (allDone && !running) return null
-    const tone: SessionPlanTone = !running
+    const continuing = running || (ownTurn && waitingBackground) || hasActiveSubsession
+    const tone: SessionPlanTone = !continuing
       ? 'ended'
-      : status === 'awaiting_permission'
+      : ownTurn && status === 'awaiting_permission'
         ? 'waiting'
         : 'running'
     const total = items.length
@@ -407,5 +430,5 @@ export function useSessionPlanState(
     const step = index + 1
     const stepText = doing >= 0 || next >= 0 ? items[index]!.content : null
     return { plan, items, tone, ownTurn, done, step, total, stepText }
-  }, [enabled, status, plan, ownTurn, waitingBackground])
+  }, [enabled, status, plan, ownTurn, waitingBackground, hasActiveSubsession])
 }

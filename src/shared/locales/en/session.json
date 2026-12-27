@@ -1118,6 +1118,7 @@
   },
   "planChip": {
     "label": "Plan: step {{step}} of {{total}}, {{content}}",
+    "labelWaiting": "Plan: step {{step}} of {{total}}, {{content}}, needs your answer",
     "labelDone": "Plan: all {{total}} steps done",
     "title": "Plan",
     "count": "{{step}}/{{total}}",
@@ -1135,6 +1136,15 @@
     "moreSubsessions": "{{count}} more",
     "lessSubsessions": "Show less",
     "openSubagent": "Open sub-session {{title}}",
+    "stepStatusOnly": ", {{status}}",
+    "stepStatusBeforeTime": ", {{status}}, ",
+    "stepStatus": {
+      "done": "Done",
+      "running": "In progress",
+      "waiting": "Needs your answer",
+      "ended": "Stopped",
+      "pending": "Not started"
+    },
     "subagentStatus": {
       "running": "Running",
       "waiting": "Needs approval",

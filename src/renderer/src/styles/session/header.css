@@ -1037,11 +1037,25 @@
 }
 
 .ks-plan-scroll {
+  --scrollbar-gutter-size: var(--scrollbar-size-tight);
   max-height: min(calc(320px * var(--ui-scale)), 60vh);
   padding: calc(6px * var(--spacing-scale));
   overflow: hidden auto;
   overscroll-behavior: contain;
-  scrollbar-width: none;
+  scrollbar-gutter: stable;
+}
+@media (hover: hover) and (pointer: fine) {
+  .ks-plan-scroll {
+    /* The stable tight scrollbar gutter stands in for the scroll container's right padding plus
+       2 px of the row's, keeping row meta aligned with the header fact on short and long lists. */
+    padding-right: 0;
+  }
+  .ks-plan-scroll :is(.ks-plan-row, .ks-plan-kid) {
+    padding-right: max(
+      calc(4px * var(--spacing-scale)),
+      calc(14px * var(--spacing-scale) - var(--scrollbar-size-tight))
+    );
+  }
 }
 .ks-plan-list {
   position: relative;

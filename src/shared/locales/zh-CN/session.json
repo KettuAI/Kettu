@@ -1068,6 +1068,7 @@
   },
   "planChip": {
     "label": "计划：第 {{step}} 步，共 {{total}} 步，{{content}}",
+    "labelWaiting": "计划：第 {{step}} 步，共 {{total}} 步，{{content}}，等你回答",
     "labelDone": "计划：{{total}} 步都已完成",
     "title": "任务进度",
     "count": "{{step}}/{{total}}",
@@ -1083,6 +1084,15 @@
     "moreSubsessions": "还有 {{count}} 个",
     "lessSubsessions": "收起",
     "openSubagent": "跳转到子会话 {{title}}",
+    "stepStatusOnly": "，{{status}}",
+    "stepStatusBeforeTime": "，{{status}}，",
+    "stepStatus": {
+      "done": "已完成",
+      "running": "进行中",
+      "waiting": "等你回答",
+      "ended": "已停下",
+      "pending": "待开始"
+    },
     "subagentStatus": {
       "running": "运行中",
       "waiting": "等你确认",

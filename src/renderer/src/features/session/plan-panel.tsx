@@ -238,21 +238,20 @@ export function PlanPanel({
     })
   }, [items, stepSessions, fallbackSubagent, parentAgentId, digests, now])
 
-  // Deduplicated counts of linked sub-sessions that wait on the user or failed.
+  // Deduplicated counts of linked sub-sessions that wait on the user or failed; failed ones only
+  // count under unfinished steps, while finished steps keep their row mark alone.
   const { waitingKids, failedKids } = useMemo(() => {
-    const seen = new Set<string>()
-    let waiting = 0
-    let failed = 0
-    for (const list of subsessionViewsByStep) {
-      for (const view of list) {
-        if (seen.has(view.child.id)) continue
-        seen.add(view.child.id)
-        if (view.tone === 'waiting') waiting++
-        else if (view.tone === 'failed') failed++
+    const seenWaiting = new Set<string>()
+    const seenFailed = new Set<string>()
+    for (let i = 0; i < subsessionViewsByStep.length; i++) {
+      const stepDone = items[i]?.status === 'completed'
+      for (const view of subsessionViewsByStep[i]!) {
+        if (view.tone === 'waiting') seenWaiting.add(view.child.id)
+        else if (view.tone === 'failed' && !stepDone) seenFailed.add(view.child.id)
       }
     }
-    return { waitingKids: waiting, failedKids: failed }
-  }, [subsessionViewsByStep])
+    return { waitingKids: seenWaiting.size, failedKids: seenFailed.size }
+  }, [items, subsessionViewsByStep])
 
   // Total time is shown only when at least one step finished and every finished step has a known duration.
   const totalTimeText = useMemo(() => {
@@ -283,17 +282,13 @@ export function PlanPanel({
     return compactDuration(sumMs)
   }, [foldCount, stepTimes])
 
-  // Header right-hand fact, taking the first condition that applies.
+  // Header right-hand fact, taking the first condition that applies:
+  // waiting on user -> linked sub-sessions waiting/failed -> stopped -> elapsed time.
   let factTone: 'ask' | 'err' | null = null
   let factText = ''
   if (effectiveTone === 'waiting') {
     factTone = 'ask'
     factText = t('planChip.waiting')
-  } else if (effectiveTone === 'ended') {
-    factText =
-      typeof stoppedAt === 'number' && Number.isFinite(stoppedAt) && stoppedAt > 0
-        ? t('planChip.stoppedAgo', { ago: longAgo(stoppedAt, minute) })
-        : t('planChip.stopped')
   } else if (waitingKids > 0) {
     factTone = 'ask'
     const parts = [t('planChip.subsessionsWaiting', { count: waitingKids })]
@@ -302,6 +297,11 @@ export function PlanPanel({
   } else if (failedKids > 0) {
     factTone = 'err'
     factText = t('planChip.subsessionsFailed', { count: failedKids })
+  } else if (effectiveTone === 'ended') {
+    factText =
+      typeof stoppedAt === 'number' && Number.isFinite(stoppedAt) && stoppedAt > 0
+        ? t('planChip.stoppedAgo', { ago: longAgo(stoppedAt, minute) })
+        : t('planChip.stopped')
   } else if (totalTimeText !== '') {
     factText =
       effectiveTone === 'done'
@@ -386,11 +386,17 @@ export function PlanPanel({
       shownKids = own.filter((entry) => picked.has(entry))
     }
 
+    const statusLabel = t(`planChip.stepStatus.${state}`)
     const rowInner = (
       <>
         <StepMark state={state} />
         <span className="ks-plan-name" data-t={item.content}>
           {item.content}
+          <span className="sr-only">
+            {meta
+              ? t('planChip.stepStatusBeforeTime', { status: statusLabel })
+              : t('planChip.stepStatusOnly', { status: statusLabel })}
+          </span>
           {foldsKids && <Chevron />}
         </span>
         <span className="ks-plan-meta">{meta}</span>
@@ -398,7 +404,12 @@ export function PlanPanel({
     )
 
     return (
-      <div key={stepKey} className="ks-plan-step">
+      <div
+        key={stepKey}
+        className="ks-plan-step"
+        role="listitem"
+        aria-current={item.status === 'in_progress' ? 'step' : undefined}
+      >
         {foldsKids ? (
           <button
             type="button"
@@ -488,31 +499,36 @@ export function PlanPanel({
           rows="button.ks-plan-row, button.ks-plan-kid"
           glideClassName="rounded-[calc(var(--radius)*4/3)]"
           className="ks-plan-list"
+          role="list"
+          aria-label={t('planChip.title')}
         >
           {foldCount > 0 && (
             <>
-              <button
-                type="button"
-                className="ks-plan-row"
-                data-k="fold"
-                data-testid="plan-fold-early"
-                aria-expanded={earlyOpen}
-                onClick={() => setEarlyOpen((prev) => !prev)}
-              >
-                <span className="ks-plan-lead">
-                  <Chevron />
-                </span>
-                <span className="ks-plan-name">
-                  {t('planChip.earlySteps', { count: foldCount })}
-                </span>
-                <span className="ks-plan-meta">{foldedTimeText}</span>
-              </button>
+              <div role="listitem">
+                <button
+                  type="button"
+                  className="ks-plan-row"
+                  data-k="fold"
+                  data-testid="plan-fold-early"
+                  aria-expanded={earlyOpen}
+                  onClick={() => setEarlyOpen((prev) => !prev)}
+                >
+                  <span className="ks-plan-lead">
+                    <Chevron />
+                  </span>
+                  <span className="ks-plan-name">
+                    {t('planChip.earlySteps', { count: foldCount })}
+                  </span>
+                  <span className="ks-plan-meta">{foldedTimeText}</span>
+                </button>
+              </div>
               <div
                 className="ks-plan-fold"
+                role="none"
                 data-on={earlyOpen ? '' : undefined}
                 inert={!earlyOpen || undefined}
               >
-                <div>{items.slice(0, foldCount).map((_, i) => renderStep(i))}</div>
+                <div role="none">{items.slice(0, foldCount).map((_, i) => renderStep(i))}</div>
               </div>
             </>
           )}

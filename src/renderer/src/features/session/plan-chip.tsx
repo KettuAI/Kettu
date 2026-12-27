@@ -102,7 +102,7 @@ export function PlanChipPopoverContent({
   const lastTurnEndedAt = useSessionsStore((s) => s.byId[sessionId]?.lastTurn?.endedAt)
   const waitingBackground = threadState?.session.waitingBackground === true
   const { items, plan, tone, ownTurn = false } = state
-  // Stopped time comes strictly from the plan's own turn endedAt; leave absent when unknown.
+  // Stopped time comes strictly from the plan's own turn endedAt and only when truly stopped.
   const stoppedAt =
     tone === 'ended' && ownTurn && !waitingBackground && typeof lastTurnEndedAt === 'number'
       ? lastTurnEndedAt
@@ -229,9 +229,12 @@ function Chip({
   const allDone = total > 0 && done === total
   const chipTone = allDone ? 'done' : tone
   const text = !allDone && (doing >= 0 || next >= 0) ? items[index]!.content : null
-  const label = text
-    ? t('planChip.label', { step, total, content: text })
-    : t('planChip.labelDone', { total })
+  const label =
+    chipTone === 'waiting' && text
+      ? t('planChip.labelWaiting', { step, total, content: text })
+      : text
+        ? t('planChip.label', { step, total, content: text })
+        : t('planChip.labelDone', { total })
 
   const count =
     chipTone === 'waiting' ? t('planChip.waiting') : t('planChip.count', { step: done, total })
