@@ -1,4 +1,4 @@
-import { useMemo, useState, type ComponentProps, type ReactNode } from 'react'
+import { useContext, useMemo, useState, type ComponentProps, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next'
 import { stateOf, withoutMark, type CardState } from '@shared/reply-cards'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { cn } from '@renderer/lib/utils'
+import { WritingContext } from '../markdown/live'
 import { InlineCode, Link } from '../markdown/markdown-impl'
 import { px } from './measure'
 
@@ -71,15 +72,27 @@ export function CardText({ children }: { children: string }) {
   return nodes
 }
 
-const STATE_ICON: Record<Exclude<CardState, 'run'>, IconSvgElement> = {
+// A ring with a dot in it: under way, and at rest. The dot is stroked too, which makes it 8 wide.
+const RunIcon: IconSvgElement = [
+  ['circle', { cx: '12', cy: '12', r: '10', stroke: 'currentColor', key: '0' }],
+  [
+    'circle',
+    { cx: '12', cy: '12', r: '3.05', fill: 'currentColor', stroke: 'currentColor', key: '1' },
+  ],
+]
+
+const STATE_ICON: Record<CardState, IconSvgElement> = {
   ok: CheckmarkCircle02Icon,
   bad: CancelCircleIcon,
   warn: Alert02Icon,
   wait: CircleIcon,
+  run: RunIcon,
 }
 
+/** What is under way turns while the reply is written and rests once it is over. */
 export function StateIcon({ state, size = 15 }: { state: CardState; size?: number }) {
-  if (state === 'run') return <span className="rc-spin" aria-hidden />
+  const writing = useContext(WritingContext)
+  if (state === 'run' && writing) return <span className="rc-spin" aria-hidden />
   return (
     <span className="rc-state-icon" data-state={state}>
       <Icon icon={STATE_ICON[state]} size={size} />

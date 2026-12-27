@@ -279,6 +279,9 @@
 .rc-state-icon[data-state='warn'] {
   color: var(--warning);
 }
+.rc-state-icon[data-state='run'] {
+  color: var(--rc-1);
+}
 .rc-state {
   display: inline-flex;
   align-items: center;
@@ -1126,10 +1129,14 @@
 .rc-progress > i[data-state='warn'] {
   background: var(--rc-warn);
 }
+/* It moves only while the reply is written; a finished reply rests in a blue of its own. */
 .rc-progress > i[data-state='run'] {
+  background: var(--rc-step-2);
+}
+.rc-progress[data-live] > i[data-state='run'] {
   background: var(--rc-step-3);
 }
-.rc-progress > i[data-state='run']::after {
+.rc-progress[data-live] > i[data-state='run']::after {
   position: absolute;
   width: 40%;
   border-radius: calc(3 * var(--rc-r));
