@@ -1,36 +1,43 @@
+import type { ReactNode } from 'react'
+import type { ModelOrigin } from '@shared/provider-model-display'
 import { cn } from '@renderer/lib/utils'
+import { namedModelText, nearestOrigin } from './model-origins'
 
-/**
- * Where a model comes from, muted before its name and cut before the name is. Its last part, the
- * upstream or the address that tells sources of one name apart, is cut after the source.
- */
-export function OriginWords({ origin, title }: { origin: string; title?: string | undefined }) {
-  const at = origin.lastIndexOf(' · ')
+/** Where a model comes from, or the words for it, muted after its name and cut before the name is. */
+export function OriginWords({
+  origin,
+  title,
+}: {
+  origin: ModelOrigin | string
+  title?: string | undefined
+}) {
   return (
     <span className="kmp-prov" title={title}>
-      {at > 0 && <span className="kmp-prov__source">{origin.slice(0, at + 2)}</span>}{' '}
-      <span className="kmp-prov__last">{at > 0 ? origin.slice(at + 3) : origin}</span>
+      · {typeof origin === 'string' ? origin : nearestOrigin(origin)}
     </span>
   )
 }
 
-/** A model in one line: where it comes from, then its name. */
+/** A model in one line: its name, `children` such as its effort, then where it comes from. */
 export function ModelWords({
   origin,
   name,
   className,
+  children,
 }: {
-  origin?: string | null
+  origin?: ModelOrigin | null
   name: string
   className?: string
+  children?: ReactNode
 }) {
   return (
     <span
-      className={cn('flex min-w-0', className)}
-      title={origin ? `${origin} · ${name}` : undefined}
+      className={cn('flex min-w-0 gap-1', className)}
+      title={origin ? namedModelText({ origin, name }) : undefined}
     >
-      {origin && <OriginWords origin={origin} />}
       <span className="min-w-0 truncate">{name}</span>
+      {children}
+      {origin && <OriginWords origin={origin} />}
     </span>
   )
 }

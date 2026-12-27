@@ -795,7 +795,7 @@ function ChipText({
     if (chip.kind === 'model') {
       const m = chip.model
       const tooltipLines = [
-        [m.agentName, m.providerName, m.modelName].filter(Boolean).join(' · '),
+        [m.agentName, m.modelName, m.providerName].filter(Boolean).join(' · '),
         `${m.agentId} / ${m.modelId}`,
         m.effortLabel || m.effort
           ? levelName(m.effort ?? m.effortLabel ?? '', m.effortLabel)

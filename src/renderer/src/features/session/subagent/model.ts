@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from 'react'
 import { subagentModelChoice, subagentRan, type SubagentRan } from '@shared/subagent-model'
 import type { SessionSummary } from '@shared/agent-host'
+import type { ModelOrigin } from '@shared/provider-model-display'
 import type { ConfigOption } from '@shared/thread'
 import {
   namedModelText,
@@ -19,8 +20,8 @@ export { subagentRan, type SubagentRan }
 
 /** What a sub-agent, or a session without a composer, ran on, in words. */
 export interface SubagentNames {
-  /** Where the model comes from; empty for one of the agent's own account. */
-  origin: string
+  /** Where the model comes from; null for one of the agent's own account. */
+  origin: ModelOrigin | null
   /** The model's name; null when unknown. */
   model: string | null
   /** The effort's name; null when unknown, and never without a model. */
@@ -90,10 +91,10 @@ export function useSubagentNames(
         ? levelName(effortId, levels?.find((choice) => choice.value === effortId)?.name)
         : null
     return {
-      origin: named?.origin ?? '',
+      origin: named?.origin ?? null,
       model,
       effort,
-      label: named && [namedModelText(named), effort].filter(Boolean).join(' '),
+      label: named && namedModelText(named, effort),
     }
   }, [config, waits, nameModel, modelId, effortId, levelName])
 }
@@ -112,17 +113,17 @@ export function useSessionNames(summary: SessionSummary): SubagentNames {
     const listed = !menus?.provider && isSelect(option) ? option : null
     const value = listed ? String(listed.value) : undefined
     const id = menus && (menus.provider?.model ?? value ?? kept)
-    if (!id) return { origin: '', model: null, effort: null, label: null }
+    if (!id) return { origin: null, model: null, effort: null, label: null }
     const lists = listed && modelLists(listed.choices, value)
     const uses = lists?.chosen?.isDefault ? defaultUses(lists.chosen, lists.all) : null
     const named = uses
-      ? { origin: '', name: uses }
+      ? { origin: { source: '', upstream: lists?.chosen?.upstream ?? '' }, name: uses }
       : nameModel(id, (listed && shownChoice(listed.choices, value)) ?? null)
     return {
       origin: named.origin,
       model: named.name,
       effort,
-      label: [namedModelText(named), effort].filter(Boolean).join(' '),
+      label: namedModelText(named, effort),
     }
   }, [menus, kept, nameModel, effort])
 }

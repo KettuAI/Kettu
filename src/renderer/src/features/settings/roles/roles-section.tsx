@@ -28,7 +28,11 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { toast } from '@renderer/components/ui/toast'
-import { providerModelOrigin } from '@renderer/features/agents/model-origins'
+import {
+  namedModelLine,
+  providerModelOrigin,
+  type NamedModel,
+} from '@renderer/features/agents/model-origins'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { resolveProviderModelName } from '@renderer/features/session/composer/model-list'
 import { useHostContext } from '@renderer/lib/host-features'
@@ -55,7 +59,7 @@ import {
 } from './role-templates'
 import './roles.css'
 
-function resolveRoleModelLabel(
+function resolveRoleModel(
   agent: string | undefined,
   model: string | undefined,
   context: {
@@ -65,7 +69,7 @@ function resolveRoleModelLabel(
     agentsById: Partial<Record<AgentId, AgentStatus>>
     officialLabel: string
   },
-): string | null {
+): NamedModel | null {
   if (!model) return null
   if (agent) {
     const agentId = agent as AgentId
@@ -76,18 +80,19 @@ function resolveRoleModelLabel(
       account: context.agentsById[agentId]?.account,
       officialLabel: context.officialLabel,
     })
-    if (named) return [named.origin, named.name].filter(Boolean).join(' · ')
+    if (named) return named
   }
   const decoded = decodeProviderModelChoice(model)
   if (decoded) {
     const entry = context.providers
       .find((provider) => provider.id === decoded.providerId)
       ?.models.find((item) => item.id === decoded.modelId)
-    const origin = providerModelOrigin(context.providers, decoded)
-    const name = resolveProviderModelName(decoded.modelId, entry?.name)
-    return [origin, name].filter(Boolean).join(' · ')
+    return {
+      origin: providerModelOrigin(context.providers, decoded),
+      name: resolveProviderModelName(decoded.modelId, entry?.name),
+    }
   }
-  return model
+  return { origin: null, name: model }
 }
 
 function renderRoleMetaPills(
@@ -98,14 +103,17 @@ function renderRoleMetaPills(
     needsSkills: (items: string) => string
     needsMcp: (items: string) => string
     levelName: (value: string) => string
-    modelLabel: (agent: string | undefined, model: string | undefined) => string | null
+    namedModel: (agent: string | undefined, model: string | undefined) => NamedModel | null
   },
 ) {
   const { agent, model, effort } = role.suggests
   const agentLabel = agent ? agentName(agent as Parameters<typeof agentName>[0], hostId) : null
-  const modelLabel = labels.modelLabel(agent, model)
+  const named = labels.namedModel(agent, model)
   const effortLabel = effort ? labels.levelName(effort) : null
-  const configParts = [agentLabel || agent, modelLabel, effortLabel].filter(Boolean)
+  const configParts = [
+    agentLabel || agent,
+    named ? namedModelLine(named, effortLabel) : effortLabel,
+  ].filter(Boolean)
   return (
     <div className="kro-row__meta">
       <Pill>{configParts.length > 0 ? configParts.join(' · ') : labels.followCurrent}</Pill>
@@ -302,8 +310,8 @@ export function useRolesSection(): SectionDef {
     needsSkills: (items: string) => t('roles.needsSkills', { items }),
     needsMcp: (items: string) => t('roles.needsMcp', { items }),
     levelName,
-    modelLabel: (agent: string | undefined, model: string | undefined) =>
-      resolveRoleModelLabel(agent, model, {
+    namedModel: (agent: string | undefined, model: string | undefined) =>
+      resolveRoleModel(agent, model, {
         options,
         providers,
         configs,

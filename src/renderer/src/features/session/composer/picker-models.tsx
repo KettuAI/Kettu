@@ -16,6 +16,7 @@ import {
   defaultUses,
   moreInOrder,
   nameParts,
+  nameWithUpstream,
   rawChoiceModelId,
   visibleMainModels,
   type ModelLists,
@@ -54,14 +55,17 @@ export function pickerModels(
   const ownName = ownSourceName(lists, account, t('providers.officialGroup'))
   const usesOf = (read: ModelRead) => (read.isDefault ? defaultUses(read, lists.all) : null)
   const factsOf = (read: ModelRead): RowFacts => {
-    const { modelId, sourceId, sourceName } = ownModelItem(read, lists, account, ownName)
     const uses = usesOf(read)
     return {
-      modelId,
-      sourceId,
-      sourceName,
+      ...ownModelItem(read, lists, account, ownName),
       ends: ownModelEnds(read, account),
-      ...(uses ? { line: t('controls.defaultUses', { model: uses }) } : {}),
+      ...(uses
+        ? {
+            line: t('controls.defaultUses', {
+              model: nameWithUpstream({ ...read, name: uses }),
+            }),
+          }
+        : {}),
     }
   }
   const row = (read: ModelRead): PickerModel => {

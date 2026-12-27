@@ -22,6 +22,7 @@ import {
 } from '@shared/workflow'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { originText } from '@renderer/features/agents/model-origins'
 import { ModelWords } from '@renderer/features/agents/model-words'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
@@ -228,7 +229,7 @@ function PinLabel({ pick }: { pick: StepPick }) {
   return (
     <span
       className="k-workflow-agent"
-      title={[agentName(pick.agentId, hostId), names.origin, names.model]
+      title={[agentName(pick.agentId, hostId), names.model, originText(names.origin)]
         .filter(Boolean)
         .join(' · ')}
     >
@@ -237,13 +238,14 @@ function PinLabel({ pick }: { pick: StepPick }) {
         origin={names.origin}
         name={names.model ?? agentName(pick.agentId, hostId)}
         className="k-workflow-agent__model"
-      />
-      {names.effort && (
-        <span className="k-workflow-agent__effort">
-          {levelName(pick.effort ?? names.effort, names.effort)}
-        </span>
-      )}
-      {speed && <span className="k-workflow-agent__effort">{speed}</span>}
+      >
+        {names.effort && (
+          <span className="k-workflow-agent__effort">
+            {levelName(pick.effort ?? names.effort, names.effort)}
+          </span>
+        )}
+        {speed && <span className="k-workflow-agent__effort">{speed}</span>}
+      </ModelWords>
       {hostName && <span className="k-workflow-agent__effort">@{hostName}</span>}
     </span>
   )

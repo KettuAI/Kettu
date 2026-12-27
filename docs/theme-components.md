@@ -248,7 +248,7 @@ The button that names the agent, model and effort, and opens the menu to change 
 | `agent` | text | Agent, such as `claude-code`; missing until one is chosen (may be missing) |
 | `agentName` | text | Name of the agent (may be missing) |
 | `model` | text | Name of the model, or a call to choose an agent |
-| `provider` | text | Name of the model provider, when it is not the agent’s own (may be missing) |
+| `provider` | text | Who serves the model or the provider it comes from, when that is not the agent’s own (may be missing) |
 | `role` | text | Role the agent has taken (may be missing) |
 | `effort` | text | Reasoning effort, when it is not the usual one (may be missing) |
 | `fast` | flag | Whether the faster mode is on |

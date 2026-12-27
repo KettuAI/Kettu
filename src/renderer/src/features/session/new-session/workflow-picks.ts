@@ -3,6 +3,7 @@
 import { FlowIcon } from '@hugeicons/core-free-icons'
 import type { AgentOptions } from '@shared/agent-host'
 import { modelHasNoLevels } from '@shared/effort'
+import type { ModelOrigin } from '@shared/provider-model-display'
 import type { ModelProvider } from '@shared/providers'
 import {
   canRunWorkflowSteps,
@@ -49,8 +50,8 @@ function levelOption(
 /** What a pick shows of its model and effort, as far as known. */
 export interface PickNames {
   model: string | null
-  /** Where the model comes from, before its name in one line. */
-  origin: string | null
+  /** Where the model comes from, after its name in one line. */
+  origin: ModelOrigin | null
   effort: string | null
 }
 
@@ -66,7 +67,7 @@ export function pickNames(
   if (providerModel) {
     return {
       model: providerModel.modelName,
-      origin: providerModel.origin || null,
+      origin: providerModel.origin,
       effort: resolveProviderChoiceEffortLabel(
         pick.agentId,
         pick.model,
@@ -79,7 +80,7 @@ export function pickNames(
   const level = levelOption(entry, pick.model)
   return {
     model: named ? named.name : pick.model,
-    origin: (named && named.origin) || null,
+    origin: named ? named.origin : null,
     effort:
       pick.effort === null
         ? null

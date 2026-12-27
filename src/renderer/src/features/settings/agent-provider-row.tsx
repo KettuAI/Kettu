@@ -86,7 +86,7 @@ function AgentProviderSettings({
       return {
         value: id,
         label: name || id,
-        ...(upstream ? { lead: upstream, hint: upstream } : {}),
+        ...(upstream ? { from: upstream, hint: upstream } : {}),
       }
     })
     return (

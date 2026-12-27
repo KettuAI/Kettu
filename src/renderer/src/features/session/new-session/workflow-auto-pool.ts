@@ -17,7 +17,12 @@ import {
   type Workflow,
   type WorkflowSettings,
 } from '@shared/workflow'
-import { listedOrigins, providerModelOrigin } from '@renderer/features/agents/model-origins'
+import {
+  listedOrigins,
+  providerModelOrigin,
+  type ListedOrigin,
+  type NamedModel,
+} from '@renderer/features/agents/model-origins'
 import {
   modelLists,
   nameParts,
@@ -41,8 +46,8 @@ export interface CandidateModelEntry {
   value: string
   /** The model's name alone. */
   name: string
-  /** Where it comes from, beside its name in the agent's list and before it in one line. */
-  origin?: { line: string; lead: string }
+  /** Where it comes from, for its row in the agent's list and after its name in one line. */
+  origin?: Pick<ListedOrigin, 'line' | 'named'>
   custom: boolean
 }
 
@@ -72,7 +77,7 @@ export function useAutoPoolCatalog(hostId: string | null): {
   catalog: AgentPoolCatalog[]
   settings: WorkflowSettings | null
   statusOf: (candidate: AutoModelCandidate) => PoolCandidateStatus
-  modelLabel: (agentId: AgentId, model: string) => { origin: string; name: string }
+  modelLabel: (agentId: AgentId, model: string) => NamedModel
 } {
   const { t } = useTranslation('composer')
   const { settings } = useHostWorkflows(hostId)
@@ -209,10 +214,10 @@ export function useAutoPoolCatalog(hostId: string | null): {
   }, [catalog, byId, options, customModels])
 
   const modelLabel = useMemo(() => {
-    const map = new Map<string, { origin: string; name: string }>()
+    const map = new Map<string, NamedModel>()
     for (const item of catalog) {
       for (const m of item.models) {
-        map.set(`${item.agentId}\0${m.value}`, { origin: m.origin?.lead ?? '', name: m.name })
+        map.set(`${item.agentId}\0${m.value}`, { origin: m.origin?.named ?? null, name: m.name })
       }
     }
     return (agentId: AgentId, model: string) => {
@@ -227,7 +232,7 @@ export function useAutoPoolCatalog(hostId: string | null): {
           name: resolveProviderModelName(decoded.modelId, entry?.name),
         }
       }
-      return { origin: '', name: model }
+      return { origin: null, name: model }
     }
   }, [catalog, hostProviders])
 

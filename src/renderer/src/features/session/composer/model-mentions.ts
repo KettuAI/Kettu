@@ -29,7 +29,11 @@ import {
 import { offeredProviderModels, type ModelProvider } from '@shared/providers'
 import { randomId } from '@shared/random-id'
 import type { ConfigOption } from '@shared/thread'
-import { listedOrigins, providerModelOrigin } from '@renderer/features/agents/model-origins'
+import {
+  listedOrigins,
+  originText,
+  providerModelOrigin,
+} from '@renderer/features/agents/model-origins'
 import { host } from '@renderer/lib/host'
 import { botPickerLevelsOn, resolveSavedModel } from '@renderer/lib/bot-ui-state'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
@@ -224,7 +228,8 @@ export function resolveModelMentionMetadata(input: {
     providerId = decoded.providerId
     const provider = providers.find((p) => p.id === decoded.providerId)
     providerName =
-      origins.get(modelId)?.lead || providerModelOrigin(providers, decoded) || decoded.providerId
+      originText(origins.get(modelId)?.named ?? providerModelOrigin(providers, decoded)) ||
+      decoded.providerId
     const entry = provider?.models.find((m) => m.id === decoded.modelId)
     modelName =
       entry?.name || lists.all.find((m) => m.value === decoded.modelId)?.name || decoded.modelId
@@ -243,7 +248,7 @@ export function resolveModelMentionMetadata(input: {
         if (firstProv && firstProvModel) {
           providerId = firstProv.provider.id
           modelId = encodeProviderModelChoice(firstProv.provider.id, firstProvModel.id)
-          providerName = origins.get(modelId)?.lead ?? firstProv.provider.name
+          providerName = originText(origins.get(modelId)?.named) || firstProv.provider.name
           modelName = firstProvModel.name || firstProvModel.id
         } else {
           modelId = 'default'
@@ -254,7 +259,7 @@ export function resolveModelMentionMetadata(input: {
     if (!modelName) {
       const matched = lists.all.find((m) => m.value === modelId)
       modelName = matched ? nameParts(matched).name : modelId
-      providerName = origins.get(modelId)?.lead || null
+      providerName = originText(origins.get(modelId)?.named) || null
     }
   }
 
@@ -413,7 +418,7 @@ export function useModelMentionCandidates({
           harnessName: status.harnessName,
           modelId: model.value,
           modelName: nameParts(model).name,
-          providerName: origins.get(model.value)?.lead || null,
+          providerName: originText(origins.get(model.value)?.named) || null,
           defaultEffort: defaultStop && !defaultStop.isDefault ? defaultStop.value : null,
           defaultEffortLabel: defaultStop && !defaultStop.isDefault ? defaultStop.name : null,
           aliases: model.choice.description ? [model.choice.description] : undefined,
@@ -433,7 +438,7 @@ export function useModelMentionCandidates({
             modelId,
             modelName: provModel.name || provModel.id,
             providerId: provider.id,
-            providerName: origins.get(modelId)?.lead ?? provider.name,
+            providerName: originText(origins.get(modelId)?.named) || provider.name,
             ready,
           })
           addedForAgent++

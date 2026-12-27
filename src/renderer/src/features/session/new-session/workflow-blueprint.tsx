@@ -26,6 +26,7 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { ModelOrigin } from '@shared/provider-model-display'
 import type { AgentId } from '@shared/thread'
 import { WORKFLOW_PERMISSION_MODES, type WorkflowPermissionMode } from '@shared/permission-modes'
 import {
@@ -1066,7 +1067,7 @@ function DagViewport({
   resolveDisplayNames: (spec: EffectiveStepSpec) => {
     agent: string | null
     model: string | null
-    origin: string | null
+    origin: ModelOrigin | null
     effort: string | null
     effectiveHostId: string | null
   }

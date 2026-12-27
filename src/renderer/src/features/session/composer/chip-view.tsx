@@ -18,6 +18,8 @@ import { isSameSessionProject } from '@shared/bot-session-mentions'
 import { githubReferenceFromLink, type GitHubReference } from '@shared/git'
 import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
 import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
+import { nearestIn } from '@renderer/features/agents/model-origins'
+import { OriginWords } from '@renderer/features/agents/model-words'
 import { SiteIconImage } from '@renderer/components/site-icon-image'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { ProjectPathContext } from '@renderer/features/files/file-refs'
@@ -99,7 +101,7 @@ export function ChipView({
               )
             : cn(
                 'mx-0.5 mb-0.5 gap-1.5 rounded-[7px]',
-                chip.kind === 'model' ? 'max-w-110 pr-1.5 pl-1.25' : 'max-w-80',
+                chip.kind === 'model' ? 'max-w-120 pr-1.5 pl-1.25' : 'max-w-80',
                 chip.kind === 'bot'
                   ? 'pr-2 pl-1'
                   : chip.kind === 'model'
@@ -331,13 +333,13 @@ function ModelBody({
         <span aria-hidden className="shrink-0 text-tertiary">
           ·
         </span>
-        {chip.model.providerName && (
-          <span className="min-w-0 shrink-9999 truncate text-small text-tertiary">
-            {chip.model.providerName}
-          </span>
-        )}
         <span className="min-w-0 truncate font-medium text-control-on">{chip.model.modelName}</span>
         {effortLabel && <span className="shrink-0 text-small text-secondary">{effortLabel}</span>}
+        {chip.model.providerName && (
+          <span className="flex min-w-0 shrink-9999 text-small">
+            <OriginWords origin={nearestIn(chip.model.providerName)} />
+          </span>
+        )}
       </span>
       {modeId && modeLabel && look && (
         <>
