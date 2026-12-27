@@ -104,6 +104,8 @@ const MASTER_FD_GRACE_MS = 250
 const MAX_UNIX_CONTROL_PATH_BYTES = 84
 const READ_FILE_SIZE_PREFIX = '__KETTU_SIZE__='
 const READ_FILE_ERR_PREFIX = '__KETTU_ERR__:'
+const WINDOWS_SHELL_MARK = '__KETTU_SHELL__='
+const WINDOWS_SHELL_PROBE_COMMAND = `echo ${WINDOWS_SHELL_MARK}%OS%`
 
 interface PendingControlEntry {
   key: string
@@ -138,6 +140,56 @@ export interface SystemSshTransportOptions {
 
 const POST_LAUNCH_DISCONNECT_RE =
   /client_loop:\s*send disconnect|Broken pipe|Connection to .+ closed by remote host|Shared connection to .+ closed/i
+
+/** Detects the `Windows_NT` marker printed by Windows cmd.exe for `WINDOWS_SHELL_PROBE_COMMAND`. */
+function isWindowsShellProbeOutput(stdout: string): boolean {
+  for (const line of stdout.replace(/\r/g, '').split('\n')) {
+    const idx = line.indexOf(WINDOWS_SHELL_MARK)
+    if (idx < 0) continue
+    if (
+      line
+        .slice(idx + WINDOWS_SHELL_MARK.length)
+        .trim()
+        .toLowerCase() === 'windows_nt'
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function isWindowsShellProbeSuccess(run: RawRunResult): boolean {
+  return (
+    !run.spawnError &&
+    !run.timedOut &&
+    !run.aborted &&
+    !run.killedByTeardown &&
+    run.code !== null &&
+    run.code !== 255 &&
+    isWindowsShellProbeOutput(run.stdout.toString('utf8'))
+  )
+}
+
+/**
+ * Windows OpenSSH with default cmd.exe exits 255 on `REMOTE_OS_PROBE_COMMAND` because cmd.exe
+ * rejects `2>/dev/null` before launching anything. Only retry with `echo __KETTU_SHELL__=%OS%`
+ * when the failure is an exit-255 with empty stdout and no known SSH transport error.
+ */
+function shouldRunWindowsShellProbe(run: RawRunResult): boolean {
+  if (
+    run.spawnError ||
+    run.timedOut ||
+    run.aborted ||
+    run.killedByTeardown ||
+    run.code !== 255 ||
+    run.stdout.length > 0
+  ) {
+    return false
+  }
+  if (sshProblem(run.stderr) !== null) return false
+  if (POST_LAUNCH_DISCONNECT_RE.test(run.stderr)) return false
+  return classifySshProbeError(run.stderr, { status: 'unreachable' }) === 'unknown'
+}
 
 /** Extracts an OpenSSH `SHA256:...` fingerprint printed in stderr when available. */
 function extractStderrFingerprint(stderr: string): string | undefined {
@@ -1119,7 +1171,7 @@ export class SystemSshTransport implements SshTransport {
     })
 
     try {
-      const args = [
+      const buildProbeArgs = (command: string, controlPath: string | null = null): string[] => [
         ...this.program.args,
         ...this.configArgs(),
         ...SSH_BASE_OPTIONS,
@@ -1127,7 +1179,7 @@ export class SystemSshTransport implements SshTransport {
         '-o',
         'ControlMaster=no',
         '-o',
-        'ControlPath=none',
+        controlPath ? `ControlPath=${controlPath}` : 'ControlPath=none',
         '-o',
         'StrictHostKeyChecking=yes',
         '-o',
@@ -1136,7 +1188,7 @@ export class SystemSshTransport implements SshTransport {
         `UserKnownHostsFile=${formatUserKnownHostsOption(kh.userKnownHostsFiles)}`,
         '--',
         server.alias,
-        REMOTE_OS_PROBE_COMMAND,
+        command,
       ]
       const limits = {
         entry: null,
@@ -1144,13 +1196,30 @@ export class SystemSshTransport implements SshTransport {
         maxStdoutBytes: 32 * 1024,
         maxStderrBytes: 32 * 1024,
       }
-      let run = await this.spawnBuffered(args, limits)
+      const runWindowsFallback = async (
+        first: RawRunResult,
+        controlPath: string | null = null,
+      ): Promise<RawRunResult> => {
+        if (!shouldRunWindowsShellProbe(first) || options?.signal?.aborted) return first
+        const fallback = await this.spawnBuffered(
+          buildProbeArgs(WINDOWS_SHELL_PROBE_COMMAND, controlPath),
+          limits,
+        )
+        return isWindowsShellProbeSuccess(fallback) ? fallback : first
+      }
+      const runProbe = async (controlPath: string | null = null): Promise<RawRunResult> => {
+        const first = await this.spawnBuffered(
+          buildProbeArgs(REMOTE_OS_PROBE_COMMAND, controlPath),
+          limits,
+        )
+        return runWindowsFallback(first, controlPath)
+      }
+      let run = await this.spawnBuffered(buildProbeArgs(REMOTE_OS_PROBE_COMMAND), limits)
       let latencyMs = Date.now() - startedAt
       const signInTo = signInTarget(server, info, kh)
       if (options?.signIn && (await this.signIns.needsUser(run, signInTo))) {
         const signedIn = await this.signIns.probeSignedIn(
-          args,
-          limits,
+          (controlPath) => runProbe(controlPath),
           signInTo,
           options.signIn,
           options.signal,
@@ -1162,6 +1231,9 @@ export class SystemSshTransport implements SshTransport {
           run = signedIn.run
           latencyMs = signedIn.latencyMs
         }
+      } else {
+        run = await runWindowsFallback(run)
+        latencyMs = Date.now() - startedAt
       }
       if (run.spawnError?.code === 'ENOENT') {
         return {
@@ -1198,7 +1270,9 @@ export class SystemSshTransport implements SshTransport {
         if (isGitOnlySshBanner(combined)) {
           return { ...base, status: 'git_only', latencyMs }
         }
-        const osInfo = parseRemoteOsOutput(stdoutText, run.stderr)
+        const osInfo = isWindowsShellProbeOutput(stdoutText)
+          ? { osFamily: 'windows' as const, osLabel: 'Windows' }
+          : parseRemoteOsOutput(stdoutText, run.stderr)
         const khDecision = await this.evaluateAliasTrust(info)
         if (khDecision.status !== 'trusted') {
           const fetched = await this.fetchHostKeyViaSsh(server.alias, info, runtimeDir, false)
