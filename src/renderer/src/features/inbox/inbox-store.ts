@@ -35,6 +35,10 @@ interface InboxUiStore {
   heldUnreadSenderKey: string | null
   /** Optimistic replies sent from Inbox keyed by senderKey, paired with the latest item id. */
   sentReplies: Record<string, { itemId: string; entries: OptimisticReplyEntry[] }>
+  /** Unsent reply drafts isolated per senderKey. */
+  drafts: Record<string, string>
+  /** In-flight send/done state isolated per senderKey. */
+  busyBySender: Record<string, boolean>
   /** Whether the floating Request Bar card popover is open. */
   requestCardOpen: boolean
   /** Whether RequestCard is showing a temporary 4-second Undo bar after answering. */
@@ -52,6 +56,9 @@ interface InboxUiStore {
   recordReply(senderKey: string, itemId: string, text: string): string
   removeReply(senderKey: string, itemId: string, replyId: string): void
   clearReplies(senderKey: string): void
+  setDraft(senderKey: string, text: string): void
+  restoreDraftIfEmpty(senderKey: string, text: string): void
+  setSenderBusy(senderKey: string, busy: boolean): void
   openRequestCard(requestKey?: string | null): void
   setActiveRequestKey(requestKey: string | null): void
   setRequestCardHasUndo(hasUndo: boolean): void
@@ -70,6 +77,8 @@ export const useInboxUiStore = create<InboxUiStore>()((set) => ({
   narrowOpened: false,
   heldUnreadSenderKey: null,
   sentReplies: {},
+  drafts: {},
+  busyBySender: {},
   requestCardOpen: false,
   requestCardHasUndo: false,
   activeRequestKey: null,
@@ -121,6 +130,36 @@ export const useInboxUiStore = create<InboxUiStore>()((set) => ({
       const next = { ...s.sentReplies }
       delete next[senderKey]
       return { sentReplies: next }
+    }),
+
+  setDraft: (senderKey, text) =>
+    set((s) => {
+      if (text === '') {
+        if (!(senderKey in s.drafts)) return s
+        const next = { ...s.drafts }
+        delete next[senderKey]
+        return { drafts: next }
+      }
+      if (s.drafts[senderKey] === text) return s
+      return { drafts: { ...s.drafts, [senderKey]: text } }
+    }),
+
+  restoreDraftIfEmpty: (senderKey, text) =>
+    set((s) => {
+      if (!text || (s.drafts[senderKey] && s.drafts[senderKey]!.length > 0)) return s
+      return { drafts: { ...s.drafts, [senderKey]: text } }
+    }),
+
+  setSenderBusy: (senderKey, busy) =>
+    set((s) => {
+      if (!busy) {
+        if (!(senderKey in s.busyBySender)) return s
+        const next = { ...s.busyBySender }
+        delete next[senderKey]
+        return { busyBySender: next }
+      }
+      if (s.busyBySender[senderKey]) return s
+      return { busyBySender: { ...s.busyBySender, [senderKey]: true } }
     }),
 
   openRequestCard: (requestKey) =>

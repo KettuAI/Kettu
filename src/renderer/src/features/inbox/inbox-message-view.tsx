@@ -260,11 +260,14 @@ export function InboxMessageView({
 }) {
   const { t, i18n } = useTranslation('overview')
   const now = useNow()
-  const [draft, setDraft] = useState('')
-  const [busy, setBusy] = useState(false)
   const [ime] = useState(createImeCompositionGuard)
   const snoozeRef = useRef<HTMLButtonElement>(null)
 
+  const draft = useInboxUiStore((s) => s.drafts[sender.key] ?? '')
+  const busy = useInboxUiStore((s) => Boolean(s.busyBySender[sender.key]))
+  const setDraftForSender = useInboxUiStore((s) => s.setDraft)
+  const restoreDraftIfEmpty = useInboxUiStore((s) => s.restoreDraftIfEmpty)
+  const setSenderBusy = useInboxUiStore((s) => s.setSenderBusy)
   const sentReplies = useInboxUiStore((s) => s.sentReplies)
   const recordReply = useInboxUiStore((s) => s.recordReply)
   const removeReply = useInboxUiStore((s) => s.removeReply)
@@ -459,11 +462,15 @@ export function InboxMessageView({
   const submitReply = useCallback(
     async (text: string, optionId?: string) => {
       const trimmed = text.trim()
-      if ((!trimmed && !optionId) || busy) return
-      setBusy(true)
+      const targetSenderKey = sender.key
+      const targetItemKey = itemKey
+      if ((!trimmed && !optionId) || useInboxUiStore.getState().busyBySender[targetSenderKey]) {
+        return
+      }
+      setSenderBusy(targetSenderKey, true)
       const shownText = trimmed || optionId || ''
-      const replyId = recordReply(sender.key, itemKey, shownText)
-      setDraft('')
+      const replyId = recordReply(targetSenderKey, targetItemKey, shownText)
+      setDraftForSender(targetSenderKey, '')
       try {
         if (latest && latest.status === 'open') {
           await useAgentInboxStore.getState().answer(
@@ -487,21 +494,31 @@ export function InboxMessageView({
           await markSessionUnread(sender.sessionId, false).catch(() => {})
         }
       } catch (caught) {
-        removeReply(sender.key, itemKey, replyId)
+        removeReply(targetSenderKey, targetItemKey, replyId)
         if (trimmed) {
-          setDraft((current) => (current.length === 0 ? trimmed : current))
+          restoreDraftIfEmpty(targetSenderKey, trimmed)
         }
         toast(sendErrorMessage(caught), undefined, { tone: 'warning' })
       } finally {
-        setBusy(false)
+        setSenderBusy(targetSenderKey, false)
       }
     },
-    [busy, recordReply, removeReply, sender, itemKey, latest],
+    [
+      recordReply,
+      removeReply,
+      restoreDraftIfEmpty,
+      sender,
+      itemKey,
+      latest,
+      setDraftForSender,
+      setSenderBusy,
+    ],
   )
 
   const handleMarkDone = useCallback(async () => {
-    if (busy) return
-    setBusy(true)
+    const targetSenderKey = sender.key
+    if (useInboxUiStore.getState().busyBySender[targetSenderKey]) return
+    setSenderBusy(targetSenderKey, true)
     try {
       if (latest && latest.kind === 'hand_off' && latest.status === 'open') {
         await useAgentInboxStore.getState().answer(latest.id, 'approve', t('inbox.actions.done'))
@@ -518,9 +535,9 @@ export function InboxMessageView({
     } catch (caught) {
       toast(errorMessage(caught), undefined, { tone: 'warning' })
     } finally {
-      setBusy(false)
+      setSenderBusy(targetSenderKey, false)
     }
-  }, [busy, latest, sender, t])
+  }, [latest, sender, setSenderBusy, t])
 
   const handleSnoozeReminder = useCallback(() => {
     if (!sender.dueReminder) return
@@ -663,7 +680,7 @@ export function InboxMessageView({
                 placeholder={t('inbox.reply.placeholder')}
                 aria-label={t('inbox.reply.ariaLabel', { name: sender.name })}
                 dir="auto"
-                onChange={(e) => setDraft(e.target.value)}
+                onChange={(e) => setDraftForSender(sender.key, e.target.value)}
                 onBlur={() => ime.reset()}
                 onCompositionStart={() => ime.onCompositionStart()}
                 onCompositionEnd={() => ime.onCompositionEnd()}

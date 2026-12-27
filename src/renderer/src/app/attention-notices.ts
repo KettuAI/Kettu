@@ -17,6 +17,10 @@ import type { Locale } from '@shared/locale'
 import { sessionKey } from '@shared/session-keys'
 import { dismissToast, eventToast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import {
+  clearPendingInboxNotices,
+  tryHandleNoticeViaInbox,
+} from '@renderer/features/inbox/inbox-notify'
 import { noticeOfReminder } from '@renderer/features/reminders/notices'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
@@ -165,18 +169,6 @@ const controller = createAttentionToastController({
   dismiss: dismissToast,
 })
 
-/**
- * Completion notices (session/routine/task finished, without a reminder) are surfaced once
- * through Inbox's in-app toast instead of duplicating here; blocking requests, reminders,
- * plan limits, and interactive errors stay on the attention toast path.
- */
-function isHandledByInboxToast(notice: AttentionNotice): boolean {
-  if (!isTaskAttentionNotice(notice) && notice.reminder) return false
-  return (
-    notice.kind === 'turn-ended' || notice.kind === 'routine-ended' || notice.kind === 'task-ended'
-  )
-}
-
 export function noticeOf(notice: AttentionNotice): void {
   if (!isTaskAttentionNotice(notice) && notice.reminder) {
     noticeOfReminder(
@@ -186,12 +178,16 @@ export function noticeOf(notice: AttentionNotice): void {
     )
     return
   }
-  if (isHandledByInboxToast(notice)) return
+  if (isNoticeVisible(notice)) return
+  if (tryHandleNoticeViaInbox(notice, resolveNoticeSessionId, () => controller.push(notice))) {
+    return
+  }
   controller.push(notice)
 }
 
 /** Dismisses the active attention toast and clears all merged notices at once. */
 export function dismissAllAttentionNotices(): boolean {
+  clearPendingInboxNotices()
   return controller.dismissAll()
 }
 
