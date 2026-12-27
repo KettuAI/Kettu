@@ -55,7 +55,7 @@ export function holdReasons(t: TFunction<'tasks'>, holds: readonly WorktreeHold[
 }
 
 async function endTerminals(folder: string): Promise<void> {
-  await loadTerminals(folder)
+  await loadTerminals(folder, undefined, { onlyIfRunning: true })
   const open = Object.values(useTerminalsStore.getState().byId).filter(
     (terminal) => !terminal.stale && terminal.exitCode === null && terminal.projectPath === folder,
   )

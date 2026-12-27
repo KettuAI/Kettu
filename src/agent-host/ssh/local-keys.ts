@@ -13,7 +13,7 @@ import {
 } from '@shared/ssh-vault'
 import { inspectLocalSshKeyFile } from '../../main/ssh-key-file'
 import { formatHostKeyFingerprint } from '../../main/ssh-secrets'
-import { CancellableOpenSSHAgent, extractParsedKey, resolveSshAgentEndpoint } from './client-pool'
+import { CancellableOpenSSHAgent, extractParsedKey, resolveSshAgentEndpoint } from './agent-client'
 
 const MAX_KEY_FILES = 50
 /** Files looked at before giving up, so a crowded `~/.ssh` stays quick. */

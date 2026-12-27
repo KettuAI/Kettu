@@ -1113,6 +1113,7 @@ export type MainToTerminalHost =
 
 export type TerminalHostToMain =
   | { type: 'terminal-host:ready' }
+  | { type: 'terminal-host:activity'; activeCount: number }
   | { type: 'terminal-host:busy'; requestId: number; terminals: BusyTerminal[] }
   | { type: 'terminal-host:answer'; callId: number; answer: TerminalCallAnswer }
   | { type: 'terminal-host:handed-back'; sessionId: string; durationMs: number }

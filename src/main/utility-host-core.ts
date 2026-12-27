@@ -109,10 +109,17 @@ export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> 
   env?: Record<string, string | undefined>
   /**
    * Optional idle auto-shutdown timeout in ms. When set, the process cleanly exits once this
-   * duration elapses with zero connected page clients and `isIdle()` returning true, then
-   * transparently respawns on the next `start()` or `connect()`.
+   * duration elapses with zero connected page clients (or even with connected page clients when
+   * `allowIdleWithClients` is true) and `isIdle()` returning true, then transparently respawns
+   * on the next `start()` or `connect()`.
    */
   idleTimeoutMs?: number
+  /**
+   * Allows idle auto-shutdown even while renderer pages hold passive ports (for hosts such as
+   * `terminal-host` whose pages stay connected after all active terminals close). Connected pages
+   * receive an `idle` reset so they disconnect silently without immediately respawning the host.
+   */
+  allowIdleWithClients?: boolean
   /** Returns whether the host has no active work/sessions preventing idle shutdown. */
   isIdle?(): boolean | Promise<boolean>
   /**
@@ -311,6 +318,7 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     }
     if (this.status === 'ready') {
       this.handOff(webContents)
+      if (this.config.allowIdleWithClients) this.scheduleIdleCheck()
       return
     }
     this.pendingConnects.set(webContents.id, webContents)
@@ -477,12 +485,17 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     this.idleTimer = null
   }
 
+  private hasBlockingClients(): boolean {
+    if (this.pendingConnects.size > 0) return true
+    return !this.config.allowIdleWithClients && this.clients.size > 0
+  }
+
   private scheduleIdleCheck(): void {
     this.clearIdleTimer()
     const timeoutMs = this.config.idleTimeoutMs
     if (!timeoutMs || timeoutMs <= 0) return
     if (this.shutDown || this.status !== 'ready') return
-    if (this.clients.size > 0 || this.pendingConnects.size > 0) return
+    if (this.hasBlockingClients()) return
     const delay = Math.max(0, this.lastActivityAt + timeoutMs - this.now())
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null
@@ -495,7 +508,7 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     const timeoutMs = this.config.idleTimeoutMs
     if (!timeoutMs || timeoutMs <= 0 || this.checkingIdle) return
     if (this.shutDown || this.status !== 'ready') return
-    if (this.clients.size > 0 || this.pendingConnects.size > 0) return
+    if (this.hasBlockingClients()) return
     if (this.now() - this.lastActivityAt < timeoutMs) {
       this.scheduleIdleCheck()
       return
@@ -511,7 +524,7 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
       this.checkingIdle = false
     }
     if (this.shutDown || this.status !== 'ready') return
-    if (this.clients.size > 0 || this.pendingConnects.size > 0) return
+    if (this.hasBlockingClients()) return
     if (!idle) {
       this.lastActivityAt = this.now()
       this.scheduleIdleCheck()
@@ -748,6 +761,13 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
       this.status = 'idle'
       this.record('exit', 'idle')
       this.log.info(`Stopped after idle with code ${code}`)
+      // Release passive page clients silently so they do not respawn the host until next use.
+      const pendingSet = new Set(this.pendingConnects.values())
+      for (const webContents of [...this.clients]) {
+        if (pendingSet.has(webContents)) continue
+        this.clients.delete(webContents)
+        this.sendReset(webContents, false, false, true)
+      }
       if (shouldRestart && !this.shutDown) this.spawn()
       return
     }
@@ -817,11 +837,17 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     for (const webContents of this.clients) this.sendReset(webContents, failed)
   }
 
-  private sendReset(webContents: WebContents, failed: boolean, revoked = false): void {
+  private sendReset(
+    webContents: WebContents,
+    failed: boolean,
+    revoked = false,
+    idle = false,
+  ): void {
     if (webContents.isDestroyed() || !this.config.channel) return
     const event: HostResetEvent = {
       failed,
       ...(revoked ? { revoked: true } : {}),
+      ...(idle ? { idle: true } : {}),
       ...(failed && !revoked && this.stuck !== null ? { reason: this.stuck } : {}),
     }
     webContents.send(`${this.config.channel}:reset`, event)

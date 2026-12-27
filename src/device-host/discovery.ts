@@ -270,33 +270,98 @@ export function parseAdbDevices(
   return rows
 }
 
-export async function listAndroid(tools: Tools, env: Env): Promise<FoundDevice[]> {
+export interface CachedAndroidProps {
+  model: string | null
+  osVersion: string | null
+  avd: string | null
+}
+
+export interface ListAndroidOptions {
+  run?: (file: string, args: string[], env: Env, timeout?: number) => Promise<string>
+  prepareAdb?: (adb: string, env: Env) => Promise<void>
+  propsCache?: Map<string, CachedAndroidProps>
+}
+
+const defaultAndroidPropsCache = new Map<string, CachedAndroidProps>()
+const ANDROID_PROP_CONCURRENCY = 4
+
+/** Clears cached per-serial Android `getprop` readings. */
+export function clearAndroidPropsCache(): void {
+  defaultAndroidPropsCache.clear()
+}
+
+export async function listAndroid(
+  tools: Tools,
+  env: Env,
+  options: ListAndroidOptions = {},
+): Promise<FoundDevice[]> {
+  const runCommand = options.run ?? run
+  const prepareAdb = options.prepareAdb ?? prepareAdbServer
+  const propsCache = options.propsCache ?? defaultAndroidPropsCache
   const found: FoundDevice[] = []
   const runningAvds = new Set<string>()
   if (tools.adb) {
-    await prepareAdbServer(tools.adb, env)
-    const rows = parseAdbDevices(await run(tools.adb, ['devices', '-l'], env).catch(() => ''))
+    const adb = tools.adb
+    await prepareAdb(adb, env)
+    const rows = parseAdbDevices(await runCommand(adb, ['devices', '-l'], env).catch(() => ''))
+
+    // Drop cached props for disconnected devices or devices whose state left `device`.
+    const onlineSerials = new Set<string>()
+    for (const row of rows) {
+      if (row.state === 'device') onlineSerials.add(row.serial)
+    }
+    for (const serial of [...propsCache.keys()]) {
+      if (!onlineSerials.has(serial)) propsCache.delete(serial)
+    }
+
+    const toProbe = rows.filter((row) => {
+      if (row.state !== 'device') return false
+      const cached = propsCache.get(row.serial)
+      return !cached || cached.model !== row.model
+    })
+
+    const probed = new Map<string, { osVersion: string | null; avd: string | null }>()
+    let cursor = 0
+    const workers = Array.from(
+      { length: Math.min(ANDROID_PROP_CONCURRENCY, toProbe.length) },
+      async () => {
+        while (cursor < toProbe.length) {
+          const row = toProbe[cursor++]!
+          const emulator = row.serial.startsWith('emulator-')
+          const props = await runCommand(
+            adb,
+            [
+              '-s',
+              row.serial,
+              'shell',
+              'getprop ro.build.version.release; getprop ro.boot.qemu.avd_name',
+            ],
+            env,
+            5_000,
+          ).catch(() => '')
+          const [release, rawAvd] = props.split(/\r?\n/).map((value) => value.trim())
+          const osVersion = release || null
+          const avd = emulator && rawAvd ? rawAvd : null
+          probed.set(row.serial, { osVersion, avd })
+          // Only cache when at least one property resolved so booting/wedged devices retry next poll.
+          if (osVersion !== null || avd !== null) {
+            propsCache.set(row.serial, { model: row.model, osVersion, avd })
+          }
+        }
+      },
+    )
+    await Promise.all(workers)
+
     for (const row of rows) {
       const emulator = row.serial.startsWith('emulator-')
       let name = row.model ?? row.serial
       let osVersion: string | null = null
       if (row.state === 'device') {
-        const props = await run(
-          tools.adb,
-          [
-            '-s',
-            row.serial,
-            'shell',
-            'getprop ro.build.version.release; getprop ro.boot.qemu.avd_name',
-          ],
-          env,
-          5_000,
-        ).catch(() => '')
-        const [release, avd] = props.split(/\r?\n/).map((value) => value.trim())
-        osVersion = release || null
-        if (emulator && avd) {
-          runningAvds.add(avd)
-          name = avd.replace(/_/g, ' ')
+        const entry = probed.get(row.serial) ?? propsCache.get(row.serial)
+        osVersion = entry?.osVersion ?? null
+        if (emulator && entry?.avd) {
+          runningAvds.add(entry.avd)
+          name = entry.avd.replace(/_/g, ' ')
         }
       }
       const problems: DeviceProblem[] = []
@@ -315,9 +380,11 @@ export async function listAndroid(tools: Tools, env: Env): Promise<FoundDevice[]
         target: row.serial,
       })
     }
+  } else {
+    propsCache.clear()
   }
   if (tools.emulator) {
-    const avds = (await run(tools.emulator, ['-list-avds'], env).catch(() => ''))
+    const avds = (await runCommand(tools.emulator, ['-list-avds'], env).catch(() => ''))
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter((line) => /^[\w.-]+$/.test(line))

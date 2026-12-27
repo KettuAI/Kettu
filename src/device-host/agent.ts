@@ -4,7 +4,7 @@
 
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFile, rm } from 'node:fs/promises'
+import { open, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { deleteEnv, getEnv, type Env } from '../agent-host/find-command'
@@ -41,6 +41,8 @@ const DAEMON_REAP_KILL_WAIT_MS = 500
 const DAEMON_REAP_POLL_MS = 50
 export const IDLE_DAEMON_MS = 60_000
 const MAX_OUTPUT = 512 * 1024
+export const LOG_TAIL_INITIAL_BYTES = 64 * 1024
+export const LOG_TAIL_MAX_BYTES = MAX_OUTPUT
 const SPRINGBOARD = 'com.apple.springboard'
 const EMPTY_TOOLS: Pick<Tools, 'adb' | 'emulator'> = { adb: null, emulator: null }
 const AGENT_DEVICE_DAEMON_CMD_RE =
@@ -372,6 +374,103 @@ export function buildAgentDeviceEnv(input: AgentDeviceEnvInput): Env {
   return env
 }
 
+/** Decodes a tail slice starting mid-file without producing leading replacement characters. */
+function decodeUtf8Tail(buffer: Buffer, fromMidFile: boolean): string {
+  let start = 0
+  if (fromMidFile) {
+    // Skip any UTF-8 continuation bytes (10xxxxxx) left over from a split multi-byte character.
+    while (start < buffer.length && (buffer[start]! & 0xc0) === 0x80) start += 1
+  }
+  return buffer.subarray(start).toString('utf8')
+}
+
+function countNewlines(text: string): number {
+  let count = 0
+  for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) count += 1
+  return count
+}
+
+function formatBoundedTail(
+  rawText: string,
+  targetLines: number,
+  fromMidFile: boolean,
+  readBytes: number,
+  totalBytes: number,
+): { text: string; truncated: boolean; totalBytes: number } {
+  if (rawText.length === 0) return { text: '', truncated: false, totalBytes }
+  let body = rawText
+  let truncated = false
+  if (fromMidFile) {
+    const firstNewline = body.indexOf('\n')
+    if (firstNewline === -1) {
+      truncated = true
+    } else {
+      body = body.slice(firstNewline + 1)
+      if (countNewlines(body) + 1 < targetLines) truncated = true
+    }
+  }
+  const lines = body.split('\n')
+  const tail = lines.slice(-targetLines).join('\n')
+  if (!truncated) return { text: tail, truncated: false, totalBytes }
+  const notice = `[truncated: showing tail (${readBytes} of ${totalBytes} bytes)]`
+  return { text: tail.length > 0 ? `${notice}\n${tail}` : notice, truncated: true, totalBytes }
+}
+
+/**
+ * Reads at most `maxBytes` from the end of `filePath` to return the last `lines` lines without
+ * loading multi-hundred-MB log files into memory.
+ */
+export async function readBoundedLogTail(
+  filePath: string,
+  lines: number,
+  maxBytes = LOG_TAIL_MAX_BYTES,
+): Promise<{ text: string; truncated: boolean; totalBytes: number }> {
+  const targetLines = Math.max(1, Math.floor(lines))
+  const byteCap = Math.max(1, Math.floor(maxBytes))
+  const handle = await open(filePath, 'r')
+  try {
+    const stats = await handle.stat()
+    if (stats.isDirectory()) {
+      throw Object.assign(
+        new Error(`EISDIR: illegal operation on a directory, read '${filePath}'`),
+        {
+          code: 'EISDIR',
+        },
+      )
+    }
+    const totalBytes = stats.size
+    if (totalBytes <= 0) return { text: '', truncated: false, totalBytes: 0 }
+
+    const maxReadable = Math.min(totalBytes, byteCap)
+    let windowBytes = Math.min(maxReadable, Math.max(LOG_TAIL_INITIAL_BYTES, targetLines * 256))
+    let decoded = ''
+    let offset = 0
+    let bytesRead = 0
+
+    for (;;) {
+      offset = totalBytes - windowBytes
+      const buffer = Buffer.allocUnsafe(windowBytes)
+      let filled = 0
+      while (filled < windowBytes) {
+        const res = await handle.read(buffer, filled, windowBytes - filled, offset + filled)
+        if (res.bytesRead === 0) break
+        filled += res.bytesRead
+      }
+      bytesRead = filled
+      decoded = decodeUtf8Tail(buffer.subarray(0, filled), offset > 0)
+      const neededNewlines = offset > 0 ? targetLines : targetLines - 1
+      if (offset === 0 || windowBytes >= maxReadable || countNewlines(decoded) >= neededNewlines) {
+        break
+      }
+      windowBytes = Math.min(maxReadable, windowBytes * 2)
+    }
+
+    return formatBoundedTail(decoded, targetLines, offset > 0, bytesRead, totalBytes)
+  } finally {
+    await handle.close()
+  }
+}
+
 export class AgentActions {
   /** The sessions agent-device has open, so the first action on a device opens one. */
   private readonly opened = new Map<string, { sessionId: string; device: FoundDevice }>()
@@ -385,7 +484,7 @@ export class AgentActions {
     rawPng: Buffer,
     signal: AbortSignal,
   ) => Promise<CompressedDeviceScreenshot>
-  private readonly readLogFile: (filePath: string) => Promise<string>
+  private readonly readLogFileOverride?: (filePath: string) => Promise<string>
   private inFlight = 0
   private daemonUsed = false
   private disposed = false
@@ -416,7 +515,7 @@ export class AgentActions {
       options.compressScreenshot ??
       ((filePath, rawPng, signal) =>
         compressDeviceScreenshotFile(filePath, rawPng, { platform: this.platform, signal }))
-    this.readLogFile = options.readLogFile ?? ((filePath) => readFile(filePath, 'utf8'))
+    this.readLogFileOverride = options.readLogFile
   }
 
   async run(
@@ -571,9 +670,25 @@ export class AgentActions {
           const alreadyActive = info.active === true || this.logsStarted.has(session)
           if (info.file) {
             try {
-              const text = await this.readLogFile(info.file)
+              const text = this.readLogFileOverride
+                ? await this.readLogFileOverride(info.file).then((raw) => {
+                    if (raw.length === 0) return ''
+                    const rawBytes = Buffer.byteLength(raw, 'utf8')
+                    if (rawBytes <= LOG_TAIL_MAX_BYTES) {
+                      return raw.split('\n').slice(-action.lines).join('\n')
+                    }
+                    const tailBuf = Buffer.from(raw, 'utf8').subarray(-LOG_TAIL_MAX_BYTES)
+                    return formatBoundedTail(
+                      decodeUtf8Tail(tailBuf, true),
+                      Math.max(1, Math.floor(action.lines)),
+                      true,
+                      tailBuf.length,
+                      rawBytes,
+                    ).text
+                  })
+                : (await readBoundedLogTail(info.file, action.lines)).text
               if (text.length > 0) {
-                return { text: text.split('\n').slice(-action.lines).join('\n') }
+                return { text }
               }
               if (alreadyActive) {
                 if (info.failureMessage) {

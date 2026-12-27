@@ -745,11 +745,11 @@ export function SidePanelArea({
   }, [terminalProjectPath, terminalPanel, terminalOpen])
 
   // Whatever the side panel shows, its row lists the terminals the session still has while docked
-  // on the side.
+  // on the side without spawning the local terminal host when no terminals are running yet.
   const listed = placement === 'side' && !!pane && pane !== 'terminal' && terminal && !!projectPath
   useEffect(() => {
     if (!listed || !panel || !projectPath) return
-    void loadTerminals(projectPath)
+    void loadTerminals(projectPath, undefined, { onlyIfRunning: true })
     if (panelSession(panel)) {
       const extraRoots = [
         ...new Set(
@@ -762,7 +762,7 @@ export function SidePanelArea({
             .filter((target) => target !== projectPath),
         ),
       ]
-      for (const root of extraRoots) void loadTerminals(root)
+      for (const root of extraRoots) void loadTerminals(root, undefined, { onlyIfRunning: true })
     }
   }, [projectPath, panel, listed])
 

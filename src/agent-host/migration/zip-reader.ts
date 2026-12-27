@@ -3,7 +3,7 @@
 
 import { readFile, stat } from 'node:fs/promises'
 import { crc32 } from 'node:zlib'
-import JSZip from 'jszip'
+import type JSZip from 'jszip'
 
 export interface ZipLimits {
   fileBytes: number
@@ -116,6 +116,7 @@ export async function openZip(
   }
   const bytes = await readFile(zipPath)
   assertRecordCount(bytes, limits.records)
+  const { default: JSZip } = await import('jszip')
   const zip = await JSZip.loadAsync(bytes, { checkCRC32: false })
   const entries = Object.values(zip.files).filter((entry) => !entry.dir)
   const folders = Object.values(zip.files).flatMap((entry) => (entry.dir ? [entry.name] : []))

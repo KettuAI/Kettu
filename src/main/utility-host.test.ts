@@ -928,4 +928,62 @@ describe('UtilityHost whose process does not answer', () => {
       kill.mockRestore()
     }
   })
+
+  it('idles out with passive connected clients when allowIdleWithClients is set and respawns on next connect', async () => {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    let idle = false
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'terminal-host',
+        channel: 'terminal-host',
+        modulePath: '/fake/terminal-host.js',
+        serviceName: 'Fake Terminal Host',
+        idleTimeoutMs: 5 * 60 * 1000,
+        allowIdleWithClients: true,
+        isIdle: () => idle,
+        initMessage: () => ({ type: 'init' }),
+        connectMessage: (windowId) => ({ type: 'connect', windowId }),
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        onMessage: () => {},
+      },
+      runtime,
+    )
+
+    const page = new FakeWebContents(1)
+    host.connect(page as unknown as WebContents)
+    expect(children).toHaveLength(1)
+    children[0]!.emitReady()
+    expect(page.sent).toHaveLength(1)
+
+    // Still busy after 5 minutes -> stays running.
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
+    expect(host.state).toBe('ready')
+    expect(children[0]!.posted.some((p) => (p.message as ToChild).type === 'shutdown')).toBe(false)
+
+    // Becomes idle and stays quiet for 5 minutes -> shuts down and sends idle reset to page.
+    idle = true
+    host.touch()
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
+    expect(host.state).toBe('stopping')
+    expect(children[0]!.posted.some((p) => (p.message as ToChild).type === 'shutdown')).toBe(true)
+
+    children[0]!.emitCleanExit()
+    expect(host.state).toBe('idle')
+    expect(page.resets.at(-1)).toEqual({
+      channel: 'terminal-host:reset',
+      event: { failed: false, idle: true },
+    })
+
+    // Next page connect transparently respawns the host and hands off a fresh port.
+    host.connect(page as unknown as WebContents)
+    expect(children).toHaveLength(2)
+    expect(host.state).toBe('starting')
+    children[1]!.emitReady()
+    expect(host.state).toBe('ready')
+    expect(page.sent).toHaveLength(2)
+    children[1]!.emitCleanExit()
+  })
 })

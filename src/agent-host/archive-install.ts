@@ -26,7 +26,7 @@ import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import { crc32, createGunzip, createInflateRaw } from 'node:zlib'
 import type { DecompressFile } from 'decompress'
-import JSZip from 'jszip'
+import type JSZip from 'jszip'
 import {
   archiveCollisionKey,
   archiveSegmentIssue,
@@ -1235,6 +1235,7 @@ async function extractZip64WithJsZip(
   output: string,
   limits: ResolvedLimits,
 ): Promise<void> {
+  const { default: JSZip } = await import('jszip')
   const zip = await JSZip.loadAsync(zipBuf, { checkCRC32: false, createFolders: false })
   const entries = Object.values(zip.files)
   if (entries.length > limits.maxEntries) {

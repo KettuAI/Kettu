@@ -6,7 +6,6 @@
 import { createHash } from 'node:crypto'
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
-import JSZip from 'jszip'
 import { displayTitle, specRuns } from '@shared/marketplace'
 import type { PublishCandidate, PublishThemeCheckSummary } from '@shared/market-inspect'
 import {
@@ -520,6 +519,7 @@ async function readBundle(check: FolderCheck, file: CheckedFile): Promise<void> 
   let manifest: Fields | null = null
   let manifestTooLarge = false
   try {
+    const { default: JSZip } = await import('jszip')
     const zip = await JSZip.loadAsync(file.data, { checkCRC32: false })
     const entry = zip.file('manifest.json')
     if (entry && !entry.dir) {
