@@ -13,7 +13,10 @@ import {
   type GitMenuPushKind,
   type GitMenuState,
 } from '@shared/git-menu'
-import { activeDiffStepper, subscribeDiffStepper } from '@renderer/features/files/diff-stepper'
+import {
+  activeDiffStepper,
+  subscribeDiffStepper,
+} from '@renderer/features/files/diff-stepper-registry'
 import { focusedPane } from '@renderer/features/split/layout'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { platform } from '@renderer/lib/platform'
