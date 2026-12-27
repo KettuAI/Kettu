@@ -44,7 +44,7 @@
   display: flex;
   flex: 1;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
 }
 .mkt-top--phone {
@@ -60,6 +60,14 @@
   font-weight: 500;
   color: var(--text-primary);
 }
+.mkt-name::after {
+  content: '';
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin-left: 4px;
+  background: var(--border-default);
+}
 .mkt-nav {
   position: relative;
   isolation: isolate;
@@ -71,13 +79,22 @@
   overflow-x: auto;
   scrollbar-width: none;
 }
+.mkt-nav[data-fade='right'] {
+  mask-image: linear-gradient(90deg, black calc(100% - 16px), transparent);
+}
+.mkt-nav[data-fade='left'] {
+  mask-image: linear-gradient(90deg, transparent, black 16px);
+}
+.mkt-nav[data-fade='both'] {
+  mask-image: linear-gradient(90deg, transparent, black 16px, black calc(100% - 16px), transparent);
+}
 .mkt-nav button {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   height: calc(28px * var(--ui-scale));
-  padding: 0 10px;
+  padding: 0 9px;
   border: 0;
   border-radius: 8px;
   background: none;
@@ -97,14 +114,14 @@
   font-weight: 500;
   color: var(--ink);
 }
-.mkt .mkt-nav button > svg {
-  display: none;
+.mkt-nav button > svg {
+  flex: none;
 }
 .mkt-nav hr {
   flex: none;
   width: 1px;
   height: 16px;
-  margin: 0 8px;
+  margin: 0 7px;
   border: 0;
   background: var(--border-default);
 }
@@ -123,7 +140,7 @@
 }
 .mkt-find {
   display: flex;
-  flex: 0 10 200px;
+  flex: 0 999 200px;
   align-items: center;
   gap: 7px;
   min-width: 128px;
@@ -974,17 +991,55 @@
     width: 42%;
   }
 }
-@container top-bar (max-width: 1080px) {
+@container top-bar (max-width: 1180px) {
   :lang(en) .mkt-name > span {
     display: none;
   }
 }
-@container top-bar (max-width: 940px) {
+@container top-bar (max-width: 1080px) {
+  :lang(en)
+    .mkt-nav
+    button:is([data-market-tab='installed'], [data-market-tab='published'])
+    .mkt-w {
+    display: none;
+  }
+  :lang(en) .mkt-nav button:is([data-market-tab='installed'], [data-market-tab='published']) {
+    padding: 0 7px;
+  }
+}
+@container top-bar (max-width: 960px) {
   .mkt-name > span {
     display: none;
   }
 }
-@container top-bar (max-width: 860px) {
+@container top-bar (max-width: 940px) {
+  :lang(en) .mkt-find,
+  :lang(en) .mkt-add span {
+    display: none;
+  }
+  :lang(en) .mkt-add {
+    padding: 0 7px;
+  }
+  :lang(en) .mkt-iconfind {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: calc(28px * var(--ui-scale));
+    height: calc(28px * var(--ui-scale));
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+  :lang(en) .mkt-iconfind:hover {
+    background: var(--bg-hover);
+  }
+  :lang(en) .mkt-top {
+    gap: 8px;
+  }
+}
+@container top-bar (max-width: 900px) {
   .mkt-find,
   .mkt-add span {
     display: none;
@@ -1011,45 +1066,42 @@
     gap: 8px;
   }
 }
-@container top-bar (max-width: 640px) {
+@container top-bar (max-width: 810px) {
+  :lang(en) .mkt-name {
+    display: none;
+  }
+  :lang(en) .mkt-nav button {
+    padding: 0 7px;
+  }
+  :lang(en) .mkt-nav hr {
+    margin: 0 5px;
+  }
+}
+@container top-bar (max-width: 740px) {
+  :lang(en) .mkt-nav button[data-market-tab='all'] .mkt-w {
+    display: none;
+  }
+}
+@container top-bar (max-width: 700px) {
   .mkt-name {
     display: none;
   }
-  .mkt-nav {
-    mask-image: linear-gradient(90deg, black calc(100% - 14px), transparent);
-    padding-right: 12px;
-    gap: 0;
-  }
   .mkt-nav button {
-    padding: 0 8px;
-  }
-  :lang(en) .mkt .mkt-nav button > svg {
-    display: block;
-  }
-  :lang(en) .mkt-nav {
-    mask-image: none;
-    padding-right: 0;
-  }
-  :lang(en) .mkt .mkt-nav button {
-    padding: 0 3px;
-  }
-  :lang(en) .mkt-nav hr {
-    display: none;
-  }
-  :lang(en) .mkt-top {
-    gap: 6px;
-  }
-  :lang(en)
-    .mkt-nav
-    button:is([data-market-tab='installed'], [data-market-tab='published'])
-    .mkt-w {
-    display: none;
-  }
-  .mkt .mkt-nav button > svg {
-    display: none;
+    padding: 0 7px;
   }
   .mkt-nav hr {
     margin: 0 5px;
+  }
+}
+@container top-bar (max-width: 620px) {
+  .mkt-top {
+    gap: 6px;
+  }
+  .mkt-nav {
+    gap: 1px;
+  }
+  .mkt-nav button:is([data-market-tab='installed'], [data-market-tab='published']) .mkt-w {
+    display: none;
   }
 }
 [data-theme='dark'] .mkt-faces {

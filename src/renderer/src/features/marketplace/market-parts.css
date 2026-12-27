@@ -1435,7 +1435,19 @@
     display: none;
   }
 }
-@container top-bar (max-width: 860px) {
+@container top-bar (max-width: 940px) {
+  :lang(en) .mkt-top[data-find] :is(.mkt-name, .mkt-nav, .mkt-iconfind) {
+    display: none;
+  }
+  :lang(en) .mkt-top[data-find] .mkt-find {
+    display: flex;
+    flex: 1;
+  }
+  :lang(en) .mkt-top[data-find] > .flex-1 {
+    display: none;
+  }
+}
+@container top-bar (max-width: 900px) {
   .mkt-top[data-find] :is(.mkt-name, .mkt-nav, .mkt-iconfind) {
     display: none;
   }
