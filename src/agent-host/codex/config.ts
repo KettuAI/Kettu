@@ -538,7 +538,8 @@ export function suggestionSettings(
 
 /**
  * Derives settings for an ephemeral Codex side-chat fork with optional per-question model, effort
- * and fast-mode overrides without mutating the parent session's settings.
+ * and fast-mode overrides without mutating the parent session's settings, while enforcing
+ * read-only mode and default collaboration.
  */
 export function sideQuestionSettings(
   settings: Settings,
@@ -570,6 +571,8 @@ export function sideQuestionSettings(
   }
   return {
     ...settings,
+    mode: 'read-only',
+    collaboration: 'default',
     model: nextModel,
     effort: nextEffort,
     serviceTier: nextServiceTier,

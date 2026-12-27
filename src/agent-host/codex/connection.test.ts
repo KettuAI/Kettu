@@ -3931,6 +3931,8 @@ describe('side questions', () => {
       model: multiModel.id,
       effort: 'minimal',
       serviceTier: 'default',
+      approvalPolicy: 'never',
+      approvalsReviewer: 'user',
       sandboxPolicy: { type: 'readOnly', networkAccess: false },
       collaborationMode: {
         mode: 'default',
@@ -3952,7 +3954,7 @@ describe('side questions', () => {
     })
     expect(await suggesting).toMatchObject({ text: 'Run the test suite', synthetic: false })
 
-    // 2. Ordinary side question still inherits the parent's effort and serviceTier.
+    // 2. Ordinary side question inherits the parent's effort and serviceTier while staying read-only.
     const side = connection.sideQuestion!(
       opened.sessionId,
       { question: 'Explain the cache', history: [], options: parentOptions },
@@ -3966,6 +3968,17 @@ describe('side questions', () => {
       model: multiModel.id,
       effort: 'high',
       serviceTier: 'ultrafast',
+      approvalPolicy: 'never',
+      approvalsReviewer: 'user',
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+      collaborationMode: {
+        mode: 'default',
+        settings: {
+          model: multiModel.id,
+          reasoning_effort: 'high',
+          developer_instructions: null,
+        },
+      },
     })
     server.notify('turn/completed', {
       threadId: sideTurn.threadId,
@@ -4011,6 +4024,144 @@ describe('side questions', () => {
       turn: turn('turn-4', 'completed'),
     })
     await noSpeedSuggest
+  })
+
+  it('forces read-only sandbox, never approvalPolicy, and default collaboration on every side-question fork across full-access, auto/plan, and config-following parents (#12164)', async () => {
+    const { server, connection } = await connect()
+    let seq = 0
+    server.on('thread/start', () => {
+      seq += 1
+      return threadResponse(`thread-parent-${seq}`, {
+        approvalPolicy: 'never',
+        approvalsReviewer: 'user',
+        sandbox: { type: 'dangerFullAccess' },
+      })
+    })
+    server.on('thread/fork', () => {
+      seq += 1
+      return threadResponse(`thread-side-${seq}`, {
+        approvalPolicy: 'never',
+        approvalsReviewer: 'user',
+        sandbox: { type: 'readOnly', networkAccess: false },
+      })
+    })
+
+    const expectedReadOnlyTurn = {
+      approvalPolicy: 'never',
+      approvalsReviewer: 'user',
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+      collaborationMode: expect.objectContaining({ mode: 'default' }),
+    }
+
+    // 1. Full-access parent: ordinary side question and side question with overrides stay read-only.
+    const fullParent = await connection.newSession('/project', { fullAccess: true })
+    const fullOrdinary = connection.sideQuestion!(
+      fullParent.sessionId,
+      { question: 'Explain the entry point', history: [] },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0]).toMatchObject(expectedReadOnlyTurn)
+    server.notify('turn/completed', {
+      threadId: server.sent('turn/start')[0]!.threadId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await fullOrdinary
+
+    const fullOverride = connection.sideQuestion!(
+      fullParent.sessionId,
+      { question: 'Check with low effort', history: [], effort: 'low' },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 2)
+    expect(server.sent('turn/start')[1]).toMatchObject({
+      ...expectedReadOnlyTurn,
+      effort: 'low',
+    })
+    server.notify('turn/completed', {
+      threadId: server.sent('turn/start')[1]!.threadId,
+      turn: turn('turn-2', 'completed'),
+    })
+    await fullOverride
+
+    // 2. Auto (`agent`) + `plan` collaboration parent with additionalDirectories: never leaks
+    //    workspaceWrite, auto_review, writableRoots, or plan collaboration into side questions.
+    const autoPlanParent = await connection.newSession('/project', {
+      initialMode: 'agent',
+      additionalDirectories: ['/extra-writable'],
+    })
+    await connection.setConfigOption(autoPlanParent.sessionId, 'collaboration_mode', 'plan')
+
+    const autoOrdinary = connection.sideQuestion!(
+      autoPlanParent.sessionId,
+      { question: 'What does this helper do?', history: [] },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 3)
+    expect(server.sent('turn/start')[2]).toMatchObject(expectedReadOnlyTurn)
+    server.notify('turn/completed', {
+      threadId: server.sent('turn/start')[2]!.threadId,
+      turn: turn('turn-3', 'completed'),
+    })
+    await autoOrdinary
+
+    const autoOverride = connection.sideQuestion!(
+      autoPlanParent.sessionId,
+      { question: 'Check again', history: [], effort: 'low' },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 4)
+    expect(server.sent('turn/start')[3]).toMatchObject({
+      ...expectedReadOnlyTurn,
+      effort: 'low',
+    })
+    server.notify('turn/completed', {
+      threadId: server.sent('turn/start')[3]!.threadId,
+      turn: turn('turn-4', 'completed'),
+    })
+    await autoOverride
+
+    // Parent keeps its own auto/plan settings and writableRoots intact.
+    const autoParentTurn = connection.prompt(autoPlanParent.sessionId, [
+      { type: 'text', text: 'Continue planning' },
+    ])
+    await until(() => server.sent('turn/start').length === 5)
+    expect(server.sent('turn/start')[4]).toMatchObject({
+      threadId: autoPlanParent.sessionId,
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'auto_review',
+      sandboxPolicy: expect.objectContaining({
+        type: 'workspaceWrite',
+        writableRoots: ['/extra-writable'],
+      }),
+      collaborationMode: expect.objectContaining({ mode: 'plan' }),
+    })
+    server.notify('turn/completed', {
+      threadId: autoPlanParent.sessionId,
+      turn: turn('turn-5', 'completed'),
+    })
+    await autoParentTurn
+
+    // 3. Parent following local Codex config (dangerFullAccess in thread/start response):
+    //    side-question fork still sends explicit read-only overrides on turn/start.
+    const configParent = await connection.newSession('/project')
+    const configSide = connection.sideQuestion!(
+      configParent.sessionId,
+      { question: 'Read-only check', history: [] },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 6)
+    expect(server.sent('turn/start')[5]).toMatchObject(expectedReadOnlyTurn)
+    server.notify('turn/completed', {
+      threadId: server.sent('turn/start')[5]!.threadId,
+      turn: turn('turn-6', 'completed'),
+    })
+    await configSide
   })
 
   it('samples next-message suggestions natively via thread/sample, cancels on abort, and skips older servers without thread/sample', async () => {

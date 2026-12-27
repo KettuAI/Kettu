@@ -803,6 +803,12 @@ interface ThreadRecord {
    * Codex's local config stays in effect.
    */
   followConfigPolicy: boolean
+  /**
+   * Optional explicit wire `approvalPolicy` override for ephemeral read-only side-question forks
+   * so `turn/start` keeps `approvalPolicy: 'never'` matching `thread/fork` instead of reverting to
+   * the user-interactive `read-only` mode's `'on-request'` policy.
+   */
+  approvalPolicyOverride: AskForApproval | null
   /** Latest resolved permission policy reported by Codex for this thread. */
   nativePolicy: Pick<ThreadSettings, 'approvalPolicy' | 'approvalsReviewer' | 'sandbox'> | null
 }
@@ -857,6 +863,7 @@ function threadRecord(
     modelProvider: null,
     sampling: 0,
     followConfigPolicy: false,
+    approvalPolicyOverride: null,
     nativePolicy: null,
   }
 }
@@ -2810,6 +2817,7 @@ export class CodexConnection implements AgentConnection {
       threadId: sessionId,
       cwd,
       approvalPolicy: 'never',
+      approvalsReviewer: 'user',
       sandbox: 'read-only',
       ...(codexProvider
         ? { modelProvider: codexProvider.modelProvider }
@@ -2825,16 +2833,25 @@ export class CodexConnection implements AgentConnection {
     })
     const { baseSettings, effectiveResponse, isCustom, customEffortLevels } =
       await this.resolveForkProviderState(parent, response, options, wantedModel, models)
+    const sideBaseSettings = baseSettings
+      ? {
+          ...baseSettings,
+          mode: 'read-only' as const,
+          collaboration: 'default' as const,
+        }
+      : undefined
     const record = await this.record(
       response.thread.id,
       cwd,
       effectiveResponse,
       true,
-      baseSettings,
+      sideBaseSettings,
       [],
       isCustom,
       customEffortLevels,
     )
+    record.followConfigPolicy = false
+    record.approvalPolicyOverride = 'never'
     this.noteOpened(record, cwd, sideOptions, builtConfig)
     if (ask.lightweight) {
       record.settings = suggestionSettings(
@@ -2853,6 +2870,12 @@ export class CodexConnection implements AgentConnection {
         },
         record.customEffortLevels,
       )
+    } else {
+      record.settings = {
+        ...record.settings,
+        mode: 'read-only',
+        collaboration: 'default',
+      }
     }
     record.prompted = true
     const threadId = record.id
@@ -3338,6 +3361,7 @@ export class CodexConnection implements AgentConnection {
     mode: { approvalPolicy: AskForApproval },
     forSettingsUpdate: boolean,
   ): AskForApproval {
+    if (record.approvalPolicyOverride) return record.approvalPolicyOverride
     if (mode.approvalPolicy !== 'never') return mode.approvalPolicy
     if (record.sandboxConstrained) return 'on-request'
     if (
