@@ -8,6 +8,7 @@ import {
   AGENT_INBOX_DEFAULT_LATER_MS,
   AGENT_INBOX_LIMITS,
   defaultAgentInboxAnswerLabel,
+  resolveSubItemAnswerLabel,
   sameAgentInboxSender,
   type AgentInboxAnswer,
   type AgentInboxArchiveReportsParams,
@@ -200,18 +201,62 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
       : undefined
     if (prev) {
       const at = Date.now()
-      const optimistic: AgentInboxItem = {
-        ...prev,
-        status: 'done',
-        unread: false,
-        laterAt: undefined,
-        updatedAt: at,
-        done: {
-          answer,
-          at,
-          label: wireLabel ?? defaultAgentInboxAnswerLabel(prev, answer),
-          ...(prev.artifacts && prev.artifacts.length > 0 ? { artifacts: prev.artifacts } : {}),
-        },
+      let optimistic: AgentInboxItem
+      if (typeof answer === 'object' && answer.items && answer.items.length > 0 && prev.items) {
+        const answersById = new Map(answer.items.map((entry) => [entry.itemId, entry]))
+        const nextItems = prev.items.map((sub) => {
+          const entry = answersById.get(sub.id)
+          if (!entry) return sub
+          const text = entry.text?.trim()
+          return {
+            ...sub,
+            answered: {
+              ...(entry.choiceId !== undefined ? { choiceId: entry.choiceId } : {}),
+              ...(text ? { text } : {}),
+              label: resolveSubItemAnswerLabel(sub, entry),
+              at,
+            },
+          }
+        })
+        const allAnswered = nextItems.every((sub) => sub.answered !== undefined)
+        optimistic = allAnswered
+          ? {
+              ...prev,
+              items: nextItems,
+              status: 'done',
+              unread: false,
+              laterAt: undefined,
+              updatedAt: at,
+              done: {
+                answer,
+                at,
+                label: wireLabel ?? defaultAgentInboxAnswerLabel(prev, answer),
+                ...(prev.artifacts && prev.artifacts.length > 0
+                  ? { artifacts: prev.artifacts }
+                  : {}),
+              },
+            }
+          : {
+              ...prev,
+              items: nextItems,
+              unread: false,
+              laterAt: undefined,
+              updatedAt: at,
+            }
+      } else {
+        optimistic = {
+          ...prev,
+          status: 'done',
+          unread: false,
+          laterAt: undefined,
+          updatedAt: at,
+          done: {
+            answer,
+            at,
+            label: wireLabel ?? defaultAgentInboxAnswerLabel(prev, answer),
+            ...(prev.artifacts && prev.artifacts.length > 0 ? { artifacts: prev.artifacts } : {}),
+          },
+        }
       }
       set((state) => applyAgentInboxEvent(state, hostId, { item: optimistic }))
     }

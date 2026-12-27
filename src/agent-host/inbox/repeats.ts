@@ -33,6 +33,8 @@ type Repeatable = Pick<
   | 'renderKind'
   | 'title'
   | 'context'
+  | 'intro'
+  | 'items'
   | 'options'
   | 'facts'
   | 'link'
@@ -79,6 +81,14 @@ function contentKey(item: Repeatable): string {
   return JSON.stringify([
     item.renderKind,
     item.context,
+    item.intro,
+    item.items?.map((sub) => [
+      sub.id,
+      sub.title,
+      sub.tag,
+      sub.context,
+      sub.choices.map((c) => [c.id, c.title, c.recommended === true]),
+    ]),
     item.options?.map(optionKey),
     facts?.map((fact) => [fact.label, fact.value]),
     item.link && [item.link.label, item.link.url, item.link.subtitle],

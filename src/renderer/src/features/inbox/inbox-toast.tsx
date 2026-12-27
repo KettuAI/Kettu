@@ -4,13 +4,31 @@
 import { useEffect, useRef } from 'react'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { InboxVisualKind } from '@shared/inbox-groups'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { inboxVisualIcon } from './inbox-icons'
 import { InboxIdentityMark } from './inbox-mark'
-import { openInboxSender, useInboxUiStore } from './inbox-store'
+import { openInboxSender, useInboxUiStore, type InboxToastPayload } from './inbox-store'
 
 const DEFAULT_TOAST_MS = 8_000
+
+function toastVisualKind(toastItem: InboxToastPayload): InboxVisualKind | null {
+  if (toastItem.hasItems) return 'items'
+  switch (toastItem.kind) {
+    case 'failed':
+      return 'fail'
+    case 'hand_off':
+      return 'hand'
+    case 'default_chosen':
+      return 'chosen'
+    case 'report':
+      return 'report'
+    default:
+      return null
+  }
+}
 
 export default function InboxToastHost() {
   const { t } = useTranslation('overview')
@@ -42,24 +60,29 @@ export default function InboxToastHost() {
   if (!toastItem) return null
 
   const bot = toastItem.botId ? (botsById[toastItem.botId] ?? null) : null
+  const visualKind = toastVisualKind(toastItem)
 
   return (
     <div className="k-ib-toast" role="status" data-kettu-region="inbox-toast">
-      <span className="k-ib-who k-ib-who--sm">
-        <InboxIdentityMark
-          agentId={toastItem.agentId}
-          bot={bot}
-          size={18}
-          botSize={24}
-          hostId={toastItem.hostId}
-        />
-      </span>
+      {bot ? (
+        <span className="k-ib-who k-ib-who--sm">
+          <InboxIdentityMark bot={bot} size={18} botSize={24} hostId={toastItem.hostId} />
+        </span>
+      ) : visualKind ? (
+        <span className="k-ib-toast__icon" data-kind={visualKind} aria-hidden="true">
+          <Icon icon={inboxVisualIcon(visualKind)} size={18} stroke={1.7} />
+        </span>
+      ) : (
+        <span className="k-ib-who k-ib-who--sm">
+          <InboxIdentityMark agentId={toastItem.agentId} size={18} hostId={toastItem.hostId} />
+        </span>
+      )}
       <span className="k-ib-toast__body">
         <b className="k-ib-toast__name" dir="auto">
-          {toastItem.senderName}
+          {toastItem.title}
         </b>
         <small className="k-ib-toast__title" dir="auto">
-          {toastItem.title}
+          {toastItem.senderName}
         </small>
       </span>
       <button

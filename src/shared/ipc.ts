@@ -1156,6 +1156,8 @@ export interface IpcEventContract extends screens.ScreenWindowEvents, unread.Unr
   'app:confirm-quit': QuitRequest
   /** Dismisses an open quit confirmation dialog when resolved remotely or cancelled by main. */
   'app:confirm-quit-resolved': number
+  /** Asks a window with pending work (such as delayed Inbox answers) to flush before hosts stop. */
+  'app:flush-before-quit': number
   'debug:changed': DebugStatus
   'app:command': AppCommand
   /** To the focused window: a session's turn ended, failed or waits, in place of a notification. */
@@ -1265,6 +1267,10 @@ export interface IpcSendContract
   'app:confirm-quit-unhandled': [id: number]
   /** The page received `app:confirm-quit` and is showing the confirmation dialog. */
   'app:confirm-quit-shown': [id: number]
+  /** The page finished flushing pending work requested by `app:flush-before-quit`. */
+  'app:flush-before-quit-done': [id: number]
+  /** Whether the page holds pending work that must flush before main stops background hosts. */
+  'app:set-pending-flush': [pending: boolean]
   /** Every file with unsaved edits, whenever that changes, so quitting can ask without a round trip. */
   'app:set-unsaved': [files: UnsavedFile[]]
   /** Dirty shared unsaved-guard editor names (e.g. Role editor, Bot memory) for close/quit checks. */
@@ -1383,6 +1389,10 @@ export interface KettuApi
     restart(): Promise<void>
     onConfirmQuit(listener: (request: QuitRequest) => void): () => void
     onConfirmQuitResolved(listener: (id: number) => void): () => void
+    /** Registers an async flush hook run once exit is committed, before main stops the hosts. */
+    onBeforeQuitFlush?(listener: () => Promise<void> | void): () => void
+    /** Tells main whether this window has pending work to flush before stopping hosts on exit. */
+    setPendingFlush?(pending: boolean): void
     setUnsaved(files: UnsavedFile[]): void
     setUnsavedGuards(names: string[]): void
     setPageVisibility?(hidden: boolean): void

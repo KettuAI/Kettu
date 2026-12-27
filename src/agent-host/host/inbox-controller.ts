@@ -13,6 +13,7 @@ import {
 } from '@shared/agent-inbox'
 import type { HostParams } from '@shared/agent-host'
 import type { FromDevice, FromKettuEvent } from '@shared/thread'
+import { HostError } from '../errors'
 import type { InboxSessionMeta } from '../inbox/auto-report'
 import type { AgentInboxChangedEvent, AgentInboxChangedMeta, AgentInboxStore } from '../inbox/store'
 import type { PostInboxRequest, PostInboxResult } from '../inbox/tools'
@@ -181,6 +182,8 @@ export class HostInboxController {
       renderKind: req.renderKind,
       title: req.title,
       ...(req.context !== undefined ? { context: req.context } : {}),
+      ...(req.intro !== undefined ? { intro: req.intro } : {}),
+      ...(req.items ? { items: req.items } : {}),
       ...(req.options ? { options: req.options } : {}),
       ...(req.facts ? { facts: req.facts } : {}),
       ...(req.suggestions ? { suggestions: req.suggestions } : {}),
@@ -223,7 +226,27 @@ export class HostInboxController {
         label: resolvedLabel,
         ...(text ? { note: text } : {}),
       }
-      await this.deps.sessions().deliverInboxAnswer(open.sessionId, prompt, event, portId, device)
+      // Answers carrying user text, a chosen option, or per-item decisions must reach the session;
+      // plain Done / approve still settles when the session is already gone.
+      const requireDelivery = typeof params.answer === 'object'
+      let delivered = false
+      try {
+        delivered = await this.deps
+          .sessions()
+          .deliverInboxAnswer(open.sessionId, prompt, event, portId, device)
+      } catch (error) {
+        if (requireDelivery) {
+          this.deps.store.restoreSnapshot(open)
+          throw error
+        }
+      }
+      if (!delivered && requireDelivery) {
+        this.deps.store.restoreSnapshot(open)
+        throw new HostError(
+          'unavailable',
+          'Could not deliver your answer because the session is no longer available.',
+        )
+      }
     }
     return { item }
   }

@@ -29,6 +29,8 @@ const BUSY_TIMEOUT_MS = 2000
 // Time limit for the renderer page to acknowledge `app:confirm-quit` before falling back to a
 // native dialog when the page is unresponsive.
 export const CONFIRM_ACK_TIMEOUT_MS = 3000
+// Cap waiting for renderer pages to flush pending work (e.g. delayed Inbox answers) before hosts stop.
+export const FLUSH_BEFORE_QUIT_TIMEOUT_MS = 1500
 // Capturing interrupted sessions right before stopping hosts can run under heavy CPU/IO load.
 const UPDATE_RESUME_TIMEOUT_MS = 5000
 // If installing an update does not quit the app, quit anyway: the hosts are already stopped.
@@ -156,6 +158,10 @@ export class QuitFlow {
   private readonly unsaved = new Map<number, UnsavedFile[]>()
   /** Each page's dirty unsaved-guard editor names (e.g. Role editor, Bot memory), as it last said. */
   private readonly unsavedGuards = new Map<number, string[]>()
+  /** Pages that currently hold pending work to flush before main stops background hosts. */
+  private readonly pendingFlush = new Set<number>()
+  /** Active `app:flush-before-quit` waiters keyed by `<flushId>:<webContentsId>`. */
+  private readonly flushResolvers = new Map<string, () => void>()
   /** A window the user agreed to close with its unsaved edits. */
   private closing: BrowserWindow | null = null
   /** The user chose to keep the work running: the windows close and the app stays. */
@@ -379,6 +385,24 @@ export class QuitFlow {
     this.pending.acknowledge()
   }
 
+  /** Marks whether `webContents` has pending work that should flush before hosts stop on exit. */
+  setPendingFlush(webContents: WebContents, pending: boolean): void {
+    if (pending) {
+      if (!this.pendingFlush.has(webContents.id)) {
+        onPageGone(webContents, () => this.pendingFlush.delete(webContents.id))
+      }
+      this.pendingFlush.add(webContents.id)
+    } else {
+      this.pendingFlush.delete(webContents.id)
+    }
+  }
+
+  /** The page finished flushing pending work requested by `app:flush-before-quit`. */
+  flushedBeforeQuit(id: number, webContents: WebContents): void {
+    const done = this.flushResolvers.get(`${id}:${webContents.id}`)
+    if (done) done()
+  }
+
   /**
    * On Windows and Linux, closing the last window quits, hides or minimizes, as the setting says.
    * Quitting goes through the flow first. Hiding closes the page, so its unsaved edits ask first;
@@ -397,6 +421,7 @@ export class QuitFlow {
     contents.on('render-process-gone', () => {
       this.unsaved.delete(contentsId)
       this.unsavedGuards.delete(contentsId)
+      this.pendingFlush.delete(contentsId)
     })
     const confirmUnsaved = (event: Electron.Event): void => {
       if (this.hasUnsavedForWindow(contentsId)) {
@@ -811,6 +836,9 @@ export class QuitFlow {
       }
     }
     commitExit()
+    if (this.pendingFlush.size > 0) {
+      await this.flushWindowsBeforeShutdown()
+    }
     const started = performance.now()
     const [shutDownResult] = await Promise.allSettled([
       this.deps.shutDown(),
@@ -889,6 +917,96 @@ export class QuitFlow {
     const { contents } = pending
     if (contents && !contents.isDestroyed()) {
       sendEvent(contents, 'app:confirm-quit-resolved', pending.request.id)
+    }
+  }
+
+  /**
+   * Asks every live window that reported pending work to flush it to the still-running hosts
+   * before `shutDown()` stops them. Bounded by `FLUSH_BEFORE_QUIT_TIMEOUT_MS` and a zero-cost
+   * no-op when no window has pending work.
+   */
+  private async flushWindowsBeforeShutdown(): Promise<void> {
+    if (this.pendingFlush.size === 0) return
+    const targets: { window: BrowserWindow; contents: WebContents }[] = []
+    for (const contentsId of [...this.pendingFlush]) {
+      const window = this.windowFor(contentsId)
+      const contents = liveContents(window)
+      if (
+        !window ||
+        !contents ||
+        contents.isLoadingMainFrame() ||
+        contents.isCrashed() ||
+        this.unresponsiveWindows.has(window)
+      ) {
+        this.pendingFlush.delete(contentsId)
+        continue
+      }
+      targets.push({ window, contents })
+    }
+    if (targets.length === 0) return
+
+    const flushId = this.nextId++
+    let timedOut = false
+    const cleanups: (() => void)[] = []
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const waits = targets.map(({ window, contents }) => {
+      const key = `${flushId}:${contents.id}`
+      return new Promise<void>((resolve) => {
+        let settled = false
+        let leavePage = (): void => {}
+        const onNavigation = (
+          details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
+        ): void => {
+          if (details.isMainFrame && !details.isSameDocument) settle()
+        }
+        const onUnresponsive = (): void => {
+          settle()
+        }
+        const cleanup = (): void => {
+          this.flushResolvers.delete(key)
+          leavePage()
+          leavePage = () => {}
+          if (!contents.isDestroyed()) {
+            contents.off('did-start-navigation', onNavigation)
+          }
+          if (!window.isDestroyed()) {
+            window.off('unresponsive', onUnresponsive)
+          }
+        }
+        const settle = (): void => {
+          if (settled) return
+          settled = true
+          cleanup()
+          resolve()
+        }
+        this.flushResolvers.set(key, settle)
+        cleanups.push(settle)
+        leavePage = onPageGone(contents, settle)
+        contents.on('did-start-navigation', onNavigation)
+        window.on('unresponsive', onUnresponsive)
+        sendEvent(contents, 'app:flush-before-quit', flushId)
+      })
+    })
+
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true
+        for (const settle of cleanups) settle()
+        resolve()
+      }, FLUSH_BEFORE_QUIT_TIMEOUT_MS)
+    })
+
+    try {
+      await Promise.race([Promise.all(waits), timeout])
+      if (timedOut) {
+        log.warn(
+          `Timed out after ${FLUSH_BEFORE_QUIT_TIMEOUT_MS} ms waiting for windows to flush before quit`,
+        )
+      }
+    } finally {
+      if (timer !== null) clearTimeout(timer)
+      for (const settle of cleanups) settle()
     }
   }
 
@@ -1138,19 +1256,22 @@ export function describeWork(
 }
 
 type QuitConfirmIpcOn = (
-  channel: 'app:confirm-quit-unhandled' | 'app:confirm-quit-shown',
+  channel: 'app:confirm-quit-unhandled' | 'app:confirm-quit-shown' | 'app:flush-before-quit-done',
   handler: (event: IpcMainEvent, ...args: unknown[]) => void,
 ) => void
 
-/** Registers main-process listeners for renderer quit-confirmation lifecycle signals. */
+/** Registers main-process listeners for renderer quit-confirmation and pre-shutdown flush signals. */
 export function registerQuitConfirmationIpc(
   on: QuitConfirmIpcOn,
-  quit: Pick<QuitFlow, 'unhandled' | 'acknowledged'>,
+  quit: Pick<QuitFlow, 'unhandled' | 'acknowledged' | 'flushedBeforeQuit'>,
 ): void {
   on('app:confirm-quit-unhandled', (event, id) => {
     if (Number.isSafeInteger(id)) quit.unhandled(id as number, event.sender)
   })
   on('app:confirm-quit-shown', (event, id) => {
     if (Number.isSafeInteger(id)) quit.acknowledged(id as number, event.sender)
+  })
+  on('app:flush-before-quit-done', (event, id) => {
+    if (Number.isSafeInteger(id)) quit.flushedBeforeQuit(id as number, event.sender)
   })
 }

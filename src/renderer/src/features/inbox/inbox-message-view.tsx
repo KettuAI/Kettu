@@ -1,37 +1,48 @@
-// Reading column for one Inbox sender: timestamp, title, context, optional visual preview,
-// attachments card (PRs, artifacts, links, facts, Full session), suggested replies, single-line
-// reply bar + Done/Snooze actions, and Earlier messages.
+// Reading column for one Inbox sender:
+// - TopBar with sender identity, subtitle, time/duration, a single "Open session" button, and ⋯ menu.
+// - Scrollable message body: title, kind-specific blocks (failure box, multi-item choices,
+//   default_chosen side-by-side cards), optional attachments card, reply bubbles + working status,
+//   and collapsed-by-default Earlier history.
+// - Fixed bottom dock: suggested chips, reply/note field, "Later" upward menu, and primary action
+//   ("Done" / "Send answers" / "Send N now") wired to 6-second Undo and auto-advance for todos.
 
 import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
+  Alert02Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
   ArrowUp02Icon,
   ArrowUpRight01Icon,
+  BubbleChatIcon,
   Clock01Icon,
   Delete02Icon,
-  File01Icon,
   GitPullRequestIcon,
   Globe02Icon,
   InformationCircleIcon,
-  Mail01Icon,
-  Message01Icon,
+  MailOpen01Icon,
   MoreHorizontalIcon,
+  Note01Icon,
   Notification01Icon,
   NotificationOff01Icon,
   Tick02Icon,
+  TimeScheduleIcon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { isActivelyRunning } from '@shared/agent-host'
 import {
+  AGENT_INBOX_LIMITS,
   shouldNotifySessionOnInboxAnswer,
+  unansweredAgentInboxSubItems,
   type AgentInboxAnswer,
+  type AgentInboxItemAnswerInput,
   type AgentInboxOption,
   type AgentInboxOptionPreview,
+  type AgentInboxSubItemAnswer,
 } from '@shared/agent-inbox'
 import type { DecisionOption } from '@shared/decision'
 import { createImeCompositionGuard, shouldSubmitOnEnterKeyDown } from '@shared/ime-guard'
+import { isTodoInboxItem, partitionInboxSenders } from '@shared/inbox-groups'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   DropdownMenu,
@@ -41,7 +52,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { showToast, toast } from '@renderer/components/ui/toast'
-import { openTimeMenu, sessionTimeAsk } from '@renderer/features/reminders/model'
+import { askCustomTime, openTimeMenu, sessionTimeAsk } from '@renderer/features/reminders/model'
 import { DecisionPreviewMedia } from '@renderer/features/session/decision/decision-preview'
 import { SafeMarkdown } from '@renderer/features/session/markdown/safe-markdown'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
@@ -54,17 +65,26 @@ import { sendErrorMessage } from '@renderer/lib/send-once'
 import { useNow } from '@renderer/lib/use-now'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useOtherHosts } from '@renderer/stores/hosts'
-import { completeReminder } from '@renderer/stores/reminders'
+import { completeReminder, setReminder } from '@renderer/stores/reminders'
 import { markSessionUnread } from '@renderer/stores/sessions'
 import { openArtifact, openRoutine, openSession, openTask } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
+import { InboxSubItemsList } from './inbox-items-list'
 import { InboxSenderMark } from './inbox-mark'
-import { useInboxUiStore } from './inbox-store'
+import { useInboxUiStore, type InboxSubItemPick } from './inbox-store'
+import { inboxLaterPresets, type InboxLaterPresetId } from './later-presets'
 import { sendInboxNote } from './send-note'
-import { userReplyTextOfItem, type InboxSenderRow } from './senders-model'
-import { formatEarlierTime, formatInboxDuration, formatInboxTime } from './time-format'
+import { useInboxSenders, userReplyTextOfItem, type InboxSenderRow } from './senders-model'
+import {
+  formatEarlierTime,
+  formatInboxClock,
+  formatInboxDuration,
+  formatInboxTime,
+  formatLaterTime,
+} from './time-format'
 
 const ATTACHMENTS_GLIDE = rowGlide('.k-ib-att')
+const EMPTY_PICKS: Readonly<Record<string, InboxSubItemPick>> = {}
 
 function linkHostOf(url: string): string {
   try {
@@ -88,6 +108,31 @@ function toPreviewOption(
   }
 }
 
+function openSenderTarget(sender: InboxSenderRow): void {
+  const latest = sender.latest
+  if (sender.sender.kind === 'routine') {
+    if (sender.sessionId && (sender.session || latest?.projectPath)) {
+      openSession(sender.sessionId, sender.session?.projectPath ?? latest?.projectPath ?? '')
+    } else {
+      openRoutine(sender.routine?.id ?? routineKey(sender.hostId, sender.sender.id))
+    }
+    return
+  }
+  if (sender.sender.kind === 'task') {
+    openTask(sender.task?.id ?? sender.sender.id)
+    return
+  }
+  if (sender.sessionId) {
+    openSession(sender.sessionId, sender.session?.projectPath ?? latest?.projectPath ?? '')
+  }
+}
+
+function clampLabel(text: string): string {
+  const trimmed = text.trim()
+  if (trimmed.length <= AGENT_INBOX_LIMITS.maxLabelChars) return trimmed
+  return `${trimmed.slice(0, AGENT_INBOX_LIMITS.maxLabelChars - 1)}…`
+}
+
 /** Shared top bar for both message reading view and Bot chat inside Inbox. */
 export function InboxSenderTopBar({
   sender,
@@ -100,7 +145,8 @@ export function InboxSenderTopBar({
   extraEnd?: ReactNode
   onAfterRemove: () => void
 }) {
-  const { t } = useTranslation('overview')
+  const { t, i18n } = useTranslation('overview')
+  const now = useNow()
   const hostName = useHostName()
   const otherHosts = useOtherHosts()
   const closeNarrowMessage = useInboxUiStore((s) => s.closeNarrowMessage)
@@ -117,11 +163,29 @@ export function InboxSenderTopBar({
       const hName = hostName(sender.hostId)
       if (hName) parts.push(hName)
     }
-    return parts.join(', ')
+    return parts.join(t('inbox.meta.sep'))
   }, [sender.placeLabel, sender.hostId, otherHosts.length, hostName, t])
 
+  const timeMeta = useMemo(() => {
+    const at = formatInboxTime(
+      sender.latest ? sender.latest.createdAt : sender.latestAt,
+      i18n.language,
+      now,
+    )
+    if (!at) return ''
+    const durMs = sender.latest?.finished?.durationMs
+    if (durMs && durMs > 0) {
+      const dur = formatInboxDuration(durMs, i18n.language)
+      return `${at}${t('inbox.meta.took', { duration: dur })}`
+    }
+    return at
+  }, [sender.latest, sender.latestAt, i18n.language, now, t])
+
+  const canOpenSession =
+    sender.sender.kind !== 'bot' &&
+    Boolean(sender.sessionId || sender.sender.kind === 'routine' || sender.sender.kind === 'task')
+
   const handleMarkUnread = useCallback(async () => {
-    // Stay on the current sender and suppress auto-mark-read until the user leaves and re-opens it.
     useInboxUiStore.getState().holdSenderUnread(sender.key)
     const latest = sender.latest
     if (latest) {
@@ -202,9 +266,20 @@ export function InboxSenderTopBar({
           {subtitle}
         </span>
       )}
+      {timeMeta && <time className="k-ib-top__time">{timeMeta}</time>}
       <span className="flex-1" />
       <BarGroup>
         {extraEnd}
+        {canOpenSession && (
+          <button
+            type="button"
+            className="k-ib-open app-region-no-drag"
+            onClick={() => openSenderTarget(sender)}
+          >
+            <Icon icon={BubbleChatIcon} size={15} stroke={1.8} />
+            <span>{t('inbox.attachments.openSession')}</span>
+          </button>
+        )}
         <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenuTrigger
             render={
@@ -220,7 +295,7 @@ export function InboxSenderTopBar({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuItem onClick={() => void handleMarkUnread()}>
-              <MenuGlyph icon={Mail01Icon} />
+              <MenuGlyph icon={MailOpen01Icon} />
               {t('inbox.menu.markUnread')}
             </DropdownMenuItem>
             {sender.supportsSenderControls && (
@@ -257,6 +332,25 @@ type SubmitReplyInput =
   | { kind: 'text'; text: string }
   | { kind: 'option'; optionId: string; optionLabel: string; noteText?: string }
 
+type InboxLaterLabelKey =
+  | 'inbox.later.oneHour'
+  | 'inbox.later.tonight'
+  | 'inbox.later.tomorrowMorning'
+  | 'inbox.later.nextMonday'
+
+function laterPresetLabelKey(id: InboxLaterPresetId): InboxLaterLabelKey {
+  switch (id) {
+    case 'oneHour':
+      return 'inbox.later.oneHour'
+    case 'tonight':
+      return 'inbox.later.tonight'
+    case 'tomorrowMorning':
+      return 'inbox.later.tomorrowMorning'
+    case 'nextMonday':
+      return 'inbox.later.nextMonday'
+  }
+}
+
 export function InboxMessageView({
   sender,
   narrow,
@@ -270,24 +364,36 @@ export function InboxMessageView({
 }) {
   const { t, i18n } = useTranslation('overview')
   const now = useNow()
+  const { senders } = useInboxSenders()
   const [ime] = useState(createImeCompositionGuard)
   const [busyReminderId, setBusyReminderId] = useState<string | null>(null)
+  const [earlierOpenFor, setEarlierOpenFor] = useState<string | null>(null)
+  const [laterMenuFor, setLaterMenuFor] = useState<string | null>(null)
   const snoozeRef = useRef<HTMLButtonElement>(null)
 
-  const draft = useInboxUiStore((s) => s.drafts[sender.key] ?? '')
+  const latest = sender.latest
+  const messageKey = latest?.id ?? sender.key
+  const earlierOpen = earlierOpenFor === messageKey
+  const laterMenuOpen = laterMenuFor === messageKey
+
+  const draft = useInboxUiStore((s) => s.drafts[messageKey] ?? '')
+  const rawPicks = useInboxUiStore((s) => s.itemPicks[messageKey] ?? EMPTY_PICKS)
   const busy = useInboxUiStore((s) => Boolean(s.busyBySender[sender.key]))
-  const setDraftForSender = useInboxUiStore((s) => s.setDraft)
+  const setDraft = useInboxUiStore((s) => s.setDraft)
   const restoreDraftIfEmpty = useInboxUiStore((s) => s.restoreDraftIfEmpty)
+  const setItemPick = useInboxUiStore((s) => s.setItemPick)
+  const clearItemPicks = useInboxUiStore((s) => s.clearItemPicks)
   const setSenderBusy = useInboxUiStore((s) => s.setSenderBusy)
   const sentReplies = useInboxUiStore((s) => s.sentReplies)
   const recordReply = useInboxUiStore((s) => s.recordReply)
   const removeReply = useInboxUiStore((s) => s.removeReply)
+  const scheduleCommit = useInboxUiStore((s) => s.scheduleCommit)
+  const selectSender = useInboxUiStore((s) => s.selectSender)
+  const closeNarrowMessage = useInboxUiStore((s) => s.closeNarrowMessage)
 
-  const latest = sender.latest
-  const itemKey = latest?.id ?? sender.key
   const localReplyEntries = useMemo(
-    () => (sentReplies[sender.key]?.itemId === itemKey ? sentReplies[sender.key]!.entries : []),
-    [sentReplies, sender.key, itemKey],
+    () => (sentReplies[sender.key]?.itemId === messageKey ? sentReplies[sender.key]!.entries : []),
+    [sentReplies, sender.key, messageKey],
   )
   const localReplies = useMemo(
     () => localReplyEntries.map((entry) => entry.text),
@@ -306,7 +412,6 @@ export function InboxMessageView({
 
   const latestReplyText = useMemo(() => {
     if (!latest?.done) return null
-    // A hand-off marked done with 'approve' renders the inline Done indicator rather than a reply bubble.
     if (
       latest.kind === 'hand_off' &&
       latest.renderKind !== 'approval' &&
@@ -321,20 +426,33 @@ export function InboxMessageView({
   const shownReplies = localReplies.length > 0 ? localReplies : existingReply
   const hasReplied = shownReplies.length > 0
 
-  const hasOpenHandOffItem = Boolean(
-    latest && latest.kind === 'hand_off' && latest.status === 'open',
+  const isTodoItem = Boolean(latest && isTodoInboxItem(latest, now))
+  const latestItems = latest?.items
+  const unansweredSubItems = useMemo(
+    () => (latestItems ? unansweredAgentInboxSubItems({ items: latestItems }) : []),
+    [latestItems],
+  )
+  const hasUnansweredItems = Boolean(
+    latest && latest.status === 'open' && unansweredSubItems.length > 0,
   )
   const hasSeparateReminder = Boolean(latest && sender.dueReminder)
   const isReminderOnly = !latest && sender.dueReminder !== null
   const reminderBusy = Boolean(sender.dueReminder && busyReminderId === sender.dueReminder.id)
 
-  const isWaitingMessageHandOff = hasOpenHandOffItem && !hasReplied
-  const isMessageMarkedDone =
-    !hasOpenHandOffItem &&
-    !hasReplied &&
-    latest?.kind === 'hand_off' &&
-    latest.status === 'done' &&
-    latest.done?.answer === 'approve'
+  const isHandOffTodo = Boolean(isTodoItem && !hasUnansweredItems && latest?.kind === 'hand_off')
+  const isFailedTodo = Boolean(isTodoItem && !hasUnansweredItems && latest?.kind === 'failed')
+
+  // Only count selections on sub-items that are still unanswered.
+  const activePicks = useMemo(() => {
+    if (!hasUnansweredItems) return EMPTY_PICKS
+    const openIds = new Set(unansweredSubItems.map((sub) => sub.id))
+    const filtered: Record<string, InboxSubItemPick> = {}
+    for (const [id, pick] of Object.entries(rawPicks)) {
+      if (openIds.has(id)) filtered[id] = pick
+    }
+    return filtered
+  }, [hasUnansweredItems, unansweredSubItems, rawPicks])
+  const pickedCount = Object.keys(activePicks).length
 
   const sessionRunning = Boolean(
     sender.session && (isActivelyRunning(sender.session) || sender.session.status === 'starting'),
@@ -344,56 +462,59 @@ export function InboxMessageView({
     sender.session?.activity?.detail?.trim() ||
     t('inbox.status.working')
 
-  // Build suggested reply chips (shown only before user replies).
+  // default_chosen side-by-side cards (chosen vs alternative(s)).
+  const chosenSplit = useMemo(() => {
+    if (latest?.kind !== 'default_chosen' || !latest.options || latest.options.length < 2) {
+      return null
+    }
+    const chosen = latest.options.find((opt) => opt.recommended) ?? latest.options[0]!
+    const alternatives = latest.options.filter((opt) => opt.id !== chosen.id)
+    if (alternatives.length === 0) return null
+    return { chosen, alternatives }
+  }, [latest])
+
+  // Suggested reply chips shown in the dock before a user replies.
   const chips = useMemo<Array<{ label: string; optionId?: string }>>(() => {
-    if (hasReplied || !latest) return []
+    if (hasReplied || !latest || hasUnansweredItems) return []
+    const canShowChips = latest.status === 'open' || latest.kind === 'report'
+    if (!canShowChips) return []
     const out: Array<{ label: string; optionId?: string }> = []
     if (latest.suggestions && latest.suggestions.length > 0) {
       for (const s of latest.suggestions) out.push({ label: s })
     }
-    if (
-      out.length === 0 &&
-      latest.status === 'open' &&
-      (latest.kind === 'default_chosen' || latest.kind === 'failed') &&
-      latest.options &&
-      latest.options.length > 0
-    ) {
-      for (const opt of latest.options) {
-        out.push({ label: opt.title, optionId: opt.id })
+    if (out.length === 0 && latest.status === 'open') {
+      if (chosenSplit) {
+        for (const alt of chosenSplit.alternatives) {
+          out.push({
+            label: t('inbox.chosen.switchTo', { title: alt.title }),
+            optionId: alt.id,
+          })
+        }
+      } else if (
+        (latest.kind === 'default_chosen' || latest.kind === 'failed') &&
+        latest.options &&
+        latest.options.length > 0
+      ) {
+        for (const opt of latest.options) {
+          out.push({ label: opt.title, optionId: opt.id })
+        }
       }
     }
     return out
-  }, [hasReplied, latest])
+  }, [hasReplied, latest, hasUnansweredItems, chosenSplit, t])
 
-  // Visual preview if any option carries an image/artifact preview.
   const previewOption = useMemo(() => {
     const opt = latest?.options?.find((o) => Boolean(o.preview))
     return opt && opt.preview ? toPreviewOption(opt, opt.preview) : null
   }, [latest])
 
-  const openFullTarget = useCallback(() => {
-    if (sender.sender.kind === 'routine') {
-      if (sender.sessionId && (sender.session || latest?.projectPath)) {
-        openSession(sender.sessionId, sender.session?.projectPath ?? latest?.projectPath ?? '')
-      } else {
-        openRoutine(sender.routine?.id ?? routineKey(sender.hostId, sender.sender.id))
-      }
-      return
-    }
-    if (sender.sender.kind === 'task') {
-      openTask(sender.task?.id ?? sender.sender.id)
-      return
-    }
-    if (sender.sessionId) {
-      openSession(sender.sessionId, sender.session?.projectPath ?? latest?.projectPath ?? '')
-    }
-  }, [sender, latest])
-
-  // Build attachments card rows (PRs, artifacts, link, facts, and always Full session last).
+  // Attachments card: PRs, artifacts, link (unless already shown inside failure box), facts.
+  // "Open session" lives exclusively in the top bar.
   const attachments = useMemo<AttachmentRowSpec[]>(() => {
     const rows: AttachmentRowSpec[] = []
+    if (!latest) return rows
 
-    if (latest?.finished?.pullRequests) {
+    if (latest.finished?.pullRequests) {
       for (const pr of latest.finished.pullRequests) {
         rows.push({
           key: `pr:${pr.url}`,
@@ -408,23 +529,23 @@ export function InboxMessageView({
       }
     }
 
-    if (latest?.artifacts) {
+    if (latest.artifacts) {
       for (const art of latest.artifacts) {
         const detailParts: string[] = []
         if (art.kind) detailParts.push(art.kind)
         if (art.version) detailParts.push(`v${art.version}`)
         rows.push({
           key: `art:${art.id}`,
-          icon: File01Icon,
+          icon: Note01Icon,
           title: art.title,
-          detail: detailParts.join(' · ') || t('inbox.attachments.artifact'),
+          detail: detailParts.join(t('inbox.meta.sep')) || t('inbox.attachments.artifact'),
           chevron: 'up-right',
           onClick: () => openArtifact(art.id),
         })
       }
     }
 
-    if (latest?.link) {
+    if (latest.link && latest.kind !== 'failed') {
       rows.push({
         key: `link:${latest.link.url}`,
         icon: Globe02Icon,
@@ -436,7 +557,7 @@ export function InboxMessageView({
       })
     }
 
-    if (latest?.facts) {
+    if (latest.facts) {
       for (let i = 0; i < latest.facts.length; i++) {
         const fact = latest.facts[i]!
         rows.push({
@@ -448,41 +569,58 @@ export function InboxMessageView({
       }
     }
 
-    // Last row is ALWAYS Full session (or Last run for routines).
-    const isRoutine = sender.sender.kind === 'routine'
-    const isFailed = latest?.kind === 'failed'
-    const fin = latest?.finished
-    let sessionDetail = ''
-    if (fin) {
-      const parts: string[] = []
-      if (fin.steps > 0) parts.push(t('inbox.attachments.steps', { count: fin.steps }))
-      if (fin.durationMs > 0) {
-        const dur = formatInboxDuration(fin.durationMs, i18n.language)
-        parts.push(isFailed ? t('inbox.attachments.stoppedAfter', { duration: dur }) : dur)
-      }
-      sessionDetail = parts.join(', ')
-    } else if (isRoutine) {
-      const at = formatInboxTime(sender.latestAt, i18n.language, now)
-      sessionDetail = isFailed ? t('inbox.attachments.failedRun', { time: at }) : at
-    }
-
-    rows.push({
-      key: 'full-session',
-      icon: Message01Icon,
-      title: isRoutine ? t('inbox.attachments.lastRun') : t('inbox.attachments.fullSession'),
-      detail: sessionDetail,
-      tone: isFailed ? 'bad' : undefined,
-      chevron: 'up-right',
-      onClick: openFullTarget,
-    })
-
     return rows
-  }, [latest, sender, i18n.language, now, openFullTarget, t])
+  }, [latest, t])
 
-  const submitReply = useCallback(
+  // Advances to the next waiting sender (or stays on the same sender if it has more todos).
+  const advanceAfterTodo = useCallback(
+    (settledKind: 'item' | 'reminder') => {
+      const sameSenderHasMore =
+        settledKind === 'item'
+          ? sender.activeTodoCount > 1 ||
+            sender.dueReminder !== null ||
+            sender.pendingDeliveries.length > 0
+          : sender.activeTodoCount > 0 || sender.pendingDeliveries.length > 0
+      if (sameSenderHasMore) return
+
+      if (narrow) {
+        closeNarrowMessage()
+        return
+      }
+      const ui = useInboxUiStore.getState()
+      const grouped = partitionInboxSenders(senders, {
+        heldNewsKey: ui.heldNewsSenderKey,
+        seenCollapsed: ui.seenCollapsed,
+      })
+      const todoList = grouped.todo
+      const idx = todoList.findIndex((s) => s.key === sender.key)
+      const next =
+        idx >= 0
+          ? (todoList[idx + 1] ?? todoList[idx - 1] ?? null)
+          : (todoList.find((s) => s.key !== sender.key) ?? null)
+      if (next) {
+        selectSender(next.key, { narrowOpen: false, showAllClear: false })
+      } else {
+        selectSender(null, { narrowOpen: false, showAllClear: true })
+      }
+    },
+    [
+      sender.activeTodoCount,
+      sender.dueReminder,
+      sender.pendingDeliveries.length,
+      sender.key,
+      narrow,
+      closeNarrowMessage,
+      senders,
+      selectSender,
+    ],
+  )
+
+  // Immediate send for non-todo messages (New / Seen): stays in place and shows working status.
+  const submitImmediateReply = useCallback(
     async (input: SubmitReplyInput) => {
       const targetSenderKey = sender.key
-      const targetItemKey = itemKey
+      const targetMessageKey = messageKey
       const trimmedText = input.kind === 'text' ? input.text.trim() : (input.noteText ?? '').trim()
       const optionId = input.kind === 'option' ? input.optionId : undefined
       const optionLabel = input.kind === 'option' ? input.optionLabel.trim() : undefined
@@ -502,87 +640,345 @@ export function InboxMessageView({
           : Boolean(sender.sessionId && (trimmedText || optionLabel))
 
       setSenderBusy(targetSenderKey, true)
-      const replyId = recordReply(targetSenderKey, targetItemKey, bubbleText, {
+      const replyId = recordReply(targetSenderKey, targetMessageKey, bubbleText, {
         expectsWork: willWakeSession,
       })
-      setDraftForSender(targetSenderKey, '')
+      setDraft(targetMessageKey, '')
       try {
         if (latest && latest.status === 'open') {
-          // Only pass an explicit display label for option picks; free-text replies omit `label`
-          // so replies up to 4,000 chars never violate the 160-char wire label cap.
-          await useAgentInboxStore.getState().answer(latest.id, answer, optionLabel || undefined)
+          await useAgentInboxStore
+            .getState()
+            .answer(latest.id, answer, optionLabel ? clampLabel(optionLabel) : undefined)
         } else if (sender.sessionId) {
           const fallbackText = trimmedText || optionLabel || ''
           if (fallbackText) {
             await sendInboxNote(sender.sessionId, fallbackText)
           }
         }
-        // Only auto-complete a reminder when the sender view is exclusively for that reminder.
-        if (!latest && sender.dueReminder) {
-          await completeReminder(
-            { sessionId: sender.dueReminder.sessionId, id: sender.dueReminder.id },
-            'done',
-          ).catch(() => {})
-        }
         if (sender.sessionId) {
           await markSessionUnread(sender.sessionId, false).catch(() => {})
         }
       } catch (caught) {
-        removeReply(targetSenderKey, targetItemKey, replyId)
-        if (trimmedText) {
-          restoreDraftIfEmpty(targetSenderKey, trimmedText)
-        }
+        removeReply(targetSenderKey, targetMessageKey, replyId)
+        if (trimmedText) restoreDraftIfEmpty(targetMessageKey, trimmedText)
         toast(sendErrorMessage(caught), undefined, { tone: 'warning' })
       } finally {
         setSenderBusy(targetSenderKey, false)
       }
     },
     [
+      sender,
+      messageKey,
+      latest,
+      setSenderBusy,
       recordReply,
+      setDraft,
       removeReply,
       restoreDraftIfEmpty,
-      sender,
-      itemKey,
-      latest,
-      setDraftForSender,
-      setSenderBusy,
     ],
   )
 
-  const handleMarkHandOffDone = useCallback(async () => {
-    if (!latest || latest.kind !== 'hand_off' || latest.status !== 'open') return
-    const targetSenderKey = sender.key
-    if (useInboxUiStore.getState().busyBySender[targetSenderKey]) return
-    setSenderBusy(targetSenderKey, true)
-    try {
-      await useAgentInboxStore.getState().answer(latest.id, 'approve', t('inbox.actions.done'))
-      if (sender.sessionId) {
-        await markSessionUnread(sender.sessionId, false).catch(() => {})
-      }
-    } catch (caught) {
-      toast(errorMessage(caught), undefined, { tone: 'warning' })
-    } finally {
-      setSenderBusy(targetSenderKey, false)
-    }
-  }, [latest, sender.key, sender.sessionId, setSenderBusy, t])
+  // Delayed 6-second Undo commit for todo replies (hand_off, failed, reminder-only).
+  const submitTodoReply = useCallback(
+    (input: SubmitReplyInput) => {
+      const targetSenderKey = sender.key
+      const targetMessageKey = messageKey
+      const trimmedText = input.kind === 'text' ? input.text.trim() : (input.noteText ?? '').trim()
+      const optionId = input.kind === 'option' ? input.optionId : undefined
+      const optionLabel = input.kind === 'option' ? input.optionLabel.trim() : undefined
+      if (!trimmedText && !optionId) return
 
-  const handleCompleteReminder = useCallback(async () => {
+      const bubbleText = trimmedText || optionLabel || optionId || ''
+      const shortReply = bubbleText.length > 28 ? `${bubbleText.slice(0, 27)}…` : bubbleText
+      const bannerLabel = t('inbox.undo.replied', { name: sender.name, text: shortReply })
+      const savedDraft = draft
+      setDraft(targetMessageKey, '')
+
+      if (isReminderOnly && sender.dueReminder) {
+        const rem = sender.dueReminder
+        scheduleCommit({
+          senderKey: targetSenderKey,
+          messageKey: targetMessageKey,
+          bannerLabel,
+          bannerKind: 'done',
+          overlay: { kind: 'reminder_done', reminderId: rem.id, sessionId: rem.sessionId },
+          savedDraft,
+          replyBubble: { itemId: targetMessageKey, text: bubbleText, expectsWork: true },
+          commit: async () => {
+            if (sender.sessionId) await sendInboxNote(sender.sessionId, bubbleText)
+            await completeReminder({ sessionId: rem.sessionId, id: rem.id }, 'done')
+            if (sender.sessionId) await markSessionUnread(sender.sessionId, false).catch(() => {})
+          },
+          onError: (caught) => toast(sendErrorMessage(caught), undefined, { tone: 'warning' }),
+        })
+        advanceAfterTodo('reminder')
+        return
+      }
+
+      if (!latest) return
+      const itemId = latest.id
+      const answer: AgentInboxAnswer = {
+        ...(optionId ? { option: optionId } : {}),
+        ...(trimmedText ? { text: trimmedText } : {}),
+      }
+      const willWakeSession = shouldNotifySessionOnInboxAnswer(latest, answer)
+      const label = clampLabel(optionLabel || bubbleText)
+
+      scheduleCommit({
+        senderKey: targetSenderKey,
+        messageKey: targetMessageKey,
+        bannerLabel,
+        bannerKind: 'done',
+        overlay: { kind: 'done', itemId, answer, label, at: Date.now() },
+        savedDraft,
+        replyBubble: { itemId: targetMessageKey, text: bubbleText, expectsWork: willWakeSession },
+        commit: async () => {
+          await useAgentInboxStore
+            .getState()
+            .answer(itemId, answer, optionLabel ? clampLabel(optionLabel) : undefined)
+          if (sender.sessionId) await markSessionUnread(sender.sessionId, false).catch(() => {})
+        },
+        onError: (caught) => toast(sendErrorMessage(caught), undefined, { tone: 'warning' }),
+      })
+      advanceAfterTodo('item')
+    },
+    [
+      sender,
+      messageKey,
+      draft,
+      isReminderOnly,
+      latest,
+      t,
+      setDraft,
+      scheduleCommit,
+      advanceAfterTodo,
+    ],
+  )
+
+  const handleSubmitReply = useCallback(
+    (input: SubmitReplyInput) => {
+      if (isTodoItem || isReminderOnly) {
+        submitTodoReply(input)
+      } else {
+        void submitImmediateReply(input)
+      }
+    },
+    [isTodoItem, isReminderOnly, submitTodoReply, submitImmediateReply],
+  )
+
+  // Multi-item submit (full or partial), wired to 6-second Undo.
+  const handleSubmitItems = useCallback(() => {
+    if (!latest || !latest.items || !hasUnansweredItems) return
+    const trimmedNote = draft.trim()
+    const orderedAnswers: AgentInboxItemAnswerInput[] = []
+    const answeredMap: Record<string, AgentInboxSubItemAnswer> = {}
+    const at = Date.now()
+
+    for (const sub of unansweredSubItems) {
+      const pick = activePicks[sub.id]
+      if (!pick) continue
+      orderedAnswers.push({
+        itemId: sub.id,
+        ...(pick.choiceId !== undefined ? { choiceId: pick.choiceId } : {}),
+        ...(pick.text !== undefined ? { text: pick.text } : {}),
+      })
+      answeredMap[sub.id] = {
+        ...(pick.choiceId !== undefined ? { choiceId: pick.choiceId } : {}),
+        ...(pick.text !== undefined ? { text: pick.text } : {}),
+        label: pick.label,
+        at,
+      }
+    }
+
+    if (orderedAnswers.length === 0 && !trimmedNote) return
+
+    const targetSenderKey = sender.key
+    const targetMessageKey = messageKey
+    const savedDraft = draft
+    const savedPicks = { ...activePicks }
+    const isPartial = orderedAnswers.length > 0 && orderedAnswers.length < unansweredSubItems.length
+
+    setDraft(targetMessageKey, '')
+    if (isPartial) {
+      for (const entry of orderedAnswers) setItemPick(targetMessageKey, entry.itemId, null)
+    } else {
+      clearItemPicks(targetMessageKey)
+    }
+
+    const answer: AgentInboxAnswer = {
+      ...(orderedAnswers.length > 0 ? { items: orderedAnswers } : {}),
+      ...(trimmedNote ? { text: trimmedNote } : {}),
+    }
+
+    const bannerLabel =
+      orderedAnswers.length > 0
+        ? t('inbox.undo.sentItems', { name: sender.name, count: orderedAnswers.length })
+        : t('inbox.undo.replied', {
+            name: sender.name,
+            text: trimmedNote.length > 28 ? `${trimmedNote.slice(0, 27)}…` : trimmedNote,
+          })
+
+    const itemId = latest.id
+    const overlay = isPartial
+      ? ({ kind: 'partial', itemId, answered: answeredMap, at } as const)
+      : ({
+          kind: 'done',
+          itemId,
+          answer,
+          label: clampLabel(
+            orderedAnswers.length > 0
+              ? t('inbox.undo.sentItems', { name: sender.name, count: orderedAnswers.length })
+              : trimmedNote,
+          ),
+          at,
+        } as const)
+
+    scheduleCommit({
+      senderKey: targetSenderKey,
+      messageKey: targetMessageKey,
+      bannerLabel,
+      bannerKind: 'done',
+      overlay,
+      savedDraft,
+      savedPicks,
+      commit: async () => {
+        await useAgentInboxStore.getState().answer(itemId, answer)
+        if (sender.sessionId) await markSessionUnread(sender.sessionId, false).catch(() => {})
+      },
+      onError: (caught) => toast(sendErrorMessage(caught), undefined, { tone: 'warning' }),
+    })
+
+    if (!isPartial) {
+      advanceAfterTodo('item')
+    }
+  }, [
+    latest,
+    hasUnansweredItems,
+    draft,
+    unansweredSubItems,
+    activePicks,
+    sender.key,
+    sender.name,
+    sender.sessionId,
+    messageKey,
+    t,
+    setDraft,
+    setItemPick,
+    clearItemPicks,
+    scheduleCommit,
+    advanceAfterTodo,
+  ])
+
+  // "Done" on hand_off or reminder-only, wired to 6-second Undo.
+  const handleMarkDone = useCallback(() => {
+    const targetSenderKey = sender.key
+    const targetMessageKey = messageKey
+    const bannerLabel = t('inbox.undo.done', { name: sender.name })
+
+    if (isReminderOnly && sender.dueReminder) {
+      const rem = sender.dueReminder
+      scheduleCommit({
+        senderKey: targetSenderKey,
+        messageKey: targetMessageKey,
+        bannerLabel,
+        bannerKind: 'done',
+        overlay: { kind: 'reminder_done', reminderId: rem.id, sessionId: rem.sessionId },
+        commit: async () => {
+          await completeReminder({ sessionId: rem.sessionId, id: rem.id }, 'done')
+          if (sender.sessionId) await markSessionUnread(sender.sessionId, false).catch(() => {})
+        },
+        onError: (caught) => toast(errorMessage(caught), undefined, { tone: 'warning' }),
+      })
+      advanceAfterTodo('reminder')
+      return
+    }
+
+    if (!latest || latest.kind !== 'hand_off' || latest.status !== 'open') return
+    const itemId = latest.id
+    const doneLabel = t('inbox.actions.done')
+    scheduleCommit({
+      senderKey: targetSenderKey,
+      messageKey: targetMessageKey,
+      bannerLabel,
+      bannerKind: 'done',
+      overlay: { kind: 'done', itemId, answer: 'approve', label: doneLabel, at: Date.now() },
+      commit: async () => {
+        await useAgentInboxStore.getState().answer(itemId, 'approve', doneLabel)
+        if (sender.sessionId) await markSessionUnread(sender.sessionId, false).catch(() => {})
+      },
+      onError: (caught) => toast(errorMessage(caught), undefined, { tone: 'warning' }),
+    })
+    advanceAfterTodo('item')
+  }, [sender, messageKey, isReminderOnly, latest, t, scheduleCommit, advanceAfterTodo])
+
+  // "Later" preset or custom time, wired to 6-second Undo.
+  const handleScheduleLater = useCallback(
+    (until: number, whenLabel: string, wall?: string) => {
+      const targetSenderKey = sender.key
+      const targetMessageKey = messageKey
+      const bannerLabel = t('inbox.undo.later', { name: sender.name, when: whenLabel })
+
+      if (isReminderOnly && sender.dueReminder) {
+        const rem = sender.dueReminder
+        scheduleCommit({
+          senderKey: targetSenderKey,
+          messageKey: targetMessageKey,
+          bannerLabel,
+          bannerKind: 'later',
+          overlay: {
+            kind: 'reminder_later',
+            reminderId: rem.id,
+            sessionId: rem.sessionId,
+            until,
+          },
+          commit: async () => {
+            await setReminder({
+              sessionId: rem.sessionId,
+              id: rem.id,
+              at: until,
+              ...(wall ? { wall } : {}),
+              ...(rem.note ? { note: rem.note } : {}),
+            })
+          },
+          onError: (caught) => toast(errorMessage(caught), undefined, { tone: 'warning' }),
+        })
+        advanceAfterTodo('reminder')
+        return
+      }
+
+      if (!latest || latest.status !== 'open') return
+      const itemId = latest.id
+      scheduleCommit({
+        senderKey: targetSenderKey,
+        messageKey: targetMessageKey,
+        bannerLabel,
+        bannerKind: 'later',
+        overlay: { kind: 'later', itemId, until },
+        commit: async () => {
+          await useAgentInboxStore.getState().later(itemId, until)
+        },
+        onError: (caught) => toast(errorMessage(caught), undefined, { tone: 'warning' }),
+      })
+      advanceAfterTodo('item')
+    },
+    [sender, messageKey, isReminderOnly, latest, t, scheduleCommit, advanceAfterTodo],
+  )
+
+  // Separate reminder card actions (when a sender has BOTH an inbox message and a due reminder).
+  const handleCompleteSeparateReminder = useCallback(async () => {
     const reminder = sender.dueReminder
     if (!reminder || busyReminderId === reminder.id) return
     setBusyReminderId(reminder.id)
     try {
       await completeReminder({ sessionId: reminder.sessionId, id: reminder.id }, 'done')
-      if (!latest && sender.sessionId) {
-        await markSessionUnread(sender.sessionId, false).catch(() => {})
-      }
     } catch (caught) {
       toast(errorMessage(caught), undefined, { tone: 'warning' })
     } finally {
       setBusyReminderId((prev) => (prev === reminder.id ? null : prev))
     }
-  }, [busyReminderId, latest, sender.dueReminder, sender.sessionId])
+  }, [busyReminderId, sender.dueReminder])
 
-  const handleSnoozeReminder = useCallback(() => {
+  const handleSnoozeSeparateReminder = useCallback(() => {
     if (!sender.dueReminder) return
     openTimeMenu(
       {
@@ -593,23 +989,87 @@ export function InboxMessageView({
     )
   }, [sender])
 
-  const headerTime = formatInboxTime(
-    latest ? latest.createdAt : sender.latestAt,
-    i18n.language,
-    now,
-  )
+  const laterPresets = useMemo(() => inboxLaterPresets(now), [now])
+
   const headingText = latest ? latest.title : sender.headline
-  const bodyText = latest?.context
+  // For multi-item messages, render original `intro` prose (never the legacy fallback `context`).
+  const bodyMarkdown = latest
+    ? latest.items && latest.items.length > 0
+      ? latest.intro
+      : latest.context
+    : undefined
   const reminderTime = sender.dueReminder
     ? formatInboxTime(sender.dueReminder.dueAt ?? sender.dueReminder.at, i18n.language, now)
     : ''
+
+  const showLaterControl = hasUnansweredItems || isHandOffTodo || isFailedTodo || isReminderOnly
+  const itemsSendDisabled = pickedCount === 0 && draft.trim().length === 0
+  const itemsSendLabel =
+    pickedCount > 0 && pickedCount < unansweredSubItems.length
+      ? t('inbox.items.sendPartial', { count: pickedCount })
+      : t('inbox.items.sendAll')
+
+  const laterButton = showLaterControl ? (
+    <DropdownMenu
+      open={laterMenuOpen}
+      onOpenChange={(open) => setLaterMenuFor(open ? messageKey : null)}
+    >
+      <DropdownMenuTrigger
+        render={
+          <button
+            type="button"
+            className="k-ib-btn k-ib-later"
+            disabled={busy}
+            aria-haspopup="menu"
+          />
+        }
+      >
+        <Icon icon={Clock01Icon} size={15} stroke={1.8} />
+        <span>{t('inbox.actions.snooze')}</span>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="end" sideOffset={8} className="k-ib-later-menu">
+        {laterPresets.map((preset) => {
+          const presetLabel = t(laterPresetLabelKey(preset.id))
+          const clock = formatInboxClock(preset.at, i18n.language)
+          return (
+            <DropdownMenuItem
+              key={preset.id}
+              className="k-ib-later-item"
+              onClick={() => handleScheduleLater(preset.at, presetLabel, preset.wall)}
+            >
+              <MenuGlyph icon={Clock01Icon} />
+              <span className="k-ib-later-item__label">{presetLabel}</span>
+              {clock && <em className="k-ib-later-item__at">{clock}</em>}
+            </DropdownMenuItem>
+          )
+        })}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          className="k-ib-later-item"
+          onClick={() => {
+            askCustomTime({
+              subject: sender.name,
+              note: false,
+              pick: (choice) => {
+                const whenLabel = formatLaterTime(choice.at, i18n.language, Date.now())
+                handleScheduleLater(choice.at, whenLabel, choice.wall)
+              },
+            })
+          }}
+        >
+          <MenuGlyph icon={TimeScheduleIcon} />
+          <span className="k-ib-later-item__label">{t('inbox.later.pickTime')}</span>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  ) : null
 
   return (
     <div className="k-ib-sheet" data-kettu-region="inbox-message">
       <InboxSenderTopBar sender={sender} narrow={narrow} onAfterRemove={onAfterRemove} />
 
       <div className="k-ib-talk">
-        <article key={sender.key} className="k-ib-read">
+        <article key={messageKey} className="k-ib-read">
           {hasSeparateReminder && sender.dueReminder && (
             <section
               className="k-ib-reminder"
@@ -635,7 +1095,7 @@ export function InboxMessageView({
                   className="k-ib-btn"
                   disabled={reminderBusy}
                   aria-label={t('inbox.reminder.snooze')}
-                  onClick={handleSnoozeReminder}
+                  onClick={handleSnoozeSeparateReminder}
                 >
                   <Icon icon={Clock01Icon} size={14} stroke={1.9} />
                   <span>{t('inbox.actions.snooze')}</span>
@@ -646,7 +1106,7 @@ export function InboxMessageView({
                   data-kind="main"
                   disabled={reminderBusy}
                   aria-label={t('inbox.reminder.markDone')}
-                  onClick={() => void handleCompleteReminder()}
+                  onClick={() => void handleCompleteSeparateReminder()}
                 >
                   <Icon icon={Tick02Icon} size={14} stroke={2.2} />
                   <span>{t('inbox.actions.done')}</span>
@@ -655,21 +1115,57 @@ export function InboxMessageView({
             </section>
           )}
 
-          {headerTime && <time className="k-ib-read__time">{headerTime}</time>}
           <h1 className="k-ib-read__title" dir="auto" data-selectable="">
             {headingText}
           </h1>
-          {bodyText && (
-            <SafeMarkdown
-              markdown={bodyText}
-              sessionId={latest?.sessionId ?? sender.sessionId ?? null}
-              className="k-ib-read__body"
-              linkClassName="k-ib-read__link"
-              hardBreaks
-              rawHtml={false}
-              dir="auto"
-              selectable
-            />
+
+          {latest?.kind === 'failed' ? (
+            <div className="k-ib-err" data-kettu-region="inbox-error">
+              <span className="k-ib-err__icon" aria-hidden="true">
+                <Icon icon={Alert02Icon} size={17} stroke={1.8} />
+              </span>
+              <div className="k-ib-err__body">
+                <b className="k-ib-err__title" dir="auto">
+                  {latest.times && latest.times > 1
+                    ? t('inbox.failed.repeatedHeading', { count: latest.times })
+                    : t('inbox.failed.singleHeading')}
+                </b>
+                {bodyMarkdown && (
+                  <SafeMarkdown
+                    markdown={bodyMarkdown}
+                    sessionId={latest.sessionId}
+                    className="k-ib-err__md k-ib-md"
+                    linkClassName="k-ib-md__link"
+                    hardBreaks
+                    rawHtml={false}
+                    dir="auto"
+                    selectable
+                  />
+                )}
+                {latest.link && (
+                  <a
+                    className="k-ib-btn k-ib-err__btn"
+                    {...sessionLinkProps(latest.link.url, latest.sessionId)}
+                  >
+                    <span>{latest.link.label}</span>
+                    <Icon icon={ArrowUpRight01Icon} size={13} stroke={2} />
+                  </a>
+                )}
+              </div>
+            </div>
+          ) : (
+            bodyMarkdown && (
+              <SafeMarkdown
+                markdown={bodyMarkdown}
+                sessionId={latest?.sessionId ?? sender.sessionId ?? null}
+                className="k-ib-read__body k-ib-md"
+                linkClassName="k-ib-md__link"
+                hardBreaks
+                rawHtml={false}
+                dir="auto"
+                selectable
+              />
+            )
           )}
 
           {previewOption && latest && (
@@ -678,67 +1174,97 @@ export function InboxMessageView({
             </div>
           )}
 
-          <div ref={ATTACHMENTS_GLIDE} className="k-ib-rows">
-            {attachments.map((row) => {
-              const content = (
-                <>
-                  <span className="k-ib-att__icon" aria-hidden="true">
-                    <Icon icon={row.icon} size={17} stroke={1.6} />
-                  </span>
-                  <span className="k-ib-att__name" dir="auto">
-                    {row.title}
-                  </span>
-                  {row.detail && (
-                    <span className="k-ib-att__detail" dir="auto">
-                      {row.detail}
-                    </span>
-                  )}
-                  {row.chevron && (
-                    <span className="k-ib-att__end" aria-hidden="true">
-                      <Icon
-                        icon={row.chevron === 'right' ? ArrowRight01Icon : ArrowUpRight01Icon}
-                        size={14}
-                        stroke={1.9}
-                      />
-                    </span>
-                  )}
-                </>
-              )
+          {latest?.items && latest.items.length > 0 && (
+            <InboxSubItemsList
+              messageKey={messageKey}
+              items={latest.items}
+              sessionId={latest.sessionId}
+              picks={rawPicks}
+              disabled={busy}
+              onPick={(subId, pick) => setItemPick(messageKey, subId, pick)}
+            />
+          )}
 
-              if (row.href) {
-                return (
-                  <a
-                    key={row.key}
-                    className="k-ib-att"
-                    data-tone={row.tone}
-                    {...sessionLinkProps(row.href, row.sessionId ?? sender.sessionId ?? '')}
-                  >
-                    {content}
-                  </a>
-                )
-              }
-
-              if (row.onClick) {
-                return (
-                  <button
-                    key={row.key}
-                    type="button"
-                    className="k-ib-att"
-                    data-tone={row.tone}
-                    onClick={row.onClick}
-                  >
-                    {content}
-                  </button>
-                )
-              }
-
-              return (
-                <div key={row.key} className="k-ib-att" data-tone={row.tone}>
-                  {content}
+          {chosenSplit && (
+            <div className="k-ib-two" data-kettu-region="inbox-chosen">
+              <div className="k-ib-two__card" data-on="">
+                <small>{t('inbox.chosen.current')}</small>
+                <b dir="auto">{chosenSplit.chosen.title}</b>
+                {chosenSplit.chosen.summary && <p dir="auto">{chosenSplit.chosen.summary}</p>}
+              </div>
+              {chosenSplit.alternatives.map((alt) => (
+                <div key={alt.id} className="k-ib-two__card">
+                  <small>{t('inbox.chosen.alternative')}</small>
+                  <b dir="auto">{alt.title}</b>
+                  {alt.summary && <p dir="auto">{alt.summary}</p>}
                 </div>
-              )
-            })}
-          </div>
+              ))}
+            </div>
+          )}
+
+          {attachments.length > 0 && (
+            <div ref={ATTACHMENTS_GLIDE} className="k-ib-rows">
+              {attachments.map((row) => {
+                const content = (
+                  <>
+                    <span className="k-ib-att__icon" aria-hidden="true">
+                      <Icon icon={row.icon} size={17} stroke={1.6} />
+                    </span>
+                    <span className="k-ib-att__name" dir="auto">
+                      {row.title}
+                    </span>
+                    {row.detail && (
+                      <span className="k-ib-att__detail" dir="auto">
+                        {row.detail}
+                      </span>
+                    )}
+                    {row.chevron && (
+                      <span className="k-ib-att__end" aria-hidden="true">
+                        <Icon
+                          icon={row.chevron === 'right' ? ArrowRight01Icon : ArrowUpRight01Icon}
+                          size={14}
+                          stroke={1.9}
+                        />
+                      </span>
+                    )}
+                  </>
+                )
+
+                if (row.href) {
+                  return (
+                    <a
+                      key={row.key}
+                      className="k-ib-att"
+                      data-tone={row.tone}
+                      {...sessionLinkProps(row.href, row.sessionId ?? sender.sessionId ?? '')}
+                    >
+                      {content}
+                    </a>
+                  )
+                }
+
+                if (row.onClick) {
+                  return (
+                    <button
+                      key={row.key}
+                      type="button"
+                      className="k-ib-att"
+                      data-tone={row.tone}
+                      onClick={row.onClick}
+                    >
+                      {content}
+                    </button>
+                  )
+                }
+
+                return (
+                  <div key={row.key} className="k-ib-att" data-tone={row.tone}>
+                    {content}
+                  </div>
+                )
+              })}
+            </div>
+          )}
 
           {hasReplied && (
             <div className="k-ib-mine">
@@ -756,6 +1282,45 @@ export function InboxMessageView({
             </div>
           )}
 
+          {sender.earlier.length > 0 && (
+            <section className="k-ib-old" aria-label={t('inbox.earlier.heading')}>
+              <button
+                type="button"
+                className="k-ib-old__toggle"
+                aria-expanded={earlierOpen}
+                onClick={() => setEarlierOpenFor(earlierOpen ? null : messageKey)}
+              >
+                <Icon icon={ArrowRight01Icon} size={12} stroke={2.2} />
+                <span>{t('inbox.earlier.toggle', { count: sender.earlier.length })}</span>
+              </button>
+              {earlierOpen &&
+                sender.earlier.map((old) => {
+                  const reply = userReplyTextOfItem(old, answerLabels)
+                  return (
+                    <div key={old.id} className="k-ib-old__row">
+                      <time className="k-ib-old__time">
+                        {formatEarlierTime(old.createdAt, i18n.language, now)}
+                      </time>
+                      <span className="min-w-0 flex-1">
+                        <span className="k-ib-old__headline" dir="auto">
+                          {old.title}
+                        </span>
+                        {reply && (
+                          <span className="k-ib-old__me" dir="auto">
+                            {t('inbox.list.youPrefix', { text: reply })}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  )
+                })}
+            </section>
+          )}
+        </article>
+      </div>
+
+      <footer className="k-ib-dock" data-kettu-region="inbox-dock">
+        <div className="k-ib-dock__in">
           {chips.length > 0 && (
             <div className="k-ib-chips">
               {chips.map((chip) => (
@@ -765,7 +1330,7 @@ export function InboxMessageView({
                   className="k-ib-chip"
                   disabled={busy}
                   onClick={() =>
-                    void submitReply(
+                    handleSubmitReply(
                       chip.optionId
                         ? {
                             kind: 'option',
@@ -783,115 +1348,100 @@ export function InboxMessageView({
             </div>
           )}
 
-          <div className="k-ib-foot">
-            <label className="k-ib-reply">
-              <input
-                ref={replyInputRef}
-                type="text"
-                className="k-ib-reply__input"
-                value={draft}
-                disabled={busy}
-                placeholder={t('inbox.reply.placeholder')}
-                aria-label={t('inbox.reply.ariaLabel', { name: sender.name })}
-                dir="auto"
-                onChange={(e) => setDraftForSender(sender.key, e.target.value)}
-                onBlur={() => ime.reset()}
-                onCompositionStart={() => ime.onCompositionStart()}
-                onCompositionEnd={() => ime.onCompositionEnd()}
-                onKeyDown={(e) => {
-                  if (shouldSubmitOnEnterKeyDown(e, { imeGuard: ime }) && draft.trim()) {
-                    e.preventDefault()
-                    void submitReply({ kind: 'text', text: draft })
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="k-ib-reply__send"
-                data-ready={draft.trim().length > 0 ? '' : undefined}
-                disabled={busy}
-                aria-label={t('inbox.reply.send')}
-                onClick={() => {
-                  if (draft.trim()) void submitReply({ kind: 'text', text: draft })
-                  else replyInputRef.current?.focus()
-                }}
-              >
-                <Icon icon={ArrowUp02Icon} size={15} stroke={2.1} />
-              </button>
-            </label>
-
-            {isReminderOnly && (
+          <div className="k-ib-dock__r">
+            {hasUnansweredItems ? (
               <>
-                <button
-                  ref={snoozeRef}
-                  type="button"
-                  className="k-ib-btn"
-                  disabled={reminderBusy}
-                  onClick={handleSnoozeReminder}
-                >
-                  <Icon icon={Clock01Icon} size={15} stroke={1.9} />
-                  <span>{t('inbox.actions.snooze')}</span>
-                </button>
+                <label className="k-ib-reply">
+                  <input
+                    ref={replyInputRef}
+                    type="text"
+                    className="k-ib-reply__input"
+                    value={draft}
+                    disabled={busy}
+                    placeholder={t('inbox.items.notePlaceholder')}
+                    aria-label={t('inbox.reply.ariaLabel', { name: sender.name })}
+                    dir="auto"
+                    onChange={(e) => setDraft(messageKey, e.target.value)}
+                    onBlur={() => ime.reset()}
+                    onCompositionStart={() => ime.onCompositionStart()}
+                    onCompositionEnd={() => ime.onCompositionEnd()}
+                    onKeyDown={(e) => {
+                      if (shouldSubmitOnEnterKeyDown(e, { imeGuard: ime }) && !itemsSendDisabled) {
+                        e.preventDefault()
+                        handleSubmitItems()
+                      }
+                    }}
+                  />
+                </label>
+                {laterButton}
                 <button
                   type="button"
                   className="k-ib-btn"
                   data-kind="main"
-                  disabled={reminderBusy}
-                  onClick={() => void handleCompleteReminder()}
+                  disabled={busy || itemsSendDisabled}
+                  onClick={handleSubmitItems}
                 >
-                  <Icon icon={Tick02Icon} size={15} stroke={2.2} />
-                  <span>{t('inbox.actions.done')}</span>
+                  {itemsSendLabel}
                 </button>
               </>
+            ) : (
+              <>
+                <label className="k-ib-reply">
+                  <input
+                    ref={replyInputRef}
+                    type="text"
+                    className="k-ib-reply__input"
+                    value={draft}
+                    disabled={busy}
+                    placeholder={
+                      hasReplied
+                        ? t('inbox.reply.followUpPlaceholder')
+                        : t('inbox.reply.placeholder')
+                    }
+                    aria-label={t('inbox.reply.ariaLabel', { name: sender.name })}
+                    dir="auto"
+                    onChange={(e) => setDraft(messageKey, e.target.value)}
+                    onBlur={() => ime.reset()}
+                    onCompositionStart={() => ime.onCompositionStart()}
+                    onCompositionEnd={() => ime.onCompositionEnd()}
+                    onKeyDown={(e) => {
+                      if (shouldSubmitOnEnterKeyDown(e, { imeGuard: ime }) && draft.trim()) {
+                        e.preventDefault()
+                        handleSubmitReply({ kind: 'text', text: draft })
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="k-ib-reply__send"
+                    data-ready={draft.trim().length > 0 ? '' : undefined}
+                    disabled={busy}
+                    aria-label={t('inbox.reply.send')}
+                    onClick={() => {
+                      if (draft.trim()) handleSubmitReply({ kind: 'text', text: draft })
+                      else replyInputRef.current?.focus()
+                    }}
+                  >
+                    <Icon icon={ArrowUp02Icon} size={15} stroke={2.1} />
+                  </button>
+                </label>
+                {laterButton}
+                {(isHandOffTodo || isReminderOnly) && (
+                  <button
+                    type="button"
+                    className="k-ib-btn"
+                    data-kind="main"
+                    disabled={busy}
+                    onClick={handleMarkDone}
+                  >
+                    {t('inbox.actions.done')}
+                  </button>
+                )}
+              </>
             )}
-
-            {!isReminderOnly &&
-              (isWaitingMessageHandOff ? (
-                <button
-                  type="button"
-                  className="k-ib-btn"
-                  data-kind="main"
-                  disabled={busy}
-                  onClick={() => void handleMarkHandOffDone()}
-                >
-                  <Icon icon={Tick02Icon} size={15} stroke={2.2} />
-                  <span>{t('inbox.actions.done')}</span>
-                </button>
-              ) : isMessageMarkedDone ? (
-                <span className="k-ib-ok">
-                  <Icon icon={Tick02Icon} size={15} stroke={2.2} />
-                  <span>{t('inbox.actions.done')}</span>
-                </span>
-              ) : null)}
           </div>
-
-          {sender.earlier.length > 0 && (
-            <section className="k-ib-old" aria-label={t('inbox.earlier.heading')}>
-              <h2 className="k-ib-old__title">{t('inbox.earlier.heading')}</h2>
-              {sender.earlier.map((old) => {
-                const reply = userReplyTextOfItem(old, answerLabels)
-                return (
-                  <div key={old.id} className="k-ib-old__row">
-                    <time className="k-ib-old__time">
-                      {formatEarlierTime(old.createdAt, i18n.language, now)}
-                    </time>
-                    <span className="min-w-0 flex-1">
-                      <span className="k-ib-old__headline" dir="auto">
-                        {old.title}
-                      </span>
-                      {reply && (
-                        <span className="k-ib-old__me" dir="auto">
-                          {t('inbox.list.youPrefix', { text: reply })}
-                        </span>
-                      )}
-                    </span>
-                  </div>
-                )
-              })}
-            </section>
-          )}
-        </article>
-      </div>
+        </div>
+      </footer>
     </div>
   )
 }

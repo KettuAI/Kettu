@@ -6,43 +6,80 @@
   },
   "inbox": {
     "title": "收件箱",
+    "groups": {
+      "todo": "待办",
+      "news": "新消息",
+      "later": "稍后",
+      "seen": "看过的"
+    },
     "list": {
       "sessions": "会话",
       "more": "更多",
-      "markAllRead": "全部标为已读",
+      "markAllRead": "全部已读",
+      "times": "，{{count}} 次",
       "youPrefix": "你：{{text}}"
     },
     "status": {
       "handOff": "等你处理",
       "unread": "未读",
       "muted": "已静音",
-      "working": "进行中"
+      "working": "收到，正在处理"
     },
     "meta": {
-      "routine": "定时任务"
+      "routine": "定时任务",
+      "sep": "，",
+      "took": "，用时 {{duration}}"
     },
     "menu": {
       "markUnread": "标为未读",
-      "muteSender": "静音这个发信人",
-      "unmuteSender": "取消静音",
+      "muteSender": "不再提醒",
+      "unmuteSender": "恢复提醒",
       "removeFromInbox": "从收件箱移除"
     },
     "toast": {
-      "muted": "已静音 {{name}}",
-      "unmuted": "已取消静音 {{name}}",
+      "muted": "{{name}} 的消息不再提醒",
+      "unmuted": "{{name}} 的消息恢复提醒",
       "removed": "已从收件箱移除 {{name}}"
     },
+    "failed": {
+      "repeatedHeading": "连续 {{count}} 次没有跑成",
+      "singleHeading": "这次没有跑成"
+    },
+    "chosen": {
+      "current": "现在这样做",
+      "alternative": "也可以",
+      "switchTo": "改成“{{title}}”"
+    },
+    "items": {
+      "recommended": "建议",
+      "writeOwn": "写一句",
+      "writeOwnPlaceholder": "写下你的想法，按回车",
+      "notePlaceholder": "还有要补充的，写在这里",
+      "sendAll": "发送回答",
+      "sendPartial_other": "先发 {{count}} 项",
+      "answered": "已回答"
+    },
+    "later": {
+      "oneHour": "1 小时后",
+      "tonight": "今天晚上",
+      "tomorrowMorning": "明天早上",
+      "nextMonday": "下周一",
+      "pickTime": "选个时间…"
+    },
+    "undo": {
+      "sentItems_other": "{{name}}：已发出 {{count}} 项回答",
+      "replied": "{{name}}：已回复“{{text}}”",
+      "done": "{{name}}：已完成",
+      "later": "{{name}}：{{when}}再提醒"
+    },
     "attachments": {
-      "pullRequest": "Pull request #{{number}}",
+      "pullRequest": "合并请求 #{{number}}",
       "artifact": "产物",
-      "fullSession": "完整会话",
-      "lastRun": "上次运行",
-      "steps_other": "{{count}} 步",
-      "stoppedAfter": "{{duration}} 后停止",
-      "failedRun": "{{time}}，失败"
+      "openSession": "打开会话"
     },
     "reply": {
       "placeholder": "回复",
+      "followUpPlaceholder": "再补一句",
       "ariaLabel": "回复 {{name}}",
       "send": "发送"
     },
@@ -50,7 +87,7 @@
       "back": "返回",
       "close": "关闭",
       "done": "完成",
-      "open": "打开",
+      "open": "查看",
       "snooze": "稍后",
       "undo": "撤销"
     },
@@ -69,11 +106,18 @@
       "reviewWork_other": "查看 {{count}} 项改动"
     },
     "earlier": {
-      "heading": "更早"
+      "heading": "更早",
+      "toggle_other": "更早的 {{count}} 条"
+    },
+    "clear": {
+      "title": "待办都处理完了",
+      "moreNews_other": "还有 {{count}} 条新消息，看不看都不影响智能体干活。",
+      "noneLeft": "智能体有事找你时，会出现在左边。",
+      "readNews": "看新消息"
     },
     "empty": {
       "title": "还没有消息",
-      "body": "你在看别处时会话结束了，或智能体有事要告诉你，都会到这里来。"
+      "body": "智能体有事找你，或定时任务失败时，会出现在这里。"
     },
     "requests": {
       "needYou_other": "{{count}} 件等你",
@@ -92,7 +136,7 @@
       "approve": "批准",
       "approved": "已批准",
       "sendBack": "退回修改",
-      "recommended": "推荐",
+      "recommended": "建议",
       "somethingElse": "其他…",
       "enlargeCompare": "放大对比",
       "planReady": "计划已写好，等你批准",
