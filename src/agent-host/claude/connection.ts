@@ -168,11 +168,18 @@ import {
 import { readTranscriptRecords, type ReadTranscriptOptions } from './transcript-stream'
 import { titleGivenByUser } from './title-source'
 import {
+  cancelSteerState,
+  canSteer,
   collectCapabilities,
+  createForegroundSteerState,
   dispatchSteer,
+  followForegroundMessage,
   handleCommandLifecycle,
+  isBackgroundTasksDisabled,
   markSteersRead,
   promoteQuickReply,
+  resetSteerState,
+  type ForegroundSteerState,
   type HeldQuickReply,
 } from './quick-reply'
 import { TerminalCommands } from './terminal-commands'
@@ -581,6 +588,8 @@ interface Session {
   capabilities: Set<string>
   /** Unread quick-reply steers by message uuid, kept so the user can escalate one to `priority: 'now'`. */
   quickReplies: Map<string, HeldQuickReply>
+  /** Active top-level foreground tool calls and steers waiting to background them. */
+  foregroundSteer: ForegroundSteerState
 }
 
 interface PendingPrompt {
@@ -1732,6 +1741,7 @@ export class ClaudeConnection implements AgentConnection {
       suggestionsPaused: false,
       capabilities: new Set(),
       quickReplies: new Map(),
+      foregroundSteer: createForegroundSteerState(),
     }
     // A fork that reads another session's history keeps no log of its own to go on from.
     if (how.resume && !how.from) void this.inheritTotals(session, previous?.totals ?? null)
@@ -1850,6 +1860,11 @@ export class ClaudeConnection implements AgentConnection {
     const startEffort = startingEffort(pinnedEffort, session.customEffortLevels)
     session.provider = providerKey((name) =>
       effectiveClaudeEnv(env as Env, effectiveTitleSettings, name, cliPlatform),
+    )
+    session.foregroundSteer.disabled = isBackgroundTasksDisabled(
+      env as Env,
+      effectiveTitleSettings,
+      cliPlatform,
     )
     session.titleConfig = {
       customGateway:
@@ -2265,6 +2280,7 @@ export class ClaudeConnection implements AgentConnection {
     if (session.turn) clearTurnTimers(session.turn)
     session.stoppedTasks.clear()
     session.pluginCheckedTools.clear()
+    resetSteerState(session)
     const { query, input, process: child } = session
     session.query = null
     session.input = null
@@ -2326,7 +2342,7 @@ export class ClaudeConnection implements AgentConnection {
       this.clearWakeupHandoff(session)
       session.stoppedTasks.clear()
       session.pluginCheckedTools.clear()
-      session.quickReplies.clear()
+      resetSteerState(session)
       session.query = null
       session.input?.close()
       session.input = null
@@ -2340,7 +2356,7 @@ export class ClaudeConnection implements AgentConnection {
     if (current || !session.query) loseSteers(session)
     if (!turn || (!current && session.query)) return
     session.turn = null
-    session.quickReplies.clear()
+    resetSteerState(session)
     clearTurnTimers(turn)
     if (this.done) turn.reject(this.closedError())
     else if (turn.cancelled) turn.resolve(this.turnResult(turn, 'cancelled'))
@@ -2358,6 +2374,7 @@ export class ClaudeConnection implements AgentConnection {
 
   private handle(session: Session, message: SdkMessage): void {
     if (session.quiet) return
+    followForegroundMessage(session, message, this.context.hooks)
     this.limitsSessions.note(session, message)
     let turn = session.turn
     if (message.type === 'system') {
@@ -2450,9 +2467,7 @@ export class ClaudeConnection implements AgentConnection {
         if (session.options.hidden) return
       }
     } else if (message.type === 'command_lifecycle') {
-      handleCommandLifecycle(session, turn, message as CommandLifecycleMessage, () => {
-        if (turn) resumeTurnActivity(turn, true)
-      })
+      handleCommandLifecycle(session, turn, message as CommandLifecycleMessage)
       return
     } else if (message.type === 'user') {
       const user = message as UserMessage
@@ -3017,7 +3032,7 @@ export class ClaudeConnection implements AgentConnection {
     const turn = session.turn
     if (!turn) return
     session.turn = null
-    session.quickReplies.clear()
+    resetSteerState(session)
     clearTurnTimers(turn)
     turn.resultSettling = false
     turn.awaitingSteer = false
@@ -3677,23 +3692,8 @@ export class ClaudeConnection implements AgentConnection {
     options?: PromptOptions,
   ): Promise<'injected' | 'promptRequired'> {
     const session = this.sessions.get(sessionId)
-    if (
-      this.done ||
-      !session?.turn ||
-      !session.input ||
-      !session.query ||
-      session.stale ||
-      session.turn.cancelled ||
-      session.turn.texts !== null ||
-      session.turn.resultSettling ||
-      (session.process &&
-        (session.process.exitCode !== null ||
-          session.process.signalCode !== null ||
-          session.process.stdin?.writableEnded === true))
-    ) {
-      return 'promptRequired'
-    }
-    if (options?.quiet) return leaveNote(session.turn, prompt)
+    if (!canSteer(this.done, session)) return 'promptRequired'
+    if (options?.quiet) return leaveNote(session.turn!, prompt)
     dispatchSteer(session, prompt, options, (at, opts) => this.send(session, prompt, at, opts))
     return 'injected'
   }
@@ -3707,7 +3707,7 @@ export class ClaudeConnection implements AgentConnection {
       () => this.done,
       session,
       messageRef,
-      (prompt) => this.send(session!, prompt, 'now'),
+      (prompt, at) => this.send(session!, prompt, at),
     )
   }
 
@@ -3728,7 +3728,7 @@ export class ClaudeConnection implements AgentConnection {
     turn.cancelled = true
     turn.awaitingSteer = false
     turn.pendingSteers.clear()
-    session.quickReplies.clear()
+    cancelSteerState(session)
     clearTurnTimers(turn)
     if (wasSettling) {
       this.settle(session)
@@ -4427,6 +4427,8 @@ export class ClaudeConnection implements AgentConnection {
     )
     const entryId = toolEntryId(ctx, permission.toolUseID)
     const mcpOrigin = mcpCallOf(toolName)
+    const waitingToolId = !permission.agentID ? permission.toolUseID : null
+    if (waitingToolId) session.foregroundSteer.awaitingPermission.add(waitingToolId)
     let picked: { optionId: string; note?: string } | null
     try {
       const answer = optionAnswer(
@@ -4449,6 +4451,8 @@ export class ClaudeConnection implements AgentConnection {
     } catch {
       // Withdrawn: Claude Code no longer waits for the answer.
       return permissionResult(null, input, permission)
+    } finally {
+      if (waitingToolId) session.foregroundSteer.awaitingPermission.delete(waitingToolId)
     }
     const optionId = picked?.optionId ?? null
     const result = plan

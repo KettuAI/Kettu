@@ -3151,6 +3151,595 @@ describe('a turn', () => {
     await turn
   })
 
+  it('backgrounds movable foreground commands on immediate steer only after queued and task_started', async () => {
+    let query!: FakeQuery
+    s.sdk.script = (q) => {
+      query = q
+      q.running()
+    }
+    const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'run long command' }])
+    await settle()
+
+    // Case 1: task_started arrived before steer (command already ran past the registration window).
+    query.emit(
+      {
+        type: 'assistant',
+        message: {
+          id: 'm-bash-1',
+          model: 'claude-opus-5',
+          content: [
+            { type: 'tool_use', id: 'tu-bash-1', name: 'Bash', input: { command: 'sleep 30' } },
+          ],
+        },
+        parent_tool_use_id: null,
+        uuid: 'a-1',
+        session_id: sessionId,
+      },
+      {
+        type: 'system',
+        subtype: 'task_started',
+        task_id: 'task-bash-1',
+        tool_use_id: 'tu-bash-1',
+        is_backgrounded: false,
+        session_id: sessionId,
+      },
+    )
+    await settle()
+
+    expect(await s.connection.steer(sessionId, [{ type: 'text', text: 'status?' }])).toBe(
+      'injected',
+    )
+    await settle()
+    const firstSteer = query.inputs[1]!
+    expect(firstSteer.priority).toBe('next')
+    // Must wait for command_lifecycle: queued before calling backgroundTasks.
+    expect(query.calls.filter((c) => c.method === 'backgroundTasks')).toEqual([])
+
+    query.emit({
+      type: 'command_lifecycle',
+      command_uuid: firstSteer.uuid,
+      state: 'queued',
+      session_id: sessionId,
+    })
+    await settle()
+    expect(query.calls.filter((c) => c.method === 'backgroundTasks')).toEqual([
+      { method: 'backgroundTasks', args: ['tu-bash-1'] },
+    ])
+
+    // Tool result and steer replay clear tracking so steering during text streaming uses 'now'.
+    query.emit(
+      {
+        type: 'user',
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'tu-bash-1', content: 'Running in bg' }],
+        },
+        parent_tool_use_id: null,
+        session_id: sessionId,
+      },
+      {
+        type: 'user',
+        message: { role: 'user', content: [{ type: 'text', text: 'status?' }] },
+        parent_tool_use_id: null,
+        isReplay: true,
+        uuid: firstSteer.uuid,
+        session_id: sessionId,
+      },
+    )
+    await settle()
+
+    // Case 2: steer arrives BEFORE task_started (command ran < 3s).
+    query.emit({
+      type: 'assistant',
+      message: {
+        id: 'm-bash-2',
+        model: 'claude-opus-5',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'tu-bash-2',
+            name: 'PowerShell',
+            input: { command: 'Start-Sleep 30' },
+          },
+        ],
+      },
+      parent_tool_use_id: null,
+      uuid: 'a-2',
+      session_id: sessionId,
+    })
+    await settle()
+
+    expect(await s.connection.steer(sessionId, [{ type: 'text', text: 'interrupt early' }])).toBe(
+      'injected',
+    )
+    await settle()
+    const secondSteer = query.inputs[2]!
+    expect(secondSteer.priority).toBe('next')
+
+    query.emit({
+      type: 'command_lifecycle',
+      command_uuid: secondSteer.uuid,
+      state: 'queued',
+      session_id: sessionId,
+    })
+    await settle()
+    // Still waiting for task_started.
+    expect(query.calls.filter((c) => c.method === 'backgroundTasks')).toHaveLength(1)
+
+    query.emit({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 'task-bash-2',
+      tool_use_id: 'tu-bash-2',
+      is_backgrounded: false,
+      session_id: sessionId,
+    })
+    await settle()
+    expect(query.calls.filter((c) => c.method === 'backgroundTasks')).toEqual([
+      { method: 'backgroundTasks', args: ['tu-bash-1'] },
+      { method: 'backgroundTasks', args: ['tu-bash-2'] },
+    ])
+
+    query.finish()
+    await turn
+  })
+
+  it('backgrounds only top-level foreground subagents and leaves inner tasks and non-movable tools untouched', async () => {
+    let query!: FakeQuery
+    s.sdk.script = (q) => {
+      query = q
+      q.running()
+    }
+    const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'delegate' }])
+    await settle()
+
+    // Top-level foreground Agent plus an inner Bash command carrying parent_task_id.
+    query.emit(
+      {
+        type: 'assistant',
+        message: {
+          id: 'm-agent',
+          model: 'claude-opus-5',
+          content: [{ type: 'tool_use', id: 'tu-agent', name: 'Agent', input: { prompt: 'work' } }],
+        },
+        parent_tool_use_id: null,
+        uuid: 'a-agent',
+        session_id: sessionId,
+      },
+      {
+        type: 'system',
+        subtype: 'task_started',
+        task_id: 'agent-1',
+        task_type: 'local_agent',
+        tool_use_id: 'tu-agent',
+        is_backgrounded: false,
+        session_id: sessionId,
+      },
+      {
+        type: 'assistant',
+        message: {
+          id: 'm-inner',
+          model: 'claude-opus-5',
+          content: [
+            { type: 'tool_use', id: 'tu-inner', name: 'Bash', input: { command: 'sleep 20' } },
+          ],
+        },
+        parent_tool_use_id: 'tu-agent',
+        agent_id: 'agent-1',
+        uuid: 'a-inner',
+        session_id: sessionId,
+      },
+      {
+        type: 'system',
+        subtype: 'task_started',
+        task_id: 'inner-bash-1',
+        parent_task_id: 'agent-1',
+        tool_use_id: 'tu-inner',
+        is_backgrounded: false,
+        session_id: sessionId,
+      },
+    )
+    await settle()
+
+    await s.connection.steer(sessionId, [{ type: 'text', text: 'also check docs' }])
+    await settle()
+    const agentSteer = query.inputs[1]!
+    expect(agentSteer.priority).toBe('next')
+    query.emit({
+      type: 'command_lifecycle',
+      command_uuid: agentSteer.uuid,
+      state: 'queued',
+      session_id: sessionId,
+    })
+    await settle()
+    expect(query.calls.filter((c) => c.method === 'backgroundTasks')).toEqual([
+      { method: 'backgroundTasks', args: ['tu-agent'] },
+    ])
+
+    // Finish subagent call, then run a non-movable MCP tool alongside Bash: must keep priority 'now'.
+    query.emit(
+      {
+        type: 'user',
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'tu-agent', content: 'backgrounded' }],
+        },
+        parent_tool_use_id: null,
+        session_id: sessionId,
+      },
+      {
+        type: 'user',
+        message: { role: 'user', content: [{ type: 'text', text: 'also check docs' }] },
+        parent_tool_use_id: null,
+        isReplay: true,
+        uuid: agentSteer.uuid,
+        session_id: sessionId,
+      },
+      {
+        type: 'assistant',
+        message: {
+          id: 'm-mixed',
+          model: 'claude-opus-5',
+          content: [
+            { type: 'tool_use', id: 'tu-bash-mix', name: 'Bash', input: { command: 'sleep 20' } },
+            { type: 'mcp_tool_use', id: 'tu-mcp', name: 'mcp__srv__slow', input: {} },
+          ],
+        },
+        parent_tool_use_id: null,
+        uuid: 'a-mixed',
+        session_id: sessionId,
+      },
+      {
+        type: 'system',
+        subtype: 'task_started',
+        task_id: 'bash-mix',
+        tool_use_id: 'tu-bash-mix',
+        is_backgrounded: false,
+        session_id: sessionId,
+      },
+    )
+    await settle()
+
+    await s.connection.steer(sessionId, [{ type: 'text', text: 'abort mcp' }])
+    await settle()
+    expect(query.inputs[2]!.priority).toBe('now')
+    expect(query.calls.filter((c) => c.method === 'backgroundTasks')).toHaveLength(1)
+
+    // Once the non-movable MCP tool returns, only Bash remains -> next steer moves Bash to background.
+    query.emit({
+      type: 'user',
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'tu-mcp', content: 'done' }],
+      },
+      parent_tool_use_id: null,
+      session_id: sessionId,
+    })
+    await settle()
+
+    await s.connection.steer(sessionId, [{ type: 'text', text: 'now move bash' }])
+    await settle()
+    const bashSteer = query.inputs[3]!
+    expect(bashSteer.priority).toBe('next')
+    query.emit({
+      type: 'command_lifecycle',
+      command_uuid: bashSteer.uuid,
+      state: 'queued',
+      session_id: sessionId,
+    })
+    await settle()
+    expect(query.calls.filter((c) => c.method === 'backgroundTasks')).toEqual([
+      { method: 'backgroundTasks', args: ['tu-agent'] },
+      { method: 'backgroundTasks', args: ['tu-bash-mix'] },
+    ])
+
+    query.finish()
+    await turn
+  })
+
+  it('keeps quick_reply and betweenSteps non-interrupting, while promoteSteer backgrounds foreground tasks', async () => {
+    s.sdk.init = { ...s.sdk.init, capabilities: ['quick_reply_v1'] }
+    const qrSession = await s.connection.newSession('/repo')
+    s.connection.register(qrSession.sessionId, new Target())
+    let query!: FakeQuery
+    const cancelledUuids: string[] = []
+    s.sdk.script = (q) => {
+      query = q
+      if (q.inputs.length > 1) return
+      Object.assign(q, {
+        cancelAsyncMessage: async (uuid: string) => {
+          cancelledUuids.push(uuid)
+          return true
+        },
+      })
+      q.running()
+    }
+    const turn = s.connection.prompt(qrSession.sessionId, [{ type: 'text', text: 'build' }])
+    await settle()
+
+    query.emit(
+      {
+        type: 'assistant',
+        message: {
+          id: 'm-qr-bash',
+          model: 'claude-opus-5',
+          content: [
+            { type: 'tool_use', id: 'tu-qr-bash', name: 'Bash', input: { command: 'sleep 30' } },
+          ],
+        },
+        parent_tool_use_id: null,
+        uuid: 'a-qr',
+        session_id: qrSession.sessionId,
+      },
+      {
+        type: 'system',
+        subtype: 'task_started',
+        task_id: 'task-qr-bash',
+        tool_use_id: 'tu-qr-bash',
+        is_backgrounded: false,
+        session_id: qrSession.sessionId,
+      },
+    )
+    await settle()
+
+    // betweenSteps must not background foreground tasks.
+    await s.connection.steer(qrSession.sessionId, [{ type: 'text', text: 'auto note' }], {
+      betweenSteps: true,
+    })
+    await settle()
+    query.emit({
+      type: 'command_lifecycle',
+      command_uuid: query.inputs[1]!.uuid,
+      state: 'queued',
+      session_id: qrSession.sessionId,
+    })
+    await settle()
+    expect(query.calls.filter((c) => c.method === 'backgroundTasks')).toEqual([])
+
+    // quick_reply must not background foreground tasks either.
+    let qrRef = ''
+    await s.connection.steer(qrSession.sessionId, [{ type: 'text', text: 'which port?' }], {
+      quickReply: true,
+      onQuickReplySent: (ref) => (qrRef = ref),
+    })
+    await settle()
+    expect(query.inputs[2]).toMatchObject({ priority: 'next', quick_reply: true, uuid: qrRef })
+    query.emit({
+      type: 'command_lifecycle',
+      command_uuid: qrRef,
+      state: 'queued',
+      session_id: qrSession.sessionId,
+    })
+    await settle()
+    expect(query.calls.filter((c) => c.method === 'backgroundTasks')).toEqual([])
+
+    // Clicking "Interrupt now" cancels the quick_reply steer, resends with 'next', and backgrounds Bash once queued.
+    const promoted = await s.connection.promoteSteer!(qrSession.sessionId, qrRef)
+    await settle()
+    expect(cancelledUuids).toEqual([qrRef])
+    expect(promoted.interrupted).toBe(true)
+    expect(query.inputs[3]).toMatchObject({
+      uuid: promoted.ref,
+      priority: 'next',
+      message: { content: [{ type: 'text', text: 'which port?' }] },
+    })
+    expect(query.inputs[3]!.quick_reply).toBeUndefined()
+    expect(query.calls.filter((c) => c.method === 'backgroundTasks')).toEqual([])
+
+    query.emit({
+      type: 'command_lifecycle',
+      command_uuid: promoted.ref!,
+      state: 'queued',
+      session_id: qrSession.sessionId,
+    })
+    await settle()
+    expect(query.calls.filter((c) => c.method === 'backgroundTasks')).toEqual([
+      { method: 'backgroundTasks', args: ['tu-qr-bash'] },
+    ])
+
+    query.finish()
+    await turn
+  })
+
+  it('falls back to priority now when awaiting permission, SDK lacks backgroundTasks, or disabled; withdraws on cancel', async () => {
+    let query!: FakeQuery
+    const cancelledUuids: string[] = []
+    s.sdk.script = (q) => {
+      query = q
+      if (q.inputs.length > 1) return
+      Object.assign(q, {
+        cancelAsyncMessage: async (uuid: string) => {
+          cancelledUuids.push(uuid)
+          return true
+        },
+      })
+      q.running()
+    }
+    const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'run bash' }])
+    await settle()
+
+    // 1. Top-level Bash awaiting permission stays on priority 'now'.
+    query.emit({
+      type: 'assistant',
+      message: {
+        id: 'm-perm',
+        model: 'claude-opus-5',
+        content: [
+          { type: 'tool_use', id: 'tu-perm', name: 'Bash', input: { command: 'sleep 30' } },
+        ],
+      },
+      parent_tool_use_id: null,
+      uuid: 'a-perm',
+      session_id: sessionId,
+    })
+    await settle()
+
+    const permPromise = query.options.canUseTool!(
+      'Bash',
+      { command: 'sleep 30' },
+      { signal: new AbortController().signal, toolUseID: 'tu-perm' },
+    )
+    await settle()
+    expect(target.asked).toHaveLength(1)
+
+    await s.connection.steer(sessionId, [{ type: 'text', text: 'cancel pending perm' }])
+    await settle()
+    expect(query.inputs[1]!.priority).toBe('now')
+
+    // Approve permission; now Bash is running and steer switches to 'next'.
+    target.asked[0]!.answer({ optionId: 'allow' })
+    await permPromise
+    await settle()
+
+    await s.connection.steer(sessionId, [{ type: 'text', text: 'move after approval' }])
+    await settle()
+    const movingUuid = query.inputs[2]!.uuid
+    expect(query.inputs[2]!.priority).toBe('next')
+
+    // 2. Cancelling the turn withdraws the unread moving steer and prevents late backgroundTasks.
+    const cancelling = s.connection.cancel(sessionId)
+    await settle()
+    expect(cancelledUuids).toEqual([movingUuid])
+    query.emit({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 'task-late',
+      tool_use_id: 'tu-perm',
+      is_backgrounded: false,
+      session_id: sessionId,
+    })
+    query.finish({ terminal_reason: 'aborted_tools' })
+    await cancelling
+    await turn
+    expect(query.calls.filter((c) => c.method === 'backgroundTasks')).toEqual([])
+
+    // 3. Older SDK without backgroundTasks falls back to priority 'now'.
+    s.sdk.onBackgroundTasks = null
+    const turn2 = s.connection.prompt(sessionId, [{ type: 'text', text: 'old sdk' }])
+    await settle()
+    query.emit({
+      type: 'assistant',
+      message: {
+        id: 'm-old',
+        model: 'claude-opus-5',
+        content: [{ type: 'tool_use', id: 'tu-old', name: 'Bash', input: { command: 'sleep 30' } }],
+      },
+      parent_tool_use_id: null,
+      uuid: 'a-old',
+      session_id: sessionId,
+    })
+    await settle()
+    await s.connection.steer(sessionId, [{ type: 'text', text: 'old sdk steer' }])
+    await settle()
+    expect(query.inputs[query.inputs.length - 1]!.priority).toBe('now')
+    query.finish()
+    await turn2
+
+    // 4. CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 falls back to priority 'now'.
+    const disabledSetup = await setup({ CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' })
+    const disabledSession = await disabledSetup.connection.newSession('/repo')
+    disabledSetup.connection.register(disabledSession.sessionId, new Target())
+    let disabledQuery!: FakeQuery
+    disabledSetup.sdk.script = (q) => {
+      disabledQuery = q
+      q.running()
+    }
+    const disabledTurn = disabledSetup.connection.prompt(disabledSession.sessionId, [
+      { type: 'text', text: 'disabled bg' },
+    ])
+    await settle()
+    disabledQuery.emit({
+      type: 'assistant',
+      message: {
+        id: 'm-dis',
+        model: 'claude-opus-5',
+        content: [{ type: 'tool_use', id: 'tu-dis', name: 'Bash', input: { command: 'sleep 30' } }],
+      },
+      parent_tool_use_id: null,
+      uuid: 'a-dis',
+      session_id: disabledSession.sessionId,
+    })
+    await settle()
+    await disabledSetup.connection.steer(disabledSession.sessionId, [{ type: 'text', text: 'now' }])
+    await settle()
+    expect(disabledQuery.inputs[1]!.priority).toBe('now')
+    disabledQuery.finish()
+    await disabledTurn
+    disabledSetup.connection.close()
+  })
+
+  it('logs a warning cleanly if backgroundTasks rejects', async () => {
+    const logged: { level: string; message: string }[] = []
+    const warnSetup = await setup(
+      {},
+      {},
+      {
+        hooks: {
+          traffic: () => {},
+          account: () => {},
+          ignored: () => {},
+          log: (level, message) => logged.push({ level, message }),
+        },
+      },
+    )
+    warnSetup.sdk.onBackgroundTasks = async () => {
+      throw new Error('background tasks disabled')
+    }
+    const warnSession = await warnSetup.connection.newSession('/repo')
+    warnSetup.connection.register(warnSession.sessionId, new Target())
+    let query!: FakeQuery
+    warnSetup.sdk.script = (q) => {
+      query = q
+      q.running()
+    }
+    const turn = warnSetup.connection.prompt(warnSession.sessionId, [{ type: 'text', text: 'run' }])
+    await settle()
+    query.emit(
+      {
+        type: 'assistant',
+        message: {
+          id: 'm-err',
+          model: 'claude-opus-5',
+          content: [
+            { type: 'tool_use', id: 'tu-err', name: 'Bash', input: { command: 'sleep 30' } },
+          ],
+        },
+        parent_tool_use_id: null,
+        uuid: 'a-err',
+        session_id: warnSession.sessionId,
+      },
+      {
+        type: 'system',
+        subtype: 'task_started',
+        task_id: 'task-err',
+        tool_use_id: 'tu-err',
+        is_backgrounded: false,
+        session_id: warnSession.sessionId,
+      },
+    )
+    await settle()
+    await warnSetup.connection.steer(warnSession.sessionId, [{ type: 'text', text: 'steer' }])
+    await settle()
+    query.emit({
+      type: 'command_lifecycle',
+      command_uuid: query.inputs[1]!.uuid,
+      state: 'queued',
+      session_id: warnSession.sessionId,
+    })
+    await settle()
+    expect(
+      logged.some(
+        (entry) =>
+          entry.level === 'warn' &&
+          entry.message.includes('tu-err') &&
+          entry.message.includes('background tasks disabled'),
+      ),
+    ).toBe(true)
+    query.finish()
+    await turn
+    warnSetup.connection.close()
+  })
+
   it('gives a quiet note with the next tool result, and drops it with its turn', async () => {
     let query!: FakeQuery
     s.sdk.script = (q) => {

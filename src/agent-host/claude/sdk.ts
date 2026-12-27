@@ -589,6 +589,12 @@ export interface Query extends AsyncIterable<SdkMessage> {
   getContextUsage(options?: { detail?: 'summary' | 'full' }): Promise<ContextUsageAnswer>
   accountInfo(): Promise<AccountInfo>
   stopTask(taskId: string): Promise<void>
+  /**
+   * Backgrounds in-flight foreground tasks (shell commands and subagents), like pressing Ctrl+B.
+   * Returns false when `toolUseId` matched no foreground task; throws when background tasks are
+   * disabled for the session.
+   */
+  backgroundTasks?(toolUseId?: string): Promise<boolean>
   /** Takes back a message Claude Code has not read, by its uuid; false when it is too late. */
   cancelAsyncMessage?(uuid: string): Promise<boolean>
   /** Present in the SDK Kettu pins, though not in its published types. */
