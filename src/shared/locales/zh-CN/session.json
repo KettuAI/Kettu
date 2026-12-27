@@ -1831,7 +1831,6 @@
       "turns_other": "带上前面 {{count}} 轮",
       "unchanged": "{{value}}，不变",
       "changed": "{{from}} 换成 {{to}}",
-      "skipSep": "、",
       "skipItem": "{{agent}}（{{reason}}）",
       "skip": {
         "exhausted": "额度用完",

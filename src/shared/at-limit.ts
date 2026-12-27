@@ -481,6 +481,14 @@ function candidateBlockReason(candidate: AtLimitCandidate | undefined): AtLimitS
   return null
 }
 
+/** Whether an agent could take a session over at `now` with the model it is set to. */
+export function canTakeOverNow(candidate: AtLimitCandidate, now: number): boolean {
+  return (
+    candidateBlockReason(candidate) === null &&
+    candidateExhaustedLimits(candidate.limits, modelOptionOf(candidate.config), now).length === 0
+  )
+}
+
 /** Exhausted active plan limits holding `modelOption` at `now`, latest-resetting first. */
 export function candidateExhaustedLimits(
   limits: readonly PlanLimit[] | undefined,

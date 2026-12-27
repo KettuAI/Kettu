@@ -42,6 +42,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { carriedProvider } from '../composer/carried-provider'
 import { setDraftDelegateTarget } from '../composer/delegation'
 import { useLevelName } from '../composer/level-name'
+import { ReadyAgentMarks } from '../limit-marks'
 import { AgentMenu } from '../new-session/agent-menu'
 import { useEntry, useEntryAnimation, useSessionView } from '../use-thread'
 import { PANEL } from './helpers'
@@ -292,7 +293,14 @@ function AtLimitTakeover({
             {details.skipped.length > 0 && (
               <>
                 <dt>{t('takeover.atLimit.fields.skipped')}</dt>
-                <dd>{details.skipped.map(skippedText).join(t('takeover.atLimit.skipSep'))}</dd>
+                <dd>
+                  {details.skipped.map((item) => (
+                    <span key={item.agentId} className="ks-at-limit-sw__skip">
+                      <AgentMark agent={item.agentId} size={15} hostId={hostId} />
+                      <span>{skippedText(item)}</span>
+                    </span>
+                  ))}
+                </dd>
               </>
             )}
             <dt>{t('takeover.atLimit.fields.carried')}</dt>
@@ -322,6 +330,7 @@ function AtLimitTakeover({
                 align="start"
                 trigger={
                   <Button type="button" variant="outline" size="xs" data-at-limit-pick-other="">
+                    <ReadyAgentMarks hostId={hostId} agentId={session.agentId} />
                     {t('takeover.atLimit.pickOther')}
                   </Button>
                 }

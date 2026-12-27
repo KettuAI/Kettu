@@ -1,10 +1,5 @@
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
-import {
-  ArrowDataTransferHorizontalIcon,
-  Clock01Icon,
-  PieChartIcon,
-  RefreshIcon,
-} from '@hugeicons/core-free-icons'
+import { ArrowDataTransferHorizontalIcon, PieChartIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import {
@@ -78,6 +73,7 @@ import { openUsage, THIS_COMPUTER } from '@renderer/stores/view'
 import { useAtLimitNext } from './at-limit-next'
 import { carriedProvider } from './composer/carried-provider'
 import { setDraftDelegateTarget } from './composer/delegation'
+import { ButtonAgentMark, HoldMark, ReadyAgentMarks } from './limit-marks'
 import { AgentMenu } from './new-session/agent-menu'
 import { canStart } from './new-session/start-options'
 import { useSessionView } from './use-thread'
@@ -502,7 +498,11 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
       data-limit-window={notice.window}
       data-limit-state={planned ? 'waiting' : 'stopped'}
     >
-      <Glyph icon={Clock01Icon} size={16} className="ks-limit-hold__icon" />
+      <HoldMark
+        agentId={(planned && notice.continuesBy) || agentId}
+        hostId={hostId}
+        waiting={planned}
+      />
       <div className="ks-limit-hold__body">
         <h3 className="ks-limit-hold__title tabular">{holdTitle}</h3>
         <p className="ks-limit-hold__text">{holdBody}</p>
@@ -553,7 +553,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
               {retryingBackup ? (
                 <Spinner className="size-3.5" />
               ) : (
-                <Glyph icon={RefreshIcon} size={14} data-icon="inline-start" />
+                <ButtonAgentMark agentId={backup.agentId} hostId={hostId} />
               )}
               {t('limitReached.retryWithBackup', { agent: backup.name })}
             </Button>
@@ -569,10 +569,10 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
               align="start"
               trigger={
                 <Button type="button" variant="outline" size="sm" data-limit-switch-agent="">
-                  <Glyph
-                    icon={ArrowDataTransferHorizontalIcon}
-                    size={14}
-                    data-icon="inline-start"
+                  <ReadyAgentMarks
+                    hostId={hostId}
+                    agentId={agentId}
+                    exceptHarnessOf={canRetryWithBackup ? backup.agentId : null}
                   />
                   {t('limitReached.hold.switchAgent')}
                 </Button>
