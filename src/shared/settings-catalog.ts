@@ -2230,6 +2230,17 @@ const ENTRIES = {
     warning: 'browser.externalSafety.isolateTabs.warning',
     ...flag('browser', 'isolateTabs', (file) => file.browser.isolateTabs),
   },
+  'browser.auto-close-tabs': {
+    section: 'browser',
+    row: 'auto-close-tabs',
+    group: 'browser.groups.externalSafety',
+    name: 'browser.externalSafety.autoCloseTabs.name',
+    description: 'browser.externalSafety.autoCloseTabs.description',
+    keywords: 'browser.externalSafety.autoCloseTabs.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('browser', 'autoCloseTabs', (file) => file.browser.autoCloseTabs),
+  },
   'browser.idle-detach': {
     section: 'browser',
     row: 'idle-detach',

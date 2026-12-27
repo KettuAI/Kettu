@@ -1302,6 +1302,11 @@
         "keywords": "external browser tabs privacy isolate share private chrome",
         "warning": "Lets agents list all open tabs in your desktop Chrome window (they still ask before using one)."
       },
+      "autoCloseTabs": {
+        "name": "Auto-close temporary tabs when turn ends",
+        "description": "Closes temporary external browser tabs opened by the agent after a turn finishes. Tabs marked to keep open, interacted with by you, dragged out of the Kettu group, or shared by you stay open.",
+        "keywords": "external browser auto close temporary tabs cleanup turn end kettu group chrome edge"
+      },
       "idleDetach": {
         "name": "Auto-detach debugging when idle",
         "description": "Releases the CDP attachment after a turn finishes so Chrome clears its debugging indicator.",

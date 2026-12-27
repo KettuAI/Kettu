@@ -382,6 +382,7 @@ export interface SettingsFile {
   browser: {
     defaultEngine: BrowserEngineMode // built-in by default; sessions may switch on demand
     isolateTabs: boolean // only expose Kettu-created and user-shared external tabs to agents
+    autoCloseTabs: boolean // automatically close temporary agent-opened external tabs when a turn ends
     autoTakeOverOnInteract: boolean // 历史兼容字段（外部浏览器已统一为严格锁屏 + 显式接管，不再自动穿透接管）
     idleDetach: BrowserIdleDetachMode // when to detach external CDP after a turn goes idle
     /** 内置浏览器独立代理配置（默认跟随全局代理，仅作用于内置浏览器会话分区）。 */
@@ -1471,6 +1472,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   browser: {
     defaultEngine: 'builtin',
     isolateTabs: true,
+    autoCloseTabs: true,
     autoTakeOverOnInteract: false,
     idleDetach: '60s',
     proxy: { ...DEFAULT_BROWSER_PROXY },

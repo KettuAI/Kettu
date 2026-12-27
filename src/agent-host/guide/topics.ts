@@ -436,7 +436,7 @@ If the user asks whether you can control their Chrome or Edge browser, yes: use 
 
 ## Opening pages
 
-\`browser_navigate\` opens a URL. A local dev server (localhost, 127.0.0.1, [::1], *.localhost or *.test) opens at once; any other site waits for the user to allow it. When the page calls other local ports on this host (such as a backend API or WebSocket server), list them in \`forward_ports\` so remote clients can reach them too.${devServerTerminal}
+\`browser_navigate\` opens a URL. A local dev server (localhost, 127.0.0.1, [::1], *.localhost or *.test) opens at once; any other site waits for the user to allow it. When the page calls other local ports on this host (such as a backend API or WebSocket server), list them in \`forward_ports\` so remote clients can reach them too. In external desktop browsers, temporary tabs you open close automatically when your turn ends unless you pass \`keep_open: true\` (use \`keep_open: true\` only when the user should keep viewing or interacting with the page, such as a dev preview or a page they asked you to open).${devServerTerminal}
 
 A page you use already lays out at desktop width (at least 1280 px wide) and automatically adapts its height to fill the user's panel with no empty space underneath, keeping its logical width stable across panel resizes during your turn—so do not call \`browser_resize\` just to get a desktop viewport. To check how it looks on a tablet or a phone, \`browser_resize\` lays it out at 768 by 1024 or 390 by 844 as a fixed-aspect touch device with a mobile user agent, or at a custom width for breakpoint checks (adapting height to fill the panel); the user can also pick these sizes or native pane fill in the panel, and the tab keeps whichever was picked last.
 
@@ -453,7 +453,7 @@ A page you use already lays out at desktop width (at least 1280 px wide) and aut
 
 The browser has tabs, which the user shares. Your tools act on your current tab: \`browser_tabs\` lists, opens, selects and closes tabs, and a popup a page of yours opens becomes your current tab. A tab the user selects does not. A tab the user opened is theirs: \`browser_tabs\` marks it, and your first call on it asks them in the conversation, unless they referenced it in their message. \`browser_navigate\` without a tab of your own opens one rather than taking theirs.
 
-Prefer reusing your active tab with \`browser_navigate\` across checks rather than opening extra tabs with \`browser_tabs(action: "new")\`. Keep tabs the user should view or interact with (such as a running dev server preview, a page waiting for user sign-in or review, or a page the user asked you to open). Close temporary verification, self-check, or screenshot tabs with \`browser_tabs(action: "close")\` before finishing so tabs do not pile up, especially in the user's desktop browser \`Kettu\` tab group. Never close user-shared tabs unless disconnecting them is needed.
+Prefer reusing your active tab with \`browser_navigate\` across checks rather than opening extra tabs with \`browser_tabs(action: "new")\`. In external desktop browsers (including the \`Kettu\` tab group), temporary agent-opened tabs close automatically when your turn ends unless kept via \`keep_open: true\` on \`browser_navigate\` or user interaction (take over, focusing the tab, or dragging it out of the \`Kettu\` group). You can still close extra temporary tabs early with \`browser_tabs(action: "close")\`. Never close user-shared tabs unless disconnecting them is needed.
 
 ## Who is operating
 

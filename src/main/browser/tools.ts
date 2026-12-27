@@ -110,10 +110,10 @@ export class BrowserTools {
           ? (deps.external?.agentTab(sessionId) ?? null)
           : deps.views.agentTab(sessionId),
       tabContents: (tabId) => deps.external?.tabTarget(tabId) ?? deps.views.tabContents(tabId),
-      load: async (sessionId, url) => {
+      load: async (sessionId, url, options) => {
         if (useExternal(sessionId) && deps.external) {
           // External desktop browsers render in their own window; never force-open Kettu's side panel.
-          return deps.external.load(sessionId, url)
+          return deps.external.load(sessionId, url, options)
         }
         const result = await deps.views.load(sessionId, url)
         if (!result.ok) throw refused(result)
@@ -258,11 +258,15 @@ export class BrowserTools {
   /** The turn that used the session's page ended: the page is nobody's, and waiting calls end. */
   turnEnded(sessionId: string): void {
     this.controls.turnEnded(sessionId)
+    this.deps.external?.turnEnded(sessionId)
   }
 
   /** The agent host went away: no turn uses any page now. */
   endTurns(sessionIds: readonly string[] = this.controls.keys()): void {
-    for (const sessionId of sessionIds) this.controls.turnEnded(sessionId)
+    for (const sessionId of sessionIds) {
+      this.controls.turnEnded(sessionId)
+      this.deps.external?.turnEnded(sessionId)
+    }
   }
 
   /** Whether an input event a tab's page reports right now is the agent's own. */

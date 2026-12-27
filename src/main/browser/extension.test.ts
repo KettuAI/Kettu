@@ -154,10 +154,22 @@ class MockExtensionClient {
     })
   }
 
+  /** When true, `tabs.create` respects `params.active === false` like real Chrome background tabs. */
+  honorCreateActive = false
+  /** Optional delay before answering `tabs.list`, for race-condition tests. */
+  tabsListDelayMs = 0
+
   private handleReq(id: number, method: string, params: Record<string, unknown>): void {
     if (method === 'tabs.list') {
       if (this.dropTabsList) return
-      this.send({ type: 'reply', id, ok: true, result: { tabs: [...this.tabs.values()] } })
+      const reply = (): void => {
+        this.send({ type: 'reply', id, ok: true, result: { tabs: [...this.tabs.values()] } })
+      }
+      if (this.tabsListDelayMs > 0) {
+        setTimeout(reply, this.tabsListDelayMs)
+      } else {
+        reply()
+      }
       return
     }
     if (method === 'tabs.create') {
@@ -167,7 +179,7 @@ class MockExtensionClient {
         windowId: 1,
         title: 'New Tab',
         url: String(params.url ?? 'about:blank'),
-        active: true,
+        active: this.honorCreateActive ? params.active !== false : true,
         groupId: 77,
         inKettuGroup: true,
       }
@@ -2911,6 +2923,193 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     expect(workSession.ownedTabs).toEqual([])
     expect(extB.closedTabs).toEqual([])
     expect(extB.overlayUpdates).toEqual([])
+  })
+
+  it('auto-closes temporary extension tabs on turn end while preserving kept, interacted, ungrouped, and shared tabs (#12799)', async () => {
+    const { external, tools, server } = await setup({
+      transport: 'tcp',
+      browserSettings: { defaultEngine: 'extension', autoCloseTabs: true },
+    })
+
+    const ext = new MockExtensionClient()
+    ext.honorCreateActive = true
+    ext.tabs.set(10, {
+      tabId: 10,
+      windowId: 1,
+      title: 'User Tab',
+      url: 'https://user.example.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-auto', 'Work')
+    await vi.waitFor(() => {
+      expect(server.listConnections()).toHaveLength(1)
+    })
+
+    // 1. Temporary tab opened without keep_open closes automatically when the turn ends.
+    expect(
+      'result' in
+        (await tools.call(1, 's-temp', 'browser_navigate', { url: 'http://localhost:5173/temp' })),
+    ).toBe(true)
+    const tempTabId = Number(external.agentTab('s-temp')!.split(':').at(-1))
+    expect(ext.tabs.has(tempTabId)).toBe(true)
+    tools.turnEnded('s-temp')
+    await vi.waitFor(() => {
+      expect(ext.closedTabs).toContain(tempTabId)
+      expect(external.agentTab('s-temp')).toBeNull()
+    })
+
+    // 2. Tab navigated with keep_open: true stays open across turns (even when reused without keep_open).
+    expect(
+      'result' in
+        (await tools.call(2, 's-keep', 'browser_navigate', {
+          url: 'http://localhost:5173/preview',
+          keep_open: true,
+        })),
+    ).toBe(true)
+    const keptTabId = Number(external.agentTab('s-keep')!.split(':').at(-1))
+    tools.turnEnded('s-keep')
+    await new Promise((r) => setTimeout(r, 40))
+    expect(ext.closedTabs).not.toContain(keptTabId)
+    expect(ext.tabs.has(keptTabId)).toBe(true)
+
+    expect(
+      'result' in
+        (await tools.call(3, 's-keep', 'browser_navigate', {
+          url: 'http://localhost:5173/preview-2',
+        })),
+    ).toBe(true)
+    tools.turnEnded('s-keep')
+    await new Promise((r) => setTimeout(r, 40))
+    expect(ext.closedTabs).not.toContain(keptTabId)
+
+    // 3. Background-created tab activated by the user stays open on turn end.
+    expect(
+      'result' in
+        (await tools.call(4, 's-act', 'browser_navigate', {
+          url: 'http://localhost:5173/activated',
+        })),
+    ).toBe(true)
+    const activatedTabId = Number(external.agentTab('s-act')!.split(':').at(-1))
+    ext.tabs.get(activatedTabId)!.active = true
+    ext.send({ type: 'tabActivated', tabId: activatedTabId, windowId: 1 })
+    tools.turnEnded('s-act')
+    await new Promise((r) => setTimeout(r, 40))
+    expect(ext.closedTabs).not.toContain(activatedTabId)
+
+    // 4. Tab focused by the user from Kettu's side panel stays open on turn end.
+    expect(
+      'result' in
+        (await tools.call(5, 's-focus', 'browser_navigate', {
+          url: 'http://localhost:5173/focus',
+        })),
+    ).toBe(true)
+    const focusedExtId = external.agentTab('s-focus')!
+    const focusedTabId = Number(focusedExtId.split(':').at(-1))
+    await external.focusTab(focusedExtId)
+    tools.turnEnded('s-focus')
+    await new Promise((r) => setTimeout(r, 40))
+    expect(ext.closedTabs).not.toContain(focusedTabId)
+
+    // 5. Tab dragged out of the orange Kettu group is promoted to user-shared and never closed.
+    expect(
+      'result' in
+        (await tools.call(6, 's-drag', 'browser_navigate', {
+          url: 'http://localhost:5173/dragged',
+        })),
+    ).toBe(true)
+    const draggedTabId = Number(external.agentTab('s-drag')!.split(':').at(-1))
+    const draggedRecord = ext.tabs.get(draggedTabId)!
+    draggedRecord.inKettuGroup = false
+    draggedRecord.groupId = -1
+    tools.turnEnded('s-drag')
+    await vi.waitFor(() => {
+      const state = external.sessionState('s-drag')
+      expect(state.tabs.find((t) => t.id === `ext:prof-auto:${draggedTabId}`)?.owner).toBe('user')
+    })
+    expect(ext.closedTabs).not.toContain(draggedTabId)
+    external.endSessions(['s-drag'])
+    await new Promise((r) => setTimeout(r, 40))
+    expect(ext.closedTabs).not.toContain(draggedTabId)
+
+    // 6. User-shared tabs are never closed on turn end or closeAllSessionTabs.
+    await external.shareTab('s-keep', 'ext:prof-auto:10', { makeActive: false })
+    const afterCloseAll = await external.closeAllSessionTabs('s-keep')
+    expect(ext.closedTabs).toContain(keptTabId)
+    expect(ext.closedTabs).not.toContain(10)
+    expect(afterCloseAll.tabs.map((t) => t.id)).toEqual(['ext:prof-auto:10'])
+  })
+
+  it('respects browser.autoCloseTabs=false, cancels turn-end cleanup on new activity, and closes temporary tabs on shutdown (#12799)', async () => {
+    // Part A: autoCloseTabs=false keeps temporary tabs open after turnEnded.
+    const disabled = await setup({
+      transport: 'tcp',
+      browserSettings: { defaultEngine: 'extension', autoCloseTabs: false },
+    })
+    const extOff = new MockExtensionClient()
+    await extOff.connectTcp(disabled.server.port!, disabled.server.authToken!)
+    cleanups.push(() => extOff.close())
+    extOff.hello('prof-off', 'Work')
+    await vi.waitFor(() => {
+      expect(disabled.server.listConnections()).toHaveLength(1)
+    })
+
+    expect(
+      'result' in
+        (await disabled.tools.call(1, 's-off', 'browser_navigate', {
+          url: 'http://localhost:5173/off',
+        })),
+    ).toBe(true)
+    const offTabId = Number(disabled.external.agentTab('s-off')!.split(':').at(-1))
+    disabled.tools.turnEnded('s-off')
+    await new Promise((r) => setTimeout(r, 40))
+    expect(extOff.closedTabs).not.toContain(offTabId)
+
+    // Part B: new turn starting while turnEnded refreshExtensionTabs is in-flight cancels close,
+    // and shutdown() cleans up remaining temporary tabs while preserving kept tabs.
+    const enabled = await setup({
+      transport: 'tcp',
+      browserSettings: { defaultEngine: 'extension', autoCloseTabs: true },
+    })
+    const extOn = new MockExtensionClient()
+    await extOn.connectTcp(enabled.server.port!, enabled.server.authToken!)
+    cleanups.push(() => extOn.close())
+    extOn.hello('prof-on', 'Work')
+    await vi.waitFor(() => {
+      expect(enabled.server.listConnections()).toHaveLength(1)
+    })
+
+    expect(
+      'result' in
+        (await enabled.tools.call(1, 's-race', 'browser_navigate', {
+          url: 'http://localhost:5173/race',
+        })),
+    ).toBe(true)
+    const raceTabId = Number(enabled.external.agentTab('s-race')!.split(':').at(-1))
+    extOn.tabsListDelayMs = 60
+    enabled.tools.turnEnded('s-race')
+    await new Promise((r) => setTimeout(r, 10))
+    expect('result' in (await enabled.tools.call(2, 's-race', 'browser_snapshot', {}))).toBe(true)
+    await new Promise((r) => setTimeout(r, 80))
+    expect(extOn.closedTabs).not.toContain(raceTabId)
+    expect(extOn.tabs.has(raceTabId)).toBe(true)
+
+    extOn.tabsListDelayMs = 0
+    expect(
+      'result' in
+        (await enabled.tools.call(3, 's-kept-shut', 'browser_navigate', {
+          url: 'http://localhost:5173/keep-shut',
+          keep_open: true,
+        })),
+    ).toBe(true)
+    const keptShutTabId = Number(enabled.external.agentTab('s-kept-shut')!.split(':').at(-1))
+
+    await enabled.external.shutdown()
+    expect(extOn.closedTabs).toContain(raceTabId)
+    expect(extOn.closedTabs).not.toContain(keptShutTabId)
   })
 })
 

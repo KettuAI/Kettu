@@ -2615,4 +2615,61 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
       ).toBe(true)
     })
   })
+
+  it('auto-closes temporary Chrome direct tabs on turnEnded and shutdown while honoring keep_open and autoCloseTabs=false (#12799)', async () => {
+    const { server, external, tools } = await setup({
+      browserSettings: { defaultEngine: 'autoconnect', autoCloseTabs: true },
+    })
+
+    expect(
+      'result' in
+        (await tools.call(1, 's-temp', 'browser_navigate', { url: 'http://localhost:5173/temp' })),
+    ).toBe(true)
+    const tempId = external.agentTab('s-temp')!
+    expect(server.targets.has(tempId)).toBe(true)
+
+    tools.turnEnded('s-temp')
+    await vi.waitFor(() => {
+      expect(server.targets.has(tempId)).toBe(false)
+      expect(external.agentTab('s-temp')).toBeNull()
+    })
+
+    // keep_open: true preserves the tab across turnEnded and shutdown.
+    expect(
+      'result' in
+        (await tools.call(2, 's-keep', 'browser_navigate', {
+          url: 'http://localhost:5173/keep',
+          keep_open: true,
+        })),
+    ).toBe(true)
+    const keptId = external.agentTab('s-keep')!
+    tools.turnEnded('s-keep')
+    await new Promise((r) => setTimeout(r, 30))
+    expect(server.targets.has(keptId)).toBe(true)
+
+    // Still-open temporary tab closes during shutdown(), while kept tab remains open.
+    expect(
+      'result' in
+        (await tools.call(3, 's-shut', 'browser_navigate', { url: 'http://localhost:5173/shut' })),
+    ).toBe(true)
+    const shutId = external.agentTab('s-shut')!
+    await external.shutdown()
+    expect(server.targets.has(shutId)).toBe(false)
+    expect(server.targets.has(keptId)).toBe(true)
+
+    // autoCloseTabs: false leaves temporary tabs open after turnEnded.
+    const disabled = await setup({
+      browserSettings: { defaultEngine: 'autoconnect', autoCloseTabs: false },
+    })
+    expect(
+      'result' in
+        (await disabled.tools.call(1, 's-off', 'browser_navigate', {
+          url: 'http://localhost:5173/off',
+        })),
+    ).toBe(true)
+    const offId = disabled.external.agentTab('s-off')!
+    disabled.tools.turnEnded('s-off')
+    await new Promise((r) => setTimeout(r, 30))
+    expect(disabled.server.targets.has(offId)).toBe(true)
+  })
 })

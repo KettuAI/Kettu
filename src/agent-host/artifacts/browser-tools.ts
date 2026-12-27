@@ -393,11 +393,10 @@ export const BROWSER_TOOLS: Tool[] = [
     name: 'browser_navigate',
     title: 'Navigate',
     description:
-      'Opens a URL in the session browser (built-in or connected desktop browser) and returns a ' +
-      'snapshot, reusing your active tab. Local dev servers (localhost, 127.0.0.1, [::1], ' +
-      '*.localhost, *.test) open at once; other sites ask once. Use on demand to verify visible ' +
-      'UI or interaction changes (deferring to project AGENTS.md or user preferences), keep ' +
-      'user-facing tabs open, and close temporary check tabs with browser_tabs (action: "close").',
+      'Opens a URL in the session browser, reusing your active tab, and returns a snapshot. Local ' +
+      'dev servers open at once; other sites ask once. Use on demand for visible UI or ' +
+      'interaction changes (deferring to AGENTS.md). External tabs close at turn end unless ' +
+      'keep_open is true (or browser_tabs (action: "close")).',
     inputSchema: object(
       {
         url: { type: 'string', maxLength: 8_192, description: 'An absolute http(s) address.' },
@@ -405,6 +404,10 @@ export const BROWSER_TOOLS: Tool[] = [
           type: 'array',
           items: { type: 'integer' },
           description: 'Extra local ports the page calls (e.g. API).',
+        },
+        keep_open: {
+          type: 'boolean',
+          description: 'Keep open after the turn in external browsers.',
         },
       },
       ['url'],
@@ -748,12 +751,11 @@ export const BROWSER_TOOLS: Tool[] = [
       'Lists the browser’s tabs, opens a blank one, switches to one or closes one. Your other ' +
       'browser tools act on your current tab; a tab you open or switch to becomes it, and a tab ' +
       'the user selects does not. Prefer reusing your active tab with browser_navigate instead ' +
-      'of opening extra tabs with action "new". Keep tabs the user should view or interact with ' +
-      '(such as dev previews, pages waiting for sign-in/review, or pages they asked to open), and ' +
-      'close temporary verification, self-check, or screenshot tabs with action "close" before ' +
-      'finishing so tabs do not pile up (especially in the desktop browser Kettu tab group). ' +
-      'Never close user-shared tabs unless disconnecting them is needed. Answers the tabs with ' +
-      'their indexes.',
+      'of opening extra tabs with action "new". In external desktop browsers (including the Kettu ' +
+      'tab group), temporary agent-opened tabs close automatically when your turn ends unless ' +
+      'opened with keep_open: true or interacted with by the user; you can also close extra tabs ' +
+      'early with action "close". Never close user-shared tabs unless disconnecting them is needed. ' +
+      'Answers the tabs with their indexes.',
     inputSchema: object(
       {
         action: { type: 'string', enum: [...BROWSER_TAB_ACTIONS] },
@@ -844,7 +846,7 @@ function checked(name: BrowserToolName, value: unknown): BrowserCall {
   const allowed: Record<BrowserToolName, string[]> = {
     browser_targets: [],
     browser_select_target: ['target'],
-    browser_navigate: ['url', 'forward_ports'],
+    browser_navigate: ['url', 'forward_ports', 'keep_open'],
     browser_navigate_back: [],
     browser_reload: [],
     browser_snapshot: [],
@@ -923,6 +925,8 @@ function checked(name: BrowserToolName, value: unknown): BrowserCall {
         }
         args.forward_ports = [...new Set(o.forward_ports)]
       }
+      const keepOpen = flag('keep_open')
+      if (keepOpen !== undefined) args.keep_open = keepOpen
       break
     }
     case 'browser_click': {
