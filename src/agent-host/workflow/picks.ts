@@ -293,6 +293,23 @@ export function effectiveAutoPool(
 }
 
 /**
+ * The Auto candidate pool that holds for who does `step`, or null when none does. It holds for what
+ * Auto chooses: every step of an Auto task, and in other tasks a step with a role, unless the user
+ * fixed its model by a pin or by locking the task to one.
+ */
+export function poolForStep(
+  task: Pick<TaskRecord, 'stepModel' | 'autoPool'>,
+  step: WorkflowStep,
+  autoModeTask: boolean,
+  pinned: boolean,
+): readonly AutoModelCandidate[] | null {
+  if (!autoModeTask) {
+    if (step.role === undefined || pinned || task.stepModel?.mode === 'locked') return null
+  }
+  return effectiveAutoPool(task)
+}
+
+/**
  * Resolves omitted model/effort through inherited session values and the agent's concrete default
  * model so pool validation can never be bypassed by `model: null` or default-model fallback.
  */
