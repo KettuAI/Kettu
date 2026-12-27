@@ -83,7 +83,6 @@ export interface ReplyCardProps {
 }
 
 const NO_MEMORY: CardMemory = {}
-const NARROW = 480
 
 /** A short name for a card's text, which with its reply tells it from every other card. */
 function textKey(text: string): string {
@@ -165,7 +164,7 @@ function usePlace(
   large: boolean,
   page: string | null,
 ): CardPlace {
-  const { width, scale, family } = useCardSize(box)
+  const { width, narrow, scale, family } = useCardSize(box)
   const measure = useMeasure(family)
   const memory = useReplyCardsStore((s) => s.byKey[memoryKey]) ?? NO_MEMORY
   const remember = useCallback(
@@ -183,7 +182,7 @@ function usePlace(
       sessionId,
       entryId,
       width,
-      narrow: width < NARROW,
+      narrow,
       large,
       scale,
       measure,
@@ -192,7 +191,7 @@ function usePlace(
       send,
       page,
     }),
-    [sessionId, entryId, width, large, scale, measure, memory, remember, send, page],
+    [sessionId, entryId, width, narrow, large, scale, measure, memory, remember, send, page],
   )
 }
 
