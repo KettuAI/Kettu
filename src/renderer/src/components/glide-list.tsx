@@ -17,8 +17,8 @@ export function GlideList({
   const ref = useRef<HTMLDivElement>(null)
   useGlideRows(ref, rows)
   return (
-    <div ref={ref} className={cn('relative', className)} {...props}>
-      <GlideHighlight className={cn('bg-hover', glideClassName)} />
+    <div ref={ref} className={cn('relative isolate', className)} {...props}>
+      <GlideHighlight className={cn('-z-1 bg-hover', glideClassName)} />
       {children}
     </div>
   )
