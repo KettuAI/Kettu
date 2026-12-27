@@ -230,10 +230,11 @@ export class SessionReminders {
    * A session changed: archived, it hides its reminder, and hides those of the sessions below
    * it; back again, each shows, and tells of itself when its time passed meanwhile.
    */
-  sessionsChanged(): void {
+  sessionsChanged(changedIds?: ReadonlySet<string>, checkDescendants = false): void {
     if (this.items.size === 0) return
     let back = false
     for (const item of this.items.values()) {
+      if (changedIds && !checkDescendants && !changedIds.has(item.sessionId)) continue
       const hide = this.deps.sessions.archived(item.sessionId)
       if (hide === this.hidden.has(item.id)) continue
       if (hide) {

@@ -957,6 +957,20 @@ export class ThreadStore {
     }
   }
 
+  /** Releases unused SQLite page caches on open writer and reader workers while idle. */
+  async shrinkMemory(): Promise<void> {
+    if (this.stopped || this.closing) return
+    const tasks: Promise<unknown>[] = []
+    if (!this.writer.retired) {
+      tasks.push(this.send<null>(this.writer, { op: 'shrinkMemory' }).catch(() => undefined))
+    }
+    const reader = this.reader
+    if (reader && !reader.retired) {
+      tasks.push(this.send<null>(reader, { op: 'shrinkMemory' }).catch(() => undefined))
+    }
+    if (tasks.length > 0) await Promise.all(tasks)
+  }
+
   /** Waits for the requests in flight, folds the WAL into the file and stops the workers. */
   close(): Promise<void> {
     this.closing ??= (async () => {

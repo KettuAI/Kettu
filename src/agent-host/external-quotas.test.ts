@@ -1089,4 +1089,50 @@ describe('ExternalQuotaRegistry', () => {
     expect(calls).toHaveLength(5)
     expect(timers.pending()).toBe(0)
   })
+
+  it('does not broadcast onChange when a background poll only updates check timestamps while snapshot exposes latest readAt', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_770_000_000_000)
+
+    const fixedResetAt = 1_770_003_600_000
+    const pKey = pluginQuotaSourceKey('p1', 'gw')
+    const pluginSources = [makePluginSource('p1', 'gw', 30)]
+    const readPlugin = vi.fn(async () => {
+      const now = Date.now()
+      const card = makeCard(pKey, 'c1', 42, now)
+      card.limits[0]!.resetsAt = fixedResetAt
+      return {
+        ok: true as const,
+        cards: [card],
+        readAt: now,
+      }
+    })
+
+    const onChange = vi.fn()
+    const registry = createRegistry({
+      locale: () => 'en',
+      pluginQuotaSources: () => pluginSources,
+      readPluginQuota: readPlugin,
+      listProviders: () => [],
+      providerSecretKey: () => null,
+      log: () => {},
+    })
+    registry.onChange(onChange)
+
+    const initial = await registry.refresh({ force: true })
+    expect(initial.sources[0]?.readAt).toBe(1_770_000_000_000)
+    expect(initial.cards[0]?.observedAt).toBe(1_770_000_000_000)
+
+    const changesAfterInitial = onChange.mock.calls.length
+
+    // Scheduled background poll returns identical quota values with a newer timestamp.
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(readPlugin).toHaveBeenCalledTimes(2)
+    expect(onChange.mock.calls.length).toBe(changesAfterInitial)
+
+    // Active query via snapshot() still sees the latest readAt and observedAt timestamps.
+    const latest = registry.snapshot()
+    expect(latest.sources[0]?.readAt).toBe(1_770_000_030_000)
+    expect(latest.cards[0]?.observedAt).toBe(1_770_000_030_000)
+  })
 })

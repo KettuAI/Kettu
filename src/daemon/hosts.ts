@@ -319,6 +319,7 @@ export class Hosts {
       log: agentLog,
       modulePath: bundle('agent-host.cjs'),
       socketName: 'agent-host',
+      execArgv: ['--expose-gc'],
       env: {
         ...options.env,
         UV_THREADPOOL_SIZE: options.env.UV_THREADPOOL_SIZE || '16',

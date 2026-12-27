@@ -9,6 +9,8 @@ import { Ring, TextRing } from './ring'
 
 export const TRAFFIC_MESSAGES = 2_000
 export const TRAFFIC_BYTES = 8 * 1024 * 1024
+/** Recent traffic retained after an agent process exits, for issue reports. */
+export const RELEASED_TRAFFIC_BYTES = 200 * 1024
 export const STDERR_CHARS = 64 * 1024
 export const MESSAGE_PREVIEW_CHARS = 256 * 1024
 const MAX_ESTIMATE_NODES = 10_000
@@ -677,6 +679,19 @@ export class Diagnostics {
   /** The agent's recent process events alone, which cost no parsing of its traffic. */
   agentEvents(agentId: AgentId): AgentEvent[] {
     return this.agents.get(agentId)?.events.toArray() ?? []
+  }
+
+  /**
+   * Trims an agent's in-memory traffic buffer once its process exits, keeping only the trailing
+   * `maxTrafficBytes` for issue reports while releasing the rest for GC.
+   */
+  releaseAgent(agentId: AgentId, maxTrafficBytes = RELEASED_TRAFFIC_BYTES): void {
+    const buffers = this.agents.get(agentId)
+    if (!buffers) return
+    this.flushPendingDelta(buffers)
+    buffers.traffic.trimToSize(maxTrafficBytes)
+    buffers.partial = ''
+    this.ignoredKinds.delete(agentId)
   }
 
   agentRecords(agentId: AgentId): {

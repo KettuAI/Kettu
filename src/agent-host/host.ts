@@ -509,6 +509,7 @@ import { ompModelRequests } from './model-requests/omp'
 import { piModelRequests } from './model-requests/pi'
 import { byHarness } from './model-requests/reader'
 import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
+import { createHostHousekeeping, type HostHousekeeping } from './host/runtime-housekeeping'
 import { IdleRelease } from './idle-release'
 import { runningSessionsFile } from './sessions/running-file'
 import { IDLE_DAY_MS, IdleArchiver } from './sessions/idle-archive'
@@ -758,6 +759,7 @@ export class AgentHost {
   readonly migration: MigrationService
   /** When idle Claude Code sessions let their agent go, by the setting and the system's memory. */
   private readonly idleRelease: IdleRelease
+  private readonly housekeeping: HostHousekeeping
   /** The computer's load, read only while a client watches it. */
   private readonly load: LoadMonitor
   private readonly system: SystemReader
@@ -1408,8 +1410,6 @@ export class AgentHost {
   /** Unified registry for external quota sources (Tier 2 `quotaSource` plugins + HTTP `quotaSpec`). */
   private readonly externalQuotas: ExternalQuotaRegistry
   private lastProcesses = '[]'
-  private sentFolders: string | null = null
-  private sentFolderSet = new Set<string>()
   private activityTimer: NodeJS.Timeout | null = null
   private readonly activityReport = new LiveActivityReport()
   private liveActivityEnabled: boolean
@@ -4225,15 +4225,8 @@ export class AgentHost {
             return
           }
           this.hub.broadcast(event)
-          this.reminders.store.sessionsChanged()
           this.emitCliSessionEvent({ hostId: null, sessionId: summary.id, kind: 'update' })
-          if (
-            summary.scratch ||
-            summary.worktree ||
-            (summary.projectPath !== '' && !this.sentFolderSet.has(summary.projectPath))
-          ) {
-            this.sendFolders()
-          }
+          this.housekeeping.noteSummary(summary, this.sessions.takeFoldersDirty())
           this.scheduleActivity()
           void this.bots.onLocalSessionUpdate({
             sessionId: summary.id,
@@ -4247,7 +4240,6 @@ export class AgentHost {
             interrupted: summary.interrupted ?? null,
             worker: workerOfSummary(summary),
           })
-          this.syncBotWorking()
         },
         removed: (sessionId, rev, prepared) => {
           if (prepared) {
@@ -4267,7 +4259,7 @@ export class AgentHost {
           this.hub.broadcast(event)
           if (!this.sessions.has(sessionId)) this.reminders.store.sessionRemoved(sessionId)
           this.emitCliSessionEvent({ hostId: null, sessionId, kind: 'removed' })
-          this.sendFolders()
+          this.housekeeping.noteRemoved(sessionId, this.sessions.takeFoldersDirty())
           this.scheduleActivity()
         },
         ended: (sessionIds) => {
@@ -4365,7 +4357,10 @@ export class AgentHost {
           void this.bots.onSessionViewed(sessionId)
           void runViewed(this.routines, this.sessions, sessionId)
         },
-        busy: (counts) => options.send({ type: 'host:busy-changed', ...counts }),
+        busy: (counts) => {
+          options.send({ type: 'host:busy-changed', ...counts })
+          this.housekeeping?.noteBusyCounts(counts.running)
+        },
         subagentEnded: () => options.send({ type: 'host:sound', scenario: 'subtask' }),
         completed: () => void this.star.turnCompleted(),
         planLimitNotice: (notice) =>
@@ -4739,7 +4734,7 @@ export class AgentHost {
         this.broadcast(event)
         if (event.type === 'bot.changed' || event.type === 'bot.removed') {
           this.scheduleActivity()
-          this.sendFolders()
+          this.housekeeping.sendFolders()
         }
       },
       memoryDir: (botId) => this.memory.botFolder(botId),
@@ -5192,6 +5187,20 @@ export class AgentHost {
         this.syncedChanges.saw(event)
         this.pluginWorkspace.saw(event)
       },
+      onRequestActivity: (active) => this.housekeeping.noteRequestActivity(active),
+      log,
+    })
+    this.housekeeping = createHostHousekeeping({
+      isStartupLoading: () => this.startupLoading,
+      hub: this.hub,
+      sessions: this.sessions,
+      threads: this.threads,
+      usage: this.usage,
+      reminders: this.reminders,
+      projects: this.projects,
+      bots: this.bots,
+      emitFolders: (paths) => this.options.send({ type: 'host:projects', paths }),
+      syncBotWorking: () => this.syncBotWorking(),
       log,
     })
     this.projects.setActivityLookup(() => {
@@ -5209,7 +5218,7 @@ export class AgentHost {
     this.projects.onChange(
       projectChangeBatcher.wrap((projects, noProject, projectGroups) => {
         this.broadcast({ type: 'projects.changed', projects, noProject, projectGroups })
-        this.sendFolders()
+        this.housekeeping.sendFolders()
         this.system.forgetMounts()
         this.scheduleActivity()
         this.bots.onLocalProjectsChanged(projects)
@@ -5382,7 +5391,7 @@ export class AgentHost {
     await startup.measure('external-bots', () => host.externalBots.accounts.load())
     const botsStep = await startup.run('bots', () => host.bots.load({ deferChannelSync: true }), {
       onLateSuccess: () => {
-        host.sendFolders()
+        host.housekeeping.sendFolders()
         void host.bots.syncChannels()
       },
     })
@@ -5456,7 +5465,7 @@ export class AgentHost {
       { onLateSuccess: () => finishPlugins() },
     )
     if (!recallsStep.timedOut) await startup.run('plugin-scripts', finishPlugins, { quick: true })
-    host.sendFolders()
+    host.housekeeping.sendFolders()
     const worktreesChecked = host.sessions.checkWorktrees()
     host.usage.start()
     host.externalQuotas.start()
@@ -5483,11 +5492,14 @@ export class AgentHost {
       host.tasks.startRemote()
       void host.workflowSuggestions.sweep().catch(() => {})
     }
-    if (catalogsReady) host.scheduleActivity()
-    else
+    if (catalogsReady) {
+      host.scheduleActivity()
+      host.housekeeping.checkIdle()
+    } else
       void Promise.allSettled([botsStep.settled, tasksStep.settled]).then(() => {
         host.startupLoading = false
         host.scheduleActivity()
+        host.housekeeping.checkIdle()
       })
     startPostReadyBackfills({
       platform,
@@ -5666,25 +5678,6 @@ export class AgentHost {
       }),
       git.onSessionEvents((sessionId, events) => this.sessions.gitEvents(sessionId, events)),
     ]
-  }
-
-  /**
-   * The folders terminals may open in, sent when they change: the projects, discovered repository
-   * roots, local Bot workspaces, scratch folders and sessions' worktrees.
-   */
-  private sendFolders(): void {
-    const paths = [
-      ...new Set([
-        ...this.projects.terminalPaths(),
-        ...(this.bots?.workspacePaths() ?? []),
-        ...this.sessions.sessionFolders(),
-      ]),
-    ]
-    const key = paths.join('\n')
-    if (key === this.sentFolders) return
-    this.sentFolders = key
-    this.sentFolderSet = new Set(paths)
-    this.options.send({ type: 'host:projects', paths })
   }
 
   private broadcast(event: HostEvent): void {
@@ -10556,6 +10549,7 @@ export class AgentHost {
       clearTimeout(this.activityTimer)
       this.activityTimer = null
     }
+    this.housekeeping.dispose()
     this.folderChange.dispose()
     this.stopping ??= (async () => {
       for (const controller of this.activeWorkflowPlans.values()) controller.abort()
@@ -11784,7 +11778,7 @@ export class AgentHost {
         sessions.assertNotExternalWorktree(sessionId)
         return this.gitCall(async () => {
           const worktree = await sessions.addWorktreeRepository(sessionId, repositoryPath, base)
-          this.sendFolders()
+          this.housekeeping.sendFolders()
           return worktree
         })
       },

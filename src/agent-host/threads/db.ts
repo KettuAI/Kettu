@@ -4069,15 +4069,21 @@ export class ThreadDb {
   /** Runs a non-blocking passive WAL checkpoint so reclaimed pages can truncate on disk. */
   checkpointPassive(): void {
     if (this.reader) return
-    this.guard((_sql, db) => {
-      db.exec('PRAGMA wal_checkpoint(PASSIVE)')
-    }, undefined)
+    this.guard((_sql, db) => db.exec('PRAGMA wal_checkpoint(PASSIVE)'), undefined)
   }
 
   /** Folds the WAL into the file once it is over `minBytes`; false when a reader is in the way. */
   foldWal(minBytes?: number): boolean {
     if (this.reader) return true
     return this.guard((_sql, db) => foldWal(db, this.file, minBytes), true)
+  }
+
+  shrinkMemory(): void {
+    try {
+      this.db?.exec('PRAGMA shrink_memory')
+    } catch {
+      /* ignore closed handle */
+    }
   }
 
   close(checkpoint = true): void {

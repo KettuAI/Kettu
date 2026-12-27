@@ -51,6 +51,7 @@ import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { Fetch } from '../proxy-fetch'
 import { UnreadableEntries, type UnreadableEntry } from '../unreadable'
+import { sameProviderBalanceContent } from '../agent-manager/status-dedup'
 import { detectProviderBalance, hasBalanceReader, readProviderBalance } from './balance'
 import { probeProviderQuota } from './quota'
 import type { ProviderLibraryService } from './index'
@@ -2135,9 +2136,11 @@ export class ProviderLibrary implements ProviderLibraryService {
         balance?.error && last && (last.total !== null || last.unlimited)
           ? { ...last, error: balance.error }
           : balance
-      await this.writeEntriesSnapshot(this.withEntry(providerId, nextEntry))
+      const contentChanged =
+        detectedSpec !== null || !sameProviderBalanceContent(last, nextEntry.balance)
+      if (contentChanged) await this.writeEntriesSnapshot(this.withEntry(providerId, nextEntry))
       this.entries.set(providerId, nextEntry)
-      return { balance: nextEntry.balance, changed: true }
+      return { balance: nextEntry.balance, changed: contentChanged }
     })
     if (saved.changed) this.notify()
     return saved.balance ? structuredClone(saved.balance) : null

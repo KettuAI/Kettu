@@ -158,6 +158,11 @@ import { MAX_PINNED_MODELS, type HostEvent } from '@shared/agent-host'
 import { DYNAMIC_ISLAND_PLUGIN_ID, PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
+import {
+  enableMainExposeGcSwitch,
+  scheduleMainStartupGc,
+  type MainStartupGcHandle,
+} from './idle-gc'
 import { IslandBridge } from './island/bridge'
 import { listIslandDisplays, watchIslandDisplays, watchWindowDisplay } from './island/displays'
 import { registerIslandDriver } from './island/driver'
@@ -390,6 +395,7 @@ const chromiumFeatures = [
   ...(process.platform === 'linux' ? ['OverlayScrollbar'] : []),
 ]
 app.commandLine.appendSwitch('enable-features', chromiumFeatures.join(','))
+enableMainExposeGcSwitch(app.commandLine)
 
 // Set before anything reads the data folder and before the single-instance lock, which Electron
 // keys on it.
@@ -1444,8 +1450,11 @@ async function start(): Promise<void> {
   if (modeSelected()) startNativePluginUpdateChecks(false)
   nativeTheme.on('updated', () => island.appearanceChanged())
   nativeTheme.on('updated', () => agentHost.pushColorMode(colorMode()))
+  let startupGc: MainStartupGcHandle | null = null
   const stopWatchingThemes = watchThemeFolder(themesDir, () => themes.refresh({ rescan: true }))
   app.on('will-quit', () => {
+    startupGc?.cancel()
+    startupGc = null
     stopWatchingThemes()
     nativePlugins.stopBackgroundUpdateChecks()
     island.quit()
@@ -3912,6 +3921,7 @@ async function start(): Promise<void> {
     // Remembers access that works now, so that a later refusal reads as stale.
     void fullDiskAccessStatus()
     scheduleShortcutSync()
+    startupGc = scheduleMainStartupGc({ log })
   }
   if (start === 'hidden') {
     hiddenShortcutSyncTimer = setTimeout(() => {

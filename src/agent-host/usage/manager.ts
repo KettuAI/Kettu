@@ -257,6 +257,12 @@ export class UsageManager {
     await this.deps.store?.close()
   }
 
+  /** Releases SQLite page cache if the usage worker is currently running (never wakes an idle one). */
+  async shrinkMemory(): Promise<void> {
+    if (this.stopped || this.closed) return
+    await this.deps.store?.shrinkMemory()
+  }
+
   stop(): void {
     this.stopped = true
     this.agySubagents.stop()
