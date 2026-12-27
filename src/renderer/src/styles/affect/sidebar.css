@@ -276,6 +276,14 @@
   outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 50%, transparent);
 }
+.kettu-activity-section__action--icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(20px * var(--ui-scale));
+  height: calc(18px * var(--ui-scale));
+  padding: 0;
+}
 /* While Completed selects, a row has no tools; the section's bar archives the picked ones. */
 .ui-as.ui-as .ui-as-chat-row[data-selecting] > .ui-as-chat-row__tools {
   display: none;
@@ -391,7 +399,7 @@
     [data-turn-dots],
     svg[role='img'],
     svg[class*='text-'],
-    :is([role='img'], [role='button']) > svg
+    :is([role='img'], [role='button'], .kettu-side-status-source) > svg
   ) {
   color: revert-layer;
 }
@@ -573,9 +581,15 @@
     pointer-events: none;
     transition: none;
   }
-  /* Under the hover tools the host pill, draft tag, pin mark and time hide at once, not half-cut by the fade. */
+  /* Under the hover tools the host pill, draft tag, pin mark, side-chat source and time hide at once, not half-cut by the fade. */
   .ui-as-chat-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])
-    :is(.kettu-host-pill, .kettu-draft-tag, .kettu-project-pin-mark, .kettu-row-time) {
+    :is(
+      .kettu-host-pill,
+      .kettu-draft-tag,
+      .kettu-project-pin-mark,
+      .kettu-side-status-source,
+      .kettu-row-time
+    ) {
     opacity: 0;
     pointer-events: none;
     transition: none;
@@ -618,7 +632,8 @@
 .kettu-draft-tag--interactive {
   cursor: pointer;
 }
-.kettu-project-pin-mark {
+.kettu-project-pin-mark,
+.kettu-side-status-source {
   color: var(--faint);
   transition: opacity var(--duration-fast) ease;
 }
@@ -653,6 +668,7 @@
   .kettu-host-label__state,
   .kettu-host-row__end,
   .kettu-project-pin-mark,
+  .kettu-side-status-source,
   .kettu-row-time,
   .kettu-side-label__arrow,
   .kettu-pg-head,
@@ -685,6 +701,7 @@
     .kettu-host-label__state,
     .kettu-host-row__end,
     .kettu-project-pin-mark,
+    .kettu-side-status-source,
     .kettu-row-time,
     .kettu-side-label__arrow,
     .kettu-pg-head,

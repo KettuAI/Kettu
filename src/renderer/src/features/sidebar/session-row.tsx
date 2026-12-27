@@ -798,7 +798,7 @@ export const SessionRow = memo(function SessionRow({
     />
   )
   const indicatorLabel =
-    status.running && node.summary.phase === 'waiting_model'
+    !status.sideOrigin && status.running && node.summary.phase === 'waiting_model'
       ? node.summary.modelWait?.attempt !== undefined
         ? t('indicator.retryingModel', { attempt: node.summary.modelWait.attempt })
         : t(

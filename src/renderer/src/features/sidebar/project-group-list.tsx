@@ -25,6 +25,7 @@ import { resolveHostLabel } from '@renderer/stores/hosts'
 import {
   groupSessionTree,
   projectGroupSummaries,
+  sideChatsForSummaries,
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { listedTasks, useTasksStore } from '@renderer/stores/tasks'
@@ -302,7 +303,15 @@ function CollapsedGroupStatus({
     useShallow((s): [number, number, number, number, number, number, number] => {
       const perProject: (ProjectGroupStatusCounts | null)[] = projects.map((project) => {
         const summaries = projectGroupSummaries(s.byId, project, hostId, allProjects)
-        const tree = groupSessionTree(summaries, project, hostId, allProjects, shownBotIds)
+        const sideChats = sideChatsForSummaries(s.byId, summaries)
+        const tree = groupSessionTree(
+          summaries,
+          project,
+          hostId,
+          allProjects,
+          shownBotIds,
+          sideChats,
+        )
         const tasks = listedTasks(tasksById, ownedProjectFolders(project, allProjects))
         return folderStatusCounts(tree, { away: false, tasks })
       })

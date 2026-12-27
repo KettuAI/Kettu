@@ -1,4 +1,9 @@
-import { Alert02Icon, AlertCircleIcon, Clock01Icon } from '@hugeicons/core-free-icons'
+import {
+  Alert02Icon,
+  AlertCircleIcon,
+  BubbleChatQuestionIcon,
+  Clock01Icon,
+} from '@hugeicons/core-free-icons'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { isScheduledOnlyBackground } from '@shared/agent-host'
@@ -10,7 +15,13 @@ import { agentName } from '@renderer/stores/agents'
 import { cn } from '@renderer/lib/utils'
 import { CacheRing } from './cache-status'
 import type { FolderStatus } from './folder-status'
-import { backgroundText, hasNamedBackground, type RowStatus } from './row-status'
+import {
+  backgroundText,
+  hasNamedBackground,
+  sideStatusLabel,
+  type RowStatus,
+  type SideStatusOrigin,
+} from './row-status'
 
 /**
  * One status per row, by priority: waiting for you, error, running (the turn's nine dots),
@@ -37,15 +48,25 @@ export function SessionIndicator({
   const { t } = useTranslation('sidebar')
 
   let mark = null
+  let shownKind: SideStatusOrigin | null = null
+  const sideLabel =
+    status.sideOrigin !== undefined
+      ? (label ?? sideStatusLabel(t, status.sideOrigin, status.waiting))
+      : undefined
+
   if (status.waiting > 0) {
-    const text = label ?? t('indicator.waiting', { count: status.waiting })
+    shownKind = 'waiting'
+    const text =
+      (status.sideOrigin === 'waiting' ? sideLabel : undefined) ??
+      label ??
+      t('indicator.waiting', { count: status.waiting })
     mark = (
       <span
         role="img"
         data-kettu-slot="status-dot"
         data-status="waiting"
         aria-label={text}
-        title={label}
+        title={status.sideOrigin === 'waiting' ? text : label}
         className="size-[calc(var(--status-dot-size)+2px)] rounded-(--status-dot-radius) bg-(--status-dot-waiting) shadow-[0_0_0_var(--status-dot-halo)_var(--attention-halo)]"
       />
     )
@@ -57,9 +78,16 @@ export function SessionIndicator({
       </span>
     )
   } else if (status.running) {
-    const text = label ?? t('indicator.running')
+    shownKind = 'running'
+    const text =
+      (status.sideOrigin === 'running' ? sideLabel : undefined) ?? label ?? t('indicator.running')
     mark = (
-      <span role="img" aria-label={text} title={label} className="grid">
+      <span
+        role="img"
+        aria-label={text}
+        title={status.sideOrigin === 'running' ? text : label}
+        className="grid"
+      >
         <TurnDots phase="working" />
       </span>
     )
@@ -103,9 +131,16 @@ export function SessionIndicator({
       )
     }
   } else if (status.starting) {
-    const text = label ?? t('indicator.starting')
+    shownKind = 'starting'
+    const text =
+      (status.sideOrigin === 'starting' ? sideLabel : undefined) ?? label ?? t('indicator.starting')
     mark = (
-      <span role="img" aria-label={text} title={label} className="grid">
+      <span
+        role="img"
+        aria-label={text}
+        title={status.sideOrigin === 'starting' ? text : label}
+        className="grid"
+      >
         <TurnDots phase="thinking" />
       </span>
     )
@@ -136,20 +171,47 @@ export function SessionIndicator({
   } else if (expiring) {
     mark = <CacheRing cache={expiring} />
   } else if (status.unread) {
-    const text = label ?? t('indicator.unread')
+    shownKind = 'unread'
+    const text =
+      (status.sideOrigin === 'unread' ? sideLabel : undefined) ?? label ?? t('indicator.unread')
     mark = (
       <span
         role="img"
         data-kettu-slot="status-dot"
         data-status="unread"
         aria-label={text}
-        title={label}
+        title={status.sideOrigin === 'unread' ? text : label}
         className="size-(--status-dot-size) rounded-(--status-dot-radius) bg-(--status-dot-unread)"
       />
     )
   }
 
   if (mark === null && collapseEmpty) return null
+
+  const showSideSource =
+    mark !== null && status.sideOrigin !== undefined && status.sideOrigin === shownKind
+
+  if (showSideSource && sideLabel) {
+    return (
+      <span
+        data-side-status-origin={status.sideOrigin}
+        title={sideLabel}
+        className={cn(
+          'ml-auto inline-flex shrink-0 items-center gap-0.5 transition-opacity duration-(--duration-fast)',
+          className,
+        )}
+      >
+        <span
+          aria-hidden
+          data-side-chat-source=""
+          className="kettu-side-status-source grid size-3.5 shrink-0 place-items-center"
+        >
+          <Glyph icon={BubbleChatQuestionIcon} size={11} />
+        </span>
+        <span className="grid size-4 shrink-0 place-items-center">{mark}</span>
+      </span>
+    )
+  }
 
   return (
     <span

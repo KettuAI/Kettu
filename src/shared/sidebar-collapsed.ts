@@ -43,6 +43,8 @@ export interface CollapsedSessionNode<
   summary: TSummary
   children: readonly CollapsedSessionNode<TSummary>[]
   subagents: readonly CollapsedSessionSummary[]
+  /** Non-archived side chats of this session, aggregated into collapsed folder status. */
+  sides?: readonly CollapsedSessionSummary[]
   permissionCount: number
   running: boolean
   own?: {
@@ -182,6 +184,20 @@ export function joinCollapsedBackground(
   return unnamed ? { commands: 0, subagents: 0, unnamed: true } : null
 }
 
+function isWaitingSide(side: CollapsedSessionSummary): boolean {
+  return (
+    side.archivedAt == null &&
+    (Boolean(side.folderAsk) ||
+      side.permissionCount > 0 ||
+      side.attention === 'permission' ||
+      side.status === 'awaiting_permission')
+  )
+}
+
+function isRunningSideWithoutWait(side: CollapsedSessionSummary): boolean {
+  return side.archivedAt == null && !isWaitingSide(side) && isActivelyRunning(side)
+}
+
 /** Classifies a single non-archived session node into its highest-priority collapsed folder bucket. */
 export function classifyCollapsedFolderSession(
   node: CollapsedSessionNode,
@@ -190,6 +206,7 @@ export function classifyCollapsedFolderSession(
   if (summary.archivedAt != null) return null
   const ownPermissionCount = node.own?.permissionCount ?? summary.permissionCount
   const ownRunning = node.own?.running ?? isActivelyRunning(summary)
+  const sides = node.sides
   // Bot work sessions are read-only for users; their own permission prompts are handled by the Bot
   // and count as running rather than waiting for user approval on the project folder.
   if (
@@ -197,7 +214,8 @@ export function classifyCollapsedFolderSession(
     (summary.origin !== 'bot_work' &&
       (ownPermissionCount > 0 ||
         summary.attention === 'permission' ||
-        summary.status === 'awaiting_permission'))
+        summary.status === 'awaiting_permission')) ||
+    Boolean(sides?.some(isWaitingSide))
   ) {
     return 'waiting'
   }
@@ -205,17 +223,23 @@ export function classifyCollapsedFolderSession(
     ownRunning ||
     isActivelyRunning(summary) ||
     (summary.origin === 'bot_work' && ownPermissionCount > 0) ||
-    node.subagents.some(isRunningSubagentWithoutWait)
+    node.subagents.some(isRunningSubagentWithoutWait) ||
+    Boolean(sides?.some(isRunningSideWithoutWait))
   ) {
     return 'running'
   }
   if (
     summary.status === 'starting' ||
-    node.subagents.some((agent) => agent.archivedAt == null && agent.status === 'starting')
+    node.subagents.some((agent) => agent.archivedAt == null && agent.status === 'starting') ||
+    Boolean(sides?.some((side) => side.archivedAt == null && side.status === 'starting'))
   ) {
     return 'starting'
   }
-  if (isBackgroundRunningSummary(summary) || node.subagents.some(isBackgroundRunningSummary)) {
+  if (
+    isBackgroundRunningSummary(summary) ||
+    node.subagents.some(isBackgroundRunningSummary) ||
+    Boolean(sides?.some(isBackgroundRunningSummary))
+  ) {
     return 'background'
   }
   if (showsFailure(summary)) {
@@ -224,7 +248,14 @@ export function classifyCollapsedFolderSession(
   if (summary.interrupted) {
     return 'interrupted'
   }
-  if (summary.attention === 'unread') {
+  if (
+    summary.attention === 'unread' ||
+    Boolean(
+      sides?.some(
+        (side) => side.archivedAt == null && !showsFailure(side) && side.attention === 'unread',
+      ),
+    )
+  ) {
     return 'unread'
   }
   if (isScheduledOnlySummary(summary) || node.subagents.some(isScheduledOnlySummary)) {
@@ -302,6 +333,14 @@ export function collectCollapsedFolderStatus(
             (agent) =>
               agent.archivedAt == null &&
               (agent.status === 'starting' || isBackgroundRunningSummary(agent)),
+          ) ||
+          Boolean(
+            node.sides?.some(
+              (side) =>
+                isRunningSideWithoutWait(side) ||
+                (side.archivedAt == null &&
+                  (side.status === 'starting' || isBackgroundRunningSummary(side))),
+            ),
           ))
       ) {
         hasConcurrentRunning = true

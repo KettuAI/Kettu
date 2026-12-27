@@ -4300,17 +4300,21 @@ export class AgentHost {
           const agentId = this.sessions.has(sessionId)
             ? this.sessions.summary(sessionId).agentId
             : undefined
-          // A side chat is shown beside its session, so that is where its request is answered.
+          // A side chat is shown beside its session, so clicks open the parent and its side chat.
           const main = this.sessions.sessionInfo(sessionId)?.sideOf
           if (kind !== 'turn-ended' && !main && this.pluginHooks.wants('session.needsUser')) {
             this.pluginHooks.emit('session.needsUser', this.sessions.summary(sessionId), {
               reason: kind,
             })
           }
-          // Bot work and sub-sessions stay silent on turn-ended/error unless opted in;
-          // a Bot's chats and opted-in work still obey the Bot's own notification switches.
           const bot = this.sessions.botRefOf(sessionId)
-          if (endStaysQuiet(kind, this.sessions, sessionId, this.settings)) return
+          const sideFocused = main
+            ? (() => {
+                const f = this.front(sessionId, true)
+                return this.hub.hasLocalWindowPort() ? f.local : f.any
+              })()
+            : false
+          if (endStaysQuiet(kind, this.sessions, sessionId, this.settings, sideFocused)) return
           if (kind !== 'permission' && this.inboxController.isSessionMuted(sessionId)) return
           const moment =
             kind === 'turn-ended'
@@ -4325,6 +4329,7 @@ export class AgentHost {
             {
               type: 'host:attention',
               sessionId: main ?? sessionId,
+              ...(main ? { sideSessionId: sessionId } : {}),
               kind,
               ...(agentId ? { agentId } : {}),
               ...(meta?.changedFiles ? { changedFiles: meta.changedFiles } : {}),
@@ -4337,7 +4342,7 @@ export class AgentHost {
                 ? { allowOnce: { requestId: request.id, optionId: request.allow.optionId } }
                 : {}),
               ...(request && !main ? { request } : {}),
-              front: this.front(main ?? sessionId),
+              front: this.front(sessionId),
             },
             facts,
           )
@@ -5954,8 +5959,8 @@ export class AgentHost {
   }
 
   /** Who shows a session in front now: any window or device, whether a local window, and which devices. */
-  private front(sessionId: string): AttentionFront {
-    const ports = this.sessions.showing(sessionId)
+  private front(sessionId: string, focusedOnly = false): AttentionFront {
+    const ports = this.sessions.showing(sessionId, focusedOnly)
     let local = false
     const devices: string[] = []
     for (const portId of ports) {
