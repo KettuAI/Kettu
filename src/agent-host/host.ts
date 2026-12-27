@@ -1491,7 +1491,7 @@ export class AgentHost {
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       ...systemProxySources(
         options,
-        () => this.providerLibrary.list(),
+        () => this.providerLibrary.current(),
         () => this.settings.marketplace.mcp,
       ),
     })
@@ -5352,9 +5352,13 @@ export class AgentHost {
     // Before anything starts a session, so the agents plugins added are there.
     const startedUp = Promise.withResolvers<void>()
     await startup.run('plugin-domains', () => host.pluginDomains.start(startedUp.promise))
-    void host.sessions.syncSearchIndexExclusions().catch((error: unknown) => {
-      writeLog('warn', 'host', `Could not sync initial search index exclusions: ${String(error)}`)
-    })
+    // Not before the start is over: its first read goes over every thread, and what the start asks
+    // of the same worker would wait for it.
+    void startedUp.promise
+      .then(() => host.sessions.syncSearchIndexExclusions())
+      .catch((error: unknown) => {
+        writeLog('warn', 'host', `Could not sync initial search index exclusions: ${String(error)}`)
+      })
     if (!piPermissionModesEnabled(host.settings)) host.agentOptions.dropModeOption('pi')
     const { value: interruptedIds } = await startup.bounded(
       'interrupted-sessions',
@@ -9091,7 +9095,7 @@ export class AgentHost {
     return hasUsableBoundProvider(
       agentId,
       this.agentProviders.getConfig(agentId),
-      this.providers.list(),
+      this.providerLibrary.current(),
     )
   }
 

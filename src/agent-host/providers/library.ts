@@ -810,6 +810,14 @@ export class ProviderLibrary implements ProviderLibraryService {
     this.wholeList = true
   }
 
+  /**
+   * The saved providers themselves, never to be changed or kept. `list` copies every model of every
+   * provider, which is too much for what is asked with each agent's status and each new process.
+   */
+  current(): readonly Readonly<StoredProvider>[] {
+    return [...this.entries.values()]
+  }
+
   list(): ModelProvider[] {
     return [...this.entries.values()].map((entry) => this.toPublicView(entry))
   }
