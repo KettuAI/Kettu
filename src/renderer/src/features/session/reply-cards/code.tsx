@@ -8,8 +8,9 @@ import { createCodePlugin } from '../markdown/code-plugin'
 import { codeThemeInput, useCodeThemes } from '../markdown/code-themes'
 import { useCard } from './card-context'
 import { px } from './measure'
-import { CardText } from './parts'
+import { CardText, WaitRows } from './parts'
 import { readCode } from './read-code'
+import { DataTable } from './table'
 
 function useTokens(code: string, language: string): PreviewToken[][] | null {
   const themes = useCodeThemes()
@@ -144,5 +145,40 @@ export function Code({ card }: { card: ReplyCard }) {
         </ol>
       )}
     </div>
+  )
+}
+
+/** Static code block used when reply cards are off, with any notes table kept below it. */
+export function PlainCode({ card }: { card: ReplyCard }) {
+  const raw = (card.raw ?? '').replace(/^\n+|\s+$/g, '')
+  const lines = raw === '' ? [] : raw.split('\n')
+  const hasTable = card.head !== null && card.rows.length > 0
+  const gutter = Math.max(34, String(Math.max(1, lines.length)).length * 8 + 20)
+  return (
+    <>
+      {lines.length > 0 ? (
+        <div
+          className="rc-code"
+          style={
+            {
+              '--rc-name': px(gutter),
+              marginBottom: hasTable ? px(14) : undefined,
+            } as CSSProperties
+          }
+        >
+          <div className="rc-code-lines" data-selectable="">
+            {lines.map((line, i) => (
+              <div key={i} className="rc-code-line">
+                <span aria-hidden>{i + 1}</span>
+                <code>{line || ' '}</code>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : !card.done ? (
+        <WaitRows count={3} height={24} />
+      ) : null}
+      {hasTable && <DataTable card={card} plain />}
+    </>
   )
 }

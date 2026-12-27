@@ -49,8 +49,10 @@ export function replyCardMarkdown(card: ReplyCard): string {
 /** A reply with its cards as plain Markdown; the text itself when it holds none. */
 export function withoutReplyCards(markdown: string): string {
   if (!mayHoldReplyCards(markdown)) return markdown
-  const lines = markdown.split('\n')
-  for (const fence of replyCardFences(lines).reverse()) {
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
+  const fences = replyCardFences(lines)
+  if (fences.length === 0) return markdown
+  for (const fence of fences.reverse()) {
     const card = parseReplyCard(replyCardName(fence.meta), fence.source, true)
     lines.splice(fence.start, fence.end - fence.start, replyCardMarkdown(card))
   }
