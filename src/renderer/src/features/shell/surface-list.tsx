@@ -26,8 +26,10 @@ import { ThemedControl } from '@renderer/features/theme-components/themed-contro
 import { attachGlideFill, supportsFineHover } from '@renderer/lib/glide-fill'
 import { cn } from '@renderer/lib/utils'
 import { PaneIcon } from './panel-button'
+import { pluginRow, ROW_ON, surfaceRow } from './surface-list-rows'
 import {
   MENU_ITEM,
+  pluginPaneKey,
   startArtifact,
   startPluginPane,
   startSurface,
@@ -46,11 +48,6 @@ function grouped(rows: readonly SurfaceRow[]): SurfaceRow[][] {
   return [rows.filter((row) => row.group === 0), rows.filter((row) => row.group === 1)]
 }
 
-const paneId = (pane: PluginPaneChoice): string => `${pane.plugin.pluginId}/${pane.viewId}`
-
-const ROW =
-  'flex min-h-8.5 w-full items-center gap-2.5 rounded-lg px-2.25 text-left outline-hidden focus-visible:outline-solid focus-visible:outline-offset-[-2px]'
-const ROW_ON = 'hover:bg-(--bg-hover) focus-visible:bg-(--bg-hover)'
 const GROUP = 'mt-1.25 border-t border-(--border-default) pt-1.25'
 
 /** A row of the list as the theme draws it, or as it is. */
@@ -87,7 +84,7 @@ export function SurfaceList({ panel, projectPath }: { panel: string; projectPath
   const layout = useThemeLayout('panel.launcher')
   const rows = arrange(useSurfaceRows(panel, projectPath), (row) => row.id, layout)
   const artifacts = arrange(useArtifactChoices(panel), (artifact) => artifact.id, layout)
-  const panes = arrange(usePluginPaneChoices(panel, projectPath), paneId, layout)
+  const panes = arrange(usePluginPaneChoices(panel, projectPath), pluginPaneKey, layout)
   const shownOnHover = (id: string) => layout?.hover?.includes(id)
   const onPick = (id: SurfaceRowId) => startSurface(panel, projectPath, id)
   const ref = useRef<HTMLDivElement>(null)
@@ -153,45 +150,7 @@ export function SurfaceList({ panel, projectPath }: { panel: string; projectPath
                 live: row.live ? t('surfaces.list.live') : undefined,
               }}
             >
-              <button
-                type="button"
-                role="menuitem"
-                aria-disabled={row.off ? true : undefined}
-                tabIndex={row.off ? -1 : 0}
-                onClick={row.off ? undefined : () => onPick(row.id)}
-                className={cn(ROW, row.off ? 'cursor-default py-1.5' : ROW_ON)}
-              >
-                <span
-                  className={cn('grid shrink-0 text-(--icon-default)', row.off && 'opacity-45')}
-                >
-                  <PaneIcon icon={row.icon} size={16} />
-                </span>
-                <span className={cn('flex-1 truncate', row.off && 'shrink-0 flex-none opacity-45')}>
-                  {row.label}
-                </span>
-                {row.off ? (
-                  <span className="min-w-0 flex-1 text-right text-small text-(--text-disabled)">
-                    {row.off}
-                  </span>
-                ) : (
-                  <>
-                    {row.live && (
-                      <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--attention-dot)_14%,transparent)] px-1.75 text-small text-(--attention)">
-                        {t('surfaces.list.live')}
-                      </span>
-                    )}
-                    {row.open ? (
-                      <span className="shrink-0 text-small text-(--text-disabled)">
-                        {t('surfaces.list.open')}
-                      </span>
-                    ) : (
-                      <kbd className="grid h-4.75 min-w-4.75 shrink-0 place-items-center rounded-[5px] bg-(--bg-selected) px-1.25 text-hint text-secondary">
-                        {row.key ?? row.shortcut}
-                      </kbd>
-                    )}
-                  </>
-                )}
-              </button>
+              {surfaceRow(row, () => onPick(row.id), t)}
             </LauncherRow>
           ))}
         </div>
@@ -213,7 +172,7 @@ export function SurfaceList({ panel, projectPath }: { panel: string; projectPath
                 type="button"
                 role="menuitem"
                 onClick={() => startArtifact(panel, artifact.id)}
-                className={cn(ROW, ROW_ON)}
+                className={ROW_ON}
               >
                 <span className="grid shrink-0 text-(--icon-default)">
                   <PaneIcon icon={artifact.icon} size={16} />
@@ -231,35 +190,20 @@ export function SurfaceList({ panel, projectPath }: { panel: string; projectPath
           </div>
           {panes.map((pane) => (
             <LauncherRow
-              key={paneId(pane)}
+              key={pluginPaneKey(pane)}
               themed={themed}
-              hover={shownOnHover(paneId(pane))}
+              hover={shownOnHover(pluginPaneKey(pane))}
               icon={(size = 16) => (
                 <PluginTile name={pane.plugin.name} icon={pane.plugin.icon} size={size} />
               )}
               data={{
-                id: paneId(pane),
+                id: pluginPaneKey(pane),
                 group: 'plugin',
                 label: pane.label,
                 open: pane.open ? t('surfaces.list.open') : undefined,
               }}
             >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => startPluginPane(panel, pane)}
-                className={cn(ROW, ROW_ON)}
-              >
-                <span className="grid shrink-0">
-                  <PluginTile name={pane.plugin.name} icon={pane.plugin.icon} size={16} />
-                </span>
-                <span className="flex-1 truncate">{pane.label}</span>
-                {pane.open && (
-                  <span className="shrink-0 text-small text-(--text-disabled)">
-                    {t('surfaces.list.open')}
-                  </span>
-                )}
-              </button>
+              {pluginRow(pane, () => startPluginPane(panel, pane), t)}
             </LauncherRow>
           ))}
         </div>
@@ -354,10 +298,7 @@ export function SurfaceMenuItems({
           <DropdownMenuGroup>
             <DropdownMenuLabel>{t('surfaces.list.plugins')}</DropdownMenuLabel>
             {panes.map((pane) => (
-              <DropdownMenuItem
-                key={`${pane.plugin.pluginId}/${pane.viewId}`}
-                onClick={() => onPane(pane)}
-              >
+              <DropdownMenuItem key={pluginPaneKey(pane)} onClick={() => onPane(pane)}>
                 <PluginTile name={pane.plugin.name} icon={pane.plugin.icon} size={16} />
                 <span className="truncate">{pane.label}</span>
                 {pane.open && (

@@ -219,6 +219,15 @@
       "title": "Open in the side panel",
       "text": "Everything open beside the session sits in one row of tabs. What the agent opens shows here too."
     },
+    "cards": {
+      "noChanges": "No changes",
+      "off": {
+        "noProject": "No project",
+        "firstMessage": "Send a message",
+        "noDevices": "Needs an SDK",
+        "otherHost": "This computer only"
+      }
+    },
     "unavailable": {
       "noProjectTitle": "No project selected",
       "noProjectText": "Choose a project on the New session screen to use this pane.",

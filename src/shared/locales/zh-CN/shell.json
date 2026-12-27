@@ -212,6 +212,15 @@
       "title": "在侧边面板里打开",
       "text": "会话旁边打开的东西都排在一排标签里，智能体打开的也在这里。"
     },
+    "cards": {
+      "noChanges": "没有改动",
+      "off": {
+        "noProject": "未选项目",
+        "firstMessage": "先发消息",
+        "noDevices": "缺 SDK",
+        "otherHost": "仅限这台电脑"
+      }
+    },
     "unavailable": {
       "noProjectTitle": "尚未选择项目",
       "noProjectText": "在新建会话页选择一个项目后，即可使用此面板。",
