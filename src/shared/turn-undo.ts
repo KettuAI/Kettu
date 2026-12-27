@@ -21,6 +21,7 @@ export type TurnUndoReason =
   | 'directory_in_way'
   | 'too_large'
   | 'unsupported_operation'
+  | 'already_committed'
 
 /** Exact current-state fingerprint of one file on disk, verified again before applying. */
 export interface TurnUndoFileDigest {

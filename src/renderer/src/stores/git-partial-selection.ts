@@ -8,8 +8,10 @@ import { create } from 'zustand'
 import {
   diffChangeIdentityKeys,
   extractDiffChangeRefs,
+  mergeRestoredChangeSelection,
   reconcileExcludedChanges,
   selectIncludedChanges,
+  shiftExcludedKeysAfterRemoval,
   type DiffChangeRef,
   type PartialFileCommit,
 } from '@shared/diff-change'
@@ -45,6 +47,23 @@ const NO_LEFT_OUT: readonly string[] = []
 let reconcileSeqCounter = 0
 const latestReconcileSeq = new Map<string, number>()
 
+type PendingDiffMutation =
+  | {
+      kind: 'revert'
+      token: number
+      oldVersion: string
+      fromNewVersion: string
+      afterVersion: string | null
+      removedKey: string
+    }
+  | {
+      kind: 'undo'
+      token: number
+    }
+
+let pendingMutationCounter = 0
+const pendingMutations = new Map<string, PendingDiffMutation>()
+
 function reconcileKey(projectPath: string, path: string): string {
   return `${projectPath}\0${path}`
 }
@@ -60,6 +79,119 @@ function bumpAllReconcileSeq(projectPath: string): void {
   for (const key of latestReconcileSeq.keys()) {
     if (key.startsWith(prefix)) latestReconcileSeq.set(key, ++reconcileSeqCounter)
   }
+}
+
+function clearPendingMutation(projectPath: string, path: string): void {
+  pendingMutations.delete(reconcileKey(projectPath, path))
+}
+
+function clearAllPendingMutations(projectPath: string): void {
+  const prefix = `${projectPath}\0`
+  for (const key of pendingMutations.keys()) {
+    if (key.startsWith(prefix)) pendingMutations.delete(key)
+  }
+}
+
+/**
+ * Registers an in-flight single-change revert so concurrent reconciliations wait until the host
+ * confirms the post-revert version, and the subsequent sync shifts later identical occurrences.
+ */
+export function beginRevertDiffChangeSelection(
+  projectPath: string,
+  path: string,
+  info: { oldVersion: string; fromNewVersion: string; removedKey: string },
+): number {
+  bumpReconcileSeq(projectPath, path)
+  const token = ++pendingMutationCounter
+  pendingMutations.set(reconcileKey(projectPath, path), {
+    kind: 'revert',
+    token,
+    oldVersion: info.oldVersion,
+    fromNewVersion: info.fromNewVersion,
+    afterVersion: null,
+    removedKey: info.removedKey,
+  })
+  return token
+}
+
+/** Pins the confirmed post-revert file version so the next snapshot sync applies the exact shift. */
+export function completeRevertDiffChangeSelection(
+  projectPath: string,
+  path: string,
+  token: number,
+  afterVersion: string,
+): void {
+  const key = reconcileKey(projectPath, path)
+  const current = pendingMutations.get(key)
+  if (current?.kind === 'revert' && current.token === token) {
+    current.afterVersion = afterVersion
+  }
+}
+
+/** Clears an in-flight revert guard when `git.revertDiffChange` rejects. */
+export function cancelRevertDiffChangeSelection(
+  projectPath: string,
+  path: string,
+  token: number,
+): void {
+  const key = reconcileKey(projectPath, path)
+  const current = pendingMutations.get(key)
+  if (current?.kind === 'revert' && current.token === token) {
+    pendingMutations.delete(key)
+  }
+}
+
+/** Registers an in-flight undo-revert so background reconciliations wait for `restoreFileSelection`. */
+export function beginUndoRevertDiffChangeSelection(projectPath: string, path: string): number {
+  bumpReconcileSeq(projectPath, path)
+  const token = ++pendingMutationCounter
+  pendingMutations.set(reconcileKey(projectPath, path), { kind: 'undo', token })
+  return token
+}
+
+/** Clears an in-flight undo-revert guard when `git.undoRevertDiffChange` rejects. */
+export function cancelUndoRevertDiffChangeSelection(
+  projectPath: string,
+  path: string,
+  token: number,
+): void {
+  const key = reconcileKey(projectPath, path)
+  const current = pendingMutations.get(key)
+  if (current?.kind === 'undo' && current.token === token) {
+    pendingMutations.delete(key)
+  }
+}
+
+function resolvePendingRemovedKey(
+  projectPath: string,
+  path: string,
+  prevEntry: PartialFileSelection,
+  snapshot: Pick<DiffChangeSnapshot, 'oldVersion' | 'newVersion'>,
+  explicitRemovedKey: string | null | undefined,
+  consume: boolean,
+): string | undefined {
+  const key = reconcileKey(projectPath, path)
+  if (explicitRemovedKey) {
+    if (consume && pendingMutations.get(key)?.kind === 'revert') {
+      pendingMutations.delete(key)
+    }
+    return explicitRemovedKey
+  }
+  const pending = pendingMutations.get(key)
+  if (!pending || pending.kind !== 'revert' || pending.afterVersion === null) return undefined
+  if (
+    prevEntry.oldVersion === pending.oldVersion &&
+    prevEntry.newVersion === pending.fromNewVersion &&
+    snapshot.oldVersion === pending.oldVersion &&
+    snapshot.newVersion === pending.afterVersion
+  ) {
+    if (consume) pendingMutations.delete(key)
+    return pending.removedKey
+  }
+  if (consume && snapshot.newVersion !== pending.fromNewVersion) {
+    pendingMutations.delete(key)
+  }
+  return undefined
 }
 
 export const useGitPartialSelectionStore = create<GitPartialSelectionStore>()(() => ({
@@ -139,7 +271,11 @@ function setFileEntry(projectPath: string, path: string, entry: PartialFileSelec
 /** Clears partial selections for specific file paths (e.g. after ticking/unticking in Changes or committing). */
 export function clearPartialForFiles(projectPath: string, paths: readonly string[]): void {
   if (paths.length === 0) return
-  for (let i = 0; i < paths.length; i++) bumpReconcileSeq(projectPath, paths[i]!)
+  for (let i = 0; i < paths.length; i++) {
+    const p = paths[i]!
+    bumpReconcileSeq(projectPath, p)
+    clearPendingMutation(projectPath, p)
+  }
   useGitPartialSelectionStore.setState((s) => {
     const prevProject = s.byProject[projectPath]
     if (!prevProject) return s
@@ -165,6 +301,7 @@ export function clearPartialForFiles(projectPath: string, paths: readonly string
 /** Clears every partial file selection in `projectPath` (e.g. Select all / Deselect all). */
 export function clearAllPartialForProject(projectPath: string): void {
   bumpAllReconcileSeq(projectPath)
+  clearAllPendingMutations(projectPath)
   useGitPartialSelectionStore.setState((s) => {
     if (!(projectPath in s.byProject)) return s
     const nextAll = { ...s.byProject }
@@ -208,7 +345,19 @@ export function toggleDiffChange(
   const prevEntry = useGitPartialSelectionStore.getState().byProject[projectPath]?.[snapshot.path]
   const currentExcluded = new Set<string>()
   if (prevEntry) {
-    const reconciled = reconcileExcludedChanges(keys, prevEntry.excludedKeys)
+    const removedKey = resolvePendingRemovedKey(
+      projectPath,
+      snapshot.path,
+      prevEntry,
+      snapshot,
+      undefined,
+      true,
+    )
+    const reconciled = reconcileExcludedChanges(
+      keys,
+      prevEntry.excludedKeys,
+      removedKey ? { removedKey } : undefined,
+    )
     if (reconciled.kind === 'partial') {
       for (const k of reconciled.excludedKeys) currentExcluded.add(k)
     } else if (reconciled.kind === 'none') {
@@ -236,14 +385,62 @@ export function toggleDiffChange(
   })
 }
 
+export interface SyncDiffSnapshotOptions {
+  /** Occurrence key explicitly removed by a single-change revert. */
+  removedKey?: string | null
+}
+
+/**
+ * Computes the effective excluded occurrence keys to display for `snapshot` before `syncDiffSnapshot`
+ * commits, accounting for a completed single-change revert so checkboxes never flash stale state.
+ */
+export function resolveExcludedKeysForSnapshot(
+  projectPath: string,
+  snapshot: Pick<DiffChangeSnapshot, 'path' | 'oldVersion' | 'newVersion'>,
+  nextKeys: readonly string[],
+  partialEntry: PartialFileSelection | null,
+): readonly string[] {
+  if (!partialEntry || partialEntry.excludedKeys.length === 0) return []
+  const removedKey = resolvePendingRemovedKey(
+    projectPath,
+    snapshot.path,
+    partialEntry,
+    snapshot,
+    undefined,
+    false,
+  )
+  if (!removedKey) return partialEntry.excludedKeys
+  const reconciled = reconcileExcludedChanges(nextKeys, partialEntry.excludedKeys, { removedKey })
+  if (reconciled.kind === 'partial') return reconciled.excludedKeys
+  if (reconciled.kind === 'none') return nextKeys
+  return []
+}
+
 /**
  * Reconciles an existing partial selection for `snapshot.path` after the file changes on disk.
  * Changes that are still identical keep their unticked state; new or modified changes start ticked.
+ * When a single-change revert just removed one occurrence, later identical edits shift down so
+ * their excluded state stays intact.
  */
-export function syncDiffSnapshot(projectPath: string, snapshot: DiffChangeSnapshot): void {
+export function syncDiffSnapshot(
+  projectPath: string,
+  snapshot: DiffChangeSnapshot,
+  options?: SyncDiffSnapshotOptions,
+): void {
   bumpReconcileSeq(projectPath, snapshot.path)
   const prevEntry = useGitPartialSelectionStore.getState().byProject[projectPath]?.[snapshot.path]
-  if (!prevEntry) return
+  if (!prevEntry) {
+    const key = reconcileKey(projectPath, snapshot.path)
+    const pending = pendingMutations.get(key)
+    if (
+      pending?.kind === 'revert' &&
+      pending.afterVersion !== null &&
+      snapshot.newVersion !== pending.fromNewVersion
+    ) {
+      pendingMutations.delete(key)
+    }
+    return
+  }
 
   const nextKeys = diffChangeIdentityKeys(snapshot.changes)
   if (
@@ -256,7 +453,19 @@ export function syncDiffSnapshot(projectPath: string, snapshot: DiffChangeSnapsh
     return
   }
 
-  const reconciled = reconcileExcludedChanges(nextKeys, prevEntry.excludedKeys)
+  const removedKey = resolvePendingRemovedKey(
+    projectPath,
+    snapshot.path,
+    prevEntry,
+    snapshot,
+    options?.removedKey,
+    true,
+  )
+  const reconciled = reconcileExcludedChanges(
+    nextKeys,
+    prevEntry.excludedKeys,
+    removedKey ? { removedKey } : undefined,
+  )
   if (reconciled.kind === 'all') {
     setFileEntry(projectPath, snapshot.path, null)
     return
@@ -310,6 +519,10 @@ export function prunePartialSelections(
       nextProject[moved.path] = { ...entry, path: moved.path, oldPath: moved.oldPath }
       changed = true
       continue
+    }
+    const pending = pendingMutations.get(reconcileKey(projectPath, path))
+    if (pending && pending.kind !== 'undo') {
+      pendingMutations.delete(reconcileKey(projectPath, path))
     }
     changed = true
   }
@@ -426,6 +639,8 @@ export async function reconcilePartialSelections(
   const targets = Object.values(afterPrune).filter((entry) => {
     if (ambiguousPaths.has(entry.path)) return false
     if (!activeByPath.has(entry.path)) return false
+    const pending = pendingMutations.get(reconcileKey(projectPath, entry.path))
+    if (pending && (pending.kind === 'undo' || pending.afterVersion === null)) return false
     if (!filterSet) return true
     return filterSet.has(entry.path) || (entry.oldPath !== null && filterSet.has(entry.oldPath))
   })
@@ -556,26 +771,85 @@ export function collectPartialFileCommits(
   return out
 }
 
+export interface RevertedChangeSelection {
+  /** Pre-revert snapshot of the file's changes (what Undo restores on disk). */
+  snapshot: DiffChangeSnapshot
+  /** Occurrence keys (`diffChangeIdentityKeys(snapshot.changes)`) aligned with `snapshot.changes`. */
+  keys: readonly string[]
+  /** Occurrence key of the specific change removed by the revert. */
+  revertedKey: string
+  /** Whether the reverted change was excluded (unticked) before the revert. */
+  revertedExcluded: boolean
+}
+
+export interface RevertChangeContext {
+  snapshot: DiffChangeSnapshot
+  changeIndex: number
+}
+
 export interface SavedFileSelection {
   partial: PartialFileSelection | null
   wasLeftOut: boolean
+  /** Present when captured for a specific single-change revert so Undo merges into current state. */
+  revertedChange?: RevertedChangeSelection
 }
 
-/** Captures a file's partial/left-out selection before a single-change revert so Undo restores it. */
+/** Captures a file's selection before a single-change revert so Undo restores that change's state. */
 export function snapshotFileSelection(
   projectPath: string,
   path: string,
   oldPath: string | null,
+  revertContext?: RevertChangeContext,
 ): SavedFileSelection {
   const partial = useGitPartialSelectionStore.getState().byProject[projectPath]?.[path] ?? null
   const leftOut = useGitStore.getState().leftOut[projectPath] ?? NO_LEFT_OUT
+  const wasLeftOut = leftOutMatchesFile(leftOut, path, oldPath)
+  let revertedChange: RevertedChangeSelection | undefined
+  if (
+    revertContext &&
+    revertContext.changeIndex >= 0 &&
+    revertContext.changeIndex < revertContext.snapshot.changes.length
+  ) {
+    const keys = diffChangeIdentityKeys(revertContext.snapshot.changes)
+    const revertedKey = keys[revertContext.changeIndex]!
+    let revertedExcluded = wasLeftOut
+    if (!wasLeftOut && partial) {
+      const removedKey = resolvePendingRemovedKey(
+        projectPath,
+        path,
+        partial,
+        revertContext.snapshot,
+        undefined,
+        false,
+      )
+      const reconciled = reconcileExcludedChanges(
+        keys,
+        partial.excludedKeys,
+        removedKey ? { removedKey } : undefined,
+      )
+      revertedExcluded =
+        reconciled.kind === 'none' ||
+        (reconciled.kind === 'partial' && reconciled.excludedKeys.includes(revertedKey))
+    }
+    revertedChange = {
+      snapshot: revertContext.snapshot,
+      keys,
+      revertedKey,
+      revertedExcluded,
+    }
+  }
   return {
     partial,
-    wasLeftOut: leftOutMatchesFile(leftOut, path, oldPath),
+    wasLeftOut,
+    ...(revertedChange ? { revertedChange } : {}),
   }
 }
 
-/** Restores a file's prior partial/left-out selection after undoing a single-change revert. */
+/**
+ * Restores a reverted change's pre-revert inclusion state on Undo. When `saved.revertedChange` is
+ * present, merges that single change's prior ticked/unticked state into the file's current partial
+ * selection so intervening checkbox toggles on other changes are preserved.
+ */
 export function restoreFileSelection(
   projectPath: string,
   path: string,
@@ -583,14 +857,67 @@ export function restoreFileSelection(
   saved: SavedFileSelection,
 ): void {
   bumpReconcileSeq(projectPath, path)
+  const key = reconcileKey(projectPath, path)
+  const pending = pendingMutations.get(key)
+  pendingMutations.delete(key)
+
   const leftOut = useGitStore.getState().leftOut[projectPath] ?? NO_LEFT_OUT
-  if (saved.wasLeftOut) {
-    setFileEntry(projectPath, path, null)
-    setLeftOut(projectPath, addToLeftOut(leftOut, path))
+  const currentlyLeftOut = leftOutMatchesFile(leftOut, path, oldPath)
+
+  const rc = saved.revertedChange
+  if (!rc) {
+    if (saved.wasLeftOut) {
+      setFileEntry(projectPath, path, null)
+      setLeftOut(projectPath, addToLeftOut(leftOut, path))
+      return
+    }
+    if (currentlyLeftOut) {
+      setLeftOut(projectPath, removeFromLeftOut(leftOut, path, oldPath))
+    }
+    setFileEntry(projectPath, path, saved.partial)
     return
   }
-  if (leftOutMatchesFile(leftOut, path, oldPath)) {
+
+  const currentPartial =
+    useGitPartialSelectionStore.getState().byProject[projectPath]?.[path] ?? null
+  let currentExcludedKeys: readonly string[] = []
+  if (!currentlyLeftOut && currentPartial) {
+    if (
+      pending?.kind === 'revert' &&
+      currentPartial.oldVersion === pending.oldVersion &&
+      currentPartial.newVersion === pending.fromNewVersion
+    ) {
+      currentExcludedKeys = shiftExcludedKeysAfterRemoval(
+        currentPartial.excludedKeys,
+        pending.removedKey,
+      )
+    } else {
+      currentExcludedKeys = currentPartial.excludedKeys
+    }
+  }
+
+  const merged = mergeRestoredChangeSelection(
+    rc.keys,
+    currentExcludedKeys,
+    rc.revertedKey,
+    rc.revertedExcluded,
+    currentlyLeftOut,
+  )
+  if (merged.kind === 'none') {
+    setFileEntry(projectPath, path, null)
+    if (!currentlyLeftOut) setLeftOut(projectPath, addToLeftOut(leftOut, path))
+    return
+  }
+  if (currentlyLeftOut) {
     setLeftOut(projectPath, removeFromLeftOut(leftOut, path, oldPath))
   }
-  setFileEntry(projectPath, path, saved.partial)
+  if (merged.kind === 'all') {
+    setFileEntry(projectPath, path, null)
+    return
+  }
+  setFileEntry(projectPath, path, {
+    ...rc.snapshot,
+    keys: rc.keys,
+    excludedKeys: merged.excludedKeys,
+  })
 }

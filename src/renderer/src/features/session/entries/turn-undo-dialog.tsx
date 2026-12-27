@@ -198,6 +198,18 @@ function TurnUndoDialogBody({
       if (result.status === 'conflict') {
         setPreview(result.preview)
         setStalePaths(null)
+        if (result.preview.conflicts.some((c) => c.reason === 'already_committed')) {
+          refreshGitProject(projectPath)
+          const hostId = hostOfPath(projectPath)
+          for (const conflict of result.preview.conflicts) {
+            if (!conflict.rootPath) continue
+            const qualified =
+              hostId !== null && hostOfPath(conflict.rootPath) === null
+                ? onHost(hostId, conflict.rootPath)
+                : conflict.rootPath
+            if (!sameRepoPath(qualified, projectPath)) refreshGitProject(qualified)
+          }
+        }
         return
       }
       const total =

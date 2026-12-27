@@ -297,10 +297,15 @@ vi.mock('@renderer/stores/files', () => ({
 import { parseDiffFromFile } from '@pierre/diffs'
 import { extractDiffChangeRefs } from '@shared/diff-change'
 import {
+  beginRevertDiffChangeSelection,
+  beginUndoRevertDiffChangeSelection,
+  cancelRevertDiffChangeSelection,
   clearAllPartialForProject,
   collectPartialFileCommits,
+  completeRevertDiffChangeSelection,
   prunePartialSelections,
   reconcilePartialSelections,
+  resolveExcludedKeysForSnapshot,
   restoreFileSelection,
   snapshotFileSelection,
   syncDiffSnapshot,
@@ -1760,6 +1765,250 @@ describe('git partial selection store (#11097)', () => {
 
     prunePartialSelections(repo, [changedFile('other.ts')], [])
     expect(collectPartialFileCommits(repo, ['src/app.ts'])).toEqual([])
+  })
+
+  it('keeps an excluded later identical edit unticked when reverting an earlier identical edit (#11394)', async () => {
+    const baseIni = [
+      '[alpha]',
+      'enabled=false',
+      'alpha-end',
+      '[beta]',
+      'enabled=false',
+      'beta-end',
+      '[gamma]',
+      'level=0',
+      'gamma-end',
+      '',
+    ].join('\n')
+    const allEditedIni = [
+      '[alpha]',
+      'enabled=true',
+      'alpha-end',
+      '[beta]',
+      'enabled=true',
+      'beta-end',
+      '[gamma]',
+      'level=1',
+      'gamma-end',
+      '',
+    ].join('\n')
+    const afterAlphaRevertIni = [
+      '[alpha]',
+      'enabled=false',
+      'alpha-end',
+      '[beta]',
+      'enabled=true',
+      'beta-end',
+      '[gamma]',
+      'level=1',
+      'gamma-end',
+      '',
+    ].join('\n')
+    const headVer = 'a'.repeat(64)
+    const v1 = '1'.repeat(64)
+    const v2 = '2'.repeat(64)
+
+    const snap1 = buildSnapshotFromTexts('config.ini', baseIni, allEditedIni, headVer, v1)
+    const snap2 = buildSnapshotFromTexts('config.ini', baseIni, afterAlphaRevertIni, headVer, v2)
+    expect(snap1.changes).toHaveLength(3)
+    expect(snap1.changes[0]!.contentHash).toBe(snap1.changes[1]!.contentHash)
+    expect(snap2.changes).toHaveLength(2)
+
+    // Untick beta (index 1); alpha (0) and gamma (2) remain ticked -> [true, false, true].
+    toggleDiffChange(repo, snap1, 1)
+    const saved = snapshotFileSelection(repo, 'config.ini', null, {
+      snapshot: snap1,
+      changeIndex: 0,
+    })
+    expect(saved.revertedChange?.revertedExcluded).toBe(false)
+
+    // Begin revert of alpha (index 0): an in-flight background reconcile must not clobber beta.
+    const token = beginRevertDiffChangeSelection(repo, 'config.ini', {
+      oldVersion: headVer,
+      fromNewVersion: v1,
+      removedKey: saved.revertedChange!.revertedKey,
+    })
+    hostMock.mockImplementation(async () => {
+      throw new Error('should not fetch while revert is in flight')
+    })
+    await reconcilePartialSelections(repo, [changedFile('config.ini')], ['config.ini'])
+    expect(
+      useGitPartialSelectionStore.getState().byProject[repo]?.['config.ini']?.excludedKeys,
+    ).toEqual([`${snap1.changes[1]!.contentHash}:1`])
+
+    // Host confirms post-revert version v2. Pre-effect display helper immediately shows beta excluded.
+    completeRevertDiffChangeSelection(repo, 'config.ini', token, v2)
+    const snap2Keys = [`${snap2.changes[0]!.contentHash}:0`, `${snap2.changes[1]!.contentHash}:0`]
+    expect(
+      resolveExcludedKeysForSnapshot(
+        repo,
+        snap2,
+        snap2Keys,
+        useGitPartialSelectionStore.getState().byProject[repo]?.['config.ini'] ?? null,
+      ),
+    ).toEqual([`${snap2.changes[0]!.contentHash}:0`])
+
+    // Syncing the post-revert diff keeps beta unticked and leaves only gamma in the commit selection.
+    syncDiffSnapshot(repo, snap2)
+    const partial = collectPartialFileCommits(repo, ['config.ini'])
+    expect(partial).toHaveLength(1)
+    expect(partial[0]!.newVersion).toBe(v2)
+    expect(partial[0]!.changes).toEqual([snap2.changes[1]])
+  })
+
+  it('preserves intervening checkbox toggles when undoing a single-change revert (#11396)', async () => {
+    const baseIni = [
+      '[alpha]',
+      'enabled=false',
+      'alpha-end',
+      '[beta]',
+      'enabled=false',
+      'beta-end',
+      '[gamma]',
+      'level=0',
+      'gamma-end',
+      '',
+    ].join('\n')
+    const allEditedIni = [
+      '[alpha]',
+      'enabled=auto',
+      'alpha-end',
+      '[beta]',
+      'enabled=true',
+      'beta-end',
+      '[gamma]',
+      'level=1',
+      'gamma-end',
+      '',
+    ].join('\n')
+    const afterAlphaRevertIni = [
+      '[alpha]',
+      'enabled=false',
+      'alpha-end',
+      '[beta]',
+      'enabled=true',
+      'beta-end',
+      '[gamma]',
+      'level=1',
+      'gamma-end',
+      '',
+    ].join('\n')
+    const headVer = 'a'.repeat(64)
+    const v1 = '1'.repeat(64)
+    const v2 = '2'.repeat(64)
+
+    const snap1 = buildSnapshotFromTexts('config.ini', baseIni, allEditedIni, headVer, v1)
+    const snap2 = buildSnapshotFromTexts('config.ini', baseIni, afterAlphaRevertIni, headVer, v2)
+    expect(snap1.changes).toHaveLength(3)
+    expect(snap2.changes).toHaveLength(2)
+
+    // Start with all three changes ticked, revert alpha, then untick gamma while Undo bar is open.
+    const saved = snapshotFileSelection(repo, 'config.ini', null, {
+      snapshot: snap1,
+      changeIndex: 0,
+    })
+    const revertToken = beginRevertDiffChangeSelection(repo, 'config.ini', {
+      oldVersion: headVer,
+      fromNewVersion: v1,
+      removedKey: saved.revertedChange!.revertedKey,
+    })
+    completeRevertDiffChangeSelection(repo, 'config.ini', revertToken, v2)
+    syncDiffSnapshot(repo, snap2)
+
+    toggleDiffChange(repo, snap2, 1) // untick gamma -> [true, false]
+    expect(collectPartialFileCommits(repo, ['config.ini'])[0]?.changes).toEqual([snap2.changes[0]])
+
+    // Begin Undo guard: background reconcile during undo RPC must not mutate selection.
+    beginUndoRevertDiffChangeSelection(repo, 'config.ini')
+    hostMock.mockImplementation(async () => {
+      throw new Error('should not fetch while undo is in flight')
+    })
+    await reconcilePartialSelections(repo, [changedFile('config.ini')], ['config.ini'])
+
+    // Undo restores alpha (ticked) while keeping gamma unticked -> [true, true, false].
+    restoreFileSelection(repo, 'config.ini', null, saved)
+    const partial = collectPartialFileCommits(repo, ['config.ini'])
+    expect(partial).toHaveLength(1)
+    expect(partial[0]!.newVersion).toBe(v1)
+    expect(partial[0]!.changes).toEqual([snap1.changes[0], snap1.changes[1]])
+  })
+
+  it('merges identical-edit revert, intervening untick into leftOut, and undo (#11394 + #11396)', () => {
+    const baseIni = [
+      '[alpha]',
+      'enabled=false',
+      'alpha-end',
+      '[beta]',
+      'enabled=false',
+      'beta-end',
+      '[gamma]',
+      'level=0',
+      'gamma-end',
+      '',
+    ].join('\n')
+    const allEditedIni = [
+      '[alpha]',
+      'enabled=true',
+      'alpha-end',
+      '[beta]',
+      'enabled=true',
+      'beta-end',
+      '[gamma]',
+      'level=1',
+      'gamma-end',
+      '',
+    ].join('\n')
+    const afterAlphaRevertIni = [
+      '[alpha]',
+      'enabled=false',
+      'alpha-end',
+      '[beta]',
+      'enabled=true',
+      'beta-end',
+      '[gamma]',
+      'level=1',
+      'gamma-end',
+      '',
+    ].join('\n')
+    const headVer = 'a'.repeat(64)
+    const v1 = '1'.repeat(64)
+    const v2 = '2'.repeat(64)
+
+    const snap1 = buildSnapshotFromTexts('config.ini', baseIni, allEditedIni, headVer, v1)
+    const snap2 = buildSnapshotFromTexts('config.ini', baseIni, afterAlphaRevertIni, headVer, v2)
+
+    // Untick beta (identical to alpha), revert alpha -> beta stays unticked.
+    toggleDiffChange(repo, snap1, 1)
+    const saved = snapshotFileSelection(repo, 'config.ini', null, {
+      snapshot: snap1,
+      changeIndex: 0,
+    })
+    const revertToken = beginRevertDiffChangeSelection(repo, 'config.ini', {
+      oldVersion: headVer,
+      fromNewVersion: v1,
+      removedKey: saved.revertedChange!.revertedKey,
+    })
+    completeRevertDiffChangeSelection(repo, 'config.ini', revertToken, v2)
+    syncDiffSnapshot(repo, snap2)
+
+    // Untick gamma too: all remaining changes are unticked so the file moves to leftOut.
+    toggleDiffChange(repo, snap2, 1)
+    expect(useGitStore.getState().leftOut[repo]).toContain('config.ini')
+
+    // Click Undo: alpha returns ticked, file leaves leftOut, beta and gamma stay unticked.
+    restoreFileSelection(repo, 'config.ini', null, saved)
+    expect(useGitStore.getState().leftOut[repo] ?? []).not.toContain('config.ini')
+    const partial = collectPartialFileCommits(repo, ['config.ini'])
+    expect(partial).toHaveLength(1)
+    expect(partial[0]!.changes).toEqual([snap1.changes[0]])
+
+    // Cancelling a failed revert guard leaves no stuck state.
+    const failedToken = beginRevertDiffChangeSelection(repo, 'config.ini', {
+      oldVersion: headVer,
+      fromNewVersion: v1,
+      removedKey: saved.revertedChange!.revertedKey,
+    })
+    cancelRevertDiffChangeSelection(repo, 'config.ini', failedToken)
   })
 })
 
