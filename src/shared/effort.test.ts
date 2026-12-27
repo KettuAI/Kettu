@@ -10,9 +10,11 @@ import {
   loweredLevel,
   lowestEffort,
   namedEffortLevel,
+  normalizeEffortOption,
   reconcileThoughtLevelForModelSwitch,
   rememberedEffortForModel,
   resolveSessionEffectiveEffortLabel,
+  stripEffortPrefix,
   supportedRememberedEffort,
 } from './effort'
 
@@ -38,6 +40,61 @@ describe('names Kettu gives agent options', () => {
     for (const text of ['none', 'ultra', 'default', 'on', 'high-thinking', '', null, undefined]) {
       expect(namedEffortLevel(text)).toBeNull()
     }
+  })
+
+  it('strips redundant Thinking prefixes from effort labels and normalizes option choices (#11044)', () => {
+    expect(stripEffortPrefix('Thinking Off')).toBe('Off')
+    expect(stripEffortPrefix('Thinking Low')).toBe('Low')
+    expect(stripEffortPrefix('Thinking Medium')).toBe('Medium')
+    expect(stripEffortPrefix('Thinking High')).toBe('High')
+    expect(stripEffortPrefix('Thinking Xhigh')).toBe('Xhigh')
+    expect(stripEffortPrefix('Thinking Extra High')).toBe('Extra High')
+    expect(stripEffortPrefix('Thinking Max')).toBe('Max')
+    expect(stripEffortPrefix('Thinking: high', 'Thinking')).toBe('high')
+    expect(stripEffortPrefix('Thinking')).toBe('Thinking')
+    expect(stripEffortPrefix('Thinking mode')).toBe('Thinking mode')
+
+    expect(formatEffortLabel('Thinking High')).toBe('High')
+    expect(formatEffortLabel('Thinking Max')).toBe('Max')
+    expect(formatEffortLabel('Thinking Xhigh')).toBe('Xhigh')
+
+    const kimiOption: ConfigOption = {
+      id: 'thinking',
+      name: 'Thinking',
+      category: 'thought_level',
+      type: 'select',
+      value: 'max',
+      choices: [
+        { value: 'off', name: 'Thinking Off' },
+        { value: 'low', name: 'Thinking Low' },
+        { value: 'medium', name: 'Thinking Medium' },
+        { value: 'high', name: 'Thinking High' },
+        { value: 'xhigh', name: 'Thinking Xhigh' },
+        { value: 'max', name: 'Thinking Max' },
+      ],
+    }
+    expect(normalizeEffortOption(kimiOption).choices).toEqual([
+      { value: 'off', name: 'Off' },
+      { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'high', name: 'High' },
+      { value: 'xhigh', name: 'Xhigh' },
+      { value: 'max', name: 'Max' },
+    ])
+
+    const alreadyClean: ConfigOption = {
+      id: 'thinking',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'high',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+        { value: 'max', name: 'Max' },
+      ],
+    }
+    expect(normalizeEffortOption(alreadyClean)).toBe(alreadyClean)
   })
 
   it('tells fast mode from other options', () => {

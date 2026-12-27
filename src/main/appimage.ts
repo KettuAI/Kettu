@@ -97,16 +97,32 @@ interface ProcessUse {
   /** Its working and root folders and open files. */
   links: string[]
   commandLine: string
+  /** Start time from `/proc/<pid>/stat` (field 22), used to detect PID reuse. */
+  startTime: string | null
+}
+
+export interface HandlerProcess {
+  pid: number
+  startTime: string | null
 }
 
 function within(dir: string, path: string): boolean {
   return path === dir || path.startsWith(`${dir}/`)
 }
 
+function parseStatIdentity(line: string): { state: string; startTime: string } | null {
+  const close = line.lastIndexOf(') ')
+  if (close < 0) return null
+  const fields = line.slice(close + 2).split(' ')
+  const state = fields[0] ?? ''
+  const startTime = fields[19] ?? ''
+  if (!state || !/^\d+$/.test(startTime)) return null
+  return { state, startTime }
+}
+
 /** When a process started, from its /proc `stat`; the name in it may hold spaces and brackets. */
 export function parseStartTime(line: string): string | null {
-  const fields = line.slice(line.lastIndexOf(') ') + 2).split(' ')
-  return /^\d+$/.test(fields[19] ?? '') ? fields[19]! : null
+  return parseStatIdentity(line)?.startTime ?? null
 }
 
 /** The Kettu AppImage mounts of a user in a mountinfo table, under the given folders only. */
@@ -159,12 +175,18 @@ async function processes(proc: string, uid: number): Promise<ProcessUse[]> {
       link('root'),
       ...fds.map((fd) => link(join('fd', fd))),
     ])
+    const [exe, commandLine, statLine] = await Promise.all([
+      link('exe'),
+      readFile(join(dir, 'cmdline'), 'utf8').catch(() => ''),
+      readFile(join(dir, 'stat'), 'utf8').catch(() => ''),
+    ])
     found.push({
       pid: Number(pid),
       own: owner.uid === uid,
-      exe: await link('exe'),
+      exe,
       links: links.filter((path) => path !== null),
-      commandLine: await readFile(join(dir, 'cmdline'), 'utf8').catch(() => ''),
+      commandLine,
+      startTime: parseStartTime(statLine),
     })
   }
   return found
@@ -174,11 +196,11 @@ async function processes(proc: string, uid: number): Promise<ProcessUse[]> {
  * The crash handlers a mount's app left running, or null while anything else uses the mount. A
  * command line that names the mount counts as a use, as a process may hide its links.
  */
-function leftHandlers(mount: string, running: readonly ProcessUse[]): number[] | null {
-  const handlers: number[] = []
-  for (const { pid, own, exe, links, commandLine } of running) {
+function leftHandlers(mount: string, running: readonly ProcessUse[]): HandlerProcess[] | null {
+  const handlers: HandlerProcess[] = []
+  for (const { pid, own, exe, links, commandLine, startTime } of running) {
     if (own && exe === join(mount, CRASH_HANDLER)) {
-      handlers.push(pid)
+      handlers.push({ pid, startTime })
     } else if (
       (exe !== null && within(mount, exe)) ||
       links.some((path) => within(mount, path)) ||
@@ -188,6 +210,31 @@ function leftHandlers(mount: string, running: readonly ProcessUse[]): number[] |
     }
   }
   return handlers
+}
+
+/**
+ * Re-reads `/proc/<pid>` right before signaling to confirm the process still belongs to `uid`,
+ * is alive (not zombie/dead), has the exact start time recorded during the scan, and still points
+ * its `exe` to `mount`'s crash handler, so a reused PID is never killed.
+ */
+export async function verifyCrashHandler(
+  proc: string,
+  uid: number,
+  mount: string,
+  handler: HandlerProcess,
+): Promise<boolean> {
+  if (!handler.startTime) return false
+  const dir = join(proc, String(handler.pid))
+  const [owner, statLine, exe] = await Promise.all([
+    stat(dir).catch(() => null),
+    readFile(join(dir, 'stat'), 'utf8').catch(() => ''),
+    readlink(join(dir, 'exe')).catch(() => null),
+  ])
+  if (!owner || owner.uid !== uid) return false
+  const identity = parseStatIdentity(statLine)
+  if (!identity || identity.startTime !== handler.startTime) return false
+  if (identity.state === 'Z' || identity.state === 'X') return false
+  return exe === join(mount, CRASH_HANDLER)
 }
 
 /** The AppImage mount this process runs from, or null when it does not run from one. */
@@ -319,9 +366,10 @@ export async function cleanStaleMounts(options: MountCleanupOptions): Promise<vo
   async function endHandlers(dir: string): Promise<boolean> {
     // Looked up again for each mount, right before anything is ended.
     let handlers = leftHandlers(dir, await processes(proc, uid))
-    for (const pid of handlers ?? []) {
+    for (const handler of handlers ?? []) {
+      if (!(await verifyCrashHandler(proc, uid, dir, handler))) continue
       try {
-        kill(pid)
+        kill(handler.pid)
       } catch {
         // It ended by itself.
       }

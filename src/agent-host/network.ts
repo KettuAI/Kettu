@@ -16,6 +16,7 @@ import { isLoopback, proxyFetch, type Fetch, type ProxyFetchOptions } from './pr
 import {
   createProxyAgent,
   readOsProxyBypass,
+  readOsProxyIsPac,
   resolveProxyForUrl,
   type ResolvedProxy,
   type SystemProxyResolver,
@@ -35,6 +36,8 @@ export interface HostNetworkDeps {
   resolveSystemProxy?: SystemProxyResolver
   /** What the system's proxy goes around, for the programs the host starts. */
   systemBypass?: SystemBypassReader
+  /** Whether the OS system proxy uses PAC/WPAD, so child CLIs are not given a flattened global proxy. */
+  systemIsPac?: () => Promise<boolean>
   /** Addresses of the services agents are handed; the local ones are reached without a proxy. */
   services?: () => readonly string[]
 }
@@ -52,7 +55,7 @@ export class HostNetwork {
 
   constructor(private readonly deps: HostNetworkDeps) {
     this.fetch = this.fetchFor()
-    const { env, platform, resolveSystemProxy, systemBypass, services } = deps
+    const { env, platform, resolveSystemProxy, systemBypass, systemIsPac, services } = deps
     if (!resolveSystemProxy) return
     env.followSystem(
       new SystemProxyEnv({
@@ -60,6 +63,7 @@ export class HostNetwork {
         resolve: resolveSystemProxy,
         env: () => env.ownEnv(),
         ...(systemBypass ? { bypass: systemBypass } : {}),
+        ...(systemIsPac ? { isPac: systemIsPac } : {}),
         ...(services ? { services } : {}),
       }),
     )
@@ -109,15 +113,24 @@ export class HostNetwork {
  * it is this computer's, and the services this host hands to its agents.
  */
 export function systemProxySources(
-  options: Pick<HostOptions, 'platform' | 'canResolveSystemProxy' | 'systemProxyBypass'>,
+  options: Pick<
+    HostOptions,
+    'platform' | 'canResolveSystemProxy' | 'systemProxyBypass' | 'systemProxyIsPac'
+  >,
   providers: () => readonly { endpoints: ProviderEndpoints }[],
   servers: () => readonly MarketServer[],
-): Pick<HostNetworkDeps, 'systemBypass' | 'services'> {
+): Pick<HostNetworkDeps, 'systemBypass' | 'systemIsPac' | 'services'> {
   const systemBypass =
     options.systemProxyBypass ??
     (options.canResolveSystemProxy ? () => readOsProxyBypass(options.platform) : undefined)
+  const systemIsPac =
+    options.systemProxyIsPac ??
+    (options.canResolveSystemProxy && options.platform === 'darwin'
+      ? () => readOsProxyIsPac(options.platform)
+      : undefined)
   return {
     ...(systemBypass ? { systemBypass } : {}),
+    ...(systemIsPac ? { systemIsPac } : {}),
     services: () => [
       ...providers().flatMap(({ endpoints }) => Object.values(endpoints)),
       ...servers().flatMap(({ spec }) => (spec.type === 'http' ? [spec.url] : [])),

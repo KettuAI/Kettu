@@ -9,7 +9,12 @@ import { classifyHost } from '@shared/network-host'
 import type { Platform } from '@shared/platform'
 import { bypassEntries } from '@shared/proxy-bypass'
 import { getEnv, type Env } from './find-command'
-import { isLoopbackHost, parsePacProxyResult, type SystemProxyResolver } from './proxy-resolve'
+import {
+  isLoopbackHost,
+  matchesNoProxy,
+  parsePacProxyResult,
+  type SystemProxyResolver,
+} from './proxy-resolve'
 
 /** How long a start waits for the system's proxy; it goes on without one after that. */
 export const SYSTEM_PROXY_WAIT_MS = 300
@@ -48,6 +53,8 @@ export interface SystemProxyDeps {
   resolve: SystemProxyResolver
   /** Read only when there is a proxy. */
   bypass?: SystemBypassReader
+  /** Whether the OS system proxy uses a PAC/WPAD script (cannot be flattened into global env vars). */
+  isPac?: () => Promise<boolean>
   /** The environment without the system's proxy, for the registries npm is told to use. */
   env: () => Env
   /** Addresses of services Kettu hands to agents, of which the local ones are named one by one. */
@@ -201,6 +208,11 @@ export class SystemProxyEnv {
 
   private async read(): Promise<SystemProxy | null> {
     const { platform, resolve } = this.deps
+    // On macOS, a PAC/WPAD system proxy decides per domain; flattening one probe's answer into
+    // global HTTP_PROXY/HTTPS_PROXY breaks domain routing for CLI agents compared to terminal runs.
+    if (platform === 'darwin' && (await this.deps.isPac?.().catch(() => false))) {
+      return null
+    }
     const env = this.deps.env()
     const ask = async (address: string): Promise<{ host: string; proxy: string | null }> => ({
       host: new URL(address).hostname.replace(/^\[|\]$/g, ''),
@@ -213,8 +225,23 @@ export class SystemProxyEnv {
     const https = secure.find(({ proxy }) => proxy)?.proxy ?? null
     if (!http && !https) return null
     const bypass = await (this.deps.bypass?.().catch(() => []) ?? [])
-    const direct = https ? secure.filter(({ proxy }) => !proxy).map(({ host }) => host) : []
     const around = bypass.flatMap((entry) => noProxyEntry(entry) ?? [])
+    if (platform === 'darwin') {
+      // Even when scutil metadata is unavailable, refuse to flatten split-horizon macOS probe
+      // results (multiple proxies across hosts, or DIRECT hosts not in the static bypass list).
+      const coreSecure = secure.slice(asked.length)
+      const distinctHttps = new Set(coreSecure.map(({ proxy }) => proxy).filter((p) => p !== null))
+      if (distinctHttps.size > 1) return null
+      const bypassList = [...bypass, ...around].join(',')
+      const hasUnlistedDirect =
+        https !== null &&
+        coreSecure.some(
+          ({ host, proxy }) =>
+            proxy === null && !matchesNoProxy(new URL(`https://${host}/`), bypassList),
+        )
+      if (hasUnlistedDirect) return null
+    }
+    const direct = https ? secure.filter(({ proxy }) => !proxy).map(({ host }) => host) : []
     return { http, https, direct: [...direct, ...around, ...localHosts(named)] }
   }
 }

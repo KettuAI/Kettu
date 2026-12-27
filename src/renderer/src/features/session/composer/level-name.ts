@@ -4,11 +4,9 @@ import {
   formatEffortLabel,
   namedEffortLevel,
   resolveSessionEffectiveEffortLabel,
+  stripEffortPrefix,
 } from '@shared/effort'
 import { useSettingsStore } from '@renderer/stores/settings'
-
-/** Older versions put this before Pi's levels, so an older computer or a cached list still does. */
-const PI_PREFIX = /^thinking\s*:\s*/i
 
 /** Whether the interface's language has names of its own for the levels, so the switch does something. */
 export function levelsTranslate(language: string): boolean {
@@ -28,7 +26,7 @@ export function useLevelName(translated?: boolean) {
   const on = translated ?? own
   return useCallback(
     (value: string, name?: string | null): string => {
-      const bare = name?.replace(PI_PREFIX, '')
+      const bare = name ? stripEffortPrefix(name) : undefined
       if (/^default$/i.test(value) && (!bare || /^default$/i.test(bare))) {
         return t('controls.effortDefault')
       }

@@ -133,6 +133,8 @@ export interface HostOptions {
   resolveSystemProxy?: SystemProxyResolver
   /** What the system's proxy goes around; read from the system when it is asked through the parent. */
   systemProxyBypass?: SystemBypassReader
+  /** Optional override for detecting whether the OS system proxy is PAC-based (for tests). */
+  systemProxyIsPac?: () => Promise<boolean>
   /** 当前宿主主进程是否自带内置浏览器（桌面端为 true，无头 daemon 为 false）。 */
   hasMainBrowser?: boolean
   /** True when hosted by the Electron desktop app; false/absent under the headless daemon. */
