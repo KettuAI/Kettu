@@ -71,6 +71,7 @@
     },
     "showMore_one": "Show {{count}} more",
     "showMore_other": "Show {{count}} more",
+    "viewError": "View error",
     "own": "built into {{agent}}",
     "size": "{{width}} × {{height}}"
   },
@@ -189,7 +190,7 @@
     "switch_session_agent": "Switch session agent",
     "stop_session": "Stop session",
     "request_decision": "Ask to pick an option",
-    "post_inbox": "Post to Overview",
+    "post_inbox": "Post to Inbox",
     "save_card": "Make a card",
     "request_file_access": "Request file access",
     "set_plan": "Update plan",
@@ -1027,10 +1028,10 @@
     },
     "decisionUndo": "Undid the last choice",
     "inboxAnswer": {
-      "withLabel": "Replied from Overview: {{label}}",
-      "withLabelAndNote": "Replied from Overview: {{label}} — {{note}}",
-      "withNote": "Replied from Overview: {{note}}",
-      "bare": "Replied from Overview"
+      "withLabel": "Replied from Inbox: {{label}}",
+      "withLabelAndNote": "Replied from Inbox: {{label}} — {{note}}",
+      "withNote": "Replied from Inbox: {{note}}",
+      "bare": "Replied from Inbox"
     },
     "fileAccessReopened": "Kettu reopened with Full Disk Access · continuing the task",
     "fileAccessAllowed": "Allowed reading {{label}}, continue the task"
@@ -1081,6 +1082,10 @@
     "inProgressIdle": "Compacting context automatically while idle…",
     "failedIdle": "Couldn't compact the context automatically while idle",
     "cancelledIdle": "Automatic compaction while idle cancelled",
+    "completedThreshold": "Context compacted automatically at threshold",
+    "inProgressThreshold": "Context reached threshold, compacting automatically…",
+    "failedThreshold": "Couldn't compact the context automatically at threshold",
+    "cancelledThreshold": "Automatic compaction at threshold cancelled",
     "completedByUser": "Context compacted at your request",
     "failed": "Couldn't compact the context",
     "cancelled": "Compaction cancelled",
@@ -1118,30 +1123,39 @@
   },
   "planChip": {
     "label": "Plan: step {{step}} of {{total}}, {{content}}",
+    "labelWaiting": "Plan: step {{step}} of {{total}}, {{content}}, needs your answer",
     "labelDone": "Plan: all {{total}} steps done",
     "title": "Plan",
-    "updated": "Updated {{ago}}",
     "count": "{{step}}/{{total}}",
+    "meterLabel": "{{done}} of {{total}} steps done",
+    "waiting": "Needs your answer",
+    "stopped": "Stopped",
+    "stoppedAgo": "Stopped {{ago}}",
+    "soFar": "{{time}} so far",
+    "took": "Took {{time}}",
+    "subsessionsWaiting_one": "{{count}} needs approval",
+    "subsessionsWaiting_other": "{{count}} need approval",
+    "subsessionsFailed_one": "{{count}} failed",
+    "subsessionsFailed_other": "{{count}} failed",
+    "earlySteps": "First {{count}} steps",
+    "moreSubsessions": "{{count}} more",
+    "lessSubsessions": "Show less",
     "openSubagent": "Open sub-session {{title}}",
+    "stepStatusOnly": ", {{status}}",
+    "stepStatusBeforeTime": ", {{status}}, ",
+    "stepStatus": {
+      "done": "Done",
+      "running": "In progress",
+      "waiting": "Needs your answer",
+      "ended": "Stopped",
+      "pending": "Not started"
+    },
     "subagentStatus": {
       "running": "Running",
       "waiting": "Needs approval",
       "background": "Background",
       "failed": "Failed",
       "done": "Done"
-    },
-    "trail": {
-      "running": "Working",
-      "waiting": "Needs you",
-      "failed": "Failed",
-      "done": "Done",
-      "pending": "Up next",
-      "empty": "No steps yet",
-      "untitled": "Untitled step",
-      "earlier": "earlier",
-      "more": "more",
-      "fewer": "Show fewer",
-      "count": "{done} of {total} steps done"
     }
   },
   "userActions": {
@@ -1892,7 +1906,48 @@
     "omitted_one": "What it was given. 1 earlier turn was left out; it can read it with the history tool.",
     "omitted_other": "What it was given. {{count}} earlier turns were left out; it can read them with the history tool.",
     "whole": "What it was given.",
-    "summarize": "Asked to summarize the conversation before carrying on"
+    "summarize": "Asked to summarize the conversation before carrying on",
+    "atLimit": {
+      "headline": "{{agent}} took over",
+      "why": {
+        "limit": "{{agent}} ran out of quota",
+        "disabled": "{{agent}} is turned off",
+        "revoked": "{{agent}} needs sign-in"
+      },
+      "changeSame": "same model and effort",
+      "changeEffort": "effort set to {{effort}}",
+      "changeModel": "model switched to {{model}}",
+      "changeModelEffort": "model switched to {{model}} · {{effort}}",
+      "turns_one": "with 1 earlier turn",
+      "turns_other": "with {{count}} earlier turns",
+      "unchanged": "{{value}}, unchanged",
+      "changed": "{{from}} → {{to}}",
+      "skipItem": "{{agent}} ({{reason}})",
+      "skip": {
+        "exhausted": "quota used up",
+        "exhaustedResets": "quota used up, resets {{time}}",
+        "signed_out": "signed out",
+        "disabled": "turned off",
+        "missing": "removed",
+        "unavailable": "unavailable",
+        "model_unavailable": "model unavailable",
+        "tried": "already tried"
+      },
+      "fields": {
+        "time": "Time",
+        "model": "Model",
+        "effort": "Reasoning effort",
+        "permissions": "Permissions",
+        "skipped": "Skipped",
+        "carried": "Carried over",
+        "notCarried": "Not carried"
+      },
+      "carriedTrimmed": "Original request and recent turns; it can read earlier ones itself",
+      "carriedAll": "The full earlier conversation",
+      "droppedSubagents_one": "1 running subagent; it will continue from existing changes",
+      "droppedSubagents_other": "{{count}} running subagents; it will continue from existing changes",
+      "pickOther": "Pick another"
+    }
   },
   "view": {
     "couldntOpen": "Couldn't open this session",
@@ -1927,6 +1982,7 @@
     "interrupted": {
       "titleUpdate": "Interrupted by update restart",
       "titleRestart": "Interrupted by restart",
+      "titleHost": "Interrupted by a background restart",
       "titleCrash": "Interrupted when Kettu exited unexpectedly",
       "note": "Review where it left off, then continue",
       "noteWaiting": "It was waiting for your input",
@@ -1952,16 +2008,7 @@
     "plannedWithLimit": "Will continue automatically at {{time}} after limit resets · {{limit}} limit",
     "off": "Won't continue automatically",
     "cancel": "Cancel auto-continue",
-    "cancelFailed": "Couldn't cancel auto-continue",
-    "coldCacheTitle": "Resets at {{time}}, but won’t continue automatically",
-    "coldCacheTitleWithLimit": "Resets at {{time}} · {{limit}} limit, but won’t continue automatically",
-    "coldCacheTitleReset": "Limit reset time has passed — auto-continue was paused",
-    "coldCacheTitleResetWithLimit": "{{limit}} limit reset time has passed — auto-continue was paused",
-    "coldCacheTitleNoTime": "Auto-continue paused (prompt cache will expire)",
-    "coldCacheDetail": "Context is ~{{tokens}} tokens and the prompt cache will expire before then, so auto-continue is paused to avoid a costly cold-cache rewrite. Continue manually after reset, or switch agents, compact context, or start a new session.",
-    "coldCacheDetailNoTokens": "Context is large and the prompt cache will expire before then, so auto-continue is paused to avoid a costly cold-cache rewrite. Continue manually after reset, or switch agents, compact context, or start a new session.",
-    "coldCacheDetailReset": "Context is ~{{tokens}} tokens and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session.",
-    "coldCacheDetailResetNoTokens": "Context is large and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session."
+    "cancelFailed": "Couldn't cancel auto-continue"
   },
   "continueTurn": {
     "continue": "Continue",
@@ -1984,7 +2031,21 @@
     "switchAgent": "Switch agent",
     "viewUsage": "View usage",
     "noOtherAgent": "No other available agents to switch to",
-    "heldOutside": "Release this session from the terminal before switching agents"
+    "heldOutside": "Release this session from the terminal before switching agents",
+    "hold": {
+      "waitingTitle": "Continues at {{time}}",
+      "stoppedTitle": "Quota reached, stopped",
+      "waitingOwn": "{{agent}}’s quota resets then.",
+      "waitingRetry": "Will retry {{agent}} automatically then.",
+      "waitingAllExhausted": "All fallback agents are used up. {{agent}} resets first and will take over then.",
+      "stoppedWithReset": "{{agent}}’s quota resets at {{time}}. Won’t continue automatically.",
+      "stoppedAfterReset": "{{agent}}’s quota has reset. Won’t continue automatically.",
+      "stoppedUnknown": "{{agent}}’s quota is used up. Won’t continue automatically.",
+      "dontContinue": "Don’t continue",
+      "continueAtReset": "Continue at reset",
+      "continueNow": "Continue now",
+      "switchAgent": "Switch agent"
+    }
   },
   "thread": {
     "label": "Thread",
@@ -3871,9 +3932,14 @@
       "send": "Send",
       "use": "Use this",
       "saySend": "Send it",
+      "saySendNamed": "Send it ({{name}})",
       "sayUse": "Use this draft",
+      "sayUseNamed": "Use this draft ({{name}})",
       "sayEdited": "Use my edited version:",
+      "sayEditedNamed": "Use my edited version ({{name}}):",
       "sayChange": "Change the draft: {{how}}",
+      "sayChangeNamed": "Change the draft: {{how}} ({{name}})",
+      "nth": "draft {{n}}",
       "sent": "Sent",
       "used": "Used"
     },

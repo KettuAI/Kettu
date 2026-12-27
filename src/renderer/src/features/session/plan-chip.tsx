@@ -3,48 +3,28 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
-import {
-  collectPlanTurnChildIds,
-  resolvePlanStepSessions,
-  subagentDisplayLabel,
-} from '@shared/plan-subagents'
+import { collectPlanTurnChildIds, resolvePlanStepSessions } from '@shared/plan-subagents'
 import type { PlanEntry, PlanItem, SessionStatus } from '@shared/thread'
-import {
-  AgentTrail,
-  type TrailStep,
-  type TrailSubstep,
-} from '@renderer/components/affect/agent-trail'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { StepRing, type RingStep } from '@renderer/components/ui/ring'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { useNoHover } from '@renderer/hooks/use-no-hover'
-import { longAgo, shortDuration } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
-import { secondsTime, subscribeSeconds, useNow } from '@renderer/lib/use-now'
-import { agentName } from '@renderer/stores/agents'
-import {
-  childSummaries,
-  hostOfSession,
-  sessionTitle,
-  useSessionsStore,
-} from '@renderer/stores/sessions'
+import { secondsTime, subscribeSeconds } from '@renderer/lib/use-now'
+import { childSummaries, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
 import { useHeaderChip, type HeaderChip } from './header-chip'
+import { PlanPanel } from './plan-panel'
 import { stepTime } from './plan-times'
-import { familyMemberStatus, type FamilyMemberStatus } from './session-family-model'
+import { familyMemberStatus } from './session-family-model'
 import {
   useSessionPlanState,
   type SessionPlanState,
   type SessionPlanTone,
 } from './session-header-hooks'
-import {
-  progressOf,
-  readSubagent,
-  useSubagentDigests,
-  type SubagentDigest,
-} from './subagent/progress'
+import { readSubagent, useSubagentDigests } from './subagent/progress'
 
 const EASE_OUT_QUART = [0.165, 0.84, 0.44, 1] as const
 const EMPTY_SUMMARIES: readonly SessionSummary[] = Object.freeze([])
@@ -55,46 +35,11 @@ const noTime = () => 0
 /** The plan's own turn running, that turn waiting for the user, or no longer its turn. */
 type Tone = SessionPlanTone
 
-type SubagentDisplayTone = 'running' | 'waiting' | 'background' | 'failed' | 'done'
-
-function subagentTone(status: FamilyMemberStatus): SubagentDisplayTone {
-  switch (status) {
-    case 'waiting':
-      return 'waiting'
-    case 'error':
-    case 'auth':
-      return 'failed'
-    case 'running':
-    case 'starting':
-      return 'running'
-    case 'background':
-      return 'background'
-    case 'unread':
-    case 'idle':
-      return 'done'
-  }
-}
-
-function subagentElapsedMs(
-  child: Pick<SessionSummary, 'status' | 'origin' | 'createdAt' | 'updatedAt'>,
-  digest: SubagentDigest | null,
-  now: number,
-): number | null {
-  const progress = progressOf(child, digest, now)
-  if (progress.running) {
-    return now > 0 ? progress.elapsedMs : null
-  }
-  if (progress.elapsedMs !== null) return progress.elapsedMs
-  if (child.origin === 'subagent' && child.updatedAt > child.createdAt) {
-    return child.updatedAt - child.createdAt
-  }
-  return null
-}
-
 /**
- * The session's plan in its top bar: a ring with a segment per step, the current step and which
- * step it is; pointing or clicking opens the steps as a trail, where a step's subagents or child
- * sessions branch off it and open from there. It leaves once every step is done and its turn ended.
+ * The session's plan in its top bar: a continuous ring colored by state, the current step and
+ * completion count (or waiting notice); pointing or clicking opens the plan panel, where a step's
+ * linked sub-sessions sit under it and open on click. It leaves once every step is done and its
+ * turn ended.
  */
 export function PlanChip({
   sessionId,
@@ -126,6 +71,7 @@ export function PlanChip({
             plan={state.plan}
             items={state.items}
             tone={state.tone}
+            ownTurn={state.ownTurn}
           />
         </motion.div>
       )}
@@ -145,15 +91,22 @@ export function PlanChipPopoverContent({
   onClose,
 }: {
   sessionId: string
-  state: Pick<SessionPlanState, 'plan' | 'items' | 'tone'>
+  state: Pick<SessionPlanState, 'plan' | 'items' | 'tone'> & { ownTurn?: boolean }
   open: boolean
-  /** Drops the trail's own card when another panel already frames it. */
+  /** Drops the panel's own outer framing when another popover already frames it. */
   flat?: boolean
   onClose: () => void
 }) {
   const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
   const parentAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
-  const { items, plan, tone } = state
+  const lastTurnEndedAt = useSessionsStore((s) => s.byId[sessionId]?.lastTurn?.endedAt)
+  const waitingBackground = threadState?.session.waitingBackground === true
+  const { items, plan, tone, ownTurn = false } = state
+  // Stopped time comes strictly from the plan's own turn endedAt and only when truly stopped.
+  const stoppedAt =
+    tone === 'ended' && ownTurn && !waitingBackground && typeof lastTurnEndedAt === 'number'
+      ? lastTurnEndedAt
+      : undefined
 
   const hasExplicitLinks = useMemo(
     () => items.some((item) => (item.sessionIds?.length ?? 0) > 0),
@@ -228,11 +181,11 @@ export function PlanChipPopoverContent({
   return (
     <PlanPopoverBody
       items={items}
-      updatedAt={plan.updatedAt}
       stepTimes={stepTimes}
       stepSessions={stepSessions}
       parentAgentId={parentAgentId}
       tone={tone}
+      stoppedAt={stoppedAt}
       open={open}
       flat={flat}
       onOpenSubagent={(child) => {
@@ -248,11 +201,13 @@ function Chip({
   plan,
   items,
   tone,
+  ownTurn,
 }: {
   sessionId: string
   plan: PlanEntry
   items: PlanItem[]
   tone: Tone
+  ownTurn: boolean
 }) {
   const { t } = useTranslation('session')
   const draw = useHeaderChip()
@@ -271,14 +226,20 @@ function Chip({
   const step = index + 1
   // The count is what is done, as the popover's header counts it.
   const done = items.filter((item) => item.status === 'completed').length
-  const text = doing >= 0 || next >= 0 ? items[index]!.content : null
-  const label = text
-    ? t('planChip.label', { step, total, content: text })
-    : t('planChip.labelDone', { total })
+  const allDone = total > 0 && done === total
+  const chipTone = allDone ? 'done' : tone
+  const text = !allDone && (doing >= 0 || next >= 0) ? items[index]!.content : null
+  const label =
+    chipTone === 'waiting' && text
+      ? t('planChip.labelWaiting', { step, total, content: text })
+      : text
+        ? t('planChip.label', { step, total, content: text })
+        : t('planChip.labelDone', { total })
 
-  const count = t('planChip.count', { step: done, total })
+  const count =
+    chipTone === 'waiting' ? t('planChip.waiting') : t('planChip.count', { step: done, total })
   const look: HeaderChip = { id: 'plan', label, tone, text: text ?? undefined, count }
-  const ring = <PlanRing items={items} />
+  const ring = <PlanRing items={items} tone={tone} />
 
   const triggerBody = (
     <>
@@ -292,7 +253,7 @@ function Chip({
               initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
               animate={{ opacity: 1, y: 0 }}
               exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
-              transition={{ duration: 0.18, ease: EASE_OUT_QUART }}
+              transition={{ duration: reduceMotion ? 0 : 0.18, ease: EASE_OUT_QUART }}
               className="block truncate"
             >
               {text}
@@ -300,32 +261,37 @@ function Chip({
           </AnimatePresence>
         </span>
       )}
-      <span aria-hidden className="ks-chip__dim ks-plan-chip__count tabular">
-        {count}
-      </span>
+      {chipTone === 'waiting' ? (
+        <span className="ks-plan-chip__ask ks-plan-chip__count">{count}</span>
+      ) : (
+        <span aria-hidden className="ks-chip__dim ks-plan-chip__count tabular">
+          {count}
+        </span>
+      )}
     </>
   )
 
   const content = (
     <PlanChipPopoverContent
       sessionId={sessionId}
-      state={{ plan, items, tone }}
+      state={{ plan, items, tone, ownTurn }}
       open={open}
       onClose={() => setOpen(false)}
     />
   )
 
   const popoverClassName =
-    'ks-plan-pop app-region-no-drag w-[calc(380px*var(--ui-scale))] max-w-[calc(100vw-24px)] bg-transparent p-0 shadow-none'
+    'ks-plan-pop app-region-no-drag w-[calc(320px*var(--ui-scale))] max-w-[calc(100vw-24px)] gap-0 overflow-hidden rounded-card p-0'
 
   if (tapToOpen) {
     return (
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           aria-label={label}
+          data-testid="plan-chip-trigger"
           render={draw(<button type="button" />, look, ring)}
           className="ks-chip ks-plan-chip"
-          data-tone={tone}
+          data-tone={chipTone}
         >
           {triggerBody}
         </PopoverTrigger>
@@ -348,6 +314,7 @@ function Chip({
         delay={200}
         closeDelay={200}
         aria-label={label}
+        data-testid="plan-chip-trigger"
         render={draw(
           <button
             type="button"
@@ -359,7 +326,7 @@ function Chip({
           ring,
         )}
         className="ks-chip ks-plan-chip"
-        data-tone={tone}
+        data-tone={chipTone}
       >
         {triggerBody}
       </HoverCardTrigger>
@@ -376,32 +343,30 @@ function Chip({
   )
 }
 
-/** The plan's steps as one trail, inside the top-bar PlanChip popover/hover-card and the header overflow. */
+/** The plan's steps panel, inside the top-bar PlanChip popover/hover-card and the header overflow. */
 export function PlanPopoverBody({
   items,
-  updatedAt,
   stepTimes,
   stepSessions,
   parentAgentId,
   tone,
+  stoppedAt,
   open,
   flat = false,
   onOpenSubagent,
 }: {
   items: readonly PlanItem[]
-  /** When the agent last set the plan; absent for one from before the host kept it. */
-  updatedAt?: number
   stepTimes: ReadonlyArray<{ startedAt?: number; durationMs?: number }>
   stepSessions: readonly (readonly SessionSummary[])[]
   parentAgentId: SessionSummary['agentId'] | null
   tone: Tone
+  /** Epoch ms when the plan's turn ended, when known. */
+  stoppedAt?: number
   open: boolean
-  /** Drops the trail's own card when another panel already frames it. */
+  /** Drops the panel's own outer framing when another popover already frames it. */
   flat?: boolean
   onOpenSubagent: (child: SessionSummary) => void
 }) {
-  const { t } = useTranslation('session')
-
   const flatLinked = useMemo(() => {
     const seen = new Set<string>()
     const out: SessionSummary[] = []
@@ -435,110 +400,66 @@ export function PlanPopoverBody({
     }
   }, [open, flatLinked])
 
-  // The trail times the plan's own running step; this clock only ticks running subagents.
-  const ticking =
+  // Tick once a second only while open and at least one step or sub-session displays a live timer.
+  const hasLiveStep =
+    open &&
+    tone === 'running' &&
+    items.some((item, i) => item.status === 'in_progress' && stepTimes[i]?.startedAt !== undefined)
+  const hasLiveSubsession =
     open &&
     flatLinked.some((child) => {
       const status = familyMemberStatus(child, false)
-      return status === 'running' || status === 'starting' || status === 'waiting'
+      return status === 'running' || status === 'starting' || status === 'background'
     })
+  const ticking = hasLiveStep || hasLiveSubsession
   const getTime = ticking ? secondsTime : noTime
   const now = useSyncExternalStore(ticking ? subscribeSeconds : noSubscribe, getTime, getTime)
 
-  const minute = useNow()
-
-  const fallbackSubagent = t('subagent.fallbackTitle')
-
-  const subagentStep = (child: SessionSummary): TrailSubstep => {
-    const status = familyMemberStatus(child, false)
-    const subTone = subagentTone(status)
-    const label = subagentDisplayLabel(child, fallbackSubagent, sessionTitle(child))
-    const childAgent = agentName(child.agentId, hostOfSession(child))
-    const showAgent = parentAgentId !== null && child.agentId !== parentAgentId && childAgent !== ''
-    const elapsedMs = subagentElapsedMs(child, digests[child.id]?.digest ?? null, now)
-    const statusText = t(`planChip.subagentStatus.${subTone}`)
-    const detail =
-      elapsedMs !== null && elapsedMs > 0
-        ? `${statusText} \u00b7 ${shortDuration(elapsedMs)}`
-        : statusText
-    return {
-      id: child.id,
-      title: showAgent ? `${label} (${childAgent})` : label,
-      state: subTone === 'done' || subTone === 'failed' ? 'done' : 'running',
-      detail,
-      label: `${t('planChip.openSubagent', { title: label })} (${detail})`,
-      onSelect: () => onOpenSubagent(child),
-    }
-  }
-
-  const steps = items.map((item, i): TrailStep => {
-    const timing = stepTimes[i]
-    const linked = stepSessions[i] ?? EMPTY_SUMMARIES
-    // An unfinished step whose turn ended is not running any more, so it shows as still to do.
-    const state =
-      item.status === 'completed'
-        ? 'done'
-        : item.status === 'in_progress' && tone === 'running'
-          ? 'running'
-          : item.status === 'in_progress' && tone === 'waiting'
-            ? 'waiting'
-            : 'pending'
-    return {
-      id: `${i}:${item.content}`,
-      title: item.content,
-      state,
-      // The waiting step's turn waits for the user's answer, which the trail marks as a gate.
-      gate: state === 'waiting' || undefined,
-      duration:
-        state === 'done' && timing?.durationMs !== undefined
-          ? shortDuration(timing.durationMs)
-          : undefined,
-      startedAt: state === 'running' ? timing?.startedAt : undefined,
-      substeps: linked.length > 0 ? linked.map(subagentStep) : undefined,
-    }
-  })
-
   return (
-    <div data-testid="plan-popover-body">
-      <AgentTrail
-        steps={steps}
-        title={t('planChip.title')}
-        note={
-          updatedAt === undefined
-            ? undefined
-            : t('planChip.updated', { ago: longAgo(updatedAt, minute) })
-        }
-        formatTime={shortDuration}
-        className={flat ? 'ks-plan-trail ks-plan-trail--flat' : 'ks-plan-trail'}
-        labels={{
-          title: t('planChip.title'),
-          running: t('planChip.trail.running'),
-          waiting: t('planChip.trail.waiting'),
-          failed: t('planChip.trail.failed'),
-          done: t('planChip.trail.done'),
-          pending: t('planChip.trail.pending'),
-          empty: t('planChip.trail.empty'),
-          untitled: t('planChip.trail.untitled'),
-          earlier: t('planChip.trail.earlier'),
-          more: t('planChip.trail.more'),
-          fewer: t('planChip.trail.fewer'),
-          count: t('planChip.trail.count'),
-        }}
-      />
-    </div>
+    <PlanPanel
+      items={items}
+      stepTimes={stepTimes}
+      stepSessions={stepSessions}
+      digests={digests}
+      parentAgentId={parentAgentId}
+      tone={tone}
+      stoppedAt={stoppedAt}
+      now={now}
+      open={open}
+      flat={flat}
+      onOpenSubagent={onOpenSubagent}
+    />
   )
 }
 
-const PLAN_STEP: Record<PlanItem['status'], RingStep> = {
-  completed: { state: 'done', look: 'stroke-(--thread-trail)' },
-  in_progress: {
-    state: 'running',
-    look: 'stroke-[color-mix(in_srgb,var(--thread-trail)_45%,transparent)]',
-  },
-  pending: { state: 'waiting', look: 'stroke-(--shell-line-strong)' },
+function planRingStep(item: PlanItem, tone: Tone): RingStep {
+  if (item.status === 'completed') {
+    return { state: 'done', look: 'stroke-(--status-dot-live)' }
+  }
+  if (item.status === 'in_progress') {
+    if (tone === 'waiting') {
+      return { state: 'needs_you', look: 'stroke-attention-dot' }
+    }
+    if (tone === 'ended') {
+      return { state: 'off', look: 'stroke-(--shell-faint)' }
+    }
+    return { state: 'running', look: 'stroke-control-on' }
+  }
+  return { state: 'waiting', look: 'stroke-border-default' }
 }
 
-/** A plan's steps as a ring, a piece for each. */
-export function PlanRing({ items }: { items: PlanItem[] }) {
-  return <StepRing steps={items.map((item) => PLAN_STEP[item.status])} />
+/** A plan's steps as a continuous ring colored by state, replaceable by themes via `ui.steps`. */
+export function PlanRing({
+  items,
+  tone = 'running',
+  size = 14,
+  className,
+}: {
+  items: readonly PlanItem[]
+  tone?: Tone
+  size?: number
+  className?: string
+}) {
+  const steps = useMemo(() => items.map((item) => planRingStep(item, tone)), [items, tone])
+  return <StepRing steps={steps} look="track" size={size} className={className} />
 }

@@ -346,7 +346,7 @@ async function startHost(dir: string, repo: string, opts: HostOptions = {}) {
     },
     setContinueAfterLimit: (next: boolean) => {
       continueAfterLimit = next
-      sessions.continueSettingChanged(next)
+      sessions.atLimitSettingChanged()
     },
     triggerContinue,
     requestOf,

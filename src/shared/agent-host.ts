@@ -5,6 +5,7 @@ import type {
   UnusedProgramReason,
 } from './installed-program'
 import type { AgentGateway, AgentGatewayModels, AgentGatewayUpdate } from './agent-gateway'
+import type { SessionHome } from './at-limit'
 import type { BotToolSet } from './bot-tools'
 import { AVATAR_PACK_METHODS, type AvatarPackContract } from './avatar-pack-calls'
 import type { PackAvatarBundle } from './avatar-packs'
@@ -223,6 +224,7 @@ import type {
   AgentInboxArchiveReportsResult,
   AgentInboxItem,
   AgentInboxListStatus,
+  AgentInboxSender,
 } from './agent-inbox'
 import type { SessionReminder, SessionReminderHow, SetReminderParams } from './session-reminders'
 import type { ArtifactChanges } from './artifact-changes'
@@ -1765,6 +1767,8 @@ export interface SessionPullRequest {
 export interface SessionSummary {
   id: string
   agentId: AgentId
+  /** The agent, model and level the user chose, while another agent has the session after a limit. */
+  home?: SessionHome
   projectPath: string
   /** Primary path of the owning project when `projectPath` is one of its additional source folders. */
   projectOwner?: string
@@ -2048,6 +2052,8 @@ export interface LastTurn {
    * planned.
    */
   continuesAt?: number | null
+  /** Agent that will carry the session on at `continuesAt` when it differs from the current one. */
+  continuesBy?: AgentId
   /**
    * Structured reason why Kettu paused automatic continue instead of scheduling it (for example,
    * when prompt cache expiry on a heavy context is guaranteed by reset time).
@@ -2482,6 +2488,9 @@ export interface HostContract
   'agents.readFirstOptions': { params: { agentId: AgentId }; result: void }
   // Reads an agent's options now, however fresh the kept ones are; rejects with the reason.
   'agents.refreshOptions': { params: { agentId: AgentId }; result: OptionsRefresh }
+  // Looks for kept model lists that are out of date, as after an update of an agent's program, and
+  // reads only those again in the background; what changed comes with `agent.options`.
+  'agents.checkOptions': { params: void; result: void }
   'agents.refreshLimits': { params: { agentId: AgentId; force?: boolean }; result: void }
   /** Spends one reset credit, which cannot be undone; `requestId` makes a retry spend no second. */
   'agents.spendReset': {
@@ -3265,8 +3274,13 @@ export interface HostContract
   /** The user's answer on a delivery card. */
   'bots.deliveryAction': {
     // `expected` is what the user was shown before `discard`; without it, a worktree whose work
-    // would be lost stays.
-    params: { requestId: string; action: BotDeliveryAction; expected?: WorktreeInspection }
+    // would be lost stays. `note` travels with actions that message the Bot work session.
+    params: {
+      requestId: string
+      action: BotDeliveryAction
+      expected?: WorktreeInspection
+      note?: string
+    }
     result: BotRequest
   }
   // Moves work waiting for its computer to another computer, null for this one.
@@ -3932,6 +3946,7 @@ export interface HostContract
   }
   // Drops the continuation Kettu planned after the plan window that stopped the last turn resets.
   'sessions.cancelContinue': { params: { sessionId: string }; result: void }
+  'sessions.planContinue': { params: { sessionId: string }; result: void }
   // Explicitly resumes a session interrupted by a host restart, update, or crash.
   'sessions.resumeInterrupted': { params: { sessionId: string }; result: { resumed: boolean } }
   // Dismisses the interrupted-by-restart marker on a session without sending a prompt.
@@ -4788,8 +4803,26 @@ export interface HostContract
   // With `page` it answers that many items and the cursor of the next page; hosts before 0.1.98
   // take no notice of it and answer everything, as every host does for a client that omits it.
   'agentInbox.list': {
-    params: { status?: AgentInboxListStatus; limit?: number; page?: number; cursor?: string }
-    result: { items: AgentInboxItem[]; nextCursor?: string }
+    params: {
+      status?: AgentInboxListStatus
+      limit?: number
+      page?: number
+      cursor?: string
+      finished?: true
+    }
+    result: { items: AgentInboxItem[]; nextCursor?: string; muted?: AgentInboxSender[] }
+  }
+  'agentInbox.mute': {
+    params: { sender: AgentInboxSender; muted: boolean }
+    result: { muted: AgentInboxSender[] }
+  }
+  'agentInbox.removeSender': {
+    params: { sender: AgentInboxSender }
+    result: { removedIds: string[]; undoUntil: number }
+  }
+  'agentInbox.restoreSender': {
+    params: { sender: AgentInboxSender }
+    result: { items: AgentInboxItem[] }
   }
   'agentInbox.answer': {
     params: { id: string; answer: AgentInboxAnswer; label?: string }
@@ -5290,6 +5323,7 @@ export const HOST_METHODS = [
   'agents.readOptions',
   'agents.readFirstOptions',
   'agents.refreshOptions',
+  'agents.checkOptions',
   'agents.gatewayModels',
   'agents.refreshGateway',
   'agents.updateGateway',
@@ -5506,6 +5540,7 @@ export const HOST_METHODS = [
   ...SIDE_METHODS,
   'sessions.retry',
   'sessions.cancelContinue',
+  'sessions.planContinue',
   'sessions.resumeInterrupted',
   'sessions.dismissInterrupted',
   'sessions.dismissNotice',
@@ -5903,6 +5938,9 @@ export const HOST_METHODS = [
   'agentInbox.reopen',
   'agentInbox.archive',
   'agentInbox.archiveReports',
+  'agentInbox.mute',
+  'agentInbox.removeSender',
+  'agentInbox.restoreSender',
   'reminders.list',
   'reminders.set',
   'reminders.cancel',
@@ -6078,6 +6116,7 @@ export type HostEvent =
   | { type: 'market.skillTerminalChanged' }
   // How many files of a catalog skill the host has read, a few times a second while it reads them.
   | { type: 'market.skillProgress'; id: string; done: number; total: number }
+  | { type: 'market.pluginProgress'; id: string; done: number; total: number }
   | { type: 'market.mcpCheckChanged'; serverId: string; check: McpCheck }
   | { type: 'market.mcpToolsChanged'; serverId: string; changes: McpToolChanges | null }
   | { type: 'market.keysChanged' } // the Marketplace's keys changed; a page showing them reads again
@@ -6194,6 +6233,7 @@ export type HostEvent =
       item?: AgentInboxItem
       removedId?: string
       allRead?: boolean
+      muted?: AgentInboxSender[]
     }
   | { type: 'reminder.changed'; reminder?: SessionReminder; removedId?: string }
 
@@ -6217,6 +6257,14 @@ export interface AgentsApi {
   onEvent(listener: (event: HostEvent) => void): () => void
   /** Calls the listener with the current state, if there is one yet, and then on every change. */
   onConnection(listener: (state: PortConnectionState) => void): () => void
-  /** Starts the host again after it failed (crashed too often); does nothing otherwise. */
+  /**
+   * Calls the listener with since when (epoch ms) this computer's host has not answered, null while
+   * it does, and then on every change.
+   */
+  onSilent(listener: (since: number | null) => void): () => void
+  /**
+   * Starts the host again after it failed (crashed too often), or in place of one that does not
+   * answer, which ends the turns running in it; does nothing otherwise.
+   */
   restart(): Promise<void>
 }

@@ -96,6 +96,8 @@ export interface TrayState {
   /** The panel shows; while it is hidden nothing is followed and nothing is read. */
   shown: boolean
   connection: PortConnectionState | null
+  /** The agent host runs without answering. */
+  silent: boolean
   settings: SettingsFile | null
   themes: ThemesState | null
   remote: RemoteStatus | null
@@ -117,6 +119,7 @@ export interface TrayState {
 const INITIAL: TrayState = {
   shown: true,
   connection: null,
+  silent: false,
   settings: null,
   themes: null,
   remote: null,
@@ -447,6 +450,7 @@ export function trayController(
       api.island.onChanged((island) => set('island', { island })),
       api.tray.onHostAgentsChanged((hostAgents) => set('hostAgents', { hostAgents })),
       api.agents.onEvent(receive),
+      api.agents.onSilent((since) => store.setState({ silent: since !== null })),
       api.agents.onConnection((connection) => {
         const before = store.getState().connection
         store.setState({ connection })

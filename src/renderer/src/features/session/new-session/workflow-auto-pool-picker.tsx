@@ -18,6 +18,7 @@ import {
 } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ChooseModelsRows } from '@renderer/components/providers/choose-models'
+import { namedModelText } from '@renderer/features/agents/model-origins'
 import { ModelWords, UpstreamWord } from '@renderer/features/agents/model-words'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
@@ -214,7 +215,7 @@ export function AutoModelPoolPicker({
                     title={
                       isIssue
                         ? issueLabel(status)
-                        : [agentName(candidate.agentId, hostId), named.origin, named.name]
+                        : [agentName(candidate.agentId, hostId), namedModelText(named)]
                             .filter(Boolean)
                             .join(' · ')
                     }
@@ -231,7 +232,7 @@ export function AutoModelPoolPicker({
                       disabled={disabled}
                       aria-label={t('workflow.autoPool.removeCandidate', {
                         agent: agentName(candidate.agentId, hostId),
-                        model: [named.origin, named.name].filter(Boolean).join(' · '),
+                        model: namedModelText(named),
                       })}
                       onClick={() => removeCandidate(candidate.agentId, candidate.model)}
                       className="ml-0.5 inline-flex size-3.5 shrink-0 items-center justify-center rounded-full hover:bg-hover disabled:opacity-50"

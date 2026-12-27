@@ -999,7 +999,8 @@ function PluginWidget({
 
 /* ===== Host Down Banner & Built-in 340px Add Widget Drawer ===== */
 
-export function HostDownBar() {
+/** The agent host stopped, or runs without answering; what a restart ends then, the window asks. */
+export function HostDownBar({ silent }: { silent: boolean }) {
   const api = useContext(PanelApiContext)!
   return (
     <div className="tray-host-down">
@@ -1008,12 +1009,20 @@ export function HostDownBar() {
           <Glyph icon={Alert02Icon} size={17} />
         </span>
         <div style={{ minWidth: 0 }}>
-          <div className="tray-host-down-title">{t('hostDown.title')}</div>
-          <div className="tray-host-down-sub">{t('hostDown.body')}</div>
+          <div className="tray-host-down-title">
+            {t(silent ? 'hostSilent.title' : 'hostDown.title')}
+          </div>
+          <div className="tray-host-down-sub">
+            {t(silent ? 'hostSilent.body' : 'hostDown.body')}
+          </div>
         </div>
       </div>
-      <button type="button" className="tray-restart-btn" onClick={() => void api.agents.restart()}>
-        {t('hostDown.restart')}
+      <button
+        type="button"
+        className="tray-restart-btn"
+        onClick={() => (silent ? api.tray.open({ kind: 'app' }) : void api.agents.restart())}
+      >
+        {t(silent ? 'hostSilent.open' : 'hostDown.restart')}
       </button>
     </div>
   )

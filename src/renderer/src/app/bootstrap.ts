@@ -22,6 +22,7 @@ import { launchTarget } from '@renderer/app/restore'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
 import { allPanes, focusedPane, MAX_PANES, readLayout } from '@renderer/features/split/layout'
 import { pluginForgotMemory } from '@renderer/features/marketplace/plugin-forgot-memory'
+import { pluginInstallHostClosed } from '@renderer/features/marketplace/plugin-hooks'
 import { openCatalogRow } from '@renderer/features/marketplace/plugin-landing'
 import { frameTold } from '@renderer/lib/plugin-frame/told'
 import { pluginViewChanged } from '@renderer/features/plugin-views/view-changes'
@@ -139,6 +140,7 @@ import { loadGitHubStar, receiveGitHubStar } from '@renderer/stores/github-star'
 import {
   marketConnectionChanged,
   marketKeysChanged,
+  pluginProgressed,
   skillProgressed,
   useMarketplaceStore,
   marketPluginsChanged,
@@ -202,7 +204,8 @@ import {
   inboxHostOpened,
   observeInboxSessionSummary,
   receiveInboxSuggestion,
-} from '@renderer/features/overview/use-inbox-requests'
+} from '@renderer/features/inbox/use-requests'
+import { notifyInboxMessageArrived } from '@renderer/features/inbox/inbox-notify'
 import {
   agentInboxHostClosed,
   agentInboxHostOpened,
@@ -532,9 +535,14 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       useSuggestionsStore.getState().receive(event.suggestion)
       receiveInboxSuggestion(event.suggestion)
       return
-    case 'agentInbox.changed':
+    case 'agentInbox.changed': {
+      const existed = event.item ? Boolean(useAgentInboxStore.getState().byId[event.item.id]) : true
       useAgentInboxStore.getState().receive(event, hostId)
+      if (event.item && !existed) {
+        notifyInboxMessageArrived(event.item, hostId)
+      }
       return
+    }
     case 'reminder.changed':
       receiveReminder(event, hostId)
       return
@@ -624,6 +632,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       break
     case 'market.skillProgress':
       skillProgressed(event)
+      break
+    case 'market.pluginProgress':
+      pluginProgressed(event)
       break
     case 'market.skillTerminalChanged':
       if (useMarketplaceStore.getState().skillTerminal)
@@ -1091,6 +1102,7 @@ export function bootstrap(): Promise<unknown> {
   followProjectMoves()
   resumeFolderChange()
   window.kettu.sshVault?.onChanged((snapshot) => receiveSshVault(null, snapshot))
+  agents.onSilent((silentSince) => useConnectionStore.setState({ silentSince }))
   agents.onConnection((state) => {
     useConnectionStore.setState({ agentHost: state })
     if (state === 'failed') void explainStoppedHost()
@@ -1102,6 +1114,7 @@ export function bootstrap(): Promise<unknown> {
       remindersHostLost()
       clearHostSessionBrowserTabs(null)
       clearHostPluginProjectAdds(null)
+      pluginInstallHostClosed(null)
       return
     }
     if (!wasDisconnected) {
@@ -1265,6 +1278,7 @@ export function bootstrap(): Promise<unknown> {
         draftReportHostClosed(hostId)
         clearHostSessionBrowserTabs(hostId)
         clearHostPluginProjectAdds(hostId)
+        pluginInstallHostClosed(hostId)
         hostRequestsClosed(hostId)
         artifactsHostClosed(hostId)
         routinesHostClosed(hostId)

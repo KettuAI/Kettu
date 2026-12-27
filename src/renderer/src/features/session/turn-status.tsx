@@ -6,12 +6,14 @@ import { modelWaitKind } from '@shared/turn-phase'
 import { Trans } from '@renderer/components/trans'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { duration, tokens } from '@renderer/lib/format'
+import { sessionHost } from '@renderer/lib/host'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { useSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import type { ActiveComponent } from '@renderer/features/theme-components/active'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { Themed } from '@renderer/features/theme-components/themed'
+import { useHostSilent } from '@renderer/features/shell/use-host-notice'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { deviceInUse, useDevicesStore } from '@renderer/stores/devices'
 import { terminalInUse, useTerminalsStore } from '@renderer/stores/terminals'
@@ -136,7 +138,7 @@ export const TurnStatus = memo(function TurnStatus({
   sessionId: string
   afterSent: boolean
 }) {
-  const { t } = useTranslation(['session', 'control'])
+  const { t } = useTranslation(['session', 'control', 'shell'])
   const themed = useThemeComponent('thread.working')
   const tokenUnit = useTokenUnit()
   const startedAt = useThreadsStore(
@@ -183,6 +185,8 @@ export const TurnStatus = memo(function TurnStatus({
   const app = computer?.app ?? null
   const appHeld = computer?.control === 'you'
   const appUsed = !!app && !appHeld && !QUIET_PHASES.has(phase)
+  // What it last said is out of date while the host answers nothing.
+  const silent = useHostSilent() && sessionHost(sessionId) === null
   // The device or terminal the user holds, which the turn waits for.
   const holding = device.state === 'you' ? device.name : terminal
   const waiting =
@@ -216,21 +220,23 @@ export const TurnStatus = memo(function TurnStatus({
         : t('thread.modelWait.retrying', { attempt: modelWait.attempt })
       : t(waitKind === 'preparing' ? 'thread.modelWait.preparing' : 'thread.phase.waiting_model')
     : null
-  const text = asked
-    ? t(`control:status.asks.${asked}`)
-    : page === 'you'
-      ? t('control:status.you.tab')
-      : appHeld
-        ? t('control:status.you.app', { target: app ?? t('control:held.computer') })
-        : holding !== null
-          ? t('control:status.you.app', { target: holding })
-          : page === 'using'
-            ? t('control:status.using.browser')
-            : appUsed
-              ? t('control:status.using.app', { target: app })
-              : device.state === 'using'
-                ? t('control:status.using.app', { target: device.name })
-                : (modelWaitLabel ?? t(`thread.phase.${phase}`, { count }))
+  const text = silent
+    ? t('shell:hostNotice.silent')
+    : asked
+      ? t(`control:status.asks.${asked}`)
+      : page === 'you'
+        ? t('control:status.you.tab')
+        : appHeld
+          ? t('control:status.you.app', { target: app ?? t('control:held.computer') })
+          : holding !== null
+            ? t('control:status.you.app', { target: holding })
+            : page === 'using'
+              ? t('control:status.using.browser')
+              : appUsed
+                ? t('control:status.using.app', { target: app })
+                : device.state === 'using'
+                  ? t('control:status.using.app', { target: device.name })
+                  : (modelWaitLabel ?? t(`thread.phase.${phase}`, { count }))
   // The thought's estimate follows its own label only, never one of an app or a step to do.
   const thought =
     phase === 'thinking' &&
@@ -279,6 +285,7 @@ export const TurnStatus = memo(function TurnStatus({
       )}
       <span
         key={
+          (silent ? 'silent' : null) ??
           asked ??
           page ??
           (appHeld ? 'app-held' : holding !== null ? 'held' : appUsed ? 'app' : device.state) ??
@@ -286,12 +293,12 @@ export const TurnStatus = memo(function TurnStatus({
         }
         className={cn(
           'ks-status__label min-w-0 animate-in truncate animation-duration-(--duration-base) fade-in slide-in-from-bottom-1',
-          !waiting && 'ks-status__label--shimmer',
+          !waiting && !silent && 'ks-status__label--shimmer',
         )}
-        data-text={!waiting ? text : undefined}
+        data-text={!waiting && !silent ? text : undefined}
       >
         {text}
-        {!waiting && <StatusGlint text={text} />}
+        {!waiting && !silent && <StatusGlint text={text} />}
       </span>
       {thought !== null && (
         <>

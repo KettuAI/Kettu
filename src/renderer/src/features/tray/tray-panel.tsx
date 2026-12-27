@@ -51,6 +51,7 @@ interface TipState {
 function TrayPanel({ api, controller }: { api: TrayPanelApi; controller: TrayController }) {
   const shown = useTrayStore((s) => s.shown)
   const connection = useTrayStore((s) => s.connection)
+  const silent = useTrayStore((s) => s.silent)
   const storedWidgets = useTrayStore((s) => s.settings!.appearance.trayWidgets)
   const items: readonly TrayWidgetItem[] = storedWidgets ?? DEFAULT_TRAY_WIDGETS
 
@@ -129,7 +130,7 @@ function TrayPanel({ api, controller }: { api: TrayPanelApi; controller: TrayCon
     const observer = new ResizeObserver(report)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [api, shown, items, editing, drawerOpen, connection])
+  }, [api, shown, items, editing, drawerOpen, connection, silent])
 
   const showTip = useCallback((key: string, element: HTMLElement, content: ReactNode) => {
     setTip({ key, anchor: element.getBoundingClientRect(), content })
@@ -180,7 +181,7 @@ function TrayPanel({ api, controller }: { api: TrayPanelApi; controller: TrayCon
         className={editing ? 'tray-root is-editing' : 'tray-root'}
         aria-label={t('label')}
       >
-        {connection === 'failed' && <HostDownBar />}
+        {(connection === 'failed' || silent) && <HostDownBar silent={silent} />}
 
         <WidgetGrid
           items={items}

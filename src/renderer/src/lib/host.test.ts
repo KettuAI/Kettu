@@ -5170,6 +5170,18 @@ describe('strict session host resolution and no silent local fallback (#11158)',
           pluginUiEvt.request.sessionId,
       ).toBe(`kettu-host:${HOST_A}:sess-1`)
 
+      const pluginComposeEvt = fromHostEvent(HOST_A, {
+        type: 'plugins.ui',
+        pluginId: 'p1',
+        title: 'P1',
+        request: { kind: 'compose', projectPath: '/srv/app', text: 'Hi', focus: true },
+      } as unknown as HostEvent)
+      expect(
+        pluginComposeEvt.type === 'plugins.ui' &&
+          pluginComposeEvt.request.kind === 'compose' &&
+          pluginComposeEvt.request.projectPath,
+      ).toBe(`kettu-host:${HOST_A}:/srv/app`)
+
       // Remote sessions.open qualifies computer_app/computer_setup workSessionId, Swarm members, and pendingInterSession.
       const opened = fromHost(HOST_A, 'sessions.open', {
         session: {

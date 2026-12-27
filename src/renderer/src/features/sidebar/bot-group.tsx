@@ -27,7 +27,6 @@ import {
   resolveBotRowRunningHeader,
 } from '@shared/bot-sidebar-state'
 import {
-  BOT_WORKING_STATUSES,
   botChats,
   botDefaultChat,
   botRequestChatSession,
@@ -57,7 +56,7 @@ import { chatTitleText } from '@renderer/features/bots/chat-titles'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { useFilteredBotEntries } from '@renderer/features/bots/use-paused-bot-filter'
-import { useOpenWork } from '@renderer/features/bots/use-bot-open-work'
+import { useOpenWork, useSidebarOpenWork } from '@renderer/features/bots/use-bot-open-work'
 import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -733,20 +732,21 @@ export const BotRow = memo(function BotRow({
   const rowRef = useRef<HTMLDivElement>(null)
   const newChatLabel = t('bots:sidebar.newChatIn', { name: bot.name })
   const chatCount = botChatCount(bot, 'open')
-  const openWork = useOpenWork(tree, requests, away)
-  const expandable = openChats.length > 1 || openWork.length > 0
+  const allOpenWork = useOpenWork(tree, requests, away)
+  const openWork = useSidebarOpenWork(bot, allOpenWork)
+  const hasMultipleChats = openChats.length > 1
+  const expandable = hasMultipleChats || openWork.length > 0
   const showSubchats = expandable && expanded
-  // With one chat the pill counts the work, the only reason the row opens then.
-  const [toggleLabel, countLabel] =
-    openChats.length > 1
-      ? [
-          t('bots:sidebar.toggleChats', { name: bot.name, count: chatCount }),
-          t('bots:sidebar.chatCount', { count: chatCount }),
-        ]
-      : [
-          t('bots:sidebar.toggleWork', { name: bot.name, count: openWork.length }),
-          t('bots:sidebar.workCount', { count: openWork.length }),
-        ]
+  // With one chat the pill counts the unlisted work, the only reason the row opens then.
+  const [toggleLabel, countLabel] = hasMultipleChats
+    ? [
+        t('bots:sidebar.toggleChats', { name: bot.name, count: chatCount }),
+        t('bots:sidebar.chatCount', { count: chatCount }),
+      ]
+    : [
+        t('bots:sidebar.toggleWork', { name: bot.name, count: openWork.length }),
+        t('bots:sidebar.workCount', { count: openWork.length }),
+      ]
   const orderedChats = useMemo(
     () => (showSubchats ? sortBotSidebarChats(bot, openChats, chatSummaries, chatOrder) : []),
     [showSubchats, bot, openChats, chatSummaries, chatOrder],
@@ -776,16 +776,15 @@ export const BotRow = memo(function BotRow({
       ),
     false,
   )
-  const background = useMemo(
-    () =>
-      joinBackground([
-        ...foldedSessionIds.map((id) => pendingBackground(chatSummaries[id])),
-        ...(showSubchats ? [] : openWork)
-          .filter((work) => work.state === 'background')
-          .map((work) => botWorkStatus(work).background),
-      ]),
-    [foldedSessionIds, chatSummaries, showSubchats, openWork],
-  )
+  const background = useMemo(() => {
+    const shownWorkIds = showSubchats ? new Set(openWork.map((work) => work.id)) : null
+    return joinBackground([
+      ...foldedSessionIds.map((id) => pendingBackground(chatSummaries[id])),
+      ...allOpenWork
+        .filter((work) => work.state === 'background' && !shownWorkIds?.has(work.id))
+        .map((work) => botWorkStatus(work).background),
+    ])
+  }, [foldedSessionIds, chatSummaries, showSubchats, openWork, allOpenWork])
   const status = useMemo(() => {
     const own = botStatus(bot, tree, unreadState, away, liveState, background)
     return { ...own, waiting: Math.max(own.waiting, waitsOf(subagents)) }
@@ -856,6 +855,7 @@ export const BotRow = memo(function BotRow({
         away={away}
         expandable={expandable}
         expanded={expanded}
+        showsWorkOnly={!hasMultipleChats}
         onRequestDelete={() => setDeleteOpen(true)}
       />
     ) : null
@@ -1372,7 +1372,7 @@ function BotSubChats({
   channels: readonly BotChannelView[]
   viewing: boolean
   unreadChatIds: ReadonlySet<string>
-  /** The Bot's work sessions under way, listed below its chats. */
+  /** The Bot's unlisted work sessions under way, listed below its chats. */
   work: readonly BotOpenWork[]
 }) {
   const { t } = useTranslation('bots')
@@ -1470,23 +1470,18 @@ function BotSubChats({
     [bot.id, setDefaultChat, t, titleOf],
   )
 
-  // 预计算每个对话关联的运行中/待审批工作请求，便于子对话行显示精准状态标。
-  const chatReqState = useMemo(() => {
+  // Escalated approvals and pending channel replies still surface on their owning chat row, while
+  // running `bot_work` sessions show on their own rows rather than lighting up an idle chat row.
+  const chatWaitingIds = useMemo(() => {
     const waiting = new Set<string>()
-    const working = new Set<string>()
     for (const reply of bot.channelReplies ?? []) waiting.add(reply.chatId)
     for (const req of requests) {
-      if (req.archivedAt !== null) continue
-      const sid =
-        req.status === 'waiting_user'
-          ? (req.escalatedSessionId ?? botRequestChatSession(bot, req))
-          : botRequestChatSession(bot, req)
+      if (req.archivedAt !== null || req.status !== 'waiting_user') continue
+      const sid = req.escalatedSessionId ?? botRequestChatSession(bot, req)
       const matched = openChats.find((c) => c.sessionId !== null && c.sessionId === sid)
-      if (!matched) continue
-      if (req.status === 'waiting_user') waiting.add(matched.id)
-      else if (BOT_WORKING_STATUSES.has(req.status)) working.add(matched.id)
+      if (matched) waiting.add(matched.id)
     }
-    return { waiting, working }
+    return waiting
   }, [bot, openChats, requests])
 
   const renderChat = (
@@ -1496,13 +1491,17 @@ function BotSubChats({
   ) => {
     const summary = chat.sessionId ? chatSummaries[chat.sessionId] : undefined
     const isDefault = defaultChat?.id === chat.id
-    // The main chat goes by its role unless it was given a name.
-    const title = isDefault ? chat.title || t('chats.main') : titleOf(chat)
+    // The main chat keeps its role label unless the user explicitly renamed it.
+    const title = isDefault
+      ? chat.titleManuallySet && chat.title
+        ? chat.title
+        : t('chats.main')
+      : titleOf(chat)
     const selected = viewing && activeChatId === chat.id
     const isWaiting =
       (summary?.permissionCount ?? 0) > 0 ||
       summary?.folderAsk !== undefined ||
-      chatReqState.waiting.has(chat.id)
+      chatWaitingIds.has(chat.id)
     const isPending =
       Boolean(pendingChat?.[botEmptyStartKey(bot.id, chat.id)]) || (isDefault && pendingMain)
     const at = Math.max(chat.updatedAt, summary?.lastTurn?.endedAt ?? summary?.updatedAt ?? 0)
@@ -1527,7 +1526,7 @@ function BotSubChats({
         external={externalPlace(bot, chat)}
         selected={selected}
         isWaiting={isWaiting}
-        isWorking={isPending || chatReqState.working.has(chat.id)}
+        isWorking={isPending}
         isUnread={!selected && unreadChatIds.has(chat.id)}
         at={at}
         channelView={channelView}

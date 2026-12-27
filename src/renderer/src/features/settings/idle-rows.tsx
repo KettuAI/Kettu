@@ -5,6 +5,10 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import {
+  DEFAULT_IDLE_COMPACT_LEAD_MINUTES,
+  DEFAULT_IDLE_COMPACT_MIN_PERCENT,
+  IDLE_COMPACT_LEAD_MINUTES,
+  IDLE_COMPACT_MIN_PERCENTS,
   IDLE_LIMITS,
   IDLE_RELEASE_MODES,
   IN_VIEW_MINUTES,
@@ -57,12 +61,18 @@ function autoLine(t: TFunction<'settings'>, { memory, rule }: IdleReleaseState):
     : t(`agents.idle.auto.${level}Limit`, values)
 }
 
-/** Whether idle sessions are compacted before their prompt cache expires, and where that works. */
+/** Whether idle sessions are compacted before their prompt cache expires, and its parameters. */
 export function IdleCompact({ text }: { text: ReactNode }) {
   const { t } = useTranslation('settings')
   const { useSettingsStore } = useHostScope()
-  const on = useSettingsStore((s) => s.settings.idleSessions?.compact === true)
+  const idle = useSettingsStore((s) => s.settings.idleSessions) ?? DEFAULT_SETTINGS.idleSessions
+  const on = idle.compact === true
+  const hasMinPercent = typeof idle.compactMinPercent === 'number'
+  const hasLeadMinutes = typeof idle.compactLeadMinutes === 'number'
+  const hasShortCache = typeof idle.compactShortCache === 'boolean'
+  const hasPolicyControls = hasMinPercent || hasLeadMinutes || hasShortCache
   const [apply, error] = useApply()
+  const set = (change: Partial<IdleSessionsSettings>) => apply({ idleSessions: change })
   return (
     <>
       <BlockLine text={text}>
@@ -70,9 +80,70 @@ export function IdleCompact({ text }: { text: ReactNode }) {
         <SettingSwitch
           label={t('agents.idle.compact.name')}
           checked={on}
-          onChange={(compact) => apply({ idleSessions: { compact } })}
+          onChange={(compact) => set({ compact })}
         />
       </BlockLine>
+      {on && hasPolicyControls && (
+        <div className="k-subrows ui-ss-rise">
+          {hasMinPercent && (
+            <div className="k-subrow">
+              <span className="ui-sg-label">
+                <b>{t('agents.idle.compact.minPercent.name')}</b>
+                <small>{t('agents.idle.compact.minPercent.description')}</small>
+              </span>
+              <SettingSelect
+                label={t('agents.idle.compact.minPercent.name')}
+                value={String(idle.compactMinPercent ?? DEFAULT_IDLE_COMPACT_MIN_PERCENT)}
+                options={IDLE_COMPACT_MIN_PERCENTS.map((percent) => ({
+                  value: String(percent),
+                  label: `${percent}%`,
+                }))}
+                onChange={(next) => {
+                  const compactMinPercent = IDLE_COMPACT_MIN_PERCENTS.find(
+                    (percent) => String(percent) === next,
+                  )
+                  if (compactMinPercent !== undefined) set({ compactMinPercent })
+                }}
+              />
+            </div>
+          )}
+          {hasLeadMinutes && (
+            <div className="k-subrow">
+              <span className="ui-sg-label">
+                <b>{t('agents.idle.compact.leadMinutes.name')}</b>
+                <small>{t('agents.idle.compact.leadMinutes.description')}</small>
+              </span>
+              <SettingSelect
+                label={t('agents.idle.compact.leadMinutes.name')}
+                value={String(idle.compactLeadMinutes ?? DEFAULT_IDLE_COMPACT_LEAD_MINUTES)}
+                options={IDLE_COMPACT_LEAD_MINUTES.map((minutes) => ({
+                  value: String(minutes),
+                  label: t('agents.idle.compact.leadMinutes.option', { minutes }),
+                }))}
+                onChange={(next) => {
+                  const compactLeadMinutes = IDLE_COMPACT_LEAD_MINUTES.find(
+                    (minutes) => String(minutes) === next,
+                  )
+                  if (compactLeadMinutes !== undefined) set({ compactLeadMinutes })
+                }}
+              />
+            </div>
+          )}
+          {hasShortCache && (
+            <div className="k-subrow">
+              <span className="ui-sg-label">
+                <b>{t('agents.idle.compact.shortCache.name')}</b>
+                <small>{t('agents.idle.compact.shortCache.description')}</small>
+              </span>
+              <SettingSwitch
+                label={t('agents.idle.compact.shortCache.name')}
+                checked={idle.compactShortCache === true}
+                onChange={(compactShortCache) => set({ compactShortCache })}
+              />
+            </div>
+          )}
+        </div>
+      )}
       <p className="k-block-note">{t('agents.idle.compact.support')}</p>
     </>
   )

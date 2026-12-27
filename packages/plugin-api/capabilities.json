@@ -782,6 +782,7 @@
     "tools.call": null,
     "tools.list": null,
     "tools.read": null,
+    "ui.compose": null,
     "ui.focusSession": null,
     "ui.openArtifact": null,
     "ui.openView": null,

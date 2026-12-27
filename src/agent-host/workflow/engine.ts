@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { ContinuePausedInfo, SessionPinScope } from '@shared/agent-host'
+import { AGENT_INBOX_ARCHIVED_LABEL } from '@shared/agent-inbox'
 import {
   MAX_CHECKED_STEP_PATHS,
   MAX_OUTSIDE_LISTED,
@@ -84,8 +85,8 @@ import {
   CODEX_COLLABORATION_OPTION_ID,
   explicitTaskPermission,
   modeOptionIdFor,
-  narrowTaskPermissionPolicy,
-  resolveStepPermissionPolicy,
+  needsStepDefaultPermissionFallback,
+  resolveStepEffectivePermission,
   type TaskPermissionPolicy,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
@@ -159,6 +160,7 @@ import {
   isPoolPickUsable,
   pickCrossReviewAlternative,
   pickFirstAutoAgent,
+  poolForStep,
   poolUnavailableReason,
   resolveConcretePick,
   resolveStepPick,
@@ -212,12 +214,15 @@ import {
 } from './step-paths'
 import {
   canTakeOverStuckRound,
+  dropRepeatedRounds,
   firstLine,
+  heldAtStart,
   isInteractiveStep,
   isPathsStuck,
   isPickStuck,
   isReportStuck,
   isTransientBusyError,
+  refusedBefore,
   samePick,
 } from './round-state'
 import { canPinStep, heldWorking, LIVE, needsOf, summaryOf, viewOf, WORKING } from './views'
@@ -1069,7 +1074,7 @@ export class TaskEngine implements TaskSessionHooks {
 
   // Loading and the lock every change takes.
 
-  async load(options?: { deferRemote?: boolean }): Promise<void> {
+  async load(options?: { deferRemote?: boolean; hold?: boolean }): Promise<void> {
     const tasks = await this.deps.store.all()
     let hasRemoteWork = false
     for (const task of tasks) {
@@ -1097,7 +1102,8 @@ export class TaskEngine implements TaskSessionHooks {
     const toReconcile: { taskId: string; roundId: string }[] = []
     await this.locked(async () => {
       for (const task of this.tasks.values()) {
-        let changed = task.outside === undefined && this.settleOrigin(task)
+        let changed = dropRepeatedRounds(task)
+        if (task.outside === undefined && this.settleOrigin(task)) changed = true
         if (task.status !== 'running') {
           if (changed) this.save(task)
           continue
@@ -1121,7 +1127,11 @@ export class TaskEngine implements TaskSessionHooks {
           }
           // Tasks paused by a tripped circuit breaker stay safely paused across restarts.
           if (task.circuitBreaker?.tripped || round.pausedByCircuitBreaker) continue
-          if (round.state === 'starting') {
+          const held = options?.hold ? heldAtStart(round) : null
+          if (held) {
+            this.stick(round, held, t('tasks.heldAtStart'))
+            changed = true
+          } else if (round.state === 'starting') {
             // Its session may not have been made before the restart; make it again.
             round.state = 'queued'
             changed = true
@@ -2388,7 +2398,18 @@ export class TaskEngine implements TaskSessionHooks {
         },
       }
     }
+    // As the start of the step checks it: a model the agent no longer offers makes the step wait.
+    if (agent?.models && !agent.models.some((m) => m.value === concrete.model)) {
+      return { blocked: { kind: 'unusable', agentId: concrete.agentId, why: 'model' } }
+    }
     return { pick: concrete }
+  }
+
+  /** The Auto pool that holds for who does `step`, by one rule for the choice and the start. */
+  private poolFor(task: TaskRecord, step: WorkflowStep): readonly AutoModelCandidate[] | null {
+    const workflowPins = this.deps.library.pins(task.workflowId)
+    const pinned = task.pins[step.id] ?? this.effectiveWorkflowPin(task, workflowPins, step.id)
+    return poolForStep(task, step, this.isAutoModeTask(task), Boolean(pinned))
   }
 
   /** Who does a step, by the order the design gives; null with why when nobody can yet. */
@@ -2400,9 +2421,8 @@ export class TaskEngine implements TaskSessionHooks {
   ): HeldPick | { blocked: NonNullable<WaitingRecord['blocked']> } {
     const inherited = this.inheritedPick(task)
     const workflowPins = this.deps.library.pins(task.workflowId)
-    const pool = effectiveAutoPool(task)
+    const pool = this.poolFor(task, step)
     const autoModeTask = this.isAutoModeTask(task)
-    const enforcePool = pool !== null && (autoModeTask || step.role !== undefined)
     const now = this.now()
     const ignorePlanLimits = task.ignorePlanLimits === true
     const resolve = (pick: StepPick): StepPick =>
@@ -2433,7 +2453,7 @@ export class TaskEngine implements TaskSessionHooks {
     const pinned = task.pins[step.id]
     if (pinned) {
       const resolvedPin = resolvePin(pinned, 'task_pin')
-      if (pool !== null && autoModeTask) {
+      if (pool !== null) {
         const checked = this.checkPinAgainstPool(
           task,
           resolvedPin,
@@ -2448,7 +2468,7 @@ export class TaskEngine implements TaskSessionHooks {
     const workflowPin = this.effectiveWorkflowPin(task, workflowPins, step.id)
     if (workflowPin) {
       const resolvedPin = resolvePin(workflowPin, 'workflow_pin')
-      if (pool !== null && autoModeTask) {
+      if (pool !== null) {
         const checked = this.checkPinAgainstPool(
           task,
           resolvedPin,
@@ -2465,7 +2485,7 @@ export class TaskEngine implements TaskSessionHooks {
       }
     }
     if (previous?.by) {
-      if (enforcePool && pool !== null) {
+      if (pool !== null) {
         const prevAgent = agents.find((a) => a.id === previous.by!.agentId)
         const concrete = resolveConcretePick(previous.by, inherited, prevAgent)
         const prevAllowed = isPoolPickUsable({
@@ -2515,7 +2535,7 @@ export class TaskEngine implements TaskSessionHooks {
     if (stepIndex(task.workflow, step.id) === 0 && task.rounds.length === 0) {
       const defaultPick = this.resolveDefaultStepPick(task, step, workflowPins, agents)
       if (defaultPick) return defaultPick
-      if (enforcePool && pool !== null) {
+      if (pool !== null) {
         return this.pickFromAutoPool(task, step, agents, pool, { kind: 'first' }, inherited)
       }
       return {
@@ -2526,7 +2546,7 @@ export class TaskEngine implements TaskSessionHooks {
     }
     const held = task.ahead[step.id]
     if (held) {
-      if (enforcePool && pool !== null) {
+      if (pool !== null) {
         const heldAgent = agents.find((a) => a.id === held.by.agentId)
         const concrete = resolveConcretePick(held.by, inherited, heldAgent)
         const heldValid = isPoolPickUsable({
@@ -2559,7 +2579,7 @@ export class TaskEngine implements TaskSessionHooks {
       const prevDone = task.rounds.findLast((r) => r.state === 'done' && r.by !== null) ?? null
       return this.autoPickLocal(task, step, agents, prevDone)
     }
-    if (enforcePool && pool !== null) {
+    if (pool !== null) {
       const prevDone = task.rounds.findLast((r) => r.state === 'done' && r.by !== null)
       const pickedBy: PickedBy = prevDone?.by
         ? {
@@ -3012,77 +3032,77 @@ export class TaskEngine implements TaskSessionHooks {
       let createdSummary: SessionSummary | null = null
       let cancelledDuringStart = false
 
-      const dispatchPlan = await this.locked(
-        ():
-          | { kind: 'abort' }
-          | { kind: 'reuse'; reusedId: string; text: string }
-          | { kind: 'create'; params: TaskStepStart } => {
-          if (!this.isStartingRound(taskId, roundId, task, round)) {
-            this.pauseStartingRoundOnBreaker(task, round)
-            return { kind: 'abort' }
-          }
-          const lane = task.lanes.find((l) => l.id === round.lane)!
-          const where = {
-            folder: lane.worktree ? worktreeWorkDir(lane.worktree) : task.projectPath,
-            branch: lane.worktree?.branch ?? null,
-          }
-          // Before the prompt goes, so what the agent writes counts as this round's.
-          round.startedAt = this.now()
-          if (pathBase && !round.pathBase) {
-            round.pathBase = pathBase
-            this.save(task)
-          }
-          const existingSessionId = round.sessionId
-          if (existingSessionId && this.deps.sessions.has(existingSessionId)) {
-            this.bySession.set(existingSessionId, { taskId, roundId })
-            this.deps.sessions.updateTaskMeta?.(existingSessionId, {
-              round: round.n,
-              taskTitle: task.title,
-              ...(task.outside ? { outside: true as const } : {}),
-            })
-            this.deps.events.sessionBound?.(existingSessionId)
-            // A session made for this round before a restart may never have had its first message.
-            const own = !task.rounds.some((r) => r !== round && r.sessionId === existingSessionId)
-            const structured =
-              round.structuredReport === true ||
-              this.deps.sessions.usesStructuredReport?.(existingSessionId) === true
-            if (structured) round.structuredReport = true
-            const text = structured
-              ? own
-                ? localStructuredStepPrompt(task, round, where, promptOptions)
-                : localStructuredAgainPrompt(task, round, where, promptOptions)
-              : own
-                ? stepPrompt(task, round, where, promptOptions)
-                : againPrompt(task, round, where, promptOptions)
-            return { kind: 'reuse', reusedId: existingSessionId, text }
-          }
-          const step = stepOf(task.workflow, round.stepId)!
-          const pool = effectiveAutoPool(task)
-          if (pool !== null && round.by && (this.isAutoModeTask(task) || step.role !== undefined)) {
-            const currentAgents = this.deps.agents()
-            const targetAgent = currentAgents.find((a) => a.id === round.by!.agentId)
-            const concrete = resolveConcretePick(round.by, this.inheritedPick(task), targetAgent)
-            const isExplicitPin =
-              round.pickedBy.kind === 'task_pin' || round.pickedBy.kind === 'workflow_pin'
-            const permitted = isPoolPickUsable({
-              agent: targetAgent,
-              concrete,
-              step,
-              pool,
-              allowed:
-                isExplicitPin ||
-                (targetAgent !== undefined &&
-                  this.deps.library.autoPick(targetAgent.id, targetAgent.apiKey).allowed),
-            })
-            if (!permitted) {
-              round.startedAt = null
+      const dispatchPlan = await this.locked(async () => {
+        if (!this.isStartingRound(taskId, roundId, task, round)) {
+          this.pauseStartingRoundOnBreaker(task, round)
+          return { kind: 'abort' as const }
+        }
+        const lane = task.lanes.find((l) => l.id === round.lane)!
+        const where = {
+          folder: lane.worktree ? worktreeWorkDir(lane.worktree) : task.projectPath,
+          branch: lane.worktree?.branch ?? null,
+        }
+        // Before the prompt goes, so what the agent writes counts as this round's.
+        round.startedAt = this.now()
+        if (pathBase && !round.pathBase) {
+          round.pathBase = pathBase
+          this.save(task)
+        }
+        const existingSessionId = round.sessionId
+        if (existingSessionId && this.deps.sessions.has(existingSessionId)) {
+          this.bySession.set(existingSessionId, { taskId, roundId })
+          this.deps.sessions.updateTaskMeta?.(existingSessionId, {
+            round: round.n,
+            taskTitle: task.title,
+            ...(task.outside ? { outside: true as const } : {}),
+          })
+          this.deps.events.sessionBound?.(existingSessionId)
+          // A session made for this round before a restart may never have had its first message.
+          const own = !task.rounds.some((r) => r !== round && r.sessionId === existingSessionId)
+          const structured =
+            round.structuredReport === true ||
+            this.deps.sessions.usesStructuredReport?.(existingSessionId) === true
+          if (structured) round.structuredReport = true
+          const text = structured
+            ? own
+              ? localStructuredStepPrompt(task, round, where, promptOptions)
+              : localStructuredAgainPrompt(task, round, where, promptOptions)
+            : own
+              ? stepPrompt(task, round, where, promptOptions)
+              : againPrompt(task, round, where, promptOptions)
+          return { kind: 'reuse' as const, reusedId: existingSessionId, text }
+        }
+        const step = stepOf(task.workflow, round.stepId)!
+        const pool = this.poolFor(task, step)
+        if (pool !== null && round.by) {
+          const currentAgents = this.deps.agents()
+          const targetAgent = currentAgents.find((a) => a.id === round.by!.agentId)
+          const concrete = resolveConcretePick(round.by, this.inheritedPick(task), targetAgent)
+          const isExplicitPin =
+            round.pickedBy.kind === 'task_pin' || round.pickedBy.kind === 'workflow_pin'
+          const permitted = isPoolPickUsable({
+            agent: targetAgent,
+            concrete,
+            step,
+            pool,
+            allowed:
+              isExplicitPin ||
+              (targetAgent !== undefined &&
+                this.deps.library.autoPick(targetAgent.id, targetAgent.apiKey).allowed),
+          })
+          if (!permitted) {
+            round.startedAt = null
+            if (refusedBefore(task, round)) {
+              // Choosing again gave the same: stop here, or it would be queued without end.
+              const who = targetAgent?.name ?? concrete.agentId
+              this.stick(round, 'start_failed', `${who} cannot run ${concrete.model} here.`)
+            } else {
               round.state = 'stopped'
               round.endedAt ??= this.now()
-              const arrivals = [...new Set([round.lane, ...(round.merge?.lanes ?? [])])]
               task.waiting.push({
                 stepId: round.stepId,
                 since: this.now(),
-                arrivals,
+                arrivals: [...new Set([round.lane, ...(round.merge?.lanes ?? [])])],
                 sentBack: round.sentBack,
                 retryNote: round.retryNote,
                 ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
@@ -3090,52 +3110,48 @@ export class TaskEngine implements TaskSessionHooks {
                 picker: null,
               })
               this.advance(task)
-              this.save(task)
-              this.pump()
-              return { kind: 'abort' }
             }
-            if (
-              concrete.model !== round.by.model ||
-              concrete.effort !== round.by.effort ||
-              (concrete.fast ?? null) !== (round.by.fast ?? null) ||
-              (concrete.serviceTier ?? null) !== (round.by.serviceTier ?? null)
-            ) {
-              round.by = concrete
-            }
+            this.save(task)
+            this.pump()
+            return { kind: 'abort' as const }
           }
-          const inherited = this.inheritedPick(task)
-          const useFirstOptions =
-            round.pickedBy.kind === 'first' &&
-            round.by!.agentId === task.first.agentId &&
-            round.by!.model === inherited.model &&
-            round.by!.effort === inherited.effort &&
-            !round.by!.serviceTier &&
-            (round.by!.fast ?? null) === (inherited.fast ?? null)
-          const stepPermission = this.stepPermissionOf(task, round.stepId)
-          const options = useFirstOptions
-            ? { ...task.first.options }
-            : this.deps.optionsOf(round.by!)
-          return {
-            kind: 'create',
-            params: {
-              agentId: round.by!.agentId,
-              projectPath: task.projectPath,
-              worktree: lane.worktree,
-              prepare: prepared,
-              options,
-              ...(stepPermission ? { permission: { ...stepPermission } } : {}),
-              prompt: stepPrompt(task, round, where, promptOptions),
-              fallbackPrompt: localStructuredStepPrompt(task, round, where, promptOptions),
-              title: round.generatedTitle ?? this.stepFallbackTitle(task, round),
-              task: this.buildStepTaskRef(task, round),
-              ...(step.role === undefined ? {} : { role: step.role }),
-              ...(step.allowedPaths && step.allowedPaths.length > 0
-                ? { allowedPaths: [...step.allowedPaths] }
-                : {}),
-            },
+          if (
+            concrete.model !== round.by.model ||
+            concrete.effort !== round.by.effort ||
+            (concrete.fast ?? null) !== (round.by.fast ?? null) ||
+            (concrete.serviceTier ?? null) !== (round.by.serviceTier ?? null)
+          ) {
+            round.by = concrete
           }
-        },
-      )
+        }
+        const inherited = this.inheritedPick(task)
+        const useFirstOptions =
+          round.pickedBy.kind === 'first' &&
+          round.by!.agentId === task.first.agentId &&
+          round.by!.model === inherited.model &&
+          round.by!.effort === inherited.effort &&
+          !round.by!.serviceTier &&
+          (round.by!.fast ?? null) === (inherited.fast ?? null)
+        const stepPermission = await this.stepPermissionOf(task, round.stepId, round.by!.agentId)
+        const options = useFirstOptions ? { ...task.first.options } : this.deps.optionsOf(round.by!)
+        const params: TaskStepStart = {
+          agentId: round.by!.agentId,
+          projectPath: task.projectPath,
+          worktree: lane.worktree,
+          prepare: prepared,
+          options,
+          ...(stepPermission ? { permission: { ...stepPermission } } : {}),
+          prompt: stepPrompt(task, round, where, promptOptions),
+          fallbackPrompt: localStructuredStepPrompt(task, round, where, promptOptions),
+          title: round.generatedTitle ?? this.stepFallbackTitle(task, round),
+          task: this.buildStepTaskRef(task, round),
+          ...(step.role === undefined ? {} : { role: step.role }),
+          ...(step.allowedPaths && step.allowedPaths.length > 0
+            ? { allowedPaths: [...step.allowedPaths] }
+            : {}),
+        }
+        return { kind: 'create' as const, params }
+      })
 
       if (dispatchPlan.kind === 'abort') {
         await this.cleanupAbortedLaunchWorktree(taskId, task, createdLaneWorktree)
@@ -5074,7 +5090,7 @@ export class TaskEngine implements TaskSessionHooks {
         if (catalogAns.ok && catalogAns.data) {
           catalog = catalogAns.data as RemoteAgentCatalog
         }
-        const createParams = await this.locked(() => {
+        const createParams = await this.locked(async () => {
           if (!this.isStartingRound(taskId, roundId, task, round)) {
             this.pauseStartingRoundOnBreaker(task, round)
             return null
@@ -5082,11 +5098,17 @@ export class TaskEngine implements TaskSessionHooks {
           const step = stepOf(task.workflow, round.stepId)!
           const { asked } = beginLaunch(round, again, null, null)
           this.save(task)
+          const permission = await this.stepPermissionOf(
+            task,
+            round.stepId,
+            round.by!.agentId,
+            false,
+          )
           return buildRemoteCreateParams({
             step,
             pick: round.by!,
             projectPath: round.projectPath ?? null,
-            permission: this.stepPermissionOf(task, round.stepId),
+            permission,
             catalog,
             promptText: remoteStepPrompt(task, asked, where, remotePromptOptions),
             title: this.stepFallbackTitle(task, round) ?? `${task.title} · ${step.name}`,
@@ -7729,15 +7751,10 @@ export class TaskEngine implements TaskSessionHooks {
         round.state = 'stopped'
         round.endedAt ??= this.now()
         const step = stepOf(task.workflow, stepId)
-        const pool = effectiveAutoPool(task)
-        const enforcePool =
-          !round.hostId &&
-          step !== undefined &&
-          pool !== null &&
-          (this.isAutoModeTask(task) || step.role !== undefined)
+        const pool = step !== undefined && !round.hostId ? this.poolFor(task, step) : null
         let retryBy = round.by ? { ...round.by } : null
         let retryReason = round.reason
-        if (enforcePool && pool !== null && step && retryBy) {
+        if (pool !== null && step && retryBy) {
           const agents = this.deps.agents()
           const prevAgent = agents.find((a) => a.id === retryBy!.agentId)
           const concrete = resolveConcretePick(retryBy, this.inheritedPick(task), prevAgent)
@@ -7760,16 +7777,19 @@ export class TaskEngine implements TaskSessionHooks {
             })
           if (currentValid) {
             retryBy = concrete
-          } else if (reason !== 'merge_failed') {
-            const picked = this.pickFromAutoPool(
-              task,
-              step,
-              agents,
-              pool,
-              { kind: 'previous', roundId: round.id },
-              concrete,
-              'Retried with another candidate in the Auto pool',
-            )
+          } else {
+            const picked =
+              reason === 'merge_failed'
+                ? { blocked: null }
+                : this.pickFromAutoPool(
+                    task,
+                    step,
+                    agents,
+                    pool,
+                    { kind: 'previous', roundId: round.id },
+                    concrete,
+                    'Retried with another candidate in the Auto pool',
+                  )
             if ('blocked' in picked) {
               const arrivals = [...new Set([round.lane, ...(round.merge?.lanes ?? [])])]
               task.waiting.push({
@@ -7789,22 +7809,6 @@ export class TaskEngine implements TaskSessionHooks {
             }
             retryBy = picked.by
             retryReason = picked.reason
-          } else {
-            const arrivals = [...new Set([round.lane, ...(round.merge?.lanes ?? [])])]
-            task.waiting.push({
-              stepId,
-              since: now,
-              arrivals,
-              sentBack: round.sentBack,
-              retryNote: text,
-              blocked: null,
-              picker: null,
-            })
-            this.advance(task)
-            this.save(task)
-            this.syncRemoteEvents()
-            this.pump()
-            return this.view(task)
           }
         }
         const sameTarget = retryBy !== null && samePick(round.by, retryBy)
@@ -8499,7 +8503,7 @@ export class TaskEngine implements TaskSessionHooks {
       this.save(task, { touchUpdatedAt })
       if (change.archived === true) {
         this.deps.agentInbox?.resolveOpenForTask(task.id, this.localSessionIdsOf(task), {
-          label: 'Archived',
+          label: AGENT_INBOX_ARCHIVED_LABEL,
           outcome: 'Task archived',
         })
       }
@@ -8650,31 +8654,32 @@ export class TaskEngine implements TaskSessionHooks {
 
   // Helpers.
 
-  /**
-   * Resolves the effective permission policy for one step:
-   * task pin override > workflow pin override > task-level permission policy narrowed by any
-   * step-declared `options.permission` ceiling (which narrows only and never widens).
-   */
-  private stepPermissionOf(task: TaskRecord, stepId: string): TaskPermissionPolicy | null {
+  /** Resolves effective step permission: pin override > task/agent-default base narrowed by step ceiling. */
+  private async stepPermissionOf(
+    task: TaskRecord,
+    stepId: string,
+    targetAgentId?: AgentId,
+    useLocalDefault = true,
+  ): Promise<TaskPermissionPolicy | null> {
     const taskPin = task.pins[stepId]
     const wfPin = this.deps.library.pins(task.workflowId)[stepId]
     const override =
       taskPin?.permissionMode !== undefined
         ? taskPin.permissionMode
-        : wfPin?.permissionMode !== undefined
-          ? wfPin.permissionMode
-          : null
-    if (override !== null) {
-      return resolveStepPermissionPolicy(task.permission ?? null, override)
-    }
-    const step = stepOf(task.workflow, stepId)
-    if (step?.permission) {
-      return narrowTaskPermissionPolicy(task.permission ?? null, {
-        level: stepPermissionCapMode(step.permission),
-        ...(step.permission === 'read-only' ? { readOnly: true } : {}),
-      })
-    }
-    return resolveStepPermissionPolicy(task.permission ?? null, null)
+        : (wfPin?.permissionMode ?? null)
+    const taskPolicy = task.permission ?? null
+    const fallback =
+      override === null &&
+      useLocalDefault &&
+      targetAgentId &&
+      needsStepDefaultPermissionFallback(taskPolicy, targetAgentId)
+        ? ((await this.deps.defaultPermission?.(targetAgentId)) ?? null)
+        : null
+    const cap = stepOf(task.workflow, stepId)?.permission
+    const stepCap = cap
+      ? { level: stepPermissionCapMode(cap), ...(cap === 'read-only' ? { readOnly: true } : {}) }
+      : null
+    return resolveStepEffectivePermission(taskPolicy, override, fallback, stepCap)
   }
 
   private async factsFor(task: TaskRecord, stepIds: string[]): Promise<PickFacts> {

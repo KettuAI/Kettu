@@ -1,5 +1,6 @@
 // Entry of the `kettu` CLI under Node.js, built into out/daemon/main.cjs beside the hosts' bundles.
 
+import { blockInspectorSignal } from '@shared/log/debug-inspector'
 import { tightenDir, tightenFile } from '@shared/log/make-folder'
 import { logProcessFailures, openProcessLog, writeLog } from '@shared/log/process-log'
 import { spawn } from 'node:child_process'
@@ -1162,6 +1163,7 @@ async function run(
       },
       onStopped: (reason) => {
         disarmStartGuard()
+        if (logOpened) writeLog('info', 'daemon', `Stopped (${reason})`)
         writeOutputSafely(process.stdout, formatDaemonStopLine(reason), (error) =>
           recordRunOutputError?.('stdout', error),
         )
@@ -1553,6 +1555,8 @@ const FINISHES: ReadonlySet<Command['kind']> = new Set([
 ])
 
 async function main(argv: string[]): Promise<number> {
+  // Suppress Node.js's built-in SIGUSR1 inspector activation immediately for every CLI command.
+  blockInspectorSignal()
   const command = parseCommand(argv)
   const recordRunOutputError =
     command.kind === 'run'

@@ -243,6 +243,18 @@ export function shortDuration(ms: number): string {
   return i18n.t('time.hoursMinutesShort', { h: Math.floor(m / 60), m: m % 60 })
 }
 
+/** Seconds under a minute, then whole minutes, then hours and minutes: "22s", "4m", "1h 5m". */
+export function compactDuration(ms: number | null | undefined): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 1000) return ''
+  const s = Math.floor(ms / 1000)
+  if (s < 60) return i18n.t('time.secondsShort', { s })
+  const totalMinutes = Math.round(s / 60)
+  if (totalMinutes < 60) return i18n.t('time.minutesCompact', { m: totalMinutes })
+  const h = Math.floor(totalMinutes / 60)
+  const m = totalMinutes % 60
+  return m === 0 ? i18n.t('time.hoursCompact', { h }) : i18n.t('time.hoursMinutesShort', { h, m })
+}
+
 /**
  * Compact elapsed duration for a completed turn: "< 1s", "3s", "1m", "1m 12s", "1h", "1h 4m".
  * Returns null when the duration is missing, non-positive, or not finite.

@@ -811,6 +811,7 @@ export function sessionsValidators(
       }
     },
     'sessions.cancelContinue': session,
+    'sessions.planContinue': session,
     'sessions.resumeInterrupted': session,
     'sessions.dismissInterrupted': session,
     'sessions.dismissNotice': (params) => {

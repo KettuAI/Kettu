@@ -42,6 +42,20 @@ describe('sidebar-activity-signals', () => {
     expect(
       resolveActivityPageSignal('overview', { ...EMPTY_SIGNALS, overviewWaiting: 12 })?.badge,
     ).toEqual({ kind: 'count', count: 12, label: '9+' })
+    expect(
+      resolveActivityPageSignal('overview', {
+        ...EMPTY_SIGNALS,
+        overviewWaiting: 0,
+        overviewUnread: 3,
+      })?.badge,
+    ).toEqual({ kind: 'dot', tone: 'blue' })
+    expect(
+      resolveActivityPageSignal('overview', {
+        ...EMPTY_SIGNALS,
+        overviewWaiting: 2,
+        overviewUnread: 5,
+      })?.badge,
+    ).toEqual({ kind: 'count', count: 2, label: '2' })
 
     // Routines priority: waiting > failed > unread; a run alone shows nothing
     expect(

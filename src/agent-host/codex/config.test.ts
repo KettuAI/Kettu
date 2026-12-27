@@ -607,7 +607,7 @@ describe('codex speed tiers config', () => {
         'medium',
       ]),
     ).toEqual({
-      mode: 'agent',
+      mode: 'read-only',
       collaboration: 'default',
       model: 'deepseek-chat',
       effort: 'medium',
@@ -621,12 +621,38 @@ describe('codex speed tiers config', () => {
         [],
       ),
     ).toEqual({
-      mode: 'agent',
+      mode: 'read-only',
       collaboration: 'default',
       model: 'deepseek-chat',
       effort: null,
       serviceTier: null,
     })
+  })
+
+  it('forces read-only mode and default collaboration in sideQuestionSettings regardless of parent settings (#12164)', () => {
+    for (const parentMode of [
+      'agent-full-access',
+      'agent',
+      'workspace-write',
+      'danger-full-access-ask',
+    ] as const) {
+      const parent: Settings = {
+        mode: parentMode,
+        collaboration: 'plan',
+        model: MODELS[0]!.id,
+        effort: 'high',
+        serviceTier: 'priority',
+      }
+      const snapshot = { ...parent }
+      expect(sideQuestionSettings(parent, MODELS, {})).toEqual({
+        mode: 'read-only',
+        collaboration: 'default',
+        model: MODELS[0]!.id,
+        effort: 'high',
+        serviceTier: 'priority',
+      })
+      expect(parent).toEqual(snapshot)
+    }
   })
 })
 

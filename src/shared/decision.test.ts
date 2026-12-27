@@ -5,6 +5,7 @@ import {
   defaultDecisionOptionId,
   recordDecisionSelection,
   resolveDecisionSelectedId,
+  validateDecisionOptionsInput,
   type DecisionSelectionEntry,
 } from './decision'
 
@@ -78,5 +79,36 @@ describe('decision selection helpers', () => {
     const cleared = clearDecisionSelection(state, 's1', 'd1')
     expect(cleared[decisionSelectionKey('s1', 'd1')]).toBeUndefined()
     expect(cleared[decisionSelectionKey('s3', 'd1')]).toEqual({ version: 1, optionId: 'B' })
+  })
+
+  it('rejects external frame, embed, and object previews in decision option HTML (#12210)', () => {
+    const makeOptions = (html: string) => [
+      { id: 'a', label: 'A', summary: 'Option A', then: 'Use A', preview: { html } },
+      {
+        id: 'b',
+        label: 'B',
+        summary: 'Option B',
+        then: 'Use B',
+        preview: { html: '<div>Option B</div>' },
+      },
+    ]
+    for (const bad of [
+      '<iframe src="https://example.com"></iframe>',
+      '<iframe/src="https://example.com"></iframe>',
+      '<iframe title=a\'b src="https://example.com"></iframe>',
+      '<frame src="https://example.com">',
+      '<embed src="https://example.com/a.svg">',
+      '<object data="https://example.com/a.pdf"></object>',
+      '<object/data="https://example.com/a.pdf"></object>',
+    ]) {
+      const checked = validateDecisionOptionsInput(makeOptions(bad))
+      expect(checked.ok, `expected rejection for: ${bad}`).toBe(false)
+      if (!checked.ok) expect(checked.error).toContain('options[0].preview.html')
+    }
+
+    expect(
+      validateDecisionOptionsInput(makeOptions('<iframe srcdoc="<p>Inline</p>"></iframe>')).ok,
+    ).toBe(true)
+    expect(validateDecisionOptionsInput(makeOptions('<svg><circle r="8" /></svg>')).ok).toBe(true)
   })
 })

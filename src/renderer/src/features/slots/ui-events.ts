@@ -17,6 +17,7 @@ import { receivePluginItems } from '@renderer/stores/plugin-items'
 import { usePluginSurfacesStore } from '@renderer/stores/plugin-surfaces'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openArtifact, openSession } from '@renderer/stores/view'
+import { openPluginCompose } from './compose'
 import { showPluginView } from './show-view'
 
 const TONES: Record<PluginViewTone, ToastTone | undefined> = {
@@ -82,6 +83,8 @@ function answer(
     case 'artifact':
       learnArtifactHost(request.artifactId, hostId)
       return openArtifact(request.artifactId)
+    case 'compose':
+      return openPluginCompose({ key, name, hostId, request, notice })
   }
 }
 

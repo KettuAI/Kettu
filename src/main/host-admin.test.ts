@@ -983,9 +983,20 @@ describe('host-admin-remote', () => {
           codeId: 42,
           add: true,
           name: 'Owner iPhone',
+          attempt: 'attempt_1',
         }),
       ).toEqual({ result: null })
-      expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone')
+      expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone', 'attempt_1')
+
+      // Invalid attempt ids are rejected with invalid_params.
+      expect(
+        await admin.answer(DESKTOP_ID, 'remote.answerPairing', {
+          codeId: 42,
+          add: true,
+          name: 'Owner iPhone',
+          attempt: '',
+        }),
+      ).toMatchObject({ error: { code: 'invalid_params' } })
 
       // Disconnecting the owning desktop client automatically closes an active pairing code.
       events.length = 0
@@ -1714,9 +1725,10 @@ describe('host-admin-remote', () => {
           codeId: 101,
           add: true,
           name: 'Phone',
+          attempt: 'attempt_web',
         }),
       ).toEqual({ result: null })
-      expect(daemon.remote.answerPairing).toHaveBeenCalledWith(101, true, 'Phone')
+      expect(daemon.remote.answerPairing).toHaveBeenCalledWith(101, true, 'Phone', 'attempt_web')
 
       const desktopCode = await daemon.admin.answer(DESKTOP_ID, 'remote.pair', undefined)
       expect(desktopCode).toEqual({ result: 102 })

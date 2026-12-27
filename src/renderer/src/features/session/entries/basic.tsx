@@ -675,7 +675,7 @@ const COMPACTION_KEY = {
   cancelled: 'cancelled',
 } as const
 
-/** One nobody asked for says so however it goes. */
+/** One nobody asked for says why it ran, however it goes. */
 const IDLE_COMPACTION_KEY = {
   in_progress: 'inProgressIdle',
   completed: 'completedIdle',
@@ -683,9 +683,17 @@ const IDLE_COMPACTION_KEY = {
   cancelled: 'cancelledIdle',
 } as const
 
+const THRESHOLD_COMPACTION_KEY = {
+  in_progress: 'inProgressThreshold',
+  completed: 'completedThreshold',
+  failed: 'failedThreshold',
+  cancelled: 'cancelledThreshold',
+} as const
+
 /** A host newer than this client may name a trigger it does not know, which reads as none. */
 function compactionKey(status: keyof typeof COMPACTION_KEY, trigger: string | undefined) {
   if (trigger === 'idle') return IDLE_COMPACTION_KEY[status]
+  if (trigger === 'threshold') return THRESHOLD_COMPACTION_KEY[status]
   return trigger === 'user' && status === 'completed' ? 'completedByUser' : COMPACTION_KEY[status]
 }
 

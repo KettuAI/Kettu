@@ -26,6 +26,7 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { ModelOrigin } from '@shared/provider-model-display'
 import type { AgentId } from '@shared/thread'
 import { WORKFLOW_PERMISSION_MODES, type WorkflowPermissionMode } from '@shared/permission-modes'
 import {
@@ -846,17 +847,19 @@ export function WorkflowBlueprint({
                               hostId={names.effectiveHostId}
                             />
                             <span className="shrink-0 font-medium text-primary">{names.agent}</span>
-                            {names.model && (
+                            {(names.model || names.effort) && (
                               <>
                                 <span className="text-tertiary">·</span>
-                                <ModelWords origin={names.origin} name={names.model} />
+                                <ModelWords
+                                  origin={names.origin}
+                                  name={names.model ?? t('newSession.workflow.defaultModelShort')}
+                                  effort={names.effort}
+                                  effortMark={
+                                    <EffortArcIcon level={spec.effort ?? names.effort ?? ''} />
+                                  }
+                                  effortClass="inline-flex items-center gap-1 text-tertiary"
+                                />
                               </>
-                            )}
-                            {names.effort && (
-                              <span className="ml-1 inline-flex shrink-0 items-center gap-1 text-tertiary">
-                                <EffortArcIcon level={spec.effort ?? names.effort} />
-                                <span>{names.effort}</span>
-                              </span>
                             )}
                           </>
                         ) : (
@@ -1066,7 +1069,7 @@ function DagViewport({
   resolveDisplayNames: (spec: EffectiveStepSpec) => {
     agent: string | null
     model: string | null
-    origin: string | null
+    origin: ModelOrigin | null
     effort: string | null
     effectiveHostId: string | null
   }
@@ -1380,18 +1383,15 @@ function DagViewport({
                       />
                     )}
                   </div>
-                  <div className="flex items-center justify-between gap-1.5 text-[calc(10.5px*var(--ui-scale))]">
+                  <div className="flex items-center gap-1.5 text-[calc(10.5px*var(--ui-scale))]">
                     <ModelWords
                       origin={names.origin}
                       name={names.model ?? t('newSession.workflow.defaultModelShort')}
+                      effort={names.effort}
+                      effortMark={<EffortArcIcon level={spec.effort ?? names.effort ?? ''} />}
+                      effortClass="inline-flex items-center gap-1 text-tertiary"
                       className="text-secondary"
                     />
-                    {names.effort && (
-                      <span className="inline-flex shrink-0 items-center gap-1 text-tertiary">
-                        <EffortArcIcon level={spec.effort ?? names.effort} />
-                        <span>{names.effort}</span>
-                      </span>
-                    )}
                   </div>
                 </div>
               ) : (
@@ -1401,12 +1401,17 @@ function DagViewport({
                       <>
                         <AgentMark agent={spec.agentId} size={13} hostId={names.effectiveHostId} />
                         <span className="shrink-0 font-medium text-primary">{names.agent}</span>
-                        {names.model && (
+                        {(names.model || names.effort) && (
                           <>
                             <span className="text-tertiary">·</span>
                             <ModelWords
                               origin={names.origin}
-                              name={names.model}
+                              name={names.model ?? t('newSession.workflow.defaultModelShort')}
+                              effort={names.effort}
+                              effortMark={
+                                <EffortArcIcon level={spec.effort ?? names.effort ?? ''} />
+                              }
+                              effortClass="inline-flex items-center gap-1 text-tertiary"
                               className="text-secondary"
                             />
                           </>
@@ -1420,12 +1425,6 @@ function DagViewport({
                     )}
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5">
-                    {names.effort && (
-                      <span className="inline-flex items-center gap-1 text-[calc(11px*var(--ui-scale))] text-tertiary">
-                        <EffortArcIcon level={spec.effort ?? names.effort} />
-                        <span>{names.effort}</span>
-                      </span>
-                    )}
                     {spec.pinned ? (
                       <span
                         title={t('newSession.workflow.pinnedStepTooltip')}

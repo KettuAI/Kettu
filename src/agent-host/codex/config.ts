@@ -538,7 +538,8 @@ export function suggestionSettings(
 
 /**
  * Derives settings for an ephemeral Codex side-chat fork with optional per-question model, effort
- * and fast-mode overrides without mutating the parent session's settings.
+ * and fast-mode overrides without mutating the parent session's settings, while enforcing
+ * read-only mode and default collaboration.
  */
 export function sideQuestionSettings(
   settings: Settings,
@@ -570,10 +571,43 @@ export function sideQuestionSettings(
   }
   return {
     ...settings,
+    mode: 'read-only',
+    collaboration: 'default',
     model: nextModel,
     effort: nextEffort,
     serviceTier: nextServiceTier,
   }
+}
+
+/** Resolves the `serviceTier` parameter sent on `thread/fork` for an ephemeral side question. */
+export function sideForkServiceTier(params: {
+  forceStandard: boolean
+  targetCustomProvider: boolean
+  lightweight?: boolean
+  fast?: boolean | null
+  sourceServiceTier?: string | null
+  targetModel?: Model
+}): string | undefined {
+  const { forceStandard, targetCustomProvider, lightweight, fast, sourceServiceTier, targetModel } =
+    params
+  if (forceStandard) return STANDARD_SERVICE_TIER
+  if (targetCustomProvider) {
+    return lightweight || fast === false || sourceServiceTier ? STANDARD_SERVICE_TIER : undefined
+  }
+  if (lightweight) {
+    return (
+      serviceTierParam({ serviceTier: null }, targetModel) ??
+      (!targetModel && sourceServiceTier ? STANDARD_SERVICE_TIER : undefined)
+    )
+  }
+  if (typeof fast === 'boolean') {
+    const desiredTier = fast ? (fastTier(targetModel) ?? 'priority') : null
+    return (
+      serviceTierParam({ serviceTier: desiredTier }, targetModel) ??
+      (!targetModel && fast === false && sourceServiceTier ? STANDARD_SERVICE_TIER : undefined)
+    )
+  }
+  return undefined
 }
 
 const FAMILY_ID = /^gpt-(\d+(?:\.\d+)*)-([a-z]+)$/i

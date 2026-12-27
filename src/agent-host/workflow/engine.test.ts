@@ -247,6 +247,8 @@ async function harness(
     workflows?: Record<string, string>
     agents?: WorkflowAgent[]
     stored?: TaskRecord[]
+    /** Loads with the running tasks paused. */
+    hold?: boolean
     titleTask?: TaskEngineDeps['titleTask']
     titleStep?: TaskEngineDeps['titleStep']
     createWorktree?: NonNullable<TaskEngineDeps['worktrees']>['create']
@@ -500,7 +502,7 @@ async function harness(
     random: () => (++ids).toString(16).padStart(12, '0'),
   }
   const engine = new TaskEngine(deps)
-  await engine.load()
+  await engine.load({ hold: options.hold })
   const start = async (
     workflow: string,
     values: Record<string, string> = { model: 'opus' },
@@ -14545,5 +14547,394 @@ steps:
     expect(hs.engine.allowsAutoFallback(autoReviewSid, 'codex~3' as AgentId, 'gpt-5.4')).toBe(false)
     expect(hs.engine.allowsAutoFallback(autoReviewSid, 'codex~2' as AgentId, 'gpt-5.4')).toBe(true)
     hs.engine.close()
+  })
+
+  it('resolves effective base permission before applying step options.permission ceiling without widening (#12171)', async () => {
+    const cappedWorkflow = [
+      'format: 2',
+      'name: Capped Steps',
+      'steps:',
+      '  - id: ask-cap',
+      '    name: Ask Cap',
+      '    prompt: Plan carefully',
+      '    next: auto-cap',
+      '    options:',
+      '      permission: ask',
+      '  - id: auto-cap',
+      '    name: Auto Cap',
+      '    prompt: Execute within ceiling',
+      '    next: done',
+      '    options:',
+      '      permission: auto',
+    ].join('\n')
+
+    const claudeAskDefault: TaskPermissionPolicy = {
+      source: 'inherited',
+      level: 'ask',
+      agentId: 'claude-code',
+      mode: 'default',
+    }
+    const codexFullDefault: TaskPermissionPolicy = {
+      source: 'inherited',
+      level: 'full-access',
+      agentId: 'codex',
+      mode: 'agent-full-access',
+    }
+
+    // 1. Task started from unranked OpenCode plan mode:
+    //    - Step 1 (opencode, permission: ask) preserves opencode/plan with ceiling: 'ask'.
+    //    - Step 2 (pinned to claude-code, permission: auto) resolves claude-code's Ask default
+    //      first and keeps Ask instead of widening to Auto.
+    const h = await harness({
+      workflows: { capped: cappedWorkflow },
+      agents: [
+        agent('opencode', ['default'], { harness: 'opencode' }),
+        agent('claude-code', ['opus']),
+        agent('codex', ['gpt']),
+      ],
+      defaultPermission: (agentId) =>
+        agentId === 'claude-code'
+          ? claudeAskDefault
+          : agentId === 'codex'
+            ? codexFullDefault
+            : null,
+    })
+    const [wf] = await h.library.list()
+    const wfId = wf!.id
+
+    const unrankedTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wfId,
+      text: 'Unranked plan task',
+      pace: 'balanced',
+      agentId: 'opencode',
+      options: { model: 'default', mode: 'plan' },
+      pins: {
+        'ask-cap': { agentId: 'opencode', model: 'default', effort: null },
+        'auto-cap': { agentId: 'claude-code', model: 'opus', effort: null },
+      },
+    })
+    await h.settle()
+    expect(unrankedTask.permission).toEqual({
+      source: 'explicit',
+      level: null,
+      agentId: 'opencode',
+      mode: 'plan',
+    })
+    expect(h.created[0]!.agentId).toBe('opencode')
+    expect(h.created[0]!.permission).toEqual({
+      source: 'explicit',
+      level: null,
+      agentId: 'opencode',
+      mode: 'plan',
+      ceiling: 'ask',
+    })
+
+    await h.engine.report(h.sessionOf(unrankedTask.id, 'ask-cap'), {
+      outcome: 'Done',
+      note: 'Plan ready',
+      artifactId: null,
+    })
+    await h.settle()
+    expect(h.created[1]!.agentId).toBe('claude-code')
+    expect(h.created[1]!.permission).toEqual(claudeAskDefault)
+
+    // 2. Task with null policy (unranked starter without mode, no default for opencode):
+    //    - Step 1 (opencode, permission: ask) gets ceiling-only policy without granting a level.
+    //    - Step 2 pinned to claude-code (default Ask) with permission: auto stays Ask.
+    const nullTaskClaude = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wfId,
+      text: 'Null policy task to Claude Ask',
+      pace: 'balanced',
+      agentId: 'opencode',
+      options: { model: 'default' },
+      pins: {
+        'ask-cap': { agentId: 'opencode', model: 'default', effort: null },
+        'auto-cap': { agentId: 'claude-code', model: 'opus', effort: null },
+      },
+    })
+    await h.settle()
+    expect(nullTaskClaude.permission).toBeUndefined()
+    expect(h.created[2]!.permission).toEqual({ source: 'explicit', level: null, ceiling: 'ask' })
+
+    await h.engine.report(h.sessionOf(nullTaskClaude.id, 'ask-cap'), {
+      outcome: 'Done',
+      note: 'Proceed to Claude',
+      artifactId: null,
+    })
+    await h.settle()
+    expect(h.created[3]!.agentId).toBe('claude-code')
+    expect(h.created[3]!.permission).toEqual(claudeAskDefault)
+
+    // 3. Task with null policy stepping onto codex (configured default Full access) with
+    //    permission: auto narrows Full access down to Auto.
+    const nullTaskCodex = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wfId,
+      text: 'Null policy task to Codex Full',
+      pace: 'balanced',
+      agentId: 'opencode',
+      options: { model: 'default' },
+      pins: {
+        'ask-cap': { agentId: 'opencode', model: 'default', effort: null },
+        'auto-cap': { agentId: 'codex', model: 'gpt', effort: null },
+      },
+    })
+    await h.settle()
+    expect(nullTaskCodex.permission).toBeUndefined()
+    await h.engine.report(h.sessionOf(nullTaskCodex.id, 'ask-cap'), {
+      outcome: 'Done',
+      note: 'Proceed to Codex',
+      artifactId: null,
+    })
+    await h.settle()
+    expect(h.created[5]!.agentId).toBe('codex')
+    expect(h.created[5]!.permission).toEqual({ source: 'explicit', level: 'auto' })
+
+    // 4. Ranked task policy (ask) + wider step ceiling (auto) stays ask; ranked policy
+    //    (full-access) + narrower step ceilings narrow to ask and auto respectively.
+    const claudePins = {
+      'ask-cap': { agentId: 'claude-code' as const, model: 'opus', effort: null },
+      'auto-cap': { agentId: 'claude-code' as const, model: 'opus', effort: null },
+    }
+    const rankedAskTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wfId,
+      text: 'Ranked ask task',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      permissionMode: 'ask',
+      pins: claudePins,
+    })
+    await h.settle()
+    expect(h.created[6]!.permission).toEqual({ source: 'explicit', level: 'ask' })
+    await h.engine.report(h.sessionOf(rankedAskTask.id, 'ask-cap'), {
+      outcome: 'Done',
+      note: 'Next',
+      artifactId: null,
+    })
+    await h.settle()
+    expect(h.created[7]!.permission).toEqual({ source: 'explicit', level: 'ask' })
+
+    const rankedFullTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wfId,
+      text: 'Ranked full-access task',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      permissionMode: 'full-access',
+      pins: claudePins,
+    })
+    await h.settle()
+    expect(h.created[8]!.permission).toEqual({ source: 'explicit', level: 'ask' })
+    await h.engine.report(h.sessionOf(rankedFullTask.id, 'ask-cap'), {
+      outcome: 'Done',
+      note: 'Next',
+      artifactId: null,
+    })
+    await h.settle()
+    expect(h.created[9]!.permission).toEqual({ source: 'explicit', level: 'auto' })
+    h.engine.close()
+  })
+})
+
+describe('a step whose model may not be used (#12814)', () => {
+  const FLOW = (role: string): string => `format: 1
+name: Build and check
+steps:
+  - id: build
+    name: Build
+    prompt: Build it.
+    outcomes:
+      - name: Done
+        to: check
+  - id: check
+    name: Check${role}
+    prompt: Check it.
+    outcomes:
+      - name: Done
+        end: done
+`
+  const PIN: StepPick = { agentId: 'codex', model: 'gpt', effort: null }
+
+  async function pinnedCheck(options: {
+    role?: boolean
+    mode: 'auto' | 'session'
+    pool: { agentId: AgentId; model: string }[]
+    agents?: WorkflowAgent[]
+    pin?: StepPick
+    stepModel?: { mode: 'locked'; pick: StepPick }
+  }) {
+    const h = await harness({
+      workflows: { flow: FLOW(options.role ? '\n    role: reviewer' : '') },
+      agents: options.agents ?? [
+        agent('claude-code', ['sonnet', 'opus']),
+        agent('codex', ['gpt', 'mini']),
+      ],
+      defaultStepAgent: () => ({ mode: options.mode }),
+    })
+    h.library.setSettings({ autoModelPool: options.pool })
+    const task = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.flow!,
+      text: 'Add an export button',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      ...(options.stepModel ? { stepModel: options.stepModel } : {}),
+    })
+    await h.settle()
+    if (options.pin) await h.engine.pinStep(task.id, 'check', options.pin)
+    const finishBuild = async () => {
+      await h.engine.report(h.sessionOf(task.id, 'build'), {
+        outcome: 'Done',
+        note: 'Built',
+        artifactId: null,
+      })
+      await h.settle()
+    }
+    return { h, task, finishBuild }
+  }
+
+  it('waits with a reason when the agent no longer offers the pinned model, and starts once it does', async () => {
+    const agents = [agent('claude-code', ['sonnet']), agent('codex', ['gpt'])]
+    const { h, task, finishBuild } = await pinnedCheck({
+      mode: 'auto',
+      pool: [
+        { agentId: 'claude-code', model: 'sonnet' },
+        { agentId: 'codex', model: 'gpt' },
+      ],
+      agents,
+      pin: PIN,
+    })
+    const offered = agents[1]!.models
+    agents[1]!.models = agent('codex', ['mini']).models
+    await finishBuild()
+    const waits = h.store.get(task.id)!
+    expect(waits.rounds.map((r) => r.stepId)).toEqual(['build'])
+    expect(waits.waiting[0]?.blocked).toEqual({
+      kind: 'unusable',
+      agentId: 'codex',
+      why: 'model',
+    })
+
+    agents[1]!.models = offered
+    h.engine.recheck()
+    await h.settle()
+    expect(h.engine.get(task.id).rounds.at(-1)).toMatchObject({ stepId: 'check', state: 'working' })
+    expect(h.created.at(-1)).toMatchObject({ agentId: 'codex' })
+    h.engine.close()
+  })
+
+  it.each([
+    ['its pin', { pin: PIN }],
+    ['the model the task is locked to', { stepModel: { mode: 'locked' as const, pick: PIN } }],
+  ])('runs a step with a role on %s outside Auto mode, whatever the pool', async (_name, fixed) => {
+    const { h, task, finishBuild } = await pinnedCheck({
+      role: true,
+      mode: 'session',
+      pool: [{ agentId: 'claude-code', model: 'sonnet' }],
+      ...fixed,
+    })
+    await finishBuild()
+    const { rounds } = h.store.get(task.id)!
+    expect(rounds.map((r) => [r.stepId, r.state])).toEqual([
+      ['build', 'done'],
+      ['check', 'working'],
+    ])
+    expect(rounds[1]!.by).toMatchObject({ agentId: 'codex', model: 'gpt' })
+    h.engine.close()
+  })
+
+  it('stops when choosing again gives the choice that was just refused', async () => {
+    const pool = [{ agentId: 'claude-code' as AgentId, model: 'sonnet' }]
+    const { h, task, finishBuild } = await pinnedCheck({ mode: 'session', pool, pin: PIN })
+    // The choice and the start disagree about the pool, as they did before they shared one rule.
+    let asked = 0
+    vi.spyOn(
+      h.engine as unknown as { poolFor: () => typeof pool | null },
+      'poolFor',
+    ).mockImplementation(() => (asked++ % 2 === 0 ? null : pool))
+    await finishBuild()
+    const { rounds } = h.store.get(task.id)!
+    expect(rounds.map((r) => [r.stepId, r.state])).toEqual([
+      ['build', 'done'],
+      ['check', 'stopped'],
+      ['check', 'stuck'],
+    ])
+    expect(rounds[2]!.stuck).toMatchObject({ reason: 'start_failed' })
+    h.engine.close()
+  })
+
+  it('cleans a record the endless queueing filled, and carries the task on', async () => {
+    const { h, task, finishBuild } = await pinnedCheck({
+      role: true,
+      mode: 'session',
+      pool: [{ agentId: 'claude-code', model: 'sonnet' }],
+      pin: PIN,
+    })
+    await finishBuild()
+    h.engine.close()
+    const stored = structuredClone(h.store.get(task.id)!)
+    const last = stored.rounds.pop()!
+    for (let n = 1; n <= 2_000; n++) {
+      stored.rounds.push({
+        ...structuredClone(last),
+        id: `r${n + 1}-0000`,
+        n,
+        sessionId: null,
+        startedAt: null,
+        ...(n < 2_000 ? { state: 'stopped' as const, endedAt: 1_000 } : { state: 'starting' }),
+      })
+    }
+
+    const again = await harness({
+      stored: [stored],
+      live: [h.sessionOf(task.id, 'build')],
+      agents: [agent('claude-code', ['sonnet', 'opus']), agent('codex', ['gpt', 'mini'])],
+      defaultStepAgent: () => ({ mode: 'session' }),
+    })
+    await again.settle()
+    expect(again.store.get(task.id)!.rounds.map((r) => [r.stepId, r.n, r.state])).toEqual([
+      ['build', 1, 'done'],
+      ['check', 1, 'stopped'],
+      ['check', 2, 'working'],
+    ])
+    expect(again.created).toHaveLength(1)
+    again.engine.close()
+  })
+})
+
+describe('a start that leaves the running tasks paused (#12815)', () => {
+  it('starts and resumes nothing, and carries a step on in its session on Retry', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const working = h.sessionOf(task.id, 'split')
+    h.engine.close()
+    const stored = [...h.store.values()][0]!
+    const queued = structuredClone(stored)
+    queued.id = `${task.id.slice(0, -1)}${task.id.endsWith('0') ? '1' : '0'}`
+    Object.assign(queued.rounds[0]!, { state: 'starting', sessionId: null, startedAt: null })
+
+    const again = await harness({ stored: [stored, queued], live: [working], hold: true })
+    await again.settle()
+    expect(again.created).toEqual([])
+    expect(again.sent).toEqual([])
+    const round = (id: string) => again.store.get(id)!.rounds[0]!
+    expect(round(task.id)).toMatchObject({
+      state: 'stuck',
+      sessionId: working,
+      stuck: { reason: 'no_report', detail: expect.stringContaining('Retry') },
+    })
+    expect(round(queued.id)).toMatchObject({ state: 'stuck', stuck: { reason: 'start_failed' } })
+
+    await again.engine.retry(task.id, 'split', null)
+    await again.engine.retry(queued.id, 'split', null)
+    await again.settle()
+    expect(again.sent.map((s) => s.sessionId)).toEqual([working])
+    expect(again.created).toHaveLength(1)
+    again.engine.close()
   })
 })

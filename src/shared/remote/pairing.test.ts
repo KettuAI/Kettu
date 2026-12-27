@@ -5,6 +5,7 @@ import {
   DUAL_RELAY_PAIRING_VERSION,
   encodePairing,
   hostedPairingLink,
+  isPairingAttempt,
   isPairingState,
   MAX_PAIRING_ADDRESSES,
   MULTI_RELAY_PAIRING_VERSION,
@@ -522,7 +523,7 @@ describe('out-of-band pairing verification codes', () => {
     await expect(pairingCode(new Uint8Array(33))).rejects.toThrow(RangeError)
   })
 
-  it('validates optional 6-digit code on confirm PairingState', () => {
+  it('validates optional 6-digit code and attempt nonce on confirm PairingState', () => {
     const device = {
       name: 'iPhone',
       model: 'iPhone 17',
@@ -530,11 +531,23 @@ describe('out-of-band pairing verification codes', () => {
       platform: 'ios',
       known: false,
     }
+    expect(isPairingAttempt('abc123_-XYZ')).toBe(true)
+    expect(isPairingAttempt('')).toBe(false)
+    expect(isPairingAttempt('bad space')).toBe(false)
+    expect(isPairingAttempt('a'.repeat(65))).toBe(false)
+    expect(isPairingAttempt(42)).toBe(false)
+
     expect(isPairingState({ state: 'confirm', device })).toBe(true)
     expect(isPairingState({ state: 'confirm', device, code: '098632' })).toBe(true)
+    expect(isPairingState({ state: 'confirm', device, code: '098632', attempt: 'att_1-A' })).toBe(
+      true,
+    )
     expect(isPairingState({ state: 'confirm', device, code: '12345' })).toBe(false)
     expect(isPairingState({ state: 'confirm', device, code: '1234567' })).toBe(false)
     expect(isPairingState({ state: 'confirm', device, code: 'abcdef' })).toBe(false)
     expect(isPairingState({ state: 'confirm', device, code: 123456 })).toBe(false)
+    expect(isPairingState({ state: 'confirm', device, attempt: '' })).toBe(false)
+    expect(isPairingState({ state: 'confirm', device, attempt: 'bad attempt' })).toBe(false)
+    expect(isPairingState({ state: 'confirm', device, attempt: 123 })).toBe(false)
   })
 })

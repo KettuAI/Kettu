@@ -107,7 +107,13 @@
     "draftChanged": "“{{label}}”已完成，但草稿已经改过",
     "draftKept": "草稿没有变动。要用结果替换整个草稿吗？",
     "replaceDraft": "替换",
-    "draftReplaced": "已替换草稿"
+    "draftReplaced": "已替换草稿",
+    "appendDraft": "追加",
+    "insertDraft": "填入",
+    "composeDraftExists": "“{{plugin}}”想填入草稿",
+    "composeDraftKept": "这个草稿里已有未发送的内容。",
+    "composeProjectUnavailable": "这个项目在这台电脑上不可用",
+    "composeWorkflowNeedsProject": "请先选择一个项目以使用该工作流"
   },
   "projectAdd": {
     "confirm": "添加为项目",

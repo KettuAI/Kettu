@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from 'react'
+import type { ModelOrigin } from '@shared/provider-model-display'
 import { namedModelText } from '@renderer/features/agents/model-origins'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { useRanModelName } from '@renderer/features/session/subagent/model'
@@ -7,8 +8,8 @@ import { readSwarmModel } from './swarm-model'
 
 /** A Swarm worker's model as its Coordinator's menus name it. */
 export interface SwarmModelLabel {
-  /** Where the model comes from; empty for one of the agent's own account. */
-  origin: string
+  /** Where the model comes from; null for one of the agent's own account. */
+  origin: ModelOrigin | null
   name: string
   effort: string | null
   /** All of it in one line. */
@@ -27,14 +28,14 @@ export function useSwarmModelNames(
   return useCallback(
     (rawModelId) => {
       if (waits) return null
-      const read = readSwarmModel(config, rawModelId, (id) => nameModel(id, null).origin !== '')
+      const read = readSwarmModel(config, rawModelId, (id) => nameModel(id, null).origin !== null)
       if (!read) return null
       const named = nameModel(read.id, read.choice)
       const effort = read.effort ? levelName(read.effort) : null
       return {
         ...named,
         effort,
-        label: [namedModelText(named), effort].filter(Boolean).join(' · '),
+        label: namedModelText(named, effort),
       }
     },
     [config, waits, nameModel, levelName],

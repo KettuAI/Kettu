@@ -9,12 +9,15 @@ import {
   supportsModelProviders,
   type AgentProvidersConfig,
 } from '@shared/agent-providers'
+import type { ModelOrigin } from '@shared/provider-model-display'
 import { offeredProviderModels, providerModelsCleared, type ModelProvider } from '@shared/providers'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import {
   listedOrigins,
+  originText,
   providerModelOrigin,
   type BoundSource,
+  type NamedModel,
 } from '@renderer/features/agents/model-origins'
 import {
   modelLists,
@@ -34,7 +37,7 @@ export interface SettingsModelChoice extends ModelChoice {
   /** At its row's end: its upstream below a heading with the source, else the source too. */
   from: string
   /** Its source and upstream, for a field that shows it in one line. */
-  origin: string
+  origin: ModelOrigin | null
 }
 
 export interface SettingsModelGroup {
@@ -108,7 +111,7 @@ export function modelGroups(
       label,
       rawModelId,
       from: (group.showHeader ? origin?.upstream : origin?.line) ?? '',
-      origin: origin?.lead ?? '',
+      origin: origin?.named ?? null,
     })
     groups.set(key, group)
   }
@@ -136,12 +139,12 @@ export function rowValue(options: AgentOptions | undefined, model: string): stri
   return shownValue(option?.choices ?? [], model) ?? model
 }
 
-/** An agent's model for a field that shows it in one line: where it comes from, and its name. */
+/** An agent's model for a field that shows it in one line: its name, and where it comes from. */
 export function modelName(
   options: AgentOptions | undefined,
   model: string,
   providerCtx?: AgentModelProviderContext,
-): { origin: string; name: string } | null {
+): NamedModel | null {
   const groups = modelGroups(options, providerCtx)
   const listed = groups.flatMap((g) => g.models).find((m) => m.value === rowValue(options, model))
   if (listed) return { origin: listed.origin, name: listed.label }
@@ -158,24 +161,26 @@ export function modelName(
   }
   const option = options?.config.find((o) => o.category === 'model' && o.type === 'select')
   const name = option?.choices?.find((choice) => choice.value === model)?.name
-  return name ? { origin: '', name } : null
+  return name ? { origin: null, name } : null
 }
 
 /**
- * What a field with the agent's mark shows for its model: where that comes from, or the agent when
- * it is of its own account, then the name. `title` says it whole.
+ * What a field with the agent's mark shows for its model: the name, the effort, and where that
+ * comes from, or the agent when it is of its own account. `title` says it whole.
  */
 export function pinnedFace(
   agent: string,
-  named: { origin: string; name: string } | null,
+  named: NamedModel | null,
   model: string,
   effort?: string | null,
-): { lead: string; value: string; title: string } {
-  const value = [named?.name ?? model, effort].filter(Boolean).join(' · ')
+): { value: string; effort: string | null; from: ModelOrigin; title: string } {
+  const value = named?.name ?? model
+  const from = originText(named?.origin)
   return {
-    lead: named?.origin || agent,
     value,
-    title: [agent, named?.origin, value].filter(Boolean).join(' · '),
+    effort: effort ?? null,
+    from: (from && named?.origin) || { source: agent, upstream: '' },
+    title: [agent, [value, effort].filter(Boolean).join(' '), from].filter(Boolean).join(' · '),
   }
 }
 

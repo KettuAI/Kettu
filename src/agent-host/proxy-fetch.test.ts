@@ -3,7 +3,13 @@ import type { AddressInfo } from 'node:net'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Env } from './find-command'
-import { isLoopback, proxyEnvFor, proxyFetch, stripCrossOriginHeaders } from './proxy-fetch'
+import {
+  isLoopback,
+  proxyEnvFor,
+  proxyFetch,
+  stripCrossOriginHeaders,
+  withProxyFetchGuard,
+} from './proxy-fetch'
 import { publicLookup } from './plugin-runtime/network'
 
 const servers: Server[] = []
@@ -360,5 +366,40 @@ describe('a fetch through the proxy', () => {
     )
     expect(via.seen).toHaveLength(1)
     expect(via.tunnels).toEqual([])
+  })
+
+  it('derives redirect validation and per-hop redirectLookup through withProxyFetchGuard', async () => {
+    const target = await proxy((seen, res) => {
+      if (seen.url === '/start') {
+        res.writeHead(302, { location: 'http://rebind.example.com/secret' })
+        return res.end()
+      }
+      res.end('ok')
+    })
+    const seenValidated: Array<{ next: string; from: string; initial: string }> = []
+    const base = proxyFetch(() => ({}), 'darwin')
+    const rebindLookup = publicLookup((_host, _opts, cb) => {
+      cb(null, [{ address: '127.0.0.1', family: 4 }])
+    })
+    const guarded = withProxyFetchGuard(base, {
+      validateRedirect: (next, from, initial) => {
+        seenValidated.push({ next: next.href, from: from.href, initial: initial.href })
+      },
+      redirectLookup: () => rebindLookup,
+    })
+    expect(guarded).not.toBeNull()
+    // Direct initial loopback request succeeds without redirectLookup, while the redirected hop
+    // goes through redirectLookup and rejects private DNS resolution.
+    await expect(guarded!(`${target.url}/start`)).rejects.toThrow(
+      /this computer or a private network/,
+    )
+    expect(seenValidated).toEqual([
+      {
+        next: 'http://rebind.example.com/secret',
+        from: `${target.url}/start`,
+        initial: `${target.url}/start`,
+      },
+    ])
+    expect(withProxyFetchGuard(globalThis.fetch, {})).toBeNull()
   })
 })

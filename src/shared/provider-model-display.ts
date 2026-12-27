@@ -160,6 +160,8 @@ export interface ModelOriginItem {
   readonly sourceName: string
   /** Tells apart two sources of one name (e.g. the endpoint's host). */
   readonly sourceHint?: string
+  /** The source's own word for the upstream, over the ID's prefix (e.g. `ChatGPT` for `codex`). */
+  readonly upstreamName?: string
 }
 
 /** Extracts the namespace prefix before the last `/` in a model ID, or null when unprefixed. */
@@ -175,12 +177,16 @@ export function modelIdNamespace(modelId: string): string | null {
 export interface ModelOrigin {
   /** The account, provider or gateway, with its address where another has the same name. */
   readonly source: string
-  /** The prefix of the model ID as it is, or an empty string when its source has just one. */
+  /** The source's word for it, else the model ID's prefix; empty when its source has just one. */
   readonly upstream: string
 }
 
-/** The upstream a model ID names: its prefix, without the source's own name some agents put first. */
-function upstreamOf({ modelId, sourceName }: ModelOriginItem): string {
+/**
+ * The upstream as its source calls it, else as the model ID does: its prefix, without the source's
+ * own name some agents put first.
+ */
+function upstreamOf({ modelId, sourceName, upstreamName }: ModelOriginItem): string {
+  if (upstreamName) return upstreamName
   // As in `openrouter/anthropic/<model>`, an ID of an agent signed in to OpenRouter.
   const own = `${sourceName.trim()}/`.toLowerCase()
   const bare = modelId.trim()

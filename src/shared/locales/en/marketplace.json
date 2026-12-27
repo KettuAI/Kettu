@@ -689,10 +689,6 @@
           "item_one": "{{count}} line for the Dynamic Island",
           "item_other": "{{count}} lines for the Dynamic Island"
         },
-        "overview": {
-          "card_one": "{{count}} card in Overview",
-          "card_other": "{{count}} cards in Overview"
-        },
         "usage": {
           "card_one": "{{count}} card in Usage",
           "card_other": "{{count}} cards in Usage"
@@ -757,9 +753,6 @@
         },
         "island": {
           "item": "Not shown until you turn it on"
-        },
-        "overview": {
-          "card": "Drawn by Kettu; the plugin only gives the data"
         },
         "usage": {
           "card": "Drawn by Kettu; the plugin only gives the data"
@@ -842,8 +835,18 @@
       "unchanged": "Unchanged permissions",
       "stay": "Stay on current version"
     },
+    "download": {
+      "compact": "{{done}} / {{total}}",
+      "filesRead": "Downloaded {{done}} of {{total}} files"
+    },
     "toast": {
       "inspectFailed": "Couldn’t read the plugin: {{error}}",
+      "confirmReady": "{{name}} is waiting for confirmation",
+      "confirmReadyMore_one": "{{name}} and 1 more plugin waiting for confirmation",
+      "confirmReadyMore_other": "{{name}} and {{count}} more plugins waiting for confirmation",
+      "review": "Review",
+      "disconnectedOne": "{{name}} wasn’t installed because the connection to {{computer}} was lost.",
+      "disconnectedMany": "{{names}} weren’t installed because the connection to {{computer}} was lost.",
       "reloaded": "{{name}} reloaded",
       "reloadFailed": "Couldn’t reload {{name}}: {{error}}",
       "updateCheckFailed": "Couldn’t check {{name}} for an update: {{error}}",
@@ -985,9 +988,6 @@
         },
         "island": {
           "item": "Dynamic Island"
-        },
-        "overview": {
-          "card": "Overview"
         },
         "usage": {
           "card": "Usage"

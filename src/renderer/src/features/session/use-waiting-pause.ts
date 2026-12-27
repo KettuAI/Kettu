@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useState, type RefObject } from 'react'
 import type { ThreadEntry } from '@shared/thread'
-import { entryToInboxItem } from '@renderer/features/overview/inbox-model'
+import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
 import { AnswerPause, movedElsewhere, pauseHandlers } from '@renderer/lib/answer-pause'
 import {
   channelReplyKey,

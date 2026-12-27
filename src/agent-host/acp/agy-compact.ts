@@ -1,22 +1,22 @@
 // agy's /compact as the compaction divider every agent gets. agy 1.5.9 compacts without saying
 // so over ACP: the turn that sent the command ends with a usage_update and `end_turn`, and no
 // compaction update comes in between. Because agy CLI has no built-in auto-compaction threshold,
-// Kettu also applies a pure host-side idle-boundary fallback once estimated context usage crosses
-// a conservative threshold.
+// Kettu applies a host-side post-turn threshold auto-compaction (separate from idle cache-expiry
+// compaction) once observed context usage crosses the configured threshold.
 
 import { AGY_AUTO_COMPACT_DEFAULT_PERCENT } from '@shared/auto-compact'
 import type { PromptBlock } from '../connection'
 import {
   isContextAtLeast,
   isKnownContextUsage,
+  type BackgroundCompactOutcome,
   type ContextUsageSample,
-  type IdleCompactOutcome,
-} from '../sessions/idle-compact'
+} from '../sessions/compact-usage'
 import { compareVersions } from '../versions'
 
 export const AGY_COMPACT_VERSION = '1.5.9'
 
-/** Context-window usage share (%) at which Kettu proactively triggers `/compact` on idle agy turns. */
+/** Default context-window usage share (%) at which Kettu sends `/compact` after completed agy turns. */
 export const AGY_AUTO_COMPACT_THRESHOLD_PERCENT = AGY_AUTO_COMPACT_DEFAULT_PERCENT
 
 /** Minimum clean non-compact turns before retrying after a failed or non-reducing compaction. */
@@ -32,12 +32,12 @@ export interface AgyAutoCompactAttempt {
   baselineUsed: number | null
   /** Observed context `size` tokens when this attempt was recorded. */
   baselineSize: number
-  outcome: IdleCompactOutcome
+  outcome: BackgroundCompactOutcome
 }
 
 export interface RecordAgyAutoCompactAttemptInput {
   turnCount: number
-  outcome: IdleCompactOutcome
+  outcome: BackgroundCompactOutcome
   preUsage: Pick<ContextUsageSample, 'used' | 'size'> | null
   postUsage: Pick<ContextUsageSample, 'used' | 'size'> | null
   fallbackSize?: number | null
@@ -47,14 +47,14 @@ export interface RecordAgyAutoCompactAttemptInput {
 export interface AgyAutoCompactState {
   /** Monotonic count of clean non-compact turns completed in this live session. */
   cleanTurnCount: number
-  /** Armed `cleanTurnCount` eligible for an idle proactive compaction check, or null. */
+  /** Armed `cleanTurnCount` eligible for a post-turn threshold compaction check, or null. */
   eligibleTurn: number | null
   /** Most recent compaction attempt that has not yet recovered below threshold. */
   lastAttempt: AgyAutoCompactAttempt | null
 }
 
 export interface AgyAutoCompactOptions {
-  /** Threshold share (%), or `null` when Kettu's idle `/compact` trigger is turned off. */
+  /** Threshold share (%), or `null` when Kettu's threshold `/compact` trigger is turned off. */
   thresholdPercent?: number | null
   retryMinTurns?: number
   retryMinGrowthPercent?: number

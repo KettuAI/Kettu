@@ -51,7 +51,7 @@ class FakeUtilityHost {
 
   start(): void {
     this.state = 'ready'
-    this.init = this.config.initMessage()
+    this.init = this.config.initMessage(0, false)
     fakeHosts.onStart?.(this)
   }
 

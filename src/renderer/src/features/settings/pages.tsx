@@ -392,7 +392,12 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
               ...take(general, ['send-key', 'running-send']),
               ...take(conversation, ['restore-prompt-on-cancel', 'restore-attachments-on-cancel']),
               ...take(general, ['new-session-list']),
-              ...take(conversation, ['indicators', 'prompt-suggestions']),
+              ...take(conversation, [
+                'indicators',
+                'model-line',
+                'model-line-source',
+                'prompt-suggestions',
+              ]),
             ])
           : []),
         ...under(display, [
@@ -476,7 +481,6 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     )
 
     const defaultGroup = group('sessions', t('agents.groups.default'))
-    const limits = group('limits', t('agents.groups.limits'))
     const started = agents.rows.find((r) => r.id === 'started-working')?.group
     const agentListRows = agents.rows.filter((r) => r.group?.id === 'agents')
     const startedRows = agents.rows.filter((r) => r.id.startsWith('started-'))
@@ -495,10 +499,6 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...under(defaultGroup, take(agents, ['default-agent', 'light-model'])),
         ...startedRows,
         ...(started ? under(started, take(conversation, ['auto-archive-finished-sessions'])) : []),
-        ...under(limits, [
-          ...take(agents, ['continue-after-limit']),
-          ...take(conversation, ['auto-switch-account-on-limit']),
-        ]),
         ...idleRows,
         ...userCommandsRows,
       ],

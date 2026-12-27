@@ -396,10 +396,17 @@ export function qualifyRemoteEventSessionIds(
       return
     }
     case 'plugins.ui': {
-      const req = event.request as { kind?: unknown; sessionId?: unknown } | null | undefined
+      const req = event.request as
+        { kind?: unknown; sessionId?: unknown; projectPath?: unknown } | null | undefined
       if (req?.kind === 'session') {
         const sid = scopeRemoteSessionId(hostId, req.sessionId)
         if (sid !== undefined) req.sessionId = sid
+      } else if (
+        req?.kind === 'compose' &&
+        typeof req.projectPath === 'string' &&
+        hostOfPath(req.projectPath) === null
+      ) {
+        req.projectPath = onHost(hostId, req.projectPath)
       }
       return
     }

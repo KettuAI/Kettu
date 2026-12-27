@@ -179,8 +179,8 @@ export function PairFlow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
-  const answer = (add: boolean, name: string): void => {
-    if (code.current !== null) void api.remote.answerPairing(code.current, add, name)
+  const answer = (add: boolean, name: string, attempt?: string): void => {
+    if (code.current !== null) void api.remote.answerPairing(code.current, add, name, attempt)
   }
   const confirm =
     shown.kind === 'pairing' && shown.pairing.state === 'confirm' ? shown.pairing : null
@@ -189,7 +189,12 @@ export function PairFlow({
   return (
     <SettingsDialogContent>
       {confirm ? (
-        <Confirm ref={confirmRef} pairing={confirm} onAnswer={answer} />
+        <Confirm
+          key={confirm.attempt ?? confirm.code ?? 'confirm'}
+          ref={confirmRef}
+          pairing={confirm}
+          onAnswer={(add, name) => answer(add, name, confirm.attempt)}
+        />
       ) : (
         <>
           <PairHeader />

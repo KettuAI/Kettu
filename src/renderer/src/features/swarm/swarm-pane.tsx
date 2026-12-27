@@ -214,10 +214,7 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
               model: model.label,
               modelWords: (
                 <ModelWords
-                  className={cn(
-                    '[&_.kmp-prov>:not(:last-child)]:hidden',
-                    model.origin && 'text-secondary',
-                  )}
+                  className={cn(model.origin && 'text-secondary')}
                   origin={model.origin}
                   name={model.name}
                 />

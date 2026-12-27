@@ -211,8 +211,8 @@ export async function startDaemonAdmin({
     remote: {
       pair: (listener) => unlessStopped(() => hosts.pair(listener)),
       closePairing: (codeId) => hosts.closePairing(codeId),
-      answerPairing: (codeId, add, name) =>
-        void unlessStopped(() => hosts.answerPairing(codeId, add, name)),
+      answerPairing: (codeId, add, name, attempt) =>
+        void unlessStopped(() => hosts.answerPairing(codeId, add, name, attempt)),
       pendingDiscovery: () => hosts.pendingDiscovery(),
       answerDiscovery: (requestId, add, name, by) =>
         hosts.answerDiscovery(requestId, add, name, by),

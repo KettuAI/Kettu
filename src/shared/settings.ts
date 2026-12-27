@@ -1,3 +1,4 @@
+import type { AtLimitRule, AtLimitSettings } from './at-limit'
 import type { BrowserEngineMode, BrowserIdleDetachMode } from './browser'
 import type { ComputerUseSettings } from './computer-use'
 import {
@@ -16,10 +17,15 @@ import {
 } from './auto-compact'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
 import type { IdleArchiveDays } from './idle-archive'
-import type { IdleSessionsSettings } from './idle-release'
+import {
+  DEFAULT_IDLE_COMPACT_LEAD_MINUTES,
+  DEFAULT_IDLE_COMPACT_MIN_PERCENT,
+  type IdleSessionsSettings,
+} from './idle-release'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { LanguageSetting, Locale } from './locale'
 import type { MarketServer, MarketSkill } from './marketplace'
+import { DEFAULT_MODEL_LINE, type ModelLine } from './model-line'
 import type { ProjectSortMode } from './project-sort'
 import {
   DEFAULT_IN_APP_TOAST_DURATION,
@@ -381,6 +387,7 @@ export interface SettingsFile {
   browser: {
     defaultEngine: BrowserEngineMode // built-in by default; sessions may switch on demand
     isolateTabs: boolean // only expose Kettu-created and user-shared external tabs to agents
+    autoCloseTabs: boolean // automatically close temporary agent-opened external tabs when a turn ends
     autoTakeOverOnInteract: boolean // 历史兼容字段（外部浏览器已统一为严格锁屏 + 显式接管，不再自动穿透接管）
     idleDetach: BrowserIdleDetachMode // when to detach external CDP after a turn goes idle
     /** 内置浏览器独立代理配置（默认跟随全局代理，仅作用于内置浏览器会话分区）。 */
@@ -402,6 +409,7 @@ export interface SettingsFile {
     effortStyle: EffortStyle // how the model picker draws adjustable effort levels
     effortGlow: boolean // ambient depth glow at the bottom of the model picker card
     effortTranslated: boolean // effort levels in the interface's language, not as the agent names them
+    modelLine: ModelLine // how a model reads in one line; replaced whole
     uiSize: UiSize // interface text in px (12-16, default 13); every step and row follows it
     textSize: TextSize // the composer in px (12-22, default 15); thread prose a pixel less
     codeSize: CodeSize // code blocks, inline code, editor and diffs in px (10-20, default 12)
@@ -515,6 +523,8 @@ export interface SettingsFile {
   marketplace: { mcp: MarketServer[]; skills: MarketSkill[]; disabledBuiltinSkills?: string[] }
   // The permission mode each agent's new sessions start in; an agent with none starts as its own.
   startModes: Partial<Record<AgentId, string>>
+  // What each agent's sessions do when its quota runs out; absent agents fall back to legacy flags.
+  atLimit: AtLimitSettings
   // When idle Claude Code sessions let their agent go; outOfView and inView in minutes.
   idleSessions: IdleSessionsSettings
   // 宿主级 Workflow 总开关、并发上限、默认选模型策略与用户自定义模型目录。
@@ -1468,6 +1478,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   browser: {
     defaultEngine: 'builtin',
     isolateTabs: true,
+    autoCloseTabs: true,
     autoTakeOverOnInteract: false,
     idleDetach: '60s',
     proxy: { ...DEFAULT_BROWSER_PROXY },
@@ -1485,6 +1496,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     effortStyle: 'morph',
     effortGlow: false,
     effortTranslated: false,
+    modelLine: DEFAULT_MODEL_LINE,
     uiSize: DEFAULT_UI_SIZE,
     textSize: DEFAULT_TEXT_SIZE,
     codeSize: DEFAULT_CODE_SIZE,
@@ -1551,7 +1563,17 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   cli: { agents: { ...DEFAULT_CLI_SETTINGS.agents } },
   marketplace: { mcp: [], skills: [] },
   startModes: {},
-  idleSessions: { release: 'auto', outOfView: 5, inView: 30, limit: null, compact: false },
+  atLimit: {},
+  idleSessions: {
+    release: 'auto',
+    outOfView: 5,
+    inView: 30,
+    limit: null,
+    compact: false,
+    compactMinPercent: DEFAULT_IDLE_COMPACT_MIN_PERCENT,
+    compactLeadMinutes: DEFAULT_IDLE_COMPACT_LEAD_MINUTES,
+    compactShortCache: false,
+  },
   workflow: {
     enabled: true,
     maxWorkingSteps: DEFAULT_WORKING_STEPS,
@@ -1714,6 +1736,7 @@ export interface SettingsPatch {
   disabledAgents?: AgentId[] // replaced whole
   agentOrder?: AgentId[] // replaced whole
   startModes?: Partial<Record<AgentId, string | null>> // merged by agent; null clears one
+  atLimit?: Partial<Record<AgentId, AtLimitRule | null>> // merged by agent; null clears one
   idleSessions?: Partial<SettingsFile['idleSessions']>
   workflow?: Partial<SettingsFile['workflow']>
   startedSessions?: Partial<SettingsFile['startedSessions']>
@@ -1801,6 +1824,8 @@ export interface HostSettings {
   cli?: CliSettings
   marketplace: SettingsFile['marketplace']
   startModes: SettingsFile['startModes']
+  /** Per-agent quota-exhausted rules; absent from older hosts or test fixtures. */
+  atLimit?: SettingsFile['atLimit']
   idleSessions: SettingsFile['idleSessions']
   workflow: SettingsFile['workflow']
   startedSessions: SettingsFile['startedSessions']
@@ -1913,8 +1938,9 @@ export function piPermissionModesEnabled(
 }
 
 /**
- * Context-window share (%) at which Kettu proactively sends `/compact` on idle Antigravity turns.
- * Returns `null` when explicitly disabled (`false`), or the default `85` when omitted.
+ * Context-window share (%) at which Kettu automatically sends `/compact` after a completed
+ * Antigravity turn. Returns `null` when explicitly disabled (`false`), or the default `85` when
+ * omitted.
  */
 export function antigravityAutoCompactThreshold(
   settings:

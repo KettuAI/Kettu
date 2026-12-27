@@ -1,6 +1,7 @@
 // How every list, field and button tells where a model comes from: the line under its name, a
-// list's headings and the words at a row's end, and the words before a name in one line.
+// list's headings and the words at a row's end, and the words after a name in one line.
 
+import { shownModelParts, type ModelLine } from '@shared/model-line'
 import {
   resolveModelOrigins,
   type ModelOriginItem,
@@ -42,8 +43,19 @@ export interface RowFacts extends Omit<ModelOriginItem, 'key' | 'displayName'> {
 
 const words = (parts: readonly (string | undefined)[]): string => parts.filter(Boolean).join(' · ')
 
-export const originText = (origin: ModelOrigin | undefined): string =>
+/** All of where a model comes from. */
+export const originText = (origin: ModelOrigin | null | undefined): string =>
   words([origin?.source, origin?.upstream])
+
+/** The nearest to the model of where it comes from: its upstream, or its source without one. */
+const nearestOrigin = (origin: ModelOrigin | null | undefined): string =>
+  origin?.upstream || origin?.source || ''
+
+/** As much of where a model comes from as its line tells. */
+export const lineOrigin = (
+  { source }: Pick<ModelLine, 'source'>,
+  origin: ModelOrigin | null | undefined,
+): string => (source === 'full' ? originText(origin) : nearestOrigin(origin))
 
 /**
  * The rows with where they come from: `source · upstream · context length` under the name, leaving
@@ -112,13 +124,22 @@ export function providerOrigins(provider: ModelProvider): Map<string, ModelOrigi
 /** What a gateway set up in the agent's own settings ends its models' descriptions with. */
 export const VIA_GATEWAY = /(?:^|\s·\s)via (\S.*)$/
 
-/** The name the gateway behind an agent's models gives itself, or null when it gives none. */
+/**
+ * The name of the gateway behind an agent's models, or null when none tells it: what the models
+ * say they come via, or the agent's one provider when they say who serves them behind it.
+ */
 export function gatewayName(models: readonly ModelRead[]): string | null {
   const names = new Set(
     models.flatMap((read) => VIA_GATEWAY.exec(read.choice.description ?? '')?.[1]?.trim() ?? []),
   )
   const [name] = names
-  return name && names.size === 1 ? name.charAt(0).toUpperCase() + name.slice(1) : null
+  if (name && names.size === 1) return name.charAt(0).toUpperCase() + name.slice(1)
+  const own = models.filter((read) => !read.isDefault)
+  const provider = own[0]?.provider
+  const only = own.every(
+    ({ value, choice }) => choice.modelId && value === `${provider}/${choice.modelId}`,
+  )
+  return provider && only && own.some((read) => read.upstream) ? provider : null
 }
 
 /** Whether an agent's own models come through a gateway; read from them while its account is unknown. */
@@ -152,6 +173,7 @@ export function ownModelItem(
     modelId: rawChoiceModelId(read.choice),
     sourceId: provider && `native:${provider}`,
     sourceName: provider || sourceName,
+    ...(read.upstream ? { upstreamName: read.upstream } : {}),
   }
 }
 
@@ -187,8 +209,8 @@ export interface ListedOrigin extends ModelOrigin {
   readonly sourceId: string
   /** Under or beside its name in a list without headings; empty when there is nothing to tell. */
   readonly line: string
-  /** Before its name in one line; empty for a model of the agent's own account. */
-  readonly lead: string
+  /** After its name in one line; null for a model of the agent's own account. */
+  readonly named: ModelOrigin | null
 }
 
 /** The origins of all models an agent has, its own first, by the value each is chosen with. */
@@ -216,11 +238,13 @@ export function listedOrigins(from: {
   const gateway = lists && throughGateway(lists, account) ? (gatewayName(lists.all) ?? '') : null
   const origins = resolveModelOrigins(items)
   return new Map(
-    items.flatMap(({ key, sourceId }) => {
+    items.flatMap(({ key, sourceId, upstreamName }) => {
       const origin = origins.get(key)
       if (!origin) return []
       const { source, upstream } = origin
-      const ofAccount = sourceId === ''
+      const named = sourceId === '' ? { source: gateway ?? '', upstream } : { source, upstream }
+      // An account's name is no gateway's, but an upstream taken off the name still has to stand.
+      const tells = sourceId !== '' || gateway !== null || !!upstreamName
       return [
         [
           key,
@@ -229,11 +253,7 @@ export function listedOrigins(from: {
             upstream,
             sourceId,
             line: several || upstream ? originText(origin) : '',
-            lead: ofAccount
-              ? gateway === null
-                ? ''
-                : words([gateway, upstream])
-              : originText(origin),
+            named: tells && nearestOrigin(named) ? named : null,
           },
         ] as const,
       ]
@@ -241,9 +261,9 @@ export function listedOrigins(from: {
   )
 }
 
-/** A model in one line: where it comes from, empty for the agent's own account, and its name. */
+/** A model in one line: its name, and where it comes from, null for the agent's own account. */
 export interface NamedModel {
-  readonly origin: string
+  readonly origin: ModelOrigin | null
   readonly name: string
 }
 
@@ -257,7 +277,7 @@ export function ownModelName(
   if (!lists.chosen) return null
   const origins = listedOrigins({ lists, account, ownName: '' })
   return {
-    origin: origins.get(lists.chosen.value)?.lead ?? '',
+    origin: origins.get(lists.chosen.value)?.named ?? null,
     name: nameParts(lists.chosen).name,
   }
 }
@@ -291,23 +311,47 @@ export function ranModelName(
       name: resolveProviderModelName(served.id, served.name, modelLists(own, undefined).all),
     }
   return (
-    (choice && ownModelName(own, choice.value, account)) ?? { origin: '', name: choice?.name || id }
+    (choice && ownModelName(own, choice.value, account)) ?? {
+      origin: null,
+      name: choice?.name || id,
+    }
   )
 }
 
-export const namedModelText = (model: NamedModel): string => words([model.origin, model.name])
+/** Where a mention's model comes from, which it keeps as the text `source · upstream`. */
+export function originIn(text: string): ModelOrigin {
+  const at = text.lastIndexOf(' · ')
+  return at < 0
+    ? { source: text, upstream: '' }
+    : { source: text.slice(0, at), upstream: text.slice(at + 3) }
+}
 
-/** Where a model of one of `providers` comes from, in the words that go before its name. */
+/** A model in a line of text, as the user arranged it. */
+export function namedModelLine(line: ModelLine, model: NamedModel, effort?: string | null): string {
+  const drawn = { model: model.name, effort, source: lineOrigin(line, model.origin) }
+  const parts = shownModelParts(line).filter((part) => drawn[part])
+  return parts.reduce((text, part, i) => {
+    if (i === 0) return drawn[part] ?? ''
+    const apart = part === 'source' || parts[i - 1] === 'source'
+    return `${text}${apart ? ' · ' : ' '}${drawn[part]}`
+  }, '')
+}
+
+/** All about a model, for a sentence, a hover text or a screen reader, however it is arranged. */
+export const namedModelText = (model: NamedModel, effort?: string | null): string =>
+  words([[model.name, effort].filter(Boolean).join(' '), originText(model.origin)])
+
+/** Where a model of one of `providers` comes from; null for a provider they do not hold. */
 export function providerModelOrigin(
   providers: readonly ModelProvider[],
   { providerId, modelId }: { providerId: string; modelId: string },
-): string {
+): ModelOrigin | null {
   const items = providers.flatMap((one) => {
     const models: readonly Model[] = offeredProviderModels(one)
     const missing = one.id === providerId && !models.some((model) => model.id === modelId)
     return itemsOf(one, missing ? [...models, { id: modelId }] : models)
   })
-  return originText(resolveModelOrigins(items).get(`${providerId}/${modelId}`))
+  return resolveModelOrigins(items).get(`${providerId}/${modelId}`) ?? null
 }
 
 /** What a switch to another provider goes to, on one line. */
@@ -316,11 +360,11 @@ export function switchTargetLabel(
   to: Pick<PendingProviderSwitch, 'target' | 'targetProviderName' | 'targetModel'>,
 ): string {
   const { target, targetProviderName, targetModel } = to
-  if (target.kind === 'official') return words([targetProviderName, targetModel])
+  if (target.kind === 'official') return words([targetModel, targetProviderName])
   const provider = providers.find((one) => one.id === target.providerId)
   const model = provider?.models.find((one) => one.id === target.model)
   const upstream = provider && providerOrigins(provider).get(target.model)?.upstream
-  return words([targetProviderName, upstream, resolveProviderModelName(target.model, model?.name)])
+  return words([resolveProviderModelName(target.model, model?.name), targetProviderName, upstream])
 }
 
 /**
@@ -332,13 +376,11 @@ export function chosenOrigin(chosen: {
   providers: readonly ModelProvider[]
   account: AgentAccount | null | undefined
   lists: ModelLists | null
-}): string | null {
+}): ModelOrigin | null {
   const { view, providers, account, lists } = chosen
   if (view)
-    return (
-      providerModelOrigin(providers, { providerId: view.providerId, modelId: view.model }) || null
-    )
+    return providerModelOrigin(providers, { providerId: view.providerId, modelId: view.model })
   const read = lists?.chosen
   if (!read) return null
-  return listedOrigins({ lists, account, ownName: '' }).get(read.value)?.lead || null
+  return listedOrigins({ lists, account, ownName: '' }).get(read.value)?.named ?? null
 }

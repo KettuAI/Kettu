@@ -1,8 +1,14 @@
-// Unit tests for foreground `kettu run` early signal registration, second-signal force exit, and
-// bounded shutdown steps (#11857).
+// Unit tests for foreground `kettu run` early signal registration, second-signal force exit,
+// graceful SIGUSR2 handling, and bounded shutdown steps (#11857, #12385).
 
+import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { build as viteBuild } from 'vite'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   boundShutdownStep,
   FORCE_EXIT_DEBOUNCE_MS,
@@ -11,6 +17,9 @@ import {
   signalExitCode,
   StartupInterruptedError,
 } from './run-signals'
+
+const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
+const describeUnix = describe.skipIf(process.platform === 'win32')
 
 afterEach(() => {
   vi.useRealTimers()
@@ -40,7 +49,12 @@ describe('runWithShutdownSignals', () => {
     })
 
     await vi.waitFor(() => expect(listenerCountsDuringStart.SIGTERM).toBe(1))
-    expect(listenerCountsDuringStart).toEqual({ SIGTERM: 1, SIGINT: 1, SIGHUP: 1 })
+    expect(listenerCountsDuringStart).toEqual({
+      SIGTERM: 1,
+      SIGINT: 1,
+      SIGHUP: 1,
+      SIGUSR2: 1,
+    })
 
     emitter.emit('SIGTERM')
     expect(await runPromise).toBe(0)
@@ -236,7 +250,217 @@ describe('runWithShutdownSignals', () => {
     expect(await runPromise).toBe(143)
     expect(forced).toEqual([{ signal: 'SIGTERM', code: 143 }])
     expect(signalExitCode('SIGHUP')).toBe(129)
+    expect(signalExitCode('SIGUSR2')).toBe(128 + (os.constants.signals.SIGUSR2 ?? 12))
     expect(new StartupInterruptedError('SIGHUP').signal).toBe('SIGHUP')
+  })
+
+  it('handles SIGUSR2 with graceful shutdown and keeps duplicate SIGUSR2 non-forcing', async () => {
+    const emitter = new EventEmitter()
+    let clock = 80_000
+    let finishStop!: () => void
+    const forced: Array<{ signal: NodeJS.Signals; code: number }> = []
+    const stoppedReasons: string[] = []
+
+    const runPromise = runWithShutdownSignals({
+      signals: emitter,
+      now: () => clock,
+      start: async () => ({
+        stop: () =>
+          new Promise<void>((resolve) => {
+            finishStop = resolve
+          }),
+      }),
+      onStopped: (reason) => stoppedReasons.push(reason),
+      onStartError: () => 1,
+      onStopError: () => {},
+      onForceExit: (signal, code) => forced.push({ signal, code }),
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    emitter.emit('SIGUSR2')
+    await vi.waitFor(() => expect(finishStop).toBeDefined())
+
+    clock += 10_000
+    emitter.emit('SIGUSR2')
+    expect(forced).toEqual([])
+
+    finishStop()
+    expect(await runPromise).toBe(0)
+    expect(forced).toEqual([])
+    expect(stoppedReasons).toEqual(['received SIGUSR2'])
+    for (const sig of SHUTDOWN_SIGNALS) {
+      expect(emitter.listenerCount(sig)).toBe(0)
+    }
+  })
+
+  it('aborts startup cleanly when SIGUSR2 arrives mid-startup', async () => {
+    const emitter = new EventEmitter()
+    const stoppedReasons: string[] = []
+
+    const runPromise = runWithShutdownSignals({
+      signals: emitter,
+      start: async (signal) => {
+        await new Promise<void>((resolve) => {
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+        throw signal.reason
+      },
+      onStopped: (reason) => stoppedReasons.push(reason),
+      onStartError: () => 1,
+      onStopError: () => {},
+      onForceExit: () => {},
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    emitter.emit('SIGUSR2')
+
+    expect(await runPromise).toBe(0)
+    expect(stoppedReasons).toEqual(['received SIGUSR2'])
+  })
+})
+
+describeUnix('runWithShutdownSignals real POSIX signal handling', () => {
+  let workDir = ''
+  let bundleFile = ''
+
+  beforeAll(async () => {
+    workDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-run-signals-'))
+    const entryFile = path.join(workDir, 'runner.ts')
+    const buildDir = path.join(workDir, 'dist')
+    await writeFile(
+      entryFile,
+      `
+import inspector from 'node:inspector'
+import { blockInspectorSignal } from ${JSON.stringify(path.join(repoRoot, 'src/shared/log/debug-inspector.ts'))}
+import { runWithShutdownSignals } from ${JSON.stringify(path.join(repoRoot, 'src/daemon/run-signals.ts'))}
+
+let sigusr1Hits = 0
+let stopCalls = 0
+const stopped: string[] = []
+const keepAlive = setInterval(() => {}, 1000)
+
+blockInspectorSignal({
+  onSignal: () => {
+    sigusr1Hits++
+    process.stdout.write(JSON.stringify({ event: 'sigusr1', url: inspector.url() ?? null }) + '\\n')
+  },
+})
+
+void runWithShutdownSignals({
+  start: async () => ({
+    stop: async () => {
+      stopCalls++
+      clearInterval(keepAlive)
+    },
+  }),
+  onStarted: () => {
+    process.stdout.write('STARTED\\n')
+  },
+  onStopped: (reason) => {
+    stopped.push(reason)
+  },
+  onStartError: () => 1,
+  onStopError: () => {},
+  onForceExit: (_signal, code) => process.exit(code),
+}).then((code) => {
+  process.stdout.write(
+    JSON.stringify({
+      event: 'exit',
+      code,
+      sigusr1Hits,
+      stopCalls,
+      stopped,
+      url: inspector.url() ?? null,
+    }) + '\\n',
+  )
+  process.exit(code)
+})
+`,
+      'utf8',
+    )
+
+    await viteBuild({
+      configFile: false,
+      logLevel: 'silent',
+      resolve: {
+        alias: [{ find: '@shared', replacement: path.join(repoRoot, 'src/shared') }],
+      },
+      ssr: { noExternal: true },
+      build: {
+        outDir: buildDir,
+        emptyOutDir: true,
+        ssr: entryFile,
+        rollupOptions: {
+          output: { entryFileNames: 'runner.mjs', format: 'es' },
+        },
+      },
+    })
+    bundleFile = path.join(buildDir, 'runner.mjs')
+  }, 20_000)
+
+  afterAll(async () => {
+    if (workDir) await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
+  })
+
+  it('keeps the process alive without inspector on SIGUSR1 and exits gracefully on SIGUSR2', async () => {
+    const child = spawn(process.execPath, [bundleFile], {
+      env: { PATH: process.env.PATH ?? '' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+
+    let stdout = ''
+    let stderr = ''
+    let resolveStarted!: () => void
+    let resolveSigusr1!: () => void
+    const started = new Promise<void>((resolve) => {
+      resolveStarted = resolve
+    })
+    const sawSigusr1 = new Promise<void>((resolve) => {
+      resolveSigusr1 = resolve
+    })
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8')
+      if (stdout.includes('STARTED\n')) resolveStarted()
+      if (stdout.includes('"event":"sigusr1"')) resolveSigusr1()
+    })
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8')
+    })
+
+    try {
+      await started
+      process.kill(child.pid!, 'SIGUSR1')
+      await sawSigusr1
+      expect(child.exitCode).toBeNull()
+      expect(child.signalCode).toBeNull()
+
+      process.kill(child.pid!, 'SIGUSR2')
+      const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+        (resolve) => child.once('exit', (code, signal) => resolve({ code, signal })),
+      )
+
+      expect(exit).toEqual({ code: 0, signal: null })
+      expect(stderr).not.toContain('Debugger listening')
+      const lines = stdout.trim().split('\n')
+      const summary = JSON.parse(lines.at(-1)!) as {
+        event: string
+        code: number
+        sigusr1Hits: number
+        stopCalls: number
+        stopped: string[]
+        url: string | null
+      }
+      expect(summary).toEqual({
+        event: 'exit',
+        code: 0,
+        sigusr1Hits: 1,
+        stopCalls: 1,
+        stopped: ['received SIGUSR2'],
+        url: null,
+      })
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    }
   })
 })
 

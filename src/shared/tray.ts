@@ -159,7 +159,7 @@ export interface TrayPanelApi {
   }
   remote: Pick<KettuApi['remote'], 'status' | 'onChanged'>
   island: Pick<KettuApi['island'], 'status' | 'onChanged'>
-  agents: Pick<AgentsApi, 'onEvent' | 'onConnection'> & {
+  agents: Pick<AgentsApi, 'onEvent' | 'onConnection' | 'onSilent'> & {
     request<M extends TrayHostMethod>(method: M, params: HostParams<M>): Promise<HostResult<M>>
     /** Starts the agent host again after it stopped, as the window's banner does. */
     restart(): Promise<void>

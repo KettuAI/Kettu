@@ -23,35 +23,36 @@ export function PluginAsk({
 }) {
   const install = usePluginInstall()
   const started = useRef(false)
-  const shown = useRef(false)
   const stayRef = useRef(stay)
-  const showing = Boolean(install.dialogs)
+  const onDoneRef = useRef(onDone)
 
   useEffect(() => {
     stayRef.current = stay
-  }, [stay])
+    onDoneRef.current = onDone
+  }, [stay, onDone])
 
   useEffect(() => {
     if (started.current) return
     started.current = true
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      onDoneRef.current()
+    }
     void install
       .start(source, {
         scope: scopeOfHost(hostId),
         meta,
         stay: () => !shouldLandAfterPluginInstall(stayRef.current),
+        onClose: finish,
       })
       .then((ok) => {
-        if (!ok) onDone()
+        if (!ok) finish()
       })
     // The install starts once, when the card is first asked for.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-
-  useEffect(() => {
-    if (showing) shown.current = true
-    else if (shown.current) onDone()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showing])
 
   return <>{install.dialogs}</>
 }

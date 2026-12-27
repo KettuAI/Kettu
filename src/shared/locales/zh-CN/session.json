@@ -56,6 +56,7 @@
       "refused": "提示词没通过内容检查"
     },
     "showMore_other": "再看 {{count}} 张",
+    "viewError": "查看报错",
     "own": "{{agent}} 自带",
     "size": "{{width}} × {{height}}"
   },
@@ -165,7 +166,7 @@
     "switch_session_agent": "切换会话智能体",
     "stop_session": "停止会话",
     "request_decision": "请你选方案",
-    "post_inbox": "发送总览评审",
+    "post_inbox": "发送到收件箱",
     "save_card": "做卡片",
     "request_file_access": "请求文件访问权限",
     "set_plan": "更新计划",
@@ -982,10 +983,10 @@
     },
     "decisionUndo": "撤回了上一次选择",
     "inboxAnswer": {
-      "withLabel": "来自总览的回复：{{label}}",
-      "withLabelAndNote": "来自总览的回复：{{label}} — {{note}}",
-      "withNote": "来自总览的回复：{{note}}",
-      "bare": "来自总览的回复"
+      "withLabel": "来自收件箱的回复：{{label}}",
+      "withLabelAndNote": "来自收件箱的回复：{{label}} — {{note}}",
+      "withNote": "来自收件箱的回复：{{note}}",
+      "bare": "来自收件箱的回复"
     },
     "fileAccessReopened": "Kettu 已获得完全磁盘访问权限并重新打开 · 接着刚才的任务",
     "fileAccessAllowed": "已允许读取 {{label}}，接着刚才的任务"
@@ -1036,6 +1037,10 @@
     "inProgressIdle": "正在空闲时自动压缩上下文…",
     "failedIdle": "空闲时自动压缩上下文失败",
     "cancelledIdle": "已取消空闲时的自动压缩",
+    "completedThreshold": "上下文已达阈值，已自动压缩",
+    "inProgressThreshold": "上下文已达阈值，正在自动压缩…",
+    "failedThreshold": "上下文已达阈值，自动压缩失败",
+    "cancelledThreshold": "已取消达阈值自动压缩",
     "completedByUser": "已按你的要求压缩上下文",
     "failed": "无法压缩上下文",
     "cancelled": "已取消压缩",
@@ -1068,30 +1073,37 @@
   },
   "planChip": {
     "label": "计划：第 {{step}} 步，共 {{total}} 步，{{content}}",
+    "labelWaiting": "计划：第 {{step}} 步，共 {{total}} 步，{{content}}，等你回答",
     "labelDone": "计划：{{total}} 步都已完成",
     "title": "任务进度",
-    "updated": "{{ago}}更新",
     "count": "{{step}}/{{total}}",
+    "meterLabel": "已完成 {{done}}/{{total}} 步",
+    "waiting": "等你回答",
+    "stopped": "已停下",
+    "stoppedAgo": "{{ago}}停下",
+    "soFar": "已用 {{time}}",
+    "took": "用了 {{time}}",
+    "subsessionsWaiting_other": "{{count}} 个等你确认",
+    "subsessionsFailed_other": "{{count}} 个出错",
+    "earlySteps": "前 {{count}} 步",
+    "moreSubsessions": "还有 {{count}} 个",
+    "lessSubsessions": "收起",
     "openSubagent": "跳转到子会话 {{title}}",
+    "stepStatusOnly": "，{{status}}",
+    "stepStatusBeforeTime": "，{{status}}，",
+    "stepStatus": {
+      "done": "已完成",
+      "running": "进行中",
+      "waiting": "等你回答",
+      "ended": "已停下",
+      "pending": "待开始"
+    },
     "subagentStatus": {
       "running": "运行中",
-      "waiting": "待审批",
+      "waiting": "等你确认",
       "background": "后台运行",
-      "failed": "失败",
+      "failed": "出错",
       "done": "已完成"
-    },
-    "trail": {
-      "running": "进行中",
-      "waiting": "待审批",
-      "failed": "失败",
-      "done": "已完成",
-      "pending": "待开始",
-      "empty": "还没有步骤",
-      "untitled": "未命名步骤",
-      "earlier": "条更早",
-      "more": "条更多",
-      "fewer": "收起",
-      "count": "已完成 {done}/{total} 步"
     }
   },
   "userActions": {
@@ -1816,7 +1828,46 @@
     "roleClearedCarried_other": "{{agent}} 退出角色「{{role}}」· 带上前面 {{count}} 轮",
     "omitted_other": "带过去的内容。还有 {{count}} 轮没带，它能用读历史的工具取回。",
     "whole": "带过去的内容。",
-    "summarize": "已要求它先总结前面的对话再接着做"
+    "summarize": "已要求它先总结前面的对话再接着做",
+    "atLimit": {
+      "headline": "{{agent}}接着跑",
+      "why": {
+        "limit": "{{agent}}额度用完",
+        "disabled": "{{agent}}已停用",
+        "revoked": "{{agent}}登录已失效"
+      },
+      "changeSame": "模型和强度不变",
+      "changeEffort": "强度改为{{effort}}",
+      "changeModel": "模型换成 {{model}}",
+      "changeModelEffort": "模型换成 {{model}} · {{effort}}",
+      "turns_other": "带上前面 {{count}} 轮",
+      "unchanged": "{{value}}，不变",
+      "changed": "{{from}} 换成 {{to}}",
+      "skipItem": "{{agent}}（{{reason}}）",
+      "skip": {
+        "exhausted": "额度用完",
+        "exhaustedResets": "额度用完，{{time}} 刷新",
+        "signed_out": "没登录",
+        "disabled": "已停用",
+        "missing": "已移除",
+        "unavailable": "暂时不可用",
+        "model_unavailable": "没有该模型",
+        "tried": "本轮已试过"
+      },
+      "fields": {
+        "time": "时间",
+        "model": "模型",
+        "effort": "推理强度",
+        "permissions": "权限",
+        "skipped": "跳过了",
+        "carried": "带过去",
+        "notCarried": "没带过去"
+      },
+      "carriedTrimmed": "最初的要求和最近几轮，更早的它会自己查",
+      "carriedAll": "前面的全部对话",
+      "droppedSubagents_other": "正在跑的 {{count}} 个子智能体，它会根据已有改动接着做",
+      "pickOther": "改选别人"
+    }
   },
   "view": {
     "couldntOpen": "无法打开此会话",
@@ -1851,6 +1902,7 @@
     "interrupted": {
       "titleUpdate": "应用更新重启时已中断",
       "titleRestart": "应用重启时已中断",
+      "titleHost": "后台重启时已中断",
       "titleCrash": "Kettu 异常退出时已中断",
       "note": "确认进度后再继续执行",
       "noteWaiting": "退出前在等你确认或输入",
@@ -1876,16 +1928,7 @@
     "plannedWithLimit": "将在 {{time}} 限额重置后自动继续 · {{limit}}限额",
     "off": "不会自动继续",
     "cancel": "取消自动继续",
-    "cancelFailed": "没能取消自动继续",
-    "coldCacheTitle": "预计 {{time}} 限额重置，但不会自动继续",
-    "coldCacheTitleWithLimit": "预计 {{time}} 限额重置 · {{limit}}限额，但不会自动继续",
-    "coldCacheTitleReset": "限额已过重置时间，未自动继续",
-    "coldCacheTitleResetWithLimit": "{{limit}}限额已过重置时间，未自动继续",
-    "coldCacheTitleNoTime": "已暂停自动继续（提示词缓存将过期）",
-    "coldCacheDetail": "当前上下文约 {{tokens}} tokens，届时提示词缓存已过期，将跳过自动继续以避免高额冷缓存重写。可在重置后手动继续，或现在切换智能体、压缩上下文、开启新会话。",
-    "coldCacheDetailNoTokens": "当前上下文较大，届时提示词缓存已过期，将跳过自动继续以避免高额冷缓存重写。可在重置后手动继续，或现在切换智能体、压缩上下文、开启新会话。",
-    "coldCacheDetailReset": "当前上下文约 {{tokens}} tokens，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。",
-    "coldCacheDetailResetNoTokens": "当前上下文较大，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。"
+    "cancelFailed": "没能取消自动继续"
   },
   "continueTurn": {
     "continue": "继续",
@@ -1908,7 +1951,21 @@
     "switchAgent": "换智能体",
     "viewUsage": "查看用量",
     "noOtherAgent": "暂无其他可切换的智能体",
-    "heldOutside": "请先在终端结束接管后再切换智能体"
+    "heldOutside": "请先在终端结束接管后再切换智能体",
+    "hold": {
+      "waitingTitle": "{{time}} 自动继续",
+      "stoppedTitle": "额度用完，已停下",
+      "waitingOwn": "{{agent}}的额度到时刷新。",
+      "waitingRetry": "到时会自动重试 {{agent}}。",
+      "waitingAllExhausted": "能换的都用完了，{{agent}}最先刷新，到时由它接着跑。",
+      "stoppedWithReset": "{{agent}}的额度 {{time}} 刷新，不会自动继续。",
+      "stoppedAfterReset": "{{agent}}的额度已刷新，不会自动继续。",
+      "stoppedUnknown": "{{agent}}的额度已用完，不会自动继续。",
+      "dontContinue": "不继续",
+      "continueAtReset": "到点继续",
+      "continueNow": "现在继续",
+      "switchAgent": "换一个智能体"
+    }
   },
   "thread": {
     "label": "对话",
@@ -3682,9 +3739,14 @@
       "send": "发送",
       "use": "就用这份",
       "saySend": "发出去吧",
+      "saySendNamed": "发出去吧（{{name}}）",
       "sayUse": "就用这份",
+      "sayUseNamed": "就用这份（{{name}}）",
       "sayEdited": "用我改过的这份：",
+      "sayEditedNamed": "用我改过的这份（{{name}}）：",
       "sayChange": "草稿{{how}}",
+      "sayChangeNamed": "草稿{{how}}（{{name}}）",
+      "nth": "第 {{n}} 份",
       "sent": "已发送",
       "used": "用这份"
     },

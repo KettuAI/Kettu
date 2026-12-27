@@ -19,6 +19,7 @@
 @import './providers.css';
 @import './genui.css';
 @import './decision.css';
+@import '../features/inbox/inbox.css';
 @import './answer-pause.css';
 @import './sync-settings.css';
 @import './session-import.css';
@@ -327,17 +328,17 @@
 
 @container style(--link-underline: hover) {
   .thread-link,
-  .markdown [data-streamdown='link'] {
+  :is(.markdown, .rc, .rc-large) [data-streamdown='link'] {
     --thread-link-line: transparent;
   }
   .thread-link:hover,
-  .markdown [data-streamdown='link']:hover {
+  :is(.markdown, .rc, .rc-large) [data-streamdown='link']:hover {
     --thread-link-line: var(--link-underline-hover-color);
   }
 }
 @container style(--link-underline: none) {
   .thread-link,
-  .markdown [data-streamdown='link'] {
+  :is(.markdown, .rc, .rc-large) [data-streamdown='link'] {
     background-size: 0 0;
   }
 }
@@ -861,7 +862,6 @@ span[data-slot='spinner'] {
   & .ui-thinkc__glint,
   & .ui-stc__glint,
   & .ui-cwc__glint,
-  & .ui-atrc__status-glint,
   & .ui-crsc__shimmer-glint,
   & .ui-agc__shimmer::after,
   & .ui-alc__block[data-status='running']::after,
@@ -953,9 +953,6 @@ span[data-slot='spinner'] {
   & .ui-shm::after,
   & .ui-shm-text__glint,
   & .ui-shm-text__glint::after,
-  & .ui-atrc__status-glint,
-  & .ui-atrc__sub[data-state='running'] .ui-atrc__dot::after,
-  & .ui-atrc__slice,
   & .ui-agc__face[data-here]::before,
   & .ui-agc__shimmer::after,
   & .ui-agc__caret,
@@ -1007,7 +1004,6 @@ span[data-slot='spinner'] {
   & .ks-answer .ui-ansc[data-phase='writing'] .markdown-chunk[data-chunk-last],
   & .ui-tcc__glint,
   & .ui-shm-text__glint,
-  & .ui-atrc__status-glint,
   & .ui-crsc__shimmer-glint,
   & .ui-stc__step-icon[data-status='active'],
   & .kob-wires {
@@ -1016,7 +1012,6 @@ span[data-slot='spinner'] {
 }
 .ui-tcc__glint > span,
 .ui-shm-text__glint > span,
-.ui-atrc__status-glint > span,
 .ui-crsc__shimmer-glint > span,
 .ui-stc__step-icon[data-status='active'] svg,
 .kob-wires path {
@@ -1030,7 +1025,6 @@ span[data-slot='spinner'] {
   & [data-running-mark] :is(.animate-pulse, .animate-spin),
   & .ui-tcc__spinner,
   & .ui-thinkc__mark i,
-  & .ui-atrc__spin,
   & .ui-crsc__mark[data-busy] i,
   & .ui-crsc__logo[data-busy],
   & .ksw-board-toggle__pulse,
@@ -1076,6 +1070,52 @@ span[data-slot='spinner'] {
    classes Streamdown puts on each element. Sizes are in em of the prose size, so Text size
    scales them; the spec's pixel values are those of the default 15 px. The interface's size
    leaves them alone, so the spacing step is reset too. */
+/* Inline links, code, and file references are shared by agent prose and reply cards (including
+   cards enlarged in a portal dialog outside .markdown). */
+:is(.markdown, .rc, .rc-large) {
+  & [data-streamdown='link'] {
+    @apply thread-link;
+  }
+
+  /* Subtle visual gap around icon-prefixed inline links directly adjacent to CJK or ASCII
+     alphanumeric text (marked post-sanitize in rehype.ts without mutating text nodes). */
+  & [data-icon-gap-start] {
+    margin-inline-start: 0.25em;
+  }
+  & [data-icon-gap-end] {
+    margin-inline-end: 0.15em;
+  }
+
+  & [data-streamdown='inline-code'] {
+    border-radius: var(--radius-sm);
+    background: var(--bg-code-inline);
+    color: var(--code-inline);
+    padding: 0.0667em 0.3333em;
+    font-family: var(--font-mono);
+    font-variant-ligatures: var(--code-ligatures);
+    font-size: calc(0.8667em + var(--code-size-offset));
+    letter-spacing: calc(var(--letter-spacing-code) * 1em);
+    overflow-wrap: anywhere;
+  }
+
+  /* A file reference is drawn like a link: its icon and name over the link's line, the path in
+     its tooltip. It opens the file in the Files pane. Short names stay on one line as an inline
+     button; names wider than the container wrap inside it instead of overflowing. */
+  & [data-file-ref] {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
+    cursor: pointer;
+    outline: none;
+    &:focus-visible {
+      border-radius: var(--radius-sm);
+      outline: var(--border-width-focus) solid var(--focus-ring-color);
+      outline-offset: 2px;
+    }
+  }
+}
+
 .markdown {
   --spacing: 0.25rem;
   min-width: 0;
@@ -1348,49 +1388,8 @@ span[data-slot='spinner'] {
     font-style: normal;
     font-weight: var(--font-weight-medium);
   }
-
-  & [data-streamdown='link'] {
-    @apply thread-link;
-  }
-
-  /* Subtle visual gap around icon-prefixed inline links directly adjacent to CJK or ASCII
-     alphanumeric text (marked post-sanitize in rehype.ts without mutating text nodes). */
-  & [data-icon-gap-start] {
-    margin-inline-start: 0.25em;
-  }
-  & [data-icon-gap-end] {
-    margin-inline-end: 0.15em;
-  }
-
-  & [data-streamdown='inline-code'] {
-    border-radius: var(--radius-sm);
-    background: var(--bg-code-inline);
-    color: var(--code-inline);
-    padding: 0.0667em 0.3333em;
-    font-family: var(--font-mono);
-    font-variant-ligatures: var(--code-ligatures);
-    font-size: calc(0.8667em + var(--code-size-offset));
-    letter-spacing: calc(var(--letter-spacing-code) * 1em);
-  }
   & del {
     color: var(--text-tertiary);
-  }
-
-  /* A file reference is drawn like a link: its icon and name over the link's line, the path in
-     its tooltip. It opens the file in the Files pane. Short names stay on one line as an inline
-     button; names wider than the container wrap inside it instead of overflowing. */
-  & [data-file-ref] {
-    max-width: 100%;
-    white-space: normal;
-    overflow-wrap: anywhere;
-    text-align: left;
-    cursor: pointer;
-    outline: none;
-    &:focus-visible {
-      border-radius: var(--radius-sm);
-      outline: var(--border-width-focus) solid var(--focus-ring-color);
-      outline-offset: 2px;
-    }
   }
 
   /* Blocks in the prose: code, diagrams and maths (the frame itself is .block-frame). */

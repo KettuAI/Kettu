@@ -255,7 +255,7 @@
 /* In the dialog the card fills the window's width and scrolls when it is longer than it. */
 .rc-large > .rc {
   max-height: calc(100vh - 180px);
-  padding-block: calc(4 * var(--rc-px));
+  padding-block: calc(10 * var(--rc-px));
   overflow-y: auto;
 }
 
@@ -278,6 +278,9 @@
 }
 .rc-state-icon[data-state='warn'] {
   color: var(--warning);
+}
+.rc-state-icon[data-state='run'] {
+  color: var(--rc-1);
 }
 .rc-state {
   display: inline-flex;
@@ -350,9 +353,12 @@
   font-weight: var(--weight-medium);
 }
 .rc-aside {
+  max-width: min(calc(160 * var(--rc-px)), 34cqi);
   height: calc(20 * var(--rc-px));
+  overflow: hidden;
   color: var(--text-tertiary);
   font-size: calc(12.5 * var(--rc-px));
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .rc-detail {
@@ -470,13 +476,18 @@
   white-space: nowrap;
 }
 .rc-stat-value b {
-  font-size: calc(27 * var(--rc-px));
-  line-height: calc(34 * var(--rc-px));
+  font-size: var(--rc-value, calc(27 * var(--rc-px)));
+  line-height: 1.26;
 }
 .rc-stat-value small {
   color: var(--text-secondary);
-  font-size: calc(14 * var(--rc-px));
+  font-size: var(--rc-name, calc(14 * var(--rc-px)));
   font-weight: var(--weight-medium);
+}
+.rc-stats[data-wrap] .rc-stat-value {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .rc-stat-change {
   overflow: hidden;
@@ -515,11 +526,11 @@
   padding-inline: calc(12 * var(--rc-px)) calc(8 * var(--rc-px));
 }
 .rc[data-narrow] .rc-stats[data-count='3'] b {
-  font-size: calc(21 * var(--rc-px));
-  line-height: calc(28 * var(--rc-px));
+  font-size: var(--rc-value, calc(21 * var(--rc-px)));
+  line-height: 1.33;
 }
 .rc[data-narrow] .rc-stats[data-count='3'] small {
-  font-size: calc(12 * var(--rc-px));
+  font-size: var(--rc-name, calc(12 * var(--rc-px)));
 }
 
 /* Bars. */
@@ -569,8 +580,11 @@
   padding-inline: calc(10 * var(--rc-px));
 }
 .rc-bar-in > b {
+  min-width: 0;
+  overflow: hidden;
   font-weight: var(--weight-medium);
   text-align: end;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 :is(.rc-bar-in, .rc-bar-change)[data-focus] .rc-bar-name {
@@ -589,11 +603,13 @@
   display: flex;
   flex-direction: column;
   gap: calc(3 * var(--rc-px));
+  min-width: 0;
 }
 .rc-bar-stack > span {
   display: flex;
   align-items: center;
   gap: calc(10 * var(--rc-px));
+  min-width: 0;
   height: calc(13 * var(--rc-px));
 }
 .rc-bar-stack i {
@@ -604,9 +620,12 @@
   border-end-end-radius: calc(4 * var(--rc-r));
 }
 .rc-bar-stack b {
+  min-width: 0;
+  overflow: hidden;
   font-size: calc(12 * var(--rc-px));
   font-weight: var(--weight-medium);
   line-height: calc(13 * var(--rc-px));
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .rc-bars-change {
@@ -616,7 +635,7 @@
   display: grid;
   grid-template-columns:
     var(--rc-name) minmax(0, 1fr) var(--rc-was) calc(var(--rc-now) + calc(18 * var(--rc-px)))
-    calc(52 * var(--rc-px));
+    minmax(calc(52 * var(--rc-px)), auto);
   align-items: center;
   height: calc(36 * var(--rc-px));
 }
@@ -642,7 +661,10 @@
 }
 .rc-bar-change > :is(b, em),
 .rc-bar-was {
+  min-width: 0;
+  overflow: hidden;
   text-align: end;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .rc-bar-was {
@@ -652,6 +674,8 @@
   font-weight: var(--weight-medium);
 }
 .rc-bar-change > em {
+  max-width: min(calc(84 * var(--rc-px)), 24cqi);
+  padding-inline-start: calc(8 * var(--rc-px));
   color: var(--text-tertiary);
   font-size: calc(12.5 * var(--rc-px));
 }
@@ -662,7 +686,10 @@
   color: var(--warning);
 }
 .rc[data-narrow] .rc-bar-change {
-  grid-template-columns: var(--rc-name) minmax(0, 1fr) var(--rc-now) calc(50 * var(--rc-px));
+  grid-template-columns: var(--rc-name) minmax(0, 1fr) var(--rc-now) minmax(
+      calc(46 * var(--rc-px)),
+      auto
+    );
 }
 .rc[data-narrow] .rc-bar-was {
   display: none;
@@ -1030,13 +1057,20 @@
 }
 .rc-check {
   display: grid;
-  grid-template-columns: calc(16 * var(--rc-px)) minmax(0, 1fr) auto;
+  grid-template-columns: calc(16 * var(--rc-px)) minmax(0, 1fr);
   gap: calc(11 * var(--rc-px));
   padding-block: calc(11 * var(--rc-px));
+}
+.rc-check:has(> .rc-aside) {
+  grid-template-columns: calc(16 * var(--rc-px)) minmax(0, 1fr) minmax(0, auto);
+}
+.rc-check > div {
+  min-width: 0;
 }
 /* The rule between two rows stands at the text's edges, and the fill lies over it. */
 .rc-check::before {
   position: absolute;
+  z-index: -2;
   height: var(--hairline);
   margin-top: calc(-11 * var(--rc-px));
   background: var(--border-subtle);
@@ -1095,10 +1129,14 @@
 .rc-progress > i[data-state='warn'] {
   background: var(--rc-warn);
 }
+/* It moves only while the reply is written; a finished reply rests in a blue of its own. */
 .rc-progress > i[data-state='run'] {
+  background: var(--rc-step-2);
+}
+.rc-progress[data-live] > i[data-state='run'] {
   background: var(--rc-step-3);
 }
-.rc-progress > i[data-state='run']::after {
+.rc-progress[data-live] > i[data-state='run']::after {
   position: absolute;
   width: 40%;
   border-radius: calc(3 * var(--rc-r));
@@ -1124,15 +1162,23 @@
   padding-bottom: calc(16 * var(--rc-px));
 }
 .rc-steps[data-timed] > li {
-  grid-template-columns: calc(40 * var(--rc-px)) calc(17 * var(--rc-px)) minmax(0, 1fr);
+  grid-template-columns: var(--rc-name, calc(40 * var(--rc-px))) calc(17 * var(--rc-px)) minmax(
+      0,
+      1fr
+    );
+}
+.rc-steps > li > div {
+  min-width: 0;
 }
 .rc-steps > li:last-child {
   padding-bottom: 0;
 }
 .rc-steps time {
+  overflow: hidden;
   color: var(--text-tertiary);
   font-size: calc(12 * var(--rc-px));
   text-align: end;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .rc-steps > li > .rc-wait {
@@ -1154,7 +1200,7 @@
   inset-inline-start: calc(8 * var(--rc-px));
 }
 .rc-steps[data-timed] > li:not(:last-child)::after {
-  inset-inline-start: calc(61 * var(--rc-px));
+  inset-inline-start: calc(var(--rc-name, calc(40 * var(--rc-px))) + calc(21 * var(--rc-px)));
 }
 .rc-steps p {
   margin-top: 1px;
@@ -1175,9 +1221,15 @@
 }
 .rc-points > li {
   display: grid;
-  grid-template-columns: calc(22 * var(--rc-px)) minmax(0, 1fr) auto;
+  grid-template-columns: calc(22 * var(--rc-px)) minmax(0, 1fr);
   gap: calc(12 * var(--rc-px));
   padding-block: calc(10 * var(--rc-px));
+}
+.rc-points[data-figures] > li {
+  grid-template-columns: calc(22 * var(--rc-px)) minmax(0, 1fr) minmax(0, auto);
+}
+.rc-points > li > div {
+  min-width: 0;
 }
 .rc-points > li:where(:not(:first-child)) {
   border-top: var(--hairline) solid var(--border-subtle);
@@ -1208,9 +1260,14 @@
   color: var(--text-secondary);
   text-wrap: pretty;
 }
+.rc-points p + .rc-point-extra {
+  margin-top: calc(4 * var(--rc-px));
+}
 .rc-point-figure {
+  max-width: min(calc(180 * var(--rc-px)), 36cqi);
   font-weight: var(--weight-medium);
-  white-space: nowrap;
+  text-align: end;
+  overflow-wrap: anywhere;
 }
 .rc-points[data-two] {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1249,8 +1306,9 @@
   border-bottom-color: transparent;
 }
 .rc-facts dt {
+  padding-inline-end: calc(16 * var(--rc-px));
   color: var(--text-secondary);
-  white-space: nowrap;
+  overflow-wrap: break-word;
 }
 .rc-facts dd {
   display: flex;
@@ -1278,13 +1336,19 @@
 }
 .rc-meter {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto calc(42 * var(--rc-px));
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) calc(42 * var(--rc-px));
   align-items: baseline;
   column-gap: calc(10 * var(--rc-px));
 }
+.rc-meter > .rc-name {
+  min-width: 0;
+}
 .rc-meter-value {
+  max-width: 50cqi;
   color: var(--text-secondary);
   font-size: calc(12.5 * var(--rc-px));
+  text-align: end;
+  overflow-wrap: anywhere;
 }
 .rc-meter-value > b {
   color: var(--text-primary);

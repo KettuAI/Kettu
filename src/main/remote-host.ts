@@ -1302,9 +1302,15 @@ export class RemoteHost {
   }
 
   /** The answer to the device the code's listener was asked about. */
-  answerPairing(codeId: number, add: boolean, name: string): void {
+  answerPairing(codeId: number, add: boolean, name: string, attempt?: string): void {
     if (!this.askers.has(codeId)) return
-    this.host?.post({ type: 'remote-host:pair-answer', codeId, add, name })
+    this.host?.post({
+      type: 'remote-host:pair-answer',
+      codeId,
+      add,
+      name,
+      ...(attempt !== undefined ? { attempt } : {}),
+    })
   }
 
   /**

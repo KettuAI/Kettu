@@ -251,3 +251,12 @@ export type PluginUiRequest =
   | { kind: 'view'; view: string; params?: PluginViewParams; clicked: boolean }
   | { kind: 'session'; sessionId: string }
   | { kind: 'artifact'; artifactId: string }
+  /** Opens New session in a window and prefills its draft without sending it. */
+  | {
+      kind: 'compose'
+      text?: string
+      /** Resolved project folder on this host, null for No project, or omitted to keep current. */
+      projectPath?: string | null
+      workflowId?: string
+      focus: boolean
+    }

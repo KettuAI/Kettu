@@ -880,27 +880,443 @@
 .ks-plan-chip {
   flex: none;
 }
-/* The popover itself is invisible: the Agent Trail card is the panel, with its own surface, radius
-   and hairline shadow. */
+.ks-plan-chip[data-tone='ended'] .ks-plan-chip__text {
+  color: var(--shell-muted);
+}
+.ks-plan-chip__ask {
+  flex: none;
+  color: var(--attention);
+}
+
+/* Continuous single-track plan ring: done in green, active in blue/orange/gray, faint track,
+   swapping to a green tick once every step is done. */
+.ks-plan-ring {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: calc(var(--ks-plan-ring-size, 14px) * var(--ui-scale));
+  height: calc(var(--ks-plan-ring-size, 14px) * var(--ui-scale));
+}
+.ks-plan-ring svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  transition:
+    opacity var(--duration-frame-rise),
+    transform var(--duration-morph) var(--ease-out-quint);
+}
+.ks-plan-ring circle {
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  transition:
+    stroke-dasharray var(--duration-slower) var(--ease-out-quint),
+    stroke var(--duration-frame-rise);
+}
+.ks-plan-ring__track {
+  stroke: var(--border-default);
+}
+.ks-plan-ring__on {
+  stroke: var(--control-on);
+}
+.ks-plan-ring__done {
+  stroke: var(--status-dot-live);
+}
+.ks-plan-ring[data-tone='waiting'] .ks-plan-ring__on {
+  stroke: var(--attention-dot);
+}
+.ks-plan-ring[data-tone='ended'] .ks-plan-ring__on {
+  stroke: var(--shell-faint);
+}
+.ks-plan-ring__end {
+  color: var(--status-dot-live);
+  opacity: 0;
+  transform: scale(0.6);
+}
+.ks-plan-ring[data-tone='done'] .ks-plan-ring__end {
+  opacity: 1;
+  transform: none;
+  transition-delay: calc(320ms * var(--motion-scale));
+}
+.ks-plan-ring[data-tone='done'] .ks-plan-ring__arc {
+  opacity: 0;
+  transition-delay: calc(260ms * var(--motion-scale));
+}
+
+/* Plan popover: standard Kettu panel surface, radius and shadow, 320 px wide (times UI scale). */
 .ks-plan-pop {
   padding: 0;
-  overflow: visible;
-  border: 0;
-  border-radius: 12px;
-  background: transparent;
-  box-shadow: none;
+  overflow: hidden;
+  border-radius: var(--radius-card);
 }
-.ui-atrc.ks-plan-trail {
-  max-width: none;
-  max-height: min(460px * var(--ui-scale), 70vh);
+.ks-plan-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  font-size: var(--ui-size);
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--shell-row);
+  text-align: left;
+}
+.ks-plan-head {
+  flex: none;
+  padding: calc(10px * var(--spacing-scale)) calc(14px * var(--spacing-scale))
+    calc(12px * var(--spacing-scale));
+  border-bottom: calc(var(--border-width) * 0.5) solid var(--border-subtle);
+}
+.ks-plan-head__row {
+  display: flex;
+  align-items: center;
+  min-height: calc(20px * var(--ui-scale));
+}
+.ks-plan-title {
+  font-weight: var(--weight-medium);
+  color: var(--shell-strong);
+}
+.ks-plan-count {
+  margin-left: calc(6px * var(--spacing-scale));
+  font-size: var(--text-small);
+  color: var(--shell-muted);
+  font-variant-numeric: tabular-nums;
+}
+.ks-plan-fact {
+  margin-left: auto;
+  padding-left: var(--space-3);
+  font-size: var(--text-small);
+  color: var(--shell-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ks-plan-ask,
+.ks-plan-fact.ks-plan-ask {
+  color: var(--attention);
+}
+.ks-plan-err,
+.ks-plan-fact.ks-plan-err {
+  color: var(--danger);
+}
+/* 6 px segmented status meter, one segment per step in its own state's color. */
+.ks-plan-bar {
+  display: flex;
+  gap: calc(2px * var(--spacing-scale));
+  height: calc(6px * var(--ui-scale));
+  margin-top: var(--space-2);
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+}
+.ks-plan-bar > i {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  background: var(--bg-selected);
+}
+.ks-plan-bar > i::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--control-on);
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  transition:
+    transform var(--duration-slower) var(--ease-out-quint),
+    background-color var(--duration-morph);
+}
+.ks-plan-bar > i:not([data-k='pending'])::after {
+  transform: none;
+}
+.ks-plan-bar > i[data-k='done']::after {
+  background: var(--status-dot-live);
+}
+.ks-plan-bar > i[data-k='waiting']::after {
+  background: var(--attention-dot);
+}
+.ks-plan-bar > i[data-k='ended']::after {
+  background: var(--shell-faint);
+}
+
+.ks-plan-scroll {
+  --scrollbar-gutter-size: var(--scrollbar-size-tight);
+  max-height: min(calc(320px * var(--ui-scale)), 60vh);
+  padding: calc(6px * var(--spacing-scale));
   overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
-/* Inside the header overflow popover the trail drops its card, since that popover is the panel. */
-.ui-atrc.ks-plan-trail--flat {
-  padding: 2px 8px 8px;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
+@media (hover: hover) and (pointer: fine) {
+  .ks-plan-scroll {
+    /* The stable tight scrollbar gutter stands in for the scroll container's right padding plus
+       2 px of the row's, keeping row meta aligned with the header fact on short and long lists. */
+    padding-right: 0;
+  }
+  .ks-plan-scroll :is(.ks-plan-row, .ks-plan-kid) {
+    padding-right: max(
+      calc(4px * var(--spacing-scale)),
+      calc(14px * var(--spacing-scale) - var(--scrollbar-size-tight))
+    );
+  }
+}
+.ks-plan-list {
+  position: relative;
+}
+.ks-plan-step {
+  min-width: 0;
+}
+.ks-plan-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: calc(16px * var(--ui-scale)) minmax(0, 1fr) auto;
+  column-gap: var(--space-2);
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  padding: calc(6px * var(--spacing-scale)) var(--space-2);
+  border: 0;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  outline: none;
+}
+button.ks-plan-row,
+button.ks-plan-kid {
+  cursor: pointer;
+}
+:is(button.ks-plan-row, button.ks-plan-kid):focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 var(--border-width-focus) var(--focus);
+}
+.ks-plan-name {
+  min-width: 0;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+  transition: color var(--duration-card-in);
+}
+/* Reserves the width of medium weight so a step taking its turn never shifts line wraps. */
+.ks-plan-name[data-t]::after {
+  content: attr(data-t);
+  display: block;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-weight: var(--weight-medium);
+}
+.ks-plan-row:is([data-k='done'], [data-k='fold']) .ks-plan-name {
+  color: var(--shell-muted);
+}
+.ks-plan-row:is([data-k='running'], [data-k='waiting'], [data-k='ended']) .ks-plan-name {
+  color: var(--shell-ink);
+  font-weight: var(--weight-medium);
+}
+.ks-plan-meta {
+  padding-left: calc(14px * var(--spacing-scale));
+  font-size: var(--text-small);
+  color: var(--shell-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ks-plan-row[data-k='running'] > .ks-plan-meta {
+  color: var(--shell-muted);
+}
+.ks-plan-lead {
+  display: grid;
+  place-items: center;
+  height: calc(20px * var(--ui-scale));
+}
+.ks-plan-chev {
+  display: inline-block;
+  width: calc(12px * var(--ui-scale));
+  height: calc(12px * var(--ui-scale));
+  margin-left: calc(3px * var(--spacing-scale));
+  vertical-align: calc(-1.5px * var(--ui-scale));
+  color: var(--shell-faint);
+  transition: transform var(--duration-slow) var(--ease-out-quint);
+}
+.ks-plan-lead .ks-plan-chev {
+  margin: 0;
+  color: var(--shell-muted);
+}
+.ks-plan-row[aria-expanded='true'] .ks-plan-chev {
+  transform: rotate(90deg);
+}
+
+/* One mark slot, multiple faces that cross over in place when a step's state changes. */
+.ks-plan-mk {
+  position: relative;
+  width: calc(16px * var(--ui-scale));
+  height: calc(20px * var(--ui-scale));
+}
+.ks-plan-mk > * {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  opacity: 0;
+  scale: 0.5;
+  transition:
+    opacity var(--duration-base),
+    scale var(--duration-present-step) var(--ease-out-quint);
+}
+.ks-plan-mk__rest {
+  width: calc(4px * var(--ui-scale));
+  height: calc(4px * var(--ui-scale));
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+.ks-plan-mk__ask {
+  width: calc(7px * var(--ui-scale));
+  height: calc(7px * var(--ui-scale));
+  border-radius: 50%;
+  background: var(--attention-dot);
+}
+.ks-plan-mk__tick {
+  width: calc(15px * var(--ui-scale));
+  height: calc(15px * var(--ui-scale));
+  color: var(--status-dot-live);
+  fill: none;
+}
+.ks-plan-mk__tick path {
+  stroke-width: 1.9;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  transition: stroke-dashoffset var(--duration-morph) calc(100ms * var(--motion-scale))
+    cubic-bezier(0.4, 0, 0.2, 1);
+}
+.ks-plan-mk__fail {
+  width: calc(13px * var(--ui-scale));
+  height: calc(13px * var(--ui-scale));
+  color: var(--danger);
+  fill: none;
+}
+.ks-plan-mk .ks-plan-dots {
+  width: calc(12px * var(--ui-scale));
+  height: calc(12px * var(--ui-scale));
+  color: var(--control-on);
+  /* Prevent Tailwind's mount fade-in from briefly showing inactive still dots. */
+  animation: none;
+}
+.ks-plan-mk[data-k='ended'] .ks-plan-dots {
+  color: var(--shell-ink);
+}
+.ks-plan-mk[data-k='background'] .ks-plan-dots {
+  color: var(--shell-muted);
+}
+.ks-plan-mk[data-k='pending'] .ks-plan-mk__rest,
+.ks-plan-mk[data-k='waiting'] .ks-plan-mk__ask,
+.ks-plan-mk[data-k='done'] .ks-plan-mk__tick,
+.ks-plan-mk:is([data-k='running'], [data-k='ended'], [data-k='background']) .ks-plan-mk__dots,
+.ks-plan-mk[data-k='error'] .ks-plan-mk__fail {
+  opacity: 1;
+  scale: 1;
+}
+.ks-plan-mk[data-k='done'] .ks-plan-mk__tick path {
+  stroke-dashoffset: 0;
+}
+
+/* Smooth disclosure for folded leading steps and finished-step sub-sessions. */
+.ks-plan-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--duration-lg) var(--ease-out-quint);
+}
+.ks-plan-fold[data-on] {
+  grid-template-rows: 1fr;
+}
+.ks-plan-fold > div {
+  min-height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  transition: visibility 0s var(--duration-lg);
+}
+.ks-plan-fold[data-on] > div {
+  visibility: visible;
+  transition: none;
+}
+.ks-plan-kids {
+  padding-bottom: var(--space-1);
+}
+.ks-plan-kid {
+  position: relative;
+  display: grid;
+  grid-template-columns: calc(16px * var(--ui-scale)) minmax(0, 1fr) auto;
+  column-gap: calc(6px * var(--spacing-scale));
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: calc(28px * var(--ui-scale));
+  margin: 0;
+  padding: var(--space-1) var(--space-2) var(--space-1)
+    calc(var(--space-2) + 16px * var(--ui-scale) + var(--space-2));
+  border: 0;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: none;
+  font: inherit;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--shell-muted);
+  text-align: left;
+  outline: none;
+}
+.ks-plan-kid__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  transition: color var(--duration-sm);
+}
+.ks-plan-kid:is(
+    [data-k='running'],
+    [data-k='waiting'],
+    [data-k='error'],
+    [data-highlighted],
+    :hover
+  )
+  .ks-plan-kid__name {
+  color: var(--shell-row);
+}
+.ks-plan-kid .ks-plan-mk {
+  height: calc(18px * var(--ui-scale));
+}
+.ks-plan-kid .ks-plan-mk__tick {
+  width: calc(13px * var(--ui-scale));
+  height: calc(13px * var(--ui-scale));
+}
+.ks-plan-kid .ks-plan-mk__ask {
+  width: calc(6px * var(--ui-scale));
+  height: calc(6px * var(--ui-scale));
+}
+.ks-plan-kid .ks-plan-dots {
+  width: calc(10px * var(--ui-scale));
+  height: calc(10px * var(--ui-scale));
+}
+.ks-plan-kid__by {
+  margin-left: calc(6px * var(--spacing-scale));
+  color: var(--shell-faint);
+  white-space: nowrap;
+}
+.ks-plan-kid--more {
+  color: var(--shell-faint);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ks-plan-ring,
+  .ks-plan-ring *,
+  .ks-plan-panel *,
+  .ks-plan-panel *::after {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
+  }
+}
+:root:is([data-reduce-motion='always'], [data-motion-none]) {
+  & .ks-plan-ring,
+  & .ks-plan-ring *,
+  & .ks-plan-panel *,
+  & .ks-plan-panel *::after {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
+  }
 }
 /* App Shell's buttons inherit their color, which outranks a color utility. */
 /* 顶栏左侧导航胶囊统一左对齐，避免收缩时继承按钮居中对齐导致左侧图标被裁切。 */

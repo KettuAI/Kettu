@@ -21,11 +21,15 @@ type Work = Pick<BotRequest, 'id' | 'sessionId' | 'targetHostId' | 'projectPath'
  * Sends the user's answer on a delivery card; false when they thought better of it. A discard asks
  * first when it would lose work. When that cannot be checked, the host keeps what holds work.
  */
-export async function answerDelivery(work: Work, action: BotDeliveryAction): Promise<boolean> {
+export async function answerDelivery(
+  work: Work,
+  action: BotDeliveryAction,
+  note?: string,
+): Promise<boolean> {
   const { deliveryAction } = useBotsStore.getState()
   const { id: requestId, sessionId } = work
   if (action !== 'discard' || !sessionId) {
-    await deliveryAction(requestId, action)
+    await deliveryAction(requestId, action, undefined, action === 'discard' ? undefined : note)
     return true
   }
   const target = hostOfPath(onHost(work.targetHostId, work.projectPath))

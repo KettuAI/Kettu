@@ -95,6 +95,7 @@ export interface BotChatTitleRollback {
   chatId: string
   sessionId: string | null
   previousTitle: string
+  previousPlaceholder: boolean
   appliedTitle: string
   token: symbol
 }

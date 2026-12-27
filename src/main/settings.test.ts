@@ -483,6 +483,124 @@ describe('the mode new sessions start in', () => {
   })
 })
 
+describe('per-agent atLimit rules', () => {
+  it('defaults to empty, validates untrusted patches, preserves steps across mode changes, and clears with null', () => {
+    expect(DEFAULT_SETTINGS.atLimit).toEqual({})
+    expect(hostSettings(DEFAULT_SETTINGS, 'en').atLimit).toEqual({})
+
+    const rule = {
+      mode: 'swap' as const,
+      to: [
+        { agent: 'claude-code' as const, model: 'claude-opus-4-6' },
+        { agent: 'antigravity' as const, model: 'gemini-4-neon', effort: 'high' },
+      ],
+    }
+    expect(validateSettingsPatch({ atLimit: { codex: rule } })).toEqual({
+      atLimit: { codex: rule },
+    })
+    expect(validateSettingsPatch({ atLimit: { codex: null } })).toEqual({
+      atLimit: { codex: null },
+    })
+
+    const badPatches: unknown[] = [
+      'wait',
+      { codex: { mode: 'unknown', to: [] } },
+      { codex: { mode: 'swap', to: 'bad' } },
+      { codex: { mode: 'swap', to: [{ agent: 'codex' }] } },
+      {
+        codex: {
+          mode: 'swap',
+          to: [{ agent: 'claude-code' }, { agent: 'claude-code' }],
+        },
+      },
+      { codex: { mode: 'swap', to: [{ agent: 'claude-code', model: '' }] } },
+      { codex: { mode: 'swap', to: [{ agent: 'claude-code', model: 'm'.repeat(257) }] } },
+      { codex: { mode: 'swap', to: [{ agent: 'claude-code', effort: 'e'.repeat(65) }] } },
+      { codex: { mode: 'swap', to: [{ agent: 'claude-code', extra: 1 }] } },
+      { codex: { mode: 'wait', to: [], extra: 1 } },
+      {
+        codex: {
+          mode: 'swap',
+          to: Array.from({ length: 33 }, (_, i) => ({ agent: `codex~${i}` })),
+        },
+      },
+    ]
+    for (const bad of badPatches) {
+      expect(() => validateSettingsPatch({ atLimit: bad })).toThrow()
+    }
+
+    const withSwap = mergeSettings(DEFAULT_SETTINGS, { atLimit: { codex: rule } })
+    expect(withSwap.atLimit.codex).toEqual(rule)
+    const switchedToWait = mergeSettings(withSwap, {
+      atLimit: { codex: { mode: 'wait', to: rule.to } },
+    })
+    expect(switchedToWait.atLimit.codex).toEqual({ mode: 'wait', to: rule.to })
+    const cleared = mergeSettings(switchedToWait, { atLimit: { codex: null } })
+    expect(cleared.atLimit.codex).toBeUndefined()
+  })
+
+  it('reads stored rules leniently from disk and drops invalid entries', async () => {
+    await save({
+      version: 1,
+      atLimit: {
+        codex: {
+          mode: 'swap',
+          to: [
+            { agent: 'codex' },
+            { agent: 'claude-code', model: 'claude-opus-4-6' },
+            { agent: 'claude-code', model: 'duplicate' },
+          ],
+        },
+        badAgent: { mode: 'wait', to: [] },
+      },
+    })
+    expect((await SettingsStore.load(dir)).get().atLimit).toEqual({
+      codex: { mode: 'swap', to: [{ agent: 'claude-code', model: 'claude-opus-4-6' }] },
+    })
+  })
+
+  it('removes a deleted agent from its own rule and out of every other agent steps', () => {
+    const withAdded = mergeSettings(
+      {
+        ...structuredClone(DEFAULT_SETTINGS),
+        addedAgents: [{ id: 'codex~work', name: 'Codex Work', configDir: '/tmp/c', created: true }],
+      },
+      {
+        atLimit: {
+          'codex~work': { mode: 'stop', to: [] },
+          codex: { mode: 'swap', to: [{ agent: 'codex~work' }] },
+          'claude-code': {
+            mode: 'swap',
+            to: [
+              { agent: 'codex~work', model: 'gpt-5.4' },
+              { agent: 'codex', model: 'gpt-5.4' },
+            ],
+          },
+        },
+      },
+    )
+    const afterRemove = withoutAgent(withAdded, 'codex~work')
+    expect(afterRemove.atLimit['codex~work']).toBeUndefined()
+    expect(afterRemove.atLimit.codex).toEqual({ mode: 'wait', to: [] })
+    expect(afterRemove.atLimit['claude-code']).toEqual({
+      mode: 'swap',
+      to: [{ agent: 'codex', model: 'gpt-5.4' }],
+    })
+  })
+
+  it('splits to host, flows through hostSettingsPart, and hides on older hosts omitting atLimit', () => {
+    const patch = { atLimit: { codex: { mode: 'stop' as const, to: [] } } }
+    expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
+    const host = mergeSettings(DEFAULT_SETTINGS, patch)
+    const part = hostSettingsPart(host)
+    expect(part.atLimit).toEqual(patch.atLimit)
+    expect(withHostSettings(structuredClone(DEFAULT_SETTINGS), part).atLimit).toEqual(patch.atLimit)
+    const olderPart = { ...part }
+    delete olderPart.atLimit
+    expect(withHostSettings(structuredClone(DEFAULT_SETTINGS), olderPart).atLimit).toBeUndefined()
+  })
+})
+
 describe('the model of lightweight tasks', () => {
   const pinned = { mode: 'pinned', agentId: 'codex', model: 'gpt-5.5-mini' }
 
@@ -1237,11 +1355,17 @@ describe('continuing after a plan limit resets', () => {
 })
 
 describe('auto-switching to a same-model backup account on plan limit', () => {
-  it('defaults to false, splits to host, and registers under Agents settings', () => {
+  it('defaults to false, splits to host, and is replaced by per-agent agents.at-limit in catalog', () => {
     expect(DEFAULT_SETTINGS.general.autoSwitchAccountOnLimit).toBe(false)
     expect(hostSettings(DEFAULT_SETTINGS, 'en').autoSwitchAccountOnLimit).toBe(false)
-    expect(CATALOG['conversation.auto-switch-account-on-limit']?.section).toBe('agents')
-    expect(CATALOG['conversation.auto-switch-account-on-limit']?.part).toBe('host')
+    expect('general.continue-after-limit' in CATALOG).toBe(false)
+    expect('conversation.auto-switch-account-on-limit' in CATALOG).toBe(false)
+    expect(CATALOG['agents.at-limit']).toMatchObject({
+      section: 'agents',
+      part: 'host',
+      item: 'agent',
+      row: 'at-limit',
+    })
     expect(splitSettingsPatch({ general: { autoSwitchAccountOnLimit: true } })).toEqual({
       host: { general: { autoSwitchAccountOnLimit: true } },
       client: null,
@@ -1263,6 +1387,9 @@ describe('when idle sessions let their agent go', () => {
       inView: 30,
       limit: null,
       compact: false,
+      compactMinPercent: 50,
+      compactLeadMinutes: 5,
+      compactShortCache: false,
     })
     expect(hostSettings(store.get(), 'en').idleSessions).toEqual(store.get().idleSessions)
   })
@@ -1285,6 +1412,15 @@ describe('when idle sessions let their agent go', () => {
     for (const compact of [true, false]) {
       expect(() => validateSettingsPatch({ idleSessions: { compact } })).not.toThrow()
     }
+    for (const compactMinPercent of [30, 40, 50, 60, 70, 80, 90]) {
+      expect(() => validateSettingsPatch({ idleSessions: { compactMinPercent } })).not.toThrow()
+    }
+    for (const compactLeadMinutes of [2, 5, 10, 15]) {
+      expect(() => validateSettingsPatch({ idleSessions: { compactLeadMinutes } })).not.toThrow()
+    }
+    for (const compactShortCache of [true, false]) {
+      expect(() => validateSettingsPatch({ idleSessions: { compactShortCache } })).not.toThrow()
+    }
     for (const bad of [
       { release: 'always' },
       { release: null },
@@ -1300,6 +1436,12 @@ describe('when idle sessions let their agent go', () => {
       { limit: 1.5 },
       { compact: 'on' },
       { compact: null },
+      { compactMinPercent: 25 },
+      { compactMinPercent: 55 },
+      { compactMinPercent: '50' },
+      { compactLeadMinutes: 1 },
+      { compactLeadMinutes: 20 },
+      { compactShortCache: 'yes' },
       { other: true },
     ]) {
       expect(() => validateSettingsPatch({ idleSessions: bad })).toThrow()
@@ -1316,6 +1458,9 @@ describe('when idle sessions let their agent go', () => {
       inView: 30,
       limit: 2,
       compact: false,
+      compactMinPercent: 50,
+      compactLeadMinutes: 5,
+      compactShortCache: false,
     })
     expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
   })
@@ -1331,6 +1476,9 @@ describe('when idle sessions let their agent go', () => {
       inView: 30,
       limit: 3,
       compact: false,
+      compactMinPercent: 50,
+      compactLeadMinutes: 5,
+      compactShortCache: false,
     })
     await save({ version: 1, idleSessions: 'never' })
     expect((await SettingsStore.load(dir)).get().idleSessions.release).toBe('auto')
@@ -4568,6 +4716,15 @@ describe('browser.proxy 独立代理设置 (#4579)', () => {
     })
     const legacy = await SettingsStore.load(dir)
     expect(legacy.get().browser.proxy).toEqual({ mode: 'follow' })
+    expect(legacy.get().browser.autoCloseTabs).toBe(true)
+
+    // browser.autoCloseTabs 校验与持久化 (#12799)
+    expect(validateSettingsPatch({ browser: { autoCloseTabs: false } })).toEqual({
+      browser: { autoCloseTabs: false },
+    })
+    legacy.update({ browser: { autoCloseTabs: false } })
+    await legacy.flush()
+    expect((await SettingsStore.load(dir)).get().browser.autoCloseTabs).toBe(false)
 
     // 非法 browser.proxy 回落 follow
     for (const bad of [
@@ -6334,6 +6491,58 @@ describe('notifications.islandStyle setting', () => {
     await store.flush()
     expect(store.get().notifications.islandStyle).toBe('pill')
     expect((await SettingsStore.load(dir)).get().notifications.islandStyle).toBe('pill')
+  })
+})
+
+describe('how a model reads in one line', () => {
+  const load = async () => (await SettingsStore.load(dir)).get().appearance.modelLine
+  const line = { order: ['source', 'model', 'effort'], hidden: ['effort'], source: 'full' }
+
+  it('starts with the model, its effort and the nearest source, and keeps a stored choice', async () => {
+    expect(await load()).toEqual({
+      order: ['model', 'effort', 'source'],
+      hidden: [],
+      source: 'nearest',
+    })
+    await save({ version: 1, appearance: { modelLine: line } })
+    expect(await load()).toEqual(line)
+  })
+
+  it('keeps what it knows of a stored line, and never hides the model', async () => {
+    await save({
+      version: 1,
+      appearance: {
+        modelLine: {
+          order: ['effort', 'speed', 'effort', 'source'],
+          hidden: ['model', 'speed', 'source'],
+          source: 'middle',
+        },
+      },
+    })
+    expect(await load()).toEqual({
+      order: ['effort', 'source', 'model'],
+      hidden: ['source'],
+      source: 'nearest',
+    })
+  })
+
+  it('takes a whole line only', () => {
+    expect(validateSettingsPatch({ appearance: { modelLine: line } })).toEqual({
+      appearance: { modelLine: line },
+    })
+    for (const bad of [
+      null,
+      [],
+      { ...line, order: ['model', 'effort'] },
+      { ...line, order: ['model', 'effort', 'effort'] },
+      { ...line, order: ['model', 'effort', 'speed'] },
+      { ...line, hidden: ['model'] },
+      { ...line, hidden: ['effort', 'effort'] },
+      { ...line, source: 'all' },
+      { ...line, more: true },
+    ]) {
+      expect(() => validateSettingsPatch({ appearance: { modelLine: bad } })).toThrow()
+    }
   })
 })
 

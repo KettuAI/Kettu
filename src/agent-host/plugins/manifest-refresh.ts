@@ -8,7 +8,13 @@ import { HostError } from '../errors'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
 import type { LogFn } from '../storage'
-import { addedAccess, computePackageAccessDigests, type AddedAccess } from './access'
+import {
+  ACCESS_DIGESTS_VERSION,
+  addedAccess,
+  computePackageAccessDigests,
+  upgradeLegacyAccessDigests,
+  type AddedAccess,
+} from './access'
 import { addedAllowances } from './allowances'
 import { recheckApproval } from './controls'
 import { readPackage, readPackageFolder, type PluginPackage } from './package'
@@ -103,6 +109,7 @@ export function legacyBaselineDigests(
     if (digest !== undefined) servers[prev.name] = digest
   }
   return {
+    version: ACCESS_DIGESTS_VERSION,
     servers,
     native: contents.native === true ? after.native : null,
   }
@@ -124,7 +131,12 @@ export async function evaluateLocalManifest(
   const files = await readPackageFolder(packageDir)
   const pkg = readPackage(files, appVersion)
   const afterDigests = computePackageAccessDigests(pkg)
-  const beforeDigests = record.accessDigests ?? legacyBaselineDigests(record.contents, afterDigests)
+  const beforeDigests =
+    record.accessDigests === undefined
+      ? legacyBaselineDigests(record.contents, afterDigests)
+      : record.accessDigests.version === ACCESS_DIGESTS_VERSION
+        ? record.accessDigests
+        : upgradeLegacyAccessDigests(record.accessDigests, pkg, afterDigests)
   const added = addedAccess(record.contents, pkg.contents, {
     before: beforeDigests,
     after: afterDigests,

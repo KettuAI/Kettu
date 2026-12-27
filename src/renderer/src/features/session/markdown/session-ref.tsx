@@ -29,6 +29,7 @@ import {
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
+import { useModelLine } from '@renderer/features/agents/model-line'
 import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { hasUsableBotSession } from '@renderer/features/bots/bot-tasks'
 import { CopyButton } from '@renderer/features/git/copy-button'
@@ -305,7 +306,8 @@ function RefCard({
         : basename(hostPath(session!.projectPath)))
   const { providers } = useHostModelProviders(hostId)
   const sessionModel = useModelName(session)
-  const model = formatBotModelDisplay(sessionModel ?? request?.model, providers)
+  const line = useModelLine()
+  const model = formatBotModelDisplay(sessionModel ?? request?.model, providers, line)
   const agentId = session?.agentId ?? request!.agentId
   return (
     <div className="grid gap-1.5">

@@ -794,3 +794,21 @@ export function usageBuckets(value) {
     projectKey: optionalText(o, 'projectKey', KEY_CHARS),
   }
 }
+
+// ---- The interface -------------------------------------------------------------------------------
+
+/** Of `ui.compose`. @param {unknown} value */
+export function uiCompose(value) {
+  const o = options(value, ['text', 'project', 'workflowId', 'focus'])
+  const draft = optionalText(o, 'text', MESSAGE_CHARS)
+  const project = o.project === null ? null : optionalText(o, 'project', PATH_CHARS)
+  const workflowId = optionalText(o, 'workflowId', ID_CHARS)
+  if (o.focus !== undefined && typeof o.focus !== 'boolean') {
+    throw new Error('focus must be true or false')
+  }
+  const focus = o.focus !== false
+  if (project === null && workflowId !== undefined) {
+    throw new Error('workflowId needs a project and cannot be used with project: null')
+  }
+  return { text: draft, project, workflowId, focus }
+}

@@ -11,6 +11,7 @@ import {
   parsePairingLink,
   type PairingDevice,
 } from '@shared/remote/pairing'
+import { PairingCodes } from '../remote-host/pairing'
 import { HELP, parseCommand } from './args'
 import {
   connectControl,
@@ -809,6 +810,281 @@ describe('kettu pair and the 8-character code', () => {
     await running({ createShortCode, revokeShortCode })
     expect(createShortCode).toHaveBeenCalledTimes(1)
     expect(revokeShortCode.mock.calls).toEqual([['ABCD-EFGH']])
+  })
+})
+
+describe('kettu pair per-attempt binding and re-prompting', () => {
+  it('cancels an open prompt when the code returns to waiting, rejects stale attempts, and re-prompts for the new device', async () => {
+    let pairConn: ControlConnection | null = null
+    const answered: unknown[] = []
+    const pairing = new PairingCodes({
+      hostKey: new Uint8Array(32).fill(7),
+      addresses: () => [{ host: '192.168.1.20', port: 4567 }],
+      send: (codeId, state) => pairConn?.notify({ type: 'pairing', codeId, pairing: state }),
+    })
+
+    const socketPath = await startControl({
+      'pair.open': async (_, conn) => {
+        pairConn = conn
+        queueMicrotask(() => pairing.open(1))
+        return { codeId: 1 }
+      },
+      'pair.answer': async (params) => {
+        answered.push(params)
+        pairing.answer(params.codeId, {
+          add: params.add,
+          name: params.name,
+          attempt: params.attempt ?? '',
+        })
+        return null
+      },
+    })
+
+    const written: string[] = []
+    const prompts: {
+      question: string
+      initial?: string
+      signal?: AbortSignal
+      resolve: (value: string | null) => void
+    }[] = []
+    const ask = (
+      question: string,
+      initial?: string,
+      signal?: AbortSignal,
+    ): Promise<string | null> =>
+      new Promise((resolve) => {
+        prompts.push({ question, initial, signal, resolve })
+      })
+
+    const client = await connectControl(socketPath)
+    const done = pairDevice(
+      client,
+      { ...AT_TERMINAL, write: (text) => written.push(text), ask },
+      new AbortController().signal,
+      { now: () => 0 },
+    )
+
+    await vi.waitFor(() => expect(written.join('')).toContain('Waiting for a device'))
+
+    // First device claims the code and prompts the owner.
+    const code = pairing.current()!
+    const attempt1 = pairing.claim(code)!
+    const firstAsk = pairing.ask(attempt1, sampleDevice({ name: "Owner's iPhone" }), '111222')
+
+    await vi.waitFor(() => expect(prompts).toHaveLength(1))
+    expect(prompts[0]!.question).toBe('Add this device? [y/N] ')
+    expect(written.join('')).toContain('111 222')
+    expect(prompts[0]!.signal?.aborted).toBe(false)
+
+    // First device disconnects before the owner answers; code returns to waiting.
+    pairing.release(attempt1)
+    expect(await firstAsk).toBeNull()
+    await vi.waitFor(() => expect(prompts[0]!.signal?.aborted).toBe(true))
+
+    // Second device claims the same code with a new verification code and attempt id.
+    const attempt2 = pairing.claim(code)!
+    expect(attempt2.id).not.toBe(attempt1.id)
+    const secondAsk = pairing.ask(attempt2, sampleDevice({ name: 'Other Device' }), '999888')
+
+    await vi.waitFor(() => expect(prompts).toHaveLength(2))
+    expect(prompts[1]!.question).toBe('Add this device? [y/N] ')
+    expect(written.join('')).toContain('999 888')
+    expect(written.join('')).toContain('Other Device')
+
+    // A stale answer for attempt1 is rejected by the host, and a late reply to prompt 1 is ignored.
+    expect(pairing.answer(1, { add: true, name: "Owner's iPhone", attempt: attempt1.id })).toBe(
+      false,
+    )
+    prompts[0]!.resolve('y')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(answered).toEqual([])
+
+    // Answering the new prompt sends attempt2 and adds the second device.
+    prompts[1]!.resolve('y')
+    await vi.waitFor(() => expect(prompts).toHaveLength(3))
+    expect(prompts[2]!.question).toBe('Name: ')
+    expect(prompts[2]!.initial).toBe('Other Device')
+    prompts[2]!.resolve('Approved Device')
+
+    expect(await secondAsk).toEqual({
+      add: true,
+      name: 'Approved Device',
+      attempt: attempt2.id,
+    })
+    pairing.added(attempt2, {
+      id: '0123456789abcdef0123456789abcdef',
+      publicKey: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+      name: 'Approved Device',
+      kind: 'web',
+      model: 'Edge',
+      platform: 'Mac',
+      addedAt: 1,
+      lastConnectedAt: null,
+      account: null,
+    })
+
+    expect(await done).toBe(0)
+    expect(answered).toEqual([
+      { codeId: 1, add: true, name: 'Approved Device', attempt: attempt2.id },
+    ])
+  })
+
+  it('cancels an open Name prompt on a new confirm without waiting and re-prompts for the new device', async () => {
+    const link = samplePairingLink()
+    let pairConn: ControlConnection | null = null
+    const answered: unknown[] = []
+
+    const socketPath = await startControl({
+      'pair.open': async (_, conn) => {
+        pairConn = conn
+        queueMicrotask(() => {
+          conn.notify({
+            type: 'pairing',
+            codeId: 5,
+            pairing: { state: 'waiting', link, expiresAt: 300_000 },
+          })
+        })
+        return { codeId: 5 }
+      },
+      'pair.answer': async (params) => {
+        answered.push(params)
+        pairConn?.notify({
+          type: 'pairing',
+          codeId: params.codeId,
+          pairing: {
+            state: 'added',
+            device: {
+              id: '0123456789abcdef0123456789abcdef',
+              publicKey: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+              name: params.name,
+              kind: 'web',
+              model: 'Edge',
+              platform: 'Mac',
+              addedAt: 1,
+              lastConnectedAt: null,
+              account: null,
+            },
+          },
+        })
+        return null
+      },
+    })
+
+    const written: string[] = []
+    const prompts: {
+      question: string
+      signal?: AbortSignal
+      resolve: (value: string | null) => void
+    }[] = []
+    const ask = (
+      question: string,
+      _initial?: string,
+      signal?: AbortSignal,
+    ): Promise<string | null> =>
+      new Promise((resolve) => {
+        prompts.push({ question, signal, resolve })
+      })
+
+    const done = pairDevice(
+      await connectControl(socketPath),
+      { ...AT_TERMINAL, write: (text) => written.push(text), ask },
+      new AbortController().signal,
+      { now: () => 0 },
+    )
+
+    await vi.waitFor(() => expect(written.join('')).toContain('Waiting for a device'))
+
+    pairConn!.notify({
+      type: 'pairing',
+      codeId: 5,
+      pairing: {
+        state: 'confirm',
+        device: sampleDevice({ name: 'First Device' }),
+        code: '111222',
+        attempt: 'att_first',
+      },
+    })
+    await vi.waitFor(() => expect(prompts).toHaveLength(1))
+    prompts[0]!.resolve('y')
+    await vi.waitFor(() => expect(prompts).toHaveLength(2))
+    expect(prompts[1]!.question).toBe('Name: ')
+
+    // New confirm arrives directly while waiting on Name: for the first device.
+    pairConn!.notify({
+      type: 'pairing',
+      codeId: 5,
+      pairing: {
+        state: 'confirm',
+        device: sampleDevice({ name: 'Second Device' }),
+        code: '999888',
+        attempt: 'att_second',
+      },
+    })
+    await vi.waitFor(() => {
+      expect(prompts[1]!.signal?.aborted).toBe(true)
+      expect(prompts).toHaveLength(3)
+    })
+    expect(prompts[2]!.question).toBe('Add this device? [y/N] ')
+    expect(written.join('')).toContain('999 888')
+    expect(written.join('')).toContain('Second Device')
+
+    // Late resolution of the cancelled Name prompt does nothing.
+    prompts[1]!.resolve('First Device')
+    prompts[2]!.resolve('y')
+    await vi.waitFor(() => expect(prompts).toHaveLength(4))
+    prompts[3]!.resolve('Second Device')
+
+    expect(await done).toBe(0)
+    expect(answered).toEqual([
+      { codeId: 5, add: true, name: 'Second Device', attempt: 'att_second' },
+    ])
+  })
+
+  it('aborts an open TTY terminalQuestions prompt cleanly and ignores stray lines typed between prompts', async () => {
+    const input = Object.assign(new PassThrough(), { isTTY: true })
+    const output = Object.assign(new PassThrough(), { isTTY: true })
+    const questions = terminalQuestions(input, output)
+    try {
+      const firstAbort = new AbortController()
+      const first = questions.ask('Name: ', 'Old Device', firstAbort.signal)
+      firstAbort.abort()
+      expect(await first).toBeNull()
+
+      // A stray line arriving on a TTY while no prompt is open must not auto-answer the next prompt.
+      input.write('y\n')
+      await new Promise((resolve) => setTimeout(resolve, 10))
+
+      const secondAbort = new AbortController()
+      const second = questions.ask('Add this device? [y/N] ', undefined, secondAbort.signal)
+      let resolved = false
+      void second.then(() => {
+        resolved = true
+      })
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(resolved).toBe(false)
+
+      input.write('n\n')
+      expect(await second).toBe('n')
+    } finally {
+      questions.close()
+    }
+  })
+
+  it('rejects malformed attempt ids on control socket pair.answer', async () => {
+    const socketPath = await startControl({
+      'pair.answer': async () => null,
+    })
+    const client = await connectControl(socketPath)
+    try {
+      await expect(
+        client.call('pair.answer', { codeId: 1, add: true, name: 'Phone', attempt: '' }),
+      ).rejects.toMatchObject({ code: 'invalid_params' })
+      await expect(
+        client.call('pair.answer', { codeId: 1, add: true, name: 'Phone', attempt: 'bad id' }),
+      ).rejects.toMatchObject({ code: 'invalid_params' })
+    } finally {
+      client.close()
+    }
   })
 })
 

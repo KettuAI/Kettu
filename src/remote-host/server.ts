@@ -193,7 +193,7 @@ import {
   type OutboxTrace,
   type OutboxWriteTiming,
 } from './outbox'
-import type { PairingCode, PairingCodes } from './pairing'
+import type { PairingAttempt, PairingCodes } from './pairing'
 import { SessionTitles } from './titles'
 import { UploadCounts, UploadError, Uploads } from './uploads'
 
@@ -984,9 +984,12 @@ class DeviceConnection {
   private readonly timer: ReturnType<typeof setTimeout>
   /** Watches a welcomed device that answers pings for a silence, which ends the connection. */
   private keepalive: Keepalive | null = null
-  /** The code this connection's handshake used, its key and handshake hash, until it is added. */
-  private pairing: { code: PairingCode; publicKey: Uint8Array; hash: Uint8Array | null } | null =
-    null
+  /** The pairing attempt this connection claimed, its key and handshake hash, until it is added. */
+  private pairing: {
+    attempt: PairingAttempt
+    publicKey: Uint8Array
+    hash: Uint8Array | null
+  } | null = null
   /** False once the first message named a key, so it was no attempt at the pairing code. */
   private mayPair = true
   private discovery: Discovery | null = null
@@ -1093,7 +1096,7 @@ class DeviceConnection {
     }
     if (this.state !== 'handshake') {
       // The connection ended while its handshake was read, after it claimed the code.
-      if (this.pairing) this.server.options.pairing.release(this.pairing.code)
+      if (this.pairing) this.server.options.pairing.release(this.pairing.attempt)
       if (this.discovery) this.server.options.discovery?.release(this.discovery.slot)
       return
     }
@@ -1249,8 +1252,9 @@ class DeviceConnection {
         },
       })
       await responder.readMessage(message)
-      if (!publicKey || !options.pairing.claim(code)) return null
-      this.pairing = { code, publicKey, hash: null }
+      const attempt = publicKey ? options.pairing.claim(code) : null
+      if (!publicKey || !attempt) return null
+      this.pairing = { attempt, publicKey, hash: null }
       return responder
     } catch {
       options.pairing.failed(code)
@@ -1406,7 +1410,7 @@ class DeviceConnection {
    * as added, or null when it was not.
    */
   private async confirm(hello: Hello): Promise<PairedDevice | null> {
-    const { code, publicKey, hash } = this.pairing!
+    const { attempt, publicKey, hash } = this.pairing!
     const { options } = this.server
     if (!hello.device) {
       this.failPairing('invalid')
@@ -1418,7 +1422,7 @@ class DeviceConnection {
     const { name, model } = hello.device
     const { kind, platform } = hello.client
     const answer = await options.pairing.ask(
-      code,
+      attempt,
       {
         name,
         model,
@@ -1442,7 +1446,7 @@ class DeviceConnection {
       account: hello.account ?? null,
     })
     if (!added || this.state !== 'confirming') return null
-    options.pairing.added(code, added)
+    options.pairing.added(attempt, added)
     this.pairing = null
     return added
   }
@@ -1500,7 +1504,7 @@ class DeviceConnection {
 
   /** Closes the connection; a pairing one also spends one of its code's attempts. */
   private failPairing(reason: ClosingReason): Promise<void> {
-    const code = this.pairing?.code
+    const code = this.pairing?.attempt.code
     const closed = this.close(reason)
     if (!code) return closed
     return closed.then(() => this.server.options.pairing.failed(code))
@@ -1576,7 +1580,7 @@ class DeviceConnection {
     clearTimeout(this.timer)
     this.keepalive?.stop()
     this.transport.close()
-    if (this.pairing) this.server.options.pairing.release(this.pairing.code)
+    if (this.pairing) this.server.options.pairing.release(this.pairing.attempt)
     if (this.discovery) this.server.options.discovery?.release(this.discovery.slot)
     if (this.dataLane) {
       const lane = this.dataLane

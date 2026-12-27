@@ -1524,7 +1524,7 @@ describe('one-off work sessions and what set a compaction off (#8550)', () => {
     await vi.waitFor(() => expect(compacts(h)).toBe(1))
   })
 
-  it('tells a compaction while idle from one the user asked for', async () => {
+  it('tells a threshold compaction from one the user asked for', async () => {
     const h = fullHarness()
     await h.sessions.load()
     const { id } = await h.sessions.create({ agentId: 'antigravity', projectPath: repo })
@@ -1533,16 +1533,16 @@ describe('one-off work sessions and what set a compaction off (#8550)', () => {
         entry.kind === 'compaction' ? [entry.trigger] : [],
       )
     await h.sessions.prompt(id, say('a long turn'))
-    await vi.waitFor(async () => expect(await triggers()).toEqual(['idle']))
+    await vi.waitFor(async () => expect(await triggers()).toEqual(['threshold']))
     await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
 
     await h.sessions.prompt(id, say('/compact keep the plan'))
-    await vi.waitFor(async () => expect(await triggers()).toEqual(['idle', 'user']))
+    await vi.waitFor(async () => expect(await triggers()).toEqual(['threshold', 'user']))
     await settled(h, id, 2)
 
     // Another session's agent asked for this one, so it is neither.
     await h.sessions.sendFromTool(id, '/compact', { sessionId: 'other', title: 'Other' }, false)
-    await vi.waitFor(async () => expect(await triggers()).toEqual(['idle', 'user', undefined]))
+    await vi.waitFor(async () => expect(await triggers()).toEqual(['threshold', 'user', undefined]))
   })
 })
 
@@ -1796,5 +1796,59 @@ describe('Antigravity configurable idle auto-compact threshold (#10199)', () => 
       await new Promise((resolve) => setTimeout(resolve, 20))
     }
     expect(failedAtFull.sentPrompts).toEqual(['f1', '/compact', 'f2', 'f3', 'f4', 'f5'])
+  })
+
+  it('marks only its own threshold divider failed/cancelled and blocks overlapping background compacts after abort timeout', async () => {
+    let releaseFirstCompact!: (result: PromptResult) => void
+    let compactCalls = 0
+    const h = setupHarness({
+      version: '1.5.16',
+      commands: [{ name: 'compact', description: 'Compact' }],
+      onPrompt: async ({ text, target }) => {
+        if (text === '/compact') {
+          compactCalls++
+          const entryId = `compact-run-${compactCalls}`
+          target?.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: { kind: 'compaction', id: entryId, status: 'in_progress', summary: '' },
+              },
+            ],
+            effects: [],
+          })
+          return await new Promise<PromptResult>((resolve) => {
+            releaseFirstCompact = resolve
+          })
+        }
+        emitReply(target)
+        emitUsage(target, 900_000, 1_000_000)
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+    await h.sessions.load()
+    const { id } = await h.sessions.create({ agentId: 'antigravity', projectPath: repo })
+    await h.sessions.prompt(id, [{ type: 'text', text: 'first' }])
+    await vi.waitFor(() => expect(compactCalls).toBe(1))
+
+    // Cancel the in-flight compaction via a user prompt while the first /compact refuses to settle
+    // until after abortProactiveCompact falls back.
+    const nextTurn = h.sessions.prompt(id, [{ type: 'text', text: 'second' }])
+    await nextTurn
+    await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
+    // While the first /compact promise has not settled yet, a second background /compact must not start.
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(compactCalls).toBe(1)
+
+    // Once the aborted run settles, its own divider becomes cancelled with trigger 'threshold'.
+    releaseFirstCompact({ stopReason: 'cancelled', tokens: null, models: [] })
+    await vi.waitFor(async () => {
+      const dividers = (await h.sessions.open(id)).entries.filter(
+        (entry) => entry.kind === 'compaction',
+      )
+      expect(dividers).toEqual([
+        expect.objectContaining({ id: 'compact-run-1', status: 'cancelled', trigger: 'threshold' }),
+      ])
+    })
   })
 })

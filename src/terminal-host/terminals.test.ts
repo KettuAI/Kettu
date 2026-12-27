@@ -4339,4 +4339,150 @@ describe('unsubmitted user input guards on terminal_run', () => {
 
     await manager.dispose()
   })
+
+  it('re-verifies pty identity, ownership, and control after ttyModes await before writing agent input (#12477)', async () => {
+    let finishProbe: ((modes: TtyModes | null) => void) | null = null
+    const ttyModes = vi.fn(
+      () =>
+        new Promise<TtyModes | null>((resolve) => {
+          finishProbe = resolve
+        }),
+    )
+    const { manager, ptys } = host(ttyModes)
+
+    // Helper: create a busy terminal running `less` with a suspended ttyModes probe.
+    const startBusyAgentTerminal = async () => {
+      const id = terminalOf(await manager.agentCall({ ...RUN, command: 'git log' }))
+      const pty = ptys.at(-1)!
+      await promptShown(pty)
+      pty.process = 'less'
+      pty.emit('commit 1\r\n')
+      await vi.advanceTimersByTimeAsync(150)
+      pty.written.length = 0
+      finishProbe = null
+      return { id, pty }
+    }
+
+    // (a) User restarts the terminal during the ttyModes await: new shell is user-owned and
+    // must receive zero bytes from the in-flight agent input.
+    {
+      const { id, pty: oldPty } = await startBusyAgentTerminal()
+      const pending = manager.agentCall({
+        kind: 'input',
+        sessionId: 's1',
+        terminalId: id,
+        text: 'echo after-restart',
+        enter: true,
+      })
+      await vi.waitFor(() => expect(finishProbe).not.toBeNull())
+      const restartPromise = manager.restart(id)
+      await vi.advanceTimersByTimeAsync(10)
+      await restartPromise
+      const newPty = ptys.at(-1)!
+      expect(newPty).not.toBe(oldPty)
+      finishProbe!({ echo: false, icanon: false })
+      const answer = await pending
+      expect(answer).toMatchObject({ error: { code: 'failed' } })
+      expect(oldPty.written).toEqual([])
+      expect(newPty.written).toEqual([])
+    }
+
+    // (b1) User revokes allow(false) on an allowed user terminal during ttyModes await.
+    {
+      const created = await manager.create('p1', {
+        projectPath: '/work/app',
+        sessionId: 's1',
+        cols: 100,
+        rows: 24,
+      })
+      const pty = ptys.at(-1)!
+      pty.emit('% ')
+      await vi.advanceTimersByTimeAsync(150)
+      await manager.agentCall({
+        kind: 'allow',
+        sessionId: 's1',
+        terminalId: created.id,
+        allowed: true,
+      })
+      pty.process = 'less'
+      pty.emit('line 1\r\n')
+      await vi.advanceTimersByTimeAsync(150)
+      pty.written.length = 0
+      finishProbe = null
+
+      const pending = manager.agentCall({
+        kind: 'input',
+        sessionId: 's1',
+        terminalId: created.id,
+        text: 'echo after-revoke',
+        enter: true,
+      })
+      await vi.waitFor(() => expect(finishProbe).not.toBeNull())
+      await manager.agentCall({
+        kind: 'allow',
+        sessionId: 's1',
+        terminalId: created.id,
+        allowed: false,
+      })
+      finishProbe!({ echo: false, icanon: false })
+      const answer = await pending
+      expect(answer).toMatchObject({ error: { code: 'stopped' } })
+      expect(pty.written).toEqual([])
+    }
+
+    // (b2) Session turn ends during ttyModes await -> stopped, zero bytes written.
+    {
+      const { id, pty } = await startBusyAgentTerminal()
+      const pending = manager.agentCall({
+        kind: 'input',
+        sessionId: 's1',
+        terminalId: id,
+        text: 'echo after-turn-end',
+        enter: true,
+      })
+      await vi.waitFor(() => expect(finishProbe).not.toBeNull())
+      manager.turnEnded('s1')
+      finishProbe!({ echo: false, icanon: false })
+      const answer = await pending
+      expect(answer).toMatchObject({ error: { code: 'stopped' } })
+      expect(pty.written).toEqual([])
+    }
+
+    // (c) User takes over (control switches to 'you') during ttyModes await -> held, zero bytes written.
+    {
+      const { id, pty } = await startBusyAgentTerminal()
+      const pending = manager.agentCall({
+        kind: 'input',
+        sessionId: 's1',
+        terminalId: id,
+        text: 'echo during-takeover',
+        enter: true,
+      })
+      await vi.waitFor(() => expect(finishProbe).not.toBeNull())
+      expect(manager.takeOver(id)).toBe(true)
+      finishProbe!({ echo: false, icanon: false })
+      const answer = await pending
+      expect(answer).toEqual({ result: { kind: 'held' } })
+      expect(pty.written).toEqual([])
+    }
+
+    // (d) Normal busy agent input without interleaving still writes after ttyModes resolves.
+    {
+      const { id, pty } = await startBusyAgentTerminal()
+      const pending = manager.agentCall({
+        kind: 'input',
+        sessionId: 's1',
+        terminalId: id,
+        text: 'q',
+        enter: false,
+      })
+      await vi.waitFor(() => expect(finishProbe).not.toBeNull())
+      finishProbe!({ echo: false, icanon: false })
+      const answer = await pending
+      expect(answer).toMatchObject({ result: { kind: 'terminal', terminal: { id } } })
+      expect(pty.written).toEqual(['q'])
+    }
+
+    await manager.dispose()
+  })
 })

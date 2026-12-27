@@ -38,7 +38,7 @@ const mocks = vi.hoisted(() => {
     start(): void {
       if (this.state === 'starting' || this.state === 'ready' || this.state === 'stopping') return
       this.state = 'starting'
-      this.init = this.config.initMessage()
+      this.init = this.config.initMessage(0, false)
       this.inits.push(this.init)
     }
 

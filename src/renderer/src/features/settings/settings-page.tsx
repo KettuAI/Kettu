@@ -21,6 +21,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { css as modelsCss } from '@renderer/components/affect/settings-models'
 import { css as prefsCss } from '@renderer/components/affect/settings-preferences'
 import { EmptyNote } from '@renderer/components/ui/empty'
+import { HostNoticeCard } from '@renderer/features/shell/host-notice-card'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { useThemeComponent, useThemeLayout } from '@renderer/features/theme-components/hooks'
 import { offers } from '@renderer/features/theme-components/placed'
@@ -505,6 +506,7 @@ function SettingsLayout({
           ))}
         </div>
       </div>
+      {!phone && <HostNoticeCard className="mt-2" />}
     </nav>
   )
   const nav = themedNav ? (

@@ -520,7 +520,12 @@ export const RunGroup = memo(function RunGroup({
   return (
     <>
       <ToolCallGroup
-        className={cn('min-w-0', animation, opening && 'ks-run-opening')}
+        className={cn(
+          'min-w-0',
+          animation,
+          opening && 'ks-run-opening',
+          drawing !== null && 'ks-drawn-run',
+        )}
         label={label}
         runningLabel={runningLabel}
         runningNote={runningNote || undefined}

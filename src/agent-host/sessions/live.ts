@@ -42,6 +42,7 @@ import type { AgentConnection, PermissionAnswer, SessionTarget } from '../connec
 import { pathKey } from '../paths'
 import type { FolderServer, FolderSettings } from '../project-settings'
 import type { AgyAutoCompactState } from '../acp/agy-compact'
+import type { BackgroundCompactTrigger } from './compact-usage'
 import type { LastRequest as SessionLastRequest } from '@shared/model-requests'
 import type { ModeRank, StartedScope } from '../started-mode'
 import type { SessionRecord } from '../storage'
@@ -128,6 +129,7 @@ export function resetWaitSegment(
   turn.reportedByWait = false
   turn.waitingTurnEndId = null
   turn.hadOutput = false
+  if (options?.spontaneous !== true) turn.userAttended = false
   turn.waitSpontaneousWake =
     options?.spontaneous === true && (turn.waitReported?.size ?? 0) > 0 ? true : undefined
 }
@@ -247,6 +249,8 @@ export interface Turn {
   retryNoticeId: string | null
   /** Whether the turn added visible output, work, or steered input to the thread. */
   hadOutput: boolean
+  /** True once the human user directly steered a message in Kettu during this turn. */
+  userAttended?: boolean
   /** Told once it has ended, as an edit from a message waits for the turn it stops. */
   ends: (() => void)[]
   /** The next message the agent's tool suggested in the turn, shown once it ends normally. */
@@ -278,15 +282,19 @@ export interface Turn {
 }
 
 /**
- * An in-flight `/compact` of an idle session, Antigravity's or the user's setting's. Runs outside
- * normal turn status transitions so it never wakes parent Bots or emits spurious turn
- * notifications, and yields immediately when user input or teardown arrives.
+ * An in-flight Kettu-initiated background `/compact`: either Antigravity's post-turn context
+ * threshold compaction (`trigger: 'threshold'`) or the user's idle cache-expiry compaction
+ * (`trigger: 'idle'`). Runs outside normal turn status transitions so it never wakes parent Bots
+ * or emits spurious turn notifications, and yields immediately when user input or teardown arrives.
  */
 export interface ProactiveCompactRun {
+  trigger: BackgroundCompactTrigger
   connection: AgentConnection
   acpSessionId: string
   aborted: boolean
   cancelling: boolean
+  /** Compaction entry ids created while this run was active so settlement only touches its own. */
+  entryIds: Set<string>
   promise: Promise<void>
 }
 
@@ -779,10 +787,12 @@ export interface Live {
   contextOverflowCompactTried: boolean
   /** Prevents duplicate standalone context-overflow notices within one overflow episode. */
   contextOverflowNoticeShown: boolean
-  /** Idle-boundary proactive `/compact` eligibility and anti-loop state for Antigravity. */
+  /** Post-turn threshold auto-compact eligibility and anti-loop state for Antigravity. */
   agyAutoCompact: AgyAutoCompactState
-  /** Currently running `/compact` of the idle session, if any. */
+  /** Currently active Kettu-initiated background `/compact` run, if any. */
   proactiveCompact: ProactiveCompactRun | null
+  /** Number of background `/compact` promises still running (including timed-out aborts). */
+  backgroundCompactInFlight: number
   /** When its model list was last read again, and the read running now. */
   modelsReadAt: number | null
   modelsRead: Promise<void> | null

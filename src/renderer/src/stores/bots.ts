@@ -473,6 +473,7 @@ interface BotsStore {
     requestId: string,
     action: BotDeliveryAction,
     expected?: WorktreeInspection,
+    note?: string,
   ): Promise<BotRequest>
   moveRequest(requestId: string, hostId: string | null): Promise<BotRequest>
   moveHome(botId: string, hostId: string): Promise<void>
@@ -1516,9 +1517,14 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return req
   },
 
-  async deliveryAction(requestId, action, expected) {
+  async deliveryAction(requestId, action, expected, note) {
     const home = requestHomeHost(get(), requestId)
-    const params = { requestId, action, ...(expected ? { expected } : {}) }
+    const params = {
+      requestId,
+      action,
+      ...(expected ? { expected } : {}),
+      ...(note ? { note } : {}),
+    }
     const req = scopeBotRequest(home, await hostAt(home, 'bots.deliveryAction', params))
     get().receiveRequest(req, home)
     return req

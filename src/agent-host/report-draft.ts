@@ -21,6 +21,7 @@ const WHERE: Record<ReportOrigin, string> = {
   artifact: 'an artifact whose files could not be read',
   usage: 'the Usage page, which could not load',
   host: "the notice that Kettu's agent host stopped and could not be restarted",
+  silent: "the notice that Kettu's agent host runs and does not answer",
   crash: 'the notice that Kettu quit unexpectedly the last time it ran',
   recording: 'the end of a recording of steps to reproduce a problem',
 }

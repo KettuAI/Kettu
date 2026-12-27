@@ -661,9 +661,6 @@
         "island": {
           "item_other": "{{count}} 行灵动岛内容"
         },
-        "overview": {
-          "card_other": "{{count}} 张总览卡片"
-        },
         "usage": {
           "card_other": "{{count}} 张用量卡片"
         },
@@ -719,9 +716,6 @@
         },
         "island": {
           "item": "你打开后才会显示"
-        },
-        "overview": {
-          "card": "由 Kettu 绘制，插件只提供数据"
         },
         "usage": {
           "card": "由 Kettu 绘制，插件只提供数据"
@@ -804,8 +798,17 @@
       "unchanged": "没有变化的权限",
       "stay": "留在当前版本"
     },
+    "download": {
+      "compact": "{{done}} / {{total}}",
+      "filesRead": "已下载 {{done}} / {{total}} 个文件"
+    },
     "toast": {
       "inspectFailed": "无法读取插件：{{error}}",
+      "confirmReady": "{{name}} 等待确认安装",
+      "confirmReadyMore_other": "{{name}} 及另外 {{count}} 个插件等待确认安装",
+      "review": "查看",
+      "disconnectedOne": "与 {{computer}} 的连接已断开，{{name}} 未安装。",
+      "disconnectedMany": "与 {{computer}} 的连接已断开，{{names}} 未安装。",
       "reloaded": "已重新载入 {{name}}",
       "reloadFailed": "无法重新载入 {{name}}：{{error}}",
       "updateCheckFailed": "无法检查 {{name}} 的更新：{{error}}",
@@ -944,9 +947,6 @@
         },
         "island": {
           "item": "灵动岛"
-        },
-        "overview": {
-          "card": "总览"
         },
         "usage": {
           "card": "用量"

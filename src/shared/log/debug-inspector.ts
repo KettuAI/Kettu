@@ -12,6 +12,67 @@ import { writeLog } from './process-log'
 /** Set by a parent in a debug run, so the host it forks opens its inspector. */
 export const INSPECT_ENV = 'KETTU_INSPECT'
 
+export interface InspectorSignalTarget {
+  on(signal: 'SIGUSR1', listener: () => void): unknown
+  off(signal: 'SIGUSR1', listener: () => void): unknown
+}
+
+const blockedInspectorTargets = new WeakMap<
+  InspectorSignalTarget,
+  { listener: () => void; onSignal: (() => void) | undefined }
+>()
+
+/** Returns a callback that logs at most once when SIGUSR1 is suppressed outside `--debug`. */
+export function createBlockedInspectorLogger(
+  log: (message: string) => void = (message) => writeLog('warn', 'debug', message),
+): () => void {
+  let logged = false
+  return () => {
+    if (logged) return
+    logged = true
+    log('Ignoring SIGUSR1: Node.js inspector is only enabled with --debug')
+  }
+}
+
+/**
+ * Installs a POSIX SIGUSR1 listener so Node.js's built-in signal handler cannot open an
+ * unauthenticated inspector on 127.0.0.1:9229 outside an explicit `--debug` run. Idempotent per
+ * target; passing `onSignal` updates the notification callback without stacking listeners.
+ */
+export function blockInspectorSignal(
+  options: {
+    target?: InspectorSignalTarget
+    platform?: NodeJS.Platform
+    onSignal?: (() => void) | undefined
+  } = {},
+): () => void {
+  const platform = options.platform ?? process.platform
+  if (platform === 'win32') return () => {}
+  const target = options.target ?? process
+  const existing = blockedInspectorTargets.get(target)
+  if (existing) {
+    if ('onSignal' in options) existing.onSignal = options.onSignal
+    return () => {
+      if (blockedInspectorTargets.get(target) !== existing) return
+      target.off('SIGUSR1', existing.listener)
+      blockedInspectorTargets.delete(target)
+    }
+  }
+  const entry: { listener: () => void; onSignal: (() => void) | undefined } = {
+    onSignal: options.onSignal,
+    listener: () => {
+      entry.onSignal?.()
+    },
+  }
+  blockedInspectorTargets.set(target, entry)
+  target.on('SIGUSR1', entry.listener)
+  return () => {
+    if (blockedInspectorTargets.get(target) !== entry) return
+    target.off('SIGUSR1', entry.listener)
+    blockedInspectorTargets.delete(target)
+  }
+}
+
 /** A host tells its parent where its inspector listens. */
 export interface InspectorMessage {
   type: 'debug:inspector'
@@ -35,11 +96,12 @@ export function openInspector(): string {
   return url
 }
 
-/** In a forked host: opens the inspector when the parent asked, and tells the parent where. */
+/** In a forked host: blocks SIGUSR1 inspector activation, and opens the inspector when asked. */
 export function startHostInspector(): void {
   const asked = process.env[INSPECT_ENV] === '1'
   // Agents and shells get this process's environment; this is not theirs.
   delete process.env[INSPECT_ENV]
+  blockInspectorSignal({ onSignal: asked ? undefined : createBlockedInspectorLogger() })
   if (!asked) return
   let url: string
   try {

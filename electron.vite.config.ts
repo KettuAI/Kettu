@@ -3,6 +3,7 @@ import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
+import { asciiSources } from './tools/build/ascii-source'
 import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { noCircularChunks } from './tools/build/no-circular-chunks'
 import { pageRuntime } from './tools/build/page-runtime'
@@ -112,7 +113,7 @@ const PAGES = {
 export default defineConfig({
   main: {
     resolve: { alias: sharedAlias },
-    plugins: [ssh2PureJs(), csstreeInlineData(), notices(), runtime()],
+    plugins: [ssh2PureJs(), csstreeInlineData(), notices(), runtime(), asciiSources()],
     build: {
       rolldownOptions: {
         input: {
@@ -168,6 +169,7 @@ export default defineConfig({
       pluginFrame(resolve('src/renderer/src/lib/plugin-frame/runtime.ts')),
       pdfjsData(),
       noCircularChunks(),
+      asciiSources(),
     ],
     build: {
       minify: true,

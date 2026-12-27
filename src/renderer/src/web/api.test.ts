@@ -221,11 +221,12 @@ describe('webApi avatars and resync recovery', () => {
     ])
     off()
 
-    await api.remote.answerPairing(77, true, 'iPhone')
+    await api.remote.answerPairing(77, true, 'iPhone', 'attempt-77')
     expect(request).toHaveBeenCalledWith('remote.answerPairing', {
       codeId: 77,
       add: true,
       name: 'iPhone',
+      attempt: 'attempt-77',
     })
     await api.remote.closePairing(77)
     expect(request).toHaveBeenCalledWith('remote.closePairing', { codeId: 77 })

@@ -95,12 +95,14 @@ import { openHarnessPage } from '@renderer/features/agents/problem-fix'
 import { UnifiedHead, type RowSource } from '@renderer/features/agents/agent-picker-head'
 import {
   chosenOrigin,
+  namedModelText,
+  lineOrigin,
   originText,
   providerModelEnds,
   withOrigins,
   type RowFacts,
 } from '@renderer/features/agents/model-origins'
-import { OriginWords } from '@renderer/features/agents/model-words'
+import { ModelParts } from '@renderer/features/agents/model-words'
 import { NoModelFound } from '@renderer/features/agents/provider-menu'
 import {
   isNewInMenu,
@@ -115,6 +117,7 @@ import {
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { railKeyDown, usePickerFocus } from '@renderer/features/agents/picker-keys'
 import { ThemedModelButton } from '@renderer/features/agents/themed-model-button'
+import { useModelLine } from '@renderer/features/agents/model-line'
 import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
 import {
   LEADING_NEW_MODELS,
@@ -122,6 +125,7 @@ import {
   modelHaystack,
   modelLists,
   nameParts,
+  nameWithUpstream,
   resolveProviderModelName,
   shownValues,
 } from '@renderer/features/session/composer/model-list'
@@ -190,6 +194,7 @@ import { usePlanReadingsWhen } from '@renderer/features/session/composer/use-age
 import { cn } from '@renderer/lib/utils'
 import {
   agentKey,
+  checkAgentOptions,
   optionsLoaded,
   optionsOn,
   picksOf,
@@ -627,6 +632,10 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     }
   }, [syncKey, isOpen, hostId, shownId, signInRequired])
 
+  useEffect(() => {
+    if (isOpen) checkAgentOptions(hostId)
+  }, [isOpen, hostId])
+
   // Refresh plan limits for all ready reporting agents when the picker opens.
   useEffect(() => {
     if (!isOpen) return
@@ -859,10 +868,11 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   )
   const activeSource =
     activeOrigin ??
-    effectiveActiveProvider?.providerId ??
-    (surface === 'session' && activeProviderConfig?.bindings.length && !activeOfficialDisabled
-      ? activeStatus?.account?.label || t('providers.officialGroup')
-      : null)
+    (effectiveActiveProvider
+      ? { source: effectiveActiveProvider.providerId, upstream: '' }
+      : surface === 'session' && activeProviderConfig?.bindings.length && !activeOfficialDisabled
+        ? { source: activeStatus?.account?.label || t('providers.officialGroup'), upstream: '' }
+        : null)
   const triggerModelName = (() => {
     if (!activeAgentId) return tSession('newSession.chooseAgentShort')
     if (effectiveActiveProvider) {
@@ -990,7 +1000,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     effectiveActiveProvider?.providerId ?? '',
     shownRole?.name ?? '',
     shownRole?.title ?? '',
-    activeSource ?? '',
+    originText(activeSource),
     triggerModelName,
     triggerEffortLabel ?? '',
     triggerFlags.map((f) => (f.on ? f.id : '')).join(','),
@@ -2358,7 +2368,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           provider: null,
           protocol: null,
           modelId: pickedId,
-          modelName: read?.name ?? pickedId,
+          modelName: read ? nameWithUpstream(read) : pickedId,
           modelOptionId: shownModelOpt?.id ?? null,
           mode,
         },
@@ -2420,7 +2430,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       : t('agentPicker.reading', { agent: shownId ? nameOf(shownId) : '' })
     : undefined
 
-  const triggerFullName = [activeSource, triggerModelName].filter(Boolean).join(' · ')
+  const triggerFullName = namedModelText({ origin: activeSource, name: triggerModelName })
   const triggerAriaLabel = (() => {
     if (outOfCredit) return t('controls.modelOutOfCredit')
     if (!activeAgentId) return t('agentPicker.labelEmpty')
@@ -2435,9 +2445,14 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const triggerTitle = (() => {
     if (!activeAgentId) return tSession('newSession.chooseAgentShort')
     if (!triggerEffortLabel) return triggerFullName
-    return t('controls.modelTriggerTitle', { model: triggerFullName, effort: triggerEffortLabel })
+    const model = t('controls.modelTriggerTitle', {
+      model: triggerModelName,
+      effort: triggerEffortLabel,
+    })
+    return [model, originText(activeSource)].filter(Boolean).join(' · ')
   })()
 
+  const modelLine = useModelLine()
   const buttonTheme = useThemeComponent('composer.model')
   const drawTrigger =
     buttonTheme && !isBotMode && surface !== 'assign'
@@ -2453,11 +2468,13 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                 ? { agent: activeHarnessId!, agentName: nameOf(activeAgentId) }
                 : {}),
               model: triggerModelName,
-              ...(effectiveActiveProvider
-                ? { provider: activeProviderRecord?.name ?? effectiveActiveProvider.providerId }
+              ...((activeOrigin || effectiveActiveProvider) && !modelLine.hidden.includes('source')
+                ? { provider: lineOrigin(modelLine, activeSource) }
                 : {}),
               ...(shownRole ? { role: shownRole.title } : {}),
-              ...(triggerEffortLabel ? { effort: triggerEffortLabel } : {}),
+              ...(triggerEffortLabel && !modelLine.hidden.includes('effort')
+                ? { effort: triggerEffortLabel }
+                : {}),
               fast: triggerFlags.some((flag) => flag.on),
               badges: triggerBadges
                 .filter((badge) => badge.active)
@@ -2547,50 +2564,58 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                     </span>
                   </>
                 )}
-                {activeSource && <OriginWords origin={activeSource} />}
-                <span className="ui-mdpc__name" data-accent={outOfCredit ? undefined : ''}>
-                  <Swap id={`${activeAgentId}:${triggerModelName}`}>{triggerModelName}</Swap>
-                </span>
-                {triggerFlags.map((flag) => (
-                  <span
-                    key={flag.id}
-                    className="ui-mdpc__flag"
-                    data-on={flag.on ? '' : undefined}
-                    aria-hidden="true"
-                  >
-                    <span>{flag.icon}</span>
-                  </span>
-                ))}
-                {triggerBadges.map((badge) => (
-                  <span
-                    key={badge.id}
-                    className="ui-mdpc__unfold"
-                    data-on={badge.active ? '' : undefined}
-                    aria-hidden="true"
-                  >
-                    <span className="ui-mdpc__unfold-inner">
-                      <span className="ui-mdpc__badge" data-tone={badge.tone}>
-                        {badge.icon}
-                        <span>{badge.label}</span>
+                <ModelParts
+                  model={
+                    <>
+                      <span className="ui-mdpc__name" data-accent={outOfCredit ? undefined : ''}>
+                        <Swap id={`${activeAgentId}:${triggerModelName}`}>{triggerModelName}</Swap>
                       </span>
+                      {triggerFlags.map((flag) => (
+                        <span
+                          key={flag.id}
+                          className="ui-mdpc__flag"
+                          data-on={flag.on ? '' : undefined}
+                          aria-hidden="true"
+                        >
+                          <span>{flag.icon}</span>
+                        </span>
+                      ))}
+                      {triggerBadges.map((badge) => (
+                        <span
+                          key={badge.id}
+                          className="ui-mdpc__unfold"
+                          data-on={badge.active ? '' : undefined}
+                          aria-hidden="true"
+                        >
+                          <span className="ui-mdpc__unfold-inner">
+                            <span className="ui-mdpc__badge" data-tone={badge.tone}>
+                              {badge.icon}
+                              <span>{badge.label}</span>
+                            </span>
+                          </span>
+                        </span>
+                      ))}
+                    </>
+                  }
+                  effort={
+                    triggerEffortLabel && (
+                      <span className="ui-mdpc__detail">
+                        <Swap id={triggerEffortLabel}>{triggerEffortLabel}</Swap>
+                      </span>
+                    )
+                  }
+                  extras={triggerIndicators.map((ind) => (
+                    <span
+                      key={ind.id}
+                      className="ui-mdpc__unfold"
+                      data-on={ind.on ? '' : undefined}
+                      aria-hidden="true"
+                    >
+                      <span className="ui-mdpc__detail">· {ind.node}</span>
                     </span>
-                  </span>
-                ))}
-                {triggerEffortLabel && (
-                  <span className="ui-mdpc__detail">
-                    <Swap id={triggerEffortLabel}>{triggerEffortLabel}</Swap>
-                  </span>
-                )}
-                {triggerIndicators.map((ind) => (
-                  <span
-                    key={ind.id}
-                    className="ui-mdpc__unfold"
-                    data-on={ind.on ? '' : undefined}
-                    aria-hidden="true"
-                  >
-                    <span className="ui-mdpc__detail">· {ind.node}</span>
-                  </span>
-                ))}
+                  ))}
+                  origin={activeSource}
+                />
               </>
             ) : (
               <span className="ui-mdpc__name">

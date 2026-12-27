@@ -139,7 +139,7 @@ The messages of a page come in the order it sent them, and a listener does not w
 
 `subject` comes with every message of the page, a whole file included, so keep a page about a large file from sending one for each move of the mouse. It does not change while the page is open: when the file is saved or the call ends, the page starts over.
 
-A message sent while the user is clicking or typing in the page is [the answer to a click](./interface.md#the-answer-to-a-click), so `ui.focusSession`, `ui.openArtifact` and `ui.openView` work from its listener.
+A message sent while the user is clicking or typing in the page is [the answer to a click](./interface.md#the-answer-to-a-click), so `ui.focusSession`, `ui.openArtifact`, `ui.compose` and `ui.openView` work from its listener.
 
 ## `ui.postMessage`
 
