@@ -801,6 +801,8 @@ const api: KettuApi = {
   screenWindows: {
     list: () => invoke('screen-windows:list'),
     onChanged: subscribe('screen-windows:changed'),
+    onOpenFailed: subscribe('screen-window:open-failed'),
+    onLastFrame: subscribe('screen-window:last-frame'),
     open: (handover) => send('screen-window:open', handover),
     focus: (hostId) => send('screen-window:focus', hostId),
     askBack: (hostId) => send('screen-window:ask-back', hostId),

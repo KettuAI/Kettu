@@ -453,6 +453,8 @@ describe('mayUse', () => {
       'remote-desktop:write-clipboard',
       'screen-window:target',
       'screen-window:taken',
+      'screen-window:failed',
+      'screen-window:last-frame',
       'screen-window:give-back',
       'screen-window:close-own',
     ]) {

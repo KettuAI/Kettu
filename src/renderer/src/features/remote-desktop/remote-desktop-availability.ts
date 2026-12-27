@@ -9,6 +9,7 @@ import { isWeb, multiHost } from '@renderer/lib/platform'
 import { isHostOnline, useOtherHosts } from '@renderer/stores/hosts'
 import {
   isRemoteDesktopSessionAlive,
+  pruneRemoteDesktopSessions,
   useRemoteDesktopSessionsStore,
   type RemoteDesktopSessionSnapshot,
 } from '@renderer/stores/remote-desktop-sessions'
@@ -95,7 +96,9 @@ export function useRemoteDesktopAvailability(): RemoteDesktopAvailability {
   const ownWindows = useScreenWindowCount()
 
   useEffect(() => {
-    if (multiHost) pruneRemoteDesktopHostStatuses(otherHosts)
+    if (!multiHost) return
+    pruneRemoteDesktopHostStatuses(otherHosts)
+    pruneRemoteDesktopSessions(otherHosts)
   }, [otherHosts])
 
   // Prefetch Remote Desktop status each time a paired host comes online (deduplicated & cached),
