@@ -1717,6 +1717,27 @@
       "fullAccess": "完全访问",
       "fullAccessDescription": "什么都不问直接运行"
     },
+    "agentPreset": {
+      "name": "Agent 预设",
+      "description": "为新会话选择 Agent 的工具集和工作方式",
+      "locked": "会话开始后预设已锁定，如需切换请新建会话。",
+      "group": {
+        "builtIn": "内置",
+        "custom": "自定义"
+      },
+      "builtIn": {
+        "standard": "标准模式",
+        "standardDescription": "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。",
+        "chat": "聊天模式",
+        "chatDescription": "接近 DeepSeek 网页端的对话体验：按需联网搜索、阅读链接后作答，不读写文件也不运行命令。",
+        "ptc": "PTC 模式",
+        "ptcDescription": "包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。",
+        "minimal": "极简模式",
+        "minimalDescription": "使用终端和图片读取工具，并支持上下文压缩，适合测试和对比基础表现。",
+        "cordis": "创造模式",
+        "cordisDescription": "用对话定制 DeepSeek Harness：编写插件添加能力，或组合工具和提示词创建自定义预设。"
+      }
+    },
     "model": "模型",
     "effort": {
       "name": "推理强度",

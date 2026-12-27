@@ -179,16 +179,16 @@ async function readText(file: string): Promise<string | null> {
 
 /**
  * The home's patch files from the least to the most telling: the other profiles by when they were
- * last changed, then the `sdk` profile Kettu runs, then the home's own file, which dsh puts over
- * every profile.
+ * last changed, then the active SDK profile Kettu runs, then the home's own file, which dsh puts
+ * over every profile.
  */
-async function patchFiles(home: string): Promise<string[]> {
+async function patchFiles(home: string, activeProfile: string = SDK_PROFILE): Promise<string[]> {
   const profiles = path.join(home, 'profiles')
   const names = await readdir(profiles).catch((): string[] => [])
   const others = (
     await Promise.all(
       names
-        .filter((name) => name !== SDK_PROFILE)
+        .filter((name) => name !== activeProfile)
         .map(async (name) => {
           const file = path.join(profiles, name, PATCH_FILE)
           const modified = await stat(file).then(
@@ -203,13 +203,16 @@ async function patchFiles(home: string): Promise<string[]> {
     .sort((a, b) => a.modified - b.modified || a.file.localeCompare(b.file))
   return [
     ...others.map((entry) => entry.file),
-    path.join(profiles, SDK_PROFILE, PATCH_FILE),
+    path.join(profiles, activeProfile, PATCH_FILE),
     path.join(home, PATCH_FILE),
   ]
 }
 
 /** The model routes every profile of the dsh home configures. */
-export async function readRoutes(home: string): Promise<Routes> {
-  const sources = await Promise.all((await patchFiles(home)).map(readText))
+export async function readRoutes(
+  home: string,
+  activeProfile: string = SDK_PROFILE,
+): Promise<Routes> {
+  const sources = await Promise.all((await patchFiles(home, activeProfile)).map(readText))
   return mergeRoutes(sources.filter((source) => source !== null))
 }

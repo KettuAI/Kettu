@@ -5251,4 +5251,215 @@ describe('dsh 0.4.0 compatibility', () => {
       { id: 'storage-json', config: { root: path.join(own, 'storages') } },
     ])
   })
+
+  it('uses --profile sdk-preset on 0.4.0-rc.1, discovers built-in and custom presets, injects preset patch, locks after start, and preserves on resume', async () => {
+    const root = await makeTempDir('kettu-dsh-04-presets-')
+    const home = path.join(root, 'dsh')
+    await mkdir(path.join(home, 'profiles', 'sdk-preset'), { recursive: true })
+
+    let dumpYaml = `
+- id: agent-preset-registry
+  name: '@deepseek-ai/dsh-agent-preset-registry'
+  disabled: false
+  config:
+    default: standard
+- id: preset-standard
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    id: standard
+    order: 1
+    plugins: []
+- id: preset-ptc
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    id: ptc
+    order: 3
+    plugins: []
+`
+    const spawnedArgs: string[][] = []
+    const patchContents: string[] = []
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      cliVersion: '0.4.0-rc.1',
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: home },
+      spawn: (req) => {
+        spawnedArgs.push([...req.args])
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        const stderr = new PassThrough()
+        const rawChild = Object.assign(new EventEmitter(), {
+          stdin,
+          stdout,
+          stderr,
+          exitCode: null as number | null,
+          signalCode: null as NodeJS.Signals | null,
+          kill: () => {
+            if (rawChild.exitCode === null) {
+              rawChild.exitCode = 0
+              stdout.end()
+              rawChild.emit('exit', 0, null)
+              rawChild.emit('close', 0, null)
+            }
+            return true
+          },
+        })
+        if (req.args.includes('--dump-config')) {
+          queueMicrotask(() => {
+            stdout.write(dumpYaml)
+            stdout.end()
+            stderr.end()
+            rawChild.exitCode = 0
+            rawChild.emit('exit', 0, null)
+            rawChild.emit('close', 0, null)
+          })
+          return rawChild as unknown as ChildProcess
+        }
+        const patchIdx = req.args.indexOf('--patch')
+        if (patchIdx >= 0 && req.args[patchIdx + 1]) {
+          void readFile(req.args[patchIdx + 1]!, 'utf8')
+            .then((text) => patchContents.push(text))
+            .catch(() => {})
+        }
+        let buf = ''
+        stdin.on('data', (chunk: Buffer) => {
+          buf += chunk.toString()
+          let nl: number
+          while ((nl = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, nl).trim()
+            buf = buf.slice(nl + 1)
+            if (!line) continue
+            const msg = JSON.parse(line) as {
+              id?: number
+              method?: string
+              params?: { sessionId?: string }
+            }
+            if (msg.method === 'session/prompt' && msg.id !== undefined) {
+              stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} })}\n`)
+              const sid = msg.params?.sessionId ?? ''
+              for (const [idx, event] of [
+                { type: 'agent-preset/selected', data: { agentPreset: 'redteam' } },
+                { type: 'turn/start', data: { turn: 1 } },
+                {
+                  type: 'assistant/message',
+                  data: {
+                    turn: 1,
+                    step: 1,
+                    message: {
+                      id: 'a1',
+                      role: 'assistant',
+                      content: [{ type: 'text', text: 'ok' }],
+                    },
+                  },
+                },
+                { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+              ].entries()) {
+                stdout.write(
+                  `${JSON.stringify({
+                    jsonrpc: '2.0',
+                    method: 'session.event',
+                    params: { sessionId: sid, event: { ...event, seq: idx + 1, time: 1 } },
+                  })}\n`,
+                )
+              }
+            } else if (msg.id !== undefined) {
+              stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} })}\n`)
+            }
+          }
+        })
+        return rawChild as unknown as ChildProcess
+      },
+      hooks: {
+        log: () => {},
+        traffic: () => {},
+        ignored: () => {},
+        account: () => {},
+      },
+    })
+
+    const providerLaunch = {
+      env: {},
+      dshProvider: {
+        providerKey: 'kettu_custom',
+        displayName: 'Custom',
+        api: 'openai-completions' as const,
+        baseUrl: 'https://example.com/v1',
+        model: 'gpt-5',
+        authKind: 'bearer' as const,
+        apiKey: 'sk-test',
+        models: [{ id: 'gpt-5', name: 'GPT-5', input: ['text' as const] }],
+      },
+    }
+
+    try {
+      const opened = await connection.newSession(root, { providerLaunch })
+      // Permission mode and agent preset coexist as separate config options.
+      expect(opened.config.find((o) => o.id === 'mode')?.value).toBe('workspace-write')
+      const initialPreset = opened.config.find((o) => o.id === 'agent_preset')
+      expect(initialPreset?.value).toBe('standard')
+      expect(initialPreset?.locked).toBeUndefined()
+      expect(initialPreset?.choices?.map((c) => c.value)).toEqual(['standard', 'ptc'])
+
+      // Simulate user adding a custom preset without restarting Kettu.
+      dumpYaml += `
+- id: preset-redteam
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    id: redteam
+    name: Red Team
+    description: Custom red-team workflow
+    order: 10
+    plugins: []
+`
+      await writeFile(path.join(home, 'profiles', 'sdk-preset', 'cordis.patch.yml'), '# updated\n')
+
+      const updated = await connection.setConfigOption(opened.sessionId, 'agent_preset', 'redteam')
+      const presetOpt = updated.find((o) => o.id === 'agent_preset')
+      expect(presetOpt?.value).toBe('redteam')
+      expect(presetOpt?.choices).toContainEqual(
+        expect.objectContaining({
+          value: 'redteam',
+          name: 'Red Team',
+          description: 'Custom red-team workflow',
+        }),
+      )
+
+      const turn = await connection.prompt(opened.sessionId, [{ type: 'text', text: 'hi' }])
+      expect(turn.stopReason).toBe('end_turn')
+
+      // Launched with `--profile sdk-preset` and `--patch` selecting `default: "redteam"`.
+      const sessionSpawn = spawnedArgs.find(
+        (args) => args.includes('--profile') && !args.includes('--dump-config'),
+      )
+      expect(sessionSpawn).toContain('sdk-preset')
+      await vi.waitFor(() => expect(patchContents.length).toBeGreaterThan(0))
+      expect(patchContents[0]).toContain('id: agent-preset-registry')
+      expect(patchContents[0]).toContain('default: "redteam"')
+
+      // After start, switching to a different preset is rejected while keeping same preset is a no-op.
+      await expect(
+        connection.setConfigOption(opened.sessionId, 'agent_preset', 'ptc'),
+      ).rejects.toMatchObject({ kind: 'agent_error' })
+      const same = await connection.setConfigOption(opened.sessionId, 'agent_preset', 'redteam')
+      expect(same.find((o) => o.id === 'agent_preset')?.locked).toBe(true)
+
+      // Resuming with saved `agentPreset` preserves it and keeps it locked.
+      await connection.closeSession(opened.sessionId)
+      const resumed = await connection.resumeSession(opened.sessionId, root, {
+        providerLaunch,
+        agentPreset: 'redteam',
+      })
+      const resumedPreset = resumed.config.find((o) => o.id === 'agent_preset')
+      expect(resumedPreset?.value).toBe('redteam')
+      expect(resumedPreset?.locked).toBe(true)
+    } finally {
+      connection.close()
+    }
+  })
 })

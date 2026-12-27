@@ -42,7 +42,30 @@ export const deepseek = {
     ctx.log.add(`starting on ${model.provider} ${model.model}`)
 
     ctx.step = 'initialize'
-    const args = [install.entry, ...(def.launch.args ?? []), '--profile', 'sdk']
+    const profile = ctx.kettu.dshProfileForVersion(version)
+    const args = [install.entry, ...(def.launch.args ?? []), '--profile', profile]
+    if (profile === ctx.kettu.DSH_SDK_PRESET_PROFILE) {
+      const dump = await ctx.kettu.runDshDumpConfig({
+        spawn: (stop) =>
+          spawn(process.execPath, [...args, '--dump-config'], {
+            cwd: ctx.work,
+            env,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+            signal: stop,
+          }),
+      })
+      expect(
+        dump.dump && dump.dump.presets.length >= 5,
+        `--profile sdk-preset --dump-config did not list built-in presets: ${dump.error ?? brief(dump.dump)}`,
+      )
+      ctx.log.add(
+        `sdk-preset --dump-config: ${dump.dump.presets.map((p) => p.id).join(', ')} (default=${dump.dump.defaultPreset})`,
+      )
+      const presetFile = path.join(ctx.dir, 'kettu-preset.patch.yml')
+      await writeFile(presetFile, ctx.kettu.presetPatch('ptc'))
+      args.push('--patch', presetFile)
+    }
     const rpc = startRpc(process.execPath, args, { cwd: ctx.work, env, log: ctx.log })
     try {
       const init = resultOf(

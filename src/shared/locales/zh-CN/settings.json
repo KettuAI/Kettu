@@ -5193,6 +5193,36 @@
       "keepsAll": "你自己的程序、登录和配置目录"
     },
     "updateAvailable": "有新版本 {{version}}",
+    "deepseek": {
+      "group": "Profile 与插件",
+      "refresh": "刷新 DeepSeek Harness 的 Profile 与插件状态",
+      "profileName": "当前使用的 Profile",
+      "profilePresetHint": "DeepSeek Harness 0.4+ 已启用 Agent 预设（支持内置与自定义预设）。",
+      "profilePresetUninitialized": "DeepSeek Harness 0.4+ 已启用 Agent 预设；该 Profile 目录会在首次会话时初始化。",
+      "profileLegacyHint": "当前为 0.4 以下版本的兼容 SDK Profile，升级至 0.4+ 可使用 Agent 预设。",
+      "profileLegacyUninitialized": "当前为 0.4 以下版本的兼容 SDK Profile；该 Profile 目录会在首次会话时初始化。",
+      "emptyActiveTitle": "当前 Profile 未安装第三方插件",
+      "emptyActiveBody": "安装在 {{profile}} Profile 中的第三方插件会在此显示其启用或禁用状态。",
+      "unavailableTitle": "暂无法读取 Profile 状态",
+      "unavailableBody": "无法在这台主机上读取 DeepSeek Harness 的 Profile 配置。",
+      "status": {
+        "enabled": "已启用",
+        "disabled": "已禁用",
+        "installed": "已安装"
+      },
+      "clientUiInline": "原生客户端 UI 面板不会在 Kettu 中渲染",
+      "nativeUiNote": "依赖 DeepSeek Harness 原生客户端 UI 的插件面板不会在 Kettu 中渲染。",
+      "otherProfilesGroup": "仅安装在其他 Profile",
+      "otherProfilesHint": "以下插件安装在其他 DeepSeek Harness Profile 中，当前 Kettu 使用的 {{profile}} Profile 尚未安装。",
+      "warningsGroup": "插件加载警告与失败",
+      "warningGeneric": "Profile 配置",
+      "warningKind": {
+        "failed": "加载失败",
+        "incompatible": "版本不兼容",
+        "skipped": "已跳过",
+        "warning": "警告"
+      }
+    },
     "updateAvailableGeneric": "有新版本",
     "checkUpdates": {
       "name": "检查智能体的更新",

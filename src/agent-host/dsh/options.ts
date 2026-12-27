@@ -1,15 +1,21 @@
 // A DeepSeek Harness session's options: its model, which is one of the models its home configures,
-// that model's reasoning level, and its mode, which is dsh's permission preset or its plan mode.
-// Its process starts with the model and the level.
+// that model's reasoning level, its mode (permission preset or plan mode), and on DSH 0.4+
+// (`--profile sdk-preset`) its agent preset. Its process starts with the model, level, and preset.
 
 import { carriedEffort, formatEffortLabel } from '@shared/effort'
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
 import type { Provider } from './credentials'
 import type { ListedModel } from './listing'
+import { isBuiltInPresetId, type DshAgentPreset } from './presets'
 import type { Routes } from './routes'
 
-export const CONFIG = { mode: 'mode', model: 'model', effort: 'effort' } as const
+export const CONFIG = {
+  mode: 'mode',
+  agentPreset: 'agent_preset',
+  model: 'model',
+  effort: 'effort',
+} as const
 
 /** The models dsh 0.2.2 ships for DeepSeek's own routes, which it lists until a file replaces them. */
 const BUILT_IN = [
@@ -176,7 +182,7 @@ export function startChoice(choices: readonly ModelChoice[], routes: Routes): Mo
   return (chosen && choiceOf(choices, chosen.provider, chosen.model)) || choices[0] || null
 }
 
-/** What the session's choices are now, which the mode, model and effort menus show. */
+/** What the session's choices are now, which the mode, agent preset, model and effort menus show. */
 export interface Choices {
   /** A model choice's value. */
   model: string
@@ -185,6 +191,10 @@ export interface Choices {
   customEfforts?: readonly string[]
   preset: string
   plan: boolean
+  /** Selected DSH 0.4+ agent preset id (`standard`, `ptc`, custom id, etc.); omitted on < 0.4. */
+  agentPreset?: string | null
+  /** True once a turn has started and DSH has fixed the session's agent preset. */
+  agentPresetLocked?: boolean
 }
 
 export const MODE_KEYS = {
@@ -200,7 +210,37 @@ function levelName(level: string, model?: ModelChoice): string {
   return model?.effortNames?.[level] ?? formatEffortLabel(level) ?? level
 }
 
-export function configOptions(choices: Choices, models: readonly ModelChoice[]): ConfigOption[] {
+function presetDisplay(preset: DshAgentPreset): { name: string; description?: string } {
+  if (preset.builtIn && isBuiltInPresetId(preset.id)) {
+    return {
+      name: t(`dsh.agentPreset.builtIn.${preset.id}`),
+      description: t(`dsh.agentPreset.builtIn.${preset.id}Description`),
+    }
+  }
+  return {
+    name: preset.name?.trim() || preset.id,
+    ...(preset.description?.trim() ? { description: preset.description.trim() } : {}),
+  }
+}
+
+/** Resolves a saved DeepSeek Harness agent preset for resuming an existing session. */
+export function savedDshAgentPreset(
+  harness: string,
+  record: { acpSessionId: string; config?: Readonly<Record<string, unknown>> },
+  liveConfig: readonly ConfigOption[] | undefined,
+): { agentPreset: string } | undefined {
+  if (harness !== 'deepseek' || record.acpSessionId === '') return undefined
+  const raw =
+    liveConfig?.find((option) => option.id === CONFIG.agentPreset)?.value ??
+    record.config?.[CONFIG.agentPreset]
+  return typeof raw === 'string' && raw.trim() !== '' ? { agentPreset: raw.trim() } : undefined
+}
+
+export function configOptions(
+  choices: Choices,
+  models: readonly ModelChoice[],
+  agentPresets?: readonly DshAgentPreset[],
+): ConfigOption[] {
   const model =
     choices.customEfforts === undefined
       ? models.find((choice) => choice.value === choices.model)
@@ -220,21 +260,51 @@ export function configOptions(choices: Choices, models: readonly ModelChoice[]):
         description: t(`dsh.mode.${MODE_KEYS[mode]}Description`),
       })),
     },
-    {
-      id: CONFIG.model,
-      name: t('dsh.model'),
-      category: 'model',
-      type: 'select',
-      value: choices.model,
-      choices: models.map((choice) => ({
-        value: choice.value,
-        name: choice.name,
-        modelId: choice.model,
-        ...(grouped ? { group: choice.group } : {}),
-      })),
-      idleOnly: true,
-    },
   ]
+  if (agentPresets && agentPresets.length > 0 && choices.agentPreset) {
+    const activePreset = choices.agentPreset
+    const hasCurrent = agentPresets.some((preset) => preset.id === activePreset)
+    const roster: readonly DshAgentPreset[] = hasCurrent
+      ? agentPresets
+      : [...agentPresets, { id: activePreset, builtIn: false }]
+    const builtInGroup = t('dsh.agentPreset.group.builtIn')
+    const customGroup = t('dsh.agentPreset.group.custom')
+    options.push({
+      id: CONFIG.agentPreset,
+      name: t('dsh.agentPreset.name'),
+      description: t('dsh.agentPreset.description'),
+      category: 'other',
+      type: 'select',
+      value: activePreset,
+      choices: roster.map((preset) => {
+        const copy = presetDisplay(preset)
+        return {
+          value: preset.id,
+          name: copy.name,
+          ...(copy.description ? { description: copy.description } : {}),
+          group: preset.builtIn ? builtInGroup : customGroup,
+        }
+      }),
+      idleOnly: true,
+      ...(choices.agentPresetLocked
+        ? { locked: true, lockedReason: t('dsh.agentPreset.locked') }
+        : {}),
+    })
+  }
+  options.push({
+    id: CONFIG.model,
+    name: t('dsh.model'),
+    category: 'model',
+    type: 'select',
+    value: choices.model,
+    choices: models.map((choice) => ({
+      value: choice.value,
+      name: choice.name,
+      modelId: choice.model,
+      ...(grouped ? { group: choice.group } : {}),
+    })),
+    idleOnly: true,
+  })
   if (efforts.length > 0 && choices.effort !== null) {
     options.push({
       id: CONFIG.effort,

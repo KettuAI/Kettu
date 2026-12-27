@@ -97,6 +97,15 @@ export type {
   SkippedItemCategory,
 }
 import type { DiagramEmbedContract, DiagramExportPictures } from './diagram-embed'
+import type { DshHarnessDiagnostics } from './dsh-diagnostics'
+export type {
+  DshHarnessDiagnostics,
+  DshOtherProfilePlugin,
+  DshPluginStatus,
+  DshPluginWarning,
+  DshPluginWarningKind,
+  DshProfilePlugin,
+} from './dsh-diagnostics'
 import type { SessionChangeOutcome } from './session-change'
 import type { SessionFailureReason } from './session-failure'
 import type {
@@ -1380,6 +1389,8 @@ export interface AgentDetails {
   /** The CLI an adapter runs, such as Claude Code inside its ACP adapter; null for the others. */
   cliVersion: string | null
   config: AgentConfigItem[]
+  /** Read-only profile, plugin, and load diagnostics for DeepSeek Harness. */
+  dsh?: DshHarnessDiagnostics
 }
 
 /** One model's row of a Claude Code agent's auto-compact window setting. */

@@ -543,6 +543,7 @@ import {
   type SideTurnSteerHandle,
 } from './connection'
 import { isDiskFullError } from './disk-full'
+import { savedDshAgentPreset } from './dsh/options'
 import {
   canDrainQueueOnOpen,
   computeReleasePlan,
@@ -11699,6 +11700,7 @@ export class SessionManager {
         ? { titled: true }
         : {}),
       ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
+      ...savedDshAgentPreset(harness, record, liveForPerms?.thread.session.config),
       ...(providerLaunch ? { providerLaunch } : {}),
       ...(officialProviderIsolation ? { officialProviderIsolation: true } : {}),
       ...(record.side ? { watchTools: true as const } : {}),

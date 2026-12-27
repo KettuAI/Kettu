@@ -5279,6 +5279,36 @@
       "keepsAll": "Your own program, sign-ins, and config folders"
     },
     "updateAvailable": "Update available {{version}}",
+    "deepseek": {
+      "group": "Profile & plugins",
+      "refresh": "Refresh DeepSeek Harness profile and plugins",
+      "profileName": "Active profile",
+      "profilePresetHint": "Uses Agent presets (built-in and custom) on DeepSeek Harness 0.4+.",
+      "profilePresetUninitialized": "Uses Agent presets on DeepSeek Harness 0.4+. The profile folder is created on first session.",
+      "profileLegacyHint": "Legacy SDK profile for DeepSeek Harness below 0.4. Update to 0.4+ for Agent presets.",
+      "profileLegacyUninitialized": "Legacy SDK profile for DeepSeek Harness below 0.4. The profile folder is created on first session.",
+      "emptyActiveTitle": "No third-party plugins in this profile",
+      "emptyActiveBody": "Plugins installed in the {{profile}} profile appear here as enabled, disabled, or installed.",
+      "unavailableTitle": "Profile status unavailable",
+      "unavailableBody": "Could not inspect DeepSeek Harness profile files on this host.",
+      "status": {
+        "enabled": "Enabled",
+        "disabled": "Disabled",
+        "installed": "Installed"
+      },
+      "clientUiInline": "Native UI panel not shown in Kettu",
+      "nativeUiNote": "Plugins that rely on DeepSeek Harness native client UI panels are not rendered in Kettu.",
+      "otherProfilesGroup": "Installed in other profiles",
+      "otherProfilesHint": "These plugins are installed in other DeepSeek Harness profiles and are not installed in Kettu’s active {{profile}} profile.",
+      "warningsGroup": "Plugin warnings & load failures",
+      "warningGeneric": "Profile configuration",
+      "warningKind": {
+        "failed": "Failed",
+        "incompatible": "Incompatible",
+        "skipped": "Skipped",
+        "warning": "Warning"
+      }
+    },
     "updateAvailableGeneric": "Update available",
     "checkUpdates": {
       "name": "Check for agent updates",

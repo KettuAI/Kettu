@@ -847,6 +847,8 @@ export interface SessionOptions {
   titled?: boolean
   /** Native branch leaf id to restore when reopening or reconnecting the session (Pi). */
   branchLeafId?: string | null
+  /** Saved DeepSeek Harness agent preset id carried when resuming an existing session. */
+  agentPreset?: string
   /**
    * Enforce Kettu's permission gate on every tool call (used for Routines, workflow steps, Bot
    * work sessions, and delegated sub-sessions on harnesses such as Pi that enforce tool

@@ -142,6 +142,7 @@ import {
   routeAccount,
   writeApiKey as writeDshKey,
 } from './dsh/credentials'
+import { dshDetailsContext } from './dsh/plugins'
 import {
   GLM_API_KEY_VAR,
   clearGlmKey,
@@ -278,7 +279,7 @@ import {
   type VersionChoice,
 } from './harness-versions'
 import { HostedRun, type HostedRunHooks } from './hosted-run'
-import { t } from './i18n'
+import { currentLocale, t } from './i18n'
 import { RefusedLightModels } from './light-refusals'
 import { installOffer, npmConfigKeys, parseNpmConfig, type NpmConfig } from './install-offer'
 import { CliVersions, type CliProbeOptions, type CliVersion } from './installed-cli'
@@ -6969,18 +6970,18 @@ export class AgentManager {
     await this.detectAll()
     const { launch, id: harnessId } = slot.def
     const adapter = slot.h.detection?.state === 'available' ? slot.h.detection.adapter : null
-    // The install in use, as for diagnostics: the one a start picks, or the fallback until then.
+    const chosen = this.chosenFolder(slot)
     const inUse = adapter?.current?.dir ?? adapter?.fallback?.dir
+    const fallbackDir = adapter
+      ? path.join(this.deps.adaptersDir, harnessId, adapter.version)
+      : null
     return readAgentDetails(harnessId, {
       getEnv: (name) => this.deps.env.get(name, agentId),
-      chosen: this.chosenFolder(slot),
+      chosen,
       home: os.homedir(),
       platform: this.deps.platform,
-      adapterDir:
-        launch.kind === 'package'
-          ? (inUse ??
-            (adapter ? path.join(this.deps.adaptersDir, harnessId, adapter.version) : null))
-          : null,
+      adapterDir: launch.kind === 'package' ? (inUse ?? fallbackDir) : null,
+      ...dshDetailsContext(slot, this.deps.env.agentEnv(agentId), chosen, currentLocale()),
       log: (level, message) => this.deps.diagnostics.log(level, message),
     })
   }

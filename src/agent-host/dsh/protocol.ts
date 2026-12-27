@@ -132,6 +132,7 @@ export interface EventData {
   'model/selection': { provider: string; model: string; reasoningEffort?: string }
   'permission/preset': { preset: string }
   'plan/mode': { active: boolean }
+  'agent-preset/selected': { agentPreset: string }
   'todo/write': { todos: TodoItem[] }
   'session/title': { title: string }
   'compaction/start': { compactionId: string; turn: number | null }
