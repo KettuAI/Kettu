@@ -22,6 +22,7 @@ import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import { EXTERNAL_MCP_STARTER } from '@shared/external-mcp'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
+import { pluginCallerId } from '@shared/plugin-caller'
 import { PLUGIN_CONTROLS_DEFAULT } from '@shared/plugin-controls'
 import { needsYou } from '@shared/session-groups'
 import {
@@ -23052,6 +23053,248 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     })
     expect(sessions.accessTier(fullOpenCode.id)).toBe('full')
     expect(sessions.accessTier('no-such-session')).toBe('ask')
+
+    // #12170: sessionPermissionRank exposes the caller rank for Routine direct-apply caps.
+    await sessions.setConfigOption(claude.id, 'mode', 'default')
+    expect(sessions.sessionPermissionRank(claude.id)).toBe(1)
+    await sessions.setConfigOption(claude.id, 'mode', 'plan')
+    expect(sessions.sessionPermissionRank(claude.id)).toBe(1)
+    await sessions.setConfigOption(claude.id, 'mode', 'acceptEdits')
+    expect(sessions.sessionPermissionRank(claude.id)).toBe(2)
+    await sessions.setConfigOption(claude.id, 'mode', 'auto')
+    expect(sessions.sessionPermissionRank(claude.id)).toBe(3)
+    await sessions.setConfigOption(claude.id, 'mode', 'bypassPermissions')
+    expect(sessions.sessionPermissionRank(claude.id)).toBe(4)
+
+    const codexReadOnly = await sessions.create({
+      agentId: 'codex',
+      projectPath: repo,
+      options: { mode: 'read-only' },
+    })
+    await sessions.open(codexReadOnly.id)
+    expect(sessions.sessionPermissionRank(codexReadOnly.id)).toBe(1)
+    expect(sessions.directConfigAccess(codexReadOnly.id)).toBe(false)
+
+    const openCodeInteractive = await sessions.create({
+      agentId: 'opencode',
+      projectPath: repo,
+      options: {},
+    })
+    await sessions.open(openCodeInteractive.id)
+    expect(sessions.sessionPermissionRank(openCodeInteractive.id)).toBeNull()
+    expect(sessions.sessionPermissionRank('no-such-session')).toBeNull()
+    expect(sessions.sessionPermissionRank(pluginCallerId('demo', 1))).toBe(4)
+  })
+
+  it('applies step ceiling strictly as a narrowing cap without widening agent defaults or erasing unranked modes (#12171)', async () => {
+    const repo = path.join(dir, 'repo-step-ceiling-12171')
+    await mkdir(repo, { recursive: true })
+    let seq = 0
+    const configs = new Map<string, ConfigOption[]>()
+    const targets = new Map<string, SessionTarget>()
+
+    const makeOpenCodeMode = (value: string): ConfigOption => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value,
+      choices: [
+        { value: 'plan', name: 'Plan' },
+        { value: 'build', name: 'Build' },
+      ],
+    })
+
+    const connectionFor = (agentId: 'claude-code' | 'codex' | 'opencode') => ({
+      newSession: vi.fn(async (_cwd: string, opts?: SessionOptions) => {
+        const sessionId = `${agentId}-${++seq}`
+        const config: ConfigOption[] =
+          agentId === 'opencode'
+            ? [makeOpenCodeMode('build')]
+            : [
+                agentId === 'claude-code'
+                  ? makeClaudeMode(opts?.fullAccess ? 'bypassPermissions' : 'default')
+                  : makeCodexMode(
+                      opts?.initialMode ?? (opts?.fullAccess ? 'agent-full-access' : 'agent'),
+                    ),
+              ]
+        configs.set(sessionId, config)
+        return { sessionId, config }
+      }),
+      resumeSession: vi.fn(async (sessionId: string) => ({
+        sessionId,
+        config: configs.get(sessionId) ?? [],
+      })),
+      setConfigOption: vi.fn(async (sessionId: string, optionId: string, value: string) => {
+        const next = (configs.get(sessionId) ?? []).map((o) =>
+          o.id === optionId ? { ...o, value } : o,
+        )
+        configs.set(sessionId, next)
+        return next
+      }),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      reopen: () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      isClosed: false,
+    })
+
+    const connections = {
+      'claude-code': connectionFor('claude-code'),
+      codex: connectionFor('codex'),
+      opencode: connectionFor('opencode'),
+    }
+    const agents = {
+      has: (id: string) => id === 'claude-code' || id === 'codex' || id === 'opencode',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: (id: string) =>
+        id === 'codex' ? 'Codex' : id === 'opencode' ? 'OpenCode' : 'Claude Code',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: null, limits: [] }),
+      runtime: (id: 'claude-code' | 'codex' | 'opencode') => ({
+        agentId: id,
+        init: { capabilities: { resumeSession: true, closeSession: true, deleteSession: true } },
+        connection: connections[id],
+      }),
+      ensureReady: async (id: 'claude-code' | 'codex' | 'opencode') => ({
+        agentId: id,
+        init: { capabilities: { resumeSession: true, closeSession: true, deleteSession: true } },
+        connection: connections[id],
+      }),
+    }
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    await optionsStore.load()
+
+    const { sessions: withDefaults } = manager(
+      {},
+      {
+        settings: {
+          startModes: {
+            'claude-code': 'default',
+            codex: 'agent-full-access',
+          },
+        },
+        agents,
+        options: optionsStore,
+      },
+    )
+    await withDefaults.load()
+
+    // 1. Ask default on Claude Code + ceiling: 'auto' MUST stay Ask ('default'), never widen.
+    const claudeAskCappedAuto = await withDefaults.createStep({
+      agentId: 'claude-code',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: null, ceiling: 'auto' },
+      prompt: 'Stay in Ask',
+      title: 'Step - Ask',
+      task: { taskId: 't-12171-1', stepId: 's1', roundId: 'r1' },
+    })
+    expect((await withDefaults.toolMode(claudeAskCappedAuto.id))?.id).toBe('default')
+
+    // 2. Full-access default on Codex + ceiling: 'auto' narrows down to 'agent' (Auto).
+    const codexFullCappedAuto = await withDefaults.createStep({
+      agentId: 'codex',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: null, ceiling: 'auto' },
+      prompt: 'Narrow to Auto',
+      title: 'Step - Auto',
+      task: { taskId: 't-12171-2', stepId: 's1', roundId: 'r1' },
+    })
+    expect((await withDefaults.toolMode(codexFullCappedAuto.id))?.id).toBe('agent')
+
+    // 3. Unranked OpenCode plan base + ceiling: 'ask' preserves 'plan' mode without widening.
+    const opencodePlanStep = await withDefaults.createStep({
+      agentId: 'opencode',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: {
+        source: 'explicit',
+        level: null,
+        agentId: 'opencode',
+        mode: 'plan',
+        ceiling: 'ask',
+      },
+      prompt: 'Keep plan mode',
+      title: 'Step - Plan',
+      task: { taskId: 't-12171-3', stepId: 's1', roundId: 'r1' },
+    })
+    expect((await withDefaults.toolMode(opencodePlanStep.id))?.id).toBe('plan')
+
+    // 4. Unranked OpenCode build base + ceiling: 'ask' clamps down to safe 'plan' mode.
+    const opencodeBuildCappedAsk = await withDefaults.createStep({
+      agentId: 'opencode',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: {
+        source: 'explicit',
+        level: null,
+        agentId: 'opencode',
+        mode: 'build',
+        ceiling: 'ask',
+      },
+      prompt: 'Clamp build to plan',
+      title: 'Step - Clamp',
+      task: { taskId: 't-12171-4', stepId: 's1', roundId: 'r1' },
+    })
+    expect((await withDefaults.toolMode(opencodeBuildCappedAsk.id))?.id).toBe('plan')
+
+    // 5. No configured/remembered startModes: built-in Claude Code Ask default stays 'default'
+    //    under ceiling: 'auto', while built-in Codex Auto default narrows to 'workspace-write'
+    //    under ceiling: 'accept-edits'.
+    const { sessions: noDefaults } = manager(
+      {},
+      { settings: { startModes: {} }, agents, options: optionsStore },
+    )
+    await noDefaults.load()
+    const claudeBuiltin = await noDefaults.createStep({
+      agentId: 'claude-code',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: null, ceiling: 'auto' },
+      prompt: 'Built-in default Ask',
+      title: 'Step - Builtin Claude',
+      task: { taskId: 't-12171-5', stepId: 's1', roundId: 'r1' },
+    })
+    expect((await noDefaults.toolMode(claudeBuiltin.id))?.id).toBe('default')
+
+    const codexBuiltin = await noDefaults.createStep({
+      agentId: 'codex',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: null, ceiling: 'accept-edits' },
+      prompt: 'Built-in default narrowed',
+      title: 'Step - Builtin Codex',
+      task: { taskId: 't-12171-6', stepId: 's1', roundId: 'r1' },
+    })
+    expect((await noDefaults.toolMode(codexBuiltin.id))?.id).toBe('workspace-write')
+    await optionsStore.flush()
   })
 
   it('ranks a stored plan mode as planning before the live config loads (#8843)', async () => {
