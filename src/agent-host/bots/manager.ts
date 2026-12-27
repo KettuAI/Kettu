@@ -3774,6 +3774,9 @@ export class BotManager {
         level,
         inheritAgentMode,
         ...(params.start?.mode !== undefined ? { mode: params.start.mode } : {}),
+        ...(params.start?.serviceTier !== undefined
+          ? { serviceTier: params.start.serviceTier }
+          : {}),
         ...(chat && isBotOutsideChat(chat) ? { outside: true as const } : {}),
         ...(autoTitle ? { autoTitle: true as const } : {}),
         ...(params.replace ? { replace: true } : {}),
@@ -7794,6 +7797,9 @@ export class BotManager {
         level: botChatLevel(bot, currentDefaultForStart),
         inheritAgentMode,
         ...(options?.start?.mode !== undefined ? { mode: options.start.mode } : {}),
+        ...(options?.start?.serviceTier !== undefined
+          ? { serviceTier: options.start.serviceTier }
+          : {}),
         ...(autoTitle ? { autoTitle: true as const } : {}),
         ...(holdForSend ? { holdOpening: true as const } : {}),
         ...(options?.portId !== undefined ? { portId: options.portId } : {}),
@@ -8072,6 +8078,7 @@ export class BotManager {
         level: botChatLevel(bot, chat),
         inheritAgentMode,
         ...(start?.mode !== undefined ? { mode: start.mode } : {}),
+        ...(start?.serviceTier !== undefined ? { serviceTier: start.serviceTier } : {}),
         ...(isBotOutsideChat(chat) ? { outside: true as const } : {}),
         ...(autoTitle ? { autoTitle: true as const } : {}),
         ...(holdForSend ? { holdOpening: true as const } : {}),

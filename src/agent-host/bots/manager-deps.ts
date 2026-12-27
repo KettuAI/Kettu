@@ -83,6 +83,8 @@ export interface BotSessionBridge {
     inheritAgentMode?: boolean
     /** 对话首条消息显式选定的原生权限模式。 */
     mode?: string | null
+    /** Optional speed tier / fast mode override selected before the chat's first turn. */
+    serviceTier?: string | null
     /** A group chat: someone else's text reaches it, so its memory writes wait for the owner. */
     outside?: true
     /** 是否允许该个人对话在首轮结束后按全局设置自动生成/同步短标题。 */
@@ -105,6 +107,7 @@ export interface BotSessionBridge {
       level?: BotGrantLevel
       inheritAgentMode?: boolean
       mode?: string | null
+      serviceTier?: string | null
       outside?: true
       autoTitle?: boolean
       replace?: boolean

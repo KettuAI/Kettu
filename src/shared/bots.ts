@@ -1244,6 +1244,8 @@ export interface BotChatStart {
   agentId?: AgentId
   model?: string | null
   effort?: string | null
+  /** Optional speed tier / fast mode override for the chat's initial session. */
+  serviceTier?: string | null
   /** 对话首条消息显式选定的 Agent 原生权限模式。 */
   mode?: string | null
 }
@@ -4911,7 +4913,13 @@ export function parseBotChatStart(raw: unknown): BotChatStart | null {
   if (!isAgentId(o.agentId)) return null
   const text = (value: unknown) =>
     typeof value === 'string' && value.trim() ? value.trim().slice(0, 200) : null
-  return { agentId: o.agentId, model: text(o.model), effort: text(o.effort) }
+  const serviceTier = text(o.serviceTier)
+  return {
+    agentId: o.agentId,
+    model: text(o.model),
+    effort: text(o.effort),
+    ...(serviceTier !== null ? { serviceTier } : {}),
+  }
 }
 
 /** An entry's project, checked; null when it names none. */

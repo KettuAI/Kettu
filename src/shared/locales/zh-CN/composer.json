@@ -24,7 +24,8 @@
       "pressEscAgain": "再按一次 Esc 停止",
       "waitingBackground": "回复… · Esc 停止",
       "waitingBackgroundTouch": "回复…",
-      "pickAgent": "选一个智能体接着做…"
+      "pickAgent": "选一个智能体接着做…",
+      "pendingSwitchEsc": "{{reason}} · Esc 停止"
     },
     "stop": "停止",
     "send": "发送",
@@ -145,7 +146,11 @@
     "stopConfirm": "停止并切换",
     "stopUnknownTitle": "切换到 {{agent}}？",
     "stopUnknownBody": "Kettu 没能确认 {{current}} 是否还有后台工作；如果有，切换智能体会停止它们。",
-    "stopUnknownConfirm": "切换"
+    "stopUnknownConfirm": "切换",
+    "waitForTurn": "这一轮结束后才能由 {{agent}} 接手",
+    "waitForTurnRole": "这一轮结束后才能切换为角色「{{role}}」",
+    "waitForTurnRoleExit": "这一轮结束后才能退出角色「{{role}}」",
+    "waitForTurnGeneric": "这一轮结束后才能完成切换"
   },
   "agentPicker": {
     "label": "智能体和模型：{{agent}}，{{model}}",
