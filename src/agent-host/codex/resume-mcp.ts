@@ -45,6 +45,10 @@ export interface BuiltSessionConfig {
   kettuMcpName: string | null
   /** `config/read` response reused when checking Codex's configured `service_tier`. */
   configResponse?: ConfigReadResponse | null
+  /** True when the user explicitly configured `model_reasoning_summary` in Codex's `config.toml`. */
+  configuredReasoningSummary?: boolean
+  /** Effective `features.default_mode_request_user_input` applied when opening/resuming the thread. */
+  defaultModeRequestUserInput?: boolean
   window?: ThreadWindow
   skills?: SkillPlan
 }
@@ -162,7 +166,12 @@ export function sessionConfig(
     const plugins = [...(configured?.ownPlugins ?? [])].map((id) => [id, { enabled: false }])
     config.plugins = { ...(config.plugins as object), ...Object.fromEntries(plugins) }
   }
-  return { config, dynamicMcpServers: used, kettuMcpName }
+  return {
+    config,
+    dynamicMcpServers: used,
+    kettuMcpName,
+    defaultModeRequestUserInput: !options.disableDefaultModeRequestUserInput,
+  }
 }
 
 /** Logs failed or cancelled `mcpServer/startupStatus/updated` notifications so they are never silent. */

@@ -38,7 +38,7 @@ import {
 } from './harness-section'
 import { environmentText } from './environment-text'
 import type { GroupDef, RowDef, SectionDef } from './model'
-import { DefaultAgent, GeneralSwitch } from './general-controls'
+import { DefaultAgent, GeneralSwitch, ToolLoopAbortCapChoice } from './general-controls'
 import { LightModelChoice } from './light-model-controls'
 import { group } from './section-group'
 
@@ -89,6 +89,12 @@ export function useAgentsSection(): SectionDef {
         setting: 'general.light-model',
         group: sessions,
         render: () => <LightModelChoice label={t('general.lightModel.name')} />,
+      },
+      {
+        id: 'tool-loop-abort-cap',
+        setting: 'general.tool-loop-abort-cap',
+        group: sessions,
+        render: () => <ToolLoopAbortCapChoice />,
       },
       {
         id: 'strict-permissions',

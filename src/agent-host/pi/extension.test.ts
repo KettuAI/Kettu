@@ -11,6 +11,8 @@ import {
   DIRECT_TOOLS,
   EXIT_PLAN_TITLE,
   EXIT_PLAN_TOOL,
+  MCP_RESUME_WAIT_MS_VARIABLE,
+  MCP_RESUME_WAIT_VARIABLE,
   NAVIGATE_COMMAND,
   NAVIGATE_READY_STATUS,
   NAVIGATE_STATUS,
@@ -40,6 +42,8 @@ afterEach(async () => {
   delete (globalThis as Record<symbol, unknown>)[HELD]
   delete (globalThis as Record<symbol, unknown>)[GATE_STATE]
   delete process.env.KETTU_MCP_SERVERS
+  delete process.env[MCP_RESUME_WAIT_VARIABLE]
+  delete process.env[MCP_RESUME_WAIT_MS_VARIABLE]
   delete process.env.KETTU_MODEL_SCOPE
   delete process.env[NAVIGATE_VARIABLE]
   delete process.env[PERMISSION_GATE_VARIABLE]
@@ -1038,5 +1042,86 @@ describe("Kettu's extension for Pi", () => {
       },
     })
     expect(plainHandlers).toEqual([])
+  })
+
+  it('waits briefly for enabled 3rd-party MCP servers on resume/rewind without blocking fresh sessions (#11245)', async () => {
+    const servers = [
+      ...piServers([
+        KETTU,
+        { type: 'http', name: 'dbx', url: 'https://dbx.example/mcp', headers: [] },
+      ]),
+      { name: 'disabled-mcp', config: { url: 'https://off.example/mcp', enabled: false } },
+    ]
+    process.env.KETTU_MCP_SERVERS = JSON.stringify(servers)
+    process.env[MCP_RESUME_WAIT_VARIABLE] = '1'
+    process.env[MCP_RESUME_WAIT_MS_VARIABLE] = '1500'
+
+    const extension = await written()
+    const handlers = new Map<string, ((event: unknown, ctx: unknown) => unknown)[]>()
+    let tools: { name: string }[] = [{ name: 'mcp__kettu__set_plan' }]
+    extension({
+      getAllTools: () => tools,
+      registerMcpServer: () => {},
+      on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+        const list = handlers.get(name) ?? []
+        list.push(handler)
+        handlers.set(name, list)
+      },
+    })
+
+    // Env vars are stripped immediately.
+    expect(process.env[MCP_RESUME_WAIT_VARIABLE]).toBeUndefined()
+    expect(process.env[MCP_RESUME_WAIT_MS_VARIABLE]).toBeUndefined()
+    const beforeStart = handlers.get('before_agent_start')![0]!
+
+    // 1. On resume, before_agent_start waits until dbx tools appear (ignoring disabled-mcp), then resolves early.
+    setTimeout(() => {
+      tools = [{ name: 'mcp__kettu__set_plan' }, { name: 'mcp__dbx__dbx_query' }]
+    }, 30)
+    const t0 = Date.now()
+    const res = await beforeStart({}, {})
+    expect(res).toBeUndefined()
+    expect(Date.now() - t0).toBeLessThan(1000)
+    expect(tools.some((t) => t.name === 'mcp__dbx__dbx_query')).toBe(true)
+
+    // 2. Subsequent turns in the same session do not wait even if a tool list changes.
+    tools = [{ name: 'mcp__kettu__set_plan' }]
+    const t1 = Date.now()
+    await beforeStart({}, {})
+    expect(Date.now() - t1).toBeLessThan(40)
+
+    // 3. Rewind/branch navigation (`session_tree`) re-arms the bounded wait and returns cleanly at the cap.
+    const sessionTree = handlers.get('session_tree')![0]!
+    delete (globalThis as Record<symbol, unknown>)[HELD]
+    process.env.KETTU_MCP_SERVERS = JSON.stringify(servers)
+    process.env[MCP_RESUME_WAIT_MS_VARIABLE] = '120'
+    const extBounded = await written()
+    const boundedHandlers = new Map<string, ((event: unknown, ctx: unknown) => unknown)[]>()
+    extBounded({
+      getAllTools: () => [{ name: 'mcp__kettu__set_plan' }],
+      registerMcpServer: () => {},
+      on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+        const list = boundedHandlers.get(name) ?? []
+        list.push(handler)
+        boundedHandlers.set(name, list)
+      },
+    })
+
+    // Fresh empty session without resume flag does not wait.
+    const freshStart = Date.now()
+    await boundedHandlers.get('before_agent_start')![0]!(
+      {},
+      { sessionManager: { getBranch: () => [] } },
+    )
+    expect(Date.now() - freshStart).toBeLessThan(40)
+
+    // After session_tree (rewind), waits up to the bounded timeout and returns cleanly.
+    boundedHandlers.get('session_tree')![0]!({}, {})
+    const boundedStart = Date.now()
+    await boundedHandlers.get('before_agent_start')![0]!({}, {})
+    const elapsed = Date.now() - boundedStart
+    expect(elapsed).toBeGreaterThanOrEqual(80)
+    expect(elapsed).toBeLessThan(1000)
+    expect(sessionTree).toBeTypeOf('function')
   })
 })

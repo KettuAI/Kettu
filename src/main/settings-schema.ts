@@ -43,6 +43,7 @@ import {
   type ExternalMcpSettings,
 } from '@shared/external-mcp'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
+import { isToolLoopAbortCapOrNull, TOOL_LOOP_ABORT_CAPS } from '@shared/tool-loop-guard'
 import { BROWSER_ENGINE_MODES, BROWSER_IDLE_DETACH_MODES } from '@shared/browser'
 import { checkModelLine, readModelLine } from '@shared/model-line'
 import { PROJECT_SORT_MODES } from '@shared/project-sort'
@@ -932,6 +933,12 @@ function isIdleArchiveChoice(value: unknown, path: string): string | null {
     : `"${path}" must be null or one of ${IDLE_ARCHIVE_DAYS.join(', ')}`
 }
 
+function isToolLoopAbortCapChoice(value: unknown, path: string): string | null {
+  return isToolLoopAbortCapOrNull(value)
+    ? null
+    : `"${path}" must be null or one of ${TOOL_LOOP_ABORT_CAPS.join(', ')}`
+}
+
 const SECTION_FIELDS = {
   general: {
     language: oneOf(...LANGUAGE_SETTINGS),
@@ -958,6 +965,7 @@ const SECTION_FIELDS = {
     archiveInactiveConfirmedDays: isIdleArchiveChoice,
     agentPasswords: isBoolean,
     strictPermissions: isBoolean,
+    toolLoopAbortCap: isToolLoopAbortCapChoice,
     documentProjectFiles: isBoolean,
     replyCards: oneOf(...REPLY_CARD_MODES),
     lightModel: isLightModel,
@@ -4077,6 +4085,7 @@ export function hostSettings(
     subSessionNotifications: settings.notifications.subSessions,
     agentPasswords: settings.general.agentPasswords,
     strictPermissions: settings.general.strictPermissions,
+    toolLoopAbortCap: settings.general.toolLoopAbortCap,
     documentProjectFiles: settings.general.documentProjectFiles,
     replyCards: settings.general.replyCards,
     lightModel: structuredClone(settings.general.lightModel),

@@ -6,6 +6,7 @@ import { defaultAgentChoice, defaultAgentPatch } from './agent-availability'
 import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
 import { atLimitEntries } from './settings-catalog-at-limit'
 import { compactEntries } from './settings-catalog-compact'
+import { guardrailEntries } from './settings-catalog-guardrail'
 import { IN_APP_TOAST_DURATIONS } from './attention-toast'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import {
@@ -634,6 +635,7 @@ const ENTRIES = {
     part: 'host',
     kind: 'info',
   },
+  ...guardrailEntries,
   'general.localize-upstream-titles': {
     section: 'conversation',
     row: 'localize-upstream-titles',

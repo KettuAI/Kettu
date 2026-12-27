@@ -274,6 +274,10 @@
   "notice": {
     "pluginRouted": "{{plugin}} 把这一轮交给了 {{to}}",
     "pluginHeld": "{{plugin}} 拦下了这条消息",
+    "toolLoopAborted": {
+      "title": "已中止重复工具调用循环",
+      "description": "连续 {{count}} 次调用相同的 `{{tool}}` 且结果完全一致（上限 {{cap}} 次），Kettu 已自动中止本轮。"
+    },
     "commitsSaved": {
       "title_other": "保留了已删除工作树的 {{count}} 个提交",
       "description": "它们已经不在任何分支上，会在 {{repo}} 里以 {{ref}} 保留 {{days}} 天。要找回，在那里运行：git branch recovered {{ref}}"

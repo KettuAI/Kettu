@@ -128,6 +128,7 @@ export const HOST_SETTING_KEYS = {
     'archiveInactiveConfirmedDays',
     'agentPasswords',
     'strictPermissions',
+    'toolLoopAbortCap',
     'documentProjectFiles',
     'replyCards',
     'lightModel',
@@ -219,6 +220,8 @@ export interface HostSettingsPart {
   > & {
     /** Require confirmation cards for non-dangerous guardrails; absent from older hosts (defaults to false). */
     strictPermissions?: SettingsFile['general']['strictPermissions']
+    /** Opt-in hard abort cap for consecutive identical tool-call loops; absent from older hosts (defaults to null). */
+    toolLoopAbortCap?: SettingsFile['general']['toolLoopAbortCap']
     /** Absent from older hosts, which save no document into its project by themselves. */
     documentProjectFiles?: SettingsFile['general']['documentProjectFiles']
     /** Default agent for new sessions on this host; absent from older hosts, which ask each time. */
@@ -744,6 +747,7 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
           DEFAULT_SETTINGS.general.autoArchiveFinishedBotWork,
         archiveInactiveDays: hostGeneral.archiveInactiveDays ?? null,
         archiveInactiveConfirmedDays: hostGeneral.archiveInactiveConfirmedDays ?? null,
+        toolLoopAbortCap: hostGeneral.toolLoopAbortCap ?? null,
         localizeUpstreamTitles:
           hostGeneral.localizeUpstreamTitles ?? DEFAULT_SETTINGS.general.localizeUpstreamTitles,
         sessionTitleConstraints:

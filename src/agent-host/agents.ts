@@ -91,6 +91,7 @@ import {
 import { ensureSharedAgyConfig } from '@shared/antigravity-config-link'
 import { signsInWithKeyOnly } from '@shared/agents'
 import { takesAutoCompact } from '@shared/auto-compact'
+import { effectiveToolLoopAbortCap } from '@shared/tool-loop-guard'
 import type { AgentProcess } from '@shared/host-control'
 import { isHarnessInstalled } from '@shared/harness-install-state'
 import { offersTerminalFollow } from '@shared/kettu-builtin'
@@ -2297,6 +2298,7 @@ export class AgentManager {
       spec,
       env,
       platform: this.deps.platform,
+      toolLoopAbortCap: () => effectiveToolLoopAbortCap(this.deps.settings().toolLoopAbortCap),
       ...(home ? { home } : {}),
     }
     if (driver.kind === 'process') {

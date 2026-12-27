@@ -497,7 +497,10 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       },
       [
         ...agentListRows,
-        ...under(defaultGroup, take(agents, ['default-agent', 'light-model'])),
+        ...under(
+          defaultGroup,
+          take(agents, ['default-agent', 'light-model', 'tool-loop-abort-cap']),
+        ),
         ...startedRows,
         ...(started ? under(started, take(conversation, ['auto-archive-finished-sessions'])) : []),
         ...idleRows,

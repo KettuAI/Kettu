@@ -135,6 +135,13 @@
       "description": "智能体或 Bot 改设置、操作 Bot、打开新网站或用终端前都先询问；关闭时仅拦截高风险操作。",
       "keywords": "收紧 权限 严格 确认 卡片 围栏 拦截 放行 bot 网址 浏览器 strict permissions guardrail confirm card"
     },
+    "toolLoopAbortCap": {
+      "name": "重复工具调用硬熔断",
+      "description": "连续重复相同工具调用且结果不变时，Kettu 会先注入一次纠偏提示；开启此处可在达到上限后自动中止回合。",
+      "keywords": "工具 循环 死循环 熔断 围栏 重复 调用 中止 上限 tool loop guardrail abort cap codex pi",
+      "off": "关闭（仅纠偏提示）",
+      "option": "连续 {{count}} 次相同调用后中止"
+    },
     "agentPasswords": {
       "name": "允许智能体输入密码",
       "description": "允许输入你提供或项目里的密码和验证码；输入内容会经过其模型服务商。",
@@ -5425,6 +5432,7 @@
       "computer": "智能体将能读取并操作这台电脑上的应用。",
       "passwords": "智能体将可以在终端、网页和设备里输入密码和验证码。",
       "strictPermissions": "会改变 Kettu 是否对非危险操作放行或弹出确认卡片。",
+      "toolLoopAbortCap": "会改变 Kettu 是否在连续相同工具调用达到上限后自动中止当前回合。",
       "agentOff": "停用的智能体会停下正在运行的对话，也不再开始新会话。",
       "startMode": "这个智能体的新会话会直接以这个模式开始。",
       "piPermissionModes": "会改变 Kettu 是否为 Pi 的交互会话注入权限模式与工具拦截。",
