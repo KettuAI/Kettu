@@ -29,7 +29,7 @@ import {
 } from '@renderer/components/ui/collapsible'
 import { Marker, MarkerContent, MarkerIcon } from '@renderer/components/ui/marker'
 import { toast } from '@renderer/components/ui/toast'
-import { clockTime } from '@renderer/lib/format'
+import { clockTime, daysBefore, monthDayTime, resetTime } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
@@ -138,7 +138,7 @@ function AtLimitTakeover({
     const label = item.agentName ?? AGENT_NAMES[harnessOf(item.agentId)]
     const reason =
       item.reason === 'exhausted' && item.resetsAt
-        ? t('takeover.atLimit.skip.exhaustedResets', { time: clockTime(item.resetsAt) })
+        ? t('takeover.atLimit.skip.exhaustedResets', { time: resetTime(item.resetsAt, details.at) })
         : t(`takeover.atLimit.skip.${item.reason}`)
     return t('takeover.atLimit.skipItem', { agent: label, reason })
   }
@@ -250,7 +250,9 @@ function AtLimitTakeover({
         <div className="ks-at-limit-sw__more" data-selectable="">
           <dl className="ks-at-limit-sw__dl">
             <dt>{t('takeover.atLimit.fields.time')}</dt>
-            <dd className="tabular">{clockTime(details.at)}</dd>
+            <dd className="tabular">
+              {daysBefore(details.at) === 0 ? clockTime(details.at) : monthDayTime(details.at)}
+            </dd>
             {(fromModel || toModel) && (
               <>
                 <dt>{t('takeover.atLimit.fields.model')}</dt>

@@ -567,6 +567,27 @@ describe('chooseAtLimitWait', () => {
     })
   })
 
+  it('waits for the current agent whatever its status and model list say meanwhile', () => {
+    const rule = resolveAtLimitRule({
+      agentId: 'codex',
+      atLimit: { codex: { mode: 'wait', to: [] } },
+      agentOrder: ['codex'],
+    })
+    const wait = (current: Partial<AtLimitCandidate>) =>
+      chooseAtLimitWait({
+        home: { ...codexHome, model: 'my-own-model' },
+        currentAgentId: 'codex',
+        rule,
+        candidates: [candidate({ id: 'codex', name: 'Codex', ...current })],
+        currentLimitResetsAt: NOW + HOUR,
+        now: NOW,
+      })?.resetsAt ?? null
+
+    expect(wait({ config: [modelOpt('gpt-5.4', CODEX_MODELS)] })).toBe(NOW + HOUR)
+    expect(wait({ state: 'starting' })).toBe(NOW + HOUR)
+    expect(wait({ disabled: true })).toBeNull()
+  })
+
   it('returns null for stop unless forceWait is set', () => {
     const stopRule = resolveAtLimitRule({
       agentId: 'codex',

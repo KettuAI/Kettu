@@ -531,20 +531,34 @@ export function candidateRemainingPercent(
   return Math.max(0, Math.min(100, Math.round(100 - maxUsed)))
 }
 
-function syntheticHomeModeConfig(
+/**
+ * Home's config with the mode the session had there. While another agent has the session,
+ * `homeConfig` holds that agent's defaults for new sessions, whose mode is not the session's.
+ */
+function homeModeConfigOf(
   home: SessionHome,
   homeConfig: readonly ConfigOption[] | undefined,
+  homeIsCurrent: boolean,
 ): readonly ConfigOption[] | undefined {
-  if (homeConfig && effectiveModeOf(home.agentId, homeConfig)) return homeConfig
-  if (!home.mode) return homeConfig
+  const { mode } = home
+  const effective = homeConfig ? effectiveModeOf(home.agentId, homeConfig) : null
+  if (!mode || (effective && (homeIsCurrent || effective.value === mode))) return homeConfig
+  if (homeConfig && effective) {
+    return homeConfig.map((option) => {
+      if (option.id !== effective.optionId) return option
+      const own: ConfigOption = { ...option, value: mode }
+      delete own.pending
+      return own
+    })
+  }
   const optionId = modeOptionIdFor(home.agentId) ?? 'mode'
   const synthetic: ConfigOption = {
     id: optionId,
     name: 'Mode',
     category: 'mode',
     type: 'select',
-    value: home.mode,
-    choices: [{ value: home.mode, name: home.mode }],
+    value: mode,
+    choices: [{ value: mode, name: mode }],
   }
   return homeConfig ? [...homeConfig, synthetic] : [synthetic]
 }
@@ -609,7 +623,11 @@ function buildStepChoice(input: {
     effortValue = wantedEffort
   }
 
-  const homeModeConfig = syntheticHomeModeConfig(home, input.homeConfig)
+  const homeModeConfig = homeModeConfigOf(
+    home,
+    input.homeConfig,
+    input.currentAgentId === home.agentId,
+  )
   const homeRank = effectiveRankOf(home.agentId, homeModeConfig, home.mode)
   const currentRank =
     input.currentAgentId !== home.agentId
@@ -883,17 +901,13 @@ export function chooseAtLimitWait(input: ChooseAtLimitWaitInput): AtLimitWaitCho
       continue
     }
 
+    // The current agent just ran this session, so a status or model list that has not loaded says
+    // nothing about it: only an agent that was turned off, signed out or removed is not waited for.
     const blocked = candidateBlockReason(candidate)
-    if (
-      blocked !== null &&
-      !(isCurrent && blocked === 'unavailable' && candidate.state === undefined)
-    ) {
-      // Never wait on a disabled, signed-out, or missing agent.
-      continue
-    }
+    if (blocked !== null && !(isCurrent && blocked === 'unavailable')) continue
 
     const { matched, unavailable } = resolveStepModel(step, input.home, homeSource, candidate)
-    if (unavailable) continue
+    if (unavailable && !isCurrent) continue
 
     const targetModelConfig = modelOptionOf(candidate.config)
     const modelForLimits = matched

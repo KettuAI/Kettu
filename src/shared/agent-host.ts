@@ -5,6 +5,7 @@ import type {
   UnusedProgramReason,
 } from './installed-program'
 import type { AgentGateway, AgentGatewayModels, AgentGatewayUpdate } from './agent-gateway'
+import type { SessionHome } from './at-limit'
 import type { BotToolSet } from './bot-tools'
 import { AVATAR_PACK_METHODS, type AvatarPackContract } from './avatar-pack-calls'
 import type { PackAvatarBundle } from './avatar-packs'
@@ -1766,8 +1767,8 @@ export interface SessionPullRequest {
 export interface SessionSummary {
   id: string
   agentId: AgentId
-  /** Original home agent when the session has automatically relayed to another agent. */
-  homeAgentId?: AgentId
+  /** The agent, model and level the user chose, while another agent has the session after a limit. */
+  home?: SessionHome
   projectPath: string
   /** Primary path of the owning project when `projectPath` is one of its additional source folders. */
   projectOwner?: string

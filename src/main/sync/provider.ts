@@ -102,6 +102,7 @@ import {
 } from '@shared/theme-tweaks'
 import type { WorkflowDefaultStepAgent } from '@shared/workflow'
 import { keepSplitParts, splitSetting, withoutSplitParts } from './split-settings'
+import { portableAtLimit, withPortableAtLimit } from './at-limit'
 import { portableHostKey, type PortableHostKey } from './ssh-bookmarks'
 
 /** 单个自定义 Skill 文件的体积上限（128 KB）。 */
@@ -983,20 +984,6 @@ function agentItems(
   )
 }
 
-function sanitizePortableAtLimit(items: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  for (const [agentId, rawRule] of Object.entries(items)) {
-    if (!isRecord(rawRule) || !Array.isArray(rawRule.to)) continue
-    const portableTo = rawRule.to.filter(
-      (step) => isRecord(step) && typeof step.agent === 'string' && isPortableAgent(step.agent),
-    )
-    // Skip a swap rule whose targets all belong to local added agents so it stays local.
-    if (rawRule.mode === 'swap' && portableTo.length === 0 && rawRule.to.length > 0) continue
-    out[agentId] = cloneJson({ ...rawRule, to: portableTo })
-  }
-  return out
-}
-
 function sanitizePinnedAgentObject(value: unknown): unknown {
   if (!isRecord(value)) return undefined
   if (value.mode === 'pinned') {
@@ -1081,8 +1068,8 @@ export function extractPortableSettings(
     const agentOf = AGENT_KEYED_SETTINGS.get(key)
     if (agentOf) {
       if (isRecord(raw)) {
-        const items = agentItems(raw, agentOf, true)
-        out[key] = key === 'atLimit' ? sanitizePortableAtLimit(items) : cloneJson(items)
+        out[key] =
+          key === 'atLimit' ? portableAtLimit(raw) : cloneJson(agentItems(raw, agentOf, true))
       }
       continue
     }
@@ -1123,6 +1110,10 @@ export function applyPortableSettings<T extends Record<string, unknown>>(
     const agentOf = AGENT_KEYED_SETTINGS.get(key)
     if (agentOf && isRecord(value)) {
       const current = getNestedValue(next, key)
+      if (key === 'atLimit') {
+        setNestedValue(next, key, withPortableAtLimit(isRecord(current) ? current : {}, value))
+        continue
+      }
       setNestedValue(next, key, {
         ...agentItems(value, agentOf, true),
         ...(isRecord(current) ? agentItems(current, agentOf, false) : {}),

@@ -15,12 +15,7 @@ import {
 } from '@shared/agent-providers'
 import type { LastTurn } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
-import {
-  chooseAtLimitTakeover,
-  isQuotaLimitLastTurn,
-  resolveAtLimitRule,
-  type AtLimitCandidate,
-} from '@shared/at-limit'
+import { isQuotaLimitLastTurn } from '@shared/at-limit'
 import { isWorktreeUnreadable } from '@shared/git'
 import { showsLimitNotice, type LimitNoticeRef } from '@shared/limit-notice-memory'
 import {
@@ -43,7 +38,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { clockTime } from '@renderer/lib/format'
+import { resetTime } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
@@ -77,10 +72,10 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
-import { scopeOfHost } from '@renderer/stores/host-scope'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { setUsageHostFilter, useUsageStore } from '@renderer/stores/usage'
 import { openUsage, THIS_COMPUTER } from '@renderer/stores/view'
+import { useAtLimitNext } from './at-limit-next'
 import { carriedProvider } from './composer/carried-provider'
 import { setDraftDelegateTarget } from './composer/delegation'
 import { AgentMenu } from './new-session/agent-menu'
@@ -126,7 +121,6 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   const summaryProjectOwner = useSessionsStore((s) => s.byId[sessionId]?.projectOwner)
   const summaryScratch = useSessionsStore((s) => s.byId[sessionId]?.scratch ?? false)
   const summaryAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
-  const summaryHomeAgentId = useSessionsStore((s) => s.byId[sessionId]?.homeAgentId ?? null)
   const summaryOrigin = useSessionsStore((s) => s.byId[sessionId]?.origin)
   const summaryModel = useSessionsStore((s) => s.byId[sessionId]?.model ?? null)
   const summaryWaitingBackground = useSessionsStore(
@@ -209,7 +203,6 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
       return usableAgents(order, byId)
     }),
   )
-  const hostOptions = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
   const hasRetryableTurn = useThreadsStore((s) => {
     const replica = s.replicas[sessionId]
@@ -233,12 +226,6 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   const accountKey = (agent && planAccountKey(agent)) ?? `${hostId ?? ''}\n${agentId ?? ''}`
   useEffect(() => limitsRead(accountKey, limits), [accountKey, limits])
   const now = useNow()
-  const useScopedSettingsStore = scopeOfHost(hostId).useSettingsStore
-  const hostAtLimit = useScopedSettingsStore((s) => s.settings.atLimit)
-  const hostContinueAfterLimit = useScopedSettingsStore(
-    (s) => s.settings.general.continueAfterLimit,
-  )
-  const hostAutoSwitch = useScopedSettingsStore((s) => s.settings.general.autoSwitchAccountOnLimit)
   // The session and agent whose retry/toggle was started; another session or agent starts unpressed.
   const retryKey = `${sessionId}\n${agentId ?? ''}`
   const [retryingKey, setRetryingKey] = useState<string | null>(null)
@@ -257,75 +244,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
     [agentStatuses],
   )
 
-  const backup = useMemo(() => {
-    if (!agentId || !session || !summaryExists) return null
-    const homeAgentId = summaryHomeAgentId ?? agentId
-    const rule = resolveAtLimitRule({
-      agentId: homeAgentId,
-      atLimit: hostAtLimit,
-      continueAfterLimit: hostContinueAfterLimit,
-      autoSwitchAccountOnLimit: hostAutoSwitch,
-      agentOrder: agentStatuses.filter((status) => !status.disabled).map((status) => status.id),
-    })
-    if (rule.mode !== 'swap') return null
-    const modelOpt = session.config.find((o) => o.category === 'model' && o.type === 'select')
-    const effortOpt = session.config.find(
-      (o) => o.category === 'thought_level' && o.type === 'select',
-    )
-    const modeOpt = session.config.find((o) => o.category === 'mode' && o.type === 'select')
-    const takeoverCandidates: AtLimitCandidate[] = agentStatuses.map((status) => ({
-      id: status.id,
-      name: status.name,
-      state: status.state,
-      registered: status.registered,
-      disabled: status.disabled,
-      officialDisabled:
-        status.officialDisabled === true ||
-        (supportsModelProviders(status.harnessId) &&
-          hostProviderConfigs[status.id]?.officialDisabled === true),
-      hidden: status.hidden,
-      uninstalled: status.uninstalled,
-      signIn: status.signIn,
-      credentialExpired: status.credentialExpired,
-      startable: canStart(status),
-      config: hostOptions[status.id]?.config,
-      levels: hostOptions[status.id]?.levels,
-      limits: newestLimits(readings, status),
-    }))
-    const choice = chooseAtLimitTakeover({
-      home: {
-        agentId: homeAgentId,
-        model: typeof modelOpt?.value === 'string' ? modelOpt.value : summaryModel,
-        effort: typeof effortOpt?.value === 'string' ? effortOpt.value : null,
-        mode: typeof modeOpt?.value === 'string' ? modeOpt.value : null,
-      },
-      currentAgentId: agentId,
-      currentConfig: session.config,
-      rule,
-      candidates: takeoverCandidates,
-      now,
-    })
-    if (!choice.target) return null
-    return {
-      agentId: choice.target.agentId,
-      name: choice.target.name,
-      options: choice.target.options,
-    }
-  }, [
-    agentId,
-    summaryHomeAgentId,
-    session,
-    summaryExists,
-    summaryModel,
-    now,
-    agentStatuses,
-    hostOptions,
-    readings,
-    hostProviderConfigs,
-    hostAtLimit,
-    hostContinueAfterLimit,
-    hostAutoSwitch,
-  ])
+  const backup = useAtLimitNext(sessionId, hostId, agentId, session?.config)?.target ?? null
 
   if (!summaryExists || !session || !agentId) return null
 
@@ -441,8 +360,8 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   const locale = currentLocale()
   const spacedAgent = spaceAfterLatin(agentName, locale)
   const planned = notice.continuesAt !== null
-  const continueClock = planned ? clockTime(notice.continuesAt!) : null
-  const resetClock = notice.resetsAt !== null ? clockTime(notice.resetsAt) : null
+  const continueClock = planned ? resetTime(notice.continuesAt!, now) : null
+  const resetClock = notice.resetsAt !== null ? resetTime(notice.resetsAt, now) : null
   const nextAgentName =
     notice.continuesBy && notice.continuesBy !== agentId
       ? spaceAfterLatin(resolveAgentName(notice.continuesBy, hostId), locale)

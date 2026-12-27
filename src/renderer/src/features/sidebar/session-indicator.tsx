@@ -5,7 +5,7 @@ import { isScheduledOnlyBackground } from '@shared/agent-host'
 import type { KnownExpiry } from '@shared/prompt-cache'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { clockTime, scheduledTime } from '@renderer/lib/format'
+import { resetDay, resetTime, scheduledTime } from '@renderer/lib/format'
 import { agentName } from '@renderer/stores/agents'
 import { cn } from '@renderer/lib/utils'
 import { CacheRing } from './cache-status'
@@ -111,7 +111,7 @@ export function SessionIndicator({
     )
   } else if (status.limitWait) {
     const { continuesAt, continuesBy, agentId, hostId } = status.limitWait
-    const time = continuesAt !== null ? clockTime(continuesAt) : null
+    const time = continuesAt !== null ? resetTime(continuesAt) : null
     const who = continuesBy && continuesBy !== agentId ? agentName(continuesBy, hostId) : null
     const text =
       label ??
@@ -130,7 +130,7 @@ export function SessionIndicator({
           className,
         )}
       >
-        {time ?? t('indicator.limitStoppedShort')}
+        {continuesAt !== null ? resetDay(continuesAt) : t('indicator.limitStoppedShort')}
       </span>
     )
   } else if (expiring) {

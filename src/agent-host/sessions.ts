@@ -3113,7 +3113,7 @@ export class SessionManager {
     return {
       id: record.id,
       agentId: record.agentId,
-      ...(record.home ? { homeAgentId: record.home.agentId } : {}),
+      ...(record.home ? { home: record.home } : {}),
       projectPath: record.projectPath,
       ...(record.projectOwner ? { projectOwner: record.projectOwner } : {}),
       ...(record.folders && record.folders.length > 1 ? { folders: [...record.folders] } : {}),
@@ -11032,7 +11032,7 @@ export class SessionManager {
     return {
       id: record.id,
       agentId: record.agentId,
-      ...(record.home ? { homeAgentId: record.home.agentId } : {}),
+      ...(record.home ? { home: record.home } : {}),
       projectPath: record.projectPath,
       acpSessionId: record.acpSessionId || null,
       status: 'closed',
@@ -32879,12 +32879,6 @@ export class SessionManager {
 
   /** Reconciles waiting and stopped sessions after per-agent atLimit settings change. */
   atLimitSettingChanged(): void {
-    this.atLimit.settingChanged()
-  }
-
-  /** Legacy entrypoint kept for tests; reconciles per-agent atLimit rules. */
-  continueSettingChanged(on?: boolean): void {
-    void on
     this.atLimit.settingChanged()
   }
 

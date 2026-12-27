@@ -569,7 +569,7 @@ describe('per-agent atLimit host behavior', () => {
 
     const afterCodex = h.sessions.summary(codexSession.id)
     expect(afterCodex.agentId).toBe(AGY_ID)
-    expect(afterCodex.homeAgentId).toBe(CODEX_ID)
+    expect(afterCodex.home?.agentId).toBe(CODEX_ID)
 
     // Single takeover entry with structured details, no duplicate info notice.
     const entries = await h.entriesOf(codexSession.id)
@@ -618,7 +618,7 @@ describe('per-agent atLimit host behavior', () => {
     await vi.advanceTimersByTimeAsync(100)
 
     expect(h.sessions.summary(s.id).agentId).toBe(CLAUDE_ID)
-    expect(h.sessions.summary(s.id).homeAgentId).toBe(CODEX_ID)
+    expect(h.sessions.summary(s.id).home?.agentId).toBe(CODEX_ID)
     const claudePrompt = h.prompts.find((p) => p.agentId === CLAUDE_ID)!
     expect(claudePrompt.options.model).toBe('claude-opus-4-6')
     expect(claudePrompt.options.thought_level).toBe('high')
@@ -635,7 +635,7 @@ describe('per-agent atLimit host behavior', () => {
     await vi.advanceTimersByTimeAsync(100)
 
     expect(h.sessions.summary(s.id).agentId).toBe(AGY_ID)
-    expect(h.sessions.summary(s.id).homeAgentId).toBe(CODEX_ID)
+    expect(h.sessions.summary(s.id).home?.agentId).toBe(CODEX_ID)
     const agyEntries = await h.entriesOf(s.id)
     const secondTakeover = agyEntries
       .filter((e): e is TakeoverEntry => e.kind === 'takeover')
@@ -644,7 +644,7 @@ describe('per-agent atLimit host behavior', () => {
       expect.objectContaining({ agentId: CODEX_ID, reason: 'exhausted' }),
     ])
 
-    // 3. Codex resets -> Antigravity runs out -> returns to home (Codex), restoring home model/effort/mode and clearing homeAgentId.
+    // 3. Codex resets -> Antigravity runs out -> returns to home (Codex), restoring home model/effort/mode and clearing it.
     h.setLimits(CODEX_ID, [okLimit(BASE_NOW + 5 * HOUR)])
     h.setLimits(AGY_ID, [reachedLimit(BASE_NOW + 3 * HOUR)])
     h.failNext(AGY_ID, new AgentRequestError('agent_error', 'You have reached your usage limit'))
@@ -652,7 +652,7 @@ describe('per-agent atLimit host behavior', () => {
     await vi.advanceTimersByTimeAsync(100)
 
     expect(h.sessions.summary(s.id).agentId).toBe(CODEX_ID)
-    expect(h.sessions.summary(s.id).homeAgentId).toBeUndefined()
+    expect(h.sessions.summary(s.id).home).toBeUndefined()
     const backHomePrompt = h.prompts.filter((p) => p.agentId === CODEX_ID).at(-1)!
     expect(backHomePrompt.options.model).toBe('gpt-5.4')
     expect(backHomePrompt.options.thought_level).toBe('xhigh')
@@ -695,7 +695,7 @@ describe('per-agent atLimit host behavior', () => {
     await vi.advanceTimersByTimeAsync(delay + 100)
 
     expect(h.sessions.summary(s.id).agentId).toBe(CLAUDE_ID)
-    expect(h.sessions.summary(s.id).homeAgentId).toBe(CODEX_ID)
+    expect(h.sessions.summary(s.id).home?.agentId).toBe(CODEX_ID)
     expect(h.prompts.some((p) => p.agentId === CLAUDE_ID)).toBe(true)
   })
 
@@ -795,7 +795,7 @@ describe('per-agent atLimit host behavior', () => {
     await first.sessions.prompt(s.id, [{ type: 'text', text: 'Before restart' }])
     await vi.advanceTimersByTimeAsync(100)
     expect(first.sessions.summary(s.id).agentId).toBe(CLAUDE_ID)
-    expect(first.sessions.summary(s.id).homeAgentId).toBe(CODEX_ID)
+    expect(first.sessions.summary(s.id).home?.agentId).toBe(CODEX_ID)
 
     first.setLimits(CLAUDE_ID, [reachedLimit(BASE_NOW + 4 * HOUR)])
     first.failNext(CLAUDE_ID, new AgentRequestError('agent_error', "You've hit your limit"))
@@ -827,7 +827,7 @@ describe('per-agent atLimit host behavior', () => {
     })
 
     expect(second.sessions.summary(s.id).agentId).toBe(CLAUDE_ID)
-    expect(second.sessions.summary(s.id).homeAgentId).toBe(CODEX_ID)
+    expect(second.sessions.summary(s.id).home?.agentId).toBe(CODEX_ID)
     expect(second.sessions.summary(s.id).lastTurn?.continuesAt).toBe(resetAt)
     expect(second.sessions.summary(s.id).lastTurn?.continuesBy).toBe(CODEX_ID)
 
@@ -837,7 +837,7 @@ describe('per-agent atLimit host behavior', () => {
 
     // Returned to home (Codex) after restart!
     expect(second.sessions.summary(s.id).agentId).toBe(CODEX_ID)
-    expect(second.sessions.summary(s.id).homeAgentId).toBeUndefined()
+    expect(second.sessions.summary(s.id).home).toBeUndefined()
   })
 
   it('supports cancelContinue, planContinueNow, per-agent atLimitSettingChanged, and legacy fallback', async () => {
@@ -885,5 +885,59 @@ describe('per-agent atLimit host behavior', () => {
     h.updateSettings({ atLimit: { [CODEX_ID]: { mode: 'wait', to: [] } } })
     h.sessions.atLimitSettingChanged()
     expect(h.sessions.summary(sRule.id).lastTurn?.continuesAt).toBe(resetAt)
+  })
+
+  it('plans only what still waits when a rule changes, and never starts sessions stopped long ago', async () => {
+    vi.useFakeTimers()
+    const h = await createHarness({
+      settings: { atLimit: { [CODEX_ID]: { mode: 'stop', to: [] } } },
+    })
+    const old = await h.sessions.create({ agentId: CODEX_ID, projectPath: h.repoDir })
+    h.setLimits(CODEX_ID, [reachedLimit(BASE_NOW + HOUR)])
+    h.failNext(CODEX_ID, new AgentRequestError('agent_error', 'You have reached your usage limit'))
+    await h.sessions.prompt(old.id, [{ type: 'text', text: 'Stopped for good' }])
+    await vi.advanceTimersByTimeAsync(50)
+    expect(h.sessions.summary(old.id).lastTurn?.continuesAt).toBeNull()
+
+    h.advanceClock(48 * HOUR)
+    h.setLimits(CODEX_ID, [])
+    h.updateSettings({ atLimit: { [CODEX_ID]: { mode: 'wait', to: [] } } })
+    h.sessions.atLimitSettingChanged()
+    expect(h.sessions.summary(old.id).lastTurn?.continuesAt).toBeNull()
+
+    // A try already planned keeps its time.
+    const waiting = await h.sessions.create({ agentId: AGY_ID, projectPath: h.repoDir })
+    h.failNext(AGY_ID, new AgentRequestError('agent_error', "You've hit your usage limit."))
+    await h.sessions.prompt(waiting.id, [{ type: 'text', text: 'No reset known' }])
+    await vi.advanceTimersByTimeAsync(50)
+    const planned = h.sessions.summary(waiting.id).lastTurn?.continuesAt
+    expect(planned).toBe(h.now() + AT_LIMIT_FALLBACK_WAIT_MS)
+    h.advanceClock(20 * MIN)
+    h.updateSettings({ atLimit: {} })
+    h.sessions.atLimitSettingChanged()
+    expect(h.sessions.summary(waiting.id).lastTurn?.continuesAt).toBe(planned)
+  })
+
+  it('keeps trying while no reset is known, and says so once', async () => {
+    vi.useFakeTimers()
+    const h = await createHarness({ settings: { atLimit: {} } })
+    const s = await h.sessions.create({ agentId: AGY_ID, projectPath: h.repoDir })
+    const failure = () => new AgentRequestError('agent_error', "You've hit your usage limit.")
+    h.failNext(AGY_ID, failure(), failure())
+    await h.sessions.prompt(s.id, [{ type: 'text', text: 'Overnight work' }])
+    await vi.advanceTimersByTimeAsync(50)
+
+    h.advanceClock(AT_LIMIT_FALLBACK_WAIT_MS)
+    await vi.advanceTimersByTimeAsync(AT_LIMIT_FALLBACK_WAIT_MS + 100)
+    expect(h.prompts).toHaveLength(2)
+    expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(h.now() + AT_LIMIT_FALLBACK_WAIT_MS)
+    expect(h.planLimitNotices).toHaveLength(1)
+
+    // The reading still says used up without a reset: after a few looks it goes on trying.
+    h.setLimits(AGY_ID, [reachedLimit(null)])
+    h.advanceClock(AT_LIMIT_FALLBACK_WAIT_MS)
+    await vi.advanceTimersByTimeAsync(AT_LIMIT_FALLBACK_WAIT_MS + 6 * MIN)
+    expect(h.prompts).toHaveLength(2)
+    expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(h.now() + AT_LIMIT_FALLBACK_WAIT_MS)
   })
 })

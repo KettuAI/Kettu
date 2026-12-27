@@ -51,7 +51,7 @@ export interface RowStatus {
   unread: boolean
 }
 
-function limitWaitOf(summary: SessionSummary): RowStatus['limitWait'] {
+function limitWaitOf(summary: SessionSummary): NonNullable<RowStatus['limitWait']> | null {
   if (summary.status !== 'ready' && summary.status !== 'closed') return null
   const turn = summary.lastTurn
   if (!isQuotaLimitLastTurn(turn)) return null
@@ -60,6 +60,9 @@ function limitWaitOf(summary: SessionSummary): RowStatus['limitWait'] {
     typeof turn.continuesAt === 'number' && Number.isFinite(turn.continuesAt)
       ? turn.continuesAt
       : null
+  // A session that stays stopped is told apart only while its quota is still used up.
+  const resetsAt = turn.limit?.resetsAt ?? turn.retryAt ?? null
+  if (continuesAt === null && resetsAt !== null && resetsAt <= Date.now()) return null
   return {
     continuesAt,
     ...(turn.continuesBy ? { continuesBy: turn.continuesBy } : {}),
@@ -140,9 +143,9 @@ export function rowStatus(node: SessionNode, rolledUp: boolean): RowStatus {
     interrupted: own.interrupted || node.children.some(interrupted),
     background: sumBackground([node, ...node.children]),
     limitWait:
-      (own.limitWait ?? node.children.find((child) => limitWaitOf(child.summary))?.summary)
-        ? limitWaitOf(node.children.find((child) => limitWaitOf(child.summary))!.summary)
-        : null,
+      own.limitWait ??
+      node.children.map((child) => limitWaitOf(child.summary)).find((wait) => wait !== null) ??
+      null,
     starting: own.starting,
     unread: own.unread || node.children.some((child) => child.summary.attention === 'unread'),
   }

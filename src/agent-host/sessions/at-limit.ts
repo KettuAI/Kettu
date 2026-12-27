@@ -86,6 +86,8 @@ export class AtLimitController {
   private readonly autoSwitchingLimit = new Set<string>()
   /** Agents already tried in the current exhaustion round per session (at most once per round). */
   private readonly limitRelayChain = new Map<string, Set<AgentId>>()
+  /** Sessions whose wait without a known reset was told; its later tries stay quiet. */
+  private readonly retryTold = new Set<string>()
 
   constructor(private readonly host: AtLimitHost) {}
 
@@ -96,17 +98,20 @@ export class AtLimitController {
     this.continueTarget.clear()
     this.continueRetries.clear()
     this.limitRelayChain.clear()
+    this.retryTold.clear()
     this.autoSwitchingLimit.clear()
   }
 
   clearSession(sessionId: string): void {
     this.clearTimer(sessionId)
     this.continueRetries.delete(sessionId)
-    this.limitRelayChain.delete(sessionId)
+    this.clearRelayChain(sessionId)
   }
 
+  /** A round ended: a turn finished, or the user carried the session on. */
   clearRelayChain(sessionId: string): void {
     this.limitRelayChain.delete(sessionId)
+    this.retryTold.delete(sessionId)
   }
 
   clearTimer(sessionId: string): void {
@@ -1104,7 +1109,12 @@ export class AtLimitController {
     target: AtLimitTakeoverChoice,
     skipped: AtLimitSkippedStep[],
     home: SessionHome,
-    info: { reason: PreSendAccountSwitchReason; limit: LastTurnLimit | null },
+    info: {
+      reason: PreSendAccountSwitchReason
+      limit: LastTurnLimit | null
+      /** Messages queued during a wait go before the stopped work, as when the same agent resets. */
+      queueFirst?: boolean
+    },
   ): Promise<void> {
     if (this.autoSwitchingLimit.has(sessionId)) return
     const initialRecord = this.host.records.get(sessionId)
@@ -1194,6 +1204,12 @@ export class AtLimitController {
       delete live.record.cancelledLimit
       delete live.record.manualContinue
       this.notifyTookOver(live, fromName, target.agentId, target.name, info.reason)
+      if (info.queueFirst && live.thread.session.queue.length > 0) {
+        // The queue waits for a handoff under way, which is done here.
+        live.handoff = null
+        this.host.drainQueue(live)
+        if (live.turn) return
+      }
       if (failed && hadNoAgentOutput && !failedAfterEnd) {
         this.host.startTurn(
           live,
@@ -1329,6 +1345,11 @@ export class AtLimitController {
           }
         : ownRule
 
+    // Planning again, as after a changed setting, keeps a try already planned for this agent.
+    const plannedTry =
+      typeof turn.continuesAt === 'number' && turn.continuesAt > now && !turn.continuesBy
+        ? turn.continuesAt
+        : null
     const checkTaskPool = this.taskPoolCheck(record)
     const homeConfig =
       home.agentId === record.agentId ? config : this.host.deps.options?.get(home.agentId)?.config
@@ -1342,7 +1363,7 @@ export class AtLimitController {
       candidates: this.candidates(checkTaskPool),
       now,
       currentLimitResetsAt: turn.limit?.resetsAt ?? null,
-      currentRetryAt: turn.retryAt ?? null,
+      currentRetryAt: plannedTry ?? turn.retryAt ?? null,
       triedAgentIds: this.limitRelayChain.get(record.id),
       forceWait: options?.forceWait || record.manualContinue === true,
       allowFullAccess: (id) => this.host.allowsAgentFullAccess(id),
@@ -1372,9 +1393,10 @@ export class AtLimitController {
     const wakeAt =
       wait.source === 'fallback_30m' ? wait.resetsAt : wait.resetsAt + CONTINUE_AFTER_RESET_MS
     this.scheduleContinue(record.id, wait.agentId, wakeAt)
-    if (options?.notify) {
+    if (options?.notify && !(wait.source === 'fallback_30m' && this.retryTold.has(record.id))) {
       this.notifyWaiting(record, wait.agentId, wait.name, wait.resetsAt)
     }
+    if (wait.source === 'fallback_30m') this.retryTold.add(record.id)
     return 'waiting'
   }
 
@@ -1548,7 +1570,8 @@ export class AtLimitController {
         this.scheduleContinue(sessionId, targetAgentId, this.host.now() + CONTINUE_RETRY_MS)
         return
       }
-      this.dropContinue(sessionId)
+      // Still used up with no reset to go by: the plan falls back to a later try.
+      this.replanOrDrop(record)
       return
     }
 
@@ -1571,83 +1594,23 @@ export class AtLimitController {
       return
     }
 
-    // If a different agent in `[home, ...steps]` reset first, hand the session over to it now.
+    // Another agent of the chain reset first: it takes the session over now.
     if (targetAgentId !== live.record.agentId) {
       this.limitRelayChain.delete(sessionId)
-      const fullHome = this.homeOf(live.record, live.thread.session.config)
-      const checkTaskPool = this.taskPoolCheck(live.record)
-      const homeConfig =
-        fullHome.agentId === live.record.agentId
-          ? live.thread.session.config
-          : this.host.deps.options?.get(fullHome.agentId)?.config
-      const stepChoices = atLimitStandInChoices({
-        home: fullHome,
-        currentAgentId: live.record.agentId,
-        rule: this.ruleFor(fullHome.agentId),
-        homeConfig,
-        currentConfig: live.thread.session.config,
-        candidates: this.candidates(checkTaskPool),
-        now: this.host.now(),
-        allowFullAccess: (id) => this.host.allowsAgentFullAccess(id),
-      })
-      const chosen = stepChoices.find((c) => c.agentId === targetAgentId) ?? stepChoices[0] ?? null
-      if (!chosen) {
+      const { target, skipped, home } = this.selectTakeover(
+        live.record,
+        live.thread.session.config,
+        live.thread.session.heldOutside === true,
+      )
+      if (!target) {
         this.replanOrDrop(live.record)
         return
       }
-      const fromAgentId = live.record.agentId
-      const fromName = this.host.deps.agents.name(fromAgentId)
-      const activeHandoff = this.host.beginHandoff(live)
-      try {
-        const details = this.buildTakeoverDetails(live, fromAgentId, fromName, chosen, [], 'limit')
-        this.updateHomeForRelay(live.record, fullHome, chosen.agentId)
-        await this.host.handOver(
-          live,
-          chosen.agentId,
-          chosen.options,
-          false,
-          null,
-          activeHandoff,
-          undefined,
-          chosen.maxRank,
-          details,
-        )
-        if (!this.host.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return
-        this.host.applyBotChatLevelToTakeover(live)
-        live.failure = null
-        delete live.record.cancelledLimit
-        delete live.record.manualContinue
-        this.notifyTookOver(live, fromName, chosen.agentId, chosen.name, 'limit')
-      } catch (error) {
-        this.host.deps.diagnostics.log(
-          'warn',
-          `Could not hand session ${sessionId} over to ${chosen.agentId} at reset: ${(error as Error).message}`,
-        )
-        this.dropContinue(sessionId)
-        return
-      } finally {
-        if (live.handoff === activeHandoff.token) live.handoff = null
-        if (this.host.isLiveCurrent(sessionId, live)) {
-          this.host.refreshRelease(live)
-          this.host.resumeDeferredDispatch(live)
-        }
-      }
-      if (live.thread.session.queue.length > 0) {
-        if (live.thread.session.queuePaused) this.host.update(live, { queuePaused: false })
-        this.host.drainQueue(live)
-        if (live.turn) return
-      }
-      try {
-        await this.host.sendFromKettu(sessionId, CONTINUE_PROMPT, () => {
-          const last = this.host.records.get(sessionId)?.lastTurn
-          return !last || (isQuotaLimitLastTurn(last) && last.endedAt === current.endedAt)
-        })
-      } catch (error) {
-        this.host.deps.diagnostics.log(
-          'warn',
-          `Could not carry session ${sessionId} on after reset takeover: ${(error as Error).message}`,
-        )
-      }
+      await this.runDelayedAutoSwitchOnLimit(sessionId, target, skipped, home, {
+        reason: 'limit',
+        limit: current.limit ?? null,
+        queueFirst: true,
+      })
       return
     }
 
@@ -1800,6 +1763,12 @@ export class AtLimitController {
       if (record.origin === 'subagent' || this.host.isArchived(record)) continue
       if (record.origin === 'bot_work' && this.host.deps.botWorkSuperseded?.(record.id)) continue
 
+      // Only a quota still used up is planned for. Without this, choosing to go on would start every
+      // session that ever stopped at a limit.
+      const until = turn.limit?.resetsAt ?? turn.retryAt ?? null
+      if (turn.continuesAt == null && (until === null || until <= this.host.now())) continue
+      if (this.autoSwitchingLimit.has(record.id)) continue
+
       const live = this.host.live.get(record.id)
       const config = live?.thread.session.config
       const home = this.homeOf(record, config)
@@ -1905,6 +1874,8 @@ export class AtLimitController {
   }
 
   private notifyResumed(live: Live): void {
+    // A try without a known reset cannot say that the quota is back.
+    if (this.retryTold.has(live.id)) return
     const locale = this.host.deps.settings().locale ?? 'en'
     const session = this.host.titleOf(live)
     const agent = spacedName(this.host.deps.agents.name(live.record.agentId), locale)

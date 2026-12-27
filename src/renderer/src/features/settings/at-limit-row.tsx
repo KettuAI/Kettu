@@ -32,7 +32,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
-import { clockTime } from '@renderer/lib/format'
+import { resetTime } from '@renderer/lib/format'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import {
@@ -112,7 +112,7 @@ function targetStatusOf(
   if (quota.exhausted) {
     if (quota.resetsAt !== null && quota.resetsAt > now) {
       return {
-        text: t('agents.atLimit.status.resets', { time: clockTime(quota.resetsAt) }),
+        text: t('agents.atLimit.status.resets', { time: resetTime(quota.resetsAt, now) }),
         warn: true,
       }
     }

@@ -23,7 +23,7 @@ import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { systemLogoOf } from '@renderer/features/settings/remote-text'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
-import { clockTime, countdown, duration, longAgo, scheduledTime } from '@renderer/lib/format'
+import { countdown, duration, longAgo, resetTime, scheduledTime } from '@renderer/lib/format'
 import { hostPlatform, isWeb, platform as clientPlatform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
@@ -260,7 +260,7 @@ function State({
   }
   if (status.limitWait && !status.failed) {
     const { continuesAt, continuesBy, agentId, hostId } = status.limitWait
-    const time = continuesAt !== null ? clockTime(continuesAt) : null
+    const time = continuesAt !== null ? resetTime(continuesAt, now) : null
     const who = continuesBy && continuesBy !== agentId ? agentName(continuesBy, hostId) : null
     const label = time
       ? who
