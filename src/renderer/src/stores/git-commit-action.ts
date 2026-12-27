@@ -6,11 +6,41 @@ import type { PartialFileCommit } from '@shared/diff-change'
 import { isCommitAction, type CommitAction } from '@shared/git-commit'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { readJson, writeJson } from '@renderer/lib/storage'
-import { EMPTY_BOX, refreshGitProject, updateCommitBox, useGitStore } from './git'
+import { EMPTY_BOX, refreshGitProject, useGitStore, type CommitBox } from './git'
+import { collectPartialFileCommits, reconcilePartialSelections } from './git-partial-selection'
 import { normalizeRepoPathKey } from './project-repos'
 
 const COMMIT_ACTION_STORAGE_KEY = 'git:commit-action:v1'
 const MAX_SAVED_COMMIT_ACTIONS = 200
+
+const commitBoxMessageSeq = new Map<string, number>()
+
+function nextCommitBoxMessageSeq(projectPath: string): number {
+  const next = (commitBoxMessageSeq.get(projectPath) ?? 0) + 1
+  commitBoxMessageSeq.set(projectPath, next)
+  return next
+}
+
+export function updateCommitBox(projectPath: string, change: Partial<CommitBox>): void {
+  if ('message' in change) nextCommitBoxMessageSeq(projectPath)
+  useGitStore.setState((s) => ({
+    box: { ...s.box, [projectPath]: { ...(s.box[projectPath] ?? EMPTY_BOX), ...change } },
+  }))
+}
+
+/** Clears stale draft or commit errors on a repository's commit box while keeping typed text. */
+export function clearCommitBoxProblem(projectPath: string): void {
+  useGitStore.setState((s) => {
+    const current = s.box[projectPath]
+    if (!current || current.problem === null) return s
+    return { box: { ...s.box, [projectPath]: { ...current, problem: null } } }
+  })
+}
+
+/** Records a manual commit message edit and clears any stale draft or commit error. */
+export function editCommitBoxMessage(projectPath: string, message: string): void {
+  updateCommitBox(projectPath, { message, edited: message.trim() !== '', problem: null })
+}
 
 function loadSavedCommitActions(): Record<string, CommitAction> {
   const raw = readJson<Record<string, unknown> | null>(COMMIT_ACTION_STORAGE_KEY, null)
@@ -80,23 +110,72 @@ export async function generateCommitMessage(
 ): Promise<boolean> {
   const asked = useGitStore.getState().box[projectPath] ?? EMPTY_BOX
   if (asked.writing || tickedPaths.length === 0) return false
+  const startMessageSeq = commitBoxMessageSeq.get(projectPath) ?? 0
+  const startMessage = asked.message
+  const startEdited = asked.edited
+  const hasExplicitPartial = options?.partialFiles !== undefined
   updateCommitBox(projectPath, { drafted: true, writing: true, problem: null })
   try {
-    const here = new Set((await host('git.changes', { projectPath })).map((file) => file.path))
-    const paths = tickedPaths.filter((path) => here.has(path))
+    const changes = await host('git.changes', { projectPath })
+    const here = new Set(changes.map((file) => file.path))
+    let paths = tickedPaths.filter((path) => here.has(path))
     if (paths.length === 0) {
       updateCommitBox(projectPath, { drafted: false, writing: false })
       return false
     }
-    const keptSet = new Set(paths)
-    const partialFiles = options?.partialFiles?.filter((entry) => keptSet.has(entry.path))
-    const written = await host('git.commitMessage', {
-      projectPath,
-      paths,
-      ...(partialFiles && partialFiles.length > 0 ? { partialFiles } : {}),
-    })
+
+    let partialFiles: PartialFileCommit[]
+    if (hasExplicitPartial) {
+      const keptSet = new Set(paths)
+      partialFiles = options.partialFiles!.filter((entry) => keptSet.has(entry.path))
+    } else {
+      const reconciled = await reconcilePartialSelections(projectPath, changes, paths)
+      if (reconciled.movedToLeftOut.length > 0) {
+        const moved = new Set(reconciled.movedToLeftOut)
+        paths = paths.filter((path) => !moved.has(path))
+      }
+      if (paths.length === 0) {
+        updateCommitBox(projectPath, { drafted: false, writing: false })
+        return false
+      }
+      partialFiles = collectPartialFileCommits(projectPath, paths)
+    }
+
+    let written: string
+    try {
+      written = await host('git.commitMessage', {
+        projectPath,
+        paths,
+        ...(partialFiles.length > 0 ? { partialFiles } : {}),
+      })
+    } catch (failure) {
+      if (errorCode(failure) !== 'conflict' || hasExplicitPartial || partialFiles.length === 0) {
+        throw failure
+      }
+      const freshChanges = await host('git.changes', { projectPath })
+      const freshHere = new Set(freshChanges.map((file) => file.path))
+      const reconciled = await reconcilePartialSelections(projectPath, freshChanges, paths)
+      const moved = new Set(reconciled.movedToLeftOut)
+      const retryPaths = paths.filter((path) => freshHere.has(path) && !moved.has(path))
+      if (retryPaths.length === 0) {
+        updateCommitBox(projectPath, { drafted: false, writing: false })
+        return false
+      }
+      if (reconciled.reconciledPaths.length === 0) throw failure
+      const retryPartialFiles = collectPartialFileCommits(projectPath, retryPaths)
+      written = await host('git.commitMessage', {
+        projectPath,
+        paths: retryPaths,
+        ...(retryPartialFiles.length > 0 ? { partialFiles: retryPartialFiles } : {}),
+      })
+    }
+
     const latest = useGitStore.getState().box[projectPath] ?? EMPTY_BOX
-    if (latest.edited) {
+    const changedDuringRequest =
+      (commitBoxMessageSeq.get(projectPath) ?? 0) !== startMessageSeq ||
+      latest.message !== startMessage ||
+      (!startEdited && latest.edited)
+    if (changedDuringRequest) {
       updateCommitBox(projectPath, { writing: false })
       return false
     }
@@ -110,6 +189,7 @@ export async function generateCommitMessage(
     return true
   } catch (failure) {
     if (errorCode(failure) === 'conflict') {
+      await reconcilePartialSelections(projectPath)
       options?.onConflict?.()
       refreshGitProject(projectPath)
     }
@@ -136,6 +216,9 @@ export async function loadAmendMessage(
     if (current.edited) return false
     if (current.amendHead === headOid && current.message.trim() !== '') return false
   }
+  const startMessageSeq = commitBoxMessageSeq.get(projectPath) ?? 0
+  const startMessage = current.message
+  const startEdited = current.edited
   updateCommitBox(projectPath, { writing: true, problem: null })
   try {
     const details = await host('git.commit', { projectPath, oid: headOid })
@@ -143,10 +226,14 @@ export async function loadAmendMessage(
     const latestBox = state.box[projectPath] ?? EMPTY_BOX
     const latestHead = state.status[projectPath]?.head.oid
     const stillAmend = getCommitAction(projectPath) === 'amend'
+    const changedDuringRequest =
+      (commitBoxMessageSeq.get(projectPath) ?? 0) !== startMessageSeq ||
+      latestBox.message !== startMessage ||
+      (!startEdited && latestBox.edited)
     if (
       !stillAmend ||
       (latestHead !== undefined && latestHead !== headOid) ||
-      (!options?.force && latestBox.edited)
+      (!options?.force && (latestBox.edited || changedDuringRequest))
     ) {
       updateCommitBox(projectPath, { writing: false })
       return false

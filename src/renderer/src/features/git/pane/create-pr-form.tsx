@@ -33,8 +33,12 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { errorMessage, host } from '@renderer/lib/host'
-import { collectPartialFileCommits } from '@renderer/stores/git-partial-selection'
+import { errorCode, errorMessage, host } from '@renderer/lib/host'
+import { refreshFiles } from '@renderer/stores/files'
+import {
+  collectPartialFileCommits,
+  reconcilePartialSelections,
+} from '@renderer/stores/git-partial-selection'
 import { isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -42,6 +46,7 @@ import {
   createPullRequest,
   pullRequestDraftBranch,
   pullRequestFormOf,
+  refreshGitProject,
   requestPullRequestDraft,
   runGitOperation,
   updatePullRequestForm,
@@ -311,23 +316,63 @@ function CreatePullRequestForm({
     setWritingCommit(true)
     setCommitDraftError(null)
     try {
+      const prepare = async (changed: ChangedFile[]) => {
+        const candidatePaths = [...new Set(selection.ticked.map((file) => file.path))]
+        const reconciled = await reconcilePartialSelections(projectPath, changed, candidatePaths)
+        const baseLeftOut = progress.selection
+          ? selection.leftOut
+          : (useGitStore.getState().leftOut[projectPath] ?? selection.leftOut)
+        const effectiveLeftOut =
+          reconciled.movedToLeftOut.length > 0
+            ? [...new Set([...baseLeftOut, ...reconciled.movedToLeftOut])]
+            : baseLeftOut
+        const check = checkSelection(
+          { ticked: selection.ticked, leftOut: effectiveLeftOut },
+          changed,
+        )
+        if (check.kind !== 'ok') throw new Error(refusalOf(check))
+        return { check, reconciled }
+      }
+
       const changed = await host('git.changes', { projectPath })
-      const check = checkSelection(selection, changed)
-      if (check.kind !== 'ok') throw new Error(refusalOf(check))
+      const { check } = await prepare(changed)
       if (check.paths.length === 0) {
         if (alive.current) setWritingCommit(false)
         return
       }
       const partialFiles = collectPartialFileCommits(projectPath, check.paths)
-      const written = await host('git.commitMessage', {
-        projectPath,
-        paths: check.paths,
-        ...(partialFiles.length > 0 ? { partialFiles } : {}),
-      })
+      let written: string
+      try {
+        written = await host('git.commitMessage', {
+          projectPath,
+          paths: check.paths,
+          ...(partialFiles.length > 0 ? { partialFiles } : {}),
+        })
+      } catch (failure) {
+        if (errorCode(failure) !== 'conflict' || partialFiles.length === 0) throw failure
+        const freshChanged = await host('git.changes', { projectPath })
+        const retry = await prepare(freshChanged)
+        if (retry.check.paths.length === 0) {
+          if (alive.current) setWritingCommit(false)
+          return
+        }
+        if (retry.reconciled.reconciledPaths.length === 0) throw failure
+        const retryPartial = collectPartialFileCommits(projectPath, retry.check.paths)
+        written = await host('git.commitMessage', {
+          projectPath,
+          paths: retry.check.paths,
+          ...(retryPartial.length > 0 ? { partialFiles: retryPartial } : {}),
+        })
+      }
       if (!alive.current) return
       setCommitMsg(written)
       setWritingCommit(false)
     } catch (failure) {
+      if (errorCode(failure) === 'conflict') {
+        await reconcilePartialSelections(projectPath)
+        refreshFiles(projectPath)
+        refreshGitProject(projectPath)
+      }
       if (!alive.current) return
       setCommitDraftError(errorMessage(failure))
       setWritingCommit(false)

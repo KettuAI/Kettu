@@ -1,9 +1,15 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { parseDiffFromFile } from '@pierre/diffs'
 import { afterEach, expect, it } from 'vitest'
+import { extractDiffChangeRefs } from '@shared/diff-change'
 import type { BranchGraphCommit, ChangedFile, GitStatus } from '@shared/git'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import GitPane from '@renderer/features/git/pane/git-pane'
 import { setGitPaneTab, useGitStore } from '@renderer/stores/git'
+import {
+  toggleDiffChange,
+  useGitPartialSelectionStore,
+} from '@renderer/stores/git-partial-selection'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 const FILES: ChangedFile[] = [
@@ -76,18 +82,23 @@ let graphHandler: (params: Record<string, unknown>) => Promise<unknown> = () =>
     remotes: [],
   })
 const cancelledRequests: string[] = []
+let extraRequestHandler:
+  ((method: string, params?: Record<string, unknown>) => Promise<unknown> | undefined) | null = null
 
 Object.assign(window.kettu, {
   agents: {
-    request: (method: string, params?: Record<string, unknown>) =>
-      method === 'git.changes'
+    request: (method: string, params?: Record<string, unknown>) => {
+      const handled = extraRequestHandler?.(method, params)
+      if (handled !== undefined) return handled
+      return method === 'git.changes'
         ? Promise.resolve(FILES)
         : method === 'git.graph'
           ? graphHandler(params ?? {})
           : method === 'git.cancelGraph'
             ? (cancelledRequests.push(String(params?.requestId ?? '')),
               Promise.resolve({ cancelled: true }))
-            : new Promise(() => {}),
+            : new Promise(() => {})
+    },
     onEvent: () => () => {},
     onConnection: () => () => {},
   },
@@ -96,6 +107,8 @@ Object.assign(window.kettu, {
 afterEach(() => {
   cleanup()
   cancelledRequests.length = 0
+  extraRequestHandler = null
+  useGitPartialSelectionStore.setState({ byProject: {} })
   graphHandler = () =>
     Promise.resolve({
       commits: [],
@@ -258,6 +271,102 @@ it('filters commits through one token search field and clears empty results', as
     expect(container.querySelectorAll('[data-filter-token]').length).toBe(0)
 
     guard.expectNoCrash('History commit filter')
+  } finally {
+    guard.restore()
+  }
+})
+
+it('writes commit messages after typing text and commits reconciled unmounted partial selections', async () => {
+  seedStores()
+  useGitStore.setState({ status: { [APP]: status(APP) }, box: {}, leftOut: {} })
+
+  const oldVer = 'a'.repeat(64)
+  const v1 = '1'.repeat(64)
+  const v2 = '2'.repeat(64)
+  const baseText = 'a1\np1\np2\np3\np4\nb1\np5\np6\np7\np8\nc1\n'
+  const v1Text = 'a2\np1\np2\np3\np4\nb2\np5\np6\np7\np8\nc1\n'
+  const v2Text = 'a2\np1\np2\np3\np4\nb2\np5\np6\np7\np8\nc2\n'
+  const parsedV1 = parseDiffFromFile(
+    { name: 'a.ts', contents: baseText },
+    { name: 'a.ts', contents: v1Text },
+  )
+  const v1Changes = extractDiffChangeRefs({
+    oldLines: parsedV1.deletionLines,
+    newLines: parsedV1.additionLines,
+    hunks: parsedV1.hunks,
+    isPartial: parsedV1.isPartial,
+  })
+  // Untick the second hunk while DiffPreview is unmounted, then simulate disk edit to v2.
+  toggleDiffChange(
+    APP,
+    { path: 'a.ts', oldPath: null, oldVersion: oldVer, newVersion: v1, changes: v1Changes },
+    1,
+  )
+
+  const committedPartials: unknown[] = []
+  let generatedIndex = 0
+  extraRequestHandler = (method, params) => {
+    if (method === 'git.fileDiff') {
+      return Promise.resolve({
+        path: 'a.ts',
+        oldText: baseText,
+        newText: v2Text,
+        binary: false,
+        tooLarge: false,
+        oldVersion: oldVer,
+        newVersion: v2,
+      })
+    }
+    if (method === 'git.commitMessage') {
+      generatedIndex++
+      return Promise.resolve(generatedIndex === 1 ? 'feat: first ai msg' : 'feat: second ai msg')
+    }
+    if (method === 'git.commitChanges') {
+      committedPartials.push(params?.partialFiles)
+      return Promise.resolve({ status: status(APP, 3), log: '' })
+    }
+    return undefined
+  }
+
+  const guard = mountGuard()
+  try {
+    act(() => setGitPaneTab('panel-commit', 'changes'))
+    const { container } = render(
+      <TooltipProvider delay={0}>
+        <GitPane projectPath={APP} panel="panel-commit" />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    const subjectInput = container.querySelector<HTMLInputElement>('.kg-commit__subject')
+    const draftButton = container.querySelector<HTMLButtonElement>('.kg-commit__draft button')
+    const commitButton = container.querySelector<HTMLButtonElement>(
+      '.kg-commit__foot button[type="button"]',
+    )
+    expect(subjectInput).not.toBeNull()
+    expect(draftButton).not.toBeNull()
+    expect(commitButton).not.toBeNull()
+
+    // Click AI write when empty -> fills commit message.
+    fireEvent.click(draftButton!)
+    await settle()
+    expect(subjectInput!.value).toBe('feat: first ai msg')
+
+    // Type manual text into the box, then click AI write again -> replaces with fresh AI message.
+    fireEvent.change(subjectInput!, { target: { value: 'manual wip' } })
+    expect(subjectInput!.value).toBe('manual wip')
+    fireEvent.click(draftButton!)
+    await settle()
+    expect(subjectInput!.value).toBe('feat: second ai msg')
+
+    // Click Commit -> sends reconciled v2 partial selection rather than stale v1.
+    fireEvent.click(commitButton!)
+    await settle()
+    expect(committedPartials).toHaveLength(1)
+    expect((committedPartials[0] as { newVersion: string }[])[0]?.newVersion).toBe(v2)
+
+    guard.expectNoCrash('CommitBox AI draft and partial commit')
   } finally {
     guard.restore()
   }

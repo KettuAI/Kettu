@@ -42,11 +42,7 @@ import {
   updateCommitBox,
   useGitStore,
 } from '@renderer/stores/git'
-import {
-  clearPartialForFiles,
-  collectPartialFileCommits,
-  usePartialSelections,
-} from '@renderer/stores/git-partial-selection'
+import { clearPartialForFiles, usePartialSelections } from '@renderer/stores/git-partial-selection'
 import { sameRepoPath } from '@renderer/stores/project-repos'
 import { useViewStore } from '@renderer/stores/view'
 import { conflictsFirst } from '../change-order'
@@ -177,11 +173,9 @@ export function ChangesPage({
         ),
       ]
       if (tickedPaths.length > 0 && (!afterClear.edited || afterClear.message.trim() === '')) {
-        const partialFiles = collectPartialFileCommits(projectPath, tickedPaths)
         void generateCommitMessage(projectPath, tickedPaths, {
           quiet: true,
           onConflict: () => refreshFiles(projectPath),
-          ...(partialFiles.length > 0 ? { partialFiles } : {}),
         })
       }
     }
