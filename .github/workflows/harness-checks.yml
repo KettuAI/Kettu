@@ -76,3 +76,67 @@ jobs:
         env:
           DRY_RUN: ${{ github.ref != 'refs/heads/main' && '--dry-run' || '' }}
         run: node tools/harness-checks/report.mjs harness-checks.json $DRY_RUN
+
+  # Runs in parallel with `check` and stays advisory so drift detection never slows down or blocks
+  # the `harness-checks` artifact that downstream compatibility manifests read.
+  drift:
+    name: Check harness drift
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    continue-on-error: true
+    permissions:
+      contents: read
+      # Reads the previous run's drift results to count consecutive advisory failures.
+      actions: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Read the previous drift results
+        continue-on-error: true
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          workflow="$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID" --jq .workflow_id)"
+          id="$(gh api "repos/$GH_REPO/actions/workflows/$workflow/runs" -X GET \
+            -f branch="$BRANCH" -f status=success -f per_page=1 --jq '.workflow_runs[0].id // empty')"
+          if [ -z "$id" ]; then
+            echo "No earlier successful run; starting drift checks afresh."
+            exit 0
+          fi
+          live="$(gh api "repos/$GH_REPO/actions/runs/$id/artifacts" \
+            --jq '[.artifacts[] | select(.name == "harness-drift" and (.expired | not))] | length')"
+          if [ "$live" = 0 ]; then
+            echo "Run $id kept no drift results; starting afresh."
+            exit 0
+          fi
+          gh run download "$id" --name harness-drift --dir previous-drift
+          echo "Read the drift results of run $id."
+      - name: Check drift and advisories
+        continue-on-error: true
+        run: node tools/harness-checks/check-drift.mjs --previous previous-drift/harness-drift.json --out harness-drift.json
+      - uses: actions/upload-artifact@v7
+        continue-on-error: true
+        with:
+          name: harness-drift
+          path: harness-drift.json
+          if-no-files-found: warn
+          retention-days: 90
+      # Issues come only from main's runs; elsewhere the step says what it would open.
+      - name: Report harness drift and advisories
+        if: hashFiles('harness-drift.json') != ''
+        continue-on-error: true
+        env:
+          DRY_RUN: ${{ github.ref != 'refs/heads/main' && '--dry-run' || '' }}
+        run: node tools/harness-checks/report.mjs --drift harness-drift.json $DRY_RUN
