@@ -1,73 +1,65 @@
-// Sender list rendered inside the sidebar (Activity Bar panel or Classic sidebar) and in the
-// full-sheet narrow-window Inbox view. Virtualized via VirtualRows with one shared gliding hover.
+// Grouped Inbox sender list rendered inside the sidebar (Activity Bar panel or Classic sidebar)
+// and in the full-sheet narrow-window Inbox view. Uses four groups (To do, New, Later, Seen),
+// one shared gliding hover fill, and the bottom-left 6-second Undo bar.
 
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo } from 'react'
 import {
+  ArrowDown01Icon,
   ArrowLeft01Icon,
-  MoreHorizontalIcon,
+  Clock01Icon,
   NotificationOff01Icon,
-  TickDouble02Icon,
+  Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@renderer/components/ui/dropdown-menu'
-import { VirtualRows } from '@renderer/features/files/virtual-rows'
-import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
-import { rowGlide, virtualGaps } from '@renderer/lib/row-glide'
+import { partitionInboxSenders, type InboxGroupId } from '@shared/inbox-groups'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { Icon } from '@renderer/components/affect/app-shell'
+import { Glyph } from '@renderer/features/shell/glyph'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { cn } from '@renderer/lib/utils'
 import { useNow } from '@renderer/lib/use-now'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { markSessionsRead } from '@renderer/stores/sessions'
-import { InboxSenderMark } from './inbox-mark'
+import { InboxRowMark } from './inbox-mark'
 import { useInboxUiStore } from './inbox-store'
-import { useInboxSenders, userReplyTextOfItem, type InboxSenderRow } from './senders-model'
-import { formatInboxTime } from './time-format'
+import { useInboxSenders, type InboxSenderRow } from './senders-model'
+import { formatInboxTime, formatLaterTime } from './time-format'
 
-const INBOX_ROWS_GLIDE = rowGlide('.k-ib-row', '[aria-current="true"]', virtualGaps)
+const INBOX_ROWS_GLIDE = rowGlide(
+  '.k-ib-row',
+  '[aria-current="true"]',
+  (target, list) => target !== list && target.matches('.k-ib-g'),
+)
 
-/** ⋯ dropdown menu for the Inbox list header ("Mark all as read"). */
-export function InboxListMoreMenu({ disabled = false }: { disabled?: boolean }) {
+/** Bottom-left 6-second Undo banner shared by wide sidebar list and narrow Inbox page. */
+export function InboxUndoBannerBar({ floating = false }: { floating?: boolean }) {
   const { t } = useTranslation('overview')
-  const [open, setOpen] = useState(false)
-  const { senders } = useInboxSenders()
+  const undoBanner = useInboxUiStore((s) => s.undoBanner)
+  const undoPendingCommit = useInboxUiStore((s) => s.undoPendingCommit)
 
-  const handleMarkAllRead = useCallback(() => {
-    useInboxUiStore.getState().holdSenderUnread(null)
-    void useAgentInboxStore.getState().markAllRead()
-    const unreadSessionIds = senders
-      .filter((s) => (s.isUnread || s.session?.attention === 'unread') && s.sessionId)
-      .map((s) => s.sessionId!)
-    if (unreadSessionIds.length > 0) {
-      void markSessionsRead(unreadSessionIds).catch(() => {})
-    }
-  }, [senders])
+  if (!undoBanner) return null
 
   return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
-      <DropdownMenuTrigger
-        render={
-          <button
-            type="button"
-            disabled={disabled}
-            aria-label={t('inbox.list.more')}
-            title={t('inbox.list.more')}
-            className="ui-as-icon-btn app-region-no-drag"
-          />
-        }
-      >
-        <Glyph icon={MoreHorizontalIcon} size={17} />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem onClick={handleMarkAllRead}>
-          <MenuGlyph icon={TickDouble02Icon} />
-          {t('inbox.list.markAllRead')}
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <div
+      className={cn('k-ib-undo', floating && 'k-ib-undo--floating')}
+      role="status"
+      data-kind={undoBanner.kind}
+      data-kettu-region="inbox-undo"
+    >
+      <span className="k-ib-undo__icon" aria-hidden="true">
+        <Icon
+          icon={undoBanner.kind === 'later' ? Clock01Icon : Tick02Icon}
+          size={15}
+          stroke={2.1}
+        />
+      </span>
+      <span className="k-ib-undo__label" dir="auto">
+        {undoBanner.label}
+      </span>
+      <button type="button" className="k-ib-undo__btn" onClick={() => undoPendingCommit()}>
+        {t('inbox.actions.undo')}
+      </button>
+    </div>
   )
 }
 
@@ -81,41 +73,151 @@ export function InboxSenderList({
   const { t, i18n } = useTranslation('overview')
   const { senders } = useInboxSenders()
   const selectedSenderKey = useInboxUiStore((s) => s.selectedSenderKey)
+  const allClearShown = useInboxUiStore((s) => s.allClearShown)
+  const heldNewsSenderKey = useInboxUiStore((s) => s.heldNewsSenderKey)
+  const seenCollapsed = useInboxUiStore((s) => s.seenCollapsed)
   const selectSender = useInboxUiStore((s) => s.selectSender)
-  const sentReplies = useInboxUiStore((s) => s.sentReplies)
+  const toggleSeenCollapsed = useInboxUiStore((s) => s.toggleSeenCollapsed)
   const now = useNow()
 
-  const answerLabels = useMemo(
-    () => ({
-      done: t('inbox.answers.done'),
-      approved: t('inbox.answers.approved'),
-      declined: t('inbox.answers.declined'),
-    }),
-    [t],
+  const grouped = useMemo(
+    () =>
+      partitionInboxSenders(senders, {
+        heldNewsKey: heldNewsSenderKey,
+        seenCollapsed,
+      }),
+    [senders, heldNewsSenderKey, seenCollapsed],
   )
 
   const effectiveSelectedKey = useMemo(() => {
     if (variant === 'narrow') return null
+    if (allClearShown && selectedSenderKey === null) return null
     if (selectedSenderKey && senders.some((s) => s.key === selectedSenderKey)) {
       return selectedSenderKey
     }
-    return senders[0]?.key ?? null
-  }, [variant, selectedSenderKey, senders])
-
-  const selectedIndex = useMemo(() => {
-    if (!effectiveSelectedKey) return null
-    const idx = senders.findIndex((s) => s.key === effectiveSelectedKey)
-    return idx >= 0 ? idx : null
-  }, [effectiveSelectedKey, senders])
+    return grouped.ordered[0]?.key ?? senders[0]?.key ?? null
+  }, [variant, allClearShown, selectedSenderKey, senders, grouped.ordered])
 
   const handleOpenSender = useCallback(
-    (sender: InboxSenderRow) => {
-      selectSender(sender.key, { narrowOpen: true })
+    (sender: InboxSenderRow, group: InboxGroupId) => {
+      selectSender(sender.key, {
+        narrowOpen: true,
+        holdInNews: group === 'news',
+        showAllClear: false,
+      })
     },
     [selectSender],
   )
 
-  const rowHeight = variant === 'narrow' ? 62 : 58
+  const handleMarkAllRead = useCallback(() => {
+    useInboxUiStore.getState().holdSenderUnread(null)
+    useInboxUiStore.getState().clearHeldNews()
+    void useAgentInboxStore.getState().markAllRead()
+    const unreadSessionIds = senders
+      .filter((s) => (s.isUnread || s.session?.attention === 'unread') && s.sessionId)
+      .map((s) => s.sessionId!)
+    if (unreadSessionIds.length > 0) {
+      void markSessionsRead(unreadSessionIds).catch(() => {})
+    }
+  }, [senders])
+
+  const hasUnreadNews = grouped.news.some((s) => s.isUnread)
+
+  const renderRow = (sender: InboxSenderRow, group: InboxGroupId) => {
+    const isSelected = sender.key === effectiveSelectedKey
+    const inTodo = group === 'todo'
+    const inLater = group === 'later'
+    const isUnreadNews = group === 'news' && sender.isUnread && !sender.isMuted
+    const timeLabel =
+      inLater && sender.laterAt
+        ? formatLaterTime(sender.laterAt, i18n.language, now)
+        : formatInboxTime(sender.latestAt, i18n.language, now)
+    const timesSuffix =
+      sender.latest?.times && sender.latest.times > 1
+        ? t('inbox.list.times', { count: sender.latest.times })
+        : ''
+
+    return (
+      <button
+        key={sender.key}
+        type="button"
+        className="k-ib-row"
+        aria-current={isSelected ? 'true' : undefined}
+        data-inbox-sender={sender.key}
+        data-kind={sender.visualKind}
+        data-wait={inTodo ? '' : undefined}
+        data-new={isUnreadNews ? '' : undefined}
+        onClick={() => handleOpenSender(sender, group)}
+      >
+        <span className="k-ib-row__i" aria-hidden="true">
+          <InboxRowMark sender={sender} inLater={inLater} />
+        </span>
+        <span className="k-ib-row__m">
+          <b className="k-ib-row__title" dir="auto">
+            {sender.headline}
+          </b>
+          <small className="k-ib-row__meta">
+            {!sender.bot && sender.agentId && (
+              <AgentMark agent={sender.agentId} size={12} hostId={sender.hostId} />
+            )}
+            <span className="k-ib-row__sender" dir="auto">
+              {sender.name}
+              {timesSuffix}
+            </span>
+            {timeLabel && <time className="k-ib-row__time">{timeLabel}</time>}
+          </small>
+        </span>
+        {sender.isMuted ? (
+          <span className="k-ib-mute" aria-label={t('inbox.status.muted')}>
+            <Glyph icon={NotificationOff01Icon} size={13} />
+          </span>
+        ) : isUnreadNews ? (
+          <i className="k-ib-dot" aria-label={t('inbox.status.unread')} />
+        ) : null}
+      </button>
+    )
+  }
+
+  const renderGroup = (
+    group: InboxGroupId,
+    title: string,
+    rows: readonly InboxSenderRow[],
+    options?: { tone?: 'wait'; foldable?: boolean; action?: React.ReactNode },
+  ) => {
+    if (rows.length === 0) return null
+    const folded = Boolean(options?.foldable && seenCollapsed)
+    return (
+      <section
+        key={group}
+        className="k-ib-g"
+        data-group={group}
+        data-tone={options?.tone}
+        aria-label={title}
+      >
+        <h2 className="k-ib-g__head">
+          {options?.foldable ? (
+            <button
+              type="button"
+              className="k-ib-g__fold"
+              aria-expanded={!folded}
+              onClick={toggleSeenCollapsed}
+            >
+              <span>{title}</span>
+              <em className="k-ib-g__count">{rows.length}</em>
+              <Icon icon={ArrowDown01Icon} size={12} stroke={2} />
+            </button>
+          ) : (
+            <span className="k-ib-g__label">
+              <span>{title}</span>
+              <em className="k-ib-g__count">{rows.length}</em>
+            </span>
+          )}
+          {options?.action}
+        </h2>
+        {!folded && rows.map((sender) => renderRow(sender, group))}
+      </section>
+    )
+  }
 
   return (
     <div className="k-ib-panel" data-kettu-region="inbox-list">
@@ -132,115 +234,32 @@ export function InboxSenderList({
           ) : (
             <span className="k-ib-head__title">{t('inbox.title')}</span>
           )}
-          {senders.length > 0 && <InboxListMoreMenu />}
         </div>
       )}
 
-      {senders.length > 0 ? (
-        <VirtualRows
-          count={senders.length}
-          rowHeight={rowHeight}
-          scrollTo={selectedIndex}
-          scrollKey={effectiveSelectedKey}
-          roving
-          glide={INBOX_ROWS_GLIDE}
-          label={t('inbox.title')}
-          className={cn(
-            'k-ib-list',
-            variant === 'classic' && 'k-ib-list--classic',
-            variant === 'narrow' && 'k-ib-list--narrow',
-          )}
-          onRowKey={(index, event) => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              const target = senders[index]
-              if (target) {
-                event.preventDefault()
-                handleOpenSender(target)
-              }
-            }
-            return null
-          }}
-        >
-          {(index, tabIndex) => {
-            const sender = senders[index]!
-            const isSelected = sender.key === effectiveSelectedKey
-            const localReply = sentReplies[sender.key]
-            const replyText =
-              localReply &&
-              localReply.itemId === (sender.latest?.id ?? sender.key) &&
-              localReply.entries.length > 0
-                ? localReply.entries[localReply.entries.length - 1]!.text
-                : userReplyTextOfItem(sender.latest, answerLabels)
-            const reminderAt = sender.dueReminder
-              ? (sender.dueReminder.dueAt ?? sender.dueReminder.at)
-              : 0
-            const showReminderPreview =
-              sender.dueReminder !== null &&
-              (!sender.latest ||
-                sender.latest.status === 'done' ||
-                reminderAt > sender.latest.createdAt)
-            const preview = showReminderPreview
-              ? sender.dueReminder!.note || t('inbox.reminder.heading')
-              : replyText
-                ? t('inbox.list.youPrefix', { text: replyText })
-                : sender.headline
-            const isFresh = !sender.isMuted && (sender.isUnread || sender.hasHandOff)
-            const timeLabel = formatInboxTime(sender.latestAt, i18n.language, now)
+      <div
+        ref={INBOX_ROWS_GLIDE}
+        className={cn(
+          'k-ib-list',
+          variant === 'classic' && 'k-ib-list--classic',
+          variant === 'narrow' && 'k-ib-list--narrow',
+        )}
+        role="region"
+        aria-label={t('inbox.title')}
+      >
+        {renderGroup('todo', t('inbox.groups.todo'), grouped.todo, { tone: 'wait' })}
+        {renderGroup('news', t('inbox.groups.news'), grouped.news, {
+          action: hasUnreadNews ? (
+            <button type="button" className="k-ib-g__action" onClick={handleMarkAllRead}>
+              {t('inbox.list.markAllRead')}
+            </button>
+          ) : undefined,
+        })}
+        {renderGroup('later', t('inbox.groups.later'), grouped.later)}
+        {renderGroup('seen', t('inbox.groups.seen'), grouped.seen, { foldable: true })}
+      </div>
 
-            return (
-              <button
-                key={sender.key}
-                type="button"
-                className="k-ib-row"
-                tabIndex={tabIndex}
-                aria-current={isSelected ? 'true' : undefined}
-                data-inbox-sender={sender.key}
-                onClick={() => handleOpenSender(sender)}
-              >
-                <span className="k-ib-who">
-                  <InboxSenderMark sender={sender} size={19} botSize={32} />
-                </span>
-                <span className="k-ib-row__m">
-                  <span className="k-ib-row__line">
-                    <span className="k-ib-row__name" data-new={isFresh ? '' : undefined} dir="auto">
-                      {sender.name}
-                    </span>
-                    {timeLabel && <time className="k-ib-row__time">{timeLabel}</time>}
-                  </span>
-                  <span className="k-ib-row__line">
-                    <span
-                      className="k-ib-row__sub"
-                      data-bad={
-                        sender.isUnreadFailure && !replyText && !showReminderPreview
-                          ? ''
-                          : undefined
-                      }
-                      dir="auto"
-                    >
-                      {preview}
-                    </span>
-                    {sender.isMuted ? (
-                      <span className="k-ib-mute" aria-label={t('inbox.status.muted')}>
-                        <Glyph icon={NotificationOff01Icon} size={13} />
-                      </span>
-                    ) : sender.hasHandOff ? (
-                      <i
-                        className="k-ib-dot"
-                        data-tone="fox"
-                        aria-label={t('inbox.status.handOff')}
-                      />
-                    ) : sender.isUnread ? (
-                      <i className="k-ib-dot" aria-label={t('inbox.status.unread')} />
-                    ) : null}
-                  </span>
-                </span>
-              </button>
-            )
-          }}
-        </VirtualRows>
-      ) : (
-        <div className="k-ib-list" />
-      )}
+      {variant !== 'narrow' && <InboxUndoBannerBar />}
     </div>
   )
 }

@@ -484,6 +484,7 @@ export class DecisionCards {
     this.host.deps.agentInbox?.resolveOpenForSessions?.([sessionId], {
       kinds,
       excludeAutoReports: true,
+      excludeUnansweredItems: true,
       ...(options.excludeTurnId !== undefined ? { excludeTurnId: options.excludeTurnId } : {}),
       label: 'Handled in session',
       outcome: options.outcome,

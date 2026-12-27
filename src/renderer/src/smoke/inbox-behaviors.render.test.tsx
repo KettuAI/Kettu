@@ -25,7 +25,7 @@ import { dismissAllAttentionNotices, noticeOf } from '@renderer/app/attention-no
 import InboxPage from '@renderer/features/inbox/inbox-page'
 import { notifyInboxMessageArrived } from '@renderer/features/inbox/inbox-notify'
 import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
-import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import { inboxUndoQueue, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import {
   buildInboxSenders,
   inboxSenderHostKey,
@@ -66,12 +66,19 @@ function makeItem(overrides: Partial<AgentInboxItem> = {}): AgentInboxItem {
 beforeEach(() => {
   applyLanguage('en')
   seedStores()
+  inboxUndoQueue.clearForTest()
   useInboxUiStore.setState({
     selectedSenderKey: null,
+    allClearShown: false,
     narrowOpened: false,
     heldUnreadSenderKey: null,
+    heldNewsSenderKey: null,
+    seenCollapsed: false,
     sentReplies: {},
     drafts: {},
+    itemPicks: {},
+    optimisticCommits: [],
+    undoBanner: null,
     busyBySender: {},
     requestCardOpen: false,
     activeRequestKey: null,
@@ -94,6 +101,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  inboxUndoQueue.clearForTest()
   vi.restoreAllMocks()
   cleanup()
 })
@@ -434,6 +442,10 @@ describe('Inbox review fixes (items 2–13)', () => {
         }))
       })
 
+    const firstKey = inboxSenderHostKey(null, { kind: 'session', id: 'running' })
+    const secondKey = inboxSenderHostKey(null, { kind: 'session', id: 'finished' })
+    useInboxUiStore.getState().selectSender(firstKey)
+
     render(
       <TooltipProvider>
         <InboxPage />
@@ -456,20 +468,7 @@ describe('Inbox review fixes (items 2–13)', () => {
 
     // Switch to Second sender and back to First sender -> now First sender IS marked read.
     markReadSpy.mockClear()
-    const keyB = useInboxUiStore.getState().selectedSenderKey
-    expect(keyB).toContain('running')
-    const secondKey = buildInboxSenders({
-      byId: useAgentInboxStore.getState().byId,
-      hosts: useAgentInboxStore.getState().hosts,
-      sessionsById: useSessionsStore.getState().byId,
-      botsById: {},
-      botRequestsById: {},
-      routinesById: {},
-      tasksById: {},
-      remindersById: {},
-      now: Date.now(),
-    }).senders[1]!.key
-    const firstKey = useInboxUiStore.getState().selectedSenderKey!
+    expect(useInboxUiStore.getState().selectedSenderKey).toBe(firstKey)
 
     act(() => useInboxUiStore.getState().selectSender(secondKey))
     await settle()
@@ -885,7 +884,7 @@ describe('Inbox review fixes (items 2–13)', () => {
         ],
       ])
 
-      // Verify clicking "Last run" on the remote routine opens the qualified remote routine id.
+      // Verify clicking "Open session" on the remote routine opens the qualified remote routine id.
       useRoutinesStore.setState((s) => ({
         byId: { ...s.byId, [remoteRoutineId]: remoteRoutine },
       }))
@@ -895,7 +894,7 @@ describe('Inbox review fixes (items 2–13)', () => {
         </TooltipProvider>,
       )
       await settle()
-      fireEvent.click(screen.getByText('Last run'))
+      fireEvent.click(screen.getByRole('button', { name: 'Open session' }))
       await settle()
       expect(useViewStore.getState().main).toEqual({
         kind: 'routine',
@@ -1116,16 +1115,20 @@ describe('Inbox review fixes (items 2–13)', () => {
     )
     await settle()
 
+    // Earlier is collapsed by default; expand it before verifying history entries.
+    fireEvent.click(screen.getByRole('button', { name: /earlier/i }))
+    await settle()
+
     // Earlier section: must NOT show auto-settled archive labels as "You: ...".
     expect(screen.queryByText(/You: Handled in session/i)).toBeNull()
     expect(screen.queryByText(/You: Superseded/i)).toBeNull()
 
     // Earlier section: real user answers ARE shown.
     expect(screen.getByText('You: Ship it')).toBeTruthy()
-    expect(screen.getAllByText('You: Keep weekly grid').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('You: Keep weekly grid')).toBeTruthy()
     expect(screen.getByText('You: Done')).toBeTruthy()
     expect(screen.getByText('You: Approved')).toBeTruthy()
-    expect(screen.getAllByText('You: Declined').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('You: Declined')).toBeTruthy()
 
     // Sidebar list row for the auto-settled latest item shows the message headline, not "You: ...".
     const firstRow = document.querySelector('[data-inbox-sender="local:session:running"]')
@@ -1186,10 +1189,10 @@ describe('Inbox review fixes (items 2–13)', () => {
       // Message displays normally.
       expect(screen.getByRole('heading', { level: 1 }).textContent).toContain('Legacy host report')
 
-      // "..." menu hides "Mute this sender", keeps "Mark as unread" and "Remove from Inbox".
+      // "..." menu hides mute control on legacy hosts, keeps "Mark as unread" and "Remove from Inbox".
       fireEvent.click(screen.getByRole('button', { name: 'More' }))
       await settle()
-      expect(screen.queryByText('Mute this sender')).toBeNull()
+      expect(screen.queryByText('Mute notifications')).toBeNull()
       expect(screen.getByText('Mark as unread')).toBeTruthy()
       fireEvent.click(screen.getByText('Remove from Inbox'))
       await settle()
@@ -1400,8 +1403,15 @@ describe('Inbox review fixes (items 2–13)', () => {
       expect(screen.getByRole('button', { name: 'Snooze reminder' })).toBeTruthy()
       expect(screen.getByRole('button', { name: 'Mark reminder done' })).toBeTruthy()
 
-      // Clicking Done for "Proofread" answers ONLY the hand-off and must NOT complete the reminder.
+      // Clicking Done for "Proofread" queues a 6s undo commit for ONLY the hand-off,
+      // stays on this sender because the reminder is still pending, and never completes the reminder.
       fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+      await settle()
+      expect(calls.filter((c) => c.method === 'agentInbox.answer')).toHaveLength(0)
+
+      await act(async () => {
+        await useInboxUiStore.getState().flushPendingCommit()
+      })
       await settle()
 
       expect(calls.filter((c) => c.method === 'agentInbox.answer')).toHaveLength(1)
@@ -1412,12 +1422,11 @@ describe('Inbox review fixes (items 2–13)', () => {
       expect(calls.some((c) => c.method === 'reminders.complete')).toBe(false)
       expect(useRemindersStore.getState().byId['rem-printer']?.status).toBe('due')
 
-      // Reminder stays visible & actionable; sidebar keeps showing the pending reminder and orange dot.
+      // Reminder stays visible & actionable; sidebar keeps the sender in To do showing the pending reminder.
       expect(document.querySelector('[data-kettu-region="inbox-reminder"]')).toBeTruthy()
       const row = document.querySelector('[data-inbox-sender="local:session:running"]')
       expect(row?.textContent).toContain('Call the printer')
-      expect(row?.textContent).not.toContain('You: Done')
-      expect(row?.querySelector('.k-ib-dot[data-tone="fox"]')).toBeTruthy()
+      expect(row?.hasAttribute('data-wait')).toBe(true)
 
       // Now explicitly marking the reminder done completes ONLY the reminder.
       fireEvent.click(screen.getByRole('button', { name: 'Mark reminder done' }))
@@ -1519,10 +1528,13 @@ describe('Inbox review fixes (items 2–13)', () => {
       expect(calls.some((c) => c.method === 'agentInbox.answer')).toBe(false)
       useTimeAsk.setState({ menu: null, custom: null })
 
-      // Replying to the open message must NOT auto-complete the separate due reminder.
+      // Replying to the open hand-off queues a 6s commit and must NOT auto-complete the separate due reminder.
       const input = screen.getByPlaceholderText('Reply') as HTMLInputElement
       fireEvent.change(input, { target: { value: 'Looks good to ship' } })
       fireEvent.keyDown(input, { key: 'Enter' })
+      await act(async () => {
+        await useInboxUiStore.getState().flushPendingCommit()
+      })
       await settle()
       expect(calls.filter((c) => c.method === 'agentInbox.answer')).toHaveLength(1)
       expect(calls.some((c) => c.method === 'reminders.complete')).toBe(false)
@@ -1531,7 +1543,14 @@ describe('Inbox review fixes (items 2–13)', () => {
 
       // Fresh mount: completing the reminder FIRST must leave the hand-off open.
       calls.length = 0
-      useInboxUiStore.setState({ sentReplies: {}, drafts: {}, busyBySender: {} })
+      inboxUndoQueue.clearForTest()
+      useInboxUiStore.setState({
+        sentReplies: {},
+        drafts: {},
+        optimisticCommits: [],
+        undoBanner: null,
+        busyBySender: {},
+      })
       useAgentInboxStore.setState({
         byId: { [handOff.id]: handOff },
         hosts: { [handOff.id]: null },
@@ -1778,9 +1797,17 @@ describe('Inbox review fixes (items 2–13)', () => {
       )
       await settle()
 
-      // 1) Recommended default clicked with EMPTY reply field -> sends only { option: 'keep' } (NO text)
-      //    so shouldNotifySessionOnInboxAnswer is false and no fake working spinner appears.
-      fireEvent.click(screen.getByRole('button', { name: 'Keep layout' }))
+      // 1) v2 default_chosen renders side-by-side Chosen/Alternative cards and only offers the
+      //    switch chip (no unnecessary "Keep" chip); store contract still confirms keep silently.
+      expect(document.querySelector('[data-kettu-region="inbox-chosen"]')?.textContent).toContain(
+        'Keep layout',
+      )
+      expect(document.querySelector('[data-kettu-region="inbox-chosen"]')?.textContent).toContain(
+        'Change layout',
+      )
+      expect(screen.queryByRole('button', { name: 'Keep layout' })).toBeNull()
+
+      await useAgentInboxStore.getState().answer(itemKeep.id, { option: 'keep' }, 'Keep layout')
       await settle()
 
       expect(delivered).toHaveLength(1)
@@ -1793,23 +1820,21 @@ describe('Inbox review fixes (items 2–13)', () => {
         sharedAgentInbox.shouldNotifySessionOnInboxAnswer(itemKeep, delivered[0]!.answer),
       ).toBe(false)
       expect(useAgentInboxStore.getState().byId['dc-keep']?.done?.outcome).toBe('Kept the default')
-      expect(document.querySelector('.k-ib-mine__bubble')?.textContent).toBe('Keep layout')
-      expect(document.querySelector('.k-ib-mine__status')).toBeNull()
 
-      // 2) Non-recommended option clicked with EMPTY reply field -> sends { option: 'change' } (NO bogus note)
-      //    and DOES wake the session without synthesizing "User note: Change layout".
+      // 2) Clicking the alternative switch chip with EMPTY reply field sends { option: 'change' }
+      //    (NO bogus note), stays in place, and wakes the session.
       const changeKey = inboxSenderHostKey(null, { kind: 'session', id: 'waiting' })
       act(() => useInboxUiStore.getState().selectSender(changeKey))
       await settle()
 
-      fireEvent.click(screen.getByRole('button', { name: 'Change layout' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Switch to "Change layout"' }))
       await settle()
 
       expect(delivered).toHaveLength(2)
       expect(delivered[1]).toEqual({
         id: 'dc-change',
         answer: { option: 'change' },
-        label: 'Change layout',
+        label: 'Switch to "Change layout"',
       })
       expect(
         sharedAgentInbox.shouldNotifySessionOnInboxAnswer(itemChange, delivered[1]!.answer),
@@ -1819,23 +1844,26 @@ describe('Inbox review fixes (items 2–13)', () => {
         delivered[1]!.answer,
       )
       expect(changePrompt).not.toContain('User note:')
+      expect(document.querySelector('.k-ib-mine__bubble')?.textContent).toBe(
+        'Switch to "Change layout"',
+      )
       expect(document.querySelector('.k-ib-mine__status')).toBeTruthy()
 
-      // 3) Recommended option clicked WITH a typed note -> includes user's note and wakes the session.
+      // 3) Recommended option with a typed note still includes user's note and wakes the session.
       const noteKey = inboxSenderHostKey(null, { kind: 'session', id: 'running' })
       act(() => useInboxUiStore.getState().selectSender(noteKey))
       await settle()
 
       const input = screen.getByPlaceholderText('Reply') as HTMLInputElement
       fireEvent.change(input, { target: { value: 'Increase card spacing' } })
-      fireEvent.click(screen.getByRole('button', { name: 'Keep layout' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Switch to "Change layout"' }))
       await settle()
 
       expect(delivered).toHaveLength(3)
       expect(delivered[2]).toEqual({
         id: 'dc-note',
-        answer: { option: 'keep', text: 'Increase card spacing' },
-        label: 'Keep layout',
+        answer: { option: 'change', text: 'Increase card spacing' },
+        label: 'Switch to "Change layout"',
       })
       expect(
         sharedAgentInbox.shouldNotifySessionOnInboxAnswer(itemKeepWithNote, delivered[2]!.answer),

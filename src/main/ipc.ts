@@ -2607,6 +2607,11 @@ export function registerIpcHandlers({
     else log.warn('Rejected "app:set-unsaved-guards" with malformed names')
   })
 
+  on('app:set-pending-flush', (event, pending) => {
+    if (typeof pending === 'boolean') quit.setPendingFlush(event.sender, pending)
+    else log.warn('Rejected "app:set-pending-flush" with invalid pending flag')
+  })
+
   on('app:page-visibility', (event, hidden) => {
     if (typeof hidden !== 'boolean') return
     const window = BrowserWindow.fromWebContents(event.sender)

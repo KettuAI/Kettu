@@ -941,3 +941,190 @@ it('supports mute, removeSender, restoreSender, and merges/closes routine failur
     done: { answer: 'archive', label: 'Resolved', outcome: 'Resolved by a later run' },
   })
 })
+
+it('handles multi-item post_inbox with partial answers, combined session prompt, duplicate guard, and legacy text reply', async () => {
+  const { host, window, id } = await readySession()
+
+  const posted = await callMcpTool(host, id, 'post_inbox', {
+    kind: 'hand_off',
+    title: '3 feedback items for you',
+    context: 'Reviewed 41 items; 3 need your call.',
+    items: [
+      {
+        id: 'dst',
+        title: 'Reminder fires early after DST',
+        tag: 'Impact',
+        context: 'In `src/reminders/schedule.ts`.',
+        choices: [
+          { id: 'now', title: 'Fix now', recommended: true },
+          { id: 'later', title: 'Move to 1.5' },
+        ],
+      },
+      {
+        id: 'crash',
+        title: 'Crash importing 5,000 rows',
+        choices: [
+          { id: 'merge', title: 'Merge into #212', recommended: true },
+          { id: 'new', title: 'Open separate issue' },
+        ],
+      },
+      {
+        id: 'weekly',
+        title: 'Weekly view on home',
+        choices: [
+          { id: 'opt', title: 'Make it an option', recommended: true },
+          { id: 'skip', title: 'Skip' },
+        ],
+      },
+    ],
+  })
+  expect(posted.isError).toBeUndefined()
+  const itemId = String(posted.structuredContent?.id)
+
+  const listed = await window.request('agentInbox.list', { status: 'open' })
+  const created = listed.items.find((i) => i.id === itemId)!
+  expect(created.intro).toBe('Reviewed 41 items; 3 need your call.')
+  expect(created.context).toContain('1. **Reminder fires early after DST** (Impact)')
+  expect(created.items).toHaveLength(3)
+
+  // Partial answer of 2 items sends one combined follow-up prompt and keeps the message open.
+  const partialRes = await window.request('agentInbox.answer', {
+    id: itemId,
+    answer: {
+      items: [
+        { itemId: 'dst', choiceId: 'now' },
+        { itemId: 'crash', text: 'Repro with 10k rows first' },
+      ],
+      text: 'Start with DST',
+    },
+  })
+  expect(partialRes.item.status).toBe('open')
+  expect(partialRes.item.items?.[0]?.answered?.label).toBe('Fix now')
+  expect(partialRes.item.items?.[1]?.answered?.label).toBe('Repro with 10k rows first')
+  expect(partialRes.item.items?.[2]?.answered).toBeUndefined()
+
+  await window.until(() =>
+    window.entries(id).some((entry) => {
+      if (entry.kind !== 'user' || entry.from?.event?.kind !== 'inbox_answer') return false
+      const text = entry.content.map((p) => (p.type === 'text' ? p.text : '')).join('\n')
+      return (
+        text.includes('Reminder fires early after DST: Fix now') &&
+        text.includes('Crash importing 5,000 rows: Repro with 10k rows first') &&
+        text.includes('User note: Start with DST')
+      )
+    }),
+  )
+  await window.untilStatus(id, 'ready')
+
+  // Re-answering an already answered sub-item fails with ALREADY_ANSWERED.
+  let dupErr: unknown
+  try {
+    await window.request('agentInbox.answer', {
+      id: itemId,
+      answer: { items: [{ itemId: 'dst', choiceId: 'later' }] },
+    })
+  } catch (caught) {
+    dupErr = caught
+  }
+  expect(dupErr).toBeInstanceOf(PortRequestError)
+  expect((dupErr as PortRequestError).data).toMatchObject({ reason: ALREADY_ANSWERED })
+
+  // Answering the remaining sub-item settles the whole item as done.
+  const finalRes = await window.request('agentInbox.answer', {
+    id: itemId,
+    answer: { items: [{ itemId: 'weekly', choiceId: 'opt' }] },
+  })
+  expect(finalRes.item.status).toBe('done')
+  await window.untilStatus(id, 'ready')
+
+  // Legacy client single-sentence reply settles a multi-item message in one shot.
+  const legacyPosted = await callMcpTool(host, id, 'post_inbox', {
+    kind: 'hand_off',
+    title: '2 quick questions',
+    items: [
+      { id: 'q1', title: 'Q1', choices: [{ id: 'a', title: 'A' }] },
+      { id: 'q2', title: 'Q2', choices: [{ id: 'b', title: 'B' }] },
+    ],
+  })
+  const legacyId = String(legacyPosted.structuredContent?.id)
+  const legacyDone = await window.request('agentInbox.answer', {
+    id: legacyId,
+    answer: { text: 'Go with A and B' },
+  })
+  expect(legacyDone.item.status).toBe('done')
+  await window.untilStatus(id, 'ready')
+
+  // A `report` (or `failed`) with 3 items stays open after answering 1 item and letting the
+  // continuation turn finish, leaving the remaining 2 items answerable.
+  const reportPosted = await callMcpTool(host, id, 'post_inbox', {
+    kind: 'report',
+    title: 'Three follow-ups to decide',
+    context: 'Finished the audit; three choices remain.',
+    items: [
+      {
+        id: 'r1',
+        title: 'First report item',
+        choices: [
+          { id: 'fix', title: 'Fix now', recommended: true },
+          { id: 'later', title: 'Later' },
+        ],
+      },
+      {
+        id: 'r2',
+        title: 'Second report item',
+        choices: [
+          { id: 'keep', title: 'Keep' },
+          { id: 'drop', title: 'Drop' },
+        ],
+      },
+      {
+        id: 'r3',
+        title: 'Third report item',
+        choices: [
+          { id: 'ship', title: 'Ship' },
+          { id: 'hold', title: 'Hold' },
+        ],
+      },
+    ],
+  })
+  expect(reportPosted.isError).toBeUndefined()
+  const reportItemId = String(reportPosted.structuredContent?.id)
+
+  const reportPartial = await window.request('agentInbox.answer', {
+    id: reportItemId,
+    answer: { items: [{ itemId: 'r1', choiceId: 'fix' }] },
+  })
+  expect(reportPartial.item.status).toBe('open')
+
+  // Wait for the continuation turn triggered by the partial answer to run and finish cleanly.
+  await window.until(() =>
+    window.entries(id).some((entry) => {
+      if (entry.kind !== 'user' || entry.from?.event?.kind !== 'inbox_answer') return false
+      return entry.content.some(
+        (part) => part.type === 'text' && part.text.includes('First report item: Fix now'),
+      )
+    }),
+  )
+  await window.untilStatus(id, 'ready')
+
+  // The report must STILL be open with r1 answered and r2/r3 still unanswered and answerable.
+  const openAfterTurn = await window.request('agentInbox.list', { status: 'open' })
+  const stillOpen = openAfterTurn.items.find((entry) => entry.id === reportItemId)
+  expect(stillOpen).toBeDefined()
+  expect(stillOpen?.status).toBe('open')
+  expect(stillOpen?.items?.[0]?.answered?.label).toBe('Fix now')
+  expect(stillOpen?.items?.[1]?.answered).toBeUndefined()
+  expect(stillOpen?.items?.[2]?.answered).toBeUndefined()
+
+  const reportFinal = await window.request('agentInbox.answer', {
+    id: reportItemId,
+    answer: {
+      items: [
+        { itemId: 'r2', choiceId: 'keep' },
+        { itemId: 'r3', choiceId: 'ship' },
+      ],
+    },
+  })
+  expect(reportFinal.item.status).toBe('done')
+  await window.untilStatus(id, 'ready')
+})

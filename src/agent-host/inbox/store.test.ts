@@ -1646,4 +1646,92 @@ describe('AgentInboxStore', () => {
     expect(store.get(sessionAutoFailed.id)?.status).toBe('done')
     expect(store.get(sessionAutoFailed.id)?.done?.label).toBe('Handled in session')
   })
+
+  it('supports partial multi-item answers, rejects re-answering answered sub-items, and settles on completion or legacy reply', async () => {
+    const dir = await makeTempDir()
+    let now = 10_000
+    const store = new AgentInboxStore({
+      file: agentInboxFile(dir, () => {}),
+      now: () => (now += 100),
+    })
+    await store.load()
+
+    const multi = store.add({
+      sessionId: 's-multi',
+      kind: 'hand_off',
+      title: '3 items for you',
+      taskTitle: 'Feedback triage',
+      intro: 'Triaged 41 items.',
+      context: 'Triaged 41 items.\n\n1. **First**\n2. **Second**\n3. **Third**',
+      items: [
+        {
+          id: 'a',
+          title: 'First',
+          choices: [
+            { id: 'fix', title: 'Fix now', recommended: true },
+            { id: 'skip', title: 'Skip' },
+          ],
+        },
+        {
+          id: 'b',
+          title: 'Second',
+          choices: [{ id: 'merge', title: 'Merge into #212' }],
+        },
+        {
+          id: 'c',
+          title: 'Third',
+          choices: [{ id: 'opt', title: 'Make it an option' }],
+        },
+      ],
+    })
+
+    // Partial answer for 2 of 3 keeps item open and records answered sub-items.
+    const partial = store.markAnswered(multi.id, {
+      items: [
+        { itemId: 'a', choiceId: 'fix' },
+        { itemId: 'b', text: 'Track separately' },
+      ],
+    })
+    expect(partial.status).toBe('open')
+    expect(partial.unread).toBe(false)
+    expect(partial.items?.[0]?.answered).toMatchObject({ choiceId: 'fix', label: 'Fix now' })
+    expect(partial.items?.[1]?.answered).toMatchObject({
+      text: 'Track separately',
+      label: 'Track separately',
+    })
+    expect(partial.items?.[2]?.answered).toBeUndefined()
+
+    // Re-answering an already answered sub-item fails with ALREADY_ANSWERED.
+    let err: unknown
+    try {
+      store.markAnswered(multi.id, { items: [{ itemId: 'a', choiceId: 'skip' }] })
+    } catch (caught) {
+      err = caught
+    }
+    expect(err).toBeInstanceOf(HostError)
+    expect((err as HostError).data).toMatchObject({ reason: ALREADY_ANSWERED })
+
+    // Answering the final unanswered sub-item settles the whole item as done.
+    const finished = store.markAnswered(multi.id, { items: [{ itemId: 'c', choiceId: 'opt' }] })
+    expect(finished.status).toBe('done')
+    expect(finished.items?.[2]?.answered).toMatchObject({
+      choiceId: 'opt',
+      label: 'Make it an option',
+    })
+
+    // Legacy single-sentence text reply on a multi-item post settles the entire item at once.
+    const legacyMulti = store.add({
+      sessionId: 's-multi',
+      kind: 'hand_off',
+      title: '2 more items',
+      taskTitle: 'Feedback triage',
+      items: [
+        { id: 'x', title: 'X', choices: [{ id: 'y', title: 'Yes' }] },
+        { id: 'z', title: 'Z', choices: [{ id: 'n', title: 'No' }] },
+      ],
+    })
+    const legacyDone = store.markAnswered(legacyMulti.id, { text: 'Do both defaults' })
+    expect(legacyDone.status).toBe('done')
+    expect(legacyDone.done?.answer).toEqual({ text: 'Do both defaults' })
+  })
 })
