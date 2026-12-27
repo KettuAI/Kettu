@@ -23,6 +23,7 @@ import type { RowDef, SectionDef } from './model'
 import {
   AlwaysOnTop,
   BackgroundMotion,
+  NewSessionGlow,
   TrustInKettuLook,
   CloseSidePanelWithLastTab,
   ColorMode,
@@ -144,6 +145,12 @@ export function useAppearanceSection(): SectionDef {
         setting: 'appearance.background-motion',
         group: motionGroup,
         render: () => <BackgroundMotion label={t('appearance.backgroundMotion.name')} />,
+      },
+      {
+        id: 'new-session-glow',
+        setting: 'appearance.new-session-glow',
+        group: motionGroup,
+        render: () => <NewSessionGlow label={t('appearance.newSessionGlow.name')} />,
       },
       {
         id: 'zoom',

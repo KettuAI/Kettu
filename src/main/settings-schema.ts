@@ -1014,6 +1014,7 @@ const SECTION_FIELDS = {
     conversationWidth: oneOf(...CONVERSATION_WIDTHS),
     codeBlockWrap: isBoolean,
     codeBlockExpand: isBoolean,
+    newSessionGlow: isBoolean,
     reduceMotion: oneOf('system', 'always'),
     backgroundMotion: isBoolean,
     powerSaving: isBoolean,

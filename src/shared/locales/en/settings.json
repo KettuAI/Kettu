@@ -734,6 +734,11 @@
       "always": "Always",
       "descriptionOther": "System follows your operating system. Always removes movement everywhere."
     },
+    "newSessionGlow": {
+      "name": "New session background",
+      "description": "A soft glow that drifts around the composer. It stays still with Reduce motion on or on battery.",
+      "keywords": "new session page background glow light animation wallpaper composer plain"
+    },
     "backgroundMotion": {
       "name": "Keep animations in the background",
       "description": "When off, animations pause while another app is focused to save power.",

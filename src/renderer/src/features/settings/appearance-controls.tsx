@@ -87,6 +87,21 @@ export function BackgroundMotion({ label }: { label: string }) {
   )
 }
 
+export function NewSessionGlow({ label }: { label: string }) {
+  const checked = useSettings().appearance.newSessionGlow
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ appearance: { newSessionGlow: v } })}
+      />
+    </>
+  )
+}
+
 export function TrustInKettuLook({ label }: { label: string }) {
   const checked = useSettings().appearance.trustInKettuLook
   const [apply, error] = useApply()
