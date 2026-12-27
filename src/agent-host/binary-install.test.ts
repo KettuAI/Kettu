@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { fetchProgramLatest } from './agent-updates'
 import { ANTIGRAVITY } from './agents/antigravity'
+import { AUTOHAND } from './agents/autohand'
 import { CLAUDE_CODE, claudeReleaseUrl, claudeUpdateChannel } from './agents/claude-code'
 import { CODEX, parseCodexReleaseVersion } from './agents/codex'
 import { GEMINI } from './agents/gemini'
 import { GROK } from './agents/grok'
 import { KILO } from './agents/kilo'
+import { MINIMAX } from './agents/minimax'
+import { MUSE } from './agents/muse'
 import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
 import {
@@ -27,7 +30,9 @@ import {
   type BinaryInstalls,
   type PlanContext,
 } from './binary-install'
+import { BUNDLED, targetRelease } from './harness-versions'
 import { installOffer } from './install-offer'
+import { followsRegistry, registryRelease } from './registry'
 
 function planContext(
   overrides: Partial<PlanContext> & { executables?: readonly string[] } = {},
@@ -1436,5 +1441,195 @@ describe("installs no package manager of Kettu's updates (#6633)", () => {
         'win32',
       ),
     ).toEqual({ manager: 'npm', dir: roaming })
+  })
+})
+
+describe('ACP Registry migration for Muse Code, Autohand Code, and MiniMax Code', () => {
+  it('follows the ACP Registry and ignores stale non-registry manifest recommendations', () => {
+    expect(followsRegistry(MUSE)).toBe(true)
+    expect(followsRegistry(AUTOHAND)).toBe(true)
+    expect(followsRegistry(MINIMAX)).toBe(true)
+    expect(BUNDLED.kettu.has('muse')).toBe(false)
+    expect(BUNDLED.kettu.has('autohand')).toBe(false)
+
+    // Muse Code: bare binary across all 6 platforms with SHA-256 and ./muse(./muse.exe).
+    for (const [platform, arch, expectedCmd] of [
+      ['darwin', 'arm64', './muse'],
+      ['darwin', 'x64', './muse'],
+      ['linux', 'arm64', './muse'],
+      ['linux', 'x64', './muse'],
+      ['win32', 'arm64', './muse.exe'],
+      ['win32', 'x64', './muse.exe'],
+    ] as const) {
+      const release = registryRelease(BUNDLED.registry, MUSE, platform, arch)
+      expect(release).toMatchObject({
+        kind: 'archive',
+        version: '1.5.5',
+        entry: { cmd: expectedCmd, args: ['acp'], bare: true },
+      })
+      if ('entry' in release) expect(release.entry.sha256).toMatch(/^[0-9a-f]{64}$/)
+    }
+
+    const staleMuseRule = {
+      kettu: '*',
+      recommended: '1.5.5-R11585.1',
+      broken: [],
+      sha256: {},
+    }
+    expect(
+      targetRelease(MUSE, BUNDLED.registry, BUNDLED, 'darwin', 'arm64', staleMuseRule),
+    ).toMatchObject({
+      kind: 'archive',
+      version: '1.5.5',
+      source: 'registry',
+      entry: { cmd: './muse', args: ['acp'], bare: true },
+    })
+
+    // Autohand Code: native archive with SHA-256; ignores stale 0.2.1 adapter recommendation.
+    const staleAutohandRule = {
+      kettu: '*',
+      recommended: '0.2.1',
+      broken: [],
+      sha256: {},
+    }
+    const autohandRelease = targetRelease(
+      AUTOHAND,
+      BUNDLED.registry,
+      BUNDLED,
+      'darwin',
+      'arm64',
+      staleAutohandRule,
+    )
+    expect(autohandRelease).toMatchObject({
+      kind: 'archive',
+      version: '0.9.16',
+      source: 'registry',
+      entry: { cmd: './autohand', args: ['--acp'] },
+    })
+    if (autohandRelease?.kind === 'archive') {
+      expect(autohandRelease.entry.bare).toBeUndefined()
+      expect(autohandRelease.entry.sha256).toMatch(/^[0-9a-f]{64}$/)
+    }
+
+    // MiniMax Code: @minimax-ai/code-acp package from ACP Registry.
+    expect(targetRelease(MINIMAX, BUNDLED.registry, BUNDLED, 'darwin', 'arm64')).toEqual({
+      kind: 'package',
+      version: '0.9.2',
+      source: 'registry',
+    })
+  })
+
+  it('offers archive, brew and npm (never script) for Autohand Code and scopes Node need to npm', async () => {
+    const release = targetRelease(AUTOHAND, BUNDLED.registry, BUNDLED, 'darwin', 'arm64')
+    expect(release?.kind).toBe('archive')
+    const archive =
+      release?.kind === 'archive' ? { version: release.version, entry: release.entry } : null
+
+    const plans = await installPlans(
+      AUTOHAND.installs!,
+      planContext({
+        platform: 'darwin',
+        agentId: 'autohand',
+        archive,
+        executables: ['/opt/homebrew/bin/brew', '/bin/bash', '/usr/bin/curl'],
+      }),
+    )
+    expect(plans.map((plan) => plan.id)).toEqual(['archive', 'brew', 'npm'])
+    expect(plans[0]?.archive?.folder).toBe('/Users/alice/.kettu/harnesses/autohand/0.9.16')
+    expect(plans[1]?.command).toBe('brew install autohandai/code/autohand-code')
+    expect(plans[2]?.command).toBe('npm install -g autohand-cli')
+
+    const offer = installOffer({
+      def: AUTOHAND,
+      platform: 'darwin',
+      home: '/Users/alice',
+      root: '/Users/alice/.kettu/harnesses',
+      plans,
+      copy: null,
+      node: {
+        nodePath: '/opt/homebrew/bin/node',
+        nodeVersion: '20.18.0',
+        npmPath: '/opt/homebrew/bin/npm',
+      },
+      uv: false,
+      npm: null,
+    })
+    expect(offer.routes.map((route) => route.id)).toEqual(['archive', 'brew', 'npm'])
+    expect(offer.routes[0]?.details.source.kind).toBe('registry')
+    expect(offer.routes[0]?.details.needs).toEqual([])
+    expect(offer.routes[1]?.details.needs).toEqual([])
+    expect(offer.routes[2]?.details.needs).toEqual([
+      { kind: 'node', minimum: '22', found: '20.18.0', ok: false },
+      { kind: 'npm', ok: true },
+    ])
+
+    expect(
+      installMethodOf(
+        AUTOHAND.installs!,
+        '/opt/homebrew/Cellar/autohand-code/0.9.16/bin/autohand',
+        {
+          platform: 'darwin',
+          home: '/Users/alice',
+        },
+      ),
+    ).toBe('brew')
+    expect(
+      installMethodOf(
+        AUTOHAND.installs!,
+        '/opt/homebrew/lib/node_modules/autohand-cli/dist/index.js',
+        {
+          platform: 'darwin',
+          home: '/Users/alice',
+        },
+      ),
+    ).toBe('npm')
+  })
+
+  it('requires Node >=22.19.0 for both managed copy and global npm routes on MiniMax Code', async () => {
+    const plans = await installPlans(
+      MINIMAX.installs!,
+      planContext({ platform: 'darwin', agentId: 'minimax' }),
+    )
+    expect(plans.map((plan) => plan.id)).toEqual(['npm'])
+
+    const offer = installOffer({
+      def: MINIMAX,
+      platform: 'darwin',
+      home: '/Users/alice',
+      root: '/Users/alice/.kettu/harnesses',
+      plans,
+      copy: { version: '0.9.2', bytes: null },
+      node: {
+        nodePath: '/opt/homebrew/bin/node',
+        nodeVersion: '22.18.0',
+        npmPath: '/opt/homebrew/bin/npm',
+      },
+      uv: false,
+      npm: null,
+    })
+    expect(offer.routes.map((route) => route.id)).toEqual(['copy', 'npm'])
+    expect(offer.routes[0]?.details.what).toEqual({ kind: 'npm', name: '@minimax-ai/code-acp' })
+    expect(offer.routes[0]?.details.needs).toEqual([
+      { kind: 'node', minimum: '22.19.0', found: '22.18.0', ok: false },
+      { kind: 'npm', ok: true },
+    ])
+    expect(offer.routes[1]?.details.needs).toEqual([
+      { kind: 'node', minimum: '22.19.0', found: '22.18.0', ok: false },
+      { kind: 'npm', ok: true },
+    ])
+
+    expect(
+      installMethodOf(MINIMAX.installs!, '/opt/homebrew/lib/node_modules/@minimax-ai/code/cli.js', {
+        platform: 'darwin',
+        home: '/Users/alice',
+      }),
+    ).toBe('npm')
+    expect(
+      installMethodOf(
+        MINIMAX.installs!,
+        '/opt/homebrew/lib/node_modules/@minimax-ai/code-acp/acp.js',
+        { platform: 'darwin', home: '/Users/alice' },
+      ),
+    ).toBeNull()
   })
 })

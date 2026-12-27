@@ -15,7 +15,6 @@ import {
   readdir,
   readlink,
   realpath,
-  rename,
   rm,
   stat,
   symlink,
@@ -1876,7 +1875,7 @@ export async function installArchive(options: ArchiveInstallOptions): Promise<In
     if (options.signal?.aborted) throw new Error(t('agent.installStopped'))
     if (options.bare) {
       await mkdir(p.dirname(program), { recursive: true })
-      await rename(file, program)
+      await renameWithRetry(file, program, options.platform)
       if (options.platform !== 'win32') await chmod(program, 0o755)
     } else {
       options.onOutput?.(`${t('agent.binaryInstall.extracting')}\n`)

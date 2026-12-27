@@ -12,7 +12,6 @@ export const ROOT = path.resolve(import.meta.dirname, '../..')
 const MODULES = {
   'src/agent-host/catalog.ts': ['buildCatalog'],
   'src/agent-host/adapter-install.ts': ['installAdapter'],
-  'src/agent-host/archive-install.ts': ['installArchive', 'programPath'],
   'src/agent-host/find-command.ts': ['findCommand', 'isExecutableFile'],
   'src/agent-host/shell-env.ts': ['satisfiesNode'],
   'src/agent-host/versions.ts': ['compareVersions', 'versionAtLeast'],
