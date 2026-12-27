@@ -24,11 +24,12 @@ function usePicked(card: ReplyCard): [string[], (next: string[]) => void] {
 /** One of several ways, or some of them, for the user to pick. */
 export function Choice({ card }: { card: ReplyCard }) {
   const { t } = useTranslation('session')
-  const { sessionId, send } = useCard()
+  const { sessionId, send, width, measure } = useCard()
   const many = manyOf(card)
   const names = card.rows.map((row) => row[0] ?? '')
   const best = namesOf(card.set.best, names)
   const [picked, pick] = usePicked(card)
+  const asideCap = Math.max(72, Math.min(140, Math.floor(width * 0.3)))
   const press = (name: string) =>
     pick(
       !many
@@ -42,10 +43,11 @@ export function Choice({ card }: { card: ReplyCard }) {
     <>
       <div className="rc-options" role={many ? 'group' : 'radiogroup'} aria-label={card.set.title}>
         {card.rows.map((row, i) => {
-          const [name = '', why = '', cost = ''] = row
+          const [name = '', why = '', cost = '', ...rest] = row
           const on = picked.includes(name)
           // A long third cell is more of the explanation, not a cost to set beside the name.
-          const long = cost.length > 14
+          const long = cost !== '' && measure(plainCell(cost), 12.5) > asideCap
+          const extra = [why, long ? cost : '', ...rest].filter(Boolean).join(' · ')
           return (
             <button
               key={i}
@@ -64,13 +66,17 @@ export function Choice({ card }: { card: ReplyCard }) {
                   <CardText>{name}</CardText>
                   {best.includes(name) && <Pill>{t('cards.suggested')}</Pill>}
                 </span>
-                {(why || long) && (
+                {extra && (
                   <span className="rc-option-why">
-                    <CardText>{[why, long ? cost : ''].filter(Boolean).join(' · ')}</CardText>
+                    <CardText>{extra}</CardText>
                   </span>
                 )}
               </span>
-              {!long && cost && <span className="rc-aside">{cost}</span>}
+              {!long && cost && (
+                <span className="rc-aside">
+                  <CardText>{cost}</CardText>
+                </span>
+              )}
             </button>
           )
         })}
