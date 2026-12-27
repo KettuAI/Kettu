@@ -21,7 +21,6 @@ import {
   type CollectOptions,
   type ConnectionHooks,
   type ListedSession,
-  type McpServer,
   type OpenedSession,
   type PermissionAnswer,
   type PromptBlock,
@@ -32,9 +31,8 @@ import {
 } from '../connection'
 import { messageStream, RpcClosed, RpcError, RpcPeer } from '../codex/rpc'
 import type { HostedContext } from '../driver'
-import { extractStderrSummary, stripAnsi } from '../exit-reason'
+import { stripAnsi } from '../exit-reason'
 import { t } from '../i18n'
-import type { DshProviderLaunchPayload } from '../providers/adapters'
 import {
   addTokenTotals,
   toolEntryId,
@@ -85,15 +83,20 @@ import type {
 } from './protocol'
 import { credentialsStamp, dshHome, readProvider, routeAccount, type Provider } from './credentials'
 import { listingRows, readListing, type ListedModel } from './listing'
+import {
+  defaultProviderEffort,
+  mcpPatch,
+  normalizeProviderEfforts,
+  providerPatch,
+  serverName,
+} from './patch'
 import { NO_ROUTES, readRoutes, type Routes } from './routes'
+import { extractDshStderrDetail, STDERR_TAIL_LIMIT } from './stderr'
+
+export { mcpPatch, providerPatch, serverName }
 
 const PENDING_EVENTS = 2_000
 const INITIALIZE_TIMEOUT_MS = 60_000
-/**
- * How long dsh waits for one MCP server to start. dsh answers `initialize` only once every server
- * settled; it starts them side by side, so several slow ones still fit in `INITIALIZE_TIMEOUT_MS`.
- */
-const MCP_STARTUP_TIMEOUT_MS = 20_000
 const SHUTDOWN_WAIT_MS = 5_000
 /** Grace window for a real dsh child to exit via HostedRun's tree stop before direct kill fallback. */
 const STOP_GRACE_MS = 2_500
@@ -101,7 +104,8 @@ const STOP_GRACE_MS = 2_500
 const STOP_KILL_WAIT_MS = 3_000
 /** Bounded backoff retries for transient OS write-lock release lag right after a prior exit. */
 const WRITE_HANDLE_RETRY_MS = [100, 250, 500] as const
-const STDERR_TAIL_LIMIT = 4 * 1024
+/** Bounded wait for final stderr bytes after a real dsh child exits during startup. */
+const STARTUP_STDERR_FLUSH_MS = 100
 /** How long dsh's list of its models is kept, as dsh keeps what DeepSeek publishes. */
 const LISTING_MAX_AGE_MS = 600_000
 /** When a listing that gave no answer is tried again. */
@@ -140,12 +144,6 @@ async function removeStaleListings(): Promise<void> {
 const NOT_FOUND = /not found/i
 const ALREADY_OWNED = /already owned by an active write handle/i
 const UNKNOWN_METHOD_RE = /\b(?:unknown|unsupported)\b[^:\r\n]*\bmethod\b/i
-// Cordis info/debug/success log lines on stderr never explain why an assistant turn ended empty.
-const DSH_INFO_STDERR_LINE =
-  /^(?:\[?(?:\d{4}-\d{2}-\d{2}[T\s])?\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]?\s*)?\[[IDS]\]\s/
-// Explicit error/auth/HTTP signals used to prioritize stderr lines and gate pre-turn startup stderr.
-const DSH_STDERR_ERROR =
-  /\[[EW]\]|\b(?:error|err|fatal|panic|exception|unhandled|failed|unauthorized|forbidden|invalid|expired|quota|balance|rate[\s_-]?limit|timeout|timed out|refused|denied|econnrefused|econnreset|enotfound|etimedout|401|402|403|404|429|5\d\d)\b/i
 const AUTH_CODES = new Set([
   'AUTH',
   'UNAUTHORIZED',
@@ -223,6 +221,10 @@ interface Proc {
   completedQueries: Map<string, SessionQueryCompletedNotification>
   /** Bounded tail of pre-turn startup stderr, cleared once a turn produces output. */
   startupStderr: string
+  /** True once `child.stderr` has ended or closed (or when no stderr stream exists). */
+  stderrEnded: boolean
+  /** Resolves once `child.stderr` has drained and closed. */
+  stderrDrained: Promise<void>
   /** Whether at least one turn has started on this process. */
   hadTurn: boolean
   /** Whether at least one turn has produced output on this process. */
@@ -386,24 +388,6 @@ function inspectAssistantContent(blocks: unknown): {
   return { hasOutput, hasReasoning }
 }
 
-/** Extracts a concise, redacted diagnostic from dsh stderr, filtering Cordis info/debug noise. */
-function extractDshStderrDetail(stderr: string, requireErrorSignal: boolean): string | null {
-  if (!stderr.trim()) return null
-  const lines = stripAnsi(stderr)
-    .split('\n')
-    .map((line) => line.replace(/\r$/, '').split('\r').pop() ?? '')
-    .filter((line) => {
-      const trimmed = line.trim()
-      return trimmed !== '' && !DSH_INFO_STDERR_LINE.test(trimmed)
-    })
-  if (lines.length === 0) return null
-  const errorLines = lines.filter((line) => DSH_STDERR_ERROR.test(line))
-  const candidate = errorLines.length > 0 ? errorLines : requireErrorSignal ? [] : lines
-  if (candidate.length === 0) return null
-  const summary = extractStderrSummary(candidate.join('\n'))
-  return summary?.summary || null
-}
-
 /** A dsh failure as Kettu's error: a sign-in it needs, or the provider's own refusal. */
 export function turnError(error: { message: string; code: string; status?: number }): Error {
   const message =
@@ -495,185 +479,6 @@ function queryStopReason(reason: string | undefined): StopReason {
   }
 }
 
-/** A name dsh takes for an MCP server: letters, digits, `_` and `-`, at most 32. */
-export function serverName(name: string, taken: ReadonlySet<string>): string {
-  const base = name.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32) || 'mcp'
-  let candidate = base
-  for (let n = 2; taken.has(candidate); n++) {
-    const suffix = `_${n}`
-    candidate = `${base.slice(0, 32 - suffix.length)}${suffix}`
-  }
-  return candidate
-}
-
-/**
- * The `--patch` rows that mount Kettu's MCP servers, and the variables that carry every header and
- * environment value: the file names only the variables, whose names hold `SECRET`, so dsh keeps
- * them from its tools.
- */
-export function mcpPatch(servers: readonly McpServer[]): {
-  yaml: string
-  env: Record<string, string>
-} {
-  const env: Record<string, string> = {}
-  const taken = new Set<string>()
-  const lines = ['- insert:']
-  let n = 0
-  const secret = (value: string): string => {
-    const name = `KETTU_MCP_SECRET_${n++}`
-    env[name] = value
-    return `!!js process.env.${name}`
-  }
-  const q = (value: string): string => JSON.stringify(value)
-  servers.forEach((server, index) => {
-    if (server.type === 'sse') return
-    const name = serverName(server.name, taken)
-    taken.add(name)
-    lines.push(`    - id: ${q(`kettu-mcp-${index}`)}`)
-    lines.push(`      name: '@deepseek-ai/dsh-mcp-client'`)
-    lines.push('      config:')
-    lines.push(`        serverName: ${q(name)}`)
-    lines.push(`        startupTimeoutMs: ${MCP_STARTUP_TIMEOUT_MS}`)
-    if (server.type === 'http') {
-      lines.push(`        transport: streamable-http`)
-      lines.push(`        url: ${q(server.url)}`)
-      if (server.headers.length > 0) {
-        lines.push('        headers:')
-        for (const header of server.headers)
-          lines.push(`          ${q(header.name)}: ${secret(header.value)}`)
-      }
-    } else if (server.type === 'stdio') {
-      lines.push(`        transport: stdio`)
-      lines.push(`        command: ${q(server.command)}`)
-      lines.push(`        args: [${server.args.map(q).join(', ')}]`)
-      if (server.env.length > 0) {
-        lines.push('        env:')
-        for (const variable of server.env)
-          lines.push(`          ${q(variable.name)}: ${secret(variable.value)}`)
-      }
-    }
-  })
-  return { yaml: taken.size > 0 ? `${lines.join('\n')}\n` : '', env }
-}
-
-const DSH_THINKING_LEVELS: readonly string[] = [
-  'off',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-]
-
-function normalizeProviderEfforts(levels?: readonly string[] | null): string[] {
-  if (!levels || levels.length === 0) return []
-  const out: string[] = []
-  for (const raw of levels) {
-    const mapped = raw === 'none' ? 'off' : raw
-    if (DSH_THINKING_LEVELS.includes(mapped) && !out.includes(mapped)) out.push(mapped)
-  }
-  // dsh-llm-pi-ai requires at least one thinking level beyond "off".
-  return out.some((level) => level !== 'off') ? out : []
-}
-
-function defaultProviderEffort(efforts: readonly string[]): string | null {
-  if (efforts.length === 0) return null
-  if (efforts.includes('medium')) return 'medium'
-  return efforts.find((level) => level !== 'off') ?? efforts[0]!
-}
-
-/**
- * 将单会话纯静态直连模型服务商配置编译为 `dsh --profile sdk --patch` 的临时 YAML 覆盖行与内存环境变量：
- * - 仅写入会话级临时 patch，不修改用户原有的 `cordis.patch.yml` 或 `.credentials.yaml`；
- * - 严禁将密钥或请求头值明文写入磁盘：密钥走 `apiKeyEnv`，请求头走 `!!js process.env.*`，
- *   所有环境变量名均包含 `SECRET`，使 `dsh` 自动将其从工具子进程中隔离。
- */
-export function providerPatch(
-  spec: DshProviderLaunchPayload,
-  reasoningEffort?: string | null,
-): {
-  yaml: string
-  env: Record<string, string>
-} {
-  const env: Record<string, string> = {}
-  const q = (value: string): string => JSON.stringify(value)
-  const lines: string[] = [
-    '- id: llm-pi-ai',
-    '  config:',
-    '    providers:',
-    `      ${q(spec.providerKey)}:`,
-    `        displayName: ${q(spec.displayName)}`,
-    `        api: ${q(spec.api)}`,
-    `        baseURL: ${q(spec.baseUrl)}`,
-  ]
-  if (spec.apiKey !== null) {
-    const keyEnv = 'KETTU_PROVIDER_SECRET_KEY'
-    env[keyEnv] = spec.apiKey
-    lines.push(`        apiKeyEnv: ${q(keyEnv)}`)
-  }
-  const headerEntries = Object.entries(spec.headers ?? {})
-  if (headerEntries.length > 0) {
-    lines.push('        headers:')
-    headerEntries.forEach(([name, value], index) => {
-      const headerEnv = `KETTU_PROVIDER_SECRET_HEADER_${index}`
-      env[headerEnv] = value
-      lines.push(`          ${q(name)}: !!js process.env.${headerEnv}`)
-    })
-  }
-  let activeEfforts: string[] = []
-  lines.push('        models:')
-  for (const model of spec.models) {
-    lines.push(`          - id: ${q(model.id)}`)
-    lines.push(`            name: ${q(model.name)}`)
-    if (
-      typeof model.contextWindow === 'number' &&
-      Number.isInteger(model.contextWindow) &&
-      model.contextWindow > 0
-    ) {
-      lines.push(`            contextWindow: ${model.contextWindow}`)
-    }
-    if (
-      typeof model.maxTokens === 'number' &&
-      Number.isInteger(model.maxTokens) &&
-      model.maxTokens > 0
-    ) {
-      lines.push(`            maxTokens: ${model.maxTokens}`)
-    }
-    if (model.input && model.input.length > 0) {
-      lines.push(`            input: [${model.input.map(q).join(', ')}]`)
-    }
-    const efforts = normalizeProviderEfforts(model.reasoningEfforts)
-    if (model.id === spec.model) activeEfforts = efforts
-    if (efforts.length > 0) {
-      lines.push('            reasoningEfforts:')
-      for (const level of efforts) {
-        if (level === 'off') {
-          lines.push('              off: null')
-        } else {
-          lines.push(`              ${level}: ${q(level)}`)
-        }
-      }
-    }
-  }
-  const normalizedEffort =
-    typeof reasoningEffort === 'string' &&
-    reasoningEffort !== '' &&
-    reasoningEffort !== DEFAULT_LEVEL
-      ? reasoningEffort === 'none'
-        ? 'off'
-        : reasoningEffort
-      : null
-  lines.push('- id: agent-default-model')
-  lines.push('  config:')
-  lines.push(`    provider: ${q(spec.providerKey)}`)
-  lines.push(`    model: ${q(spec.model)}`)
-  if (normalizedEffort !== null && activeEfforts.includes(normalizedEffort)) {
-    lines.push(`    reasoningEffort: ${q(normalizedEffort)}`)
-  }
-  return { yaml: `${lines.join('\n')}\n`, env }
-}
-
 /** The plan card's answer as dsh's: Approve, or Keep planning with what to change. */
 export function planAnswer(
   question: { id: string; options?: { label: string }[] },
@@ -750,6 +555,8 @@ export class DshConnection implements AgentConnection {
   private reported: string | null = null
   /** dsh's own list of its models; null until one was read. */
   private listed: ListedModel[] | null = null
+  /** Most recent diagnostic when listing models failed unexpectedly. */
+  private listingError: string | null = null
   /** What of the home the last listing was started for, and when the next one is due. */
   private listedFor: string | null = null
   private listedDue = 0
@@ -908,6 +715,7 @@ export class DshConnection implements AgentConnection {
     void removeStaleListings()
     const own = await mkdtemp(path.join(os.tmpdir(), LISTING_PREFIX))
     let listed: ListedModel[] | null
+    let listingError: string | null
     let exited: Promise<void> = Promise.resolve()
     try {
       const file = path.join(own, 'kettu.patch.yml')
@@ -925,6 +733,7 @@ export class DshConnection implements AgentConnection {
           }),
       }).catch(() => null)
       listed = listing?.models ?? null
+      listingError = listing?.error ?? null
       exited = listing?.exited ?? exited
     } finally {
       // dsh still writes to the folder as it exits, so it goes once dsh has, in the background.
@@ -935,7 +744,13 @@ export class DshConnection implements AgentConnection {
     if (this.done) return
     if (listed) {
       this.listed = listed
+      this.listingError = null
       LISTINGS.set(folder, { listed, home, due: this.listedDue })
+    } else if (!this.stopListing.signal.aborted) {
+      this.listingError = listingError
+      if (listingError) {
+        this.hooks.log('warn', `DeepSeek Harness model listing failed: ${listingError}`)
+      }
     }
     const before = JSON.stringify(this.models)
     this.apply()
@@ -1158,6 +973,9 @@ export class DshConnection implements AgentConnection {
       if (options.hidden || this.listed === null) await this.listSoon()
       this.assertOpen()
       if (options.hidden && this.reported === 'none') {
+        if (this.listingError) {
+          throw new AgentRequestError('agent_error', this.listingError)
+        }
         throw new AgentRequestError('auth_required', t('dsh.noModel'))
       }
     }
@@ -1948,9 +1766,21 @@ export class DshConnection implements AgentConnection {
         }
         return proc
       } catch (error) {
+        const startupDetail =
+          proc &&
+          error instanceof RpcClosed &&
+          !this.done &&
+          !session.closed &&
+          !start.aborted &&
+          !proc.cancelling
+            ? await this.startupExitDetail(proc)
+            : null
         if (proc) {
           if (session.proc === proc) session.proc = null
           void this.stop(session, proc)
+        }
+        if (startupDetail) {
+          throw new AgentRequestError('agent_error', startupDetail)
         }
         throw this.requestError(error)
       } finally {
@@ -2045,6 +1875,13 @@ export class DshConnection implements AgentConnection {
       : new Promise<void>((resolve) => {
           resolveExited = resolve
         })
+    const stderrInitiallyEnded = !child.stderr
+    let resolveStderrDrained!: () => void
+    const stderrDrained = stderrInitiallyEnded
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => {
+          resolveStderrDrained = resolve
+        })
     const proc: Proc = {
       child,
       rpc: null as unknown as RpcPeer,
@@ -2060,8 +1897,31 @@ export class DshConnection implements AgentConnection {
       openApprovals: 0,
       completedQueries: new Map(),
       startupStderr: '',
+      stderrEnded: stderrInitiallyEnded,
+      stderrDrained,
       hadTurn: false,
       hadCompletedTurn: false,
+    }
+    const onStderr = (chunk: Buffer | string): void => {
+      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+      if (!text) return
+      if (session.turn?.proc === proc) {
+        session.turn.stderr = `${session.turn.stderr}${text}`.slice(-STDERR_TAIL_LIMIT)
+      } else if (!proc.hadTurn && !proc.hadCompletedTurn) {
+        proc.startupStderr = `${proc.startupStderr}${text}`.slice(-STDERR_TAIL_LIMIT)
+      }
+    }
+    const detachStderr = (): void => {
+      child.stderr?.off('data', onStderr)
+      child.stderr?.off('end', markStderrEnded)
+      child.stderr?.off('close', markStderrEnded)
+      child.off('close', markStderrEnded)
+    }
+    const markStderrEnded = (): void => {
+      if (proc.stderrEnded) return
+      proc.stderrEnded = true
+      detachStderr()
+      resolveStderrDrained()
     }
     if (!alreadyExited) {
       const markExited = (): void => {
@@ -2079,18 +1939,13 @@ export class DshConnection implements AgentConnection {
       child.once('close', markExited)
       child.once('error', onSpawnError)
     }
-    const onStderr = (chunk: Buffer | string): void => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
-      if (!text) return
-      if (session.turn?.proc === proc) {
-        session.turn.stderr = `${session.turn.stderr}${text}`.slice(-STDERR_TAIL_LIMIT)
-      } else if (!proc.hadTurn && !proc.hadCompletedTurn) {
-        proc.startupStderr = `${proc.startupStderr}${text}`.slice(-STDERR_TAIL_LIMIT)
-      }
-    }
     child.stderr?.on('data', onStderr)
+    child.stderr?.once('end', markStderrEnded)
+    child.stderr?.once('close', markStderrEnded)
+    child.once('close', markStderrEnded)
     proc.offStderr = () => {
-      child.stderr?.off('data', onStderr)
+      detachStderr()
+      markStderrEnded()
     }
     proc.rpc = new RpcPeer(
       stream,
@@ -2314,6 +2169,8 @@ export class DshConnection implements AgentConnection {
       }
       if (!proc.rpc.isClosed) proc.rpc.close()
       await proc.rpc.closed
+      proc.offStderr?.()
+      proc.offStderr = undefined
       await this.cleanFolder(proc)
     })()
     proc.stopPromise = run
@@ -2331,8 +2188,12 @@ export class DshConnection implements AgentConnection {
   }
 
   private exited(session: Session, proc: Proc): void {
-    proc.offStderr?.()
-    proc.offStderr = undefined
+    // Keep reading stderr on real OS children until the stderr pipe drains so startup errors are
+    // not dropped if stdout closes a tick ahead of stderr.
+    if (typeof proc.child.pid !== 'number' || proc.stderrEnded) {
+      proc.offStderr?.()
+      proc.offStderr = undefined
+    }
     this.abortQuestions(proc, 'DeepSeek Harness stopped')
     proc.completedQueries.clear()
     if (session.proc === proc) session.proc = null
@@ -2351,8 +2212,31 @@ export class DshConnection implements AgentConnection {
       turn.cancelled = true
       turn.resolve(this.result(turn, 'cancelled'))
     } else {
-      turn.reject(new AgentRequestError('closed', 'DeepSeek Harness exited mid-turn'))
+      const detail = this.stderrDetail(proc, turn)
+      turn.reject(
+        new AgentRequestError(
+          'closed',
+          detail
+            ? `DeepSeek Harness exited mid-turn: ${detail}`
+            : 'DeepSeek Harness exited mid-turn',
+        ),
+      )
     }
+  }
+
+  private async startupExitDetail(proc: Proc): Promise<string | null> {
+    if (typeof proc.child.pid === 'number' && !proc.stderrEnded) {
+      let timer: ReturnType<typeof setTimeout> | null = null
+      await Promise.race([
+        proc.stderrDrained,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, STARTUP_STDERR_FLUSH_MS)
+          timer.unref()
+        }),
+      ])
+      if (timer) clearTimeout(timer)
+    }
+    return extractDshStderrDetail(proc.startupStderr, false)
   }
 
   // What dsh sends.
@@ -3034,9 +2918,20 @@ const QUIET = new Set([
   'assistant/attempt',
   'llm/retry-started',
   'subagent/descriptor',
+  'subagent/model-selection-policy',
   'working-directory/change',
+  'workspace-root/change',
+  'environment/change',
   'session-log-deepseek/delivery-accepted',
   'compaction/summary',
+  'compaction/prune',
+  'image/offload',
+  'goal/change',
+  'agent-preset/selected',
+  'web/deepseek-search-llm-request',
+  'deliverables/presented',
+  'action-cards/decision',
+  'schedule/change',
 ])
 
 function agentTurn(
