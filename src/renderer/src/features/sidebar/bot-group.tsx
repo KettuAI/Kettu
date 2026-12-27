@@ -737,7 +737,6 @@ export const BotRow = memo(function BotRow({
   const hasMultipleChats = openChats.length > 1
   const expandable = hasMultipleChats || openWork.length > 0
   const showSubchats = expandable && expanded
-  const showChats = showSubchats && hasMultipleChats
   // With one chat the pill counts the unlisted work, the only reason the row opens then.
   const [toggleLabel, countLabel] = hasMultipleChats
     ? [
@@ -749,8 +748,8 @@ export const BotRow = memo(function BotRow({
         t('bots:sidebar.workCount', { count: openWork.length }),
       ]
   const orderedChats = useMemo(
-    () => (showChats ? sortBotSidebarChats(bot, openChats, chatSummaries, chatOrder) : []),
-    [showChats, bot, openChats, chatSummaries, chatOrder],
+    () => (showSubchats ? sortBotSidebarChats(bot, openChats, chatSummaries, chatOrder) : []),
+    [showSubchats, bot, openChats, chatSummaries, chatOrder],
   )
   const listedCount = allChatsShown ? orderedChats.length : MAX_EXPANDED_CHATS
   const visibleChats = useMemo(
@@ -761,8 +760,8 @@ export const BotRow = memo(function BotRow({
   const activeChatId = shownChatId ?? defaultChatId ?? orderedChats[0]?.id ?? null
   // The chats without a row of their own now, whose marks the Bot's row adds up.
   const foldedChats = useMemo(
-    () => (showChats ? orderedChats.slice(listedCount) : openChats),
-    [showChats, orderedChats, listedCount, openChats],
+    () => (showSubchats ? orderedChats.slice(listedCount) : openChats),
+    [showSubchats, orderedChats, listedCount, openChats],
   )
   const foldedSessionIds = useMemo(
     () => foldedChats.flatMap((chat) => (chat.sessionId ? [chat.sessionId] : [])),
@@ -1129,7 +1128,6 @@ export const BotRow = memo(function BotRow({
           bot={bot}
           home={home}
           away={away}
-          showChats={showChats}
           openChats={openChats}
           ordered={orderedChats}
           visible={visibleChats}
@@ -1349,7 +1347,6 @@ function BotSubChats({
   bot,
   home,
   away,
-  showChats,
   openChats,
   ordered,
   visible,
@@ -1365,8 +1362,6 @@ function BotSubChats({
   bot: BotView
   home: string | null
   away: boolean
-  /** False when the Bot has only its main chat and opened solely for unlisted active work. */
-  showChats: boolean
   openChats: readonly BotChat[]
   ordered: readonly BotChat[]
   visible: readonly BotChat[]
@@ -1390,14 +1385,12 @@ function BotSubChats({
   const [deleteTarget, setDeleteTarget] = useState<BotChat | null>(null)
 
   const defaultChat = botDefaultChat(bot)
-  const hiddenCount = showChats
-    ? Math.max(ordered.length, botChatCount(bot, 'open')) - visible.length
-    : 0
-  const foldable = showChats && allShown && visible.length > MAX_EXPANDED_CHATS
+  const hiddenCount = Math.max(ordered.length, botChatCount(bot, 'open')) - visible.length
+  const foldable = allShown && visible.length > MAX_EXPANDED_CHATS
   const closed = hiddenCount === 0 && !foldable && work.length === 0
 
   // Asks again as its host comes back, or after a list that left the older chats out.
-  const wanted = showChats && allShown && visible.length > 0 && hiddenCount > 0 && !away
+  const wanted = allShown && visible.length > 0 && hiddenCount > 0 && !away
   useEffect(() => {
     if (wanted) void loadAllBotChats(bot.id, 'open').catch(() => {})
   }, [bot.id, wanted])
@@ -1409,9 +1402,8 @@ function BotSubChats({
   }
 
   // The main chat stays first, so only the others can be picked up.
-  const [main, movable] = !showChats
-    ? [null, [] as readonly BotChat[]]
-    : visible[0] && visible[0].id === defaultChat?.id
+  const [main, movable] =
+    visible[0] && visible[0].id === defaultChat?.id
       ? [visible[0], visible.slice(1)]
       : [null, visible]
   const [drag, setDrag] = useState<{ from: number; to: number } | null>(null)
@@ -1548,11 +1540,7 @@ function BotSubChats({
 
   return (
     <>
-      <div
-        className="kettu-bot-subchats"
-        role="group"
-        aria-label={showChats ? t('chats.strip') : t('work.underWay')}
-      >
+      <div className="kettu-bot-subchats" role="group" aria-label={t('chats.strip')}>
         {main && renderChat(main, closed && movable.length === 0)}
         {movable.length > 0 && (
           <SortableList

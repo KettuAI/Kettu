@@ -82,7 +82,7 @@ export function BotMenuItems({
   away: boolean
   expandable: boolean
   expanded: boolean
-  /** True when the Bot row opens only for unlisted active work rather than multiple chats. */
+  /** True when the Bot has only its main chat and the toggle pill counts unlisted active work. */
   showsWorkOnly?: boolean
   onRequestDelete: () => void
 }) {

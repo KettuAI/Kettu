@@ -140,7 +140,7 @@ describe("a Bot's chat rows", () => {
     expect(draftTag(botRow())).toBeNull()
   })
 
-  it('list the unlisted work under way of a Bot with one chat without repeating the main chat (#9679, #12797)', async () => {
+  it('list the unlisted work under way of a Bot with one chat below its main chat (#9679, #12797)', async () => {
     patchBot({ chats: [chat('main', 'bot-main', 'main')] })
     const { container, row } = await mount()
     const toggle = () => container.querySelector('.kettu-bot-row__expand')
@@ -164,11 +164,12 @@ describe("a Bot's chat rows", () => {
     expect(toggle()).toBeNull()
     expect(row('Fix project issue')).toBeNull()
 
-    // Private or Bot-workspace work stays reachable under the Bot row, with row count matching the pill.
+    // Private or Bot-workspace work stays reachable under the Bot row, with the main chat first.
     act(() => setWork('Fix the build', { status: 'running' }))
     expect(toggle()?.textContent).toContain('1 task')
-    expect(titles(container)).toEqual(['Fix the build'])
-    expect(row('Main chat')).toBeNull()
+    expect(titles(container)).toEqual(['Main chat', 'Fix the build'])
+    expect(row('Main chat')?.querySelector('[role="img"][aria-label="Running"]')).toBeNull()
+    expect(row('Fix the build')?.querySelector('[role="img"][aria-label="Running"]')).not.toBeNull()
     fireEvent.click(row('Fix the build')!)
     await settle()
     expect(useViewStore.getState().main).toMatchObject({
