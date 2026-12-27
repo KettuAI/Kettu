@@ -11,19 +11,16 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ComponentProps,
-  type KeyboardEvent,
   type ReactElement,
   type ReactNode,
   type RefObject,
 } from 'react'
 import {
   Add01Icon,
-  ArrowLeft01Icon,
   Cancel01Icon,
   FlashIcon,
   Folder01Icon,
@@ -83,7 +80,6 @@ import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { UltraGradientFloor } from './ultra-gradient-floor'
 import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { SettingsGlyph } from '@renderer/features/account/avatar'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
 import { EffortAmbientGlow, EffortControl } from '@renderer/features/agents/effort-control'
 import { effortGlowRank } from '@renderer/features/agents/effort-rank'
@@ -93,6 +89,7 @@ import { useMenuGateway } from '@renderer/features/agents/menu-gateway'
 import { useModelNotes } from '@renderer/features/agents/use-model-notes'
 import { openHarnessPage } from '@renderer/features/agents/problem-fix'
 import { UnifiedHead, type RowSource } from '@renderer/features/agents/agent-picker-head'
+import { ROLES_SLOT, UnifiedRail, type RailSlot } from '@renderer/features/agents/agent-picker-rail'
 import {
   chosenOrigin,
   namedModelText,
@@ -115,7 +112,7 @@ import {
   type BoundProvider,
 } from '@renderer/features/agents/provider-menu-rows'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
-import { railKeyDown, usePickerFocus } from '@renderer/features/agents/picker-keys'
+import { usePickerFocus } from '@renderer/features/agents/picker-keys'
 import { ThemedModelButton } from '@renderer/features/agents/themed-model-button'
 import { useModelLine } from '@renderer/features/agents/model-line'
 import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
@@ -139,13 +136,21 @@ import { hostOfEndpoints } from '@renderer/features/settings/providers/helpers'
 import {
   isContextWindowSelect,
   isFast,
-  isSpeedSelect,
   isStandardSpeedChoice,
   isUltracode,
   isUltrafastChoice,
   lockedNow,
   useSwitchLine,
 } from '@renderer/features/session/composer/switch-options'
+import {
+  botSpeedOptionFor,
+  botSpeedSelectOption,
+  botSpeedSwitchOption,
+  botSpeedValueFor,
+  buildTriggerBadgeDescriptors,
+  carryBotServiceTier,
+  isAnySpeedSelect,
+} from '@renderer/features/agents/bot-speed'
 import {
   pickScopeKey,
   useSelectPick,
@@ -206,7 +211,6 @@ import {
   refreshHostProviderBalances,
   refreshHostProviderModels,
   rememberAgentModelSelection,
-  usableBoundProvidersFor,
   useHostModelProviders,
   useRecentMenuModels,
 } from '@renderer/stores/agent-providers'
@@ -221,12 +225,9 @@ import { openAgentSettings, openSettingsRow } from '@renderer/stores/view'
 const HOUR_MS = 60 * 60_000
 
 const REASONING_MODEL_RE = /reasoner|thinking|\br1\b|\bo1\b|\bo3\b|\bo4\b/i
-const ROLES_SLOT = '__roles__'
 const ROLE_MODEL_PREFIX = 'role:'
 const ROLE_EXIT_ID = '__role_exit__'
 const EMPTY_PROVIDER_CONFIG: AgentProvidersConfig = { bindings: [] }
-
-type RailSlot = AgentId | typeof ROLES_SLOT
 
 export interface ProviderModelSelection {
   /** Chosen third-party model provider, or null when switching back to official login. */
@@ -259,8 +260,10 @@ export interface AgentModelPickerProps {
   agents: readonly AgentStatus[]
   /** Live config options for `agentId` (New session start config or Session config). */
   config?: readonly ConfigOption[] | null
-  /** Bot-mode choice (`{ agentId, model, effort }`) when driven outside full `ConfigOption[]`. */
+  /** Bot-mode choice (`{ agentId, model, effort, serviceTier? }`) when driven outside full `ConfigOption[]`. */
   botChoice?: BotAgentChoice | null
+  /** Whether Bot mode exposes the Fast Mode / speed tier control when supported by the selected agent and model. */
+  allowServiceTier?: boolean
   /** Whether a turn is currently running (locks idle-only switches and selects). */
   running?: boolean
   /** Disables switching to agents other than `lockedAgentId ?? agentId` (e.g. mid-turn). */
@@ -406,6 +409,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   agents,
   config,
   botChoice,
+  allowServiceTier = false,
   running = false,
   switchLocked = false,
   lockedAgentId,
@@ -497,6 +501,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     Partial<Record<AgentId, Record<string, string | boolean>>>
   >({})
   const [viewBotEffort, setViewBotEffort] = useState<Partial<Record<AgentId, string | null>>>({})
+  const [viewBotSpeed, setViewBotSpeed] = useState<Partial<Record<AgentId, string | null>>>({})
   const [settledSyncKey, setSettledSyncKey] = useState<string | null>(null)
   const [retryNonce, setRetryNonce] = useState(0)
   const [retryingId, setRetryingId] = useState<string | null>(null)
@@ -509,6 +514,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         setCardEnter(null)
         setViewOverrides({})
         setViewBotEffort({})
+        setViewBotSpeed({})
       }
       setInnerOpen(next)
       onOpenChange?.(next)
@@ -524,6 +530,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       setCardEnter(null)
       setViewOverrides({})
       setViewBotEffort({})
+      setViewBotSpeed({})
     }
     wasOpenRef.current = isOpen
   }, [isOpen, defaultViewedSlot])
@@ -907,48 +914,74 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     return stop && !stop.isDefault ? levelName(stop.value, stop.name) : null
   })()
 
-  const triggerFlags = useMemo(
-    () =>
-      isBotMode
-        ? []
-        : currentSwitchOpts
-            .filter((o) => isFast(o))
-            .map((o) => ({
-              id: o.id,
-              label: names.option(o),
-              on: curSwitchPicks.valueOf(o),
-              icon: <Glyph icon={FlashIcon} />,
-            })),
-    [isBotMode, currentSwitchOpts, curSwitchPicks, names],
-  )
+  const botChoiceServiceTier = botChoice?.serviceTier ?? null
+  const botCurrentSpeedOpt =
+    isBotMode && allowServiceTier
+      ? botSpeedOptionFor(ownOptions, botOwnModel, effectiveActiveProvider)
+      : undefined
+  const botCurrentSpeedSwitch = botSpeedSwitchOption(botCurrentSpeedOpt)
+  const botCurrentSpeedSelect = botSpeedSelectOption(botCurrentSpeedOpt)
 
-  const triggerBadges = useMemo(
-    () =>
+  const triggerFlags = useMemo(() => {
+    if (isBotMode) {
+      return botCurrentSpeedSwitch
+        ? [
+            {
+              id: botCurrentSpeedSwitch.id,
+              label: names.option(botCurrentSpeedSwitch),
+              on:
+                botSpeedValueFor(
+                  botCurrentSpeedSwitch,
+                  botChoiceServiceTier,
+                  ownOptions?.remembered,
+                ) === true,
+              icon: <Glyph icon={FlashIcon} />,
+            },
+          ]
+        : []
+    }
+    return currentSwitchOpts.filter(isFast).map((o) => ({
+      id: o.id,
+      label: names.option(o),
+      on: curSwitchPicks.valueOf(o),
+      icon: <Glyph icon={FlashIcon} />,
+    }))
+  }, [
+    isBotMode,
+    botCurrentSpeedSwitch,
+    botChoiceServiceTier,
+    ownOptions?.remembered,
+    currentSwitchOpts,
+    curSwitchPicks,
+    names,
+  ])
+
+  const triggerBadges = useMemo(() => {
+    const opts = isBotMode
+      ? botCurrentSpeedSelect
+        ? [botCurrentSpeedSelect]
+        : []
+      : currentSelectOpts
+    const valueOf = (o: SelectOption) =>
       isBotMode
-        ? []
-        : currentSelectOpts.map((o) => {
-            const speed = isSpeedSelect(o)
-            const contextWindow = isContextWindowSelect(o)
-            const val = curSelectPicks.valueOf(o)
-            const idx = o.choices.findIndex((c) => c.value === val)
-            const choice = idx >= 0 ? o.choices[idx] : undefined
-            const activeSpeed = Boolean(choice && speed && !isStandardSpeedChoice(choice.value))
-            const intense = Boolean(
-              activeSpeed &&
-              choice &&
-              (isUltrafastChoice(choice.value) || isUltrafastChoice(choice.name)),
-            )
-            const expandedContext = Boolean(choice && contextWindow && idx > 0)
-            return {
-              id: o.id,
-              active: activeSpeed || expandedContext,
-              label: choice ? names.choice(choice.name) : '',
-              tone: intense ? ('intense' as const) : ('accent' as const),
-              icon: activeSpeed ? <Glyph icon={FlashIcon} size={11} /> : undefined,
-            }
-          }),
-    [isBotMode, currentSelectOpts, curSelectPicks, names],
-  )
+        ? String(botSpeedValueFor(o, botChoiceServiceTier, ownOptions?.remembered))
+        : curSelectPicks.valueOf(o)
+    return buildTriggerBadgeDescriptors(opts, valueOf, names.choice).map((b) => ({
+      id: b.id,
+      active: b.active,
+      label: b.label,
+      tone: b.tone,
+      icon: b.isSpeed ? <Glyph icon={FlashIcon} size={11} /> : undefined,
+    }))
+  }, [
+    isBotMode,
+    botCurrentSpeedSelect,
+    botChoiceServiceTier,
+    ownOptions?.remembered,
+    currentSelectOpts,
+    curSelectPicks,
+    names,
+  ])
 
   const triggerIndicators = useMemo(
     () =>
@@ -1075,8 +1108,26 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         viewingCurrent ? botOwnModel : resolveSavedModel(shownOptions, null),
       )
     : shownConfig.find(isEffortOption)
-  const shownSelectOpts = isBotMode ? [] : shownConfig.filter(isModelConfigSelect)
-  const shownSwitchOpts = isBotMode ? [] : shownConfig.filter((o) => o.type === 'boolean')
+  const shownBotSpeedOpt =
+    isBotMode && allowServiceTier
+      ? botSpeedOptionFor(
+          shownOptions,
+          viewingCurrent ? botOwnModel : resolveSavedModel(shownOptions, null),
+          viewingCurrent ? effectiveActiveProvider : null,
+        )
+      : undefined
+  const shownBotSpeedSelect = botSpeedSelectOption(shownBotSpeedOpt)
+  const shownBotSpeedSwitch = botSpeedSwitchOption(shownBotSpeedOpt)
+  const shownSelectOpts = isBotMode
+    ? shownBotSpeedSelect
+      ? [shownBotSpeedSelect]
+      : []
+    : shownConfig.filter(isModelConfigSelect)
+  const shownSwitchOpts = isBotMode
+    ? shownBotSpeedSwitch
+      ? [shownBotSpeedSwitch]
+      : []
+    : shownConfig.filter((o) => o.type === 'boolean')
 
   const shownModelValue = isBotMode
     ? viewingCurrent
@@ -1852,10 +1903,20 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const shownSelects: PickerSelect[] = isRolesView
     ? []
     : shownSelectOpts.map((o) => {
-        const speed = isSpeedSelect(o)
+        const speed = isAnySpeedSelect(o)
         const contextWindow = isContextWindowSelect(o)
-        const value = viewingCurrent ? curSelectPicks.valueOf(o) : String(o.value)
-        const disabled = viewingCurrent ? lockedNow(o, running) : false
+        const value = isBotMode
+          ? String(
+              botSpeedValueFor(
+                o,
+                viewingCurrent ? botChoice.serviceTier : shownId ? viewBotSpeed[shownId] : null,
+                shownOptions?.remembered,
+              ),
+            )
+          : viewingCurrent
+            ? curSelectPicks.valueOf(o)
+            : String(o.value)
+        const disabled = isBotMode ? false : viewingCurrent ? lockedNow(o, running) : false
         return {
           id: o.id,
           label: names.option(o),
@@ -1883,6 +1944,11 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           }),
           onChange: (nextVal) => {
             if (!shownId) return
+            if (isBotMode) {
+              if (viewingCurrent) onBotChange?.({ ...botChoice, serviceTier: nextVal })
+              else setViewBotSpeed((all) => ({ ...all, [shownId]: nextVal }))
+              return
+            }
             if (viewingCurrent) curSelectPicks.pick(o, nextVal)
             else {
               setViewOverrides((all) => {
@@ -1899,8 +1965,16 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     ? []
     : shownSwitchOpts.map((o) => {
         const ultra = isUltracode(o)
-        const on = viewingCurrent ? curSwitchPicks.valueOf(o) : booleanConfigValue(o) === true
-        const disabled = viewingCurrent ? lockedNow(o, running) : false
+        const on = isBotMode
+          ? botSpeedValueFor(
+              o,
+              viewingCurrent ? botChoice.serviceTier : shownId ? viewBotSpeed[shownId] : null,
+              shownOptions?.remembered,
+            ) === true
+          : viewingCurrent
+            ? curSwitchPicks.valueOf(o)
+            : booleanConfigValue(o) === true
+        const disabled = isBotMode ? false : viewingCurrent ? lockedNow(o, running) : false
         return {
           id: o.id,
           label: names.option(o),
@@ -1952,7 +2026,18 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     if (!shownId) return
     const pendingOpts = viewOverrides[shownId] ?? {}
     if (isBotMode) {
-      onBotChange?.({ agentId: shownId, model: null, effort: viewBotEffort[shownId] ?? null })
+      onBotChange?.({
+        agentId: shownId,
+        model: null,
+        effort: viewBotEffort[shownId] ?? null,
+        ...carryBotServiceTier({
+          allowServiceTier,
+          wanted: viewBotSpeed[shownId] ?? null,
+          options: shownOptions,
+          model: null,
+          isProvider: false,
+        }),
+      })
     } else {
       onPickModel?.({
         agentId: shownId,
@@ -2247,6 +2332,9 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const resolveBotModePick = (pickedId: string): BotAgentChoice | null => {
     if (!shownId || !isBotMode) return null
     const wanted = viewingCurrent ? botChoice.effort : (viewBotEffort[shownId] ?? null)
+    const wantedSpeed = viewingCurrent
+      ? (botChoice.serviceTier ?? null)
+      : (viewBotSpeed[shownId] ?? null)
     const decoded = decodeProviderModelChoice(pickedId)
     if (decoded && shownHarnessId) {
       const bound = boundProviders.find((item) => item.provider.id === decoded.providerId)
@@ -2267,9 +2355,32 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         agentId: shownId,
         model: encodeProviderModelChoice(decoded.providerId, decoded.modelId),
         effort: nextEffort,
+        ...carryBotServiceTier({
+          allowServiceTier,
+          wanted: wantedSpeed,
+          options: shownOptions,
+          model: null,
+          isProvider: true,
+        }),
       }
     }
-    return resolvePickedModelChoice(shownId, pickedId, basePicker.byValue, shownOptions, wanted)
+    const next = resolvePickedModelChoice(
+      shownId,
+      pickedId,
+      basePicker.byValue,
+      shownOptions,
+      wanted,
+    )
+    return {
+      ...next,
+      ...carryBotServiceTier({
+        allowServiceTier,
+        wanted: wantedSpeed,
+        options: shownOptions,
+        model: next.model ?? pickedId,
+        isProvider: false,
+      }),
+    }
   }
 
   // Model / Role selection handler.
@@ -2796,6 +2907,12 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             if (!shownId) return
             const option = shownSwitchOpts.find((o) => o.id === id)
             if (!option) return
+            if (isBotMode) {
+              const nextTier = on ? 'fast' : 'default'
+              if (viewingCurrent) onBotChange?.({ ...botChoice, serviceTier: nextTier })
+              else setViewBotSpeed((all) => ({ ...all, [shownId]: nextTier }))
+              return
+            }
             if (viewingCurrent) curSwitchPicks.pick(option, on)
             else {
               setViewOverrides((all) => {
@@ -2827,472 +2944,3 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     </AgentMarkHost.Provider>
   )
 })
-
-interface RailTooltipData {
-  key: string
-  l1: string
-  harness?: string
-  l2?: string
-  l3?: string
-}
-
-/** Left rail of roles (optional) + agent marks, with gliding hover wash, viewed fill, in-use bar, and one gliding tooltip. */
-function UnifiedRail({
-  railRef,
-  open,
-  agents,
-  viewed,
-  current,
-  switchLocked,
-  lockedAgentId,
-  hasRoles,
-  activeRoleTitle,
-  tags,
-  hostId,
-  hostProviders,
-  hostProviderConfigs,
-  onBackToMenu,
-  onView,
-  onFocusList,
-  onEnter,
-  onManage,
-}: {
-  railRef: React.RefObject<HTMLDivElement | null>
-  open: boolean
-  agents: readonly AgentStatus[]
-  viewed: RailSlot
-  current: AgentId | null
-  switchLocked: boolean
-  lockedAgentId: AgentId | null
-  hasRoles: boolean
-  activeRoleTitle: string | null
-  tags: ReadonlyMap<AgentId, AgentTag | null>
-  hostId: string | null
-  hostProviders: readonly ModelProvider[]
-  hostProviderConfigs: Partial<Record<AgentId, AgentProvidersConfig>>
-  onBackToMenu?: () => void
-  onView: (slot: RailSlot) => void
-  onFocusList: () => boolean
-  onEnter?: () => void
-  onManage: () => void
-}) {
-  const { t } = useTranslation('composer')
-  const { t: tSession } = useTranslation('session')
-
-  const listRef = useRef<HTMLDivElement>(null)
-  const selRef = useRef<HTMLSpanElement>(null)
-  const hoverRef = useRef<HTMLSpanElement>(null)
-  const barRef = useRef<HTMLSpanElement>(null)
-  const tipRef = useRef<HTMLSpanElement>(null)
-
-  const selShownRef = useRef(false)
-  const hoverShownRef = useRef(false)
-  const barShownRef = useRef(false)
-  const tipShownRef = useRef(false)
-  const tipTimerRef = useRef(0)
-
-  const [tipData, setTipData] = useState<RailTooltipData | null>(null)
-  const [tipVisible, setTipVisible] = useState(false)
-  const [tipGlide, setTipGlide] = useState(false)
-  const [railFade, setRailFade] = useState<'top' | 'bottom' | 'both' | undefined>(undefined)
-  const [prevOpen, setPrevOpen] = useState(open)
-  if (prevOpen !== open) {
-    setPrevOpen(open)
-    if (!open) setTipVisible(false)
-  }
-  const tipTargetElRef = useRef<HTMLElement | null>(null)
-
-  const syncRailFade = useCallback(() => {
-    const el = listRef.current
-    if (!el) return
-    if (el.scrollHeight - el.clientHeight <= 1) {
-      setRailFade(undefined)
-      return
-    }
-    const above = el.scrollTop > 1
-    const below = el.scrollTop + el.clientHeight < el.scrollHeight - 1
-    setRailFade(above && below ? 'both' : above ? 'top' : below ? 'bottom' : undefined)
-  }, [])
-
-  const scrollSlotIntoView = useCallback(
-    (btn: HTMLElement) => {
-      const container = listRef.current
-      if (!container || container.scrollHeight - container.clientHeight <= 1) return
-      const pad = 16
-      const top = btn.offsetTop
-      const bottom = top + btn.offsetHeight
-      if (top < container.scrollTop + pad) {
-        container.scrollTop = Math.max(0, top - pad)
-      } else if (bottom > container.scrollTop + container.clientHeight - pad) {
-        container.scrollTop = Math.min(
-          container.scrollHeight - container.clientHeight,
-          bottom - container.clientHeight + pad,
-        )
-      }
-      syncRailFade()
-    },
-    [syncRailFade],
-  )
-
-  const hideHover = useCallback(() => {
-    const el = hoverRef.current
-    if (!el) return
-    el.style.opacity = '0'
-    hoverShownRef.current = false
-  }, [])
-
-  const showHover = useCallback((btn: HTMLElement) => {
-    const el = hoverRef.current
-    if (!el) return
-    el.setAttribute('data-glide', String(hoverShownRef.current && !prefersReducedMotion()))
-    el.style.transform = `translate(${btn.offsetLeft}px, ${btn.offsetTop}px)`
-    el.style.width = `${btn.offsetWidth}px`
-    el.style.height = `${btn.offsetHeight}px`
-    el.style.opacity = '1'
-    hoverShownRef.current = true
-  }, [])
-
-  const showTip = useCallback((btn: HTMLElement, data: RailTooltipData) => {
-    window.clearTimeout(tipTimerRef.current)
-    tipTargetElRef.current = btn
-    if (tipShownRef.current) {
-      setTipData(data)
-      setTipGlide(true)
-      setTipVisible(true)
-    } else {
-      tipTimerRef.current = window.setTimeout(() => {
-        tipShownRef.current = true
-        setTipData(data)
-        setTipGlide(false)
-        setTipVisible(true)
-      }, 350)
-    }
-  }, [])
-
-  const hideTip = useCallback(() => {
-    window.clearTimeout(tipTimerRef.current)
-    tipTimerRef.current = window.setTimeout(() => {
-      tipShownRef.current = false
-      setTipVisible(false)
-    }, 80)
-  }, [])
-
-  const dismissTipNow = useCallback(() => {
-    window.clearTimeout(tipTimerRef.current)
-    tipShownRef.current = false
-    setTipVisible(false)
-  }, [])
-
-  useEffect(() => () => window.clearTimeout(tipTimerRef.current), [])
-
-  // Keep edge fade masks in sync when the rail resizes (e.g. short window caps popover height).
-  useLayoutEffect(() => {
-    const el = listRef.current
-    if (!el || !open) return
-    syncRailFade()
-    const observer = new ResizeObserver(() => syncRailFade())
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [open, hasRoles, agents.length, syncRailFade])
-
-  // Reset transient hover/tooltip and glide-priming flags whenever the menu closes.
-  useEffect(() => {
-    if (open) return
-    window.clearTimeout(tipTimerRef.current)
-    selShownRef.current = false
-    hoverShownRef.current = false
-    barShownRef.current = false
-    tipShownRef.current = false
-    hideHover()
-  }, [open, hideHover])
-
-  // Position gliding viewed-tile fill and keep the viewed slot scrolled into view.
-  useLayoutEffect(() => {
-    const el = selRef.current
-    const container = listRef.current
-    if (!el || !container || !open) return
-    const btn = container.querySelector<HTMLElement>(`[data-slot-id="${CSS.escape(viewed)}"]`)
-    if (!btn) {
-      el.style.opacity = '0'
-      selShownRef.current = false
-      return
-    }
-    scrollSlotIntoView(btn)
-    el.setAttribute('data-glide', String(selShownRef.current && !prefersReducedMotion()))
-    el.style.transform = `translate(${btn.offsetLeft}px, ${btn.offsetTop}px)`
-    el.style.width = `${btn.offsetWidth}px`
-    el.style.height = `${btn.offsetHeight}px`
-    el.style.opacity = '1'
-    selShownRef.current = true
-  }, [open, viewed, hasRoles, agents.length, scrollSlotIntoView])
-
-  // Position gliding in-use blue bar.
-  useLayoutEffect(() => {
-    const el = barRef.current
-    const container = listRef.current
-    if (!el || !container || !open) return
-    const btn = current
-      ? container.querySelector<HTMLElement>(`[data-slot-id="${CSS.escape(current)}"]`)
-      : null
-    if (!btn) {
-      el.style.opacity = '0'
-      barShownRef.current = false
-      return
-    }
-    el.setAttribute('data-glide', String(barShownRef.current && !prefersReducedMotion()))
-    el.style.transform = `translateY(${btn.offsetTop + (btn.offsetHeight - 14) / 2}px)`
-    el.style.opacity = '1'
-    barShownRef.current = true
-  }, [open, current, hasRoles, agents.length])
-
-  // Position the single gliding rail tooltip beside the hovered slot (flipping right if near left edge).
-  useLayoutEffect(() => {
-    const tip = tipRef.current
-    const rail = railRef.current
-    const btn = tipTargetElRef.current
-    if (!tip || !rail || !btn || !tipVisible || !open) return
-    const railBox = rail.getBoundingClientRect()
-    const btnBox = btn.getBoundingClientRect()
-    tip.setAttribute('data-side', railBox.left < 276 ? 'right' : 'left')
-    tip.setAttribute('data-glide', String(tipGlide && !prefersReducedMotion()))
-    const y = btnBox.top - railBox.top + btnBox.height / 2 - tip.offsetHeight / 2
-    tip.style.transform = `translateY(${y}px)`
-  }, [tipData, tipVisible, tipGlide, open, railRef])
-
-  const enabledSlots = useMemo<RailSlot[]>(() => {
-    const list: RailSlot[] = []
-    if (hasRoles && !switchLocked) list.push(ROLES_SLOT)
-    for (const a of agents) {
-      if (switchLocked && a.id !== lockedAgentId) continue
-      list.push(a.id)
-    }
-    return list
-  }, [hasRoles, agents, switchLocked, lockedAgentId])
-
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) =>
-    railKeyDown(event, {
-      slots: enabledSlots,
-      viewed,
-      onView: (id) => onView(id as RailSlot),
-      onFocusList,
-      onEnter,
-      onBack: onBackToMenu,
-    })
-
-  const tooltipForAgent = (status: AgentStatus, disabled: boolean): RailTooltipData => {
-    if (disabled) {
-      return {
-        key: `disabled:${status.id}`,
-        l1: status.name,
-        ...(status.name !== status.harnessName ? { harness: status.harnessName } : {}),
-        l2: t('agentPicker.switchAfterTurn'),
-      }
-    }
-    const row = agentPickerRow(status)
-    const need = agentNeed(status)
-    const tag = tags.get(status.id) ?? null
-    const cfg = hostProviderConfigs[status.id]
-    const officialDisabled =
-      supportsModelProviders(status.harnessId) && cfg?.officialDisabled === true
-    const usable = usableBoundProvidersFor(status.harnessId, cfg, hostProviders)
-    const signedOut = need === 'sign-in' && usable.length === 0 && !officialDisabled
-    const l2 = officialDisabled
-      ? usable.length > 0
-        ? usable.map((u) => u.provider.name).join(' · ')
-        : (tag?.title ?? tag?.text)
-      : signedOut
-        ? usesModelProviders(status)
-          ? tSession('newSession.picker.noProvider')
-          : tSession('newSession.picker.notSignedIn')
-        : [row.tier, row.account].filter(Boolean).join(' · ') || undefined
-    const l3 = !signedOut && !officialDisabled && tag ? (tag.title ?? tag.text) : undefined
-    return {
-      key: `agent:${status.id}`,
-      l1: status.name,
-      ...(status.name !== status.harnessName ? { harness: status.harnessName } : {}),
-      ...(l2 ? { l2 } : {}),
-      ...(l3 ? { l3 } : {}),
-    }
-  }
-
-  return (
-    <div
-      ref={railRef}
-      className="kettu-agent-picker__rail"
-      onPointerLeave={() => {
-        hideHover()
-        hideTip()
-      }}
-    >
-      <span
-        ref={tipRef}
-        className="kettu-agent-picker__rtip"
-        role="tooltip"
-        aria-hidden={!tipVisible}
-        data-shown={tipVisible ? '' : undefined}
-        data-side="left"
-      >
-        {tipData && (
-          <>
-            <span className="kettu-agent-picker__tip-l1">
-              {tipData.l1}
-              {tipData.harness && (
-                <span className="kettu-agent-picker__tip-harness">{tipData.harness}</span>
-              )}
-            </span>
-            {tipData.l2 && <span className="kettu-agent-picker__tip-l2">{tipData.l2}</span>}
-            {tipData.l3 && <span className="kettu-agent-picker__tip-l3">{tipData.l3}</span>}
-          </>
-        )}
-      </span>
-      <div
-        ref={listRef}
-        role="tablist"
-        aria-orientation="vertical"
-        aria-label={t('agentPicker.agents')}
-        className="kettu-agent-picker__agents no-scrollbar"
-        data-fade={railFade}
-        onKeyDown={onKeyDown}
-        onScroll={() => {
-          syncRailFade()
-          hideHover()
-          dismissTipNow()
-        }}
-        onFocus={(e) => {
-          const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-slot-id]')
-          if (btn) scrollSlotIntoView(btn)
-        }}
-        onPointerLeave={hideHover}
-      >
-        <span ref={hoverRef} className="kettu-agent-picker__rail-hover" aria-hidden="true" />
-        <span ref={selRef} className="kettu-agent-picker__rail-sel" aria-hidden="true" />
-        <span ref={barRef} className="kettu-agent-picker__rail-bar" aria-hidden="true" />
-        {onBackToMenu && (
-          <>
-            <button
-              type="button"
-              aria-label={t('mentions.browseFilesBack')}
-              title={t('mentions.browseFilesBack')}
-              className="kettu-agent-picker__agent"
-              onPointerEnter={(e) => {
-                if (e.pointerType !== 'mouse') return
-                showHover(e.currentTarget)
-                showTip(e.currentTarget, {
-                  key: '__back_to_at__',
-                  l1: t('mentions.browseFilesBack'),
-                })
-              }}
-              onClick={() => {
-                hideHover()
-                onBackToMenu()
-              }}
-            >
-              <Glyph icon={ArrowLeft01Icon} size={16} />
-            </button>
-            <span className="kettu-agent-picker__rail-sep" aria-hidden="true" />
-          </>
-        )}
-        {hasRoles && (
-          <>
-            <button
-              type="button"
-              role="tab"
-              data-slot-id={ROLES_SLOT}
-              aria-selected={viewed === ROLES_SLOT}
-              aria-disabled={switchLocked ? 'true' : undefined}
-              tabIndex={viewed === ROLES_SLOT ? 0 : -1}
-              aria-label={tSession('newSession.role.group')}
-              className="kettu-agent-picker__agent"
-              onPointerEnter={(e) => {
-                if (e.pointerType !== 'mouse') return
-                if (!switchLocked && viewed !== ROLES_SLOT) showHover(e.currentTarget)
-                else hideHover()
-                showTip(
-                  e.currentTarget,
-                  switchLocked
-                    ? {
-                        key: `disabled:${ROLES_SLOT}`,
-                        l1: tSession('newSession.role.group'),
-                        l2: t('agentPicker.switchAfterTurn'),
-                      }
-                    : {
-                        key: ROLES_SLOT,
-                        l1: tSession('newSession.role.group'),
-                        ...(activeRoleTitle
-                          ? { l2: t('agentPicker.roleActiveTooltip', { role: activeRoleTitle }) }
-                          : {}),
-                      },
-                )
-              }}
-              onClick={() => {
-                if (switchLocked) return
-                hideHover()
-                onView(ROLES_SLOT)
-              }}
-            >
-              <Glyph icon={UserStar01Icon} size={18} />
-              {activeRoleTitle && (
-                <span
-                  aria-hidden
-                  className="kettu-agent-picker__alert kettu-agent-picker__alert--role"
-                />
-              )}
-            </button>
-            <span className="kettu-agent-picker__rail-sep" aria-hidden="true" />
-          </>
-        )}
-        {agents.map((status) => {
-          const tag = tags.get(status.id)
-          const disabled = switchLocked && status.id !== lockedAgentId
-          return (
-            <button
-              key={status.id}
-              type="button"
-              role="tab"
-              data-slot-id={status.id}
-              data-agent={status.id}
-              aria-selected={status.id === viewed}
-              aria-disabled={disabled ? 'true' : undefined}
-              tabIndex={status.id === viewed ? 0 : -1}
-              aria-label={status.name}
-              data-current={status.id === current ? '' : undefined}
-              className="kettu-agent-picker__agent"
-              onPointerEnter={(e) => {
-                if (e.pointerType !== 'mouse') return
-                if (!disabled && status.id !== viewed) showHover(e.currentTarget)
-                else hideHover()
-                showTip(e.currentTarget, tooltipForAgent(status, disabled))
-              }}
-              onClick={() => {
-                if (disabled) return
-                hideHover()
-                onView(status.id)
-              }}
-            >
-              <AgentMark agent={status.id} size={18} hostId={hostId} />
-              {tag && tag.tone !== 'muted' && (
-                <span aria-hidden className="kettu-agent-picker__alert" data-tone={tag.tone} />
-              )}
-            </button>
-          )
-        })}
-      </div>
-      <button
-        type="button"
-        aria-label={viewed === ROLES_SLOT ? t('agentPicker.manageRoles') : t('agentPicker.manage')}
-        className="kettu-agent-picker__agent kettu-agent-picker__manage"
-        onPointerEnter={(e) => {
-          if (e.pointerType !== 'mouse') return
-          hideHover()
-          showTip(e.currentTarget, {
-            key: viewed === ROLES_SLOT ? '__manage_roles__' : '__manage__',
-            l1: viewed === ROLES_SLOT ? t('agentPicker.manageRoles') : t('agentPicker.manage'),
-          })
-        }}
-        onClick={onManage}
-      >
-        <SettingsGlyph />
-      </button>
-    </div>
-  )
-}

@@ -63,7 +63,6 @@ import {
   type ConfigOption,
   type QueuedPrompt,
   type SessionProviderView,
-  type SessionView,
   type UserContent,
 } from '@shared/thread'
 import { timedOut } from '@shared/pending-send'
@@ -171,7 +170,12 @@ import {
   useSessionStopping,
 } from './cancel-restore'
 import { mentionResolver, NO_SURFACES, pluginRefs, surfaceRefs } from './chips'
-import { composerRunState } from './composer-state'
+import {
+  composerPlaceholderDescriptor,
+  composerRunState,
+  pendingSwitchBlockDescriptor,
+  type ComposerSessionSlice,
+} from './composer-state'
 import {
   buildOriginContextPreview,
   crossHostMenuState,
@@ -299,31 +303,6 @@ export interface ComposerProps {
   trayShowComputer?: boolean
   /** Whether the top tray's live dock may show active background work. */
   trayShowBackground?: boolean
-}
-
-/** Slow-changing session fields read by the composer body; fast meters live in leaf subscribers. */
-interface ComposerSessionSlice {
-  id: string
-  origin: SessionView['origin']
-  agentId: AgentId
-  projectPath: string
-  status: SessionView['status']
-  heldOutside: SessionView['heldOutside']
-  waitingBackground: SessionView['waitingBackground']
-  parentId: SessionView['parentId']
-  title: SessionView['title']
-  commands: SessionView['commands']
-  config: SessionView['config']
-  bot: SessionView['bot']
-  pendingProvider: SessionView['pendingProvider']
-  provider: SessionView['provider']
-  role: SessionView['role']
-  suggestion: SessionView['suggestion']
-  rewound: SessionView['rewound']
-  hasOptimisticSending: boolean
-  turnStartedAt: SessionView['turnStartedAt']
-  subagentModel: string | undefined
-  subagentCanCancel: boolean | undefined
 }
 
 export const ComposerQueueSlot = memo(function ComposerQueueSlot({
@@ -1121,12 +1100,16 @@ function ComposerInner({
   const providerModelNameOf = (providerId: string, modelId: string): string =>
     hostProviders.find((p) => p.id === providerId)?.models.find((m) => m.id === modelId)?.name ??
     modelId
-  const effectiveProvider: SessionProviderView | null = resolveEffectiveProvider({
-    optimistic: optimisticProvider,
-    pendingProvider: session.pendingProvider,
-    localSwitch: providerSwitch,
-    sessionProvider: session.provider,
-  })
+  const effectiveProvider: SessionProviderView | null = useMemo(
+    () =>
+      resolveEffectiveProvider({
+        optimistic: optimisticProvider,
+        pendingProvider: session.pendingProvider,
+        localSwitch: providerSwitch,
+        sessionProvider: session.provider,
+      }),
+    [optimisticProvider, session.pendingProvider, providerSwitch, session.provider],
+  )
   const outOfCredit = useOutOfCredit(sessionId)
   const rejected = useThreadsStore((s) => endedOnRejection(s.replicas[sessionId]?.state))
   const asked = useThreadsStore((s) => awaitsAnswer(s.replicas[sessionId]?.state))
@@ -1290,13 +1273,6 @@ function ComposerInner({
       commentsOf(sessionId).length > 0
     return { holds, ...can(holds, attachmentsBlock(attachments, text)) }
   }
-  // Why the send key does nothing now, for the line under the box.
-  const unsendable =
-    mustSwitch && !pending
-      ? tSession('newSession.chooseAgentFirst')
-      : starting
-        ? t('prompt.waitForStart', { agent: agentName })
-        : (blocked?.message ?? null)
   const primaryKey = sendKey === 'enter' ? 'Enter' : 'Mod+Enter'
   const secondaryKey = sendKey === 'enter' ? 'Mod+Enter' : 'Mod+Shift+Enter'
   const queueKey = steerDefault ? secondaryKey : primaryKey
@@ -2662,6 +2638,21 @@ function ComposerInner({
         : (pending?.agentId ?? session.agentId),
     onContinue: sendHeld,
   })
+  const pendingSwitchBlock = pendingSwitchBlockDescriptor(
+    pending,
+    session.agentId,
+    agentName,
+    !canSwitchAgent && !starting && !heldOutside,
+  )
+  const pendingSwitchBlockedReason = pendingSwitchBlock
+    ? t(pendingSwitchBlock.key, pendingSwitchBlock.params)
+    : null
+  const unsendable =
+    mustSwitch && !pending
+      ? tSession('newSession.chooseAgentFirst')
+      : starting
+        ? t('prompt.waitForStart', { agent: agentName })
+        : (pendingSwitchBlockedReason ?? blocked?.message ?? null)
   const blockedEnter = useBlockedEnter({
     reason: unsendable,
     waiting: unsendable !== null && unsendable === blocked?.message && blocked.adding,
@@ -2864,6 +2855,7 @@ function ComposerInner({
         return
       }
       if (now.canQueue) queue(!effectiveSteerDefault && !hasPendingModelSwitch)
+      else if (now.holds) blockedEnter.enter()
       return
     }
     if (!primary && !secondary) return
@@ -2890,37 +2882,41 @@ function ComposerInner({
               title: botChat.title || sessionTitle(session),
             })
           : tBots('page.placeholder', { name: botName })
-  const placeholder = starting
-    ? t('prompt.placeholder.starting', { agent: agentName })
-    : activeDelegate && delegateName
-      ? t('delegation.placeholder', { agent: delegateName })
-      : mustSwitch && !pending
-        ? t('prompt.placeholder.pickAgent')
-        : awaiting
-          ? t(asked ? 'prompt.placeholder.awaitingAnswer' : 'prompt.placeholder.awaiting')
-          : !activeRunning && reached && (reached.resetsAt || reached.extraUsage)
-            ? t(
-                reached.extraUsage
-                  ? 'prompt.placeholder.limitExtraUsage'
-                  : typeof continuesAt === 'number'
-                    ? 'prompt.placeholder.limitReachedContinue'
-                    : 'prompt.placeholder.limitReached',
-                {
-                  limit: limitPhrase(reached),
-                  time: reachedResetTime,
-                },
-              )
-            : !activeRunning && editingSuggestion
-              ? t('prompt.placeholder.editWorkflow', { agent: agentName })
-              : !activeRunning && rejected && !side
-                ? t('prompt.placeholder.denied')
-                : activeRunning
-                  ? side
-                    ? side.runningLine
-                    : runningPlaceholder
-                  : taskRunning
-                    ? t('prompt.placeholder.taskRunning')
-                    : idleLine
+  const placeholderSpec = composerPlaceholderDescriptor({
+    starting,
+    agentName,
+    delegateName: activeDelegate && delegateName ? delegateName : null,
+    mustSwitch,
+    hasPendingSwitch: pending !== null,
+    awaiting,
+    asked,
+    pendingSwitchBlockedReason,
+    activeRunning,
+    phone,
+    effectiveEscapeCancels,
+    limitReached:
+      reached && (reached.resetsAt || reached.extraUsage)
+        ? {
+            extraUsage: Boolean(reached.extraUsage),
+            limit: limitPhrase(reached),
+            time: reachedResetTime,
+            continues: typeof continuesAt === 'number',
+          }
+        : null,
+    editingSuggestion: Boolean(editingSuggestion),
+    rejected,
+    hasSide: Boolean(side),
+    sideRunningLine: side ? side.runningLine : null,
+    runningPlaceholder,
+    taskRunning,
+    idleLine,
+  })
+  const placeholder =
+    'literal' in placeholderSpec
+      ? placeholderSpec.literal
+      : 'params' in placeholderSpec
+        ? t(placeholderSpec.key, placeholderSpec.params)
+        : t(placeholderSpec.key)
   // A phone has no Tab to take it with.
   const suggestion =
     !isSwarmWorker && !side && placeholder === idleLine && idle && !phone
@@ -2935,6 +2931,8 @@ function ComposerInner({
   // message is; while idle-waiting on background work, the composer matches the idle Send button.
   const sendControlFor = (holds: boolean) => {
     const { canDelegateSend, canSend, canQueue } = can(holds, blocked)
+    const sendDisabledReason =
+      blocked && holds ? blocked.message : !isSwarmBoardDraft ? pendingSwitchBlockedReason : null
     return activeDelegate ? (
       blocked && holds ? (
         <Tooltip>
@@ -2988,13 +2986,13 @@ function ComposerInner({
           if (!openSwarmBoardLocally()) queue(hasPendingModelSwitch ? false : 'quickReply')
         }}
       />
-    ) : blocked && holds ? (
+    ) : sendDisabledReason && (holds || waitingBackground) ? (
       // A disabled button takes no pointer, so the tooltip says why from around it.
       <Tooltip>
         <TooltipTrigger render={<span key="send" className="kettu-send-wrap" />}>
           <SendButton disabled label={t('prompt.send')} />
         </TooltipTrigger>
-        <TooltipContent>{blocked.message}</TooltipContent>
+        <TooltipContent>{sendDisabledReason}</TooltipContent>
       </Tooltip>
     ) : stopped && !holds && !editingSuggestion ? (
       <ContinueButton

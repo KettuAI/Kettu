@@ -24,7 +24,8 @@
       "pressEscAgain": "Press Esc again to stop",
       "waitingBackground": "Reply… · Esc stops",
       "waitingBackgroundTouch": "Reply…",
-      "pickAgent": "Pick an agent to carry on with…"
+      "pickAgent": "Pick an agent to carry on with…",
+      "pendingSwitchEsc": "{{reason}} · Esc stops"
     },
     "stop": "Stop",
     "send": "Send",
@@ -145,7 +146,11 @@
     "stopConfirm": "Stop and switch",
     "stopUnknownTitle": "Switch to {{agent}}?",
     "stopUnknownBody": "Kettu couldn’t check whether {{current}} still has background work. If it does, switching stops it.",
-    "stopUnknownConfirm": "Switch"
+    "stopUnknownConfirm": "Switch",
+    "waitForTurn": "{{agent}} can take over after this turn ends",
+    "waitForTurnRole": "Can switch to role “{{role}}” after this turn ends",
+    "waitForTurnRoleExit": "Can exit role “{{role}}” after this turn ends",
+    "waitForTurnGeneric": "Switch takes effect after this turn ends"
   },
   "agentPicker": {
     "label": "Agent and model: {{agent}}, {{model}}",

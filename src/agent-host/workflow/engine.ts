@@ -131,6 +131,7 @@ import type { MergeResult, TaskGit } from './git'
 import { parseWorkflow } from './format'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
 import { mergeWorkflowOptions } from './host-agents'
+import { combinePersonTriggerAttachments, resolvePersonTriggerInput } from './person-input'
 import type { ResolvedWorkflow, WorkflowLibrary } from './library'
 import {
   applyTaskPinAndArchive,
@@ -7274,13 +7275,17 @@ export class TaskEngine implements TaskSessionHooks {
         throw new HostError('conflict', t('tasks.notPerson'))
       }
       const step = stepOf(task.workflow, round.stepId)!
-      const text = params.text?.trim() || ''
-      const choice = params.choice?.trim() || null
-      const rawAttachments = params.attachments ?? []
-      if (step.input?.allowAttachments === false && rawAttachments.length > 0) {
+      const resolved = resolvePersonTriggerInput(round.userInput, params)
+      const { text, choice } = resolved
+      if (step.input?.allowAttachments === false && resolved.totalAttachmentCount > 0) {
         throw invalidParams(t('tasks.attachmentsNotAllowed'))
       }
-      if (step.input?.required === true && !text && !choice && rawAttachments.length === 0) {
+      if (
+        step.input?.required === true &&
+        !text &&
+        !choice &&
+        resolved.totalAttachmentCount === 0
+      ) {
         throw invalidParams(t('tasks.inputRequired'))
       }
       const outcome = params.outcome
@@ -7297,8 +7302,10 @@ export class TaskEngine implements TaskSessionHooks {
             : t('tasks.outcomeRequired', { step: step.name }),
         )
       }
-      const { materialized: attachments, releaseIds } =
-        await this.materializeInputAttachments(rawAttachments)
+      const { materialized: materializedNew, releaseIds } = await this.materializeInputAttachments(
+        resolved.newAttachments,
+      )
+      const attachments = combinePersonTriggerAttachments(resolved, materializedNew)
       const userInput: StepUserInput = {
         text: text || null,
         at: this.now(),

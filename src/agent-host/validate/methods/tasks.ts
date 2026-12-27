@@ -177,7 +177,7 @@ export function tasksValidators(
       const o = fields(params)
       const roundId = optionalString(o, 'roundId', 64)
       const text = optionalNote(o, 'text', TASK_TEXT_CHARS)
-      const choice = optionalString(o, 'choice', STEP_INPUT_CHOICE_CHARS)
+      const choice = optionalNote(o, 'choice', STEP_INPUT_CHOICE_CHARS)
       const outcome = optionalString(o, 'outcome', 60)
       const attachments = optionalStepInputAttachments(o)
       return {

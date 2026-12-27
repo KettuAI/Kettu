@@ -141,7 +141,8 @@ import {
   useAgentOptionsStore,
   type OptionValues,
 } from '@renderer/stores/agent-options'
-import { setPendingSwitch, useAgentSwitchStore } from '@renderer/stores/agent-switch'
+import { clearStagedSwitch, stagedSwitchTarget } from '@renderer/features/session/send-with-switch'
+import { setPendingSwitch } from '@renderer/stores/agent-switch'
 import { agentName, useAgentsStore } from '@renderer/stores/agents'
 import {
   draftAttachments,
@@ -1004,31 +1005,17 @@ export async function retrySession(
     switchAgent?: RetrySwitchAgentParams
   },
 ): Promise<void> {
-  const pending = options?.switchAgent
-    ? null
-    : (useAgentSwitchStore.getState().pending[sessionId] ?? null)
-  const language = i18n.language || undefined
-  const switchAgent: RetrySwitchAgentParams | undefined =
-    options?.switchAgent ??
-    (pending
-      ? {
-          agentId: pending.agentId,
-          ...(Object.keys(pending.values).length > 0 ? { options: pending.values } : {}),
-          ...(pending.provider !== undefined ? { provider: pending.provider } : {}),
-          ...(pending.role !== undefined
-            ? { role: pending.role === null ? null : pending.role.ref }
-            : {}),
-          ...(pending.summarize ? { summarize: true } : {}),
-          ...(language ? { language } : {}),
-        }
-      : undefined)
+  const staged = options?.switchAgent ? null : stagedSwitchTarget(sessionId)
+  const switchAgent: RetrySwitchAgentParams | undefined = options?.switchAgent ?? staged?.target
   const state = useThreadsStore.getState().replicas[sessionId]?.state
   const failed = state ? retryableTurn(state) : null
   const continuesInPlace =
     state !== null && state !== undefined && failed !== null && failedAfterTurnEnd(state, failed)
   const retryContent = options?.content ?? failed?.prompt.content
   await host('sessions.retry', switchAgent ? { sessionId, switchAgent } : { sessionId })
-  if (pending || options?.switchAgent) {
+  if (staged) {
+    clearStagedSwitch(sessionId, staged.kind)
+  } else if (options?.switchAgent) {
     setPendingSwitch(sessionId, null)
   }
   if (continuesInPlace || !retryContent || retryContent.length === 0) return

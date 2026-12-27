@@ -56,6 +56,7 @@ import {
   type ProviderSwitchEffort,
 } from './sessions/remembered-efforts'
 import { isSpeedOption, modelHasNoSpeeds } from '@shared/speed-option'
+import { buildBotStartOptions } from './sessions/bot-start-options'
 import { isBotRoutineTitle } from '@shared/prompt-headers'
 import { decideForkSuggestion, FORK_SUGGESTION_CONTEXT_LIMIT } from '@shared/prompt-suggestions'
 import {
@@ -1217,6 +1218,7 @@ export interface BotMainSessionPrepareParams {
   level?: BotGrantLevel
   inheritAgentMode?: boolean
   mode?: string | null
+  serviceTier?: string | null
   outside?: true
   autoTitle?: boolean
 }
@@ -6793,9 +6795,10 @@ export class SessionManager {
         ? resolvedProvider.options.model
         : params.bot.model
       : null
-    const built = this.buildBotStartOptions(params.bot.agentId, remembered, {
+    const built = buildBotStartOptions(this.deps.options?.get(params.bot.agentId), remembered, {
       model: resolvedBotModel,
       effort: params.bot.effort,
+      ...(resolvedProvider.provider ? {} : { serviceTier: params.serviceTier }),
     })
     const skipRememberKeys = new Set(built.explicitKeys)
     if (resolvedProvider.provider) {
@@ -7115,8 +7118,8 @@ export class SessionManager {
       const remembered = record.provider
         ? this.withoutRememberedModels(params.agentId, rawRemembered)
         : rawRemembered
-      const built = this.buildBotStartOptions(
-        params.agentId,
+      const built = buildBotStartOptions(
+        this.deps.options?.get(params.agentId),
         mergeStartValues(this.knownOptionsOf(params.agentId), remembered, extraOptions),
         { model: resolvedWorkModel, effort: params.effort ?? null },
       )
@@ -15185,7 +15188,7 @@ export class SessionManager {
               .find((value) => typeof value === 'string' && value.length > 0)
           const explicitEffort =
             typeof rawExplicitEffort === 'string' && rawExplicitEffort ? rawExplicitEffort : null
-          const built = this.buildBotStartOptions(params.agentId, base, {
+          const built = buildBotStartOptions(this.deps.options?.get(params.agentId), base, {
             model: explicitModel,
             effort: explicitEffort,
           })
@@ -20797,62 +20800,6 @@ export class SessionManager {
       delete filtered[optionId]
     }
     return filtered ?? values
-  }
-
-  /**
-   * Builds start option values for a Bot session by overlaying explicit Bot `model`/`effort`
-   * picks onto `base` (remembered/extra options). Clears any remembered option of the same
-   * category so stale harness-specific keys (such as `effort`, `reasoning_effort`, or `thinking`)
-   * never fight the explicit Bot setting, and prefers the cached real option id when available.
-   */
-  private buildBotStartOptions(
-    agentId: AgentId,
-    base: Readonly<Record<string, string | boolean>>,
-    overrides: { model?: string | null; effort?: string | null },
-  ): {
-    values: Record<string, string | boolean>
-    explicitCategories: Set<ConfigOption['category']>
-    explicitKeys: Set<string>
-  } {
-    const cached = this.deps.options?.get(agentId)
-    const knownOptions: ConfigOption[] = [
-      ...(cached?.config ?? []),
-      ...Object.values(cached?.levels ?? {}),
-    ]
-    const values: Record<string, string | boolean> = mergeStartValues(knownOptions, base)
-    const explicitCategories = new Set<ConfigOption['category']>()
-    const explicitKeys = new Set<string>()
-
-    if (overrides.model) {
-      explicitCategories.add('model')
-      const modelOpt = cached?.config.find((o) => o.category === 'model')
-      for (const opt of knownOptions) {
-        if (opt.category === 'model') delete values[opt.id]
-      }
-      delete values.model
-      const key = modelOpt?.id ?? 'model'
-      values[key] = overrides.model
-      explicitKeys.add(key)
-    }
-
-    if (overrides.effort) {
-      explicitCategories.add('thought_level')
-      const effortOpt =
-        cached?.config.find((o) => o.category === 'thought_level') ??
-        knownOptions.find((o) => o.category === 'thought_level')
-      for (const opt of knownOptions) {
-        if (opt.category === 'thought_level') delete values[opt.id]
-      }
-      delete values.thought_level
-      delete values.effort
-      delete values.reasoning_effort
-      delete values.thinking
-      const key = effortOpt?.id ?? 'thought_level'
-      values[key] = overrides.effort
-      explicitKeys.add(key)
-    }
-
-    return { values, explicitCategories, explicitKeys }
   }
 
   /**
