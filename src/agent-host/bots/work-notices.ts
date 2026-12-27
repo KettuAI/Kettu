@@ -1,6 +1,7 @@
 // What a Bot is told about work that stalled or ended.
 
 import type { BotRequest } from '@shared/bots'
+import { botDeliveryStuckStep } from '@shared/bot-delivery'
 import { isHostError } from '../errors'
 import { t, tEnglish } from '../i18n'
 
@@ -113,8 +114,12 @@ export function workReportText(
     const detail =
       r.status !== 'cancelled' && r.summary ? `\nSummary: ${r.summary.slice(0, 1200)}` : ''
     // The card already says what changed and how it is delivered; the chat need not say it again.
+    const stuckStep = r.delivery?.triaging === true ? botDeliveryStuckStep(r.delivery) : null
+    const triageNote = stuckStep
+      ? ` Delivery stopped at ${stuckStep.step.kind} (${stuckStep.failed ? 'failed' : stuckStep.step.state}) and is being triaged in this chat instead of blocking the user; handle, queue follow-up work, or let the user know, and the delivery card will be marked handled in chat when your turn finishes.`
+      : ''
     const card = r.delivery
-      ? '\nThe user already sees its delivery card in this chat, with the change, the checks and the delivery steps: do not repeat them; say only what the card does not.'
+      ? `\nThe user already sees its delivery card in this chat, with the change, the checks and the delivery steps: do not repeat them; say only what the card does not.${triageNote}`
       : ''
     const itemRedirect = !sharedRedirect ? perItemRedirect?.get(r.id) : undefined
     const redirectLine = itemRedirect ? `\n${formatRedirectedChatNote(itemRedirect)}` : ''

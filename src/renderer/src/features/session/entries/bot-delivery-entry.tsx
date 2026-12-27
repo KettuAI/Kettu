@@ -23,7 +23,13 @@ import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { TFunction } from 'i18next'
 import type { BotDelivery, BotDeliveryAction, BotDeliveryStep } from '@shared/bot-delivery'
-import { botDeliveryMerged, botDeliveryStuck, botDeliveryWaits } from '@shared/bot-delivery'
+import {
+  botDeliveryHasPr,
+  botDeliveryMerged,
+  botDeliveryStuck,
+  botDeliveryWaits,
+} from '@shared/bot-delivery'
+import { BOT_TERMINAL_STATUSES } from '@shared/bots'
 import type { BotDeliveryEntry as Delivery } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
 import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
@@ -58,21 +64,29 @@ export const BotDeliveryEntry = memo(function BotDeliveryEntry({ sessionId, entr
 
 function DeliveryCard({ entry, className }: { entry: Delivery; className?: string }) {
   const { t } = useTranslation('bots')
-  const live = useBotRequest(entry.botId, entry.requestId)?.delivery
+  const liveRequest = useBotRequest(entry.botId, entry.requestId)
+  const live = liveRequest?.delivery
   const botName = useBotsStore((s) => s.byId[entry.botId]?.name ?? '')
   const botHome = useBotsStore((s) => s.homes[entry.botId] ?? null) ?? botHost(entry.botId)
   const [busy, setBusy] = useState(false)
   const delivery = live ?? entry.delivery
+  const activeWork = liveRequest !== undefined && !BOT_TERMINAL_STATUSES.has(liveRequest.status)
   const empty = delivery.empty === true
-  const waits = botDeliveryWaits(delivery)
-  // Steps that stopped short wait for the user's pick as a change without a rule does.
-  const stuck = botDeliveryStuck(delivery)
+  // Do not show waiting/stuck prompts while the work session is still actively running.
+  const stuck = activeWork ? null : botDeliveryStuck(delivery)
+  const waits = activeWork ? false : botDeliveryWaits(delivery)
   const discarded = delivery.choice === 'discard'
   const merged = botDeliveryMerged(delivery)
   const settled = discarded || delivery.cleanedAt !== undefined
   const passed = delivery.passedAt !== undefined && !settled && !merged
+  const hasPr = botDeliveryHasPr(delivery)
   const mergeStep = delivery.steps.find((step) => step.kind === 'merge')
-  const canHold = !settled && !passed && mergeStep !== undefined && mergeStep.state !== 'done'
+  const canHold =
+    !settled &&
+    !passed &&
+    delivery.triaging !== true &&
+    mergeStep !== undefined &&
+    mergeStep.state !== 'done'
   const showNoRule = !empty && waits && !stuck && delivery.rule === null && !delivery.choice
   const showRoute =
     empty || delivery.rule !== null || showNoRule || delivery.steps.length > 0 || stuck !== null
@@ -257,10 +271,17 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
               <Glyph icon={Delete02Icon} size={14} />
               {t('delivery.discard')}
             </Button>
-            <Button variant="outline" size="dialog" disabled={busy} onClick={() => run('push_pr')}>
-              <Glyph icon={GitPullRequestIcon} size={14} />
-              {t('delivery.pushPr')}
-            </Button>
+            {!hasPr && (
+              <Button
+                variant="outline"
+                size="dialog"
+                disabled={busy}
+                onClick={() => run('push_pr')}
+              >
+                <Glyph icon={GitPullRequestIcon} size={14} />
+                {t('delivery.pushPr')}
+              </Button>
+            )}
             <DeliveryMergeButton
               size="dialog"
               disabled={busy}

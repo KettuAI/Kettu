@@ -13,6 +13,7 @@ import {
   BOT_DELIVERY_SUMMARY_CHARS,
   botDeliveryHasSteps,
   botDeliveryMerged,
+  botDeliveryPr,
   botDeliveryStuck,
   botDeliveryWaits,
   isBotDeliveryStepKind,
@@ -221,6 +222,7 @@ export function deliveryMerged(delivery: BotDelivery): BotDelivery {
   )
   const next: BotDelivery = { ...delivery, steps }
   delete next.stoppedAt
+  delete next.triaging
   delete next.passedAt
   return next
 }
@@ -238,6 +240,7 @@ export function deliveryCleaned(delivery: BotDelivery, now: number, merged: bool
   )
   const next: BotDelivery = { ...base, steps, cleanedAt: now }
   delete next.stoppedAt
+  delete next.triaging
   delete next.passedAt
   return next
 }
@@ -252,13 +255,32 @@ export function deliveryStopped(delivery: BotDelivery, now: number): BotDelivery
 }
 
 /**
- * Marks a waiting delivery as handled outside its card (the user replied in chat or the work
- * session was reworked), clearing its waiting/stuck state while leaving the worktree intact.
+ * Marks a stuck rule-based delivery as handed to the Bot's owning chat via `[Bot work report]`,
+ * holding it out of Waiting for you until that chat turn settles or fails.
+ */
+export function deliveryStartTriage(delivery: BotDelivery): BotDelivery {
+  if (delivery.triaging === true || botDeliveryStuck(delivery) === null) return delivery
+  return { ...delivery, triaging: true }
+}
+
+/** Clears transient Bot-chat triage so an unhandled stuck delivery falls back to Waiting for you. */
+export function deliveryEndTriage(delivery: BotDelivery): BotDelivery {
+  if (delivery.triaging !== true) return delivery
+  const next: BotDelivery = { ...delivery }
+  delete next.triaging
+  return next
+}
+
+/**
+ * Marks a waiting or triaging delivery as handled outside its card (the user replied in chat, the
+ * Bot coordinator took over, or the work session was reworked), clearing its waiting/stuck state
+ * while leaving the worktree intact.
  */
 export function deliveryPassed(delivery: BotDelivery, now: number): BotDelivery {
-  if (!botDeliveryWaits(delivery)) return delivery
+  if (!botDeliveryWaits(delivery) && delivery.triaging !== true) return delivery
   const next: BotDelivery = { ...delivery, passedAt: now }
   delete next.stoppedAt
+  delete next.triaging
   return next
 }
 
@@ -271,6 +293,8 @@ export function deliverySynced(current: BotDelivery | undefined, home: BotDelive
   else delete next.choice
   if (home.cleanedAt !== undefined) next.cleanedAt = home.cleanedAt
   else delete next.cleanedAt
+  if (home.triaging === true) next.triaging = true
+  else delete next.triaging
   if (home.passedAt !== undefined) next.passedAt = home.passedAt
   else delete next.passedAt
   return next
@@ -280,6 +304,7 @@ export function deliverySynced(current: BotDelivery | undefined, home: BotDelive
 export function deliveryAfterAction(current: BotDelivery, action: BotDeliveryAction): BotDelivery {
   const delivery = { ...current }
   delete delivery.stoppedAt
+  delete delivery.triaging
   delete delivery.passedAt
   switch (action) {
     case 'hold':
@@ -289,27 +314,39 @@ export function deliveryAfterAction(current: BotDelivery, action: BotDeliveryAct
       delete rest.held
       return rest
     }
-    case 'push_pr':
+    case 'push_pr': {
+      const existingPush = delivery.steps.find((step) => step.kind === 'push')
       return {
         ...delivery,
         choice: 'push_pr',
         steps: [
-          { kind: 'push', state: 'todo' },
+          existingPush?.state === 'done' ? existingPush : { kind: 'push', state: 'todo' },
           { kind: 'pr', state: 'todo' },
         ],
       }
-    case 'merge':
+    }
+    case 'merge': {
+      const existingPush = delivery.steps.find((step) => step.kind === 'push')
+      const existingPr = delivery.steps.find((step) => step.kind === 'pr')
+      const existingCi = delivery.steps.find((step) => step.kind === 'ci')
+      const existingMerge = delivery.steps.find((step) => step.kind === 'merge')
+      const into = existingMerge?.into ?? delivery.base ?? undefined
+      const steps: BotDeliveryStep[] = [
+        existingPush?.state === 'done' ? existingPush : { kind: 'push', state: 'todo' },
+      ]
+      if (existingPr && (existingPr.state === 'done' || existingPr.pr !== undefined)) {
+        steps.push(existingPr)
+        if (existingCi) {
+          steps.push(existingCi.state === 'done' ? existingCi : { kind: 'ci', state: 'todo' })
+        }
+      }
+      steps.push({ kind: 'merge', state: 'todo', ...(into ? { into } : {}) })
       return {
         ...delivery,
         choice: 'merge',
-        steps: withCleanup(
-          [
-            { kind: 'push', state: 'todo' },
-            { kind: 'merge', state: 'todo', ...(delivery.base ? { into: delivery.base } : {}) },
-          ],
-          delivery.cleanedAt,
-        ),
+        steps: withCleanup(orderedSteps(steps), delivery.cleanedAt),
       }
+    }
     case 'discard':
       return { ...delivery, choice: 'discard', steps: [] }
   }
@@ -396,12 +433,16 @@ function baseDeliveryActionText(action: BotDeliveryAction, delivery: BotDelivery
         'Push the branch and open the pull request with git and gh, report each step with ' +
         'report_delivery (push, then pr with its number), and do not merge it.'
       )
-    case 'merge':
-      return (
-        `[Kettu] The user chose to merge this change into ${base}. Merge it the way this ` +
-        'project merges, with git and gh, and report each step with report_delivery (push, then ' +
-        'merge). Kettu removes the worktree afterwards.'
-      )
+    case 'merge': {
+      const pr = botDeliveryPr(delivery)
+      return pr !== null
+        ? `[Kettu] The user chose to merge pull request #${pr} into ${base}. Merge it the way ` +
+            'this project merges, with git and gh, and report each step with report_delivery ' +
+            `(keeping PR #${pr}, then merge). Kettu removes the worktree afterwards.`
+        : `[Kettu] The user chose to merge this change into ${base}. Merge it the way this ` +
+            'project merges, with git and gh, and report each step with report_delivery (push, then ' +
+            'merge). Kettu removes the worktree afterwards.'
+    }
     case 'hold':
       return (
         '[Kettu] The user asked you to hold this change before merging. Do not merge it; ' +
