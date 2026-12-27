@@ -45,11 +45,14 @@ export function ThemedTools({
               },
             }
           : {}),
-        adding: add.open,
-        canAdd: add.disabled === undefined,
+        adding: add?.open ?? false,
+        canAdd: add !== null && add.disabled === undefined,
         running,
       }}
-      actions={{ add: opensMenu(add, 'menu'), permission: mode && opensMenu(mode, 'listbox') }}
+      actions={{
+        add: add && opensMenu(add, 'menu'),
+        permission: mode && opensMenu(mode, 'listbox'),
+      }}
       parts={{ permission: mode?.icon, options: start, more: extra, model, send }}
       fallback={row}
     />

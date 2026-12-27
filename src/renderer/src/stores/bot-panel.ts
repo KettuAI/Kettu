@@ -42,9 +42,6 @@ export const DEFAULT_BOT_PANEL_WIDTH = 400
 /** Minimum Bot column width in px. */
 export const MIN_BOT_PANEL_WIDTH = 320
 
-/** Maximum Bot column width in px. */
-export const MAX_BOT_PANEL_WIDTH = 560
-
 /** Minimum chat width in px before the Bot column switches to floating over the chat. */
 export const MIN_BOT_CHAT_WIDTH = 560
 
@@ -192,7 +189,7 @@ function sanitizeWidth(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     return DEFAULT_BOT_PANEL_WIDTH
   }
-  return Math.min(MAX_BOT_PANEL_WIDTH, Math.max(MIN_BOT_PANEL_WIDTH, Math.round(value)))
+  return Math.max(MIN_BOT_PANEL_WIDTH, Math.round(value))
 }
 
 /** Returns the preferred width in px for `botId`. */
@@ -207,7 +204,7 @@ export function botPanelWidth(
 export function botPanelWidthBounds(available: number): { min: number; max: number } {
   if (!Number.isFinite(available) || available <= 0) return { min: 0, max: 0 }
   const room = Math.floor(available - MIN_BOT_CHAT_WIDTH)
-  const max = Math.min(MAX_BOT_PANEL_WIDTH, Math.max(MIN_BOT_PANEL_WIDTH, room))
+  const max = Math.max(MIN_BOT_PANEL_WIDTH, room)
   const min = Math.min(MIN_BOT_PANEL_WIDTH, max)
   return { min, max }
 }
