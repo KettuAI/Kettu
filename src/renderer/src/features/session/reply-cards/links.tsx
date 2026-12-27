@@ -166,7 +166,9 @@ export function Links({ card }: { card: ReplyCard }) {
                       </InsideLink>
                     </ConfirmedLink>
                   ) : (
-                    <CardText>{name}</CardText>
+                    <span>
+                      <CardText>{name}</CardText>
+                    </span>
                   )}
                   {target?.url && <Icon icon={ArrowUpRight01Icon} size={13} />}
                 </span>

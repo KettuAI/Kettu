@@ -255,7 +255,7 @@
 /* In the dialog the card fills the window's width and scrolls when it is longer than it. */
 .rc-large > .rc {
   max-height: calc(100vh - 180px);
-  padding-block: calc(4 * var(--rc-px));
+  padding-block: calc(10 * var(--rc-px));
   overflow-y: auto;
 }
 
@@ -1046,6 +1046,7 @@
 /* The rule between two rows stands at the text's edges, and the fill lies over it. */
 .rc-check::before {
   position: absolute;
+  z-index: -2;
   height: var(--hairline);
   margin-top: calc(-11 * var(--rc-px));
   background: var(--border-subtle);

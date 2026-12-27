@@ -1,14 +1,19 @@
 /* More cards of a reply that show something, and how a card comes in; the frame and the shared parts
    are in reply-cards.css. */
 /* Side by side. */
+.rc-compare-box {
+  margin-block: calc(-4 * var(--rc-px)) calc(-8 * var(--rc-px));
+  padding: calc(2 * var(--rc-px));
+  overflow-x: auto;
+  scrollbar-width: none;
+}
 .rc-compare {
   position: relative;
   display: grid;
   grid-template-columns: minmax(calc(88 * var(--rc-px)), 0.62fr) repeat(
       var(--rc-options),
-      minmax(0, 1fr)
+      minmax(calc(96 * var(--rc-px)), 1fr)
     );
-  margin-block: calc(-4 * var(--rc-px)) calc(-8 * var(--rc-px));
 }
 .rc-compare > [role='row'] {
   display: contents;
@@ -18,9 +23,15 @@
   display: flex;
   align-items: center;
   box-sizing: border-box;
+  min-width: 0;
   min-height: calc(40 * var(--rc-px));
   padding: calc(8 * var(--rc-px)) calc(16 * var(--rc-px));
   border-bottom: var(--hairline) solid var(--border-subtle);
+  overflow-wrap: break-word;
+}
+.rc-compare-text {
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 .rc-compare > [data-last] > span {
   border-bottom-color: transparent;
@@ -30,8 +41,14 @@
   color: var(--text-tertiary);
 }
 .rc-compare [data-head] {
+  flex-wrap: wrap;
+  align-content: center;
+  gap: calc(4 * var(--rc-px)) calc(7 * var(--rc-px));
   min-height: calc(44 * var(--rc-px));
   font-weight: var(--weight-semibold);
+}
+.rc-compare .rc-pill {
+  margin-inline-start: 0;
 }
 .rc-no {
   color: var(--text-tertiary);
@@ -42,7 +59,10 @@
   box-shadow: var(--tile-on-ring);
 }
 .rc[data-narrow] .rc-compare {
-  grid-template-columns: calc(72 * var(--rc-px)) repeat(var(--rc-options), minmax(0, 1fr));
+  grid-template-columns: calc(72 * var(--rc-px)) repeat(
+      var(--rc-options),
+      minmax(calc(88 * var(--rc-px)), 1fr)
+    );
 }
 .rc[data-narrow] .rc-compare > [role='row'] > span {
   padding-inline: calc(10 * var(--rc-px)) calc(6 * var(--rc-px));
@@ -50,13 +70,6 @@
 }
 .rc[data-narrow] .rc-compare > [role='row'] > [role='rowheader'] {
   padding-inline-start: 0;
-}
-.rc[data-narrow] .rc-compare [data-head] {
-  flex-wrap: wrap;
-  align-content: center;
-}
-.rc[data-narrow] .rc-compare .rc-pill {
-  margin-inline-start: 0;
 }
 .rc-swipe {
   position: relative;
@@ -162,6 +175,9 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rc-link :is(.rc-name > :first-child:not(.rc-icon), .rc-detail) [data-file-ref] {
   white-space: nowrap;
 }
 .rc-link .rc-name > .rc-icon {

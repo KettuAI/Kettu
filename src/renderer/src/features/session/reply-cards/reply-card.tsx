@@ -326,7 +326,9 @@ function CardSection({
             className="rc-large sm:max-w-[min(1080px,calc(100vw-64px))]"
           >
             <DialogHeader>
-              <DialogTitle>{card.set.title ?? t('cards.enlarged')}</DialogTitle>
+              <DialogTitle>
+                {card.set.title ? <CardText>{card.set.title}</CardText> : t('cards.enlarged')}
+              </DialogTitle>
               <DialogDescription className="sr-only">{t('cards.enlarged')}</DialogDescription>
             </DialogHeader>
             <CardSection
