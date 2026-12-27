@@ -2024,12 +2024,13 @@
     "autoCompact": {
       "name": "自动压缩",
       "catalog": "智能体的 Harness 什么时候自己压缩对话，按它自己设置的单位。",
+      "keywords": "自动压缩 上下文 阈值 窗口 Antigravity agy",
       "description": {
         "window": "{{harness}} 按多大的上下文（token）工作，快到时压缩对话。Auto 由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
         "trigger": "对话累积到多少 token 时，{{harness}} 开始压缩它。Auto 由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
         "percent": "上下文窗口用到多少时，{{harness}} 开始压缩对话。Auto 由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
         "reserve": "{{harness}} 在上下文窗口里留出多少 token 不用，剩下的不够时就压缩对话。Auto 由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
-        "kettuIdle": "会话空闲时，上下文窗口用到多少由 Kettu 主动发送 /compact（默认 85%）；选关闭则不再自动触发。这是由 Kettu 发起的压缩，与 agy 自己的压缩无关。"
+        "kettuThreshold": "回合结束后，上下文窗口用到多少由 Kettu 自动发送 /compact（默认 85%）；选关闭则不再自动触发。这是 Kettu 按阈值发起的压缩，与 agy 自身的压缩及「空闲会话」开关无关。"
       },
       "off": "关闭",
       "older": "{{host}} 需要升级到 Kettu {{version}} 或更高版本才能修改此项。",
@@ -2472,9 +2473,22 @@
       "never": "空闲的会话一直留着智能体，只在归档、删除、换智能体和退出时结束。",
       "compact": {
         "name": "会话空闲时压缩上下文",
-        "description": "会话空闲、prompt cache 快要过期，而且上下文已用掉一半以上时，自动压缩一次。压缩会用掉一些额度，早期细节会变成摘要；完整记录仍然可以查看。",
-        "support": "支持 Claude Code。其他智能体不提供缓存时长，暂不支持。Google Antigravity 在上下文快满时有自己的自动压缩，不受这个开关影响。",
-        "keywords": "空闲 压缩 上下文 摘要 额度 缓存 prompt cache Claude Code"
+        "description": "会话空闲、prompt cache 快要过期且上下文达到设定占比时，自动压缩一次。压缩会用掉一些额度，早期细节会变成摘要；完整记录仍然可以查看。",
+        "support": "支持 Claude Code（默认仅对 1 小时等长缓存生效，5 分钟短缓存默认跳过）。其他智能体不提供缓存时长，暂不支持。Google Antigravity 的达阈值自动压缩在其智能体页单独配置，不受这个开关影响。",
+        "keywords": "空闲 压缩 上下文 摘要 额度 阈值 缓存 prompt cache Claude Code",
+        "minPercent": {
+          "name": "最低上下文占用",
+          "description": "上下文至少用到这个比例时，才会在空闲时自动压缩。"
+        },
+        "leadMinutes": {
+          "name": "缓存过期前触发",
+          "description": "在长缓存（如 1 小时）到期前提前多久触发压缩。",
+          "option": "{{minutes}} 分钟"
+        },
+        "shortCache": {
+          "name": "对 5 分钟短缓存也生效",
+          "description": "同时对 5 分钟 prompt cache 的会话生效（到期前 1 分钟触发）。默认关闭，避免短暂停顿被误压缩。"
+        }
       },
       "minutes_other": "{{count}} 分钟",
       "hours_other": "{{count}} 小时",

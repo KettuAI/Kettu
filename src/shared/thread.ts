@@ -1371,7 +1371,7 @@ export interface CommandRun {
 }
 
 /** What set a compaction off; clients take one they do not know as none. */
-export type CompactionTrigger = 'idle' | 'user'
+export type CompactionTrigger = 'idle' | 'threshold' | 'user'
 
 export type ThreadEntry =
   // `at`: when the message was sent or began, for live messages only; a replay carries no times.
@@ -1485,8 +1485,9 @@ export type ThreadEntry =
       status: 'in_progress' | 'completed' | 'failed' | 'cancelled'
       summary: string
       /**
-       * What set it off: Kettu while the session was idle, or the user's own command. Absent when
-       * neither is known, as in older threads and for one the agent ran on its own.
+       * What set it off: Kettu while the session was idle (`idle`), Kettu after a turn reached the
+       * configured context threshold (`threshold`), or the user's own command (`user`). Absent when
+       * none is known, as in older threads and for one the agent ran on its own.
        */
       trigger?: CompactionTrigger
     }

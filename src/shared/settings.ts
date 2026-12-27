@@ -17,7 +17,11 @@ import {
 } from './auto-compact'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
 import type { IdleArchiveDays } from './idle-archive'
-import type { IdleSessionsSettings } from './idle-release'
+import {
+  DEFAULT_IDLE_COMPACT_LEAD_MINUTES,
+  DEFAULT_IDLE_COMPACT_MIN_PERCENT,
+  type IdleSessionsSettings,
+} from './idle-release'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { LanguageSetting, Locale } from './locale'
 import type { MarketServer, MarketSkill } from './marketplace'
@@ -1560,7 +1564,16 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   marketplace: { mcp: [], skills: [] },
   startModes: {},
   atLimit: {},
-  idleSessions: { release: 'auto', outOfView: 5, inView: 30, limit: null, compact: false },
+  idleSessions: {
+    release: 'auto',
+    outOfView: 5,
+    inView: 30,
+    limit: null,
+    compact: false,
+    compactMinPercent: DEFAULT_IDLE_COMPACT_MIN_PERCENT,
+    compactLeadMinutes: DEFAULT_IDLE_COMPACT_LEAD_MINUTES,
+    compactShortCache: false,
+  },
   workflow: {
     enabled: true,
     maxWorkingSteps: DEFAULT_WORKING_STEPS,
@@ -1925,8 +1938,9 @@ export function piPermissionModesEnabled(
 }
 
 /**
- * Context-window share (%) at which Kettu proactively sends `/compact` on idle Antigravity turns.
- * Returns `null` when explicitly disabled (`false`), or the default `85` when omitted.
+ * Context-window share (%) at which Kettu automatically sends `/compact` after a completed
+ * Antigravity turn. Returns `null` when explicitly disabled (`false`), or the default `85` when
+ * omitted.
  */
 export function antigravityAutoCompactThreshold(
   settings:

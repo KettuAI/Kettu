@@ -10,6 +10,7 @@ import { SettingsContent } from '@renderer/features/settings/settings-page'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { HostScopeContext, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { useIdleReleaseStore } from '@renderer/stores/idle-release'
+import { useSettingsStore } from '@renderer/stores/settings-store'
 import { openSettings } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
@@ -153,5 +154,28 @@ describe('Settings › idle sessions', () => {
     await settle()
     expect(load).toHaveBeenCalledTimes(2)
     expect(screen.getByText(/Memory is tight/)).toBeTruthy()
+  })
+
+  it('reveals configurable idle compaction parameters when enabled', async () => {
+    openSettings('agents')
+    render(<SettingsContent />)
+    await settle()
+    expect(screen.queryByText('Minimum context usage')).toBeNull()
+    expect(screen.queryByText('Compact before cache expires')).toBeNull()
+    expect(screen.queryByText('Include 5-minute short caches')).toBeNull()
+
+    act(() => {
+      const current = useSettingsStore.getState().settings
+      useSettingsStore.setState({
+        settings: {
+          ...current,
+          idleSessions: { ...current.idleSessions, compact: true },
+        },
+      })
+    })
+    await settle()
+    expect(screen.getByText('Minimum context usage')).toBeTruthy()
+    expect(screen.getByText('Compact before cache expires')).toBeTruthy()
+    expect(screen.getByText('Include 5-minute short caches')).toBeTruthy()
   })
 })

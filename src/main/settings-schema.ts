@@ -179,12 +179,7 @@ import {
   validateGlobalShortcut,
   type CustomShortcutOverrides,
 } from '@shared/shortcuts'
-import {
-  IDLE_LIMITS,
-  IDLE_RELEASE_MODES,
-  IN_VIEW_MINUTES,
-  OUT_OF_VIEW_MINUTES,
-} from '@shared/idle-release'
+import { IDLE_SESSIONS_FIELDS } from './settings-schema-idle'
 import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
 import { LANGUAGE_SETTINGS, resolveLocale, type Locale } from '@shared/locale'
 import {
@@ -1115,13 +1110,7 @@ const SECTION_FIELDS = {
     turnDisplay: oneOf(...TURN_USAGE_DISPLAYS),
     indicators: isUsageIndicators,
   },
-  idleSessions: {
-    release: oneOf(...IDLE_RELEASE_MODES),
-    outOfView: oneOf(...OUT_OF_VIEW_MINUTES),
-    inView: oneOf(...IN_VIEW_MINUTES),
-    limit: oneOf(...IDLE_LIMITS),
-    compact: isBoolean,
-  },
+  idleSessions: IDLE_SESSIONS_FIELDS,
   workflow: {
     enabled: isBoolean,
     maxWorkingSteps: oneOf(...WORKING_STEP_LIMITS),

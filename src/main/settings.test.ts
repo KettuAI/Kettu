@@ -1387,6 +1387,9 @@ describe('when idle sessions let their agent go', () => {
       inView: 30,
       limit: null,
       compact: false,
+      compactMinPercent: 50,
+      compactLeadMinutes: 5,
+      compactShortCache: false,
     })
     expect(hostSettings(store.get(), 'en').idleSessions).toEqual(store.get().idleSessions)
   })
@@ -1409,6 +1412,15 @@ describe('when idle sessions let their agent go', () => {
     for (const compact of [true, false]) {
       expect(() => validateSettingsPatch({ idleSessions: { compact } })).not.toThrow()
     }
+    for (const compactMinPercent of [30, 40, 50, 60, 70, 80, 90]) {
+      expect(() => validateSettingsPatch({ idleSessions: { compactMinPercent } })).not.toThrow()
+    }
+    for (const compactLeadMinutes of [2, 5, 10, 15]) {
+      expect(() => validateSettingsPatch({ idleSessions: { compactLeadMinutes } })).not.toThrow()
+    }
+    for (const compactShortCache of [true, false]) {
+      expect(() => validateSettingsPatch({ idleSessions: { compactShortCache } })).not.toThrow()
+    }
     for (const bad of [
       { release: 'always' },
       { release: null },
@@ -1424,6 +1436,12 @@ describe('when idle sessions let their agent go', () => {
       { limit: 1.5 },
       { compact: 'on' },
       { compact: null },
+      { compactMinPercent: 25 },
+      { compactMinPercent: 55 },
+      { compactMinPercent: '50' },
+      { compactLeadMinutes: 1 },
+      { compactLeadMinutes: 20 },
+      { compactShortCache: 'yes' },
       { other: true },
     ]) {
       expect(() => validateSettingsPatch({ idleSessions: bad })).toThrow()
@@ -1440,6 +1458,9 @@ describe('when idle sessions let their agent go', () => {
       inView: 30,
       limit: 2,
       compact: false,
+      compactMinPercent: 50,
+      compactLeadMinutes: 5,
+      compactShortCache: false,
     })
     expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
   })
@@ -1455,6 +1476,9 @@ describe('when idle sessions let their agent go', () => {
       inView: 30,
       limit: 3,
       compact: false,
+      compactMinPercent: 50,
+      compactLeadMinutes: 5,
+      compactShortCache: false,
     })
     await save({ version: 1, idleSessions: 'never' })
     expect((await SettingsStore.load(dir)).get().idleSessions.release).toBe('auto')

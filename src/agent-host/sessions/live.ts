@@ -42,6 +42,7 @@ import type { AgentConnection, PermissionAnswer, SessionTarget } from '../connec
 import { pathKey } from '../paths'
 import type { FolderServer, FolderSettings } from '../project-settings'
 import type { AgyAutoCompactState } from '../acp/agy-compact'
+import type { BackgroundCompactTrigger } from './compact-usage'
 import type { LastRequest as SessionLastRequest } from '@shared/model-requests'
 import type { ModeRank, StartedScope } from '../started-mode'
 import type { SessionRecord } from '../storage'
@@ -281,15 +282,19 @@ export interface Turn {
 }
 
 /**
- * An in-flight `/compact` of an idle session, Antigravity's or the user's setting's. Runs outside
- * normal turn status transitions so it never wakes parent Bots or emits spurious turn
- * notifications, and yields immediately when user input or teardown arrives.
+ * An in-flight Kettu-initiated background `/compact`: either Antigravity's post-turn context
+ * threshold compaction (`trigger: 'threshold'`) or the user's idle cache-expiry compaction
+ * (`trigger: 'idle'`). Runs outside normal turn status transitions so it never wakes parent Bots
+ * or emits spurious turn notifications, and yields immediately when user input or teardown arrives.
  */
 export interface ProactiveCompactRun {
+  trigger: BackgroundCompactTrigger
   connection: AgentConnection
   acpSessionId: string
   aborted: boolean
   cancelling: boolean
+  /** Compaction entry ids created while this run was active so settlement only touches its own. */
+  entryIds: Set<string>
   promise: Promise<void>
 }
 
@@ -782,10 +787,12 @@ export interface Live {
   contextOverflowCompactTried: boolean
   /** Prevents duplicate standalone context-overflow notices within one overflow episode. */
   contextOverflowNoticeShown: boolean
-  /** Idle-boundary proactive `/compact` eligibility and anti-loop state for Antigravity. */
+  /** Post-turn threshold auto-compact eligibility and anti-loop state for Antigravity. */
   agyAutoCompact: AgyAutoCompactState
-  /** Currently running `/compact` of the idle session, if any. */
+  /** Currently active Kettu-initiated background `/compact` run, if any. */
   proactiveCompact: ProactiveCompactRun | null
+  /** Number of background `/compact` promises still running (including timed-out aborts). */
+  backgroundCompactInFlight: number
   /** When its model list was last read again, and the read running now. */
   modelsReadAt: number | null
   modelsRead: Promise<void> | null

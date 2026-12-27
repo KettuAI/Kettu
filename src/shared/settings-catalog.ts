@@ -5,9 +5,9 @@
 import { defaultAgentChoice, defaultAgentPatch } from './agent-availability'
 import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
 import { atLimitEntries } from './settings-catalog-at-limit'
+import { compactEntries } from './settings-catalog-compact'
 import { IN_APP_TOAST_DURATIONS } from './attention-toast'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
-import { takesAutoCompact, takesKettuAutoCompact } from './auto-compact'
 import {
   CLOSE_BEHAVIORS,
   chooseCloseBehavior,
@@ -2779,26 +2779,7 @@ const ENTRIES = {
     item: 'agent',
     on: isAgent,
   },
-  'agents.auto-compact': {
-    section: 'agents',
-    row: 'auto-compact',
-    name: 'agents.autoCompact.name',
-    description: 'agents.autoCompact.catalog',
-    part: 'host',
-    kind: 'info',
-    item: 'agent',
-    on: (ctx, item) => ctx.agents.some((a) => a.id === item && takesAutoCompact(a.id)),
-  },
-  'agents.antigravity-auto-compact': {
-    section: 'agents',
-    row: 'auto-compact',
-    name: 'agents.autoCompact.name',
-    description: 'agents.autoCompact.description.kettuIdle',
-    part: 'host',
-    kind: 'info',
-    item: 'agent',
-    on: (ctx, item) => ctx.agents.some((a) => a.id === item && takesKettuAutoCompact(a.id)),
-  },
+  ...compactEntries,
   'agents.prompt-cache': {
     section: 'agents',
     row: 'prompt-cache',
@@ -2847,22 +2828,6 @@ const ENTRIES = {
       (file) => file.idleSessions.release,
       choices(IDLE_RELEASE_MODES, (mode) => `agents.idle.release.${mode}`),
     ),
-  },
-  'agents.idle-compact': {
-    section: 'agents',
-    row: 'idle-compact',
-    group: 'agents.idle.group',
-    name: 'agents.idle.compact.name',
-    description: 'agents.idle.compact.description',
-    keywords: 'agents.idle.compact.keywords',
-    part: 'host',
-    access: 'ask',
-    plugins: 'open',
-    warning: 'agentSettings.warning.idleCompact',
-    kind: 'switch',
-    options: ON_OFF,
-    get: (file) => file.idleSessions.compact === true,
-    patch: (value) => ({ idleSessions: { compact: value === true } }),
   },
   'agents.idle-fallback': {
     section: 'agents',
