@@ -610,6 +610,8 @@ export interface BotManagerDeps {
   releaseTools?(items: readonly BotToolItem[], others: readonly BotToolFields[]): Promise<void>
   /** Resolves a Routine's current completion report policy, or null when it does not exist. */
   routineReportPolicy?(routineId: string): RoutineReportPolicy | null
+  /** Notifies RoutinesManager when a routine's child work settled without waking a summary turn. */
+  onRoutineChildWorkSettled?(sessionId: string): void
   /** Shows a system notification about a Bot's work, opening its main conversation. */
   notify?(params: { botId: string; mainSessionId: string; title: string; body: string }): void
   /** Whether this Bot's Inbox sender is muted (suppresses unread dot). */
