@@ -56,6 +56,7 @@
       "refused": "提示词没通过内容检查"
     },
     "showMore_other": "再看 {{count}} 张",
+    "viewError": "查看报错",
     "own": "{{agent}} 自带",
     "size": "{{width}} × {{height}}"
   },
