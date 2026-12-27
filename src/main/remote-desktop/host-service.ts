@@ -2020,14 +2020,17 @@ export class RemoteDesktopHostService {
     }
     const { program } = this.deps
     if (!program) throw new PortRequestError({ code: 'unavailable', message: NO_PROGRAM_MESSAGE })
+    this.assertTurnedOn()
     this.bridgeOps++
+    let touchedBridge = false
     try {
       await this.ensurePluginStarted(program)
+      touchedBridge = true
       this.pluginState = await this.bridge.requestPermission(permission)
       this.hasProbedState = true
     } finally {
       this.bridgeOps--
-      await this.stopBridgeIfIdle()
+      if (touchedBridge) await this.stopBridgeIfIdle()
     }
     this.broadcastStatus()
     return this.getStatus()
