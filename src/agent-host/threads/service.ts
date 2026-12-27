@@ -21,6 +21,7 @@ export function startThreadService(
     file,
     contentDir,
     reader,
+    storage,
     deferSearchIndex,
     excludedSearchSessions,
     coordinateSearchReader,
@@ -36,7 +37,9 @@ export function startThreadService(
     reply({ type: 'log', level, message })
   let db: ThreadDb | null = null
   try {
-    db = reader ? ThreadDb.openReader(file, log) : ThreadDb.open(file, log, now, contentDir)
+    db = reader
+      ? ThreadDb.openReader(file, log, storage)
+      : ThreadDb.open(file, log, now, contentDir, storage)
     reply({ type: 'ready', status: db.status })
   } catch (error) {
     log('error', `Could not open the thread database: ${(error as Error).message}`)

@@ -19,6 +19,17 @@ import type {
   ThreadWrite,
 } from './model'
 import type { StoredOrigin } from './origins'
+import type { EntryStorageFormat } from './entry-codec'
+
+/** Serializable storage options forwarded from host to thread workers. */
+export interface ThreadWorkerStorageOptions {
+  /** Entry encoding format for new writes. Defaults to `'legacy'` (plaintext / KTGZ). */
+  entryFormat?: EntryStorageFormat
+  /** Write newly persisted blobs to `<stateDir>/blobs` + `blob_refs`. Defaults to `false`. */
+  externalBlobs?: boolean
+  /** Override external blob directory (defaults to `<dirname(file)>/blobs`). */
+  blobsDir?: string | null
+}
 
 /**
  * What the worker is started with: the database, and the folder of the artifacts' HTML. A
@@ -28,6 +39,8 @@ export interface ThreadWorkerData {
   file: string
   contentDir: string | null
   reader?: boolean
+  /** Optional storage format settings (default keeps legacy writes for upgrade compatibility). */
+  storage?: ThreadWorkerStorageOptions
   /** Defer initial search index reconcile until `setSearchExcluded` delivers the exclusion set. */
   deferSearchIndex?: boolean
   /** Initial session IDs excluded from the search index (e.g. archived `bot_work` sessions). */
