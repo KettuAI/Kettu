@@ -4368,7 +4368,11 @@ export class AgentHost {
       userDataPath: options.userDataPath,
       file: routinesFile(options.userDataPath, log),
       threads: this.threads,
-      sessions: routineSessions(this.sessions, () => this.env.ready()),
+      sessions: routineSessions(
+        this.sessions,
+        () => this.env.ready(),
+        (sessionId) => this.dispatcher.hasOpenDispatchFrom(sessionId),
+      ),
       agents: {
         limits: (agentId) => this.agents.limitsOf(agentId),
         modelOption: (agentId) =>
@@ -4728,6 +4732,7 @@ export class AgentHost {
       toolsGiven: (items) => botLibrary.given(items),
       releaseTools: (items, others) => botLibrary.released(items, others),
       routineReportPolicy: (routineId) => this.routines.reportPolicyOf(routineId),
+      onRoutineChildWorkSettled: (sessionId) => this.routines.settleWaitingRun(sessionId),
       notify: ({ mainSessionId, title, body }) => {
         if (this.inboxController.isSessionMuted(mainSessionId)) return
         this.attend({
@@ -4915,6 +4920,8 @@ export class AgentHost {
         pendingRequests: (sessionId) => this.sessions.pendingRequests(sessionId),
         delete: (sessionId) => this.sessions.delete(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
+        summary: (sessionId) =>
+          this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null,
         usesStructuredReport: (sessionId) => this.sessions.usesStructuredReport(sessionId),
         updateTaskMeta: (sessionId, patch) => this.sessions.updateTaskMeta(sessionId, patch),
       },

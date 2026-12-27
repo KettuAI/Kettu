@@ -48,6 +48,8 @@ export interface TaskWorktreeRemoval {
   ): Promise<BranchRemoval>
   /** Whether the folder is certainly still there and still the task's. */
   onDisk?(record: WorktreeRecord, taskId: string): Promise<boolean>
+  /** Whether the worktree folder still exists on disk (ignoring whether other sessions reference it). */
+  folderExists?(record: WorktreeRecord): Promise<boolean>
   /** How many sessions outside the task work in it. */
   others?(record: WorktreeRecord, taskId: string): number
   /** Ends what its sessions run. */
@@ -154,6 +156,13 @@ export function taskWorktreeRemoval(
     onDisk: async (record, taskId) => {
       const users = sessions.worktreeUsers(record.path)
       if (users.some((user) => user.task?.taskId !== taskId)) return false
+      const folders = record.repositories?.length
+        ? record.repositories.map((entry: WorktreeRepositoryRecord) => entry.path)
+        : [record.path]
+      for (const folder of folders) if (await isWorktreeFolder(folder)) return true
+      return false
+    },
+    folderExists: async (record) => {
       const folders = record.repositories?.length
         ? record.repositories.map((entry: WorktreeRepositoryRecord) => entry.path)
         : [record.path]

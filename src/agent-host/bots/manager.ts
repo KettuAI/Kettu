@@ -1155,6 +1155,7 @@ export class BotManager {
       persistRequests: () => this.persistRequests(),
       scheduleDrainForBots: (botIds) => this.scheduleDrainForBots(botIds),
       syncMainDispatchCard: (bot, request) => this.syncMainDispatchCard(bot, request),
+      hasOpenOutgoingHandoff: (request) => this.hasOpenOutgoingHandoff(request),
     })
   }
 
@@ -13688,6 +13689,11 @@ export class BotManager {
     return this.routineRuns.notifyRoutineRunEnded(botId, routine, run)
   }
 
+  /** Whether a Bot-bound routine run still has open `report: true` child work. */
+  hasOpenRoutineChildWork(botId: string, runId: string): boolean {
+    return this.routineRuns.hasOpenRoutineChildWork(botId, runId)
+  }
+
   // ---------------------------------------------------------------------------
   // Webhook entries
   // ---------------------------------------------------------------------------
@@ -18859,6 +18865,7 @@ export class BotManager {
     this.folderReported.add(request.id)
     if (request.source.reportPolicy === 'on_error' && request.status === 'delivered') {
       await this.settleFolderWorkAfterDroppedReport(parent)
+      this.routineRuns.onDroppedRoutineParent(parent)
       return
     }
     const deliver = this.deps.sessions.deliverReport
@@ -18927,6 +18934,7 @@ export class BotManager {
       return
     }
     await this.settleFolderWorkAfterDroppedReport(parent)
+    this.routineRuns.onDroppedRoutineParent(parent)
   }
 
   /**
@@ -19145,6 +19153,7 @@ export class BotManager {
       const parentRequest = this.parentWorkRequestOfHandoff(handoff)
       if (parentRequest) {
         await this.settleWorkAfterDroppedHandoff(parentRequest)
+        this.routineRuns.onDroppedRoutineParent(parentRequest)
       }
     }
   }
