@@ -37,10 +37,7 @@
 :root[data-reduce-motion='always'] .ui-alc *::after,
 :root[data-reduce-motion='always'] .ui-crsc *,
 :root[data-reduce-motion='always'] .ui-crsc *::before,
-:root[data-reduce-motion='always'] .ui-crsc *::after,
-:root[data-reduce-motion='always'] .ui-atrc *,
-:root[data-reduce-motion='always'] .ui-atrc *::before,
-:root[data-reduce-motion='always'] .ui-atrc *::after {
+:root[data-reduce-motion='always'] .ui-crsc *::after {
   animation: none !important;
   transition: none !important;
 }

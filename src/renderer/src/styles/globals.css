@@ -862,7 +862,6 @@ span[data-slot='spinner'] {
   & .ui-thinkc__glint,
   & .ui-stc__glint,
   & .ui-cwc__glint,
-  & .ui-atrc__status-glint,
   & .ui-crsc__shimmer-glint,
   & .ui-agc__shimmer::after,
   & .ui-alc__block[data-status='running']::after,
@@ -954,9 +953,6 @@ span[data-slot='spinner'] {
   & .ui-shm::after,
   & .ui-shm-text__glint,
   & .ui-shm-text__glint::after,
-  & .ui-atrc__status-glint,
-  & .ui-atrc__sub[data-state='running'] .ui-atrc__dot::after,
-  & .ui-atrc__slice,
   & .ui-agc__face[data-here]::before,
   & .ui-agc__shimmer::after,
   & .ui-agc__caret,
@@ -1008,7 +1004,6 @@ span[data-slot='spinner'] {
   & .ks-answer .ui-ansc[data-phase='writing'] .markdown-chunk[data-chunk-last],
   & .ui-tcc__glint,
   & .ui-shm-text__glint,
-  & .ui-atrc__status-glint,
   & .ui-crsc__shimmer-glint,
   & .ui-stc__step-icon[data-status='active'],
   & .kob-wires {
@@ -1017,7 +1012,6 @@ span[data-slot='spinner'] {
 }
 .ui-tcc__glint > span,
 .ui-shm-text__glint > span,
-.ui-atrc__status-glint > span,
 .ui-crsc__shimmer-glint > span,
 .ui-stc__step-icon[data-status='active'] svg,
 .kob-wires path {
@@ -1031,7 +1025,6 @@ span[data-slot='spinner'] {
   & [data-running-mark] :is(.animate-pulse, .animate-spin),
   & .ui-tcc__spinner,
   & .ui-thinkc__mark i,
-  & .ui-atrc__spin,
   & .ui-crsc__mark[data-busy] i,
   & .ui-crsc__logo[data-busy],
   & .ksw-board-toggle__pulse,

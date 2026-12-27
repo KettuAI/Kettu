@@ -314,15 +314,16 @@ export const SessionHeader = memo(function SessionHeader({
       })
     }
     if (planState) {
+      const waiting = planState.tone === 'waiting' && planState.done < planState.total
       list.push({
         id: 'plan',
         priority:
           planState.tone === 'ended'
             ? HEADER_CHIP_PRIORITY.planEnded
             : HEADER_CHIP_PRIORITY.planActive,
-        fullWidth: planState.stepText ? 236 : 56,
-        midWidth: planState.stepText ? 176 : 56,
-        compactWidth: 56,
+        fullWidth: planState.stepText ? (waiting ? 296 : 236) : 56,
+        midWidth: planState.stepText ? (waiting ? 236 : 176) : 56,
+        compactWidth: waiting ? 116 : 56,
         iconWidth: 26,
       })
     }

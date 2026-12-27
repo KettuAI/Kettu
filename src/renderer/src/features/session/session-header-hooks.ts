@@ -355,6 +355,10 @@ export interface SessionPlanState {
   plan: PlanEntry
   items: PlanItem[]
   tone: SessionPlanTone
+  /** Whether the plan belongs to the session's latest turn (no newer user prompt followed it). */
+  ownTurn: boolean
+  /** Count of completed steps, matching the header count and popover header. */
+  done: number
   step: number
   total: number
   stepText: string | null
@@ -388,7 +392,8 @@ export function useSessionPlanState(
     const items = plan.items
     const running =
       ownTurn && ((status === 'running' && !waitingBackground) || status === 'awaiting_permission')
-    const allDone = items.every((item) => item.status === 'completed')
+    const done = items.filter((item) => item.status === 'completed').length
+    const allDone = done === items.length
     if (allDone && !running) return null
     const tone: SessionPlanTone = !running
       ? 'ended'
@@ -401,6 +406,6 @@ export function useSessionPlanState(
     const index = doing >= 0 ? doing : next >= 0 ? next : total - 1
     const step = index + 1
     const stepText = doing >= 0 || next >= 0 ? items[index]!.content : null
-    return { plan, items, tone, step, total, stepText }
+    return { plan, items, tone, ownTurn, done, step, total, stepText }
   }, [enabled, status, plan, ownTurn, waitingBackground])
 }
