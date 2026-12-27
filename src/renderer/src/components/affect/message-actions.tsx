@@ -673,8 +673,10 @@ const css = /* css */ `
 
 /* Two icons on top of each other – one blurs away while the other comes in */
 .ui-mac__morph { display: grid; }
-.ui-mac__layer { grid-area: 1 / 1; display: grid; place-items: center; opacity: 0; transform: scale(0.6); filter: blur(2px); transition: opacity 200ms ease, transform 300ms var(--ui-mac-ease), filter 200ms ease; }
-.ui-mac__layer[data-on] { opacity: 1; transform: none; filter: none; }
+.ui-mac__layer { grid-area: 1 / 1; display: grid; place-items: center; opacity: 0; transform: scale(0.6); transition: opacity 200ms ease, transform 300ms var(--ui-mac-ease); }
+.ui-mac__layer[data-on] { opacity: 1; transform: none; }
+.ui-mac__btn--copy[data-done] .ui-mac__layer--check { animation: ui-mac-morph-in 200ms ease; }
+.ui-mac__btn--copy[data-done] .ui-mac__layer:not(.ui-mac__layer--check) { animation: ui-mac-morph-out 200ms ease; }
 
 /* Regenerate spins once per press, and keeps going while busy */
 .ui-mac__spin { display: grid; place-items: center; }
@@ -717,7 +719,7 @@ const css = /* css */ `
 
 /* ----- Swapping text ----- */
 .ui-mac__swap { display: inline-grid; min-width: 0; }
-.ui-mac__swap-item { grid-area: 1 / 1; display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; animation: ui-mac-in 300ms ease both; }
+.ui-mac__swap-item { grid-area: 1 / 1; display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; animation: ui-mac-in 300ms ease; }
 .ui-mac__swap-item[data-out] { animation: ui-mac-out 220ms ease both; }
 
 /* ----- Feedback row: unfolds below the bar, no card of its own – it sits in the card the bar sits in ----- */
@@ -749,11 +751,13 @@ const css = /* css */ `
 .ui-mac-text { overflow: hidden; transition: height 360ms var(--ui-mac-ease, cubic-bezier(0.22, 1, 0.36, 1)); }
 .ui-mac-text__swap { display: grid; }
 .ui-mac-text__inner { min-width: 0; overflow-wrap: anywhere; }
-.ui-mac-text__swap > .ui-mac__swap-item { display: block; animation: ui-mac-text-in 420ms ease both; }
+.ui-mac-text__swap > .ui-mac__swap-item { display: block; animation: ui-mac-text-in 420ms ease; }
 .ui-mac-text__swap > .ui-mac__swap-item[data-out] { animation: ui-mac-out 260ms ease both; }
 
-@keyframes ui-mac-in { from { opacity: 0; filter: blur(2px); } }
-@keyframes ui-mac-text-in { from { opacity: 0; filter: blur(3px); } }
+@keyframes ui-mac-in { from { opacity: 0; filter: blur(2px); } to { opacity: 1; filter: none; } }
+@keyframes ui-mac-text-in { from { opacity: 0; filter: blur(3px); } to { opacity: 1; filter: none; } }
+@keyframes ui-mac-morph-in { from { filter: blur(2px); } to { filter: none; } }
+@keyframes ui-mac-morph-out { from { filter: none; } to { filter: blur(2px); } }
 @keyframes ui-mac-out { from { opacity: 1; } to { opacity: 0; filter: blur(2px); } }
 @keyframes ui-mac-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 @keyframes ui-mac-pop { 0% { transform: scale(1); } 40% { transform: scale(1.22) rotate(-8deg); } 100% { transform: scale(1); } }

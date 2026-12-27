@@ -8,6 +8,7 @@
  */
 
 import type { Platform } from './platform'
+import { foldCaseKey, hasNonAscii, lookupPathInList, lookupPathInSet } from './case-fold-index'
 
 export interface MarkdownFileLinkContext {
   /** Project root path on its host (may carry a `kettu-host:<id>:` prefix). */
@@ -340,79 +341,9 @@ export interface SelectedMarkdownLinkTarget {
   endLine: number | null
 }
 
-const caseFoldedSetCache = new WeakMap<ReadonlySet<string>, ReadonlyMap<string, string>>()
-const caseFoldedListCache = new WeakMap<readonly string[], ReadonlyMap<string, string>>()
-
-function hasNonAscii(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    if (value.charCodeAt(i) > 0x7f) return true
-  }
-  return false
-}
-
-function foldCaseKey(value: string): string {
-  return (hasNonAscii(value) ? value.normalize('NFC') : value).toLowerCase()
-}
-
-function caseFoldedSetMap(set: ReadonlySet<string>): ReadonlyMap<string, string> {
-  const cached = caseFoldedSetCache.get(set)
-  if (cached) return cached
-  const map = new Map<string, string>()
-  for (const entry of set) {
-    const key = foldCaseKey(entry)
-    if (!map.has(key)) map.set(key, entry)
-  }
-  caseFoldedSetCache.set(set, map)
-  return map
-}
-
-function caseFoldedListMap(list: readonly string[]): ReadonlyMap<string, string> {
-  const cached = caseFoldedListCache.get(list)
-  if (cached) return cached
-  const map = new Map<string, string>()
-  for (const entry of list) {
-    const key = foldCaseKey(entry)
-    if (!map.has(key)) map.set(key, entry)
-  }
-  caseFoldedListCache.set(list, map)
-  return map
-}
-
 function parentFolderOf(value: string): string {
   const slash = value.lastIndexOf('/')
   return slash < 0 ? '' : value.slice(0, slash)
-}
-
-function lookupSetExact(
-  set: ReadonlySet<string> | undefined,
-  normalizedMap: ReadonlyMap<string, string> | undefined,
-  target: string,
-): string | null {
-  if (!set) return null
-  if (set.has(target)) return target
-  if (hasNonAscii(target)) {
-    const nfc = target.normalize('NFC')
-    if (nfc !== target && set.has(nfc)) return nfc
-    const normalized = normalizedMap?.get(nfc)
-    if (normalized !== undefined) return normalized
-  }
-  return null
-}
-
-function lookupListExact(
-  list: readonly string[] | undefined,
-  normalizedMap: ReadonlyMap<string, string> | undefined,
-  target: string,
-): string | null {
-  if (!list || list.length === 0) return null
-  if (list.includes(target)) return target
-  if (hasNonAscii(target)) {
-    const nfc = target.normalize('NFC')
-    if (nfc !== target && list.includes(nfc)) return nfc
-    const normalized = normalizedMap?.get(nfc)
-    if (normalized !== undefined) return normalized
-  }
-  return null
 }
 
 function lookupReadFolderEntry(
@@ -445,7 +376,7 @@ function lookupReadFolderEntry(
     }
   }
   if (!caseInsensitive) return null
-  return caseFoldedListMap(entries).get(foldCaseKey(target)) ?? null
+  return lookupPathInList(entries, undefined, target, true)
 }
 
 /**
@@ -468,18 +399,15 @@ export function selectMarkdownFileTarget(
   const matchKnownFile = (candidate: string): string | null => {
     if (!index) return null
     const exact =
-      lookupSetExact(index.openPaths, undefined, candidate) ??
-      lookupSetExact(index.known, index.normalizedKnown, candidate) ??
-      lookupListExact(index.ignored, index.normalizedIgnored, candidate) ??
+      lookupPathInSet(index.openPaths, undefined, candidate, false) ??
+      lookupPathInSet(index.known, index.normalizedKnown, candidate, false) ??
+      lookupPathInList(index.ignored, index.normalizedIgnored, candidate, false) ??
       lookupReadFolderEntry(index.folderReads, candidate, 'file', false)
     if (exact !== null || !caseInsensitive) return exact
-    const folded = foldCaseKey(candidate)
     return (
-      (index.openPaths ? caseFoldedSetMap(index.openPaths).get(folded) : undefined) ??
-      (index.known ? caseFoldedSetMap(index.known).get(folded) : undefined) ??
-      (index.ignored && index.ignored.length > 0
-        ? caseFoldedListMap(index.ignored).get(folded)
-        : undefined) ??
+      lookupPathInSet(index.openPaths, undefined, candidate, true) ??
+      lookupPathInSet(index.known, index.normalizedKnown, candidate, true) ??
+      lookupPathInList(index.ignored, index.normalizedIgnored, candidate, true) ??
       lookupReadFolderEntry(index.folderReads, candidate, 'file', true) ??
       null
     )
@@ -488,16 +416,13 @@ export function selectMarkdownFileTarget(
   const matchKnownFolder = (candidate: string): string | null => {
     if (!index) return null
     const exact =
-      lookupSetExact(index.knownFolders, index.normalizedFolders, candidate) ??
-      lookupListExact(index.ignoredFolders, undefined, candidate) ??
+      lookupPathInSet(index.knownFolders, index.normalizedFolders, candidate, false) ??
+      lookupPathInList(index.ignoredFolders, undefined, candidate, false) ??
       lookupReadFolderEntry(index.folderReads, candidate, 'folder', false)
     if (exact !== null || !caseInsensitive) return exact
-    const folded = foldCaseKey(candidate)
     return (
-      (index.knownFolders ? caseFoldedSetMap(index.knownFolders).get(folded) : undefined) ??
-      (index.ignoredFolders && index.ignoredFolders.length > 0
-        ? caseFoldedListMap(index.ignoredFolders).get(folded)
-        : undefined) ??
+      lookupPathInSet(index.knownFolders, index.normalizedFolders, candidate, true) ??
+      lookupPathInList(index.ignoredFolders, undefined, candidate, true) ??
       lookupReadFolderEntry(index.folderReads, candidate, 'folder', true) ??
       null
     )

@@ -435,10 +435,10 @@ export const css = /* css */ `
   overflow: clip;
 }
 .ui-buttonc .ui-buttonc__label[data-enter] {
-  animation: ui-buttonc-label-in 480ms cubic-bezier(0.25, 1, 0.5, 1) both;
+  animation: ui-buttonc-label-in 480ms cubic-bezier(0.25, 1, 0.5, 1) backwards;
 }
 .ui-buttonc .ui-buttonc__icon[data-enter] {
-  animation: ui-buttonc-icon-in 520ms cubic-bezier(0.25, 1, 0.5, 1) both;
+  animation: ui-buttonc-icon-in 520ms cubic-bezier(0.25, 1, 0.5, 1) backwards;
 }
 
 /* Loading: a light band sweeps across a copy of the dimmed label */
@@ -483,12 +483,22 @@ export const css = /* css */ `
     filter: blur(3px);
     transform: translateY(25%);
   }
+  to {
+    opacity: 1;
+    filter: none;
+    transform: none;
+  }
 }
 @keyframes ui-buttonc-icon-in {
   from {
     opacity: 0;
     filter: blur(2px);
     transform: scale(0.7);
+  }
+  to {
+    opacity: 1;
+    filter: none;
+    transform: none;
   }
 }
 

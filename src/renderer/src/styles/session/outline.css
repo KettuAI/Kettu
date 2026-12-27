@@ -110,6 +110,9 @@
 .ks-outline {
   width: 36px;
   height: 0;
+  /* Own compositing layer so the 36px rail is not squashed into a viewport-wide Overlap layer
+     with sibling overlays above the scrolling thread. */
+  transform: translateZ(0);
 }
 .ks-outline[data-compact] {
   width: 22px;
