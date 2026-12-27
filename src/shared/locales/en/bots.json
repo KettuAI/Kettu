@@ -57,7 +57,7 @@
     "emptyInline": "· None",
     "newShort": "New",
     "add": "New Bot",
-    "empty": "Create a persistent Bot to coordinate projects, receive Telegram, Feishu, GitHub & Routine triggers, and dispatch real sessions.",
+    "empty": "Runs jobs on a schedule",
     "pendingHost": "{{count}} pending offline",
     "subReady": "Ready",
     "subNeedsYou": "{{count}} waiting for you",
