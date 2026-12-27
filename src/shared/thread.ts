@@ -1,6 +1,7 @@
 // Kettu's own session and thread model, shared by the agent host and the renderer.
 // It never imports ACP types; only the mapper in src/agent-host/acp/ does.
 
+import type { AtLimitTakeoverDetails } from './at-limit'
 import { isBotToolReceipt, type BotToolReceipt } from './bot-tools'
 import { isAgentId, type AgentId } from './agents'
 import type { CommentBatchMessage } from './artifact-comments'
@@ -1607,6 +1608,8 @@ export interface TakeoverEntry {
   clearedRoleTitle?: string
   /** The model provider it runs on, null once it left one for its own sign-in; absent without one. */
   provider?: string | null
+  /** Structured details for an automatic quota-limit takeover. */
+  atLimit?: AtLimitTakeoverDetails
   after: string | null
 }
 
@@ -4596,6 +4599,14 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.summarize === undefined || typeof value.summarize === 'boolean') &&
         (value.roleTitle === undefined || typeof value.roleTitle === 'string') &&
         (value.clearedRoleTitle === undefined || typeof value.clearedRoleTitle === 'string') &&
+        (value.atLimit === undefined ||
+          (isRecord(value.atLimit) &&
+            typeof value.atLimit.reason === 'string' &&
+            typeof value.atLimit.at === 'number' &&
+            isAgentId(value.atLimit.fromAgentId) &&
+            typeof value.atLimit.fromAgentName === 'string' &&
+            Array.isArray(value.atLimit.skipped) &&
+            typeof value.atLimit.crossHarness === 'boolean')) &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'git':

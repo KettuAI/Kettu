@@ -11,10 +11,8 @@ import {
 } from './limit-reached-notice'
 import { holdingLimit } from './plan-limits'
 import enSession from './locales/en/session.json'
-import enSettings from './locales/en/settings.json'
 import enTasks from './locales/en/tasks.json'
 import zhSession from './locales/zh-CN/session.json'
-import zhSettings from './locales/zh-CN/settings.json'
 import zhTasks from './locales/zh-CN/tasks.json'
 import type { ConfigOption } from './thread'
 
@@ -720,62 +718,15 @@ describe('resolveLimitContinueDisplay (#6774)', () => {
       continuePaused: { reason: 'cold_cache', contextTokens: 341_975 },
     }
 
-    expect(resolveLimitContinueDisplay(turn, NOW)).toEqual({
-      kind: 'cold_cache',
-      phase: 'waiting',
-      resetsAt,
-      contextTokens: 341_975,
-    })
-    expect(resolveLimitContinueDisplay(turn, resetsAt)).toEqual({
-      kind: 'cold_cache',
-      phase: 'reset',
-      resetsAt,
-      contextTokens: 341_975,
-    })
-    expect(resolveLimitContinueDisplay(turn, resetsAt + 5 * 60_000)).toEqual({
-      kind: 'cold_cache',
-      phase: 'reset',
-      resetsAt,
-      contextTokens: 341_975,
-    })
-
-    // Also verifies resolveLimitReachedNotice stops advertising continuesAt when cold-cache paused.
+    // Legacy continuePaused payloads from older hosts read without crashing and show as off.
+    expect(resolveLimitContinueDisplay(turn, NOW)).toEqual({ kind: 'off' })
     expect(resolveLimitReachedNotice(baseNoticeInput({ lastTurn: turn }))?.continuesAt).toBeNull()
   })
 
-  it('falls back to session usage tokens and unknown reset phase when metadata is partial', () => {
-    const turn: LastTurn = {
-      reason: 'limit',
-      endedAt: NOW - 60_000,
-      limit: {
-        window: 'five_hour',
-        label: '5-hour',
-        account: 'Claude Max',
-        resetsAt: null,
-      },
-      continuesAt: null,
-      continuePaused: { reason: 'cold_cache' },
-    }
-    expect(resolveLimitContinueDisplay(turn, NOW, 210_400)).toEqual({
-      kind: 'cold_cache',
-      phase: 'unknown',
-      resetsAt: null,
-      contextTokens: 210_400,
-    })
-    expect(resolveLimitContinueDisplay(turn, NOW, null)).toEqual({
-      kind: 'cold_cache',
-      phase: 'unknown',
-      resetsAt: null,
-      contextTokens: null,
-    })
-  })
-
-  it('keeps en and zh-CN cold-cache continueLimit, workflow blocked, and settings copy keys in sync', () => {
+  it('keeps en and zh-CN continueLimit and workflow blocked copy keys in sync', () => {
     expect(Object.keys(enSession.continueLimit).sort()).toEqual(
       Object.keys(zhSession.continueLimit).sort(),
     )
     expect(Object.keys(enTasks.blocked).sort()).toEqual(Object.keys(zhTasks.blocked).sort())
-    expect(enSettings.general.continueAfterLimit.description).toContain('150k')
-    expect(zhSettings.general.continueAfterLimit.description).toContain('150k')
   })
 })

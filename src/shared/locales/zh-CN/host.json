@@ -488,9 +488,18 @@
       "heldOutside": "此会话正在外部终端中打开，请在外部退出后再手动继续。",
       "failed": "自动恢复失败：{{reason}}"
     },
-    "continueColdCachePaused": {
-      "title": "已暂停自动继续（提示词缓存已过期）",
-      "description": "等待限额重置期间，当前会话的提示词缓存已过期且上下文较大（约 {{tokens}} tokens）。为避免冷缓存全量重写消耗大量额度，已暂停自动继续。你可以选择手动继续、压缩上下文或开启新会话。"
+    "atLimit": {
+      "tookOverTitle": "{{to}}接着跑",
+      "tookOverBody": "{{session}} · {{from}}额度用完",
+      "tookOverDisabledBody": "{{session}} · {{from}}已停用",
+      "tookOverRevokedBody": "{{session}} · {{from}}没登录",
+      "waitTitle": "{{time}} 自动继续",
+      "waitOwnBody": "{{session}} · {{from}}额度用完",
+      "waitOtherBody": "{{session}} · {{who}}最先刷新",
+      "stopTitle": "已停下，等你处理",
+      "stopBody": "{{session}} · {{from}}额度用完",
+      "resumedTitle": "{{agent}}接着跑",
+      "resumedBody": "{{session}} · 额度已刷新"
     },
     "workflowApproved": {
       "title": "已批准工作流「{{name}}」{{version}}",

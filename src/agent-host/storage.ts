@@ -2,6 +2,7 @@
 
 import { copyFile, link, open, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
+import type { SessionHome } from '@shared/at-limit'
 import { parseBotToolSet, type BotToolSet } from '@shared/bot-tools'
 import {
   isPinnedProjectSortMode,
@@ -826,6 +827,10 @@ export interface SessionRecord {
   instructionsAhead?: true
   /** How its last turn ended; cleared when a turn starts. */
   lastTurn?: LastTurn
+  /** Home agent and options before an automatic relay; cleared on manual switch or return home. */
+  home?: SessionHome
+  /** True when the user explicitly clicked "continue at the reset" on a stopped session. */
+  manualContinue?: true
   /** 用户主动点击「不自动继续」取消自动续跑的限额窗口签名；仅在用户主动发起新回合/重试或限额窗口变更时清除。 */
   cancelledLimit?: CancelledLimitWindow
   /** An edit from a message set the turns from it aside; its agent's session is cut at the next send. */
@@ -1588,6 +1593,7 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
   const retryAt =
     failureReason !== undefined ? sanitizeRetryAt(value.retryAt, value.endedAt) : undefined
   const continuesAt = isNullable(isTime)(value.continuesAt) ? value.continuesAt : undefined
+  const continuesBy = isAgentId(value.continuesBy) ? value.continuesBy : undefined
   const continuePaused =
     value.reason === 'limit' && typeof continuesAt !== 'number'
       ? sanitizeContinuePaused(value.continuePaused)
@@ -1614,6 +1620,7 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
       ...(failureReason !== undefined ? { failureReason } : {}),
       ...(retryAt !== undefined ? { retryAt } : {}),
       ...(continuesAt !== undefined ? { continuesAt } : {}),
+      ...(continuesBy !== undefined ? { continuesBy } : {}),
       ...(continuePaused !== undefined ? { continuePaused } : {}),
       ...(isRecord(limit) &&
       isString(limit.window) &&
@@ -1629,6 +1636,18 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
             },
           }
         : {}),
+    },
+  }
+}
+
+function sessionHomeOf(value: unknown): { home?: SessionHome } {
+  if (!isRecord(value) || !isAgentId(value.agentId)) return {}
+  return {
+    home: {
+      agentId: value.agentId,
+      ...(isString(value.model) && value.model !== '' ? { model: value.model } : {}),
+      ...(isString(value.effort) && value.effort !== '' ? { effort: value.effort } : {}),
+      ...(isString(value.mode) && value.mode !== '' ? { mode: value.mode } : {}),
     },
   }
 }
@@ -2296,6 +2315,8 @@ export function parseSessionsFile(
         : {}),
       ...(item.instructionsAhead === true ? { instructionsAhead: true as const } : {}),
       ...lastTurnOf(item.lastTurn),
+      ...sessionHomeOf(item.home),
+      ...(item.manualContinue === true ? { manualContinue: true as const } : {}),
       ...cancelledLimitOf(item.cancelledLimit),
       ...rewoundOf(item.rewound),
       ...carriedOf(item.carried),

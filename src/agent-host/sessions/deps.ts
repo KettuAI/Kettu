@@ -1,5 +1,6 @@
 // What the session manager is given: its timings and the parts of the host it calls.
 
+import type { PlanLimitNoticeLevel } from '@shared/plan-limits'
 import type { AttentionParts } from '@shared/attention-parts'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import type { RemoteSessionPermission } from '@shared/host-dispatch'
@@ -249,6 +250,15 @@ export interface SessionEvents {
       parts?: AttentionParts
     },
   ): void
+  /** Away-only plan-limit notification scoped to one session (takeover, wait, stop, or resume). */
+  planLimitNotice?(notice: {
+    sessionId: string
+    agentId: AgentId
+    level: PlanLimitNoticeLevel
+    key: string
+    title: string
+    body: string
+  }): void
   /** A native subagent finished a running turn (sound-only cue; emits no OS banner). */
   subagentEnded?(sessionId: string): void
   badge(count: number): void

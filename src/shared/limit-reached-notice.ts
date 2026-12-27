@@ -2,6 +2,7 @@
 // resolves whether an exhausted window currently holds back a session, formats future reset times,
 // and determines whether switching to another agent is available from the card.
 
+import { isQuotaLimitLastTurn } from './at-limit'
 import type { LastTurn, PlanLimit, SessionSummary } from './agent-host'
 import {
   compareReachedLimits,
@@ -113,43 +114,28 @@ export type SwitchAgentAvailability =
 
 /** Resolved display state for the error-card auto-continue status line (`LimitContinueLine`). */
 export type LimitContinueDisplayState =
-  | { kind: 'planned'; continuesAt: number }
-  | {
-      kind: 'cold_cache'
-      phase: 'waiting' | 'reset' | 'unknown'
-      resetsAt: number | null
-      contextTokens: number | null
-    }
-  | { kind: 'off' }
+  { kind: 'planned'; continuesAt: number; continuesBy?: AgentId } | { kind: 'off' }
 
 /**
  * Resolves what the failed-turn card's auto-continue status line should display for `lastTurn`.
- * Surfaces an upfront cold-cache pause warning (automatically transitioning to the post-reset
- * state once `now >= resetsAt`) instead of falsely showing a scheduled continuation.
  */
 export function resolveLimitContinueDisplay(
   lastTurn:
-    Pick<LastTurn, 'reason' | 'continuesAt' | 'continuePaused' | 'limit'> | null | undefined,
-  now: number,
-  fallbackContextTokens?: number | null,
+    | Pick<LastTurn, 'reason' | 'failureReason' | 'continuesAt' | 'continuesBy' | 'limit'>
+    | null
+    | undefined,
+  _now?: number,
+  _fallbackContextTokens?: number | null,
 ): LimitContinueDisplayState | null {
-  if (lastTurn?.reason !== 'limit') return null
-  if (typeof lastTurn.continuesAt === 'number' && Number.isFinite(lastTurn.continuesAt)) {
-    return { kind: 'planned', continuesAt: lastTurn.continuesAt }
+  if (!isQuotaLimitLastTurn(lastTurn)) return null
+  if (typeof lastTurn?.continuesAt === 'number' && Number.isFinite(lastTurn.continuesAt)) {
+    return {
+      kind: 'planned',
+      continuesAt: lastTurn.continuesAt,
+      ...(lastTurn.continuesBy ? { continuesBy: lastTurn.continuesBy } : {}),
+    }
   }
-  if (lastTurn.continuePaused?.reason === 'cold_cache') {
-    const rawResetsAt = lastTurn.limit?.resetsAt
-    const resetsAt =
-      typeof rawResetsAt === 'number' && Number.isFinite(rawResetsAt) ? rawResetsAt : null
-    const phase = resetsAt === null ? 'unknown' : now >= resetsAt ? 'reset' : 'waiting'
-    const rawTokens = lastTurn.continuePaused.contextTokens ?? fallbackContextTokens
-    const contextTokens =
-      typeof rawTokens === 'number' && Number.isFinite(rawTokens) && rawTokens > 0
-        ? Math.round(rawTokens)
-        : null
-    return { kind: 'cold_cache', phase, resetsAt, contextTokens }
-  }
-  if (lastTurn.continuesAt === null) {
+  if (lastTurn?.continuesAt === null) {
     return { kind: 'off' }
   }
   return null

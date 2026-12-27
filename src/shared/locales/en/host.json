@@ -491,9 +491,18 @@
       "heldOutside": "This session is open in an external terminal. Close it there, then continue manually.",
       "failed": "Automatic resume failed: {{reason}}"
     },
-    "continueColdCachePaused": {
-      "title": "Automatic continue paused (prompt cache expired)",
-      "description": "This session's prompt cache expired while waiting for the limit reset and its context is large ({{tokens}} tokens). Automatic continue was paused to avoid a costly cold-cache rewrite. You can continue manually, compact the session, or start a fresh session."
+    "atLimit": {
+      "tookOverTitle": "{{to}} took over",
+      "tookOverBody": "{{session}} · {{from}} reached its limit",
+      "tookOverDisabledBody": "{{session}} · {{from}} is disabled",
+      "tookOverRevokedBody": "{{session}} · {{from}} needs sign-in",
+      "waitTitle": "Continues at {{time}}",
+      "waitOwnBody": "{{session}} · {{from}} reached its limit",
+      "waitOtherBody": "{{session}} · {{who}} resets first",
+      "stopTitle": "Stopped for you",
+      "stopBody": "{{session}} · {{from}} reached its limit",
+      "resumedTitle": "{{agent}} resumed",
+      "resumedBody": "{{session}} · Quota reset"
     },
     "workflowApproved": {
       "title": "Approved workflow “{{name}}” {{version}}",

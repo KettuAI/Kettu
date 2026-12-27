@@ -186,9 +186,9 @@ export function isAtLimitMode(value: unknown): value is AtLimitMode {
 }
 
 /** Whether `lastTurn` represents a quota-exhausted stop (never billing, auth, or other errors). */
-export function isQuotaLimitLastTurn(
-  lastTurn: Pick<LastTurn, 'reason' | 'failureReason'> | null | undefined,
-): boolean {
+export function isQuotaLimitLastTurn<T extends Pick<LastTurn, 'reason' | 'failureReason'>>(
+  lastTurn: T | null | undefined,
+): lastTurn is T {
   if (!lastTurn) return false
   if (lastTurn.reason === 'limit') return true
   return lastTurn.reason === 'failed' && lastTurn.failureReason === 'usage_limit'
@@ -855,7 +855,10 @@ export function chooseAtLimitWait(input: ChooseAtLimitWaitInput): AtLimitWaitCho
     }
 
     const blocked = candidateBlockReason(candidate)
-    if (blocked !== null) {
+    if (
+      blocked !== null &&
+      !(isCurrent && blocked === 'unavailable' && candidate.state === undefined)
+    ) {
       // Never wait on a disabled, signed-out, or missing agent.
       continue
     }
