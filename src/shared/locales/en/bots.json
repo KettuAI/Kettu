@@ -112,6 +112,8 @@
     "toggleChats": "Show or hide {{count}} chats of {{name}}",
     "expandChats": "Show chats",
     "collapseChats": "Hide chats",
+    "expandWork": "Show tasks",
+    "collapseWork": "Hide tasks",
     "moreChats_one": "{{count}} more",
     "moreChats_other": "{{count}} more",
     "fewerChats": "Show less",

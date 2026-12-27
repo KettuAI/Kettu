@@ -95,6 +95,8 @@
     "toggleChats": "展开或收起 {{name}} 的 {{count}} 个对话",
     "expandChats": "展开对话列表",
     "collapseChats": "收起对话列表",
+    "expandWork": "展开工作列表",
+    "collapseWork": "收起工作列表",
     "moreChats_other": "还有 {{count}} 个",
     "fewerChats": "收起",
     "line": {

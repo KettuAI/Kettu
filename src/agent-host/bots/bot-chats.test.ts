@@ -1219,7 +1219,7 @@ describe('BotManager chats', () => {
     expect(botChats(view).find((c) => c.id === secondId)?.title).toBe('接入鸿蒙 模拟器')
     expect(h.sessions.get(second.sessionId)?.title).toBe('接入鸿蒙 模拟器')
 
-    // 6. 默认主对话处于占位名且不传 source.sessionId 派发时，起名一次，后续任务不再覆盖。
+    // 6. 默认主对话处于占位名且派发任务时，绝不被任务标题覆写，避免主对话与工作会话撞名 (#12797)。
     await manager.dispatch({
       botId: bot.id,
       targetHostId: null,
@@ -1229,8 +1229,8 @@ describe('BotManager chats', () => {
       source: { kind: 'main' },
     })
     view = await manager.get(bot.id)
-    expect(botChats(view).find((c) => c.sessionId === main.sessionId)?.title).toBe('修复登录跳转')
-    expect(h.sessions.get(main.sessionId)?.title).toBe('修复登录跳转')
+    expect(botChats(view).find((c) => c.sessionId === main.sessionId)?.title).toBe('你好')
+    expect(h.sessions.get(main.sessionId)?.title).toBe('你好')
 
     await manager.dispatch({
       botId: bot.id,
@@ -1241,8 +1241,8 @@ describe('BotManager chats', () => {
       source: { kind: 'main' },
     })
     view = await manager.get(bot.id)
-    expect(botChats(view).find((c) => c.sessionId === main.sessionId)?.title).toBe('修复登录跳转')
-    expect(h.sessions.get(main.sessionId)?.title).toBe('修复登录跳转')
+    expect(botChats(view).find((c) => c.sessionId === main.sessionId)?.title).toBe('你好')
+    expect(h.sessions.get(main.sessionId)?.title).toBe('你好')
   })
 
   it('手动重命名记录防覆盖标记，持久生效且在返工回滚、恢复归档与重置时行为安全', async () => {
@@ -2541,7 +2541,7 @@ describe('BotManager chats', () => {
     expect(botChats(updated).find((c) => c.id === 'main')).toMatchObject({
       kind: 'user',
       archived: true,
-      title: 'Deploy',
+      title: 'Default thread',
     })
 
     // shownChats cleaned for port-1 (now falls back to successor default chat); port-2 unchanged.
@@ -3065,7 +3065,7 @@ describe('BotManager chats', () => {
       'Cache audit',
     )
 
-    // 4. Bot-name fallback placeholder from ensureMainSession(botId) is named once by first task only.
+    // 4. Default main chat keeps its fallback title rather than being overwritten by dispatched tasks (#12797).
     const fallbackBot = await reloaded.create({
       name: 'Ops',
       handle: 'ops',
@@ -3097,7 +3097,7 @@ describe('BotManager chats', () => {
     expect(
       botChats(await reloaded.get(fallbackBot.id)).find((c) => c.sessionId === fallbackSessionId)
         ?.title,
-    ).toBe('Initial fallback task')
+    ).toBe('Ops')
   })
 
   it('preserves a manual rename made while opening a personal chat session', async () => {

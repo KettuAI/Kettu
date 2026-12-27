@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import type { SessionSummary } from './agent-host'
-import { botOpenWork, botWorkInActivity, type BotWorkNode } from './bot-open-work'
+import type { Project, SessionSummary } from './agent-host'
+import {
+  botOpenWork,
+  botWorkInActivity,
+  isBotWorkListedInProject,
+  type BotWorkNode,
+} from './bot-open-work'
 import type { BotRequest } from './bots'
 
 function node(
@@ -129,6 +134,110 @@ describe('botOpenWork', () => {
     const older = node('older', { status: 'running', createdAt: 1, updatedAt: 900 })
     const newer = node('newer', { status: 'running', createdAt: 2, updatedAt: 3 })
     expect(states([older, newer]).map(([id]) => id)).toEqual(['newer', 'older'])
+  })
+
+  it('respects an optional include filter so callers can omit project-listed work', () => {
+    const listed = node('listed', {
+      status: 'running',
+      bot: { botId: 'bot-pm', role: 'work', visibility: 'project' },
+    })
+    const priv = node('priv', {
+      status: 'running',
+      bot: { botId: 'bot-pm', role: 'work', visibility: 'bot_private' },
+    })
+    const open = botOpenWork({
+      nodes: [listed, priv],
+      requests: [],
+      reachable: () => true,
+      include: (summary) => summary.bot?.visibility !== 'project',
+    })
+    expect(open.map((item) => item.id)).toEqual(['priv'])
+  })
+})
+
+describe('isBotWorkListedInProject', () => {
+  const activeProject = {
+    path: '/repo/app',
+    folders: ['/repo/app'],
+    archivedAt: null,
+  } as unknown as Project
+  const archivedProject = {
+    path: '/repo/archived',
+    folders: ['/repo/archived'],
+    archivedAt: 100,
+  } as unknown as Project
+
+  it('matches project-visible work owned by an active project on a shown host', () => {
+    const projectWork = node('w1', {
+      projectPath: '/repo/app',
+      bot: { botId: 'bot-pm', role: 'work', visibility: 'project' },
+    }).summary
+    expect(
+      isBotWorkListedInProject({
+        summary: projectWork,
+        bot: { showWorkInProjects: false },
+        projects: [activeProject, archivedProject],
+      }),
+    ).toBe(true)
+
+    // Default visibility inherits bot.showWorkInProjects when explicit visibility is absent.
+    const inherited = node('w2', { projectPath: '/repo/app' }).summary
+    expect(
+      isBotWorkListedInProject({
+        summary: inherited,
+        bot: { showWorkInProjects: true },
+        projects: [activeProject],
+      }),
+    ).toBe(true)
+    expect(
+      isBotWorkListedInProject({
+        summary: inherited,
+        bot: { showWorkInProjects: false },
+        projects: [activeProject],
+      }),
+    ).toBe(false)
+  })
+
+  it('returns false for bot_private, workspace, archived-project, scratch, or host-filtered work', () => {
+    const priv = node('priv', {
+      projectPath: '/repo/app',
+      bot: { botId: 'bot-pm', role: 'work', visibility: 'bot_private' },
+    }).summary
+    const workspace = node('ws', {
+      projectPath: '/Users/me/.kettu/bots/bot-pm/workspace',
+      bot: { botId: 'bot-pm', role: 'work', visibility: 'project' },
+    }).summary
+    const archived = node('arch', {
+      projectPath: '/repo/archived',
+      bot: { botId: 'bot-pm', role: 'work', visibility: 'project' },
+    }).summary
+    const scratch = node('scratch', {
+      projectPath: '/repo/app',
+      scratch: true,
+      bot: { botId: 'bot-pm', role: 'work', visibility: 'project' },
+    }).summary
+    const projectWork = node('proj', {
+      projectPath: '/repo/app',
+      bot: { botId: 'bot-pm', role: 'work', visibility: 'project' },
+    }).summary
+
+    for (const summary of [priv, workspace, archived, scratch]) {
+      expect(
+        isBotWorkListedInProject({
+          summary,
+          bot: { showWorkInProjects: true },
+          projects: [activeProject, archivedProject],
+        }),
+      ).toBe(false)
+    }
+    expect(
+      isBotWorkListedInProject({
+        summary: projectWork,
+        bot: { showWorkInProjects: true },
+        projects: [activeProject],
+        hostShown: false,
+      }),
+    ).toBe(false)
   })
 })
 
