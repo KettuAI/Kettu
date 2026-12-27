@@ -98,14 +98,7 @@ export type {
 }
 import type { DiagramEmbedContract, DiagramExportPictures } from './diagram-embed'
 import type { DshHarnessDiagnostics } from './dsh-diagnostics'
-export type {
-  DshHarnessDiagnostics,
-  DshOtherProfilePlugin,
-  DshPluginStatus,
-  DshPluginWarning,
-  DshPluginWarningKind,
-  DshProfilePlugin,
-} from './dsh-diagnostics'
+export type * from './dsh-diagnostics'
 import type { SessionChangeOutcome } from './session-change'
 import type { SessionFailureReason } from './session-failure'
 import type {
