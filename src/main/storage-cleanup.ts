@@ -1,7 +1,8 @@
 // Lossless host storage scanner and safe cleaner shared by Electron main and headless daemon.
 // Never imports Electron so it stays reusable across runtimes and directly unit-testable.
 // Security and data-safety invariants:
-// 1. threads.db (and its WAL/SHM journals) is strictly read-only and never modified or deleted.
+// 1. threads.db (and its WAL/SHM journals) and state/blobs/ are strictly read-only and never
+//    modified or deleted.
 // 2. Every filesystem walk and deletion checks lstat() and canonical root containment; symlinks
 //    are never followed and out-of-tree targets are never read, counted, or removed.
 // 3. Stale update cleanup never removes an active download or a staged installer newer than the
@@ -565,6 +566,17 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
         bytes += st.size
         fileCount += 1
       }
+    }
+    const blobsDir = await resolveSafeSubdir(
+      path.join(stateDir, 'blobs'),
+      canonicalUserData,
+      options.platform,
+      fsOps,
+    )
+    if (blobsDir) {
+      const measured = await measureSafeDir(blobsDir, canonicalUserData, options.platform, fsOps)
+      bytes += measured.bytes
+      fileCount += measured.fileCount
     }
     return { id: 'threads', bytes, fileCount, protected: true, cleanable: false }
   }

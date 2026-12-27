@@ -46,6 +46,7 @@ import type {
   ThreadReply,
   ThreadRequest,
   ThreadWorkerData,
+  ThreadWorkerStorageOptions,
 } from './protocol'
 
 /** What the store needs of a worker, so tests can run the service in their own thread. */
@@ -102,6 +103,8 @@ export interface ThreadStoreOptions {
   closeTimeoutMs?: number
   /** Defer initial search index reconcile until `setSearchExcludedSessions` provides exclusions. */
   deferSearchIndex?: boolean
+  /** Optional storage format settings (default keeps legacy writes for upgrade compatibility). */
+  storage?: ThreadWorkerStorageOptions
 }
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void }
@@ -261,12 +264,13 @@ export class ThreadStore {
     const ready = new Promise<ThreadDbStatus>((resolve) => {
       settleReady = resolve
     })
-    const { file, contentDir, deferSearchIndex } = this.options
+    const { file, contentDir, deferSearchIndex, storage } = this.options
     const worker = this.options.createWorker(
       kind === 'writer'
         ? {
             file,
             contentDir: contentDir ?? null,
+            ...(storage ? { storage } : {}),
             coordinateSearchReader: true,
             ...(this.searchExcluded !== null
               ? { excludedSearchSessions: [...this.searchExcluded] }
@@ -278,6 +282,7 @@ export class ThreadStore {
             file,
             contentDir: null,
             reader: true,
+            ...(storage ? { storage } : {}),
             ...(this.searchReaderSuspended ? { suspendSearchReader: true } : {}),
           },
     )
