@@ -125,6 +125,7 @@ import {
   sandboxPolicyWithAdditionalDirs,
   SERVICE_TIER_ID,
   serviceTierParam,
+  sideForkServiceTier,
   sideQuestionSettings,
   STANDARD_SERVICE_TIER,
   suggestionSettings,
@@ -803,11 +804,7 @@ interface ThreadRecord {
    * Codex's local config stays in effect.
    */
   followConfigPolicy: boolean
-  /**
-   * Optional explicit wire `approvalPolicy` override for ephemeral read-only side-question forks
-   * so `turn/start` keeps `approvalPolicy: 'never'` matching `thread/fork` instead of reverting to
-   * the user-interactive `read-only` mode's `'on-request'` policy.
-   */
+  /** Explicit wire `approvalPolicy` override for ephemeral read-only side-question forks. */
   approvalPolicyOverride: AskForApproval | null
   /** Latest resolved permission policy reported by Codex for this thread. */
   nativePolicy: Pick<ThreadSettings, 'approvalPolicy' | 'approvalsReviewer' | 'sandbox'> | null
@@ -2784,25 +2781,14 @@ export class CodexConnection implements AgentConnection {
       Boolean(codexProvider) ||
       explicitCustomProvider ||
       (parent.customProvider && !wantedModel && explicitProvider === null)
-    let forkServiceTier: string | undefined
-    if (codexProvider || explicitCustomProvider) {
-      forkServiceTier = STANDARD_SERVICE_TIER
-    } else if (targetCustomProvider) {
-      if (ask.lightweight || ask.fast === false || source?.serviceTier) {
-        forkServiceTier = STANDARD_SERVICE_TIER
-      }
-    } else if (ask.lightweight) {
-      forkServiceTier =
-        serviceTierParam({ serviceTier: null }, targetModel) ??
-        (!targetModel && source?.serviceTier ? STANDARD_SERVICE_TIER : undefined)
-    } else if (typeof ask.fast === 'boolean') {
-      const desiredTier = ask.fast ? (fastTier(targetModel) ?? 'priority') : null
-      forkServiceTier =
-        serviceTierParam({ serviceTier: desiredTier }, targetModel) ??
-        (!targetModel && ask.fast === false && source?.serviceTier
-          ? STANDARD_SERVICE_TIER
-          : undefined)
-    }
+    const forkServiceTier = sideForkServiceTier({
+      forceStandard: Boolean(codexProvider) || explicitCustomProvider,
+      targetCustomProvider,
+      lightweight: ask.lightweight,
+      fast: ask.fast,
+      sourceServiceTier: source?.serviceTier,
+      targetModel,
+    })
     // Without auto-allowed tools every tool call asks, and a thread without a target declines it.
     const servers = (options.mcpServers ?? []).map((server) =>
       server.type === 'stdio' ? server : { ...server, autoAllow: [] },
@@ -2833,19 +2819,12 @@ export class CodexConnection implements AgentConnection {
     })
     const { baseSettings, effectiveResponse, isCustom, customEffortLevels } =
       await this.resolveForkProviderState(parent, response, options, wantedModel, models)
-    const sideBaseSettings = baseSettings
-      ? {
-          ...baseSettings,
-          mode: 'read-only' as const,
-          collaboration: 'default' as const,
-        }
-      : undefined
     const record = await this.record(
       response.thread.id,
       cwd,
       effectiveResponse,
       true,
-      sideBaseSettings,
+      baseSettings,
       [],
       isCustom,
       customEffortLevels,
@@ -2859,10 +2838,10 @@ export class CodexConnection implements AgentConnection {
         models ?? (await this.listModels().catch(() => [])),
         record.customEffortLevels,
       )
-    } else if (hasOverrides) {
+    } else {
       record.settings = sideQuestionSettings(
         record.settings,
-        models ?? (await this.listModels().catch(() => [])),
+        hasOverrides ? (models ?? (await this.listModels().catch(() => []))) : [],
         {
           model: wantedModel,
           effort: wantedEffort,
@@ -2870,12 +2849,6 @@ export class CodexConnection implements AgentConnection {
         },
         record.customEffortLevels,
       )
-    } else {
-      record.settings = {
-        ...record.settings,
-        mode: 'read-only',
-        collaboration: 'default',
-      }
     }
     record.prompted = true
     const threadId = record.id

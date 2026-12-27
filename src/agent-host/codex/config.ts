@@ -579,6 +579,37 @@ export function sideQuestionSettings(
   }
 }
 
+/** Resolves the `serviceTier` parameter sent on `thread/fork` for an ephemeral side question. */
+export function sideForkServiceTier(params: {
+  forceStandard: boolean
+  targetCustomProvider: boolean
+  lightweight?: boolean
+  fast?: boolean
+  sourceServiceTier?: string | null
+  targetModel?: Model
+}): string | undefined {
+  const { forceStandard, targetCustomProvider, lightweight, fast, sourceServiceTier, targetModel } =
+    params
+  if (forceStandard) return STANDARD_SERVICE_TIER
+  if (targetCustomProvider) {
+    return lightweight || fast === false || sourceServiceTier ? STANDARD_SERVICE_TIER : undefined
+  }
+  if (lightweight) {
+    return (
+      serviceTierParam({ serviceTier: null }, targetModel) ??
+      (!targetModel && sourceServiceTier ? STANDARD_SERVICE_TIER : undefined)
+    )
+  }
+  if (typeof fast === 'boolean') {
+    const desiredTier = fast ? (fastTier(targetModel) ?? 'priority') : null
+    return (
+      serviceTierParam({ serviceTier: desiredTier }, targetModel) ??
+      (!targetModel && fast === false && sourceServiceTier ? STANDARD_SERVICE_TIER : undefined)
+    )
+  }
+  return undefined
+}
+
 const FAMILY_ID = /^gpt-(\d+(?:\.\d+)*)-([a-z]+)$/i
 
 /** Dotted versions compared part by part, so 6.10 is newer than 6.9. */
