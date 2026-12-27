@@ -3,11 +3,16 @@ import { fetchProgramLatest } from './agent-updates'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE, claudeReleaseUrl, claudeUpdateChannel } from './agents/claude-code'
 import { CODEX, parseCodexReleaseVersion } from './agents/codex'
+import { DOUBAO } from './agents/doubao'
 import { GEMINI } from './agents/gemini'
+import { GITLAB_DUO } from './agents/gitlab-duo'
 import { GROK } from './agents/grok'
 import { KILO } from './agents/kilo'
 import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
+import { detectAgent, hasBuild } from './catalog'
+import { BUNDLED, targetRelease } from './harness-versions'
+import { registryRelease } from './registry'
 import {
   brewCaskOf,
   decodePnpmNativeShimTarget,
@@ -1436,5 +1441,140 @@ describe("installs no package manager of Kettu's updates (#6633)", () => {
         'win32',
       ),
     ).toEqual({ manager: 'npm', dir: roaming })
+  })
+})
+
+describe('GitLab Duo registry resolution and bare binary plans', () => {
+  it.each([
+    ['darwin', 'arm64', './duo-darwin-arm64'],
+    ['darwin', 'x64', './duo-darwin-x64-baseline'],
+    ['linux', 'arm64', './duo-linux-arm64'],
+    ['linux', 'x64', './duo-linux-x64'],
+    ['win32', 'arm64', './duo-windows-arm64.exe'],
+    ['win32', 'x64', './duo-windows-x64-baseline.exe'],
+  ] as const)(
+    'resolves bare executable target and archive plan for %s/%s',
+    async (platform, arch, expectedCmd) => {
+      const listed = registryRelease(BUNDLED.registry, GITLAB_DUO, platform, arch)
+      expect(listed).toMatchObject({
+        kind: 'archive',
+        version: '10.11.0',
+        entry: {
+          cmd: expectedCmd,
+          args: ['acp'],
+          bare: true,
+        },
+      })
+      if ('reason' in listed || listed.kind !== 'archive') throw new Error('expected archive')
+      expect(listed.entry.sha256).toMatch(/^[0-9a-f]{64}$/)
+
+      const target = targetRelease(GITLAB_DUO, null, BUNDLED, platform, arch)
+      expect(target).toEqual({ ...listed, source: 'bundled' })
+
+      const plans = await installPlans(
+        GITLAB_DUO.installs!,
+        planContext({
+          platform,
+          agentId: 'gitlab-duo',
+          archive: { version: listed.version, entry: listed.entry },
+        }),
+      )
+      expect(plans).toHaveLength(1)
+      expect(plans[0]).toMatchObject({
+        id: 'archive',
+        available: true,
+        archive: {
+          version: '10.11.0',
+          cmd: expectedCmd,
+          args: ['acp'],
+          bare: true,
+          folder:
+            platform === 'win32'
+              ? 'C:\\Users\\alice\\.kettu\\harnesses\\gitlab-duo\\10.11.0'
+              : '/Users/alice/.kettu/harnesses/gitlab-duo/10.11.0',
+        },
+      })
+    },
+  )
+
+  it('routes an archive-installed GitLab Duo binary through the per-session router', async () => {
+    const dir = '/Users/alice/.kettu/harnesses/gitlab-duo/10.11.0'
+    const binary = `${dir}/duo-darwin-arm64`
+    const detected = await detectAgent(GITLAB_DUO, {
+      platform: 'darwin',
+      env: { PATH: '/usr/bin:/bin' },
+      nodeRuntime: { command: '/usr/local/bin/node', env: {} },
+      binaryOverride: null,
+      node: { nodePath: '/usr/local/bin/node', nodeVersion: '24.0.0', npmPath: null },
+      adaptersDir: '/Users/alice/.kettu/harnesses',
+      sessionRouterPath: '/app/session-router.mjs',
+      versions: { wanted: '10.11.0' },
+      installedArchives: async () => [
+        {
+          version: '10.11.0',
+          dir,
+          url: 'https://gitlab.example.com/duo-darwin-arm64',
+          sha256: 'a'.repeat(64),
+          cmd: './duo-darwin-arm64',
+          args: ['acp'],
+          bare: true,
+          installedAt: 1,
+        },
+      ],
+      isExecutable: async (file) => file === binary,
+    })
+
+    expect(detected.state).toBe('available')
+    if (detected.state !== 'available') throw new Error('expected available')
+    expect(detected.release).toEqual({ version: '10.11.0', dir })
+    expect(detected.spec).toMatchObject({
+      command: '/usr/local/bin/node',
+      args: ['/app/session-router.mjs', '--folder-per-session', binary, 'acp'],
+      program: binary,
+      version: '10.11.0',
+    })
+  })
+})
+
+describe('Doubao CLI build matrix and global npm install plan', () => {
+  it('allows only targets with native runtimes in @bytedance/doubao-cli', () => {
+    expect(hasBuild(DOUBAO, 'darwin', 'arm64')).toBe(true)
+    expect(hasBuild(DOUBAO, 'darwin', 'x64')).toBe(false)
+    expect(hasBuild(DOUBAO, 'linux', 'arm64')).toBe(true)
+    expect(hasBuild(DOUBAO, 'linux', 'x64')).toBe(true)
+    expect(hasBuild(DOUBAO, 'win32', 'x64')).toBe(true)
+    expect(hasBuild(DOUBAO, 'win32', 'arm64')).toBe(false)
+  })
+
+  it('installs globally through npm with scripts enabled and checks Node >=18', async () => {
+    const plans = await installPlans(
+      DOUBAO.installs!,
+      planContext({ platform: 'darwin', agentId: 'doubao' }),
+    )
+    expect(plans).toHaveLength(1)
+    expect(plans[0]?.id).toBe('npm')
+    expect(plans[0]?.command).toBe('npm install -g @bytedance/doubao-cli')
+    expect(plans[0]?.run?.args).not.toContain('--ignore-scripts')
+
+    const offer = installOffer({
+      def: DOUBAO,
+      platform: 'darwin',
+      home: '/Users/alice',
+      root: '/Users/alice/.kettu/harnesses',
+      plans,
+      copy: null,
+      node: {
+        nodePath: '/usr/local/bin/node',
+        nodeVersion: '20.0.0',
+        npmPath: '/usr/local/bin/npm',
+      },
+      uv: false,
+      npm: new Map([['prefix', '/usr/local']]),
+    })
+    expect(offer.routes).toHaveLength(1)
+    expect(offer.routes[0]?.details.needs).toEqual([
+      { kind: 'node', ok: true, minimum: '18', found: '20.0.0' },
+      { kind: 'npm', ok: true },
+    ])
   })
 })

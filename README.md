@@ -10,7 +10,7 @@
 <h3>Beauty is productivity.</h3>
 
 <p>
-  One native-feeling workbench for <b>Claude Code</b>, <b>Codex</b>, <b>OpenCode</b>, <b>Pi</b>, and 46 more coding agents — side by side on your desktop, and in your pocket wherever you go.
+  One native-feeling workbench for <b>Claude Code</b>, <b>Codex</b>, <b>OpenCode</b>, <b>Pi</b>, and 48 more coding agents — side by side on your desktop, and in your pocket wherever you go.
 </p>
 
 <p>
@@ -25,7 +25,7 @@
 <p>
   <a href="https://github.com/KettuAI/Kettu/releases/latest"><img src="https://img.shields.io/github/v/release/KettuAI/Kettu?include_prereleases&label=release&style=flat-square&labelColor=27272a&color=fa5615" alt="Latest release"></a>
   <a href="https://github.com/KettuAI/Kettu/releases"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fdownload.kettu.sh%2Fbadges%2Fdownloads.json&label=downloads&style=flat-square&labelColor=27272a&color=52525b" alt="Downloads"></a>
-  <a href="#agents"><img src="https://img.shields.io/badge/agents-50-52525b?style=flat-square&labelColor=27272a" alt="50 coding agents"></a>
+  <a href="#agents"><img src="https://img.shields.io/badge/agents-52-52525b?style=flat-square&labelColor=27272a" alt="52 coding agents"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/KettuAI/Kettu?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-e5a00d?style=flat-square&labelColor=27272a" alt="LINUX DO"></a>
 </p>
@@ -118,7 +118,7 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
 
 ## Highlights
 
-- **50 coding agents, one window**: Reuse your existing CLIs, subscriptions, and custom API providers across up to nine split panes with automatic Git worktrees, context hand-offs, forks, and mid-turn steering.
+- **52 coding agents, one window**: Reuse your existing CLIs, subscriptions, and custom API providers across up to nine split panes with automatic Git worktrees, context hand-offs, forks, and mid-turn steering.
 - **Approvals & structured decisions**: Inspect syntax-highlighted file diffs and flagged commands before anything runs, and answer multi-step agent questions in structured cards.
 
 ### Workbench Beside Every Session
@@ -175,28 +175,28 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
 
 ## Supported Agents
 
-Native integrations for **Claude Code, Codex, OpenCode, Pi, Cline, DeepSeek Harness, and ZCode**, plus **43 more harnesses** over the Agent Client Protocol (ACP).
+Native integrations for **Claude Code, Codex, OpenCode, Pi, Cline, DeepSeek Harness, and ZCode**, plus **45 more harnesses** over the Agent Client Protocol (ACP).
 
 <details>
-<summary><b>View all 50 supported agents</b></summary>
+<summary><b>View all 52 supported agents</b></summary>
 
 <br>
 
-|                                                                     |                                                                             |                                                           |                                                                                     |
-| :------------------------------------------------------------------ | :-------------------------------------------------------------------------- | :-------------------------------------------------------- | :---------------------------------------------------------------------------------- |
-| [Claude Code](https://github.com/anthropics/claude-code)            | [Codex](https://github.com/openai/codex)                                    | [OpenCode](https://opencode.ai)                           | [Pi](https://pi.dev)                                                                |
-| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | [ZCode](https://github.com/zai-org/ZCode)                                   | [Cline](https://cline.bot/cli)                            | [Google Antigravity](https://antigravity.google)                                    |
-| [Cursor](https://cursor.com/docs/cli/acp)                           | [Gemini CLI](https://github.com/google-gemini/gemini-cli)                   | [GitHub Copilot](https://github.com/github/copilot-cli)   | [Amp](https://ampcode.com)                                                          |
-| [Kimi Code CLI](https://moonshotai.github.io/kimi-cli/)             | [Qwen Code](https://github.com/QwenLM/qwen-code)                            | [Grok](https://x.ai/cli)                                  | [MiniMax Code](https://agent.minimax.io)                                            |
-| [GLM Agent](https://github.com/stefandevo/glm-acp-agent)            | [Qoder CLI](https://qoder.com)                                              | [Qoder CN](https://qoder.cn)                              | [Codebuddy Code](https://www.codebuddy.cn/cli/)                                     |
-| [Factory Droid](https://factory.ai/product/cli)                     | [Devin](https://docs.devin.ai/cli)                                          | [Auggie CLI](https://github.com/augmentcode/auggie)       | [Kilo Code](https://kilo.ai)                                                        |
-| [goose](https://block.github.io/goose/)                             | [Junie](https://junie.jetbrains.com)                                        | [Mistral Vibe](https://github.com/mistralai/mistral-vibe) | [Cortex Code](https://docs.snowflake.com/en/user-guide/cortex-code/cortex-code-cli) |
-| [OMP (Oh My Pi)](https://omp.sh)                                    | [Hermes Agent](https://hermes-agent.nousresearch.com)                       | [Muse Code](https://dev.meta.ai)                          | [Bob](https://bob.ibm.com)                                                          |
-| [fast-agent](https://fast-agent.ai)                                 | [DeepAgents](https://docs.langchain.com/oss/javascript/deepagents/overview) | [Minion Code](https://github.com/femto/minion-code)       | [Autohand Code](https://www.autohand.ai/cli/)                                       |
-| [CodeWhale](https://codewhale.net)                                  | [Corust Agent](https://corust.ai)                                           | [crow-cli](https://github.com/crow-cli/crow-cli)          | [DimCode](https://dimagent.cn/)                                                     |
-| [Dirac](https://dirac.run)                                          | [Kimchi](https://kimchi.dev)                                                | [Nova](https://www.compassap.ai/portfolio/nova.html)      | [Poolside](https://poolside.ai)                                                     |
-| [siGit Code](https://github.com/getsigit/sigit)                     | [Stakpak](https://stakpak.dev)                                              | [VT Code](https://github.com/vinhnx/VTCode)               | [Kiro CLI](https://kiro.dev/docs/cli/)                                              |
-| [TRAE CLI](https://docs.trae.cn/cli)                                | [DevEco Code](https://www.npmjs.com/package/@deveco/deveco-code)            |                                                           |                                                                                     |
+|                                                                     |                                                                             |                                                                 |                                                                                     |
+| :------------------------------------------------------------------ | :-------------------------------------------------------------------------- | :-------------------------------------------------------------- | :---------------------------------------------------------------------------------- |
+| [Claude Code](https://github.com/anthropics/claude-code)            | [Codex](https://github.com/openai/codex)                                    | [OpenCode](https://opencode.ai)                                 | [Pi](https://pi.dev)                                                                |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | [ZCode](https://github.com/zai-org/ZCode)                                   | [Cline](https://cline.bot/cli)                                  | [Google Antigravity](https://antigravity.google)                                    |
+| [Cursor](https://cursor.com/docs/cli/acp)                           | [Gemini CLI](https://github.com/google-gemini/gemini-cli)                   | [GitHub Copilot](https://github.com/github/copilot-cli)         | [Amp](https://ampcode.com)                                                          |
+| [Kimi Code CLI](https://moonshotai.github.io/kimi-cli/)             | [Qwen Code](https://github.com/QwenLM/qwen-code)                            | [Grok](https://x.ai/cli)                                        | [MiniMax Code](https://agent.minimax.io)                                            |
+| [GLM Agent](https://github.com/stefandevo/glm-acp-agent)            | [Qoder CLI](https://qoder.com)                                              | [Qoder CN](https://qoder.cn)                                    | [Codebuddy Code](https://www.codebuddy.cn/cli/)                                     |
+| [Factory Droid](https://factory.ai/product/cli)                     | [Devin](https://docs.devin.ai/cli)                                          | [Auggie CLI](https://github.com/augmentcode/auggie)             | [Kilo Code](https://kilo.ai)                                                        |
+| [goose](https://block.github.io/goose/)                             | [Junie](https://junie.jetbrains.com)                                        | [Mistral Vibe](https://github.com/mistralai/mistral-vibe)       | [Cortex Code](https://docs.snowflake.com/en/user-guide/cortex-code/cortex-code-cli) |
+| [OMP (Oh My Pi)](https://omp.sh)                                    | [Hermes Agent](https://hermes-agent.nousresearch.com)                       | [Muse Code](https://dev.meta.ai)                                | [Bob](https://bob.ibm.com)                                                          |
+| [fast-agent](https://fast-agent.ai)                                 | [DeepAgents](https://docs.langchain.com/oss/javascript/deepagents/overview) | [Minion Code](https://github.com/femto/minion-code)             | [Autohand Code](https://www.autohand.ai/cli/)                                       |
+| [CodeWhale](https://codewhale.net)                                  | [Corust Agent](https://corust.ai)                                           | [crow-cli](https://github.com/crow-cli/crow-cli)                | [DimCode](https://dimagent.cn/)                                                     |
+| [Dirac](https://dirac.run)                                          | [Kimchi](https://kimchi.dev)                                                | [Nova](https://www.compassap.ai/portfolio/nova.html)            | [Poolside](https://poolside.ai)                                                     |
+| [siGit Code](https://github.com/getsigit/sigit)                     | [Stakpak](https://stakpak.dev)                                              | [VT Code](https://github.com/vinhnx/VTCode)                     | [Kiro CLI](https://kiro.dev/docs/cli/)                                              |
+| [TRAE CLI](https://docs.trae.cn/cli)                                | [DevEco Code](https://www.npmjs.com/package/@deveco/deveco-code)            | [Doubao CLI](https://www.doubao.com/work/docs/zh-cn/doubao-cli) | [GitLab Duo](https://docs.gitlab.com/user/gitlab_duo_cli/)                          |
 
 </details>
 

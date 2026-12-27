@@ -1322,6 +1322,18 @@
       "loginDescription": "在这台电脑上登录 Devin"
     }
   },
+  "doubao": {
+    "auth": {
+      "login": "使用豆包账号登录",
+      "loginDescription": "在终端中运行 `doubao login` 扫码登录"
+    }
+  },
+  "gitlabDuo": {
+    "auth": {
+      "config": "配置 GitLab 登录凭据",
+      "configDescription": "在终端中运行 `duo config edit` 配置 GitLab 实例地址与个人访问令牌（也支持 `glab auth login` 或 `GITLAB_TOKEN`）"
+    }
+  },
   "trae": {
     "auth": {
       "personal": "使用 TRAE 账号登录",
