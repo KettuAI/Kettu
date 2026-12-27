@@ -1388,7 +1388,8 @@ function BotSubChats({
   const defaultChat = botDefaultChat(bot)
   const hiddenCount = Math.max(ordered.length, botChatCount(bot, 'open')) - visible.length
   const foldable = allShown && visible.length > MAX_EXPANDED_CHATS
-  const closed = hiddenCount === 0 && !foldable && work.length === 0
+  const hasMoreRow = hiddenCount > 0 || foldable
+  const closed = !hasMoreRow && work.length === 0
 
   // Asks again as its host comes back, or after a list that left the older chats out.
   const wanted = allShown && visible.length > 0 && hiddenCount > 0 && !away
@@ -1569,21 +1570,24 @@ function BotSubChats({
             ))}
           </SortableList>
         )}
+        {work.length > 0 && (
+          <BotWorkRows
+            bot={bot}
+            work={work}
+            treeLeft={CHATS_TREE_LEFT}
+            hasFollowingRow={hasMoreRow}
+          />
+        )}
         {hiddenCount > 0 && (
-          <MoreChatsRow
-            last={!foldable && work.length === 0}
-            disabled={away && allShown}
-            onClick={showMore}
-          >
+          <MoreChatsRow last={!foldable} disabled={away && allShown} onClick={showMore}>
             {t('sidebar.moreChats', { count: hiddenCount })}
           </MoreChatsRow>
         )}
         {foldable && (
-          <MoreChatsRow last={work.length === 0} onClick={() => showAllBotChats(bot.id, false)}>
+          <MoreChatsRow last onClick={() => showAllBotChats(bot.id, false)}>
             {t('sidebar.fewerChats')}
           </MoreChatsRow>
         )}
-        {work.length > 0 && <BotWorkRows bot={bot} work={work} treeLeft={CHATS_TREE_LEFT} />}
       </div>
 
       {(renameTarget !== null || deleteTarget !== null) && (

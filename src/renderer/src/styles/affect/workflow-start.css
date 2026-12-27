@@ -15,6 +15,12 @@
   padding: 0;
 }
 
+/* Keep workflow start composer menus stacked above the workflow blueprint canvas and controls. */
+.ui-as-start.kettu-start > .ui-as-start__composer {
+  position: relative;
+  z-index: 10;
+}
+
 /* 复杂多路并行工作流蓝图自动扩宽列容，同时保持上方输入框稳居 672px 居中对齐。 */
 .ui-as-start.kettu-start:has(.kettu-wf-blueprint--wide) {
   width: min(864px, calc(100% - 48px));
@@ -26,6 +32,8 @@
 
 /* P1 精工蓝图画布：极淡点阵纹理 + 细描边，双主题自动适配。 */
 .kettu-wf-blueprint {
+  z-index: 0;
+  isolation: isolate;
   background-color: color-mix(in srgb, var(--bg-subtle) 58%, var(--bg-app));
   background-image: radial-gradient(
     color-mix(in srgb, var(--text-primary) 9%, transparent) 1px,

@@ -8,6 +8,7 @@ import {
   injectSandboxedHtmlHead,
   safeInlineJson,
 } from './sandbox-html-inject'
+import { GENUI_WHEEL_BRIDGE_SCRIPT } from './genui-wheel'
 
 export const GENUI_FORMAT = 1
 
@@ -2003,7 +2004,7 @@ export function buildGenUiBridgeScript(
       new ResizeObserver(reportHeight).observe(document.body);
     }
   });
-  window.addEventListener('load', reportHeight);
+  window.addEventListener('load', reportHeight);${GENUI_WHEEL_BRIDGE_SCRIPT}
 })();
 </script>`
 }

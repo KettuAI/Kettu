@@ -15,10 +15,13 @@ export function BotWorkRows({
   bot,
   work,
   treeLeft,
+  hasFollowingRow = false,
 }: {
   bot: BotView
   work: readonly BotOpenWork[]
   treeLeft: string
+  /** Whether a row (such as "N more" / "Show less") follows the work rows on the same tree line. */
+  hasFollowingRow?: boolean
 }) {
   const { t } = useTranslation('bots')
   return (
@@ -30,7 +33,7 @@ export function BotWorkRows({
           summary={item.summary}
           request={item.request}
           state={item.state}
-          last={index === work.length - 1}
+          last={!hasFollowingRow && index === work.length - 1}
           treeLeft={treeLeft}
         />
       ))}

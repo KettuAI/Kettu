@@ -2534,7 +2534,7 @@ function DraftComposer({
         />
       </div>
       {workflowMode && taskPath && (
-        <div className="w-full">
+        <div className="relative z-0 isolate w-full">
           <PartBoundary>
             <WorkflowLaunchCard
               hostId={hostId}
