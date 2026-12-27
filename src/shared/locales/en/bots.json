@@ -103,6 +103,7 @@
     "hiddenPaused_one": "{{count}} paused Bot hidden",
     "hiddenPaused_other": "{{count}} paused Bots hidden",
     "showPaused": "Show paused Bots",
+    "externalBadge": "External",
     "chatCount_one": "{{count}} chat",
     "chatCount_other": "{{count}} chats",
     "workCount_one": "{{count}} task",
@@ -131,7 +132,7 @@
       "offline": "{{host}} offline",
       "private": "Private · only you",
       "roleTag": "Role",
-      "readyHint": "· Ready to chat",
+      "readyHint": "Ready to chat",
       "idle": "Idle"
     }
   },
