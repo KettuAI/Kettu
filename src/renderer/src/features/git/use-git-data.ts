@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   changedFileCount,
+  estimateFileDiffBytes,
   type BranchList,
   type ChangedFile,
   type CommitDetails,
@@ -48,14 +49,112 @@ interface CachedChangesEntry {
 }
 const changesCache = new BoundedMap<string, CachedChangesEntry>(64)
 
-// One git.fileDiff request per working-tree file per status revision, bounded so large repos stay light.
+// One git.fileDiff request per working-tree file per status revision, bounded by both count and
+// total retained byte size so large diffs across working-tree and commit caches stay light.
 const MAX_CACHED_DIFFS = 64
+export const DESKTOP_MAX_CACHED_DIFF_BYTES = 16 * 1024 * 1024
+export const WEB_MAX_CACHED_DIFF_BYTES = 6 * 1024 * 1024
+
 interface CachedFileDiff {
   revision: string
   load: Promise<FileDiff>
   value?: FileDiff
+  bytes: number
+  touchedAt: number
 }
 const fileDiffCache = new Map<string, CachedFileDiff>()
+let diffCacheTouchSeq = 0
+let totalCachedDiffBytes = 0
+let maxCachedDiffBytesOverride: number | null = null
+
+function isWebClient(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    (window as { kettu?: { client?: string } }).kettu?.client === 'web'
+  )
+}
+
+function maxCachedDiffBytes(): number {
+  if (maxCachedDiffBytesOverride !== null) return maxCachedDiffBytesOverride
+  return isWebClient() ? WEB_MAX_CACHED_DIFF_BYTES : DESKTOP_MAX_CACHED_DIFF_BYTES
+}
+
+function deleteFileDiffEntry(key: string): void {
+  const existing = fileDiffCache.get(key)
+  if (!existing) return
+  totalCachedDiffBytes = Math.max(0, totalCachedDiffBytes - existing.bytes)
+  fileDiffCache.delete(key)
+}
+
+function deleteCommitFileDiffEntry(key: string): void {
+  const existing = commitFileDiffCache.get(key)
+  if (!existing) return
+  totalCachedDiffBytes = Math.max(0, totalCachedDiffBytes - existing.bytes)
+  commitFileDiffCache.delete(key)
+}
+
+function evictDiffCachesToByteBudget(
+  protectedCache: 'working' | 'commit',
+  protectedKey: string,
+): void {
+  const budget = maxCachedDiffBytes()
+  while (totalCachedDiffBytes > budget) {
+    let victimCache: 'working' | 'commit' | null = null
+    let victimKey: string | null = null
+    let victimTouch = Number.POSITIVE_INFINITY
+
+    for (const [k, entry] of fileDiffCache) {
+      if (entry.bytes <= 0) continue
+      if (protectedCache === 'working' && k === protectedKey) continue
+      if (entry.touchedAt < victimTouch) {
+        victimTouch = entry.touchedAt
+        victimCache = 'working'
+        victimKey = k
+      }
+      break
+    }
+    for (const [k, entry] of commitFileDiffCache) {
+      if (entry.bytes <= 0) continue
+      if (protectedCache === 'commit' && k === protectedKey) continue
+      if (entry.touchedAt < victimTouch) {
+        victimCache = 'commit'
+        victimKey = k
+      }
+      break
+    }
+    if (victimCache === null || victimKey === null) break
+    if (victimCache === 'working') deleteFileDiffEntry(victimKey)
+    else deleteCommitFileDiffEntry(victimKey)
+  }
+}
+
+function recordResolvedDiffBytes(
+  cache: 'working' | 'commit',
+  key: string,
+  entry: { value?: FileDiff; bytes: number; touchedAt: number },
+  value: FileDiff,
+): void {
+  const bytes = estimateFileDiffBytes(value)
+  if (bytes > maxCachedDiffBytes()) {
+    // Do not retain a single oversized diff in cache or let it wipe smaller cached entries.
+    if (cache === 'working') deleteFileDiffEntry(key)
+    else deleteCommitFileDiffEntry(key)
+    return
+  }
+  totalCachedDiffBytes = Math.max(0, totalCachedDiffBytes - entry.bytes) + bytes
+  entry.value = value
+  entry.bytes = bytes
+  entry.touchedAt = ++diffCacheTouchSeq
+  // Keep Map order aligned with ascending `touchedAt` so LRU scans inspect the oldest first.
+  if (cache === 'working') {
+    fileDiffCache.delete(key)
+    fileDiffCache.set(key, entry as CachedFileDiff)
+  } else {
+    commitFileDiffCache.delete(key)
+    commitFileDiffCache.set(key, entry as CachedCommitFileDiff)
+  }
+  evictDiffCachesToByteBudget(cache, key)
+}
 
 function fileDiffCacheKey(
   projectPath: string,
@@ -73,12 +172,19 @@ function fileDiffRevision(
 }
 
 function rememberFileDiff(key: string, entry: CachedFileDiff): void {
-  if (fileDiffCache.has(key)) fileDiffCache.delete(key)
+  const prev = fileDiffCache.get(key)
+  if (prev) {
+    if (prev !== entry) {
+      totalCachedDiffBytes = Math.max(0, totalCachedDiffBytes - prev.bytes)
+    }
+    fileDiffCache.delete(key)
+  }
+  entry.touchedAt = ++diffCacheTouchSeq
   fileDiffCache.set(key, entry)
   while (fileDiffCache.size > MAX_CACHED_DIFFS) {
     const oldest = fileDiffCache.keys().next().value
     if (oldest === undefined || oldest === key) break
-    fileDiffCache.delete(oldest)
+    deleteFileDiffEntry(oldest)
   }
 }
 
@@ -102,14 +208,16 @@ export function loadFileDiff(
     oldPath: file.oldPath,
     ref: null,
   })
-  const entry: CachedFileDiff = { revision, load }
+  const entry: CachedFileDiff = { revision, load, bytes: 0, touchedAt: 0 }
   rememberFileDiff(key, entry)
   load.then(
     (value) => {
-      if (fileDiffCache.get(key) === entry) entry.value = value
+      if (fileDiffCache.get(key) === entry) {
+        recordResolvedDiffBytes('working', key, entry, value)
+      }
     },
     () => {
-      if (fileDiffCache.get(key) === entry) fileDiffCache.delete(key)
+      if (fileDiffCache.get(key) === entry) deleteFileDiffEntry(key)
     },
   )
   return load
@@ -125,7 +233,20 @@ export function peekFileDiff(
 
 /** Clears cached working-tree file diffs; intended for tests. */
 export function clearFileDiffCache(): void {
+  for (const entry of fileDiffCache.values()) {
+    totalCachedDiffBytes = Math.max(0, totalCachedDiffBytes - entry.bytes)
+  }
   fileDiffCache.clear()
+}
+
+/** Returns current retained byte estimate across working-tree and commit diff caches; intended for tests. */
+export function getCachedDiffBytesForTests(): number {
+  return totalCachedDiffBytes
+}
+
+/** Overrides the combined diff cache byte budget; intended for tests. */
+export function setMaxCachedDiffBytesForTests(bytes: number | null): void {
+  maxCachedDiffBytesOverride = bytes
 }
 
 /**
@@ -518,12 +639,14 @@ export function useDeletedGitPaths(projectPath: string): ReadonlySet<string> {
 
 // 单个 commit 的详情缓存（限制 LRU 64 条，避免深度代码审查无限累积）。
 
-// Immutable commit file diffs, bounded so inspecting large histories stays light.
+// Immutable commit file diffs, bounded by both count and combined byte budget.
 interface CachedCommitFileDiff {
   /** How many encodings had been chosen when it was read. */
   choices: number
   load: Promise<FileDiff>
   value?: FileDiff
+  bytes: number
+  touchedAt: number
 }
 const commitFileDiffCache = new Map<string, CachedCommitFileDiff>()
 
@@ -537,12 +660,19 @@ function commitFileDiffKey(
 }
 
 function rememberCommitFileDiff(key: string, entry: CachedCommitFileDiff): void {
-  if (commitFileDiffCache.has(key)) commitFileDiffCache.delete(key)
+  const prev = commitFileDiffCache.get(key)
+  if (prev) {
+    if (prev !== entry) {
+      totalCachedDiffBytes = Math.max(0, totalCachedDiffBytes - prev.bytes)
+    }
+    commitFileDiffCache.delete(key)
+  }
+  entry.touchedAt = ++diffCacheTouchSeq
   commitFileDiffCache.set(key, entry)
   while (commitFileDiffCache.size > MAX_CACHED_DIFFS) {
     const oldest = commitFileDiffCache.keys().next().value
     if (oldest === undefined || oldest === key) break
-    commitFileDiffCache.delete(oldest)
+    deleteCommitFileDiffEntry(oldest)
   }
 }
 
@@ -568,14 +698,16 @@ export function loadCommitFileDiff(
     ref: oid,
     ...(baseRef ? { baseRef } : {}),
   })
-  const entry: CachedCommitFileDiff = { choices, load }
+  const entry: CachedCommitFileDiff = { choices, load, bytes: 0, touchedAt: 0 }
   rememberCommitFileDiff(key, entry)
   load.then(
     (value) => {
-      if (commitFileDiffCache.get(key) === entry) entry.value = value
+      if (commitFileDiffCache.get(key) === entry) {
+        recordResolvedDiffBytes('commit', key, entry, value)
+      }
     },
     () => {
-      if (commitFileDiffCache.get(key) === entry) commitFileDiffCache.delete(key)
+      if (commitFileDiffCache.get(key) === entry) deleteCommitFileDiffEntry(key)
     },
   )
   return load
@@ -584,6 +716,9 @@ export function loadCommitFileDiff(
 /** Clears cached commit details and commit file diffs; intended for tests. */
 export function clearCommitCaches(): void {
   commitEntries.clear()
+  for (const entry of commitFileDiffCache.values()) {
+    totalCachedDiffBytes = Math.max(0, totalCachedDiffBytes - entry.bytes)
+  }
   commitFileDiffCache.clear()
 }
 

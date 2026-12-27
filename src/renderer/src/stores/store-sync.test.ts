@@ -34250,4 +34250,73 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
   })
+
+  describe('frame-batch 60 Hz visible flush ceiling (C9)', () => {
+    it('flushes every frame at 60 Hz while spacing 120 Hz and 240 Hz streaming flushes by at least 16 ms', async () => {
+      vi.resetModules()
+      const rafQueue: FrameRequestCallback[] = []
+      vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+        rafQueue.push(cb)
+        return rafQueue.length
+      })
+      vi.stubGlobal('cancelAnimationFrame', () => {})
+
+      const batchMod = await import('./frame-batch')
+      const flushTimes: number[] = []
+      let currentFrameTime = 0
+      batchMod.registerThreadFrameFlush(() => {
+        flushTimes.push(currentFrameTime)
+      })
+      batchMod.setFlushGap(0)
+
+      // 60 Hz display (~16.67 ms per vsync): every streaming frame flushes with zero drops.
+      let t = 100
+      for (let i = 0; i < 10; i++) {
+        batchMod.scheduleFrameFlush()
+        t += 1000 / 60
+        currentFrameTime = t
+        const pending = rafQueue.splice(0, rafQueue.length)
+        for (const cb of pending) cb(t)
+      }
+      expect(flushTimes).toHaveLength(10)
+
+      // 120 Hz display (~8.33 ms per vsync): consecutive flushes stay >= 16 ms apart (60 Hz cap).
+      flushTimes.length = 0
+      batchMod.flushFrame('all')
+      flushTimes.length = 0
+      t = 1000
+      for (let i = 0; i < 10; i++) {
+        batchMod.scheduleFrameFlush()
+        t += 1000 / 120
+        currentFrameTime = t
+        const pending = rafQueue.splice(0, rafQueue.length)
+        for (const cb of pending) cb(t)
+      }
+      expect(flushTimes).toHaveLength(5)
+      for (let i = 1; i < flushTimes.length; i++) {
+        expect(flushTimes[i]! - flushTimes[i - 1]!).toBeGreaterThanOrEqual(
+          batchMod.MIN_VISIBLE_FLUSH_GAP_MS,
+        )
+      }
+
+      // 240 Hz display (~4.17 ms per vsync): flushes every 4th frame (>= 16 ms apart).
+      flushTimes.length = 0
+      batchMod.flushFrame('all')
+      flushTimes.length = 0
+      t = 5000
+      for (let i = 0; i < 12; i++) {
+        batchMod.scheduleFrameFlush()
+        t += 1000 / 240
+        currentFrameTime = t
+        const pending = rafQueue.splice(0, rafQueue.length)
+        for (const cb of pending) cb(t)
+      }
+      expect(flushTimes).toHaveLength(3)
+      for (let i = 1; i < flushTimes.length; i++) {
+        expect(flushTimes[i]! - flushTimes[i - 1]!).toBeGreaterThanOrEqual(
+          batchMod.MIN_VISIBLE_FLUSH_GAP_MS,
+        )
+      }
+    })
+  })
 })

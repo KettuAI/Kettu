@@ -11,7 +11,7 @@ const nothing = () => {}
 /** A page the agent wrote for this reply, in the sandbox other pages of agents run in. */
 export function AppCard({ card }: { card: ReplyCard }) {
   const { t } = useTranslation('session')
-  const { sessionId, send } = useCard()
+  const { sessionId, memory, remember, send } = useCard()
   const [state, setState] = useState<GenUiState>({})
   const box = useRef<HTMLDivElement>(null)
   const submit = useCallback(
@@ -42,7 +42,8 @@ export function AppCard({ card }: { card: ReplyCard }) {
       <GenUiHtmlFrame
         title={card.set.title ?? t('cards.app.name')}
         html={checked.value}
-        initialHeight={Number(card.set.height) || undefined}
+        initialHeight={memory.height ?? (Number(card.set.height) || undefined)}
+        onHeightChange={(height) => remember({ height })}
         state={state}
         readOnly={sessionId === null}
         onStateChange={setState}

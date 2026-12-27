@@ -357,8 +357,14 @@ import {
   changesRepoKey,
   clearChangesCache,
   clearCommitCaches,
+  clearFileDiffCache,
   currentRepoKey,
+  getCachedDiffBytesForTests,
+  loadCommitFileDiff,
+  loadFileDiff,
+  peekFileDiff,
   retryCommit,
+  setMaxCachedDiffBytesForTests,
   useBranches,
   useChanges,
   useCommit,
@@ -2530,5 +2536,61 @@ describe('useBranches cross-repository isolation (#10131)', () => {
     const before = currentRepoKey(repoA)
     receiveGitStatus(makeStatus(repoA, { repoRoot: `${repoA}/nested` }))
     expect(currentRepoKey(repoA)).not.toBe(before)
+  })
+})
+
+describe('file diff cache byte budget (C10)', () => {
+  const repo = '/workspace/diff-budget-repo'
+  const makeDiff = (path: string, charCount: number) => ({
+    path,
+    oldText: 'a'.repeat(charCount),
+    newText: 'b'.repeat(charCount),
+    binary: false,
+    tooLarge: false,
+  })
+  const makeFile = (
+    path: string,
+  ): Pick<ChangedFile, 'path' | 'oldPath' | 'status' | 'insertions' | 'deletions'> => ({
+    path,
+    oldPath: null,
+    status: 'modified',
+    insertions: 1,
+    deletions: 1,
+  })
+
+  afterEach(() => {
+    setMaxCachedDiffBytesForTests(null)
+    clearFileDiffCache()
+    clearCommitCaches()
+    hostMock.mockReset()
+  })
+
+  it('evicts oldest diffs across working-tree and commit caches to stay within the combined byte cap', async () => {
+    // Each diff has ~4000 UTF-16 chars (~8256 bytes); 20 KB budget holds at most 2 diffs.
+    setMaxCachedDiffBytesForTests(20_000)
+    hostMock.mockImplementation(async (_method, params) => {
+      const { path } = params as { path: string }
+      return makeDiff(path, 2_000)
+    })
+
+    await loadFileDiff(repo, makeFile('wt-1.ts'), 1)
+    await loadFileDiff(repo, makeFile('wt-2.ts'), 1)
+    expect(peekFileDiff(repo, makeFile('wt-1.ts'))).not.toBeNull()
+    expect(peekFileDiff(repo, makeFile('wt-2.ts'))).not.toBeNull()
+    expect(getCachedDiffBytesForTests()).toBeLessThanOrEqual(20_000)
+
+    // Loading a commit diff pushes combined bytes over budget and evicts the oldest working-tree diff.
+    await loadCommitFileDiff(repo, '1'.repeat(40), makeFile('commit-1.ts'))
+    expect(getCachedDiffBytesForTests()).toBeLessThanOrEqual(20_000)
+    expect(peekFileDiff(repo, makeFile('wt-1.ts'))).toBeNull()
+    expect(peekFileDiff(repo, makeFile('wt-2.ts'))).not.toBeNull()
+
+    // An oversized single diff resolves to its caller without evicting smaller cached entries.
+    hostMock.mockImplementationOnce(async () => makeDiff('huge.ts', 20_000))
+    const huge = await loadFileDiff(repo, makeFile('huge.ts'), 1)
+    expect(huge.path).toBe('huge.ts')
+    expect(peekFileDiff(repo, makeFile('huge.ts'))).toBeNull()
+    expect(peekFileDiff(repo, makeFile('wt-2.ts'))).not.toBeNull()
+    expect(getCachedDiffBytesForTests()).toBeLessThanOrEqual(20_000)
   })
 })

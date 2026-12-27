@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildGenUiBridgeScript,
   buildGenUiFallbackMarkdown,
+  buildGenUiSandboxedSrcDoc,
   buildGenUiStandaloneArtifactHtml,
+  clampGenUiHeight,
   evalGenUiCondition,
   evalGenUiExpr,
   formatGenUiActionNotice,
@@ -231,5 +234,29 @@ describe('genui Tier-2 HTML validator and artifact promotion', () => {
     expect(doc).toContain('Wave simulator')
     expect(doc).toContain('"freq":440')
     expect(doc).toContain('<div id="app">hi</div>')
+  })
+
+  it('preserves exact subpixel iframe heights and avoids integer rounding loops under fractional DPI', () => {
+    expect(clampGenUiHeight(240.8)).toBe(240.8)
+    expect(clampGenUiHeight(320.6666)).toBe(320.67)
+    expect(clampGenUiHeight(50)).toBe(GENUI_LIMITS.minHeightPx)
+    expect(clampGenUiHeight(9999)).toBe(GENUI_LIMITS.maxHeightPx)
+
+    const bridge = buildGenUiBridgeScript('tok', {}, false, { mode: 'light', vars: {} })
+    expect(bridge).toContain('getBoundingClientRect().height')
+    expect(bridge).not.toContain('Math.ceil(Math.max(body.scrollHeight, body.offsetHeight))')
+    expect(bridge).toContain('Math.abs(h - lastHeight) < 0.25')
+
+    const srcDoc = buildGenUiSandboxedSrcDoc(
+      '<html><body><div>ok</div></body></html>',
+      'tok',
+      {},
+      false,
+      {
+        mode: 'light',
+        vars: {},
+      },
+    )
+    expect(srcDoc.startsWith('<!doctype html>')).toBe(true)
   })
 })

@@ -50,6 +50,35 @@ export function lruSet<K, V>(cache: Map<K, V>, key: K, value: V, limit: number):
   }
 }
 
+/** Inserts an LRU entry bounded by both entry count and total estimated byte size. */
+export function lruSetWithByteBudget<K, V>(
+  cache: Map<K, V>,
+  key: K,
+  value: V,
+  limit: number,
+  maxBytes: number,
+  sizeOf: (item: V) => number,
+): void {
+  const itemBytes = sizeOf(value)
+  cache.delete(key)
+  if (itemBytes > maxBytes) return
+  cache.set(key, value)
+  while (cache.size > limit) {
+    const oldest = cache.keys().next().value
+    if (oldest === undefined || oldest === key) break
+    cache.delete(oldest)
+  }
+  let total = 0
+  for (const existing of cache.values()) total += sizeOf(existing)
+  while (total > maxBytes && cache.size > 1) {
+    const oldest = cache.keys().next().value
+    if (oldest === undefined || oldest === key) break
+    const evicted = cache.get(oldest)!
+    cache.delete(oldest)
+    total -= sizeOf(evicted)
+  }
+}
+
 export function hasObservedRefsChange(previous: GitStatus | null, next: GitStatus): boolean {
   if (previous === null) return false
   return (

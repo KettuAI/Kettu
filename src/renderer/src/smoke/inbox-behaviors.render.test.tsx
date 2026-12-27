@@ -27,7 +27,9 @@ import { notifyInboxMessageArrived } from '@renderer/features/inbox/inbox-notify
 import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
 import { inboxUndoQueue, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import {
+  _getInboxBadgeComputeCountForTests,
   buildInboxSenders,
+  computeInboxBadge,
   inboxSenderHostKey,
   useInboxBadge,
   useInboxSenders,
@@ -1876,5 +1878,103 @@ describe('Inbox review fixes (items 2–13)', () => {
     } finally {
       delete kettuTarget['agents']
     }
+  })
+
+  it('useInboxBadge ignores unrelated session and routine updates without recomputing or re-rendering', async () => {
+    const item = makeItem({
+      id: 'badge-ho-1',
+      sessionId: 'running',
+      kind: 'hand_off',
+      renderKind: 'question',
+      unread: true,
+    })
+    useAgentInboxStore.setState({
+      byId: { [item.id]: item },
+      hosts: { [item.id]: null },
+      mutedByHost: {},
+      supportsV2ByHost: { local: true },
+      loadedHosts: { local: true },
+      loaded: true,
+    })
+
+    let renders = 0
+    function BadgeOnly() {
+      renders += 1
+      const badge = useInboxBadge()
+      return <span data-testid="badge-counts">{`${badge.handOffs}:${badge.unread}`}</span>
+    }
+
+    render(<BadgeOnly />)
+    await settle()
+    expect(screen.getByTestId('badge-counts').textContent).toBe('1:0')
+
+    const rendersAfterMount = renders
+    const computesAfterMount = _getInboxBadgeComputeCountForTests()
+
+    // Simulate 30 streaming ticks on an unrelated session and a watched session's non-badge fields.
+    const existingSessions = useSessionsStore.getState().byId
+    const baseRunning = existingSessions['running']!
+    const baseWaiting = existingSessions['waiting']!
+    act(() => {
+      for (let i = 0; i < 30; i++) {
+        useSessionsStore.setState({
+          byId: {
+            ...useSessionsStore.getState().byId,
+            waiting: { ...baseWaiting, title: `Streaming tick ${i}`, updatedAt: i + 1 },
+            running: { ...baseRunning, title: `Active title ${i}`, updatedAt: i + 1 },
+          },
+        })
+      }
+      useRoutinesStore.setState({
+        byId: {
+          'routine-unrelated': {
+            id: 'routine-unrelated',
+            name: 'Nightly',
+          } as RoutineView,
+        },
+      })
+    })
+    await settle()
+
+    expect(renders).toBe(rendersAfterMount)
+    expect(_getInboxBadgeComputeCountForTests()).toBe(computesAfterMount)
+    expect(screen.getByTestId('badge-counts').textContent).toBe('1:0')
+
+    // Archiving the referenced session immediately updates the badge.
+    act(() => {
+      useSessionsStore.setState({
+        byId: {
+          ...useSessionsStore.getState().byId,
+          running: { ...baseRunning, archivedAt: Date.now() },
+        },
+      })
+    })
+    await settle()
+    expect(screen.getByTestId('badge-counts').textContent).toBe('0:0')
+
+    // Parity check between computeInboxBadge and buildInboxSenders across mixed items.
+    const parityInput = {
+      byId: {
+        a: makeItem({ id: 'a', sessionId: 'waiting', kind: 'hand_off', unread: true }),
+        b: makeItem({ id: 'b', sessionId: 'other', kind: 'report', unread: true }),
+        c: makeItem({
+          id: 'c',
+          sessionId: 'muted-s',
+          kind: 'hand_off',
+          unread: true,
+          sender: { kind: 'session', id: 'muted-s' },
+        }),
+      },
+      hosts: { a: null, b: null, c: null },
+      mutedByHost: { local: [{ kind: 'session' as const, id: 'muted-s' }] },
+      sessionsById: useSessionsStore.getState().byId,
+      botsById: useBotsStore.getState().byId,
+      botRequestsById: useBotsStore.getState().requestsById,
+      routinesById: useRoutinesStore.getState().byId,
+      tasksById: {},
+      remindersById: {},
+      now: Date.now(),
+    }
+    expect(computeInboxBadge(parityInput).badge).toEqual(buildInboxSenders(parityInput).badge)
   })
 })

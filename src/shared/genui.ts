@@ -1878,6 +1878,12 @@ export interface GenUiHostTheme {
   vars: Record<string, string>
 }
 
+/** Clamps a GenUI iframe height while keeping subpixel precision to avoid DPI rounding jitter. */
+export function clampGenUiHeight(height: number): number {
+  const clamped = Math.max(GENUI_LIMITS.minHeightPx, Math.min(GENUI_LIMITS.maxHeightPx, height))
+  return Math.round(clamped * 100) / 100
+}
+
 /** Builds the offline CSP `<meta>`, base styles, and `window.kettuGenUi` bridge `<script>`. */
 export function buildGenUiBridgeScript(
   token: string,
@@ -1991,11 +1997,23 @@ export function buildGenUiBridgeScript(
     }
   });
 
+  var lastHeight = 0;
   function reportHeight() {
     var body = document.body;
     if (!body) return;
-    var h = Math.ceil(Math.max(body.scrollHeight, body.offsetHeight));
-    if (h > 0) post('resize', { height: h });
+    // Measure exact subpixel box height so 125%/150% DPI scaling does not oscillate between integers.
+    var root = document.documentElement;
+    var exact = Math.max(
+      root ? root.getBoundingClientRect().height : 0,
+      body.getBoundingClientRect().height
+    );
+    var scroll = body.scrollHeight;
+    var raw = scroll > exact + 1 ? scroll : exact;
+    if (!(raw > 0)) return;
+    var h = Math.round(raw * 100) / 100;
+    if (Math.abs(h - lastHeight) < 0.25) return;
+    lastHeight = h;
+    post('resize', { height: h });
   }
 
   window.addEventListener('DOMContentLoaded', function () {
@@ -2018,7 +2036,13 @@ export function buildGenUiSandboxedSrcDoc(
   theme: GenUiHostTheme,
 ): string {
   const bridge = buildGenUiBridgeScript(token, initialState, readOnly, theme)
-  return injectSandboxedHtmlHead(html, bridge)
+  // Without a doctype Quirks mode stretches body to the iframe height, preventing shrink updates.
+  const whole = /^\s*(?:<!--[^]*?-->\s*)*<!doctype\b/i.test(html)
+    ? html
+    : /^\s*(?:<!--[^]*?-->\s*)*<(?:html|head)\b/i.test(html)
+      ? `<!doctype html>\n${html}`
+      : html
+  return injectSandboxedHtmlHead(whole, bridge)
 }
 
 /** Wraps an HTML preview option for `request_decision` with the offline sandbox CSP and base styles. */
