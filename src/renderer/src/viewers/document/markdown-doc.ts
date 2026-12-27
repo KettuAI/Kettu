@@ -4,7 +4,7 @@
 // block whose node is unchanged, byte for byte, and writes only the nodes that changed, so opening
 // a document never makes a version and an edit changes only the blocks it touched.
 
-import { getSchema, type JSONContent } from '@tiptap/core'
+import { decodeHtmlEntities, getSchema, type JSONContent } from '@tiptap/core'
 import { MarkdownManager } from '@tiptap/markdown'
 import type { Node as PMNode, Schema } from '@tiptap/pm/model'
 import { markdownBlocks, type MarkdownBlock } from '@shared/artifact-document'
@@ -67,18 +67,22 @@ const TEXT_TOKENS = new Set(['text', 'escape'])
  * same.
  */
 function meaning(token: Token): unknown {
-  const out: Record<string, unknown> = {
-    type: token.type === 'text' && token.tokens ? 'paragraph' : token.type,
+  const out: Record<string, unknown> = {}
+  if (token.type !== undefined) {
+    out.type = token.type === 'text' && token.tokens ? 'paragraph' : token.type
   }
   for (const [key, value] of Object.entries(token)) {
     // An autolink has no title where the same link written out has a null one.
     if (key === 'type' || MANNER.has(key) || value === null || value === undefined) continue
-    if (key === 'text' && Array.isArray(token.tokens)) continue
+    if ((key === 'text' || key === 'mainContent') && Array.isArray(token.tokens)) continue
     if (key === 'tokens' && Array.isArray(value)) out.tokens = inline(value as Token[])
     else if (key === 'items' || key === 'header' || key === 'rows') out[key] = deep(value)
-    else if (typeof value === 'string')
-      out[key] = key === 'text' && token.type !== 'code' ? words(value) : value
-    else if (typeof value !== 'object' || value === null) out[key] = value
+    else if (typeof value === 'string') {
+      out[key] =
+        key === 'text' && token.type !== 'code'
+          ? words(token.type === 'text' ? decodeHtmlEntities(value) : value)
+          : value
+    } else if (typeof value !== 'object' || value === null) out[key] = value
     else out[key] = deep(value)
   }
   return out
@@ -87,7 +91,7 @@ function meaning(token: Token): unknown {
 function deep(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(deep)
   if (value && typeof value === 'object') {
-    return 'type' in value
+    return 'type' in value || Array.isArray((value as Token).tokens)
       ? meaning(value as Token)
       : Object.fromEntries(Object.entries(value).map(([k, v]) => [k, deep(v)]))
   }
@@ -109,7 +113,8 @@ function inline(tokens: Token[]): unknown[] {
   for (const token of tokens) {
     if (token.type === 'space') continue
     if (TEXT_TOKENS.has(token.type ?? '') && !Array.isArray(token.tokens)) {
-      run = (run ?? '') + String(token.text ?? '')
+      const part = String(token.text ?? '')
+      run = (run ?? '') + (token.type === 'text' ? decodeHtmlEntities(part) : part)
       continue
     }
     flush()
@@ -249,13 +254,335 @@ function containsChar(node: JSONContent, char: string): boolean {
   return node.content.some((child) => containsChar(child, char))
 }
 
-/** 选取节点树文本中不存在的 Unicode 私有区哨兵字符，用于序列化期间保护行内代码首尾空白。 */
-function pickCodeWhitespaceSentinel(node: JSONContent): string {
-  for (let code = 0xe000; code <= 0xf8ff; code++) {
+interface MarkdownSentinels {
+  codeWs: string
+  amp: string
+  lt: string
+  gt: string
+  lbr: string
+  rbr: string
+  escAmp: string
+  escLt: string
+  escGt: string
+  escLbr: string
+  escLinkLbr: string
+  escLinkRbr: string
+}
+
+/** Matches HTML entities decoded by @tiptap/core's decodeHtmlEntities. */
+const DECODED_HTML_ENTITY_START = /^&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|(?:lt|gt|quot|amp));/
+const HTML_TAG_OR_COMMENT_START = /^<(?:!--|\/?[A-Za-z]|!|\?)/
+const AUTOLINK_START =
+  /^<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+)>/
+const FOOTNOTE_REF_START = /^\[\^[^\]\s^]{1,40}\](?!:)/
+const TASK_CHECKBOX_START = /^\[[ xX]\](?=\s|$)/
+const CALLOUT_MARKER_START = /^\[!(?:note|tip|important|warning|caution)\]/i
+const REF_DEF_START = /^\[[^\]\n]+\]:/
+const SPECIAL_MARKDOWN_CHARS = /[&<>[\]]/
+
+/** Picks unused private-use sentinels absent from `node` and TipTap's own U+E000/U+E001 markers. */
+function pickMarkdownSentinels(node: JSONContent): MarkdownSentinels {
+  const keys: Array<keyof MarkdownSentinels> = [
+    'codeWs',
+    'amp',
+    'lt',
+    'gt',
+    'lbr',
+    'rbr',
+    'escAmp',
+    'escLt',
+    'escGt',
+    'escLbr',
+    'escLinkLbr',
+    'escLinkRbr',
+  ]
+  const picked: string[] = []
+  for (let code = 0xe100; code <= 0xf8ff && picked.length < keys.length; code++) {
     const ch = String.fromCharCode(code)
-    if (!containsChar(node, ch)) return ch
+    if (ch === TABLE_MATH_PIPE_MASK || containsChar(node, ch)) continue
+    picked.push(ch)
   }
-  return '\u{100000}'
+  let extra = 0x100000
+  while (picked.length < keys.length) {
+    const ch = String.fromCodePoint(extra++)
+    if (!containsChar(node, ch)) picked.push(ch)
+  }
+  const result = {} as Record<keyof MarkdownSentinels, string>
+  keys.forEach((key, index) => {
+    result[key] = picked[index]!
+  })
+  return result as MarkdownSentinels
+}
+
+function restoreMarkdownSentinels(text: string, s: MarkdownSentinels): string {
+  const map = new Map<string, string>([
+    [s.amp, '&'],
+    [s.lt, '<'],
+    [s.gt, '>'],
+    [s.lbr, '['],
+    [s.rbr, ']'],
+    [s.escAmp, '\\&'],
+    [s.escLt, '\\<'],
+    [s.escGt, '\\>'],
+    [s.escLbr, '\\['],
+    [s.escLinkLbr, '&#91;'],
+    [s.escLinkRbr, '&#93;'],
+  ])
+  let out = ''
+  for (const ch of text) {
+    out += map.get(ch) ?? ch
+  }
+  return out
+}
+
+function linkKeyOf(node: JSONContent): string | null {
+  const link = node.marks?.find((mark) => mark.type === 'link')
+  if (!link) return null
+  return JSON.stringify(link.attrs ?? null)
+}
+
+/** Finds the matching `]` for `text[openIndex] === '['`, or -1 when unbalanced. */
+function findMatchingBracket(text: string, openIndex: number): number {
+  let depth = 0
+  for (let i = openIndex; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '[') depth++
+    else if (ch === ']') {
+      depth--
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+interface InlineChunk {
+  index: number
+  start: number
+  end: number
+  linkKey: string | null
+  hasMarks: boolean
+  isCode: boolean
+  isText: boolean
+}
+
+/**
+ * Replaces `&`, `<`, `>`, `[`, and `]` in non-code text nodes with sentinels that bypass
+ * `@tiptap/markdown`'s blanket HTML-entity encoding and `\[...\]` escaping, escaping only where
+ * CommonMark/GFM or Kettu's math/callout/footnote syntax would otherwise misparse them.
+ */
+function protectInlineContent(
+  children: JSONContent[],
+  parentType: string,
+  containerType: string | null,
+  isFirstChildInContainer: boolean,
+  s: MarkdownSentinels,
+): { content: JSONContent[]; protected: boolean } {
+  const hasCandidate = children.some(
+    (child) =>
+      child.type === 'text' &&
+      child.text &&
+      !child.marks?.some((mark) => mark.type === 'code') &&
+      SPECIAL_MARKDOWN_CHARS.test(child.text),
+  )
+  if (!hasCandidate) return { content: children, protected: false }
+
+  const chunks: InlineChunk[] = []
+  let blockText = ''
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i]!
+    const start = blockText.length
+    if (child.type === 'hardBreak') {
+      blockText += '\n'
+      chunks.push({
+        index: i,
+        start,
+        end: blockText.length,
+        linkKey: null,
+        hasMarks: false,
+        isCode: false,
+        isText: false,
+      })
+    } else if (child.type === 'text') {
+      const isCode = Boolean(child.marks?.some((mark) => mark.type === 'code'))
+      const text = child.text ?? ''
+      blockText += isCode ? 'X'.repeat(text.length) : text
+      chunks.push({
+        index: i,
+        start,
+        end: blockText.length,
+        linkKey: linkKeyOf(child),
+        hasMarks: Boolean(child.marks?.length),
+        isCode,
+        isText: true,
+      })
+    } else {
+      blockText += 'X'
+      chunks.push({
+        index: i,
+        start,
+        end: blockText.length,
+        linkKey: linkKeyOf(child),
+        hasMarks: Boolean(child.marks?.length),
+        isCode: false,
+        isText: false,
+      })
+    }
+  }
+
+  // Balance brackets across each contiguous link span so unmatched brackets use numeric entities
+  // (never `\]`, which could pair with an earlier `\[` into inline math).
+  const unmatchedLinkLbr = new Set<number>()
+  const unmatchedLinkRbr = new Set<number>()
+  for (let c = 0; c < chunks.length;) {
+    const key = chunks[c]!.linkKey
+    if (key === null) {
+      c++
+      continue
+    }
+    const spanStart = c
+    while (c < chunks.length && chunks[c]!.linkKey === key) c++
+    const stack: number[] = []
+    for (let k = spanStart; k < c; k++) {
+      const chunk = chunks[k]!
+      if (!chunk.isText || chunk.isCode) continue
+      for (let pos = chunk.start; pos < chunk.end; pos++) {
+        const ch = blockText[pos]
+        if (ch === '[') stack.push(pos)
+        else if (ch === ']') {
+          if (stack.length > 0) stack.pop()
+          else unmatchedLinkRbr.add(pos)
+        }
+      }
+    }
+    for (const pos of stack) unmatchedLinkLbr.add(pos)
+  }
+
+  const inTableCell = containerType === 'tableCell' || containerType === 'tableHeader'
+  const lineStartPossible = parentType === 'paragraph' && !inTableCell
+  const inListItemStart = isFirstChildInContainer && containerType === 'listItem'
+  const inBlockquoteStart = isFirstChildInContainer && containerType === 'blockquote'
+  const inTaskItemFirstLine = isFirstChildInContainer && containerType === 'taskItem'
+
+  let changed = false
+  let lineStart = 0
+  let lineIndex = 0
+  let lineHasPrefixNode = false
+
+  const nextContent = children.map((child, i) => {
+    const chunk = chunks[i]!
+    if (child.type === 'hardBreak') {
+      lineStart = chunk.end
+      lineIndex++
+      lineHasPrefixNode = false
+      return child
+    }
+    if (!chunk.isText || chunk.isCode || !child.text) {
+      lineHasPrefixNode = true
+      return child
+    }
+
+    const rawText = child.text
+    if (!SPECIAL_MARKDOWN_CHARS.test(rawText)) {
+      if (chunk.hasMarks || rawText.trim() !== '') lineHasPrefixNode = true
+      return child
+    }
+
+    const lineEndIdx = blockText.indexOf('\n', lineStart)
+    const currentLineEnd = lineEndIdx < 0 ? blockText.length : lineEndIdx
+    let out = ''
+    let nodeChanged = false
+
+    for (let offset = 0; offset < rawText.length; offset++) {
+      const pos = chunk.start + offset
+      const ch = rawText[offset]!
+      const atLineStart =
+        lineStartPossible &&
+        !(lineIndex === 0 && inTaskItemFirstLine) &&
+        !lineHasPrefixNode &&
+        !chunk.hasMarks &&
+        pos - lineStart <= 3 &&
+        /^ *$/.test(blockText.slice(lineStart, pos))
+
+      if (ch === '&') {
+        const rest = blockText.slice(pos)
+        out += DECODED_HTML_ENTITY_START.test(rest) ? s.escAmp : s.amp
+        nodeChanged = true
+      } else if (ch === '<') {
+        const restLine = blockText.slice(pos, currentLineEnd)
+        const needsEscape =
+          AUTOLINK_START.test(restLine) ||
+          (HTML_TAG_OR_COMMENT_START.test(restLine) &&
+            (atLineStart || restLine.indexOf('>', 1) > 0))
+        out += needsEscape ? s.escLt : s.lt
+        nodeChanged = true
+      } else if (ch === '>') {
+        out += atLineStart ? s.escGt : s.gt
+        nodeChanged = true
+      } else if (ch === '[') {
+        const restBlock = blockText.slice(pos)
+        const restLine = blockText.slice(pos, currentLineEnd)
+        if (chunk.linkKey !== null) {
+          out +=
+            unmatchedLinkLbr.has(pos) || FOOTNOTE_REF_START.test(restBlock) ? s.escLinkLbr : s.lbr
+        } else {
+          const closePos = findMatchingBracket(blockText, pos)
+          const afterClose = closePos >= 0 ? blockText[closePos + 1] : undefined
+          const needsEscape =
+            afterClose === '(' ||
+            afterClose === '[' ||
+            FOOTNOTE_REF_START.test(restBlock) ||
+            (atLineStart &&
+              (REF_DEF_START.test(restLine) ||
+                (lineIndex === 0 && inListItemStart && TASK_CHECKBOX_START.test(restLine)) ||
+                (lineIndex === 0 && inBlockquoteStart && CALLOUT_MARKER_START.test(restLine))))
+          out += needsEscape ? s.escLbr : s.lbr
+        }
+        nodeChanged = true
+      } else if (ch === ']') {
+        if (chunk.linkKey !== null) {
+          out += unmatchedLinkRbr.has(pos) ? s.escLinkRbr : s.rbr
+        } else {
+          out += s.rbr
+        }
+        nodeChanged = true
+      } else {
+        out += ch
+      }
+    }
+
+    if (chunk.hasMarks || rawText.trim() !== '') lineHasPrefixNode = true
+    if (!nodeChanged) return child
+    changed = true
+    return { ...child, text: out }
+  })
+
+  return changed
+    ? { content: nextContent, protected: true }
+    : { content: children, protected: false }
+}
+
+const INLINE_CONTAINERS = new Set(['paragraph', 'heading', 'footnoteDefinition'])
+
+function protectMarkdownText(
+  node: JSONContent,
+  s: MarkdownSentinels,
+  containerType: string | null = null,
+  isFirstChild = false,
+): { node: JSONContent; protected: boolean } {
+  if (!node.content?.length || node.type === 'codeBlock') return { node, protected: false }
+  if (node.type && INLINE_CONTAINERS.has(node.type)) {
+    const next = protectInlineContent(node.content, node.type, containerType, isFirstChild, s)
+    return next.protected
+      ? { node: { ...node, content: next.content }, protected: true }
+      : { node, protected: false }
+  }
+  let changed = false
+  const content = node.content.map((child, index) => {
+    const next = protectMarkdownText(child, s, node.type ?? null, index === 0)
+    if (next.protected) changed = true
+    return next.node
+  })
+  return changed ? { node: { ...node, content }, protected: true } : { node, protected: false }
 }
 
 /**
@@ -362,12 +689,18 @@ export class DocumentCodec {
   canonical(node: JSONContent): string {
     if (node.type === 'rawBlock') return String(node.attrs?.source ?? '')
     if (node.type === 'paragraph' && !node.content?.length) return ''
-    const sentinel = pickCodeWhitespaceSentinel(node)
-    const guarded = protectCodeWhitespace(node, sentinel)
+    const sentinels = pickMarkdownSentinels(node)
+    const guardedCode = protectCodeWhitespace(node, sentinels.codeWs)
+    const guardedText = protectMarkdownText(guardedCode.node, sentinels)
     const serialized = this.manager
-      .serialize({ type: 'doc', content: [guarded.node] })
+      .serialize({ type: 'doc', content: [guardedText.node] })
       .replace(/^\n+|\n+$/g, '')
-    return guarded.protected ? serialized.replaceAll(sentinel, '') : serialized
+    const withoutCodeWs = guardedCode.protected
+      ? serialized.replaceAll(sentinels.codeWs, '')
+      : serialized
+    return guardedText.protected
+      ? restoreMarkdownSentinels(withoutCodeWs, sentinels)
+      : withoutCodeWs
   }
 
   private canonicalOf(node: PMNode): string {
