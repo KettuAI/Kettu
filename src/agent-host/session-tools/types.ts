@@ -140,7 +140,13 @@ export interface SessionToolsDeps {
    * Sets the session's title; when `ownSession` is true (caller renaming itself), updates
    * `customTitle` directly, whereas for another session a user's title still wins.
    */
-  rename(sessionId: string, title: string, options?: { ownSession?: boolean }): void
+  rename(
+    sessionId: string,
+    title: string,
+    options?: { ownSession?: boolean },
+  ): boolean | void | Promise<boolean | void>
+  /** Notifies host-side Bot request tracking after a paired-host session rename succeeds. */
+  onRemoteRenamed?(hostId: string, sessionId: string, title: string): Promise<void>
   /** What ending the session and its sub-sessions would stop, for the ones with any. */
   work(sessionId: string): RunningWork[]
   /** Archives the caller once its running turn ends, unless that turn left work running. */

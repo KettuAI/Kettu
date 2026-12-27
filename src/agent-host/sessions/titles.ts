@@ -26,7 +26,33 @@ export function sanitizedTitle(title: string | null): string | null {
   return cleaned === '' ? null : cleaned
 }
 
+/** Factory Droid's default placeholder title sent before a session has a real title. */
+const DROID_PLACEHOLDER_TITLE = 'Start new chat'
+
 /** Whether `title` is Codex's internal `/root` multi-agent node name and must never title a session. */
 export function isIgnoredCodexTitle(agentId: AgentId, title: string | null | undefined): boolean {
   return harnessOf(agentId) === 'codex' && typeof title === 'string' && isReservedCodexTitle(title)
+}
+
+/** Whether `title` is Factory Droid's non-user-set `"Start new chat"` placeholder title. */
+export function isIgnoredDroidTitle(
+  agentId: AgentId,
+  title: string | null | undefined,
+  options?: { byUser?: boolean },
+): boolean {
+  if (options?.byUser === true) return false
+  return (
+    harnessOf(agentId) === 'droid' &&
+    typeof title === 'string' &&
+    title.trim() === DROID_PLACEHOLDER_TITLE
+  )
+}
+
+/** Whether an upstream session title is an ignored agent placeholder rather than a real title. */
+export function isIgnoredUpstreamTitle(
+  agentId: AgentId,
+  title: string | null | undefined,
+  options?: { byUser?: boolean },
+): boolean {
+  return isIgnoredCodexTitle(agentId, title) || isIgnoredDroidTitle(agentId, title, options)
 }

@@ -1751,6 +1751,7 @@ export class SessionTools {
           this.deps.dispatcher!.renameRemoteSession(remoteHost.hostId!, sid, value),
         )
         targetId = renamed.id
+        await this.deps.onRemoteRenamed?.(remoteHost.hostId, targetId, value)
         const inspected = await this.deps.dispatcher!.inspectRemoteSession(
           remoteHost.hostId,
           targetId,
@@ -1791,8 +1792,8 @@ export class SessionTools {
     }
     const ownSession = !caller.external && session.id === caller.sessionId
     const normalized = value.trim().replace(/\s+/g, ' ')
-    if (ownSession) this.deps.rename(session.id, normalized, { ownSession: true })
-    else this.deps.rename(session.id, normalized)
+    if (ownSession) await this.deps.rename(session.id, normalized, { ownSession: true })
+    else await this.deps.rename(session.id, normalized)
     const updated = this.deps.info(session.id) ?? session
     const actual = titleOf(updated)
     const updatedWork = sessionActiveWork(updated, this.localWork(updated.id))
