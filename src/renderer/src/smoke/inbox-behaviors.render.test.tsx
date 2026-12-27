@@ -526,7 +526,7 @@ describe('Inbox review fixes (items 2–13)', () => {
       const toastSpy = vi.spyOn(toastMod, 'eventToast').mockReturnValue('toast-1')
       // Start on a different view so neither 'finished' nor Inbox is hiding toasts.
       useViewStore.setState({
-        main: { kind: 'new', projectPath: null, agentId: null },
+        main: { kind: 'new', noProject: false, agentId: null },
         settings: { open: false, section: null, item: null },
       })
 

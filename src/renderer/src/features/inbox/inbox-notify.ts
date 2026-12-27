@@ -27,13 +27,10 @@ export const AUTO_INBOX_MATCH_WINDOW_MS = 400
 /** Max age of an already-stored auto item to pair with a slightly later `AttentionNotice`. */
 const AUTO_INBOX_RECENT_MS = 30_000
 
-type AutoEligibleNotice = Extract<
-  AttentionNotice,
-  { kind: 'turn-ended' | 'routine-ended' | 'task-ended' | 'error' }
->
+type AutoEligibleKind = 'turn-ended' | 'routine-ended' | 'task-ended' | 'error'
 
 interface PendingAutoNotice {
-  notice: AutoEligibleNotice
+  kind: AutoEligibleKind
   hostId: string | null
   sessionId: string | null
   taskId: string | null
@@ -44,18 +41,21 @@ interface PendingAutoNotice {
 const pendingAutoNotices = new Set<PendingAutoNotice>()
 const surfacedAutoItemIds = new Set<string>()
 
-function isAutoEligibleNotice(notice: AttentionNotice): notice is AutoEligibleNotice {
-  if (!isTaskAttentionNotice(notice) && notice.reminder) return false
-  return (
+function autoEligibleKindOf(notice: AttentionNotice): AutoEligibleKind | null {
+  if (!isTaskAttentionNotice(notice) && notice.reminder) return null
+  if (
     notice.kind === 'turn-ended' ||
     notice.kind === 'routine-ended' ||
     notice.kind === 'task-ended' ||
     notice.kind === 'error'
-  )
+  ) {
+    return notice.kind
+  }
+  return null
 }
 
 function noticeMatchesAutoItem(
-  noticeKind: AutoEligibleNotice['kind'],
+  noticeKind: AutoEligibleKind,
   noticeHostId: string | null,
   noticeSessionId: string | null,
   noticeTaskId: string | null,
@@ -175,7 +175,7 @@ export function notifyInboxMessageArrived(item: AgentInboxItem, hostId: string |
   for (const pending of pendingAutoNotices) {
     if (
       noticeMatchesAutoItem(
-        pending.notice.kind,
+        pending.kind,
         pending.hostId,
         pending.sessionId,
         pending.taskId,
@@ -204,7 +204,8 @@ export function tryHandleNoticeViaInbox(
   resolveSessionId: (sessionId: string, hostId?: string) => string,
   fallback: () => void,
 ): boolean {
-  if (!isAutoEligibleNotice(notice)) return false
+  const noticeKind = autoEligibleKindOf(notice)
+  if (!noticeKind) return false
 
   const noticeHostId = notice.hostId ?? null
   const noticeTaskId = isTaskAttentionNotice(notice) ? notice.taskId : null
@@ -224,7 +225,7 @@ export function tryHandleNoticeViaInbox(
     const itemHostId = inboxState.hosts[item.id] ?? null
     if (
       noticeMatchesAutoItem(
-        notice.kind,
+        noticeKind,
         noticeHostId,
         noticeSessionId,
         noticeTaskId,
@@ -245,13 +246,13 @@ export function tryHandleNoticeViaInbox(
   const hKey = agentInboxHostKey(noticeHostId)
   if (inboxState.supportsV2ByHost[hKey] !== true) return false
 
-  // Sessions that never enter Inbox (subagent sessions, Bot work sessions, ephemeral sessions)
+  // Sessions that never enter Inbox (subagent sessions, Bot work sessions, side chats)
   // keep their standard attention toast immediately without waiting.
   if (noticeSessionId && !noticeTaskId) {
     const summary = useSessionsStore.getState().byId[noticeSessionId]
     if (
       summary &&
-      (summary.parentId !== null || summary.origin === 'bot_work' || summary.ephemeral)
+      (summary.parentId !== null || summary.origin === 'bot_work' || Boolean(summary.side))
     ) {
       return false
     }
@@ -259,7 +260,7 @@ export function tryHandleNoticeViaInbox(
 
   // Wait briefly for `agentInbox.changed` in case the notice arrived ahead of the host inbox event.
   const pending: PendingAutoNotice = {
-    notice,
+    kind: noticeKind,
     hostId: noticeHostId,
     sessionId: noticeSessionId,
     taskId: noticeTaskId,
