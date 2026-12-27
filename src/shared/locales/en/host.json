@@ -2129,6 +2129,7 @@
   "tasks": {
     "notFound": "No such task",
     "noStep": "No such step on this task",
+    "heldAtStart": "Paused, because Kettu failed to start twice in a row with this task running. Retry to carry on.",
     "cannotStep": "{{agent}} cannot do workflow steps",
     "missingRole": "{{role}} ({{steps}})",
     "missingRoleStepOn": "{{step}} on {{host}}",

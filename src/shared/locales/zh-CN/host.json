@@ -2109,6 +2109,7 @@
   "tasks": {
     "notFound": "没有这个需求",
     "noStep": "这个需求里没有这一步",
+    "heldAtStart": "Kettu 带着这个需求连续两次没能启动，所以先暂停了这一步。点「重试」继续。",
     "cannotStep": "{{agent}} 不能做 工作流 的步骤",
     "missingRole": "{{role}}（{{steps}}）",
     "missingRoleStepOn": "{{host}} 上的 {{step}}",

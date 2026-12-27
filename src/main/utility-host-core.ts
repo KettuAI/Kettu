@@ -106,7 +106,8 @@ export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> 
   idleTimeoutMs?: number
   /** Returns whether the host has no active work/sessions preventing idle shutdown. */
   isIdle?(): boolean | Promise<boolean>
-  initMessage(): ToChild
+  /** `failedStarts` counts the processes before this one that crashed with no healthy run between. */
+  initMessage(failedStarts: number): ToChild
   /** What follows init at each start, before any other message, as state the process needs first. */
   startMessages?(): ToChild[]
   /** The message that hands the process a page's port; `webContents` is the page's. */
@@ -487,7 +488,7 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     this.lastStartStep = null
     this.awaitReady(child, readyMs, false)
     try {
-      const init = this.config.initMessage()
+      const init = this.config.initMessage(this.policy.failedStarts)
       const startMessages = this.config.startMessages?.() ?? []
       child.postMessage(init)
       for (const message of startMessages) child.postMessage(message)

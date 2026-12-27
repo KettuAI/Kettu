@@ -216,6 +216,7 @@ import {
   canTakeOverStuckRound,
   dropRepeatedRounds,
   firstLine,
+  heldAtStart,
   isInteractiveStep,
   isPathsStuck,
   isPickStuck,
@@ -1073,7 +1074,7 @@ export class TaskEngine implements TaskSessionHooks {
 
   // Loading and the lock every change takes.
 
-  async load(options?: { deferRemote?: boolean }): Promise<void> {
+  async load(options?: { deferRemote?: boolean; hold?: boolean }): Promise<void> {
     const tasks = await this.deps.store.all()
     let hasRemoteWork = false
     for (const task of tasks) {
@@ -1126,7 +1127,11 @@ export class TaskEngine implements TaskSessionHooks {
           }
           // Tasks paused by a tripped circuit breaker stay safely paused across restarts.
           if (task.circuitBreaker?.tripped || round.pausedByCircuitBreaker) continue
-          if (round.state === 'starting') {
+          const held = options?.hold ? heldAtStart(round) : null
+          if (held) {
+            this.stick(round, held, t('tasks.heldAtStart'))
+            changed = true
+          } else if (round.state === 'starting') {
             // Its session may not have been made before the restart; make it again.
             round.state = 'queued'
             changed = true

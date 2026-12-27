@@ -113,6 +113,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       ...(typeof message.liveActivityEnabled === 'boolean'
         ? { liveActivityEnabled: message.liveActivityEnabled }
         : {}),
+      holdTasks: message.holdTasks === true,
       send,
       exit: () => setImmediate(() => process.exit(0)),
       onCreated: (created) => {

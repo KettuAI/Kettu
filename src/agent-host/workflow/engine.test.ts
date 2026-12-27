@@ -247,6 +247,8 @@ async function harness(
     workflows?: Record<string, string>
     agents?: WorkflowAgent[]
     stored?: TaskRecord[]
+    /** Loads with the running tasks paused. */
+    hold?: boolean
     titleTask?: TaskEngineDeps['titleTask']
     titleStep?: TaskEngineDeps['titleStep']
     createWorktree?: NonNullable<TaskEngineDeps['worktrees']>['create']
@@ -500,7 +502,7 @@ async function harness(
     random: () => (++ids).toString(16).padStart(12, '0'),
   }
   const engine = new TaskEngine(deps)
-  await engine.load()
+  await engine.load({ hold: options.hold })
   const start = async (
     workflow: string,
     values: Record<string, string> = { model: 'opus' },
@@ -14709,6 +14711,38 @@ steps:
       ['check', 1, 'stopped'],
       ['check', 2, 'working'],
     ])
+    expect(again.created).toHaveLength(1)
+    again.engine.close()
+  })
+})
+
+describe('a start that leaves the running tasks paused (#12815)', () => {
+  it('starts and resumes nothing, and carries a step on in its session on Retry', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const working = h.sessionOf(task.id, 'split')
+    h.engine.close()
+    const stored = [...h.store.values()][0]!
+    const queued = structuredClone(stored)
+    queued.id = `${task.id.slice(0, -1)}${task.id.endsWith('0') ? '1' : '0'}`
+    Object.assign(queued.rounds[0]!, { state: 'starting', sessionId: null, startedAt: null })
+
+    const again = await harness({ stored: [stored, queued], live: [working], hold: true })
+    await again.settle()
+    expect(again.created).toEqual([])
+    expect(again.sent).toEqual([])
+    const round = (id: string) => again.store.get(id)!.rounds[0]!
+    expect(round(task.id)).toMatchObject({
+      state: 'stuck',
+      sessionId: working,
+      stuck: { reason: 'no_report', detail: expect.stringContaining('Retry') },
+    })
+    expect(round(queued.id)).toMatchObject({ state: 'stuck', stuck: { reason: 'start_failed' } })
+
+    await again.engine.retry(task.id, 'split', null)
+    await again.engine.retry(queued.id, 'split', null)
+    await again.settle()
+    expect(again.sent.map((s) => s.sessionId)).toEqual([working])
     expect(again.created).toHaveLength(1)
     again.engine.close()
   })

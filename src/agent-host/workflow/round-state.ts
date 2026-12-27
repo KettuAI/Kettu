@@ -1,6 +1,6 @@
 // What a round of a step is, read from its record.
 
-import { stepModeOf, type StepPick } from '@shared/workflow'
+import { stepModeOf, type StepPick, type StuckReason } from '@shared/workflow'
 import { HostError, SESSION_CLOSING } from '../errors'
 import { stepOf } from './graph'
 import type { RoundRecord, TaskRecord } from './model'
@@ -16,6 +16,18 @@ export function samePick(a: StepPick | null, b: StepPick): boolean {
     (a.project ?? null) === (b.project ?? null) &&
     (a.permissionMode ?? null) === (b.permissionMode ?? null)
   )
+}
+
+/**
+ * Why a round is left for Retry when the host starts with its tasks paused, or null when starting
+ * does nothing with it: it waits for the user or a limit, or another computer works on it.
+ */
+export function heldAtStart(round: RoundRecord): StuckReason | null {
+  if (round.state === 'queued' || round.state === 'starting') return 'start_failed'
+  if (round.limited || round.question || round.awaitingUser || round.hostId) return null
+  // Both go on in the session the round has.
+  if (round.state === 'picking') return 'no_pick'
+  return round.state === 'working' ? 'no_report' : null
 }
 
 /** A round here that was queued and given up before it started, so it did nothing. */
