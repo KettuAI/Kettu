@@ -8,7 +8,7 @@ import { lstat, mkdir, open, readdir, realpath, rm, writeFile } from 'node:fs/pr
 import { basename, dirname, join, posix, sep } from 'node:path'
 import type { Readable } from 'node:stream'
 import { crc32 } from 'node:zlib'
-import JSZip from 'jszip'
+import type JSZip from 'jszip'
 import {
   HANDLE,
   LISTING_ID,
@@ -217,6 +217,7 @@ export type ThemeTweaksFolder = Map<string, LoadedThemeTweak>
 
 /** Bundles validated theme package files into a portable `.zip` archive buffer. */
 export async function zipThemePackageFiles(files: readonly ThemePackageFile[]): Promise<Buffer> {
+  const { default: JSZip } = await import('jszip')
   const zip = new JSZip()
   for (const file of files) {
     zip.file(file.path, file.data)
@@ -481,6 +482,7 @@ export async function checkThemeZipBytes(
   }
   let zip: JSZip
   try {
+    const { default: JSZip } = await import('jszip')
     zip = await JSZip.loadAsync(data, { checkCRC32: false })
   } catch {
     return { ok: false, error: { code: 'not-package', file: 'theme.json', line: 1 } }

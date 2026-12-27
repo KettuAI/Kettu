@@ -7,7 +7,7 @@ import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { crc32 } from 'node:zlib'
 import { app, type BrowserWindow, dialog, type NativeImage } from 'electron'
-import JSZip from 'jszip'
+import type JSZip from 'jszip'
 import {
   ensurePrivateFolder,
   PRIVATE_FILE_MODE,
@@ -374,6 +374,7 @@ export class Reports {
     }
     let parsed: JSZip
     try {
+      const { default: JSZip } = await import('jszip')
       parsed = await JSZip.loadAsync(bytes, { checkCRC32: false })
     } catch {
       throw new ReportError('failed', 'The bundle is not a zip')
@@ -426,6 +427,7 @@ export class Reports {
       if (raw.byteLength > REPORT_MAX_BYTES) {
         throw new ReportError('too_large', 'The report is too large')
       }
+      const { default: JSZip } = await import('jszip')
       zip = await JSZip.loadAsync(raw, { checkCRC32: false })
       if (this.shelf.get(id)) this.zips.set(id as string, zip)
     }

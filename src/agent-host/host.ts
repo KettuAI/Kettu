@@ -246,8 +246,6 @@ import { saveFileAccessReopen } from './file-access/reopen'
 import { FileAccessTools } from './file-access/service'
 import { SshTools } from './ssh/tools'
 import { SshSignIns } from './ssh/sign-in'
-import { probeSshDraft } from './ssh/draft-probe'
-import { listLocalSshKeyFiles, listSshAgentKeys } from './ssh/local-keys'
 import type { SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import { ArtifactError, ArtifactStore, versionSummary } from './artifacts/store'
 import { unsavedHandlers } from './artifacts/unsaved-handlers'
@@ -13162,6 +13160,7 @@ export class AgentHost {
         this.sshDraftProbes.set(params.requestId, controller)
         try {
           const snap = this.sshVault
+          const { probeSshDraft } = await import('./ssh/draft-probe')
           return await probeSshDraft(params, {
             servers: snap.servers,
             credentials: snap.credentials,
@@ -13186,8 +13185,9 @@ export class AgentHost {
       'ssh.answerSignIn': ({ askId, round, answers }, { portId }) => ({
         accepted: this.sshSignIns.answer(portId, askId, round, answers),
       }),
-      'ssh.listKeyFiles': () => listLocalSshKeyFiles(),
-      'ssh.listAgentKeys': (params) => listSshAgentKeys(params),
+      'ssh.listKeyFiles': async () => (await import('./ssh/local-keys')).listLocalSshKeyFiles(),
+      'ssh.listAgentKeys': async (params) =>
+        (await import('./ssh/local-keys')).listSshAgentKeys(params),
       'memory.overview': () => memoryCall(() => memory.overview()),
       'memory.list': ({ scope, query, offset, limit }) =>
         memoryCall(() => memory.list(scope, { query, offset, limit })),

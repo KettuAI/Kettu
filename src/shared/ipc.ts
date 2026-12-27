@@ -1299,6 +1299,8 @@ export interface HostResetEvent {
   failed: boolean
   /** Main revoked this window's IPC access until it reloads; the host itself may still be running. */
   revoked?: boolean
+  /** The host stopped cleanly after its idle timeout and will respawn transparently on next use. */
+  idle?: boolean
   /** Why it stays down, for the user, when the host itself could say. */
   reason?: string
 }

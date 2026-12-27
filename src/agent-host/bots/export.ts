@@ -1,7 +1,6 @@
 // A Bot's export before it is deleted: one zip of its definition, ROLE.md, chats, memory and space,
 // so what it knew is kept outside Kettu.
 
-import JSZip from 'jszip'
 import type { AgentId } from '@shared/agents'
 import type { Bot, BotMoveFile } from '@shared/bots'
 import { safeName } from '@shared/file-name'
@@ -64,6 +63,7 @@ export function botExportName(bot: Bot, now: number): string {
 }
 
 export async function botExportZip(input: BotExportInput): Promise<Uint8Array> {
+  const { default: JSZip } = await import('jszip')
   const zip = new JSZip()
   zip.file('bot.json', `${JSON.stringify(definitionOf(input.bot), null, 2)}\n`)
   zip.file('ROLE.md', input.roleMarkdown)

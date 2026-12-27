@@ -22,10 +22,10 @@ import type {
 import type { ConfigOption, SshExecEntry } from '@shared/thread'
 import type { AccessTier } from '../permission-gates'
 import { formatHostKeyFingerprint } from '../../main/ssh-secrets'
+import { resolveSshAgentEndpoint } from './agent-client'
 import {
   probeManagedSshServer,
   probeManagedSshServers,
-  resolveSshAgentEndpoint,
   SshClientPool,
   SshExecAbortedError,
 } from './client-pool'

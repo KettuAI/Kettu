@@ -4,7 +4,6 @@
 
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { utils as sshUtils } from 'ssh2'
 import type { SshCredentialSecret, SshSecretsPush } from '@shared/ssh-vault'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import { describeError, type Logger } from './log'
@@ -14,10 +13,8 @@ import type { IdentityCipher } from './remote-identity'
 const VERSION = 1
 const FILE_MODE = 0o600
 const MAX_KEY_BYTES = 64 * 1024
-const MAX_PUBLIC_KEY_BYTES = 16 * 1024
 const MAX_PASS_BYTES = 4096
 const MAX_SEALED_CHARS = 32 * 1024 * 1024
-const SHA256_FINGERPRINT_RE = /^SHA256:([A-Za-z0-9+/]+={0,2})$/i
 
 interface SecretsFile {
   version: 1
@@ -51,96 +48,14 @@ function readOnlyMessage(reason: SshSecretsReadOnlyReason): string {
   }
 }
 
-export interface DerivedKeyInfo {
-  algorithm: string
-  fingerprint: string
-}
-
 export function sshSecretsFile(dataPath: string): string {
   return join(dataPath, 'ssh-secrets.json')
-}
-
-/**
- * Validates an OpenSSH/PEM private key (and optional passphrase) using ssh2's pure-JS parser and
- * derives its public key algorithm and SHA-256 fingerprint without writing any temporary file.
- */
-export function deriveSshKeyFingerprint(privateKey: string, passphrase?: string): DerivedKeyInfo {
-  const trimmed = privateKey.trim()
-  if (!trimmed) throw new Error('Private key is empty.')
-  if (Buffer.byteLength(trimmed, 'utf8') > MAX_KEY_BYTES) {
-    throw new Error('Private key exceeds the 64 KB limit.')
-  }
-  const parsed = sshUtils.parseKey(trimmed, passphrase || undefined)
-  if (parsed instanceof Error) {
-    throw new Error(`Invalid private key or passphrase: ${parsed.message}`)
-  }
-  const first = Array.isArray(parsed) ? parsed[0] : parsed
-  if (!first) throw new Error('No key found in private key input.')
-  const pubBlob = first.getPublicSSH()
-  const digest = createHash('sha256').update(pubBlob).digest('base64').replace(/=+$/, '')
-  return {
-    algorithm: first.type || 'ssh-key',
-    fingerprint: `SHA256:${digest}`,
-  }
 }
 
 /** Formats a raw host public key buffer into `SHA256:<base64>` matching OpenSSH display. */
 export function formatHostKeyFingerprint(keyBuffer: Buffer): string {
   const digest = createHash('sha256').update(keyBuffer).digest('base64').replace(/=+$/, '')
   return `SHA256:${digest}`
-}
-
-/** 解析并校验可选的 SSH Agent 公钥过滤项（支持 OpenSSH 公钥行或 `SHA256:...` 指纹）。 */
-export interface ParsedPublicKeyFilter {
-  normalized: string
-  algorithm?: string
-  fingerprint: string
-}
-
-/**
- * 解析并校验 SSH Agent 凭据的公钥过滤输入，拒绝私钥 PEM 以防私钥落入明文元数据文件。
- */
-export function parseSshPublicKeyFilter(raw: string): ParsedPublicKeyFilter {
-  const trimmed = raw.trim()
-  if (!trimmed) {
-    throw new Error('Public key filter is empty.')
-  }
-  if (Buffer.byteLength(trimmed, 'utf8') > MAX_PUBLIC_KEY_BYTES) {
-    throw new Error('Public key exceeds the 16 KB limit.')
-  }
-  if (/PRIVATE KEY/i.test(trimmed)) {
-    throw new Error('Paste an OpenSSH public key or SHA256 fingerprint here, not a private key.')
-  }
-
-  const fpMatch = SHA256_FINGERPRINT_RE.exec(trimmed)
-  if (fpMatch) {
-    const rawBase64 = fpMatch[1]!
-    const digestBuf = Buffer.from(rawBase64, 'base64')
-    const canonical = digestBuf.toString('base64').replace(/=+$/, '')
-    if (digestBuf.length !== 32 || canonical !== rawBase64.replace(/=+$/, '')) {
-      throw new Error('Invalid SHA256 SSH key fingerprint.')
-    }
-    const fingerprint = `SHA256:${canonical}`
-    return { normalized: fingerprint, fingerprint }
-  }
-
-  const parsed = sshUtils.parseKey(trimmed)
-  if (parsed instanceof Error) {
-    throw new Error(`Invalid SSH public key or SHA256 fingerprint: ${parsed.message}`)
-  }
-  const first = Array.isArray(parsed) ? parsed[0] : parsed
-  if (!first) {
-    throw new Error('No public key found in input.')
-  }
-  if (first.isPrivateKey()) {
-    throw new Error('Paste an OpenSSH public key or SHA256 fingerprint here, not a private key.')
-  }
-  const pubBlob = first.getPublicSSH()
-  return {
-    normalized: trimmed,
-    algorithm: first.type || 'ssh-key',
-    fingerprint: formatHostKeyFingerprint(pubBlob),
-  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
