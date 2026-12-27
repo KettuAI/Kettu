@@ -214,10 +214,19 @@ function failure(error: PlanToolError): CallToolResult {
   }
 }
 
+function samePlan(a: readonly PlanItem[], b: readonly PlanItem[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((item, index) => item.content === b[index]!.content && item.status === b[index]!.status)
+  )
+}
+
 export class PlanTools {
   private readonly now: () => number
   /** When each session's latest calls were made, for the rate limit. */
   private readonly calls = new Map<string, number[]>()
+  /** Most recently saved plan per session, used to detect unchanged duplicate calls. */
+  private readonly lastPlans = new Map<string, PlanItem[]>()
 
   constructor(private readonly deps: PlanToolsDeps) {
     this.now = deps.now ?? Date.now
@@ -240,8 +249,14 @@ export class PlanTools {
     }
     const items = parseSteps(input)
     this.allow(caller)
+    const previous = this.lastPlans.get(caller.sessionId)
+    const unchanged = previous !== undefined && samePlan(previous, items)
     if (!this.deps.set(caller.sessionId, items)) {
+      this.lastPlans.delete(caller.sessionId)
       throw new PlanToolError('not_found', 'This session is not open, so it shows no plan.')
+    }
+    if (!unchanged) {
+      this.lastPlans.set(caller.sessionId, items)
     }
     const done = items.filter((item) => item.status === 'completed').length
     const next =
@@ -249,8 +264,11 @@ export class PlanTools {
         items.find((item) => item.status === 'in_progress') ??
         items.find((item) => item.status === 'pending')
       )?.content ?? null
-    const text =
-      next === null
+    const text = unchanged
+      ? next === null
+        ? `Plan unchanged: all ${items.length} steps are done.`
+        : `Plan unchanged: ${done} of ${items.length} steps done. Next: ${next}. Proceed with the task.`
+      : next === null
         ? `Plan saved: all ${items.length} steps are done.`
         : `Plan saved: ${done} of ${items.length} steps done. Next: ${next}. ` +
           `Before your final reply, call ${PLAN_TOOL} with the actual final status of every step.`
@@ -273,8 +291,9 @@ export class PlanTools {
     this.calls.set(caller.sessionId, recent)
   }
 
-  /** The session left memory: its calls need no counting. */
+  /** The session left memory: its calls and saved plan need no tracking. */
   forget(sessionId: string): void {
     this.calls.delete(sessionId)
+    this.lastPlans.delete(sessionId)
   }
 }

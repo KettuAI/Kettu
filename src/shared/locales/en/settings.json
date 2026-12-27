@@ -136,6 +136,13 @@
       "description": "Ask before agents or Bots edit settings, manage Bots, open new sites, or use terminals. Off asks only for high-risk actions.",
       "keywords": "strict permissions tighten guardrail confirm card approval bot website browser origin"
     },
+    "toolLoopAbortCap": {
+      "name": "Stop repeating tool loops",
+      "description": "Kettu nudges an agent once when identical tool calls repeat in a loop. Opt in here to stop the turn automatically after a hard cap.",
+      "keywords": "tool loop guardrail repeat stuck abort cap circuit breaker codex pi",
+      "off": "Off (nudge only)",
+      "option": "Stop after {{count}} identical calls"
+    },
     "agentPasswords": {
       "name": "Let agents type passwords",
       "description": "Let agents type provided passwords and codes; typed input passes through their model provider.",
@@ -5522,6 +5529,7 @@
       "computer": "Agents will be able to read and operate the apps on this computer.",
       "passwords": "Agents will be able to type passwords and codes into terminals, pages and devices.",
       "strictPermissions": "Changes whether Kettu asks for confirmation before non-dangerous actions or lets them proceed directly.",
+      "toolLoopAbortCap": "Changes whether Kettu automatically stops a turn after consecutive identical tool calls repeat past a cap.",
       "agentOff": "A turned-off agent stops its running turns and starts no more sessions.",
       "startMode": "New sessions of this agent will start in this mode without asking.",
       "piPermissionModes": "Changes whether Kettu injects its permission modes and tool gate into Pi’s interactive sessions.",

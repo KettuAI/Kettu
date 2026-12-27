@@ -23,6 +23,7 @@ import {
   type IdleSessionsSettings,
 } from './idle-release'
 import type { KettuBuiltinGroup } from './kettu-builtin'
+import type { ToolLoopAbortCap } from './tool-loop-guard'
 import type { LanguageSetting, Locale } from './locale'
 import type { MarketServer, MarketSkill } from './marketplace'
 import { DEFAULT_MODEL_LINE, type ModelLine } from './model-line'
@@ -375,6 +376,7 @@ export interface SettingsFile {
     archiveInactiveConfirmedDays: IdleArchiveDays | null
     agentPasswords: boolean // agents type passwords and codes the user gave them or the project holds
     strictPermissions: boolean // require confirmation cards for non-dangerous actions (off by default)
+    toolLoopAbortCap: ToolLoopAbortCap | null // opt-in hard abort cap for consecutive identical tool calls (off by default)
     documentProjectFiles: boolean // a document an agent makes in a project is saved there and kept in sync
     replyCards: ReplyCardMode // whether agents draw cards in their replies by themselves
     lightModel: LightModel // replaced whole
@@ -1472,6 +1474,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     archiveInactiveConfirmedDays: null,
     agentPasswords: false,
     strictPermissions: false,
+    toolLoopAbortCap: null,
     documentProjectFiles: false,
     replyCards: 'auto',
     lightModel: { mode: 'small' },
@@ -1886,6 +1889,7 @@ export interface HostSettings {
   agentPasswords: boolean // agents may type passwords and codes, at a terminal's password prompt too
   /** Require confirmation cards for non-dangerous guardrails; defaults to false when omitted. */
   strictPermissions?: boolean
+  toolLoopAbortCap?: ToolLoopAbortCap | null
   documentProjectFiles?: boolean // a new document of an agent's is saved into its project and synced
   lightModel: LightModel // which model Kettu's own requests ask
   localizeUpstreamTitles?: boolean // localize upstream English session titles for non-English UI

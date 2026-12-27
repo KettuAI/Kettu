@@ -1324,6 +1324,33 @@ describe('strict permissions', () => {
   })
 })
 
+describe('tool-call loop hard abort cap (#11738)', () => {
+  it('defaults to null (off), validates allowed caps, stays host-scoped, and exposes catalog metadata', () => {
+    expect(DEFAULT_SETTINGS.general.toolLoopAbortCap).toBeNull()
+    expect(hostSettings(DEFAULT_SETTINGS, 'en').toolLoopAbortCap).toBeNull()
+    expect(splitSettingsPatch({ general: { toolLoopAbortCap: 8 } })).toEqual({
+      host: { general: { toolLoopAbortCap: 8 } },
+      client: null,
+    })
+    for (const bad of [0, 3, 5, 99, '8', false]) {
+      expect(() => validateSettingsPatch({ general: { toolLoopAbortCap: bad as never } })).toThrow()
+    }
+    const updated = mergeSettings(DEFAULT_SETTINGS, { general: { toolLoopAbortCap: 8 } })
+    expect(hostSettingsPart(updated).general.toolLoopAbortCap).toBe(8)
+    expect(hostSettings(updated, 'en').toolLoopAbortCap).toBe(8)
+
+    const older = hostSettingsPart(updated)
+    delete older.general.toolLoopAbortCap
+    expect(withHostSettings(DEFAULT_SETTINGS, older).general.toolLoopAbortCap).toBeNull()
+
+    const entry = CATALOG['general.tool-loop-abort-cap']
+    expect(entry.section).toBe('agents')
+    expect(entry.row).toBe('tool-loop-abort-cap')
+    expect(entry.access).toBe('ask')
+    expect(entry.plugins).toBe('closed')
+  })
+})
+
 describe('letting agents type passwords', () => {
   it('is off until the user turns it on', () => {
     expect(DEFAULT_SETTINGS.general.agentPasswords).toBe(false)

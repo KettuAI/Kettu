@@ -274,6 +274,10 @@
   "notice": {
     "pluginRouted": "{{plugin}} sent this turn to {{to}}",
     "pluginHeld": "{{plugin}} held your message",
+    "toolLoopAborted": {
+      "title": "Stopped repeating tool loop",
+      "description": "Stopped this turn after {{count}} consecutive identical `{{tool}}` calls with identical results (limit: {{cap}})."
+    },
     "commitsSaved": {
       "title_one": "Kept 1 commit of the deleted worktree",
       "title_other": "Kept {{count}} commits of the deleted worktree",

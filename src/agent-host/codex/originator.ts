@@ -227,6 +227,30 @@ export async function readCodexDefaultMode(
   return modeFromCodexConfig(config)
 }
 
+/**
+ * Reads `model_reasoning_summary` and `model_reasoning_effort` from Codex's user `config.toml`
+ * (honoring any active `profile`) as a fallback when `config/read` is unavailable.
+ */
+export async function readCodexReasoningConfig(
+  env: Env,
+  options: CodexOriginatorOptions,
+): Promise<{ summary: string | null; effort: string | null }> {
+  const { platform, specEnv } = options
+  const effectiveEnv = mergeEnv(env, specEnv, platform)
+  const codexHome = resolveCodexHome(effectiveEnv, platform, options.home ?? os.homedir())
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const config = await readCodexConfig(p.join(codexHome, 'config.toml'))
+  const activeProfile = activeProfileTable(config)
+  return {
+    summary:
+      nonEmptyString(activeProfile?.model_reasoning_summary) ??
+      nonEmptyString(config.model_reasoning_summary),
+    effort:
+      nonEmptyString(activeProfile?.model_reasoning_effort) ??
+      nonEmptyString(config.model_reasoning_effort),
+  }
+}
+
 function configuredCatalogPath(
   config: Record<string, unknown>,
   codexHome: string,
