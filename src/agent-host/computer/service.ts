@@ -26,6 +26,9 @@ import {
   COMPUTER_APP_WAIT_MS,
   COMPUTER_SETUP_POLL_MS,
   COMPUTER_SETUP_WAIT_MS,
+  computerAppGrantKey,
+  computerAppIdFromGrantKey,
+  matchesComputerAppGrant,
   normalizeComputerAppId,
   sameComputerAppId,
 } from '@shared/computer-use'
@@ -50,6 +53,7 @@ import {
   type SelfApp,
 } from './policy'
 import { ComputerToolError, computerCall, tokenSnapshot, type ComputerCall } from './tools'
+import { createPublisherCache } from './publisher'
 import { readUserIdleMs } from './user-input'
 
 /** A session holds the computer this long after its last call, unless its turn ends first. */
@@ -163,6 +167,8 @@ export interface ComputerUseDeps {
   osRelease?: string
   /** Milliseconds since the last real user keyboard/mouse input, or null when unavailable. */
   userIdleMs?(): Promise<number | null>
+  /** Optional publisher signature reader for executable approval binding on Windows/Linux. */
+  readPublisher?(launchPath: string, platform: Platform): Promise<string | null>
   log: LogFn
 }
 
@@ -283,11 +289,14 @@ function asDriverApp(value: unknown): DriverApp | null {
   if (typeof value !== 'object' || value === null) return null
   const o = value as Record<string, unknown>
   if (typeof o.pid !== 'number' || typeof o.name !== 'string') return null
+  const rawPublisher =
+    typeof o.publisher === 'string' ? o.publisher : typeof o.signer === 'string' ? o.signer : null
   return {
     pid: o.pid,
     name: o.name,
     bundleId: typeof o.bundle_id === 'string' ? o.bundle_id : null,
     launchPath: typeof o.launch_path === 'string' ? o.launch_path : null,
+    ...(rawPublisher ? { publisher: rawPublisher } : {}),
   }
 }
 
@@ -374,8 +383,10 @@ export class ComputerUse {
   private permissionsSeen = false
   private poll: ReturnType<typeof setTimeout> | null = null
   private polling = false
+  private readonly publisherOf: (launchPath: string, platform: Platform) => Promise<string | null>
 
   constructor(private readonly deps: ComputerUseDeps) {
+    this.publisherOf = deps.readPublisher ?? createPublisherCache()
     this.controls = new SurfaceControls({
       changed: (sessionId, state) => {
         const hold = this.hold
@@ -607,9 +618,10 @@ export class ComputerUse {
     const blockedApps = current.blockedApps ?? []
     if (blockedApps.length > 0) {
       for (const [sessionId, apps] of [...this.granted]) {
-        for (const grantedId of [...apps]) {
+        for (const grantedKey of [...apps]) {
+          const grantedId = computerAppIdFromGrantKey(grantedKey)
           if (blockedApps.some((blocked) => sameComputerAppId(blocked.id, grantedId))) {
-            apps.delete(grantedId)
+            apps.delete(grantedKey)
           }
         }
         if (apps.size === 0) this.granted.delete(sessionId)
@@ -905,7 +917,7 @@ export class ComputerUse {
     }
     if (
       this.deps.strictPermissions?.() &&
-      !settings.allowedApps.some((allowed) => sameComputerAppId(allowed.id, app.id))
+      !settings.allowedApps.some((allowed) => matchesComputerAppGrant(allowed, app))
     ) {
       throw new ComputerToolError(
         'not_allowed',
@@ -1468,19 +1480,19 @@ export class ComputerUse {
   /** The user's leave to use the app in the session, asking them on its first use. */
   private async approve(sessionId: string, app: ComputerApp, pid: number): Promise<void> {
     this.assertNotBlocked(app, pid)
-    if (this.deps.settings().allowedApps.some((allowed) => sameComputerAppId(allowed.id, app.id))) {
+    if (this.deps.settings().allowedApps.some((allowed) => matchesComputerAppGrant(allowed, app))) {
       return
     }
-    const appId = normalizeComputerAppId(app.id)
-    if (this.granted.get(sessionId)?.has(appId)) return
-    if (this.denied.get(sessionId)?.has(appId)) throw notAllowed(app, 'deny')
+    const grantKey = computerAppGrantKey(app)
+    if (this.granted.get(sessionId)?.has(grantKey)) return
+    if (this.denied.get(sessionId)?.has(grantKey)) throw notAllowed(app, 'deny')
     if (this.deps.allowAppsDirectly?.(sessionId)) {
       const apps = this.granted.get(sessionId) ?? new Set<string>()
-      apps.add(appId)
+      apps.add(grantKey)
       this.granted.set(sessionId, apps)
       return
     }
-    const key = `${sessionId}\n${appId}`
+    const key = `${sessionId}\n${grantKey}`
     let asking = this.asking.get(key)
     if (!asking) {
       asking = this.ask(sessionId, app).finally(() => this.asking.delete(key))
@@ -1510,18 +1522,18 @@ export class ComputerUse {
     this.waiting.delete(requestId)
     clearTimeout(waiting.timer)
     const { sessionId, app } = waiting
-    const appId = normalizeComputerAppId(app.id)
+    const grantKey = computerAppGrantKey(app)
     const blockedOverride =
       (answer === 'session' || answer === 'always') && this.blockReason(app, 0) !== null
     const effectiveAnswer: ComputerAppAnswer = blockedOverride ? 'deny' : answer
     if (effectiveAnswer === 'session' || effectiveAnswer === 'always') {
       const apps = this.granted.get(sessionId) ?? new Set<string>()
-      apps.add(appId)
+      apps.add(grantKey)
       this.granted.set(sessionId, apps)
       if (effectiveAnswer === 'always') this.deps.allowAlways(app)
     } else if (effectiveAnswer === 'deny' && recordDenial && !blockedOverride) {
       const apps = this.denied.get(sessionId) ?? new Set<string>()
-      apps.add(appId)
+      apps.add(grantKey)
       this.denied.set(sessionId, apps)
     }
     this.deps.settled(requestId, effectiveAnswer)
@@ -1555,8 +1567,18 @@ export class ComputerUse {
     pid: number,
   ): Promise<{ app: ComputerApp; path: string | null }> {
     const found = (await this.listedApps(driver)).find((app) => app.pid === pid)
-    const app = found ? appIdentity(found, this.deps.platform) : null
-    if (!found || !app) {
+    if (!found) {
+      throw new ComputerToolError(
+        'invalid',
+        `No running app has process id ${pid}. List the apps again with computer_list_apps.`,
+      )
+    }
+    let publisher = found.publisher ?? null
+    if (!publisher && this.deps.platform === 'win32' && found.launchPath) {
+      publisher = await this.publisherOf(found.launchPath, this.deps.platform)
+    }
+    const app = appIdentity(publisher ? { ...found, publisher } : found, this.deps.platform)
+    if (!app) {
       throw new ComputerToolError(
         'invalid',
         `No running app has process id ${pid}. List the apps again with computer_list_apps.`,

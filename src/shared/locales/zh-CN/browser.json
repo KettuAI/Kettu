@@ -127,6 +127,7 @@
     "stop": "停止",
     "tryAgain": "重试",
     "openExternal": "在浏览器中打开",
+    "openExternalBrowser": "在外部浏览器中打开",
     "maximize": "最大化",
     "restore": "还原",
     "closeBrowser": "关闭浏览器",
@@ -190,6 +191,7 @@
     "downloadBlocked": "Kettu 的浏览器会拦截下载",
     "formResubmit": "已允许 {{origin}}。请重新提交表单以发送数据。",
     "loadFailed": "此页面未能加载：{{error}}",
+    "mediaRangeUnsupported": "无法播放本地媒体：该服务器不支持 HTTP Range（206）分段请求。",
     "openWithHttp": "改用 http:// 打开",
     "crashed": "此页面已崩溃",
     "unresponsive": "此页面没有响应"

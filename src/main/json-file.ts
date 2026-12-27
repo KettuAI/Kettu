@@ -282,8 +282,16 @@ export class JsonFileWriter {
         },
         (error: unknown): WriteOutcome => {
           this.log.error(`Could not write ${this.path}`, error)
-          // Kept for the next try, unless a later value has replaced or superseded it.
-          if (entry.generation === this.generation && entry.generation > this.persistedGeneration) {
+          const nonRetryable =
+            typeof error === 'object' &&
+            error !== null &&
+            (error as { retryable?: unknown }).retryable === false
+          // Kept for the next try, unless a later value replaced it or the error is non-retryable.
+          if (
+            !nonRetryable &&
+            entry.generation === this.generation &&
+            entry.generation > this.persistedGeneration
+          ) {
             this.pending ??= entry
             this.retryLater()
           }

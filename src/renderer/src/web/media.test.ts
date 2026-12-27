@@ -1642,4 +1642,77 @@ describe('web Blob fallback file downloads without Service Worker (#7229, #7230)
     expect(close2).toHaveBeenCalledTimes(1)
     expect(harness.saved).toHaveLength(0)
   })
+
+  it('pipelines concurrent multi-MiB file.read chunks in Blob fallback and reassembles in offset order (#11247)', async () => {
+    expect(PART_BYTES).toBeGreaterThanOrEqual(4 * 1024 * 1024)
+    const totalSize = PART_BYTES * 3 + 64
+    let inFlight = 0
+    let maxInFlight = 0
+    const resolvers = new Map<number, () => void>()
+    const harness = await createBlobFallbackHarness(async (method, rawParams) => {
+      expect(method).toBe('file.read')
+      const params = rawParams as FileReadParams
+      if (params.length === 0) {
+        return {
+          kind: 'granted',
+          name: 'deck.pptx',
+          size: totalSize,
+          mtimeMs: 7777,
+          offset: 0,
+          length: 0,
+          bytes: new ArrayBuffer(0),
+        }
+      }
+      const offset = params.offset ?? 0
+      const length = Math.min(params.length ?? PART_BYTES, totalSize - offset)
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise<void>((resolve) => {
+        resolvers.set(offset, () => {
+          inFlight--
+          resolve()
+        })
+      })
+      const fill = Math.floor(offset / PART_BYTES) + 1
+      return {
+        kind: 'granted',
+        name: 'deck.pptx',
+        size: totalSize,
+        mtimeMs: 7777,
+        offset,
+        length,
+        bytes: makeBytes(length, fill),
+      }
+    })
+    activeCleanup = harness.cleanup
+
+    const events: RemoteTransferItem[] = []
+    await harness.downloadRemoteFileWeb(
+      harness.link,
+      { hostId: 'host-1', path: '/tmp/deck.pptx' },
+      (item) => events.push(item),
+    )
+
+    // Pipeline launches multiple chunk requests concurrently before chunk 0 completes.
+    await vi.waitFor(() => expect(resolvers.size).toBeGreaterThanOrEqual(3))
+    expect(maxInFlight).toBeGreaterThanOrEqual(3)
+
+    // Resolve chunks out of order (chunk 2, chunk 1, then chunk 0); output must stay ordered.
+    resolvers.get(PART_BYTES * 2)!()
+    resolvers.get(PART_BYTES)!()
+    resolvers.get(0)!()
+
+    // Chunk 3 is scheduled once chunk 0 completes.
+    await vi.waitFor(() => expect(resolvers.has(PART_BYTES * 3)).toBe(true))
+    resolvers.get(PART_BYTES * 3)!()
+
+    await vi.waitFor(() => expect(events.at(-1)?.state).toBe('done'))
+    expect(harness.saved).toHaveLength(1)
+    const bytes = new Uint8Array(await harness.saved[0]!.blob.arrayBuffer())
+    expect(bytes.byteLength).toBe(totalSize)
+    expect(bytes[0]).toBe(1)
+    expect(bytes[PART_BYTES]).toBe(2)
+    expect(bytes[PART_BYTES * 2]).toBe(3)
+    expect(bytes[PART_BYTES * 3]).toBe(4)
+  })
 })

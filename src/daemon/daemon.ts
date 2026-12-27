@@ -161,6 +161,7 @@ import {
   flushDaemonSettings,
   requireWritableDaemonSettings,
   saveDaemonSettings,
+  syncWritableDaemonSettings,
 } from './settings-guard'
 import { withRuntimeDirectListen } from './env-settings'
 import {
@@ -527,12 +528,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     'direct.get': async () => {
       starting()
+      await settings.syncFromDisk().catch(() => false)
       return directReport()
     },
     'direct.port': async ({ port }) => {
       const running = starting()
       const before = running.directStatus()
-      requireWritableDaemonSettings(settings)
+      await syncWritableDaemonSettings(settings)
       if (port !== settings.get().remote.direct.port) {
         await saveSettingsChange({ remote: { direct: { port } } })
       } else if (before?.state === 'listening') {
@@ -545,32 +547,39 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     'direct.add': async (address) => {
       starting()
-      const own = settings.get().remote.direct.addresses
-      if (own.some((kept) => addressKey(kept) === addressKey(address))) {
-        throw new ControlError('invalid_params', 'This address is already in the list')
-      }
-      if (own.length >= MAX_OWN_ADDRESSES) {
-        throw new ControlError('invalid_params', `You can add up to ${MAX_OWN_ADDRESSES} addresses`)
-      }
-      await saveSettingsChange({ remote: { direct: { addresses: [...own, address] } } })
+      await saveDaemonSettings(settings, () => {
+        const own = settings.get().remote.direct.addresses
+        if (own.some((kept) => addressKey(kept) === addressKey(address))) {
+          throw new ControlError('invalid_params', 'This address is already in the list')
+        }
+        if (own.length >= MAX_OWN_ADDRESSES) {
+          throw new ControlError(
+            'invalid_params',
+            `You can add up to ${MAX_OWN_ADDRESSES} addresses`,
+          )
+        }
+        settings.update({ remote: { direct: { addresses: [...own, address] } } })
+      })
       return directReport()
     },
     'direct.remove': async (address) => {
       starting()
-      const own = settings.get().remote.direct.addresses
-      const kept = own.filter((entry) => addressKey(entry) !== addressKey(address))
-      if (kept.length === own.length) {
-        throw new ControlError('not_found', 'This address is not in the list')
-      }
-      await saveSettingsChange({ remote: { direct: { addresses: kept } } })
+      await saveDaemonSettings(settings, () => {
+        const own = settings.get().remote.direct.addresses
+        const kept = own.filter((entry) => addressKey(entry) !== addressKey(address))
+        if (kept.length === own.length) {
+          throw new ControlError('not_found', 'This address is not in the list')
+        }
+        settings.update({ remote: { direct: { addresses: kept } } })
+      })
       return directReport()
     },
     'direct.listen': async ({ listen }) => {
       const running = starting()
       const before = running.directStatus()
+      await syncWritableDaemonSettings(settings)
       const now = settings.get().remote.direct.listen ?? null
       const wasBlocked = directListenBlocked()
-      requireWritableDaemonSettings(settings)
       if (JSON.stringify(listen) !== JSON.stringify(now)) {
         validateSettingsPatch({ remote: { direct: { listen } } })
         settingsRecovery?.clearDirectListenBlocked()
@@ -591,6 +600,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     'web-admin.get': async () => {
       starting()
+      await settings.syncFromDisk().catch(() => false)
       return webAdminReport()
     },
     'web-admin.set': async ({ enabled }) => {
@@ -600,6 +610,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     'terminal.get': async () => {
       starting()
+      await settings.syncFromDisk().catch(() => false)
       return terminalReport()
     },
     'terminal.set': async () => {
@@ -733,6 +744,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     'proxy.get': async () => {
       starting()
+      await settings.syncFromDisk().catch(() => false)
       return proxyReport()
     },
     'proxy.set': async ({ proxy }) => {

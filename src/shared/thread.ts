@@ -107,7 +107,7 @@ import type {
   ComputerSetupOutcome,
   ComputerSetupStep,
 } from './computer-use'
-import { isComputerSetupStep } from './computer-use'
+import { isComputerAppEntryFields, isComputerSetupStep } from './computer-use'
 import {
   isFileAccessCopiedFile,
   isFileAccessMode,
@@ -1860,6 +1860,8 @@ export interface ComputerAppEntry {
   /** The app's identity, which an Always allow is kept under, and its name. */
   appId: string
   appName: string
+  /** Full executable path reported by the driver (shown on Windows/Linux to distinguish apps). */
+  appPath?: string
   decision: ComputerAppAnswer | null
   /** Set when a paired device gave the answer; the host's own windows give none. */
   device?: FromDevice
@@ -4668,19 +4670,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.after === null || typeof value.after === 'string')
       )
     case 'computer_app':
-      return (
-        Number.isSafeInteger(value.requestId) &&
-        typeof value.appId === 'string' &&
-        typeof value.appName === 'string' &&
-        (value.decision === null ||
-          value.decision === 'session' ||
-          value.decision === 'always' ||
-          value.decision === 'deny' ||
-          value.decision === 'timeout') &&
-        (value.workSessionId === undefined || typeof value.workSessionId === 'string') &&
-        (value.workSessionTitle === undefined || typeof value.workSessionTitle === 'string') &&
-        (value.after === null || typeof value.after === 'string')
-      )
+      return isComputerAppEntryFields(value)
     case 'memory':
       return (
         (value.layer === 'global' || value.layer === 'project' || value.layer === 'bot') &&

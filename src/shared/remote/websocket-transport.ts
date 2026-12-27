@@ -6,7 +6,7 @@ import { MAX_NOISE_MESSAGE } from './noise'
 import type { Transport } from './transport'
 
 /** How often drained() looks at what the socket holds, since no event says it has sent it. */
-const DRAIN_POLL_MS = 20
+export const DRAIN_POLL_MS = 4
 
 /**
  * The transport over `socket` once it opens; rejects when it closes or fails before. On a relay's
@@ -21,8 +21,7 @@ export function webSocketTransport(socket: WebSocket, relayed = false): Promise<
   const waiting: Uint8Array[] = []
   let waitingHead = 0
   const closeListeners: (() => void)[] = []
-  let draining: Promise<void> | null = null
-  let resolveDrain: (() => void) | null = null
+  const drainWaiters: Array<{ threshold: number; resolve: () => void }> = []
   let drainTimer: ReturnType<typeof setTimeout> | null = null
 
   const clearWaiting = (): void => {
@@ -34,10 +33,24 @@ export function webSocketTransport(socket: WebSocket, relayed = false): Promise<
       clearTimeout(drainTimer)
       drainTimer = null
     }
-    const resolve = resolveDrain
-    resolveDrain = null
-    draining = null
-    resolve?.()
+    for (const waiter of drainWaiters.splice(0)) waiter.resolve()
+  }
+  const checkDrain = (): void => {
+    drainTimer = null
+    if (closed) {
+      stopDrain()
+      return
+    }
+    const buffered = socket.bufferedAmount
+    for (let i = drainWaiters.length - 1; i >= 0; i--) {
+      if (buffered <= drainWaiters[i]!.threshold) {
+        const [waiter] = drainWaiters.splice(i, 1)
+        waiter?.resolve()
+      }
+    }
+    if (drainWaiters.length > 0) {
+      drainTimer = setTimeout(checkDrain, DRAIN_POLL_MS)
+    }
   }
   const deliver = (): void => {
     while (!ending && !closed && !paused && listener && waitingHead < waiting.length) {
@@ -119,20 +132,15 @@ export function webSocketTransport(socket: WebSocket, relayed = false): Promise<
       deliver()
     },
     buffered: () => (closed ? 0 : socket.bufferedAmount),
-    drained: () => {
-      if (closed || socket.bufferedAmount === 0) return Promise.resolve()
-      if (!draining) {
-        draining = new Promise<void>((resolve) => {
-          resolveDrain = resolve
-          const check = (): void => {
-            drainTimer = null
-            if (closed || socket.bufferedAmount === 0) stopDrain()
-            else drainTimer = setTimeout(check, DRAIN_POLL_MS)
-          }
-          drainTimer = setTimeout(check, DRAIN_POLL_MS)
-        })
-      }
-      return draining
+    drained: (lowWater = 0) => {
+      const threshold = Math.max(0, lowWater)
+      if (closed || socket.bufferedAmount <= threshold) return Promise.resolve()
+      return new Promise<void>((resolve) => {
+        drainWaiters.push({ threshold, resolve })
+        if (drainTimer === null) {
+          drainTimer = setTimeout(checkDrain, DRAIN_POLL_MS)
+        }
+      })
     },
   }
 
