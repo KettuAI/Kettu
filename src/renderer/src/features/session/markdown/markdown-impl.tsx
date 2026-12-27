@@ -49,11 +49,17 @@ import {
 import { Kbd } from '@renderer/components/ui/kbd'
 import { AgentFileLink, FileLink, OutsideFileLink } from '@renderer/features/files/file-link'
 import {
+  FileRefPendingEffect,
+  FileRefsSnapshotContext,
+  mightBeOutsideOrAgentPath,
   PreviewFileContext,
   ProjectPathContext,
+  resolveFileRefInSnapshot,
+  UNPROVIDED_FILE_REFS,
   useAgentFileRef,
   useFileRef,
   useOutsideFile,
+  type FileRef,
 } from '@renderer/features/files/file-refs'
 import { PreviewImage } from '@renderer/features/files/preview-image'
 import { useProjectRepository } from '@renderer/features/git/gh-reference-data'
@@ -186,15 +192,16 @@ function UnlistedRef({ children }: { children: ReactNode }) {
   )
 }
 
-/** A link: a project file, or a web link with its site's icon. */
-export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
-  const raw = typeof props.href === 'string' ? props.href : ''
-  const gap = iconGapProps(props)
-  const local = localTarget(raw)
-  const href = local ?? raw
-  const file = useFileRef(href, true)
-  const own = useAgentFileRef(local)
-  const outside = useOutsideFile(file || own ? null : local, true)
+function renderLinkBody(
+  props: ComponentProps<'a'> & ExtraProps & IconGapProps,
+  raw: string,
+  gap: IconGapProps,
+  local: string | null,
+  href: string,
+  file: (FileRef & { projectPath: string }) | null,
+  own: ReturnType<typeof useAgentFileRef>,
+  outside: ReturnType<typeof useOutsideFile>,
+) {
   const labelText = textOf(props.children)
   if (file) {
     const customLabel = shouldPreserveFileLinkLabel(labelText, {
@@ -289,6 +296,66 @@ export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
   )
 }
 
+function LocalLinkFallback({
+  props,
+  raw,
+  gap,
+  local,
+  href,
+}: {
+  props: ComponentProps<'a'> & ExtraProps & IconGapProps
+  raw: string
+  gap: IconGapProps
+  local: string
+  href: string
+}) {
+  const own = useAgentFileRef(local)
+  const outside = useOutsideFile(own ? null : local, true)
+  return renderLinkBody(props, raw, gap, local, href, null, own, outside)
+}
+
+function StandaloneLink(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
+  const raw = typeof props.href === 'string' ? props.href : ''
+  const gap = iconGapProps(props)
+  const local = localTarget(raw)
+  const href = local ?? raw
+  const file = useFileRef(href, true)
+  if (!file && local !== null && mightBeOutsideOrAgentPath(local)) {
+    return <LocalLinkFallback props={props} raw={raw} gap={gap} local={local} href={href} />
+  }
+  return renderLinkBody(props, raw, gap, local, href, file, null, null)
+}
+
+/** A link: a project file, or a web link with its site's icon. */
+export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
+  const snapshot = useContext(FileRefsSnapshotContext)
+  if (snapshot === UNPROVIDED_FILE_REFS) {
+    return <StandaloneLink {...props} />
+  }
+  const raw = typeof props.href === 'string' ? props.href : ''
+  const gap = iconGapProps(props)
+  const local = localTarget(raw)
+  const href = local ?? raw
+  const lookup = resolveFileRefInSnapshot(href, true, snapshot)
+  const pending = lookup.unindexedInlineRoots !== '' || lookup.pendingLinkChecks !== ''
+  const body =
+    !lookup.ref && local !== null && mightBeOutsideOrAgentPath(local) ? (
+      <LocalLinkFallback props={props} raw={raw} gap={gap} local={local} href={href} />
+    ) : (
+      renderLinkBody(props, raw, gap, local, href, lookup.ref, null, null)
+    )
+  if (!pending) return body
+  return (
+    <>
+      <FileRefPendingEffect
+        unindexedInlineRoots={lookup.unindexedInlineRoots}
+        pendingLinkChecks={lookup.pendingLinkChecks}
+      />
+      {body}
+    </>
+  )
+}
+
 /**
  * An image: a local file from the media scheme, in the Files pane's preview a project file found
  * from the previewed file's folder, a remote one as a link to it named by its alt text, since the
@@ -360,11 +427,7 @@ function canBeInlineCodeRef(text: string): boolean {
   return !/\s/.test(trimmed) || SPACED_PATH.test(trimmed)
 }
 
-function InlineCodeRef({ raw, className }: { raw: string; className?: string }) {
-  const file = useFileRef(raw)
-  const outside = useOutsideFile(file ? null : raw)
-  if (file) return <FileLink file={file} />
-  if (outside) return <OutsideFileLink file={outside} />
+function renderPlainInlineCode(raw: string, className?: string) {
   const webUrl = parseInlineCodeWebUrl(raw)
   if (webUrl !== null) {
     return (
@@ -380,6 +443,47 @@ function InlineCodeRef({ raw, className }: { raw: string; className?: string }) 
   )
   const threadRef = parseInlineThreadRef(raw)
   return threadRef ? <SessionRef target={threadRef} fallback={code} /> : code
+}
+
+function OutsideInlineCodeRef({ raw, className }: { raw: string; className?: string }) {
+  const outside = useOutsideFile(raw)
+  if (outside) return <OutsideFileLink file={outside} />
+  return renderPlainInlineCode(raw, className)
+}
+
+function StandaloneInlineCodeRef({ raw, className }: { raw: string; className?: string }) {
+  const file = useFileRef(raw)
+  if (file) return <FileLink file={file} />
+  if (mightBeOutsideOrAgentPath(raw)) {
+    return <OutsideInlineCodeRef raw={raw} className={className} />
+  }
+  return renderPlainInlineCode(raw, className)
+}
+
+function InlineCodeRef({ raw, className }: { raw: string; className?: string }) {
+  const snapshot = useContext(FileRefsSnapshotContext)
+  if (snapshot === UNPROVIDED_FILE_REFS) {
+    return <StandaloneInlineCodeRef raw={raw} className={className} />
+  }
+  const lookup = resolveFileRefInSnapshot(raw, false, snapshot)
+  const pending = lookup.unindexedInlineRoots !== '' || lookup.pendingLinkChecks !== ''
+  const body = lookup.ref ? (
+    <FileLink file={lookup.ref} />
+  ) : mightBeOutsideOrAgentPath(raw) ? (
+    <OutsideInlineCodeRef raw={raw} className={className} />
+  ) : (
+    renderPlainInlineCode(raw, className)
+  )
+  if (!pending) return body
+  return (
+    <>
+      <FileRefPendingEffect
+        unindexedInlineRoots={lookup.unindexedInlineRoots}
+        pendingLinkChecks={lookup.pendingLinkChecks}
+      />
+      {body}
+    </>
+  )
 }
 
 /**

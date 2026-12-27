@@ -28,6 +28,11 @@
     filter: blur(4px);
     transform: translateY(4px);
   }
+  to {
+    opacity: 1;
+    filter: none;
+    transform: none;
+  }
 }
 
 :root:is([data-page-hidden], [data-window-blurred]) .ctl-light__spin {

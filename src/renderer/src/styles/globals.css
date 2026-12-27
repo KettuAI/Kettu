@@ -759,12 +759,9 @@ html[data-window-translucent] .ui-as-side {
   opacity: 0.22;
 }
 
-/* 环形加载指示器隔离绘制边界，侧栏及更新卡片内的旋转小环限帧至 20fps，避免高刷屏空烧 GPU。 */
+/* Isolate spinner paint boundaries and cap sidebar/update rings to 20fps without holding a permanent layer when hidden or paused. */
 [data-slot='spinner'] {
   contain: layout paint style;
-}
-span[data-slot='spinner'] {
-  will-change: transform;
 }
 .ui-as-side :is([data-slot='spinner'], [data-slot='spinner'] .animate-spin),
 [data-update-card] :is([data-slot='spinner'], [data-slot='spinner'] .animate-spin) {

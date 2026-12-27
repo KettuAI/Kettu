@@ -797,8 +797,8 @@ const css = /* css */ `
 .ui-cwc__compact[data-busy] { opacity: 1; color: var(--ui-cwc-ink); }
 .ui-cwc__compact[data-done] { opacity: 1; background: var(--ui-cwc-ok-bg); color: var(--ui-cwc-ok); }
 .ui-cwc__compact[data-leaving] { animation: ui-cwc-leave 400ms var(--ui-cwc-ease) both; }
-.ui-cwc__compact-icon { display: grid; place-items: center; width: 12px; height: 12px; animation: ui-cwc-swap-in 300ms ease both; }
-.ui-cwc__compact-text { animation: ui-cwc-swap-in 300ms ease both; }
+.ui-cwc__compact-icon { display: grid; place-items: center; width: 12px; height: 12px; animation: ui-cwc-swap-in 300ms ease backwards; }
+.ui-cwc__compact-text { animation: ui-cwc-swap-in 300ms ease backwards; }
 .ui-cwc__spinner { width: 11px; height: 11px; border: 1.25px solid var(--ui-cwc-fill); border-top-color: var(--ui-cwc-accent); border-radius: 50%; animation: ui-cwc-spin 700ms linear infinite; }
 
 /* Items of a part unfold in place; a removed one folds away before it goes */
@@ -824,7 +824,7 @@ const css = /* css */ `
 /* A long action label shortens, so the caption keeps its room */
 .ui-cwc__action-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ui-cwc__swap { display: grid; min-width: 0; }
-.ui-cwc__swap-item { grid-area: 1 / 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; animation: ui-cwc-swap-in 320ms ease both; }
+.ui-cwc__swap-item { grid-area: 1 / 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; animation: ui-cwc-swap-in 320ms ease backwards; }
 .ui-cwc__swap-item[data-out] { animation: ui-cwc-swap-out 220ms ease both; }
 .ui-cwc__swap-item[data-tone="ok"] { color: var(--ui-cwc-ok); }
 .ui-cwc__swap-item[data-tone="ok"] b { color: inherit; }
@@ -856,7 +856,7 @@ const css = /* css */ `
 }
 
 @keyframes ui-cwc-leave { to { opacity: 0; filter: blur(3px); transform: scale(0.92); } }
-@keyframes ui-cwc-swap-in { from { opacity: 0; filter: blur(2px); } }
+@keyframes ui-cwc-swap-in { from { opacity: 0; filter: blur(2px); } to { opacity: 1; filter: none; } }
 @keyframes ui-cwc-swap-out { from { opacity: 1; } to { opacity: 0; filter: blur(2px); } }
 @keyframes ui-cwc-wave { 0%, 100% { transform: none; } 50% { transform: scale(0.82); } }
 @keyframes ui-cwc-shine { 0%, 100% { opacity: 0; } 50% { opacity: 0.75; } }

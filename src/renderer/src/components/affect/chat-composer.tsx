@@ -1865,8 +1865,8 @@ const css = /* css */ `
 .ui-ccc__approval[aria-expanded="true"] { background: var(--ui-ccc-wash); color: var(--ui-ccc-ink); }
 .ui-ccc__approval:active { transform: scale(0.97); }
 .ui-ccc__approval-face { display: inline-flex; align-items: center; gap: 6px; }
-.ui-ccc__approval-face[data-morph] { animation: ui-ccc-model-in 460ms cubic-bezier(0.25, 1, 0.5, 1) both; }
-.ui-ccc__approval-face[data-morph] .ui-ccc__approval-icon { animation: ui-ccc-logo-in 520ms cubic-bezier(0.25, 1, 0.5, 1) both; }
+.ui-ccc__approval-face[data-morph] { animation: ui-ccc-model-in 460ms cubic-bezier(0.25, 1, 0.5, 1) backwards; }
+.ui-ccc__approval-face[data-morph] .ui-ccc__approval-icon { animation: ui-ccc-logo-in 520ms cubic-bezier(0.25, 1, 0.5, 1) backwards; }
 .ui-ccc__approval-icon { display: grid; flex: none; place-items: center; width: 16px; height: 16px; color: var(--ui-ccc-icon); }
 .ui-ccc__approval-icon svg { width: 100%; height: 100%; }
 /* Full access warns in red */
@@ -1896,8 +1896,8 @@ const css = /* css */ `
 .ui-ccc__model:active { transform: scale(0.97); }
 .ui-ccc__model-face { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .ui-ccc__model-name { max-width: calc(160px * var(--ui-scale)); overflow: hidden; text-overflow: ellipsis; }
-.ui-ccc__model-face[data-morph] { animation: ui-ccc-model-in 460ms cubic-bezier(0.25, 1, 0.5, 1) both; }
-.ui-ccc__model-face[data-morph] .ui-ccc__model-logo { animation: ui-ccc-logo-in 520ms cubic-bezier(0.25, 1, 0.5, 1) both; }
+.ui-ccc__model-face[data-morph] { animation: ui-ccc-model-in 460ms cubic-bezier(0.25, 1, 0.5, 1) backwards; }
+.ui-ccc__model-face[data-morph] .ui-ccc__model-logo { animation: ui-ccc-logo-in 520ms cubic-bezier(0.25, 1, 0.5, 1) backwards; }
 .ui-ccc__model-logo { display: grid; flex: none; place-items: center; width: 14px; height: 14px; color: var(--ui-ccc-strong); }
 .ui-ccc__model-logo svg, .ui-ccc__option-logo svg { width: 100%; height: 100%; }
 .ui-ccc__chevron { display: grid; flex: none; place-items: center; width: 16px; height: 16px; color: var(--ui-ccc-icon); }
@@ -2089,7 +2089,7 @@ const css = /* css */ `
 
 .ui-ccc__sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
-@keyframes ui-ccc-model-in { from { opacity: 0; filter: blur(3px); transform: translateY(30%); } }
+@keyframes ui-ccc-model-in { from { opacity: 0; filter: blur(3px); transform: translateY(30%); } to { opacity: 1; filter: none; transform: none; } }
 @keyframes ui-ccc-logo-in { from { opacity: 0; transform: scale(0.6) rotate(-12deg); } }
 
 /* Narrow containers: the approval button keeps just its icon */

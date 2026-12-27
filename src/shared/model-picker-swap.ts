@@ -89,7 +89,7 @@ export const MODEL_PICKER_SWAP_CSS = `
 .ui-mdpc__caption { flex: 1 1 0%; min-width: 0; overflow: hidden; font-size: 12px; line-height: 16px; color: var(--ui-mdpc-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ui-mdpc__dot { color: var(--ui-mdpc-faint); }
 .ui-mdpc__swap { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
-.ui-mdpc__swap-item { grid-area: 1 / 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; animation: ui-mdpc-swap-in 320ms ease both; }
+.ui-mdpc__swap-item { grid-area: 1 / 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; animation: ui-mdpc-swap-in 320ms ease; }
 .ui-mdpc__swap-item[data-out] { opacity: 0; pointer-events: none; animation: ui-mdpc-swap-out 220ms ease both; }
 /* The caption may take two lines - a price or a long description is never cut off on one */
 .ui-mdpc__caption .ui-mdpc__swap-item { display: -webkit-box; white-space: normal; text-overflow: clip; overflow-wrap: anywhere; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
@@ -97,7 +97,7 @@ export const MODEL_PICKER_SWAP_CSS = `
 .ui-mdpc__keys { display: flex; flex: none; flex-shrink: 0; gap: 2px; }
 .ui-mdpc__keys kbd { display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: var(--aui-radius-sm, 5px); box-shadow: inset 0 0 0 0.5px var(--ui-mdpc-line-strong); font-family: inherit; font-size: 11px; font-weight: 500; line-height: 16px; color: var(--ui-mdpc-muted); }
 
-@keyframes ui-mdpc-swap-in { from { opacity: 0; filter: blur(2px); } }
+@keyframes ui-mdpc-swap-in { from { opacity: 0; filter: blur(2px); } to { opacity: 1; filter: none; } }
 @keyframes ui-mdpc-swap-out { from { opacity: 1; } to { opacity: 0; filter: blur(2px); } }
 `.trim()
 
