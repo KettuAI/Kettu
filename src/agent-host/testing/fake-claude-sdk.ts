@@ -210,6 +210,15 @@ export class FakeQuery implements Query {
     this.record('stopTask', taskId)
   }
 
+  get backgroundTasks(): ((toolUseId?: string) => Promise<boolean>) | undefined {
+    const handler = this.sdk.onBackgroundTasks
+    if (handler === null) return undefined
+    return async (toolUseId?: string) => {
+      this.record('backgroundTasks', toolUseId)
+      return handler ? await handler(this, toolUseId) : true
+    }
+  }
+
   async getTaskOutput(taskId: string) {
     this.record('getTaskOutput', taskId)
     return this.sdk.taskOutput
@@ -302,6 +311,13 @@ export class FakeClaudeSdk implements ClaudeSdk {
   generatedTitle: string | null = null
   /** What a query's `getTaskOutput` answers. */
   taskOutput = { output: '', total_bytes: 0, truncated: false }
+  /**
+   * Handles `Query.backgroundTasks(toolUseId)`. Defaults to returning `true`; set to `null` to
+   * simulate an older SDK without `backgroundTasks`.
+   */
+  onBackgroundTasks:
+    ((query: FakeQuery, toolUseId?: string) => boolean | Promise<boolean>) | null | undefined =
+    undefined
   /** What a query's `askSideQuestion` answers; undefined for an SDK without it. */
   sideAnswer: { response: string; synthetic: boolean } | null | undefined = undefined
   /** What `setMcpServers` waits on before it answers, as while the servers connect. */
