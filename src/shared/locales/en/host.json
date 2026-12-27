@@ -1333,6 +1333,18 @@
       "loginDescription": "Signs in to Devin on this computer"
     }
   },
+  "doubao": {
+    "auth": {
+      "login": "Sign in with a Doubao account",
+      "loginDescription": "Runs `doubao login` in a terminal to scan the QR code"
+    }
+  },
+  "gitlabDuo": {
+    "auth": {
+      "config": "Sign in with GitLab",
+      "configDescription": "Runs `duo config edit` in a terminal to set your GitLab instance URL and personal access token (or use `glab auth login` / `GITLAB_TOKEN`)"
+    }
+  },
   "trae": {
     "auth": {
       "personal": "Sign in with a TRAE account",

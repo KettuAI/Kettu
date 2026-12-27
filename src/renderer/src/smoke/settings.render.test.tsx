@@ -9,12 +9,14 @@ import {
   type SettingId,
 } from '@shared/settings-catalog'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SettingsContent } from '@renderer/features/settings/settings-page'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
 import { useClientParts, useSettingsSections } from '@renderer/features/settings/pages'
 import { hostScope, useSettingsHostStore } from '@renderer/stores/host-scope'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
+import { useAgentsStore } from '@renderer/stores/agents'
 import { hostSettingsPart } from '@shared/remote/host-admin'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -609,4 +611,59 @@ describe('Settings links', () => {
       guard.restore()
     }
   })
+
+  it.each(['en', 'zh-CN'] as const)(
+    'mounts Settings › Harnesses and agent marks for Doubao CLI and GitLab Duo (%s)',
+    async (locale) => {
+      applyLanguage(locale)
+      seedStores()
+      const base = useAgentsStore.getState().byId['claude-code']!
+      const doubao = {
+        ...base,
+        id: 'doubao' as const,
+        harnessId: 'doubao' as const,
+        harnessName: 'Doubao CLI',
+        name: 'Doubao CLI',
+        launchCommand: 'doubao acp serve',
+        state: 'not-installed' as const,
+      }
+      const gitlabDuo = {
+        ...base,
+        id: 'gitlab-duo' as const,
+        harnessId: 'gitlab-duo' as const,
+        harnessName: 'GitLab Duo',
+        name: 'GitLab Duo',
+        launchCommand: 'duo acp',
+        state: 'not-installed' as const,
+      }
+      useAgentsStore.setState((s) => ({
+        byId: { ...s.byId, doubao, 'gitlab-duo': gitlabDuo },
+        order: [...s.order, 'doubao', 'gitlab-duo'],
+      }))
+      openSettings('harnesses')
+
+      const guard = mountGuard()
+      try {
+        render(
+          <>
+            <AgentMark agent="doubao" size={16} />
+            <AgentMark agent="doubao" size={16} mono />
+            <AgentMark agent="gitlab-duo" size={16} />
+            <AgentMark agent="gitlab-duo" size={16} mono />
+            <SettingsContent />
+          </>,
+          guard.rootOptions,
+        )
+        await settle()
+        guard.expectNoCrash(`Settings › harnesses (${locale})`)
+        for (const id of ['doubao', 'gitlab-duo'] as const) {
+          act(() => openSettingsItem('harnesses', id))
+          await settle()
+          guard.expectNoCrash(`Settings › harnesses › ${id} (${locale})`)
+        }
+      } finally {
+        guard.restore()
+      }
+    },
+  )
 })

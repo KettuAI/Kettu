@@ -30,6 +30,8 @@ const HOME_FOLDERS: readonly string[] = [
   '.config/opencode',
   '.config/kilo',
   '.config/glm-acp-agent',
+  '.gitlab',
+  '.local/state/gitlab',
 ]
 
 /** The folders agents have in the user's data folder, with a sign-in beside their sessions. */
@@ -38,6 +40,7 @@ const DATA_FOLDERS: readonly string[] = [
   'kilo',
   'deveco',
   'devin',
+  'doubao_cli',
   'amp',
   'goose',
   'kiro-cli',
@@ -71,6 +74,7 @@ const SIGN_IN_FILES: readonly string[] = [
   'jetski-standalone-oauth-token',
   'secrets.json',
   'secrets.yaml',
+  'storage.json',
   'data.sqlite3',
   'agent.db',
   '.claude.json',

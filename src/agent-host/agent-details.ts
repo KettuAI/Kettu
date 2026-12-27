@@ -653,6 +653,24 @@ export function configLocations(
         'AGENTS.md',
       )
     }
+    case 'doubao':
+      // Doubao CLI keeps its runtime and protected session store in its app data folder and
+      // exposes no user-edited settings file.
+      return []
+    case 'gitlab-duo': {
+      const xdg = variable('XDG_CONFIG_HOME')
+      const appData = platform === 'win32' ? variable('APPDATA') : null
+      const folder = xdg
+        ? p.join(xdg, 'gitlab', 'duo')
+        : platform === 'win32'
+          ? p.join(appData ?? p.join(home, 'AppData', 'Roaming'), 'GitLab', 'duo')
+          : p.join(home, '.gitlab', 'duo')
+      const env = xdg ? 'XDG_CONFIG_HOME' : appData ? 'APPDATA' : null
+      return [
+        { id: 'folder', candidates: [folder], env },
+        { id: 'settings', candidates: [p.join(folder, 'settings.json')], env: null },
+      ]
+    }
     case 'plugin':
     case 'external':
     case 'fake-agent':
@@ -850,6 +868,22 @@ export async function mcpLocation(
         path: file,
         env: chosen ? null : env ? 'TRAE_HOME' : null,
         chosen: chosen !== null,
+        exists: await exists(file, 'file', log),
+      }
+    }
+    case 'gitlab-duo': {
+      const xdg = variable('XDG_CONFIG_HOME')
+      const appData = platform === 'win32' ? variable('APPDATA') : null
+      const dir = xdg
+        ? p.join(xdg, 'gitlab', 'duo')
+        : platform === 'win32'
+          ? p.join(appData ?? p.join(home, 'AppData', 'Roaming'), 'GitLab', 'duo')
+          : p.join(home, '.gitlab', 'duo')
+      const file = p.join(dir, 'mcp.json')
+      return {
+        path: file,
+        env: xdg ? 'XDG_CONFIG_HOME' : appData ? 'APPDATA' : null,
+        chosen: false,
         exists: await exists(file, 'file', log),
       }
     }

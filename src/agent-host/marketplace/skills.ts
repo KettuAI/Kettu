@@ -2838,6 +2838,15 @@ export class MarketSkillsService {
         return config
           ? readSkillFolders(agentId, [path.join(config, 'skills')], 1, isManagedTarget)
           : []
+      case 'doubao':
+        return readSkillFolders(agentId, [agents], 1, isManagedTarget)
+      case 'gitlab-duo':
+        return readSkillFolders(
+          agentId,
+          [...(config ? [path.join(config, 'skills')] : []), agents],
+          1,
+          isManagedTarget,
+        )
       default:
         return []
     }
