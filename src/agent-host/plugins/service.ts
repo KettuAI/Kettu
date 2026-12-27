@@ -77,7 +77,7 @@ import {
 import { renameWithRetry, type JsonFile, type LogFn } from '../storage'
 import type { InstalledScript } from '../plugin-runtime/installed'
 import type { NativePlugin } from '../plugin-runtime/native-programs'
-import { addedAccess, computePackageAccessDigests } from './access'
+import { ACCESS_DIGESTS_VERSION, addedAccess, computePackageAccessDigests } from './access'
 import { activationOf } from './activation'
 import { PluginExtensions } from './added'
 import { readAllowances } from './allowances'
@@ -1821,7 +1821,7 @@ export class PluginsService {
 
   /** Resolves the installed package's access digests, reading from disk for legacy persisted records. */
   private async baselineAccessDigests(record: PluginRecord): Promise<PluginAccessDigests | null> {
-    if (record.accessDigests) return record.accessDigests
+    if (record.accessDigests?.version === ACCESS_DIGESTS_VERSION) return record.accessDigests
     try {
       const files = await readPackageFolder(this.packageDir(record))
       const pkg = readPackage(files, this.deps.appVersion)
