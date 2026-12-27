@@ -37,8 +37,6 @@ import {
   useRemoteDesktopSessionsStore,
   type RemoteDesktopCanvasSink,
 } from '@renderer/stores/remote-desktop-sessions'
-import enRemoteDesktopLocale from '@shared/locales/en/remoteDesktop.json'
-import zhRemoteDesktopLocale from '@shared/locales/zh-CN/remoteDesktop.json'
 import type {
   ScreenHandover,
   ScreenWindowError,
@@ -2865,15 +2863,18 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
     }
   })
 
-  it('uses generic Relay copy for uncertain relay fallback and reserves Quality relay for confirmed video relay', () => {
-    expect(zhRemoteDesktopLocale.viewer.route.relay).toBe('中继')
-    expect(enRemoteDesktopLocale.viewer.route.relay).toBe('Relay')
-    expect(zhRemoteDesktopLocale.viewer.route.qualityRelay).toBe('优质中继')
-    expect(enRemoteDesktopLocale.viewer.route.qualityRelay).toBe('Quality relay')
+  it('maps relay routes to Quality relay only when confirmed to carry video, using generic Relay as fallback', () => {
+    // Uncertain / fallback relay (e.g. Web host card before live, or viewer connecting/errored over sponsor relay)
     expect(remoteDesktopRouteCopyKey('relay', false)).toBe('viewer.route.relay')
+    // Confirmed video-carrying relay (live or paused Remote Desktop session accepted over relay)
     expect(remoteDesktopRouteCopyKey('relay', true)).toBe('viewer.route.qualityRelay')
+    // Non-relay routes keep their own route keys regardless of confirmation flag
     expect(remoteDesktopRouteCopyKey('p2p', false)).toBe('viewer.route.p2p')
+    expect(remoteDesktopRouteCopyKey('p2p', true)).toBe('viewer.route.p2p')
     expect(remoteDesktopRouteCopyKey('lan-direct', false)).toBe('viewer.route.lan-direct')
+    expect(remoteDesktopRouteCopyKey('direct', false)).toBe('viewer.route.direct')
     expect(remoteDesktopRouteCopyKey('own-relay', false)).toBe('viewer.route.own-relay')
+    expect(remoteDesktopRouteCopyKey('ssh', false)).toBe('viewer.route.ssh')
+    expect(remoteDesktopRouteCopyKey('local', false)).toBe('viewer.route.local')
   })
 })
