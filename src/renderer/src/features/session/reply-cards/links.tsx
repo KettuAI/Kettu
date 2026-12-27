@@ -15,7 +15,7 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { githubIssueUrl } from '@shared/git'
-import type { ReplyCard } from '@shared/reply-cards'
+import { plainCell, type ReplyCard } from '@shared/reply-cards'
 import { GlideList } from '@renderer/components/glide-list'
 import { useProjectRepository } from '@renderer/features/git/gh-reference-data'
 import { ConfirmedLink } from '../link-confirm'
@@ -119,7 +119,7 @@ const FIRST = 6
 /** Pull requests, issues, pages and sources, each with where it is and what it is good for. */
 export function Links({ card }: { card: ReplyCard }) {
   const { t } = useTranslation('session')
-  const { memory, remember } = useCard()
+  const { memory, remember, width, measure } = useCard()
   const repo = useProjectRepository()
   const { rows, done } = card
   const head = card.head ?? []
@@ -135,6 +135,7 @@ export function Links({ card }: { card: ReplyCard }) {
   const stateColumn = head.findIndex(
     (_, i) => i > 0 && i !== urlColumn && rows.some((row) => stateOfLink(row[i])),
   )
+  const asideCap = Math.max(72, Math.min(140, Math.floor(width * 0.28)))
   const folds = done && rows.length > FIRST + 1
   const shown = folds && !memory.all ? rows.slice(0, FIRST) : rows
   return (
@@ -145,9 +146,14 @@ export function Links({ card }: { card: ReplyCard }) {
           const target = targetOf((urlColumn > 0 ? row[urlColumn] : row[0]) ?? '', repo)
           const said = stateColumn > 0 ? (row[stateColumn] ?? '') : ''
           const state = stateOfLink(said)
-          const detail = row
-            .filter((cell, c) => c > 0 && c !== urlColumn && c !== stateColumn && cell !== '')
-            .join(' · ')
+          const longSaid = said !== '' && measure(plainCell(said), 12.5) > asideCap
+          const detail = [
+            ...row.filter(
+              (cell, c) => c > 0 && c !== urlColumn && c !== stateColumn && cell !== '',
+            ),
+            ...(longSaid ? [said] : []),
+          ].join(' · ')
+          const aside = longSaid ? '' : said
           return (
             <div key={i} className="rc-row rc-link">
               <Face target={target} state={state} name={name} />
@@ -177,7 +183,7 @@ export function Links({ card }: { card: ReplyCard }) {
                   </span>
                 )}
               </span>
-              <span className="rc-aside">{said}</span>
+              {aside && <span className="rc-aside">{aside}</span>}
             </div>
           )
         })}

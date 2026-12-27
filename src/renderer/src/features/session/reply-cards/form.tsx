@@ -22,13 +22,18 @@ import {
 /** Values the user may change, with what comes of them worked out as they do. */
 export function Form({ card }: { card: ReplyCard }) {
   const { t } = useTranslation('session')
-  const { sessionId, memory, remember, send, measure } = useCard()
+  const { sessionId, memory, remember, send, width, narrow, measure } = useCard()
   const fields = readFields(card)
   const outputs = card.done ? outputsOf(card, fields, memory) : []
   const changed = fields.some((field) => valueOf(field, memory) !== field.start)
   const set = (key: string, value: CardValue) =>
     remember({ values: { ...memory.values, [key]: value } })
-  const names = Math.ceil(Math.max(40, ...fields.map(({ name }) => measure(name)))) + 2
+  const fieldsWidth = outputs.length > 0 && !narrow ? Math.max(180, width - 224) : width
+  const nameCap = Math.max(60, Math.min(180, Math.floor(fieldsWidth * 0.42)))
+  const names = Math.min(
+    nameCap,
+    Math.ceil(Math.max(40, ...fields.map(({ name }) => measure(name)))) + 2,
+  )
   const values =
     Math.ceil(
       Math.max(

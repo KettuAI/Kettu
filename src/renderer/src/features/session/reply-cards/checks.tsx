@@ -60,6 +60,12 @@ const RECEIVED = /^(?:实际|收到|得到|received|actual|got\b|\+)/i
 function CheckRow({ check }: { check: Check }) {
   const { t } = useTranslation('session')
   const [first = '', ...output] = check.detail.split(/\\n|<br\s*\/?>/)
+  const aside = [
+    check.count > 1 ? t('cards.checks.count', { count: check.count }) : '',
+    check.aside,
+  ]
+    .filter(Boolean)
+    .join(' · ')
   return (
     <div className="rc-row rc-check" data-state={check.state}>
       <StateIcon state={check.state} size={16} />
@@ -82,11 +88,7 @@ function CheckRow({ check }: { check: Check }) {
           </div>
         )}
       </div>
-      <span className="rc-aside">
-        {[check.count > 1 ? t('cards.checks.count', { count: check.count }) : '', check.aside]
-          .filter(Boolean)
-          .join(' · ')}
-      </span>
+      {aside && <span className="rc-aside">{aside}</span>}
     </div>
   )
 }
