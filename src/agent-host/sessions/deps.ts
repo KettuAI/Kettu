@@ -287,6 +287,7 @@ export interface SessionMcp {
     suggests: ServiceSuggestMode,
     plan?: boolean,
     bridge?: boolean,
+    version?: string | null,
   ): McpServer[]
   /** Whether the local stdio MCP bridge helper binary is available on this host. */
   hasBridge?(): boolean
@@ -309,6 +310,7 @@ export interface SessionMcp {
     /** The servers of the session's folder the user let start, which Kettu runs as well. */
     project: readonly FolderServer[],
     aside: boolean,
+    version?: string | null,
   ): McpServer[] | Promise<McpServer[]>
   /**
    * What the library hands the record's agent now, each server by name with a digest of how it
@@ -346,6 +348,7 @@ export interface SessionMcp {
     plan?: boolean,
     record?: SessionRecord,
     sessionId?: string,
+    version?: string | null,
   ): string
   /** Whether every built-in tool is off for the session, so nothing may point the agent to one. */
   builtinsOff?(sessionId: string): boolean

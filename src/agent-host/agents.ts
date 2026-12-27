@@ -46,8 +46,9 @@ import {
   readCodexGateway,
   type ConfiguredGateway,
 } from './agent-gateway/config'
+import { carryOf, type McpCarry } from '@shared/mcp-insight'
 import { limitsForModel } from '@shared/plan-limits'
-import type { ToolListing } from './tool-gateway'
+import { agySupportsLazyMcp, type ToolListing } from './tool-gateway'
 import {
   ANTIGRAVITY_PLAN_SIGN_INS,
   antigravityLimitsExpectMultipleModels,
@@ -713,15 +714,29 @@ export class AgentManager {
     return this.slots.get(agentId)?.def.mcpServersByName ?? false
   }
 
-  toolGateway(agentId: AgentId): boolean {
-    return this.slots.get(agentId)?.def.toolGateway ?? false
+  /** Whether the agent natively defers MCP tool schemas (e.g. Claude Code, Codex, Pi, agy >= 1.5.26). */
+  defersMcpTools(agentId: AgentId, version?: string | null): boolean {
+    const slot = this.slots.get(agentId)
+    if (!slot) return false
+    if (slot.def.defersMcpTools) return true
+    const cached = slot.h.detection?.state === 'available' ? slot.initRecord?.version : null
+    return agySupportsLazyMcp(agentId, version ?? runningVersion(slot) ?? cached)
+  }
+
+  toolGateway(agentId: AgentId, version?: string | null): boolean {
+    return (
+      Boolean(this.slots.get(agentId)?.def.toolGateway) && !this.defersMcpTools(agentId, version)
+    )
+  }
+
+  /** How the agent carries an external MCP server's tools on each turn. */
+  mcpCarry(agentId: AgentId, gated: boolean, version?: string | null): McpCarry {
+    return carryOf(agentId, gated, this.defersMcpTools(agentId, version))
   }
 
   /** How Kettu's server lists its tools to the agent, by how its harness declares MCP tools. */
-  toolListing(agentId: AgentId): ToolListing {
-    const def = this.slots.get(agentId)?.def
-    if (def?.toolGateway) return 'core'
-    return def?.defersMcpTools ? 'all' : 'core'
+  toolListing(agentId: AgentId, version?: string | null): ToolListing {
+    return this.defersMcpTools(agentId, version) ? 'all' : 'core'
   }
 
   /** Whether the agent's model catalog is cached agent-wide or per `(agent, folder)`. */

@@ -232,12 +232,21 @@ export function parseAgySkillsReply(reply: unknown): AgySkillEntry[] | null {
 }
 
 /** 从 MCP `tools/list` 返回的 tools 列表估算定义占用的 token 数。 */
-export function estimateMcpToolList(tools: readonly unknown[]): number | null {
+export function estimateMcpToolList(
+  tools: readonly unknown[],
+  options?: { lazy?: boolean },
+): number | null {
+  const lazy = options?.lazy === true
   let bytes = 0
   for (const item of tools) {
     if (!isRecord(item) || typeof item.name !== 'string') return null
     const schema = item.inputSchema ?? item.parameters
     if (schema !== undefined && !isRecord(schema)) return null
+    const eager = !lazy || (isRecord(item._meta) && item._meta['antigravity/alwaysLoad'] === true)
+    if (!eager) {
+      bytes += Buffer.byteLength(`${item.name}\n`)
+      continue
+    }
     bytes += Buffer.byteLength(
       JSON.stringify({
         name: item.name,
@@ -749,6 +758,7 @@ async function probeHttpMcpTools(
   server: Extract<McpServer, { url: string }>,
   fetchFn: FetchFn,
   log?: LogFn,
+  lazy?: boolean,
 ): Promise<number | null> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), MCP_TIMEOUT_MS)
@@ -810,7 +820,7 @@ async function probeHttpMcpTools(
       },
     })
     if (firstPageFailed) return null
-    return estimateMcpToolList(tools)
+    return estimateMcpToolList(tools, { lazy })
   } catch {
     return null
   } finally {
@@ -841,6 +851,8 @@ export interface AgyContextDeps {
    * When false, `readSkills` falls back to scanning skill files on disk without spawning `agy`.
    */
   canSpawnCli?: () => boolean
+  /** Whether the running agy version loads MCP tools lazily unless marked `antigravity/alwaysLoad`. */
+  lazyMcp?: boolean | (() => boolean)
 }
 
 /** 缓存每个工作目录的 skills 查询结果，避免用户重复开关弹窗时反复拉起 agy 进程。 */
@@ -926,12 +938,14 @@ export class AgyContextEstimator {
       if (!merged.has(server.name)) merged.set(server.name, server)
     }
     const fetchFn = this.deps.fetch ?? fetchThrough(() => this.deps.env ?? {}, this.deps.platform)
+    const lazyMcp =
+      typeof this.deps.lazyMcp === 'function' ? this.deps.lazyMcp() : this.deps.lazyMcp === true
     const estimates = await Promise.all(
       [...merged.values()].map(async (server): Promise<ContextDefinitionEstimate> => {
         if (server.type !== 'http') return { name: server.name, tokens: null }
         return {
           name: server.name,
-          tokens: await probeHttpMcpTools(server, fetchFn, this.deps.log),
+          tokens: await probeHttpMcpTools(server, fetchFn, this.deps.log, lazyMcp),
         }
       }),
     )

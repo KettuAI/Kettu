@@ -54,8 +54,9 @@ export const ANTIGRAVITY: AgentDefinition = {
   keySignIn: { method: 'gemini-api-key', variable: 'GEMINI_API_KEY', name: 'Gemini API key' },
   // Google and Gemini Enterprise sign in through agy's own terminal sign-in.
   terminalSignIn: { replaces: ['oauth-personal', 'oauth-business'] },
-  // agy 1.5.14 drops the largest MCP tools past its customization budget, and over ACP gives the
-  // model no call_mcp_tool for a dropped one.
+  // agy < 1.5.26 drops the largest MCP tools past its customization budget and over ACP gives the
+  // model no call_mcp_tool for a dropped one; agy 1.5.26+ loads MCP tools lazily by default, so
+  // AgentManager bypasses the gateway automatically once the version is >= 1.5.26.
   toolGateway: true,
   modelCatalogScope: 'agent',
   // agy takes a chain such as `/plan /grill-me <prompt>` since 1.1.4, in the order typed. These each

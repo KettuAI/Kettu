@@ -273,6 +273,7 @@ import {
   readPermissionAutoReview,
 } from './agy-auto-review'
 import { AgyBackgroundWait, agyTailReader, type AgyTailReader } from './agy-background-wait'
+import { agySupportsLazyMcp } from '../tool-gateway'
 import { AgyCommands } from './agy-commands'
 import {
   AgyContextEstimator,
@@ -1787,6 +1788,7 @@ export class AcpConnection implements AgentConnection {
           ...(hooks.agyGeminiDir ? { geminiDir: hooks.agyGeminiDir } : {}),
           ...(hooks.isBusy ? { canSpawnCli: () => !hooks.isBusy!() } : {}),
           ...(hooks.fetch ? { fetch: hooks.fetch } : {}),
+          lazyMcp: () => agySupportsLazyMcp('antigravity', this.version),
           log: (level, message) => hooks.log(level, message),
         })
       this.offersFullAccess = () => this.fullAccess

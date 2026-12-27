@@ -834,9 +834,42 @@ describe('AgentManager per-agent proxy lifecycle (#3108)', () => {
       expect(agents.toolListing('codex')).toBe('all')
       expect(agents.toolListing('pi')).toBe('all')
       expect(agents.toolListing('antigravity')).toBe('core')
+      expect(agents.toolGateway('antigravity')).toBe(true)
+      expect(agents.toolListing('antigravity', '1.5.25')).toBe('core')
+      expect(agents.toolGateway('antigravity', '1.5.25')).toBe(true)
+      expect(agents.toolListing('antigravity', '1.5.26')).toBe('all')
+      expect(agents.toolGateway('antigravity', '1.5.26')).toBe(false)
+      expect(agents.defersMcpTools('antigravity', '1.6.4')).toBe(true)
       expect(agents.toolListing('opencode')).toBe('core')
       expect(agents.toolListing('cline')).toBe('core')
       expect(agents.toolListing('kimi')).toBe('core')
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('uses detected Antigravity >= 1.5.26 version to bypass toolGateway and list all MCP tools', async () => {
+    const { agents } = await createManager({
+      catalog: [ANTIGRAVITY],
+      settings: () => makeSettings(),
+      detect: async () => ({
+        state: 'available',
+        spec: {
+          command: '/bin/true',
+          args: ['acp'],
+          env: {},
+          shell: false,
+          display: { command: '/bin/true', args: ['acp'], env: {} },
+        },
+        adapter: null,
+        cli: { path: '/bin/true', version: '1.6.4', variable: null, problem: null },
+      }),
+    })
+    try {
+      await agents.detectAll()
+      expect(agents.defersMcpTools('antigravity')).toBe(true)
+      expect(agents.toolGateway('antigravity')).toBe(false)
+      expect(agents.toolListing('antigravity')).toBe('all')
     } finally {
       await agents.stopAll()
     }
