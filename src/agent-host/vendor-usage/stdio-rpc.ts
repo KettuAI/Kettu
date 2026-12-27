@@ -3,8 +3,16 @@ import type { Platform } from '@shared/platform'
 import { t } from '../i18n'
 import { vendorSpawnSpec, type VendorSpawnFn } from './common'
 
-/** 单次短连接 stderr 诊断缓存上限（字节），避免子进程刷屏占用内存。 */
+/** Maximum diagnostic stderr bytes retained per short-lived RPC child. */
 const MAX_STDERR_BYTES = 4 * 1024
+/** Maximum buffered stdout bytes allowed before failing and terminating the child. */
+export const MAX_STDIO_RPC_BUFFER_BYTES = 16 * 1024 * 1024
+/** Maximum bytes searched for a `\r\n\r\n` frame header boundary before failing. */
+export const MAX_STDIO_RPC_HEADER_BYTES = 64 * 1024
+/** Maximum allowed `Content-Length` payload bytes in a single JSON-RPC frame. */
+export const MAX_STDIO_RPC_CONTENT_LENGTH = 8 * 1024 * 1024
+const HEADER_DELIM = Buffer.from('\r\n\r\n', 'ascii')
+const EMPTY_BUFFER = Buffer.alloc(0)
 
 export interface StdioRpcErrorInfo {
   code?: number
@@ -72,6 +80,9 @@ export function isInvalidParamsError(error: StdioRpcErrorInfo): boolean {
 export interface StdioRpcRuntime {
   platform?: Platform
   spawn?: VendorSpawnFn
+  maxBufferBytes?: number
+  maxHeaderBytes?: number
+  maxContentLength?: number
 }
 
 /** 在同一个短生命周期 Content-Length JSON-RPC 子进程上顺序执行多条请求并收集 stderr 诊断。 */
@@ -113,12 +124,34 @@ export async function requestBatchOverStdio(
   // 忽略子进程提前退出后向 stdin 写入产生的 EPIPE，统一由 exit/error 路径处理。
   stdin.on('error', () => {})
 
-  let buffer = Buffer.alloc(0)
+  const maxBufferBytes =
+    runtime.maxBufferBytes !== undefined && Number.isFinite(runtime.maxBufferBytes)
+      ? Math.max(0, Math.floor(runtime.maxBufferBytes))
+      : MAX_STDIO_RPC_BUFFER_BYTES
+  const maxHeaderBytes =
+    runtime.maxHeaderBytes !== undefined && Number.isFinite(runtime.maxHeaderBytes)
+      ? Math.max(0, Math.floor(runtime.maxHeaderBytes))
+      : MAX_STDIO_RPC_HEADER_BYTES
+  const maxContentLength =
+    runtime.maxContentLength !== undefined && Number.isFinite(runtime.maxContentLength)
+      ? Math.max(0, Math.floor(runtime.maxContentLength))
+      : MAX_STDIO_RPC_CONTENT_LENGTH
+
+  let chunks: Buffer[] = []
+  let headIndex = 0
+  let headOffset = 0
+  let bufferedBytes = 0
+  let pendingBodyLength: number | null = null
+  let headerScanned = 0
+  let headerTail: Buffer = EMPTY_BUFFER
+  let scanIdx = 0
+  let scanOff = 0
+
   let stderrChunks: Buffer[] = []
   let stderrBytes = 0
-  const readStderr = (): string => Buffer.concat(stderrChunks).toString('utf8').trim()
+  const readStderr = (): string => Buffer.concat(stderrChunks, stderrBytes).toString('utf8').trim()
 
-  stderr.on('data', (chunk: Buffer) => {
+  const onStderrData = (chunk: Buffer): void => {
     if (stderrBytes >= MAX_STDERR_BYTES) return
     const slice =
       stderrBytes + chunk.byteLength > MAX_STDERR_BYTES
@@ -126,7 +159,142 @@ export async function requestBatchOverStdio(
         : chunk
     stderrChunks.push(slice)
     stderrBytes += slice.byteLength
-  })
+  }
+  stderr.on('data', onStderrData)
+
+  const compactChunks = (): void => {
+    if (headIndex === chunks.length) {
+      chunks = []
+      headIndex = 0
+      headOffset = 0
+    } else if (headIndex >= 64) {
+      chunks = chunks.slice(headIndex)
+      headIndex = 0
+    }
+  }
+
+  const resetHeaderScan = (): void => {
+    headerScanned = 0
+    headerTail = EMPTY_BUFFER
+    scanIdx = headIndex
+    scanOff = headOffset
+  }
+
+  const consume = (length: number): Buffer => {
+    if (length === 0) return EMPTY_BUFFER
+    const first = chunks[headIndex]!
+    const avail = first.byteLength - headOffset
+    if (avail >= length) {
+      const slice = first.subarray(headOffset, headOffset + length)
+      headOffset += length
+      bufferedBytes -= length
+      if (headOffset === first.byteLength) {
+        chunks[headIndex] = EMPTY_BUFFER
+        headIndex += 1
+        headOffset = 0
+        compactChunks()
+      }
+      return slice
+    }
+    const parts: Buffer[] = []
+    let remaining = length
+    while (remaining > 0) {
+      const cur = chunks[headIndex]!
+      const curAvail = cur.byteLength - headOffset
+      if (curAvail <= remaining) {
+        parts.push(headOffset === 0 ? cur : cur.subarray(headOffset))
+        remaining -= curAvail
+        chunks[headIndex] = EMPTY_BUFFER
+        headIndex += 1
+        headOffset = 0
+      } else {
+        parts.push(cur.subarray(headOffset, headOffset + remaining))
+        headOffset += remaining
+        remaining = 0
+      }
+    }
+    bufferedBytes -= length
+    compactChunks()
+    return Buffer.concat(parts, length)
+  }
+
+  const discard = (length: number): void => {
+    let remaining = length
+    while (remaining > 0) {
+      const cur = chunks[headIndex]!
+      const curAvail = cur.byteLength - headOffset
+      if (curAvail <= remaining) {
+        remaining -= curAvail
+        chunks[headIndex] = EMPTY_BUFFER
+        headIndex += 1
+        headOffset = 0
+      } else {
+        headOffset += remaining
+        remaining = 0
+      }
+    }
+    bufferedBytes -= length
+    compactChunks()
+  }
+
+  /**
+   * Scans unread chunks incrementally for `\r\n\r\n` within `maxHeaderBytes` bytes.
+   * Returns header byte length, `-1` if more bytes are needed, or `-2` if the header window overflowed.
+   */
+  const findHeaderBoundary = (): number => {
+    while (scanIdx < chunks.length) {
+      const cur = chunks[scanIdx]!
+      const slice = scanOff === 0 ? cur : cur.subarray(scanOff)
+      if (slice.byteLength === 0) {
+        scanIdx += 1
+        scanOff = 0
+        continue
+      }
+      if (headerTail.byteLength > 0) {
+        const headLen = Math.min(slice.byteLength, 3)
+        const bridge = Buffer.concat(
+          [headerTail, slice.subarray(0, headLen)],
+          headerTail.byteLength + headLen,
+        )
+        const hit = bridge.indexOf(HEADER_DELIM)
+        if (hit >= 0) {
+          const boundary = headerScanned - headerTail.byteLength + hit
+          return boundary > maxHeaderBytes ? -2 : boundary
+        }
+      }
+      const remainingBudget = maxHeaderBytes + HEADER_DELIM.byteLength - headerScanned
+      if (remainingBudget <= 0) return -2
+      const searchSlice =
+        slice.byteLength > remainingBudget ? slice.subarray(0, remainingBudget) : slice
+      const inSlice = searchSlice.indexOf(HEADER_DELIM)
+      if (inSlice >= 0) {
+        const boundary = headerScanned + inSlice
+        return boundary > maxHeaderBytes ? -2 : boundary
+      }
+      if (
+        slice.byteLength >= remainingBudget &&
+        headerScanned + remainingBudget >= maxHeaderBytes + HEADER_DELIM.byteLength
+      ) {
+        return -2
+      }
+      headerScanned += slice.byteLength
+      if (slice.byteLength >= 3) {
+        headerTail = Buffer.from(slice.subarray(slice.byteLength - 3))
+      } else {
+        const combined = Buffer.concat(
+          [headerTail, slice],
+          headerTail.byteLength + slice.byteLength,
+        )
+        headerTail =
+          combined.byteLength > 3
+            ? Buffer.from(combined.subarray(combined.byteLength - 3))
+            : combined
+      }
+      scanIdx += 1
+      scanOff = 0
+    }
+    return -1
+  }
 
   const results: StdioRpcStepResult[] = []
   let next = 0
@@ -136,11 +304,42 @@ export async function requestBatchOverStdio(
   let fallbackIndex = 0
   let done = false
   let timer: ReturnType<typeof setTimeout> | null = null
+  let onStdoutData: ((chunk: Buffer) => void) | null = null
+
+  const terminateChild = (): void => {
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+    if (onStdoutData) {
+      stdout.off('data', onStdoutData)
+      onStdoutData = null
+    }
+    stderr.off('data', onStderrData)
+    chunks = []
+    headIndex = 0
+    headOffset = 0
+    bufferedBytes = 0
+    pendingBodyLength = null
+    headerScanned = 0
+    headerTail = EMPTY_BUFFER
+    scanIdx = 0
+    scanOff = 0
+    if (!stdin.writableEnded) stdin.end()
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill()
+      } catch {
+        // Process already exited or failed to start.
+      }
+    }
+  }
 
   const batch = new Promise<StdioRpcBatchResult>((resolve, reject) => {
     const fail = (error: Error): void => {
       if (done) return
       done = true
+      terminateChild()
       reject(error)
     }
 
@@ -161,7 +360,9 @@ export async function requestBatchOverStdio(
     const sendNext = (): void => {
       if (next >= calls.length) {
         done = true
-        resolve({ results, stderr: readStderr() })
+        const capturedStderr = readStderr()
+        terminateChild()
+        resolve({ results, stderr: capturedStderr })
         return
       }
       currentCall = calls[next++]!
@@ -176,22 +377,36 @@ export async function requestBatchOverStdio(
     }
 
     const parse = (): void => {
-      while (true) {
-        const boundary = buffer.indexOf('\r\n\r\n')
-        if (boundary < 0) return
-        const header = buffer.subarray(0, boundary).toString('ascii')
-        const length = Number(/content-length:\s*(\d+)/i.exec(header)?.[1])
-        if (!Number.isFinite(length) || length < 0)
-          return fail(new StdioRpcError(t('usageRead.rpc.badFrame'), { stderr: readStderr() }))
-        if (buffer.length < boundary + 4 + length) return
-        const message = JSON.parse(
-          buffer.subarray(boundary + 4, boundary + 4 + length).toString('utf8'),
-        ) as {
+      while (!done) {
+        if (pendingBodyLength === null) {
+          const boundary = findHeaderBoundary()
+          if (boundary === -1) return
+          if (boundary === -2) {
+            return fail(new StdioRpcError(t('usageRead.rpc.badFrame'), { stderr: readStderr() }))
+          }
+          const header = consume(boundary).toString('ascii')
+          discard(HEADER_DELIM.byteLength)
+          const rawLength = /content-length:\s*(\d+)/i.exec(header)?.[1]
+          const length = rawLength !== undefined ? Number(rawLength) : Number.NaN
+          if (
+            !Number.isSafeInteger(length) ||
+            length < 0 ||
+            length > maxContentLength ||
+            length > maxBufferBytes
+          ) {
+            return fail(new StdioRpcError(t('usageRead.rpc.badFrame'), { stderr: readStderr() }))
+          }
+          pendingBodyLength = length
+        }
+        if (bufferedBytes < pendingBodyLength) return
+        const body = consume(pendingBodyLength)
+        pendingBodyLength = null
+        resetHeaderScan()
+        const message = JSON.parse(body.toString('utf8')) as {
           id?: number
           result?: unknown
           error?: { code?: number; message?: string }
         }
-        buffer = buffer.subarray(boundary + 4 + length)
         if (message.id !== requestId) continue
         if (message.error) {
           let matchedFallback: StdioRpcFallback | null = null
@@ -226,8 +441,14 @@ export async function requestBatchOverStdio(
       }
     }
 
-    stdout.on('data', (chunk: Buffer) => {
-      buffer = Buffer.concat([buffer, chunk])
+    onStdoutData = (chunk: Buffer): void => {
+      if (done || chunk.byteLength === 0) return
+      if (bufferedBytes + chunk.byteLength > maxBufferBytes) {
+        fail(new StdioRpcError(t('usageRead.rpc.badFrame'), { stderr: readStderr() }))
+        return
+      }
+      chunks.push(chunk)
+      bufferedBytes += chunk.byteLength
       try {
         parse()
       } catch (error) {
@@ -237,7 +458,8 @@ export async function requestBatchOverStdio(
             : new StdioRpcError(String(error), { stderr: readStderr() }),
         )
       }
-    })
+    }
+    stdout.on('data', onStdoutData)
     child.once('error', (error) => fail(error))
     child.once('exit', (code) => {
       if (!done)
@@ -257,15 +479,7 @@ export async function requestBatchOverStdio(
   try {
     return await batch
   } finally {
-    if (timer) clearTimeout(timer)
-    stdin.end()
-    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
-      try {
-        child.kill()
-      } catch {
-        // Process already exited or failed to start.
-      }
-    }
+    terminateChild()
     stderrChunks = []
   }
 }
