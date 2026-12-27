@@ -574,6 +574,13 @@
   "stash": {
     "triggerLabel": "暂存草稿",
     "triggerTooltip": "暂存草稿 <shortcut>{{shortcut}}</shortcut>",
+    "triggerBoxLabel": "暂存箱",
+    "triggerBoxTooltip": "暂存箱 <shortcut>{{shortcut}}</shortcut>",
+    "triggerBoxTooltipCount_other": "暂存箱 · {{count}} 条 <shortcut>{{shortcut}}</shortcut>",
+    "emptyHeader": "暂存箱",
+    "emptySub": "暂无暂存草稿",
+    "emptyBody": "输入内容后点击暂存图标或按 {{shortcut}} 暂存，只用于临时腾出输入框（如先插话或改写），绝不自动发送。",
+    "emptyBodyTouch": "输入内容后点击暂存图标即可暂存，只用于临时腾出输入框（如先插话或改写），绝不自动发送。",
     "rowLabel": "已暂存",
     "regionLabel_other": "已暂存 {{count}} 条提示词",
     "header_other": "已暂存 {{count}} 条",

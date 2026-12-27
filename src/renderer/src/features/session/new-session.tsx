@@ -2211,49 +2211,45 @@ function DraftComposer({
         </AnimatePresence>
         <ChatComposer
           top={
-            (workflowMode && taskPath && selection) ||
-            stash.items.length > 0 ||
-            existingRunningCount > 0 ? (
-              <>
-                {existingRunningCount > 0 && (
-                  <Notice
-                    kind="folder-in-use"
-                    place="tray"
-                    tone="warning"
-                    icon={Alert02Icon}
-                    title={t('worktree.folderRunningWarning', { count: existingRunningCount })}
+            <>
+              {existingRunningCount > 0 && (
+                <Notice
+                  kind="folder-in-use"
+                  place="tray"
+                  tone="warning"
+                  icon={Alert02Icon}
+                  title={t('worktree.folderRunningWarning', { count: existingRunningCount })}
+                >
+                  <div
+                    role="status"
+                    data-slot="worktree-running-warning"
+                    className="flex items-start gap-1.75 px-3 py-2 text-meta text-warning"
                   >
-                    <div
-                      role="status"
-                      data-slot="worktree-running-warning"
-                      className="flex items-start gap-1.75 px-3 py-2 text-meta text-warning"
-                    >
-                      <Glyph icon={Alert02Icon} size={13} className="mt-0.5 shrink-0" />
-                      <span className="min-w-0">
-                        {t('worktree.folderRunningWarning', { count: existingRunningCount })}
-                      </span>
-                    </div>
-                  </Notice>
-                )}
-                {workflowMode && taskPath && selection && (
-                  <WorkflowComposerCap
-                    hostId={hostId}
-                    projectPath={taskPath}
-                    selection={selection}
-                    onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
-                  />
-                )}
-                <PromptStashTray
-                  scopeKey={draftKey}
-                  items={stash.items}
-                  draft={stash.draft}
-                  disabled={stash.disabled}
-                  onRestore={stash.restoreEntry}
-                  onRemove={stash.removeEntry}
-                  onClearAll={stash.clearAll}
+                    <Glyph icon={Alert02Icon} size={13} className="mt-0.5 shrink-0" />
+                    <span className="min-w-0">
+                      {t('worktree.folderRunningWarning', { count: existingRunningCount })}
+                    </span>
+                  </div>
+                </Notice>
+              )}
+              {workflowMode && taskPath && selection && (
+                <WorkflowComposerCap
+                  hostId={hostId}
+                  projectPath={taskPath}
+                  selection={selection}
+                  onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
                 />
-              </>
-            ) : undefined
+              )}
+              <PromptStashTray
+                scopeKey={draftKey}
+                items={stash.items}
+                draft={stash.draft}
+                disabled={stash.disabled}
+                onRestore={stash.restoreEntry}
+                onRemove={stash.removeEntry}
+                onClearAll={stash.clearAll}
+              />
+            </>
           }
           field={
             <PromptBox
@@ -2321,8 +2317,10 @@ function DraftComposer({
               <ComposerSlot box={box} />
               <PromptStashTrigger
                 draft={stash.draft}
+                count={stash.items.length}
                 disabled={stash.disabled}
                 onStash={stash.stashCurrent}
+                onToggleTray={stash.toggleTray}
               />
               <OptionMenus
                 options={rightOthers}

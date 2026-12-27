@@ -249,6 +249,7 @@ const toastMock = vi.fn()
 const undoToastMock = vi.fn()
 const dismissToastMock = vi.fn()
 const emitAppEventMock = vi.fn()
+const appEventListeners = new Set<(event: { kind: string }) => void>()
 const releaseUnusedSavedAttachmentsMock = vi.fn()
 const restoreSavedAttachmentsMock = vi.fn()
 const setDraftQuotesMock = vi.fn()
@@ -275,7 +276,12 @@ vi.mock('@renderer/components/ui/toast', () => ({
 
 vi.mock('@renderer/app/events', () => ({
   emitAppEvent: (...args: unknown[]) => emitAppEventMock(...args),
-  onAppEvent: () => () => {},
+  onAppEvent: (listener: (event: { kind: string }) => void) => {
+    appEventListeners.add(listener)
+    return () => {
+      appEventListeners.delete(listener)
+    }
+  },
 }))
 
 vi.mock('@renderer/features/split/pane-context', () => ({
@@ -419,6 +425,7 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
     undoToastMock.mockReset()
     dismissToastMock.mockReset()
     emitAppEventMock.mockReset()
+    appEventListeners.clear()
     releaseUnusedSavedAttachmentsMock.mockReset()
     restoreSavedAttachmentsMock.mockReset()
     setDraftQuotesMock.mockReset()
@@ -1028,6 +1035,69 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
       b.stashPrompt(input('two', 'other'), 3_000, { requirePersist: true })
       a.stashPrompt(input('one', 'last'), 4_000, { requirePersist: true })
       expect(texts(await openWindow())).toEqual(['last', 'other', 'unsaved'])
+    })
+  })
+
+  describe('persistent stash tray toggle (#13070)', () => {
+    it('toggles the stash tray via toggleTray and Alt+Shift+S even with 0 stashed items', async () => {
+      const drafts = await import('./drafts')
+      const { usePromptStash } = await import('./use-prompt-stash')
+
+      const sessionId = 'session-empty-toggle'
+      const fake = createFakeBox(sessionId, '', drafts)
+      const hook = mountHook(() => usePromptStash({ box: fake.box, hostId: null }))
+
+      hook.current.toggleTray()
+      expect(emitAppEventMock).toHaveBeenLastCalledWith({
+        kind: 'stash-tray',
+        scopeKey: sessionId,
+        paneId: 'pane-1',
+        action: 'toggle',
+      })
+
+      emitAppEventMock.mockClear()
+      for (const listener of appEventListeners) listener({ kind: 'stash-prompt' })
+      expect(emitAppEventMock).toHaveBeenCalledWith({
+        kind: 'stash-tray',
+        scopeKey: sessionId,
+        paneId: 'pane-1',
+        action: 'toggle',
+      })
+
+      hook.unmount()
+    })
+
+    it('keeps disabled composers from stashing while still allowing viewing existing stashes', async () => {
+      const drafts = await import('./drafts')
+      const stashStore = await import('@renderer/stores/prompt-stash')
+      const { usePromptStash } = await import('./use-prompt-stash')
+
+      const sessionId = 'session-disabled-view'
+      stashStore.stashPrompt(
+        {
+          scopeKey: sessionId,
+          text: 'Saved prompt',
+          attachments: [],
+          mentions: [],
+          quotes: [],
+          artifacts: [],
+          browserAnnotations: [],
+        },
+        1_000,
+      )
+
+      const fake = createFakeBox(sessionId, '', drafts)
+      const hook = mountHook(() => usePromptStash({ box: fake.box, hostId: null, disabled: true }))
+
+      for (const listener of appEventListeners) listener({ kind: 'stash-prompt' })
+      expect(emitAppEventMock).toHaveBeenCalledWith({
+        kind: 'stash-tray',
+        scopeKey: sessionId,
+        paneId: 'pane-1',
+        action: 'toggle',
+      })
+
+      hook.unmount()
     })
   })
 })

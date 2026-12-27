@@ -91,10 +91,19 @@ export function ComposerTray(props: TrayProps) {
   const [restHeight, setRestHeight] = useState<number | null>(null)
   const [listMax, setListMax] = useState<number | null>(null)
   const [liveError, setLiveError] = useState<string | null>(null)
+  const canShowStash = !props.alone && props.stash !== undefined
   const hasStash = !props.alone && (props.stash?.items.length ?? 0) > 0
+  const [prevHasStash, setPrevHasStash] = useState(hasStash)
   const hasInterSessionQueue = (session?.pendingInterSession?.length ?? 0) > 0
+  if (prevHasStash !== hasStash) {
+    setPrevHasStash(hasStash)
+    if (!hasStash && open === 'stash') {
+      setOpen(null)
+      setRestHeight(null)
+    }
+  }
   if (
-    (open === 'stash' && !hasStash) ||
+    (open === 'stash' && !canShowStash) ||
     (open === 'inter-session' && !hasInterSessionQueue) ||
     (open === 'state' && !state)
   ) {
@@ -123,7 +132,7 @@ export function ComposerTray(props: TrayProps) {
   const show = useCallback(
     (kind: TrayKind) => {
       onBeforeOpen?.()
-      if (open === null) setRestHeight(stack.current?.offsetHeight ?? null)
+      if (open === null) setRestHeight(stack.current?.offsetHeight ?? 0)
       setOpen(kind)
     },
     [open, onBeforeOpen],
@@ -154,10 +163,10 @@ export function ComposerTray(props: TrayProps) {
   const alone = props.alone === true
   useLayoutEffect(() => glideTrayRows(stack.current), [alone])
 
-  // Handle targeted Alt+Shift+S / cancel-restore stash tray events for this session & pane only.
+  // Handle targeted Alt+Shift+S / button toggle / cancel-restore stash tray events for this session & pane only.
   const stashSessionId = props.alone ? null : props.session.id
   useEffect(() => {
-    if (!stashSessionId) return
+    if (!stashSessionId || !canShowStash) return
     return onAppEvent((event) => {
       if (event.kind !== 'stash-tray') return
       if (event.scopeKey !== stashSessionId) return
@@ -168,13 +177,13 @@ export function ComposerTray(props: TrayProps) {
           setRestHeight(null)
         }
       } else if (event.action === 'open') {
-        if (hasStash) show('stash')
+        show('stash')
       } else if (event.action === 'toggle') {
         if (open === 'stash') close()
-        else if (hasStash) show('stash')
+        else show('stash')
       }
     })
-  }, [stashSessionId, paneId, hasStash, open, show, close])
+  }, [stashSessionId, canShowStash, paneId, open, show, close])
 
   useEffect(() => {
     if (open === null) return
@@ -184,10 +193,15 @@ export function ComposerTray(props: TrayProps) {
     const onPointerDown = (event: PointerEvent) => {
       const origin = eventOriginTarget(event)
       const target = origin instanceof Element ? origin : (event.target as Element | null)
+      const sameComposerTrigger =
+        open === 'stash' ? target?.closest('[data-kettu-slot="composer-stash-trigger"]') : null
       if (
         target &&
         (root.current?.contains(target) ||
-          target.closest('.kettu-toasts, [data-kettu-top-layer="toast"]'))
+          target.closest('.kettu-toasts, [data-kettu-top-layer="toast"]') ||
+          (sameComposerTrigger != null &&
+            sameComposerTrigger.closest('[data-composer]') ===
+              root.current?.closest('[data-composer]')))
       ) {
         return
       }
@@ -259,6 +273,7 @@ export function ComposerTray(props: TrayProps) {
       data-kettu-slot="composer-tray"
       className={props.alone ? 'ks-tray ui-ccc__body' : 'ks-tray'}
       data-open={open ? '' : undefined}
+      data-empty-rest={open && restHeight === 0 ? '' : undefined}
       data-alone={props.alone ? '' : undefined}
       style={
         open && restHeight !== null ? ({ height: restHeight } satisfies CSSProperties) : undefined
@@ -299,7 +314,7 @@ export function ComposerTray(props: TrayProps) {
             maxListHeight={open === 'inter-session' ? listMax : null}
           />
         )}
-        {!props.alone && props.stash && hasStash && (
+        {!props.alone && props.stash && (hasStash || open === 'stash') && (
           <StashTraySection
             items={props.stash.items}
             draft={props.stash.draft}

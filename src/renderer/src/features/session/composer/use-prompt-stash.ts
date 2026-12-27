@@ -233,6 +233,7 @@ export interface PromptStashController {
   draft: StashDraft
   disabled: boolean
   stashCurrent: () => boolean
+  toggleTray: () => void
   restoreEntry: (id: string) => void
   removeEntry: (id: string) => void
   clearAll: () => void
@@ -437,6 +438,9 @@ export function usePromptStash({
   const openTray = useCallback(() => {
     emitAppEvent({ kind: 'stash-tray', scopeKey, paneId, action: 'open' })
   }, [paneId, scopeKey])
+  const toggleTray = useCallback(() => {
+    emitAppEvent({ kind: 'stash-tray', scopeKey, paneId, action: 'toggle' })
+  }, [paneId, scopeKey])
 
   useEffect(() => {
     mountedScopeHandles.set(handleKey, {
@@ -467,9 +471,9 @@ export function usePromptStash({
 
   // Single dual-purpose Alt+Shift+S:
   // - non-empty composer -> stash draft, clear, focus;
-  // - empty composer with >=1 scoped stashed item -> toggle ONLY this composer's stash tray.
+  // - empty composer -> toggle ONLY this composer's stash tray (including empty state).
   const onShortcut = useEffectEvent(() => {
-    if (!focusedRef.current || effectiveDisabled) return
+    if (!focusedRef.current) return
     const text = box.editor.current?.text() ?? box.source.text
     const hasCurrent =
       hasMessage(
@@ -479,12 +483,11 @@ export function usePromptStash({
         draftBrowserAnnotations(box.draft),
       ) || commentsOf(box.draft).length > 0
     if (hasCurrent) {
-      stashCurrent()
+      if (!effectiveDisabled) stashCurrent()
       return
     }
-    if (stashedPromptsForScope(scopeKey).length > 0) {
-      emitAppEvent({ kind: 'stash-tray', scopeKey, paneId, action: 'toggle' })
-    }
+    if (effectiveDisabled && stashedPromptsForScope(scopeKey).length === 0) return
+    emitAppEvent({ kind: 'stash-tray', scopeKey, paneId, action: 'toggle' })
   })
 
   useEffect(
@@ -501,6 +504,7 @@ export function usePromptStash({
     draft,
     disabled: effectiveDisabled,
     stashCurrent,
+    toggleTray,
     restoreEntry,
     removeEntry,
     clearAll,
