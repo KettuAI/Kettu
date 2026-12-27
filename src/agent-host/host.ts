@@ -571,7 +571,7 @@ import {
   suggestAgentNameForConfigDir,
 } from './session-import/config-dirs'
 import { SessionImportDiscoveryService } from './session-import/discovery-service'
-import { MigrationService, MigratorRunner } from './migration'
+import { createHostMigration, type MigrationService } from './migration'
 import { MULTI_AGENT_HARNESSES } from '@shared/agents'
 import type {
   OptionsRefresh,
@@ -4845,52 +4845,26 @@ export class AgentHost {
     this.webhookRoute = options.settings.webhookRoute
     this.syncWebhookRoute()
 
-    const migratorRunner = new MigratorRunner({
-      cacheDir: path.join(options.userDataPath, 'cache', 'kettu-migrate'),
+    const { service: migrationService, projectChangeBatcher } = createHostMigration({
+      userDataPath: options.userDataPath,
       nodeRuntime: options.nodeRuntime,
       platform,
       homeDir: home,
       getEnv: () => this.env.agentEnv('claude-code'),
       fetchImpl: options.migratorFetch ?? network.fetchFor('claude-code'),
-      ...(options.migratorReleaseBaseUrl ? { releaseBaseUrl: options.migratorReleaseBaseUrl } : {}),
-      ...(options.migratorKeys ? { keys: options.migratorKeys } : {}),
-      useMirror: () => this.settings.downloadService,
-      log: (level, message) => writeLog(level, 'migration', message),
-    })
-    this.migration = new MigrationService({
-      platform,
-      homeDir: home,
-      env: () => this.env.agentEnv('claude-code'),
-      runner: migratorRunner,
-      listProjects: () => this.projects.list(),
-      addProject: (folderPath) => this.projects.add(folderPath, { own: true }),
-      updateProjectScripts: async (projectPath, scripts) => {
-        const record = this.projects.find(projectPath)
-        if (!record) throw notFound(`Project ${projectPath} not found`)
-        return this.projects.update(record, { scripts })
-      },
-      listAgents: () =>
-        this.agents
-          .statuses()
-          .filter((status) => status.registered)
-          .map((status) => ({
-            id: status.id,
-            harnessId: harnessOf(status.id),
-            disabled: status.disabled === true,
-            configDir: this.agents.configFolder(status.id),
-          })),
-      defaultAgentId: () => this.settings.defaultAgent,
-      findImportedSession: (lookup) => this.sessions.findImportedSession(lookup),
-      importSession: (params) => this.sessions.importSession(params),
-      readSessionTurns: (source) => this.importDiscovery.extractTurns(source),
-      listBots: async () => (await this.bots.list()).bots,
-      createBot: (draft) => this.bots.create(draft),
-      writeBotWorkspaceFiles: (botId, files) => this.bots.importWorkspaceFiles(botId, files),
-      saveBotMemory: (scope, id, draft, by) => this.memory.save(scope, id, draft, by),
-      createRoutine: (draft) => this.routines.create(draft),
+      migratorReleaseBaseUrl: options.migratorReleaseBaseUrl,
+      migratorKeys: options.migratorKeys,
+      getSettings: () => this.settings,
+      projects: this.projects,
+      agents: this.agents,
+      sessions: this.sessions,
+      importDiscovery: this.importDiscovery,
+      bots: this.bots,
+      memory: this.memory,
+      routines: this.routines,
       onProgress: (progress) => this.hub.broadcast({ type: 'migration.progress', progress }),
-      log: (level, message) => writeLog(level, 'migration', message),
     })
+    this.migration = migrationService
     this.memory.onChange((scope) => {
       if (scope?.layer !== 'bot') return
       void this.bots.onBotMemoryChanged(scope.botId).catch((error: unknown) => {
@@ -5221,21 +5195,23 @@ export class AgentHost {
       }
       return snapshot
     })
-    this.projects.onChange((projects, noProject, projectGroups) => {
-      this.broadcast({ type: 'projects.changed', projects, noProject, projectGroups })
-      this.sendFolders()
-      this.system.forgetMounts()
-      this.scheduleActivity()
-      this.bots.onLocalProjectsChanged(projects)
-      void this.bots
-        .reconcileRegisteredProjects(projects)
-        .catch((error: unknown) =>
-          log(
-            'warn',
-            `Could not reconcile Bot grants for registered projects: ${(error as Error).message}`,
-          ),
-        )
-    })
+    this.projects.onChange(
+      projectChangeBatcher.wrap((projects, noProject, projectGroups) => {
+        this.broadcast({ type: 'projects.changed', projects, noProject, projectGroups })
+        this.sendFolders()
+        this.system.forgetMounts()
+        this.scheduleActivity()
+        this.bots.onLocalProjectsChanged(projects)
+        void this.bots
+          .reconcileRegisteredProjects(projects)
+          .catch((error: unknown) =>
+            log(
+              'warn',
+              `Could not reconcile Bot grants for registered projects: ${(error as Error).message}`,
+            ),
+          )
+      }),
+    )
     this.env.onChange((info) => {
       this.broadcast({ type: 'environment.changed', info })
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)

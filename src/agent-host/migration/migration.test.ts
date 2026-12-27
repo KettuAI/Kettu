@@ -34,7 +34,12 @@ import {
   scanMigrationFileForSecrets,
   scanMigrationTextForSecrets,
 } from './secret-scan'
-import { MigrationService, OFFLINE_HANDLE_TTL_MS, type MigrationServiceDeps } from './service'
+import {
+  createProjectChangeBatcher,
+  MigrationService,
+  OFFLINE_HANDLE_TTL_MS,
+  type MigrationServiceDeps,
+} from './service'
 import { BOT_ZIP_LIMITS, openZip } from './zip-reader'
 
 const cleanups: (() => Promise<void>)[] = []
@@ -2018,5 +2023,96 @@ describe('offline Bot preview contract limits (#11969)', () => {
       expect(receipt.botsCreated).toBe(1)
       expect(written).toHaveLength(1)
     }
+  })
+
+  it('batches projects.changed notifications into one final emission during bulk migration.apply (#12487)', async () => {
+    const dir = await makeTempDir()
+    const folders: string[] = []
+    for (let i = 1; i <= 5; i++) {
+      const folder = path.join(dir, `proj-${i}`)
+      await mkdir(folder, { recursive: true })
+      folders.push(folder)
+    }
+
+    const batcher = createProjectChangeBatcher()
+    const snapshots: string[][] = []
+    const onProjectsChanged = batcher.wrap((projects: Project[]) => {
+      snapshots.push(projects.map((p) => p.path))
+    })
+
+    const stored: Project[] = []
+    const { service } = testService(dir, {
+      listProjects: () => [...stored],
+      addProject: async (folderPath) => {
+        const added: Project = {
+          path: folderPath,
+          name: path.basename(folderPath),
+          missing: false,
+          lastOpenedAt: Date.now(),
+          pinnedAt: null,
+          archivedAt: null,
+          order: null,
+        }
+        stored.push(added)
+        onProjectsChanged([...stored])
+        return added
+      },
+      batchProjectChanges: (fn) => batcher.run(fn),
+    })
+
+    const plan: MigrationPlanV1 = {
+      schemaVersion: 1,
+      migratorVersion: '0.1.0',
+      generatedAt: '2026-12-27T00:00:00.000Z',
+      sources: [
+        {
+          source: 't3',
+          label: 'T3 Code',
+          detected: true,
+          inspectedPaths: [dir],
+          foundPaths: [dir],
+        },
+      ],
+      projects: folders.map((folder, index) => ({
+        id: `p-${index + 1}`,
+        source: 't3',
+        path: folder,
+        name: `proj-${index + 1}`,
+        worktreePaths: [],
+      })),
+      sessions: [],
+      bots: [],
+      repoInitScripts: [],
+      skipped: [],
+      warnings: [],
+    }
+
+    const receipt = await service.apply({
+      plan,
+      options: {
+        importProjects: true,
+        importSessions: false,
+        importBots: false,
+        importRepoInitScripts: false,
+        clearCacheAfter: false,
+      },
+    })
+    expect(receipt.projectsAdded).toBe(5)
+    expect(snapshots).toHaveLength(1)
+    expect(snapshots[0]).toHaveLength(5)
+
+    // Re-applying with all projects already registered emits zero redundant notifications.
+    const second = await service.apply({
+      plan,
+      options: {
+        importProjects: true,
+        importSessions: false,
+        importBots: false,
+        importRepoInitScripts: false,
+        clearCacheAfter: false,
+      },
+    })
+    expect(second.projectsSkipped).toBe(5)
+    expect(snapshots).toHaveLength(1)
   })
 })

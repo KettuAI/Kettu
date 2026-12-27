@@ -712,4 +712,122 @@ process.stdin.on('end', () => {
     expect(sameRouteUninstall).toEqual({ ok: true })
     expect(readLog(logPath).slice(beforeSameRouteUninstall)).toEqual(['uninstall:dev@box-b'])
   })
+
+  it('surfaces and logs the underlying SSH failure on explicit on_demand wake instead of resetting to sshPaused idle (#12870)', async () => {
+    const hostDir = tempDir('kettu-ssh-fail-host-')
+    const clientDir = tempDir('kettu-ssh-fail-client-')
+    const logPath = path.join(clientDir, 'ssh-calls.log')
+    const modePath = path.join(clientDir, 'ssh-mode.json')
+    const hostKey = await generateKeyPair()
+    const deviceKey = await generateKeyPair()
+    const hostPub = Buffer.from(hostKey.publicKey).toString('base64')
+    const devicePub = Buffer.from(deviceKey.publicKey).toString('base64')
+
+    const { server, loopback, port } = await createSshServer(hostDir, hostKey, devicePub)
+    cleanups.push(() => loopback.stop())
+    cleanups.push(() => server.stop('stopping'))
+
+    writeFileSync(modePath, JSON.stringify({ mode: 'auth_fail' }), 'utf8')
+    const scriptPath = path.join(clientDir, 'fake-ssh-fail.cjs')
+    writeFileSync(
+      scriptPath,
+      `
+const fs = require('node:fs');
+const net = require('node:net');
+const args = process.argv.slice(2);
+const logPath = ${JSON.stringify(logPath)};
+const modePath = ${JSON.stringify(modePath)};
+const state = JSON.parse(fs.readFileSync(modePath, 'utf8'));
+const wIdx = args.indexOf('-W');
+if (wIdx !== -1) {
+  const target = args[wIdx + 1] || '';
+  fs.appendFileSync(logPath, 'forward:' + target + '\\n');
+  if (state.mode === 'auth_fail') {
+    process.stderr.write('Permission denied (publickey).\\n');
+    process.exit(255);
+  }
+  const p = Number(target.split(':').pop());
+  const sock = net.createConnection({ host: '127.0.0.1', port: p });
+  sock.on('connect', () => {
+    process.stdin.pipe(sock);
+    sock.pipe(process.stdout);
+  });
+  sock.on('close', () => process.exit(0));
+  sock.on('error', () => process.exit(255));
+  process.stdin.on('end', () => sock.end());
+  return;
+}
+process.exit(255);
+`,
+      'utf8',
+    )
+    const ssh: SshProgram = { command: process.execPath, args: [scriptPath] }
+    const hosts = await HostStore.load(clientDir, log)
+    const added = (await hosts.add({
+      publicKey: hostPub,
+      name: 'cloud-sandbox',
+      platform: 'linux',
+      version: '0.1.90',
+      deviceName: 'MacBook',
+      addresses: [],
+      ssh: { target: 'dev@sandbox', port, startup: 'on_demand' },
+    }))!
+
+    const logged: { level: string; message: string }[] = []
+    const client = new HostClient({
+      key: deviceKey,
+      hosts,
+      ssh,
+      client: { kind: 'desktop', version: '0.1.90', platform: 'darwin' },
+      name: () => 'MacBook',
+      account: () => null,
+      openMainPort: async () => memoryPorts()[0],
+      changed: () => {},
+      pairing: () => {},
+      log: (level, message) => logged.push({ level, message }),
+      retryDelay: () => 25,
+      networkCheckMs: null,
+      autoHealMs: null,
+    })
+    cleanups.push(() => client.stop())
+
+    client.start()
+    expect(client.statusOf(added.id)?.connection).toEqual({
+      state: 'offline',
+      sshPaused: 'idle',
+    })
+
+    // Explicit reconnect fails with SSH auth error: must return ssh_auth, preserve sshFailure
+    // on HostConnection (NOT sshPaused: 'idle'), log the reason, and stay paused from auto-retries.
+    const result = await client.manageSsh(added.id, { kind: 'reconnect' })
+    expect(result).toEqual({
+      ok: false,
+      reason: 'ssh_auth',
+      detail: 'Permission denied (publickey).',
+    })
+    expect(client.statusOf(added.id)?.connection).toEqual({
+      state: 'offline',
+      sshFailure: { problem: 'auth', detail: 'Permission denied (publickey).' },
+    })
+    expect(
+      logged.some(
+        (entry) =>
+          entry.level === 'warn' &&
+          entry.message.includes('dev@sandbox') &&
+          entry.message.includes('Permission denied (publickey).'),
+      ),
+    ).toBe(true)
+
+    const callsAfterFail = readLog(logPath).length
+    client.resume()
+    client.retryOffline()
+    await new Promise((resolve) => setTimeout(resolve, 90))
+    expect(readLog(logPath).length).toBe(callsAfterFail)
+
+    // Once SSH succeeds again, an explicit on-demand wake connects and clears sshFailure.
+    writeFileSync(modePath, JSON.stringify({ mode: 'ok' }), 'utf8')
+    expect(await client.wakeOnDemand(added.id)).toBe(true)
+    expect(client.statusOf(added.id)?.connection.state).toBe('online')
+    expect(client.sshFailureOf(added.id)).toBeNull()
+  })
 })

@@ -16,6 +16,8 @@ export interface SideWindow {
   open: boolean
   /** The side chat it shows; null before there is one. */
   shown: string | null
+  /** True while opening a fresh side chat so any prior `shown` session stays unmounted. */
+  openingFresh: boolean
   setup: SideSetup | null
   /** Why no side chat could be opened. */
   error: string | null
@@ -49,6 +51,7 @@ export const SIDE_HOME: SidePlace = {
 const CLOSED: SideWindow = {
   open: false,
   shown: null,
+  openingFresh: false,
   setup: null,
   error: null,
   digesting: null,
@@ -115,8 +118,8 @@ export function hasSideChats(summary: SessionSummary | undefined): boolean {
 export function shownSides(sessionIds: readonly string[]): string[] {
   const { byId } = useSessionsStore.getState()
   return sessionIds.flatMap((id) => {
-    const { open, shown } = sideWindowOf(id)
-    return open && shown !== null && byId[shown]?.side ? [shown] : []
+    const { open, shown, openingFresh } = sideWindowOf(id)
+    return open && !openingFresh && shown !== null && byId[shown]?.side ? [shown] : []
   })
 }
 
