@@ -104,7 +104,7 @@
     },
     "autoResumeAfterUpdate": {
       "name": "Auto-resume sessions after update restart",
-      "description": "On by default. Automatically resumes running sessions interrupted by an update restart, skipping sessions waiting for your approval or input. Turn off to flag them for manual continuation instead.",
+      "description": "Resume running sessions after an update restart, skipping ones waiting for you.",
       "keywords": "update restart interrupt auto resume continue recover session"
     },
     "confirmQuit": {
@@ -119,22 +119,22 @@
     },
     "continueAfterLimit": {
       "name": "Continue after a plan limit resets",
-      "description": "A session stopped by a used-up plan window carries on by itself when the window resets. To avoid a costly cold-cache rewrite, automatic continue pauses when context is at least 150k tokens and the prompt cache will have expired by reset time.",
+      "description": "Resume automatically after a plan limit resets; pauses if context is ≥ 150k tokens with an expired cache.",
       "keywords": "plan limit quota reset continue session"
     },
     "promptSuggestions": {
       "name": "Suggest the next message",
-      "description": "After a turn, the empty message box shows what you might say next; Tab fills it in. The agent guesses from the conversation, mostly from its prompt cache. Agents that need an extra request skip suggestions at 80k tokens or near a plan limit.",
+      "description": "Suggest your next message in an empty composer (press Tab); reuses prompt cache when possible and skips near limits.",
       "keywords": "suggestion predict next message prompt tab autocomplete composer"
     },
     "strictPermissions": {
       "name": "Strict permissions",
-      "description": "Ask for confirmation before agents or Bots create or edit Bots, access unassigned projects, open new websites, change settings, or use tabs, terminals, or Routines. When off, only high-risk or irreversible actions ask.",
+      "description": "Ask before agents or Bots edit settings, manage Bots, open new sites, or use terminals. Off asks only for high-risk actions.",
       "keywords": "strict permissions tighten guardrail confirm card approval bot website browser origin"
     },
     "agentPasswords": {
       "name": "Let agents type passwords",
-      "description": "Agents type passwords and codes you gave them or the project holds, such as a test account’s. What they type goes through their model provider.",
+      "description": "Let agents type provided passwords and codes; typed input passes through their model provider.",
       "keywords": "password sudo ssh sign in login test account code"
     },
     "lightModel": {
@@ -154,13 +154,13 @@
     },
     "localizeUpstreamTitles": {
       "name": "Auto-localize upstream English titles",
-      "description": "In non-English interfaces, uses the lightweight model on demand to localize English session titles pushed by agents such as Antigravity, Claude Code, or OpenCode without overriding manual renames.",
+      "description": "Localize English titles pushed by agents using the lightweight model without overriding manual renames.",
       "descriptionDisabled": "Only applies when \"Generate titles for new sessions\" is on above.",
       "keywords": "title localize translate upstream English session light model Antigravity Claude Code OpenCode"
     },
     "sessionTitleConstraints": {
       "name": "Session title naming constraints (optional)",
-      "description": "Leave empty to keep the default prompt. When set, appended to the lightweight model’s title prompt for new sessions, upstream title localization, and manual AI title regeneration.",
+      "description": "Appended to the title prompt for new sessions, localization, and manual regeneration.",
       "placeholder": "Always use English, max 6 words, keep technical terms",
       "dateHint": "Dates filled in when the title is generated: {{formats}}. Other placeholders stay as typed.",
       "keywords": "title session naming prompt constraint style language format custom date placeholder light model"
@@ -187,7 +187,7 @@
       "hide": "Hide to notification area",
       "hideLinux": "Hide to system tray",
       "minimize": "Minimize to taskbar",
-      "remoteNote": "Kettu can’t quit when you close the window while remote access is on, because your devices reach this computer only while Kettu runs.",
+      "remoteNote": "Closing the window won’t quit Kettu while remote access is on so devices can stay connected.",
       "trayNote": "Turn on the notification area icon in Appearance to hide the window there.",
       "trayNoteLinux": "Turn on the system tray icon in Appearance to hide the window there.",
       "keywords": "close window quit exit hide minimize taskbar tray notification area background keep running"
@@ -203,9 +203,9 @@
       "nameMac": "Show menu bar icon",
       "nameWindows": "Show notification area icon",
       "nameLinux": "Show system tray icon",
-      "descriptionMac": "Show Kettu’s icon and panel in the menu bar. Turn off to remove it; you can still open Kettu from the Dock.",
-      "descriptionWindows": "Show Kettu’s icon in the notification area. Turn off to remove it; a window that hides there when closed is minimized to the taskbar instead.",
-      "descriptionLinux": "Show Kettu’s icon in the system tray. Turn off to remove it; a window that hides there when closed is minimized to the taskbar instead.",
+      "descriptionMac": "Show Kettu’s icon and quick panel in the menu bar.",
+      "descriptionWindows": "Show Kettu in the notification area. When off, hiding on close minimizes to the taskbar instead.",
+      "descriptionLinux": "Show Kettu in the system tray. When off, hiding on close minimizes to the taskbar instead.",
       "keywords": "menu bar menubar status bar tray notification area icon hide remove show"
     },
     "outlineSummaries": {
@@ -235,7 +235,7 @@
     },
     "autoExpandDepth": {
       "name": "Expansion depth",
-      "description": "How far auto-expanded steps open: the step list, card details, or full output and diffs.",
+      "description": "How far auto-expanded steps open: list, details, or full output and diffs.",
       "descriptionDisabled": "Turn on auto-expand above to choose how far steps open.",
       "keywords": "expand depth detail full clamp output diff group steps",
       "groups": "Step list",
@@ -244,21 +244,21 @@
     },
     "autoCollapseAfterTurn": {
       "name": "Auto-collapse intermediate steps after turn",
-      "description": "Steps still expand according to the rules above while running. Once a turn finishes, intermediate thinking, progress notes, tool calls and step groups collapse into one summary row above the final reply.",
+      "description": "Collapse intermediate thinking, notes, and tool calls into one summary row once a turn finishes.",
       "keywords": "auto collapse intermediate steps after turn finished fold summary final reply thinking progress notes narration tools groups"
     },
     "webLinkPreviews": {
       "name": "Automatic web link previews",
-      "description": "Fetch page titles, descriptions and cover images for public web links in replies as they scroll into view. Turn off to show plain links without background requests.",
+      "description": "Load titles and previews for visible web links in replies. Off shows plain links with no background requests.",
       "keywords": "web link preview previews open graph og card metadata url automatic fetch privacy"
     },
     "cloud": {
       "name": "Use Kettu cloud",
-      "note": "The services Kettu runs, with a free Kettu account: the relay that reaches this computer from anywhere, iPhone notifications, the web app, sharing to Kettu and problem reports.",
+      "note": "Includes relay, push notifications, web app, publishing, and problem reports with a free Kettu account.",
       "keywords": "kettu cloud account sign in relay anywhere push notifications web app sharing publish reports local self-hosted offline",
       "signedIn": "Signed in as {{email}}.",
       "signedOut": "Not signed in.",
-      "off": "Off. Nothing goes to Kettu’s servers but what you allow below: devices reach this computer over your own network, and artifacts publish to your own Cloudflare.",
+      "off": "Off: only allowed items below contact Kettu. Devices use your own network; artifacts publish to your Cloudflare.",
       "offTitle": "Turn off Kettu cloud?",
       "offBody": "Everything else keeps working; devices can only reach this computer over Wi-Fi, Tailscale, or SSH.",
       "offSignOut": "Sign-in {{email}} on this computer",
@@ -270,7 +270,7 @@
     },
     "marketplaceCatalog": {
       "name": "Marketplace catalog",
-      "description": "Browse and install what’s published on Kettu, with no account. Requests carry no account and no id for this computer. Turn it off and the Marketplace lists only GitHub and the MCP Registry.",
+      "description": "Browse Kettu Marketplace without signing in (no account or device ID sent). Off lists only GitHub and MCP Registry.",
       "keywords": "marketplace catalog local mode anonymous public read-only browse install workflows themes avatar packs"
     },
     "others": {
@@ -298,7 +298,7 @@
     },
     "webLock": {
       "name": "Browser lock password",
-      "description": "Require a password to open Kettu in this browser after locking, inactivity, or closing the tab. Stored host records are encrypted locally and only affect this browser.",
+      "description": "Require a password after locking, inactivity, or reopening this tab. Encrypted locally in this browser only.",
       "keywords": "lock screen password passcode pin privacy security away browser relay"
     },
     "webLockTimeout": {
@@ -333,20 +333,20 @@
     },
     "boardPlacement": {
       "name": "Board placement",
-      "description": "Show independent floating cards beside the conversation, or dock the board inside the right side panel. Narrow windows automatically use the side drawer.",
+      "description": "Float cards beside the thread or dock in the right panel. Narrow windows use the drawer.",
       "keywords": "board floating rail card placement side panel layout dock",
       "floating": "Floating cards",
       "side": "Side panel"
     },
     "autoHideFloatingBoard": {
       "name": "Auto-hide floating board when side panel opens",
-      "description": "On by default. In Floating cards mode, temporarily collapses the floating board when opening the right side panel (Files, Git, Artifacts, Terminal, Browser, or Swarm) and restores it when closed; manually toggling Board from the header takes precedence. Turn off to keep both open side by side on ultrawide screens.",
+      "description": "Temporarily hide the floating board while the right side panel is open, then restore it.",
       "descriptionDisabled": "Applies only when Floating cards is selected above.",
       "keywords": "board floating auto hide collapse restore side panel right panel ultrawide coexist"
     },
     "newSessionBoard": {
       "name": "New session board",
-      "description": "Whether new sessions open the right-hand board automatically. Narrow windows (< 1100 px) and phone viewports always start closed, and manually opening or closing a session’s board stays remembered for that session.",
+      "description": "Open the board automatically for new sessions. Narrow windows start closed; per-session state is remembered.",
       "keywords": "board new session default open auto wide screen last used remember floating rail panel",
       "off": "Off",
       "wide": "Wide screens",
@@ -354,23 +354,23 @@
     },
     "guidedQuestions": {
       "name": "Auto-advance and review questions",
-      "description": "Picking a single choice advances to the next question, and multi-question cards open a final review before submitting.",
+      "description": "Advance automatically on single-choice answers, with a final review before submitting.",
       "keywords": "question card ask single select auto advance next review summary"
     },
     "autoTranslateThoughts": {
       "name": "Translate thinking automatically",
-      "description": "Translates each thought once it is finished, when it is not in the app’s language. Every translation uses the thinking translation model’s tokens.",
+      "description": "Translate finished thoughts that aren’t in the app’s language. Uses some quota.",
       "keywords": "thinking thought auto automatic translate translation reasoning summary language tokens usage credits",
       "noAgent": "No agent can translate thinking"
     },
     "restorePromptOnCancel": {
       "name": "Restore last prompt to composer after interrupting",
-      "description": "Off by default. When you stop a running turn, puts the prompt you just sent back into the composer for quick editing without resending. If the composer already has a draft, keeps your draft and saves the interrupted prompt to Prompt Stash.",
+      "description": "Put the interrupted prompt back into the composer when stopping a turn, or into Prompt Stash if a draft exists.",
       "keywords": "composer stop cancel interrupt restore prompt refill draft protect stash edit resend"
     },
     "restoreAttachmentsOnCancel": {
       "name": "Also restore attachments",
-      "description": "Off by default. Re-attaches images and files sent with the interrupted prompt when restoring it to the composer or Prompt Stash.",
+      "description": "Also re-attach images and files from the interrupted prompt.",
       "descriptionDisabled": "Applies only when restoring the last prompt after interrupting is turned on.",
       "keywords": "composer stop cancel interrupt restore attachments images files refill"
     },
@@ -397,12 +397,12 @@
     },
     "promptCacheExpiryNotice": {
       "name": "Prompt cache expiration reminder",
-      "description": "Show a reminder row in the tray above the composer when starting a message after the prompt cache has expired, with what sending it reads again. Turn off to hide it; the cache status in the footer stays visible.",
+      "description": "Show a banner above the composer when typing after prompt cache expiry; footer status stays visible.",
       "keywords": "prompt cache expired expiration reminder notice tray composer quiet mute"
     },
     "replyCards": {
       "name": "Cards in replies",
-      "description": "Agents draw charts, tables, checklists and choices as cards in their replies. Auto lets them judge when, On request waits until you ask for one, and Off keeps to text and shows earlier cards as tables.",
+      "description": "Let agents render charts, lists, and choices as cards. Off shows plain text and earlier cards as tables.",
       "keywords": "cards charts tables visual generative ui replies genui",
       "auto": "Auto",
       "ask": "On request",
@@ -410,31 +410,31 @@
     },
     "autoSwitchAccountOnLimit": {
       "name": "Auto-switch to a same-model backup account on limit",
-      "description": "Off by default. Before sending or when a plan limit is reached, automatically switches only to a ready account on the same harness with the same model ID if the current account is exhausted, disabled, or needs sign-in, and posts a notice in the thread.",
+      "description": "Automatically switch to another ready account on the same harness and model ID when the current one hits a limit or fails.",
       "keywords": "plan limit quota backup account auto switch handoff relay multi-account same model retry disabled revoked"
     },
     "autoArchiveFinishedBotWork": {
       "name": "Auto-archive finished Bot work sessions",
-      "description": "Off by default. Keep finished Bot work sessions in the sidebar until you archive them manually or use Archive finished sessions.",
+      "description": "Archive finished Bot work sessions automatically. When off, they stay in the sidebar.",
       "keywords": "archive auto archive bot work finished sidebar keep manual"
     },
     "autoArchiveFinishedSessions": {
       "name": "Allow agents to archive sessions",
-      "description": "On by default. Grants agents permission to archive finished sessions when needed—finished sessions are not automatically archived after every task. Turn off to block agents from archiving regular sessions. Sub-sessions an agent started itself are not affected.",
+      "description": "Let agents archive finished sessions when needed (not automatic). Sub-sessions an agent started itself are not affected.",
       "keywords": "archive agent session permission sidebar keep manual auto archive finished"
     },
     "archiveInactive": {
       "name": "Auto-archive inactive sessions",
-      "description": "Archives sessions without activity for this long. Sessions that are running, waiting for you, unread, pinned, open on a device, or that hold a draft or unmerged changes stay. Nothing is deleted, and you can restore a session at any time.",
+      "description": "Archive sessions inactive this long, skipping active, unread, pinned, draft, or unmerged ones. Always restorable.",
       "keywords": "archive auto archive inactive idle old sessions days sidebar clean up",
       "off": "Off",
       "days": "After {{days}} days",
       "waiting": "Set to {{days}} days on another computer. Nothing is archived on this one until you review how many sessions that takes.",
       "review": "Review",
       "dialogTitle": "Archive sessions inactive for {{days}} days?",
-      "dialogCount_one": "{{count}} session will be archived shortly, together with its sub-sessions. From then on, Kettu archives sessions as they reach that age. Nothing is deleted, worktrees stay, and you can restore a session at any time.",
-      "dialogCount_other": "{{count}} sessions will be archived shortly, together with their sub-sessions. From then on, Kettu archives sessions as they reach that age. Nothing is deleted, worktrees stay, and you can restore a session at any time.",
-      "dialogNone": "No session to archive has been inactive that long yet. From then on, Kettu archives sessions as they reach that age. Nothing is deleted, worktrees stay, and you can restore a session at any time.",
+      "dialogCount_one": "{{count}} session and its sub-sessions will be archived, and future inactive ones automatically. Worktrees stay and sessions are restorable.",
+      "dialogCount_other": "{{count}} sessions and their sub-sessions will be archived, and future inactive ones automatically. Worktrees stay and sessions are restorable.",
+      "dialogNone": "No matching sessions yet; future sessions will archive automatically at this age. Worktrees stay and sessions are restorable.",
       "confirm": "Turn on"
     }
   },
@@ -523,18 +523,18 @@
     },
     "appIcon": {
       "name": "App icon",
-      "description": "Shown in the Dock and inside Kettu. By default the signed .app bundle stays untouched; opt in below to sync Finder and Applications too.",
+      "description": "Shown in the Dock and inside Kettu. Opt in below to also update Finder and Applications.",
       "descriptionWindows": "Shown on the taskbar, window and inside Kettu.",
-      "descriptionLinux": "Shown on the Dock, taskbar, window and inside Kettu. Some Linux desktop environments may require restarting Kettu to refresh the Dock icon.",
+      "descriptionLinux": "Shown on the Dock, taskbar, and inside Kettu. Some desktops need a restart to refresh.",
       "syncBundleTitle": "Also sync to Finder and Applications",
-      "syncBundleDescription": "Writes custom icon metadata to Kettu.app so Finder, Applications, Spotlight, and notifications show the chosen icon. Breaks strict signature checks (codesign --strict) until reset, reapplies on launch after auto-updates, and resets when turned off or returned to default. System icon caches may take a moment to refresh.",
+      "syncBundleDescription": "Show the chosen icon in Finder, Applications, Spotlight, and notifications. Modifies app bundle metadata (breaks strict codesign), reapplies after updates, and resets when off.",
       "syncBundleKeywords": "finder applications launchpad spotlight app bundle icon sync",
       "bundleUnwritableTitle": "Could not write the app bundle icon — Dock only",
-      "bundleUnwritableHint": "Kettu.app is on a read-only volume (such as a mounted disk image) or is not writable by this user. Move Kettu to a writable Applications folder and try again.",
+      "bundleUnwritableHint": "Kettu.app is not writable (for example, inside a disk image). Move it to Applications and try again.",
       "bundleFailedTitle": "Could not update the app bundle icon — Dock only",
       "bundleFailedHint": "macOS did not accept the app bundle icon update. Try toggling this option again or restarting Kettu.",
       "legacyDockPinTitle": "Re-pin Kettu to the Dock to keep this icon after quitting",
-      "legacyDockPinHint": "Your current Dock pin was created by an older version before the icon plug-in was added. Right-click Kettu in the Dock, uncheck Options › Keep in Dock, then pin it again.",
+      "legacyDockPinHint": "Old Dock pins don’t pick up custom icons. Right-click Kettu in the Dock, uncheck Options › Keep in Dock, then pin again.",
       "recheckDockPin": "Re-check",
       "keywords": "app icon dock taskbar window logo kettu ink paper orange flat sheets origami warm night sage indigo rose curled fox tail snow",
       "groups": {
@@ -667,12 +667,12 @@
     },
     "effortTranslated": {
       "name": "Show effort levels in the interface's language",
-      "description": "Levels keep the agent's own names, such as Low, High and Max. When on, the ones Kettu knows are translated, and the others keep their names.",
+      "description": "Translate common effort names like Low, High, and Max; unknown levels keep their own names.",
       "keywords": "effort level thinking name translate translation language original Low High Xhigh Max"
     },
     "uiSize": {
       "name": "Interface text size",
-      "description": "The sidebar, title bar, Settings, menus, dialogs, tips and buttons. Replies, code and the terminal have sizes of their own.",
+      "description": "Sidebar, title bar, Settings, menus, and buttons.",
       "keywords": "font text size interface ui bigger smaller sidebar menu button settings px"
     },
     "textSize": {
@@ -697,29 +697,29 @@
     },
     "codeLigatures": {
       "name": "Code ligatures",
-      "description": "Draw sequences like => and != as joined glyphs in code blocks, inline code, the editor and diffs, when the code font has them.",
+      "description": "Render sequences like => and != as ligatures when supported by the code font.",
       "keywords": "code font ligature ligatures fira jetbrains arrow monospace"
     },
     "conversationWidth": {
       "name": "Conversation width",
-      "description": "Default width for the thread and composer. Drag the side edges to adjust, or double-click a handle to reset to this preset.",
+      "description": "Default width for threads and the composer. Drag edges to resize, double-click to reset.",
       "keywords": "width wide standard column thread measure layout 4k",
       "standard": "Standard",
       "wide": "Wide"
     },
     "codeBlockWrap": {
       "name": "Wrap code blocks by default",
-      "description": "Wrap long lines in conversation code blocks, including compact blocks. Individual blocks can still toggle wrap.",
+      "description": "Wrap long lines in code blocks by default; individual blocks can still toggle.",
       "keywords": "code block wrap line break soft wrap pre-wrap overflow horizontal scroll compact"
     },
     "codeBlockExpand": {
       "name": "Expand long code blocks by default",
-      "description": "Show code blocks longer than 20 lines in full instead of collapsing them. Individual blocks can still be collapsed.",
+      "description": "Expand code blocks over 20 lines by default; individual blocks can still collapse.",
       "keywords": "code block expand collapse fold unfold long lines show more"
     },
     "powerSaving": {
       "name": "Power saving",
-      "description": "Stops every animation and draws replies in larger steps, so Kettu uses less of the processor and the graphics. For this computer only.",
+      "description": "Disable all animations and render replies in larger chunks to save CPU and GPU. This computer only.",
       "keywords": "power saving battery saver low power energy performance cpu gpu animation motion slow lag"
     },
     "reduceMotion": {
@@ -732,12 +732,12 @@
     },
     "backgroundMotion": {
       "name": "Keep animations in the background",
-      "description": "Off, animations pause while another app is in front, which saves power. They always pause while the window is out of sight.",
+      "description": "When off, animations pause while another app is focused to save power.",
       "keywords": "animation focus blur unfocused inactive window pause performance battery gpu"
     },
     "trustInKettuLook": {
       "name": "Keep approvals and sign-in in Kettu's look",
-      "description": "Off, a theme also restyles approvals, sign-in, installing and deleting. Their words and buttons always come from Kettu.",
+      "description": "When off, themes also style approvals, sign-in, install, and delete screens.",
       "keywords": "theme approval permission sign in dialog secure trust protected default look"
     },
     "alwaysOnTop": {
@@ -760,28 +760,28 @@
     },
     "sidebarHover": {
       "name": "Show the sidebar on hover",
-      "description": "With the sidebar collapsed, pointing at its button shows it over the page until the pointer leaves.",
-      "descriptionActivity": "With the sidebar collapsed, pointing at its button floats the panel beside the activity bar until the pointer leaves.",
+      "description": "When collapsed, hover over the sidebar button to float it open.",
+      "descriptionActivity": "When collapsed, hover over the sidebar button to float it beside the activity bar.",
       "keywords": "sidebar collapse expand peek reveal hover"
     },
     "sidebarAutoFollow": {
       "name": "Auto-follow active session",
-      "description": "Reveal and scroll to the active session in the sidebar when switching via search, history, or links. Turn off to keep your sidebar scroll and fold state.",
+      "description": "Automatically reveal and scroll to the active session in the sidebar.",
       "keywords": "sidebar auto follow reveal locate active session scroll expand sync"
     },
     "sidebarActivityTime": {
       "name": "Show last activity time on session rows",
-      "description": "Show compact times like 5m or 2h at the end of idle session rows; hidden when a status mark is shown.",
+      "description": "Show compact times like 5m or 2h on idle session rows.",
       "keywords": "sidebar session last activity time relative timestamp compact ago row"
     },
     "closeSidePanelWithLastTab": {
       "name": "Close the side panel with its last tab",
-      "description": "Closing the last tab in the side panel collapses it instead of showing the panel list.",
+      "description": "Collapse the side panel when its last tab closes.",
       "keywords": "side panel sidebar close collapse last tab tabs surfaces pane"
     },
     "sidebarArrangement": {
       "name": "With several computers",
-      "description": "Applies while all computers are shown; with one shown, both look the same. Pick computers at the bottom of the sidebar.",
+      "description": "Applies when viewing All computers; switch computers at the bottom of the sidebar.",
       "single": "With one computer both look the same; this applies once you add another.",
       "keywords": "sidebar arrangement layout flat by computer multi-host all computers pinned bots placement",
       "default": "Default",
@@ -812,8 +812,8 @@
       "restore": "Restore default"
     },
     "toolbar": {
-      "description": "The row of buttons beside the traffic lights. Drag to reorder or move between sides, and toggle which ones show; when the sidebar is too narrow, buttons fold into More.",
-      "descriptionBand": "The row of buttons in the title bar. Drag to reorder or move between sides, and toggle which ones show; when the sidebar is too narrow, buttons fold into More.",
+      "description": "Drag to reorder or switch sides, and toggle visibility. Overflow folds into More.",
+      "descriptionBand": "Drag to reorder or switch sides, and toggle visibility. Overflow folds into More.",
       "previewNote": "Previewed at the current sidebar width",
       "left": "Left",
       "leftNote": "Beside the traffic lights; stays shown when the sidebar is collapsed",
@@ -858,7 +858,7 @@
     },
     "zoom": {
       "name": "Window zoom",
-      "description": "How large the whole window draws. {{zoomIn}} and {{zoomOut}} work anywhere; over a conversation, scrolling with {{mod}} held works too.",
+      "description": "Overall window scale. Also works via {{zoomIn}} / {{zoomOut}} or {{mod}} + scroll over a thread.",
       "keywords": "zoom scale size bigger smaller interface window",
       "zoomIn": "Zoom in",
       "zoomOut": "Zoom out",
@@ -886,21 +886,21 @@
       },
       "ui": {
         "name": "Interface font",
-        "description": "Menus, buttons, the sidebar and Settings. Leave Chinese blank to fall back to the system Chinese font.",
+        "description": "Menus, buttons, sidebar, and Settings. Leave Chinese blank for the system default.",
         "cjkName": "Interface Chinese font",
-        "cjkDescription": "Optional Chinese font for menus, buttons, the sidebar and Settings. Follows the primary font; leave blank for the system Chinese font."
+        "cjkDescription": "Optional Chinese font for UI text; leave blank for system default."
       },
       "prose": {
         "name": "Reply font",
-        "description": "Replies and your messages in the thread. Leave Chinese blank to fall back to the system Chinese font.",
+        "description": "Thread messages and replies. Leave Chinese blank for the system default.",
         "cjkName": "Reply Chinese font",
-        "cjkDescription": "Optional Chinese font for replies and your messages in the thread. Follows the primary font; leave blank for the system Chinese font."
+        "cjkDescription": "Optional Chinese font for replies; leave blank for system default."
       },
       "code": {
         "name": "Code font",
-        "description": "Code blocks, inline code, diffs, the editor, and the terminal unless it has a font of its own. Primary lists monospace fonts only.",
+        "description": "Code blocks, diffs, editor, and terminal fallback. Monospace fonts only.",
         "cjkName": "Code Chinese font",
-        "cjkDescription": "Optional Chinese font for code blocks, inline code, diffs and the editor. Follows the primary code font; leave blank for the system Chinese font."
+        "cjkDescription": "Optional Chinese font for code; leave blank for system default."
       }
     },
     "text": {
@@ -924,7 +924,7 @@
     },
     "fontFamily": {
       "name": "Font",
-      "description": "A font installed on this computer, such as a Nerd Font for prompt icons. The code font fills in what it lacks.",
+      "description": "An installed font (e.g. Nerd Font); missing glyphs fall back to the code font.",
       "keywords": "font family typeface nerd font monospace icons",
       "default": "Code font"
     },
@@ -968,7 +968,7 @@
     },
     "newSessionWorkspace": {
       "name": "Default workspace for new sessions",
-      "description": "Where new project sessions start in Git repositories. Non-Git folders and empty repositories always use the local folder, and individual projects can override this in Worktree settings.",
+      "description": "Default workspace for new Git project sessions. Non-Git or empty repos use the local folder; projects can override.",
       "keywords": "worktree local default new session workspace branch remember git",
       "local": "Local folder",
       "localHint": "Start in the project folder; switching to a worktree applies to that send only.",
@@ -1020,12 +1020,12 @@
     },
     "subSessions": {
       "name": "Sub-sessions",
-      "description": "A sub-session an agent started finished a turn or failed. Off by default, as its main session gets the result; approvals still notify you.",
+      "description": "Notify when an agent’s sub-session finishes or fails; approvals still notify.",
       "keywords": "sub-session subagent child session main silent mute subtask"
     },
     "botWork": {
       "name": "Bot work sessions",
-      "description": "A Bot’s background work session finished a turn or failed. Off by default; Bot chats still notify as usual.",
+      "description": "Notify when a Bot’s background work session finishes or fails; Bot chats notify as usual.",
       "keywords": "bot work background session silent mute subtask"
     },
     "updates": {
@@ -1060,7 +1060,7 @@
     },
     "toastDuration": {
       "name": "In-app notice duration",
-      "description": "How long in-window notices for finished turns and requests stay on screen while Kettu is in front. Action feedback toasts are unchanged.",
+      "description": "How long in-window session notices stay visible while Kettu is focused.",
       "keywords": "in-app notice toast duration timeout stay dismiss manual",
       "6s": "6 seconds (default)",
       "15s": "15 seconds",
@@ -1069,7 +1069,7 @@
     },
     "sound": {
       "name": "Play a sound",
-      "description": "Configure subtle per-scenario sounds for approvals, finished turns, Bots, subtasks, and errors, with inline preview.",
+      "description": "Set subtle per-scenario sounds with inline preview.",
       "keywords": "audio sound chime tone alert preview muted background approval bot subtask routine error",
       "timing": {
         "name": "When to play sounds",
@@ -1114,7 +1114,7 @@
     },
     "island": {
       "name": "Dynamic Island",
-      "description": "What needs you comes out of the Dynamic Island at the top of the screen, where you can answer it. While it is on, those kinds come there instead of as notifications.",
+      "description": "Show items needing you in the top Dynamic Island to reply inline, replacing those system notifications.",
       "keywords": "notch menu bar",
       "retry": "Try again",
       "manage": "Manage in Marketplace",
@@ -1136,14 +1136,14 @@
       }
     },
     "alsoSent": {
-      "description": "Channels plugins add. Each channel picks its own notices on its plugin’s page in the Marketplace, independent of the switches above.",
+      "description": "Plugin channels configured on each plugin’s Marketplace page, independent of the switches above.",
       "keywords": "plugin channel webhook chat",
       "none": "No notices yet",
       "open": "Open {{plugin}}, which sends to {{channel}}",
       "mismatchBadge": "Extra notices on",
       "mismatchNote": "Still sends {{kinds}}, which are off in system notifications above."
     },
-    "footer": "Shows only while no Kettu window is in front. While one is, a session you are not looking at says in the window when its turn ends or it needs you.",
+    "footer": "System notifications appear only while Kettu is in the background; foreground alerts show in-window.",
     "groups": {
       "preview": "Preview",
       "when": "Notify me",
@@ -1157,14 +1157,14 @@
     "previewTitle": "Claude Code needs your approval",
     "previewBody": "kettu · run {{command}}",
     "previewTime": "now",
-    "footerWeb": "Shows only while this page is not in front. While it is, a session you are not looking at says on the page when its turn ends or it needs you."
+    "footerWeb": "System notifications appear only while this page is in the background; foreground alerts show on-page."
   },
   "account": {
     "name": "Kettu account",
     "description": "Not signed in. Signing in opens your browser.",
     "keywords": "account sign in log in login sign out log out kettu cloud profile email",
     "signIn": "Sign in",
-    "signInOnHost": "This page cannot sign in to a Kettu account. Sign in on the host, in the Kettu desktop app or with kettu login.",
+    "signInOnHost": "Sign in on the host desktop app or run kettu login there.",
     "signOut": "Sign out",
     "cancel": "Cancel",
     "manage": "Manage account",
@@ -1174,7 +1174,7 @@
     "notSignedIn": "Not signed in",
     "refreshFailed": "Refresh failed",
     "refreshProblems": {
-      "socks-proxy-auth": "Account refresh failed: Electron does not support SOCKS proxies with a username or password. Update Settings › Advanced › Proxy to use Environment & system, an HTTP/HTTPS proxy, or a local unauthenticated SOCKS bridge.",
+      "socks-proxy-auth": "Refresh failed: authenticated SOCKS proxies aren’t supported. Switch to HTTP/HTTPS or an unauthenticated proxy in Settings › Advanced › Proxy.",
       "proxy": "Account refresh failed through the current proxy. Check Settings › Advanced › Proxy or switch to Environment & system.",
       "keychain": "The system keychain could not decrypt the saved sign-in right now. Unlock your system keychain and try again, or sign in again."
     },
@@ -1227,7 +1227,7 @@
       "paused": "Paused",
       "canceled": "Ended"
     },
-    "note": "Sessions, agents and remote access on your own network all work without an account. Signing in adds Kettu’s cloud services: the relay, publishing artifacts to Kettu and sending problem reports.",
+    "note": "Local sessions, agents, and LAN remote access need no account. Sign in for relay, publishing, and problem reports.",
     "clear": {
       "button": "Sign out and clear…",
       "title": "Sign out and clear this browser?",
@@ -1247,7 +1247,7 @@
       "defaultName": "Default browser",
       "defaultDescription": "Built-in by default; switch to your desktop browser in any session.",
       "connectionName": "Desktop browser connection",
-      "connectionDescription": "Connect through the official Kettu browser extension (Native Messaging) or Chrome 144+ direct remote debugging.",
+      "connectionDescription": "Connect via the Kettu browser extension or Chrome 144+ remote debugging.",
       "keywords": "browser engine external chrome edge brave arc extension download website install autoconnect remote debugging cdp native messaging",
       "warning": "Allows agents in new sessions to use your desktop browser instead of Kettu’s isolated built-in browser.",
       "modes": {
@@ -1309,7 +1309,7 @@
       "portReady": "Remote debugging on",
       "installed": "Installed",
       "notInstalled": "Not detected",
-      "chromiumNote": "Supports Chrome, Edge, Brave, Arc, Dia and Vivaldi (Chromium). For Firefox and Safari, continue using Kettu built-in or Bring sign-ins below.",
+      "chromiumNote": "Supports Chromium browsers (Chrome, Edge, Brave, Arc, Dia, Vivaldi). Use Built-in or Bring sign-ins for Firefox and Safari.",
       "modeDescriptions": {
         "builtin": "Isolated Kettu browser window. Cookies and logins stay separate from your everyday browser.",
         "extension": "Control tabs in your everyday Chromium browser through the Kettu browser extension.",
@@ -1325,7 +1325,7 @@
       },
       "autoCloseTabs": {
         "name": "Auto-close temporary tabs when turn ends",
-        "description": "Closes temporary external browser tabs opened by the agent after a turn finishes. Tabs marked to keep open, interacted with by you, dragged out of the Kettu group, or shared by you stay open.",
+        "description": "Close temporary tabs opened by the agent after a turn; keeps tabs you interacted with or marked to keep.",
         "keywords": "external browser auto close temporary tabs cleanup turn end kettu group chrome edge"
       },
       "idleDetach": {
@@ -1371,7 +1371,7 @@
     },
     "proxy": {
       "name": "Browser proxy",
-      "description": "Applies only to Kettu’s built-in browser; agents, npx, and updates are unaffected.",
+      "description": "Applies only to Kettu’s built-in browser.",
       "catalogDescription": "Configure a proxy for Kettu’s built-in browser independently from agents, npx, and updates. Accepts \"follow\" (follow global), \"direct\" (no proxy), or a custom proxy URL such as http://127.0.0.1:8899.",
       "keywords": "proxy http https socks5 network built-in browser direct bypass whistle charles mitmproxy",
       "follow": "Follow global",
@@ -1383,14 +1383,14 @@
       "pathQueryFragment": "Proxy URLs cannot include a path, query, or fragment. Use only scheme://host:port, such as http://127.0.0.1:8899.",
       "socksCredentials": "SOCKS proxies with a username or password are not supported by Electron. Use an HTTP/HTTPS proxy, Follow global / No proxy, or a local unauthenticated SOCKS bridge instead.",
       "draftNote": "Takes effect as soon as you enter a valid proxy URL; applies only to the built-in browser.",
-      "customActiveNote": "Applies only to the built-in browser partition and takes effect immediately. Local dev servers and loopback addresses stay direct.",
+      "customActiveNote": "Applies immediately to the built-in browser; local dev servers stay direct.",
       "directNote": "The built-in browser always connects directly, ignoring global and system proxies.",
       "followGlobalCustomNote": "Following the global custom proxy ({{url}}); local dev servers stay direct. <link>Open Advanced › Proxy</link>",
-      "followSystemNote": "Following the system proxy. If you enable “Apply to built-in browser” in <link>Advanced › Proxy</link>, it will apply here too."
+      "followSystemNote": "Following system proxy; enabling “Apply to built-in browser” in <link>Advanced › Proxy</link> overrides this."
     },
     "openLinksIn": {
       "name": "Open links in",
-      "description": "Where links in an agent’s reply open. {{mod}}-click uses the other one. Local addresses always open in the session browser.",
+      "description": "Where reply links open ({{mod}}-click uses the other). Local URLs always use the session browser.",
       "keywords": "link url browser open default chrome safari session",
       "defaultBrowser": "Default browser",
       "session": "Session browser",
@@ -1419,7 +1419,7 @@
       "removed": "Removed {{origin}}",
       "removeFailed": "Couldn’t remove {{origin}}: {{reason}}",
       "in": "Allowed in {{projects}}",
-      "note": "Agents open these without asking. A site is added here when you choose “Always for this project” on its card."
+      "note": "Added when you choose “Always for this project” on a site card; agents open them without asking."
     }
   },
   "computer": {
@@ -1437,18 +1437,18 @@
     },
     "tunnels": {
       "group": "Port tunnels",
-      "description": "Only 127.0.0.1 and ::1 loopback ports are reachable—no LAN pivoting. Up to 64 concurrent tunnels per device, reclaimed after 10 minutes idle.",
+      "description": "Loopback ports only by default (127.0.0.1 / ::1). Up to 64 tunnels per device; reclaimed after 10m idle.",
       "keywords": "port tunnel forward loopback localhost 127.0.0.1 data lane",
       "stateOn": "Enabled",
       "stateOff": "Off",
       "toggle": {
         "name": "Allow paired devices to open port tunnels",
-        "description": "On by default for paired devices. Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats.",
-        "activeDescription": "Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats."
+        "description": "Runs on an isolated encrypted channel without blocking streaming replies.",
+        "activeDescription": "Runs on an isolated encrypted channel without blocking streaming replies."
       },
       "lan": {
         "name": "Allow forwarding LAN addresses",
-        "description": "Off by default. When enabled, paired devices can also forward non-loopback LAN hosts reachable by this computer."
+        "description": "Let paired devices forward ports on other LAN hosts reachable from this computer."
       },
       "readOnlyHostLine": "Controlled locally on {{host}}. Current status: {{state}}",
       "readOnlyGenericLine": "Controlled locally on that host. Current status: {{state}}",
@@ -1484,7 +1484,7 @@
     },
     "inbox": {
       "group": "File inbox",
-      "description": "Streams multi-GB files into .part staging files and commits atomically after full SHA-256 verification.",
+      "description": "Streams large files and verifies SHA-256 before writing.",
       "keywords": "file inbox drop transfer folder disk space receive",
       "sendFile": "Send files",
       "dir": {
@@ -1527,13 +1527,13 @@
     "enabled": {
       "name": "Let agents use this computer",
       "name_web": "Let agents use {{host}}",
-      "description": "Agents read the windows of your apps and click and type in them, in the background, for turns you send from this computer. Each app asks you before its first use in a session.",
-      "description_web": "Agents read the windows of apps on {{host}} and click and type in them, in the background, for turns sent from {{host}}. Each app asks before its first use in a session.",
+      "description": "Let agents view and control app windows on this computer. Each app asks before first use in a session.",
+      "description_web": "Let agents view and control app windows on {{host}}. Each app asks before first use in a session.",
       "keywords": "computer use desktop apps screen mouse keyboard accessibility automation"
     },
     "allowRemoteAgentAutomation": {
       "name": "Allow paired computers’ Agents to automate this computer",
-      "description": "Off by default and changeable only on this computer. When on, local Agents on your paired computers can call Computer use here over the encrypted channel, subject to blocked apps, shortcut guards, and the top-of-screen indicator.",
+      "description": "Local-only setting. Lets agents on paired computers call Computer use here under the same blocklist and screen indicator.",
       "keywords": "remote agent automation paired computer cross-host computer use",
       "localOnlyNote": "Can only be turned on or off locally on {{host}}.",
       "localOnlyNoteGeneric": "Can only be turned on or off locally on that computer."
@@ -1609,7 +1609,7 @@
       "idPlaceholderLinux": "Executable name (e.g. bank)",
       "namePlaceholder": "Display name (optional)",
       "alreadyBlocked": "This app is already in Blocked apps.",
-      "builtinNote": "Built-in blocked apps (password managers, terminals, system settings, browsers, and Kettu itself) are always blocked and cannot be removed. Blocking an app removes it from Always allowed and stops any active action on it immediately.",
+      "builtinNote": "Built-in blocked apps (password managers, terminals, system settings, browsers, Kettu) stay blocked. Adding an app revokes Always allowed and stops active control.",
       "older": "Update Kettu on {{host}} to manage blocked apps.",
       "olderGeneric": "Update Kettu on this host to manage blocked apps."
     }
@@ -1626,17 +1626,17 @@
       "wrongRanges": "These are not valid address ranges and have no effect: {{entries}}",
       "applyToBrowser": {
         "name": "Apply to built-in browser",
-        "description": "Route Kettu’s built-in browser through this proxy and its bypass list. Local dev servers stay direct. For a separate one, use <link>Browser proxy</link> below.",
-        "overriddenDirect": "The built-in browser is currently set to “No proxy”, so this toggle is overridden. Change it in <link>Browser proxy</link> below.",
-        "overriddenCustom": "The built-in browser currently uses its own custom proxy ({{url}}), so this toggle is overridden. Change it in <link>Browser proxy</link> below."
+        "description": "Share this proxy with the built-in browser (local dev servers stay direct). Override in <link>Browser proxy</link> below.",
+        "overriddenDirect": "Overridden by the built-in browser’s “No proxy” setting. Change in <link>Browser proxy</link> below.",
+        "overriddenCustom": "Overridden by the built-in browser’s custom proxy ({{url}}). Change in <link>Browser proxy</link> below."
       },
       "invalid": "Enter a URL such as http://proxy.example.com:8080",
       "pathQueryFragment": "Proxy URLs cannot include a path, query, or fragment. Use only scheme://host:port, such as http://proxy.example.com:8080.",
-      "socksCredentials": "SOCKS proxies with a username or password are not supported by Electron and break account refresh and remote relay connections. Use Environment & system, an HTTP/HTTPS proxy, or a local unauthenticated SOCKS bridge instead.",
+      "socksCredentials": "Authenticated SOCKS proxies aren’t supported by Electron and break sign-in and relay. Use HTTP/HTTPS or an unauthenticated proxy.",
       "environmentNote": "Uses environment proxy variables first, falling back to the system proxy until a URL is in.",
-      "browserFollowNote": "The built-in browser follows the system proxy by default. To set or disable a proxy just for the browser, use <link>Browser proxy</link> below.",
-      "browserOverriddenDirectNote": "The built-in browser is currently set to “No proxy” and ignores both this setting and the system proxy. Change it in <link>Browser proxy</link> below.",
-      "browserOverriddenCustomNote": "The built-in browser currently uses its own custom proxy ({{url}}) and ignores both this setting and the system proxy. Change it in <link>Browser proxy</link> below.",
+      "browserFollowNote": "Built-in browser follows the system proxy by default. Override in <link>Browser proxy</link> below.",
+      "browserOverriddenDirectNote": "Built-in browser is set to “No proxy” and ignores this setting. Change in <link>Browser proxy</link> below.",
+      "browserOverriddenCustomNote": "Built-in browser uses its own proxy ({{url}}) and ignores this setting. Change in <link>Browser proxy</link> below.",
       "test": {
         "button": "Test connection",
         "testing": "Testing proxy connection…",
@@ -1674,7 +1674,7 @@
     },
     "detailedRecords": {
       "name": "Detailed records",
-      "description": "Also records the full messages with agents: prompts, code and tool output, with any keys an agent read. Turns off after 24 hours.",
+      "description": "Records full prompts, code, and tool output (including any keys read). Turns off after 24 hours.",
       "keywords": "verbose debug trace logs",
       "left_one": "{{count}} hour left",
       "left_other": "{{count}} hours left",
@@ -1683,7 +1683,7 @@
     },
     "hardwareAcceleration": {
       "name": "Hardware acceleration",
-      "description": "Draws Kettu with the graphics card. Turn it off if the window flickers, goes blank or Kettu closes by itself. Takes effect after a restart.",
+      "description": "Draw the UI with the GPU. Turn off if the window flickers, goes blank, or crashes (restart required).",
       "keywords": "gpu graphics card hardware acceleration flicker blank black screen crash rendering",
       "restart": "Restart"
     },
@@ -1723,7 +1723,7 @@
     },
     "scratchRoot": {
       "name": "No-project session folder",
-      "description": "Default root folder where new no-project (scratch) sessions create their working directories. Existing sessions keep their original paths.",
+      "description": "Default root folder for new no-project sessions; existing sessions stay unchanged.",
       "keywords": "scratch no project workspace root folder directory default path",
       "default": "Default (data folder)",
       "choose": "Choose…",
@@ -1731,9 +1731,9 @@
     },
     "scratchSessionSubdirs": {
       "name": "Create a separate scratch-* subfolder per session",
-      "description": "Keep each new no-project session in its own dated scratch-* subfolder. Turn off to work directly in the selected folder (multiple sessions sharing one folder may overwrite files; imported artifacts and detached Bot chats stay isolated).",
+      "description": "Give each new no-project session its own subfolder. Off shares the selected folder directly, which may overwrite files on concurrent runs.",
       "keywords": "scratch subfolder subdirectory direct shared folder no project isolate",
-      "directWarning": "Multiple no-project sessions share this folder directly and concurrent runs may overwrite each other's files. Imported artifacts and detached Bot sessions still use isolated scratch-* subfolders."
+      "directWarning": "Multiple no-project sessions will share this folder and concurrent runs may overwrite files."
     },
     "dataFolder": {
       "name": "Data folder",
@@ -1743,7 +1743,7 @@
     },
     "storage": {
       "name": "Storage & safe cleanup",
-      "description": "Scan local caches, rotated logs, stale installers and search index, and reclaim space safely without affecting conversation history.",
+      "description": "Scan regenerable logs, caches, stale installers, and search index without touching chat history.",
       "keywords": "storage disk space cleanup cache logs search.db threads.db vacuum installers",
       "rescan": "Rescan",
       "selectAll": "Select all",
@@ -1764,7 +1764,7 @@
       "emptyCategory": "Nothing to clean",
       "rebuildsBadge": "Rebuild & compact",
       "protectedBadge": "Protected · Not cleaned",
-      "safetyNote": "Runs online without interrupting active sessions. Only regenerable logs, caches, stale update packages and the derived search index are touched — conversation history, tool outputs and browser sign-ins stay intact.",
+      "safetyNote": "Runs online without interrupting sessions; chat history and browser sign-ins stay intact.",
       "categories": {
         "rotatedLogs": {
           "name": "Historical rotated logs",
@@ -1858,9 +1858,9 @@
     },
     "commandsAndRoles": {
       "commandsName": "Your commands",
-      "commandsDescription": "Markdown slash commands from your Kettu commands folder. Commands provided by plugins appear on each plugin's Marketplace page.",
+      "commandsDescription": "Slash commands from your local folder; plugin commands appear on each plugin’s page.",
       "rolesName": "Your roles",
-      "rolesDescription": "Reusable session roles from your Kettu roles folder. Roles provided by plugins appear on each plugin's Marketplace page.",
+      "rolesDescription": "Custom roles from your local folder; plugin roles appear on each plugin’s page.",
       "keywords": "commands roles slash prompt markdown folder custom",
       "commandsCount_one": "{{count}} command",
       "commandsCount_other": "{{count}} commands",
@@ -1924,12 +1924,12 @@
     },
     "piPermissionModes": {
       "name": "Permission modes",
-      "description": "Off by default to keep Pi native without injecting permission modes or tool interception. Turn on to enable Kettu’s permission modes (Default, Accept edits, Auto, Plan, Full access) for interactive sessions.",
+      "description": "Inject Kettu’s permission modes (Default, Accept edits, Auto, Plan, Full access) into interactive Pi sessions.",
       "keywords": "pi permission mode native pure inject plan tool gate"
     },
     "startMode": {
       "name": "Mode for new sessions",
-      "description": "The permission mode a new session starts in, whatever a project’s own settings say. Sessions an agent starts never get Full access.",
+      "description": "Default permission mode for new sessions, overriding project settings. Agent-started sessions never get Full access.",
       "follow": {
         "claude-code": "Follow Claude Code",
         "codex": "Follow Codex",
@@ -1988,7 +1988,7 @@
     },
     "proxy": {
       "name": "Proxy",
-      "description": "Applies only to this agent, including installing and updating it. Does not affect Kettu, other agents, or npx.",
+      "description": "Applies only to this agent, including install and updates.",
       "catalogDescription": "Override the proxy for this agent, including installing and updating it, without affecting Kettu, other agents, or npx. Set \"follow\" (follow global), \"direct\" (no proxy), or a custom proxy URL such as http://proxy.example.com:8080.",
       "keywords": "proxy network http https socks5 direct bypass agent no proxy",
       "follow": "Follow global",
@@ -2001,8 +2001,8 @@
       "socksCredentials": "SOCKS proxies with a username or password are not supported. Use an HTTP/HTTPS proxy, Follow global / No proxy, or a local unauthenticated SOCKS bridge instead.",
       "socksRefused": "{{agent}} cannot connect through a SOCKS proxy. Use an HTTP proxy address instead.",
       "draftNote": "Enter a valid proxy URL to save. Takes effect on this agent’s next start.",
-      "customActiveNote": "Applies only to this agent and takes effect on its next start. Localhost addresses stay direct.",
-      "directNote": "This agent connects directly, ignoring both global and environment proxy variables. Takes effect on its next start.",
+      "customActiveNote": "Takes effect on next start; localhost stays direct.",
+      "directNote": "Connects directly, ignoring global and environment proxies. Takes effect on next start.",
       "followGlobalCustomNote": "Following the global custom proxy ({{url}}). <link>Open Advanced › Proxy</link>",
       "followEnvironmentNote": "Following the global proxy setting (environment & system). <link>Open Advanced › Proxy</link>",
       "addFollowCustomHint": "Follows Advanced › Proxy ({{url}}).",
@@ -2014,7 +2014,7 @@
       "auto": "Auto",
       "compact": {
         "name": "Auto-compact window",
-        "description": "How many tokens of a conversation Claude Code lets build up before it compacts it. Set one for all models, and a different one for a model if you like. Auto lets Claude Code decide. A project’s own settings win in that project, and a change applies from the next session.",
+        "description": "Token threshold for auto-compaction (optional per-model overrides; Auto lets Claude Code decide). Project settings win; applies next session.",
         "all": "All models",
         "sameAsAll": "Same as all models",
         "add": "Add a model",
@@ -2025,7 +2025,7 @@
       },
       "cache": {
         "name": "Prompt cache",
-        "description": "How long Claude Code keeps a conversation’s prompt cache warm. Auto is 1 hour on a subscription within its limits, and 5 minutes on an API key or a cloud provider; 1-hour cache writes cost more. A project’s own settings win in that project, and a change applies from the next session.",
+        "description": "How long prompt cache stays warm. Auto uses 1h on subscriptions within limits and 5m on API keys (1h writes cost more). Project settings win; applies next session.",
         "5m": "5 minutes",
         "1h": "1 hour"
       }
@@ -2035,11 +2035,11 @@
       "catalog": "When the agent’s harness compacts a conversation on its own, in the unit its own setting takes.",
       "keywords": "auto compact context threshold window Antigravity agy",
       "description": {
-        "window": "The context size in tokens {{harness}} works within, compacting the conversation as it nears it. Auto lets {{harness}} decide. A project’s own settings win in that project, and a change applies from the next session.",
-        "trigger": "How many tokens of a conversation {{harness}} lets build up before it compacts it. Auto lets {{harness}} decide. A project’s own settings win in that project, and a change applies from the next session.",
-        "percent": "How full {{harness}} lets the context window get before it compacts the conversation. Auto lets {{harness}} decide. A project’s own settings win in that project, and a change applies from the next session.",
-        "reserve": "How many tokens of the context window {{harness}} keeps free; it compacts the conversation once less is left. Auto lets {{harness}} decide. A project’s own settings win in that project, and a change applies from the next session.",
-        "kettuThreshold": "How full the context window gets before Kettu automatically sends /compact after a turn (85% by default); choose Off to disable. This is Kettu’s threshold compaction, separate from agy’s own compaction and the Idle sessions switch."
+        "window": "Target context size (tokens) before {{harness}} compacts (Auto lets it decide). Project settings win; applies next session.",
+        "trigger": "Token count before {{harness}} compacts (Auto lets it decide). Project settings win; applies next session.",
+        "percent": "Context share before {{harness}} compacts (Auto lets it decide). Project settings win; applies next session.",
+        "reserve": "Tokens {{harness}} keeps free before compacting (Auto lets it decide). Project settings win; applies next session.",
+        "kettuThreshold": "Automatically send /compact after a turn once context reaches this share (default 85%)."
       },
       "off": "Off",
       "older": "{{host}} needs Kettu {{version}} or later to change this.",
@@ -2052,13 +2052,13 @@
       "typeModel": "Type a model id"
     },
     "keyOnly": {
-      "note": "This agent signs in only with an API key. {{name}} keeps its browser and WeChat sign-in for the whole computer, outside this agent’s folder, so a second agent would share that account."
+      "note": "API key sign-in only ({{name}} shares browser and WeChat sign-ins computer-wide)."
     },
     "codebuddy": {
       "site": {
         "name": "Site",
-        "description": "Which Codebuddy service this agent talks to, codebuddy.ai or copilot.tencent.com. An API key must come from the same site. Automatic follows the account the agent signs in with. A change applies from the next start of the agent.",
-        "descriptionKey": "Which Codebuddy service this agent talks to, codebuddy.ai or copilot.tencent.com. Its API key must come from the same site. A change applies from the next start of the agent.",
+        "description": "Which Codebuddy site to use. API keys must match the site; Automatic follows the signed-in account. Applies on next start.",
+        "descriptionKey": "Which Codebuddy site to use. Its API key must come from the same site. Applies on next start.",
         "automatic": "Automatic",
         "international": "International",
         "china": "China",
@@ -2113,10 +2113,10 @@
       "released": "{{version}} is out",
       "noticeTitle": "{{name}} {{version}} is available",
       "noticeTitleAdapterOnly": "{{package}} {{version}} is available",
-      "noticeBodyAdapterOnly": "You have {{package}} {{current}}, the adapter that runs your {{command}}. The new version installs next to it: running sessions keep going, and {{name}} uses it from its next start, still with your {{command}}. If it cannot install, the current version stays.",
-      "noticeBodySdkOnly": "You have {{package}} {{current}}, the SDK that runs your {{command}}. The new version installs next to it: running sessions keep going, and {{name}} uses it from its next start, still with your {{command}}. If it cannot install, the current version stays.",
+      "noticeBodyAdapterOnly": "Current adapter: {{package}} {{current}} (for {{command}}). Installs alongside without disrupting running sessions; {{name}} uses it on next start.",
+      "noticeBodySdkOnly": "Current SDK: {{package}} {{current}} (for {{command}}). Installs alongside without disrupting running sessions; {{name}} uses it on next start.",
       "noticeTitleAdapter": "A new version of {{name}} is available",
-      "noticeBody": "You have {{current}}. The new version installs next to it: running sessions keep going, and {{name}} uses it from its next start. If it cannot install, the current version stays.",
+      "noticeBody": "Current: {{current}}. Installs alongside without disrupting running sessions; {{name}} uses it on next start.",
       "button": "Update",
       "updateAll": "Update all ({{count}})",
       "queued": "Queued",
@@ -2155,14 +2155,14 @@
     "default": "Default",
     "footerBefore": "To use another program, install it in ",
     "footerAfter": ".",
-    "registrationNote": "Kettu adds an agent for each harness it finds when a computer first starts, and for each one you install in Kettu. Any other, such as a program you install later in a terminal, you add here yourself. An agent you remove is not added back on its own.",
+    "registrationNote": "Harnesses found on first launch or installed in Kettu are added automatically; add others here.",
     "onHarness": "on {{harness}}",
     "openHarness": "Open {{harness}} in Harnesses",
     "mcpServers": {
       "limit": {
-        "copy": " {{agent}} may also run the servers in its own configuration, which Kettu cannot turn off: tools you turn off in the Marketplace stay usable through a copy there.",
-        "alias": " If {{agent}}’s own configuration has one of them under another name, Kettu cannot turn that copy off, and tools you turn off in the Marketplace stay usable through it.",
-        "extension": " If another MCP extension is installed in {{agent}}, Kettu cannot turn off the servers in its own configuration, and tools you turn off in the Marketplace stay usable through a copy there."
+        "copy": "Kettu cannot disable servers in {{agent}}’s own config, so tools turned off in Marketplace may stay reachable there.",
+        "alias": "If {{agent}}’s own config registers the same server under another name, Kettu cannot disable that copy.",
+        "extension": "If {{agent}} has another MCP extension installed, Kettu cannot disable servers in its own config."
       },
       "name": "MCP servers",
       "description": "Kettu’s own server and the ones you install. Manage them in Marketplace.",
@@ -2318,8 +2318,8 @@
         "officialEnabledHint": "Use this agent’s official account and native models",
         "nativeEnabledHint": "Use the CLI’s built-in providers and models",
         "emptyProvidersHint": "No Model APIs configured yet. You can add one on the agent detail page after adding.",
-        "effectProviderOnly_one": "Ready via {{count}} selected Model API — no official sign-in prompt and official models stay hidden.",
-        "effectProviderOnly_other": "Ready via {{count}} selected Model APIs — no official sign-in prompt and official models stay hidden.",
+        "effectProviderOnly_one": "Uses {{count}} selected model provider right away, hiding official sign-in and native models.",
+        "effectProviderOnly_other": "Uses {{count}} selected model providers right away, hiding official sign-in and native models.",
         "effectNone": "Official source is off and no Model API is selected. Add and turn on a Model API on the agent detail page after adding.",
         "effectBoth_one": "Both the official source and {{count}} selected Model API will be enabled.",
         "effectBoth_other": "Both the official source and {{count}} selected Model APIs will be enabled."
@@ -2360,11 +2360,11 @@
       "key": "API key",
       "model": "Model",
       "modelPlaceholder": "Optional; {{name}}’s default when empty",
-      "noteClaude": "Claude Code keeps the key in the settings.json of this agent’s folder; Kettu keeps no copy and never reads it back. {{command}} in a terminal with this folder uses it too.",
-      "noteCodex": "Codex keeps the key through its own codex login; Kettu keeps no copy. For another provider, set it up in this folder’s config.toml.",
-      "noteCodebuddy": "Codebuddy Code keeps the key in the settings.json of this agent’s folder; Kettu keeps no copy and never reads it back. Create the key on the site this agent uses: codebuddy.ai/profile/keys for International, copilot.tencent.com/profile for China.",
-      "noteDeepSeek": "DeepSeek Harness keeps the key in its own configuration folder; Kettu keeps no copy and never reads it back.",
-      "noteGlm": "GLM Agent keeps the key in credentials.json in its configuration folder; Kettu keeps no copy and never reads it back. Create a Coding Plan API key at z.ai/manage-apikey/apikey-list. Z_AI_API_KEY in your environment overrides it.",
+      "noteClaude": "Saved by Claude Code in this agent’s settings.json (Kettu keeps no copy); {{command}} in a terminal uses it too.",
+      "noteCodex": "Saved via codex login (Kettu keeps no copy). Configure other providers in this folder’s config.toml.",
+      "noteCodebuddy": "Saved in this agent’s settings.json (Kettu keeps no copy). Create keys at codebuddy.ai/profile/keys (Intl) or copilot.tencent.com/profile (China).",
+      "noteDeepSeek": "Saved in DeepSeek Harness’s own config folder; Kettu keeps no copy.",
+      "noteGlm": "Saved in credentials.json (Kettu keeps no copy). Create a Coding Plan key at z.ai/manage-apikey/apikey-list; Z_AI_API_KEY overrides it.",
       "baseUrlOptional": "Base URL (optional)",
       "modelOptional": "Model (optional)",
       "envSet": "Set. Kettu keeps it and passes it only to {{name}} when it starts."
@@ -2457,19 +2457,19 @@
       "keywords": "idle release memory process limit prompt cache Claude Code Google Antigravity Codebuddy Pi DeepSeek",
       "release": {
         "name": "Release idle sessions’ agents",
-        "description": "Ending an idle session’s agent process frees memory. Your next message brings it back, and its first reply comes a few seconds later. Sessions with running work are not affected. The times apply to every agent. A limit on idle processes counts only Claude Code, Google Antigravity, Codebuddy Code, Pi and DeepSeek Harness.",
+        "description": "End idle agent processes to save memory. Your next message resumes them (a few seconds slower); active work is unaffected.",
         "auto": "Auto",
         "custom": "Custom",
         "never": "Never"
       },
       "auto": {
-        "plenty": "Memory is plentiful: released {{outOfView}} after leaving view or after {{inView}} idle in view.",
-        "plentyLimit": "Memory is plentiful: released {{outOfView}} after leaving view or after {{inView}} idle in view, at most {{limit}} idle.",
-        "tight": "Memory is tight: released {{outOfView}} after leaving view or after {{inView}} idle in view.",
-        "tightLimit": "Memory is tight: released {{outOfView}} after leaving view or after {{inView}} idle in view, at most {{limit}} idle.",
-        "unknown": "The memory state could not be read: released {{outOfView}} after leaving view or after {{inView}} idle in view.",
-        "critical": "Memory is critical: idle sessions are released now.",
-        "noneKept": "This computer has little memory: agents the idle process limit counts are released as soon as they are idle, others {{outOfView}} after leaving view or after {{inView}} idle in view."
+        "plenty": "Memory plentiful: release {{outOfView}} off-screen or {{inView}} idle on screen.",
+        "plentyLimit": "Memory plentiful: release {{outOfView}} off-screen or {{inView}} idle on screen, up to {{limit}} idle.",
+        "tight": "Memory tight: release {{outOfView}} off-screen or {{inView}} idle on screen.",
+        "tightLimit": "Memory tight: release {{outOfView}} off-screen or {{inView}} idle on screen, up to {{limit}} idle.",
+        "unknown": "Memory unknown: release {{outOfView}} off-screen or {{inView}} idle on screen.",
+        "critical": "Memory critical: idle sessions release immediately.",
+        "noneKept": "Low memory: reclaimable agents release immediately when idle; others {{outOfView}} off-screen or {{inView}} on screen."
       },
       "outOfView": {
         "name": "After leaving view",
@@ -2484,12 +2484,11 @@
         "description": "Beyond it, the session used least recently is released first.",
         "none": "No limit"
       },
-      "cacheNote": "With Claude Code, neither time waits past a session’s prompt cache, after which its next turn writes the cache again anyway. Other agents do not report how long their cache lasts, so they follow the times as set.",
-      "never": "Idle sessions keep their agent. Archiving, deleting, switching agent and quitting Kettu still end it.",
+      "cacheNote": "Claude Code releases no later than prompt cache expiry; other agents follow the times above.",
+      "never": "Idle sessions keep their agent until archived, deleted, switched, or quit.",
       "compact": {
         "name": "Compact context while idle",
-        "description": "Compacts an idle session once, shortly before its prompt cache expires, once its context reaches the configured threshold. It uses some of your quota, and early details become a summary. The full record stays viewable.",
-        "support": "Works with Claude Code (long caches such as 1 hour by default; 5-minute caches stay skipped unless enabled below). Other agents do not report how long their cache lasts, so they are not supported. Google Antigravity’s post-turn threshold auto-compaction is configured on its own agent page and is unaffected by this switch.",
+        "description": "Compact once while idle before a long prompt cache expires (Claude Code only). Uses some quota; full history stays viewable.",
         "keywords": "idle compact context summary prompt cache quota threshold Claude Code",
         "minPercent": {
           "name": "Minimum context usage",
@@ -2502,7 +2501,7 @@
         },
         "shortCache": {
           "name": "Include 5-minute short caches",
-          "description": "Also compact sessions with a 5-minute prompt cache (1 minute before expiry). Off by default so brief pauses are left alone."
+          "description": "Also compact 5-minute caches (1 minute before expiry); brief pauses may trigger compaction."
         }
       },
       "minutes_one": "{{count}} minute",
@@ -2511,12 +2510,12 @@
       "hours_other": "{{count}} hours",
       "fallback": {
         "title": "Claude Code {{version}} lost the prompt cache after resuming",
-        "body": "Twice in a row, a session resumed on this version read less than half of its context from the prompt cache. So idle sessions keep their agent until their cache expires, over the settings below, until Claude Code updates to another version. When memory is critical they are still released."
+        "body": "Resumed sessions on this version repeatedly missed prompt cache. Idle release waits for cache expiry (unless memory is critical) until Claude Code updates."
       }
     },
     "started": {
       "group": "Sessions agents start",
-      "note": "No limit by default; set guardrails as needed. Higher limits let agents use more of your plan.",
+      "note": "Unlimited by default; higher limits can use more of your plan.",
       "keywords": "agent started sessions sub-sessions limit concurrent reports unarchived start_session",
       "unlimited": "No limit",
       "invalid": "Leave empty for no limit, or enter a whole number from {{min}} to {{max}}.",
@@ -2538,19 +2537,19 @@
       "keywords": "Workflow suggest auto pick steps tasks flow custom model",
       "enabled": {
         "name": "Enable Workflows",
-        "description": "Show workflow triggers, tools and the built-in kettu-workflows skill in regular sessions. Turning this off keeps existing tasks readable while hiding workflow suggestions."
+        "description": "Enable workflow triggers and tools in regular sessions. Existing tasks stay readable when off."
       },
       "suggest": {
         "name": "Agents can suggest a workflow",
-        "description": "In a regular session, an agent offers a workflow when it thinks the work needs one, and it starts only when you click Start. Turned off, agents don’t see the feature."
+        "description": "Let agents suggest a workflow when helpful; nothing starts until you click Start."
       },
       "steps": {
         "name": "Steps working at once",
-        "description": "Across every task on this computer. One task runs at most 3 steps at once, and the rest wait their turn. Your own sessions don’t count."
+        "description": "Shared across all tasks here (up to 3 concurrent steps per task); regular sessions don’t count."
       },
       "defaultStepAgent": {
         "name": "Default step agent",
-        "description": "Applies to workflow steps without an explicit pin or role. Steps with a pinned agent or role still follow their own configuration.",
+        "description": "Used for steps without a pinned agent or role.",
         "keywords": "workflow step default agent model auto follow starting session pinned inherit custom",
         "auto": "Auto",
         "autoHint": "Pick automatically from the allowed list below",
@@ -2567,7 +2566,7 @@
       },
       "customModels": {
         "name": "Custom & gateway models",
-        "description": "Save custom model IDs per agent so they appear in model pickers and can be labeled with Fast / Balanced / Strong tiers for Auto mode.",
+        "description": "Save custom model IDs per agent for model pickers and Auto mode.",
         "agentLabel": "Agent",
         "modelLabel": "Custom model ID",
         "tierLabel": "Capability tier for {{model}}",
@@ -2591,8 +2590,8 @@
       },
       "auto": {
         "group": "Agents Auto can pick",
-        "note": "When a step is Auto, the agent handing off to it picks one of these, with its model and effort. You can still pin any of them to a step on the workflow’s page in the Marketplace.",
-        "apiKeys": "An agent signed in with an API key starts off here, since every step it runs is paid by the token.",
+        "note": "Auto steps pick from the enabled agents below; individual steps can still be pinned on the workflow page.",
+        "apiKeys": "API-key agents start off because every step bills per token.",
         "noneTitle": "No enabled agents",
         "noneHint": "Add and enable an agent in Settings › Agents so Auto can pick it for workflow steps.",
         "rowName": "Auto can pick {{agent}}",
@@ -2602,7 +2601,7 @@
         "readFailed": "Couldn’t read the workflow settings",
         "pool": {
           "name": "Default Auto model pool",
-          "description": "Limit Auto mode to specific Agent + Model combinations. New Auto tasks inherit this pool until overridden.",
+          "description": "Restrict Auto mode to these agent + model pairs; new Auto tasks inherit this pool.",
           "keywords": "auto model pool candidate default agent model restrict subset",
           "unrestricted": "All models from allowed agents",
           "emptySummary": "Restricted · 0 models selected (Auto steps will pause)",
@@ -2655,13 +2654,13 @@
       "models_one": "{{count}} model",
       "models_other": "{{count}} models",
       "unread": "Shows once {{name}} has started.",
-      "hint": "{{name}} signs in to each provider itself: Add provider opens {{name}} in a terminal, where /login signs in to a subscription or an API key is set. Kettu never sees the credentials.",
+      "hint": "Add provider opens {{name}} in a terminal to sign in with /login or set an API key. Kettu never sees credentials.",
       "title": "Model providers",
       "sectionSubtitle": "Turn on the ones to use in {{agent}}",
       "pickButton": "Choose providers",
       "emptyTitle": "No model providers selected",
       "emptyCatalogLead": "No model providers added yet. Pick one to add and enable it right here:",
-      "emptyHintPick": "Choose from your added model providers to use them in sessions with this agent.",
+      "emptyHintPick": "Pick added model providers to use their models in this agent.",
       "emptyHintLibrary": "Add a model provider right here, or manage your library in Settings › Model providers.",
       "addNewProvider": "Add new provider",
       "manageLibrary": "Manage providers",
@@ -2709,7 +2708,7 @@
         }
       },
       "convertToggleLabel": "Convert when protocols differ",
-      "convertToggleHint": "{{agent}} speaks {{agentProto}} and {{provider}} speaks {{providerProto}}. Turn off to disable this provider for {{agent}}.",
+      "convertToggleHint": "{{agent}} ({{agentProto}}) and {{provider}} ({{providerProto}}) use different protocols. Turn off to disable.",
       "incompatNoEndpoint": "{{name}} uses {{needs}}, and this provider has no endpoint configured yet.",
       "incompatProtocol": "{{name}} uses {{needs}}; this provider only has {{has}}.",
       "mainModel": "Main model",
@@ -2728,7 +2727,7 @@
       "terminalWriteInlineHint": "Also applies when running {{cmd}} directly in a terminal (encrypted backup saved first)",
       "terminalDescBefore": "Update",
       "terminalDescAfter": "so running this agent directly in your terminal uses this provider too. Kettu saves an encrypted backup before each change.",
-      "terminalDirectHint": "Writes the provider’s endpoint and credentials directly into the config file so it keeps working even when Kettu is closed. Kettu saves an encrypted backup before writing and restores it when turned off.",
+      "terminalDirectHint": "Writes endpoint and credentials to the config file so terminals work even with Kettu closed. Encrypted backup saved and restored on off.",
       "disconnect": "Disconnect from {{name}}",
       "factProtocol": "Protocol",
       "importLocalNoKey": "Local proxy (no key needed)",
@@ -2745,8 +2744,8 @@
         "disabledSubtitle": "Disabled · Hides all official native models",
         "disabledNativeSubtitle": "Disabled · Hides all CLI native models",
         "notSignedInPill": "Not signed in",
-        "officialExplain": "When turned off, all official native models are hidden and Kettu stops checking official sign-in or polling plan limits. Your terminal login files stay untouched, and you can turn it back on anytime.",
-        "nativeExplain": "When turned off, all CLI native models are hidden so only the Model APIs enabled below appear. Your terminal config files stay untouched, and you can turn it back on anytime."
+        "officialExplain": "Hides official native models and skips sign-in and limit checks. Terminal login files stay untouched.",
+        "nativeExplain": "Hides CLI native models so only enabled model providers appear. Terminal config stays untouched."
       },
       "onlyApiLine": "Model API only · {{names}}",
       "noSourcesLine": "No model sources enabled",
@@ -2915,14 +2914,14 @@
     },
     "channel": {
       "name": "Update mode",
-      "description": "Stable checks for updates once a day. Early access brings every version as soon as it is out, betas included. Applies to this computer only.",
+      "description": "Stable checks daily; Early access delivers new versions including betas right away. This computer only.",
       "keywords": "update mode release channel frequency daily stable early access beta preview prerelease updates testing points",
       "stable": "Stable",
       "beta": "Early access",
       "pointsTag": "Earn points testing",
       "calloutLead": "Earn points for beta testing (settled after release finalization):",
-      "calloutBody": "Switch to Early access and use a beta build for at least {{minutes}} minutes, then submit your feedback from the sidebar card or here. Accurate feedback earns {{points}} points once the release finalizes, and you can update your vote until then. Accepted bug reports earn additional tiered points.",
-      "nonDowngradeNote": "Switched to Stable: keeping current version {{version}} without downgrading until a newer Stable release arrives.",
+      "calloutBody": "Use an Early access build for {{minutes}} minutes, then submit feedback to earn {{points}} points once finalized. Accepted bug reports earn extra points.",
+      "nonDowngradeNote": "Switched to Stable: keeping {{version}} until a newer Stable release arrives.",
       "switchedToBetaToast": "Switched to Early access. Checking for the latest version in the background.",
       "switchedToStableToast": "Switched to Stable. Keeping {{version}} without downgrading."
     },
@@ -2941,13 +2940,13 @@
       "keywords": "download source mirror github service update",
       "auto": "Automatic",
       "github": "GitHub only",
-      "autoDetail": "Downloads from the fastest source and falls back to GitHub. Kettu’s download service records the version, system, region and IP address to count downloads.",
+      "autoDetail": "Uses the fastest mirror with GitHub fallback. Kettu’s download service logs version, OS, region, and IP for stats.",
       "githubDetail": "Checks and downloads from GitHub only, without Kettu’s download service. Updates stop if GitHub can’t be reached.",
       "local": "In Local mode, updates come only from GitHub and Kettu’s services are never contacted."
     },
     "autoUpdateSafeExtensions": {
       "name": "Auto-update safe extensions",
-      "description": "Automatically update skills, themes, and unchanged-permission plugins in the background. Desktop plugins, permission expansions and new workflow versions always wait for you.",
+      "description": "Auto-update skills, themes, and unchanged-permission plugins. Desktop plugins, new permissions, and workflows still ask.",
       "keywords": "marketplace plugins skills themes extensions auto update background"
     },
     "github": {
@@ -2989,47 +2988,47 @@
   "pages": {
     "general": "Interface language, how Kettu starts, and window behavior.",
     "conversation": "The composer, how messages show, session titles, the board and questions.",
-    "conversation_web": "The composer, how messages show, session titles, the board and questions. Titles, suggestions, reply cards, thinking translation, and archiving apply to {{host}}.",
+    "conversation_web": "Composer, message display, titles, board, and questions; host options apply to {{host}}.",
     "appearance": "Theme, color mode, zoom and text size. Changes apply at once.",
-    "shortcuts": "Customize keyboard shortcuts for frequent actions. Recording pauses global shortcuts, and terminal or form inputs are isolated automatically.",
+    "shortcuts": "Customize keyboard shortcuts for common actions.",
     "notifications": "When to notify you, how to notify you, and in-session alert banners.",
     "notifications_web": "How this page reaches you when an agent on {{host}} needs you or finishes.",
     "account": "Your Kettu account, cloud storage, Kettu cloud services and cloud sync.",
-    "sync": "End-to-end encrypted workspace sync across official Kettu Cloud, your own self-hosted relay, or storage plugins; keys stay on your own devices.",
-    "agents": "An agent runs on a harness with one account and configuration. Kettu adds one for each harness it finds on first start and for each one you install in Kettu; add any other you want to use.",
-    "agents_web": "An agent on {{host}} runs there on a harness with one account and configuration. Kettu adds one there for each harness it finds when {{host}} first starts and for each one you install on it; add any other you want to use.",
-    "roles": "Reusable role personas with custom instructions, suggested agent/model defaults, and optional Skills or MCP tools.",
-    "roles_web": "Reusable role personas on {{host}} with custom instructions, suggested agent/model defaults, and optional Skills or MCP tools.",
+    "sync": "Sync your workspace end-to-end encrypted; keys stay on your own devices.",
+    "agents": "Pick an agent to manage its account, models, and configuration.",
+    "agents_web": "Pick an agent to manage its account, models, and configuration on {{host}}.",
+    "roles": "Reusable roles with instructions, suggested models, and tool dependencies.",
+    "roles_web": "Reusable roles on {{host}} with instructions, suggested models, and tool dependencies.",
     "terminal": "Which shell the side panel’s terminal runs, and how it looks.",
     "git": "The top bar’s branch and changes, pull requests and their checks; AutoFix repairs failing checks automatically.",
     "advanced": "Network proxy and diagnostics.",
     "advanced_web": "Network proxy and diagnostics on {{host}}.",
-    "updates": "Manage Kettu and agent harness updates across this computer and paired computers, plus update preferences.",
+    "updates": "Manage Kettu and agent updates across your computers.",
     "updates_web": "View Kettu version and update status on {{host}}.",
     "about": "Kettu’s version, repository and how to reach us.",
     "archived": "Off the sidebar but kept. Restore a project, workflow or session to put it back where it was.",
     "artifacts": "Pages ask before they read project files or ask your agent. Pages that only keep their own data don’t ask.",
-    "sharing": "Publish artifacts to links, on Kettu or through your own Cloudflare account; choose who can open a page on Kettu.",
+    "sharing": "Publish artifacts as links via Kettu or your own Cloudflare account.",
     "remote": "Let phones and other computers reach this computer: devices, relays, direct connections, port tunnels and the file inbox.",
     "remote_web": "Let phones and other computers reach {{host}}: devices, relays, direct connections, port tunnels and the file inbox.",
     "browser": "The built-in browser, the desktop browser connection, sign-ins, how links open and site data.",
     "browserWeb": "Links in agents’ replies open in a new tab.",
-    "harnesses": "The programs agents run on: Claude Code, Codex and the rest. Kettu uses what is already on your computer, and installs a copy only when there is none.",
-    "providers": "Third-party APIs and local proxies. Choose which agents show each one’s models.",
-    "providers_web": "Third-party APIs and local proxies on {{host}}. Choose which agents show each one’s models. API keys stay encrypted on {{host}}.",
+    "harnesses": "Programs agents run on. Uses what you installed, or installs a copy when missing.",
+    "providers": "Third-party APIs and local proxies, and which agents can use them.",
+    "providers_web": "Third-party APIs and local proxies on {{host}}. API keys stay encrypted on {{host}}.",
     "memory": "What agents learn about you and about each project, kept on this computer and handed to every agent.",
     "memory_web": "What agents learn about you and about each project, kept on {{host}} and handed to every agent there.",
     "hosts": "Other computers running Kettu that this one connects to. Their sessions show up in your sidebar.",
-    "hostsWeb": "The computer this page connects to. Its sessions, projects and agents stay on it; here is only how this browser reaches it.",
-    "hostsWebSeveral": "The computers this page connects to, shown together in the sidebar. Their sessions, projects and agents stay on them; here is only how this browser reaches them.",
+    "hostsWeb": "The computer connected to this browser. Sessions and projects stay on it.",
+    "hostsWebSeveral": "Computers connected to this browser. Sessions and projects stay on each computer.",
     "devices": "Simulators and phones agents may use without asking.",
     "ssh-servers": "Servers your agents can sign in to and run commands on.",
     "computer-use": "Lets agents read and drive the desktop apps of this computer, one app and one session at a time.",
     "computer-use_web": "Lets agents read and drive the desktop apps on {{host}}, one app and one session at a time.",
-    "system-permissions": "What macOS lets Kettu do on this Mac. Agents and terminals in Kettu get the same.",
-    "system-permissions_web": "What macOS lets Kettu do on {{host}}. Agents and terminals in Kettu get the same.",
-    "project-config": "Your allow or skip decisions for project-level settings, skills, hooks, and MCP servers in each folder. Switch to allow or reset any time.",
-    "project-config_web": "Your allow or skip decisions for project-level settings, skills, hooks, and MCP servers on {{host}}. Switch to allow or reset any time.",
+    "system-permissions": "macOS permissions granted to Kettu, inherited by its agents and terminals.",
+    "system-permissions_web": "macOS permissions granted to Kettu on {{host}}, inherited by its agents and terminals.",
+    "project-config": "Allow or skip decisions for each project’s local settings, skills, hooks, and MCP servers.",
+    "project-config_web": "Allow or skip decisions for each project’s local settings, skills, hooks, and MCP servers on {{host}}.",
     "workflows": "Let agents work through multi-step tasks. Bot settings live here too.",
     "workflows_web": "Let agents on {{host}} work through multi-step tasks. Bot settings live here too.",
     "bots": "The Bots on this computer and the work sessions they start.",
@@ -3038,10 +3037,10 @@
     "devtools_web": "The Git, worktrees and terminal agents work with on {{host}}.",
     "permissions": "What Kettu and its agents may do on this computer, and what they may use without asking.",
     "permissions_web": "What Kettu and its agents may do on {{host}}, and what they may use without asking.",
-    "migration": "External migrator is downloaded on demand (~30 KB pure JS, SHA-256 verified), scans read-only, never migrates credentials, and clears cache when finished.",
-    "migration_web": "External migrator on {{host}} is downloaded on demand (~30 KB pure JS, SHA-256 verified), scans read-only, never migrates credentials, and clears cache when finished.",
-    "storage": "What Kettu keeps and stores on this computer: sessions, imports, usage records, disk space and the data folder.",
-    "storage_web": "What Kettu keeps and stores on {{host}}: sessions, imports, usage records, disk space and the data folder.",
+    "migration": "Read-only import of projects, sessions, and Bots from other tools; never migrates credentials.",
+    "migration_web": "Read-only import on {{host}} for projects, sessions, and Bots; never migrates credentials.",
+    "storage": "Sessions, imports, usage records, disk cleanup, and the data folder.",
+    "storage_web": "Sessions, imports, usage records, disk cleanup, and the data folder on {{host}}.",
     "artifactsSection": "Documents agents write into projects, and pages published to links.",
     "layout": "How the sidebar and toolbar are arranged: style, pages, buttons, and how they behave. Changes apply at once."
   },
@@ -3108,8 +3107,8 @@
     "deleteBotWorkRunningSkipped_one": "{{count}} Bot work session is still running and was skipped.",
     "deleteBotWorkRunningSkipped_other": "{{count}} Bot work sessions are still running and were skipped.",
     "deleteOneBotWorkBody": "This is a work session of Bot “{{bot}}” and will be permanently deleted.",
-    "deleteOneBotWorkBodyWithSubs_one": "This work session belongs to Bot “{{bot}}”. Deleting it removes the conversation along with the {{count}} sub-session archived with it, and also deletes the corresponding work record from that Bot. This cannot be undone.",
-    "deleteOneBotWorkBodyWithSubs_other": "This work session belongs to Bot “{{bot}}”. Deleting it removes the conversation along with the {{count}} sub-sessions archived with it, and also deletes the corresponding work record from that Bot. This cannot be undone.",
+    "deleteOneBotWorkBodyWithSubs_one": "Permanently deletes this work session of Bot “{{bot}}”, its {{count}} sub-session, and the Bot’s work record.",
+    "deleteOneBotWorkBodyWithSubs_other": "Permanently deletes this work session of Bot “{{bot}}”, its {{count}} sub-sessions, and the Bot’s work record.",
     "deleteManyBotWorkSingleBotBody": "These are work sessions of Bot “{{bot}}” and will be permanently deleted along with their sub-sessions and Bot work records.",
     "deleteManyBotWorkMixedBody_one": "Permanently deletes these conversations and sub-sessions from this computer, along with the Bot work record for {{count}} Bot work session.",
     "deleteManyBotWorkMixedBody_other": "Permanently deletes these conversations and sub-sessions from this computer, along with the Bot work records for {{count}} Bot work sessions.",
@@ -3166,7 +3165,7 @@
     "builtinMcp": {
       "group": "Built-in capabilities",
       "name": "Enable Artifacts for agents",
-      "description": "Manage the Artifacts MCP tools in Kettu built-in capabilities. Turning off the Artifacts group also disables the built-in kettu-artifacts skill and instructions for new sessions.",
+      "description": "Manage Artifacts tools in Kettu built-in capabilities. Turning off also disables the built-in skill for new sessions.",
       "keywords": "disable artifacts enable turn off mcp tools skill kettu-artifacts built-in capabilities coding preset",
       "enabled": "Enabled",
       "disabled": "Disabled",
@@ -3176,7 +3175,7 @@
       "group": "Documents",
       "projectFiles": {
         "name": "Write documents as project files",
-        "description": "A document an agent makes in a project session is also saved into the project’s docs folder as Markdown, and every later version is written there too.",
+        "description": "Save agent-written documents as Markdown in the project’s docs folder and keep them updated.",
         "keywords": "document markdown md project file save sync workspace folder docs"
       }
     }
@@ -3207,7 +3206,7 @@
     },
     "auto": {
       "name": "Publish privately by default",
-      "description": "When this is on, new artifacts are published to Kettu as private, and every page on Kettu follows its artifact’s latest version. Only you can open a private page, signed in to your Kettu account.",
+      "description": "Publish new artifacts to Kettu privately and keep them synced; only your signed-in account can view them.",
       "keywords": "share publish automatic automatically private default sync latest version kettu",
       "blockedFull_one": "{{count}} artifact was not published: your cloud storage is full.",
       "blockedFull_other": "{{count}} artifacts were not published: your cloud storage is full.",
@@ -3231,7 +3230,7 @@
     },
     "account": {
       "name": "Cloudflare account",
-      "description": "Publish artifacts through your own Cloudflare account. Paste an API token and Kettu finds the account it reaches.",
+      "description": "Publish through your own Cloudflare account by pasting an API token.",
       "keywords": "share publish link cloudflare workers token account",
       "token": "API token",
       "tokenPlaceholder": "Paste the token",
@@ -3350,7 +3349,7 @@
     "relayNodes": {
       "group": "Relay region for other computers",
       "groupWeb": "Preferred relay region",
-      "description": "Only pins a preferred Kettu cloud relay region when connecting to other computers; it does not change how other devices reach this computer. Local network is always preferred, and self-hosted relays are configured on each computer’s page.",
+      "description": "Preferred Kettu relay region when connecting to other computers; LAN direct always comes first.",
       "descriptionWeb": "Only pins a preferred Kettu cloud relay region for this browser; it does not change the host’s own relay combination.",
       "keywords": "relay node region preference outbound speed latency test auto quality sponsor routing",
       "note": "Local network connections are always preferred over relays when available.",
@@ -3361,8 +3360,8 @@
       "recommended": "Recommended",
       "manualMode": "Pinned region",
       "modalTitle": "Preferred Kettu relay region",
-      "modalDescription": "Choose which Kettu cloud relay region to prefer when connecting to other computers. This does not change how other devices reach this computer, and self-hosted relays are configured per computer.",
-      "modalDescriptionWeb": "Choose which Kettu cloud relay region this browser prefers when relaying to the host. This does not change the host’s own relay combination.",
+      "modalDescription": "Preferred Kettu relay region for outgoing connections. Self-hosted relays are configured per computer.",
+      "modalDescriptionWeb": "Preferred Kettu relay region for this browser; does not affect the host’s relay settings.",
       "modalPerHostNote": "If a computer also has a self-hosted relay, open that computer’s detail page to set its relay preference.",
       "unavailableNote": "Your previously selected region is not in the current list. Using Automatic region for now; your saved choice will resume when it is available again.",
       "auto": {
@@ -3382,7 +3381,7 @@
       "group": "Workspaces",
       "description": "Save named groups of paired computers (such as Company or Home) for one-click switching in the sidebar.",
       "keywords": "workspaces host groups switch company home multi-host computers",
-      "note": "Workspaces group paired computers for quick switching on this computer. Deleting a workspace only removes the group and keeps all computers, projects, and sessions.",
+      "note": "Saved on this computer only. Deleting removes the group without touching computers, projects, or sessions.",
       "newButton": "New workspace",
       "emptyTitle": "No workspaces yet",
       "emptyHint": "Group paired computers such as Company or Home to switch between them in one click.",
@@ -3454,7 +3453,7 @@
         "idle": "Standby"
       }
     },
-    "note": "To reach this computer from a phone or another computer, open <link>Remote control</link>. “Add computer…” is for pairing links and SSH.",
+    "note": "To let other devices reach this computer, open <link>Remote control</link>. Use “Add computer…” to connect to other computers.",
     "plainTextKey": "The key this computer connects to other hosts with is kept in a file only you can read, because the system has no keyring.",
     "otherAccount": {
       "title_one": "{{count}} computer of another account",
@@ -3466,7 +3465,7 @@
     "add": {
       "button": "Add computer…",
       "title": "Add computer",
-      "hint": "In Kettu on that host, open Settings › Remote control › Add device, or run <code>kettu pair</code> on a Linux server, and paste the link it shows here, or enter an 8-character code made there (<code>kettu pair --code</code>).",
+      "hint": "Open Settings › Remote control › Add device on that computer (or run <code>kettu pair</code>) and paste the link or 8-character code (<code>kettu pair --code</code>).",
       "label": "Pairing link or 8-character code",
       "placeholder": "K7M9-P4X2 or https://kettu.sh/pair#…",
       "add": "Add",
@@ -3494,7 +3493,7 @@
       "added": "Added {{name}}",
       "connectedTitle": "Connected to {{name}}",
       "connectedPill": "Connected",
-      "oneWayCallout": "<strong>One-way connection:</strong> You can now access and control <strong>{{self}} → {{target}}</strong>. {{target}} receives no permission to access {{self}}. If you want reverse access later, start a separate connection and approval from that computer.",
+      "oneWayCallout": "<strong>One-way connection:</strong> Allows <strong>{{self}} → {{target}}</strong> only. Add separately on {{target}} for reverse access.",
       "updated": "Updated {{name}}",
       "updatedBody": "{{name}} was already paired. Its relay and addresses have been updated and it is connected again.",
       "nameLabel": "Name shown on {{name}}",
@@ -3526,7 +3525,7 @@
         "errors": {
           "missing": "This computer has no ssh program. Install the OpenSSH client and try again.",
           "unreachable": "Could not reach {{target}}. Check the address, and that this computer can reach the machine, such as over your VPN.",
-          "auth": "{{target}} did not accept the login. Kettu logs in with your ssh-agent, the key your SSH config names for this host or the key file you chose, and cannot type a password or a key’s passphrase: put a key with a passphrase in your ssh-agent first with <code>ssh-add</code>. Check that <code>{{command}}</code> logs in without one in a terminal.",
+          "auth": "{{target}} rejected login. Kettu uses key auth only (add passphrase keys via <code>ssh-add</code>). Verify <code>{{command}}</code> works without a password in a terminal.",
           "host_unknown": "This computer does not know {{target}}’s host key yet. Connect once in a terminal with <code>{{command}}</code>, check the fingerprint and accept it, then try again.",
           "host_changed": "{{target}}’s host key is not the one this computer knows: someone may be intercepting the connection, or the machine was set up again. Check with whoever runs it and fix your known hosts in a terminal before you try again.",
           "forwarding": "{{target}}’s SSH server does not forward connections, which Kettu needs. Allow it there with <code>AllowTcpForwarding</code> in the server’s config and try again.",
@@ -3573,7 +3572,7 @@
       },
       "wsl": {
         "defaultBadge": "Default",
-        "note": "Connects directly via wsl.exe without sshd or port forwarding. Already-paired WSL hosts link in place without duplicating projects or sessions.",
+        "note": "Connects directly via wsl.exe without sshd; existing paired WSL hosts link in place with sessions preserved.",
         "state": {
           "running": "Running",
           "stopped": "Stopped",
@@ -3635,16 +3634,16 @@
         "description": "This computer has both the Kettu relay and a self-hosted relay enabled. Choose which route to use when connecting to it.",
         "auto": "Pick the fastest",
         "official": "Kettu relay only",
-        "noteAuto": "Use this when you move between networks and want the lowest latency. If a relay can’t connect or slows down, Kettu switches to the fastest working relay and keeps retrying if none can connect (local direct connection always comes first).",
-        "noteOwn": "Prefer {{name}}’s self-hosted relay; automatically falls back to the Kettu relay if unreachable (local direct connection always comes first).",
+        "noteAuto": "Picks the lowest-latency relay and switches automatically on drop or slowdown (LAN direct first).",
+        "noteOwn": "Prefer {{name}}’s self-hosted relay, falling back to Kettu relay if unreachable (LAN direct first).",
         "noteOfficial": "Route through the Kettu relay instead of its self-hosted relay (follows your region preference under Remote control › Relay region for other computers).",
         "descriptionMulti": "This computer enables multiple relays. Follow its setting, pick the fastest route automatically, or prefer a specific relay.",
         "follow": "Follow that computer’s setting",
         "prefer": "Prefer a specific relay",
         "preferList": "Choose a preferred relay",
-        "noteFollow": "Use this to keep the relay order set on {{name}}. If the first relay can’t connect, Kettu switches to {{name}}’s other relays and keeps retrying if none can connect (local direct connection always comes first).",
-        "notePrefer": "Use this to stick to {{target}} for {{name}}. If it can’t connect, Kettu switches to {{name}}’s other relays, switches back when it recovers, and keeps retrying if none can connect (local direct connection always comes first).",
-        "notePreferGeneric": "Use this to stick to one relay for {{name}}. If that relay can’t connect, Kettu switches to {{name}}’s other relays, switches back when it recovers, and keeps retrying if none can connect (local direct connection always comes first)."
+        "noteFollow": "Follow {{name}}’s relay order with automatic failover (LAN direct first).",
+        "notePrefer": "Prefer {{target}}; fails over to {{name}}’s other relays if unreachable and returns once recovered (LAN direct first).",
+        "notePreferGeneric": "Prefer one relay; fails over to {{name}}’s other relays if unreachable and returns once recovered (LAN direct first)."
       },
       "dualRelayNote": "Even if the Kettu relay is turned off globally, this computer’s own relay stays connected independently.",
       "addresses": "LAN direct address",
@@ -3667,7 +3666,7 @@
         "disconnect": "Disconnect",
         "updating": "Updating to {{version}} in WSL…",
         "otherHost": "The Kettu daemon inside {{distro}} has a different host key than {{name}}.",
-        "note": "Kettu connects to {{distro}} through a local wsl.exe encrypted bridge and keeps it alive while connected. Quitting Kettu or clicking Disconnect only releases Kettu’s own keepalive handle and never runs wsl --shutdown.",
+        "note": "Connects to {{distro}} via wsl.exe and stays alive while open. Quitting or disconnecting only releases Kettu’s handle and never runs wsl --shutdown.",
         "startup": {
           "name": "Startup behavior",
           "on_launch": "On launch",
@@ -3703,7 +3702,7 @@
       },
       "settings": {
         "name": "{{name}}’s settings",
-        "description": "Agents, harnesses, usage, the terminal, remote access and the rest belong to {{name}}: choose it under Host settings at the left of Settings. Only its owner can change them.",
+        "description": "Manage {{name}}’s agents, terminal, and remote access by selecting it under Host settings on the left.",
         "open": "Open {{name}}’s settings"
       },
       "editTitle": "Addresses of {{name}}",
@@ -3763,13 +3762,13 @@
           "manual": "Manual",
           "hint": {
             "on_launch": "Automatically connects over SSH when Kettu starts and retries if the connection drops.",
-            "on_demand": "Stays in standby at launch without waking the remote host; connects automatically when you interact with it or dispatch work, and returns to standby when idle.",
-            "manual": "Never connects automatically; stays in standby until you explicitly click Connect, and only reconnects mid-task if a turn is running."
+            "on_demand": "Stays in standby at launch; wakes on use or dispatch and disconnects when idle.",
+            "manual": "Connects only when you click Connect; briefly reconnects if a turn drops."
           }
         },
         "idleTimeout": {
           "name": "Idle auto-disconnect",
-          "description": "Closes the SSH tunnel and returns to standby after this long with no active agent turns, running terminal commands, or port forwards.",
+          "description": "Disconnects to standby after this long with no active turns, terminals, or tunnels.",
           "off": "Off",
           "minutes": "{{count}} min"
         },
@@ -3995,7 +3994,7 @@
       "batteryPowerDischarging": "Battery discharging {{watts}}",
       "batteryPowerIdle": "Battery {{watts}}",
       "old": "Update Kettu on {{name}} to see its load here.",
-      "note": "Only these totals are read: CPU, memory, disk, network, power and battery, and only while you look. They travel only between {{name}} and your own devices, end-to-end encrypted; nothing is kept, and Kettu’s servers never receive them."
+      "note": "Totals for {{name}} are read only while you look, sent end-to-end encrypted to your devices, never stored or seen by Kettu."
     }
   },
   "remote": {
@@ -4007,18 +4006,18 @@
     },
     "tunnels": {
       "group": "Port tunnels",
-      "description": "Only 127.0.0.1 and ::1 loopback ports are reachable—no LAN pivoting. Up to 64 concurrent tunnels per device, reclaimed after 10 minutes idle.",
+      "description": "Loopback ports only by default (127.0.0.1 / ::1). Up to 64 tunnels per device; reclaimed after 10m idle.",
       "keywords": "port tunnel forward loopback localhost 127.0.0.1 data lane",
       "stateOn": "Enabled",
       "stateOff": "Off",
       "toggle": {
         "name": "Allow paired devices to open port tunnels",
-        "description": "On by default for paired devices. Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats.",
-        "activeDescription": "Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats."
+        "description": "Runs on an isolated encrypted channel without blocking streaming replies.",
+        "activeDescription": "Runs on an isolated encrypted channel without blocking streaming replies."
       },
       "lan": {
         "name": "Allow forwarding LAN addresses",
-        "description": "Off by default. When enabled, paired devices can also forward non-loopback LAN hosts reachable by this computer."
+        "description": "Let paired devices forward ports on other LAN hosts reachable from this computer."
       },
       "readOnlyHostLine": "Controlled locally on {{host}}. Current status: {{state}}",
       "readOnlyGenericLine": "Controlled locally on that host. Current status: {{state}}",
@@ -4056,7 +4055,7 @@
     },
     "inbox": {
       "group": "File inbox",
-      "description": "Streams multi-GB files into .part staging files and commits atomically after full SHA-256 verification.",
+      "description": "Streams large files and verifies SHA-256 before writing.",
       "keywords": "file inbox drop transfer folder disk space receive",
       "sendFile": "Send files",
       "dir": {
@@ -4092,8 +4091,8 @@
       "noteDaemonPairableGeneric": "You can add new devices to this server right from here. Other remote access settings and removing other devices can only be changed on that host.",
       "noteDaemonWebAdmin": "Web management is enabled on {{host}}: you can configure relays, toggle discovery, and add devices here. Direct connections, removing other devices, and resetting remote access still require {{host}}.",
       "noteDaemonWebAdminGeneric": "Web management is enabled on this host: you can configure relays, toggle discovery, and add devices here. Direct connections, removing other devices, and resetting remote access still require the host itself.",
-      "noteDaemonWebLocked": "Read-only on the web by default. Run kettu web-admin on (or set KETTU_WEB_REMOTE_ADMIN=1) on {{host}} to manage relays, discovery, and device pairing here.",
-      "noteDaemonWebLockedGeneric": "Read-only on the web by default. Run kettu web-admin on (or set KETTU_WEB_REMOTE_ADMIN=1) on this host to manage relays, discovery, and device pairing here.",
+      "noteDaemonWebLocked": "Read-only on the web by default. Run kettu web-admin on on {{host}} to manage relays and pairing here.",
+      "noteDaemonWebLockedGeneric": "Read-only on the web by default. Run kettu web-admin on on this host to manage relays and pairing here.",
       "devicesNote": "To add or remove other devices, open Settings › Remote control on {{host}}.",
       "devicesNoteGeneric": "To add or remove other devices, open Settings › Remote control on that computer.",
       "devicesNoteDaemon": "To add or remove other devices, run kettu pair or manage devices on {{host}}.",
@@ -4227,7 +4226,7 @@
     "devices": {
       "group": "Devices",
       "emptyTitle": "No devices yet",
-      "emptyHint": "Scan the code with Kettu on an iPhone, an iPad or an Android phone, or paste the link in Settings › Computers › Add computer… in Kettu on another computer.",
+      "emptyHint": "Scan with Kettu on your phone, or paste the link in Settings › Computers › Add computer on another computer.",
       "add": "Add device…",
       "addOff": "Turn on remote access to add a device.",
       "online": "Online",
@@ -4252,7 +4251,7 @@
       "keywords": "direct connection port address lan network vpn tailscale frp forward forwarding",
       "web": {
         "name": "LAN HTTP web client",
-        "description": "Serve the web client over cleartext HTTP (no HTTPS) on the direct port. Only enable on a trusted private network or VPN such as Tailscale.",
+        "description": "Serve the web client over cleartext HTTP on the direct port. Trusted LAN or VPN only.",
         "keywords": "lan http web client browser cleartext direct port tailscale vpn"
       },
       "port": {
@@ -4266,7 +4265,7 @@
       },
       "listen": {
         "name": "Listen on",
-        "description": "Every address of this computer, or only the interfaces and addresses you pick, such as Tailscale. Connections already open go on.",
+        "description": "Listen on all addresses or selected interfaces (e.g. Tailscale); active connections stay open.",
         "description_web": "Every address of {{host}}, or only the interfaces and addresses picked there.",
         "keywords": "listen bind address interface network card nic tailscale vpn ipv4 ipv6 firewall",
         "all": "All addresses",
@@ -4406,7 +4405,7 @@
       "expiresIn": "Expires in {{time}}",
       "ownRelay": "It goes through {{host}}: the code carries your relay, so the device needs no account and nothing set up.",
       "browserHintOwnRelay": "Or open the link in a browser on any network: your relay serves the web client.",
-      "browserUnavailable": "Browser pairing over cleartext LAN HTTP is off by default. Enable a relay for encrypted HTTPS browser access, or turn on “LAN HTTP web client” under Settings › Remote control › Direct connections on a trusted private network or VPN.",
+      "browserUnavailable": "Cleartext LAN HTTP pairing is off by default. Enable a relay for HTTPS, or turn on LAN HTTP in Settings › Remote control › Direct connections.",
       "ownRelaysMany": "Pairing also includes your {{count}} enabled self-hosted relays."
     },
     "device": {
@@ -4499,8 +4498,8 @@
     "relay": {
       "keywords": "relay cloud anywhere internet region node latency speed account kettu quality sponsor pool self-hosted own server access key",
       "regions": "Kettu relay regions",
-      "regionsDescription": "For phones or other computers to reach this computer. Automatically connects to the main relay, the fastest regions here, and regions preferred by paired devices.",
-      "regionsDescription_web": "For phones or other computers to reach {{host}}. Automatically connects to the main relay, the fastest regions there, and regions preferred by paired devices.",
+      "regionsDescription": "For incoming connections; automatically uses the main relay, fastest local regions, and paired devices’ preferred regions.",
+      "regionsDescription_web": "For incoming connections to {{host}}; automatically uses the main relay, fastest regions there, and paired devices’ preferred regions.",
       "regionsNone": "Shown once signed in to the relay.",
       "regionMain": "Main relay",
       "region": "Region {{id}}",
@@ -4531,7 +4530,7 @@
         "keychain": "Cannot reach the Kettu relay (keychain locked)"
       },
       "authFailedHint": {
-        "socks-proxy-auth": "SOCKS proxies with a username or password are not supported by Electron, so account tokens cannot refresh and the Kettu relay cannot connect. Switch Settings › Advanced › Proxy to Environment & system, an HTTP/HTTPS proxy, or a local unauthenticated SOCKS bridge.",
+        "socks-proxy-auth": "Authenticated SOCKS proxies aren’t supported, so the relay disconnected. Switch proxy in Settings › Advanced › Proxy.",
         "proxy": "Account tokens could not be refreshed through the current proxy, so the Kettu relay cannot connect. Check Settings › Advanced › Proxy; devices on your own network can still connect directly.",
         "keychain": "The system keychain could not decrypt your saved sign-in right now, so account tokens cannot refresh and the Kettu relay cannot connect. Unlock your system keychain and retry, or sign in again in Settings › Account."
       },
@@ -4579,13 +4578,13 @@
         }
       },
       "note": {
-        "switch": "Kettu checks the relay and the key before it switches. Devices online now move over at once; offline devices follow the next time they connect on your local network, or when you paste a new pairing link on the device.",
+        "switch": "Verified before switching. Online devices update immediately; offline ones update on next local reconnect or new pairing link.",
         "own": "Your own relay works alone or alongside the Kettu relay. Your Kettu account still sends this computer’s notifications to your iPhone.",
         "dual": "With both relays on, generated QR codes and pairing links automatically carry both Kettu relay and own relay routes.",
         "dual_web": "With both relays on for {{host}}, generated QR codes and pairing links automatically carry both Kettu relay and own relay routes.",
         "pinned": "The Kettu apps on computers, iPhones, iPads and Android phones reach it. Browsers can’t check a pinned certificate, so they need a relay with a domain.",
         "local": "In Local mode Kettu sends nothing to its own services. Your relay is yours, so it stays.",
-        "switch_web": "Kettu checks the relay and the key before it switches. Devices online now move over at once; offline devices follow the next time they connect to {{host}} on your local network, or when you paste a new pairing link on the device.",
+        "switch_web": "Verified before switching. Online devices update immediately; offline ones update when reconnecting to {{host}} or via a new pairing link.",
         "own_web": "Your own relay works alone or alongside the Kettu relay. Your Kettu account still sends {{host}}’s notifications to your iPhone.",
         "multi": "Devices on your local network always connect directly first. Online devices receive relay updates immediately; offline devices follow next time they reconnect.",
         "multi_web": "Devices on {{host}}’s local network always connect directly first. Online devices receive relay updates immediately; offline devices follow next time they reconnect."
@@ -4678,7 +4677,7 @@
         "keyHint_web": "Kept on {{host}} only. Devices, this one included, never get it back."
       },
       "comboGroup": "Relay combination & failover",
-      "comboDescription": "Used when other devices connect to this computer. Combine Quality Relay Pool, Sponsor Relay Pool, and your own self-hosted relays, then drag to set failover priority.",
+      "comboDescription": "Used for incoming connections. Combine relay pools and self-hosted relays, then drag to set priority.",
       "comboDescription_web": "Used when other devices connect to {{host}}. Combine Quality Relay Pool, Sponsor Relay Pool, and self-hosted relays.",
       "measureAll": "Test all speeds",
       "drawerRegions": "Active & standby regions",
@@ -4762,8 +4761,8 @@
       },
       "overrides": {
         "name": "Set connection route per computer",
-        "none": "No paired computer has multiple relays enabled yet. Once a paired computer enables two or more relays, you can choose its route here.",
-        "singleRoute": "Each paired computer currently has only one connection route, so there are no other relays to choose from. Enable two or more relays on a paired computer to configure it here.",
+        "none": "No paired computer has multiple relays enabled yet; once one does, choose its route here.",
+        "singleRoute": "Paired computers currently have only one route; enable multiple relays on a host to customize here.",
         "hostSingleRoute": "{{name}} currently has only one connection route, so there are no other relays to choose from.",
         "allFollowSingle": "1 computer uses its own relay setting.",
         "allFollow_one": "1 computer uses its own relay setting.",
@@ -4773,22 +4772,22 @@
         "manage_one": "1 computer",
         "manage_other": "{{count}} computers",
         "dialogTitle": "Set connection route per computer",
-        "dialogDescription": "When a paired computer enables multiple relays, choose which route this computer uses to reach it. This only applies on this computer and does not change that computer’s own settings.",
+        "dialogDescription": "Pick which route this computer uses to reach multi-relay hosts. Affects this computer only.",
         "keywords": "per-computer overrides override relay route connection follow host auto prefer fastest"
       }
     },
     "discoverable": {
       "name": "Let devices on your account find this computer",
-      "description": "Devices signed in to the same Kettu account, or using the same self-hosted relay link, can list this computer and ask to connect. You still approve each one here.",
-      "description_web": "Devices signed in to the same Kettu account, or using the same self-hosted relay link, can list {{host}} and ask to connect. You still approve each one on {{host}}.",
+      "description": "Devices on the same account or self-hosted relay can find this computer; you still approve each one.",
+      "description_web": "Devices on the same account or self-hosted relay can find {{host}}; each one still needs approval on {{host}}.",
       "ownDescription": "Devices using the same self-hosted relay link can list this computer and ask to connect — no Kettu account required. You still approve each one here.",
       "ownDescription_web": "Devices using the same self-hosted relay link can list {{host}} and ask to connect — no Kettu account required. You still approve each one on {{host}}.",
       "keywords": "discover find account devices connect pair list"
     },
     "preventSleep": {
       "name": "Prevent idle sleep",
-      "description": "Keep this computer from sleeping while remote access is on so paired devices stay connected after the screen locks. Releases automatically when remote access turns off or Kettu quits.",
-      "description_web": "Keep {{host}} from sleeping while remote access is on so paired devices stay connected after the screen locks. Releases automatically when remote access turns off or Kettu quits.",
+      "description": "Keep this computer awake while remote access is on so paired devices stay connected.",
+      "description_web": "Keep {{host}} awake while remote access is on so paired devices stay connected.",
       "off": "Off",
       "ac": "On power",
       "always": "Always",
@@ -5067,9 +5066,9 @@
         "confirm": "Disconnect",
         "reconnect": "Reconnect",
         "deviceTitle": "Disconnect “{{name}}”?",
-        "deviceBody": "All of its connections to this computer end now. It stays paired, so it can connect again after about 30 seconds, and an open app does so on its own. To keep it out for good, remove it in Settings › Remote control.",
+        "deviceBody": "Disconnects now; stays paired and may reconnect after ~30 seconds. Remove permanently in Settings › Remote control.",
         "computerTitle": "Disconnect from {{name}}?",
-        "computerBody": "This computer stays disconnected from {{name}} until you reconnect it here or restart Kettu. Work already running on {{name}} goes on. To remove it for good, go to Settings › Computers.",
+        "computerBody": "Disconnects from {{name}} until reconnected or restarted; active work keeps running. Remove permanently in Settings › Computers.",
         "computerAlso": "Its own connection to this computer ends too, and can come back after about 30 seconds. To keep it out for good, remove it in Settings › Remote control.",
         "self": "You are using this one now, so it cannot be disconnected here.",
         "elsewhere": "Only {{name}} itself can disconnect this device.",
@@ -5115,9 +5114,9 @@
     "missingLine": "Not installed. Install shows the ways {{name}}’s maker documents.",
     "install": {
       "title": "Install {{name}}",
-      "body": "Kettu brings no {{name}} of its own: it uses the one on your computer. Pick one of {{vendor}}’s documented ways; Kettu runs it in the background and detects {{name}} again when it is done.",
+      "body": "Pick a documented {{vendor}} install method; Kettu runs it in the background and re-detects {{name}}.",
       "bodyPlain": "Pick one of the documented ways; Kettu runs it in the background and detects {{name}} again when it is done.",
-      "bodyOne": "Kettu brings no {{name}} of its own: it uses the one on your computer. Kettu installs it the way {{vendor}} documents, in the background, and detects {{name}} again when it is done.",
+      "bodyOne": "Kettu installs {{name}} in the background via {{vendor}}’s documented method, then re-detects it.",
       "bodyOnePlain": "Kettu installs {{name}} the way its maker documents, in the background, and detects it again when it is done.",
       "setupBody": "Complete the requirements below to install {{name}}, then reload the environment to detect it.",
       "guide": "Installation guide",
@@ -5190,14 +5189,14 @@
     "versionOut": "{{version}} is out",
     "autoUpdate": {
       "name": "Automatic updates",
-      "on": "Installs the version the ACP Registry lists in the background. Running sessions keep going, and the next start uses it.",
+      "on": "Installs the ACP Registry version in the background; takes effect on next start.",
       "off": "Stays on the version it runs, and offers each new version the ACP Registry lists.",
       "updated": "Updated from {{from}} to {{to}} {{ago}}",
       "wentBack": "Went back from {{from}} to {{to}} {{ago}}: the ACP Registry withdrew {{from}}",
-      "onKettu": "Installs the version Kettu's checks recommend in the background. Running sessions keep going, and the next start uses it.",
+      "onKettu": "Installs Kettu’s recommended version in the background; takes effect on next start.",
       "offKettu": "Stays on the version it runs, and offers each new version Kettu's checks recommend.",
-      "onSdk": "Installs the SDK version Kettu's checks recommend in the background. Your own {{command}} CLI is not changed; running sessions keep going, and the next start uses it.",
-      "offSdk": "Stays on the SDK version it runs, and offers each new version Kettu's checks recommend. Your own {{command}} CLI is updated separately.",
+      "onSdk": "Updates the SDK in the background without touching your {{command}}; takes effect on next start.",
+      "offSdk": "Keeps the current SDK and notifies on updates; update your {{command}} separately.",
       "wentBackBroken": "Went back from {{from}} to {{to}} {{ago}}: Kettu's checks found {{from}} does not work with this version of Kettu",
       "wentBackManifest": "Went back from {{from}} to {{to}} {{ago}}: Kettu's checks recommend {{to}}",
       "wentBackBundled": "Went back from {{from}} to {{to}} {{ago}}: this version of Kettu comes with {{to}}",
@@ -5206,14 +5205,14 @@
     "switchBack": {
       "line": "The ACP Registry lists {{version}} now",
       "title": "The ACP Registry withdrew {{name}} {{current}}",
-      "body": "It lists {{version}} now. Switching back installs it next to the current version unless it is still there: running sessions keep going, and {{name}} uses it from its next start.",
+      "body": "Now lists {{version}}. Installs alongside without disrupting running sessions; {{name}} uses it on next start.",
       "button": "Switch back to {{version}}",
       "lineBroken": "Kettu's checks recommend {{version}} in place of this version",
       "lineManifest": "Kettu's checks recommend {{version}} now",
       "lineBundled": "This version of Kettu comes with {{version}}",
       "titleBroken": "{{name}} {{current}} does not work with this version of Kettu",
       "titleKettu": "Kettu withdrew {{name}} {{current}}",
-      "bodyKettu": "Kettu recommends {{version}} now. Switching back installs it next to the current version unless it is still there: running sessions keep going, and {{name}} uses it from its next start."
+      "bodyKettu": "Kettu now recommends {{version}}. Installs alongside without disrupting running sessions; {{name}} uses it on next start."
     },
     "failedVersion": {
       "title": "{{name}} {{version}} did not start",
@@ -5250,7 +5249,7 @@
     "updateAvailableGeneric": "Update available",
     "checkUpdates": {
       "name": "Check for agent updates",
-      "description": "Kettu looks for new versions of your agents once a day and tells you when there is one. Turned off, it does not check, notify you or show badges, and the copies it installed stay on their version. You can still check on the Harness page yourself.",
+      "description": "Check daily for agent updates. When off, automatic checks and updates pause; you can still check manually here.",
       "keywords": "update version check notify badge reminder harness agent"
     }
   },
@@ -5260,7 +5259,7 @@
     "forgotten_other": "{{plugin}} removed {{count}} memories",
     "switch": {
       "name": "Use memory",
-      "on": "Every agent is handed memory when its session starts and can add to it. In Kettu’s sessions, each harness’s own memory is turned off.",
+      "on": "Every agent uses Kettu memory in its sessions, with each harness’s own memory turned off.",
       "off": "Off: each agent goes back to its own memory, as its harness keeps it.",
       "offBotOn": "Off: regular sessions go back to each harness’s own memory. Bot memory stays on below.",
       "keywords": "memory on off auto memory"
@@ -5268,7 +5267,7 @@
     "botSwitch": {
       "name": "Bot memory",
       "on": "Bots receive their own memory layer across chats and CLIs, and can read and update it.",
-      "onIndependent": "On independently: Bot chats and work sessions keep their own memory layer and tools (scoped to layer bot), while regular sessions keep native CLI memory.",
+      "onIndependent": "On independently: Bots keep their own memory layer while regular sessions use native CLI memory.",
       "off": "Off: Bots do not receive or update their own memory layer.",
       "keywords": "bot memory independent layer on off"
     },
@@ -5385,7 +5384,7 @@
       "hint": "Copy them into Kettu’s memory so every agent can use them. The originals stay as they are.",
       "button": "Import…",
       "title": "Import agents’ memories",
-      "body": "What the agents remember on their own about the projects Kettu knows. Each goes into its project’s memory, and the originals stay as they are.",
+      "body": "Memories agents saved for your Kettu projects. Imported into each project without changing originals.",
       "sources": "By agent and project",
       "source": "{{agent}} · {{project}}",
       "entries_one": "{{count}} entry",
@@ -5531,7 +5530,7 @@
       "name": "Let agents use SSH servers",
       "description": "Agents ask you before each connection, and every command goes in the audit log.",
       "keywords": "ssh server remote bastion sftp key",
-      "offDescription": "Off: agents can't reach any server, and open connections were closed. Your servers stay, and you can still add and edit them."
+      "offDescription": "Off: open connections closed and agents can’t connect. Your servers stay saved."
     },
     "servers": {
       "name": "Servers",
@@ -5577,7 +5576,7 @@
     },
     "syncedKey": {
       "title": "Host key differs on another computer",
-      "body": "This computer trusts <code1>{{here}}</code1>, {{device}} trusts <code2>{{there}}</code2>. Both stay as they are, and this server is not synced until you choose. Check with the server which one is right.",
+      "body": "This computer trusts <code1>{{here}}</code1>, while {{device}} trusts <code2>{{there}}</code2>. Sync pauses until you verify and pick one.",
       "keep": "Keep this computer’s",
       "take": "Use the other one"
     },
@@ -5686,7 +5685,7 @@
       "noMatches": "No server matches",
       "emptyTitle": "No servers yet",
       "emptyHint": "Add one and your agents can sign in and run commands. All it takes is an address, a user and a password.",
-      "configNote": "Servers added from SSH config ({{names}}) sign in the way <code>ssh</code> does in your terminal, with your keys, jump hosts and known_hosts. No password needed.",
+      "configNote": "Servers from SSH config ({{names}}) use your terminal <code>ssh</code> keys and settings; no password needed.",
       "justAdded": "Just added",
       "records": "Records",
       "auditDesc": "What agents ran on each server. Kept on this computer for 30 days.",
@@ -5845,8 +5844,8 @@
       "selectNone": "Select none",
       "added": "Added",
       "gitOnly": "Git only",
-      "nonAscii_one": "Not listed: {{names}}. Its Host name in ~/.ssh/config has characters other than English letters and digits. Put an English name first on its Host line, or add it by hand.",
-      "nonAscii_other": "{{count}} not listed: {{names}}. Their Host names in ~/.ssh/config have characters other than English letters and digits. Put an English name first on each Host line, or add them by hand.",
+      "nonAscii_one": "Skipped for non-ASCII Host name ({{names}}). Add an ASCII alias first in ~/.ssh/config or add manually.",
+      "nonAscii_other": "{{count}} skipped for non-ASCII Host names ({{names}}). Add an ASCII alias first in ~/.ssh/config or add manually.",
       "nameSeparator": ", ",
       "group": "Put in group",
       "production": "Mark as production",
@@ -5946,7 +5945,7 @@
       "authForbiddenTitle": "No permission",
       "authForbiddenDetail": "Returned 403 Forbidden. The key may be limited to specific models, or API access may not be enabled in {{console}}.",
       "regionBlockedTitle": "Not available in your region",
-      "regionBlockedDetail": "Returned HTTP {{status}} because {{name}} does not accept the region your connection comes from. The API key is not the problem. Switch your proxy to another location, or exclude this address in the proxy settings.",
+      "regionBlockedDetail": "HTTP {{status}}: {{name}} blocked your current region (not an API key issue). Switch proxy location or bypass it.",
       "insufficientBalanceTitle": "Insufficient balance",
       "insufficientBalanceDetail": "The key is valid, but your balance is empty so requests are rejected. You can still add this provider now and top up before using it.",
       "rateLimitedTitle": "Rate limited",
@@ -6039,7 +6038,7 @@
     },
     "empty": {
       "title": "No model providers yet",
-      "description": "Agents currently use their own sign-ins. Pick a preset below, or add a custom API or local proxy (such as Magpie, CLIProxy, or Ollama).",
+      "description": "Agents currently use their own sign-ins. Pick a preset or add a custom API or local proxy.",
       "more": "Custom or local proxy"
     },
     "discovered": {
@@ -6049,7 +6048,7 @@
       "stripTail": "Kettu leaves those files untouched.",
       "agentStrip": "Found {{count}} provider(s) in config files ({{names}}).",
       "importButton": "Import…",
-      "description": "Providers written into agent config files by you or another tool. Kettu leaves those files untouched; once imported, Kettu manages them alongside your other providers in the model menu.",
+      "description": "Found in agent config files. Importing lets Kettu manage them without modifying those files.",
       "keywords": "import config settings.json config.toml env model_providers",
       "fieldInFile": "{{field}} in {{path}}",
       "recognized": "Recognized as {{preset}}",
@@ -6067,7 +6066,7 @@
         "model": "Model",
         "modelWithField": "{{model}} ({{field}})",
         "nameLabel": "Name",
-        "readOnlyNote": "Kettu leaves these files untouched; once imported, Kettu manages them alongside your other providers in the model menu.",
+        "readOnlyNote": "Managed by Kettu after import; original config files stay untouched.",
         "confirm": "Import"
       }
     },
@@ -6201,7 +6200,7 @@
       "balancePathPlaceholder": "data.balance",
       "balanceScaleLabel": "Divisor (optional)",
       "quotaLabel": "Plan quota query",
-      "quotaHint": "Read-only GET endpoint returning the Kettu external quota v1 JSON format.",
+      "quotaHint": "Read-only GET endpoint returning external quota v1 JSON.",
       "quotaAutoHint": "Queries {{url}} using this provider’s auth and headers.",
       "quotaModeOff": "Off",
       "quotaModeAuto": "Standard (/v1/kettu/quotas)",
@@ -6215,9 +6214,9 @@
       "optionalEndpointPlaceholder": "Optional — leave blank to auto-detect",
       "disableOfficialTitle": "Also turn off {{agent}}’s official account",
       "disableNativeTitle": "Also turn off {{agent}}’s CLI native models",
-      "disableOfficialDesc": "Hide all official native models and run only with Model APIs. Your terminal sign-in stays intact and can be turned back on anytime.",
-      "disableOfficialSignedOutDesc": "Official account is not signed in. Hides all official native models and runs only with Model APIs (your terminal sign-in stays intact and can be turned back on anytime).",
-      "disableNativeDesc": "Hide all CLI native models and run only with Model APIs. Your terminal configuration stays intact and can be turned back on anytime.",
+      "disableOfficialDesc": "Hide official native models and use model providers only (terminal sign-in stays intact).",
+      "disableOfficialSignedOutDesc": "Official account isn’t signed in. Hide official models and use model providers only (reversible anytime).",
+      "disableNativeDesc": "Hide CLI native models and use model providers only (terminal config stays intact).",
       "submitNamed": "Add {{name}}",
       "addAnyway": "Add anyway",
       "addAnywayHint": "The model list was read, but these endpoints did not pass the test: {{endpoints}}. You can add it anyway, but sessions may fail until they work.",
@@ -6269,7 +6268,7 @@
       "balanceFactSupported": "Supported — shown on the provider page and model menu",
       "balanceFactUnsupported": "Not reported by this provider",
       "customStepTitle": "Add custom provider",
-      "customStepDesc": "Local proxy (Magpie / CLIProxy / Ollama), self-hosted service or company gateway. Enter one base address and Kettu detects supported protocols.",
+      "customStepDesc": "For local proxies, self-hosted APIs, or company gateways. Enter a base URL to auto-detect endpoints.",
       "nameLabel": "Name",
       "namePlaceholder": "Magpie / Company gateway",
       "endpointsLabel": "Endpoints",
@@ -6278,7 +6277,7 @@
       "removeEndpoint": "Remove",
       "addEndpoint": "Add another endpoint",
       "endpointsHint": "Stop at the version segment such as /v1; Kettu appends the protocol path.",
-      "endpointsLocalHint": "Loopback addresses such as 127.0.0.1 and localhost are treated as local proxies: API key is optional (fill it in if your proxy checks tokens), balance is skipped, and Kettu tells you when it is not running.",
+      "endpointsLocalHint": "127.0.0.1 / localhost runs as a local proxy: API key is optional and balance checks are skipped.",
       "localKeyPlaceholder": "Optional (enter token if your local proxy requires one)",
       "authModeLabel": "Authentication",
       "authBearer": "Authorization: Bearer",
@@ -6436,7 +6435,7 @@
       "replaceKey": "Replace key",
       "quotaName": "Encrypted vault storage",
       "quotaCatalogDesc": "Encrypted object count and zero-knowledge vault quota usage.",
-      "quotaDesc": "{{objects}} encrypted objects ({{domains}} domains) · Zero-knowledge server, AES-256-GCM ciphertext only"
+      "quotaDesc": "{{objects}} encrypted objects ({{domains}} domains) · ciphertext only on server"
     },
     "pending": {
       "group": "Waiting for local approval",
@@ -6465,10 +6464,10 @@
     },
     "core": {
       "group": "Synced domains",
-      "description": "Every domain is end-to-end encrypted with an independent HKDF subkey derived from your 256-bit Sync Master Key. Host and device private identity keys never leave this computer.",
+      "description": "Every domain is end-to-end encrypted with your sync master key; device identity keys never leave.",
       "settings": {
         "name": "Interface & interaction preferences",
-        "description": "Language, color mode, fonts, conversation width, sidebar and tray widgets, notifications and sending preferences (excludes window bounds and local paths)."
+        "description": "Language, theme, fonts, layout, notifications, and sending preferences (no window bounds or local paths)."
       },
       "themes": {
         "name": "Themes",
@@ -6496,11 +6495,11 @@
       },
       "memory": {
         "name": "Global, project & Bot memories",
-        "description": "Syncs Layer 1 global memory, Layer 2 project memory (matched by repo/folder name), and Layer 3 Bot memory end-to-end."
+        "description": "Syncs global, project (matched by repo/folder name), and Bot memory end-to-end."
       },
       "secrets": {
         "name": "E2EE Credentials Vault",
-        "description": "End-to-end encrypted provider API keys, MCP secrets & OAuth sign-ins, plugin secrets, agent env, Bot secrets, SSH credentials and self-hosted relay key (excludes host/device private identity keys)."
+        "description": "End-to-end encrypted provider keys, MCP, plugin, agent env, Bot, SSH, and relay secrets (no device private keys)."
       },
       "hostsNetwork": {
         "name": "Hosts, SSH & relay preferences",
@@ -6520,11 +6519,11 @@
       "description": "Additional workspace templates and structures synced alongside your core domains.",
       "botPersonas": {
         "name": "Bot persona templates & backup",
-        "description": "Backs up single-host Bot personas without cloning duplicates onto other paired computers; Bots set to independent copies sync as local copies."
+        "description": "Single-host Bots back up only; independent-copy Bots sync as local copies."
       },
       "botPersonasBackupOnly": {
         "name": "Backup only on this computer (no auto-cloning)",
-        "description": "Keeps synced Bot personas from other devices as encrypted backups only and never auto-creates local copies here, even for independent-copy Bots."
+        "description": "Keep remote Bots as encrypted backups only without auto-creating local copies."
       },
       "remoteBotBackups": {
         "name_one": "{{count}} Bot backed up from other computers",
@@ -6549,7 +6548,7 @@
     },
     "crypto": {
       "group": "End-to-end encryption & trust policy",
-      "description": "A dedicated 256-bit sync master key is stored in your OS keychain and derives per-domain keys via HKDF. Kettu servers cannot decrypt or recover it.",
+      "description": "Your sync master key stays in the OS keychain; servers store ciphertext only and cannot recover it.",
       "keyName": "Sync master key",
       "fingerprintPrefix": "Fingerprint",
       "fingerprintLabel": "Fingerprint {{fingerprint}}",
@@ -6557,9 +6556,9 @@
       "viewRecovery": "View recovery code",
       "transferToNew": "Transfer to new device",
       "autoTrustHandoffName": "Auto-trust paired devices for key handoff",
-      "autoTrustHandoffDesc": "On by default. Devices you already paired over Noise receive your sync master key automatically without re-entering a 6-digit code.",
+      "autoTrustHandoffDesc": "Automatically share the sync master key with already-paired devices without re-checking a 6-digit code.",
       "executableGateName": "Require approval for synced executable configs",
-      "executableGateDesc": "Off by default for your own paired devices. Turn on to review synced stdio MCP commands, scripts and workflows before activating them.",
+      "executableGateDesc": "Require local approval before activating synced stdio MCPs, plugin scripts, and workflows.",
       "snapshotsName": "Pre-sync local snapshots",
       "snapshotsCatalogDesc": "Automatic local rollback backups saved before applying remote changes.",
       "snapshotsDesc": "Keeps a local backup before a sync replaces or deletes anything here: the latest {{max}} from syncs you start and {{max}} from automatic ones.",
@@ -6567,10 +6566,10 @@
     },
     "backend": {
       "group": "Storage backend & live relay push",
-      "description": "Uses Kettu’s official zero-knowledge vault (included with every account), your own self-hosted relay, or a community storage backend plugin.",
+      "description": "Use Kettu’s free zero-knowledge vault, your self-hosted relay, or a storage plugin.",
       "storageName": "Offline encrypted vault backend",
       "storageDesc": "Official zero-knowledge R2 storage, included with every account.",
-      "ownRelayStorageDesc": "Stores end-to-end encrypted ciphertext on your own self-hosted kettu-relay without requiring a Kettu account.",
+      "ownRelayStorageDesc": "Store encrypted sync data on your own kettu-relay without a Kettu account.",
       "manageRelay": "Relay settings",
       "pluginStorageDesc": "Stores end-to-end encrypted ciphertext in the selected third-party backend plugin—works offline from official cloud storage.",
       "officialOption": "Kettu Cloud (Official)",
@@ -6580,7 +6579,7 @@
       "ownRelayProbeFailed": "Cannot reach this self-hosted relay to check sync support",
       "officialProHint": "Sign in to use Kettu Cloud",
       "relayPushName": "Live relay push between online devices",
-      "relayPushDesc": "Accelerates your active sync backend by waking paired online computers over the encrypted relay within seconds so they pull updates right away.",
+      "relayPushDesc": "Accelerates your active sync backend by waking paired online computers over the relay right away.",
       "ownRelayStorageDescStateful": "Encrypted vault is bound to {{relay}}. Changing relay routing order or failing over never moves your sync vault.",
       "ownRelayStatefulNote": "E2EE Cloud Sync stays bound to the specific self-hosted relay you choose and will not drift automatically during relay failover.",
       "syncSupportedBadge": "Sync supported",
@@ -6592,7 +6591,7 @@
     "danger": {
       "group": "Danger zone",
       "resetName": "Reset cloud vault",
-      "resetDesc": "Erase all encrypted data in the cloud vault and rotate the vault generation. Use only if all synced devices and your recovery code are lost; local settings remain untouched.",
+      "resetDesc": "Erase cloud vault data and rotate keys without touching local settings. Use only if all old devices and recovery code are lost.",
       "resetButton": "Reset vault",
       "confirmTitle": "Reset the cloud vault?",
       "confirmDescription": "Clears all settings in your encrypted cloud vault and invalidates old recovery codes. Local settings and files are not affected.",
@@ -6601,7 +6600,7 @@
     "onboarding": {
       "heroGroup": "Enable cloud sync",
       "title": "Enable end-to-end encrypted workspace sync",
-      "description": "Bring your preferences, themes, skills, memories, E2EE credentials vault, MCP definitions, workflows, slash commands, agent roles, hosts and plugins automatically across devices.",
+      "description": "Sync preferences, themes, memories, secrets, MCP, workflows, roles, and plugins end-to-end across devices.",
       "startFresh": "Start new cloud sync",
       "masterKeyExistsToast": "A sync master key already exists on this computer. Refreshed to the sync management page.",
       "handoffFromPeer": "Transfer key from online computer",
@@ -6619,7 +6618,7 @@
       "localOnlyItem4": "Full conversation transcripts, search indexes and local dev plugins",
       "howKeyGroup": "How new devices get your key",
       "way1Title": "Option 1: Online paired-device transfer (Recommended)",
-      "way1Desc": "When both computers are online, already-paired devices receive the key automatically over Noise (or confirm a 6-digit code if manual approval is enabled).",
+      "way1Desc": "Online paired devices receive your key over the encrypted channel (or confirm a 6-digit code).",
       "way1Badge": "Zero typing",
       "way2Title": "Option 2: Formatted 256-bit recovery code",
       "way2Desc": "Generated on first setup and stored in your password manager to unlock sync when all other devices are offline or after a reinstall.",
@@ -6628,14 +6627,14 @@
     "free": {
       "heroGroup": "Sign in or pick a backend",
       "signedOutTitle": "Sign in for free Kettu Cloud E2EE sync, or use your own backend",
-      "signedOutDesc": "Config sync requires a storage backend. Sign in to use Kettu Cloud zero-knowledge sync, or configure a self-hosted relay or third-party storage plugin (Git / WebDAV / S3) below.",
+      "signedOutDesc": "Config sync needs a storage backend: sign in for free Kettu Cloud, or use a self-hosted relay or storage plugin (Git / WebDAV / S3).",
       "signInAction": "Sign in to Kettu",
       "useOwnRelay": "Use self-hosted relay",
       "upgradePro": "Manage storage",
       "browsePlugins": "Browse storage backend plugins",
       "availableGroup": "Available without signing in",
       "pluginBackendName": "Bring-your-own storage backend plugin (Git / WebDAV / S3)",
-      "pluginBackendDesc": "Uses the same Sync Provider and E2EE engine to store encrypted ciphertext in your own private Git repository, WebDAV or S3 bucket.",
+      "pluginBackendDesc": "Store end-to-end encrypted config in your own Git repo, WebDAV, or S3 bucket.",
       "pluginBackendInstalledDesc_one": "1 storage backend plugin is installed. Choose it to set up end-to-end encrypted sync.",
       "pluginBackendInstalledDesc_other": "{{count}} storage backend plugins are installed. Choose one to set up end-to-end encrypted sync.",
       "selectPluginBackend": "Select plugin backend",
@@ -6668,10 +6667,10 @@
         "copyCode": "Copy code",
         "copied": "Copied",
         "loadingCode": "Reading recovery code from your OS keychain…",
-        "zeroKnowledgeWarn": "Save this in your password manager. Kettu stores ciphertext only and can never recover this code; if all synced devices and this code are lost, you must reset the cloud vault.",
+        "zeroKnowledgeWarn": "Save in your password manager. Kettu cannot recover it; losing all devices and this code requires resetting the vault.",
         "replaceWithRecoveryCode": "Replace local key with another recovery code",
         "replaceLabel": "Replace this computer’s master key with another recovery code",
-        "replaceWarn": "If another device reset the cloud vault with a new key, enter the new 256-bit recovery code here to replace this computer’s old key and resume syncing. Local files will not be deleted.",
+        "replaceWarn": "If another device reset the vault, enter the new recovery code here to resume syncing; local files stay intact.",
         "replaceSubmit": "Verify & replace key",
         "backToRecovery": "Back to recovery code",
         "replaceSuccessToast": "Replaced local sync master key and resumed syncing.",
@@ -6992,8 +6991,8 @@
       "pill": "Not available yet",
       "source": "This version of Kettu can’t migrate from {{tool}} yet.",
       "source_web": "The version of Kettu on {{host}} can’t migrate from {{tool}} yet.",
-      "instead": "Migrating from other tools is not available yet. For now, open a project folder from the sidebar, or import a migration folder, a Bot export or local CLI sessions here.",
-      "instead_web": "Migrating from other tools is not available on {{host}} yet. For now, open a project folder from the sidebar, or import a migration folder, a Bot export or local CLI sessions here."
+      "instead": "Migrating from other tools isn’t open yet. Open a project folder directly, or import a migration bundle or local CLI sessions.",
+      "instead_web": "Migrating from other tools isn’t open on {{host}} yet. Open a project folder, or import a bundle or CLI sessions."
     },
     "sources": {
       "orca": {
@@ -7041,12 +7040,12 @@
       "offlineSource": "Offline package",
       "offlineBadge": "Offline package",
       "preparingTitle": "Preparing migration from {{tool}}",
-      "preparingSubtitle": "Fetching lightweight read-only script on demand. Kettu bundles zero third-party parsers.",
+      "preparingSubtitle": "Fetching read-only migrator script…",
       "stepDownload": "Downloading kettu-migrate.mjs…",
       "stepDownloadDone": "Downloaded kettu-migrate.mjs v{{version}} ({{size}})",
       "stepVerify": "Verifying the signature…",
       "stepVerifyDone": "Signature verified ({{hash}}…)",
-      "stepScan": "Running read-only scan of {{tool}} data in an isolated Node child process…",
+      "stepScan": "Scanning {{tool}} data (read-only)…",
       "scanFailedTitle": "Migration scan failed",
       "readOnlyFooterNote": "Read-only mode · source folders untouched",
       "reviewTitle": "Migrate from {{tool}}",
@@ -7085,8 +7084,8 @@
       "confirmMigration": "Confirm migration",
       "applyFailedTitle": "Migration failed",
       "doneTitle": "Migration from {{tool}} complete",
-      "doneSubtitle": "All selected data was written idempotently into Kettu.",
-      "doneSubtitleCacheCleared": "All data was written idempotently into Kettu and the local migrator cache was cleared.",
+      "doneSubtitle": "Selected data has been imported into Kettu.",
+      "doneSubtitleCacheCleared": "Selected data imported and local migrator cache cleared.",
       "receiptProjects": "Projects added",
       "receiptSessions": "Sessions imported",
       "receiptSessionsDetail": "{{count}} ({{native}} native resume · {{replica}} seed replica)",
@@ -7125,12 +7124,12 @@
       "plugins": "Roles from plugins"
     },
     "custom": {
-      "description": "Stored as Markdown files in marketplace/roles/*.md on this host and synced with Cloud Sync.",
+      "description": "Saved in marketplace/roles/*.md and synced with Cloud Sync.",
       "empty": "You haven’t created any custom roles yet. Create one from scratch or start from a template below.",
       "templates": "Starter templates:"
     },
     "plugins": {
-      "description": "Read-only roles bundled by installed Marketplace plugins. Copy any role to customize it locally.",
+      "description": "Read-only roles from installed plugins; copy to customize.",
       "empty": "No roles provided by installed plugins."
     },
     "followCurrent": "Follow current session model",
