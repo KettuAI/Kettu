@@ -450,6 +450,242 @@ export function isEpermText(text: string): boolean {
 
 const DIRECTORY_CMD_RE = /^\s*(?:ls|find|tree|du|fd|rg|grep)\b/i
 const HEADER_EXIT_CODE_RE = /^(?:Command exited with code|Exit code:?)\s+(-?\d+)\.?$/i
+const WRITE_OUTPUT_HINT_RE =
+  /\b(?:mkdir|rmdir|unlink|rename|chmod|fchmod|chown|fchown|lchown|truncate|ftruncate|utime|utimes|futimes|symlink|link|copyfile|writefile|appendfile)\b|\b(?:cannot|failed to|unable to)\s+(?:write|create|remove|delete|modify|save|touch|append|mkdir|rename|move|copy|chmod|chown)\b/i
+
+/** Commands that only inspect files or directories when invoked without output redirections. */
+const PURE_READ_COMMANDS = new Set([
+  'cat',
+  'head',
+  'tail',
+  'less',
+  'more',
+  'nl',
+  'tac',
+  'rev',
+  'od',
+  'hexdump',
+  'xxd',
+  'strings',
+  'wc',
+  'cksum',
+  'md5',
+  'md5sum',
+  'shasum',
+  'sha1sum',
+  'sha256sum',
+  'sha512sum',
+  'base64',
+  'file',
+  'stat',
+  'readlink',
+  'realpath',
+  'diff',
+  'cmp',
+  'comm',
+  'cut',
+  'tr',
+  'uniq',
+  'paste',
+  'fold',
+  'fmt',
+  'column',
+  'jq',
+  'ls',
+  'dir',
+  'tree',
+  'du',
+  'df',
+  'rg',
+  'grep',
+  'egrep',
+  'fgrep',
+  'ag',
+  'ack',
+  'fd',
+  'fdfind',
+  'mdls',
+  'mdfind',
+  'locate',
+])
+
+const READ_ONLY_GIT_SUBCOMMANDS = new Set([
+  'status',
+  'log',
+  'diff',
+  'show',
+  'blame',
+  'ls-files',
+  'rev-parse',
+  'grep',
+  'cat-file',
+])
+
+const SHELL_WRAPPER_RE =
+  /^\s*(?:(?:\/(?:usr\/)?bin\/)?(?:ba|z|da)?sh)\s+-(?:[a-z]*c[a-z]*)\s+(['"])([\s\S]*)\1\s*$/i
+
+function unwrapShellWrapper(command: string): string {
+  const match = SHELL_WRAPPER_RE.exec(command)
+  if (!match?.[2]) return command
+  const quote = match[1]!
+  const inner = match[2]
+  // Avoid mis-unwrapping if the same unescaped quote reappears mid-command (e.g. two args).
+  for (let i = 0; i < inner.length; i++) {
+    if (inner[i] === '\\' && quote === '"') {
+      i++
+      continue
+    }
+    if (inner[i] === quote) return command
+  }
+  return inner
+}
+
+/**
+ * Strips quoted text from a shell command (preserving separator spacing) and reports whether
+ * dynamic shell expansion (command substitution) appears outside single quotes.
+ */
+function stripQuotesAndDetectSubshell(command: string): {
+  unquoted: string
+  hasSubstitution: boolean
+  unbalancedQuote: boolean
+} {
+  let out = ''
+  let quote: "'" | '"' | null = null
+  let hasSubstitution = false
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null
+        out += '__Q__'
+      }
+      continue
+    }
+    if (quote === '"') {
+      if (ch === '\\' && i + 1 < command.length) {
+        i++
+        continue
+      }
+      if (ch === '`') hasSubstitution = true
+      else if (ch === '$' && command[i + 1] === '(') hasSubstitution = true
+      else if (ch === '"') {
+        quote = null
+        out += '__Q__'
+      }
+      continue
+    }
+    if (ch === '\\' && i + 1 < command.length) {
+      i++
+      out += 'x'
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      continue
+    }
+    if (ch === '`') hasSubstitution = true
+    else if (ch === '$' && command[i + 1] === '(') hasSubstitution = true
+    out += ch
+  }
+  return { unquoted: out, hasSubstitution, unbalancedQuote: quote !== null }
+}
+
+function hasWriteRedirection(unquoted: string): boolean {
+  // Strip harmless fd duplications (`2>&1`, `1>&2`) and `/dev/null` sinks (`>/dev/null`, `2>/dev/null`).
+  const sanitized = unquoted
+    .replace(/(^|\s)\d*>&\d+(?=\s|$|;|&|\|)/g, '$1')
+    .replace(/(^|\s)(?:\d+|&)?>>?\|?\s*\/dev\/null(?=\s|$|;|&|\|)/g, '$1')
+  return /(?:>>|>\||&>|<>|>)/.test(sanitized)
+}
+
+function isConfirmedReadOnlySegment(segment: string): boolean {
+  const tokens = segment.trim().split(/\s+/).filter(Boolean)
+  if (tokens.length === 0) return false
+  let idx = 0
+  while (idx < tokens.length) {
+    const tok = tokens[idx]!
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+      idx++
+      continue
+    }
+    if (tok === 'command' || tok === 'builtin' || tok === 'env') {
+      idx++
+      continue
+    }
+    break
+  }
+  const rawBin = tokens[idx]
+  if (!rawBin) return false
+  const bin = rawBin.replace(/^.*\//, '').toLowerCase()
+  const args = tokens.slice(idx + 1)
+
+  if (PURE_READ_COMMANDS.has(bin)) return true
+  if (bin === 'find') {
+    return !args.some((arg) =>
+      /^-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/i.test(arg),
+    )
+  }
+  if (bin === 'sed') {
+    return !args.some((arg) => arg === '-i' || arg.startsWith('-i') || arg.startsWith('--in-place'))
+  }
+  if (bin === 'sort') {
+    return !args.some(
+      (arg) =>
+        arg === '-o' || arg.startsWith('-o') || arg === '--output' || arg.startsWith('--output='),
+    )
+  }
+  if (bin === 'yq') {
+    return !args.some((arg) => arg === '-i' || arg === '--inplace')
+  }
+  if (bin === 'plutil') {
+    return (
+      args.some((arg) => arg === '-p' || arg === '-lint') &&
+      !args.some((arg) => arg === '-o' || arg.startsWith('-o'))
+    )
+  }
+  if (bin === 'defaults') {
+    return (
+      args[0] === 'read' || args[0] === 'read-type' || args[0] === 'domains' || args[0] === 'find'
+    )
+  }
+  if (bin === 'git') {
+    let i = 0
+    while (i < args.length && args[i]!.startsWith('-')) {
+      const flag = args[i]!
+      i++
+      if (flag === '-C' || flag === '-c' || flag === '--git-dir' || flag === '--work-tree') i++
+    }
+    const sub = args[i]?.toLowerCase()
+    if (!sub) return false
+    if (READ_ONLY_GIT_SUBCOMMANDS.has(sub)) return true
+    if (sub === 'worktree' && args[i + 1]?.toLowerCase() === 'list') return true
+    return false
+  }
+  return false
+}
+
+/**
+ * Classifies an `execute`-tool EPERM failure as `'read'` ONLY when the command is unambiguously
+ * read-only (no write hints in output, no output redirections, no subshell/unknown commands).
+ * Write-intent and ambiguous shell commands return `'write'` so Kettu does not offer a read-only
+ * single-file copy that cannot satisfy the command.
+ */
+function classifyExecuteAccess(commandText: string | null, output: string): FileAccessMode {
+  if (WRITE_OUTPUT_HINT_RE.test(output)) return 'write'
+  if (!commandText || !commandText.trim()) return 'write'
+  const unwrapped = unwrapShellWrapper(commandText)
+  const { unquoted, hasSubstitution, unbalancedQuote } = stripQuotesAndDetectSubshell(unwrapped)
+  if (hasSubstitution || unbalancedQuote) return 'write'
+  if (hasWriteRedirection(unquoted)) return 'write'
+  // Reject subshells, process substitutions, or brace groups whose intent cannot be verified safely.
+  if (/[()`{}]/.test(unquoted)) return 'write'
+  const segments = unquoted
+    .split(/&&|\|\||[;\r\n|]/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+  if (segments.length === 0) return 'write'
+  return segments.every((segment) => isConfirmedReadOnlySegment(segment)) ? 'read' : 'write'
+}
 
 function collectStrings(value: unknown, out: string[]): void {
   if (typeof value === 'string') {
@@ -575,9 +811,14 @@ function toolOutputText(entry: ToolEntry): string {
   return chunks.join('\n')
 }
 
-function toolInputCandidates(entry: ToolEntry): { paths: string[]; isDirCmd: boolean } {
+function toolInputCandidates(entry: ToolEntry): {
+  paths: string[]
+  isDirCmd: boolean
+  command: string | null
+} {
   const paths: string[] = []
   let isDirCmd = false
+  let command: string | null = null
   for (const loc of entry.locations) {
     if (loc.path) paths.push(loc.path)
   }
@@ -596,20 +837,24 @@ function toolInputCandidates(entry: ToolEntry): { paths: string[]; isDirCmd: boo
                 ? rec.CommandLine
                 : null
         if (cmd) {
+          command = cmd
           if (DIRECTORY_CMD_RE.test(cmd)) isDirCmd = true
           paths.push(...extractPathCandidates(cmd))
         }
       }
     } catch {
+      command = entry.rawInput
       if (DIRECTORY_CMD_RE.test(entry.rawInput)) isDirCmd = true
       paths.push(...extractPathCandidates(entry.rawInput))
     }
   }
   if (entry.title) {
-    if (DIRECTORY_CMD_RE.test(entry.title.replace(/^run\s+/i, ''))) isDirCmd = true
+    const titleCmd = entry.title.replace(/^run\s+/i, '').trim()
+    if (!command && titleCmd) command = titleCmd
+    if (DIRECTORY_CMD_RE.test(titleCmd)) isDirCmd = true
     paths.push(...extractPathCandidates(entry.title))
   }
-  return { paths, isDirCmd }
+  return { paths, isDirCmd, command }
 }
 
 /**
@@ -646,10 +891,13 @@ export function extractProtectedEpermFromTurn(
     if (!isFailedToolEntry(entry, output)) continue
     if (!isEpermText(output)) continue
 
+    const { paths: inputPaths, isDirCmd, command } = toolInputCandidates(entry)
     const isWrite =
-      entry.toolKind === 'edit' || entry.toolKind === 'delete' || entry.toolKind === 'move'
+      entry.toolKind === 'edit' ||
+      entry.toolKind === 'delete' ||
+      entry.toolKind === 'move' ||
+      (entry.toolKind === 'execute' && classifyExecuteAccess(command, output) === 'write')
 
-    const { paths: inputPaths, isDirCmd } = toolInputCandidates(entry)
     const outputPaths = extractEpermOutputPaths(output)
     // Prefer paths cited on actual EPERM error lines; only fall back to tool input paths when
     // the error message itself omitted the path (for example `failed to read file (os error 1)`).
