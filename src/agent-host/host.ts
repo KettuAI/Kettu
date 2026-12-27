@@ -562,6 +562,7 @@ import { ComputerToolsRouter } from './computer/remote-router'
 import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
 import { SessionToolSets, toolProject } from './sessions/session-tool-sets'
+import { atLimitSettingsChanged } from './sessions/at-limit'
 import { SessionManager } from './sessions'
 import type { SessionMcp } from './sessions/deps'
 import {
@@ -4348,6 +4349,8 @@ export class AgentHost {
         busy: (counts) => options.send({ type: 'host:busy-changed', ...counts }),
         subagentEnded: () => options.send({ type: 'host:sound', scenario: 'subtask' }),
         completed: () => void this.star.turnCompleted(),
+        planLimitNotice: (notice) =>
+          this.attend({ type: 'host:attention', kind: 'plan-limit', usedPercent: null, ...notice }),
       },
     })
     // Watch every state file under userDataPath so ENOSPC on sessions.json, agent-processes.json,
@@ -5815,7 +5818,7 @@ export class AgentHost {
         if (applies) {
           sessionId = failed.sessionId
           this.stoppedBy.set(notice.key, sessionId)
-          this.sessions.turnLimited(sessionId, status, notice.limit)
+          if (this.sessions.turnLimited(sessionId, status, notice.limit)) return
         }
       }
     } else if (notice.level === 'reset') {
@@ -6184,8 +6187,8 @@ export class AgentHost {
     ) {
       this.tasks.recheck()
     }
-    if (previous.continueAfterLimit !== next.continueAfterLimit) {
-      this.sessions.continueSettingChanged(next.continueAfterLimit)
+    if (atLimitSettingsChanged(previous, next)) {
+      this.sessions.atLimitSettingChanged()
     }
     if (previous.autoResumeAfterUpdate !== next.autoResumeAfterUpdate) {
       this.sessions.autoResumeAfterUpdateSettingChanged(
@@ -11681,6 +11684,7 @@ export class AgentHost {
         return sessions.retry(sessionId, portId, switchAgent)
       },
       'sessions.cancelContinue': ({ sessionId }) => sessions.cancelContinue(sessionId),
+      'sessions.planContinue': ({ sessionId }) => sessions.planContinueNow(sessionId),
       'sessions.resumeInterrupted': ({ sessionId }, { portId, device }) => {
         sessions.assertUserWritable(sessionId)
         return this.userSends.run(sessionId, () =>

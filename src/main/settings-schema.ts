@@ -1,3 +1,9 @@
+import {
+  applyAtLimitPatch,
+  checkAtLimit,
+  readAtLimit,
+  removeAgentFromAtLimit,
+} from './settings-at-limit'
 import { startingAgent } from '@shared/agent-availability'
 import { join } from 'node:path'
 import {
@@ -2611,6 +2617,9 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
     } else if (section === 'startModes') {
       const problem = checkStartModes(value, 'startModes')
       if (problem) problems.push(problem)
+    } else if (section === 'atLimit') {
+      const problem = checkAtLimit(value, 'atLimit')
+      if (problem) problems.push(problem)
     } else if (section === 'remote') {
       checkRemote(value, problems)
     } else if (section === 'terminal') {
@@ -2958,6 +2967,7 @@ export function mergeSettings(
       else startModes[id] = mode
     }
   }
+  if (patch.atLimit) applyAtLimitPatch(edit('atLimit'), patch.atLimit)
   if (patch.agents) {
     const agents = edit('agents')
     for (const harnessId of Object.keys(patch.agents) as HarnessId[]) {
@@ -3302,6 +3312,7 @@ export function withMovedAgent(
   next.agentOrder = next.agentOrder.filter((id) => id !== agentId)
   delete next.agentProxies[agentId]
   delete next.startModes[agentId]
+  removeAgentFromAtLimit(next.atLimit, agentId)
   if (next.general.defaultAgent === agentId) next.general.defaultAgent = null
   if (
     next.general.thinkingTranslationModel.mode === 'pinned' &&
@@ -3570,6 +3581,7 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     else settings.hostWorkspaces = sanitizeHostWorkspaces(raw.hostWorkspaces)
   }
   if (raw.startModes !== undefined) settings.startModes = readStartModes(raw.startModes, problems)
+  if (raw.atLimit !== undefined) settings.atLimit = readAtLimit(raw.atLimit, problems)
   if (raw.remote !== undefined) {
     if (!isRecord(raw.remote)) problems.push('"remote" must be an object')
     else settings.remote = readRemote(raw.remote, problems)
@@ -4095,6 +4107,7 @@ export function hostSettings(
     cli: resolveCliSettings(settings.cli ?? DEFAULT_CLI_SETTINGS),
     marketplace: structuredClone(settings.marketplace),
     startModes: { ...settings.startModes },
+    atLimit: structuredClone(settings.atLimit),
     idleSessions: { ...settings.idleSessions },
     workflow: structuredClone(settings.workflow),
     startedSessions: { ...settings.startedSessions },
@@ -4169,6 +4182,7 @@ const HOST_SECTIONS: ReadonlySet<SettingsSection> = new Set([
   'cli',
   'marketplace',
   'startModes',
+  'atLimit',
   'idleSessions',
   'workflow',
   'startedSessions',

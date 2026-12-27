@@ -108,12 +108,6 @@ export const CONTINUE_RETRY_MS = MINUTE
 /** How many times it reads again before it leaves the session to the user. */
 export const CONTINUE_RETRIES = 5
 
-/** Minimum idle duration since the limit-stopped turn ended before treating the prompt cache as expired. */
-export const CONTINUE_COLD_CACHE_IDLE_MS = 10 * MINUTE
-
-/** Minimum context size (tokens) at which an expired prompt cache pauses automatic continue after a limit reset. */
-export const CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS = 150_000
-
 /** Minimum spacing between scheduled limit-reset continuations for sessions sharing the same agent. */
 export const CONTINUE_STAGGER_MS = 5_000
 

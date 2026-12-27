@@ -12,6 +12,7 @@ export function syncConflictTitle(
     'thread.alwaysOpenIn': t('sync.dialogs.conflict.settings.linkSites'),
     'appearance.trayWidgets': t('sync.dialogs.conflict.settings.trayWidgets'),
     startModes: t('sync.dialogs.conflict.settings.startModes'),
+    atLimit: t('sync.dialogs.conflict.settings.atLimit'),
   }
   const name = names[itemId] ?? title
   return entry?.[0]

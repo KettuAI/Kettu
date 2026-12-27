@@ -281,6 +281,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.sideApart': AGENT_MS,
   'sessions.retry': AGENT_MS,
   'sessions.cancelContinue': HOST_MS,
+  'sessions.planContinue': HOST_MS,
   'sessions.resumeInterrupted': AGENT_MS,
   'sessions.dismissInterrupted': HOST_MS,
   'sessions.dismissNotice': HOST_MS,

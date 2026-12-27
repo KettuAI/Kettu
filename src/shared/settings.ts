@@ -1,3 +1,4 @@
+import type { AtLimitRule, AtLimitSettings } from './at-limit'
 import type { BrowserEngineMode, BrowserIdleDetachMode } from './browser'
 import type { ComputerUseSettings } from './computer-use'
 import {
@@ -515,6 +516,8 @@ export interface SettingsFile {
   marketplace: { mcp: MarketServer[]; skills: MarketSkill[]; disabledBuiltinSkills?: string[] }
   // The permission mode each agent's new sessions start in; an agent with none starts as its own.
   startModes: Partial<Record<AgentId, string>>
+  // What each agent's sessions do when its quota runs out; absent agents fall back to legacy flags.
+  atLimit: AtLimitSettings
   // When idle Claude Code sessions let their agent go; outOfView and inView in minutes.
   idleSessions: IdleSessionsSettings
   // 宿主级 Workflow 总开关、并发上限、默认选模型策略与用户自定义模型目录。
@@ -1551,6 +1554,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   cli: { agents: { ...DEFAULT_CLI_SETTINGS.agents } },
   marketplace: { mcp: [], skills: [] },
   startModes: {},
+  atLimit: {},
   idleSessions: { release: 'auto', outOfView: 5, inView: 30, limit: null, compact: false },
   workflow: {
     enabled: true,
@@ -1714,6 +1718,7 @@ export interface SettingsPatch {
   disabledAgents?: AgentId[] // replaced whole
   agentOrder?: AgentId[] // replaced whole
   startModes?: Partial<Record<AgentId, string | null>> // merged by agent; null clears one
+  atLimit?: Partial<Record<AgentId, AtLimitRule | null>> // merged by agent; null clears one
   idleSessions?: Partial<SettingsFile['idleSessions']>
   workflow?: Partial<SettingsFile['workflow']>
   startedSessions?: Partial<SettingsFile['startedSessions']>
@@ -1801,6 +1806,8 @@ export interface HostSettings {
   cli?: CliSettings
   marketplace: SettingsFile['marketplace']
   startModes: SettingsFile['startModes']
+  /** Per-agent quota-exhausted rules; absent from older hosts or test fixtures. */
+  atLimit?: SettingsFile['atLimit']
   idleSessions: SettingsFile['idleSessions']
   workflow: SettingsFile['workflow']
   startedSessions: SettingsFile['startedSessions']

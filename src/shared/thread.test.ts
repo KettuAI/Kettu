@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { continueResends, stoppedTurn, type StoppedTurnInput } from './continue-turn'
+import { isLatestLimitContinueNotice } from './limit-reached-notice'
 import {
   applyPatchInPlace,
   applyPatches,
@@ -14,7 +15,6 @@ import {
   isAttachment,
   isDiffHunk,
   isKettuDividerEvent,
-  isLatestLimitContinueNotice,
   isMemoryProposal,
   isMemoryStep,
   isOptimisticSendingId,

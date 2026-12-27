@@ -58,7 +58,7 @@ kettu.on('session.beforeSend', async ({ text }) => {
 
 Before a turn starts, when other accounts may take it. Needs `routing.choose`.
 
-The accounts are only the ones the user lets take over from each other: the same agent signed in to another account, with the same model, while **Auto-switch to a same-model backup account on limit** is on in Settings › General. With the setting off, or with no such account, the hook is not sent. It is not sent either for a turn for which the user picked the agent, the model or a setting, for a session on a model provider, or for a message another session, a plugin or Kettu sent.
+The accounts are only the ones the user lets take over from each other: the same agent signed in to another account, with the same model, while **When the quota runs out** is set to switch agents on that agent’s page in Settings › Agents (or while the legacy backup-account setting is on). With switching off, or with no such account, the hook is not sent. It is not sent either for a turn for which the user picked the agent, the model or a setting, for a session on a model provider, or for a message another session, a plugin or Kettu sent.
 
 | Field        | Type             | Meaning                                                  |
 | ------------ | ---------------- | -------------------------------------------------------- |

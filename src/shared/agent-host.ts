@@ -5,6 +5,7 @@ import type {
   UnusedProgramReason,
 } from './installed-program'
 import type { AgentGateway, AgentGatewayModels, AgentGatewayUpdate } from './agent-gateway'
+import type { SessionHome } from './at-limit'
 import type { BotToolSet } from './bot-tools'
 import { AVATAR_PACK_METHODS, type AvatarPackContract } from './avatar-pack-calls'
 import type { PackAvatarBundle } from './avatar-packs'
@@ -1766,6 +1767,8 @@ export interface SessionPullRequest {
 export interface SessionSummary {
   id: string
   agentId: AgentId
+  /** The agent, model and level the user chose, while another agent has the session after a limit. */
+  home?: SessionHome
   projectPath: string
   /** Primary path of the owning project when `projectPath` is one of its additional source folders. */
   projectOwner?: string
@@ -2049,6 +2052,8 @@ export interface LastTurn {
    * planned.
    */
   continuesAt?: number | null
+  /** Agent that will carry the session on at `continuesAt` when it differs from the current one. */
+  continuesBy?: AgentId
   /**
    * Structured reason why Kettu paused automatic continue instead of scheduling it (for example,
    * when prompt cache expiry on a heavy context is guaranteed by reset time).
@@ -3938,6 +3943,7 @@ export interface HostContract
   }
   // Drops the continuation Kettu planned after the plan window that stopped the last turn resets.
   'sessions.cancelContinue': { params: { sessionId: string }; result: void }
+  'sessions.planContinue': { params: { sessionId: string }; result: void }
   // Explicitly resumes a session interrupted by a host restart, update, or crash.
   'sessions.resumeInterrupted': { params: { sessionId: string }; result: { resumed: boolean } }
   // Dismisses the interrupted-by-restart marker on a session without sending a prompt.
@@ -5530,6 +5536,7 @@ export const HOST_METHODS = [
   ...SIDE_METHODS,
   'sessions.retry',
   'sessions.cancelContinue',
+  'sessions.planContinue',
   'sessions.resumeInterrupted',
   'sessions.dismissInterrupted',
   'sessions.dismissNotice',

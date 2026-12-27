@@ -1,0 +1,350 @@
+/* Per-agent quota-exhaustion rule row, thread automatic takeover line, waiting card, and usage popover footer. */
+
+:is(.kettu-settings, .kettu-sd) .k-at-limit {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+:is(.kettu-settings, .kettu-sd) .ui-ss-select.k-select.k-at-limit__select {
+  width: calc(168px * var(--ui-scale));
+}
+
+:is(.kettu-settings, .kettu-sd) .k-at-limit__to {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale)) calc(10px * var(--spacing-scale));
+  padding: 0 12px 12px 16px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+}
+
+:is(.kettu-settings, .kettu-sd) .k-at-limit__step {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  max-width: 100%;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-at-limit__prefix {
+  flex: none;
+  color: var(--muted);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-at-limit__chip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 calc(6px * var(--spacing-scale));
+  min-height: calc(30px * var(--ui-scale));
+  max-width: 100%;
+  padding: 3px 10px 3px 7px;
+  border: 0;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--bg-subtle);
+  color: var(--ink);
+  font-size: var(--ui-size);
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-at-limit__chip:hover,
+:is(.kettu-settings, .kettu-sd) .k-at-limit__chip[aria-expanded='true'],
+:is(.kettu-settings, .kettu-sd) .k-at-limit__add:hover,
+:is(.kettu-settings, .kettu-sd) .k-at-limit__add[aria-expanded='true'] {
+  background: var(--bg-hover);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-at-limit__chip:focus-visible,
+:is(.kettu-settings, .kettu-sd) .k-at-limit__add:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-at-limit__name {
+  font-weight: var(--weight-medium);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-at-limit__meta {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--muted);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-at-limit__warn {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--warning);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-at-limit__add {
+  display: inline-grid;
+  place-items: center;
+  width: calc(30px * var(--ui-scale));
+  height: calc(30px * var(--ui-scale));
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-at-limit__add:hover {
+  color: var(--ink);
+}
+
+.k-at-limit__mark {
+  flex: none;
+}
+
+.k-at-limit__menu {
+  min-width: calc(216px * var(--ui-scale));
+}
+
+.k-at-limit__menu-stack {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.k-at-limit__menu-sub {
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--text-secondary);
+}
+
+.k-at-limit__menu-sub--warn {
+  color: var(--warning);
+}
+
+@container ui-as-main (max-width: 560px) {
+  :is(.kettu-settings, .kettu-sd) .k-at-limit .ui-sg-control,
+  :is(.kettu-settings, .kettu-sd) .k-at-limit .ui-sg-control > .ui-as-anchor,
+  :is(.kettu-settings, .kettu-sd) .ui-ss-select.k-select.k-at-limit__select {
+    width: 100%;
+  }
+}
+
+/* Composer usage popover footer: session home's at-limit rule summary + Change button. */
+.kettu-ctx__at-limit {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  padding-top: calc(9px * var(--spacing-scale));
+  border-top: calc(var(--border-width) * 0.5) solid var(--composer-line);
+}
+
+.kettu-ctx__at-limit--standalone {
+  padding: 10px 14px 12px;
+}
+
+.kettu-ctx__at-limit-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.kettu-ctx__at-limit-title {
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: 1.35;
+  color: var(--composer-strong);
+  overflow-wrap: anywhere;
+}
+
+.kettu-ctx__at-limit-sub {
+  font-size: var(--text-caption);
+  line-height: 1.35;
+  color: var(--composer-muted);
+  overflow-wrap: anywhere;
+}
+
+.kettu-ctx__at-limit-btn {
+  flex: none;
+  height: calc(26px * var(--ui-scale));
+  margin-left: auto;
+  padding: 0 8px;
+  border: 0;
+  border-radius: calc(var(--radius) * 7 / 6);
+  background: transparent;
+  font-size: var(--text-small);
+  color: var(--composer-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.kettu-ctx__at-limit-btn:hover {
+  background: var(--bg-hover);
+  color: var(--composer-strong);
+}
+
+.kettu-ctx__at-limit-btn:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+/* Automatic quota takeover line and details card in the thread. */
+.ks-at-limit-sw {
+  margin-block: 14px;
+}
+
+.ks-at-limit-sw__line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--thread-ink);
+  font-size: calc(13px * var(--ui-scale));
+  cursor: pointer;
+  outline: none;
+}
+
+.ks-at-limit-sw__line::before,
+.ks-at-limit-sw__line::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border-default);
+}
+
+.ks-at-limit-sw__line:focus-visible {
+  border-radius: var(--radius);
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: 3px;
+}
+
+.ks-at-limit-sw__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: var(--weight-medium);
+}
+
+.ks-at-limit-sw__arrow {
+  flex: none;
+  color: var(--thread-muted);
+}
+
+.ks-at-limit-sw__chev {
+  flex: none;
+  color: var(--thread-muted);
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+
+.ks-at-limit-sw__line[aria-expanded='true'] .ks-at-limit-sw__chev {
+  transform: rotate(90deg);
+}
+
+.ks-at-limit-sw__sub {
+  margin: 4px 0 0;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: 1.45;
+  text-align: center;
+  color: var(--thread-muted);
+  text-wrap: balance;
+}
+
+.ks-at-limit-sw__more {
+  margin-top: 10px;
+  padding: 4px 14px 12px;
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow:
+    inset 0 0 0 1px var(--border-default),
+    var(--elevation-card);
+  font-size: calc(13px * var(--ui-scale));
+}
+
+.ks-at-limit-sw__dl {
+  display: grid;
+  grid-template-columns: minmax(calc(88px * var(--ui-scale)), max-content) minmax(0, 1fr);
+  column-gap: 16px;
+  margin: 0;
+}
+
+.ks-at-limit-sw__dl dt,
+.ks-at-limit-sw__dl dd {
+  margin: 0;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-wrap: anywhere;
+}
+
+.ks-at-limit-sw__dl :is(dt, dd):nth-last-child(-n + 2) {
+  border-bottom: 0;
+}
+
+.ks-at-limit-sw__dl dt {
+  color: var(--thread-muted);
+}
+
+.ks-at-limit-sw__dl dd {
+  color: var(--thread-ink);
+}
+
+.ks-at-limit-sw__actions {
+  margin-top: 10px;
+}
+
+/* Waiting / stopped quota card styling aligned with the thread hold card. */
+.ks-limit-hold {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 0 10px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow:
+    inset 0 0 0 1px var(--border-default),
+    var(--elevation-card);
+  font-size: calc(13.5px * var(--ui-scale));
+}
+
+.ks-limit-hold__icon {
+  margin-top: 3px;
+  color: var(--warning);
+}
+
+.ks-limit-hold__body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ks-limit-hold__title {
+  margin: 0;
+  font-size: calc(13.5px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+  color: var(--thread-ink);
+}
+
+.ks-limit-hold__text {
+  margin: 2px 0 0;
+  font-size: calc(13px * var(--type-scale-small) * var(--ui-scale));
+  line-height: 1.5;
+  color: var(--thread-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ks-limit-hold__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: 10px;
+}

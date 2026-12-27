@@ -1,6 +1,7 @@
 // Kettu's own session and thread model, shared by the agent host and the renderer.
 // It never imports ACP types; only the mapper in src/agent-host/acp/ does.
 
+import { isAtLimitTakeoverDetails, type AtLimitTakeoverDetails } from './at-limit'
 import { isBotToolReceipt, type BotToolReceipt } from './bot-tools'
 import { isAgentId, type AgentId } from './agents'
 import type { CommentBatchMessage } from './artifact-comments'
@@ -1607,6 +1608,8 @@ export interface TakeoverEntry {
   clearedRoleTitle?: string
   /** The model provider it runs on, null once it left one for its own sign-in; absent without one. */
   provider?: string | null
+  /** Structured details for an automatic quota-limit takeover. */
+  atLimit?: AtLimitTakeoverDetails
   after: string | null
 }
 
@@ -3728,15 +3731,6 @@ export function failedTurnRetryContent(
  * 判断指定错误提示卡是否为当前应挂载「限额自动继续 / 不会自动继续」状态行的最新失败卡：
  * 仅在会话空闲（`ready` / `closed`）且该条目为线程中最后一条错误提示卡时返回 `true`。
  */
-export function isLatestLimitContinueNotice(
-  state: ThreadState | null | undefined,
-  entryId: string,
-): boolean {
-  if (!state) return false
-  if (state.session.status !== 'ready' && state.session.status !== 'closed') return false
-  return latestErrorNotice(state)?.id === entryId
-}
-
 /** Whether `entry` represents real agent output or work (excluding empty streaming placeholders). */
 export function isAgentOutputEntry(entry: ThreadEntry): boolean {
   switch (entry.kind) {
@@ -4596,6 +4590,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.summarize === undefined || typeof value.summarize === 'boolean') &&
         (value.roleTitle === undefined || typeof value.roleTitle === 'string') &&
         (value.clearedRoleTitle === undefined || typeof value.clearedRoleTitle === 'string') &&
+        (value.atLimit === undefined || isAtLimitTakeoverDetails(value.atLimit)) &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'git':

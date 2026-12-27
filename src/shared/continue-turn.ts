@@ -2,6 +2,7 @@
 // it on.
 
 import type { LastTurn, SessionSummary } from './agent-host'
+import { isQuotaLimitLastTurn } from './at-limit'
 import {
   isAgentOutputEntry,
   retryableTurn,
@@ -55,7 +56,7 @@ export function stoppedTurn(input: StoppedTurnInput): StoppedTurn | null {
     reason,
     // A plan was made for the agent that hit the limit, not for the one taking over.
     continuesAt:
-      reason === 'limit' && !input.hasPendingSwitch && typeof continuesAt === 'number'
+      isQuotaLimitLastTurn(lastTurn) && !input.hasPendingSwitch && typeof continuesAt === 'number'
         ? continuesAt
         : null,
   }

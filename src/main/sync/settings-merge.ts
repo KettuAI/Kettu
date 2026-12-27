@@ -34,6 +34,7 @@ const MERGED_SETTINGS: ReadonlySet<string> = new Set<PortableSettingKey>([
   'workflow.customModels',
   'workflow.customModelTiers',
   'startModes',
+  'atLimit',
   'idleSessions',
   'startedSessions',
   'bots',
@@ -51,6 +52,7 @@ const LIST_SETTINGS: ReadonlySet<string> = new Set<PortableSettingKey>([
   'workflow.customModels',
   'workflow.customModelTiers',
   'startModes',
+  'atLimit',
 ])
 
 /** Free text, which only the user can merge. */
@@ -64,6 +66,7 @@ const JOINED_SETTINGS: ReadonlySet<string> = new Set<PortableSettingKey>([
   'workflow.customModels',
   'workflow.customModelTiers',
   'startModes',
+  'atLimit',
   'general.sessionTitleConstraints',
 ])
 

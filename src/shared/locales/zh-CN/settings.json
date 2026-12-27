@@ -1908,6 +1908,49 @@
       "unoffered": "{{mode}}（已不再提供）",
       "readFailed": "读取这个智能体的模式失败。"
     },
+    "atLimit": {
+      "name": "额度用完后",
+      "catalogDescription": "设置这个智能体额度用完后，会话是等刷新后继续、按顺序换给其他智能体，还是停下等你处理。",
+      "keywords": "额度 限额 套餐 自动继续 备用账号 自动切换 接力 重置 刷新 停下 at limit quota auto continue backup account swap wait stop",
+      "stepsLabel": "换智能体顺序",
+      "stepFirst": "先换",
+      "stepThen": "再换",
+      "stepTo": "换给",
+      "stepAria": "第 {{index}} 个：{{name}}",
+      "sameModel": "模型不变",
+      "effortChip": "强度{{level}}",
+      "addStep": "再加一个",
+      "modes": {
+        "wait": {
+          "label": "刷新后继续",
+          "description": "等额度刷新，会话自己接着跑。"
+        },
+        "swap": {
+          "label": "换智能体继续",
+          "description": "按顺序换给第一个能用的；都用完时，谁先刷新谁接着跑。"
+        },
+        "stop": {
+          "label": "停下",
+          "description": "会话停下，等你处理。"
+        }
+      },
+      "status": {
+        "left": "剩 {{percent}}%",
+        "resets": "{{time}} 刷新",
+        "usedUp": "已用完",
+        "signedOut": "没登录",
+        "off": "已停用",
+        "removed": "已移除"
+      },
+      "menu": {
+        "model": "模型",
+        "effort": "推理强度",
+        "unchanged": "不变",
+        "effortFallback": "没有同一档时低一档",
+        "moveEarlier": "往前移",
+        "remove": "移除"
+      }
+    },
     "proxy": {
       "name": "代理",
       "description": "仅作用于这个智能体，包括它的安装和更新，不影响 Kettu、其他智能体和 npx。",
@@ -6523,7 +6566,8 @@
           "modelTiers": "自定义模型档位",
           "linkSites": "网站链接的打开位置",
           "trayWidgets": "菜单栏面板小组件",
-          "startModes": "启动模式"
+          "startModes": "启动模式",
+          "atLimit": "额度用完后"
         },
         "kind": {
           "automatic": "自动同步前",

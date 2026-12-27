@@ -10,7 +10,12 @@ import type { AgentId, HarnessId } from '@shared/thread'
 import { useHostContext } from '@renderer/lib/host-features'
 import { harnessStatuses, usableAgents } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { openAgentSettings, openHarnessSettings, useViewStore } from '@renderer/stores/view'
+import {
+  openAgentSettings,
+  openHarnessSettings,
+  openSettingsRow,
+  useViewStore,
+} from '@renderer/stores/view'
 import { useIdleSessionRows } from './idle-sessions'
 import { useStartedSessionRows } from './started-sessions'
 import { useUserCommandsRolesRows } from './user-commands-roles'
@@ -40,7 +45,8 @@ import { group } from './section-group'
 export function useAgentsSection(): SectionDef {
   const { t } = useTranslation('settings')
   const onHost = useHostContext()
-  const { useAgentsStore } = useHostScope()
+  const { useAgentsStore, useSettingsStore } = useHostScope()
+  const hasAtLimit = useSettingsStore((s) => s.settings.atLimit !== undefined)
   const agentMetaKey = useAgentsStore((s) =>
     sortAgentsForSettingsList(usableAgents(s.order, s.byId))
       .map(
@@ -83,14 +89,6 @@ export function useAgentsSection(): SectionDef {
         setting: 'general.light-model',
         group: sessions,
         render: () => <LightModelChoice label={t('general.lightModel.name')} />,
-      },
-      {
-        id: 'continue-after-limit',
-        setting: 'general.continue-after-limit',
-        group: sessions,
-        render: () => (
-          <GeneralSwitch field="continueAfterLimit" label={t('general.continueAfterLimit.name')} />
-        ),
       },
       {
         id: 'strict-permissions',
@@ -177,6 +175,22 @@ export function useAgentsSection(): SectionDef {
                 layout: 'custom' as const,
                 render: () => null,
               },
+              ...(hasAtLimit
+                ? agentMeta.map((item): RowDef => ({
+                    id: `at-limit:${item.id}`,
+                    setting: 'agents.at-limit',
+                    item: {
+                      name: `${item.name} · ${t('agents.atLimit.name')}`,
+                      description: t('agents.atLimit.catalogDescription'),
+                      keywords: `${item.name} ${item.keywords}`,
+                    },
+                    group: list,
+                    searchOnly: true,
+                    layout: 'custom',
+                    render: () => null,
+                    open: () => openSettingsRow('agents', item.id, 'at-limit'),
+                  }))
+                : []),
             ] satisfies RowDef[])),
         ...sessionRows,
         ...idleRows,
@@ -187,7 +201,17 @@ export function useAgentsSection(): SectionDef {
       ],
       itemPage: (agentId) => <AgentPage agentId={agentId as AgentId} />,
     }
-  }, [agentMetaKey, t, onHost, idleRows, startedRows, workflowRows, botRows, userCommandsRolesRows])
+  }, [
+    agentMetaKey,
+    hasAtLimit,
+    t,
+    onHost,
+    idleRows,
+    startedRows,
+    workflowRows,
+    botRows,
+    userCommandsRolesRows,
+  ])
 }
 
 export function useHarnessesSection(): SectionDef {

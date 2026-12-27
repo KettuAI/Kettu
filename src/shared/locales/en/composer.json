@@ -309,6 +309,13 @@
       "models_other": "{{count}} models",
       "toggleView": "Switch to {{view}}"
     },
+    "atLimit": {
+      "swapTo": "Then {{agent}}",
+      "wait": "Waits for reset, then continues",
+      "stop": "Stops when quota runs out",
+      "allUsedUp": "Waits for first reset to continue",
+      "change": "Change"
+    },
     "cache": {
       "title": "Prompt cache",
       "expired": "Expired",

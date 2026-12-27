@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   ArrowDataTransferHorizontalIcon,
+  Clock01Icon,
   PieChartIcon,
   RefreshIcon,
 } from '@hugeicons/core-free-icons'
@@ -14,8 +15,8 @@ import {
 } from '@shared/agent-providers'
 import type { LastTurn } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
+import { isQuotaLimitLastTurn } from '@shared/at-limit'
 import { isWorktreeUnreadable } from '@shared/git'
-import { selectLimitBackupAccount } from '@shared/limit-account-fallback'
 import { showsLimitNotice, type LimitNoticeRef } from '@shared/limit-notice-memory'
 import {
   evaluateSwitchAgentAvailability,
@@ -37,7 +38,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { limitPhrase } from '@renderer/lib/format'
+import { resetTime } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
@@ -51,6 +52,7 @@ import {
   useAgentSwitchStore,
 } from '@renderer/stores/agent-switch'
 import {
+  agentName as resolveAgentName,
   agentsOn,
   isAgentRemoved,
   usableAgents,
@@ -73,6 +75,7 @@ import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { setUsageHostFilter, useUsageStore } from '@renderer/stores/usage'
 import { openUsage, THIS_COMPUTER } from '@renderer/stores/view'
+import { useAtLimitNext } from './at-limit-next'
 import { carriedProvider } from './composer/carried-provider'
 import { setDraftDelegateTarget } from './composer/delegation'
 import { AgentMenu } from './new-session/agent-menu'
@@ -81,6 +84,10 @@ import { useSessionView } from './use-thread'
 
 const valuesOf = (config: readonly ConfigOption[]): Record<string, string | boolean> =>
   Object.fromEntries(config.map((o) => [o.id, o.value]))
+
+function spaceAfterLatin(name: string, locale: string): string {
+  return locale.startsWith('zh') && /[A-Za-z0-9]$/.test(name) ? `${name} ` : name
+}
 
 /** Shows a limit's notice unless it was told elsewhere in this period, and records it as told. */
 function OncePerPeriod({ notice, children }: { notice: LimitNoticeRef; children: ReactNode }) {
@@ -126,10 +133,13 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   const limitLastTurnFlat = useSessionsStore(
     useShallow((s) => {
       const turn = s.byId[sessionId]?.lastTurn
-      if (turn?.reason !== 'limit') return null
+      if (!isQuotaLimitLastTurn(turn)) return null
       return {
+        reason: turn.reason,
+        failureReason: turn.failureReason,
         endedAt: turn.endedAt,
         continuesAt: turn.continuesAt,
+        continuesBy: turn.continuesBy,
         hasLimit: turn.limit !== undefined,
         limitWindow: turn.limit?.window,
         limitLabel: turn.limit?.label,
@@ -141,11 +151,15 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   const limitLastTurn = useMemo<LastTurn | null>(() => {
     if (!limitLastTurnFlat) return null
     return {
-      reason: 'limit',
+      reason: limitLastTurnFlat.reason,
+      ...(limitLastTurnFlat.failureReason
+        ? { failureReason: limitLastTurnFlat.failureReason }
+        : {}),
       endedAt: limitLastTurnFlat.endedAt,
       ...(limitLastTurnFlat.continuesAt !== undefined
         ? { continuesAt: limitLastTurnFlat.continuesAt }
         : {}),
+      ...(limitLastTurnFlat.continuesBy ? { continuesBy: limitLastTurnFlat.continuesBy } : {}),
       ...(limitLastTurnFlat.hasLimit &&
       limitLastTurnFlat.limitWindow !== undefined &&
       limitLastTurnFlat.limitLabel !== undefined &&
@@ -189,7 +203,6 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
       return usableAgents(order, byId)
     }),
   )
-  const hostOptions = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
   const hasRetryableTurn = useThreadsStore((s) => {
     const replica = s.replicas[sessionId]
@@ -213,9 +226,10 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   const accountKey = (agent && planAccountKey(agent)) ?? `${hostId ?? ''}\n${agentId ?? ''}`
   useEffect(() => limitsRead(accountKey, limits), [accountKey, limits])
   const now = useNow()
-  // The session and agent whose retry was started; another session or agent starts unpressed.
+  // The session and agent whose retry/toggle was started; another session or agent starts unpressed.
   const retryKey = `${sessionId}\n${agentId ?? ''}`
   const [retryingKey, setRetryingKey] = useState<string | null>(null)
+  const [togglingContinue, setTogglingContinue] = useState(false)
   const retryingBackup = retryingKey === retryKey
 
   const candidates = useMemo(
@@ -230,48 +244,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
     [agentStatuses],
   )
 
-  const backup = useMemo(() => {
-    if (!agentId || !session || !summaryExists) return null
-    return selectLimitBackupAccount({
-      currentAgentId: agentId,
-      sourceConfig: session.config,
-      summaryModel,
-      now,
-      candidates: agentStatuses
-        .filter(
-          (status) =>
-            !(
-              supportsModelProviders(status.harnessId) &&
-              hostProviderConfigs[status.id]?.officialDisabled === true
-            ),
-        )
-        .map((status) => ({
-          id: status.id,
-          name: status.name,
-          state: status.state,
-          registered: status.registered,
-          disabled: status.disabled,
-          hidden: status.hidden,
-          uninstalled: status.uninstalled,
-          signIn: status.signIn,
-          credentialExpired: status.credentialExpired,
-          startable: canStart(status),
-          config: hostOptions[status.id]?.config,
-          levels: hostOptions[status.id]?.levels,
-          limits: newestLimits(readings, status),
-        })),
-    })
-  }, [
-    agentId,
-    session,
-    summaryExists,
-    summaryModel,
-    now,
-    agentStatuses,
-    hostOptions,
-    readings,
-    hostProviderConfigs,
-  ])
+  const backup = useAtLimitNext(sessionId, hostId, agentId, session?.config)?.target ?? null
 
   if (!summaryExists || !session || !agentId) return null
 
@@ -362,7 +335,6 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
     )
   }
 
-  const windowTitle = t('limitReached.title', { limit: limitPhrase(notice) })
   const switchAvailability = evaluateSwitchAgentAvailability({
     status,
     waitingBackground,
@@ -379,20 +351,60 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
 
   const canRetryWithBackup =
     backup !== null && switchAvailability.available && (hasRetryableTurn || limitLastTurn !== null)
-
-  const noteText = canRetryWithBackup
-    ? backup.remainingPercent !== null
-      ? t('limitReached.backupAvailable', {
-          agent: backup.name,
-          percent: backup.remainingPercent,
-        })
-      : t('limitReached.backupAvailableNoPercent', { agent: backup.name })
-    : t(switchAvailability.available ? 'limitReached.note' : 'limitReached.noteNoSwitch')
   const disabledHint = !switchAvailability.available
     ? switchAvailability.reason === 'held_outside'
       ? t('limitReached.heldOutside')
       : t('limitReached.noOtherAgent')
     : null
+
+  const locale = currentLocale()
+  const spacedAgent = spaceAfterLatin(agentName, locale)
+  const planned = notice.continuesAt !== null
+  const continueClock = planned ? resetTime(notice.continuesAt!, now) : null
+  const resetClock = notice.resetsAt !== null ? resetTime(notice.resetsAt, now) : null
+  const nextAgentName =
+    notice.continuesBy && notice.continuesBy !== agentId
+      ? spaceAfterLatin(resolveAgentName(notice.continuesBy, hostId), locale)
+      : null
+
+  const holdTitle = planned
+    ? t('limitReached.hold.waitingTitle', { time: continueClock })
+    : t('limitReached.hold.stoppedTitle')
+  const holdBody = planned
+    ? nextAgentName
+      ? t('limitReached.hold.waitingAllExhausted', { agent: nextAgentName })
+      : notice.resetsAt !== null
+        ? t('limitReached.hold.waitingOwn', { agent: spacedAgent })
+        : t('limitReached.hold.waitingRetry', { agent: spacedAgent })
+    : resetClock
+      ? t('limitReached.hold.stoppedWithReset', { agent: spacedAgent, time: resetClock })
+      : notice.resetPassed
+        ? t('limitReached.hold.stoppedAfterReset', { agent: spacedAgent })
+        : t('limitReached.hold.stoppedUnknown', { agent: spacedAgent })
+
+  const handleCancelContinue = () => {
+    if (togglingContinue) return
+    setTogglingContinue(true)
+    host('sessions.cancelContinue', { sessionId })
+      .catch(() => toast(t('continueLimit.cancelFailed')))
+      .finally(() => setTogglingContinue(false))
+  }
+
+  const handlePlanContinue = () => {
+    if (togglingContinue) return
+    setTogglingContinue(true)
+    host('sessions.planContinue', { sessionId })
+      .catch((e: unknown) => toast(errorMessage(e)))
+      .finally(() => setTogglingContinue(false))
+  }
+
+  const handleContinueNow = () => {
+    if (togglingContinue) return
+    setTogglingContinue(true)
+    retrySession(sessionId)
+      .catch((e: unknown) => toast(errorMessage(e)))
+      .finally(() => setTogglingContinue(false))
+  }
 
   const handleSetOption = (optionId: string, value: string | boolean) => {
     void host('sessions.setConfigOption', { sessionId, optionId, value }).catch((e: unknown) =>
@@ -482,86 +494,117 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   }
 
   return (
-    <OncePerPeriod notice={noticeRef}>
-      <section
-        className="ks-limit-notice"
-        role="status"
-        aria-label={windowTitle}
-        data-limit-reached-notice=""
-        data-limit-window={notice.window}
-      >
-        <span className="ks-limit-notice__ring" aria-hidden="true" />
-        <div className="ks-limit-notice__body">
-          <div className="ks-limit-notice__head">
-            <h3 className="ks-limit-notice__title">{windowTitle}</h3>
-            {resetBadge && <span className="ks-limit-notice__reset tabular">{resetBadge}</span>}
-          </div>
-          {notice.account && <p className="ks-limit-notice__account">{notice.account}</p>}
-          <p className="ks-limit-notice__note">{noteText}</p>
-          <div className="ks-limit-notice__actions">
-            {canRetryWithBackup && (
-              <Button
-                variant="default"
-                size="sm"
-                disabled={retryingBackup}
-                onClick={handleRetryWithBackup}
-                data-limit-retry-backup=""
-              >
-                {retryingBackup ? (
-                  <Spinner className="size-3.5" />
-                ) : (
-                  <Glyph icon={RefreshIcon} size={14} data-icon="inline-start" />
-                )}
-                {t('limitReached.retryWithBackup', { agent: backup.name })}
-              </Button>
-            )}
-            {switchAvailability.available ? (
-              <AgentMenu
-                agentId={session.agentId}
-                values={valuesOf(session.config)}
-                liveConfig={session.config.length > 0 ? session.config : undefined}
-                onValues={handleSetOption}
-                onChoose={handleChooseAgent}
-                hostId={hostId}
-                align="start"
-                trigger={
-                  <Button
-                    variant={canRetryWithBackup ? 'outline' : 'default'}
-                    size="sm"
-                    data-limit-switch-agent=""
-                  >
-                    <Glyph
-                      icon={ArrowDataTransferHorizontalIcon}
-                      size={14}
-                      data-icon="inline-start"
-                    />
-                    {t('limitReached.switchAgent')}
-                  </Button>
+    <section
+      className="ks-limit-hold"
+      role="status"
+      aria-label={holdTitle}
+      data-limit-reached-notice=""
+      data-limit-window={notice.window}
+      data-limit-state={planned ? 'waiting' : 'stopped'}
+    >
+      <Glyph icon={Clock01Icon} size={16} className="ks-limit-hold__icon" />
+      <div className="ks-limit-hold__body">
+        <h3 className="ks-limit-hold__title tabular">{holdTitle}</h3>
+        <p className="ks-limit-hold__text">{holdBody}</p>
+        <div className="ks-limit-hold__actions">
+          {planned ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={togglingContinue}
+              onClick={handleCancelContinue}
+              data-limit-cancel-continue=""
+            >
+              {t('limitReached.hold.dontContinue')}
+            </Button>
+          ) : notice.resetPassed ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={togglingContinue}
+              onClick={handleContinueNow}
+              data-limit-continue-now=""
+            >
+              {t('limitReached.hold.continueNow')}
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={togglingContinue}
+              onClick={handlePlanContinue}
+              data-limit-plan-continue=""
+            >
+              {t('limitReached.hold.continueAtReset')}
+            </Button>
+          )}
+          {canRetryWithBackup && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={retryingBackup}
+              onClick={handleRetryWithBackup}
+              data-limit-retry-backup=""
+            >
+              {retryingBackup ? (
+                <Spinner className="size-3.5" />
+              ) : (
+                <Glyph icon={RefreshIcon} size={14} data-icon="inline-start" />
+              )}
+              {t('limitReached.retryWithBackup', { agent: backup.name })}
+            </Button>
+          )}
+          {switchAvailability.available ? (
+            <AgentMenu
+              agentId={session.agentId}
+              values={valuesOf(session.config)}
+              liveConfig={session.config.length > 0 ? session.config : undefined}
+              onValues={handleSetOption}
+              onChoose={handleChooseAgent}
+              hostId={hostId}
+              align="start"
+              trigger={
+                <Button type="button" variant="outline" size="sm" data-limit-switch-agent="">
+                  <Glyph
+                    icon={ArrowDataTransferHorizontalIcon}
+                    size={14}
+                    data-icon="inline-start"
+                  />
+                  {t('limitReached.hold.switchAgent')}
+                </Button>
+              }
+            />
+          ) : (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span className="inline-flex">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled
+                      data-limit-switch-agent=""
+                    >
+                      <Glyph
+                        icon={ArrowDataTransferHorizontalIcon}
+                        size={14}
+                        data-icon="inline-start"
+                      />
+                      {t('limitReached.hold.switchAgent')}
+                    </Button>
+                  </span>
                 }
               />
-            ) : (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <span className="inline-flex">
-                      <Button variant="default" size="sm" disabled data-limit-switch-agent="">
-                        <Glyph
-                          icon={ArrowDataTransferHorizontalIcon}
-                          size={14}
-                          data-icon="inline-start"
-                        />
-                        {t('limitReached.switchAgent')}
-                      </Button>
-                    </span>
-                  }
-                />
-                {disabledHint && <TooltipContent side="top">{disabledHint}</TooltipContent>}
-              </Tooltip>
-            )}
-            {commonActions}
-          </div>
+              {disabledHint && <TooltipContent side="top">{disabledHint}</TooltipContent>}
+            </Tooltip>
+          )}
         </div>
-      </section>
-    </OncePerPeriod>
+      </div>
+    </section>
   )
 })

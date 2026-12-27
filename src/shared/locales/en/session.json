@@ -1892,7 +1892,49 @@
     "omitted_one": "What it was given. 1 earlier turn was left out; it can read it with the history tool.",
     "omitted_other": "What it was given. {{count}} earlier turns were left out; it can read them with the history tool.",
     "whole": "What it was given.",
-    "summarize": "Asked to summarize the conversation before carrying on"
+    "summarize": "Asked to summarize the conversation before carrying on",
+    "atLimit": {
+      "headline": "{{agent}} took over",
+      "why": {
+        "limit": "{{agent}} ran out of quota",
+        "disabled": "{{agent}} is turned off",
+        "revoked": "{{agent}} needs sign-in"
+      },
+      "changeSame": "same model and effort",
+      "changeEffort": "effort set to {{effort}}",
+      "changeModel": "model switched to {{model}}",
+      "changeModelEffort": "model switched to {{model}} · {{effort}}",
+      "turns_one": "with 1 earlier turn",
+      "turns_other": "with {{count}} earlier turns",
+      "unchanged": "{{value}}, unchanged",
+      "changed": "{{from}} → {{to}}",
+      "skipSep": ", ",
+      "skipItem": "{{agent}} ({{reason}})",
+      "skip": {
+        "exhausted": "quota used up",
+        "exhaustedResets": "quota used up, resets {{time}}",
+        "signed_out": "signed out",
+        "disabled": "turned off",
+        "missing": "removed",
+        "unavailable": "unavailable",
+        "model_unavailable": "model unavailable",
+        "tried": "already tried"
+      },
+      "fields": {
+        "time": "Time",
+        "model": "Model",
+        "effort": "Reasoning effort",
+        "permissions": "Permissions",
+        "skipped": "Skipped",
+        "carried": "Carried over",
+        "notCarried": "Not carried"
+      },
+      "carriedTrimmed": "Original request and recent turns; it can read earlier ones itself",
+      "carriedAll": "The full earlier conversation",
+      "droppedSubagents_one": "1 running subagent; it will continue from existing changes",
+      "droppedSubagents_other": "{{count}} running subagents; it will continue from existing changes",
+      "pickOther": "Pick another"
+    }
   },
   "view": {
     "couldntOpen": "Couldn't open this session",
@@ -1952,16 +1994,7 @@
     "plannedWithLimit": "Will continue automatically at {{time}} after limit resets · {{limit}} limit",
     "off": "Won't continue automatically",
     "cancel": "Cancel auto-continue",
-    "cancelFailed": "Couldn't cancel auto-continue",
-    "coldCacheTitle": "Resets at {{time}}, but won’t continue automatically",
-    "coldCacheTitleWithLimit": "Resets at {{time}} · {{limit}} limit, but won’t continue automatically",
-    "coldCacheTitleReset": "Limit reset time has passed — auto-continue was paused",
-    "coldCacheTitleResetWithLimit": "{{limit}} limit reset time has passed — auto-continue was paused",
-    "coldCacheTitleNoTime": "Auto-continue paused (prompt cache will expire)",
-    "coldCacheDetail": "Context is ~{{tokens}} tokens and the prompt cache will expire before then, so auto-continue is paused to avoid a costly cold-cache rewrite. Continue manually after reset, or switch agents, compact context, or start a new session.",
-    "coldCacheDetailNoTokens": "Context is large and the prompt cache will expire before then, so auto-continue is paused to avoid a costly cold-cache rewrite. Continue manually after reset, or switch agents, compact context, or start a new session.",
-    "coldCacheDetailReset": "Context is ~{{tokens}} tokens and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session.",
-    "coldCacheDetailResetNoTokens": "Context is large and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session."
+    "cancelFailed": "Couldn't cancel auto-continue"
   },
   "continueTurn": {
     "continue": "Continue",
@@ -1984,7 +2017,21 @@
     "switchAgent": "Switch agent",
     "viewUsage": "View usage",
     "noOtherAgent": "No other available agents to switch to",
-    "heldOutside": "Release this session from the terminal before switching agents"
+    "heldOutside": "Release this session from the terminal before switching agents",
+    "hold": {
+      "waitingTitle": "Continues at {{time}}",
+      "stoppedTitle": "Quota reached, stopped",
+      "waitingOwn": "{{agent}}’s quota resets then.",
+      "waitingRetry": "Will retry {{agent}} automatically then.",
+      "waitingAllExhausted": "All fallback agents are used up. {{agent}} resets first and will take over then.",
+      "stoppedWithReset": "{{agent}}’s quota resets at {{time}}. Won’t continue automatically.",
+      "stoppedAfterReset": "{{agent}}’s quota has reset. Won’t continue automatically.",
+      "stoppedUnknown": "{{agent}}’s quota is used up. Won’t continue automatically.",
+      "dontContinue": "Don’t continue",
+      "continueAtReset": "Continue at reset",
+      "continueNow": "Continue now",
+      "switchAgent": "Switch agent"
+    }
   },
   "thread": {
     "label": "Thread",
