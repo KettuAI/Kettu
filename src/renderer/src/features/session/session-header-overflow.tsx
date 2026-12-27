@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { GlideList } from '@renderer/components/glide-list'
 import {
   Alert02Icon,
@@ -25,7 +27,6 @@ import { useHeaderChip } from './header-chip'
 import { BranchNavigatorPopoverContent } from './branch-navigator'
 import { sessionLinkProps, useLinkSessionId } from './open-link'
 import { PlanChipPopoverContent, PlanRing } from './plan-chip'
-import { SessionFamilyPopoverContent } from './session-family-menu'
 import { parentChipText, summarizeFamilyTrigger, type SessionFamily } from './session-family-model'
 import type {
   BranchNavigatorState,
@@ -39,6 +40,12 @@ import { BackgroundDots, TurnDots } from './turn-dots'
 import type { SessionViewersState } from './use-session-viewers'
 
 type OverflowSubView = 'family' | 'branch' | 'workspace' | 'plan'
+
+const SessionFamilyPopoverContent = lazySoon(() =>
+  import('./session-family-popover').then((module) => ({
+    default: module.SessionFamilyPopoverContent,
+  })),
+)
 
 export interface HeaderOverflowSwarmState {
   title: string
@@ -168,7 +175,9 @@ export function SessionHeaderOverflow({
               />
             )}
             {subView === 'family' && family && (
-              <SessionFamilyPopoverContent family={family} onClose={closeAll} />
+              <PartBoundary>
+                <SessionFamilyPopoverContent family={family} onClose={closeAll} />
+              </PartBoundary>
             )}
             {subView === 'branch' && branchState.supported && (
               <BranchNavigatorPopoverContent
