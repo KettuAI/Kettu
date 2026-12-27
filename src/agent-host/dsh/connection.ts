@@ -1013,9 +1013,14 @@ export class DshConnection implements AgentConnection {
     }
     const listed = this.models.find((choice) => choice.value === session.model)
     if (listed) {
-      // A level the model lacks goes to the nearest lower one it has, else to its own.
-      const carried = session.effort === null ? null : carriedEffort(listed.efforts, session.effort)
-      session.effort = carried ?? listed.effort
+      if (listed.efforts.length === 0) {
+        session.effort = null
+      } else {
+        // A level the model lacks goes to the nearest lower one it has, else to its own.
+        const carried =
+          session.effort === null ? null : carriedEffort(listed.efforts, session.effort)
+        session.effort = carried ?? listed.effort
+      }
       return listed
     }
     const start = startChoice(this.models, this.routes)
@@ -2109,17 +2114,24 @@ export class DshConnection implements AgentConnection {
     const dshProvider = session.options.providerLaunch?.dshProvider
     let provider: string
     let modelId: string
+    let activeEfforts: readonly string[]
     if (dshProvider) {
       this.settle(session)
       provider = dshProvider.providerKey
       modelId = dshProvider.model
+      activeEfforts = this.providerEfforts(session)
     } else {
       const model = this.settle(session)
       if (!model) throw new AgentRequestError('auth_required', t('dsh.noModel'))
       provider = model.provider ?? this.signedIn ?? 'deepseek-official'
       modelId = model.model
+      activeEfforts = model.efforts
     }
-    const effort = session.effort === DEFAULT_LEVEL ? null : session.effort
+    const rawEffort = session.effort === DEFAULT_LEVEL ? null : session.effort
+    const effort =
+      rawEffort !== null && activeEfforts.length > 0
+        ? (carriedEffort(activeEfforts, rawEffort) ?? null)
+        : null
     let initTimer: ReturnType<typeof setTimeout> | null = null
     const timeout = new Promise<never>((_, reject) => {
       initTimer = setTimeout(

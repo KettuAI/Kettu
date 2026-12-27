@@ -674,7 +674,7 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
         id: 'deepseek-reasoner',
         reasoning: true,
       }),
-    ).toEqual(['low', 'medium', 'high', 'max'])
+    ).toEqual(['off', 'low', 'high', 'max'])
 
     expect(
       providerModelEffortLevels('deepseek', {
@@ -790,6 +790,37 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
         pickedValue: 'high',
       }),
     ).toBeUndefined()
+    const optionWithMedium = buildProviderEffortOption(
+      'deepseek',
+      {
+        id: 'deepseek-reasoner',
+        reasoning: true,
+      },
+      'medium',
+    )
+    expect(optionWithMedium?.value).toBe('low')
+    expect(optionWithMedium?.choices?.map((c) => c.value)).toEqual(['off', 'low', 'high', 'max'])
+
+    const optionWithXhigh = buildProviderEffortOption(
+      'deepseek',
+      {
+        id: 'deepseek-reasoner',
+        reasoning: true,
+      },
+      'xhigh',
+    )
+    expect(optionWithXhigh?.value).toBe('high')
+
+    const optionWithNone = buildProviderEffortOption(
+      'deepseek',
+      {
+        id: 'deepseek-reasoner',
+        reasoning: true,
+      },
+      'none',
+    )
+    expect(optionWithNone?.value).toBe('off')
+
     const customReasoning = resolveProviderEffortOption({
       harnessId: 'deepseek',
       providerView: { providerId: 'p-custom', protocol: 'chat', model: 'deepseek-v4-pro' },
@@ -800,7 +831,7 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
     })
     expect(customReasoning?.id).toBe('effort')
     expect(customReasoning?.value).toBe('high')
-    expect(customReasoning?.choices.map((c) => c.value)).toEqual(['low', 'medium', 'high', 'max'])
+    expect(customReasoning?.choices.map((c) => c.value)).toEqual(['off', 'low', 'high', 'max'])
   })
 })
 

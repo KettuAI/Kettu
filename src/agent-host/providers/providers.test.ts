@@ -11,7 +11,9 @@ import type { ProviderModel, ProviderPresetManifest } from '@shared/providers'
 import { applyProviderModelToggle, applyProviderModelUpsert } from '@shared/provider-mutation-queue'
 import { withEditedPrice } from '@shared/provider-price'
 import { sanitizeModelProviderStructure } from '../../main/sync/provider'
-import { matchExistingProvider } from './backup'
+import { buildSessionProviderLaunch } from './adapters'
+import { validateOptionalSessionProvider } from './agent-validate'
+import { isValidModelId, matchExistingProvider, validateModelId } from './backup'
 import { detectProviderBalance, readProviderBalance } from './balance'
 import {
   LOCAL_MODELS_FRESH_MS,
@@ -39,6 +41,7 @@ import {
   validateProviderCreate,
   validateProviderRefreshBalances,
   validateProviderRefreshModels,
+  validateProviderSyncApply,
   validateProviderTest,
   validateProviderUpdate,
 } from './validate'
@@ -6127,5 +6130,127 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
     await expect(newerLib.refreshBalance('any')).rejects.toThrow(/newer/i)
     await expect(newerLib.syncModels('any')).rejects.toThrow(/newer/i)
     expect(fetchCalls).toBe(0)
+  })
+
+  it('aligns non-ASCII and space-containing custom gateway model IDs across refreshModels, RPC validation, and session provider launch (#12884)', async () => {
+    const cjkSpacedId = '前缀 名称/tier/claude-sonnet-4-6'
+    const asciiSpacedId = 'My Gateway/claude opus 4.6'
+    const controlId = 'bad\x01model'
+    const newlineId = 'bad\nmodel'
+    const tabId = 'bad\tmodel'
+    const nulId = 'bad\0model'
+
+    expect(isValidModelId(cjkSpacedId)).toBe(true)
+    expect(isValidModelId(asciiSpacedId)).toBe(true)
+    expect(validateModelId(`  ${cjkSpacedId}  `)).toBe(cjkSpacedId)
+    for (const invalid of [controlId, newlineId, tabId, nulId, '   ', 'a'.repeat(257)]) {
+      expect(isValidModelId(invalid)).toBe(false)
+      expect(() => validateModelId(invalid)).toThrow('Invalid model identifier')
+    }
+
+    const dir = await makeTempDir()
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            data: [
+              { id: cjkSpacedId },
+              { id: asciiSpacedId },
+              { id: controlId },
+              { id: newlineId },
+              { id: tabId },
+              { id: nulId },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    })
+    await library.load()
+
+    const createdInput = validateProviderCreate({
+      name: 'Custom CJK Gateway',
+      endpoints: { anthropic: 'https://gateway.example.com' },
+      authKind: 'bearer',
+      apiKey: 'sk-gateway-key',
+      models: [
+        {
+          id: cjkSpacedId,
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const created = await library.create(createdInput)
+
+    // refreshModels keeps non-ASCII and space-containing IDs while filtering out control chars/NULs.
+    await library.refreshModels({ providerIds: [created.id], force: true })
+    const refreshed = library.get(created.id)!
+    expect(refreshed.models.map((m) => m.id)).toEqual([cjkSpacedId, asciiSpacedId])
+
+    // RPC validators consistently accept non-ASCII/space model IDs and reject control chars/NULs.
+    expect(
+      validateProviderTest({
+        providerId: created.id,
+        modelId: cjkSpacedId,
+      }).modelId,
+    ).toBe(cjkSpacedId)
+    expect(
+      validateProviderSyncApply({
+        providerId: created.id,
+        remove: [asciiSpacedId],
+      }).remove,
+    ).toEqual([asciiSpacedId])
+    expect(
+      validateOptionalSessionProvider({
+        providerId: created.id,
+        model: cjkSpacedId,
+        protocol: 'anthropic',
+      }),
+    ).toEqual({
+      providerId: created.id,
+      model: cjkSpacedId,
+      protocol: 'anthropic',
+    })
+    for (const invalid of [controlId, newlineId, tabId, nulId]) {
+      expect(() =>
+        validateProviderUpdate({
+          providerId: created.id,
+          patch: {
+            models: [
+              { id: invalid, contextWindow: null, price: null, enabled: true, source: 'custom' },
+            ],
+          },
+        }),
+      ).toThrow()
+      expect(() => validateProviderTest({ providerId: created.id, modelId: invalid })).toThrow()
+      expect(() =>
+        validateProviderSyncApply({ providerId: created.id, remove: [invalid] }),
+      ).toThrow()
+      expect(() =>
+        validateOptionalSessionProvider({ providerId: created.id, model: invalid }),
+      ).toThrow()
+    }
+
+    // buildSessionProviderLaunch succeeds end-to-end with the refreshed non-ASCII/space model ID.
+    const launch = buildSessionProviderLaunch({
+      harnessId: 'claude-code',
+      provider: refreshed,
+      binding: { providerId: created.id, mainModel: cjkSpacedId },
+      protocol: 'anthropic',
+      model: cjkSpacedId,
+      baseUrl: 'https://gateway.example.com',
+      apiKey: 'sk-gateway-key',
+    })
+    expect(launch.claudeFlagEnv).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://gateway.example.com',
+      ANTHROPIC_AUTH_TOKEN: 'sk-gateway-key',
+      ANTHROPIC_MODEL: cjkSpacedId,
+      ANTHROPIC_SMALL_FAST_MODEL: cjkSpacedId,
+      CLAUDE_CODE_SUBAGENT_MODEL: cjkSpacedId,
+    })
   })
 })

@@ -432,4 +432,19 @@ describe('effort selection helpers', () => {
     expect(unsupported.config.find((o) => o.category === 'thought_level')).toBeUndefined()
     expect(unsupported.effortSync).toBeNull()
   })
+
+  it('normalizes none/off synonyms and clamps Codex levels for DeepSeek Harness (#12813)', () => {
+    const deepseekLevels = ['off', 'low', 'high', 'max']
+    expect(carriedEffort(deepseekLevels, 'none')).toBe('off')
+    expect(carriedEffort(deepseekLevels, 'off')).toBe('off')
+    expect(carriedEffort(deepseekLevels, 'minimal')).toBe('off')
+    expect(carriedEffort(deepseekLevels, 'low')).toBe('low')
+    expect(carriedEffort(deepseekLevels, 'medium')).toBe('low')
+    expect(carriedEffort(deepseekLevels, 'high')).toBe('high')
+    expect(carriedEffort(deepseekLevels, 'xhigh')).toBe('high')
+    expect(carriedEffort(deepseekLevels, 'max')).toBe('max')
+    expect(carriedEffort(deepseekLevels, 'ultra')).toBe('max')
+    expect(carriedEffort(['none', 'low', 'high', 'max'], 'off')).toBe('none')
+    expect(carriedEffort(['low', 'high'], 'none')).toBeNull()
+  })
 })

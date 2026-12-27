@@ -1165,7 +1165,7 @@ const DEEPSEEK_EFFORT_LEVELS: readonly string[] = [
   'xhigh',
   'max',
 ]
-const DEEPSEEK_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'max']
+const DEEPSEEK_DEFAULT_EFFORT_LEVELS: readonly string[] = ['off', 'low', 'high', 'max']
 const JUNIE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh']
 const JUNIE_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 const CODEBUDDY_EFFORT_LEVELS: readonly string[] = [

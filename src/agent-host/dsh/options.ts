@@ -2,7 +2,7 @@
 // that model's reasoning level, and its mode, which is dsh's permission preset or its plan mode.
 // Its process starts with the model and the level.
 
-import { formatEffortLabel } from '@shared/effort'
+import { carriedEffort, formatEffortLabel } from '@shared/effort'
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
 import type { Provider } from './credentials'
@@ -18,7 +18,7 @@ const BUILT_IN = [
 ] as const
 
 /** The reasoning levels of DeepSeek's own models. */
-const DEEPSEEK_EFFORTS = ['off', 'low', 'high', 'max'] as const
+export const DEEPSEEK_EFFORTS = ['off', 'low', 'high', 'max'] as const
 const DEEPSEEK_EFFORT = 'high'
 const DEEPSEEK_PROVIDERS: readonly string[] = ['deepseek-official', 'deepseek-account']
 const DEEPSEEK_GROUP = 'DeepSeek'
@@ -67,10 +67,10 @@ export function modelChoices(routes: Routes, signedIn: Provider | null): ModelCh
   // dsh saves the level chosen in its own pages with the model new sessions start on.
   const chosen = (provider: string | null, model: string, efforts: readonly string[]) => {
     const { selection } = routes
-    if (!selection?.effort || selection.model !== model || !efforts.includes(selection.effort))
-      return null
+    if (!selection?.effort || selection.model !== model) return null
     const own = DEEPSEEK_PROVIDERS.includes(selection.provider)
-    return (provider === null ? own : selection.provider === provider) ? selection.effort : null
+    if (!(provider === null ? own : selection.provider === provider)) return null
+    return carriedEffort(efforts, selection.effort)
   }
   if (signedIn !== null || routes.groups.length === 0) {
     // The account route takes its catalog from the account service, not from the key route's.
@@ -86,8 +86,7 @@ export function modelChoices(routes: Routes, signedIn: Provider | null): ModelCh
         group: DEEPSEEK_GROUP,
         efforts,
         effort:
-          chosen(null, model.id, efforts) ??
-          (efforts.includes(wanted) ? wanted : (efforts[0] ?? null)),
+          chosen(null, model.id, efforts) ?? carriedEffort(efforts, wanted) ?? efforts[0] ?? null,
       })
     }
   }
@@ -107,7 +106,8 @@ export function modelChoices(routes: Routes, signedIn: Provider | null): ModelCh
           efforts.length === 0
             ? null
             : (chosen(group.provider, model.id, declared) ??
-              (group.effort && declared.includes(group.effort) ? group.effort : DEFAULT_LEVEL)),
+              (group.effort ? carriedEffort(declared, group.effort) : null) ??
+              DEFAULT_LEVEL),
       })
     }
   }
@@ -145,11 +145,10 @@ export function listedModelChoices(
       group: model.group,
       efforts,
       effort:
-        chosen && efforts.includes(chosen)
-          ? chosen
-          : model.effort === null
-            ? null
-            : level(model.effort),
+        (chosen ? carriedEffort(efforts, chosen) : null) ??
+        (model.effort === null
+          ? null
+          : (carriedEffort(efforts, level(model.effort)) ?? efforts[0] ?? null)),
       effortNames: Object.fromEntries(
         model.efforts.map((effort) => [level(effort.id), effort.name]),
       ),
