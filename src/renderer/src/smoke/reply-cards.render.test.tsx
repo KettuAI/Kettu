@@ -103,3 +103,35 @@ it('draws the card where its block is in a reply', async () => {
   expect(container.textContent).toContain('The first hour after the release')
   expect(container.textContent).not.toContain('```')
 })
+
+it('moves what is under way only while the reply is written', async () => {
+  applyLanguage('en')
+  const row = (cells: string) => `| ${cells} |`
+  const steps = ['| Step | State |', '|---|---|', ...['Copy | done', 'Switch | running'].map(row)]
+  const facts = ['| Name | Value |', '|---|---|', ...['Backup | done', 'Sync | running'].map(row)]
+  const reply = [
+    '```ui steps',
+    ...steps,
+    '```',
+    '',
+    '```ui facts',
+    ...facts,
+    '```',
+    '',
+    'end',
+  ].join('\n')
+  const view = (streaming: boolean) => (
+    <TooltipProvider>
+      <Markdown markdown={reply} streaming={streaming} />
+    </TooltipProvider>
+  )
+  const { container, rerender } = render(view(true), guard.rootOptions)
+  await act(() => import('@renderer/features/session/markdown/markdown-impl'))
+  const moving = () =>
+    container.querySelectorAll('[data-turn-dots], .rc-spin, [data-live].rc-progress')
+  await waitFor(() => expect(moving()).toHaveLength(3), { timeout: 20_000 })
+  rerender(view(false))
+  await waitFor(() => expect(moving()).toHaveLength(0), { timeout: 20_000 })
+  expect(container.querySelectorAll('.rc-state-icon[data-state="run"]')).toHaveLength(2)
+  guard.expectNoCrash('a finished reply')
+})
