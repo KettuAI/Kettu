@@ -139,6 +139,8 @@ export interface HostOptions {
   isDesktopApp?: boolean
   /** Whether a consumer reads `host:live-activity` snapshots; defaults to true when omitted. */
   liveActivityEnabled?: boolean
+  /** Starts with the running workflow tasks paused, after starts that failed with them. */
+  holdTasks?: boolean
   /** Invoked as soon as the host instance is constructed, so IPC replies never deadlock startup. */
   onCreated?: (host: AgentHost) => void
   /** Optional startup timings and cleanup overrides for deterministic tests. */

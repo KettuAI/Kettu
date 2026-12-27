@@ -152,6 +152,9 @@ export interface BusyTerminal {
 /** What the floating label and the stop shortcut ask of the session holding the computer. */
 export type ComputerControlAction = 'take-over' | 'hand-back' | 'stop'
 
+/** After this many failed starts in a row, the agent host starts without its workflow tasks. */
+export const HOLD_TASKS_AFTER = 2
+
 export type MainToHost =
   | {
       type: 'host:init'
@@ -194,6 +197,8 @@ export type MainToHost =
       isDesktopApp?: boolean
       /** Whether a consumer (such as remote access) currently reads `host:live-activity` snapshots. */
       liveActivityEnabled?: boolean
+      /** Leaves running workflow tasks paused, after starts in a row that failed with them. */
+      holdTasks?: boolean
     }
   // The port travels in the transfer list. `events` names the only events the port takes, as the
   // menu bar panel's takes its agents and routines alone; without it the port takes every event.

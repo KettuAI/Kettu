@@ -708,6 +708,45 @@ describe('UtilityHost initialization failure recovery', () => {
     expect(host.state).toBe('failed')
   })
 
+  it('tells each process how many before it crashed with no healthy run between', async () => {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    const told: number[] = []
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        initMessage: (failedStarts) => {
+          told.push(failedStarts)
+          return { type: 'init' }
+        },
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        onMessage: () => {},
+        now: () => Date.now(),
+      },
+      runtime,
+    )
+    const crash = async () => {
+      children.at(-1)!.emit('exit', 1)
+      await vi.advanceTimersByTimeAsync(5_000)
+    }
+
+    host.start()
+    // One hangs until it is killed, one goes just after it was ready.
+    await crash()
+    children.at(-1)!.emitReady()
+    await crash()
+    children.at(-1)!.emitReady()
+    expect(told).toEqual([0, 1, 2])
+
+    await vi.advanceTimersByTimeAsync(180_000)
+    await crash()
+    expect(told).toEqual([0, 1, 2, 1])
+  })
+
   it('kills the child and recovers via backoff restart when startMessages or postMessage throws once', async () => {
     vi.useFakeTimers()
     const { runtime, children } = createFakeRuntime()

@@ -528,6 +528,7 @@ import { routineSessions, runViewed } from './host/routine-sessions'
 import { AutoFixService } from './autofix/service'
 import { taskWorktreeRemoval } from './workflow/branch-worktrees'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
+import { TaskUpdates } from './workflow/updates'
 import {
   DEFAULT_WORKFLOW_STEP_AGENT,
   keptTool,
@@ -766,6 +767,9 @@ export class AgentHost {
   private readonly activeWorkflowPlans = new Map<string, AbortController>()
   /** The tasks that run through workflows. */
   readonly tasks: TaskEngine
+  private readonly taskUpdates = new TaskUpdates((task) =>
+    this.broadcast({ type: 'task.changed', task }),
+  )
   /** Automated PR CI / Review monitor and repair orchestrator. */
   readonly autofix: AutoFixService
   /** The cards the workflow tools leave in sessions, their answers and Start. */
@@ -4981,10 +4985,11 @@ export class AgentHost {
       defaultPermission: (agentId) => this.sessions.workflowDefaultPermission(agentId),
       events: {
         changed: (task) => {
-          this.broadcast({ type: 'task.changed', task })
+          this.taskUpdates.changed(task)
           this.scheduleActivity()
         },
         removed: (taskId) => {
+          this.taskUpdates.removed(taskId)
           this.broadcast({ type: 'task.removed', taskId })
           this.scheduleActivity()
         },
@@ -5382,13 +5387,17 @@ export class AgentHost {
         sessionSummary: (sessionId) => host.sessions.summary(sessionId),
         tasksById: host.threads ? new Map(host.tasks.list().map((task) => [task.id, task])) : null,
       })
-    const tasksStep = await startup.run('tasks', () => host.tasks.load({ deferRemote: true }), {
-      onLateSuccess: () => {
-        reconcileInbox()
-        host.tasks.startRemote()
-        void host.workflowSuggestions.sweep().catch(() => {})
+    const tasksStep = await startup.run(
+      'tasks',
+      () => host.tasks.load({ deferRemote: true, hold: given.holdTasks }),
+      {
+        onLateSuccess: () => {
+          reconcileInbox()
+          host.tasks.startRemote()
+          void host.workflowSuggestions.sweep().catch(() => {})
+        },
       },
-    })
+    )
     host.tasksReady = tasksStep.settled
     if (!tasksStep.timedOut) reconcileInbox()
     await startup.measure('reminders', () => host.reminders.store.load())

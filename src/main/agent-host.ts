@@ -41,6 +41,7 @@ import type {
   HostSyncApplyResult,
   HostSyncSnapshot,
 } from '@shared/config-sync-bridge'
+import { HOLD_TASKS_AFTER } from '@shared/host-control'
 import type {
   ArtifactBrief,
   ArtifactContentResult,
@@ -660,7 +661,7 @@ export class AgentHost {
       env: {
         UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE || '16',
       },
-      initMessage: () => ({
+      initMessage: (failedStarts) => ({
         type: 'host:init',
         userDataPath: app.getPath('userData'),
         appVersion: app.getVersion(),
@@ -690,6 +691,7 @@ export class AgentHost {
         hasMainBrowser: true,
         isDesktopApp: true,
         liveActivityEnabled: this.liveActivityEnabled,
+        holdTasks: failedStarts >= HOLD_TASKS_AFTER,
       }),
       startMessages: () => {
         const onBattery = deps.onBattery?.() ?? null

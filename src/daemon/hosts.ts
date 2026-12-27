@@ -37,6 +37,7 @@ import {
 import { statfs } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { HOLD_TASKS_AFTER } from '@shared/host-control'
 import type {
   AdminAnswer,
   BusySession,
@@ -512,8 +513,9 @@ export class Hosts {
       },
       inspector: (url) => options.inspector?.('agent-host', url),
       timings: options.timings,
-      initMessage: (socketPath) => ({
+      initMessage: (socketPath, failedStarts) => ({
         type: 'host:init',
+        holdTasks: failedStarts >= HOLD_TASKS_AFTER,
         userDataPath: options.dataPath,
         appVersion: options.version,
         platform: process.platform,
