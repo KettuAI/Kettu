@@ -194,6 +194,7 @@ import { usePlanReadingsWhen } from '@renderer/features/session/composer/use-age
 import { cn } from '@renderer/lib/utils'
 import {
   agentKey,
+  checkAgentOptions,
   optionsLoaded,
   optionsOn,
   picksOf,
@@ -630,6 +631,10 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       cancelled = true
     }
   }, [syncKey, isOpen, hostId, shownId, signInRequired])
+
+  useEffect(() => {
+    if (isOpen) checkAgentOptions(hostId)
+  }, [isOpen, hostId])
 
   // Refresh plan limits for all ready reporting agents when the picker opens.
   useEffect(() => {

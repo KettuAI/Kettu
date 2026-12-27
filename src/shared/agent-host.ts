@@ -2488,6 +2488,9 @@ export interface HostContract
   'agents.readFirstOptions': { params: { agentId: AgentId }; result: void }
   // Reads an agent's options now, however fresh the kept ones are; rejects with the reason.
   'agents.refreshOptions': { params: { agentId: AgentId }; result: OptionsRefresh }
+  // Looks for kept model lists that are out of date, as after an update of an agent's program, and
+  // reads only those again in the background; what changed comes with `agent.options`.
+  'agents.checkOptions': { params: void; result: void }
   'agents.refreshLimits': { params: { agentId: AgentId; force?: boolean }; result: void }
   /** Spends one reset credit, which cannot be undone; `requestId` makes a retry spend no second. */
   'agents.spendReset': {
@@ -5320,6 +5323,7 @@ export const HOST_METHODS = [
   'agents.readOptions',
   'agents.readFirstOptions',
   'agents.refreshOptions',
+  'agents.checkOptions',
   'agents.gatewayModels',
   'agents.refreshGateway',
   'agents.updateGateway',

@@ -27,6 +27,7 @@ export const HOST_METHODS_OPEN = {
     'agents.readOptions',
     'agents.readFirstOptions',
     'agents.refreshOptions',
+    'agents.checkOptions',
     'agents.gatewayModels',
     'agents.refreshGateway',
     'agents.details',
