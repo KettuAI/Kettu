@@ -65,6 +65,7 @@ import {
   MAX_LIMIT_AUTO_SWITCHES,
   modelLabelOf,
   modeValueOf,
+  routableAccounts,
   spacedName,
   toSelectedBackup,
   type AtLimitHost,
@@ -463,9 +464,10 @@ export class AtLimitController {
     if (!found) return null
     const { agentId } = params
     const model = typeof found.model?.value === 'string' ? found.model.value : null
+    const current = { agentId, model }
     const routed = await this.host
       .pluginRouting()
-      .choose(null, { agentId, model }, found.accounts())
+      .choose(null, current, routableAccounts(current, found.accounts()))
     if (!routed || !this.host.deps.agents.has(routed.backup.agentId)) return null
     const fromName = this.host.deps.agents.name(agentId)
     return {
@@ -596,13 +598,14 @@ export class AtLimitController {
     if (record.origin !== 'user' || !this.host.deps.agents.has(record.agentId)) return null
     const known = config.length > 0 ? config : this.host.deps.options?.get(record.agentId)?.config
     const model = this.host.modelOptionOf(known ?? [], record.model)
+    const current = {
+      agentId: record.agentId,
+      model: typeof model?.value === 'string' ? model.value : null,
+    }
+    const accounts = this.standInAccounts(record, known, heldOutside === true)
     return this.host
       .pluginRouting()
-      .choose(
-        this.host.summary(live.id),
-        { agentId: record.agentId, model: typeof model?.value === 'string' ? model.value : null },
-        this.standInAccounts(record, known, heldOutside === true),
-      )
+      .choose(this.host.summary(live.id), current, routableAccounts(current, accounts))
   }
 
   emitRouteNotice(live: Live, to: SelectedLimitBackupAccount, route: PluginRoute): void {

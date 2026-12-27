@@ -20,6 +20,7 @@ import { SessionManager } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
 import type { StoredThread, ThreadWrite } from '../threads/model'
 import type { ThreadStore } from '../threads/store'
+import { routableAccounts } from './at-limit-helpers'
 import type { SessionEvents } from './deps'
 
 const tempDirs: string[] = []
@@ -531,6 +532,30 @@ function okLimit(resetsAt: number): PlanLimit {
     observedAt: BASE_NOW,
   }
 }
+
+describe('the accounts a plugin may route to', () => {
+  it('are of the same agent with the same model, whatever the steps name', () => {
+    const account = (agentId: AgentId, modelValue: string) => ({
+      agentId,
+      name: agentId,
+      canonicalModelId: modelValue,
+      modelValue,
+      modelName: modelValue,
+      remainingPercent: null,
+      options: {},
+    })
+    const same = account(CLAUDE_ALT, 'claude-opus-4-6')
+    const steps = [
+      account(CODEX_ID, 'gpt-5.4'),
+      account(CODEX_ID, 'claude-opus-4-6'),
+      account(CLAUDE_ALT, 'claude-sonnet-4-6'),
+      same,
+    ]
+    const current = { agentId: CLAUDE_ID, model: 'claude-opus-4-6' }
+    expect(routableAccounts(current, steps)).toEqual([same])
+    expect(routableAccounts({ ...current, model: null }, steps)).toEqual([])
+  })
+})
 
 describe('per-agent atLimit host behavior', () => {
   it('runs Claude wait and Codex swap side by side without interfering', async () => {

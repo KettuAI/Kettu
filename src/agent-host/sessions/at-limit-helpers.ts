@@ -1,6 +1,6 @@
 // Shared types and small pure helpers for `AtLimitController`.
 
-import type { AgentId } from '@shared/agents'
+import { harnessOf, type AgentId } from '@shared/agents'
 import type { LastTurnLimit, SessionSummary } from '@shared/agent-host'
 import type {
   AtLimitSkippedStep,
@@ -104,6 +104,24 @@ export function toSelectedBackup(choice: AtLimitTakeoverChoice): SelectedLimitBa
     remainingPercent: choice.remainingPercent,
     options: choice.options,
   }
+}
+
+/**
+ * The stand-ins a plugin may route a turn to: accounts of the same agent with the same model. The
+ * steps to other agents are the user's choice for a used-up quota, not for a plugin's.
+ */
+export function routableAccounts(
+  current: { agentId: AgentId; model: string | null },
+  accounts: SelectedLimitBackupAccount[],
+): SelectedLimitBackupAccount[] {
+  const { agentId, model } = current
+  if (model === null) return []
+  const canonical = normalizeCanonicalModelId(model) || model
+  return accounts.filter(
+    (account) =>
+      harnessOf(account.agentId) === harnessOf(agentId) &&
+      (account.modelValue === model || account.canonicalModelId === canonical),
+  )
 }
 
 export interface CreateSwitch {
