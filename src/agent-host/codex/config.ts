@@ -584,7 +584,7 @@ export function sideForkServiceTier(params: {
   forceStandard: boolean
   targetCustomProvider: boolean
   lightweight?: boolean
-  fast?: boolean
+  fast?: boolean | null
   sourceServiceTier?: string | null
   targetModel?: Model
 }): string | undefined {
