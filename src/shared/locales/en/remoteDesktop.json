@@ -35,6 +35,7 @@
     "exitFullscreen": "Exit full screen",
     "ownWindow": {
       "open": "Open in its own window",
+      "opening": "Opening in its own window…",
       "back": "Bring back to main window",
       "show": "Show window",
       "title": "Screen is in its own window",
@@ -55,7 +56,8 @@
       "p2p": "P2P Direct",
       "own-relay": "Self-hosted relay",
       "ssh": "SSH",
-      "relay": "Quality relay",
+      "relay": "Relay",
+      "qualityRelay": "Quality relay",
       "local": "Local"
     },
     "stats": "{{route}} · {{fps}} fps",

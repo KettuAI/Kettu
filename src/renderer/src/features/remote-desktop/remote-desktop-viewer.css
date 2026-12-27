@@ -268,6 +268,23 @@
   cursor: default;
 }
 
+.k-rd-t[data-busy] {
+  opacity: 0.85;
+  background: var(--bg-selected);
+  color: var(--text-primary);
+  cursor: progress;
+}
+
+.k-rd-bar-spin {
+  width: 15px;
+  height: 15px;
+  box-sizing: border-box;
+  border: 1.75px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: k-rd-viewer-spin 760ms linear infinite;
+}
+
 /* Action buttons inside viewer bar & overlays */
 .k-rd-page .k-rd-btn {
   display: inline-flex;
@@ -789,7 +806,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .k-rd-hud-popover,
-  .k-rd-wait__spin {
+  .k-rd-wait__spin,
+  .k-rd-bar-spin {
     animation: none;
   }
 
@@ -800,7 +818,8 @@
 }
 
 [data-reduce-motion='always'] .k-rd-hud-popover,
-[data-reduce-motion='always'] .k-rd-wait__spin {
+[data-reduce-motion='always'] .k-rd-wait__spin,
+[data-reduce-motion='always'] .k-rd-bar-spin {
   animation: none;
 }
 

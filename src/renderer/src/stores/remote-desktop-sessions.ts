@@ -40,11 +40,13 @@ import {
   createEmptyRemoteDesktopSnapshot,
   isLostRemoteDesktopHost,
   isRemoteDesktopSessionAlive,
+  remoteDesktopRouteCopyKey,
   remoteDesktopSessionKey,
   type RemoteDesktopAttachOptions,
   type RemoteDesktopCanvasSink,
   type RemoteDesktopCursorState,
   type RemoteDesktopLastConnection,
+  type RemoteDesktopRouteCopyKey,
   type RemoteDesktopSessionPhase,
   type RemoteDesktopSessionSnapshot,
   type RemoteDesktopSessionsState,
@@ -53,11 +55,13 @@ import {
 
 export {
   isRemoteDesktopSessionAlive,
+  remoteDesktopRouteCopyKey,
   remoteDesktopSessionKey,
   type RemoteDesktopAttachOptions,
   type RemoteDesktopCanvasSink,
   type RemoteDesktopCursorState,
   type RemoteDesktopLastConnection,
+  type RemoteDesktopRouteCopyKey,
   type RemoteDesktopSessionPhase,
   type RemoteDesktopSessionSnapshot,
   type RemoteDesktopSessionsState,
@@ -1535,12 +1539,17 @@ export function recordRemoteDesktopWindowClosed(
   })
 }
 
-/** Surfaces a connection failure on a computer's hub card (e.g. when opening in its own window fails). */
+/**
+ * Surfaces a connection failure on a computer's hub card (e.g. when opening in its own window fails).
+ * Refuses to overwrite a still-alive connection so active transports and pause timers are never orphaned.
+ */
 export function recordRemoteDesktopConnectError(
   hostId: string | null,
   hostName: string,
   error: RemoteDesktopViewerError,
 ): void {
+  const existing = managed.get(remoteDesktopSessionKey(hostId))
+  if (existing && isRemoteDesktopSessionAlive(existing.snapshot.phase)) return
   const entry = getOrCreateEntry(hostId, hostName)
   entry.pendingIntent = null
   clearIntentGuard(entry)

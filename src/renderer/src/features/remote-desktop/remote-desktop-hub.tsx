@@ -40,6 +40,7 @@ import {
   connectRemoteDesktopSession,
   disconnectRemoteDesktopSession,
   isRemoteDesktopSessionAlive,
+  remoteDesktopRouteCopyKey,
   remoteDesktopSessionKey,
   useRemoteDesktopSessionsStore,
   type RemoteDesktopLastConnection,
@@ -327,7 +328,7 @@ export function RemoteDesktopHub() {
           name: webHost.name,
           platform: webHost.platform ?? '',
           online,
-          routeLabel: t(`viewer.route.${fallbackRouteKind}`),
+          routeLabel: t(remoteDesktopRouteCopyKey(fallbackRouteKind, false)),
           fallbackRouteKind,
           communityRelayOnly: false,
           status: localStatus,
@@ -617,10 +618,10 @@ function ComputerCard({
       : (item.status?.displays.length ?? 0)
 
   const routeText =
-    item.communityRelayOnly && !isLive && !isPaused && !inWindow
+    item.communityRelayOnly && !isLive && !isPaused && !inWindow && !isError
       ? t('hub.p2pRouteNote')
       : session?.routeKind && (isLive || isPaused || inWindow)
-        ? t(`viewer.route.${session.routeKind}`)
+        ? t(remoteDesktopRouteCopyKey(session.routeKind, true))
         : item.routeLabel
 
   const showDisplays = displayCount > 1 || (big && displayCount > 0)

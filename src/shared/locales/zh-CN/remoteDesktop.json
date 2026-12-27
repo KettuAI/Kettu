@@ -34,6 +34,7 @@
     "exitFullscreen": "退出全屏",
     "ownWindow": {
       "open": "在独立窗口中打开",
+      "opening": "正在独立窗口中打开…",
       "back": "放回主窗口",
       "show": "显示窗口",
       "title": "画面在独立窗口中",
@@ -54,7 +55,8 @@
       "p2p": "P2P 直连",
       "own-relay": "自建中继",
       "ssh": "SSH",
-      "relay": "优质中继",
+      "relay": "中继",
+      "qualityRelay": "优质中继",
       "local": "本机"
     },
     "stats": "{{route}} · {{fps}} fps",

@@ -73,6 +73,7 @@ import {
   reconcileRemoteDesktopModifiers,
   reconnectRemoteDesktopSession,
   releaseRemoteDesktopInputs,
+  remoteDesktopRouteCopyKey,
   remoteDesktopSessionKey,
   selectRemoteDesktopDisplay,
   sendRemoteDesktopInput,
@@ -100,7 +101,13 @@ export interface RemoteDesktopViewerProps {
   /** Whether the bar starts in the window's top left corner. */
   cornered?: boolean
   /** Moves the screen to a window of its own, or back from it. */
-  move?: { icon: IconSvgElement; label: string; disabled?: boolean; run: () => void }
+  move?: {
+    icon: IconSvgElement
+    label: string
+    disabled?: boolean
+    busy?: boolean
+    run: () => void
+  }
   /** How to connect, when this viewer is the one that does. */
   attach?: RemoteDesktopAttachOptions
   /** Hides the Disconnect button in a standalone screen window where closing the window disconnects. */
@@ -902,7 +909,9 @@ export function RemoteDesktopViewer({
       : null
 
   const effectiveRouteKind = session?.routeKind ?? fallbackRouteKind
-  const routeLabel = t(`viewer.route.${effectiveRouteKind}`)
+  const confirmedVideoRelay =
+    session?.routeKind === 'relay' && (phase === 'live' || phase === 'paused')
+  const routeLabel = t(remoteDesktopRouteCopyKey(effectiveRouteKind, confirmedVideoRelay))
   const effectiveRttMs =
     session?.rttMs ??
     (hostStats && hostStats.rttMs > 0 ? Math.max(1, Math.round(hostStats.rttMs)) : null)
@@ -1349,12 +1358,18 @@ export function RemoteDesktopViewer({
                       type="button"
                       className="k-rd-t k-rd-i"
                       aria-label={move.label}
-                      disabled={move.disabled}
+                      aria-busy={move.busy || undefined}
+                      data-busy={move.busy ? '' : undefined}
+                      disabled={move.disabled || move.busy}
                       onClick={move.run}
                     />
                   }
                 >
-                  <Icon icon={move.icon} size={17} stroke={1.7} />
+                  {move.busy ? (
+                    <span className="k-rd-bar-spin" aria-hidden />
+                  ) : (
+                    <Icon icon={move.icon} size={17} stroke={1.7} />
+                  )}
                 </TooltipTrigger>
                 <TooltipContent side="bottom">{move.label}</TooltipContent>
               </Tooltip>

@@ -8,6 +8,7 @@ import { toast } from '@renderer/components/ui/toast'
 import {
   connectRemoteDesktopSession,
   disconnectRemoteDesktopSession,
+  isRemoteDesktopSessionAlive,
   recordRemoteDesktopConnectError,
   recordRemoteDesktopWindowClosed,
   remoteDesktopSessionKey,
@@ -132,11 +133,12 @@ function receiveOpenFailed(hostId: string, error: ScreenWindowError): void {
     recordRemoteDesktopConnectError(hostId, pending.hostName, error)
     return
   }
-  if (!session?.attached) {
-    recordRemoteDesktopConnectError(hostId, pending?.hostName ?? session?.hostName ?? '', error)
+  if (session && isRemoteDesktopSessionAlive(session.phase)) {
+    // Keep the still-alive live or paused session intact (countdown, Disconnect, Resume stay).
+    toast(error.message, undefined, { tone: 'warning' })
     return
   }
-  toast(error.message, undefined, { tone: 'warning' })
+  recordRemoteDesktopConnectError(hostId, pending?.hostName ?? session?.hostName ?? '', error)
 }
 
 /** Follows the windows that show a screen. */
@@ -167,9 +169,19 @@ export function initScreenWindows(): void {
 
 /** Moves the screen the main window shows to a window of its own. */
 export function moveScreenOut(hostId: string): void {
+  const api = window.kettu.screenWindows
+  if (!api) return
+  const existingWin = useScreenWindowsStore.getState().windows.find((w) => w.hostId === hostId)
+  if (existingWin?.taken) {
+    showScreenWindow(hostId)
+    return
+  }
+  if (pendingOpens.has(hostId)) return
   const session = sessionOf(hostId)
   if (!session) return
-  window.kettu.screenWindows?.open({
+  pendingOpens.set(hostId, { hostName: session.hostName, ownedConnect: false, stopSub: null })
+  setOpening(hostId, true)
+  api.open({
     hostId,
     hostName: session.hostName,
     mode: session.mode,
@@ -202,7 +214,7 @@ export function openScreenInOwnWindow(
   const current = sessionOf(hostId)
   if (current && (current.phase === 'live' || current.phase === 'paused')) {
     if (!current.ownLane) {
-      recordRemoteDesktopConnectError(hostId, hostName, NO_LANE_ERROR)
+      toast(NO_LANE_ERROR.message, undefined, { tone: 'warning' })
       return
     }
     pendingOpens.set(hostId, { hostName, ownedConnect: false, stopSub: null })

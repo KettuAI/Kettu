@@ -23,7 +23,11 @@ import {
   moveScreenOut,
   showScreenWindow,
 } from '@renderer/stores/screen-windows'
-import { useScreenReturn, useScreenWindow } from '@renderer/stores/screen-window-list'
+import {
+  useScreenReturn,
+  useScreenWindow,
+  useScreenWindowOpening,
+} from '@renderer/stores/screen-window-list'
 import { openRemoteDesktopHub } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { RemoteDesktopViewer } from './remote-desktop-viewer'
@@ -136,6 +140,7 @@ export function RemoteDesktopPage({
   const cornered = useCornered()
   const captioned = useCaptioned()
   const own = useScreenWindow(hostId)
+  const opening = useScreenWindowOpening(hostId)
   const returning = useScreenReturn(hostId)
   const movable = useRemoteDesktopSessionsStore((s) => {
     const session = s.byKey[remoteDesktopSessionKey(hostId)]
@@ -200,8 +205,9 @@ export function RemoteDesktopPage({
         hostId !== null && hasScreenWindows
           ? {
               icon: LinkSquare02Icon,
-              label: t('viewer.ownWindow.open'),
-              disabled: !movable,
+              label: opening ? t('viewer.ownWindow.opening') : t('viewer.ownWindow.open'),
+              disabled: !movable || opening,
+              busy: opening,
               run: () => moveScreenOut(hostId),
             }
           : undefined

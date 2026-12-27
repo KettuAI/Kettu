@@ -137,6 +137,31 @@ export function isLostRemoteDesktopHost(connection: HostConnection): boolean {
   )
 }
 
+export type RemoteDesktopRouteCopyKey =
+  | 'viewer.route.lan-direct'
+  | 'viewer.route.direct'
+  | 'viewer.route.p2p'
+  | 'viewer.route.own-relay'
+  | 'viewer.route.ssh'
+  | 'viewer.route.local'
+  | 'viewer.route.relay'
+  | 'viewer.route.qualityRelay'
+
+/**
+ * Resolves the i18n key for a Remote Desktop route.
+ * `'relay'` is only labeled Quality relay when confirmed to carry a live/paused Remote Desktop
+ * video stream (sponsor/main relays reject video); uncertain or fallback states stay generic Relay.
+ */
+export function remoteDesktopRouteCopyKey(
+  routeKind: RemoteDesktopRouteKind,
+  confirmedVideoRelay: boolean,
+): RemoteDesktopRouteCopyKey {
+  if (routeKind === 'relay') {
+    return confirmedVideoRelay ? 'viewer.route.qualityRelay' : 'viewer.route.relay'
+  }
+  return `viewer.route.${routeKind}`
+}
+
 export function createEmptyRemoteDesktopSnapshot(
   key: string,
   hostId: string | null,
@@ -147,7 +172,7 @@ export function createEmptyRemoteDesktopSnapshot(
     key,
     hostId,
     hostName,
-    phase: 'connecting',
+    phase: 'closed',
     attached: false,
     routeKind: null,
     ownLane: false,

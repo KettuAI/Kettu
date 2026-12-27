@@ -18,10 +18,13 @@ import {
   disconnectAllRemoteDesktopSessions,
   disconnectRemoteDesktopSession,
   getReenterableRemoteDesktopSession,
+  isRemoteDesktopSessionAlive,
   pruneRemoteDesktopSessions,
   reconcileRemoteDesktopModifiers,
   reconnectRemoteDesktopSession,
+  recordRemoteDesktopWindowClosed,
   releaseRemoteDesktopInputs,
+  remoteDesktopRouteCopyKey,
   remoteDesktopSessionKey,
   resetRemoteDesktopSessionsForTest,
   selectRemoteDesktopDisplay,
@@ -34,6 +37,8 @@ import {
   useRemoteDesktopSessionsStore,
   type RemoteDesktopCanvasSink,
 } from '@renderer/stores/remote-desktop-sessions'
+import enRemoteDesktopLocale from '@shared/locales/en/remoteDesktop.json'
+import zhRemoteDesktopLocale from '@shared/locales/zh-CN/remoteDesktop.json'
 import type {
   ScreenHandover,
   ScreenWindowError,
@@ -284,8 +289,10 @@ vi.mock('@renderer/lib/platform', () => ({
   multiHost: true,
 }))
 
+const toastMock = vi.fn()
+
 vi.mock('@renderer/components/ui/toast', () => ({
-  toast: vi.fn(),
+  toast: (...args: unknown[]) => toastMock(...args),
 }))
 
 vi.mock('@renderer/stores/view', () => ({
@@ -2503,5 +2510,370 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
       screenWindows.resetScreenWindowsForTest()
       vi.unstubAllGlobals()
     }
+  })
+
+  it('keeps a paused session alive with countdown and shows a warning toast when opening in its own window fails', async () => {
+    toastMock.mockClear()
+    const hooks: {
+      onChanged: ((windows: ScreenWindowState[]) => void) | null
+      onOpenFailed: ((event: { hostId: string; error: ScreenWindowError }) => void) | null
+      onLastFrame: ((frame: ScreenWindowLastFrame) => void) | null
+    } = { onChanged: null, onOpenFailed: null, onLastFrame: null }
+    const openSpy = vi.fn<(handover: ScreenHandover) => void>()
+
+    vi.stubGlobal('window', {
+      kettu: {
+        screenWindows: {
+          list: vi.fn().mockResolvedValue([]),
+          onChanged: (listener: (windows: ScreenWindowState[]) => void) => {
+            hooks.onChanged = listener
+            return () => {}
+          },
+          onOpenFailed: (
+            listener: (event: { hostId: string; error: ScreenWindowError }) => void,
+          ) => {
+            hooks.onOpenFailed = listener
+            return () => {}
+          },
+          onLastFrame: (listener: (frame: ScreenWindowLastFrame) => void) => {
+            hooks.onLastFrame = listener
+            return () => {}
+          },
+          open: openSpy,
+          focus: vi.fn(),
+          askBack: vi.fn(),
+          close: vi.fn(),
+        },
+      },
+    })
+
+    const screenWindows = await import('@renderer/stores/screen-windows')
+    const { useScreenWindowsStore } = await import('@renderer/stores/screen-window-list')
+    screenWindows.resetScreenWindowsForTest()
+    screenWindows.initScreenWindows()
+
+    const opens: ReturnType<typeof createFakeBinaryHandle>[] = []
+    const now = 1_700_000_000_000
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => {
+        const h = createFakeBinaryHandle()
+        opens.push(h)
+        return h.handle
+      },
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => now,
+      monotonicMs: () => now,
+      idleSuspendMs: 5 * 60_000,
+    })
+
+    try {
+      attachRemoteDesktopViewer('host-pf', 'Studio Mac', noopCanvasSink)
+      opens[0]!.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+      detachRemoteDesktopViewer('host-pf', 'data:image/jpeg;base64,PAUSED')
+      const beforeFail = useRemoteDesktopSessionsStore.getState().byKey['host-pf']!
+      expect(beforeFail.phase).toBe('paused')
+      expect(beforeFail.pauseExpiresAt).toBe(now + 5 * 60_000)
+
+      screenWindows.openScreenInOwnWindow('host-pf', 'Studio Mac', 'lan-direct')
+      expect(useScreenWindowsStore.getState().opening['host-pf']).toBe(true)
+      expect(openSpy).toHaveBeenCalledTimes(1)
+
+      hooks.onOpenFailed?.({
+        hostId: 'host-pf',
+        error: { code: 'unavailable', message: 'Standalone window timed out' },
+      })
+
+      const afterFail = useRemoteDesktopSessionsStore.getState().byKey['host-pf']!
+      expect(useScreenWindowsStore.getState().opening['host-pf']).toBeUndefined()
+      expect(afterFail.phase).toBe('paused')
+      expect(afterFail.pauseExpiresAt).toBe(now + 5 * 60_000)
+      expect(afterFail.viewerError).toBeNull()
+      expect(opens[0]!.isClosed()).toBe(false)
+      const avail = computeRemoteDesktopAvailability({
+        localAllowed: false,
+        cachedStatuses: {},
+        sessions: useRemoteDesktopSessionsStore.getState().byKey,
+      })
+      expect(avail.pausedCount).toBe(1)
+      expect(toastMock).toHaveBeenCalledWith('Standalone window timed out', undefined, {
+        tone: 'warning',
+      })
+    } finally {
+      screenWindows.resetScreenWindowsForTest()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps an existing paused or live session alive and shows a warning toast when opening in its own window has no own lane', async () => {
+    toastMock.mockClear()
+    const openSpy = vi.fn<(handover: ScreenHandover) => void>()
+
+    vi.stubGlobal('window', {
+      kettu: {
+        screenWindows: {
+          list: vi.fn().mockResolvedValue([]),
+          onChanged: () => () => {},
+          onOpenFailed: () => () => {},
+          onLastFrame: () => () => {},
+          open: openSpy,
+          focus: vi.fn(),
+          askBack: vi.fn(),
+          close: vi.fn(),
+        },
+      },
+    })
+
+    const screenWindows = await import('@renderer/stores/screen-windows')
+    screenWindows.resetScreenWindowsForTest()
+    screenWindows.initScreenWindows()
+
+    const now = 1_700_000_000_000
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => null,
+      request: vi.fn().mockImplementation(async (_hostId: string | null, method: string) => {
+        if (method === 'remoteDesktop.open') {
+          return {
+            viewerId: 'v-rpc-1',
+            mode: 'control',
+            codec: 'jpeg',
+            displays: [],
+            activeDisplayIndex: 0,
+            activeController: null,
+            width: 1280,
+            height: 720,
+          }
+        }
+        return makeStatus()
+      }),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => now,
+      monotonicMs: () => now,
+      idleSuspendMs: 5 * 60_000,
+    })
+
+    try {
+      // Live session without ownLane (RPC fallback)
+      attachRemoteDesktopViewer('host-nolane', 'Legacy Mac', noopCanvasSink)
+      await Promise.resolve()
+      await Promise.resolve()
+      const liveSnap = useRemoteDesktopSessionsStore.getState().byKey['host-nolane']!
+      expect(liveSnap.phase).toBe('live')
+      expect(liveSnap.ownLane).toBe(false)
+
+      screenWindows.openScreenInOwnWindow('host-nolane', 'Legacy Mac', 'direct')
+      expect(openSpy).not.toHaveBeenCalled()
+      expect(useRemoteDesktopSessionsStore.getState().byKey['host-nolane']?.phase).toBe('live')
+      expect(useRemoteDesktopSessionsStore.getState().byKey['host-nolane']?.viewerError).toBeNull()
+      expect(toastMock).toHaveBeenCalledTimes(1)
+
+      // Paused session without ownLane
+      toastMock.mockClear()
+      detachRemoteDesktopViewer('host-nolane', 'data:image/jpeg;base64,RPC')
+      expect(useRemoteDesktopSessionsStore.getState().byKey['host-nolane']?.phase).toBe('paused')
+
+      screenWindows.openScreenInOwnWindow('host-nolane', 'Legacy Mac', 'direct')
+      expect(openSpy).not.toHaveBeenCalled()
+      const pausedAfter = useRemoteDesktopSessionsStore.getState().byKey['host-nolane']!
+      expect(pausedAfter.phase).toBe('paused')
+      expect(pausedAfter.pauseExpiresAt).toBe(now + 5 * 60_000)
+      expect(pausedAfter.viewerError).toBeNull()
+      expect(toastMock).toHaveBeenCalledTimes(1)
+    } finally {
+      screenWindows.resetScreenWindowsForTest()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps non-connecting metadata entries closed after a main-window reload while a standalone window stays open', async () => {
+    const hooks: {
+      onChanged: ((windows: ScreenWindowState[]) => void) | null
+      onLastFrame: ((frame: ScreenWindowLastFrame) => void) | null
+    } = { onChanged: null, onLastFrame: null }
+
+    vi.stubGlobal('window', {
+      kettu: {
+        screenWindows: {
+          // Simulates main window reloading while a standalone window is already open and taken.
+          list: vi
+            .fn()
+            .mockResolvedValue([{ hostId: 'host-rel', hostName: 'Studio Mac', taken: true }]),
+          onChanged: (listener: (windows: ScreenWindowState[]) => void) => {
+            hooks.onChanged = listener
+            return () => {}
+          },
+          onOpenFailed: () => () => {},
+          onLastFrame: (listener: (frame: ScreenWindowLastFrame) => void) => {
+            hooks.onLastFrame = listener
+            return () => {}
+          },
+          open: vi.fn(),
+          focus: vi.fn(),
+          askBack: vi.fn(),
+          close: vi.fn(),
+        },
+      },
+    })
+
+    const screenWindows = await import('@renderer/stores/screen-windows')
+    screenWindows.resetScreenWindowsForTest()
+
+    let now = 1_700_000_000_000
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => createFakeBinaryHandle().handle,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => now,
+      monotonicMs: () => now,
+      idleSuspendMs: 5 * 60_000,
+    })
+
+    try {
+      // Session pool is completely empty after reload.
+      screenWindows.initScreenWindows()
+      await Promise.resolve()
+      await Promise.resolve()
+
+      // Standalone window sends a last frame to the empty main-window pool.
+      hooks.onLastFrame?.({ hostId: 'host-rel', dataUrl: 'data:image/jpeg;base64,RELOAD' })
+      const afterFrame = useRemoteDesktopSessionsStore.getState().byKey['host-rel']!
+      expect(afterFrame.phase).toBe('closed')
+      expect(isRemoteDesktopSessionAlive(afterFrame.phase)).toBe(false)
+      expect(afterFrame.lastFrameDataUrl).toBe('data:image/jpeg;base64,RELOAD')
+      expect(
+        computeRemoteDesktopAvailability({
+          localAllowed: false,
+          cachedStatuses: {},
+          sessions: useRemoteDesktopSessionsStore.getState().byKey,
+          ownWindows: 1,
+        }).liveCount,
+      ).toBe(1)
+
+      // Standalone window closes: card must stay idle (not stuck in connecting) and sidebar count drops to 0.
+      now += 20_000
+      hooks.onChanged?.([])
+      const afterClose = useRemoteDesktopSessionsStore.getState().byKey['host-rel']!
+      expect(afterClose.phase).toBe('closed')
+      expect(isRemoteDesktopSessionAlive(afterClose.phase)).toBe(false)
+      expect(afterClose.lastFrameDataUrl).toBe('data:image/jpeg;base64,RELOAD')
+      expect(afterClose.lastConnection).toMatchObject({ endedAt: now })
+      expect(
+        computeRemoteDesktopAvailability({
+          localAllowed: false,
+          cachedStatuses: {},
+          sessions: useRemoteDesktopSessionsStore.getState().byKey,
+          ownWindows: 0,
+        }),
+      ).toMatchObject({ liveCount: 0, pausedCount: 0 })
+
+      // Directly recording a closed window into an empty pool also stays closed, never connecting.
+      recordRemoteDesktopWindowClosed('host-rel-2', 'Office PC', now - 10_000, 'p2p')
+      const directClosed = useRemoteDesktopSessionsStore.getState().byKey['host-rel-2']!
+      expect(directClosed.phase).toBe('closed')
+      expect(isRemoteDesktopSessionAlive(directClosed.phase)).toBe(false)
+    } finally {
+      screenWindows.resetScreenWindowsForTest()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('tracks opening state during moveScreenOut handover, ignores duplicate clicks, and clears on failure or takeover', async () => {
+    toastMock.mockClear()
+    const hooks: {
+      onChanged: ((windows: ScreenWindowState[]) => void) | null
+      onOpenFailed: ((event: { hostId: string; error: ScreenWindowError }) => void) | null
+    } = { onChanged: null, onOpenFailed: null }
+    const openSpy = vi.fn<(handover: ScreenHandover) => void>()
+
+    vi.stubGlobal('window', {
+      kettu: {
+        screenWindows: {
+          list: vi.fn().mockResolvedValue([]),
+          onChanged: (listener: (windows: ScreenWindowState[]) => void) => {
+            hooks.onChanged = listener
+            return () => {}
+          },
+          onOpenFailed: (
+            listener: (event: { hostId: string; error: ScreenWindowError }) => void,
+          ) => {
+            hooks.onOpenFailed = listener
+            return () => {}
+          },
+          onLastFrame: () => () => {},
+          open: openSpy,
+          focus: vi.fn(),
+          askBack: vi.fn(),
+          close: vi.fn(),
+        },
+      },
+    })
+
+    const screenWindows = await import('@renderer/stores/screen-windows')
+    const { useScreenWindowsStore } = await import('@renderer/stores/screen-window-list')
+    screenWindows.resetScreenWindowsForTest()
+    screenWindows.initScreenWindows()
+
+    const opens: ReturnType<typeof createFakeBinaryHandle>[] = []
+    const now = 1_700_000_000_000
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => {
+        const h = createFakeBinaryHandle()
+        opens.push(h)
+        return h.handle
+      },
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => now,
+      monotonicMs: () => now,
+      idleSuspendMs: 5 * 60_000,
+    })
+
+    try {
+      attachRemoteDesktopViewer('host-mv', 'Studio Mac', noopCanvasSink)
+      opens[0]!.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+
+      // Clicking Move enters opening state and ignores duplicate clicks while handing over.
+      screenWindows.moveScreenOut('host-mv')
+      screenWindows.moveScreenOut('host-mv')
+      expect(useScreenWindowsStore.getState().opening['host-mv']).toBe(true)
+      expect(openSpy).toHaveBeenCalledTimes(1)
+
+      // Failure clears opening state, keeps live viewer connected, and shows toast.
+      hooks.onOpenFailed?.({
+        hostId: 'host-mv',
+        error: { code: 'unavailable', message: 'Move failed' },
+      })
+      expect(useScreenWindowsStore.getState().opening['host-mv']).toBeUndefined()
+      expect(useRemoteDesktopSessionsStore.getState().byKey['host-mv']?.phase).toBe('live')
+      expect(opens[0]!.isClosed()).toBe(false)
+      expect(toastMock).toHaveBeenCalledWith('Move failed', undefined, { tone: 'warning' })
+
+      // Retry succeeds: opening clears and main disconnects once taken.
+      screenWindows.moveScreenOut('host-mv')
+      expect(useScreenWindowsStore.getState().opening['host-mv']).toBe(true)
+      expect(openSpy).toHaveBeenCalledTimes(2)
+      hooks.onChanged?.([{ hostId: 'host-mv', hostName: 'Studio Mac', taken: true }])
+      expect(useScreenWindowsStore.getState().opening['host-mv']).toBeUndefined()
+      expect(opens[0]!.isClosed()).toBe(true)
+    } finally {
+      screenWindows.resetScreenWindowsForTest()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('uses generic Relay copy for uncertain relay fallback and reserves Quality relay for confirmed video relay', () => {
+    expect(zhRemoteDesktopLocale.viewer.route.relay).toBe('中继')
+    expect(enRemoteDesktopLocale.viewer.route.relay).toBe('Relay')
+    expect(zhRemoteDesktopLocale.viewer.route.qualityRelay).toBe('优质中继')
+    expect(enRemoteDesktopLocale.viewer.route.qualityRelay).toBe('Quality relay')
+    expect(remoteDesktopRouteCopyKey('relay', false)).toBe('viewer.route.relay')
+    expect(remoteDesktopRouteCopyKey('relay', true)).toBe('viewer.route.qualityRelay')
+    expect(remoteDesktopRouteCopyKey('p2p', false)).toBe('viewer.route.p2p')
+    expect(remoteDesktopRouteCopyKey('lan-direct', false)).toBe('viewer.route.lan-direct')
+    expect(remoteDesktopRouteCopyKey('own-relay', false)).toBe('viewer.route.own-relay')
   })
 })
