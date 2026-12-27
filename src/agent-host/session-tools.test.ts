@@ -5821,6 +5821,26 @@ describe('get_session and send_message failure reason surfacing (#4623)', () => 
     expect(inPlaceRes.structuredContent).not.toHaveProperty('worktree_forced')
     expect(validateStart(inPlaceRes.structuredContent).valid).toBe(true)
 
+    // 3b. Project allows current-branch work (worktree: false with a non-empty current branch name)
+    // must NOT falsely report worktree_forced (#12668).
+    nextOutcome = {
+      ...nextOutcome,
+      requestId: 'req-wt-3b',
+      sessionId: 'work-wt-3b',
+      status: 'running',
+      branch: 'main',
+      worktree: false,
+    }
+    const currentBranchRes = await tools.call(botCaller, 'start_session', {
+      prompt: 'Merge locally on main',
+      project: 'agent',
+      worktree: false,
+    })
+    expect(currentBranchRes.isError).toBeUndefined()
+    expect(text(currentBranchRes)).not.toContain('worktree: false was overridden')
+    expect(currentBranchRes.structuredContent).not.toHaveProperty('worktree_forced')
+    expect(validateStart(currentBranchRes.structuredContent).valid).toBe(true)
+
     // 4. 调用方未显式传 worktree: false 时不附加覆盖提示。
     nextOutcome = {
       ...nextOutcome,
@@ -10533,6 +10553,12 @@ describe('custom provider readiness and model discovery for Bot and session tool
       now: () => now,
     })
 
+    const schemaValidator = new AjvJsonSchemaValidator()
+    const getSchema = SESSION_TOOLS.find((t) => t.name === 'get_session')?.outputSchema
+    const listSchema = SESSION_TOOLS.find((t) => t.name === 'list_sessions')?.outputSchema
+    const validateGet = schemaValidator.getValidator(getSchema as Record<string, unknown>)
+    const validateList = schemaValidator.getValidator(listSchema as Record<string, unknown>)
+
     const out = await tools.call(caller, 'get_session', { id: 'child-agy' })
     expect(out.isError).toBeUndefined()
     const text = (out.content[0] as { type: 'text'; text: string }).text
@@ -10546,6 +10572,137 @@ describe('custom provider readiness and model discovery for Bot and session tool
         attempt: 2,
         error: 'request failed: stream idle timeout (5m0s): context deadline exceeded',
       },
+    })
+    expect(validateGet(out.structuredContent).valid).toBe(true)
+
+    const listedDefault = await tools.call(caller, 'list_sessions', {})
+    expect(listedDefault.isError).toBeUndefined()
+    expect(validateList(listedDefault.structuredContent).valid).toBe(true)
+  })
+
+  it('passes MCP output schema validation for multi-session list_sessions and get_session with full modelWait fields (#12661)', async () => {
+    const now = 1_700_000_900_000
+    const starterSession: ToolSession = {
+      ...session('starter', null),
+      status: 'running',
+      title: 'Inspection routine',
+      updatedAt: now,
+    }
+    const retryingSession: ToolSession = {
+      ...session('worker-retry', 'starter'),
+      agentId: 'antigravity',
+      status: 'running',
+      title: 'Retrying worker',
+      updatedAt: now - 10_000,
+      modelWait: {
+        since: now - 125_000,
+        attempt: 3,
+        maxAttempts: 5,
+        error: 'rate limited: retrying',
+        nextRetryAt: now + 15_000,
+      },
+      waitingRequests: 1,
+      stillRunning: { commands: 1, subagents: 0, reportsBack: true },
+      worktreePath: '/repo-wt',
+      worktreeBranch: 'fix/12661',
+      pinned: true,
+    }
+    const quietWaitSession: ToolSession = {
+      ...session('worker-quiet', 'starter'),
+      agentId: 'codex',
+      status: 'running',
+      title: 'Quiet waiting worker',
+      updatedAt: now - 20_000,
+      modelWait: {
+        since: now - 45_000,
+      },
+    }
+    const tools = new SessionTools({
+      agents: () => [],
+      agentOptions: () => null,
+      readOptions: async () => {},
+      info: (id) =>
+        [starterSession, retryingSession, quietWaitSession].find((item) => item.id === id) ?? null,
+      list: () => [starterSession, retryingSession, quietWaitSession],
+      listAll: () => [starterSession, retryingSession, quietWaitSession],
+      lastReply: async () => 'Partial reply',
+      rename: () => {},
+      work: () => [],
+      archiveAfterTurn: async () => {},
+      archiveNow: async () => {},
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
+      start: async () => retryingSession.id,
+      carried: () => ({}),
+      choices: async () => ({
+        model: { id: 'gemini-4', name: 'Gemini 4' },
+        effort: { id: 'high', name: 'High' },
+      }),
+      held: () => false,
+      send: async () => ({ delivered: 'sent' }),
+      stop: async () => ({
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      started: () => [retryingSession, quietWaitSession],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      name: () => 'Starter',
+      agentName: () => 'Google Antigravity',
+      agentLabel: () => 'Google Antigravity',
+      roles: async () => [],
+      role: async () => null,
+      history: async () => ({ turns: [], hasMore: false, total: 0 }),
+      mode: async () => ({ id: 'read-only', name: 'Read-only' }),
+      starterRank: () => 2,
+      startMode: () => undefined,
+      now: () => now,
+    })
+
+    const schemaValidator = new AjvJsonSchemaValidator()
+    const listSchema = SESSION_TOOLS.find((t) => t.name === 'list_sessions')?.outputSchema
+    const getSchema = SESSION_TOOLS.find((t) => t.name === 'get_session')?.outputSchema
+    const validateList = schemaValidator.getValidator(listSchema as Record<string, unknown>)
+    const validateGet = schemaValidator.getValidator(getSchema as Record<string, unknown>)
+
+    // Default params (returns all 3 sessions, index 1 and 2 carry model_wait)
+    const defaultList = await tools.call(caller, 'list_sessions', {})
+    expect(defaultList.isError).toBeUndefined()
+    expect(validateList(defaultList.structuredContent)).toMatchObject({
+      valid: true,
+      errorMessage: undefined,
+    })
+    expect((defaultList.structuredContent as { sessions: unknown[] }).sessions).toHaveLength(3)
+    expect(
+      (defaultList.structuredContent as { sessions: Array<Record<string, unknown>> }).sessions[1]
+        ?.model_wait,
+    ).toEqual({
+      since: new Date(now - 125_000).toISOString(),
+      idle_ms: 125_000,
+      attempt: 3,
+      max_attempts: 5,
+      error: 'rate limited: retrying',
+      next_retry_at: new Date(now + 15_000).toISOString(),
+    })
+
+    // Explicit limit > 1 also passes full schema validation
+    const pagedList = await tools.call(caller, 'list_sessions', { limit: 2 })
+    expect(pagedList.isError).toBeUndefined()
+    expect(validateList(pagedList.structuredContent)).toMatchObject({
+      valid: true,
+      errorMessage: undefined,
+    })
+    expect((pagedList.structuredContent as { sessions: unknown[] }).sessions).toHaveLength(2)
+
+    // get_session with full model_wait fields passes schema validation too
+    const inspected = await tools.call(caller, 'get_session', { id: 'worker-retry' })
+    expect(inspected.isError).toBeUndefined()
+    expect(validateGet(inspected.structuredContent)).toMatchObject({
+      valid: true,
+      errorMessage: undefined,
     })
   })
 })

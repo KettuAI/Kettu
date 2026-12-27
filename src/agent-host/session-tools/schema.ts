@@ -297,6 +297,18 @@ function output(
   return { type: 'object', anyOf: [object(properties, required), ERROR] }
 }
 
+const MODEL_WAIT_INFO = object(
+  {
+    since: TIME,
+    idle_ms: { type: 'integer', minimum: 0 },
+    attempt: { type: 'integer', minimum: 0 },
+    max_attempts: { type: 'integer', minimum: 0 },
+    error: { type: 'string' },
+    next_retry_at: TIME,
+  },
+  ['since', 'idle_ms'],
+)
+
 const INFO: Record<string, Schema> = {
   id: ID,
   title: { type: 'string' },
@@ -312,6 +324,7 @@ const INFO: Record<string, Schema> = {
     items: { type: 'string' },
     description: 'Active background work or pending user requests keeping this session busy.',
   },
+  model_wait: MODEL_WAIT_INFO,
   error: { type: 'string' },
   worktree_gone: { type: 'boolean' },
   worktree_path: { type: 'string' },

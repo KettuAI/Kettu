@@ -6991,10 +6991,14 @@ export class SessionManager {
     assertReadHold(params, level, agents)
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
-    if (
+    const requestedCurrentBranch =
       botWorktreeForLevel(level, { extraFolder: params.registerProject === false }) &&
-      !(params.currentBranch === true && this.worktrees.botsOnCurrentBranch(projectPath))
-    ) {
+      params.currentBranch === true &&
+      this.worktrees.botsOnCurrentBranch(projectPath)
+    let currentBranchInRepo: boolean | undefined
+    if (requestedCurrentBranch) {
+      currentBranchInRepo = await this.worktrees.hasRepository(projectPath)
+    } else if (botWorktreeForLevel(level, { extraFolder: params.registerProject === false })) {
       worktree = await this.worktrees.createBotWorktree(
         projectPath,
         params.title,
@@ -7109,6 +7113,7 @@ export class SessionManager {
       sessionId: live.id,
       branch: live.record.branch,
       worktree: hasActiveWorktree(live.record.worktree),
+      ...(currentBranchInRepo === false ? { currentBranch: false } : {}),
       ...(baseBranch !== null ? { baseBranch } : {}),
     }
   }

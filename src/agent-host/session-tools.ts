@@ -1535,6 +1535,7 @@ export class SessionTools {
         sessionActiveWork(session, remoteMeta ? undefined : this.localWork(session.id)),
       ]),
     )
+    const now = this.now()
     const sessions = listed.map((session) => ({
       ...infoOf(
         session,
@@ -1543,7 +1544,7 @@ export class SessionTools {
         undefined,
         undefined,
         remoteMeta,
-        undefined,
+        now,
         undefined,
         activeWorkById.get(session.id),
       ),
@@ -3530,9 +3531,9 @@ export class SessionTools {
     const isWorkspaceRun = dispatchWorkspace || outcome.workspace === true
     const targetPlace = isWorkspaceRun ? `${outcome.projectName} workspace` : outcome.projectName
     const isolatedInWorktree =
-      typeof outcome.branch === 'string' && outcome.branch !== ''
-        ? true
-        : isPending && outcome.worktree === true
+      typeof outcome.worktree === 'boolean'
+        ? outcome.worktree
+        : typeof outcome.branch === 'string' && outcome.branch !== ''
     const worktreeForced = params.explicitWorktreeFalse && isolatedInWorktree
     const worktreeNote = worktreeForced
       ? (outcome.branch

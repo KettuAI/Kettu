@@ -149,7 +149,11 @@ import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
 import { createOnDemandHostWaker, HostSessions } from './host-sessions'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
-import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
+import {
+  toHostTargetProject,
+  type HostBridgeAnswer,
+  type HostBridgeCall,
+} from '@shared/host-dispatch'
 import { MAX_PINNED_MODELS, type HostEvent } from '@shared/agent-host'
 import { DYNAMIC_ISLAND_PLUGIN_ID, PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
@@ -2151,10 +2155,24 @@ async function start(): Promise<void> {
       island.remoteEvent(hostId, event)
       closeRemoteReminder(hostId, event)
       trayHostAgents?.event(hostId, event)
+      const typed = event as HostEvent
+      if (typed?.type === 'projects.changed') {
+        const known = remoteHost.hosts?.find((h) => h.id === hostId)
+        const projects = known
+          ? typed.projects
+              .filter((p) => !p.missing)
+              .map((p) => toHostTargetProject(p, known.platform))
+          : undefined
+        agentHost.pushBotRemoteEvent({
+          kind: 'projects_changed',
+          hostId,
+          ...(projects ? { projects } : {}),
+        })
+        return
+      }
       const wantsBot = agentHost.wantsBotRemoteEvents
       const wantsBridge = agentHost.wantsHostBridgeEvents
       if (!wantsBot && !wantsBridge) return
-      const typed = event as HostEvent
       if (typed?.type === 'session.summary') {
         const s = typed.summary
         if (wantsBot) {

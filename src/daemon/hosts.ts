@@ -24,7 +24,11 @@ import {
   type DeviceCallAnswer,
 } from '@shared/device-agent'
 import type { ExternalMcpStatus } from '@shared/external-mcp'
-import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
+import {
+  toHostTargetProject,
+  type HostBridgeAnswer,
+  type HostBridgeCall,
+} from '@shared/host-dispatch'
 import { formatPortErrorMessage } from '@shared/port-rpc'
 import { isProjectMoves, type ProjectFolderMove } from '@shared/project-move'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
@@ -712,8 +716,21 @@ export class Hosts {
         })
       },
       event: (hostId, event) => {
-        if (!this.wantsBotRemoteEvents && !this.wantsHostBridgeEvents) return
         const typed = event as HostEvent
+        if (typed?.type === 'projects.changed') {
+          const known = this.remoteHosts.find((host) => host.id === hostId)
+          const projects = known
+            ? typed.projects
+                .filter((p) => !p.missing)
+                .map((p) => toHostTargetProject(p, known.platform))
+            : undefined
+          this.agent.post({
+            type: 'host:bot-remote-event',
+            event: { kind: 'projects_changed', hostId, ...(projects ? { projects } : {}) },
+          })
+          return
+        }
+        if (!this.wantsBotRemoteEvents && !this.wantsHostBridgeEvents) return
         if (typed?.type === 'session.summary') {
           const summary = typed.summary
           if (this.wantsBotRemoteEvents) {

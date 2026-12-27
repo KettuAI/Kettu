@@ -39,6 +39,61 @@ describe('host-dispatch multi-repo target helpers (#7726)', () => {
     expect(
       formatTargetRepoLabel('\\\\SERVER\\SHARE\\mono\\sub', '\\\\server\\share\\mono', 'win32'),
     ).toBe('sub')
+    expect(
+      formatTargetRepoLabel('//?/C:/Work/App/Services/Auth', '\\\\?\\c:\\work\\app', 'win32'),
+    ).toBe('Services/Auth')
+    expect(
+      formatTargetRepoLabel(
+        '\\\\?\\unc\\SERVER\\SHARE\\mono\\sub',
+        '\\\\server\\share\\mono',
+        'win32',
+      ),
+    ).toBe('sub')
+  })
+
+  it('propagates botsOnCurrentBranch regardless of repository-scan state (#12668)', () => {
+    for (const repositories of [
+      undefined,
+      [],
+      [{ path: 'C:\\Work\\App', name: 'App', source: 'root' as const, git: false }],
+      [
+        {
+          path: 'C:\\Work\\App',
+          name: 'App',
+          source: 'root' as const,
+          git: true,
+          missing: true as const,
+        },
+      ],
+      [{ path: 'C:\\Work\\App', name: 'App', source: 'root' as const, git: true }],
+    ]) {
+      expect(
+        toHostTargetProject(
+          {
+            path: 'C:\\Work\\App',
+            name: 'App',
+            botsOnCurrentBranch: true,
+            ...(repositories !== undefined ? { repositories } : {}),
+          },
+          'win32',
+        ).botsOnCurrentBranch,
+      ).toBe(true)
+    }
+
+    expect(
+      toHostTargetProject(
+        {
+          path: 'C:\\Work\\Mono',
+          name: 'Mono',
+          botsOnCurrentBranch: true,
+          repositories: makeGitRepos('C:\\Work\\Mono', ['api', 'web'], '\\'),
+        },
+        'win32',
+      ),
+    ).toMatchObject({
+      multiRepo: true,
+      botsOnCurrentBranch: true,
+    })
   })
 
   it('omits multi-repo metadata for single-repo, non-Git, and unscanned projects', () => {

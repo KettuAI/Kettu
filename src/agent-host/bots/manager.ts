@@ -11614,6 +11614,7 @@ export class BotManager {
         request.branch = created.branch
         request.worktree = useWorktree && (created.worktree ?? created.branch !== null)
         if (request.worktree) this.noteIsolated(request)
+        else if (created.currentBranch === false) delete request.currentBranch
         const resolvedBase = normalizeWorktreeBaseBranch(created.baseBranch)
         if (resolvedBase !== null) request.worktreeBase = resolvedBase
         else delete request.worktreeBase
@@ -15167,7 +15168,13 @@ export class BotManager {
     this.deps.emit({ type: 'bot.targetsChanged' })
   }
 
-  /** Handles remote host online/offline, rename, and remote session state events pushed by main. */
+  /** Marks open Bot chats dirty and emits bot.targetsChanged when local project metadata changes. */
+  onLocalProjectsChanged(projects: readonly Project[]): void {
+    if (!this.loaded || this.disposed) return
+    this.targets.onLocalProjectsChanged(projects)
+  }
+
+  /** Handles remote host online/offline, rename, project, and session state events pushed by main. */
   async onRemoteEvent(event: BotRemoteEvent): Promise<void> {
     await this.load()
     if (event.kind === 'host_renamed') {
@@ -15177,10 +15184,12 @@ export class BotManager {
           t.hostId === event.hostId ? { ...t, name: trimmed } : t,
         )
       }
-      this.targets.remoteTargetsEpoch += 1
-      this.targets.remoteTargetsInFlight = null
-      this.targets.remoteTargetsCacheAt = 0
+      this.targets.invalidateRemoteTargets()
       this.hostNameChanged()
+      return
+    }
+    if (event.kind === 'projects_changed') {
+      this.targets.onRemoteProjectsChanged(event.hostId, event.projects)
       return
     }
     if (event.kind === 'host_online') {
@@ -15189,9 +15198,7 @@ export class BotManager {
           ? { ...seenHost(t, true), name: event.hostName.trim() || t.name }
           : t,
       )
-      this.targets.remoteTargetsEpoch += 1
-      this.targets.remoteTargetsInFlight = null
-      this.targets.remoteTargetsCacheAt = 0
+      this.targets.invalidateRemoteTargets()
       await this.settleCutWork(event.hostId)
       const remoteReconcile = this.remoteReconciler.reconcileRemoteActiveWork({
         hostId: event.hostId,
@@ -15206,9 +15213,7 @@ export class BotManager {
       this.targets.remoteTargetsCache = this.targets.remoteTargetsCache.map((t) =>
         t.hostId === event.hostId ? seenHost(t, false) : t,
       )
-      this.targets.remoteTargetsEpoch += 1
-      this.targets.remoteTargetsInFlight = null
-      this.targets.remoteTargetsCacheAt = 0
+      this.targets.invalidateRemoteTargets()
       await this.markCut(event.hostId)
       return
     }
@@ -16782,8 +16787,9 @@ export class BotManager {
         throw new HostError('conflict', unreachableText(host, `${host.name} is offline.`))
       }
       // The grant check when it starts decides whether the Bot may work there.
+      const wantKey = normalizeBotProjectPath(request.projectPath, host.platform)
       const project =
-        host.projects.find((p) => p.path === request.projectPath) ??
+        host.projects.find((p) => normalizeBotProjectPath(p.path, host.platform) === wantKey) ??
         host.projects.find((p) => p.name === request.projectName) ??
         null
       const before = {

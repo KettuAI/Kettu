@@ -2205,11 +2205,11 @@ export class AgentHost {
     return this.hostBridgeEventsNeeded
   }
 
-  /** Pushes remote host online/offline, rename, and session state updates into local agent-host. */
+  /** Pushes remote host lifecycle, project, and session updates into local agent-host. */
   pushBotRemoteEvent(event: BotRemoteEvent): void {
-    // Always deliver host_renamed so BotManager invalidates remoteTargetsCache and emits
-    // bot.targetsChanged even when no cross-host Bot requests are currently active.
-    if (!this.botRemoteEventsNeeded && event.kind !== 'host_renamed') return
+    // Always deliver rename/project updates so BotManager invalidates remoteTargetsCache.
+    const always = event.kind === 'host_renamed' || event.kind === 'projects_changed'
+    if (!this.botRemoteEventsNeeded && !always) return
     this.host.post({ type: 'host:bot-remote-event', event })
   }
 

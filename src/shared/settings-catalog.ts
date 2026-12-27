@@ -3310,6 +3310,16 @@ const ENTRIES = {
     kind: 'path',
     get: (file) => file.git.worktreeRoot,
   },
+  'git.bots-on-current-branch': {
+    section: 'git',
+    row: 'bots-on-current-branch',
+    group: 'git.groups.worktrees',
+    name: 'git.botsOnCurrentBranch.name',
+    description: 'git.botsOnCurrentBranch.description',
+    keywords: 'git.botsOnCurrentBranch.keywords',
+    part: 'host',
+    kind: 'info',
+  },
   'git.autofix-max-failures': {
     section: 'git',
     row: 'autofix-max-failures',
