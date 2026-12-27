@@ -56,8 +56,7 @@ import { HostFootBar } from '@renderer/features/account/host-foot-bar'
 import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { CompletedSelectionBar } from '@renderer/features/sidebar/completed-pick'
 import { ActivitySidebarBody } from '@renderer/features/sidebar/activity-sidebar'
-import { DecisionEnlargeOverlay } from '@renderer/features/inbox/decision-enlarge-overlay'
-import { InboxToastHost } from '@renderer/features/inbox/inbox-toast'
+import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import { RequestBar } from '@renderer/features/inbox/request-bar'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
 import { GroupFolderDialog } from '@renderer/features/sidebar/group-folder-dialog'
@@ -663,7 +662,7 @@ export function App() {
           </div>
         )}
         <Toaster />
-        <DecisionEnlargeOverlay />
+        <LazyDecisionEnlargeHost />
         <QuitHint />
         <ZoomHint />
         {/* Mounted after Workbench and LaunchCover so Electron's document-order drag regions
@@ -1006,7 +1005,7 @@ function MainFrame() {
       <div ref={content} className="isolate h-full w-full min-w-0 shrink-0">
         {MAIN_AREA}
       </div>
-      <InboxToastHost />
+      <LazyInboxToastMount />
       <span ref={wing} aria-hidden className="kettu-slide__wing" />
     </div>
   )
@@ -1018,3 +1017,28 @@ const NARROW_FRAME = NARROW_WINDOW_MAX_WIDTH
 // Made once, so a toggle that renders the frame passes over the main area, which follows its stores.
 const MAIN_AREA = <MainArea />
 const MAIN_FRAME = <MainFrame />
+
+const LazyInboxToast = lazyPart(() => import('@renderer/features/inbox/inbox-toast'))
+const LazyDecisionEnlarge = lazyPart(
+  () => import('@renderer/features/inbox/decision-enlarge-overlay'),
+)
+
+function LazyInboxToastMount() {
+  const hasToast = useInboxUiStore((s) => s.inboxToast !== null)
+  if (!hasToast) return null
+  return (
+    <PartBoundary>
+      <LazyInboxToast />
+    </PartBoundary>
+  )
+}
+
+function LazyDecisionEnlargeHost() {
+  const hasEnlarged = useInboxUiStore((s) => s.enlargedDecision !== null)
+  if (!hasEnlarged) return null
+  return (
+    <PartBoundary>
+      <LazyDecisionEnlarge />
+    </PartBoundary>
+  )
+}

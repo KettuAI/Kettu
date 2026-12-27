@@ -124,8 +124,11 @@ import { SortableList } from './sortable-list'
 import { useSidebarStatusMatches } from './use-sidebar-status-matches'
 import { useViewFold } from './view-fold'
 import { UnreadHosts } from './unread-hosts'
-import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { RequestBar } from '@renderer/features/inbox/request-bar'
+
+const LazyInboxSenderList = lazyPart(() => import('@renderer/features/inbox/inbox-sidebar-list'))
 
 // Not among the code that every start reads.
 
@@ -869,7 +872,9 @@ export function ActivityPanel() {
         />
       )}
       {isInboxOpen ? (
-        <InboxSenderList variant="activity" />
+        <PartBoundary>
+          <LazyInboxSenderList variant="activity" />
+        </PartBoundary>
       ) : (
         <>
           {isHosted && (

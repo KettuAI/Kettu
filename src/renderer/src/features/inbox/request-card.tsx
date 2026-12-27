@@ -59,7 +59,7 @@ import { useOtherHosts } from '@renderer/stores/hosts'
 import { focusSession, registerLiveViewer, useThreadsStore } from '@renderer/stores/threads'
 import { useHostName } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
-import { InboxIdentityMark } from './inbox-sidebar-list'
+import { InboxIdentityMark } from './inbox-mark'
 import { useInboxUiStore } from './inbox-store'
 import { sendInboxNote } from './send-note'
 import { openRequestSession, refreshSessionRequests } from './use-requests'
@@ -123,6 +123,7 @@ export function RequestCard({
   const open = useInboxUiStore((s) => s.requestCardOpen)
   const activeKey = useInboxUiStore((s) => s.activeRequestKey)
   const setActiveKey = useInboxUiStore((s) => s.setActiveRequestKey)
+  const setHasUndo = useInboxUiStore((s) => s.setRequestCardHasUndo)
   const closeCard = useInboxUiStore((s) => s.closeRequestCard)
   const openDecisionCompare = useInboxUiStore((s) => s.openDecisionCompare)
 
@@ -137,7 +138,8 @@ export function RequestCard({
       undoTimerRef.current = null
     }
     setLastAnswered(null)
-  }, [])
+    setHasUndo(false)
+  }, [setHasUndo])
 
   useEffect(() => () => clearUndo(), [clearUndo])
 
@@ -209,6 +211,7 @@ export function RequestCard({
     (record: UndoRecord) => {
       if (undoTimerRef.current !== null) clearTimeout(undoTimerRef.current)
       setLastAnswered(record)
+      setHasUndo(true)
       // Advance immediately to the next request in the list.
       const idx = requests.findIndex((r) => r.key === record.key)
       const next = requests[idx + 1] ?? requests[idx - 1] ?? null
@@ -216,9 +219,10 @@ export function RequestCard({
       undoTimerRef.current = setTimeout(() => {
         undoTimerRef.current = null
         setLastAnswered(null)
+        setHasUndo(false)
       }, UNDO_DURATION_MS)
     },
-    [requests, setActiveKey],
+    [requests, setActiveKey, setHasUndo],
   )
 
   const handleUndo = useCallback(async () => {
@@ -1039,3 +1043,5 @@ function EntryRequestBody({
     </div>
   )
 }
+
+export default RequestCard

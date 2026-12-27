@@ -57,6 +57,11 @@
       "snooze": "Later",
       "undo": "Undo"
     },
+    "answers": {
+      "done": "Done",
+      "approved": "Approved",
+      "declined": "Declined"
+    },
     "bot": {
       "reviewWork_one": "Review {{count}} change",
       "reviewWork_other": "Review {{count}} changes"

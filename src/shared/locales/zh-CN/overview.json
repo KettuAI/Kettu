@@ -54,6 +54,11 @@
       "snooze": "稍后",
       "undo": "撤销"
     },
+    "answers": {
+      "done": "完成",
+      "approved": "同意",
+      "declined": "拒绝"
+    },
     "bot": {
       "reviewWork_other": "查看 {{count}} 项改动"
     },

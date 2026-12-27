@@ -1,106 +1,36 @@
-// Request Bar docked at the bottom of the sidebar column (in both Sessions and Inbox views)
-// and under the Inbox list on narrow windows. Renders nothing while no requests wait.
+// Lightweight startup gate for the docked Request Bar. Stays mounted in the sidebar so
+// pending requests appear immediately, while lazy-loading the bar body and RequestCard
+// only when a request is actually waiting or the card / undo bar is active.
 
-import { useMemo, useRef } from 'react'
-import { ArrowUp01Icon, FlowIcon } from '@hugeicons/core-free-icons'
-import { useTranslation } from 'react-i18next'
-import type { AgentId } from '@shared/thread'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { Icon } from '@renderer/components/affect/app-shell'
-import { cn } from '@renderer/lib/utils'
+import { hasOwnBlockingTaskNeed } from '@shared/home-inbox'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
+import { useSessionsStore, waitingSessionSummaries } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { useInboxUiStore } from './inbox-store'
-import { RequestCard } from './request-card'
-import { useInboxRequests } from './use-requests'
+
+const LazyRequestBarBody = lazyPart(() => import('./request-bar-body'))
 
 export function RequestBar({
   variant = 'activity',
 }: {
   variant?: 'activity' | 'classic' | 'narrow'
 }) {
-  const { t, i18n } = useTranslation('overview')
-  const requests = useInboxRequests(i18n.language)
+  const hasWaitingSessions = useSessionsStore((s) => waitingSessionSummaries(s.byId).length > 0)
+  const hasWaitingTasks = useTasksStore((s) => {
+    for (const task of Object.values(s.summaries)) {
+      if (hasOwnBlockingTaskNeed(task)) return true
+    }
+    return false
+  })
   const open = useInboxUiStore((s) => s.requestCardOpen)
-  const toggleRequestCard = useInboxUiStore((s) => s.toggleRequestCard)
-  const buttonRef = useRef<HTMLButtonElement>(null)
+  const hasUndo = useInboxUiStore((s) => s.requestCardHasUndo)
 
-  // Deduplicated marks for the stacked circular badges (up to 3).
-  const marks = useMemo(() => {
-    const seen = new Set<string>()
-    const out: Array<{ key: string; agentId: AgentId | null; hostId: string | null }> = []
-    for (const req of requests) {
-      const agentId = req.source === 'task' ? null : req.agentId
-      const hostId = req.source === 'task' ? req.hostId : req.agentHostId
-      const key = agentId ? `${agentId}:${hostId ?? ''}` : 'task'
-      if (seen.has(key)) continue
-      seen.add(key)
-      out.push({ key, agentId, hostId })
-      if (out.length >= 3) break
-    }
-    return out
-  }, [requests])
-
-  const namesSummary = useMemo(() => {
-    const seen = new Set<string>()
-    const names: string[] = []
-    for (const req of requests) {
-      const name = req.subtitleSession.trim()
-      if (!name || seen.has(name)) continue
-      seen.add(name)
-      names.push(name)
-    }
-    return names.join(', ')
-  }, [requests])
-
-  if (requests.length === 0) {
-    // Still render RequestCard while a 4-second undo bar is active after the last request settled.
-    return <RequestCard requests={requests} anchorRef={buttonRef} />
-  }
+  if (!hasWaitingSessions && !hasWaitingTasks && !open && !hasUndo) return null
 
   return (
-    <>
-      <div
-        className={cn(
-          'k-ib-bar-wrap',
-          variant === 'classic' && 'k-ib-bar-wrap--classic',
-          variant === 'narrow' && 'k-ib-bar-wrap--narrow',
-        )}
-        data-kettu-region="request-bar"
-      >
-        <button
-          ref={buttonRef}
-          type="button"
-          className="k-ib-bar"
-          data-on={open ? '' : undefined}
-          aria-expanded={open}
-          onClick={() => toggleRequestCard(requests[0]?.key ?? null)}
-        >
-          <span className="k-ib-bar__marks" aria-hidden="true">
-            {marks.map((m) => (
-              <i key={m.key} className="k-ib-bar__mark">
-                {m.agentId ? (
-                  <AgentMark agent={m.agentId} size={14} hostId={m.hostId} />
-                ) : (
-                  <Icon icon={FlowIcon} size={13} />
-                )}
-              </i>
-            ))}
-          </span>
-          <span className="k-ib-bar__text">
-            <b className="k-ib-bar__title">
-              {t('inbox.requests.needYou', { count: requests.length })}
-            </b>
-            {namesSummary && (
-              <small className="k-ib-bar__sub" dir="auto">
-                {namesSummary}
-              </small>
-            )}
-          </span>
-          <span className="k-ib-bar__chev" aria-hidden="true">
-            <Icon icon={ArrowUp01Icon} size={14} stroke={2} />
-          </span>
-        </button>
-      </div>
-      <RequestCard requests={requests} anchorRef={buttonRef} />
-    </>
+    <PartBoundary>
+      <LazyRequestBarBody variant={variant} />
+    </PartBoundary>
   )
 }

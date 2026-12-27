@@ -205,7 +205,6 @@ import {
   observeInboxSessionSummary,
   receiveInboxSuggestion,
 } from '@renderer/features/inbox/use-requests'
-import { notifyInboxMessageArrived } from '@renderer/features/inbox/inbox-notify'
 import {
   agentInboxHostClosed,
   agentInboxHostOpened,
@@ -539,7 +538,10 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       const existed = event.item ? Boolean(useAgentInboxStore.getState().byId[event.item.id]) : true
       useAgentInboxStore.getState().receive(event, hostId)
       if (event.item && !existed) {
-        notifyInboxMessageArrived(event.item, hostId)
+        const item = event.item
+        void import('@renderer/features/inbox/inbox-notify').then((m) =>
+          m.notifyInboxMessageArrived(item, hostId),
+        )
       }
       return
     }

@@ -9,7 +9,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { focusSession, registerLiveViewer, useThreadsStore } from '@renderer/stores/threads'
 import { useInboxUiStore } from './inbox-store'
 
-export function DecisionEnlargeOverlay() {
+export default function DecisionEnlargeOverlay() {
   const target = useInboxUiStore((s) => s.enlargedDecision)
   const close = useInboxUiStore((s) => s.closeDecisionCompare)
   const summary = useSessionsStore((s) => (target ? s.byId[target.sessionId] : undefined))

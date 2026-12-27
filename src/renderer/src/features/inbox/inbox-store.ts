@@ -21,15 +21,24 @@ export interface EnlargedDecisionTarget {
   entryId: string
 }
 
+export interface OptimisticReplyEntry {
+  id: string
+  text: string
+}
+
 interface InboxUiStore {
   /** Currently selected sender key in the Inbox list. */
   selectedSenderKey: string | null
   /** In a narrow window (< 760px), whether the user drilled into a sender's message. */
   narrowOpened: boolean
+  /** Sender manually marked as unread while staying on its view; cleared upon leaving it. */
+  heldUnreadSenderKey: string | null
   /** Optimistic replies sent from Inbox keyed by senderKey, paired with the latest item id. */
-  sentReplies: Record<string, { itemId: string; texts: string[] }>
+  sentReplies: Record<string, { itemId: string; entries: OptimisticReplyEntry[] }>
   /** Whether the floating Request Bar card popover is open. */
   requestCardOpen: boolean
+  /** Whether RequestCard is showing a temporary 4-second Undo bar after answering. */
+  requestCardHasUndo: boolean
   /** Currently shown request key inside the Request Bar card popover. */
   activeRequestKey: string | null
   /** Enlarged decision comparison overlay mounted over the session. */
@@ -39,10 +48,13 @@ interface InboxUiStore {
 
   selectSender(senderKey: string | null, options?: { narrowOpen?: boolean }): void
   closeNarrowMessage(): void
-  recordReply(senderKey: string, itemId: string, text: string): void
+  holdSenderUnread(senderKey: string | null): void
+  recordReply(senderKey: string, itemId: string, text: string): string
+  removeReply(senderKey: string, itemId: string, replyId: string): void
   clearReplies(senderKey: string): void
   openRequestCard(requestKey?: string | null): void
   setActiveRequestKey(requestKey: string | null): void
+  setRequestCardHasUndo(hasUndo: boolean): void
   closeRequestCard(): void
   toggleRequestCard(firstKey?: string | null): void
   openDecisionCompare(sessionId: string, entryId: string): void
@@ -51,11 +63,15 @@ interface InboxUiStore {
   dismissInboxToast(itemId?: string): void
 }
 
+let replySeq = 0
+
 export const useInboxUiStore = create<InboxUiStore>()((set) => ({
   selectedSenderKey: null,
   narrowOpened: false,
+  heldUnreadSenderKey: null,
   sentReplies: {},
   requestCardOpen: false,
+  requestCardHasUndo: false,
   activeRequestKey: null,
   enlargedDecision: null,
   inboxToast: null,
@@ -64,18 +80,39 @@ export const useInboxUiStore = create<InboxUiStore>()((set) => ({
     set((s) => ({
       selectedSenderKey: senderKey,
       narrowOpened: options?.narrowOpen ?? (senderKey !== null ? s.narrowOpened : false),
+      heldUnreadSenderKey: s.heldUnreadSenderKey === senderKey ? s.heldUnreadSenderKey : null,
       inboxToast: senderKey && s.inboxToast?.senderKey === senderKey ? null : s.inboxToast,
     })),
 
-  closeNarrowMessage: () => set({ narrowOpened: false }),
+  closeNarrowMessage: () => set({ narrowOpened: false, heldUnreadSenderKey: null }),
 
-  recordReply: (senderKey, itemId, text) =>
+  holdSenderUnread: (heldUnreadSenderKey) => set({ heldUnreadSenderKey }),
+
+  recordReply: (senderKey, itemId, text) => {
+    const id = `r-${++replySeq}`
     set((s) => {
       const prev = s.sentReplies[senderKey]
-      const texts = prev && prev.itemId === itemId ? [...prev.texts, text] : [text]
+      const entries =
+        prev && prev.itemId === itemId ? [...prev.entries, { id, text }] : [{ id, text }]
       return {
-        sentReplies: { ...s.sentReplies, [senderKey]: { itemId, texts } },
+        sentReplies: { ...s.sentReplies, [senderKey]: { itemId, entries } },
       }
+    })
+    return id
+  },
+
+  removeReply: (senderKey, itemId, replyId) =>
+    set((s) => {
+      const prev = s.sentReplies[senderKey]
+      if (!prev || prev.itemId !== itemId) return s
+      const entries = prev.entries.filter((e) => e.id !== replyId)
+      const next = { ...s.sentReplies }
+      if (entries.length === 0) {
+        delete next[senderKey]
+      } else {
+        next[senderKey] = { itemId, entries }
+      }
+      return { sentReplies: next }
     }),
 
   clearReplies: (senderKey) =>
@@ -93,6 +130,8 @@ export const useInboxUiStore = create<InboxUiStore>()((set) => ({
     })),
 
   setActiveRequestKey: (activeRequestKey) => set({ activeRequestKey }),
+
+  setRequestCardHasUndo: (requestCardHasUndo) => set({ requestCardHasUndo }),
 
   closeRequestCard: () => set({ requestCardOpen: false }),
 

@@ -7,12 +7,12 @@ import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { InboxIdentityMark } from './inbox-sidebar-list'
+import { InboxIdentityMark } from './inbox-mark'
 import { openInboxSender, useInboxUiStore } from './inbox-store'
 
 const DEFAULT_TOAST_MS = 8_000
 
-export function InboxToastHost() {
+export default function InboxToastHost() {
   const { t } = useTranslation('overview')
   const toastItem = useInboxUiStore((s) => s.inboxToast)
   const dismiss = useInboxUiStore((s) => s.dismissInboxToast)

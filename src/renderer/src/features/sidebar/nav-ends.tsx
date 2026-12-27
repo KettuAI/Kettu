@@ -6,7 +6,7 @@ import type { PluginBadge } from '@shared/plugin-slots'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { useHasSessionDraft } from '@renderer/features/session/composer/drafts'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { formatBadgeCount } from '@renderer/features/inbox/requests-model'
+import { formatHomeBadgeCount } from '@shared/home-inbox'
 import { strongestSignal } from '@renderer/features/routines/model'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -48,7 +48,7 @@ export function OverviewBadge({ waiting, unread = 0 }: { waiting: number; unread
     return (
       <>
         <span className="kettu-overview-badge__pill" title={label}>
-          {formatBadgeCount(waiting)}
+          {formatHomeBadgeCount(waiting)}
         </span>
         <span aria-hidden className="kettu-overview-badge__dot" />
       </>

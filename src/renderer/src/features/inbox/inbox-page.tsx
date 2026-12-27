@@ -3,7 +3,7 @@
 // - Narrow windows (< 760px): shows the sender list + Request Bar first, then drills into a message.
 // - Keyboard shortcuts: ArrowUp/ArrowDown switch sender, R focuses reply input.
 
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { InboxIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -13,8 +13,9 @@ import { SessionView } from '@renderer/features/session/session-view'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { TopBar } from '@renderer/features/shell/top-bar'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
+import { resolveShownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { markSessionUnread } from '@renderer/stores/sessions'
-import { openBot } from '@renderer/stores/view'
+import { openBot, setInboxShownBot } from '@renderer/stores/view'
 import { InboxMessageView, InboxSenderTopBar } from './inbox-message-view'
 import { InboxListMoreMenu, InboxSenderList } from './inbox-sidebar-list'
 import { useInboxUiStore } from './inbox-store'
@@ -22,6 +23,29 @@ import { RequestBar } from './request-bar'
 import { useInboxSenders } from './senders-model'
 
 const BotWorkbench = lazyPart(() => import('@renderer/features/bots/bot-workbench'))
+
+function isWindowInForeground(): boolean {
+  if (typeof document === 'undefined') return true
+  if (document.visibilityState === 'hidden') return false
+  if (typeof document.hasFocus === 'function') return document.hasFocus()
+  return true
+}
+
+function useWindowForeground(): boolean {
+  const [foreground, setForeground] = useState(isWindowInForeground)
+  useEffect(() => {
+    const sync = () => setForeground(isWindowInForeground())
+    document.addEventListener('visibilitychange', sync)
+    window.addEventListener('focus', sync)
+    window.addEventListener('blur', sync)
+    return () => {
+      document.removeEventListener('visibilitychange', sync)
+      window.removeEventListener('focus', sync)
+      window.removeEventListener('blur', sync)
+    }
+  }, [])
+  return foreground
+}
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
@@ -36,11 +60,14 @@ function isTypingTarget(target: EventTarget | null): boolean {
 export default function InboxPage() {
   const { t } = useTranslation('overview')
   const narrow = useNarrowWindow()
+  const inForeground = useWindowForeground()
   const { senders } = useInboxSenders()
   const selectedSenderKey = useInboxUiStore((s) => s.selectedSenderKey)
   const narrowOpened = useInboxUiStore((s) => s.narrowOpened)
+  const heldUnreadSenderKey = useInboxUiStore((s) => s.heldUnreadSenderKey)
   const selectSender = useInboxUiStore((s) => s.selectSender)
   const closeNarrowMessage = useInboxUiStore((s) => s.closeNarrowMessage)
+  const botChatShown = useBotsStore((s) => s.chatShown)
   const replyInputRef = useRef<HTMLInputElement>(null)
 
   const selectedSender = useMemo(() => {
@@ -51,6 +78,25 @@ export default function InboxPage() {
     }
     return narrow && !narrowOpened ? null : senders[0]!
   }, [senders, selectedSenderKey, narrow, narrowOpened])
+
+  // Clear manual-unread hold when leaving Inbox so returning opens normally.
+  useEffect(
+    () => () => {
+      useInboxUiStore.getState().holdSenderUnread(null)
+    },
+    [],
+  )
+
+  // Tell `view` (and thus `showFront`, `noteOpened`, `attention-notices`) whenever a Bot is
+  // visibly open inside Inbox; in a narrow window, only after drilling into the Bot.
+  const visibleInboxBotId =
+    (!narrow || narrowOpened) && selectedSender?.sender.kind === 'bot' && selectedSender.bot
+      ? selectedSender.bot.id
+      : null
+  useLayoutEffect(() => {
+    setInboxShownBot(visibleInboxBotId)
+    return () => setInboxShownBot(null)
+  }, [visibleInboxBotId])
 
   // Sync default selection on wide windows so the sidebar row highlights the displayed sender.
   useEffect(() => {
@@ -64,22 +110,31 @@ export default function InboxPage() {
     }
   }, [narrow, senders, selectedSenderKey, selectSender])
 
-  // Opening a sender marks its non-hand-off unread messages and underlying session as read.
+  // Auto-mark-read ONLY while the window is in the foreground (visible & focused) and the user
+  // hasn't manually marked this sender unread while staying on it. Marks both Inbox items and
+  // the underlying session read even for hand-offs (the orange hand-off state is independent).
   useEffect(() => {
+    if (!inForeground) return
     if (!selectedSender) return
     if (narrow && !narrowOpened) return
-    if (!selectedSender.isUnread || selectedSender.hasHandOff) return
+    if (heldUnreadSenderKey === selectedSender.key) return
+
     const unreadIds = [
       ...(selectedSender.latest?.unread ? [selectedSender.latest.id] : []),
       ...selectedSender.earlier.filter((m) => m.unread).map((m) => m.id),
     ]
+    const sessionNeedsRead =
+      Boolean(selectedSender.sessionId) &&
+      (unreadIds.length > 0 ||
+        (selectedSender.session?.attention === 'unread' && !selectedSender.session.manualUnread))
+
     for (const id of unreadIds) {
       void useAgentInboxStore.getState().markRead(id, false)
     }
-    if (selectedSender.sessionId) {
+    if (sessionNeedsRead && selectedSender.sessionId) {
       void markSessionUnread(selectedSender.sessionId, false).catch(() => {})
     }
-  }, [selectedSender, narrow, narrowOpened])
+  }, [inForeground, selectedSender, narrow, narrowOpened, heldUnreadSenderKey])
 
   // Keyboard navigation: Up/Down change sender, R focuses Reply.
   useEffect(() => {
@@ -117,7 +172,7 @@ export default function InboxPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [senders, selectedSender, narrowOpened, selectSender])
 
-  const handleAfterDropOrUnread = useCallback(() => {
+  const handleAfterRemove = useCallback(() => {
     if (narrow) {
       closeNarrowMessage()
       return
@@ -167,8 +222,8 @@ export default function InboxPage() {
   // Bot sender: opens the Bot's own chat directly inside the main sheet.
   if (selectedSender.sender.kind === 'bot' && selectedSender.bot) {
     const bot = selectedSender.bot
-    const mainSessionId = bot.mainSessionId
-    if (mainSessionId) {
+    const shownSessionId = resolveShownBotChatSession(bot, botChatShown) ?? bot.mainSessionId
+    if (shownSessionId) {
       const botHeader = (
         <InboxSenderTopBar
           sender={selectedSender}
@@ -185,12 +240,12 @@ export default function InboxPage() {
               </button>
             ) : undefined
           }
-          onAfterDropOrUnread={handleAfterDropOrUnread}
+          onAfterRemove={handleAfterRemove}
         />
       )
       return (
         <div className="k-ib-sheet" data-kettu-region="overview">
-          <SessionView key={mainSessionId} sessionId={mainSessionId} header={botHeader} />
+          <SessionView key={shownSessionId} sessionId={shownSessionId} header={botHeader} />
         </div>
       )
     }
@@ -210,7 +265,7 @@ export default function InboxPage() {
         sender={selectedSender}
         narrow={narrow}
         replyInputRef={replyInputRef}
-        onAfterDropOrUnread={handleAfterDropOrUnread}
+        onAfterRemove={handleAfterRemove}
       />
     </div>
   )

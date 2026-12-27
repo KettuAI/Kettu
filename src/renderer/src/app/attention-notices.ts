@@ -165,6 +165,20 @@ const controller = createAttentionToastController({
   dismiss: dismissToast,
 })
 
+/**
+ * Completion notices (session/routine/task finished, without a reminder) are surfaced once
+ * through Inbox's in-app toast instead of duplicating here; blocking requests, reminders,
+ * plan limits, and interactive errors stay on the attention toast path.
+ */
+function isHandledByInboxToast(notice: AttentionNotice): boolean {
+  if (!isTaskAttentionNotice(notice) && notice.reminder) return false
+  return (
+    notice.kind === 'turn-ended' ||
+    notice.kind === 'routine-ended' ||
+    notice.kind === 'task-ended'
+  )
+}
+
 export function noticeOf(notice: AttentionNotice): void {
   if (!isTaskAttentionNotice(notice) && notice.reminder) {
     noticeOfReminder(
@@ -174,6 +188,7 @@ export function noticeOf(notice: AttentionNotice): void {
     )
     return
   }
+  if (isHandledByInboxToast(notice)) return
   controller.push(notice)
 }
 

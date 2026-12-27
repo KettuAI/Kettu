@@ -160,9 +160,12 @@ import {
   THIS_COMPUTER,
   useViewStore,
 } from '@renderer/stores/view'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { resolveLastViewedSessionTarget } from '@shared/sidebar-activity-signals'
-import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
 import { dismissSignIn } from '@renderer/stores/sign-in-notice'
+
+const LazyInboxSenderList = lazyPart(() => import('@renderer/features/inbox/inbox-sidebar-list'))
 import { StarCard } from '@renderer/features/github-star/star-prompts'
 import { IdleBotsCard } from '@renderer/features/bots/idle-bots-card'
 import { useIdleBots } from '@renderer/features/bots/use-idle-bots'
@@ -525,7 +528,11 @@ export function SidebarList() {
   }, [])
 
   if (isInboxOpen) {
-    return <InboxSenderList variant="classic" onBackToSessions={backToSessions} />
+    return (
+      <PartBoundary>
+        <LazyInboxSenderList variant="classic" onBackToSessions={backToSessions} />
+      </PartBoundary>
+    )
   }
 
   return (

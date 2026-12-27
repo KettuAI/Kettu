@@ -1,0 +1,956 @@
+// Behavioral regression tests for Inbox:
+// - Bot viewed in Inbox reports through `shownBotId` (wide & narrow drill-in)
+// - Failed reply rolls back optimistic bubble and restores draft without clobbering new typing
+// - Auto-mark-read waits for foreground visibility + focus
+// - Hand-offs mark items & session read on open without clearing hand-off status
+// - Muted senders show no dot and add nothing to orange hand-off count (even with hand_off/reminder)
+// - "Mark as unread" stays on the current sender and holds auto-mark-read until leaving & returning
+// - Only genuinely archived items (`isArchivedInboxItem`) hide; "Handled in session" / "Superseded" stay
+// - Foreground completion notices are not duplicated by `attention-notices` while requests remain
+// - Multi-host remote senders resolve Bot/Routine/Task metadata & route mute/remove/restore/open to host
+// - Shared projection avoids redundant rebuilds across consumers and handles 300 messages smoothly
+// - `agentInboxSenderKey` (1-arg host signature) vs `inboxSenderHostKey` (host-scoped)
+
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as sharedAgentInbox from '@shared/agent-inbox'
+import type { AgentInboxItem } from '@shared/agent-inbox'
+import type { BotView } from '@shared/bots'
+import type { RoutineView } from '@shared/routines'
+import type { SessionReminder } from '@shared/session-reminders'
+import type { TaskSummary } from '@shared/workflow'
+import * as toastMod from '@renderer/components/ui/toast'
+import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { noticeOf } from '@renderer/app/attention-notices'
+import InboxPage from '@renderer/features/inbox/inbox-page'
+import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
+import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import {
+  buildInboxSenders,
+  useInboxBadge,
+  useInboxSenders,
+} from '@renderer/features/inbox/senders-model'
+import { applyLanguage } from '@renderer/lib/i18n'
+import { botKey, routineKey } from '@renderer/lib/host'
+import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
+import { useBotsStore } from '@renderer/stores/bots'
+import { useRemindersStore } from '@renderer/stores/reminders'
+import { useRoutinesStore } from '@renderer/stores/routines'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
+import { openOverview, shownBotId, useViewStore } from '@renderer/stores/view'
+import { seedStores, settle } from './fixtures'
+
+const REMOTE_HOST = 'b'.repeat(32)
+
+function makeItem(overrides: Partial<AgentInboxItem> = {}): AgentInboxItem {
+  return {
+    id: overrides.id ?? 'ibx-1',
+    sessionId: overrides.sessionId ?? 'running',
+    agentId: overrides.agentId ?? 'codex',
+    kind: overrides.kind ?? 'report',
+    renderKind: overrides.renderKind ?? 'report',
+    title: overrides.title ?? 'Ready to review',
+    context: overrides.context ?? 'Summary of changes.',
+    taskTitle: overrides.taskTitle ?? 'Task title',
+    createdAt: overrides.createdAt ?? 1_770_000_200_000,
+    updatedAt: overrides.updatedAt ?? 1_770_000_200_000,
+    unread: overrides.unread ?? true,
+    status: overrides.status ?? 'open',
+    ...overrides,
+  }
+}
+
+beforeEach(() => {
+  applyLanguage('en')
+  seedStores()
+  useInboxUiStore.setState({
+    selectedSenderKey: null,
+    narrowOpened: false,
+    sentReplies: {},
+    requestCardOpen: false,
+    activeRequestKey: null,
+    enlargedDecision: null,
+    inboxToast: null,
+  })
+  useAgentInboxStore.setState({
+    byId: {},
+    hosts: {},
+    mutedByHost: {},
+    supportsV2ByHost: { local: true },
+    loadedHosts: { local: true },
+    loaded: true,
+    error: null,
+    remoteErrors: {},
+  })
+  useRemindersStore.setState({ byId: {}, openBySession: {} })
+  openOverview()
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  cleanup()
+})
+
+describe('Inbox review fixes (items 2–13)', () => {
+  it('item 13 & 8: keeps 1-arg agentInboxSenderKey, adds inboxSenderHostKey, and uses isArchivedInboxItem', () => {
+    const mod = sharedAgentInbox as Record<string, unknown>
+    expect(typeof mod['inboxSenderHostKey']).toBe('function')
+    expect(typeof mod['isArchivedInboxItem']).toBe('function')
+
+    const senderKeyFn = mod['agentInboxSenderKey'] as (s: { kind: string; id: string }) => string
+    expect(senderKeyFn({ kind: 'bot', id: 'bot-1' })).toBe('bot:bot-1')
+
+    const hostKeyFn = mod['inboxSenderHostKey'] as (
+      h: string | null,
+      s: { kind: string; id: string },
+    ) => string
+    expect(hostKeyFn(null, { kind: 'bot', id: 'bot-1' })).toBe('local:bot:bot-1')
+    expect(hostKeyFn(REMOTE_HOST, { kind: 'bot', id: 'bot-1' })).toBe(`${REMOTE_HOST}:bot:bot-1`)
+
+    const isArchived = mod['isArchivedInboxItem'] as (item: AgentInboxItem) => boolean
+    const archivedByLabel = makeItem({
+      id: 'arch-1',
+      status: 'done',
+      done: { answer: 'archive', at: 2000, label: 'Archived' },
+    })
+    const archivedByOutcome = makeItem({
+      id: 'arch-2',
+      status: 'done',
+      done: { answer: 'archive', at: 2000, outcome: 'Archived' },
+    })
+    const handledInSession = makeItem({
+      id: 'keep-1',
+      status: 'done',
+      done: { answer: 'archive', at: 2000, label: 'Handled in session', outcome: 'Continued in session' },
+    })
+    const superseded = makeItem({
+      id: 'keep-2',
+      status: 'done',
+      done: { answer: 'archive', at: 2000, label: 'Superseded', outcome: 'Superseded by a newer turn' },
+    })
+
+    expect(isArchived(archivedByLabel)).toBe(true)
+    expect(isArchived(archivedByOutcome)).toBe(true)
+    expect(isArchived(handledInSession)).toBe(false)
+    expect(isArchived(superseded)).toBe(false)
+
+    const { senders } = buildInboxSenders({
+      byId: {
+        [archivedByLabel.id]: archivedByLabel,
+        [archivedByOutcome.id]: archivedByOutcome,
+        [handledInSession.id]: handledInSession,
+        [superseded.id]: superseded,
+      },
+      hosts: {
+        [archivedByLabel.id]: null,
+        [archivedByOutcome.id]: null,
+        [handledInSession.id]: null,
+        [superseded.id]: null,
+      },
+      sessionsById: {},
+      botsById: {},
+      botRequestsById: {},
+      routinesById: {},
+      tasksById: {},
+      remindersById: {},
+      now: 5_000,
+    })
+
+    expect(senders).toHaveLength(1)
+    expect(senders[0]!.itemIds.sort()).toEqual(['keep-1', 'keep-2'])
+  })
+
+  it('item 6: muted senders show no dot and do not count toward orange hand-off badge (even with hand_off & reminder)', async () => {
+    const handOff = makeItem({
+      id: 'muted-ho',
+      sessionId: 'running',
+      kind: 'hand_off',
+      renderKind: 'question',
+      title: 'Rotate token',
+      unread: true,
+      sender: { kind: 'session', id: 'running' },
+    })
+    const reminder: SessionReminder = {
+      id: 'rem-muted',
+      sessionId: 'running',
+      at: 1000,
+      note: 'Check logs',
+      setAt: 500,
+      updatedAt: 1000,
+      status: 'due',
+      dueAt: 1000,
+    }
+    const { senders, badge } = buildInboxSenders({
+      byId: { [handOff.id]: handOff },
+      hosts: { [handOff.id]: null },
+      mutedByHost: { local: [{ kind: 'session', id: 'running' }] },
+      supportsV2ByHost: { local: true },
+      sessionsById: useSessionsStore.getState().byId,
+      botsById: {},
+      botRequestsById: {},
+      routinesById: {},
+      tasksById: {},
+      remindersById: { [reminder.id]: reminder },
+      now: 5_000,
+    })
+
+    expect(senders).toHaveLength(1)
+    expect(senders[0]!.isMuted).toBe(true)
+    expect(badge).toEqual({ handOffs: 0, unread: 0 })
+
+    useAgentInboxStore.setState({
+      byId: { [handOff.id]: handOff },
+      hosts: { [handOff.id]: null },
+      mutedByHost: { local: [{ kind: 'session', id: 'running' }] },
+      supportsV2ByHost: { local: true },
+      loadedHosts: { local: true },
+      loaded: true,
+    })
+    useRemindersStore.setState({ byId: { [reminder.id]: reminder }, openBySession: {} })
+
+    const { container } = render(
+      <TooltipProvider>
+        <InboxSenderList variant="activity" />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(container.querySelector('.k-ib-dot')).toBeNull()
+  })
+
+  it('item 2: reports a Bot shown inside Inbox through shownBotId (wide vs narrow drill-in)', async () => {
+    const bot = useBotsStore.getState().byId['release-bot']!
+    expect(bot).toBeDefined()
+    const botItem = makeItem({
+      id: 'bot-msg-1',
+      sessionId: bot.mainSessionId ?? 'bot-main-sess',
+      botId: bot.id,
+      sender: { kind: 'bot', id: bot.id },
+      title: 'Nightly sweep is green',
+    })
+    useAgentInboxStore.setState({
+      byId: { [botItem.id]: botItem },
+      hosts: { [botItem.id]: null },
+      supportsV2ByHost: { local: true },
+      loadedHosts: { local: true },
+      loaded: true,
+    })
+
+    // Wide window: selecting the Bot in Inbox exposes it via shownBotId.
+    let isNarrow = false
+    const mqListeners = new Set<() => void>()
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query: string) =>
+        ({
+          matches: query.includes('759') ? isNarrow : false,
+          media: query,
+          onchange: null,
+          addEventListener: (_: string, fn: () => void) => mqListeners.add(fn),
+          removeEventListener: (_: string, fn: () => void) => mqListeners.delete(fn),
+          addListener: () => {},
+          removeListener: () => {},
+          dispatchEvent: () => true,
+        }) as unknown as MediaQueryList,
+    )
+
+    render(
+      <TooltipProvider>
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(shownBotId(useViewStore.getState())).toBe(bot.id)
+
+    // Narrow window: list view (narrowOpened = false) must NOT report the Bot as shown.
+    act(() => {
+      isNarrow = true
+      useInboxUiStore.setState({ narrowOpened: false })
+      for (const fn of mqListeners) fn()
+    })
+    await settle()
+    expect(shownBotId(useViewStore.getState())).toBeNull()
+
+    // Drilling into the Bot on narrow window reports it again.
+    act(() => {
+      useInboxUiStore.setState({ narrowOpened: true })
+    })
+    await settle()
+    expect(shownBotId(useViewStore.getState())).toBe(bot.id)
+  })
+
+  it('item 3: rolls back optimistic reply bubble on failure and restores draft only if input is still empty', async () => {
+    const item = makeItem({
+      id: 'reply-fail-1',
+      sessionId: 'running',
+      title: 'Finished refactor',
+      unread: false,
+    })
+    useAgentInboxStore.setState({
+      byId: { [item.id]: item },
+      hosts: { [item.id]: null },
+      supportsV2ByHost: { local: true },
+      loadedHosts: { local: true },
+      loaded: true,
+    })
+
+    let rejectFirst!: (err: Error) => void
+    const answerSpy = vi.spyOn(useAgentInboxStore.getState(), 'answer').mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          rejectFirst = reject
+        }),
+    )
+
+    render(
+      <TooltipProvider>
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    const input = screen.getByPlaceholderText('Reply') as HTMLInputElement
+
+    // Case A: user does not type anything new while request is in-flight -> restores failed text.
+    fireEvent.change(input, { target: { value: 'Ship it now' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await settle()
+    expect(document.querySelector('.k-ib-mine__bubble')?.textContent).toBe('Ship it now')
+    expect(input.value).toBe('')
+
+    await act(async () => {
+      rejectFirst(new Error('Network down'))
+      await Promise.resolve()
+    })
+    await settle()
+    expect(document.querySelector('.k-ib-mine__bubble')).toBeNull()
+    expect(input.value).toBe('Ship it now')
+
+    // Case B: user already started typing something new -> bubble is removed, new text preserved.
+    let rejectSecond!: (err: Error) => void
+    answerSpy.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectSecond = reject
+        }),
+    )
+    fireEvent.change(input, { target: { value: 'First try' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await settle()
+    expect(document.querySelector('.k-ib-mine__bubble')?.textContent).toBe('First try')
+
+    fireEvent.change(input, { target: { value: 'New draft text' } })
+    await act(async () => {
+      rejectSecond(new Error('Still down'))
+      await Promise.resolve()
+    })
+    await settle()
+    expect(document.querySelector('.k-ib-mine__bubble')).toBeNull()
+    expect(input.value).toBe('New draft text')
+  })
+
+  it('item 4 & 5: auto-mark-read waits for foreground focus, and marks hand-off items & session read on open', async () => {
+    const hoItem = makeItem({
+      id: 'ho-read-1',
+      sessionId: 'running',
+      kind: 'hand_off',
+      renderKind: 'question',
+      title: 'Renew npm token',
+      unread: true,
+    })
+    useSessionsStore.setState((s) => ({
+      byId: {
+        ...s.byId,
+        running: { ...s.byId['running']!, attention: 'unread' },
+      },
+    }))
+    useAgentInboxStore.setState({
+      byId: { [hoItem.id]: hoItem },
+      hosts: { [hoItem.id]: null },
+      supportsV2ByHost: { local: true },
+      loadedHosts: { local: true },
+      loaded: true,
+    })
+
+    const markReadSpy = vi
+      .spyOn(useAgentInboxStore.getState(), 'markRead')
+      .mockResolvedValue(undefined)
+
+    // Window is blurred (not in foreground): must NOT mark read yet.
+    let focused = false
+    vi.spyOn(document, 'hasFocus').mockImplementation(() => focused)
+
+    render(
+      <TooltipProvider>
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(markReadSpy).not.toHaveBeenCalled()
+
+    // Window regains focus: now marks even the hand_off item as read.
+    focused = true
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    await settle()
+    expect(markReadSpy).toHaveBeenCalledWith('ho-read-1', false)
+  })
+
+  it('item 7: Mark as unread stays on current sender and holds auto-mark-read until leaving and returning', async () => {
+    const itemA = makeItem({
+      id: 'm-a',
+      sessionId: 'running',
+      title: 'First sender',
+      createdAt: 2_000,
+      unread: false,
+    })
+    const itemB = makeItem({
+      id: 'm-b',
+      sessionId: 'finished',
+      title: 'Second sender',
+      createdAt: 1_000,
+      unread: true,
+    })
+    useAgentInboxStore.setState({
+      byId: { [itemA.id]: itemA, [itemB.id]: itemB },
+      hosts: { [itemA.id]: null, [itemB.id]: null },
+      supportsV2ByHost: { local: true },
+      loadedHosts: { local: true },
+      loaded: true,
+    })
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const markReadSpy = vi
+      .spyOn(useAgentInboxStore.getState(), 'markRead')
+      .mockImplementation(async (id, unread = false) => {
+        useAgentInboxStore.setState((s) => ({
+          byId: { ...s.byId, [id]: { ...s.byId[id]!, unread } },
+        }))
+      })
+
+    render(
+      <TooltipProvider>
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    // Open "..." menu and click "Mark as unread".
+    const moreBtn = screen.getByRole('button', { name: 'More' })
+    fireEvent.click(moreBtn)
+    await settle()
+    const markUnreadItem = screen.getByText('Mark as unread')
+    fireEvent.click(markUnreadItem)
+    await settle()
+
+    // Must stay on First sender (NOT jump to Second sender), and First sender remains unread.
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toContain('First sender')
+    expect(useAgentInboxStore.getState().byId['m-a']?.unread).toBe(true)
+    expect(useAgentInboxStore.getState().byId['m-b']?.unread).toBe(true)
+
+    // Switch to Second sender and back to First sender -> now First sender IS marked read.
+    markReadSpy.mockClear()
+    const keyB = useInboxUiStore.getState().selectedSenderKey
+    expect(keyB).toContain('running')
+    const secondKey = buildInboxSenders({
+      byId: useAgentInboxStore.getState().byId,
+      hosts: useAgentInboxStore.getState().hosts,
+      sessionsById: useSessionsStore.getState().byId,
+      botsById: {},
+      botRequestsById: {},
+      routinesById: {},
+      tasksById: {},
+      remindersById: {},
+      now: Date.now(),
+    }).senders[1]!.key
+    const firstKey = useInboxUiStore.getState().selectedSenderKey!
+
+    act(() => useInboxUiStore.getState().selectSender(secondKey))
+    await settle()
+    act(() => useInboxUiStore.getState().selectSender(firstKey))
+    await settle()
+    expect(markReadSpy).toHaveBeenCalledWith('m-a', false)
+  })
+
+  it('item 7 (single sender): Mark as unread stays unread and does not immediately re-mark read', async () => {
+    const onlyItem = makeItem({
+      id: 'm-only',
+      sessionId: 'running',
+      title: 'Solo sender',
+      createdAt: 2_000,
+      unread: false,
+    })
+    useAgentInboxStore.setState({
+      byId: { [onlyItem.id]: onlyItem },
+      hosts: { [onlyItem.id]: null },
+      supportsV2ByHost: { local: true },
+      loadedHosts: { local: true },
+      loaded: true,
+    })
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const markReadSpy = vi
+      .spyOn(useAgentInboxStore.getState(), 'markRead')
+      .mockImplementation(async (id, unread = false) => {
+        useAgentInboxStore.setState((s) => ({
+          byId: { ...s.byId, [id]: { ...s.byId[id]!, unread } },
+        }))
+      })
+
+    render(
+      <TooltipProvider>
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    markReadSpy.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'More' }))
+    await settle()
+    fireEvent.click(screen.getByText('Mark as unread'))
+    await settle()
+
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toContain('Solo sender')
+    expect(useAgentInboxStore.getState().byId['m-only']?.unread).toBe(true)
+    // Must only have called markRead(id, true) and NEVER auto-marked back to false.
+    expect(markReadSpy).toHaveBeenCalledTimes(1)
+    expect(markReadSpy).toHaveBeenCalledWith('m-only', true)
+  })
+
+  it('item 9: suppresses foreground completion toasts in attention-notices while keeping request toasts', () => {
+    const toastSpy = vi.spyOn(toastMod, 'eventToast').mockReturnValue('toast-1')
+
+    noticeOf({
+      kind: 'turn-ended',
+      sessionId: 'finished',
+      title: 'Weekly grid',
+      body: 'Done',
+    })
+    noticeOf({
+      kind: 'routine-ended',
+      sessionId: 'finished',
+      title: 'Nightly check',
+      body: 'Passed',
+    })
+    noticeOf({
+      kind: 'task-ended',
+      taskId: 'task-1',
+      title: 'Migration',
+      body: 'Finished',
+    })
+    expect(toastSpy).not.toHaveBeenCalled()
+
+    // Blocking permission request still shows an attention toast as before.
+    noticeOf({
+      kind: 'permission',
+      sessionId: 'finished',
+      title: 'Push branch',
+      body: 'Waiting for approval',
+    })
+    expect(toastSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('item 10: resolves remote host Bot, Routine, Task metadata and routes actions to the remote host', async () => {
+    const remoteBotId = botKey(REMOTE_HOST, 'bot-remote')
+    const remoteRoutineId = routineKey(REMOTE_HOST, 'rout-remote')
+    const remoteBot: BotView = {
+      ...useBotsStore.getState().byId['release-bot']!,
+      id: remoteBotId,
+      name: 'Remote Argus',
+      avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
+    }
+    const remoteRoutine: RoutineView = {
+      id: remoteRoutineId,
+      name: 'Remote Nightly',
+      enabled: true,
+      prompt: 'Check CI',
+      projectPath: `${REMOTE_HOST}:/srv/app`,
+      agentId: 'codex',
+      options: [],
+      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: 1000 } },
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 30,
+      keptRunSessions: 5,
+      createdAt: 1000,
+      updatedAt: 2000,
+      checkedThrough: 1500,
+      state: 'on',
+      nextRunAt: null,
+      pause: null,
+      activeRun: null,
+      lastRun: null,
+      unseen: { failed: 0, ended: 0 },
+      runs: 1,
+      sessions: 1,
+    }
+    const remoteTask: TaskSummary = {
+      id: 'task-remote-1',
+      title: 'Remote Migration',
+      workflowId: 'wf-1',
+      workflowName: 'Migrate',
+      projectPath: `${REMOTE_HOST}:/srv/app`,
+      status: 'done',
+      end: 'done',
+      at: 3000,
+      needsYou: false,
+      error: false,
+      running: false,
+      pinnedAt: null,
+      archivedAt: null,
+      unread: false,
+      createdAt: 1000,
+      updatedAt: 3000,
+      steps: [],
+      agents: ['claude-code'],
+    }
+
+    const botMsg = makeItem({
+      id: 'r-bot',
+      sessionId: `${REMOTE_HOST}:s-bot`,
+      botId: remoteBotId,
+      sender: { kind: 'bot', id: 'bot-remote' },
+      taskTitle: 'Fallback Bot',
+      createdAt: 3000,
+    })
+    const routMsg = makeItem({
+      id: 'r-rout',
+      sessionId: `${REMOTE_HOST}:s-rout`,
+      routineId: 'rout-remote',
+      sender: { kind: 'routine', id: 'rout-remote' },
+      taskTitle: 'Fallback Routine',
+      createdAt: 2000,
+    })
+    const taskMsg = makeItem({
+      id: 'r-task',
+      sessionId: `${REMOTE_HOST}:s-task`,
+      taskId: 'task-remote-1',
+      sender: { kind: 'task', id: 'task-remote-1' },
+      taskTitle: 'Fallback Task',
+      createdAt: 1000,
+    })
+
+    const { senders } = buildInboxSenders({
+      byId: { [botMsg.id]: botMsg, [routMsg.id]: routMsg, [taskMsg.id]: taskMsg },
+      hosts: { [botMsg.id]: REMOTE_HOST, [routMsg.id]: REMOTE_HOST, [taskMsg.id]: REMOTE_HOST },
+      supportsV2ByHost: { [REMOTE_HOST]: true },
+      sessionsById: {},
+      botsById: { [remoteBotId]: remoteBot },
+      botRequestsById: {},
+      routinesById: { [remoteRoutineId]: remoteRoutine },
+      tasksById: { [remoteTask.id]: remoteTask },
+      remindersById: {},
+      now: 5000,
+    })
+
+    const byKind = new Map(senders.map((s) => [s.sender.kind, s]))
+    expect(byKind.get('bot')?.name).toBe('Remote Argus')
+    expect(byKind.get('bot')?.bot?.avatar).toEqual({
+      kind: 'preset',
+      preset: 'owl',
+      palette: 'indigo',
+    })
+    expect(byKind.get('routine')?.name).toBe('Remote Nightly')
+    expect(byKind.get('routine')?.routine?.id).toBe(remoteRoutineId)
+    expect(byKind.get('task')?.name).toBe('Remote Migration')
+    expect(byKind.get('task')?.task?.id).toBe('task-remote-1')
+
+    // Verify mute, remove, and restore route to the remote host with raw sender.id.
+    const calls: Array<{ hostId: string; method: string; params: Record<string, unknown> }> = []
+    const mockRequest = vi.fn(
+      async (hostId: string, method: string, params?: Record<string, unknown>) => {
+        calls.push({ hostId, method, params: params ?? {} })
+        if (method === 'agentInbox.mute') return { muted: [{ kind: 'routine', id: 'rout-remote' }] }
+        if (method === 'agentInbox.removeSender') {
+          return { removedIds: ['r-rout'], undoUntil: Date.now() + 5000 }
+        }
+        if (method === 'agentInbox.restoreSender') return { items: [routMsg] }
+        return {}
+      },
+    )
+    const kettuTarget = window.kettu as unknown as Record<string, unknown>
+    kettuTarget['hosts'] = { request: mockRequest }
+
+    try {
+      useAgentInboxStore.setState({
+        byId: { [routMsg.id]: routMsg },
+        hosts: { [routMsg.id]: REMOTE_HOST },
+        mutedByHost: { [REMOTE_HOST]: [] },
+        supportsV2ByHost: { [REMOTE_HOST]: true },
+        loadedHosts: { local: true, [REMOTE_HOST]: true },
+        loaded: true,
+      })
+
+      await useAgentInboxStore
+        .getState()
+        .muteSender(REMOTE_HOST, { kind: 'routine', id: 'rout-remote' }, true)
+      await useAgentInboxStore
+        .getState()
+        .removeSender(REMOTE_HOST, { kind: 'routine', id: 'rout-remote' }, ['r-rout'])
+      await useAgentInboxStore
+        .getState()
+        .restoreSender(REMOTE_HOST, { kind: 'routine', id: 'rout-remote' })
+
+      expect(calls.map((c) => [c.hostId, c.method, c.params])).toEqual([
+        [
+          REMOTE_HOST,
+          'agentInbox.mute',
+          { sender: { kind: 'routine', id: 'rout-remote' }, muted: true },
+        ],
+        [
+          REMOTE_HOST,
+          'agentInbox.removeSender',
+          { sender: { kind: 'routine', id: 'rout-remote' } },
+        ],
+        [
+          REMOTE_HOST,
+          'agentInbox.restoreSender',
+          { sender: { kind: 'routine', id: 'rout-remote' } },
+        ],
+      ])
+
+      // Verify clicking "Last run" on the remote routine opens the qualified remote routine id.
+      useRoutinesStore.setState((s) => ({
+        byId: { ...s.byId, [remoteRoutineId]: remoteRoutine },
+      }))
+      render(
+        <TooltipProvider>
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+      fireEvent.click(screen.getByText('Last run'))
+      await settle()
+      expect(useViewStore.getState().main).toEqual({
+        kind: 'routine',
+        routineId: remoteRoutineId,
+      })
+    } finally {
+      delete kettuTarget['hosts']
+    }
+  })
+
+  it('item 11: shares one memoized projection across consumers for 300 messages', async () => {
+    const byId: Record<string, AgentInboxItem> = {}
+    const hosts: Record<string, string | null> = {}
+    for (let i = 0; i < 300; i++) {
+      const id = `m-${i}`
+      byId[id] = makeItem({
+        id,
+        sessionId: `sess-${i % 60}`,
+        sender: { kind: 'session', id: `sess-${i % 60}` },
+        title: `Message ${i}`,
+        createdAt: 1_770_000_000_000 + i * 1000,
+        unread: i < 5,
+      })
+      hosts[id] = null
+    }
+    useAgentInboxStore.setState({
+      byId,
+      hosts,
+      supportsV2ByHost: { local: true },
+      loadedHosts: { local: true },
+      loaded: true,
+    })
+
+    const snapshots: unknown[] = []
+    function ConsumerA() {
+      const { senders } = useInboxSenders()
+      snapshots.push(senders)
+      return <span data-testid="a">{senders.length}</span>
+    }
+    function ConsumerB() {
+      const { senders } = useInboxSenders()
+      snapshots.push(senders)
+      return <span data-testid="b">{senders.length}</span>
+    }
+    function BadgeConsumer() {
+      const badge = useInboxBadge()
+      return <span data-testid="c">{badge.unread}</span>
+    }
+
+    render(
+      <>
+        <ConsumerA />
+        <ConsumerB />
+        <BadgeConsumer />
+      </>,
+    )
+    await settle()
+
+    expect(screen.getByTestId('a').textContent).toBe('60')
+    expect(screen.getByTestId('b').textContent).toBe('60')
+    expect(screen.getByTestId('c').textContent).toBe('5')
+    // Both consumers must receive the EXACT same memoized array reference (computed once, shared).
+    expect(snapshots[0]).toBe(snapshots[1])
+  })
+
+  it('item 14: only shows "You: ..." for real user answers (never archive/auto-settled labels) in Earlier and list previews', async () => {
+    const latestHandled = makeItem({
+      id: 'm-latest-handled',
+      sessionId: 'running',
+      sender: { kind: 'session', id: 'running' },
+      title: 'Weekly grid finished',
+      status: 'done',
+      unread: false,
+      createdAt: 10_000,
+      done: { answer: 'archive', at: 10_100, label: 'Handled in session' },
+    })
+    const earlierHandled = makeItem({
+      id: 'm-old-handled',
+      sessionId: 'running',
+      sender: { kind: 'session', id: 'running' },
+      title: 'Older handled item',
+      status: 'done',
+      unread: false,
+      createdAt: 9_000,
+      done: { answer: 'archive', at: 9_100, label: 'Handled in session' },
+    })
+    const earlierSuperseded = makeItem({
+      id: 'm-old-superseded',
+      sessionId: 'running',
+      sender: { kind: 'session', id: 'running' },
+      title: 'Older superseded item',
+      status: 'done',
+      unread: false,
+      createdAt: 8_000,
+      done: { answer: 'archive', at: 8_100, label: 'Superseded' },
+    })
+    const earlierText = makeItem({
+      id: 'm-old-text',
+      sessionId: 'running',
+      sender: { kind: 'session', id: 'running' },
+      title: 'Earlier text question',
+      status: 'done',
+      unread: false,
+      createdAt: 7_000,
+      done: { answer: { text: 'Ship it' }, at: 7_100 },
+    })
+    const earlierOption = makeItem({
+      id: 'm-old-option',
+      sessionId: 'running',
+      sender: { kind: 'session', id: 'running' },
+      title: 'Earlier pick question',
+      status: 'done',
+      unread: false,
+      createdAt: 6_000,
+      options: [
+        { id: 'opt-a', title: 'Option A' },
+        { id: 'opt-b', title: 'Keep weekly grid' },
+      ],
+      done: { answer: { option: 'opt-b' }, at: 6_100 },
+    })
+    const earlierDone = makeItem({
+      id: 'm-old-done',
+      sessionId: 'running',
+      sender: { kind: 'session', id: 'running' },
+      kind: 'hand_off',
+      renderKind: 'question',
+      title: 'Earlier hand-off',
+      status: 'done',
+      unread: false,
+      createdAt: 5_000,
+      done: { answer: 'approve', at: 5_100 },
+    })
+    const earlierApproved = makeItem({
+      id: 'm-old-approved',
+      sessionId: 'running',
+      sender: { kind: 'session', id: 'running' },
+      kind: 'hand_off',
+      renderKind: 'approval',
+      title: 'Earlier approval',
+      status: 'done',
+      unread: false,
+      createdAt: 4_000,
+      done: { answer: 'approve', at: 4_100 },
+    })
+    const earlierDeclined = makeItem({
+      id: 'm-old-declined',
+      sessionId: 'running',
+      sender: { kind: 'session', id: 'running' },
+      kind: 'hand_off',
+      renderKind: 'approval',
+      title: 'Earlier declined approval',
+      status: 'done',
+      unread: false,
+      createdAt: 3_000,
+      done: { answer: 'decline', at: 3_100 },
+    })
+
+    // Additional senders to check sidebar row preview text.
+    const senderOption = makeItem({
+      id: 'm-opt-sender',
+      sessionId: 'finished',
+      sender: { kind: 'session', id: 'finished' },
+      title: 'Pick color',
+      status: 'done',
+      unread: false,
+      createdAt: 9_500,
+      options: [{ id: 'opt-b', title: 'Keep weekly grid' }],
+      done: { answer: { option: 'opt-b' }, at: 9_600 },
+    })
+    const senderDeclined = makeItem({
+      id: 'm-dec-sender',
+      sessionId: 'declined-s',
+      sender: { kind: 'session', id: 'declined-s' },
+      kind: 'hand_off',
+      renderKind: 'approval',
+      title: 'Deploy prod',
+      status: 'done',
+      unread: false,
+      createdAt: 9_400,
+      done: { answer: 'decline', at: 9_450 },
+    })
+
+    useAgentInboxStore.setState({
+      byId: {
+        [latestHandled.id]: latestHandled,
+        [earlierHandled.id]: earlierHandled,
+        [earlierSuperseded.id]: earlierSuperseded,
+        [earlierText.id]: earlierText,
+        [earlierOption.id]: earlierOption,
+        [earlierDone.id]: earlierDone,
+        [earlierApproved.id]: earlierApproved,
+        [earlierDeclined.id]: earlierDeclined,
+        [senderOption.id]: senderOption,
+        [senderDeclined.id]: senderDeclined,
+      },
+      hosts: {
+        [latestHandled.id]: null,
+        [earlierHandled.id]: null,
+        [earlierSuperseded.id]: null,
+        [earlierText.id]: null,
+        [earlierOption.id]: null,
+        [earlierDone.id]: null,
+        [earlierApproved.id]: null,
+        [earlierDeclined.id]: null,
+        [senderOption.id]: null,
+        [senderDeclined.id]: null,
+      },
+      supportsV2ByHost: { local: true },
+      loadedHosts: { local: true },
+      loaded: true,
+    })
+
+    render(
+      <TooltipProvider>
+        <InboxSenderList variant="activity" />
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    // Earlier section: must NOT show auto-settled archive labels as "You: ...".
+    expect(screen.queryByText(/You: Handled in session/i)).toBeNull()
+    expect(screen.queryByText(/You: Superseded/i)).toBeNull()
+
+    // Earlier section: real user answers ARE shown.
+    expect(screen.getByText('You: Ship it')).toBeTruthy()
+    expect(screen.getAllByText('You: Keep weekly grid').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('You: Done')).toBeTruthy()
+    expect(screen.getByText('You: Approved')).toBeTruthy()
+    expect(screen.getAllByText('You: Declined').length).toBeGreaterThanOrEqual(2)
+
+    // Sidebar list row for the auto-settled latest item shows the message headline, not "You: ...".
+    const firstRow = document.querySelector('[data-inbox-sender="local:session:running"]')
+    expect(firstRow?.textContent).toContain('Weekly grid finished')
+    expect(firstRow?.textContent).not.toContain('Handled in session')
+  })
+})

@@ -42,7 +42,7 @@ import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { BarGroup, TopBar } from '@renderer/features/shell/top-bar'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, routineKey } from '@renderer/lib/host'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { sendErrorMessage } from '@renderer/lib/send-once'
 import { useNow } from '@renderer/lib/use-now'
@@ -52,10 +52,10 @@ import { completeReminder } from '@renderer/stores/reminders'
 import { markSessionUnread } from '@renderer/stores/sessions'
 import { openArtifact, openRoutine, openSession, openTask } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
+import { InboxSenderMark } from './inbox-mark'
 import { useInboxUiStore } from './inbox-store'
-import { InboxSenderMark } from './inbox-sidebar-list'
 import { sendInboxNote } from './send-note'
-import type { InboxSenderRow } from './senders-model'
+import { userReplyTextOfItem, type InboxSenderRow } from './senders-model'
 import { formatEarlierTime, formatInboxDuration, formatInboxTime } from './time-format'
 
 const ATTACHMENTS_GLIDE = rowGlide('.k-ib-att')
@@ -82,25 +82,17 @@ function toPreviewOption(
   }
 }
 
-function replyTextOfItem(item: AgentInboxItem): string | null {
-  if (!item.done) return null
-  if (typeof item.done.answer === 'object' && item.done.answer.text) {
-    return item.done.answer.text
-  }
-  return item.done.label ?? null
-}
-
 /** Shared top bar for both message reading view and Bot chat inside Inbox. */
 export function InboxSenderTopBar({
   sender,
   narrow,
   extraEnd,
-  onAfterDropOrUnread,
+  onAfterRemove,
 }: {
   sender: InboxSenderRow
   narrow: boolean
   extraEnd?: ReactNode
-  onAfterDropOrUnread: () => void
+  onAfterRemove: () => void
 }) {
   const { t } = useTranslation('overview')
   const hostName = useHostName()
@@ -123,6 +115,8 @@ export function InboxSenderTopBar({
   }, [sender.placeLabel, sender.hostId, otherHosts.length, hostName, t])
 
   const handleMarkUnread = useCallback(async () => {
+    // Stay on the current sender and suppress auto-mark-read until the user leaves and re-opens it.
+    useInboxUiStore.getState().holdSenderUnread(sender.key)
     const latest = sender.latest
     if (latest) {
       await useAgentInboxStore.getState().markRead(latest.id, true)
@@ -130,8 +124,7 @@ export function InboxSenderTopBar({
     if (sender.sessionId) {
       await markSessionUnread(sender.sessionId, true).catch(() => {})
     }
-    onAfterDropOrUnread()
-  }, [sender, onAfterDropOrUnread])
+  }, [sender])
 
   const handleToggleMute = useCallback(async () => {
     const nextMuted = !sender.isMuted
@@ -151,7 +144,7 @@ export function InboxSenderTopBar({
     const { hostId, sender: targetSender, itemIds, name } = sender
     try {
       const result = await useAgentInboxStore.getState().removeSender(hostId, targetSender, itemIds)
-      onAfterDropOrUnread()
+      onAfterRemove()
       showToast(
         t('inbox.toast.removed', { name }),
         {
@@ -177,7 +170,7 @@ export function InboxSenderTopBar({
     } catch (caught) {
       toast(errorMessage(caught), undefined, { tone: 'warning' })
     }
-  }, [sender, onAfterDropOrUnread, t])
+  }, [sender, onAfterRemove, t])
 
   return (
     <TopBar className="k-ib-top">
@@ -258,12 +251,12 @@ export function InboxMessageView({
   sender,
   narrow,
   replyInputRef,
-  onAfterDropOrUnread,
+  onAfterRemove,
 }: {
   sender: InboxSenderRow
   narrow: boolean
   replyInputRef: React.RefObject<HTMLInputElement | null>
-  onAfterDropOrUnread: () => void
+  onAfterRemove: () => void
 }) {
   const { t, i18n } = useTranslation('overview')
   const now = useNow()
@@ -274,26 +267,52 @@ export function InboxMessageView({
 
   const sentReplies = useInboxUiStore((s) => s.sentReplies)
   const recordReply = useInboxUiStore((s) => s.recordReply)
+  const removeReply = useInboxUiStore((s) => s.removeReply)
 
   const latest = sender.latest
   const itemKey = latest?.id ?? sender.key
-  const localReplies =
-    sentReplies[sender.key]?.itemId === itemKey ? sentReplies[sender.key]!.texts : []
+  const localReplies = useMemo(
+    () =>
+      sentReplies[sender.key]?.itemId === itemKey
+        ? sentReplies[sender.key]!.entries.map((entry) => entry.text)
+        : [],
+    [sentReplies, sender.key, itemKey],
+  )
 
-  const existingReply =
-    localReplies.length === 0 &&
-    latest?.done &&
-    typeof latest.done.answer === 'object' &&
-    latest.done.answer.text
-      ? [latest.done.answer.text]
-      : []
+  const answerLabels = useMemo(
+    () => ({
+      done: t('inbox.answers.done'),
+      approved: t('inbox.answers.approved'),
+      declined: t('inbox.answers.declined'),
+    }),
+    [t],
+  )
+
+  const latestReplyText = useMemo(() => {
+    if (!latest?.done) return null
+    // A hand-off marked done with 'approve' renders the inline Done indicator rather than a reply bubble.
+    if (
+      latest.kind === 'hand_off' &&
+      latest.renderKind !== 'approval' &&
+      latest.done.answer === 'approve'
+    ) {
+      return null
+    }
+    return userReplyTextOfItem(latest, answerLabels)
+  }, [latest, answerLabels])
+
+  const existingReply = localReplies.length === 0 && latestReplyText ? [latestReplyText] : []
   const shownReplies = localReplies.length > 0 ? localReplies : existingReply
   const hasReplied = shownReplies.length > 0
 
   const isHandOff = latest?.kind === 'hand_off' || sender.dueReminder !== null
   const isWaitingHandOff = sender.hasHandOff && !hasReplied
   const isMarkedDone =
-    !isWaitingHandOff && !hasReplied && latest?.kind === 'hand_off' && latest.status === 'done'
+    !isWaitingHandOff &&
+    !hasReplied &&
+    latest?.kind === 'hand_off' &&
+    latest.status === 'done' &&
+    latest.done?.answer === 'approve'
 
   const sessionRunning = Boolean(
     sender.session && (isActivelyRunning(sender.session) || sender.session.status === 'starting'),
@@ -330,16 +349,16 @@ export function InboxMessageView({
   }, [latest])
 
   const openFullTarget = useCallback(() => {
-    if (sender.sender.kind === 'routine' && sender.routine) {
-      if (sender.sessionId && sender.session) {
-        openSession(sender.sessionId, sender.session.projectPath)
+    if (sender.sender.kind === 'routine') {
+      if (sender.sessionId && (sender.session || latest?.projectPath)) {
+        openSession(sender.sessionId, sender.session?.projectPath ?? latest?.projectPath ?? '')
       } else {
-        openRoutine(sender.routine.id)
+        openRoutine(sender.routine?.id ?? routineKey(sender.hostId, sender.sender.id))
       }
       return
     }
-    if (sender.sender.kind === 'task' && sender.task) {
-      openTask(sender.task.id)
+    if (sender.sender.kind === 'task') {
+      openTask(sender.task?.id ?? sender.sender.id)
       return
     }
     if (sender.sessionId) {
@@ -443,7 +462,7 @@ export function InboxMessageView({
       if ((!trimmed && !optionId) || busy) return
       setBusy(true)
       const shownText = trimmed || optionId || ''
-      recordReply(sender.key, itemKey, shownText)
+      const replyId = recordReply(sender.key, itemKey, shownText)
       setDraft('')
       try {
         if (latest && latest.status === 'open') {
@@ -468,12 +487,16 @@ export function InboxMessageView({
           await markSessionUnread(sender.sessionId, false).catch(() => {})
         }
       } catch (caught) {
+        removeReply(sender.key, itemKey, replyId)
+        if (trimmed) {
+          setDraft((current) => (current.length === 0 ? trimmed : current))
+        }
         toast(sendErrorMessage(caught), undefined, { tone: 'warning' })
       } finally {
         setBusy(false)
       }
     },
-    [busy, recordReply, sender, itemKey, latest],
+    [busy, recordReply, removeReply, sender, itemKey, latest],
   )
 
   const handleMarkDone = useCallback(async () => {
@@ -518,7 +541,7 @@ export function InboxMessageView({
       <InboxSenderTopBar
         sender={sender}
         narrow={narrow}
-        onAfterDropOrUnread={onAfterDropOrUnread}
+        onAfterRemove={onAfterRemove}
       />
 
       <div className="k-ib-talk">
@@ -706,7 +729,7 @@ export function InboxMessageView({
             <section className="k-ib-old" aria-label={t('inbox.earlier.heading')}>
               <h2 className="k-ib-old__title">{t('inbox.earlier.heading')}</h2>
               {sender.earlier.map((old) => {
-                const reply = replyTextOfItem(old)
+                const reply = userReplyTextOfItem(old, answerLabels)
                 return (
                   <div key={old.id} className="k-ib-old__row">
                     <time className="k-ib-old__time">

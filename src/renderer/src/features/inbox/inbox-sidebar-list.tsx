@@ -4,83 +4,30 @@
 import { useCallback, useMemo, useState } from 'react'
 import {
   ArrowLeft01Icon,
-  InboxIcon,
   MoreHorizontalIcon,
   NotificationOff01Icon,
   TickDouble02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { AgentId } from '@shared/thread'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { Icon } from '@renderer/components/affect/app-shell'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { VirtualRows } from '@renderer/features/files/virtual-rows'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { rowGlide, virtualGaps } from '@renderer/lib/row-glide'
 import { cn } from '@renderer/lib/utils'
+import { useNow } from '@renderer/lib/use-now'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { markSessionsRead } from '@renderer/stores/sessions'
-import { useNow } from '@renderer/lib/use-now'
+import { InboxSenderMark } from './inbox-mark'
 import { useInboxUiStore } from './inbox-store'
-import { useInboxSenders, type InboxSenderRow } from './senders-model'
+import { useInboxSenders, userReplyTextOfItem, type InboxSenderRow } from './senders-model'
 import { formatInboxTime } from './time-format'
 
 const INBOX_ROWS_GLIDE = rowGlide('.k-ib-row', '[aria-current="true"]', virtualGaps)
-
-/** Renders a sender's Bot avatar or borderless Agent mark (no extra tile box). */
-export function InboxSenderMark({
-  sender,
-  size = 19,
-  botSize = 32,
-}: {
-  sender: Pick<InboxSenderRow, 'bot' | 'botKeyId' | 'name' | 'agentId' | 'hostId'>
-  size?: number
-  botSize?: 22 | 32
-}) {
-  if (sender.bot) {
-    return (
-      <BotAvatar
-        avatar={sender.bot.avatar}
-        name={sender.bot.name}
-        botId={sender.bot.id}
-        size={botSize}
-      />
-    )
-  }
-  if (sender.agentId) {
-    return <AgentMark agent={sender.agentId} size={size} hostId={sender.hostId} />
-  }
-  return <Icon icon={InboxIcon} size={size} />
-}
-
-/** Standalone mark for toasts or request bar badges. */
-export function InboxIdentityMark({
-  agentId,
-  bot,
-  size = 18,
-  botSize = 22,
-  hostId = null,
-}: {
-  agentId?: AgentId | null
-  bot?: InboxSenderRow['bot']
-  size?: number
-  botSize?: 22 | 24 | 32
-  hostId?: string | null
-}) {
-  if (bot) {
-    return <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={botSize} />
-  }
-  if (agentId) {
-    return <AgentMark agent={agentId} size={size} hostId={hostId} />
-  }
-  return <Icon icon={InboxIcon} size={size} />
-}
 
 /** ⋯ dropdown menu for the Inbox list header ("Mark all as read"). */
 export function InboxListMoreMenu({ disabled = false }: { disabled?: boolean }) {
@@ -136,6 +83,15 @@ export function InboxSenderList({
   const selectSender = useInboxUiStore((s) => s.selectSender)
   const sentReplies = useInboxUiStore((s) => s.sentReplies)
   const now = useNow()
+
+  const answerLabels = useMemo(
+    () => ({
+      done: t('inbox.answers.done'),
+      approved: t('inbox.answers.approved'),
+      declined: t('inbox.answers.declined'),
+    }),
+    [t],
+  )
 
   const effectiveSelectedKey = useMemo(() => {
     if (variant === 'narrow') return null
@@ -209,17 +165,15 @@ export function InboxSenderList({
             const isSelected = sender.key === effectiveSelectedKey
             const localReply = sentReplies[sender.key]
             const replyText =
-              localReply && localReply.itemId === (sender.latest?.id ?? sender.key)
-                ? localReply.texts[localReply.texts.length - 1]
-                : sender.latest?.done &&
-                    typeof sender.latest.done.answer === 'object' &&
-                    sender.latest.done.answer.text
-                  ? sender.latest.done.answer.text
-                  : null
+              localReply &&
+              localReply.itemId === (sender.latest?.id ?? sender.key) &&
+              localReply.entries.length > 0
+                ? localReply.entries[localReply.entries.length - 1]!.text
+                : userReplyTextOfItem(sender.latest, answerLabels)
             const preview = replyText
               ? t('inbox.list.youPrefix', { text: replyText })
               : sender.headline
-            const isFresh = sender.isUnread || sender.hasHandOff
+            const isFresh = !sender.isMuted && (sender.isUnread || sender.hasHandOff)
             const timeLabel = formatInboxTime(sender.latestAt, i18n.language, now)
 
             return (
@@ -250,7 +204,11 @@ export function InboxSenderList({
                     >
                       {preview}
                     </span>
-                    {sender.hasHandOff ? (
+                    {sender.isMuted ? (
+                      <span className="k-ib-mute" aria-label={t('inbox.status.muted')}>
+                        <Glyph icon={NotificationOff01Icon} size={13} />
+                      </span>
+                    ) : sender.hasHandOff ? (
                       <i
                         className="k-ib-dot"
                         data-tone="fox"
@@ -258,10 +216,6 @@ export function InboxSenderList({
                       />
                     ) : sender.isUnread ? (
                       <i className="k-ib-dot" aria-label={t('inbox.status.unread')} />
-                    ) : sender.isMuted ? (
-                      <span className="k-ib-mute" aria-label={t('inbox.status.muted')}>
-                        <Glyph icon={NotificationOff01Icon} size={13} />
-                      </span>
                     ) : null}
                   </span>
                 </span>
@@ -275,3 +229,5 @@ export function InboxSenderList({
     </div>
   )
 }
+
+export default InboxSenderList
