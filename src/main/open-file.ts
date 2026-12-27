@@ -14,6 +14,7 @@ import { statOutsidePath } from '../agent-host/outside-path'
 import { isInside, samePath } from '../agent-host/paths'
 import { isBlockedExecutablePath, isLocalAbsolutePath } from './executable-path'
 import { t } from './i18n'
+import { isMacosFinderAlias } from './macos-alias'
 
 export { isBlockedExecutablePath } from './executable-path'
 
@@ -29,6 +30,7 @@ export interface OpenLocalFileOptions {
   allowedWslDistros?: ReadonlySet<string>
   stat?(file: string): Promise<Pick<Stats, 'isFile' | 'isDirectory' | 'mode'>>
   realpath?(file: string): Promise<string>
+  isMacosAlias?(file: string): Promise<boolean>
   openPath?(file: string): Promise<string>
 }
 
@@ -175,6 +177,29 @@ export async function openLocalFile(
     isBlockedExecutablePath(resolved, platform, env)
   ) {
     throw new Error(t('shell.executable', { name }))
+  }
+
+  // On macOS, realpath() does not resolve Finder aliases, whereas shell.openPath() follows them
+  // via Launch Services and can launch arbitrary apps or scripts. Fail closed on Finder aliases.
+  if (platform === 'darwin') {
+    const checkMacosAlias =
+      options.isMacosAlias ?? (options.stat === undefined ? isMacosFinderAlias : undefined)
+    if (checkMacosAlias) {
+      let isAlias: boolean
+      try {
+        isAlias = await checkMacosAlias(resolved)
+      } catch (error) {
+        if (isMissingError(error)) {
+          throw new Error(t('shell.notFound', { name }), { cause: error })
+        }
+        throw new Error(t('shell.openFailed', { name, reason: messageOf(error) }), {
+          cause: error,
+        })
+      }
+      if (isAlias) {
+        throw new Error(t('shell.executable', { name }))
+      }
+    }
   }
 
   let failure: string

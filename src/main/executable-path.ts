@@ -39,7 +39,7 @@ const BLOCKED_EXTENSIONS = new Set([
   '.scf',
   '.gadget',
   '.application',
-  // macOS app bundles, launchers, installers, scripts, and internet location shortcuts
+  // macOS app bundles, launchers, installers, configuration profiles, scripts, and internet location shortcuts
   '.app',
   '.command',
   '.tool',
@@ -47,6 +47,7 @@ const BLOCKED_EXTENSIONS = new Set([
   '.workflow',
   '.pkg',
   '.mpkg',
+  '.mobileconfig',
   '.osx',
   '.terminal',
   '.scpt',

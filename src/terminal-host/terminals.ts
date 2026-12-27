@@ -753,18 +753,7 @@ export class TerminalManager {
             )
             if (verified.kind === 'held' || verified.kind === 'password') return verified
             if (verified.kind === 'stopped') throw new ControlWait('stopped')
-            if (verified.kind === 'gone') {
-              throw new TerminalError(
-                'not_found',
-                t('terminal.noSuchTerminal', { id: call.terminalId }),
-              )
-            }
-            if (verified.kind !== 'ok') {
-              throw new TerminalError(
-                'internal',
-                t(verified.kind === 'restarted' ? 'terminal.restarted' : 'terminal.shellExited'),
-              )
-            }
+            if (verified.kind !== 'ok') throw this.failVerified(call.terminalId, verified.kind)
             terminal.lastUsedAt = this.now()
             terminal.commandSource = 'agent'
             terminal.lastPasswordCheckKey = null
@@ -1054,6 +1043,12 @@ export class TerminalManager {
     return { result: { kind: 'terminal', terminal: agentView(this.get(info.id)) } }
   }
 
+  private failVerified(id: string, kind: lineInput.VerifiedErrorKind, msg?: string): TerminalError {
+    if (kind === 'gone') return new TerminalError('not_found', t('terminal.noSuchTerminal', { id }))
+    const text = msg ?? t(kind === 'restarted' ? 'terminal.restarted' : 'terminal.shellExited')
+    return new TerminalError('internal', text)
+  }
+
   /** 在调用方显式指定的已有空闲终端中执行命令，保持权限与接管等待语义一致。 */
   private agentRunInExisting(
     call: Extract<TerminalCall, { kind: 'run' }>,
@@ -1063,10 +1058,10 @@ export class TerminalManager {
     return lineInput.runAgentInExisting(call, terminalId, {
       ...this.options,
       owned: () => this.owned(call.sessionId, terminalId),
+      isLive: (live) => this.terminals.get(terminalId) === live,
       refreshInfo: (live) => this.refreshInfo(live),
-      hasControl: () => this.controls.state(terminalId).kind !== 'you',
-      exitedMessage: () => t('terminal.shellExited'),
-      fail: (message) => new TerminalError('internal', message),
+      controlKind: () => this.controls.state(terminalId).kind,
+      fail: (kind, message) => this.failVerified(terminalId, kind, message),
       failure,
       agentAct: (act) => this.agentAct({ ...call, terminalId }, act),
       execute: (live) => this.executeInExistingTerminal(live, call.command, name),
@@ -1086,7 +1081,7 @@ export class TerminalManager {
       begin: () => this.controls.begin(id, { deadline: this.now() + CONTROL_WAIT_MS }),
       getTarget: () => (this.terminals.get(id) === terminal ? terminal : null),
       refreshInfo: (live) => this.refreshInfo(live),
-      hasControl: () => this.controls.state(id).kind === 'agent',
+      controlKind: () => this.controls.state(id).kind,
       failure,
       execute: (live) => this.executeInExistingTerminal(live, command, name, options),
     })
