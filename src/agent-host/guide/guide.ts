@@ -476,7 +476,7 @@ export function serviceInstructions(
     }
     const extras: string[] = []
     if (hasTool('request_decision')) extras.push('request_decision compares 2-4 visual previews')
-    if (hasTool('post_inbox')) extras.push('post_inbox posts non-blocking review items to Overview')
+    if (hasTool('post_inbox')) extras.push('post_inbox posts non-blocking messages to Inbox')
     if (extras.length > 0) parts.push(`${extras.join('; ')}.`)
     const body =
       parts.length > 0

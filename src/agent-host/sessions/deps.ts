@@ -827,6 +827,8 @@ export interface SessionManagerDeps {
     resolveOpenForSessions?(sessionIds: readonly string[], options?: ResolveAgentInboxOptions): void
     removeForSessions(sessionIds: readonly string[]): void
   }
+  /** Whether the Inbox sender behind `record` is muted (suppresses unread dot). */
+  isSessionMuted?(record: Pick<SessionRecord, 'id' | 'routine' | 'task' | 'bot'>): boolean
   /** Optional turn-undo executor override for deterministic lifecycle concurrency tests. */
   applyTurnUndo?: typeof applyTurnUndo
   timings?: Partial<SessionTimings>

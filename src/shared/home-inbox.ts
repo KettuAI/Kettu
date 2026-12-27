@@ -4,6 +4,7 @@
 
 import { hasActiveBackgroundWork, isActivelyRunning, type SessionSummary } from './agent-host'
 import {
+  AGENT_INBOX_ARCHIVED_LABEL,
   agentInboxToneOf,
   isArchivableInboxReport,
   shouldNotifySessionOnInboxAnswer,
@@ -256,8 +257,8 @@ export function applyAgentInboxArchiveReports(
       done: {
         answer: 'archive',
         at,
-        label: 'Archived',
-        outcome: 'Archived',
+        label: AGENT_INBOX_ARCHIVED_LABEL,
+        outcome: AGENT_INBOX_ARCHIVED_LABEL,
         ...(item.artifacts && item.artifacts.length > 0 ? { artifacts: item.artifacts } : {}),
       },
     }
