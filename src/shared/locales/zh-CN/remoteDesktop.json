@@ -15,8 +15,7 @@
     "checking": "正在检查可用性…"
   },
   "viewer": {
-    "back": "返回",
-    "backToHubHint": "返回远程桌面管理页（后台挂起保活 5 分钟，不断开）",
+    "backToHubHint": "返回，连接保留 5 分钟",
     "connecting": "正在连接 {{host}}…",
     "connectingP2p": "正在与 {{host}} 建立 P2P 直连…",
     "reconnectingP2p": "P2P 直连已中断，正在重新建立 P2P 连接…",
@@ -25,14 +24,17 @@
     "reconnect": "重新连接",
     "disconnect": "断开",
     "readOnly": "只读",
-    "controlling": "控制中",
+    "readOnlyHint": "只读：只看，不操作",
     "captureShortcuts": "捕获快捷键",
-    "captureShortcutsHint": "将 Cmd/Ctrl+W、Tab、Esc 等系统快捷键转发至远端电脑",
+    "captureShortcutsMac": "捕获快捷键：⌘W、Tab、Esc 等发给对方",
+    "captureShortcutsOther": "捕获快捷键：Ctrl+W、Tab、Esc 等发给对方",
+    "captureShortcutsFullscreen": "全屏时快捷键都发给对方",
     "more": "更多",
     "fullscreen": "全屏",
     "exitFullscreen": "退出全屏",
     "ownWindow": {
       "open": "在独立窗口中打开",
+      "opening": "正在独立窗口中打开…",
       "back": "放回主窗口",
       "show": "显示窗口",
       "title": "画面在独立窗口中",
@@ -54,17 +56,19 @@
       "own-relay": "自建中继",
       "ssh": "SSH",
       "relay": "中继",
+      "qualityRelay": "优质中继",
       "local": "本机"
     },
     "stats": "{{route}} · {{fps}} fps",
     "statsLatency": "{{route}} · {{latency}} ms · {{fps}} fps",
     "hud": {
-      "buttonTitle": "连接与画面诊断",
+      "buttonTitle": "画面与传输诊断",
       "title": "画面与传输诊断",
       "transport": "传输路径",
       "rtt": "端到端延迟",
       "decode": "解码耗时",
       "encode": "编码耗时",
+      "encodeValue": "{{ms}}，{{mode}}",
       "fps": "实时帧率",
       "bitrate": "码率估算",
       "bwe": "可用带宽",
@@ -134,67 +138,94 @@
     "canvasLabel": "{{host}} 的远程桌面画面"
   },
   "hub": {
-    "subtitle": "统一管理已配对电脑的远程画面、后台挂起保活会话与本机被控状态。",
-    "refresh": "刷新状态",
+    "refresh": "刷新",
     "addComputer": "添加电脑",
+    "metaSeparator": "，",
+    "displays_other": "{{count}} 块显示器",
+    "p2pRouteNote": "这条线路不带画面，会试着直连",
+    "pausedOverlay": "已暂停，{{time}} 后断开",
+    "lastConnection": "上次 {{time}}，连了 {{duration}}",
+    "duration": {
+      "seconds_other": "{{count}} 秒",
+      "minutes_other": "{{count}} 分钟",
+      "minutesSeconds": "{{minutes}} 分 {{seconds}} 秒",
+      "hours_other": "{{count}} 小时",
+      "hoursMinutes": "{{hours}} 小时 {{minutes}} 分"
+    },
+    "screenAria": {
+      "connect": "连接 {{host}}",
+      "resume": "继续 {{host}}",
+      "retry": "重试连接 {{host}}",
+      "showWindow": "显示 {{host}} 窗口"
+    },
+    "empty": {
+      "title": "连上你的另一台电脑",
+      "summary": "在另一台 Mac 或 Windows 电脑上装好 Kettu 并配对，就能在这里看到它的屏幕，随时接着用。"
+    },
+    "out": {
+      "enableLocal": "要先在那台电脑上打开远程桌面",
+      "unknown": "没读到远程桌面状态"
+    },
     "nav": {
       "liveCount_other": "{{count}} 台远程桌面正在连接",
       "pausedCount_other": "{{count}} 台远程桌面后台挂起保活（点击秒级恢复）",
       "agentActive_other": "智能体正在操控 {{count}} 台远端电脑"
     },
-    "active": {
-      "title": "正在进行与挂起保活",
-      "keepAliveHint": "离开查看器自动暂停推流（0 KB/s），5 分钟空闲后自动断开",
-      "pausedCountdown": "已挂起保活 · 剩 {{time}}",
-      "pausedDesc": "视频已暂停，通道保持"
-    },
-    "hosts": {
-      "title": "全部可连接电脑",
-      "headlessOmitted_other": "已隐藏 {{count}} 台无桌面环境的 daemon",
-      "displays_other": "{{count}} 块显示器",
-      "p2pHint": "赞助中继池不承载远程画面，连接时将自动尝试 P2P 直连",
-      "emptyTitle": "还没有已配对的桌面电脑",
-      "emptyDesc": "添加另一台 Mac 或 Windows 电脑后，就能在这里查看并操控它。"
-    },
-    "local": {
-      "title": "这台电脑",
-      "allow": "允许远程控制这台电脑",
-      "allowMac": "macOS 权限、画质和锁屏在设置里。",
-      "allowOther": "画质和锁屏在设置里。",
-      "unavailable": "不可用",
-      "permissionsRequired": "需授予权限",
-      "off": "已关闭",
-      "ready": "已开启 · 就绪",
-      "connectedCount_other": "{{count}} 台设备已连入",
-      "controlledBy": "{{device}} 正在控制这台电脑",
-      "activeNotice": "只要有设备处于连接状态，屏幕顶部始终显示防静默窥屏提醒条。",
-      "disconnectAll": "断开全部",
-      "allowRemoteAgent": "允许已配对电脑的 Agent 自动化操作这台电脑",
-      "allowRemoteAgentDesc": "开启后，已配对电脑上的本地 Agent 可跨机调用这台电脑的 Computer use；操控期间屏幕顶部提醒条始终常驻。该开关仅可在这台电脑本地修改。",
-      "manage": "设置 ›"
+    "own": {
+      "dialogLabel": {
+        "mac": "这台 Mac",
+        "pc": "这台电脑"
+      },
+      "on": {
+        "mac": "这台 Mac 可被连接",
+        "pc": "这台电脑可被连接"
+      },
+      "off": {
+        "mac": "这台 Mac 不可被连接",
+        "pc": "这台电脑不可被连接"
+      },
+      "missingPermissions": {
+        "mac": "这台 Mac 缺权限",
+        "pc": "这台电脑缺权限"
+      },
+      "controlling": {
+        "mac": "{{device}} 正在控制这台 Mac",
+        "pc": "{{device}} 正在控制这台电脑"
+      },
+      "connectedCount": {
+        "mac_other": "{{count}} 台设备正在连接这台 Mac",
+        "pc_other": "{{count}} 台设备正在连接这台电脑"
+      },
+      "guestControlling": "{{device}} 正在控制",
+      "guestConnected_other": "{{count}} 台设备正在连接",
+      "otherViewers_other": "另有 {{count}} 台设备在看",
+      "allow": "允许远程控制",
+      "allowOnDesc": "你配对过的设备可以连进来",
+      "allowOffDesc": "别的设备现在连不进来",
+      "missingScreenDesc": "还差屏幕录制权限，现在连不进来",
+      "missingAccessibilityDesc": "还差辅助功能权限，现在连不进来",
+      "missingBothDesc": "还差屏幕录制和辅助功能权限，现在连不进来",
+      "allowAgent": "允许 Agent 操作",
+      "allowAgentDesc": "其他电脑上的 Agent，操作时屏幕顶部有提示",
+      "quality": "连进来时的画质",
+      "screenRecording": "屏幕录制权限",
+      "accessibility": "辅助功能权限",
+      "grant": "去授权",
+      "granted": "已授权"
     },
     "state": {
-      "live": "连接中",
-      "paused": "已挂起",
       "connecting": "正在连接",
-      "ready": "就绪",
-      "p2pNeeded": "需直连或 P2P",
-      "offline": "离线",
-      "agentActive": "{{agent}} 操作中",
-      "remoteAgentActive": "来自 {{host}} 的 {{agent}} 操控中",
+      "connectingP2p": "正在建立 P2P 直连",
+      "reconnectingP2p": "正在重连 P2P",
+      "agentActive": "{{agent}} 正在操作",
+      "remoteAgentActive": "{{host}} 的 {{agent}} 正在操作",
       "ownWindow": "在独立窗口中"
     },
     "actions": {
-      "open": "继续查看",
-      "resume": "恢复查看",
-      "return": "进入查看",
       "connect": "连接",
-      "connectP2p": "尝试 P2P 连接"
-    },
-    "activity": {
-      "title": "近期连接记录",
-      "ended": "已断开",
-      "idleEnded": "空闲超时断开"
+      "connectDirect": "尝试直连",
+      "resume": "继续",
+      "cancel": "取消"
     }
   }
 }

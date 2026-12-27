@@ -3,10 +3,15 @@ import { useTranslation } from 'react-i18next'
 import { useSettingsStore } from '@renderer/stores/settings'
 
 /**
- * What the viewer's bar gives up as it narrows, in this order: the first three go into More, then
- * Back and the stream's status lose their words, then the remaining buttons do.
+ * What the viewer's bar gives up as it narrows, in this order:
+ * 1. Route text inside the stats trigger (keeping latency and fps)
+ * 2. Quality picker into More
+ * 3. Capture shortcuts toggle into More
+ * 4. Display picker into More
+ * 5. Read-only toggle into More
+ * 6. Back label and stats text (keeping the icon/dot)
  */
-const FOLD_STEPS = ['quality', 'shortcuts', 'display', 'status', 'words'] as const
+const FOLD_STEPS = ['route', 'quality', 'shortcuts', 'display', 'readOnly', 'status'] as const
 export type ViewerBarFoldStep = (typeof FOLD_STEPS)[number]
 
 /** The computer's name is cut before anything folds, but not below this width. */
@@ -74,10 +79,7 @@ export function useViewerBarFold(content: string): {
     fit()
     const observer = new ResizeObserver(fit)
     observer.observe(bar)
-    // These settle after the bar does. Folding one keeps its size, so it never calls for another fit.
-    for (const part of bar.querySelectorAll(
-      '[data-corner-space], [data-caption-space], .k-rd-bar-quality, .k-rd-bar-display',
-    )) {
+    for (const part of bar.querySelectorAll('[data-corner-space], [data-caption-space]')) {
       observer.observe(part)
     }
     let cancelled = false

@@ -170,9 +170,8 @@ import {
   mergeSettings,
   validateSettingsPatch,
 } from './settings-schema'
-import { parseScreenHandover, screenHostId } from '@shared/screen-window'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
-import type { ScreenWindows } from './remote-desktop/screen-windows'
+import { registerScreenWindowIpc, type ScreenWindows } from './remote-desktop/screen-windows'
 import type { HostPairingListener, RemoteHost } from './remote-host'
 import { listenChoices } from '../remote-host/addresses'
 import type { RemoteOffers } from './remote-offer'
@@ -434,6 +433,8 @@ const SCREEN_CHANNELS = new Set<string>([
   'remote-desktop:write-clipboard',
   'screen-window:target',
   'screen-window:taken',
+  'screen-window:failed',
+  'screen-window:last-frame',
   'screen-window:give-back',
   'screen-window:close-own',
 ])
@@ -2586,30 +2587,7 @@ export function registerIpcHandlers({
     )
   })
   registerPageClipboardIpc(handle, clipboard)
-  handle('screen-windows:list', 0, () => screenWindows.list())
-  handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
-  on('screen-window:open', (_, value) => {
-    const handover = parseScreenHandover(value)
-    if (handover) screenWindows.open(handover)
-  })
-  on('screen-window:focus', (_, value) => {
-    const hostId = screenHostId(value)
-    if (hostId) screenWindows.focus(hostId)
-  })
-  on('screen-window:ask-back', (_, value) => {
-    const hostId = screenHostId(value)
-    if (hostId) screenWindows.askBack(hostId)
-  })
-  on('screen-window:close', (_, value) => {
-    const hostId = screenHostId(value)
-    if (hostId) screenWindows.close(hostId)
-  })
-  on('screen-window:taken', (event) => screenWindows.setTaken(event.sender))
-  on('screen-window:give-back', (event, value) => {
-    const handover = parseScreenHandover(value)
-    if (handover) screenWindows.giveBack(event.sender, handover)
-  })
-  on('screen-window:close-own', (event) => screenWindows.closeOf(event.sender))
+  registerScreenWindowIpc(handle, on, screenWindows)
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)
     remoteHost.connectWindowEvents(event.sender)

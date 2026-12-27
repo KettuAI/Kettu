@@ -192,6 +192,9 @@ export function RoutineSignalMark({
   )
 }
 
+const RD_NAV_SIGNAL =
+  'k-rd-nav-signal ml-auto inline-flex shrink-0 items-center gap-1.5 text-[calc(12px*var(--ui-scale))] font-normal text-tertiary tabular-nums'
+
 /** Remote Desktop nav row end: agent nine-dot matrix > live green dot > paused hollow ring. */
 export function RemoteDesktopSignalMark({
   liveCount,
@@ -207,7 +210,7 @@ export function RemoteDesktopSignalMark({
   if (agentCount > 0) {
     const label = t('hub.nav.agentActive', { count: agentCount })
     return (
-      <span className="k-rd-nav-signal" title={label} aria-label={label}>
+      <span className={RD_NAV_SIGNAL} title={label} aria-label={label}>
         <TurnDots phase="working" />
         <span>{Math.max(total, agentCount)}</span>
       </span>
@@ -216,7 +219,7 @@ export function RemoteDesktopSignalMark({
   if (liveCount > 0) {
     const label = t('hub.nav.liveCount', { count: liveCount })
     return (
-      <span className="k-rd-nav-signal" title={label} aria-label={label}>
+      <span className={RD_NAV_SIGNAL} title={label} aria-label={label}>
         <span aria-hidden className="size-1.5 rounded-full bg-success" />
         <span>{total}</span>
       </span>
@@ -225,7 +228,7 @@ export function RemoteDesktopSignalMark({
   if (pausedCount > 0) {
     const label = t('hub.nav.pausedCount', { count: pausedCount })
     return (
-      <span className="k-rd-nav-signal" title={label} aria-label={label}>
+      <span className={RD_NAV_SIGNAL} title={label} aria-label={label}>
         <span aria-hidden className="size-1.5 rounded-full ring-[1.5px] ring-success" />
         <span>{pausedCount}</span>
       </span>
