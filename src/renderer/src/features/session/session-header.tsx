@@ -24,6 +24,7 @@ import { StepRoundBadge, TaskCrumb, TaskCrumbLink } from '@renderer/features/tas
 import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
 import { HeaderChips } from './header-chip'
 import { BranchNavigator } from './branch-navigator'
+import { GoalChip } from './goal-chip'
 import { PlanChip } from './plan-chip'
 import { SessionFamilyMenu } from './session-family-menu'
 import { summarizeFamilyTrigger } from './session-family-model'
@@ -298,6 +299,7 @@ export const SessionHeader = memo(function SessionHeader({
 
   const chipDescriptors = useMemo<HeaderChipDescriptor[]>(() => {
     const list: HeaderChipDescriptor[] = []
+    const goal = summary.goal ?? null
     if (swarm.hasSwarm) {
       const both = swarmWorkingCount > 0 && swarmNeedsYouCount > 0
       const active = swarmWorkingCount > 0 || swarmNeedsYouCount > 0
@@ -311,6 +313,21 @@ export const SessionHeader = memo(function SessionHeader({
               : HEADER_CHIP_PRIORITY.swarmQuiet,
         fullWidth: both ? 176 : active ? 104 : 68,
         compactWidth: both ? 132 : 72,
+      })
+    }
+    if (goal) {
+      list.push({
+        id: 'goal',
+        priority:
+          goal.status === 'active' || goal.status === 'blocked'
+            ? HEADER_CHIP_PRIORITY.goalActive
+            : goal.status === 'paused'
+              ? HEADER_CHIP_PRIORITY.goalPaused
+              : HEADER_CHIP_PRIORITY.goalComplete,
+        fullWidth: 224,
+        midWidth: 164,
+        compactWidth: 88,
+        iconWidth: 26,
       })
     }
     if (planState) {
@@ -400,6 +417,7 @@ export const SessionHeader = memo(function SessionHeader({
     pr,
     planState,
     viewersState,
+    summary.goal,
   ])
 
   const layout = useSessionHeaderLayout(groupRef, {
@@ -537,6 +555,9 @@ export const SessionHeader = memo(function SessionHeader({
               {swarm.hasSwarm && visibleChipSet.has('swarm') && (
                 <SwarmHeaderChip sessionId={summary.id} />
               )}
+              {summary.goal && visibleChipSet.has('goal') && (
+                <GoalChip sessionId={summary.id} goal={summary.goal} />
+              )}
               {session && planEligible && visibleChipSet.has('plan') && (
                 <PlanChip sessionId={summary.id} status={session.status} planState={planState} />
               )}
@@ -579,6 +600,7 @@ export const SessionHeader = memo(function SessionHeader({
                   workspaceModel={workspaceModel}
                   pr={pr}
                   planState={planState}
+                  goal={summary.goal ?? null}
                   viewersState={viewersState}
                   swarmState={swarmOverflowState}
                 />

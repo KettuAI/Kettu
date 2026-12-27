@@ -1205,6 +1205,8 @@ import {
   type DanglingProviderHost,
 } from './sessions/dangling-provider'
 import { shouldDisableDefaultModeRequestUserInput } from './sessions/default-mode-questions'
+import { KimiGoalController } from './sessions/kimi-goal'
+import { computeBackgroundWork, computeRunningWork } from './sessions/running-work'
 import { WorkViews } from './sessions/work-views'
 
 /** Input shared by `prepareBotMainSession` and `createBotMainSession`. */
@@ -1658,6 +1660,7 @@ export class SessionManager {
   readonly pluginSessions: PluginSessions
   private readonly archivedList: ArchivedList
   private readonly commandLists: CommandLists
+  readonly kimiGoals: KimiGoalController
 
   constructor(private readonly deps: SessionManagerDeps) {
     this.folderQuestions = new FolderQuestions(
@@ -1666,6 +1669,28 @@ export class SessionManager {
         deps.diagnostics.log(level, message),
       ),
     )
+    this.kimiGoals = new KimiGoalController({
+      records: this.records,
+      live: this.live,
+      platform: this.deps.platform,
+      now: () => this.now(),
+      recordOf: (sessionId) => this.recordOf(sessionId),
+      workDirOf: (record) => workDir(record),
+      saveIndex: (sessionId) => this.saveIndex(sessionId),
+      writeIndexNow: () => this.writeIndexNow(),
+      touch: (sessionId) => this.touch(sessionId),
+      syncIdleRelease: () => this.syncIdleRelease(),
+      cancel: (sessionId) => this.cancel(sessionId),
+      resumePrompt: (sessionId, text, portId) =>
+        this.prompt(sessionId, [{ type: 'text', text }], portId),
+      settleAutonomousTurn: (live) =>
+        this.agentTurn(live, {
+          kind: 'agentTurn',
+          phase: 'ended',
+          result: { stopReason: 'cancelled', tokens: null, models: [] },
+        }),
+      log: (level, message, data) => this.deps.diagnostics.log(level, message, data),
+    })
     this.archivedList = new ArchivedList({
       deps: this.deps,
       records: this.records,
@@ -3233,6 +3258,7 @@ export class SessionManager {
       ...(record.worktree ? { worktree: this.worktreeSummary(record.worktree) } : {}),
       ...(record.externalWorktree ? { externalWorktree: true as const } : {}),
       ...(record.importInfo ? { importInfo: { ...record.importInfo } } : {}),
+      ...(record.goal ? { goal: record.goal } : {}),
       ...(record.agentWorktree ? { agentWorktree: { ...record.agentWorktree } } : {}),
       ...(live?.prepared
         ? {
@@ -7677,6 +7703,7 @@ export class SessionManager {
       // request is no longer active and must not block undelivered worktree cleanup.
       if (held !== 'failed') return held
       if (live.turn || live.agentTurn) return 'turn'
+      if (live.record.goal?.status === 'active') return 'goal'
       if (live.opening || live.attaching) return 'attach'
       if (live.detaching) return 'detach'
       if (live.background || live.thread.session.waitingBackground === true) return 'background'
@@ -11381,6 +11408,7 @@ export class SessionManager {
     live.commandsGeneration = this.skillGenOf(live.record.agentId)
     this.syncIdleRelease()
     connection.register(live.record.acpSessionId, live.target)
+    this.kimiGoals.onAttach(live)
     this.syncPromptSuggestionsPaused(live)
     // An agent that reports background tasks says so with a list, empty until it has any.
     if (
@@ -13554,6 +13582,9 @@ export class SessionManager {
       }
       case 'agentTurn':
         this.agentTurn(live, effect)
+        break
+      case 'goal':
+        this.kimiGoals.onGoalEffect(live, effect)
         break
       case 'request':
         if (live.resumeRead) this.checkResumeRead(live, effect.cache)
@@ -22467,6 +22498,7 @@ export class SessionManager {
     const { status } = live.thread.session
     if (status !== 'ready' && status !== 'closed') return status
     if (live.turn || live.agentTurn) return 'turn'
+    if (live.record.goal?.status === 'active') return 'goal'
     // 保护待发首条消息及工作树初始化阶段，防止内存高压（limit: 0）下在首轮发出前被提前驱逐。
     if (
       live.first ||
@@ -22599,52 +22631,15 @@ export class SessionManager {
 
   /** What the session runs beside a turn, as `holdReason` counts it; null when nothing. */
   private backgroundWork(live: Live): BackgroundWork | null {
-    const commands: string[] = []
-    const tasks: string[] = []
-    let listedScheduled = 0
-    for (const task of live.thread.session.background ?? []) {
-      if (task.status !== 'running') continue
-      if (task.schedule?.mode === 'timer' || task.schedule?.mode === 'cron') {
-        listedScheduled++
-        tasks.push(task.title)
-      } else {
-        ;(task.kind === 'shell' ? commands : tasks).push(task.title)
-      }
-    }
-    const subagents = this.workingSubagents(live).map(
-      ({ child }) =>
-        child.thread.session.subagent?.description ??
-        child.thread.session.title ??
-        t('session.untitled'),
-    )
-    const extraScheduled = Math.max(0, live.scheduled - listedScheduled)
-    const named = commands.length + tasks.length + subagents.length > 0
-    const unnamed = live.background && !named
-    if (!named && !unnamed && extraScheduled === 0) return null
-    return { commands, tasks, subagents, scheduled: extraScheduled, unnamed }
+    return computeBackgroundWork(live, this.workingSubagents(live), t('session.untitled'))
   }
 
   /** What ending the session's agent would stop; null when nothing runs. */
   private workOf(live: Live): RunningWork | null {
-    const status = live.thread.session.status
-    const turn = live.turn !== null || status === 'running'
-    const waiting = this.waitingCountOf(live)
-    const background = this.backgroundWork(live)
-    if (!turn && waiting === 0 && !background) return null
-    return {
-      sessionId: live.id,
-      agentId: live.record.agentId,
-      title:
-        live.record.customTitle ??
-        this.effectiveRecordTitle(live.record, live.thread.session.title ?? live.record.title),
-      turn,
-      waiting,
-      commands: background?.commands ?? [],
-      tasks: background?.tasks ?? [],
-      subagents: background?.subagents ?? [],
-      scheduled: background?.scheduled ?? 0,
-      unnamed: background?.unnamed ?? false,
-    }
+    const title =
+      live.record.customTitle ??
+      this.effectiveRecordTitle(live.record, live.thread.session.title ?? live.record.title)
+    return computeRunningWork(live, title, this.waitingCountOf(live), this.backgroundWork(live))
   }
 
   /**
@@ -40165,6 +40160,7 @@ export class SessionManager {
         : {}),
       ...(waitingRequests > 0 ? { waitingRequests } : {}),
       ...(stillRunning ? { stillRunning } : {}),
+      ...(record.goal ? { goal: record.goal } : {}),
       ...(error ? { error } : {}),
       ...(worktreeGone ? { worktreeGone: true as const } : {}),
       ...(activeWorktree ? { worktreePath: activeWorktree.cwd ?? activeWorktree.path } : {}),

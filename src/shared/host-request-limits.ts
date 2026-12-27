@@ -259,6 +259,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.checkSend': HOST_MS,
   'sessions.attachEarly': AGENT_MS,
   'sessions.cancel': AGENT_MS,
+  'sessions.goalAction': AGENT_MS,
   'sessions.runningWork': HOST_MS,
   'sessions.usages': HOST_MS,
   'sessions.idleRelease': HOST_MS,

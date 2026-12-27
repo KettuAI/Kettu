@@ -22,6 +22,7 @@ import { supportsDiskDiscovery } from '../session-import/config-dirs'
 import type { ImportedLookupMatch, ImportSource } from '../session-import/discovery-service'
 import type { DiskReplicaTurn } from '../session-import/reader-types'
 import { attributeDirectory } from '../session-import/worktree-attribution'
+import os from 'node:os'
 import { randomUUID } from 'node:crypto'
 import type { ImportableSession, SessionSummary } from '@shared/agent-host'
 import type { HarnessId } from '@shared/agents'
@@ -47,6 +48,7 @@ import { OUTSIDE_WINDOW_MS, LISTED_SESSIONS } from './constants'
 import { sanitizedTitle, isIgnoredUpstreamTitle } from './titles'
 import { isListAllFallbackError, classifyImportBatchError } from './notices'
 import { outsideValuesOf } from './config-values'
+import { readImportedKimiGoal } from './kimi-goal'
 import { refuseMovedChat } from './moved-bot-chats'
 
 /** An import with the title its caller knows, as a migration's plan does; clients send none. */
@@ -892,6 +894,20 @@ export class SessionImports {
         ? this.host.deps.agents.name(params.agentId)
         : sourceHarnessId
     const sourceConfigDir = source.canonicalConfigDir || undefined
+    const importedGoal =
+      sourceHarnessId === 'kimi'
+        ? await readImportedKimiGoal({
+            acpSessionId: params.acpSessionId,
+            cwd: execCwd,
+            configDir: candidate?.session.configDir ?? source.configDir,
+            sourceFile: candidate?.sourceFile ?? null,
+            pauseOnDisk: effectiveTier !== 'replica' && !params.fork,
+            env: process.env,
+            home: os.homedir(),
+            platform: this.host.deps.platform,
+            now,
+          }).catch(() => null)
+        : null
 
     // --- Tier C: Transcript Replica + Switch-Agent Continuation ---
     if (effectiveTier === 'replica') {
@@ -956,6 +972,7 @@ export class SessionImports {
           : {}),
         imported: true,
         importInfo,
+        ...(importedGoal ? { goal: importedGoal } : {}),
       }
       return this.addImported(record, autoAddProject, noProject, () =>
         this.seedImportedThread(record, turns, {
@@ -1022,6 +1039,7 @@ export class SessionImports {
         ...(localTurns.length > 0 ? { hasMessages: true as const } : {}),
         imported: true,
         importInfo,
+        ...(importedGoal ? { goal: importedGoal } : {}),
       }
       return this.addImported(record, autoAddProject, noProject, () =>
         this.seedImportedThread(record, localTurns, { tier: 'resumable', sourceLabel }),
@@ -1113,6 +1131,7 @@ export class SessionImports {
         : {}),
       imported: true,
       importInfo,
+      ...(importedGoal ? { goal: importedGoal } : {}),
     }
     return this.addImported(record, autoAddProject, noProject)
   }

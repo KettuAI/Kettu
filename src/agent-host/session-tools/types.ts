@@ -21,6 +21,7 @@ import type {
 import type { Platform } from '@shared/platform'
 import type { PermissionScope } from '@shared/routines'
 import type { AutoArchiveSettings } from '@shared/session-auto-archive'
+import type { SessionGoal } from '@shared/session-goal'
 import type { StartedSessionLimits } from '@shared/started-sessions'
 import type { AgentId, FromSession, SessionStatus } from '@shared/thread'
 import type { HistoryPage } from '../carried-context'
@@ -61,6 +62,8 @@ export interface ToolSession {
   waitingRequests?: number
   /** Active background work snapshot when detailed `RunningWork` entries are unavailable. */
   stillRunning?: StillRunning | null
+  /** Active or paused native harness goal (e.g. Kimi Code), when present. */
+  goal?: SessionGoal | null
   /** 会话失败或工作树被删除时的具体错误原因。 */
   error?: string | null
   /** 会话关联的工作树及分支已被删除，无法继续在原工作树执行。 */

@@ -232,7 +232,9 @@ import {
   CacheNotice,
   ComposerNotices,
 } from './cache-notice'
-import { ContinueButton, QueueButton, SendButton, StopButton } from './send-button'
+import { ContinueButton, QueueButton, SendButton } from './send-button'
+import { runGoalStopAction } from './goal-actions'
+import { ComposerStopControl, GoalComposerBar } from './goal-bar'
 import { ThemedTools } from './themed-tools'
 import { SwitchConfirm } from './switch-confirm'
 import { SwitchStrip } from './switch-strip'
@@ -1164,6 +1166,7 @@ function ComposerInner({
   const stopping = useSessionStopping(sessionId, activeRunning, session.turnStartedAt)
   const folder = useSessionFolder(sessionId) ?? session.projectPath
   const isScratch = useSessionsStore((s) => !!s.byId[sessionId]?.scratch)
+  const activeGoal = useSessionsStore((s) => s.byId[sessionId]?.goal?.status === 'active')
   const box = usePromptBox({
     draft: sessionId,
     sessionId,
@@ -2772,7 +2775,7 @@ function ComposerInner({
       useSuggestionsStore.getState().stopEditing(sessionId, editingSuggestion.card.id)
       return
     }
-    if (effectiveEscapeCancels) {
+    if (effectiveEscapeCancels || (activeGoal && !live().holds)) {
       const stopAction = resolveComposerStopAction(
         event,
         sessionId,
@@ -2782,7 +2785,10 @@ function ComposerInner({
       if (stopAction !== 'none') {
         event.preventDefault()
         if (stopAction === 'deny') pressWaitingCard(sessionId, 'escape', event.repeat)
-        else if (stopAction === 'stop') cancel()
+        else if (stopAction === 'stop') {
+          if (activeGoal) runGoalStopAction(sessionId, 'pause', setError)
+          else cancel()
+        }
         return
       }
     }
@@ -2955,7 +2961,13 @@ function ComposerInner({
         />
       )
     ) : effectiveShowStopWhenEmpty && !holds ? (
-      <StopButton stopping={stopping} onStop={cancel} />
+      <ComposerStopControl
+        sessionId={sessionId}
+        activeGoal={activeGoal}
+        stopping={stopping}
+        onStop={cancel}
+        onError={setError}
+      />
     ) : activeRunning && canQueue ? (
       <QueueButton
         steering={steering && !hasPendingModelSwitch}
@@ -3450,6 +3462,7 @@ function ComposerInner({
         onDismissSendUnsure={stableDismissSendUnsure}
       />
       <ComposerQueueSlot sessionId={sessionId} onBeforeOpen={closeTray} closeRef={closeQueueRef} />
+      <GoalComposerBar sessionId={sessionId} running={activeRunning} onError={setError} />
       <ChatComposer
         field={
           <PromptBox

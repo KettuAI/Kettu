@@ -3,6 +3,7 @@
 import { copyFile, link, open, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { readSessionHome, type SessionHome } from '@shared/at-limit'
+import { parseStoredSessionGoal, type SessionGoal } from '@shared/session-goal'
 import { parseBotToolSet, type BotToolSet } from '@shared/bot-tools'
 import {
   isPinnedProjectSortMode,
@@ -865,6 +866,8 @@ export interface SessionRecord {
   externalWorktree?: true
   /** Session Import 2.0 metadata (tier, original tool history flag, source harness/id). */
   importInfo?: SessionImportInfo
+  /** Active or paused native harness goal (e.g. Kimi Code); absent when none. */
+  goal?: SessionGoal
   /** Entry ids of non-blocking decision cards still waiting for an answer while not live. */
   waitingDecisions?: string[]
   /** True once the session has recorded at least one conversation message or dispatch card. */
@@ -2323,6 +2326,7 @@ export function parseSessionsFile(
       ...(item.importTitleChecked === true ? { importTitleChecked: true as const } : {}),
       ...(item.externalWorktree === true ? { externalWorktree: true as const } : {}),
       ...importInfoOf(item.importInfo),
+      ...parseStoredSessionGoal(item.goal),
       ...waitingDecisionsOf(item.waitingDecisions),
       ...(item.hasMessages === true ? { hasMessages: true as const } : {}),
       ...interruptedOf(item.interrupted),

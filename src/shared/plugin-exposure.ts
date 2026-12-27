@@ -298,6 +298,7 @@ export const HOST_METHODS_OPEN = {
     'sessions.importBatch',
     'sessions.prompt',
     'sessions.cancel',
+    'sessions.goalAction',
     'sessions.stopTask',
     'sessions.sideAsk',
     'sessions.sideUnqueue',

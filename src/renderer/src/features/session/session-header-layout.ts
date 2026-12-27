@@ -10,7 +10,8 @@ import {
 export type HeaderTier = 'wide' | 'mid' | 'narrow' | 'xs'
 
 /** Stable slot identifiers for the optional context chips in `SessionHeader`. */
-export type HeaderChipId = 'swarm' | 'family' | 'branch' | 'workspace' | 'pr' | 'plan' | 'viewers'
+export type HeaderChipId =
+  'swarm' | 'goal' | 'family' | 'branch' | 'workspace' | 'pr' | 'plan' | 'viewers'
 
 /** Layout metadata for a single active context chip in the session top bar. */
 export interface HeaderChipDescriptor {
@@ -50,13 +51,16 @@ export const HEADER_CHIP_PRIORITY = {
   swarmNeeds: 8,
   familyAlert: 10,
   swarmActive: 12,
+  goalActive: 14,
   workspaceWarn: 15,
   familyActive: 20,
   planActive: 25,
+  goalPaused: 27,
   workspace: 30,
   pr: 35,
   swarmQuiet: 36,
   planEnded: 38,
+  goalComplete: 39,
   familyQuiet: 40,
   branch: 45,
   viewers: 50,

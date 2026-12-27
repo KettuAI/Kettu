@@ -2,6 +2,7 @@
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { RunningWork, TurnWaitState } from '@shared/agent-host'
+import type { SessionGoal } from '@shared/session-goal'
 import type {
   AgentLimitWindow,
   HostBridgeTarget,
@@ -253,7 +254,7 @@ export function modelsText(models: readonly OfferedModel[]): string {
  * `'its turn'` when `session.status` already reports a working status.
  */
 export function sessionActiveWork(
-  session: Pick<ToolSession, 'id' | 'status' | 'waitingRequests' | 'stillRunning'>,
+  session: Pick<ToolSession, 'id' | 'status' | 'waitingRequests' | 'stillRunning' | 'goal'>,
   work?: readonly RunningWork[],
 ): SessionActiveWork {
   const skipOwnTurn = WORKING.has(session.status)
@@ -294,6 +295,7 @@ export function sessionActiveWork(
     }
     const waitingRequests =
       Math.max(ownWaitingFromWork, session.waitingRequests ?? 0) + descendantWaiting
+    if (session.goal?.status === 'active') runningWork.push('active goal')
     return { waitingRequests, runningWork }
   }
   const waitingRequests = Math.max(0, session.waitingRequests ?? 0)
@@ -322,7 +324,38 @@ export function sessionActiveWork(
       runningWork.push('background work')
     }
   }
+  if (session.goal?.status === 'active') runningWork.push('active goal')
   return { waitingRequests, runningWork }
+}
+
+export function goalHeaderText(goal: SessionGoal | null | undefined): string {
+  if (!goal) return ''
+  const parts: string[] = [goal.status]
+  if (goal.inherited) parts.push('inherited')
+  if (goal.actor) parts.push(`by ${goal.actor}`)
+  if (goal.terminalReason) parts.push(goal.terminalReason)
+  return `, goal: ${parts.join(', ')}`
+}
+
+function goalInfoOf(goal: SessionGoal): Record<string, unknown> {
+  return {
+    ...(goal.goalId ? { goal_id: goal.goalId } : {}),
+    objective: goal.objective,
+    ...(goal.completionCriterion ? { completion_criterion: goal.completionCriterion } : {}),
+    status: goal.status,
+    turns_used: goal.turnsUsed,
+    tokens_used: goal.tokensUsed,
+    wall_clock_ms: goal.wallClockMs,
+    budget: {
+      token_budget: goal.budget.tokenBudget,
+      turn_budget: goal.budget.turnBudget,
+      wall_clock_budget_ms: goal.budget.wallClockBudgetMs,
+      over_budget: goal.budget.overBudget,
+    },
+    ...(goal.terminalReason ? { terminal_reason: goal.terminalReason } : {}),
+    ...(goal.actor ? { actor: goal.actor } : {}),
+    ...(goal.inherited ? { inherited: true } : {}),
+  }
 }
 
 export function sessionLine(
@@ -341,6 +374,9 @@ export function sessionLine(
       ? [`waiting: ${count(activeWork.waitingRequests, 'request', 'requests')}`]
       : []),
     ...(nonWaitingWork.length > 0 ? [`running: ${listed(nonWaitingWork)}`] : []),
+    ...(session.goal
+      ? [`goal: ${session.goal.status}${session.goal.actor ? ` (${session.goal.actor})` : ''}`]
+      : []),
     ...(extra?.hostName ? [`host: ${extra.hostName}`] : []),
     ...(extra?.showProject && session.projectPath
       ? [`project: ${basenameOf(session.projectPath)}`]
@@ -420,6 +456,7 @@ export function infoOf(
         }
       : {}),
     ...(session.error ? { error: session.error } : {}),
+    ...(session.goal ? { goal: goalInfoOf(session.goal) } : {}),
     ...(session.worktreeGone ? { worktree_gone: true } : {}),
     ...(session.worktreePath ? { worktree_path: session.worktreePath } : {}),
     ...(session.worktreeBranch ? { branch: session.worktreeBranch } : {}),
@@ -468,6 +505,7 @@ export function summaryToToolSession(
     ...(summary.status === 'running' && summary.modelWait ? { modelWait: summary.modelWait } : {}),
     ...(summary.permissionCount > 0 ? { waitingRequests: summary.permissionCount } : {}),
     ...(summary.stillRunning ? { stillRunning: summary.stillRunning } : {}),
+    ...(summary.goal ? { goal: summary.goal } : {}),
     ...(error ? { error } : {}),
     ...(worktreeGone ? { worktreeGone: true } : {}),
     ...(activeWorktree ? { worktreePath: activeWorktree.cwd ?? activeWorktree.path } : {}),
