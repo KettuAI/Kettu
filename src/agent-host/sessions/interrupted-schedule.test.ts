@@ -237,6 +237,23 @@ describe('sessions interrupted between two scheduled runs (#9077)', () => {
     await vi.waitFor(() => expect(next.prompts).toHaveLength(1))
   })
 
+  it('tells the restart of a host that hung from a crash, over a second start too', async () => {
+    const host = await launch()
+    const id = await host.start()
+    // It hangs and is killed, so it never notes that it ends.
+    await host.flush()
+
+    const next = await launch()
+    expect(await next.sessions.reconcileInterruptedOnStartup(null, true)).toEqual([id])
+    const marker = { reason: 'restart', hostOnly: true }
+    expect(next.sessions.summary(id).interrupted).toMatchObject(marker)
+    await next.quit()
+
+    const third = await launch()
+    await third.sessions.reconcileInterruptedOnStartup(null)
+    expect(third.sessions.summary(id).interrupted).toMatchObject(marker)
+  })
+
   it('keeps the marker over a second restart, and never turns it into an update', async () => {
     const { host, id } = await waiting()
     await host.quit()

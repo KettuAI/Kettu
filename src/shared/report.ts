@@ -25,6 +25,7 @@ export const REPORT_ORIGINS = [
   'artifact',
   'usage',
   'host',
+  'silent',
   'crash',
   'recording',
 ] as const

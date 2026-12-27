@@ -45632,8 +45632,12 @@ export class SessionManager {
    * Reconciles running-session snapshots from the previous launch (update restart, graceful
    * quit/restart, or unexpected crash) and flags affected user sessions with a persisted
    * `interrupted` marker. Never auto-sends prompts or silently re-runs interrupted turns.
+   * `replacesSilent`: the user restarted the host before this one, which is no crash.
    */
-  async reconcileInterruptedOnStartup(pendingUpdate?: UpdateResumeFile | null): Promise<string[]> {
+  async reconcileInterruptedOnStartup(
+    pendingUpdate?: UpdateResumeFile | null,
+    replacesSilent = false,
+  ): Promise<string[]> {
     if (this.stopped) return []
     const previous = this.previousRunning
     this.previousRunning = null
@@ -45642,7 +45646,9 @@ export class SessionManager {
 
     const candidates = new Map<string, SessionInterrupted>()
     if (previous && previous.sessions.length > 0) {
-      const reason: SessionInterruptedReason = previous.gracefulShutdown ? 'restart' : 'crash'
+      const hostOnly = replacesSilent && !previous.gracefulShutdown
+      const reason: SessionInterruptedReason =
+        previous.gracefulShutdown || hostOnly ? 'restart' : 'crash'
       const at = previous.updatedAt > 0 ? previous.updatedAt : now
       for (const item of previous.sessions) {
         const waitingBackground = !item.waitingForUser && item.waitingBackground === true
@@ -45652,6 +45658,7 @@ export class SessionManager {
           ...(item.waitingForUser ? { waitingForUser: true } : {}),
           ...(waitingBackground ? { waitingBackground: true } : {}),
           ...(item.scheduled ? { scheduled: true } : {}),
+          ...(hostOnly ? { hostOnly: true } : {}),
         })
       }
     }

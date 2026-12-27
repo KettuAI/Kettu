@@ -3092,7 +3092,7 @@ async function start(): Promise<void> {
   const reports = new Reports(
     {
       build: async (params) => {
-        if (agentHost.state === 'ready') return agentHost.report(params)
+        if (agentHost.answers) return agentHost.report(params)
         // The agent host is what the report is often about; main reads the logs itself then.
         return writeReport(
           {

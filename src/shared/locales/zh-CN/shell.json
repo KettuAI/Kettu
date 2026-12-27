@@ -16,6 +16,23 @@
     "restart": "重启",
     "reportProblem": "报告问题"
   },
+  "hostNotice": {
+    "silent": "后台没有响应",
+    "silentNote": "会话暂时不更新",
+    "silentNoteFor": "已 {{time}}，会话暂时不更新",
+    "silentIdleNote": "没有会话在运行",
+    "silentIdleNoteFor": "已 {{time}}，没有会话在运行",
+    "interrupts_other": "重启会中断 {{count}} 个会话",
+    "interruptsNote": "已写的内容会保留，重启后点“继续执行”接着做。",
+    "more_other": "另外 {{count}} 个",
+    "restartNow": "重启后台",
+    "wait": "再等等",
+    "restarting": "正在重启后台…",
+    "stopped": "后台已停止",
+    "stoppedNote": "自动重启没有成功",
+    "revoked": "窗口已断开连接",
+    "revokedNote": "后台的任务不受影响，重新加载就能恢复。"
+  },
   "unreadable": {
     "sessions": {
       "entries_other": "有 {{count}} 个会话没能读出来",

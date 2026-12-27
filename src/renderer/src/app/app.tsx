@@ -31,6 +31,7 @@ import { useTimeAsk } from '@renderer/features/reminders/model'
 import { useCoverGuard } from '@renderer/lib/covered'
 import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
 import { HostBanner } from '@renderer/features/shell/host-banner'
+import { HostNoticeCorner } from '@renderer/features/shell/host-notice-corner'
 import { useHostNoticeShift } from '@renderer/features/shell/host-notice'
 import { LaunchCover } from '@renderer/features/shell/launch-cover'
 import { useLaunchCoverShown } from '@renderer/features/shell/use-launch-cover'
@@ -668,6 +669,7 @@ export function App() {
         {/* Mounted after Workbench and LaunchCover so Electron's document-order drag regions
             (TopBar, LaunchCover) never override the banner's no-drag hit area. */}
         <HostBanner />
+        <HostNoticeCorner />
       </div>
     </TooltipProvider>
   )

@@ -409,6 +409,8 @@ export interface SessionInterrupted {
   scheduled?: boolean
   /** Previous app version when interrupted by an update restart. */
   fromVersion?: string
+  /** With `restart`: the user restarted the agent host alone, which did not answer any more. */
+  hostOnly?: boolean
 }
 
 /** Placement of an agent extension text widget relative to the session composer. */
