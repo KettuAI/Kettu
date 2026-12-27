@@ -277,24 +277,134 @@ export function diffChangeIdentityKeys(
   })
 }
 
+function parseDiffChangeIdentityKey(
+  key: string,
+): { contentHash: string; occurrence: number } | null {
+  const sep = key.lastIndexOf(':')
+  if (sep <= 0 || sep >= key.length - 1) return null
+  const contentHash = key.slice(0, sep)
+  const occurrence = Number(key.slice(sep + 1))
+  if (!Number.isSafeInteger(occurrence) || occurrence < 0) return null
+  return { contentHash, occurrence }
+}
+
+/**
+ * Shifts previously excluded occurrence keys after one specific change (`removedKey`) is removed
+ * by a single-change revert, so later identical edits keep their excluded state.
+ */
+export function shiftExcludedKeysAfterRemoval(
+  excludedKeys: readonly string[],
+  removedKey: string,
+): string[] {
+  const removed = parseDiffChangeIdentityKey(removedKey)
+  if (!removed || excludedKeys.length === 0) return [...excludedKeys]
+  const out: string[] = []
+  for (let i = 0; i < excludedKeys.length; i++) {
+    const key = excludedKeys[i]!
+    const parsed = parseDiffChangeIdentityKey(key)
+    if (!parsed || parsed.contentHash !== removed.contentHash) {
+      out.push(key)
+      continue
+    }
+    if (parsed.occurrence === removed.occurrence) continue
+    if (parsed.occurrence > removed.occurrence) {
+      out.push(`${parsed.contentHash}:${parsed.occurrence - 1}`)
+    } else {
+      out.push(key)
+    }
+  }
+  return out
+}
+
+/**
+ * Shifts current excluded occurrence keys back up when a reverted change (`restoredKey`) is
+ * re-inserted by Undo, keeping later identical edits aligned with their pre-revert occurrence.
+ */
+export function shiftExcludedKeysAfterRestore(
+  excludedKeys: readonly string[],
+  restoredKey: string,
+): string[] {
+  const restored = parseDiffChangeIdentityKey(restoredKey)
+  if (!restored || excludedKeys.length === 0) return [...excludedKeys]
+  const out: string[] = []
+  for (let i = 0; i < excludedKeys.length; i++) {
+    const key = excludedKeys[i]!
+    const parsed = parseDiffChangeIdentityKey(key)
+    if (!parsed || parsed.contentHash !== restored.contentHash) {
+      out.push(key)
+      continue
+    }
+    if (parsed.occurrence >= restored.occurrence) {
+      out.push(`${parsed.contentHash}:${parsed.occurrence + 1}`)
+    } else {
+      out.push(key)
+    }
+  }
+  return out
+}
+
 export type ReconciledChangeSelection =
   { kind: 'all' } | { kind: 'none' } | { kind: 'partial'; excludedKeys: string[] }
+
+export interface ReconcileExcludedChangesOptions {
+  /**
+   * Occurrence key of one specific change removed by a single-change revert so later identical
+   * edits shift down before matching `nextKeys`.
+   */
+  removedKey?: string | null
+}
 
 /**
  * Reconciles previously unticked change keys against a freshly parsed diff of the same file.
  * Changes whose content-hash occurrence key is still present stay unticked; new or modified
- * changes start ticked. When no unticked changes remain, returns `'all'`; when every remaining
- * change is unticked (and at least one change exists), returns `'none'`.
+ * changes start ticked. When `options.removedKey` names a reverted change, later identical
+ * occurrences shift down first. When no unticked changes remain, returns `'all'`; when every
+ * remaining change is unticked (and at least one change exists), returns `'none'`.
  */
 export function reconcileExcludedChanges(
   nextKeys: readonly string[],
   prevExcludedKeys: readonly string[],
+  options?: ReconcileExcludedChangesOptions,
 ): ReconciledChangeSelection {
   if (nextKeys.length === 0 || prevExcludedKeys.length === 0) return { kind: 'all' }
-  const prev = new Set(prevExcludedKeys)
+  const effectivePrev = options?.removedKey
+    ? shiftExcludedKeysAfterRemoval(prevExcludedKeys, options.removedKey)
+    : prevExcludedKeys
+  if (effectivePrev.length === 0) return { kind: 'all' }
+  const prev = new Set(effectivePrev)
   const kept = nextKeys.filter((key) => prev.has(key))
   if (kept.length === 0) return { kind: 'all' }
   if (kept.length >= nextKeys.length) return { kind: 'none' }
+  return { kind: 'partial', excludedKeys: kept }
+}
+
+/**
+ * Merges a restored change's pre-revert exclusion state into the file's current excluded keys
+ * after undoing a single-change revert, preserving intervening toggles on all other changes.
+ */
+export function mergeRestoredChangeSelection(
+  restoredKeys: readonly string[],
+  currentExcludedKeys: readonly string[],
+  restoredKey: string,
+  restoredExcluded: boolean,
+  currentWhollyExcluded = false,
+): ReconciledChangeSelection {
+  if (restoredKeys.length === 0) return { kind: 'all' }
+  if (restoredKeys.length === 1) {
+    return restoredExcluded && restoredKeys[0] === restoredKey ? { kind: 'none' } : { kind: 'all' }
+  }
+  let excluded: Set<string>
+  if (currentWhollyExcluded) {
+    excluded = new Set(restoredKeys)
+    if (!restoredExcluded) excluded.delete(restoredKey)
+  } else {
+    excluded = new Set(shiftExcludedKeysAfterRestore(currentExcludedKeys, restoredKey))
+    if (restoredExcluded) excluded.add(restoredKey)
+    else excluded.delete(restoredKey)
+  }
+  const kept = restoredKeys.filter((key) => excluded.has(key))
+  if (kept.length === 0) return { kind: 'all' }
+  if (kept.length >= restoredKeys.length) return { kind: 'none' }
   return { kind: 'partial', excludedKeys: kept }
 }
 
