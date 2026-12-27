@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   Cancel01Icon,
@@ -37,6 +37,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -705,7 +706,7 @@ function StepDetailBody({
                 </span>
                 <Glyph icon={ArrowDown01Icon} size={10} className="shrink-0 text-tertiary" />
               </DropdownMenuTrigger>
-              <DropdownMenuContent side="bottom" align="end" sideOffset={6} className="w-72">
+              <DropdownMenuContent side="bottom" align="end" sideOffset={6} className="min-w-52">
                 <DropdownMenuGroup>
                   <DropdownMenuLabel className="flex flex-col gap-0.5">
                     <span>{t('inspector.permission')}</span>
@@ -726,29 +727,19 @@ function StepDetailBody({
                       const look = modeLook(level)
                       const danger = look === 'full'
                       return (
-                        <DropdownMenuRadioItem
-                          key={level}
-                          value={level}
-                          closeOnClick
-                          className="py-1.5"
-                        >
-                          <Glyph
-                            icon={MODE_GLYPH[look]}
-                            size={14}
-                            className={cn(
-                              'mt-0.5 shrink-0 self-start',
-                              danger ? 'text-danger' : 'text-icon',
-                            )}
-                          />
-                          <span className="flex min-w-0 flex-1 flex-col">
+                        <Fragment key={level}>
+                          {danger && <DropdownMenuSeparator />}
+                          <DropdownMenuRadioItem value={level} closeOnClick>
+                            <Glyph
+                              icon={MODE_GLYPH[look]}
+                              size={14}
+                              className={cn('shrink-0', danger ? 'text-danger' : 'text-icon')}
+                            />
                             <span className={cn('truncate font-medium', danger && 'text-danger')}>
                               {t(`session:workflow.permission.modes.${level}.name`)}
                             </span>
-                            <span className="truncate text-meta text-tertiary">
-                              {t(`session:workflow.permission.modes.${level}.description`)}
-                            </span>
-                          </span>
-                        </DropdownMenuRadioItem>
+                          </DropdownMenuRadioItem>
+                        </Fragment>
                       )
                     })}
                   </DropdownMenuRadioGroup>
