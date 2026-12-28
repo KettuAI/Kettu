@@ -62,7 +62,13 @@ import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { InboxIdentityMark } from './inbox-mark'
 import { useInboxUiStore } from './inbox-store'
 import { sendInboxNote } from './send-note'
-import { dismissStaleRequest, openRequestSession, refreshSessionRequests } from './use-requests'
+import {
+  clearOptimisticRequest,
+  dismissStaleRequest,
+  markRequestAnsweredOptimistic,
+  openRequestSession,
+  refreshSessionRequests,
+} from './use-requests'
 import type { InboxEntryItem, InboxRequestItem } from './requests-model'
 
 const OPTS_GLIDE = rowGlide('.k-ib-opt', '[data-picked]')
@@ -76,6 +82,8 @@ export interface RequestUndoRecord {
   isDecision: boolean
   title: string
   label: string
+  /** Optional in-flight RPC promise so clicking Undo waits for the answer call to settle first. */
+  settlePromise?: Promise<unknown>
 }
 
 type UndoRecord = RequestUndoRecord
@@ -90,6 +98,28 @@ function splitRecommendedOption(label: string): { text: string; recommended: boo
   const match = /\s*\((recommended)\)\s*$/i.exec(label)
   if (!match) return { text: label, recommended: false }
   return { text: label.slice(0, match.index).trim(), recommended: true }
+}
+
+function toolKindLabel(
+  kind: ToolKind,
+  t: ReturnType<typeof useTranslation<'overview'>>['t'],
+): string {
+  switch (kind) {
+    case 'execute':
+      return t('inbox.requests.toolKind.execute')
+    case 'edit':
+      return t('inbox.requests.toolKind.edit')
+    case 'move':
+      return t('inbox.requests.toolKind.move')
+    case 'delete':
+      return t('inbox.requests.toolKind.delete')
+    case 'read':
+      return t('inbox.requests.toolKind.read')
+    case 'search':
+      return t('inbox.requests.toolKind.search')
+    default:
+      return t('inbox.requests.toolKind.other')
+  }
 }
 
 function toolIconOf(kind: ToolKind): IconSvgElement {
@@ -232,7 +262,11 @@ export function RequestCard({
     const rec = lastAnswered
     clearUndo()
     try {
+      if (rec.settlePromise) {
+        await rec.settlePromise.catch(() => {})
+      }
       if (rec.isDecision && rec.entryId) {
+        clearOptimisticRequest(rec.key)
         await host('decisions.undo', { sessionId: rec.sessionId, entryId: rec.entryId })
         refreshSessionRequests(rec.sessionId)
         setActiveKey(rec.key)
@@ -464,14 +498,18 @@ export function EntryRequestBody({
   item,
   ts,
   omitQuestionHeading = false,
+  preferToolNameHeading = false,
   onAnswered,
+  onAnswerFailed,
   onEnlargeDecision,
   onClose,
 }: {
   item: InboxEntryItem
   ts: ReturnType<typeof useTranslation<'session'>>['t']
   omitQuestionHeading?: boolean
+  preferToolNameHeading?: boolean
   onAnswered: (record: UndoRecord) => void
+  onAnswerFailed?: (requestKey: string) => void
   onEnlargeDecision: (sessionId: string, entryId: string) => void
   onClose: () => void
 }) {
@@ -523,18 +561,23 @@ export function EntryRequestBody({
   const submitPermission = async (option: PermissionOption, label: string) => {
     if (!permission || busy) return
     setBusy(true)
+    markRequestAnsweredOptimistic(item.sessionId, item.key, item.entryId)
+    const rpcPromise = respondToPermission(item.sessionId, permission.requestId, option.id)
+    onAnswered({
+      key: item.key,
+      sessionId: item.sessionId,
+      entryId: item.entryId,
+      isDecision: false,
+      title: item.subtitleSession,
+      label,
+      settlePromise: rpcPromise,
+    })
     try {
-      await respondToPermission(item.sessionId, permission.requestId, option.id)
+      await rpcPromise
       refreshSessionRequests(item.sessionId)
-      onAnswered({
-        key: item.key,
-        sessionId: item.sessionId,
-        entryId: item.entryId,
-        isDecision: false,
-        title: item.subtitleSession,
-        label,
-      })
     } catch (caught) {
+      clearOptimisticRequest(item.key)
+      onAnswerFailed?.(item.key)
       handleSubmitError(caught)
     } finally {
       setBusy(false)
@@ -544,22 +587,27 @@ export function EntryRequestBody({
   const submitSingleQuestionChoice = async (choiceIndex: number | null, answerText: string) => {
     if (!permission?.questions || busy) return
     setBusy(true)
+    markRequestAnsweredOptimistic(item.sessionId, item.key, item.entryId)
+    const rpcPromise = respondToQuestions(item.sessionId, permission.requestId, [
+      choiceIndex !== null
+        ? { question: 0, choices: [choiceIndex] }
+        : { question: 0, choices: [], text: answerText },
+    ])
+    onAnswered({
+      key: item.key,
+      sessionId: item.sessionId,
+      entryId: item.entryId,
+      isDecision: false,
+      title: item.subtitleSession,
+      label: answerText,
+      settlePromise: rpcPromise,
+    })
     try {
-      await respondToQuestions(item.sessionId, permission.requestId, [
-        choiceIndex !== null
-          ? { question: 0, choices: [choiceIndex] }
-          : { question: 0, choices: [], text: answerText },
-      ])
+      await rpcPromise
       refreshSessionRequests(item.sessionId)
-      onAnswered({
-        key: item.key,
-        sessionId: item.sessionId,
-        entryId: item.entryId,
-        isDecision: false,
-        title: item.subtitleSession,
-        label: answerText,
-      })
     } catch (caught) {
+      clearOptimisticRequest(item.key)
+      onAnswerFailed?.(item.key)
       handleSubmitError(caught)
     } finally {
       setBusy(false)
@@ -569,23 +617,28 @@ export function EntryRequestBody({
   const submitDecisionPick = async (optionId: string, label: string) => {
     if (!decisionEntry || busy) return
     setBusy(true)
+    markRequestAnsweredOptimistic(item.sessionId, item.key, decisionEntry.id)
+    const rpcPromise = host('decisions.answer', {
+      sessionId: item.sessionId,
+      entryId: decisionEntry.id,
+      kind: 'pick',
+      optionId,
+    })
+    onAnswered({
+      key: item.key,
+      sessionId: item.sessionId,
+      entryId: decisionEntry.id,
+      isDecision: true,
+      title: item.subtitleSession,
+      label,
+      settlePromise: rpcPromise,
+    })
     try {
-      await host('decisions.answer', {
-        sessionId: item.sessionId,
-        entryId: decisionEntry.id,
-        kind: 'pick',
-        optionId,
-      })
+      await rpcPromise
       refreshSessionRequests(item.sessionId)
-      onAnswered({
-        key: item.key,
-        sessionId: item.sessionId,
-        entryId: decisionEntry.id,
-        isDecision: true,
-        title: item.subtitleSession,
-        label,
-      })
     } catch (caught) {
+      clearOptimisticRequest(item.key)
+      onAnswerFailed?.(item.key)
       handleSubmitError(caught)
     } finally {
       setBusy(false)
@@ -720,7 +773,7 @@ export function EntryRequestBody({
               <Icon icon={toolIconOf(toolLike.toolKind)} size={16} stroke={1.7} />
             </span>
             <span className="k-ib-ask__label" dir="auto">
-              {headline || item.title}
+              {preferToolNameHeading ? toolKindLabel(toolLike.toolKind, t) : headline || item.title}
             </span>
             {(isRisky || isDestructive) && (
               <em className="k-ib-ask__risk" data-level={isDestructive ? 'destructive' : 'risky'}>

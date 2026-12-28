@@ -18,6 +18,7 @@ import {
   ArrowUp02Icon,
   ArrowUpRight01Icon,
   BubbleChatIcon,
+  CheckmarkCircle02Icon,
   Clock01Icon,
   FlowIcon,
   GitPullRequestIcon,
@@ -46,15 +47,25 @@ import {
 } from '@renderer/features/inbox/inbox-message-view'
 import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import { EntryRequestBody, type RequestUndoRecord } from '@renderer/features/inbox/request-card'
+import { buildRoutineFailureRunSpecs } from '@renderer/features/inbox/routine-runs-model'
 import { sendInboxNote } from '@renderer/features/inbox/send-note'
-import { formatInboxTime, formatLaterTime } from '@renderer/features/inbox/time-format'
-import { openRequestSession, refreshSessionRequests } from '@renderer/features/inbox/use-requests'
+import {
+  formatInboxDetailTime,
+  formatInboxTime,
+  formatLaterTime,
+} from '@renderer/features/inbox/time-format'
+import {
+  clearOptimisticRequest,
+  openRequestSession,
+  refreshSessionRequests,
+} from '@renderer/features/inbox/use-requests'
 import { WorkflowSuggestionCard } from '@renderer/features/session/entries/suggestion-card'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { SessionView } from '@renderer/features/session/session-view'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useOutputs } from '@renderer/features/sidebar/use-outputs'
 import { NeedCards } from '@renderer/features/tasks/needs'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { errorMessage, host } from '@renderer/lib/host'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
@@ -181,6 +192,13 @@ export function OverviewInboxView({
   const botChatShown = useBotsStore((s) => s.chatShown)
 
   const replyInputRef = useRef<HTMLInputElement>(null)
+  const readPaneRef = useRef<HTMLDivElement>(null)
+  const emptyWrapRef = useRef<HTMLDivElement>(null)
+  const narrowWrapRef = useRef<HTMLDivElement>(null)
+  const autoReadTriedRef = useRef<{ selectionKey: string | null; ids: Set<string> }>({
+    selectionKey: null,
+    ids: new Set(),
+  })
   const [requestUndo, setRequestUndo] = useState<RequestUndoRecord | null>(null)
   const requestUndoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -309,25 +327,36 @@ export function OverviewInboxView({
     return () => setInboxShownBot(null)
   }, [visibleBotId])
 
-  // Foreground-only auto-mark-read for the opened Inbox sender (respects manual Mark as unread).
+  // Foreground-only auto-mark-read for the opened Inbox sender (respects manual Mark as unread
+  // and guards against infinite retry loops if `agentInbox.markRead` fails on a remote host).
   useEffect(() => {
+    const selectionKey = readingVisible ? (selectedItem?.key ?? null) : null
+    if (autoReadTriedRef.current.selectionKey !== selectionKey) {
+      autoReadTriedRef.current = { selectionKey, ids: new Set() }
+    }
     if (!inForeground || !readingVisible || !selectedItem?.sender) return
     const sender = selectedItem.sender
     if (heldUnreadSenderKey === sender.key) return
 
+    const tried = autoReadTriedRef.current.ids
     const unreadIds = [
       ...(sender.latest?.unread ? [sender.latest.id] : []),
       ...sender.earlier.filter((m) => m.unread).map((m) => m.id),
-    ]
+    ].filter((id) => !tried.has(id))
+    const sessionReadKey = sender.sessionId ? `session:${sender.sessionId}` : null
     const sessionNeedsRead =
       Boolean(sender.sessionId) &&
+      sessionReadKey !== null &&
+      !tried.has(sessionReadKey) &&
       (unreadIds.length > 0 ||
         (sender.session?.attention === 'unread' && !sender.session.manualUnread))
 
     for (const id of unreadIds) {
+      tried.add(id)
       void useAgentInboxStore.getState().markRead(id, false)
     }
-    if (sessionNeedsRead && sender.sessionId) {
+    if (sessionNeedsRead && sender.sessionId && sessionReadKey) {
+      tried.add(sessionReadKey)
       void markSessionUnread(sender.sessionId, false).catch(() => {})
     }
   }, [inForeground, readingVisible, selectedItem, heldUnreadSenderKey])
@@ -418,12 +447,27 @@ export function OverviewInboxView({
     [advanceWaitingFrom],
   )
 
+  const handleRequestAnswerFailed = useCallback((requestKey: string) => {
+    setRequestUndo((prev) => {
+      if (prev?.key !== requestKey) return prev
+      if (requestUndoTimerRef.current !== null) {
+        clearTimeout(requestUndoTimerRef.current)
+        requestUndoTimerRef.current = null
+      }
+      return null
+    })
+  }, [])
+
   const handleUndoRequest = useCallback(async () => {
     if (!requestUndo) return
     const rec = requestUndo
     clearRequestUndo()
     try {
+      if (rec.settlePromise) {
+        await rec.settlePromise.catch(() => {})
+      }
       if (rec.isDecision && rec.entryId) {
+        clearOptimisticRequest(rec.key)
         await host('decisions.undo', { sessionId: rec.sessionId, entryId: rec.entryId })
         refreshSessionRequests(rec.sessionId)
         return
@@ -454,7 +498,26 @@ export function OverviewInboxView({
   const handleMarkAllRead = useCallback(() => {
     useInboxUiStore.getState().holdSenderUnread(null)
     useInboxUiStore.getState().clearHeldNews()
-    void useAgentInboxStore.getState().markAllRead()
+    if (!model.isFiltered) {
+      void useAgentInboxStore.getState().markAllRead()
+    } else {
+      const store = useAgentInboxStore.getState()
+      const seenItemIds = new Set<string>()
+      for (const item of model.news) {
+        const sender = item.sender
+        if (!sender) continue
+        if (sender.latest?.unread && !seenItemIds.has(sender.latest.id)) {
+          seenItemIds.add(sender.latest.id)
+          void store.markRead(sender.latest.id, false)
+        }
+        for (const old of sender.earlier) {
+          if (old.unread && !seenItemIds.has(old.id)) {
+            seenItemIds.add(old.id)
+            void store.markRead(old.id, false)
+          }
+        }
+      }
+    }
     const unreadSessionIds = model.news
       .filter(
         (item) =>
@@ -466,7 +529,7 @@ export function OverviewInboxView({
     if (unreadSessionIds.length > 0) {
       void markSessionsRead(unreadSessionIds).catch(() => {})
     }
-  }, [model.news])
+  }, [model.isFiltered, model.news])
 
   // Build Waiting pager (`1 / 4 ∧ ∨`) for whichever Waiting item is currently open.
   const waitingPager = useMemo<InboxWaitingPager | null>(() => {
@@ -499,7 +562,7 @@ export function OverviewInboxView({
     model.seen.length === 0
   ) {
     return (
-      <div className="k-oi-empty-wrap">
+      <div ref={emptyWrapRef} className="k-oi-empty-wrap">
         <div className="k-ib-none" data-kettu-region="inbox-empty">
           <span className="k-ib-none__icon" aria-hidden="true">
             <Icon icon={InboxIcon} size={18} stroke={1.9} />
@@ -508,6 +571,7 @@ export function OverviewInboxView({
           <p className="k-ib-none__body">{t('inbox.empty.body')}</p>
         </div>
         <FloatingUndoPill
+          containerRef={emptyWrapRef}
           requestUndo={requestUndo}
           undoBanner={undoBanner}
           onUndoRequest={() => void handleUndoRequest()}
@@ -696,6 +760,7 @@ export function OverviewInboxView({
           replyInputRef={replyInputRef}
           onBack={closeNarrowMessage}
           onAnswered={(rec) => handleRequestAnswered(rec, selectedItem)}
+          onAnswerFailed={handleRequestAnswerFailed}
           onEnlargeDecision={openDecisionCompare}
         />
       )
@@ -802,13 +867,14 @@ export function OverviewInboxView({
   // Narrow layout (< 760px): full-width list first, then drill into single reading pane.
   if (narrow) {
     return (
-      <div className="k-oi-two" data-narrow="">
+      <div ref={narrowWrapRef} className="k-oi-two" data-narrow="">
         {narrowOpened && selectedItem ? (
           <div className="k-oi-read">{renderReader()}</div>
         ) : (
           listPane
         )}
         <FloatingUndoPill
+          containerRef={narrowWrapRef}
           requestUndo={requestUndo}
           undoBanner={undoBanner}
           onUndoRequest={() => void handleUndoRequest()}
@@ -822,9 +888,10 @@ export function OverviewInboxView({
   return (
     <div className="k-oi-two">
       {listPane}
-      <div className="k-oi-read">
+      <div ref={readPaneRef} className="k-oi-read">
         {renderReader()}
         <FloatingUndoPill
+          containerRef={readPaneRef}
           requestUndo={requestUndo}
           undoBanner={undoBanner}
           onUndoRequest={() => void handleUndoRequest()}
@@ -909,6 +976,7 @@ function WaitingRequestReader({
   replyInputRef,
   onBack,
   onAnswered,
+  onAnswerFailed,
   onEnlargeDecision,
 }: {
   item: OverviewInboxItem
@@ -917,6 +985,7 @@ function WaitingRequestReader({
   replyInputRef: React.RefObject<HTMLInputElement | null>
   onBack: () => void
   onAnswered: (record: RequestUndoRecord) => void
+  onAnswerFailed: (requestKey: string) => void
   onEnlargeDecision: (sessionId: string, entryId: string) => void
 }) {
   const { t, i18n } = useTranslation('overview')
@@ -943,7 +1012,7 @@ function WaitingRequestReader({
     return parts.join(t('inbox.meta.sep'))
   }, [item.botName, item.projectName, item.hostId, otherHosts.length, hostName, t])
 
-  const timeLabel = formatInboxTime(req.askedAt || item.timestamp, i18n.language, now)
+  const timeLabel = formatInboxDetailTime(req.askedAt || item.timestamp, i18n.language, now)
   const isPlainPermission =
     req.source === 'entry' &&
     req.requestKind === 'permission' &&
@@ -1054,7 +1123,9 @@ function WaitingRequestReader({
                 item={req}
                 ts={ts}
                 omitQuestionHeading
+                preferToolNameHeading
                 onAnswered={onAnswered}
+                onAnswerFailed={onAnswerFailed}
                 onEnlargeDecision={onEnlargeDecision}
                 onClose={() => {}}
               />
@@ -1210,7 +1281,17 @@ function WaitingTaskReader({
     t,
   ])
 
-  const timeLabel = formatInboxTime(item.timestamp, i18n.language, now)
+  const timeLabel = formatInboxDetailTime(item.timestamp, i18n.language, now)
+  const reviewRoundMeta = useMemo(() => {
+    if (!taskView) return null
+    const reviewNeed = taskView.needs.find((n) => n.kind === 'review')
+    if (!reviewNeed || reviewNeed.kind !== 'review') return null
+    const round = taskView.rounds.find((r) => r.id === reviewNeed.roundId)
+    if (!round) return null
+    const roundLabel = t('overview.flow.round', { n: round.n })
+    const who = round.by ? agentName(round.by.agentId, hostOfPath(taskView.projectPath)) : null
+    return [roundLabel, who].filter(Boolean).join(t('inbox.meta.sep'))
+  }, [taskView, t])
 
   return (
     <div className="k-ib-sheet" data-kettu-region="inbox-waiting-task">
@@ -1224,9 +1305,10 @@ function WaitingTaskReader({
 
       <div className="k-ib-talk">
         <article className="k-ib-read k-oi-read-body">
-          {timeLabel && (
+          {(timeLabel || reviewRoundMeta) && (
             <div className="k-oi-read-meta">
-              <time>{timeLabel}</time>
+              {timeLabel && <time>{timeLabel}</time>}
+              {reviewRoundMeta && <span>{reviewRoundMeta}</span>}
             </div>
           )}
 
@@ -1242,7 +1324,12 @@ function WaitingTaskReader({
 
           <div className="k-oi-big">
             {taskView ? (
-              <NeedCards view={taskView} inlineDocumentPreview onOpenArtifact={openArtifact} />
+              <NeedCards
+                view={taskView}
+                inlineDocumentPreview
+                compactReviewHeader
+                onOpenArtifact={openArtifact}
+              />
             ) : !settled ? (
               <div className="flex flex-col gap-2 py-2">
                 <Skeleton className="h-4 w-2/3" />
@@ -1313,7 +1400,11 @@ function WaitingRoutineReader({
     return parts.filter(Boolean).join(t('inbox.meta.sep'))
   }, [item.hostId, otherHosts.length, hostName, t])
 
-  const timeLabel = formatInboxTime(item.timestamp, i18n.language, now)
+  const timeLabel = formatInboxDetailTime(item.timestamp, i18n.language, now)
+  const runRows = useMemo(
+    () => buildRoutineFailureRunSpecs(routine, runs, i18n.language, now, t),
+    [routine, runs, i18n.language, now, t],
+  )
 
   return (
     <div className="k-ib-sheet" data-kettu-region="inbox-waiting-routine">
@@ -1338,49 +1429,45 @@ function WaitingRoutineReader({
           </h1>
 
           {routine.lastRun?.error?.message && (
-            <div className="k-ib-err" data-kettu-region="inbox-error">
-              <span className="k-ib-err__icon" aria-hidden="true">
-                <Icon icon={Alert02Icon} size={17} stroke={1.8} />
-              </span>
-              <div className="k-ib-err__body">
-                <b className="k-ib-err__title">
-                  {routine.unseen.failed > 1
-                    ? t('inbox.failed.repeatedHeading', { count: routine.unseen.failed })
-                    : t('inbox.failed.singleHeading')}
-                </b>
-                <p className="text-[13.5px] text-secondary" dir="auto" data-selectable="">
-                  {routine.lastRun.error.message}
-                </p>
-              </div>
-            </div>
+            <p className="k-oi-prompt" dir="auto" data-selectable="">
+              {routine.lastRun.error.message}
+            </p>
           )}
 
-          <section className="k-oi-more" aria-label={t('inbox.thisWork.heading')}>
-            <h2>{t('inbox.thisWork.heading')}</h2>
-            <div ref={THIS_WORK_GLIDE} className="k-ib-rows">
-              {(runs ?? routine.recent ?? []).slice(0, 3).map((run) => (
-                <button
-                  key={run.id}
-                  type="button"
-                  className="k-ib-att"
-                  onClick={() =>
-                    run.sessionId
-                      ? openSession(run.sessionId, routine.projectPath ?? '')
-                      : openRoutine(routine.id)
-                  }
-                >
-                  <span className="k-ib-att__icon" aria-hidden="true">
-                    <Icon icon={TimeScheduleIcon} size={17} stroke={1.6} />
+          <div ref={THIS_WORK_GLIDE} className="k-ib-rows">
+            {runRows.map((spec) => (
+              <button
+                key={spec.id}
+                type="button"
+                className="k-ib-att"
+                data-tone={spec.tone}
+                onClick={() =>
+                  spec.sessionId
+                    ? openSession(spec.sessionId, routine.projectPath ?? '')
+                    : openRoutine(routine.id)
+                }
+              >
+                <span className="k-ib-att__icon" aria-hidden="true">
+                  <Icon
+                    icon={spec.tone === 'bad' ? Clock01Icon : CheckmarkCircle02Icon}
+                    size={17}
+                    stroke={1.6}
+                  />
+                </span>
+                <span className="k-ib-att__name" dir="auto">
+                  {spec.label}
+                </span>
+                {spec.detail && (
+                  <span className="k-ib-att__detail" dir="auto">
+                    {spec.detail}
                   </span>
-                  <span className="k-ib-att__name">{run.status}</span>
-                  <span className="k-ib-att__detail">
-                    {formatInboxTime(run.endedAt ?? run.startedAt ?? 0, i18n.language, now)}
-                  </span>
-                  <span className="k-ib-att__end" aria-hidden="true">
-                    <Icon icon={ArrowUpRight01Icon} size={14} stroke={1.9} />
-                  </span>
-                </button>
-              ))}
+                )}
+                <span className="k-ib-att__end" aria-hidden="true">
+                  <Icon icon={ArrowUpRight01Icon} size={14} stroke={1.9} />
+                </span>
+              </button>
+            ))}
+            {runRows.length === 0 && (
               <button type="button" className="k-ib-att" onClick={() => openRoutine(routine.id)}>
                 <span className="k-ib-att__icon" aria-hidden="true">
                   <Icon icon={TimeScheduleIcon} size={17} stroke={1.6} />
@@ -1390,8 +1477,8 @@ function WaitingRoutineReader({
                   <Icon icon={ArrowUpRight01Icon} size={14} stroke={1.9} />
                 </span>
               </button>
-            </div>
-          </section>
+            )}
+          </div>
         </article>
       </div>
     </div>
@@ -1451,28 +1538,82 @@ function WaitingSessionFallbackReader({
 }
 
 function FloatingUndoPill({
+  containerRef,
   requestUndo,
   undoBanner,
   onUndoRequest,
   onUndoInbox,
   narrow,
 }: {
+  containerRef: React.RefObject<HTMLDivElement | null>
   requestUndo: RequestUndoRecord | null
-  undoBanner: { label: string; kind: 'done' | 'later' } | null
+  undoBanner: { label: string; title?: string; detail?: string; kind: 'done' | 'later' } | null
   onUndoRequest: () => void
   onUndoInbox: () => void
   narrow: boolean
 }) {
   const { t } = useTranslation('overview')
-  if (!requestUndo && !undoBanner) return null
+  const visible = Boolean(requestUndo || undoBanner)
+  const [bottomPx, setBottomPx] = useState(20)
+
+  // Dynamically lift the pill above any reply dock / suggestion chips so it never overlaps them,
+  // regardless of dock height, chip wrap count, or scroll position.
+  useLayoutEffect(() => {
+    if (!visible) return
+    const container = containerRef.current
+    if (!container) return
+    const measure = () => {
+      const dock = container.querySelector<HTMLElement>('[data-kettu-region="inbox-dock"]')
+      if (!dock) {
+        setBottomPx(20)
+        return
+      }
+      const cRect = container.getBoundingClientRect()
+      const dRect = dock.getBoundingClientRect()
+      if (dRect.height <= 0 || cRect.height <= 0) {
+        setBottomPx(20)
+        return
+      }
+      const pillZoneTop = cRect.bottom - 72
+      const intersectsBottomZone = dRect.bottom > pillZoneTop && dRect.top < cRect.bottom
+      if (!intersectsBottomZone) {
+        setBottomPx(20)
+        return
+      }
+      const needed = Math.ceil(cRect.bottom - dRect.top) + 12
+      const maxBottom = Math.max(20, Math.floor(cRect.height - 64))
+      setBottomPx(Math.min(Math.max(20, needed), maxBottom))
+    }
+    measure()
+    const scrollTarget = container.querySelector('.k-ib-talk')
+    scrollTarget?.addEventListener('scroll', measure, { passive: true })
+    window.addEventListener('resize', measure)
+    let ro: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(measure)
+      ro.observe(container)
+      const dock = container.querySelector('[data-kettu-region="inbox-dock"]')
+      if (dock) ro.observe(dock)
+    }
+    return () => {
+      scrollTarget?.removeEventListener('scroll', measure)
+      window.removeEventListener('resize', measure)
+      ro?.disconnect()
+    }
+  }, [visible, containerRef, requestUndo, undoBanner])
+
+  if (!visible) return null
 
   const isRequest = Boolean(requestUndo)
-  const label = requestUndo ? `${requestUndo.title} · ${requestUndo.label}` : undoBanner!.label
+  const titleText = requestUndo ? requestUndo.title : undoBanner?.title
+  const detailText = requestUndo ? requestUndo.label : undoBanner?.detail
+  const fallbackLabel = undoBanner?.label ?? ''
   const icon = !isRequest && undoBanner?.kind === 'later' ? Clock01Icon : Tick02Icon
 
   return (
     <div
       className="k-oi-undo"
+      style={{ bottom: `${bottomPx}px` }}
       data-narrow={narrow ? '' : undefined}
       role="status"
       data-kettu-region="inbox-undo"
@@ -1481,7 +1622,14 @@ function FloatingUndoPill({
         <Icon icon={icon} size={15} stroke={2.2} />
       </span>
       <span className="k-oi-undo__label" dir="auto">
-        {label}
+        {titleText && detailText ? (
+          <>
+            <span className="k-oi-undo__title">{titleText}</span>
+            <span className="k-oi-undo__action">{detailText}</span>
+          </>
+        ) : (
+          <span className="k-oi-undo__title">{fallbackLabel}</span>
+        )}
       </span>
       <button
         type="button"

@@ -14,7 +14,14 @@ import { inboxUndoQueue, useInboxUiStore } from '@renderer/features/inbox/inbox-
 import { RequestBar } from '@renderer/features/inbox/request-bar'
 import RequestBarBody from '@renderer/features/inbox/request-bar-body'
 import { buildInboxSenders } from '@renderer/features/inbox/senders-model'
-import { resetInboxRequestsStore, useInboxRequests } from '@renderer/features/inbox/use-requests'
+import { buildRoutineFailureRunSpecs } from '@renderer/features/inbox/routine-runs-model'
+import { formatInboxDetailTime, formatInboxTime } from '@renderer/features/inbox/time-format'
+import {
+  clearOptimisticRequest,
+  markRequestAnsweredOptimistic,
+  resetInboxRequestsStore,
+  useInboxRequests,
+} from '@renderer/features/inbox/use-requests'
 import { useOverviewInboxModel } from '@renderer/features/overview/overview-inbox-model'
 import {
   useOverviewAwayCard,
@@ -1165,5 +1172,294 @@ describe('OverviewPage render smoke', () => {
     await settle()
     expect(useInboxUiStore.getState().requestCardHasUndo).toBe(true)
     useInboxUiStore.setState({ requestCardHasUndo: false })
+  })
+
+  it('scopes Mark all read to the active project filter and keeps hidden projects unread', async () => {
+    applyLanguage('zh-CN')
+    resetInboxRequestsStore()
+    inboxUndoQueue.clearForTest()
+    const now = Date.now()
+    const origKettu = window.kettu
+    const rpcCalls: Array<{ method: string; params: unknown }> = []
+    const mockRequest = vi.fn(async (method: string, params?: unknown) => {
+      rpcCalls.push({ method, params })
+      if (method === 'agentInbox.markRead') {
+        const p = params as { id: string; unread?: boolean }
+        const existing = useAgentInboxStore.getState().byId[p.id]
+        return { item: { ...(existing ?? { id: p.id }), unread: Boolean(p.unread) } }
+      }
+      if (method === 'agentInbox.markAllRead') return { ok: true }
+      if (method === 'sessions.markRead') return { ok: true }
+      return origKettu.agents.request(method as never, params as never)
+    })
+    const mockedKettu = new Proxy(origKettu, {
+      get(target, prop) {
+        if (prop === 'agents') {
+          return new Proxy(target.agents, {
+            get(agentTarget, agentProp) {
+              if (agentProp === 'request') return mockRequest
+              return Reflect.get(agentTarget, agentProp)
+            },
+          })
+        }
+        return Reflect.get(target, prop)
+      },
+    })
+    Object.defineProperty(window, 'kettu', { value: mockedKettu, configurable: true })
+
+    useSessionsStore.setState({ byId: {} })
+    useTasksStore.setState({ summaries: {}, views: {}, hosts: {} })
+    useRoutinesStore.setState({ byId: {}, order: [] })
+    useBotsStore.setState({ byId: {}, requestsById: {} })
+    useRemindersStore.setState({ byId: {}, openBySession: {} })
+    useAgentInboxStore.setState({
+      byId: {
+        'news-pay': {
+          id: 'news-pay',
+          sessionId: 'sess-pay',
+          projectPath: '/work/pay',
+          kind: 'report',
+          renderKind: 'report',
+          title: 'Pay news',
+          context: 'Pay summary',
+          taskTitle: 'Pay task',
+          createdAt: now - 5 * 60_000,
+          updatedAt: now - 5 * 60_000,
+          unread: true,
+          status: 'open',
+        },
+        'news-docs': {
+          id: 'news-docs',
+          sessionId: 'sess-docs',
+          projectPath: '/work/docs',
+          kind: 'report',
+          renderKind: 'report',
+          title: 'Docs news',
+          context: 'Docs summary',
+          taskTitle: 'Docs task',
+          createdAt: now - 10 * 60_000,
+          updatedAt: now - 10 * 60_000,
+          unread: true,
+          status: 'open',
+        },
+      },
+      hosts: { 'news-pay': null, 'news-docs': null },
+      loaded: true,
+    })
+    useOverviewUiStore.getState().setTab('inbox')
+    useOverviewUiStore.getState().setInboxProjectFilter('path:/work/pay')
+    useInboxUiStore.setState({
+      selectedInboxItemKey: null,
+      selectedSenderKey: null,
+      allClearShown: false,
+      narrowOpened: false,
+    })
+
+    try {
+      render(
+        <TooltipProvider delay={0}>
+          <OverviewPage />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      // Only Pay news is visible under the project filter.
+      expect(document.body.textContent).toContain('Pay news')
+      expect(document.body.textContent).not.toContain('Docs news')
+
+      // Hold Pay news unread briefly so Mark all read button is visible even though Pay is selected.
+      act(() => {
+        useAgentInboxStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            'news-pay': { ...s.byId['news-pay']!, unread: true },
+            'news-docs': { ...s.byId['news-docs']!, unread: true },
+          },
+        }))
+        useInboxUiStore.getState().holdSenderUnread('local:session:sess-pay')
+      })
+      await settle()
+      rpcCalls.length = 0
+
+      fireEvent.click(screen.getByText('全部已读'))
+      await settle()
+
+      // Must NOT call global markAllRead() when filtered!
+      expect(rpcCalls.some((c) => c.method === 'agentInbox.markAllRead')).toBe(false)
+      // Must mark ONLY news-pay read, leaving news-docs untouched and still unread!
+      expect(
+        rpcCalls.some(
+          (c) =>
+            c.method === 'agentInbox.markRead' && (c.params as { id?: string })?.id === 'news-pay',
+        ),
+      ).toBe(true)
+      expect(
+        rpcCalls.some(
+          (c) =>
+            c.method === 'agentInbox.markRead' && (c.params as { id?: string })?.id === 'news-docs',
+        ),
+      ).toBe(false)
+      expect(useAgentInboxStore.getState().byId['news-docs']?.unread).toBe(true)
+    } finally {
+      Object.defineProperty(window, 'kettu', { value: origKettu, configurable: true })
+      useOverviewUiStore.getState().setInboxProjectFilter(null)
+    }
+  })
+
+  it('formats Inbox timestamps, builds localized routine failure runs without fabricating success, and clears answered requests optimistically', async () => {
+    // 1. Time formatters (zh-CN + en): <1h relative, earlier today 2-digit HH:mm, yesterday, weekday
+    const refNow = new Date(2026, 11, 29, 10, 0, 0).getTime() // Tue Dec 29, 2026 10:00 local
+    const twoMinAgo = refNow - 2 * 60_000
+    const threeAmToday = new Date(2026, 11, 29, 3, 0, 0).getTime()
+    const yesterdayNight = new Date(2026, 11, 28, 22, 15, 0).getTime()
+
+    expect(formatInboxTime(twoMinAgo, 'zh-CN', refNow)).toBe('2 分钟')
+    expect(formatInboxDetailTime(twoMinAgo, 'zh-CN', refNow)).toBe('2 分钟前')
+    expect(formatInboxTime(threeAmToday, 'zh-CN', refNow)).toBe('03:00')
+    expect(formatInboxDetailTime(threeAmToday, 'zh-CN', refNow)).toBe('今天 03:00')
+    expect(formatInboxTime(yesterdayNight, 'zh-CN', refNow)).toBe('昨天')
+    expect(formatInboxDetailTime(yesterdayNight, 'zh-CN', refNow)).toBe('昨天 22:15')
+
+    expect(formatInboxTime(twoMinAgo, 'en', refNow)).toBe('2 min')
+    expect(formatInboxDetailTime(twoMinAgo, 'en', refNow)).toBe('2 min ago')
+    expect(formatInboxTime(threeAmToday, 'en', refNow)).toBe('03:00')
+    expect(formatInboxDetailTime(threeAmToday, 'en', refNow)).toBe('Today 03:00')
+    expect(formatInboxTime(yesterdayNight, 'en', refNow)).toBe('Yesterday')
+    // Brand-new live events slightly newer than the cached `useNow` tick stay relative ("1 分钟" / "1 min").
+    expect(formatInboxTime(refNow + 5_000, 'zh-CN', refNow)).toBe('1 分钟')
+    expect(formatInboxDetailTime(refNow + 5_000, 'zh-CN', refNow)).toBe('1 分钟前')
+    expect(formatInboxTime(refNow + 5_000, 'en', refNow)).toBe('1 min')
+    expect(formatInboxDetailTime(refNow + 5_000, 'en', refNow)).toBe('1 min ago')
+
+    // 2. Routine failure runs helper: never shows raw status, never fabricates a succeeded row.
+    applyLanguage('zh-CN')
+    const stubT = ((key: string, opts?: Record<string, unknown>) => {
+      if (key === 'inbox.routineRuns.lastNight') return '昨晚那次'
+      if (key === 'inbox.routineRuns.today') return '今天那次'
+      if (key === 'inbox.routineRuns.latestFailed') return '最近那次'
+      if (key === 'inbox.routineRuns.lastSucceeded') return '上次成功'
+      if (key === 'inbox.routineRuns.ranDuration') return `${opts?.time}，跑了 ${opts?.duration}`
+      return key
+    }) as never
+
+    const failedOnly = buildRoutineFailureRunSpecs(
+      null,
+      [
+        {
+          id: 'run-fail-1',
+          routineId: 'rt-1',
+          trigger: 'schedule',
+          scheduledFor: threeAmToday,
+          count: 1,
+          status: 'failed',
+          reason: null,
+          sessionId: 'sess-run-1',
+          startedAt: threeAmToday,
+          endedAt: threeAmToday + 4_000,
+          workingMs: 4_000,
+          stopReason: null,
+          error: { message: 'Disk full' },
+          output: null,
+          usage: null,
+          changedFiles: [],
+          seen: false,
+        },
+      ],
+      'zh-CN',
+      refNow,
+      stubT,
+    )
+    expect(failedOnly).toHaveLength(1)
+    expect(failedOnly[0]!.label).toBe('昨晚那次')
+    expect(failedOnly[0]!.detail).toBe('03:00，跑了 4 秒')
+    expect(failedOnly[0]!.tone).toBe('bad')
+
+    const timedOutFallback = buildRoutineFailureRunSpecs(
+      null,
+      [
+        {
+          id: 'run-skip-1',
+          routineId: 'rt-1',
+          trigger: 'schedule',
+          scheduledFor: threeAmToday,
+          count: 1,
+          status: 'skipped',
+          reason: 'overlap',
+          sessionId: null,
+          startedAt: threeAmToday,
+          endedAt: threeAmToday,
+          workingMs: 0,
+          stopReason: null,
+          error: null,
+          output: null,
+          usage: null,
+          changedFiles: [],
+          seen: false,
+        },
+      ],
+      'zh-CN',
+      refNow,
+      stubT,
+    )
+    expect(timedOutFallback).toHaveLength(1)
+    expect(timedOutFallback[0]!.label).not.toBe('skipped')
+
+    // 3. Optimistic blocking request clearing updates badge + Overview + Inbox Waiting immediately
+    //    even before a slow host sends `session.summary`, and rolls back cleanly on failure.
+    resetInboxRequestsStore()
+    const base = Object.values(useSessionsStore.getState().byId)[0]!
+    useSessionsStore.setState({
+      byId: {
+        'sess-slow-host': {
+          ...base,
+          id: 'sess-slow-host',
+          projectPath: '/work/kettu',
+          title: 'Slow host migration',
+          status: 'awaiting_permission',
+          attention: 'permission',
+          permissionCount: 1,
+          archivedAt: null,
+          pinnedAt: null,
+          empty: undefined,
+        },
+      },
+    })
+    useTasksStore.setState({ summaries: {}, views: {}, hosts: {} })
+    useRoutinesStore.setState({ byId: {}, order: [] })
+    useBotsStore.setState({ byId: {}, requestsById: {} })
+    useRemindersStore.setState({ byId: {}, openBySession: {} })
+    useAgentInboxStore.setState({ byId: {}, hosts: {}, loaded: true })
+
+    let counts = { badge: -1, modelWait: -1, inboxWait: -1 }
+    function Probe() {
+      const nav = useOverviewNavBadge()
+      const ov = useOverviewModel('all')
+      const reqs = useInboxRequests('zh-CN')
+      const inbox = useOverviewInboxModel(ov, reqs, null)
+      counts = {
+        badge: nav.waiting,
+        modelWait: ov.waitingItems.length,
+        inboxWait: inbox.totalWaitingCount,
+      }
+      return null
+    }
+
+    render(<Probe />)
+    await settle()
+    expect(counts).toEqual({ badge: 1, modelWait: 1, inboxWait: 1 })
+
+    act(() => {
+      markRequestAnsweredOptimistic('sess-slow-host', 'sess-slow-host:e-1', 'e-1')
+    })
+    await settle()
+    expect(counts).toEqual({ badge: 0, modelWait: 0, inboxWait: 0 })
+
+    // Rollback on RPC failure restores Waiting count immediately.
+    act(() => {
+      clearOptimisticRequest('sess-slow-host:e-1')
+    })
+    await settle()
+    expect(counts).toEqual({ badge: 1, modelWait: 1, inboxWait: 1 })
+    resetInboxRequestsStore()
   })
 })

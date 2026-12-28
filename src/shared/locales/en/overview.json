@@ -267,12 +267,27 @@
       "sentItems_other": "{{name}}: sent {{count}} answers",
       "replied": "{{name}}: replied \"{{text}}\"",
       "done": "{{name}}: done",
-      "later": "{{name}}: remind {{when}}"
+      "later": "{{name}}: remind {{when}}",
+      "actionSentItems_one": "Sent {{count}} answer",
+      "actionSentItems_other": "Sent {{count}} answers",
+      "actionReplied": "Replied \"{{text}}\"",
+      "actionDone": "Done",
+      "actionLater": "Remind {{when}}"
     },
     "attachments": {
       "pullRequest": "Pull request #{{number}}",
       "artifact": "Artifact",
-      "openSession": "Open session"
+      "openSession": "Open session",
+      "thisRun": "This run",
+      "steps_one": "{{count}} step",
+      "steps_other": "{{count}} steps"
+    },
+    "routineRuns": {
+      "lastNight": "Last night's run",
+      "today": "Today's run",
+      "latestFailed": "Latest run",
+      "lastSucceeded": "Last succeeded",
+      "ranDuration": "{{time}}, ran {{duration}}"
     },
     "reply": {
       "placeholder": "Reply",
@@ -317,7 +332,7 @@
     },
     "empty": {
       "title": "No messages yet",
-      "body": "When an agent has something for you or a routine fails, it lands here."
+      "body": "When an agent needs a decision or sends a summary when done, it lands here."
     },
     "thisWork": {
       "heading": "This work",
@@ -352,6 +367,15 @@
       "openRoutine": "Open routine",
       "retryLoad": "Retry",
       "loadFailed": "Could not load request details",
+      "toolKind": {
+        "execute": "Run command",
+        "edit": "Edit file",
+        "move": "Move file",
+        "delete": "Delete file",
+        "read": "Read file",
+        "search": "Search",
+        "other": "Run action"
+      },
       "undoPrompt": "Undo my last response and pause before continuing.",
       "undoneToast": "Asked the session to undo"
     }

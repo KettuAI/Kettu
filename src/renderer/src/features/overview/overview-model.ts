@@ -17,6 +17,10 @@ import {
   useInboxSenders,
   type InboxSenderRow,
 } from '@renderer/features/inbox/senders-model'
+import {
+  optimisticallyClearedSessions,
+  useInboxRequestsStore,
+} from '@renderer/features/inbox/use-requests'
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import {
@@ -253,19 +257,29 @@ function mapSessionToWorkItem(
   projectName: string | null,
   bot: BotView | null,
   inboxSender: InboxSenderRow | null,
+  clearedSessionIds?: ReadonlySet<string>,
 ): OverviewWorkItem {
   const { node } = item
   const { summary } = node
-  const subsessions = collectSubsessions(node)
+  const subsessions = collectSubsessions(node).map((sub) =>
+    sub.state === 'wait' && clearedSessionIds?.has(sub.id)
+      ? { ...sub, state: 'run' as const }
+      : sub,
+  )
   const subWaiting = subsessions.some((sub) => sub.state === 'wait')
   const hasInboxWait = Boolean(inboxSender?.hasHandOff && !inboxSender.isMuted)
+  const ownWaiting = item.bucket === 'waiting' && !clearedSessionIds?.has(summary.id)
 
   let state: OverviewWorkState
-  if (item.bucket === 'waiting' || subWaiting || hasInboxWait) {
+  if (ownWaiting || subWaiting || hasInboxWait) {
     state = 'wait'
   } else if (item.bucket === 'interrupted' || showsFailure(summary)) {
     state = 'cut'
-  } else if (item.bucket === 'running' || item.bucket === 'background') {
+  } else if (
+    item.bucket === 'running' ||
+    item.bucket === 'background' ||
+    item.bucket === 'waiting'
+  ) {
     state = 'run'
   } else {
     state = 'done'
@@ -560,6 +574,7 @@ export function collectOverviewWaitingKeys(input: {
   projects: ReturnType<typeof useProjectsStore.getState>['projects']
   hosts: readonly (string | null)[] | null
   awayHosts: ReadonlySet<string>
+  clearedSessionIds?: ReadonlySet<string>
 }): Set<string> {
   const {
     activityList,
@@ -571,6 +586,7 @@ export function collectOverviewWaitingKeys(input: {
     projects,
     hosts,
     awayHosts,
+    clearedSessionIds,
   } = input
   const ownership = getProjectOwnershipIndex(projects)
   const taskIdByStepSession = buildTaskStepSessionMap(tasksById)
@@ -595,11 +611,9 @@ export function collectOverviewWaitingKeys(input: {
     const sender =
       senderBySession.get(summary.id) ??
       (summary.origin === 'bot_main' && entry.botId ? (senderByBot.get(entry.botId) ?? null) : null)
-    if (
-      entry.bucket === 'waiting' ||
-      subs.some((sub) => sub.state === 'wait') ||
-      Boolean(sender?.hasHandOff && !sender.isMuted)
-    ) {
+    const ownWaiting = entry.bucket === 'waiting' && !clearedSessionIds?.has(summary.id)
+    const subWaiting = subs.some((sub) => sub.state === 'wait' && !clearedSessionIds?.has(sub.id))
+    if (ownWaiting || subWaiting || Boolean(sender?.hasHandOff && !sender.isMuted)) {
       waitingKeys.add(`session:${summary.id}`)
     }
   }
@@ -681,6 +695,8 @@ export function useOverviewNavBadge(): {
   const sessionsById = useSessionsStore((s) => s.byId)
   const tasksById = useTasksStore((s) => s.summaries)
   const projects = useProjectsStore((s) => s.projects)
+  const answeredOptimistic = useInboxRequestsStore((s) => s.answeredOptimistic)
+  const requestBuckets = useInboxRequestsStore((s) => s.bySession)
   const others = useOtherHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
   const hostOrder = useViewStore((s) => s.hostOrder)
@@ -693,6 +709,10 @@ export function useOverviewNavBadge(): {
   const awayHosts = useMemo(
     () => new Set(others.filter((h) => isAway(h.connection)).map((h) => h.id)),
     [others],
+  )
+  const clearedSessionIds = useMemo(
+    () => optimisticallyClearedSessions(answeredOptimistic, sessionsById, requestBuckets),
+    [answeredOptimistic, sessionsById, requestBuckets],
   )
 
   const waiting = useMemo(
@@ -707,6 +727,7 @@ export function useOverviewNavBadge(): {
         projects,
         hosts,
         awayHosts,
+        clearedSessionIds,
       }).size,
     [
       activityList,
@@ -718,6 +739,7 @@ export function useOverviewNavBadge(): {
       projects,
       hosts,
       awayHosts,
+      clearedSessionIds,
     ],
   )
   const unread = inbox.unread + activity.unreadCompleted
@@ -742,6 +764,8 @@ export function useOverviewModel(
   const projects = useProjectsStore((s) => s.projects)
   const botsById = useBotsStore((s) => s.byId)
   const tasksById = useTasksStore((s) => s.summaries)
+  const answeredOptimistic = useInboxRequestsStore((s) => s.answeredOptimistic)
+  const requestBuckets = useInboxRequestsStore((s) => s.bySession)
   const others = useOtherHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
   const hostOrder = useViewStore((s) => s.hostOrder)
@@ -754,6 +778,10 @@ export function useOverviewModel(
   const awayHosts = useMemo(
     () => new Set(others.filter((h) => isAway(h.connection)).map((h) => h.id)),
     [others],
+  )
+  const clearedSessionIds = useMemo(
+    () => optimisticallyClearedSessions(answeredOptimistic, sessionsById, requestBuckets),
+    [answeredOptimistic, sessionsById, requestBuckets],
   )
 
   return useMemo(() => {
@@ -836,7 +864,9 @@ export function useOverviewModel(
       const sender =
         senderBySession.get(summary.id) ??
         (isBotMain && bot ? (senderByBot.get(bot.id) ?? null) : null)
-      activeItems.push(mapSessionToWorkItem(entry, proj.key, proj.name, bot, sender))
+      activeItems.push(
+        mapSessionToWorkItem(entry, proj.key, proj.name, bot, sender, clearedSessionIds),
+      )
     }
 
     for (const entry of activityList) pushActivityItem(entry)
@@ -1088,6 +1118,7 @@ export function useOverviewModel(
     tasksById,
     hosts,
     awayHosts,
+    clearedSessionIds,
     filter,
     keptDoneKeys,
     showHost,

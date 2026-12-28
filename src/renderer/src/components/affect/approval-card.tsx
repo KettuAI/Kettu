@@ -74,6 +74,8 @@ export type ApprovalCardProps = {
   note?: ReactNode;
   /** Approve shows but cannot be pressed yet */
   approveDisabled?: boolean;
+  /** Hide the card's internal title/description header when the surrounding reader already shows it */
+  hideHeader?: boolean;
   /** No buttons and no shortcuts, e.g. while the approved action runs elsewhere */
   hideActions?: boolean;
   className?: string;
@@ -107,6 +109,7 @@ export function ApprovalCard({
   actions = "card",
   note,
   approveDisabled = false,
+  hideHeader = false,
   hideActions = false,
   className,
 }: ApprovalCardProps) {
@@ -433,7 +436,8 @@ export function ApprovalCard({
       ref={root}
       className={["ui-apc", className].filter(Boolean).join(" ")}
       role="group"
-      aria-labelledby={resolved ? rowTitleId : titleId}
+      aria-label={hideHeader && !resolved ? title : undefined}
+      aria-labelledby={resolved ? rowTitleId : hideHeader ? undefined : titleId}
       aria-describedby={describedBy || undefined}
       aria-busy={busy || undefined}
       data-status={status}
@@ -476,34 +480,36 @@ export function ApprovalCard({
             if (entering) setEntering(false);
           }}
         >
-          <div className="ui-apc__card">
-            <div className="ui-apc__head">
-              <span className="ui-apc__icon" aria-hidden="true">
-                {icon ?? (
-                  <svg viewBox="0 0 24 24">
-                    <path d="M12 3 5 5.8v5.4c0 4.3 2.9 8.2 7 9.8 4.1-1.6 7-5.5 7-9.8V5.8L12 3Z" />
-                    <path d="m9.2 12.2 2 2 3.8-4" />
-                  </svg>
-                )}
-              </span>
-              <div className="ui-apc__titles">
-                <h3 className="ui-apc__title" dir="auto" title={title} id={leaving ? undefined : titleId}>
-                  {title}
-                </h3>
-                {description && (
-                  <p className="ui-apc__desc" dir="auto" title={typeof description === "string" ? description : undefined} id={leaving ? undefined : descId}>
-                    {description}
-                  </p>
-                )}
-              </div>
-              {badge ?? (risk && (
-                <span className="ui-apc__risk" data-risk={risk}>
-                  <span className="ui-apc__risk-dot" aria-hidden="true" />
-                  {RISK_LABEL[risk]}
-                  <span className="ui-apc__risk-word"> risk</span>
+          <div className="ui-apc__card" data-no-head={hideHeader ? "" : undefined}>
+            {!hideHeader && (
+              <div className="ui-apc__head">
+                <span className="ui-apc__icon" aria-hidden="true">
+                  {icon ?? (
+                    <svg viewBox="0 0 24 24">
+                      <path d="M12 3 5 5.8v5.4c0 4.3 2.9 8.2 7 9.8 4.1-1.6 7-5.5 7-9.8V5.8L12 3Z" />
+                      <path d="m9.2 12.2 2 2 3.8-4" />
+                    </svg>
+                  )}
                 </span>
-              ))}
-            </div>
+                <div className="ui-apc__titles">
+                  <h3 className="ui-apc__title" dir="auto" title={title} id={leaving ? undefined : titleId}>
+                    {title}
+                  </h3>
+                  {description && (
+                    <p className="ui-apc__desc" dir="auto" title={typeof description === "string" ? description : undefined} id={leaving ? undefined : descId}>
+                      {description}
+                    </p>
+                  )}
+                </div>
+                {badge ?? (risk && (
+                  <span className="ui-apc__risk" data-risk={risk}>
+                    <span className="ui-apc__risk-dot" aria-hidden="true" />
+                    {RISK_LABEL[risk]}
+                    <span className="ui-apc__risk-word"> risk</span>
+                  </span>
+                ))}
+              </div>
+            )}
 
             {(body || details?.length) && (
               <div className="ui-apc__preview">
@@ -767,6 +773,12 @@ const css = /* css */ `
 }
 
 /* Preview: custom content and key-value rows, plain on the card under one hairline – no second gray panel */
+.ui-apc__card[data-no-head] .ui-apc__preview {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
 .ui-apc__preview {
   display: grid;
   gap: 12px;

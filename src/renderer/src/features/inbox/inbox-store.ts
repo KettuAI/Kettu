@@ -44,6 +44,9 @@ export interface InboxUndoBanner {
   commitId: string
   senderKey: string
   label: string
+  /** Optional split title + action detail so main-area Undo pills style the action subtly. */
+  title?: string
+  detail?: string
   kind: 'done' | 'later'
 }
 
@@ -88,6 +91,8 @@ export interface ScheduleInboxCommitInput {
   senderKey: string
   messageKey: string
   bannerLabel: string
+  bannerTitle?: string
+  bannerDetail?: string
   bannerKind: 'done' | 'later'
   overlay: OptimisticInboxOverlay
   /** Draft text and sub-item picks snapshot to restore if undone or if host commit fails. */
@@ -387,6 +392,8 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
       senderKey,
       messageKey,
       bannerLabel,
+      bannerTitle,
+      bannerDetail,
       bannerKind,
       overlay,
       savedDraft,
@@ -426,7 +433,14 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
 
     inboxUndoQueue.schedule({
       id: commitId,
-      meta: { commitId, senderKey, label: bannerLabel, kind: bannerKind },
+      meta: {
+        commitId,
+        senderKey,
+        label: bannerLabel,
+        ...(bannerTitle ? { title: bannerTitle } : {}),
+        ...(bannerDetail ? { detail: bannerDetail } : {}),
+        kind: bannerKind,
+      },
       commit,
       onCommitted: () => {
         removeOverlay()

@@ -1,6 +1,7 @@
 import {
   createContext,
   use,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -121,10 +122,12 @@ function useTaskRequest(taskId: string) {
 export function NeedCards({
   view,
   inlineDocumentPreview = false,
+  compactReviewHeader = false,
   onOpenArtifact,
 }: {
   view: TaskView
   inlineDocumentPreview?: boolean
+  compactReviewHeader?: boolean
   onOpenArtifact?: (artifactId: string) => void
 }) {
   return (
@@ -134,6 +137,7 @@ export function NeedCards({
       needs={view.needs}
       className="mt-2 flex flex-col gap-3"
       inlineDocumentPreview={inlineDocumentPreview}
+      compactReviewHeader={compactReviewHeader}
       onOpenArtifact={onOpenArtifact}
     />
   )
@@ -145,12 +149,14 @@ function Needs({
   needs,
   className,
   inlineDocumentPreview = false,
+  compactReviewHeader = false,
   onOpenArtifact,
 }: {
   view: TaskView
   needs: TaskNeed[]
   className: string
   inlineDocumentPreview?: boolean
+  compactReviewHeader?: boolean
   onOpenArtifact?: (artifactId: string) => void
 }) {
   const root = useRef<HTMLDivElement>(null)
@@ -175,6 +181,7 @@ function Needs({
               view={view}
               need={need}
               inlineDocumentPreview={inlineDocumentPreview}
+              compactReviewHeader={compactReviewHeader}
               onOpenArtifact={onOpenArtifact}
             />
           </AnswerKeyContext>
@@ -215,11 +222,13 @@ function NeedCard({
   view,
   need,
   inlineDocumentPreview = false,
+  compactReviewHeader = false,
   onOpenArtifact,
 }: {
   view: TaskView
   need: TaskNeed
   inlineDocumentPreview?: boolean
+  compactReviewHeader?: boolean
   onOpenArtifact?: (artifactId: string) => void
 }) {
   switch (need.kind) {
@@ -229,6 +238,7 @@ function NeedCard({
           view={view}
           roundId={need.roundId}
           inlineDocumentPreview={inlineDocumentPreview}
+          compactReviewHeader={compactReviewHeader}
           onOpenArtifact={onOpenArtifact}
         />
       )
@@ -275,6 +285,22 @@ function extractDocumentOpeningExcerpt(markdown: string, title: string): string 
   return excerpt.length > 340 ? `${excerpt.slice(0, 340).trimEnd()}…` : excerpt
 }
 
+function normalizeComparisonText(text: string): string {
+  return text
+    .replace(/^#+\s*/gm, '')
+    .replace(/[`*_~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[。！？.!?]+$/, '')
+}
+
+function isNoteRedundantWithExcerpt(note: string, excerpt: string): boolean {
+  const n = normalizeComparisonText(note)
+  const e = normalizeComparisonText(excerpt)
+  if (!n || !e) return false
+  return e.startsWith(n) || n.startsWith(e) || e.includes(n)
+}
+
 /**
  * Shows the opening excerpt directly for document artifacts alongside a "View full document"
  * button; falls back to the compact DocumentChip for non-document artifact types.
@@ -285,12 +311,14 @@ function ReviewDocumentPreview({
   version,
   title,
   onOpenArtifact,
+  onExcerptLoaded,
 }: {
   taskId: string
   artifactId: string
   version: number
   title: string
   onOpenArtifact?: (artifactId: string) => void
+  onExcerptLoaded?: (excerpt: string | null) => void
 }) {
   const { t } = useTranslation('tasks')
   const [preview, setPreview] = useState<
@@ -306,6 +334,7 @@ function ReviewDocumentPreview({
           read.type?.name === 'document' || read.files.some((f) => f.path === DOCUMENT_ENTRY)
         if (!isDoc) {
           setPreview({ kind: 'other' })
+          onExcerptLoaded?.(null)
           return
         }
         const file = await host('artifacts.file', {
@@ -318,17 +347,22 @@ function ReviewDocumentPreview({
         const excerpt = extractDocumentOpeningExcerpt(raw, title)
         if (!excerpt) {
           setPreview({ kind: 'other' })
+          onExcerptLoaded?.(null)
           return
         }
         setPreview({ kind: 'document', excerpt, version: read.version })
+        onExcerptLoaded?.(excerpt)
       })
       .catch(() => {
-        if (live) setPreview({ kind: 'other' })
+        if (live) {
+          setPreview({ kind: 'other' })
+          onExcerptLoaded?.(null)
+        }
       })
     return () => {
       live = false
     }
-  }, [artifactId, version, title])
+  }, [artifactId, version, title, onExcerptLoaded])
 
   if (preview.kind === 'document') {
     return (
@@ -405,11 +439,13 @@ function ReviewCard({
   view,
   roundId,
   inlineDocumentPreview = false,
+  compactReviewHeader = false,
   onOpenArtifact,
 }: {
   view: TaskView
   roundId: string
   inlineDocumentPreview?: boolean
+  compactReviewHeader?: boolean
   onOpenArtifact?: (artifactId: string) => void
 }) {
   const { t } = useTranslation('tasks')
@@ -417,6 +453,8 @@ function ReviewCard({
   const draftKey = `review:${roundId}`
   const note = useTasksStore((s) => getTaskNeedDraft(s.needDrafts, view.id, draftKey).text)
   const [empty, setEmpty] = useState(false)
+  const [docExcerpt, setDocExcerpt] = useState<string | null>(null)
+  const handleExcerptLoaded = useCallback((excerpt: string | null) => setDocExcerpt(excerpt), [])
   const noteRef = useRef<HTMLTextAreaElement>(null)
   const { busy, error, run } = useTaskRequest(view.id)
   const { threads } = useComments(round?.document?.artifactId ?? null)
@@ -432,6 +470,9 @@ function ReviewCard({
       ? t('state.done')
       : outcomeTitle(view.workflow, round.stepId, round.outcome)
   const reportedNote = round.note?.trim() ? round.note : null
+  const showReportedNote =
+    Boolean(reportedNote) &&
+    !(docExcerpt && reportedNote && isNoteRedundantWithExcerpt(reportedNote, docExcerpt))
   const answer = async (approve: boolean) => {
     const ok = await run(() =>
       host('tasks.review', {
@@ -450,9 +491,11 @@ function ReviewCard({
         className={cn('ks-need-review min-w-0', room !== null && 'ks-need-pinned')}
         style={{ maxHeight: room ?? undefined }}
       >
-        <p className="mb-1.5 truncate px-1 text-hint text-(--thread-muted)">
-          {[t('timeline.round', { step, n: round.n }), agent].join(t('separator'))}
-        </p>
+        {!compactReviewHeader && (
+          <p className="mb-1.5 truncate px-1 text-hint text-(--thread-muted)">
+            {[t('timeline.round', { step, n: round.n }), agent].join(t('separator'))}
+          </p>
+        )}
         <ApprovalCard
           title={t('review.title', { step })}
           description={t('review.reported', { agent, outcome })}
@@ -460,6 +503,7 @@ function ReviewCard({
           approveLabel={next ? t('review.approveNext', { next }) : t('review.approve')}
           denyLabel={t('review.sendBack')}
           allowAlways={false}
+          hideHeader={compactReviewHeader}
           shortcuts
           status="pending"
           onApprove={async () => {
@@ -477,7 +521,7 @@ function ReviewCard({
           }}
           preview={
             <div className="flex flex-col gap-2.5">
-              {reportedNote && (
+              {showReportedNote && reportedNote && (
                 <div className="flex min-w-0 flex-col" data-selectable="">
                   <MarkdownNote text={reportedNote} maxHeight={200} />
                 </div>
@@ -491,6 +535,7 @@ function ReviewCard({
                     version={round.document.version}
                     title={round.document.title}
                     onOpenArtifact={onOpenArtifact}
+                    onExcerptLoaded={handleExcerptLoaded}
                   />
                 ) : (
                   <DocumentChip

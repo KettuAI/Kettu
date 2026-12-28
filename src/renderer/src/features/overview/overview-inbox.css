@@ -236,6 +236,23 @@
   padding-left: 12px;
 }
 
+/* Keep the project/context subtitle visible on narrow reading panes, truncating gracefully. */
+.k-oi-two[data-narrow] .k-oi-from .k-ib-top__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.k-oi-two[data-narrow] .k-oi-from .k-ib-top__sub {
+  display: inline;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .k-oi-turn {
   display: inline-flex;
   flex: none;
@@ -250,13 +267,53 @@
   margin-left: 4px;
 }
 
-.k-oi-read-body.k-ib-read {
+/* Unified reading column geometry across every Inbox item type (permission, question, hand-off,
+   failure, workflow review, news, seen) so paging never shifts the timestamp, H1, or body. */
+.k-oi-read .k-ib-read {
   max-width: 640px;
-  padding: 28px 40px 72px;
+  padding: 28px 40px 48px;
 }
 
-.k-oi-two[data-narrow] .k-oi-read-body.k-ib-read {
-  padding: 20px 18px 72px;
+.k-oi-read .k-ib-read:has(+ .k-oi-dock) {
+  padding-bottom: 0;
+}
+
+.k-oi-two[data-narrow] .k-oi-read .k-ib-read {
+  padding: 20px 18px 48px;
+}
+
+.k-oi-two[data-narrow] .k-oi-read .k-ib-read:has(+ .k-oi-dock) {
+  padding-bottom: 0;
+}
+
+/* Inline-when-short / sticky-when-long reply dock inside embedded Inbox reading pane. */
+.k-oi-read .k-oi-dock {
+  position: sticky;
+  z-index: 5;
+  bottom: 0;
+  margin-top: 20px;
+  border-top: 1px solid transparent;
+  background: var(--bg-surface);
+  transition: border-color var(--duration-sm) ease;
+}
+
+.k-oi-read .k-oi-dock[data-stuck] {
+  border-top-color: var(--border-subtle);
+}
+
+.k-oi-read .k-oi-dock .k-ib-dock__in {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 0 40px 28px;
+}
+
+.k-oi-read .k-oi-dock[data-stuck] .k-ib-dock__in {
+  padding-top: 12px;
+  padding-bottom: 16px;
+}
+
+.k-oi-two[data-narrow] .k-oi-read .k-oi-dock .k-ib-dock__in {
+  padding-inline: 18px;
 }
 
 .k-oi-read-meta {
@@ -308,6 +365,10 @@
   color: var(--thread-muted);
 }
 
+.k-oi-more .k-ib-rows {
+  margin-top: 8px;
+}
+
 /* ---------- Centered floating Undo pill ---------- */
 .k-oi-undo {
   position: absolute;
@@ -331,10 +392,6 @@
   color: var(--thread-ink);
 }
 
-.k-oi-read:has(.k-ib-dock) .k-oi-undo {
-  bottom: 76px;
-}
-
 .k-oi-undo__icon {
   display: inline-flex;
   flex: none;
@@ -342,9 +399,23 @@
 }
 
 .k-oi-undo__label {
+  display: inline-flex;
+  align-items: baseline;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.k-oi-undo__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--thread-ink);
+}
+
+.k-oi-undo__action {
+  flex: none;
+  margin-left: 8px;
+  color: var(--thread-muted);
 }
 
 .k-oi-undo__btn {

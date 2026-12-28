@@ -97,6 +97,8 @@ export interface OverviewInboxModel {
   totalUnreadNewsCount: number
   /** Total count of items across all three groups (unfiltered by project). */
   totalCount: number
+  /** True when a specific project filter is active (scoped actions must not affect hidden items). */
+  isFiltered: boolean
   /** True once `agentInbox` has loaded its initial snapshot. */
   loaded: boolean
 }
@@ -489,6 +491,7 @@ export function useOverviewInboxModel(
       totalWaitingCount,
       totalUnreadNewsCount,
       totalCount,
+      isFiltered: projectFilter !== null,
       loaded,
     }
   }, [

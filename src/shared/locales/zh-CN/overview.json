@@ -244,12 +244,25 @@
       "sentItems_other": "{{name}}：已发出 {{count}} 项回答",
       "replied": "{{name}}：已回复“{{text}}”",
       "done": "{{name}}：已完成",
-      "later": "{{name}}：{{when}}再提醒"
+      "later": "{{name}}：{{when}}再提醒",
+      "actionSentItems_other": "已发出 {{count}} 项回答",
+      "actionReplied": "已回复“{{text}}”",
+      "actionDone": "已完成",
+      "actionLater": "{{when}}再提醒"
     },
     "attachments": {
       "pullRequest": "合并请求 #{{number}}",
       "artifact": "产物",
-      "openSession": "打开会话"
+      "openSession": "打开会话",
+      "thisRun": "这次运行",
+      "steps_other": "{{count}} 步"
+    },
+    "routineRuns": {
+      "lastNight": "昨晚那次",
+      "today": "今天那次",
+      "latestFailed": "最近那次",
+      "lastSucceeded": "上次成功",
+      "ranDuration": "{{time}}，跑了 {{duration}}"
     },
     "reply": {
       "placeholder": "回复",
@@ -291,7 +304,7 @@
     },
     "empty": {
       "title": "还没有消息",
-      "body": "智能体有事找你，或定时任务失败时，会出现在这里。"
+      "body": "智能体有事要你定，或者做完了给你发总结，都会到这里。"
     },
     "thisWork": {
       "heading": "这件活",
@@ -325,6 +338,15 @@
       "openRoutine": "打开定时任务",
       "retryLoad": "重试",
       "loadFailed": "暂时无法读取请求详情",
+      "toolKind": {
+        "execute": "运行命令",
+        "edit": "编辑文件",
+        "move": "移动文件",
+        "delete": "删除文件",
+        "read": "读取文件",
+        "search": "搜索",
+        "other": "执行操作"
+      },
       "undoPrompt": "撤回我刚才的决定，先暂停，不要继续。",
       "undoneToast": "已告知会话撤回"
     }
