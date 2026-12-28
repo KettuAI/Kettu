@@ -715,4 +715,67 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
         .endpoints('unattached-host', [REMOTE_OFFICIAL, MAIN]),
     ).toEqual([])
   })
+
+  it('deduplicates concurrent token() exchanges and honors 429 retryAfter backoff', async () => {
+    let exchangeCalls = 0
+    let respond429 = false
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const url = new URL(String(input))
+        if (url.pathname === '/v1') {
+          return new Response(
+            JSON.stringify({
+              relay: 'kettu',
+              protocol: 1,
+              regions: [],
+              features: ['regions', 'relay-tokens'],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        if (url.pathname === '/api/v1/relay/token') {
+          exchangeCalls++
+          if (respond429) {
+            return new Response(
+              JSON.stringify({ error: 'rate_limited', message: 'slow down', retryAfter: 120 }),
+              {
+                status: 429,
+                headers: { 'content-type': 'application/json', 'retry-after': '120' },
+              },
+            )
+          }
+          await new Promise((r) => setTimeout(r, 10))
+          return new Response(
+            JSON.stringify({
+              token: 'relay-dedup',
+              expiresAt: Date.now() + 12 * 3_600_000,
+              expiresIn: 43_200,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response(null, { status: 404 })
+      }),
+    )
+
+    const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
+    const [t1, t2, t3] = await Promise.all([relay.token(), relay.token(), relay.token()])
+    expect([t1, t2, t3]).toEqual(['relay-dedup', 'relay-dedup', 'relay-dedup'])
+    expect(exchangeCalls).toBe(1)
+
+    // A fresh instance receiving 429 backs off instead of hammering /api/v1/relay/token.
+    respond429 = true
+    const limited = new HostedRelay(
+      fakeAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    expect(await limited.token()).toBe('account-access-token')
+    expect(exchangeCalls).toBe(2)
+    expect(await limited.token()).toBe('account-access-token')
+    expect(exchangeCalls).toBe(2)
+  })
 })

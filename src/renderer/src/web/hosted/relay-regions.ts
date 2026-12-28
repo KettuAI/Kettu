@@ -5,7 +5,7 @@
 // front, each host's regions are ranked by the whole path, and the day is counted for the round
 // trip report, sent once it is over.
 
-import { AccountApi } from '@shared/account-api'
+import { AccountApi, AccountServiceError } from '@shared/account-api'
 import type {
   ClientRelayNodes,
   ClientRelayOfficialNode,
@@ -54,6 +54,10 @@ import type { DialRegions } from './hosts'
 
 /** A relay token is renewed once less than this is left of it. */
 const RENEW_MS = 10 * 60_000
+/** Minimum pause after a non-429 relay-token fetch failure before retrying. */
+const EXCHANGE_RETRY_MS = 15_000
+/** Maximum backoff after repeated 429 responses on `/api/v1/relay/token`. */
+const EXCHANGE_MAX_BACKOFF_MS = 15 * 60_000
 /** How long what the main relay offers is taken as read. */
 const FEATURES_MS = 10 * 60_000
 /** How often the regions are timed again when due and a report is looked for. */
@@ -112,6 +116,9 @@ export class HostedRelay {
   private relay: { token: string; expiresAt: number; relayGroups?: RelayGroup[] } | null = null
   private relayAccountId: string | null | undefined = undefined
   private relayOnly = false
+  private exchanging: Promise<void> | null = null
+  private exchangeRetryAt = 0
+  private exchangeRateLimitStreak = 0
   private readonly api: AccountApi
   private readonly links = new Map<string, HostLink>()
   private readonly ownRelays = new Map<string, HostedOwnRelayState[]>()
@@ -312,12 +319,16 @@ export class HostedRelay {
       this.relay = null
       this.relayAccountId = undefined
       this.relayOnly = false
+      this.exchangeRetryAt = 0
+      this.exchangeRateLimitStreak = 0
       return null
     }
     const accountId = this.account.accountId
     if (this.relay && this.relayAccountId !== accountId) {
       this.relay = null
       this.relayAccountId = undefined
+      this.exchangeRetryAt = 0
+      this.exchangeRateLimitStreak = 0
     }
     await this.readFeatures()
     if (!this.features?.includes(RELAY_TOKENS_FEATURE)) {
@@ -326,25 +337,59 @@ export class HostedRelay {
     }
     const now = Date.now()
     if (!this.relay || this.relay.expiresAt - now < RENEW_MS) {
-      try {
-        const fetched = await this.api.relayToken(access)
-        if (this.account.accountId !== accountId) {
-          this.relay = null
-          this.relayAccountId = undefined
-          this.relayOnly = false
-          return null
-        }
-        this.relay = fetched
-        this.relayAccountId = accountId
-        const groups =
-          parseAccountRelayGroups(fetched.relayGroups) ?? relayTokenGroups(fetched.token)
-        if (groups) {
-          await this.account.updateRelayGroups?.(groups).catch(() => undefined)
-        }
-      } catch {
-        // The one held while it lasts; else the access token, for the main relay alone.
-        if (this.relay && this.relay.expiresAt - now < 30_000) this.relay = null
+      if (this.exchanging) {
+        await this.exchanging
+      } else if (now >= this.exchangeRetryAt) {
+        const pending = (async () => {
+          try {
+            const fetched = await this.api.relayToken(access)
+            if (this.account.accountId !== accountId) {
+              this.relay = null
+              this.relayAccountId = undefined
+              this.relayOnly = false
+              return
+            }
+            this.relay = fetched
+            this.relayAccountId = accountId
+            this.exchangeRetryAt = 0
+            this.exchangeRateLimitStreak = 0
+            const groups =
+              parseAccountRelayGroups(fetched.relayGroups) ?? relayTokenGroups(fetched.token)
+            if (groups) {
+              await this.account.updateRelayGroups?.(groups).catch(() => undefined)
+            }
+          } catch (error) {
+            const failNow = Date.now()
+            if (
+              error instanceof AccountServiceError &&
+              (error.status === 429 || error.code === 'rate_limited' || error.retryAfter !== null)
+            ) {
+              this.exchangeRateLimitStreak++
+              const backoff = Math.min(
+                EXCHANGE_MAX_BACKOFF_MS,
+                60_000 * 2 ** Math.min(this.exchangeRateLimitStreak - 1, 4),
+              )
+              const retryAfterMs =
+                error.retryAfter !== null ? Math.ceil(error.retryAfter * 1000) : 0
+              this.exchangeRetryAt = failNow + Math.max(backoff, retryAfterMs)
+            } else {
+              this.exchangeRetryAt = failNow + EXCHANGE_RETRY_MS
+            }
+            // The one held while it lasts; else the access token, for the main relay alone.
+            if (this.relay && this.relay.expiresAt - failNow < 30_000) this.relay = null
+          }
+        })().finally(() => {
+          if (this.exchanging === pending) this.exchanging = null
+        })
+        this.exchanging = pending
+        await pending
+      } else if (this.relay && this.relay.expiresAt - now < 30_000) {
+        this.relay = null
       }
+    }
+    if (this.account.accountId !== accountId) {
+      this.relayOnly = false
+      return null
     }
     this.relayOnly = this.relay !== null
     return this.relay?.token ?? access

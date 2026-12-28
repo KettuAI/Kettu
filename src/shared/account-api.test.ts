@@ -473,4 +473,67 @@ describe('AccountApi client metadata and installation deviceId', () => {
     const badApi = new AccountApi('https://www.kettu.sh', badFetch)
     await expect(badApi.betaStatus('tok-1', '0.1.78')).rejects.toBeInstanceOf(AccountServiceError)
   })
+
+  it('normalizes relayToken expiry to local clock via expiresIn or Date header and parses retryAfter on 429', async () => {
+    const serverNow = Date.UTC(2026, 11, 28, 12, 0, 0)
+    const skewedLocalNow = serverNow + 15 * 3_600_000 // +15h ahead of real time
+    const twelveHoursMs = 12 * 3_600_000
+
+    let mode: 'expiresIn' | 'dateHeader' | 'rateLimitBody' | 'rateLimitHeader' = 'expiresIn'
+    const fetchMock = vi.fn<AccountFetch>(async () => {
+      if (mode === 'expiresIn') {
+        return json({
+          token: 'kr1.a.b',
+          expiresAt: serverNow + twelveHoursMs,
+          expiresIn: 43_200,
+        })
+      }
+      if (mode === 'dateHeader') {
+        return new Response(
+          JSON.stringify({ token: 'kr1.c.d', expiresAt: serverNow + twelveHoursMs }),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              date: new Date(serverNow).toUTCString(),
+            },
+          },
+        )
+      }
+      if (mode === 'rateLimitBody') {
+        return new Response(
+          JSON.stringify({ error: 'rate_limited', message: 'Too many requests', retryAfter: 1800 }),
+          {
+            status: 429,
+            headers: { 'content-type': 'application/json', 'retry-after': '1800' },
+          },
+        )
+      }
+      return new Response('Too Many Requests', {
+        status: 429,
+        headers: { 'retry-after': '120' },
+      })
+    })
+
+    const api = new AccountApi('https://www.kettu.sh', fetchMock, () => skewedLocalNow)
+
+    const viaExpiresIn = await api.relayToken('a1')
+    expect(viaExpiresIn.expiresAt).toBe(skewedLocalNow + twelveHoursMs)
+
+    mode = 'dateHeader'
+    const viaDate = await api.relayToken('a1')
+    expect(viaDate.expiresAt).toBe(skewedLocalNow + twelveHoursMs)
+
+    mode = 'rateLimitBody'
+    const bodyErr = await api.relayToken('a1').catch((e) => e)
+    expect(bodyErr).toBeInstanceOf(AccountServiceError)
+    expect((bodyErr as AccountServiceError).status).toBe(429)
+    expect((bodyErr as AccountServiceError).retryAfter).toBe(1800)
+
+    mode = 'rateLimitHeader'
+    const headerErr = await api.relayToken('a1').catch((e) => e)
+    expect(headerErr).toBeInstanceOf(AccountServiceError)
+    expect((headerErr as AccountServiceError).status).toBe(429)
+    expect((headerErr as AccountServiceError).retryAfter).toBe(120)
+  })
 })
