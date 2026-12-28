@@ -11,6 +11,22 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 const OUT_DIR = join(ROOT, 'assets', 'sponsors')
+const PROVIDER_ASSETS = join(ROOT, 'src', 'renderer', 'src', 'assets', 'providers')
+
+/** @param {string} filename @param {string} idSuffix */
+function embedProviderIcon(filename, idSuffix) {
+  let raw = readFileSync(join(PROVIDER_ASSETS, filename), 'utf8').trim()
+  const ids = [...raw.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1])
+  for (const id of new Set(ids)) {
+    raw = raw
+      .replaceAll(`id="${id}"`, `id="${id}_${idSuffix}"`)
+      .replaceAll(`url(#${id})`, `url(#${id}_${idSuffix})`)
+  }
+  return raw.replace(
+    '<svg xmlns="http://www.w3.org/2000/svg"',
+    '  <svg x="12" y="12" width="24" height="24"',
+  )
+}
 const CARD_W = 260
 const CARD_H = 84
 const PAD = 5
@@ -32,6 +48,20 @@ const OUTER_H = CARD_H + PAD * 2
 
 /** @type {readonly SponsorCardSpec[]} */
 const SPONSORS = [
+  {
+    slug: 'modelgo',
+    name: { zh: 'ModelGo', en: 'ModelGo' },
+    tag: { zh: '首充赠 $25', en: 'Up to $25' },
+    line1: {
+      zh: '一个 API 接入全球主流大模型，最高省 70%',
+      en: 'Leading AI models via one unified API',
+    },
+    line2: {
+      zh: '首充最高赠 $25 · 可开票 · 邀请奖励 $5',
+      en: 'Up to $25 bonus · Invoices · $5 referral',
+    },
+    icon: (idSuffix) => embedProviderIcon('modelgo.svg', idSuffix),
+  },
   {
     slug: 'yuyu-api',
     name: { zh: '鱼鱼API', en: 'YUYU.API' },
@@ -197,6 +227,20 @@ const SPONSORS = [
         '  </svg>',
       ].join('\n'),
   },
+  {
+    slug: 'nexa-api',
+    name: { zh: 'Nexa API', en: 'Nexa API' },
+    tag: { zh: '自营可开票', en: 'Invoices' },
+    line1: {
+      zh: '全协议多模型低至 0.11 倍 · 内置 4K 无限画布',
+      en: 'Multi-protocol AI API from 0.11x rates',
+    },
+    line2: {
+      zh: '自营商城支持 AI 会员直充 · 支持余额自动读取',
+      en: '4K Infinite Canvas · AI membership top-ups',
+    },
+    icon: (idSuffix) => embedProviderIcon('nexa.svg', idSuffix),
+  },
 ]
 
 /** @param {string} value */
@@ -278,7 +322,6 @@ function renderCardSvg(sponsor, locale, theme) {
  * }} SponsorStripSpec
  */
 
-const PROVIDER_ASSETS = join(ROOT, 'src', 'renderer', 'src', 'assets', 'providers')
 /** The strips' night sky, 1404x118. */
 const SKY = readFileSync(join(PROVIDER_ASSETS, 'aurora.webp')).toString('base64')
 

@@ -37,11 +37,13 @@
 </p>
 
 <p>
+  <a href="https://www.kettu.sh/go/modelgo/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/modelgo-card-en-dark.svg"><img src="./assets/sponsors/modelgo-card-en-light.svg" alt="ModelGo — Leading AI models via one unified API" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/yuyu-api/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/yuyu-api-card-en-dark.svg"><img src="./assets/sponsors/yuyu-api-card-en-light.svg" alt="YUYU.API — Unified Claude, GPT &amp; Gemini API" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/infistar/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/infistar-card-en-dark.svg"><img src="./assets/sponsors/infistar-card-en-light.svg" alt="Infistar.cc — 200+ official Claude, GPT &amp; Gemini APIs" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/hrouter/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/hrouter-card-en-dark.svg"><img src="./assets/sponsors/hrouter-card-en-light.svg" alt="HRouter — One PAYG Key for Claude, GPT &amp; Codex" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/apophiscode/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/apophiscode-card-en-dark.svg"><img src="./assets/sponsors/apophiscode-card-en-light.svg" alt="ApophisCode — Unified access to all major models" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/codecat/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/codecat-card-en-dark.svg"><img src="./assets/sponsors/codecat-card-en-light.svg" alt="Codecat — Claude, GPT &amp; Gemini Coding APIs" width="270"></picture></a>
+  <a href="https://www.kettu.sh/go/nexa-api/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/nexa-api-card-en-dark.svg"><img src="./assets/sponsors/nexa-api-card-en-light.svg" alt="Nexa API — Multi-protocol AI API from 0.11x rates" width="270"></picture></a>
 </p>
 
 </div>

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="270" height="94" viewBox="0 0 270 94" role="img" aria-label="Nexa API — Multi-protocol AI API from 0.11x rates">
+  <g transform="translate(5 5)">
+    <rect x="0.5" y="0.5" width="259" height="83" rx="10" fill="#ffffff" stroke="#d1d9e0"/>
+    <svg x="12" y="12" width="24" height="24" viewBox="0 0 64 64" fill="none">
+  <defs>
+      <linearGradient id="nx-ti-base_en_light" x1="10" y1="2" x2="54" y2="62" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#26262A"/>
+        <stop offset="52%" stop-color="#161619"/>
+        <stop offset="100%" stop-color="#0A0A0C"/>
+      </linearGradient>
+      <radialGradient id="nx-ti-crown_en_light" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(32 4) rotate(90) scale(30 42)">
+        <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+        <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+      </radialGradient>
+      <linearGradient id="nx-pt-star_en_light" x1="16" y1="12" x2="48" y2="52" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#FFFFFF"/>
+        <stop offset="58%" stop-color="#F2F2F7"/>
+        <stop offset="100%" stop-color="#D4D4DC"/>
+      </linearGradient>
+    </defs>
+    <rect width="64" height="64" rx="15" fill="url(#nx-ti-base_en_light)"/>
+    <rect width="64" height="64" rx="15" fill="url(#nx-ti-crown_en_light)"/>
+    <rect x="0.5" y="0.5" width="63" height="63" rx="14.5" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1"/>
+    <circle cx="32" cy="32" r="20" stroke="#F5F5F7" stroke-opacity="0.22" stroke-width="1.35"/>
+    <path d="M32 10C33.5 23.1 40.9 30.5 54 32C40.9 33.5 33.5 40.9 32 54C30.5 40.9 23.1 33.5 10 32C23.1 30.5 30.5 23.1 32 10Z" fill="url(#nx-pt-star_en_light)"/>
+    <circle cx="45.5" cy="18.5" r="2.2" fill="#F5F5F7" fill-opacity="0.92"/>
+    <circle cx="32" cy="32" r="3.2" fill="#121215"/>
+  </svg>
+    <text x="43" y="24.5" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="700" dominant-baseline="central">Nexa API</text>
+    <rect x="187" y="14" width="61" height="20" rx="5" fill="#edf4fe"/>
+    <text x="217.5" y="24.5" text-anchor="middle" fill="#1b5ec2" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.2" font-weight="600" dominant-baseline="central">Invoices</text>
+    <text x="12" y="51" fill="#3d444d" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.9" font-weight="500" dominant-baseline="central">Multi-protocol AI API from 0.11x rates</text>
+    <text x="12" y="68" fill="#59636e" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.3" font-weight="400" dominant-baseline="central">4K Infinite Canvas · AI membership top-ups</text>
+    <path d="M240 64 L244 68 L240 72" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

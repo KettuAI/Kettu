@@ -37,11 +37,13 @@
 </p>
 
 <p>
+  <a href="https://www.kettu.sh/go/modelgo/readme-zh" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/modelgo-card-zh-dark.svg"><img src="./assets/sponsors/modelgo-card-zh-light.svg" alt="ModelGo — 一个 API 接入全球主流大模型，最高省 70%" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/yuyu-api/readme-zh" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/yuyu-api-card-zh-dark.svg"><img src="./assets/sponsors/yuyu-api-card-zh-light.svg" alt="鱼鱼API — Claude / GPT / Gemini 全协议统一 API" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/infistar/readme-zh" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/infistar-card-zh-dark.svg"><img src="./assets/sponsors/infistar-card-zh-light.svg" alt="无限星河AI — Claude / GPT / Gemini 等 200+ 官方模型" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/hrouter/readme-zh" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/hrouter-card-zh-dark.svg"><img src="./assets/sponsors/hrouter-card-zh-light.svg" alt="HRouter — Claude / GPT / Codex 等主力模型按量直连" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/apophiscode/readme-zh" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/apophiscode-card-zh-dark.svg"><img src="./assets/sponsors/apophiscode-card-zh-light.svg" alt="ApophisCode — 多模型统一接入，开源项目可申请免费订阅" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/codecat/readme-zh" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/codecat-card-zh-dark.svg"><img src="./assets/sponsors/codecat-card-zh-light.svg" alt="Codecat — 满血 Claude / GPT / Gemini，高效少返工" width="270"></picture></a>
+  <a href="https://www.kettu.sh/go/nexa-api/readme-zh" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/nexa-api-card-zh-dark.svg"><img src="./assets/sponsors/nexa-api-card-zh-light.svg" alt="Nexa API — 全协议多模型低至 0.11 倍，内置 4K 无限画布" width="270"></picture></a>
 </p>
 
 </div>

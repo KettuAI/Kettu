@@ -131,6 +131,8 @@ import packycodeUrl from '@renderer/assets/providers/packycode.svg'
 import codecatUrl from '@renderer/assets/providers/codecat.svg'
 import hrouterUrl from '@renderer/assets/providers/hrouter.svg'
 import infistarUrl from '@renderer/assets/providers/infistar.svg'
+import modelgoUrl from '@renderer/assets/providers/modelgo.svg'
+import nexaUrl from '@renderer/assets/providers/nexa.svg'
 import yuyuUrl from '@renderer/assets/providers/yuyu.svg'
 import type { BrandIconKey } from './brand-icons'
 
@@ -213,12 +215,14 @@ export const BRAND_ASSETS: Readonly<Record<BrandIconKey, BrandAsset>> = {
   mimo: { kind: 'inline', svg: mimoSvg },
   minimax: { kind: 'img', src: minimaxUrl },
   mistral: { kind: 'img', src: mistralUrl },
+  modelgo: { kind: 'img', src: modelgoUrl, tile: true },
   modelscope: { kind: 'img', src: modelscopeUrl },
   morph: { kind: 'img', src: morphUrl },
   muse: { kind: 'img', src: museUrl },
   nanobanana: { kind: 'img', src: nanobananaUrl },
   nebius: { kind: 'inline', svg: nebiusSvg },
   newapi: { kind: 'img', src: newapiUrl },
+  nexa: { kind: 'img', src: nexaUrl, tile: true },
   nousresearch: { kind: 'inline', svg: nousresearchSvg },
   nova: { kind: 'img', src: novaUrl },
   novita: { kind: 'img', src: novitaUrl },
