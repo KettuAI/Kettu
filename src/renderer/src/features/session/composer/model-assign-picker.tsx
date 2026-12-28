@@ -62,6 +62,7 @@ function prefersReducedMotion(): boolean {
 
 /** Standalone native Kettu Permission Mode list body shared by side-docked and chip-anchored popovers. */
 function PermissionModePanelBody({
+  agentId,
   modes,
   selectedModeId,
   onPick,
@@ -71,6 +72,7 @@ function PermissionModePanelBody({
   focusOnMount = false,
   showActiveOnMount = false,
 }: {
+  agentId?: AgentId
   modes: TargetAgentModes
   selectedModeId: string | null
   onPick: (choice: ModelMentionModeChoice) => void
@@ -189,6 +191,7 @@ function PermissionModePanelBody({
         const nextVal = nextMode(
           enabledChoices.map((c) => ({ value: c.id })),
           selectedModeId ?? undefined,
+          agentId,
         )
         const matched = enabledChoices.find((c) => c.id === nextVal)
         if (matched) onPick(matched)
@@ -257,6 +260,7 @@ function PermissionModePanelBody({
     pointing,
     activeIndex,
     initialIndex,
+    agentId,
   ])
 
   return (
@@ -287,8 +291,8 @@ function PermissionModePanelBody({
           const disabled = !allowedIds.has(choice.id)
           const selected = choice.id === selectedModeId
           const isInherited = modes.inheritedMode?.id === choice.id
-          const look = modeLook(choice.id)
-          const isFull = look === 'full' || isFullAccessMode(choice.id)
+          const look = modeLook(choice.id, agentId)
+          const isFull = look === 'full' || isFullAccessMode(choice.id, agentId)
           return (
             <button
               key={choice.id}
@@ -689,9 +693,9 @@ export function ModelAssignPopover({
 
   const showModeRow = !inBotChat && targetModes.allModes.length > 0
   const showExtraSettings = showHostRow || showModeRow
-  const modeLookKind = effectiveMode ? modeLook(effectiveMode.id) : 'asks'
+  const modeLookKind = effectiveMode ? modeLook(effectiveMode.id, activeAgentForMode) : 'asks'
   const modeIsFull = effectiveMode
-    ? modeLookKind === 'full' || isFullAccessMode(effectiveMode.id)
+    ? modeLookKind === 'full' || isFullAccessMode(effectiveMode.id, activeAgentForMode)
     : false
 
   const renderExtraSettings = useCallback(
@@ -839,6 +843,7 @@ export function ModelAssignPopover({
             }}
           >
             <PermissionModePanelBody
+              agentId={activeAgentForMode}
               modes={targetModes}
               selectedModeId={effectiveMode?.id ?? null}
               flySide={flySide}
@@ -1008,6 +1013,7 @@ export function ModelChipModePopover({
           >
             <Popover.Popup data-overlay-layer="" className="outline-none">
               <PermissionModePanelBody
+                agentId={targetAgentId}
                 modes={modes}
                 selectedModeId={selectedModeId}
                 standalone

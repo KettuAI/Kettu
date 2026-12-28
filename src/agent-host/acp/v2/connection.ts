@@ -3954,7 +3954,7 @@ export class AcpV2Connection implements AgentConnection {
       }
     }
     const fullAccessFallback =
-      typeof value === 'string' && isFullAccessMode(value)
+      typeof value === 'string' && isFullAccessMode(value, this.hooks.agentId)
         ? 'enable'
         : isModeSwitch
           ? 'disable'
@@ -3973,7 +3973,7 @@ export class AcpV2Connection implements AgentConnection {
     )
     if (modeOption && typeof modeOption.value === 'string') {
       this.modeOptionIds.set(sessionId, modeOption.id)
-      this.fullAccessSessions.set(sessionId, isFullAccessMode(modeOption.value))
+      this.fullAccessSessions.set(sessionId, isFullAccessMode(modeOption.value, this.hooks.agentId))
       return
     }
     if (fallback === 'enable') this.fullAccessSessions.set(sessionId, true)
@@ -3993,7 +3993,10 @@ export class AcpV2Connection implements AgentConnection {
     const modeOption = config.find(
       (option) => option.category === 'mode' && option.type === 'select',
     )
-    return typeof modeOption?.value === 'string' && isFullAccessMode(modeOption.value)
+    return (
+      typeof modeOption?.value === 'string' &&
+      isFullAccessMode(modeOption.value, this.hooks.agentId)
+    )
   }
 
   isAgySessionPoisoned(sessionId: string): boolean {

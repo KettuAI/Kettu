@@ -4,6 +4,7 @@
 
 import type { AgentState, AgentStatus, PlanLimit } from './agent-host'
 import { carriedLevel } from './effort'
+import type { ModeRank } from './permission-modes'
 import { isLimitExhausted, limitsHoldingModel, modelOptionForValue } from './plan-limits'
 import {
   harnessOf,
@@ -205,6 +206,8 @@ export interface SelectedLimitBackupAccount {
   modelName: string
   /** Remaining quota percentage (0–100) on the tightest active window for this model, or null if unknown. */
   remainingPercent: number | null
+  /** Maximum permission rank the takeover target may run at (never wider than source). */
+  maxRank?: ModeRank
   /** Start option values to pass to `sessions.retry` / `handOver` (model + compatible effort/mode). */
   options: Record<string, string | boolean>
 }
