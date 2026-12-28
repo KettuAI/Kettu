@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   buildGenUiSandboxedSrcDoc,
+  clampGenUiHeight,
   GENUI_LIMITS,
   validateGenUiState,
   type GenUiHostTheme,
@@ -123,6 +124,7 @@ export interface GenUiHtmlFrameProps {
   title: string
   html: string
   initialHeight?: number
+  onHeightChange?: (height: number) => void
   state: GenUiState
   readOnly: boolean
   onStateChange: (state: GenUiState) => void
@@ -151,6 +153,7 @@ export const GenUiHtmlFrame = memo(function GenUiHtmlFrame({
   title,
   html,
   initialHeight,
+  onHeightChange,
   state,
   readOnly,
   onStateChange,
@@ -158,12 +161,13 @@ export const GenUiHtmlFrame = memo(function GenUiHtmlFrame({
   onDismiss,
 }: GenUiHtmlFrameProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  const onHeightChangeRef = useRef(onHeightChange)
+  useEffect(() => {
+    onHeightChangeRef.current = onHeightChange
+  }, [onHeightChange])
   const [token] = useState(() => `g-${Math.random().toString(36).slice(2)}-${Date.now()}`)
   const [frameHeight, setFrameHeight] = useState<number>(() =>
-    Math.max(
-      GENUI_LIMITS.minHeightPx,
-      Math.min(GENUI_LIMITS.maxHeightPx, initialHeight ?? GENUI_LIMITS.defaultHeightPx),
-    ),
+    clampGenUiHeight(initialHeight ?? GENUI_LIMITS.defaultHeightPx),
   )
 
   const desktopGenUi = getDesktopGenUiBridge()
@@ -353,11 +357,9 @@ export const GenUiHtmlFrame = memo(function GenUiHtmlFrame({
       if (!msg || msg.channel !== 'kettu-genui' || msg.token !== token) return
 
       if (msg.type === 'resize' && typeof msg.height === 'number' && Number.isFinite(msg.height)) {
-        const clamped = Math.max(
-          GENUI_LIMITS.minHeightPx,
-          Math.min(GENUI_LIMITS.maxHeightPx, Math.ceil(msg.height)),
-        )
-        setFrameHeight(clamped)
+        const clamped = clampGenUiHeight(msg.height)
+        setFrameHeight((prev) => (Math.abs(prev - clamped) < 0.25 ? prev : clamped))
+        onHeightChangeRef.current?.(clamped)
         return
       }
       const wheel = parseGenUiWheelMessage(msg)

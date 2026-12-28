@@ -5,7 +5,7 @@
 // Inbox list, Inbox page) so messages are computed once per store change without periodic
 // `useNow` thrashing.
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import {
   agentInboxSenderKey,
   isArchivedInboxItem,
@@ -716,13 +716,405 @@ export function useInboxSenders(): {
   return { senders: projected.senders, badge: projected.badge, loaded }
 }
 
-/** Lightweight badge selector for sidebar nav and Activity bar Inbox button (shares one projection). */
-export function useInboxBadge(): InboxBadgeState {
-  const { badge } = useInboxSenders()
-  return useMemo(
-    () => ({ handOffs: badge.handOffs, unread: badge.unread }),
-    [badge.handOffs, badge.unread],
+/**
+ * Lightweight badge projection for sidebar nav and Activity bar Inbox button.
+ * Subscribes directly to the underlying stores and skips recomputation whenever unrelated
+ * sessions, tasks, bots, or routines change so streaming turns never re-render the sidebar.
+ */
+interface WatchedSessionFields {
+  archived: boolean
+  taskId: string | undefined
+  hostId: string | null
+}
+
+interface WatchedBotFields {
+  exists: boolean
+  unread: boolean
+}
+
+export interface ComputedInboxBadge {
+  badge: InboxBadgeState
+  nextDeferAt: number | null
+  watchedSessions: Map<string, WatchedSessionFields>
+  watchedTasks: Map<string, boolean>
+  watchedBots: Map<string, WatchedBotFields>
+}
+
+export interface ComputeInboxBadgeInput {
+  byId: Readonly<Record<string, AgentInboxItem>>
+  hosts: Readonly<Record<string, string | null>>
+  mutedByHost?: Readonly<Record<string, AgentInboxSender[]>>
+  sessionsById: Readonly<Record<string, SessionSummary>>
+  botsById: Readonly<Record<string, BotView>>
+  botRequestsById: Readonly<Record<string, BotRequest>>
+  tasksById: Readonly<Record<string, TaskSummary>>
+  remindersById: Readonly<Record<string, SessionReminder>>
+  optimisticCommits?: readonly OptimisticInboxCommit[]
+  now: number
+}
+
+/** Pure badge-only projection matching `buildInboxSenders().badge` without building sender rows. */
+export function computeInboxBadge(input: ComputeInboxBadgeInput): ComputedInboxBadge {
+  const { hosts, mutedByHost, sessionsById, botsById, botRequestsById, tasksById, now } = input
+
+  const overlaid = applyOptimisticCommits(
+    input.byId,
+    input.remindersById,
+    input.optimisticCommits ?? [],
   )
+  const { byId, remindersById } = overlaid
+
+  const watchedSessions = new Map<string, WatchedSessionFields>()
+  const watchedTasks = new Map<string, boolean>()
+  const watchedBots = new Map<string, WatchedBotFields>()
+
+  const watchSession = (sessionId: string): SessionSummary | undefined => {
+    const session = sessionsById[sessionId]
+    if (!watchedSessions.has(sessionId)) {
+      watchedSessions.set(sessionId, {
+        archived: session?.archivedAt != null,
+        taskId: session?.task?.taskId,
+        hostId: session ? hostOfPath(session.projectPath) : null,
+      })
+    }
+    return session
+  }
+
+  const watchTask = (taskId: string): boolean => {
+    const archived = tasksById[taskId]?.archivedAt != null
+    if (!watchedTasks.has(taskId)) watchedTasks.set(taskId, archived)
+    return archived
+  }
+
+  const watchBot = (botId: string): BotView | undefined => {
+    const bot = botsById[botId]
+    if (!watchedBots.has(botId)) {
+      watchedBots.set(botId, { exists: bot !== undefined, unread: Boolean(bot?.unread) })
+    }
+    return bot
+  }
+
+  interface BadgeBucket {
+    hostId: string | null
+    sender: AgentInboxSender
+    items: AgentInboxItem[]
+    hasDueReminder: boolean
+    dueReminderAt: number
+    hasPendingDelivery: boolean
+  }
+
+  const buckets = new Map<string, BadgeBucket>()
+  let nextDeferAt: number | null = null
+
+  const getBucket = (hostId: string | null, sender: AgentInboxSender): BadgeBucket => {
+    const key = inboxSenderHostKey(hostId, sender)
+    let bucket = buckets.get(key)
+    if (!bucket) {
+      bucket = {
+        hostId,
+        sender,
+        items: [],
+        hasDueReminder: false,
+        dueReminderAt: 0,
+        hasPendingDelivery: false,
+      }
+      buckets.set(key, bucket)
+    }
+    return bucket
+  }
+
+  for (const item of Object.values(byId)) {
+    if (
+      item.status === 'open' &&
+      item.laterAt &&
+      item.laterAt > now &&
+      (nextDeferAt === null || item.laterAt < nextDeferAt)
+    ) {
+      nextDeferAt = item.laterAt
+    }
+    if (isArchivedInboxItem(item)) continue
+    const session = watchSession(item.sessionId)
+    if (session?.archivedAt != null) continue
+    const taskId = item.taskId ?? session?.task?.taskId
+    if (taskId && watchTask(taskId)) continue
+
+    const hostId = hosts[item.id] ?? null
+    const sender = resolveItemSender(item)
+    getBucket(hostId, sender).items.push(item)
+  }
+
+  for (const reminder of Object.values(remindersById)) {
+    if (reminder.status !== 'due') continue
+    const session = watchSession(reminder.sessionId)
+    if (session?.archivedAt != null) continue
+    const hostId = session ? hostOfPath(session.projectPath) : sessionHost(reminder.sessionId)
+    const sender: AgentInboxSender = { kind: 'session', id: rawSessionId(reminder.sessionId) }
+    const bucket = getBucket(hostId, sender)
+    bucket.hasDueReminder = true
+    bucket.dueReminderAt = reminder.dueAt ?? reminder.at
+  }
+
+  for (const req of Object.values(botRequestsById)) {
+    if (!isPendingBotWorktreeDelivery(req)) continue
+    const bot = watchBot(req.botId)
+    if (!bot) continue
+    const hostId = botHost(req.botId) ?? req.targetHostId ?? null
+    const sender: AgentInboxSender = { kind: 'bot', id: rawBotId(bot.id) }
+    getBucket(hostId, sender).hasPendingDelivery = true
+  }
+
+  let handOffs = 0
+  let unread = 0
+
+  for (const bucket of buckets.values()) {
+    const { hostId, sender, items } = bucket
+    if (isMutedSender(mutedByHost, hostId, sender)) continue
+    if (items.length > 1) {
+      items.sort(
+        (a, b) =>
+          b.createdAt - a.createdAt || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id),
+      )
+    }
+
+    let botUnread = false
+    if (sender.kind === 'bot') {
+      const qualifiedBotId = hostId ? botKey(hostId, sender.id) : sender.id
+      const firstBotId = items[0]?.botId
+      const firstBot = firstBotId ? watchBot(firstBotId) : undefined
+      const botKeyId = firstBot ? firstBotId! : qualifiedBotId
+      const bot = watchBot(botKeyId) ?? watchBot(sender.id)
+      botUnread = Boolean(bot?.unread)
+    }
+
+    const display = resolveSenderDisplayState({
+      senderKind: sender.kind,
+      items,
+      hasDueReminder: bucket.hasDueReminder,
+      dueReminderAt: bucket.dueReminderAt,
+      hasPendingDelivery: bucket.hasPendingDelivery,
+      isMuted: false,
+      botUnread,
+      now,
+    })
+
+    if (display.hasTodo) handOffs += 1
+    else if (display.baseGroup === 'news') unread += 1
+  }
+
+  return {
+    badge: { handOffs, unread },
+    nextDeferAt,
+    watchedSessions,
+    watchedTasks,
+    watchedBots,
+  }
+}
+
+interface BadgeStoreState {
+  badge: InboxBadgeState
+  nextDeferAt: number | null
+  watchedSessions: Map<string, WatchedSessionFields>
+  watchedTasks: Map<string, boolean>
+  watchedBots: Map<string, WatchedBotFields>
+  inboxById: Readonly<Record<string, AgentInboxItem>>
+  inboxHosts: Readonly<Record<string, string | null>>
+  inboxMuted: Readonly<Record<string, AgentInboxSender[]>> | undefined
+  remindersById: Readonly<Record<string, SessionReminder>>
+  botRequestsById: Readonly<Record<string, BotRequest>>
+  optimisticCommits: readonly OptimisticInboxCommit[]
+}
+
+const EMPTY_BADGE: InboxBadgeState = { handOffs: 0, unread: 0 }
+let badgeState: BadgeStoreState | null = null
+let badgeDeferTimer: ReturnType<typeof setTimeout> | null = null
+let badgeUnsubscribes: (() => void)[] | null = null
+let badgeComputeCount = 0
+const badgeListeners = new Set<() => void>()
+
+function scheduleBadgeDeferWake(nextDeferAt: number | null): void {
+  if (badgeDeferTimer !== null) {
+    clearTimeout(badgeDeferTimer)
+    badgeDeferTimer = null
+  }
+  if (nextDeferAt === null || badgeListeners.size === 0) return
+  const delay = Math.max(50, Math.min(nextDeferAt - Date.now() + 25, 2_147_000_000))
+  badgeDeferTimer = setTimeout(() => {
+    badgeDeferTimer = null
+    recomputeBadgeState(true)
+  }, delay)
+}
+
+function recomputeBadgeState(notify: boolean): InboxBadgeState {
+  badgeComputeCount += 1
+  const inbox = useAgentInboxStore.getState()
+  const sessions = useSessionsStore.getState()
+  const bots = useBotsStore.getState()
+  const tasks = useTasksStore.getState()
+  const reminders = useRemindersStore.getState()
+  const optimisticCommits = useInboxUiStore.getState().optimisticCommits
+
+  const computed = computeInboxBadge({
+    byId: inbox.byId,
+    hosts: inbox.hosts,
+    mutedByHost: inbox.mutedByHost,
+    sessionsById: sessions.byId,
+    botsById: bots.byId,
+    botRequestsById: bots.requestsById,
+    tasksById: tasks.summaries,
+    remindersById: reminders.byId,
+    optimisticCommits,
+    now: Date.now(),
+  })
+
+  const prev = badgeState?.badge ?? EMPTY_BADGE
+  const unchanged =
+    prev.handOffs === computed.badge.handOffs && prev.unread === computed.badge.unread
+  const stableBadge = unchanged ? prev : computed.badge
+
+  badgeState = {
+    badge: stableBadge,
+    nextDeferAt: computed.nextDeferAt,
+    watchedSessions: computed.watchedSessions,
+    watchedTasks: computed.watchedTasks,
+    watchedBots: computed.watchedBots,
+    inboxById: inbox.byId,
+    inboxHosts: inbox.hosts,
+    inboxMuted: inbox.mutedByHost,
+    remindersById: reminders.byId,
+    botRequestsById: bots.requestsById,
+    optimisticCommits,
+  }
+  scheduleBadgeDeferWake(computed.nextDeferAt)
+
+  if (notify && !unchanged) {
+    for (const listener of badgeListeners) listener()
+  }
+  return stableBadge
+}
+
+function watchedSessionsChanged(
+  watched: ReadonlyMap<string, WatchedSessionFields>,
+  sessionsById: Readonly<Record<string, SessionSummary>>,
+): boolean {
+  for (const [id, prev] of watched) {
+    const session = sessionsById[id]
+    if (Boolean(session?.archivedAt != null) !== prev.archived) return true
+    if (session?.task?.taskId !== prev.taskId) return true
+    const hostId = session ? hostOfPath(session.projectPath) : null
+    if (hostId !== prev.hostId) return true
+  }
+  return false
+}
+
+function watchedTasksChanged(
+  watched: ReadonlyMap<string, boolean>,
+  tasksById: Readonly<Record<string, TaskSummary>>,
+): boolean {
+  for (const [id, prevArchived] of watched) {
+    if (Boolean(tasksById[id]?.archivedAt != null) !== prevArchived) return true
+  }
+  return false
+}
+
+function watchedBotsChanged(
+  watched: ReadonlyMap<string, WatchedBotFields>,
+  botsById: Readonly<Record<string, BotView>>,
+): boolean {
+  for (const [id, prev] of watched) {
+    const bot = botsById[id]
+    if ((bot !== undefined) !== prev.exists) return true
+    if (Boolean(bot?.unread) !== prev.unread) return true
+  }
+  return false
+}
+
+function attachBadgeSubscriptions(): void {
+  if (badgeUnsubscribes !== null) return
+  badgeUnsubscribes = [
+    useAgentInboxStore.subscribe((state) => {
+      if (
+        badgeState &&
+        state.byId === badgeState.inboxById &&
+        state.hosts === badgeState.inboxHosts &&
+        state.mutedByHost === badgeState.inboxMuted
+      ) {
+        return
+      }
+      recomputeBadgeState(true)
+    }),
+    useRemindersStore.subscribe((state) => {
+      if (badgeState && state.byId === badgeState.remindersById) return
+      recomputeBadgeState(true)
+    }),
+    useBotsStore.subscribe((state) => {
+      if (
+        badgeState &&
+        state.requestsById === badgeState.botRequestsById &&
+        !watchedBotsChanged(badgeState.watchedBots, state.byId)
+      ) {
+        return
+      }
+      recomputeBadgeState(true)
+    }),
+    useSessionsStore.subscribe((state) => {
+      if (badgeState && !watchedSessionsChanged(badgeState.watchedSessions, state.byId)) {
+        return
+      }
+      recomputeBadgeState(true)
+    }),
+    useTasksStore.subscribe((state) => {
+      if (badgeState && !watchedTasksChanged(badgeState.watchedTasks, state.summaries)) {
+        return
+      }
+      recomputeBadgeState(true)
+    }),
+    useInboxUiStore.subscribe((state) => {
+      if (badgeState && state.optimisticCommits === badgeState.optimisticCommits) return
+      recomputeBadgeState(true)
+    }),
+  ]
+}
+
+function detachBadgeSubscriptions(): void {
+  if (badgeUnsubscribes !== null) {
+    for (const unsub of badgeUnsubscribes) unsub()
+    badgeUnsubscribes = null
+  }
+  if (badgeDeferTimer !== null) {
+    clearTimeout(badgeDeferTimer)
+    badgeDeferTimer = null
+  }
+  badgeState = null
+}
+
+function subscribeInboxBadge(listener: () => void): () => void {
+  const first = badgeListeners.size === 0
+  badgeListeners.add(listener)
+  if (first) {
+    attachBadgeSubscriptions()
+    recomputeBadgeState(false)
+  }
+  return () => {
+    badgeListeners.delete(listener)
+    if (badgeListeners.size === 0) detachBadgeSubscriptions()
+  }
+}
+
+function getInboxBadgeSnapshot(): InboxBadgeState {
+  if (badgeUnsubscribes !== null && badgeState !== null) {
+    return badgeState.badge
+  }
+  return recomputeBadgeState(false)
+}
+
+/** Exposes badge recomputation count for narrow-subscription regression tests. */
+export function _getInboxBadgeComputeCountForTests(): number {
+  return badgeComputeCount
+}
+
+/** Narrowly-subscribed badge hook for sidebar nav and Activity bar Inbox button. */
+export function useInboxBadge(): InboxBadgeState {
+  return useSyncExternalStore(subscribeInboxBadge, getInboxBadgeSnapshot, getInboxBadgeSnapshot)
 }
 
 /** Whether Inbox has at least one visible message, due reminder, or pending Bot delivery. */

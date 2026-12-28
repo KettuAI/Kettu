@@ -25,6 +25,8 @@ describe('readCardSaid', () => {
   it('holds what a card says to its limits', () => {
     expect(said({ type: 'size', height: 1e9 })).toEqual({ type: 'size', height: CARD_HEIGHT.most })
     expect(said({ type: 'size', height: -1 })).toEqual({ type: 'size', height: CARD_HEIGHT.least })
+    expect(said({ type: 'size', height: 240.8 })).toEqual({ type: 'size', height: 240.8 })
+    expect(said({ type: 'size', height: 240.6667 })).toEqual({ type: 'size', height: 240.67 })
     expect(said({ type: 'size', height: '10' })).toBeNull()
     expect(said({ type: 'size', height: Number.NaN })).toBeNull()
     expect(said({ type: 'send', text: 'x'.repeat(CARD_SEND_CHARS + 9) })).toEqual({
@@ -51,6 +53,8 @@ describe('the document of a card', () => {
       expect(document.indexOf('Content-Security-Policy')).toBeGreaterThan(0)
       expect(document.indexOf('Content-Security-Policy')).toBeLessThan(document.indexOf('go()'))
       expect(document).not.toContain('</script><b>')
+      expect(document).toContain('body.getBoundingClientRect().height')
+      expect(document).toContain('Math.abs(next - height) >= 0.25')
     }
   })
 

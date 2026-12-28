@@ -993,6 +993,8 @@ html[data-window-translucent] .ui-as-side {
   & .k-vs-band::after,
   & .k-vs-pulse,
   & .ks-jump[data-mark='waiting'] circle[data-cell='4'],
+  & .rc-wait,
+  & .rc-progress[data-live] > i[data-state='run']::after,
   & .ui-gf-bleed {
     animation-play-state: paused !important;
   }
@@ -1026,6 +1028,7 @@ html[data-window-translucent] .ui-as-side {
   & .ui-crsc__logo[data-busy],
   & .ksw-board-toggle__pulse,
   & .command-run-state__dot::before,
+  & .rc-spin,
   & .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before {
     animation-play-state: paused !important;
   }
