@@ -301,6 +301,11 @@ export interface AgentInit {
     prompt: PromptCapabilities
   }
   authMethods: AuthMethodInfo[]
+  /**
+   * Initial session config options advertised directly in `initialize._meta` (such as Grok's
+   * `_meta.modelState`), usable when hidden-session probing is unavailable.
+   */
+  initialConfig?: ConfigOption[]
   /** The capabilities as the agent sent them, for diagnostics. */
   raw: unknown
 }

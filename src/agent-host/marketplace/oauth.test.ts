@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { describe, expect, it } from 'vitest'
+import { EXA_KEYLESS_MCP_URL, EXA_MCP_ID, EXA_OAUTH_MCP_URL } from '@shared/marketplace'
 import { publicLookup } from '../plugin-runtime/network'
 import { MarketConnectionsService } from './connections'
 import { createPublicFetch } from './mcp-fetch'
@@ -1258,5 +1259,76 @@ describe('OAuth callback landing pages & response timing', () => {
     expect(html).toContain('data:image/svg+xml;base64,')
     expect(html).toContain('history.replaceState')
     expect(focused).toBe(1)
+  })
+
+  it('launches browser OAuth for Exa MCP via ?login instead of falling into keyless HTTP 200 (#13481)', async () => {
+    const exaPrm = 'https://mcp.exa.ai/.well-known/oauth-protected-resource/mcp'
+    const exaAs = 'https://auth.exa.ai'
+    const { fetcher, calls } = fakeFetch({
+      'POST https://mcp.exa.ai/mcp': (url) => {
+        if (url.searchParams.has('login')) {
+          return new Response('', {
+            status: 401,
+            headers: { 'WWW-Authenticate': `Bearer resource_metadata="${exaPrm}"` },
+          })
+        }
+        return json({ jsonrpc: '2.0', id: 1, result: { protocolVersion: '2025-06-18' } }, 200)
+      },
+      [`GET ${exaPrm}`]: () =>
+        json({ resource: EXA_KEYLESS_MCP_URL, authorization_servers: [exaAs] }),
+      [`GET ${exaAs}/.well-known/oauth-authorization-server`]: () =>
+        json({
+          issuer: exaAs,
+          authorization_endpoint: `${exaAs}/authorize`,
+          token_endpoint: `${exaAs}/token`,
+          registration_endpoint: `${exaAs}/register`,
+          response_types_supported: ['code'],
+          grant_types_supported: ['authorization_code', 'refresh_token'],
+          code_challenge_methods_supported: ['S256'],
+          token_endpoint_auth_methods_supported: ['none'],
+        }),
+      [`POST ${exaAs}/register`]: (_, init) => {
+        const reg = JSON.parse(String(init.body)) as Record<string, unknown>
+        return json({ ...reg, client_id: 'exa-client' }, 201)
+      },
+    })
+
+    for (const url of [EXA_OAUTH_MCP_URL, EXA_KEYLESS_MCP_URL]) {
+      calls.length = 0
+      const service = new MarketConnectionsService({
+        log: () => {},
+        servers: () => [
+          {
+            id: EXA_MCP_ID,
+            name: 'exa',
+            title: 'Exa Search',
+            source: 'registry',
+            version: '1.0.0',
+            agents: 'all',
+            on: true,
+            spec: {
+              type: 'http',
+              transport: 'streamable-http',
+              url,
+              headers: [],
+              oauth: { flow: 'browser' },
+            },
+          },
+        ],
+        headers: () => ({}),
+        keep: () => {},
+        changed: () => {},
+        fetch: fetcher,
+        publicFetch: fetcher,
+        now: () => 20_000,
+      })
+
+      const start = await service.connect(EXA_MCP_ID)
+      expect(start.kind).toBe('browser')
+      if (start.kind !== 'browser') throw new Error('expected browser OAuth flow')
+      expect(start.url).toContain(`${exaAs}/authorize`)
+      expect(calls[0]).toMatchObject({ method: 'POST', url: EXA_OAUTH_MCP_URL })
+      service.cancel(start.loginId)
+    }
   })
 })

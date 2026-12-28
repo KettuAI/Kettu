@@ -3,6 +3,7 @@
 import { agent, methods } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it } from 'vitest'
 import { harnessOf } from '@shared/agents'
+import type { ConfigOption } from '@shared/thread'
 import { AcpConnection, inProcessTransport } from './connection'
 import {
   hiddenRemoval,
@@ -10,6 +11,8 @@ import {
   removesHiddenSessions,
   removesHiddenSessionsForVersion,
 } from './hidden-sessions'
+import { initModelConfig, mergeInitConfig } from './init-models'
+import { AcpV2Connection } from './v2/connection'
 
 describe('Devin unprompted hidden-session probing (#6684)', () => {
   it('enables delete-unprompted removal only when deleteSession is advertised while keeping prompted hidden sessions off', () => {
@@ -160,5 +163,172 @@ describe('an agent whose removal was not checked', () => {
     }
     // One that was checked on some versions alone stays with those.
     expect(hiddenRemoval('junie', { closeSession: true, deleteSession: true }, '0.0.1')).toBeNull()
+  })
+})
+
+describe('Grok ACP initialize _meta.modelState discovery (#13475)', () => {
+  it('reads initialConfig from Grok initialize _meta.modelState when closeSession is true and deleteSession is false', async () => {
+    const app = agent({ name: 'grok' }).onRequest(methods.agent.initialize, () => ({
+      protocolVersion: 1,
+      agentInfo: { name: 'grok', title: 'Grok', version: '1.0.116' },
+      agentCapabilities: {
+        loadSession: true,
+        sessionCapabilities: { resume: {}, close: {}, fork: {} },
+      },
+      _meta: {
+        modelState: {
+          currentModelId: 'grok-4.6',
+          availableModels: [
+            { modelId: 'grok-4.6', name: 'Grok 4.6', description: 'Flagship model' },
+            { modelId: 'grok-4.7', name: 'Grok 4.7' },
+          ],
+        },
+      },
+    }))
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      agentId: 'grok',
+      name: 'Grok',
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+    })
+    try {
+      const init = await connection.initialize('0.1.112')
+      expect(init.capabilities.closeSession).toBe(true)
+      expect(init.capabilities.deleteSession).toBe(false)
+      expect(connection.unpromptedSessions).toBe(false)
+      expect(init.initialConfig).toEqual([
+        expect.objectContaining({ id: 'mode', category: 'mode', value: 'default' }),
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'grok-4.6',
+          choices: [
+            { value: 'grok-4.6', name: 'Grok 4.6', description: 'Flagship model' },
+            { value: 'grok-4.7', name: 'Grok 4.7' },
+          ],
+        },
+      ])
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('also reads _meta.modelState in ACP v2 initialize responses', async () => {
+    const incoming: unknown[] = []
+    let pushInbound: ((msg: unknown) => void) | null = null
+    const readable = new ReadableStream({
+      start(controller) {
+        pushInbound = (msg) => controller.enqueue(msg)
+      },
+    })
+    const writable = new WritableStream({
+      write(chunk: unknown) {
+        incoming.push(chunk)
+        const req = chunk as { id?: unknown; method?: unknown }
+        if (req.method === 'initialize') {
+          pushInbound?.({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: {
+              protocolVersion: 2,
+              info: { name: 'grok', title: 'Grok', version: '1.0.116' },
+              capabilities: { session: {} },
+              _meta: {
+                modelState: {
+                  currentModelId: 'grok-4.7',
+                  availableModels: [{ modelId: 'grok-4.7', name: 'Grok 4.7' }],
+                },
+              },
+            },
+          })
+        }
+      },
+    })
+    const connection = AcpV2Connection.connect(
+      { stream: { readable, writable }, close: () => {} },
+      {
+        agentId: 'grok',
+        name: 'Grok',
+        traffic: () => {},
+        account: () => {},
+        ignored: () => {},
+        log: () => {},
+      },
+    )
+    try {
+      const init = await connection.initialize('0.1.112')
+      expect(init.capabilities.closeSession).toBe(true)
+      expect(init.capabilities.deleteSession).toBe(false)
+      expect(connection.unpromptedSessions).toBe(false)
+      expect(init.initialConfig?.find((option) => option.category === 'model')).toEqual({
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'grok-4.7',
+        choices: [{ value: 'grok-4.7', name: 'Grok 4.7' }],
+      })
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('updates models via mergeInitConfig without dropping session-only options like reasoning_effort', () => {
+    expect(initModelConfig(undefined, 'grok')).toBeUndefined()
+    expect(initModelConfig({ modelState: { availableModels: [] } }, 'grok')).toBeUndefined()
+
+    const existing: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [{ value: 'default', name: 'Default' }],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'grok-4.6',
+        choices: [{ value: 'grok-4.6', name: 'Grok 4.6' }],
+      },
+      {
+        id: 'reasoning_effort',
+        name: 'Reasoning Effort',
+        category: 'thought_level',
+        type: 'select',
+        value: 'high',
+        choices: [
+          { value: 'high', name: 'High' },
+          { value: 'low', name: 'Low' },
+        ],
+      },
+    ]
+    const fresh = initModelConfig(
+      {
+        modelState: {
+          currentModelId: 'grok-4.7',
+          availableModels: [
+            { modelId: 'grok-4.6', name: 'Grok 4.6' },
+            { modelId: 'grok-4.7', name: 'Grok 4.7' },
+          ],
+        },
+      },
+      'grok',
+    )!
+    const merged = mergeInitConfig(existing, fresh)
+    expect(merged.map((option) => option.id)).toEqual(['mode', 'model', 'reasoning_effort'])
+    expect(merged.find((option) => option.id === 'model')?.choices).toEqual([
+      { value: 'grok-4.6', name: 'Grok 4.6' },
+      { value: 'grok-4.7', name: 'Grok 4.7' },
+    ])
+    expect(merged.find((option) => option.id === 'reasoning_effort')?.value).toBe('high')
   })
 })
