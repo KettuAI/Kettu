@@ -46,17 +46,17 @@ To make end-to-end review fast and actionable, every pull request must include:
 ### How pull requests are reviewed
 
 1. **Automatic checks**: the CLA, the target branch and title, the description, the linked issue, the Before and After pictures, and CI.
-2. **First review**: an automated review reads the whole change. Fix or answer each comment.
+2. **Two reviews that agree**: each one reads the whole change, and one approval is never enough. For now both are automated reviews run by the project; reviewers from the community take this over as they join. Fix or answer each comment.
 3. **Who decides**:
-   - **Interface changes** are looked at by the maintainer (`@Amigoer`), from the Before and After pictures.
-   - **Bug fixes that change nothing users see in the interface** merge once the review finds no open problem and CI is green.
-   - **Everything else**, and always workflows, dependencies, signing and updates, permissions, remote access, and licenses, is approved by the maintainer (`@Amigoer`).
+   - **Interface changes** are also looked at by the maintainer (`@Amigoer`), from the Before and After pictures.
+   - **Workflows, dependencies, signing and updates, permissions, remote access, and licenses** are also approved by the maintainer.
+   - **Everything else**, such as a bug fix or an approved feature that changes nothing users see, merges once both reviews agree and CI is green.
 
-A pull request merges only when the CLA is signed, every check is green, and every review conversation is resolved. Reviews by other community members are welcome and help the decision, but do not count as the approval.
+A pull request merges only when the CLA is signed, every check is green, and every review conversation is resolved. Pull requests merge into `dev`; only the maintainer merges into `main` and releases.
 
 - **At most 5 open pull requests per person** in this repository. Finish or close one before opening the next.
 - **14 days without an answer** to a review closes the pull request. You can reopen it when you are ready to go on.
-- **Becoming a reviewer**: after about 10 good merged pull requests you may be invited to help triage issues and review. People who do that reliably over time may be given the right to approve.
+- **Becoming a reviewer**: after about 10 good merged pull requests the maintainer may invite you. A reviewer's approval counts as one of the two reviews, except on their own pull requests, and a new commit needs new approvals.
 
 ### AI-assisted contributions
 
