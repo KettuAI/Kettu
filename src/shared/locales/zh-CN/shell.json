@@ -116,7 +116,7 @@
     "addFiles": "添加文件或照片",
     "addMenu": "打开 + 菜单",
     "captureArea": "截取区域到输入框",
-    "stashPrompt": "暂存草稿或展开暂存列表",
+    "stashPrompt": "暂存草稿或打开暂存箱",
     "toggleTerminal": "显示或隐藏终端",
     "newTerminal": "新建终端",
     "askSelection": "询问选中的内容",

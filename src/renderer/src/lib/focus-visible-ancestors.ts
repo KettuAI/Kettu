@@ -19,7 +19,6 @@ const FOCUS_VISIBLE_CONTAINERS = [
   '.kp-ftab',
   '.kg-row',
   '.ks-comments__row',
-  '.ks-stash-item',
   "[data-attachment-tile='image']",
 ].join(', ')
 

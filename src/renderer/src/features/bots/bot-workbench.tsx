@@ -70,8 +70,7 @@ import type { SelectOption } from '@renderer/features/session/composer/levels'
 import { useModeControl } from '@renderer/features/session/composer/mode-control'
 import { isSelect, onCycleKeys } from '@renderer/features/session/composer/options'
 import { PromptBox, type SlashNote } from '@renderer/features/session/composer/prompt-box'
-import { PromptStashTray } from '@renderer/features/session/composer/prompt-stash-tray'
-import { PromptStashTrigger } from '@renderer/features/session/composer/prompt-stash-trigger'
+import { PromptStashControl } from '@renderer/features/session/composer/prompt-stash-menu'
 import {
   migrateStashedPromptsScope,
   usePromptStash,
@@ -1747,17 +1746,6 @@ export function BotEmptyComposer({
     >
       <ThemeRegionBackground region="composer" />
       <ChatComposer
-        top={
-          <PromptStashTray
-            scopeKey={draft}
-            items={stash.items}
-            draft={stash.draft}
-            disabled={stash.disabled}
-            onRestore={stash.restoreEntry}
-            onRemove={stash.removeEntry}
-            onClearAll={stash.clearAll}
-          />
-        }
         field={
           <PromptBox
             box={box}
@@ -1791,12 +1779,15 @@ export function BotEmptyComposer({
         {...(disabled ? { approvalModes: [] } : modeControl)}
         models={[]}
         extra={
-          <PromptStashTrigger
+          <PromptStashControl
+            scopeKey={stash.scopeKey}
+            items={stash.items}
             draft={stash.draft}
-            count={stash.items.length}
             disabled={stash.disabled}
             onStash={stash.stashCurrent}
-            onToggleTray={stash.toggleTray}
+            onRestore={stash.restoreEntry}
+            onRemove={stash.removeEntry}
+            onClearAll={stash.clearAll}
           />
         }
         modelSlot={

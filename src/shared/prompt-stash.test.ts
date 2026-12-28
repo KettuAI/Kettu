@@ -7,14 +7,12 @@ import {
   applySwapStashedPrompt,
   botEmptyPromptStashScopeKey,
   canTriggerPromptStashShortcut,
-  countStashedMentions,
   filterStashedPromptsForScope,
   formatStashedPromptFullText,
   formatStashedPromptPreview,
   hasStashableContent,
   isDraftComment,
   isDraftFileComment,
-  isLongStashedPrompt,
   isPromptStashShortcutEvent,
   matchesBotEmptyPromptStashScope,
   matchesPromptStashScope,
@@ -30,7 +28,6 @@ import {
   PROMPT_STASH_STORAGE_KEY,
   referencedDraftSessionMentions,
   resolveBotChatSessionId,
-  resolvePromptStashEscapeAction,
   resolveRestoredComments,
   resolveRestoredDelegateTarget,
   serializeStashedPrompts,
@@ -266,24 +263,6 @@ describe('prompt-stash shared logic', () => {
       expect(canTriggerPromptStashShortcut({ ...base, settingsOpen: true })).toBe(false)
       expect(canTriggerPromptStashShortcut({ ...base, layerOpen: true })).toBe(false)
     })
-
-    it('steps Escape from clear-confirm to close inside the open tray', () => {
-      expect(resolvePromptStashEscapeAction({ open: false, confirmClear: true })).toBe('none')
-      expect(resolvePromptStashEscapeAction({ open: true, confirmClear: true })).toBe(
-        'clear-confirm',
-      )
-      expect(resolvePromptStashEscapeAction({ open: true, confirmClear: false })).toBe('close')
-    })
-
-    it('flags long or multi-line prompts as expandable', () => {
-      expect(isLongStashedPrompt('')).toBe(false)
-      expect(isLongStashedPrompt('   \n  ')).toBe(false)
-      expect(isLongStashedPrompt('Short single-line prompt')).toBe(false)
-      expect(isLongStashedPrompt('Line 1\nLine 2')).toBe(false)
-      expect(isLongStashedPrompt('Line 1\nLine 2\nLine 3')).toBe(true)
-      expect(isLongStashedPrompt('a'.repeat(140))).toBe(false)
-      expect(isLongStashedPrompt('a'.repeat(141))).toBe(true)
-    })
   })
 
   describe('sessionMentions, delegateTarget, persistence, and preview formatting (#6318)', () => {
@@ -423,32 +402,6 @@ describe('prompt-stash shared logic', () => {
           sessionMentions: [blankTitleRef],
         }),
       ).toBe('@sess-auth-1 and [[session:missing]]')
-    })
-
-    it('counts referenced session mentions alongside inline @ and plugin mentions without duplicates', () => {
-      expect(
-        countStashedMentions({
-          text: 'Check [[session:s_auth]] and [[session:s_auth]] with @README.md',
-          mentions: [],
-          sessionMentions: [sessionRefA, sessionRefB],
-        }),
-      ).toBe(2)
-
-      expect(
-        countStashedMentions({
-          text: 'Check [[session:s_auth]] and [[session:s_tests]]',
-          mentions: [
-            {
-              pluginId: 'p1',
-              source: 's1',
-              item: 'i1',
-              word: 'issue-1',
-              name: 'Issue 1',
-            },
-          ],
-          sessionMentions: [sessionRefA, sessionRefB],
-        }),
-      ).toBe(3)
     })
 
     it('treats session mention tokens as stashable text while ignoring empty delegate-only drafts', () => {
@@ -967,12 +920,9 @@ describe('prompt-stash shared logic', () => {
       ).toEqual([])
       expect(resolveRestoredComments({ scopeKey: 'sess-a' }, 'sess-a')).toEqual([])
 
-      expect(enComposer.stash.tagComments_one.trim().length).toBeGreaterThan(0)
-      expect(enComposer.stash.tagComments_other.trim().length).toBeGreaterThan(0)
-      expect(enComposer.stash.commentsOnly_one.trim().length).toBeGreaterThan(0)
-      expect(enComposer.stash.commentsOnly_other.trim().length).toBeGreaterThan(0)
-      expect(zhComposer.stash.tagComments_other.trim().length).toBeGreaterThan(0)
-      expect(zhComposer.stash.commentsOnly_other.trim().length).toBeGreaterThan(0)
+      expect(enComposer.stash.comments_one.trim().length).toBeGreaterThan(0)
+      expect(enComposer.stash.comments_other.trim().length).toBeGreaterThan(0)
+      expect(zhComposer.stash.comments_other.trim().length).toBeGreaterThan(0)
     })
   })
 })

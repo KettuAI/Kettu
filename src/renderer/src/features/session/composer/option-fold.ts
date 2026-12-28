@@ -35,6 +35,9 @@ export function useOptionFold(
     if (picker) observer.observe(picker)
     const mode = composer.querySelector('.ui-ccc__approval:not(.kettu-option)')
     if (mode) observer.observe(mode)
+    // The stash gains and loses a button with the box's text.
+    const stash = composer.querySelector('.ks-stash-controls')
+    if (stash) observer.observe(stash)
     return () => {
       observer.disconnect()
       delete composer.dataset.options
