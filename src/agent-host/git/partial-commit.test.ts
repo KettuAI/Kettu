@@ -915,4 +915,115 @@ describe('git partial-file commit, amend, and commit context (#11097)', () => {
     expect(await readFile(path.join(fixture.repo, 'renamed.ts'), 'utf8')).toBe(disk)
     expect(gitSync(fixture.repo, 'status', '--short')).toBe('M renamed.ts')
   })
+
+  const bomEncodings: Array<{
+    label: string
+    encode: (text: string) => Buffer
+    bom: Buffer
+  }> = [
+    {
+      label: 'UTF-16LE with BOM',
+      bom: Buffer.from([0xff, 0xfe]),
+      encode: (text) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]),
+    },
+    {
+      label: 'UTF-16BE with BOM',
+      bom: Buffer.from([0xfe, 0xff]),
+      encode: (text) => {
+        const body = Buffer.from(text, 'utf16le')
+        body.swap16()
+        return Buffer.concat([Buffer.from([0xfe, 0xff]), body])
+      },
+    },
+    {
+      label: 'UTF-8 with BOM',
+      bom: Buffer.from([0xef, 0xbb, 0xbf]),
+      encode: (text) => Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text, 'utf8')]),
+    },
+  ]
+
+  it.each(bomEncodings)(
+    'removes deleted BOM-encoded file completely from HEAD and index when all lines are selected ($label, #13211)',
+    async ({ label, encode }) => {
+      const content = encode('first\nsecond\nthird\n')
+      const fixture = await createRepoFixture({
+        'keep.txt': 'stay\n',
+        'bom.txt': content,
+      })
+      cleanups.push(() => fixture.cleanup())
+
+      await rm(path.join(fixture.repo, 'bom.txt'))
+      const { oldVersion, newVersion, changes } = await diffChangesOf(
+        fixture.exec,
+        fixture.repo,
+        'bom.txt',
+      )
+      expect(newVersion, label).toBeNull()
+      expect(changes.length, label).toBeGreaterThan(0)
+
+      const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+      cleanups.push(() => service.dispose())
+
+      await service.commitChanges(fixture.repo, `delete all lines (${label})`, ['bom.txt'], {
+        partialFiles: [
+          {
+            path: 'bom.txt',
+            oldPath: null,
+            oldVersion,
+            newVersion: null,
+            changes,
+          },
+        ],
+      })
+
+      // File must be completely removed from HEAD and index, never left as a 2-byte/3-byte BOM zombie.
+      expect(gitSync(fixture.repo, 'ls-tree', '-r', '--name-only', 'HEAD'), label).toBe('keep.txt')
+      expect(gitSync(fixture.repo, 'status', '--short'), label).toBe('')
+      expect(gitSync(fixture.repo, 'diff', '--cached'), label).toBe('')
+    },
+  )
+
+  it.each(bomEncodings)(
+    'preserves BOM when partially deleting a subset of lines from a deleted BOM-encoded file ($label, #13211)',
+    async ({ label, encode, bom }) => {
+      const text = 'first\nsecond\nthird\n'
+      const content = encode(text)
+      const fixture = await createRepoFixture({
+        'bom.txt': content,
+      })
+      cleanups.push(() => fixture.cleanup())
+
+      await rm(path.join(fixture.repo, 'bom.txt'))
+      const { oldVersion } = await diffChangesOf(fixture.exec, fixture.repo, 'bom.txt')
+      const lines = splitLinesKeepEol(text)
+      // Delete only the middle line (`second\n`), keeping `first\n` and `third\n`.
+      const deleteMiddle: DiffChangeRef = {
+        oldStart: 1,
+        oldCount: 1,
+        newStart: 0,
+        newCount: 0,
+        contentHash: hashDiffChange([lines[1]!], []),
+      }
+
+      const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+      cleanups.push(() => service.dispose())
+
+      await service.commitChanges(fixture.repo, `delete middle line (${label})`, ['bom.txt'], {
+        partialFiles: [
+          {
+            path: 'bom.txt',
+            oldPath: null,
+            oldVersion,
+            newVersion: null,
+            changes: [deleteMiddle],
+          },
+        ],
+      })
+
+      const committed = gitShowBytes(fixture.repo, 'HEAD:bom.txt')
+      expect(committed.subarray(0, bom.length), label).toEqual(bom)
+      expect(committed, label).toEqual(encode('first\nthird\n'))
+      expect(gitSync(fixture.repo, 'status', '--short'), label).toBe('D bom.txt')
+    },
+  )
 })

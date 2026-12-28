@@ -140,21 +140,36 @@ function filterOf(value: unknown): SheetFilter | null {
     }
     const letters = columnName(column.colId)
     if (column.filters) {
-      const values = (column.filters.filters ?? [])
-        .filter((v): v is string => typeof v === 'string' && v.length <= SHEET_LIMITS.filterValue)
-        .slice(0, SHEET_LIMITS.filterValues)
+      const rawValues = column.filters.filters ?? []
+      if (
+        rawValues.length > SHEET_LIMITS.filterValues ||
+        rawValues.some((v) => typeof v !== 'string' || v.length > SHEET_LIMITS.filterValue)
+      ) {
+        continue
+      }
+      const values = rawValues
       columns[letters] = column.filters.blank ? { values, blank: true } : { values }
     } else if (column.customFilters) {
-      const rules: FilterRule[] = column.customFilters.customFilters.slice(0, 2).flatMap((f) => {
+      const rawRules = column.customFilters.customFilters
+      if (rawRules.length === 0 || rawRules.length > 2) continue
+      const rules: FilterRule[] = []
+      let valid = true
+      for (const f of rawRules) {
         const op = (Object.keys(OPERATORS) as FilterOperator[]).find(
           (key) => OPERATORS[key] === (f.operator ?? 'equal'),
         )
         const value = f.val
-        if (!op || (typeof value !== 'number' && typeof value !== 'string')) return []
-        if (typeof value === 'string' && value.length > SHEET_LIMITS.filterValue) return []
-        return [{ op, value }]
-      })
-      if (rules.length > 0) {
+        if (
+          !op ||
+          (typeof value !== 'number' && typeof value !== 'string') ||
+          (typeof value === 'string' && value.length > SHEET_LIMITS.filterValue)
+        ) {
+          valid = false
+          break
+        }
+        rules.push({ op, value })
+      }
+      if (valid && rules.length > 0) {
         columns[letters] = column.customFilters.and ? { rules, and: true } : { rules }
       }
     }
