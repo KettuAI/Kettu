@@ -690,28 +690,60 @@ export class AgentInboxStore {
   }
 
   /**
-   * Durably writes (or updates in-place for the same turn) an auto-archive summary to disk before
-   * the session archives. Rolls back in-memory state and throws if disk persistence fails.
+   * Durably writes (or updates in-place for the same turn, an unarchived prior auto-archive
+   * summary, or an existing open Bot work item) an auto-archive summary to disk before the
+   * session archives. Rolls back in-memory state and throws if disk persistence fails.
    */
-  async upsertAutoArchiveSummary(input: CreateAgentInboxItemInput): Promise<AgentInboxItem> {
+  async upsertAutoArchiveSummary(
+    input: CreateAgentInboxItemInput,
+    options?: { reuseOpenSessionItem?: boolean },
+  ): Promise<AgentInboxItem> {
     if (this.options.file.readOnly === true) {
       throw new HostError('unavailable', 'Inbox storage is read-only; could not write summary.')
     }
     const at = this.now()
     const renderKind = input.renderKind ?? defaultAgentInboxRenderKind(input.kind, input.options)
     const sender = resolveAgentInboxSender(input)
+    const sessionItems = [...this.items.values()]
+      .filter((existing) => existing.sessionId === input.sessionId)
+      .sort(compareOpen)
     const sameTurn =
       input.turnId !== undefined && input.turnId !== ''
-        ? [...this.items.values()].find(
+        ? sessionItems.find(
             (existing) =>
-              existing.sessionId === input.sessionId &&
               existing.turnId === input.turnId &&
               (existing.autoArchiveSummary === true || existing.kind === 'report'),
           )
         : undefined
-    const id = sameTurn?.id ?? `ibx-${this.random()}`
-    const prevSnapshot = sameTurn ? cloneItem(sameTurn) : null
-    const muted = this.isMuted(sender)
+    const unarchivedPriorSummary = !sameTurn
+      ? sessionItems.find(
+          (existing) =>
+            existing.status === 'open' &&
+            existing.done === undefined &&
+            existing.autoArchiveSummary === true &&
+            existing.sessionArchived !== true &&
+            existing.wasArchived !== true,
+        )
+      : undefined
+    const openSessionItem =
+      !sameTurn && !unarchivedPriorSummary && options?.reuseOpenSessionItem === true
+        ? sessionItems.find(
+            (existing) =>
+              existing.status === 'open' &&
+              existing.done === undefined &&
+              existing.sessionArchived !== true &&
+              existing.wasArchived !== true,
+          )
+        : undefined
+    const reusable = sameTurn ?? unarchivedPriorSummary ?? openSessionItem
+    const isSameTurn = sameTurn !== undefined && reusable === sameTurn
+    const inheritOptional =
+      isSameTurn || (openSessionItem !== undefined && openSessionItem.autoArchiveSummary !== true)
+    const id = reusable?.id ?? `ibx-${this.random()}`
+    const prevSnapshot = reusable ? cloneItem(reusable) : null
+    const muted =
+      this.isMuted(sender) ||
+      (input.botId !== undefined && this.isMuted({ kind: 'bot', id: input.botId }))
     const item: AgentInboxItem = {
       id,
       sessionId: input.sessionId,
@@ -728,43 +760,45 @@ export class AgentInboxStore {
       title: input.title,
       ...(input.context !== undefined ? { context: input.context } : {}),
       taskTitle: input.taskTitle,
-      createdAt: sameTurn ? sameTurn.createdAt : at,
+      createdAt: isSameTurn && reusable ? reusable.createdAt : at,
       updatedAt: at,
       unread: !muted && (input.unread ?? true),
       status: 'open',
       ...(input.facts && input.facts.length > 0
         ? { facts: structuredClone(input.facts) }
-        : sameTurn?.facts
-          ? { facts: structuredClone(sameTurn.facts) }
+        : inheritOptional && reusable?.facts
+          ? { facts: structuredClone(reusable.facts) }
           : {}),
       ...(input.suggestions && input.suggestions.length > 0
         ? { suggestions: [...input.suggestions] }
-        : sameTurn?.suggestions
-          ? { suggestions: [...sameTurn.suggestions] }
+        : inheritOptional && reusable?.suggestions
+          ? { suggestions: [...reusable.suggestions] }
           : {}),
       ...(input.link
         ? { link: { ...input.link } }
-        : sameTurn?.link
-          ? { link: { ...sameTurn.link } }
+        : inheritOptional && reusable?.link
+          ? { link: { ...reusable.link } }
           : {}),
       ...(input.artifacts && input.artifacts.length > 0
         ? { artifacts: structuredClone(input.artifacts) }
-        : sameTurn?.artifacts
-          ? { artifacts: structuredClone(sameTurn.artifacts) }
+        : inheritOptional && reusable?.artifacts
+          ? { artifacts: structuredClone(reusable.artifacts) }
           : {}),
       ...(input.finished
         ? { finished: structuredClone(input.finished) }
-        : sameTurn?.finished
-          ? { finished: structuredClone(sameTurn.finished) }
+        : inheritOptional && reusable?.finished
+          ? { finished: structuredClone(reusable.finished) }
           : {}),
       ...(input.turnId !== undefined ? { turnId: input.turnId } : {}),
       autoArchiveSummary: true,
       ...(input.notDone !== undefined
         ? { notDone: input.notDone }
-        : sameTurn?.notDone !== undefined
-          ? { notDone: sameTurn.notDone }
+        : inheritOptional && reusable?.notDone !== undefined
+          ? { notDone: reusable.notDone }
           : {}),
-      ...(input.sessionArchived === true ? { sessionArchived: true } : {}),
+      ...(input.sessionArchived === true
+        ? { sessionArchived: true, wasArchived: true as const }
+        : {}),
     }
 
     const prevMap = new Map<string, AgentInboxItem>()
@@ -814,8 +848,9 @@ export class AgentInboxStore {
       item.finished = structuredClone(meta.finished)
       changed = true
     }
-    if (meta.sessionArchived === true && item.sessionArchived !== true) {
+    if (meta.sessionArchived === true && (item.sessionArchived !== true || !item.wasArchived)) {
       item.sessionArchived = true
+      item.wasArchived = true
       changed = true
     } else if (meta.sessionArchived === false && item.sessionArchived !== undefined) {
       delete item.sessionArchived
@@ -842,8 +877,9 @@ export class AgentInboxStore {
       if (!targets.has(item.sessionId)) continue
       if (archived) {
         if (item.autoArchiveSummary !== true) continue
-        if (item.sessionArchived === true) continue
+        if (item.sessionArchived === true && item.wasArchived === true) continue
         item.sessionArchived = true
+        item.wasArchived = true
         item.updatedAt = at
         updated.push(item)
       } else {

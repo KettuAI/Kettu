@@ -19,6 +19,7 @@ export interface AgentInboxFinishedPullRequest {
   url: string
   repo: string
   number: number
+  state?: 'open' | 'draft' | 'merged' | 'closed'
 }
 
 export interface AgentInboxFinished {
@@ -169,6 +170,7 @@ export interface AgentInboxFact {
   label: string
   value: string
   mono?: boolean
+  url?: string
 }
 
 export interface AgentInboxLink {
@@ -292,6 +294,8 @@ export interface AgentInboxItem {
   notDone?: string
   /** Snapshot of whether the linked session is archived (live `SessionSummary.archivedAt` wins). */
   sessionArchived?: boolean
+  /** Sticky flag set once the session actually archived for this summary (survives later unarchive). */
+  wasArchived?: true
 }
 
 export type AgentInboxCheck<T> = { ok: true; value: T } | { ok: false; error: string }
@@ -1693,11 +1697,14 @@ function parsePersistedFacts(raw: unknown): AgentInboxFact[] | undefined {
   for (const item of raw) {
     if (!isPlainObject(item)) continue
     if (typeof item.label !== 'string' || item.label === '') continue
-    if (typeof item.value !== 'string' || item.value === '') continue
+    if (typeof item.value !== 'string') continue
+    const url =
+      typeof item.url === 'string' && isSafeAgentInboxUrl(item.url) ? item.url.trim() : undefined
     out.push({
       label: item.label,
       value: item.value,
       ...(item.mono === true ? { mono: true } : {}),
+      ...(url ? { url } : {}),
     })
   }
   return out.length > 0 ? out : undefined
@@ -1729,6 +1736,8 @@ function parsePersistedDone(raw: unknown): AgentInboxDone | undefined {
   }
 }
 
+const PR_STATES = new Set(['open', 'draft', 'merged', 'closed'])
+
 function parsePersistedFinished(raw: unknown): AgentInboxFinished | undefined {
   if (!isPlainObject(raw)) return undefined
   if (!isNonNegativeInt(raw.steps)) return undefined
@@ -1741,7 +1750,16 @@ function parsePersistedFinished(raw: unknown): AgentInboxFinished | undefined {
       if (typeof pr.url !== 'string' || !isSafeAgentInboxUrl(pr.url)) continue
       if (typeof pr.repo !== 'string' || pr.repo.trim() === '') continue
       if (!isPositiveInt(pr.number)) continue
-      parsed.push({ url: pr.url, repo: pr.repo, number: pr.number })
+      const state =
+        typeof pr.state === 'string' && PR_STATES.has(pr.state)
+          ? (pr.state as AgentInboxFinishedPullRequest['state'])
+          : undefined
+      parsed.push({
+        url: pr.url,
+        repo: pr.repo,
+        number: pr.number,
+        ...(state ? { state } : {}),
+      })
     }
     if (parsed.length > 0) pullRequests = parsed
   }
@@ -1831,5 +1849,6 @@ export function parseAgentInboxItem(raw: unknown): AgentInboxItem | null {
       ? { notDone: raw.notDone.trim().slice(0, AGENT_INBOX_LIMITS.maxNotDoneChars) }
       : {}),
     ...(typeof raw.sessionArchived === 'boolean' ? { sessionArchived: raw.sessionArchived } : {}),
+    ...(raw.wasArchived === true ? { wasArchived: true as const } : {}),
   }
 }

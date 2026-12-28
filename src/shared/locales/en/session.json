@@ -2044,7 +2044,7 @@
     "agentTurnedOff": "{{agent}} is turned off",
     "openAgent": "Open agent",
     "botMovedComposer": "This Bot has moved to another computer. The chat stays here and can only be read.",
-    "archivedComposer": "This session is archived and no longer takes messages.",
+    "archivedComposer": "This session is archived.",
     "autoArchivedLine": "Summary sent to Inbox, session archived",
     "archivedReplyPlaceholder": "Say something to restore and keep going…",
     "archivedProjectComposer": "This session's project ({{project}}) is archived and no longer takes messages.",

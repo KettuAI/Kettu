@@ -31,7 +31,7 @@ import {
   type AgentInboxStoreState,
   type OverviewLoadResult,
 } from '@shared/home-inbox'
-import { errorCode, errorMessage, host, hostAt, learnAgentInboxHost } from '@renderer/lib/host'
+import { errorCode, errorMessage, hostAt, learnAgentInboxHost } from '@renderer/lib/host'
 import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 
 const UNSUPPORTED_RPC_RE = /\bunknown method\b|\bnot implemented\b|\bmethod not found\b/i
@@ -283,15 +283,22 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
       } catch (firstErr) {
         const code = errorCode(firstErr)
         const msg = errorMessage(firstErr)
+        const sessionMissing =
+          prev !== undefined && !useSessionsStore.getState().byId[prev.sessionId]
         const legacyArchivedRefusal =
           isSubstantive &&
-          sessionIsArchived &&
+          (sessionIsArchived || sessionMissing) &&
           prev !== undefined &&
           code === 'unavailable' &&
           /no longer available/i.test(msg)
         if (!legacyArchivedRefusal) throw firstErr
         // Older host without auto-unarchive in `agentInbox.answer`: restore first, then retry.
-        await host('sessions.unarchive', { sessionId: prev.sessionId })
+        // If unarchive fails (e.g. session was genuinely deleted), surface the original error.
+        try {
+          await hostAt(hostId, 'sessions.unarchive', { sessionId: prev.sessionId })
+        } catch {
+          throw firstErr
+        }
         ;({ item } = await callAnswer())
       }
       learnAgentInboxHost(item.id, hostId)

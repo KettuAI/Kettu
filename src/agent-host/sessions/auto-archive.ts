@@ -1,13 +1,18 @@
 // Pure & host helpers for PR 3 auto-archive summary metadata, storage parsing, and atomic unarchive-on-send.
 
-import type { AgentInboxFinished } from '@shared/agent-inbox'
+import { backgroundTaskCount, type StillRunning } from '@shared/agent-host'
+import type { AgentInboxFinished, AgentInboxFinishedPullRequest } from '@shared/agent-inbox'
 import { isWorktreeUnreadable } from '@shared/git'
 import type { SessionAutoArchived } from '@shared/session-auto-archive'
-import { threadEntries, type StopReason } from '@shared/thread'
+import { threadEntries, type StopReason, type ThreadEntry } from '@shared/thread'
+import { turnEndedNotice, turnEndedSoundScenario } from '../attention'
 import { HostError, invalidParams } from '../errors'
+import type { GitServiceApi } from '../git/api'
 import { t } from '../i18n'
 import { folderGone } from '../project-move/gone'
-import { sessionPullRequests } from './pull-requests'
+import type { StoredThread } from '../threads/model'
+import { turnEndText } from './notices'
+import { githubReferenceKey, sessionPullRequests } from './pull-requests'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live, Turn } from './live'
@@ -32,7 +37,10 @@ export interface AutoArchiveSessionHost {
   addInfoNotice(live: Live, title: string, description?: string): void
   pauseQueue(live: Live): void
   readHead(record: SessionRecord): Promise<unknown>
+  readThread?(record: SessionRecord): Promise<StoredThread | null>
   revive(sessionId: string): Promise<unknown>
+  titleOf(live: Live): string
+  stillRunning(live: Live): StillRunning | null
   archive(
     sessionId: string,
     subSessions?: boolean,
@@ -55,6 +63,9 @@ export function runArchiveWhenIdle(
 ): void {
   const live = host.liveOf(sessionId)
   if (live?.turn && !live.turn.ended) {
+    // Only user follow-ups sent AFTER the agent armed turn-end archive cancel it;
+    // user messages already queued before arming still block in `settlePendingTurnEndArchive`.
+    live.turn.userInterrupted = false
     live.archiveAfterTurn = {
       byAgent,
       ...(options?.inboxItemId ? { inboxItemId: options.inboxItemId } : {}),
@@ -157,7 +168,9 @@ export function settlePendingTurnEndArchive(
   if (live.closing) return
   turn.autoArchiveScheduled = true
   host.pauseQueue(live)
-  const finishedMeta = inboxItemId ? buildAutoArchiveFinished(live, turn, host.now()) : undefined
+  const finishedMeta = inboxItemId
+    ? buildAutoArchiveFinished(live, turn, host.now(), host.deps.git?.() ?? null)
+    : undefined
   queueMicrotask(() => {
     if (inboxItemId && finishedMeta) {
       host.deps.agentInbox?.updateAutoArchiveSummaryMeta?.(inboxItemId, {
@@ -166,13 +179,79 @@ export function settlePendingTurnEndArchive(
     }
     void runArchiveByAgent(host, live.id, byAgent, {
       ...(inboxItemId ? { autoArchiveInboxItemId: inboxItemId } : {}),
-    }).catch((error: unknown) => {
-      host.deps.diagnostics.log(
-        'warn',
-        `Could not archive session ${live.id}: ${(error as Error).message}`,
-      )
-    })
+    }).then(
+      () => {
+        turn.autoArchiveNotify?.('archived', inboxItemId)
+      },
+      (error: unknown) => {
+        host.deps.diagnostics.log(
+          'warn',
+          `Could not archive session ${live.id}: ${(error as Error).message}`,
+        )
+        turn.autoArchiveNotify?.('failed', inboxItemId)
+      },
+    )
   })
+}
+
+/** Emits the standard `turn-ended` attention event matching `endTurn` formatting and sound routing. */
+export function emitTurnEndedAttention(
+  host: Pick<AutoArchiveSessionHost, 'deps' | 'titleOf' | 'stillRunning'>,
+  live: Live,
+  stopReason: StopReason,
+  reply: string | null,
+  changed: number,
+): void {
+  const text = reply ?? turnEndText(stopReason)
+  const soundScenario = turnEndedSoundScenario(live.record.origin, live.record.startedBy)
+  const backgroundTasks = backgroundTaskCount(host.stillRunning(live))
+  const { title, meta } = turnEndedNotice(host.titleOf(live), stopReason, reply, {
+    changed,
+    backgroundTasks,
+    soundScenario,
+  })
+  host.deps.events.attention(
+    live.id,
+    'turn-ended',
+    title,
+    changed > 0 ? t('attention.withChanges', { text, count: changed }) : text,
+    undefined,
+    undefined,
+    meta,
+  )
+}
+
+/**
+ * Emits exactly one completion attention notification after an agent-requested turn-end archive
+ * settles: on success, uses the Inbox summary title/body/notDone and routes clicks to that Inbox
+ * item; on failure, emits the standard turn-ended notification opening the session.
+ */
+export function emitAutoArchiveOutcomeAttention(
+  host: Pick<AutoArchiveSessionHost, 'deps' | 'titleOf' | 'stillRunning'>,
+  live: Live,
+  stopReason: StopReason,
+  reply: string | null,
+  changed: number,
+  outcome: 'archived' | 'failed',
+  inboxItemId?: string,
+): void {
+  if (outcome === 'archived' && inboxItemId) {
+    const summary = host.deps.agentInbox?.get?.(inboxItemId) ?? null
+    if (summary) {
+      const doneText = summary.context?.trim() || reply?.trim() || ''
+      const notDoneText = summary.notDone?.trim()
+        ? t('attention.notDone', { text: summary.notDone.trim() })
+        : ''
+      const body = [doneText, notDoneText].filter(Boolean).join('\n') || summary.title
+      const soundScenario = turnEndedSoundScenario(live.record.origin, live.record.startedBy)
+      host.deps.events.attention(live.id, 'turn-ended', summary.title, body, undefined, undefined, {
+        ...(soundScenario ? { soundScenario } : {}),
+        inboxItemId: summary.id,
+      })
+      return
+    }
+  }
+  emitTurnEndedAttention(host, live, stopReason, reply, changed)
 }
 
 const isStoredTime = (value: unknown): value is number =>
@@ -207,30 +286,90 @@ export function parseStoredArchiveFields(
   return out
 }
 
-/** Computes step count, elapsed duration, and GitHub PR references for an auto-archive summary. */
-export function buildAutoArchiveFinished(live: Live, turn: Turn, now: number): AgentInboxFinished {
-  const entries = threadEntries(live.thread)
-  let toolSteps = 0
-  let priorDurationMs = 0
-  for (const entry of entries) {
-    if (entry.kind === 'tool') toolSteps += 1
-    else if (entry.kind === 'turn_end' && Number.isFinite(entry.durationMs)) {
-      priorDurationMs += Math.max(0, entry.durationMs)
-    }
-  }
-  const durationMs = priorDurationMs + Math.max(0, now - turn.startedAt)
-  const prs = sessionPullRequests(live.record, null, null)
-  const pullRequests: Array<{ url: string; repo: string; number: number }> = []
+function collectFinishedPullRequests(
+  record: SessionRecord,
+  git: GitServiceApi | null,
+): AgentInboxFinishedPullRequest[] {
+  const prs = sessionPullRequests(record, null, git)
+  const out: AgentInboxFinishedPullRequest[] = []
+  const seen = new Set<string>()
   for (const pr of prs) {
-    const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/i.exec(pr.url)
-    if (!m) continue
-    const num = Number(m[2])
-    if (Number.isSafeInteger(num) && num > 0) {
-      pullRequests.push({ url: pr.url, repo: m[1]!, number: num })
+    const repo = `${pr.owner}/${pr.repo}`
+    const key = githubReferenceKey(pr.url) ?? `${repo.toLowerCase()}#${pr.number}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      url: pr.url,
+      repo,
+      number: pr.number,
+      ...(pr.state ? { state: pr.state } : {}),
+    })
+  }
+  return out
+}
+
+function summarizeEntriesStats(entries: readonly ThreadEntry[]): {
+  steps: number
+  durationMs: number
+} {
+  let steps = 0
+  let durationMs = 0
+  for (const entry of entries) {
+    if (entry.kind === 'tool') steps += 1
+    else if (entry.kind === 'turn_end' && Number.isFinite(entry.durationMs)) {
+      durationMs += Math.max(0, entry.durationMs)
     }
   }
+  return { steps, durationMs }
+}
+
+/** Computes step count, elapsed duration, and GitHub PR references for an auto-archive summary. */
+export function buildAutoArchiveFinished(
+  live: Live,
+  turn: Turn,
+  now: number,
+  git: GitServiceApi | null = null,
+): AgentInboxFinished {
+  const stats = summarizeEntriesStats(threadEntries(live.thread))
+  const durationMs = stats.durationMs + Math.max(0, now - turn.startedAt)
+  const pullRequests = collectFinishedPullRequests(live.record, git)
   return {
-    steps: Math.max(1, toolSteps),
+    steps: Math.max(1, stats.steps),
+    durationMs,
+    ...(pullRequests.length > 0 ? { pullRequests } : {}),
+  }
+}
+
+/** Computes finished stats (steps, duration, PRs with state) for any local live or idle session. */
+export async function buildAutoArchiveFinishedForSession(
+  host: AutoArchiveSessionHost,
+  sessionId: string,
+  fallbackDurationMs?: number,
+): Promise<AgentInboxFinished | undefined> {
+  if (!host.has(sessionId)) return undefined
+  const record = host.recordOf(sessionId)
+  const live = host.liveOf(sessionId)
+  let entries: ThreadEntry[] = live ? threadEntries(live.thread) : []
+  if (!live && host.readThread) {
+    const stored = await host.readThread(record).catch(() => null)
+    if (stored) entries = stored.entries.map((item) => item.entry)
+  }
+  const stats = summarizeEntriesStats(entries)
+  const runningMs =
+    live?.turn && !live.turn.ended ? Math.max(0, host.now() - live.turn.startedAt) : 0
+  const computedDuration = stats.durationMs + runningMs
+  const durationMs =
+    computedDuration > 0
+      ? computedDuration
+      : typeof fallbackDurationMs === 'number' &&
+          Number.isFinite(fallbackDurationMs) &&
+          fallbackDurationMs > 0
+        ? Math.round(fallbackDurationMs)
+        : 0
+  const pullRequests = collectFinishedPullRequests(record, host.deps.git?.() ?? null)
+  if (stats.steps === 0 && durationMs === 0 && pullRequests.length === 0) return undefined
+  return {
+    steps: stats.steps,
     durationMs,
     ...(pullRequests.length > 0 ? { pullRequests } : {}),
   }

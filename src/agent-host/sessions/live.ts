@@ -197,6 +197,8 @@ export interface Turn {
   userInterrupted?: boolean
   /** True when finishTurn scheduled an agent-requested auto-archive after a clean turn end. */
   autoArchiveScheduled?: boolean
+  /** Callback registered by `endTurn` to emit one completion notice once auto-archive settles. */
+  autoArchiveNotify?: (outcome: 'archived' | 'failed', inboxItemId?: string) => void
   /** The window or device that sent the message, which a failed turn gives it back to. */
   portId: string | null
   ended: boolean

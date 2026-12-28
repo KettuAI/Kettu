@@ -547,7 +547,8 @@ function indexSendersAndFailures(
         putIfStronger(senderBySession, rootId, sender)
       }
     }
-    if (sender.bot) putIfStronger(senderByBot, sender.bot.id, sender)
+    if (sender.sender.kind === 'bot' && sender.bot)
+      putIfStronger(senderByBot, sender.bot.id, sender)
   }
 
   const failedInboxByRoutine = new Map<string, AgentInboxItem>()

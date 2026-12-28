@@ -1773,7 +1773,11 @@ export interface SessionPullRequest {
   failing: boolean // an open one has a failing check
 }
 
-import type { SessionAutoArchived, SessionSendParams } from './session-auto-archive'
+import type {
+  AutoArchiveSummaryPayload,
+  SessionAutoArchived,
+  SessionSendParams,
+} from './session-auto-archive'
 export type { SessionAutoArchived } from './session-auto-archive'
 export interface SessionSummary {
   id: string
@@ -4105,7 +4109,7 @@ export interface HostContract
   }
   /** Internal tool/Bot archive RPC for remote work sessions without bypassing user read-only guards. */
   'sessions.toolArchive': {
-    params: { sessionId: string; subSessions?: boolean }
+    params: { sessionId: string; subSessions?: boolean; summary?: AutoArchiveSummaryPayload }
     result: void
   }
   /** Internal tool/Bot rename RPC for remote work sessions without bypassing user read-only guards. */

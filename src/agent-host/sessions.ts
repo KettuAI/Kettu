@@ -85,7 +85,6 @@ import { fileURLToPath } from 'node:url'
 import {
   ALREADY_ANSWERED,
   REMOVED_WHILE_STARTING,
-  backgroundTaskCount,
   type AgentStatus,
   type ArchivedSessionsPage,
   type ArchivedSessionsStats,
@@ -431,8 +430,6 @@ import {
   replySummary,
   requestParts,
   requestText,
-  turnEndedNotice,
-  turnEndedSoundScenario,
   workRequestNotice,
 } from './attention'
 import type { InboxSessionMeta } from './inbox/auto-report'
@@ -991,7 +988,6 @@ import {
   unknownSession,
   stoppedNotice,
   contextOverflowNotice,
-  turnEndText,
   stepLimit,
   outOfCreditNotice,
   providerKeyNotice,
@@ -1160,6 +1156,9 @@ import {
 import { SessionImports, type TitledImportParams } from './sessions/imports'
 import { MovedBotChats, refuseMovedChat, type LeavingBotChats } from './sessions/moved-bot-chats'
 import {
+  buildAutoArchiveFinishedForSession,
+  emitAutoArchiveOutcomeAttention,
+  emitTurnEndedAttention as emitNormalTurnEndedAttention,
   runArchiveByAgent,
   runArchiveWhenIdle,
   runSendWithOptionalUnarchive,
@@ -32744,23 +32743,7 @@ export class SessionManager {
     reply: string | null,
     changed: number,
   ): void {
-    const text = reply ?? turnEndText(stopReason)
-    const soundScenario = turnEndedSoundScenario(live.record.origin, live.record.startedBy)
-    const backgroundTasks = backgroundTaskCount(this.stillRunning(live))
-    const { title, meta } = turnEndedNotice(this.titleOf(live), stopReason, reply, {
-      changed,
-      backgroundTasks,
-      soundScenario,
-    })
-    this.deps.events.attention(
-      live.id,
-      'turn-ended',
-      title,
-      changed > 0 ? t('attention.withChanges', { text, count: changed }) : text,
-      undefined,
-      undefined,
-      meta,
-    )
+    emitNormalTurnEndedAttention(this.autoArchiveHost(), live, stopReason, reply, changed)
   }
 
   /** Whether a queued user or inter-session follow-up is about to steer out of `waitingBackground`. */
@@ -33498,8 +33481,21 @@ export class SessionManager {
           if (reply) live.record.lastTurn.summary = cutText(reply, 140)
           this.touch(live.id)
         }
-        if (!suppressTurnEndUnread && !alreadyNotifiedByWait && !turn.autoArchiveScheduled) {
-          this.emitTurnEndedAttention(live, stopReason, reply, changed)
+        if (!suppressTurnEndUnread && !alreadyNotifiedByWait) {
+          if (turn.autoArchiveScheduled) {
+            turn.autoArchiveNotify = (outcome, inboxItemId) =>
+              emitAutoArchiveOutcomeAttention(
+                this.autoArchiveHost(),
+                live,
+                stopReason,
+                reply,
+                changed,
+                outcome,
+                inboxItemId,
+              )
+          } else {
+            this.emitTurnEndedAttention(live, stopReason, reply, changed)
+          }
         }
       }
       this.decisions.maybeEmitAutoTurnEndInbox(live, turn, stopReason)
@@ -41021,12 +41017,16 @@ export class SessionManager {
   }
 
   /** Tool/remote-initiated archive enforcing auto-archive settings. */
-  async archiveFromTool(sessionId: string, subSessions = true): Promise<void> {
+  async archiveFromTool(
+    sessionId: string,
+    subSessions = true,
+    options?: { autoArchive?: { inboxItemId?: string } },
+  ): Promise<void> {
     const policy = this.checkAgentArchiveAllowed(sessionId)
     if (!policy.allowed) {
       throw new HostError('conflict', autoArchiveRefusalMessage(policy.reason, policy.title))
     }
-    await this.archive(sessionId, subSessions)
+    await this.archive(sessionId, subSessions, options)
   }
 
   /**
@@ -44546,7 +44546,10 @@ export class SessionManager {
       addInfoNotice: (l, title, desc) => this.addInfoNotice(l, title, desc),
       pauseQueue: (l) => this.pauseQueue(l),
       readHead: (rec) => this.readHead(rec),
+      readThread: (rec) => this.readThread(rec),
       revive: (id) => this.revive(id),
+      titleOf: (l) => this.titleOf(l),
+      stillRunning: (l) => this.stillRunning(l),
       archive: (id, subs, opts) => this.archive(id, subs, opts),
       unarchive: (id) => this.unarchive(id),
       descendants: (id) => this.descendants(id),
@@ -44570,6 +44573,11 @@ export class SessionManager {
       deliver,
       options,
     )
+  }
+
+  /** Computes finished stats (steps, duration, PRs) for an auto-archived session. */
+  buildAutoArchiveFinished(sessionId: string, fallbackDurationMs?: number) {
+    return buildAutoArchiveFinishedForSession(this.autoArchiveHost(), sessionId, fallbackDurationMs)
   }
 
   /** Marks a session unread or read; `byUser`, the unread mark stays until they open it again. */

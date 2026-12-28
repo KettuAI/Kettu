@@ -717,6 +717,7 @@ export async function archiveRemoteBotSession(params: {
     await callHost(call.hostId, 'sessions.toolArchive', {
       sessionId: call.sessionId,
       subSessions: true,
+      ...(call.summary ? { summary: call.summary } : {}),
     })
   } catch (error) {
     if (!isUnknownRemoteMethod(error)) throw error

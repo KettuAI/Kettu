@@ -16,6 +16,7 @@ import {
 } from './bot-channel-roles'
 import type { BotPendingResume, BotRepeatable } from './bot-resume'
 import type { BotDelivery, BotDeliveryGoesOn } from './bot-delivery'
+import type { AutoArchiveSummaryPayload } from './session-auto-archive'
 import type { BotHandoffAsk } from './bot-handoff-ask'
 import type {
   RemoteAgentHandoffFollowUpParams,
@@ -2887,7 +2888,12 @@ export type BotRemoteCall =
       /** When true, steer into or interrupt a running turn instead of queuing behind it. */
       now?: boolean
     } & BotRepeatable)
-  | { kind: 'archive_session'; hostId: string; sessionId: string }
+  | {
+      kind: 'archive_session'
+      hostId: string
+      sessionId: string
+      summary?: AutoArchiveSummaryPayload
+    }
   | { kind: 'delete_session'; hostId: string; sessionId: string }
   | { kind: 'detach_session'; hostId: string; sessionId: string }
   | { kind: 'stop_session'; hostId: string; sessionId: string }

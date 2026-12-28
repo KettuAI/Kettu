@@ -437,12 +437,26 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
     const pendingDeliveries = pendingDeliveriesByBotKey.get(key) ?? []
 
     const qualifiedBotId = hostId ? botKey(hostId, sender.id) : sender.id
-    const botKeyId =
+    const explicitItemBotId =
       sender.kind === 'bot'
         ? items[0]?.botId && botsById[items[0].botId]
           ? items[0].botId
           : qualifiedBotId
-        : null
+        : (items.find((item) => item.botId)?.botId ?? null)
+    const botKeyId =
+      sender.kind === 'bot'
+        ? explicitItemBotId
+        : explicitItemBotId
+          ? botsById[explicitItemBotId]
+            ? explicitItemBotId
+            : hostId && botsById[botKey(hostId, rawBotId(explicitItemBotId))]
+              ? botKey(hostId, rawBotId(explicitItemBotId))
+              : botsById[rawBotId(explicitItemBotId)]
+                ? rawBotId(explicitItemBotId)
+                : (Object.values(botsById).find(
+                    (b) => rawBotId(b.id) === rawBotId(explicitItemBotId),
+                  )?.id ?? null)
+          : null
     const bot = botKeyId ? (botsById[botKeyId] ?? botsById[sender.id] ?? null) : null
     const routineKeyId = sender.kind === 'routine' ? routineKey(hostId, sender.id) : null
     const routine = routineKeyId

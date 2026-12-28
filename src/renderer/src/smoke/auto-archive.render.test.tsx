@@ -21,6 +21,7 @@ import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { SessionView } from '@renderer/features/session/session-view'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openOverview, openSession } from '@renderer/stores/view'
@@ -143,7 +144,12 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
         steps: 18,
         durationMs: 9 * 60_000,
         pullRequests: [
-          { url: 'https://github.com/acme/web/pull/218', repo: '已合并', number: 218 },
+          {
+            url: 'https://github.com/acme/web/pull/218',
+            repo: 'acme/web',
+            number: 218,
+            state: 'merged',
+          },
         ],
       },
     }
@@ -455,7 +461,7 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
       '继续查一下图片抖动',
     )
 
-    // Switch to manual archive (autoArchived = null) -> original ArchivedComposer wording appears AND Composer stays usable.
+    // Switch to manual archive (autoArchived = null) -> concise archived banner wording AND Composer stays usable.
     await act(async () => {
       useSessionsStore.setState((s) => ({
         byId: {
@@ -469,8 +475,174 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
       }))
       await settle()
     })
-    expect(screen.getByText('这个会话已归档，不能再发消息。')).toBeTruthy()
+    expect(screen.getByText('这个会话已归档。')).toBeTruthy()
     expect(document.querySelector('[contenteditable="true"], textarea')).toBe(editor)
+  })
+
+  it('matches PR merged state strictly by URL or repo+number, dedupes agent PR outputs, and renders clickable secondary links and Bot work summaries', async () => {
+    useBotsStore.setState({
+      byId: {
+        'bot-ju': {
+          id: 'bot-ju',
+          name: '小橘',
+          avatar: { kind: 'origami', color: 'orange', shape: 'fox' },
+          agentId: 'claude-code',
+          mainSessionId: 'bot-ju-main',
+          unread: false,
+        } as never,
+      },
+      requestsById: {},
+    })
+    const sess: SessionSummary = {
+      ...useSessionsStore.getState().byId['finished']!,
+      id: 'sess-pr-check',
+      title: '补退款文档',
+      status: 'closed',
+      attention: 'none',
+      manualUnread: undefined,
+      archivedAt: 1_770_000_100_000,
+      autoArchived: { at: 1_770_000_100_000, inboxItemId: 'ibx-pr-check' },
+      prs: [
+        // Same number (#218) in a DIFFERENT repo must NOT falsely mark acme/web#218 merged.
+        {
+          url: 'https://github.com/other/repo/pull/218',
+          owner: 'other',
+          repo: 'repo',
+          number: 218,
+          state: 'merged',
+          failing: false,
+        },
+        // Exact match for acme/web#219 IS merged.
+        {
+          url: 'https://github.com/acme/web/pull/219',
+          owner: 'acme',
+          repo: 'web',
+          number: 219,
+          state: 'merged',
+          failing: false,
+        },
+      ],
+    }
+    useSessionsStore.setState((s) => ({
+      byId: { ...s.byId, [sess.id]: sess },
+    }))
+
+    const item: AgentInboxItem = {
+      id: 'ibx-pr-check',
+      sessionId: 'sess-pr-check',
+      projectPath: sess.projectPath,
+      agentId: 'claude-code',
+      botId: 'bot-ju',
+      sender: { kind: 'session', id: 'sess-pr-check' },
+      kind: 'report',
+      renderKind: 'report',
+      title: '退款文档补齐了，加了两个例子',
+      context: '补充了参数说明。',
+      taskTitle: '补退款文档',
+      createdAt: 1_770_000_200_000,
+      updatedAt: 1_770_000_200_000,
+      unread: true,
+      status: 'open',
+      autoArchiveSummary: true,
+      sessionArchived: true,
+      // Duplicate PR #219 in `link` AND `facts` must still show only ONE PR #219 row!
+      link: { label: 'PR #219', url: 'https://github.com/acme/web/pull/219' },
+      facts: [
+        { label: '补齐了退款文档', value: '' },
+        { label: '文档预览', value: 'preview', url: 'https://preview.example.com/docs' },
+        { label: '合并请求 #219', value: 'acme/web' },
+      ],
+      finished: {
+        steps: 6,
+        durationMs: 2 * 60_000,
+        pullRequests: [
+          { url: 'https://github.com/acme/web/pull/218', repo: 'acme/web', number: 218 },
+          { url: 'https://github.com/acme/web/pull/219', repo: 'acme/web', number: 219 },
+          {
+            url: 'https://github.com/acme/web/pull/220',
+            repo: 'acme/web',
+            number: 220,
+            state: 'merged',
+          },
+          { url: 'https://github.com/acme/web/pull/221', repo: '已合并', number: 221 },
+        ],
+      },
+    }
+    useAgentInboxStore.setState({
+      byId: { 'ibx-pr-check': item },
+      hosts: { 'ibx-pr-check': null },
+    })
+
+    restoreKettu = installRequestInterceptor((method) => {
+      if (method === 'sessions.requests') return Promise.resolve({ entries: [], loading: false })
+      if (method === 'sessions.outputs')
+        return Promise.resolve({ artifacts: [], references: [], reply: null, turnMs: null })
+      if (method === 'agentInbox.markRead')
+        return Promise.resolve({ item: { ...item, unread: false } })
+      return undefined
+    })
+
+    render(
+      <TooltipProvider>
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    const rowSub = screen.getByText('补退款文档，已归档')
+    await act(async () => {
+      fireEvent.click(rowSub)
+      await settle()
+    })
+
+    // PR #218 is NOT matched by other/repo#218 -> shows repo name and non-merged tone.
+    const pr218 = screen.getByText('合并请求 #218').closest('a')!
+    expect(pr218.getAttribute('data-tone')).toBe('ok')
+    expect(pr218.textContent).toContain('acme/web')
+    expect(pr218.textContent).not.toContain('已合并')
+
+    // PR #219 IS matched by exact repo+number -> shows "已合并" with purple tone, and appears ONCE.
+    const pr219Rows = screen.getAllByText('合并请求 #219')
+    expect(pr219Rows).toHaveLength(1)
+    const pr219 = pr219Rows[0]!.closest('a')!
+    expect(pr219.getAttribute('data-tone')).toBe('merged')
+    expect(pr219.textContent).toContain('已合并')
+
+    // PR #220 carries persisted `state: 'merged'` -> shows "已合并" with purple tone.
+    const pr220 = screen.getByText('合并请求 #220').closest('a')!
+    expect(pr220.getAttribute('data-tone')).toBe('merged')
+    expect(pr220.textContent).toContain('已合并')
+
+    // PR #221 has literal repo name "已合并" without `state: 'merged'` -> must NOT get merged tone.
+    const pr221 = screen.getByText('合并请求 #221').closest('a')!
+    expect(pr221.getAttribute('data-tone')).toBe('ok')
+
+    // Secondary URL output is clickable and value-less fact shows without hardcoded English.
+    const previewLink = screen.getByText('文档预览').closest('a')!
+    expect(previewLink.getAttribute('href')).toBe('https://preview.example.com/docs')
+    expect(previewLink.textContent).not.toContain('·')
+    expect(screen.getByText('补齐了退款文档')).toBeTruthy()
+  })
+
+  it('recognizes structured data.archived fallback from legacy hosts regardless of locale', async () => {
+    const { isLegacyUnarchiveFallbackError } =
+      await import('@renderer/features/session/send-with-switch')
+    expect(
+      isLegacyUnarchiveFallbackError(
+        Object.assign(new Error('Dieser Chat ist archiviert'), {
+          code: 'restricted',
+          data: { archived: true },
+        }),
+      ),
+    ).toBe(true)
+    expect(
+      isLegacyUnarchiveFallbackError(
+        Object.assign(new Error('这个会话所属的项目已归档'), {
+          code: 'restricted',
+          data: {},
+        }),
+      ),
+    ).toBe(false)
   })
 
   it('keeps main view and split panes open in place when a watched session auto-archives', async () => {

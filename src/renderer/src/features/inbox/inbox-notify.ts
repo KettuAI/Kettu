@@ -217,6 +217,9 @@ export function tryHandleNoticeViaInbox(
 ): boolean {
   const noticeKind = autoEligibleKindOf(notice)
   if (!noticeKind) return false
+  // Auto-archive completion notices carry their summary title/body/notDone and route directly to
+  // the Inbox item via `open-inbox-item`, so surface them immediately through `attention-notices`.
+  if (!isTaskAttentionNotice(notice) && notice.inboxItemId) return false
 
   const noticeHostId = notice.hostId ?? null
   const noticeTaskId = isTaskAttentionNotice(notice) ? notice.taskId : null

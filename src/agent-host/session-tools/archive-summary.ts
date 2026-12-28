@@ -113,16 +113,41 @@ export async function parseArchiveSummary(
   const artifacts: AgentInboxArtifact[] = []
   let link: AgentInboxLink | undefined
 
-  const pushFact = (label: string, value: string): void => {
+  const linkHost = (url: string): string => {
+    try {
+      return new URL(url).host
+    } catch {
+      return url
+    }
+  }
+
+  const pushFact = (label: string, value = '', url?: string): void => {
     if (facts.length >= AGENT_INBOX_LIMITS.maxFacts) return
     const cleanLabel = cutText(label.trim(), AGENT_INBOX_LIMITS.maxFactLabelChars).trim()
     const cleanValue = cutText(value.trim(), AGENT_INBOX_LIMITS.maxFactValueChars).trim()
-    if (cleanLabel && cleanValue) facts.push({ label: cleanLabel, value: cleanValue })
+    if (cleanLabel) {
+      facts.push({ label: cleanLabel, value: cleanValue, ...(url ? { url } : {}) })
+    }
+  }
+
+  const pushUrlOutput = (label: string, url: string, value?: string): void => {
+    if (!link) {
+      link = {
+        label: cutText(label, AGENT_INBOX_LIMITS.maxLinkLabelChars),
+        url,
+        ...(value ? { subtitle: cutText(value, AGENT_INBOX_LIMITS.maxLinkSubtitleChars) } : {}),
+      }
+    } else {
+      pushFact(label, value ?? '', url)
+    }
   }
 
   if (typeof obj.outputs === 'string') {
     const trimmed = obj.outputs.trim()
-    if (trimmed) pushFact('Outputs', trimmed)
+    if (trimmed) {
+      if (isSafeAgentInboxUrl(trimmed)) pushUrlOutput(linkHost(trimmed), trimmed)
+      else pushFact(trimmed, '')
+    }
   } else if (Array.isArray(obj.outputs)) {
     if (obj.outputs.length > AGENT_INBOX_LIMITS.maxFacts) {
       throw invalid(`summary.outputs may contain at most ${AGENT_INBOX_LIMITS.maxFacts} entries.`)
@@ -132,9 +157,19 @@ export async function parseArchiveSummary(
       if (typeof entry === 'string') {
         const trimmed = entry.trim()
         if (!trimmed) throw invalid(`summary.outputs[${i}] must not be empty.`)
+        if (isSafeAgentInboxUrl(trimmed)) {
+          pushUrlOutput(linkHost(trimmed), trimmed)
+          continue
+        }
         const sepMatch = /^([^:：—–-]{1,60})(?::\s+|：\s*|\s+[—–]\s+)(.+)$/.exec(trimmed)
-        if (sepMatch) pushFact(sepMatch[1]!, sepMatch[2]!)
-        else pushFact('Output', trimmed)
+        if (sepMatch) {
+          const left = sepMatch[1]!.trim()
+          const right = sepMatch[2]!.trim()
+          if (isSafeAgentInboxUrl(right)) pushUrlOutput(left || linkHost(right), right)
+          else pushFact(left, right)
+        } else {
+          pushFact(trimmed, '')
+        }
         continue
       }
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
@@ -162,17 +197,9 @@ export async function parseArchiveSummary(
         if (!isSafeAgentInboxUrl(url)) {
           throw invalid(`summary.outputs[${i}].url must be an http(s) URL.`)
         }
-        if (!link) {
-          link = {
-            label: cutText(label, AGENT_INBOX_LIMITS.maxLinkLabelChars),
-            url,
-            ...(value ? { subtitle: cutText(value, AGENT_INBOX_LIMITS.maxLinkSubtitleChars) } : {}),
-          }
-        } else {
-          pushFact(label, value ? `${value} · ${url}` : url)
-        }
+        pushUrlOutput(label, url, value)
       } else {
-        pushFact(label, value || 'Done')
+        pushFact(label, value ?? '')
       }
     }
   } else {

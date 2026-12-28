@@ -603,7 +603,10 @@
     "botRoleEdit": "Wants to update the role of Bot {{name}}",
     "botTargetAccess": "{{bot}} wants access to {{host}}",
     "botHandoffAsk": "{{bot}} wants to hand work to {{to}}",
-    "botSshAccess": "{{bot}} wants access to the server {{server}}"
+    "botSshAccess": "{{bot}} wants access to the server {{server}}",
+    "notDone": "Not done: {{text}}",
+    "changedFiles_one": "Changed {{count}} file",
+    "changedFiles_other": "Changed {{count}} files"
   },
   "routines": {
     "busy": "This routine already has a run working",

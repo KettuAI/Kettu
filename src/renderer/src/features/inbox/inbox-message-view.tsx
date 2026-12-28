@@ -34,6 +34,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import type { SessionPullRequest } from '@shared/agent-host'
 import { isActivelyRunning } from '@shared/agent-host'
 import {
   AGENT_INBOX_LIMITS,
@@ -110,6 +111,69 @@ function linkHostOf(url: string): string {
   } catch {
     return url
   }
+}
+
+const GITHUB_PR_URL_RE = /^https?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i
+const EMBEDDED_GITHUB_PR_URL_RE = /https?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/i
+const PLAIN_PR_REF_RE = /^(?:(?:合并请求|pull\s*request|pr)\s*)?#(\d+)$/i
+const REPO_REF_RE = /\b([a-z0-9_.-]+\/[a-z0-9_.-]+)(?:#(\d+))?\b/i
+
+function parseGithubPrUrl(
+  url: string,
+): { key: string; repo: string; number: number; canonicalUrl: string } | null {
+  const m = GITHUB_PR_URL_RE.exec(url.trim())
+  if (!m) return null
+  const repo = m[1]!
+  const number = Number(m[2])
+  if (!Number.isSafeInteger(number) || number <= 0) return null
+  return {
+    key: `${repo.toLowerCase()}#${number}`,
+    repo,
+    number,
+    canonicalUrl: `https://github.com/${repo.toLowerCase()}/pull/${number}`,
+  }
+}
+
+function matchSessionPullRequest(
+  pr: { url: string; repo: string; number: number },
+  sessionPrs: readonly SessionPullRequest[],
+): SessionPullRequest | undefined {
+  const parsed = parseGithubPrUrl(pr.url)
+  const targetUrl = parsed?.canonicalUrl ?? pr.url.trim().toLowerCase()
+  const targetRepo = (parsed?.repo ?? pr.repo).trim().toLowerCase()
+  return sessionPrs.find((p) => {
+    const pParsed = parseGithubPrUrl(p.url)
+    const pUrl = pParsed?.canonicalUrl ?? p.url.trim().toLowerCase()
+    if (pUrl === targetUrl) return true
+    const pRepo = `${p.owner}/${p.repo}`.toLowerCase()
+    return targetRepo !== '' && pRepo === targetRepo && p.number === pr.number
+  })
+}
+
+function factDuplicatesKnownPr(
+  label: string,
+  value: string,
+  knownPrs: readonly { key: string; repo: string; number: number }[],
+): boolean {
+  if (knownPrs.length === 0) return false
+  for (const text of [label, value]) {
+    const urlMatch = EMBEDDED_GITHUB_PR_URL_RE.exec(text)
+    if (urlMatch) {
+      const key = `${urlMatch[1]!.toLowerCase()}#${Number(urlMatch[2])}`
+      if (knownPrs.some((pr) => pr.key === key)) return true
+    }
+  }
+  const numMatch = PLAIN_PR_REF_RE.exec(label.trim())
+  if (!numMatch) return false
+  const num = Number(numMatch[1])
+  const sameNum = knownPrs.filter((pr) => pr.number === num)
+  if (sameNum.length === 0) return false
+  const repoMatch = REPO_REF_RE.exec(value)
+  if (repoMatch) {
+    const mentionedRepo = repoMatch[1]!.toLowerCase()
+    return sameNum.some((pr) => pr.repo.toLowerCase() === mentionedRepo)
+  }
+  return sameNum.length === 1
 }
 
 function toPreviewOption(
@@ -713,22 +777,38 @@ export function InboxMessageView({
       }
     }
 
+    const sessionPrs = sender.session?.prs ?? []
+    const knownPrs: Array<{ key: string; repo: string; number: number }> = []
+    const seenPrKeys = new Set<string>()
+    const pushPrRow = (pr: {
+      url: string
+      repo: string
+      number: number
+      state?: 'open' | 'draft' | 'merged' | 'closed' | null
+    }) => {
+      const parsed = parseGithubPrUrl(pr.url)
+      const repo = (parsed?.repo ?? pr.repo).trim()
+      const key = parsed?.key ?? `${repo.toLowerCase()}#${pr.number}`
+      if (seenPrKeys.has(key)) return
+      seenPrKeys.add(key)
+      knownPrs.push({ key, repo, number: pr.number })
+      const matched = matchSessionPullRequest({ url: pr.url, repo, number: pr.number }, sessionPrs)
+      const effectiveState = matched?.state ?? pr.state ?? null
+      const isMerged = effectiveState === 'merged'
+      rows.push({
+        key: `pr:${key}`,
+        icon: GitPullRequestIcon,
+        title: t('inbox.attachments.pullRequest', { number: pr.number }),
+        detail: isMerged ? t('inbox.attachments.merged') : repo,
+        tone: isMerged ? 'merged' : 'ok',
+        chevron: 'up-right',
+        href: pr.url,
+        sessionId: latest.sessionId,
+      })
+    }
+
     if (latest.finished?.pullRequests) {
-      const sessionPrs = sender.session?.prs ?? []
-      for (const pr of latest.finished.pullRequests) {
-        const matched = sessionPrs.find((p) => p.url === pr.url || p.number === pr.number)
-        const isMerged = matched?.state === 'merged' || /^(?:merged|已合并)$/i.test(pr.repo.trim())
-        rows.push({
-          key: `pr:${pr.url}`,
-          icon: GitPullRequestIcon,
-          title: t('inbox.attachments.pullRequest', { number: pr.number }),
-          detail: pr.repo,
-          tone: isMerged ? 'merged' : 'ok',
-          chevron: 'up-right',
-          href: pr.url,
-          sessionId: latest.sessionId,
-        })
-      }
+      for (const pr of latest.finished.pullRequests) pushPrRow(pr)
     }
 
     if (latest.artifacts) {
@@ -748,26 +828,53 @@ export function InboxMessageView({
     }
 
     if (latest.link && (embedded || latest.kind !== 'failed')) {
-      rows.push({
-        key: `link:${latest.link.url}`,
-        icon: Globe02Icon,
-        title: latest.link.label,
-        detail: latest.link.subtitle || linkHostOf(latest.link.url),
-        chevron: 'up-right',
-        href: latest.link.url,
-        sessionId: latest.sessionId,
-      })
+      const linkPr = parseGithubPrUrl(latest.link.url)
+      if (linkPr) {
+        pushPrRow({ url: latest.link.url, repo: linkPr.repo, number: linkPr.number })
+      } else {
+        const host = linkHostOf(latest.link.url)
+        const detail = latest.link.subtitle || (host !== latest.link.label ? host : undefined)
+        rows.push({
+          key: `link:${latest.link.url}`,
+          icon: Globe02Icon,
+          title: latest.link.label,
+          ...(detail ? { detail } : {}),
+          chevron: 'up-right',
+          href: latest.link.url,
+          sessionId: latest.sessionId,
+        })
+      }
     }
 
     if (latest.facts) {
       const isAutoSummary = latest.autoArchiveSummary === true
       for (let i = 0; i < latest.facts.length; i++) {
         const fact = latest.facts[i]!
+        if (fact.url) {
+          const factPr = parseGithubPrUrl(fact.url)
+          if (factPr) {
+            pushPrRow({ url: fact.url, repo: factPr.repo, number: factPr.number })
+            continue
+          }
+          const host = linkHostOf(fact.url)
+          const detail = fact.value || (host !== fact.label ? host : undefined)
+          rows.push({
+            key: `fact:${i}:${fact.url}`,
+            icon: Globe02Icon,
+            title: fact.label,
+            ...(detail ? { detail } : {}),
+            chevron: 'up-right',
+            href: fact.url,
+            sessionId: latest.sessionId,
+          })
+          continue
+        }
+        if (factDuplicatesKnownPr(fact.label, fact.value, knownPrs)) continue
         rows.push({
           key: `fact:${i}:${fact.label}`,
           icon: isAutoSummary ? File02Icon : InformationCircleIcon,
           title: fact.label,
-          detail: fact.value,
+          ...(fact.value ? { detail: fact.value } : {}),
           ...(isAutoSummary && sender.sessionId
             ? {
                 chevron: 'up-right' as const,
@@ -942,7 +1049,9 @@ export function InboxMessageView({
         } else if (sender.sessionId) {
           const fallbackText = trimmedText || optionLabel || ''
           if (fallbackText) {
-            await sendInboxNote(sender.sessionId, fallbackText, { unarchive: wasArchived })
+            await sendInboxNote(sender.sessionId, fallbackText, {
+              unarchive: wasArchived || !sender.session,
+            })
           }
         }
         if (sender.sessionId) {

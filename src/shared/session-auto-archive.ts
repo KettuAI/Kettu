@@ -10,6 +10,17 @@ export interface SessionAutoArchived {
   inboxItemId?: string
 }
 
+/** Optional auto-archive summary payload passed when archiving a Bot work session remotely. */
+export interface AutoArchiveSummaryPayload {
+  title: string
+  context: string
+  notDone?: string
+  facts?: Array<{ label: string; value: string; mono?: boolean; url?: string }>
+  link?: { label: string; url: string; subtitle?: string }
+  suggestions?: string[]
+  durationMs?: number
+}
+
 /** Parameters for `sessions.send` / `sessions.prompt` with optional atomic unarchive. */
 export interface SessionSendParams {
   sessionId: string

@@ -278,6 +278,7 @@
     },
     "attachments": {
       "pullRequest": "Pull request #{{number}}",
+      "merged": "Merged",
       "artifact": "Artifact",
       "openSession": "Open session",
       "fullSession": "Full session",

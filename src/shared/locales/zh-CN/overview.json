@@ -254,6 +254,7 @@
     },
     "attachments": {
       "pullRequest": "合并请求 #{{number}}",
+      "merged": "已合并",
       "artifact": "产物",
       "openSession": "打开会话",
       "fullSession": "完整会话",

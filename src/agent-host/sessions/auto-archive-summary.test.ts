@@ -8,8 +8,11 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { attentionNotice, attentionNoticeCommand, attentionTarget } from '@shared/attention'
+import type { BotRequest } from '@shared/bots'
 import type { AgentId, ConfigOption, StopReason } from '@shared/thread'
 import type { AgentManager } from '../agents'
+import { buildBotWorkAutoArchiveSummary } from '../bots/work-auto-archive-summary'
 import type { AgentConnection, PromptBlock, PromptResult, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import { HostInboxController } from '../host/inbox-controller'
@@ -77,8 +80,16 @@ async function createAutoArchiveHarness(options?: {
   let acpSeq = 0
   let msgSeq = 0
   let finishedSessions = options?.autoArchiveFinishedSessions ?? true
+  let clock = 1_770_000_000_000
   const targets = new Map<string, SessionTarget>()
   const promptCalls: { acpId: string; text: string }[] = []
+  const attentionEvents: Array<{
+    sessionId: string
+    kind: string
+    title: string
+    body: string
+    meta?: { inboxItemId?: string; [k: string]: unknown }
+  }> = []
 
   const emitReply = (target: SessionTarget | undefined, markdown: string) => {
     target?.apply({
@@ -125,6 +136,7 @@ async function createAutoArchiveHarness(options?: {
       return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
     },
     cancel: async () => {},
+    steer: async () => 'injected',
     register: (acpId, target) => {
       targets.set(acpId, target)
     },
@@ -143,6 +155,7 @@ async function createAutoArchiveHarness(options?: {
   const inboxStore = new AgentInboxStore({
     file: agentInboxFile(dir, () => {}),
     onChanged: (event, meta) => inboxController.onStoreChanged(event, meta),
+    now: () => clock,
   })
   await inboxStore.load()
 
@@ -153,6 +166,8 @@ async function createAutoArchiveHarness(options?: {
     sessions: () => ({
       has: (id) => holder.sessions!.has(id),
       inboxSessionMeta: (id) => holder.sessions!.inboxSessionMeta(id),
+      buildAutoArchiveFinished: (id, fallbackMs) =>
+        holder.sessions!.buildAutoArchiveFinished(id, fallbackMs),
       noteTurnPostedFailedInbox: (id) => holder.sessions!.noteTurnPostedFailedInbox(id),
       storeSessionBlobs: (id, blobs) => holder.sessions!.storeSessionBlobs(id, blobs),
       deliverInboxAnswer: (id, prompt, event, portId, device, opts) =>
@@ -176,7 +191,7 @@ async function createAutoArchiveHarness(options?: {
       runningConfig: () => null,
       sessionsChanged: () => {},
       restoreConfig: (_agentId: string, cfg: unknown[]) => cfg,
-      status: () => ({ capabilities: { steering: false }, signIn: 'signed-in' }),
+      status: () => ({ capabilities: { steering: true }, signIn: 'signed-in' }),
       whileOpening: (_agentId: string, start: Promise<unknown>) => start,
       runtime: () => runtime,
       ensureReady: async () => runtime,
@@ -197,8 +212,26 @@ async function createAutoArchiveHarness(options?: {
     reportsDir: path.join(dir, 'reports'),
     diagnostics: new Diagnostics(),
     git: () => null,
-    events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
+    events: new Proxy(
+      {
+        attention: (
+          sessionId: string,
+          kind: string,
+          title: string,
+          body: string,
+          _request?: unknown,
+          _facts?: unknown,
+          meta?: { inboxItemId?: string; [k: string]: unknown },
+        ) => {
+          attentionEvents.push({ sessionId, kind, title, body, meta })
+        },
+      },
+      {
+        get: (target, prop) => (prop in target ? target[prop as keyof typeof target] : () => {}),
+      },
+    ) as unknown as SessionEvents,
     agentInbox: {
+      get: (id) => inboxStore.get(id),
       hasTurnItem: (sessionId, turnId, kinds) => inboxStore.hasTurnItem(sessionId, turnId, kinds),
       add: (input) => {
         inboxStore.add(input)
@@ -250,7 +283,11 @@ async function createAutoArchiveHarness(options?: {
     inboxController,
     tools,
     promptCalls,
+    attentionEvents,
     emitReply,
+    advanceClock: (ms: number) => {
+      clock += ms
+    },
     setFinishedSessions: (value: boolean) => {
       finishedSessions = value
     },
@@ -494,5 +531,324 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
     expect(fx.sessions.summary(created.id).autoArchived).toBeNull()
     expect(fx.inboxStore.get(item.id)?.sessionArchived).toBeUndefined()
     expect(fx.promptCalls.some((c) => c.text === 'Continue work')).toBe(true)
+  })
+
+  it('archives cleanly when user steered earlier before archive_session, and emits one Inbox-targeted completion notification', async () => {
+    const turnGate = deferred<PromptResult>()
+    const fx = await createAutoArchiveHarness({
+      onPrompt: async (_acpId, _text, target) => {
+        fx.emitReply(target, 'Will archive when finished.')
+        return turnGate.promise
+      },
+    })
+
+    const created = await fx.sessions.create(
+      { agentId: 'claude-code', projectPath: fx.repoDir },
+      'win-1',
+    )
+    const promptRun = fx.sessions.prompt(
+      created.id,
+      [{ type: 'text', text: 'Fix login flicker.' }],
+      'win-1',
+    )
+    await flushMicrotasks()
+
+    // User queues and steers mid-turn ("archive when done") BEFORE agent calls archive_session.
+    const queued = await fx.sessions.queue(
+      created.id,
+      [{ type: 'text', text: 'Archive when done.' }],
+      'win-1',
+    )
+    expect(queued.itemId).toBeTruthy()
+    await fx.sessions.steer(created.id, queued.itemId!)
+
+    // Agent calls archive_session after receiving the steer -> clears prior userInterrupted.
+    const toolRes = await fx.tools.call(
+      { sessionId: created.id, project: fx.repoDir },
+      'archive_session',
+      { summary: SAMPLE_SUMMARY },
+    )
+    const itemId = (toolRes.structuredContent as { inboxItemId: string }).inboxItemId
+
+    turnGate.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await promptRun
+    await flushMicrotasks()
+
+    expect(fx.sessions.summary(created.id).archivedAt).not.toBeNull()
+    expect(fx.inboxStore.get(itemId)?.sessionArchived).toBe(true)
+
+    // Exactly ONE turn-ended notification with summary title, done + notDone body, and inboxItemId.
+    const turnEnded = fx.attentionEvents.filter(
+      (e) => e.sessionId === created.id && e.kind === 'turn-ended',
+    )
+    expect(turnEnded).toHaveLength(1)
+    expect(turnEnded[0]?.title).toBe(SAMPLE_SUMMARY.title)
+    expect(turnEnded[0]?.body).toContain(SAMPLE_SUMMARY.done)
+    expect(turnEnded[0]?.body).toContain(SAMPLE_SUMMARY.not_done)
+    expect(turnEnded[0]?.meta?.inboxItemId).toBe(itemId)
+
+    // Clicking the notification routes to the Inbox summary item, not the archived session.
+    const msg = {
+      kind: 'turn-ended' as const,
+      sessionId: created.id,
+      inboxItemId: itemId,
+      title: turnEnded[0]!.title,
+      body: turnEnded[0]!.body,
+    }
+    expect(attentionTarget(msg)?.command).toEqual({
+      kind: 'open-inbox-item',
+      itemId,
+      sessionId: created.id,
+    })
+    const notice = attentionNotice(msg)
+    expect(notice && attentionNoticeCommand(notice)).toEqual({
+      kind: 'open-inbox-item',
+      itemId,
+      sessionId: created.id,
+    })
+  })
+
+  it('still blocks archive when a user message was already queued before archive_session, and emits one normal completion notice', async () => {
+    const turnGate = deferred<PromptResult>()
+    let turnCount = 0
+    const fx = await createAutoArchiveHarness({
+      onPrompt: async (_acpId, _text, target) => {
+        turnCount += 1
+        if (turnCount === 1) {
+          fx.emitReply(target, 'Working on first pass.')
+          return turnGate.promise
+        }
+        fx.emitReply(target, 'Handled queued message.')
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+
+    const created = await fx.sessions.create(
+      { agentId: 'claude-code', projectPath: fx.repoDir },
+      'win-1',
+    )
+    const promptRun = fx.sessions.prompt(
+      created.id,
+      [{ type: 'text', text: 'Initial task.' }],
+      'win-1',
+    )
+    await flushMicrotasks()
+
+    // User queues a follow-up BEFORE agent calls archive_session -> remains in queue!
+    await fx.sessions.queue(
+      created.id,
+      [{ type: 'text', text: 'Also check dark mode contrast.' }],
+      'win-1',
+    )
+    const toolRes = await fx.tools.call(
+      { sessionId: created.id, project: fx.repoDir },
+      'archive_session',
+      { summary: SAMPLE_SUMMARY },
+    )
+    const itemId = (toolRes.structuredContent as { inboxItemId: string }).inboxItemId
+
+    turnGate.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await promptRun
+    await flushMicrotasks()
+
+    // Queued message prevented archiving; first turn emitted a normal turn-ended notice without inboxItemId.
+    expect(fx.sessions.summary(created.id).archivedAt).toBeNull()
+    expect(fx.inboxStore.get(itemId)?.sessionArchived).toBeUndefined()
+    const noticesForTurn1 = fx.attentionEvents.filter(
+      (e) => e.sessionId === created.id && e.kind === 'turn-ended',
+    )
+    expect(noticesForTurn1.some((e) => e.meta?.inboxItemId !== undefined)).toBe(false)
+    expect(noticesForTurn1.length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('emits one normal completion notification when auto-archive fails at turn end', async () => {
+    const turnGate = deferred<PromptResult>()
+    const fx = await createAutoArchiveHarness({
+      onPrompt: async (_acpId, _text, target) => {
+        fx.emitReply(target, 'Finished edits.')
+        return turnGate.promise
+      },
+    })
+
+    const created = await fx.sessions.create(
+      { agentId: 'claude-code', projectPath: fx.repoDir },
+      'win-1',
+    )
+    const promptRun = fx.sessions.prompt(
+      created.id,
+      [{ type: 'text', text: 'Do task and archive.' }],
+      'win-1',
+    )
+    await flushMicrotasks()
+
+    await fx.tools.call({ sessionId: created.id, project: fx.repoDir }, 'archive_session', {
+      summary: SAMPLE_SUMMARY,
+    })
+    const spy = vi.spyOn(fx.sessions, 'archive').mockRejectedValueOnce(new Error('disk full'))
+
+    turnGate.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await promptRun
+    await flushMicrotasks()
+    spy.mockRestore()
+
+    expect(fx.sessions.summary(created.id).archivedAt).toBeNull()
+    const turnEnded = fx.attentionEvents.filter(
+      (e) => e.sessionId === created.id && e.kind === 'turn-ended',
+    )
+    expect(turnEnded).toHaveLength(1)
+    expect(turnEnded[0]?.meta?.inboxItemId).toBeUndefined()
+  })
+
+  it('updates an unarchived summary in place on the next attempt, and creates a new item only after archive or user reply', async () => {
+    const fx = await createAutoArchiveHarness()
+    const created = await fx.sessions.create(
+      { agentId: 'claude-code', projectPath: fx.repoDir },
+      'win-1',
+    )
+
+    // 1. First summary written, archive cancelled; user even reads it.
+    const first = await fx.inboxController.postAutoArchiveSummary(created.id, {
+      title: 'Pass 1 summary',
+      context: 'First pass work.',
+      notDone: 'Leftover from pass 1',
+    })
+    fx.inboxStore.markRead(first.id, false)
+    expect(fx.inboxStore.get(first.id)?.unread).toBe(false)
+
+    // 2. Second attempt updates the SAME item (refreshes unread + timestamps, replaces content).
+    fx.advanceClock(60_000)
+    const second = await fx.inboxController.postAutoArchiveSummary(created.id, {
+      title: 'Pass 2 summary',
+      context: 'Finished everything after follow-up.',
+    })
+    expect(second.id).toBe(first.id)
+    expect(second.unread).toBe(true)
+    expect(second.createdAt).toBeGreaterThan(first.createdAt)
+    expect(second.notDone).toBeUndefined()
+    expect(fx.inboxStore.list()).toHaveLength(1)
+
+    // 3. Archive succeeds -> marks sessionArchived & wasArchived; restore then archive again creates a NEW item.
+    await fx.sessions.archive(created.id, true, { autoArchive: { inboxItemId: second.id } })
+    expect(fx.inboxStore.get(second.id)?.sessionArchived).toBe(true)
+    expect(fx.inboxStore.get(second.id)?.wasArchived).toBe(true)
+    await fx.sessions.unarchive(created.id)
+    expect(fx.inboxStore.get(second.id)?.sessionArchived).toBeUndefined()
+    expect(fx.inboxStore.get(second.id)?.wasArchived).toBe(true)
+
+    fx.advanceClock(60_000)
+    const third = await fx.inboxController.postAutoArchiveSummary(created.id, {
+      title: 'Second archive run',
+      context: 'New cycle completed.',
+    })
+    expect(third.id).not.toBe(second.id)
+    expect(fx.inboxStore.list()).toHaveLength(2)
+
+    // 4. If user replies to an unarchived summary (status becomes done), the next summary is also NEW.
+    fx.inboxStore.markAnswered(third.id, { text: 'One more tweak' })
+    fx.advanceClock(60_000)
+    const fourth = await fx.inboxController.postAutoArchiveSummary(created.id, {
+      title: 'After user reply',
+      context: 'Applied tweak.',
+    })
+    expect(fourth.id).not.toBe(third.id)
+    expect(fx.inboxStore.list()).toHaveLength(3)
+  })
+
+  it('writes Bot work autoArchiveSummary before archiving, reuses existing open item, and skips archive on write failure', async () => {
+    const fx = await createAutoArchiveHarness()
+    const created = await fx.sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: fx.repoDir,
+        title: '补退款文档',
+        bot: { botId: 'bot-ju', botName: '小橘', role: 'work' },
+      },
+      'win-1',
+    )
+
+    const request = {
+      id: 'req-doc-1',
+      botId: 'bot-ju',
+      title: '补退款文档',
+      summary:
+        '退款文档补齐了，加了两个例子\n补充了退款回调参数和两个完整示例。\n没做的：英文版文档尚未更新。',
+      workedMs: 3 * 60_000,
+      delivery: {
+        summary: '退款文档补齐了，加了两个例子',
+        files: 2,
+        added: 42,
+        removed: 5,
+        checks: [],
+        checksMs: null,
+        rule: null,
+        steps: [],
+        base: 'main',
+        reportedAt: Date.now(),
+      },
+    } as unknown as BotRequest
+
+    const payload = buildBotWorkAutoArchiveSummary(request)
+    expect(payload.title).toBe('退款文档补齐了，加了两个例子')
+    expect(payload.context).toContain('补充了退款回调参数')
+    expect(payload.notDone).toBe('英文版文档尚未更新。')
+    expect(payload.facts?.[0]?.value).toBe('+42 -5')
+
+    // Bold markdown title line without delivery.summary is extracted instead of treated as a bullet.
+    const boldTitlePayload = buildBotWorkAutoArchiveSummary({
+      ...request,
+      delivery: null,
+      summary:
+        '**退款文档补齐了，加了两个例子**\n\n补充了满减券部分退款示例。\n\n没做的：英文版未更新。',
+    } as unknown as BotRequest)
+    expect(boldTitlePayload.title).toBe('退款文档补齐了，加了两个例子')
+    expect(boldTitlePayload.context).toBe('补充了满减券部分退款示例。')
+    expect(boldTitlePayload.notDone).toBe('英文版未更新。')
+
+    // Existing open Inbox message posted by the Bot work session gets updated in place (no duplicate).
+    const existing = fx.inboxController.postFromTool(created.id, {
+      kind: 'report',
+      renderKind: 'report',
+      title: '草稿已写好',
+      context: '初版完成。',
+      blobs: [],
+    })!
+
+    const archiveCalls: string[] = []
+    await fx.inboxController.archiveWithBotWorkSummary(created.id, payload, async (inboxItemId) => {
+      archiveCalls.push(inboxItemId)
+      await fx.sessions.archive(created.id, true, { autoArchive: { inboxItemId } })
+    })
+
+    expect(archiveCalls).toEqual([existing.id])
+    expect(fx.inboxStore.list()).toHaveLength(1)
+    const updated = fx.inboxStore.get(existing.id)!
+    expect(updated.autoArchiveSummary).toBe(true)
+    expect(updated.botId).toBe('bot-ju')
+    expect(updated.sender).toEqual({ kind: 'session', id: created.id })
+    expect(updated.title).toBe('退款文档补齐了，加了两个例子')
+    expect(updated.notDone).toBe('英文版文档尚未更新。')
+    expect(updated.sessionArchived).toBe(true)
+    expect(fx.sessions.summary(created.id).archivedAt).not.toBeNull()
+
+    // Write failure must prevent archiving.
+    const created2 = await fx.sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: fx.repoDir,
+        title: '整理上周反馈',
+        bot: { botId: 'bot-ju', botName: '小橘', role: 'work' },
+      },
+      'win-1',
+    )
+    const failSpy = vi
+      .spyOn(fx.inboxStore, 'upsertAutoArchiveSummary')
+      .mockRejectedValueOnce(new Error('disk full'))
+    const doArchive2 = vi.fn(async () => {})
+    await expect(
+      fx.inboxController.archiveWithBotWorkSummary(created2.id, payload, doArchive2),
+    ).rejects.toThrow('disk full')
+    failSpy.mockRestore()
+    expect(doArchive2).not.toHaveBeenCalled()
+    expect(fx.sessions.summary(created2.id).archivedAt).toBeNull()
   })
 })

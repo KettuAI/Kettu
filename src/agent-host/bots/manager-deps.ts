@@ -29,6 +29,7 @@ import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import type { RoutineReportPolicy } from '@shared/routines'
+import type { AutoArchiveSummaryPayload } from '@shared/session-auto-archive'
 import type { HostSettings } from '@shared/settings'
 import type { ChannelRoutineResult } from '@shared/from-channel'
 import type {
@@ -256,7 +257,10 @@ export interface BotSessionBridge {
     >,
   ): Promise<void>
   /** Archives a local session. */
-  archiveSession(sessionId: string): Promise<void>
+  archiveSession(
+    sessionId: string,
+    options?: { summary?: AutoArchiveSummaryPayload },
+  ): Promise<void>
   /** Resolves open auto-generated `report`/`failed` inbox cards owned by local `bot_work` sessions. */
   resolveWorkAutoInbox?(
     sessionIds: readonly string[],

@@ -103,6 +103,18 @@ export function clearStagedSwitch(sessionId: string, kind: StagedSwitch['kind'])
 export function isLegacyUnarchiveFallbackError(error: unknown): boolean {
   const code = errorCode(error)
   const msg = errorMessage(error)
+  const data =
+    typeof error === 'object' && error !== null && 'data' in error
+      ? (error as { data?: unknown }).data
+      : undefined
+  if (
+    code === 'restricted' &&
+    typeof data === 'object' &&
+    data !== null &&
+    (data as { archived?: unknown }).archived === true
+  ) {
+    return true
+  }
   if (code === 'invalid_params' && /unarchive/i.test(msg)) return true
   if (code === 'unknown_method' || code === 'not_implemented') return true
   if (code === 'restricted' && !/project|项目/i.test(msg) && /archived|已归档/i.test(msg)) {

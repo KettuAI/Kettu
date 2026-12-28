@@ -1709,6 +1709,8 @@ export class AgentHost {
       sessions: () => ({
         has: (id) => this.sessions.has(id),
         inboxSessionMeta: (id) => this.sessions.inboxSessionMeta(id),
+        buildAutoArchiveFinished: (id, fallbackMs) =>
+          this.sessions.buildAutoArchiveFinished(id, fallbackMs),
         noteTurnPostedFailedInbox: (id) => this.sessions.noteTurnPostedFailedInbox(id),
         storeSessionBlobs: (id, blobs) => this.sessions.storeSessionBlobs(id, blobs),
         deliverInboxAnswer: (id, prompt, event, portId, device, opts) =>
@@ -4208,6 +4210,7 @@ export class AgentHost {
         turnStarted: (sessionId) => void this.workflowSuggestions.turnStarted(sessionId),
       },
       agentInbox: {
+        get: (id) => this.agentInbox.get(id),
         hasTurnItem: (sessionId, turnId, kinds) =>
           this.agentInbox.hasTurnItem(sessionId, turnId, kinds),
         add: (input) => {
@@ -4357,6 +4360,7 @@ export class AgentHost {
               ...(meta?.backgroundTasks ? { backgroundTasks: meta.backgroundTasks } : {}),
               ...(meta?.soundScenario ? { soundScenario: meta.soundScenario } : {}),
               ...(meta?.parts ? { parts: meta.parts } : {}),
+              ...(meta?.inboxItemId ? { inboxItemId: meta.inboxItemId } : {}),
               title,
               body,
               ...(request?.allow && !main
@@ -4575,7 +4579,15 @@ export class AgentHost {
           resultsSinceMessage((await this.sessions.snapshot(sessionId)).entries),
         botChatIdOf: (sessionId) => this.sessions.botChatIdOf(sessionId),
         folderOf: (sessionId) => this.sessions.folderOf(sessionId),
-        archiveSession: (sessionId) => this.sessions.archive(sessionId, true),
+        archiveSession: (sessionId, opts) =>
+          opts?.summary
+            ? this.inboxController.archiveWithBotWorkSummary(
+                sessionId,
+                opts.summary,
+                (inboxItemId) =>
+                  this.sessions.archive(sessionId, true, { autoArchive: { inboxItemId } }),
+              )
+            : this.sessions.archive(sessionId, true),
         resolveWorkAutoInbox: (sessionIds, options) => {
           this.agentInbox.resolveOpenForSessions(sessionIds, {
             kinds: ['report', 'failed'],
@@ -11936,8 +11948,14 @@ export class AgentHost {
           sessionId,
           cascade !== false,
         ),
-      'sessions.toolArchive': ({ sessionId, subSessions }) =>
-        sessions.archiveFromTool(sessionId, subSessions ?? true),
+      'sessions.toolArchive': ({ sessionId, subSessions, summary }) =>
+        summary
+          ? this.inboxController.archiveWithBotWorkSummary(sessionId, summary, (inboxItemId) =>
+              sessions.archiveFromTool(sessionId, subSessions ?? true, {
+                autoArchive: { inboxItemId },
+              }),
+            )
+          : sessions.archiveFromTool(sessionId, subSessions ?? true),
       'sessions.toolRename': ({ sessionId, title }) =>
         renameSessionWithSync(sessions, this.bots, sessionId, title),
       'sessions.toolMarkRead': ({ sessionId }) =>

@@ -61,6 +61,12 @@ export type SessionAttentionCommand =
       entryId: string
       enlarge?: boolean
     }
+  | {
+      kind: 'open-inbox-item'
+      itemId: string
+      sessionId?: string
+      hostId?: string
+    }
 
 /** The well-formed reminder of an attention message, or null. */
 export function attentionReminder(message: HostAttention): AttentionReminder | null {
@@ -164,6 +170,22 @@ export function attentionTarget(
       command: openSessionCommand(message.sessionId, hostId, reminder.id),
     }
   }
+  if (
+    message.kind === 'turn-ended' &&
+    'inboxItemId' in message &&
+    isId(message.inboxItemId) &&
+    isId(message.sessionId)
+  ) {
+    return {
+      key: scopeAttentionKey(message.sessionId, hostId),
+      command: {
+        kind: 'open-inbox-item',
+        itemId: message.inboxItemId,
+        sessionId: message.sessionId,
+        ...(hostId ? { hostId } : {}),
+      },
+    }
+  }
   const sideSessionId =
     'sideSessionId' in message && isId(message.sideSessionId) ? message.sideSessionId : undefined
   return 'sessionId' in message && isId(message.sessionId)
@@ -206,6 +228,7 @@ export type AttentionNotice =
       hostId?: string
       kind: 'permission' | 'turn-ended' | 'error' | 'routine-ended'
       reminder?: AttentionReminder
+      inboxItemId?: string
       title: string
       body: string
     }
@@ -236,10 +259,17 @@ export function attentionNoticeKey(notice: AttentionNotice): string {
 /** Navigation command triggered when clicking an in-window attention toast action. */
 export function attentionNoticeCommand(
   notice: AttentionNotice,
-): Extract<AppCommand, { kind: 'open-session' | 'open-task' }> {
-  return isTaskAttentionNotice(notice)
-    ? { kind: 'open-task', taskId: notice.taskId }
-    : openSessionCommand(notice.sessionId, notice.hostId, undefined, notice.sideSessionId)
+): Extract<AppCommand, { kind: 'open-session' | 'open-task' | 'open-inbox-item' }> {
+  if (isTaskAttentionNotice(notice)) return { kind: 'open-task', taskId: notice.taskId }
+  if (notice.inboxItemId) {
+    return {
+      kind: 'open-inbox-item',
+      itemId: notice.inboxItemId,
+      sessionId: notice.sessionId,
+      ...(notice.hostId ? { hostId: notice.hostId } : {}),
+    }
+  }
+  return openSessionCommand(notice.sessionId, notice.hostId, undefined, notice.sideSessionId)
 }
 
 /**
@@ -260,7 +290,11 @@ export function attentionNotice(
     case 'permission':
     case 'turn-ended':
     case 'error':
-    case 'routine-ended':
+    case 'routine-ended': {
+      const inboxItemId =
+        message.kind === 'turn-ended' && 'inboxItemId' in message && isId(message.inboxItemId)
+          ? message.inboxItemId
+          : undefined
       return isId(message.sessionId)
         ? {
             sessionId: message.sessionId,
@@ -268,9 +302,11 @@ export function attentionNotice(
             ...hostField,
             kind: message.kind,
             ...(reminder ? { reminder } : {}),
+            ...(inboxItemId ? { inboxItemId } : {}),
             ...attentionText({ ...message, title }),
           }
         : null
+    }
     case 'task-needs-you':
     case 'task-ended':
       return isId(message.taskId)

@@ -686,6 +686,59 @@ describe('archive_session', () => {
     expect(childSelf.isError).toBeUndefined()
     expect(postAutoArchiveSummary).not.toHaveBeenCalled()
     expect(archiveAfterTurn).toHaveBeenCalledWith('child', 'Claude Code')
+
+    // Outputs without labels/values never inject hardcoded English ("Outputs", "Output", "Done"),
+    // and 2nd+ URL outputs keep a clickable `url` field without middle dots.
+    postAutoArchiveSummary.mockResolvedValueOnce({ id: 'ibx-sum-2' })
+    const multiOut = await t.call(caller, 'archive_session', {
+      summary: {
+        title: '退款文档补齐了',
+        done: '补了两处说明。',
+        outputs: [
+          '补齐了退款文档',
+          { label: '改了 3 个文件' },
+          { label: '文档预览', url: 'https://preview.example.com/docs', value: 'preview' },
+          { label: '发布说明', url: 'https://release.example.com/v2', value: 'v2' },
+        ],
+        not_done: '',
+      },
+    })
+    expect(multiOut.isError).toBeUndefined()
+    const postedSummary = postAutoArchiveSummary.mock.calls[0]?.[1]
+    expect(postedSummary?.link).toEqual({
+      label: '文档预览',
+      url: 'https://preview.example.com/docs',
+      subtitle: 'preview',
+    })
+    expect(postedSummary?.facts).toEqual([
+      { label: '补齐了退款文档', value: '' },
+      { label: '改了 3 个文件', value: '' },
+      { label: '发布说明', value: 'v2', url: 'https://release.example.com/v2' },
+    ])
+
+    // Bare URL strings and "Label: https://..." strings also become clickable link / fact.url rows.
+    postAutoArchiveSummary.mockClear()
+    postAutoArchiveSummary.mockResolvedValueOnce({ id: 'ibx-sum-3' })
+    const stringUrls = await t.call(caller, 'archive_session', {
+      summary: {
+        title: '链接产出测试',
+        done: '已提交。',
+        outputs: [
+          'https://github.com/demo/shop-web/pull/218',
+          '预览文档：https://docs.example.com/theme-fix',
+        ],
+        not_done: '',
+      },
+    })
+    expect(stringUrls.isError).toBeUndefined()
+    const postedStrUrls = postAutoArchiveSummary.mock.calls[0]?.[1]
+    expect(postedStrUrls?.link).toEqual({
+      label: 'github.com',
+      url: 'https://github.com/demo/shop-web/pull/218',
+    })
+    expect(postedStrUrls?.facts).toEqual([
+      { label: '预览文档', value: '', url: 'https://docs.example.com/theme-fix' },
+    ])
   })
 
   it('refuses to archive the caller while its background work runs, and names it', async () => {

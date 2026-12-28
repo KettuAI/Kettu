@@ -329,7 +329,12 @@ export class IslandBridge {
    * and a reminder, whose notification can put it off.
    */
   shows(message: HostAttention): boolean {
-    return this.showing() && !('taskId' in message) && !attentionReminder(message)
+    return (
+      this.showing() &&
+      !('taskId' in message) &&
+      !attentionReminder(message) &&
+      !(message.kind === 'turn-ended' && Boolean(message.inboxItemId))
+    )
   }
 
   state(): IslandState {
@@ -492,6 +497,7 @@ export class IslandBridge {
     if (!this.deps.allowed(message.kind)) return
     if (message.kind !== 'plan-limit' && 'taskId' in message) return
     if (attentionReminder(message)) return
+    if (message.kind === 'turn-ended' && Boolean(message.inboxItemId)) return
     const front = 'front' in message ? message.front : undefined
     if (this.deps.windowFocused() && front?.any) return
     // Flush deferred collapsed diffs or queued 50ms batches before emitting a pop so the helper's
