@@ -1,28 +1,37 @@
 // The cards an agent draws in its reply: a fenced `ui <card>` block that holds settings, one per
 // line, and then a Markdown table.
 
-/** The cards Kettu draws itself. */
-export const REPLY_CARD_KINDS = [
+/** The core cards built into Kettu; their names are reserved and always available. */
+export const BUILT_IN_REPLY_CARD_KINDS = [
   'stats',
   'chart',
   'usage',
-  'points',
   'compare',
+  'table',
+  'choice',
+  'ask',
+  'form',
+  'app',
+] as const
+export type BuiltInReplyCardKind = (typeof BUILT_IN_REPLY_CARD_KINDS)[number]
+
+/**
+ * Every card Kettu has a native renderer for: the core built-in cards plus legacy kinds kept so
+ * earlier replies still render cleanly even when the corresponding Marketplace card is not installed.
+ */
+export const REPLY_CARD_KINDS = [
+  ...BUILT_IN_REPLY_CARD_KINDS,
+  'points',
   'checks',
   'steps',
   'facts',
-  'table',
   'links',
   'files',
   'gallery',
   'code',
   'timeline',
-  'choice',
-  'ask',
-  'form',
   'todo',
   'draft',
-  'app',
 ] as const
 export type ReplyCardKind = (typeof REPLY_CARD_KINDS)[number]
 
@@ -50,6 +59,10 @@ export interface ReplyCard {
   text: readonly string[] | null
   /** Whether the block is finished. */
   done: boolean
+}
+
+export function isBuiltInReplyCardKind(type: string): type is BuiltInReplyCardKind {
+  return (BUILT_IN_REPLY_CARD_KINDS as readonly string[]).includes(type)
 }
 
 export function isReplyCardKind(type: string): type is ReplyCardKind {

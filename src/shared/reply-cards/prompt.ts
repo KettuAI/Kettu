@@ -1,8 +1,8 @@
 import type { ReplyCardMode } from './types'
 
-// What an agent is told about the cards it can draw in a reply. The wording was tried on real
-// questions with a large and a small model: one list of situations, each with its card, draws far
-// more often than a description of the format, and a separate list for further cards is skipped.
+// What an agent is told about the cards it can draw in a reply. Plain Markdown is the default:
+// only the core visual and interactive cards are listed alongside any installed Marketplace cards,
+// with explicit restraint against routine prose wrapping, duplicate views, and turn-diff clutter.
 
 /** A card from the Marketplace as the list names it. */
 export interface ReplyCardOffer {
@@ -17,33 +17,36 @@ export interface ReplyCardOffer {
 export const MAX_REPLY_CARD_OFFERS = 10
 
 const INTRO =
-  'Draw cards right in your reply: a fenced `ui` block is shown as one. First its settings, one ' +
-  'per line, then its data as a Markdown table.'
+  'Default to plain Markdown. Most replies need zero cards. Only draw a fenced `ui` card ' +
+  '(settings one per line, then a Markdown table) when a visual or interactive card is clearly ' +
+  'better than Markdown and its cells stay short and scannable.'
 
 const BUILT_IN = [
-  'compares three or more numbers, or shows a trend: ui chart (kind: bar, column, line, area, stacked, share, scatter)',
-  'gives two to four headline figures: ui stats (Name | Value | Change)',
-  'says how much of a limit is used: ui usage (What | Used | Limit | Note)',
-  'lists findings, causes or features, each with a line of its own: ui points (Point | Why | Figure)',
-  'gives the details of one thing, such as a server, an order or a setup: ui facts (Name | Value)',
-  'points to pull requests, issues, pages or sources: ui links (Name | URL | State | Note)',
-  'says which files changed: ui files (Path | +added \u2212removed | Note)',
-  "tells what happened when, or a day's schedule: ui timeline (Time or 09:00-10:00 | What | Detail | State)",
-  'reports tests, checks or a review: ui checks (Name | State | Detail)',
-  'shows how far staged work has come: ui steps (Step | State | Detail)',
-  'weighs options, or shows before and after: ui compare (best: the one you suggest)',
-  'shows pictures you made or took: ui gallery (File | Caption)',
-  'explains a few lines of code: ui code (the code itself, "// (1)" at the end of a line you explain, then Mark | Note)',
-  'leaves the user things only they can do: ui todo (What | How, a command as `$ \u2026`)',
-  'hands over words to send or publish: ui draft (to, subject; then --- and the text)',
-  'leaves the user to pick one of several ways: ui choice (Option | Why | Cost)',
-  'asks the user two or more things: ui ask (Question | Options, with commas | Suggested)',
-  'rests on values the user may want to change: ui form (Name | Value | Unit)',
+  'compares three or more numbers or shows a trend worth charting: ui chart (kind: bar, column, line, area, stacked, share, scatter)',
+  'highlights 2 to 4 short numeric KPIs (numbers, never sentences): ui stats (Name | Value | Change)',
+  'shows how much of a quota, capacity or budget is used: ui usage (What | Used | Limit | Note)',
+  'weighs 2 to 4 substantial options across dimensions: ui compare (best: the one you suggest)',
+  'asks the user to pick one of 2 to 4 concrete options at the end of a reply: ui choice (Option | Why | Cost)',
+  'asks the user two or more quick multiple-choice questions at once: ui ask (Question | Options, with commas | Suggested)',
+  'lets the user tweak parameters or preview live calculated values: ui form (Name | Value | Unit)',
 ]
 
 const APP =
-  'explains something best seen moving, or needs a picture none of these draws: ui app (one ' +
-  "self-contained HTML page as the block's text)"
+  'needs a live interactive or bespoke visual that no card above draws and clearly beats text: ' +
+  "ui app (one self-contained HTML page as the block's text)"
+
+const RULES_AUTO =
+  'Put the conclusion in the title. At most one card in a reply (two only when two distinct ' +
+  'visuals truly earn their space). Never use a card for files edited in this turn (Kettu ' +
+  'already shows the turn diff). Keep routine prose, bullet lists, links, code snippets, and ' +
+  'brief test/check recaps in plain Markdown unless an installed card above specifically fits ' +
+  'and renders cleanly. Show each result once: do not repeat a card as a Markdown table or ' +
+  'attach redundant or self-check screenshots. Skip the card whenever values are long prose or ' +
+  'Markdown reads cleaner.'
+
+const RULES_ASK =
+  'Put the conclusion in the title. Show each result once, never replace Kettu\u2019s native ' +
+  'turn diff with a card, and skip a card whenever plain Markdown reads cleaner.'
 
 const EXAMPLE = `\`\`\`ui chart
 title: Search is ten times faster
@@ -73,12 +76,9 @@ export function replyCardsPrompt(
   const list = [...BUILT_IN, ...more, APP].map((line) => `- ${line}`).join('\n')
   const use =
     mode === 'auto'
-      ? 'Use one without being asked when the reply'
-      : 'Use one only when the user asks for a card, a chart, a table or a picture and the reply'
-  const end =
-    mode === 'auto'
-      ? 'Put the conclusion in the title. Skip it for a short answer or a single number; never ' +
-        'more than two in a reply.'
-      : 'Put the conclusion in the title.'
+      ? 'Use a card sparingly \u2014 only when the reply'
+      : 'Use a card only when the user explicitly asks for a card, chart, comparison or ' +
+        'interactive control, and the reply'
+  const end = mode === 'auto' ? RULES_AUTO : RULES_ASK
   return `${INTRO}\n${use}\n${list}\n${end}\n\n${EXAMPLE}`
 }
