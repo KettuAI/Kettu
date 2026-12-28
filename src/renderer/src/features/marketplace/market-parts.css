@@ -1826,8 +1826,9 @@
 /* The app's own tooltip, with a second line for what the thing does. */
 .mkt-told {
   display: block;
-  max-width: 264px;
-  padding: 7px 10px 8px;
+  max-width: calc(256px * var(--ui-scale));
+  padding: 8px 11px 9px;
+  border-radius: calc(var(--radius) * 4 / 3);
   line-height: calc(17px * var(--ui-scale));
   text-wrap: pretty;
 }
@@ -1835,18 +1836,26 @@
   display: flex;
   align-items: baseline;
   gap: 8px;
+  font-size: calc(12px * var(--ui-scale));
   font-weight: 600;
+  line-height: calc(16px * var(--ui-scale));
 }
 .mkt-told small,
 .mkt-told > span {
-  color: color-mix(in srgb, var(--tooltip-fg) 68%, transparent);
+  color: color-mix(in srgb, var(--tooltip-fg) 72%, transparent);
 }
 .mkt-told small {
   font-size: calc(11px * var(--ui-scale));
   font-weight: 400;
 }
 .mkt-told > span {
-  display: block;
+  display: -webkit-box;
+  margin-top: 3px;
+  overflow: hidden;
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 /* A face stands on the ground of its pack, not on a tile of its own. */
 .mkt .mx-ap-tile[data-mode='full'] {
