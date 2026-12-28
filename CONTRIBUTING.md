@@ -14,8 +14,8 @@ Bug reports and feature ideas are welcome now, and accepted ones are credited in
 
 ### What pull requests are welcome
 
-- **Bug fixes, cross-platform fixes (Windows / Linux / macOS), and documentation improvements**: welcome directly, linked to an issue when one exists.
-- **Features, UI changes, architecture changes, or new dependencies**: **open or join an issue first** (or claim an issue labeled `good first issue` / `help wanted`) and wait for maintainer confirmation before writing code. Large unaligned pull requests or broad unsolicited refactors may be closed without merge.
+- **Small fixes (up to 50 changed lines) and documentation**: welcome directly, linked to an issue when one exists.
+- **Anything larger, and every new feature, UI change, architecture change, or new dependency**: **open or join an issue first** and write the code once the issue is labeled `ready`, `good first issue`, or `help wanted`. Pull requests without an approved issue do not pass the checks, and unsolicited refactors may be closed.
 
 ### Pull request workflow
 
@@ -33,7 +33,7 @@ Bug reports and feature ideas are welcome now, and accepted ones are credited in
    For UI changes, verify both light and dark themes and attach screenshots in the PR description.
 
 4. Open a pull request targeting **`dev`** (never `main`; `main` only receives release promotions from `dev`). Use an English Conventional Commits 1.0.0 PR title (e.g. `fix(sidebar): keep pinned group collapsed on restart`) because squash merge turns it into the commit message.
-5. **Sign the CLA**: first-time contributors will receive a comment linking to the [KettuAI Contributor License Agreement (CLA)](https://github.com/KettuAI/.github/blob/main/CLA.md). Reply with the exact confirmation sentence shown in the comment to complete electronic signing once per repository.
+5. **Sign the CLA**: every author of the pull request must sign the [KettuAI Contributor License Agreement (CLA)](https://github.com/KettuAI/.github/blob/main/CLA.md) before it can merge. Read it, then post this exact sentence as a comment on your pull request: `I have read the CLA Document and I hereby sign the CLA`. Once per repository is enough until a new version of the CLA is published.
 6. **Maintainer review**: external fork CI runs after maintainer approval, and every pull request requires approval from `@Amigoer` plus green required checks before squash merge into `dev`. Pushing new commits after approval dismisses the previous approval for re-review.
 
 ### Review requirements (mandatory for community PRs)
@@ -42,6 +42,18 @@ All community and third-party pull requests must be reviewed and approved by `@A
 
 1. **UI changes — Before & After comparison required**: attach clear **Before and After screenshots** (or a short screen recording), covering both light and dark themes where applicable. Pull requests that change UI without Before/After visual comparison cannot be reviewed.
 2. **Logic or behavior changes — explain how it works**: clearly describe the root cause or goal, **how the change is implemented**, key edge cases, and **how you verified the end-to-end result**.
+
+### How pull requests are reviewed
+
+1. **Automatic checks**: the CLA, the target branch and title, the description, the linked issue, and CI. Runs from forks start once the maintainer allows them.
+2. **First review**: an automated review comments on the change. Fix or answer each comment; it does not decide whether the pull request merges.
+3. **Approval**: one approval from the maintainer (`@Amigoer`). Reviews by other community members are welcome and help the decision, but do not count as the approval. Workflows, dependencies, signing and updates, permissions, remote access, and licenses are always approved by the maintainer.
+
+A pull request merges when the CLA is signed, every check is green, every review conversation is resolved, and it is approved.
+
+- **At most 5 open pull requests per person** in this repository. Finish or close one before opening the next.
+- **14 days without an answer** to a review closes the pull request. You can reopen it when you are ready to go on.
+- **Becoming a reviewer**: after about 10 good merged pull requests you may be invited to help triage issues and review. People who do that reliably over time may be given the right to approve.
 
 ### AI-assisted contributions
 
