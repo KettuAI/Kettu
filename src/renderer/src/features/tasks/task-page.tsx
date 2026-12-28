@@ -320,8 +320,8 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
       {view && view.status !== 'running' && <TopDeliverablesCard view={view} />}
       {view && <KeptWorktreesCard view={view} />}
       {flow ? (
-        // The vertical flowchart's canvas fills the sheet and pans/zooms smoothly.
-        <div className="flex min-h-0 flex-1 flex-col gap-2 px-5 pt-3 pb-3">
+        // Isolate React Flow's internal z-indices so composer menus always stack above the graph.
+        <div className="relative z-0 isolate flex min-h-0 flex-1 flex-col gap-2 px-5 pt-3 pb-3">
           {view && (
             <div data-thread-column="" className="mx-auto w-full max-w-(--thread-column)">
               <StartedFrom view={view} />
@@ -334,7 +334,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
           <div className="ks-thread ks-thread__column mx-auto w-full px-6 pt-4 pb-6">{body}</div>
         </div>
       )}
-      <div className="px-5 pb-4">
+      <div className="relative z-10 px-5 pb-4">
         <div
           data-thread-column=""
           className="mx-auto flex w-full max-w-(--thread-column) flex-col gap-2"
@@ -1168,7 +1168,6 @@ function StepActionComposer({
         <ChatComposer
           approvalModes={[]}
           addSections={[]}
-          addDisabled={isSelectedRunningLocal ? t('composer.textOnly') : undefined}
           models={[]}
           voice={false}
           tools={toolsTheme && ((controls) => <ThemedTools of={toolsTheme} controls={controls} />)}

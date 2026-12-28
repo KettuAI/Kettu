@@ -256,6 +256,7 @@ export function botTaskLists(requests: readonly BotRequest[], now: number): BotT
         lists.running.push(request)
         break
       case 'queued':
+      case 'paused':
         lists.queued.push(request)
         break
       case 'waiting_host':
@@ -373,6 +374,7 @@ export function botDeliveryOutcome(
   if (delivery.choice === 'discard') return { kind: 'discarded' }
   if (botDeliveryMerged(delivery)) return { kind: 'merged', pr }
   if (delivery.passedAt !== undefined) return null
+  if (delivery.triaging === true) return { kind: 'delivering', pr }
   if (botDeliveryWaits(delivery)) return { kind: 'choose', stuck: botDeliveryStuck(delivery) }
   const steps = delivery.steps.filter((step) => step.kind !== 'cleanup')
   if (steps.length === 0) return null

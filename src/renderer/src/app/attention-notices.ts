@@ -22,10 +22,12 @@ import {
   tryHandleNoticeViaInbox,
 } from '@renderer/features/inbox/inbox-notify'
 import { noticeOfReminder } from '@renderer/features/reminders/notices'
+import { pickSide } from '@renderer/features/side-window/side-actions'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { shownSides, useSidesStore } from '@renderer/stores/sides'
 import { taskGone } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
@@ -112,6 +114,10 @@ function isNoticeVisible(notice: AttentionNotice): boolean {
     return false
   }
   const sid = resolveNoticeSessionId(notice.sessionId, notice.hostId)
+  if (notice.sideSessionId) {
+    const sideId = resolveNoticeSessionId(notice.sideSessionId, notice.hostId)
+    return shownLayoutSessions(view).includes(sid) && shownSides([sid]).includes(sideId)
+  }
   if (shownLayoutSessions(view).includes(sid)) return true
   const activeBotId = shownBotId(view)
   return Boolean(activeBotId && shownBotChatSession(activeBotId) === sid)
@@ -131,6 +137,9 @@ function openNoticeTarget(notice: AttentionNotice): boolean {
     openBotChat(summary.bot.botId, summary.id)
   } else {
     openSession(summary.id, summary.projectPath)
+    if (!isTaskAttentionNotice(notice) && notice.sideSessionId) {
+      pickSide(summary.id, resolveNoticeSessionId(notice.sideSessionId, notice.hostId))
+    }
   }
   return true
 }
@@ -223,10 +232,14 @@ export function useAttentionNotices(): void {
     const offBots = useBotsStore.subscribe(() => {
       controller.pruneVisible()
     })
+    const offSides = useSidesStore.subscribe(() => {
+      controller.pruneVisible()
+    })
     return () => {
       offAttention()
       offView()
       offBots()
+      offSides()
     }
   }, [])
 }

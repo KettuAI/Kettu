@@ -27,6 +27,7 @@ export function AgentModelPicker({
   value,
   owner,
   onChange,
+  allowServiceTier = false,
   side = 'top',
   align = 'end',
   className,
@@ -37,6 +38,8 @@ export function AgentModelPicker({
   /** Whose agent this is, as the picker names it: "Pick a model to switch Dev to Codex". */
   owner: string
   onChange: (next: AgentChoice) => void
+  /** Expose per-chat speed tier / Fast Mode toggle when the selected agent and model support it. */
+  allowServiceTier?: boolean
   side?: 'top' | 'bottom'
   align?: 'start' | 'end'
   className?: string
@@ -49,6 +52,7 @@ export function AgentModelPicker({
       agentId={value.agentId}
       agents={agents}
       botChoice={value}
+      allowServiceTier={allowServiceTier}
       owner={owner}
       onBotChange={onChange}
       side={side}

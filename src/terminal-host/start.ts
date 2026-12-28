@@ -18,7 +18,7 @@ import { PortServer } from './server'
 import type { Environment, FindOnPath } from './shell'
 import { type PtySpawn, TerminalManager } from './terminals'
 import { listUnixProcesses } from './unix-busy'
-import { listWindowsProcesses } from './windows-busy'
+import { disposeWindowsProcessReader, listWindowsProcesses } from './windows-busy'
 import { killWindowsProcessTree } from './windows-kill'
 
 export interface StartedTerminalHost {
@@ -107,6 +107,9 @@ export function startTerminalHost(
           send({ type: 'terminal-host:handed-back', sessionId, durationMs: Math.round(durationMs) })
         }
       },
+      onCountChange: (activeCount) => {
+        if (!shuttingDown) send({ type: 'terminal-host:activity', activeCount })
+      },
       commandLine: (pty) => readCommandLine(message.platform, pty.pid, pty.ptsName),
       ttyModes: (pty) =>
         pty.ptsName ? readTtyModes(message.platform, pty.ptsName) : Promise.resolve(null),
@@ -167,6 +170,7 @@ export function startTerminalHost(
     } catch (error) {
       warn(`Terminal manager dispose failed: ${(error as Error).message}`)
     } finally {
+      disposeWindowsProcessReader()
       try {
         send({ type: 'terminal-host:stopped' })
       } catch {

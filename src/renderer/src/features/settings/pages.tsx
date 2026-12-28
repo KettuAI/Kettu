@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from 'react'
 import {
+  BotIcon,
   ComputerPhoneSyncIcon,
   ComputerTerminal01Icon,
   Cursor01Icon,
@@ -496,7 +497,10 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       },
       [
         ...agentListRows,
-        ...under(defaultGroup, take(agents, ['default-agent', 'light-model'])),
+        ...under(
+          defaultGroup,
+          take(agents, ['default-agent', 'light-model', 'tool-loop-abort-cap']),
+        ),
         ...startedRows,
         ...(started ? under(started, take(conversation, ['auto-archive-finished-sessions'])) : []),
         ...idleRows,
@@ -505,17 +509,25 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       [agents],
     )
 
-    const botsRows = agents.rows.filter((r) => r.id.startsWith('bots-'))
-    const botsGroup = botsRows[0]?.group ?? group('bots', t('agents.bots.group'))
     const workflowsPage: SectionDef = {
       id: 'workflows',
       title: t('sections.workflows'),
       description: t('pages.workflows', onHost),
       icon: WorkflowSquare03Icon,
+      rows: agents.rows.filter((r) => r.id.startsWith('workflow-')),
+    }
+
+    const botsRows = agents.rows.filter((r) => r.id.startsWith('bots-'))
+    const botsWorkGroup =
+      botsRows.find((r) => r.group?.id === 'work')?.group ?? group('work', t('bots.groups.work'))
+    const botsPage: SectionDef = {
+      id: 'bots',
+      title: t('sections.bots'),
+      description: t('pages.bots', onHost),
+      icon: BotIcon,
       rows: [
-        ...agents.rows.filter((r) => r.id.startsWith('workflow-')),
         ...botsRows,
-        ...under(botsGroup, take(conversation, ['auto-archive-finished-bot-work'])),
+        ...under(botsWorkGroup, take(conversation, ['auto-archive-finished-bot-work'])),
       ],
     }
 
@@ -532,7 +544,10 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
           group('git', t('git.groups.gitAndGithub'), { description: git.description }),
           take(git, ['git', 'gh', 'fetch', 'autofix-max-failures']),
         ),
-        ...under(worktrees, take(git, ['new-session-workspace', 'worktree-root'])),
+        ...under(
+          worktrees,
+          take(git, ['new-session-workspace', 'worktree-root', 'bots-on-current-branch']),
+        ),
         ...headed(terminal.rows, 'terminal', terminal.title),
       ],
       [git, terminal],
@@ -871,6 +886,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         providers,
         memory,
         workflowsPage,
+        botsPage,
         devtoolsPage,
         artifactsPage,
         remotePage,

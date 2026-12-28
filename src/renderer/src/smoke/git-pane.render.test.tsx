@@ -1,9 +1,15 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { parseDiffFromFile } from '@pierre/diffs'
 import { afterEach, expect, it } from 'vitest'
+import { extractDiffChangeRefs } from '@shared/diff-change'
 import type { BranchGraphCommit, ChangedFile, GitStatus } from '@shared/git'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import GitPane from '@renderer/features/git/pane/git-pane'
 import { setGitPaneTab, useGitStore } from '@renderer/stores/git'
+import {
+  toggleDiffChange,
+  useGitPartialSelectionStore,
+} from '@renderer/stores/git-partial-selection'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 const FILES: ChangedFile[] = [
@@ -76,18 +82,23 @@ let graphHandler: (params: Record<string, unknown>) => Promise<unknown> = () =>
     remotes: [],
   })
 const cancelledRequests: string[] = []
+let extraRequestHandler:
+  ((method: string, params?: Record<string, unknown>) => Promise<unknown> | undefined) | null = null
 
 Object.assign(window.kettu, {
   agents: {
-    request: (method: string, params?: Record<string, unknown>) =>
-      method === 'git.changes'
+    request: (method: string, params?: Record<string, unknown>) => {
+      const handled = extraRequestHandler?.(method, params)
+      if (handled !== undefined) return handled
+      return method === 'git.changes'
         ? Promise.resolve(FILES)
         : method === 'git.graph'
           ? graphHandler(params ?? {})
           : method === 'git.cancelGraph'
             ? (cancelledRequests.push(String(params?.requestId ?? '')),
               Promise.resolve({ cancelled: true }))
-            : new Promise(() => {}),
+            : new Promise(() => {})
+    },
     onEvent: () => () => {},
     onConnection: () => () => {},
   },
@@ -96,6 +107,8 @@ Object.assign(window.kettu, {
 afterEach(() => {
   cleanup()
   cancelledRequests.length = 0
+  extraRequestHandler = null
+  useGitPartialSelectionStore.setState({ byProject: {} })
   graphHandler = () =>
     Promise.resolve({
       commits: [],
@@ -258,6 +271,198 @@ it('filters commits through one token search field and clears empty results', as
     expect(container.querySelectorAll('[data-filter-token]').length).toBe(0)
 
     guard.expectNoCrash('History commit filter')
+  } finally {
+    guard.restore()
+  }
+})
+
+it('writes commit messages after typing text and commits reconciled unmounted partial selections', async () => {
+  seedStores()
+  useGitStore.setState({ status: { [APP]: status(APP) }, box: {}, leftOut: {} })
+
+  const oldVer = 'a'.repeat(64)
+  const v1 = '1'.repeat(64)
+  const v2 = '2'.repeat(64)
+  const baseText = 'a1\np1\np2\np3\np4\nb1\np5\np6\np7\np8\nc1\n'
+  const v1Text = 'a2\np1\np2\np3\np4\nb2\np5\np6\np7\np8\nc1\n'
+  const v2Text = 'a2\np1\np2\np3\np4\nb2\np5\np6\np7\np8\nc2\n'
+  const parsedV1 = parseDiffFromFile(
+    { name: 'a.ts', contents: baseText },
+    { name: 'a.ts', contents: v1Text },
+  )
+  const v1Changes = extractDiffChangeRefs({
+    oldLines: parsedV1.deletionLines,
+    newLines: parsedV1.additionLines,
+    hunks: parsedV1.hunks,
+    isPartial: parsedV1.isPartial,
+  })
+  // Untick the second hunk while DiffPreview is unmounted, then simulate disk edit to v2.
+  toggleDiffChange(
+    APP,
+    { path: 'a.ts', oldPath: null, oldVersion: oldVer, newVersion: v1, changes: v1Changes },
+    1,
+  )
+
+  const committedPartials: unknown[] = []
+  let generatedIndex = 0
+  extraRequestHandler = (method, params) => {
+    if (method === 'git.fileDiff') {
+      return Promise.resolve({
+        path: 'a.ts',
+        oldText: baseText,
+        newText: v2Text,
+        binary: false,
+        tooLarge: false,
+        oldVersion: oldVer,
+        newVersion: v2,
+      })
+    }
+    if (method === 'git.commitMessage') {
+      generatedIndex++
+      return Promise.resolve(generatedIndex === 1 ? 'feat: first ai msg' : 'feat: second ai msg')
+    }
+    if (method === 'git.commitChanges') {
+      committedPartials.push(params?.partialFiles)
+      return Promise.resolve({ status: status(APP, 3), log: '' })
+    }
+    return undefined
+  }
+
+  const guard = mountGuard()
+  try {
+    act(() => setGitPaneTab('panel-commit', 'changes'))
+    const { container } = render(
+      <TooltipProvider delay={0}>
+        <GitPane projectPath={APP} panel="panel-commit" />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    const subjectInput = container.querySelector<HTMLInputElement>('.kg-commit__subject')
+    const draftButton = container.querySelector<HTMLButtonElement>('.kg-commit__draft button')
+    const commitButton = container.querySelector<HTMLButtonElement>(
+      '.kg-commit__foot button[type="button"]',
+    )
+    expect(subjectInput).not.toBeNull()
+    expect(draftButton).not.toBeNull()
+    expect(commitButton).not.toBeNull()
+
+    // Click AI write when empty -> fills commit message.
+    fireEvent.click(draftButton!)
+    await settle()
+    expect(subjectInput!.value).toBe('feat: first ai msg')
+
+    // Type manual text into the box, then click AI write again -> replaces with fresh AI message.
+    fireEvent.change(subjectInput!, { target: { value: 'manual wip' } })
+    expect(subjectInput!.value).toBe('manual wip')
+    fireEvent.click(draftButton!)
+    await settle()
+    expect(subjectInput!.value).toBe('feat: second ai msg')
+
+    // Click Commit -> sends reconciled v2 partial selection rather than stale v1.
+    fireEvent.click(commitButton!)
+    await settle()
+    expect(committedPartials).toHaveLength(1)
+    expect((committedPartials[0] as { newVersion: string }[])[0]?.newVersion).toBe(v2)
+
+    guard.expectNoCrash('CommitBox AI draft and partial commit')
+  } finally {
+    guard.restore()
+  }
+})
+
+it('does not trap vertical wheel scrolling on an expanded inline diff (#11312)', async () => {
+  seedStores()
+  useGitStore.setState({ status: { [APP]: status(APP) }, box: {}, leftOut: {} })
+
+  const multiFiles: ChangedFile[] = [
+    { path: 'a.ts', oldPath: null, status: 'modified', insertions: 3, deletions: 1 },
+    { path: 'b.ts', oldPath: null, status: 'modified', insertions: 2, deletions: 0 },
+    { path: 'c.ts', oldPath: null, status: 'modified', insertions: 1, deletions: 0 },
+  ]
+  extraRequestHandler = (method, params) => {
+    if (method === 'git.changes') return Promise.resolve(multiFiles)
+    if (method === 'git.fileDiff' && params?.path === 'a.ts') {
+      return Promise.resolve({
+        path: 'a.ts',
+        oldText: 'line1\nline2\nline3\n',
+        newText: 'line1\nline2-edited\nline3\nline4\nline5\n',
+        binary: false,
+        tooLarge: false,
+        oldVersion: 'a'.repeat(64),
+        newVersion: 'b'.repeat(64),
+      })
+    }
+    return undefined
+  }
+
+  const guard = mountGuard()
+  try {
+    act(() => setGitPaneTab('panel-inline-scroll', 'changes'))
+    const { container } = render(
+      <TooltipProvider delay={0}>
+        <GitPane projectPath={APP} panel="panel-inline-scroll" />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    // Alt+click expands the inline diff for `a.ts`.
+    const rowMain = container.querySelector<HTMLButtonElement>(
+      '[data-file-entry="a.ts"] .kg-row__main',
+    )
+    expect(rowMain).not.toBeNull()
+    fireEvent.click(rowMain!, { altKey: true })
+    await settle()
+
+    const inlineScroll = container.querySelector<HTMLDivElement>('[data-inline-diff-scroll]')
+    const treeScroll = container.querySelector<HTMLDivElement>('[data-tree-scroll]')
+    expect(inlineScroll).not.toBeNull()
+    expect(treeScroll).not.toBeNull()
+    expect(inlineScroll!.className).not.toContain('overscroll-contain')
+
+    // Simulate a scrollable outer file tree and scrollable inner inline diff.
+    Object.defineProperty(treeScroll!, 'clientHeight', { value: 300, configurable: true })
+    Object.defineProperty(treeScroll!, 'scrollHeight', { value: 900, configurable: true })
+    treeScroll!.scrollTop = 100
+
+    Object.defineProperty(inlineScroll!, 'clientHeight', { value: 200, configurable: true })
+    Object.defineProperty(inlineScroll!, 'scrollHeight', { value: 500, configurable: true })
+
+    // 1. Mid-diff scroll stays on the inner container without hijacking the outer tree.
+    inlineScroll!.scrollTop = 50
+    const midWheel = new WheelEvent('wheel', { deltaY: 60, bubbles: true, cancelable: true })
+    inlineScroll!.dispatchEvent(midWheel)
+    expect(midWheel.defaultPrevented).toBe(false)
+    expect(treeScroll!.scrollTop).toBe(100)
+
+    // 2. At the bottom bound of the inline diff, downward wheel continues scrolling the tree.
+    inlineScroll!.scrollTop = 300
+    const bottomWheel = new WheelEvent('wheel', { deltaY: 80, bubbles: true, cancelable: true })
+    inlineScroll!.dispatchEvent(bottomWheel)
+    expect(bottomWheel.defaultPrevented).toBe(true)
+    expect(treeScroll!.scrollTop).toBe(180)
+
+    // 3. At the top bound of the inline diff, upward wheel continues scrolling the tree upward.
+    inlineScroll!.scrollTop = 0
+    const topWheel = new WheelEvent('wheel', { deltaY: -50, bubbles: true, cancelable: true })
+    inlineScroll!.dispatchEvent(topWheel)
+    expect(topWheel.defaultPrevented).toBe(true)
+    expect(treeScroll!.scrollTop).toBe(130)
+
+    // 4. Predominantly horizontal wheel gestures are never intercepted.
+    const horizWheel = new WheelEvent('wheel', {
+      deltaX: 90,
+      deltaY: 5,
+      bubbles: true,
+      cancelable: true,
+    })
+    inlineScroll!.dispatchEvent(horizWheel)
+    expect(horizWheel.defaultPrevented).toBe(false)
+    expect(treeScroll!.scrollTop).toBe(130)
+
+    guard.expectNoCrash('Inline diff wheel chaining')
   } finally {
     guard.restore()
   }

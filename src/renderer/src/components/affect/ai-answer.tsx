@@ -882,7 +882,7 @@ a.ui-ansc__source:hover { background: var(--ui-ansc-wash); }
 .ui-ansc__answer li::marker { color: var(--ui-ansc-faint); }
 .ui-ansc__answer > :last-child { margin-bottom: 0; }
 .ui-ansc__empty { color: var(--ui-ansc-muted); }
-.ui-ansc__w { animation: ui-ansc-word 420ms var(--ui-ansc-ease) both; }
+.ui-ansc__w { animation: ui-ansc-word 420ms var(--ui-ansc-ease) backwards; }
 .ui-ansc__w[data-bold] { font-weight: 500; color: var(--ui-ansc-strong); }
 .ui-ansc__code { padding: 1px 4px; border-radius: 4px; background: var(--ui-ansc-fill); font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.92em; }
 .ui-ansc__caret {

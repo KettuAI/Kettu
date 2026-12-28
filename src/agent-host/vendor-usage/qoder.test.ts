@@ -4,9 +4,10 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { vendorSpawnSpec } from './common'
 import { parseQoderUsage, readQoderCliStatus, readQoderStatus, readQoderUsage } from './qoder'
+import { requestBatchOverStdio, StdioRpcError } from './stdio-rpc'
 
 const NOW = Date.UTC(2026, 11, 20, 0, 0, 0)
 const dirs: string[] = []
@@ -725,5 +726,132 @@ describe('parseQoderUsage resource packs, reset timestamps, and fallback semanti
     )
     expect(unavailableOrg?.limits.map((l) => l.window)).toEqual(['monthly'])
     expect(unavailableOrg?.limits[0]?.extraUsage).toBeUndefined()
+  })
+})
+
+describe('requestBatchOverStdio bounded framing (#12460)', () => {
+  it('rejects oversized Content-Length immediately and kills the child before timeout', async () => {
+    const child = new FakeStdioChild()
+    const started = Date.now()
+    const pending = requestBatchOverStdio(
+      '/usr/bin/fake-rpc',
+      [],
+      {},
+      [{ method: 'ping' }],
+      10_000,
+      {
+        spawn: () => child as unknown as ChildProcess,
+        maxContentLength: 128,
+        maxBufferBytes: 1024,
+      },
+    )
+
+    child.stdout.write('Content-Length: 999999999\r\n\r\n')
+    await expect(pending).rejects.toBeInstanceOf(StdioRpcError)
+    expect(child.killed).toBe(true)
+    expect(Date.now() - started).toBeLessThan(2_000)
+  })
+
+  it('rejects headers exceeding maxHeaderBytes without a delimiter and kills the child', async () => {
+    const child = new FakeStdioChild()
+    const pending = requestBatchOverStdio(
+      '/usr/bin/fake-rpc',
+      [],
+      {},
+      [{ method: 'ping' }],
+      10_000,
+      {
+        spawn: () => child as unknown as ChildProcess,
+        maxHeaderBytes: 64,
+        maxBufferBytes: 4096,
+      },
+    )
+
+    // Send 40 + 40 bytes with no \r\n\r\n delimiter: exceeds 64-byte header search window.
+    child.stdout.write(Buffer.alloc(40, 0x61))
+    child.stdout.write(Buffer.alloc(40, 0x62))
+    await expect(pending).rejects.toBeInstanceOf(StdioRpcError)
+    expect(child.killed).toBe(true)
+  })
+
+  it('rejects stdout buffer overflow immediately and kills the child', async () => {
+    const child = new FakeStdioChild()
+    const pending = requestBatchOverStdio(
+      '/usr/bin/fake-rpc',
+      [],
+      {},
+      [{ method: 'ping' }],
+      10_000,
+      {
+        spawn: () => child as unknown as ChildProcess,
+        maxHeaderBytes: 64,
+        maxContentLength: 256,
+        maxBufferBytes: 128,
+      },
+    )
+
+    child.stdout.write('Content-Length: 120\r\n\r\n')
+    child.stdout.write(Buffer.alloc(200, 0x78))
+    await expect(pending).rejects.toBeInstanceOf(StdioRpcError)
+    expect(child.killed).toBe(true)
+  })
+
+  it('parses split headers, chunked bodies, and back-to-back frames without quadratic Buffer.concat', async () => {
+    const child = new FakeStdioChild()
+    const payload1 = Buffer.from(
+      JSON.stringify({ jsonrpc: '2.0', id: 1, result: { data: 'a'.repeat(32_768) } }),
+      'utf8',
+    )
+    const payload2 = Buffer.from(
+      JSON.stringify({ jsonrpc: '2.0', id: 2, result: { ok: true } }),
+      'utf8',
+    )
+    const notification = frameContentLength({ jsonrpc: '2.0', method: 'log', params: {} })
+    const secondReply = Buffer.concat([
+      Buffer.from(`Content-Length: ${payload2.byteLength}\r\n\r\n`, 'ascii'),
+      payload2,
+    ])
+    const combinedSecond = Buffer.concat([notification, secondReply])
+
+    let copiedBytes = 0
+    const origConcat = Buffer.concat
+    const spy = vi.spyOn(Buffer, 'concat').mockImplementation((list, totalLength) => {
+      const res = origConcat(list, totalLength)
+      copiedBytes += res.length
+      return res
+    })
+
+    try {
+      const pending = requestBatchOverStdio(
+        '/usr/bin/fake-rpc',
+        [],
+        {},
+        [{ method: 'first' }, { method: 'second' }],
+        10_000,
+        {
+          spawn: () => child as unknown as ChildProcess,
+        },
+      )
+
+      // Split header across \r\n\r\n boundary and trickle body in 1 KiB chunks.
+      child.stdout.write(`Content-Length: ${payload1.byteLength}\r\n`)
+      child.stdout.write('\r\n')
+      for (let i = 0; i < payload1.byteLength; i += 1024) {
+        child.stdout.write(payload1.subarray(i, i + 1024))
+      }
+      // Send a notification + matching response back-to-back in a single chunk.
+      child.stdout.write(combinedSecond)
+
+      const res = await pending
+      expect(res.results).toEqual([
+        { ok: true, result: { data: 'a'.repeat(32_768) } },
+        { ok: true, result: { ok: true } },
+      ])
+      // O(n) assembly copies each byte at most once (plus tiny header bridge), never quadratic.
+      expect(copiedBytes).toBeGreaterThanOrEqual(payload1.byteLength)
+      expect(copiedBytes).toBeLessThan(payload1.byteLength * 2)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

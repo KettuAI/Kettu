@@ -1,11 +1,18 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   buildGenUiSandboxedSrcDoc,
+  clampGenUiHeight,
   GENUI_LIMITS,
   validateGenUiState,
   type GenUiHostTheme,
   type GenUiState,
 } from '@shared/genui'
+import {
+  GENUI_MAX_WHEEL_DELTA_PX,
+  normalizeGenUiWheelDelta,
+  parseGenUiWheelMessage,
+  type GenUiWheelMessage,
+} from '@shared/genui-wheel'
 import { readFrameTheme, THEME_COLOR_TOKENS } from '@renderer/lib/frame-theme'
 import { watchFrameTheme } from '@renderer/lib/watch-frame-theme'
 import { lazyPart } from '@renderer/components/lazy-part'
@@ -39,10 +46,85 @@ function readHostTheme(): GenUiHostTheme {
   return { mode, vars: tokens }
 }
 
+function isScrollableOverflow(overflow: string): boolean {
+  return overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay'
+}
+
+function canScrollInDirection(el: HTMLElement, dx: number, dy: number): boolean {
+  const style = getComputedStyle(el)
+  if (dy !== 0 && isScrollableOverflow(style.overflowY) && el.scrollHeight > el.clientHeight + 1) {
+    if (dy < 0 && el.scrollTop > 0) return true
+    if (dy > 0 && el.scrollTop + el.clientHeight < el.scrollHeight - 1) return true
+  }
+  if (dx !== 0 && isScrollableOverflow(style.overflowX) && el.scrollWidth > el.clientWidth + 1) {
+    if (dx < 0 && el.scrollLeft > 0) return true
+    if (dx > 0 && el.scrollLeft + el.clientWidth < el.scrollWidth - 1) return true
+  }
+  return false
+}
+
+function findWheelScrollTarget(
+  element: HTMLElement | null,
+  dx: number,
+  dy: number,
+): HTMLElement | null {
+  let fallbackScrollable: HTMLElement | null = null
+  let overflowContainer: HTMLElement | null = null
+  let current = element?.parentElement ?? null
+  while (current && current !== document.documentElement) {
+    const style = getComputedStyle(current)
+    const allowsY = isScrollableOverflow(style.overflowY)
+    const allowsX = isScrollableOverflow(style.overflowX)
+    if (allowsY || allowsX) {
+      if (!overflowContainer) overflowContainer = current
+      const hasOverflow =
+        (allowsY && current.scrollHeight > current.clientHeight + 1) ||
+        (allowsX && current.scrollWidth > current.clientWidth + 1)
+      if (hasOverflow) {
+        if (canScrollInDirection(current, dx, dy)) return current
+        if (!fallbackScrollable) fallbackScrollable = current
+      }
+    }
+    current = current.parentElement
+  }
+  if (fallbackScrollable) return fallbackScrollable
+  if (overflowContainer) return overflowContainer
+  const root = document.scrollingElement
+  return root instanceof HTMLElement ? root : null
+}
+
+function applyForwardedWheel(
+  iframe: HTMLIFrameElement,
+  scroller: HTMLElement,
+  dx: number,
+  dy: number,
+): void {
+  // Notify ancestor scrollers (MessageScroller / Thread viewport) so scrolling up yields
+  // auto-scroll and scrolling up at a short thread top still loads older messages.
+  if (typeof WheelEvent === 'function') {
+    iframe.dispatchEvent(
+      new WheelEvent('wheel', {
+        deltaX: dx,
+        deltaY: dy,
+        deltaMode: 0,
+        bubbles: true,
+        cancelable: false,
+      }),
+    )
+  }
+  if (typeof scroller.scrollBy === 'function') {
+    scroller.scrollBy({ top: dy, left: dx, behavior: 'instant' })
+  } else {
+    scroller.scrollTop += dy
+    scroller.scrollLeft += dx
+  }
+}
+
 export interface GenUiHtmlFrameProps {
   title: string
   html: string
   initialHeight?: number
+  onHeightChange?: (height: number) => void
   state: GenUiState
   readOnly: boolean
   onStateChange: (state: GenUiState) => void
@@ -71,6 +153,7 @@ export const GenUiHtmlFrame = memo(function GenUiHtmlFrame({
   title,
   html,
   initialHeight,
+  onHeightChange,
   state,
   readOnly,
   onStateChange,
@@ -78,12 +161,13 @@ export const GenUiHtmlFrame = memo(function GenUiHtmlFrame({
   onDismiss,
 }: GenUiHtmlFrameProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  const onHeightChangeRef = useRef(onHeightChange)
+  useEffect(() => {
+    onHeightChangeRef.current = onHeightChange
+  }, [onHeightChange])
   const [token] = useState(() => `g-${Math.random().toString(36).slice(2)}-${Date.now()}`)
   const [frameHeight, setFrameHeight] = useState<number>(() =>
-    Math.max(
-      GENUI_LIMITS.minHeightPx,
-      Math.min(GENUI_LIMITS.maxHeightPx, initialHeight ?? GENUI_LIMITS.defaultHeightPx),
-    ),
+    clampGenUiHeight(initialHeight ?? GENUI_LIMITS.defaultHeightPx),
   )
 
   const desktopGenUi = getDesktopGenUiBridge()
@@ -186,17 +270,101 @@ export const GenUiHtmlFrame = memo(function GenUiHtmlFrame({
 
   // Receive validated bridge messages from this iframe instance only.
   useEffect(() => {
+    let pendingWheel: {
+      scroller: HTMLElement
+      dx: number
+      dy: number
+      beforeTop: number
+      beforeLeft: number
+      nativeScrolled: boolean
+      rafId: number
+      cleanupScroll: () => void
+    } | null = null
+
+    const cancelPendingWheel = () => {
+      if (!pendingWheel) return
+      cancelAnimationFrame(pendingWheel.rafId)
+      pendingWheel.cleanupScroll()
+      pendingWheel = null
+    }
+
+    const forwardWheel = (wheel: GenUiWheelMessage) => {
+      const iframe = iframeRef.current
+      if (!iframe) return
+      const scroller = findWheelScrollTarget(iframe, wheel.deltaX, wheel.deltaY)
+      if (!scroller) return
+      const { dx, dy } = normalizeGenUiWheelDelta(
+        wheel,
+        scroller.clientHeight,
+        scroller.clientWidth,
+      )
+      if (dx === 0 && dy === 0) return
+
+      if (wheel.prevented) {
+        cancelPendingWheel()
+        applyForwardedWheel(iframe, scroller, dx, dy)
+        return
+      }
+
+      // Unprevented wheel events may already chain natively outside Windows OOPIF stalls; wait
+      // one animation frame and apply only when the outer scroller did not move natively.
+      if (pendingWheel && pendingWheel.scroller === scroller) {
+        pendingWheel.dx = Math.max(
+          -GENUI_MAX_WHEEL_DELTA_PX,
+          Math.min(GENUI_MAX_WHEEL_DELTA_PX, pendingWheel.dx + dx),
+        )
+        pendingWheel.dy = Math.max(
+          -GENUI_MAX_WHEEL_DELTA_PX,
+          Math.min(GENUI_MAX_WHEEL_DELTA_PX, pendingWheel.dy + dy),
+        )
+        return
+      }
+      cancelPendingWheel()
+      const entry = {
+        scroller,
+        dx,
+        dy,
+        beforeTop: scroller.scrollTop,
+        beforeLeft: scroller.scrollLeft,
+        nativeScrolled: false,
+        rafId: 0,
+        cleanupScroll: () => {},
+      }
+      const onNativeScroll = () => {
+        entry.nativeScrolled = true
+      }
+      scroller.addEventListener('scroll', onNativeScroll, { passive: true })
+      entry.cleanupScroll = () => scroller.removeEventListener('scroll', onNativeScroll)
+      entry.rafId = requestAnimationFrame(() => {
+        entry.cleanupScroll()
+        if (pendingWheel === entry) pendingWheel = null
+        const liveFrame = iframeRef.current
+        if (!liveFrame) return
+        if (
+          !entry.nativeScrolled &&
+          scroller.scrollTop === entry.beforeTop &&
+          scroller.scrollLeft === entry.beforeLeft
+        ) {
+          applyForwardedWheel(liveFrame, scroller, entry.dx, entry.dy)
+        }
+      })
+      pendingWheel = entry
+    }
+
     const handleMessage = (event: MessageEvent) => {
       if (event.source !== iframeRef.current?.contentWindow) return
       const msg = event.data as Record<string, unknown> | null
       if (!msg || msg.channel !== 'kettu-genui' || msg.token !== token) return
 
       if (msg.type === 'resize' && typeof msg.height === 'number' && Number.isFinite(msg.height)) {
-        const clamped = Math.max(
-          GENUI_LIMITS.minHeightPx,
-          Math.min(GENUI_LIMITS.maxHeightPx, Math.ceil(msg.height)),
-        )
-        setFrameHeight(clamped)
+        const clamped = clampGenUiHeight(msg.height)
+        setFrameHeight((prev) => (Math.abs(prev - clamped) < 0.25 ? prev : clamped))
+        onHeightChangeRef.current?.(clamped)
+        return
+      }
+      const wheel = parseGenUiWheelMessage(msg)
+      if (wheel) {
+        forwardWheel(wheel)
         return
       }
       if (readOnly) return
@@ -229,7 +397,10 @@ export const GenUiHtmlFrame = memo(function GenUiHtmlFrame({
       }
     }
     window.addEventListener('message', handleMessage)
-    return () => window.removeEventListener('message', handleMessage)
+    return () => {
+      cancelPendingWheel()
+      window.removeEventListener('message', handleMessage)
+    }
   }, [onDismiss, onStateChange, onSubmit, readOnly, state, token])
 
   // Re-sync state, readOnly, and theme if any changed while the iframe was opening or loading.

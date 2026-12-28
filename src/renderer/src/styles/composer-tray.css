@@ -35,6 +35,13 @@
   clip-path: inset(-48px -48px 0 -48px);
   animation: ks-tray-rise var(--duration-frame-rise) var(--ease-out-quint) both;
 }
+/* When opened from a 0 px rest height (e.g. empty Prompt Stash), tuck the bottom behind
+   .ui-ccc__write's rounded top corners (z-index: 2) so the tray joins seamlessly without gaps. */
+.ks-tray[data-open][data-empty-rest] .ks-tray__stack {
+  bottom: calc(-1 * var(--radius) * 8 / 3);
+  padding-bottom: calc(4px + var(--radius) * 8 / 3);
+  clip-path: inset(-48px -48px calc(var(--radius) * 8 / 3) -48px);
+}
 @keyframes ks-tray-rise {
   from {
     opacity: 0;
@@ -908,7 +915,7 @@ button.ks-row:focus-visible {
 .ks-stash-item ~ .ks-stash-item {
   margin-top: 1px;
 }
-.ks-stash-item:is(:focus-visible, :has(:focus-visible)) {
+.ks-stash-item:is(:focus-visible, [data-focus-visible-within]) {
   background: var(--bg-hover);
 }
 .ks-stash-item:focus-visible {
@@ -986,7 +993,17 @@ button.ks-row:focus-visible {
   }
 }
 
-/* ---------- Auto-appearing Stash trigger left of model picker (fixed slot, pure fade) ---------- */
+.ks-stash-empty {
+  padding: 10px 12px;
+}
+.ks-stash-empty__text {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--ui-ccc-muted);
+}
+
+/* ---------- Persistent Stash trigger left of model picker (fixed slot) ---------- */
 .ks-stash-trigger-wrap {
   display: inline-flex;
   flex: none;
@@ -994,22 +1011,9 @@ button.ks-row:focus-visible {
   justify-content: center;
   width: calc(28px * var(--ui-scale));
   height: calc(28px * var(--ui-scale));
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transition:
-    opacity var(--duration-fast) var(--ease-standard),
-    visibility 0s linear var(--duration-fast);
-}
-.ks-stash-trigger-wrap[data-visible] {
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-  transition:
-    opacity var(--duration-fast) var(--ease-standard),
-    visibility 0s linear 0s;
 }
 .ks-stash-trigger {
+  position: relative;
   display: grid;
   flex: none;
   place-items: center;
@@ -1026,6 +1030,10 @@ button.ks-row:focus-visible {
     color var(--duration-fast) var(--ease-standard),
     transform var(--duration-instant) var(--ease-standard);
 }
+.ks-stash-trigger:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
 .ks-stash-trigger:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--ui-ccc-ink);
@@ -1036,6 +1044,23 @@ button.ks-row:focus-visible {
 .ks-stash-trigger:focus-visible {
   outline: var(--border-width-focus) solid var(--focus-ring-color);
   outline-offset: 1px;
+}
+.ks-stash-trigger__badge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  min-width: calc(13px * var(--ui-scale));
+  height: calc(13px * var(--ui-scale));
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--primary-from);
+  color: var(--primary-foreground);
+  font-size: calc(9.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  line-height: calc(13px * var(--ui-scale));
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
 }
 @media (pointer: coarse) {
   .ks-stash-trigger-wrap {
@@ -1059,8 +1084,6 @@ button.ks-row:focus-visible {
   .ks-stash-hover-act,
   .ks-stash-item,
   .ks-stash-item__sec,
-  .ks-stash-trigger-wrap,
-  .ks-stash-trigger-wrap[data-visible],
   .ks-stash-trigger {
     transition: none;
   }
@@ -1080,8 +1103,6 @@ button.ks-row:focus-visible {
   & .ks-stash-hover-act,
   & .ks-stash-item,
   & .ks-stash-item__sec,
-  & .ks-stash-trigger-wrap,
-  & .ks-stash-trigger-wrap[data-visible],
   & .ks-stash-trigger {
     transition: none;
   }

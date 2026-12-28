@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
+import { matchesComputerAppGrant } from '@shared/computer-use'
 import {
   appIdentity,
   blockedApp,
+  installRootFromPath,
   refusedMenuItem,
   refusedShortcut,
   shortcut,
   type SelfApp,
 } from './policy'
+import { parseAuthenticodePublisher, readWindowsAuthenticodePublisher } from './publisher'
 
 const self: SelfApp = { pids: [100, 101], ids: ['sh.kettu.app', 'kettu.exe'] }
 
@@ -24,10 +27,169 @@ describe('appIdentity', () => {
         { pid: 6, name: 'Notepad', bundleId: null, launchPath: 'C:\\Windows\\notepad.exe' },
         'win32',
       ),
-    ).toEqual({ id: 'notepad.exe', name: 'Notepad' })
+    ).toEqual({
+      id: 'notepad.exe',
+      name: 'Notepad',
+      installRoot: 'c:/windows',
+      path: 'C:\\Windows\\notepad.exe',
+    })
     expect(
       appIdentity({ pid: 7, name: 'gedit', bundleId: null, launchPath: '/usr/bin/gedit' }, 'linux'),
-    ).toEqual({ id: 'gedit', name: 'gedit' })
+    ).toEqual({
+      id: 'gedit',
+      name: 'gedit',
+      installRoot: '/usr/bin',
+      path: '/usr/bin/gedit',
+    })
+  })
+
+  it('keeps stable install roots across versioned updates while isolating unrelated paths (#13038)', () => {
+    // Squirrel per-user versioned folders
+    expect(
+      installRootFromPath(
+        'C:\\Users\\Alice\\AppData\\Local\\Discord\\app-1.0.9145\\Discord.exe',
+        'win32',
+      ),
+    ).toBe('c:/users/alice/appdata/local/discord')
+    expect(
+      installRootFromPath(
+        'C:\\Users\\Alice\\AppData\\Local\\Discord\\app-1.0.9150\\Discord.exe',
+        'win32',
+      ),
+    ).toBe('c:/users/alice/appdata/local/discord')
+
+    // MSIX WindowsApps binds to the Package Family Name across version and arch changes
+    expect(
+      installRootFromPath(
+        'C:\\Program Files\\WindowsApps\\Contoso.Widget_1.2.3.0_x64__8wekyb3d8bbwe\\Widget.exe',
+        'win32',
+      ),
+    ).toBe('c:/program files/windowsapps/contoso.widget__8wekyb3d8bbwe')
+    expect(
+      installRootFromPath(
+        'C:\\Program Files\\WindowsApps\\Contoso.Widget_2.0.0.0_arm64__8wekyb3d8bbwe\\Widget.exe',
+        'win32',
+      ),
+    ).toBe('c:/program files/windowsapps/contoso.widget__8wekyb3d8bbwe')
+    expect(
+      installRootFromPath(
+        'C:\\Program Files\\WindowsApps\\Evil.Widget_1.0.0.0_x64__abcdef1234567\\Widget.exe',
+        'win32',
+      ),
+    ).toBe('c:/program files/windowsapps/evil.widget__abcdef1234567')
+
+    // Named versioned install folder and extended-length Windows prefix
+    expect(
+      installRootFromPath('\\\\?\\C:\\Program Files\\AcmeWidget-1.2.3\\bin\\app.exe', 'win32'),
+    ).toBe('c:/program files/acmewidget')
+    expect(installRootFromPath('C:\\Program Files\\AcmeWidget-1.4.0\\bin\\app.exe', 'win32')).toBe(
+      'c:/program files/acmewidget',
+    )
+
+    // Path traversal resolves cleanly before root extraction
+    expect(installRootFromPath('C:\\Program Files\\Acme\\..\\Evil\\app.exe', 'win32')).toBe(
+      'c:/program files/evil',
+    )
+
+    // Shared user containers never collapse distinct sibling version directories
+    expect(installRootFromPath('C:\\Users\\Alice\\Downloads\\1.0.0\\app.exe', 'win32')).toBe(
+      'c:/users/alice/downloads/1.0.0',
+    )
+    expect(installRootFromPath('C:\\Users\\Alice\\Downloads\\2.0.0\\app.exe', 'win32')).toBe(
+      'c:/users/alice/downloads/2.0.0',
+    )
+
+    // Linux Snap, Flatpak, AppImage mounts, and versioned /opt installs
+    expect(installRootFromPath('/snap/code/165/usr/share/code/code', 'linux')).toBe('/snap/code')
+    expect(installRootFromPath('/snap/code/166/usr/share/code/code', 'linux')).toBe('/snap/code')
+    expect(
+      installRootFromPath(
+        '/var/lib/flatpak/app/org.acme.App/x86_64/stable/abc123/files/bin/app',
+        'linux',
+      ),
+    ).toBe('/var/lib/flatpak/app/org.acme.App')
+    expect(installRootFromPath('/tmp/.mount_ObsidiAb12Cd/obsidian', 'linux')).toBe(
+      '/tmp/.mount_Obsidi',
+    )
+    expect(installRootFromPath('/tmp/.mount_ObsidiZy98Xw/obsidian', 'linux')).toBe(
+      '/tmp/.mount_Obsidi',
+    )
+    expect(installRootFromPath('/opt/acme/1.4.0/bin/acme', 'linux')).toBe('/opt/acme')
+    expect(installRootFromPath('/opt/acme/1.5.0/bin/acme', 'linux')).toBe('/opt/acme')
+    expect(installRootFromPath('/tmp/evil/acme', 'linux')).toBe('/tmp/evil')
+  })
+
+  it('matches grants by basename plus installRoot/publisher while keeping legacy grants compatible (#13038)', () => {
+    const acmeV1 = appIdentity(
+      {
+        pid: 1,
+        name: 'Acme',
+        bundleId: null,
+        launchPath: 'C:\\Users\\Alice\\AppData\\Local\\Acme\\app-1.0.0\\app.exe',
+        publisher: 'authenticode:cn=acme corp, o=acme corp',
+      },
+      'win32',
+    )!
+    const acmeV2 = appIdentity(
+      {
+        pid: 2,
+        name: 'Acme',
+        bundleId: null,
+        launchPath: 'C:\\Users\\Alice\\AppData\\Local\\Acme\\app-2.0.0\\app.exe',
+        publisher: 'authenticode:CN=Acme Corp, O=Acme Corp',
+      },
+      'win32',
+    )!
+    const unsignedSameDir = appIdentity(
+      {
+        pid: 3,
+        name: 'Acme',
+        bundleId: null,
+        launchPath: 'C:\\Users\\Alice\\AppData\\Local\\Acme\\app-2.0.0\\app.exe',
+      },
+      'win32',
+    )!
+    const evilOtherDir = appIdentity(
+      {
+        pid: 4,
+        name: 'Acme',
+        bundleId: null,
+        launchPath: 'C:\\Temp\\Evil\\app.exe',
+        publisher: 'authenticode:cn=acme corp, o=acme corp',
+      },
+      'win32',
+    )!
+
+    // Same basename + install root + publisher survives version updates.
+    expect(matchesComputerAppGrant(acmeV1, acmeV2)).toBe(true)
+    // Unsigned or different-location executable cannot reuse a bound grant.
+    expect(matchesComputerAppGrant(acmeV1, unsignedSameDir)).toBe(false)
+    expect(matchesComputerAppGrant(acmeV1, evilOtherDir)).toBe(false)
+    // Legacy saved grants (without installRoot/publisher) still match by basename.
+    expect(matchesComputerAppGrant({ id: 'app.exe' }, acmeV2)).toBe(true)
+    expect(matchesComputerAppGrant({ id: 'app.exe' }, evilOtherDir)).toBe(true)
+  })
+
+  it('parses verified Windows Authenticode publisher subjects and fails closed when empty (#13038)', async () => {
+    expect(parseAuthenticodePublisher('  CN=Acme Corp, O=Acme Corp, C=US \r\n')).toBe(
+      'authenticode:cn=acme corp, o=acme corp, c=us',
+    )
+    expect(parseAuthenticodePublisher('   \n')).toBeNull()
+
+    let capturedTarget: string | undefined
+    const pub = await readWindowsAuthenticodePublisher(
+      'C:\\Program Files\\Acme\\app.exe',
+      'win32',
+      {
+        execFile: async (_file, _args, options) => {
+          capturedTarget = options.env?.KETTU_AUTHENTICODE_TARGET
+          return { stdout: 'CN=Acme Corp, C=US\r\n', stderr: '' }
+        },
+      },
+    )
+    expect(capturedTarget).toBe('C:\\Program Files\\Acme\\app.exe')
+    expect(pub).toBe('authenticode:cn=acme corp, c=us')
+    expect(await readWindowsAuthenticodePublisher('/usr/bin/app', 'linux')).toBeNull()
   })
 
   it('falls back to the name, and has none without one', () => {

@@ -202,6 +202,9 @@ interface SharedTopBarEntry {
 }
 
 const sharedBarEntries = new WeakMap<HTMLElement, SharedTopBarEntry>()
+// Preserves the last valid outer metrics across Activity hide/show cycles so revisiting a kept
+// session avoids a synchronous offsetWidth reflow before ResizeObserver settles on the same frame.
+const lastBarMetrics = new WeakMap<HTMLElement, TopBarOuterMetrics>()
 
 function sameTopBarOuterMetrics(a: TopBarOuterMetrics, b: TopBarOuterMetrics): boolean {
   return (
@@ -314,6 +317,7 @@ export function subscribeTopBarOuterMetrics(
       }
       const prev = created.last
       created.last = next
+      if (next.outerWidth > 0) lastBarMetrics.set(bar, next)
       if (!created.fresh) {
         created.fresh = true
         queueMicrotask(() => {
@@ -359,6 +363,14 @@ export function subscribeTopBarOuterMetrics(
         measure(false)
       })
       observeTopBarOuterContainer(created.observer, bar)
+      const cached = lastBarMetrics.get(bar)
+      if (cached) {
+        created.last = cached
+        created.fresh = true
+        queueMicrotask(() => {
+          created.fresh = false
+        })
+      }
     }
 
     sharedBarEntries.set(bar, created)

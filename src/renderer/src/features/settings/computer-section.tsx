@@ -4,7 +4,9 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import {
   COMPUTER_BLOCKED_APPS_SINCE,
+  computerAppGrantKey,
   normalizeComputerAppId,
+  sameComputerAppGrant,
   sameComputerAppId,
   type ComputerApp,
   type ComputerUseStatus,
@@ -118,7 +120,7 @@ export interface ComputerSectionInput {
   blockedError: string | null
   pickingBlockedApp?: boolean
   onReload: () => void
-  onRemoveApp: (id: string) => void
+  onRemoveApp: (app: ComputerApp) => void
   onAddBlockedApp: (app: ComputerApp) => Promise<void>
   onPickBlockedApp?: () => void
   onRemoveBlockedApp: (id: string) => void
@@ -353,12 +355,12 @@ export function buildComputerUseSection({
           } satisfies RowDef,
         ]
       : allowedApps.map((app): RowDef => ({
-          id: `app-${app.id}`,
+          id: `app-${computerAppGrantKey(app)}`,
           setting: 'computer-use.allowed-apps',
           item: { name: app.name },
           group: allowed,
           layout: 'custom',
-          render: () => <AllowedAppRow app={app} onRemove={() => onRemoveApp(app.id)} />,
+          render: () => <AllowedAppRow app={app} onRemove={() => onRemoveApp(app)} />,
         }))),
     ...(blockedAppsSupported
       ? [
@@ -434,13 +436,13 @@ export function useComputerUseSection(): SectionDef {
   const [removeError, setRemoveError] = useState<string | null>(null)
   const [blockedError, setBlockedError] = useState<string | null>(null)
   const [pickingBlockedApp, setPickingBlockedApp] = useState(false)
-  const remove = (id: string) => {
+  const remove = (target: ComputerApp) => {
     setRemoveError(null)
     const current = scope.useSettingsStore.getState().settings.computerUse.allowedApps
     scope.useSettingsStore
       .getState()
       .update({
-        computerUse: { allowedApps: current.filter((app) => !sameComputerAppId(app.id, id)) },
+        computerUse: { allowedApps: current.filter((app) => !sameComputerAppGrant(app, target)) },
       })
       .catch((e: unknown) => setRemoveError(errorMessage(e)))
   }

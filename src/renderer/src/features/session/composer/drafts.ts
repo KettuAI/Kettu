@@ -18,6 +18,7 @@ import {
   type SessionCardDraft,
   type SessionCardDraftMap,
 } from '@shared/card-drafts'
+import { HOST_MENTION_LIMIT, isHostMentionRef, type HostMentionRef } from '@shared/host-mentions'
 import {
   isModelMentionRef,
   MODEL_MENTION_LIMIT,
@@ -118,6 +119,7 @@ interface Draft {
   quotes: DraftQuote[]
   sessionMentions: SessionMentionRef[]
   modelMentions: ModelMentionRef[]
+  hostMentions: HostMentionRef[]
   artifacts: AttachedArtifact[]
   browserAnnotations: BrowserElementAnnotation[]
   delegateTarget: DelegateTarget | null
@@ -139,6 +141,7 @@ const EMPTY: Draft = {
   quotes: [],
   sessionMentions: [],
   modelMentions: [],
+  hostMentions: [],
   artifacts: [],
   browserAnnotations: [],
   delegateTarget: null,
@@ -187,6 +190,16 @@ export function parseDraft(raw: string): Draft {
               })
               .slice(0, MODEL_MENTION_LIMIT * 2)
           : []
+        const seenHosts = new Set<string>()
+        const hostMentions = Array.isArray(value.hostMentions)
+          ? value.hostMentions
+              .filter((item): item is HostMentionRef => {
+                if (!isHostMentionRef(item) || seenHosts.has(item.id)) return false
+                seenHosts.add(item.id)
+                return true
+              })
+              .slice(0, HOST_MENTION_LIMIT * 2)
+          : []
         const seenArtifacts = new Set<string>()
         const artifacts = Array.isArray(value.artifacts)
           ? value.artifacts.filter((item): item is AttachedArtifact => {
@@ -216,6 +229,7 @@ export function parseDraft(raw: string): Draft {
           quotes,
           sessionMentions,
           modelMentions,
+          hostMentions,
           artifacts,
           browserAnnotations,
           delegateTarget,
@@ -235,6 +249,7 @@ export function parseDraft(raw: string): Draft {
     quotes: [],
     sessionMentions: [],
     modelMentions: [],
+    hostMentions: [],
     artifacts: [],
     browserAnnotations: [],
     delegateTarget: null,
@@ -278,6 +293,14 @@ const store = createDebouncedDraftStore<Draft>({
         ...persisted,
         modelMentions: persisted.modelMentions.filter((item) =>
           persisted.text.includes(`[[model:${item.id}]]`),
+        ),
+      }
+    }
+    if (persisted.hostMentions.length > 0) {
+      persisted = {
+        ...persisted,
+        hostMentions: persisted.hostMentions.filter((item) =>
+          persisted.text.includes(`[[host:${item.id}]]`),
         ),
       }
     }
@@ -343,6 +366,10 @@ export function readDraftModelMentions(sessionId: string): ModelMentionRef[] {
   return read(sessionId).modelMentions
 }
 
+export function readDraftHostMentions(sessionId: string): HostMentionRef[] {
+  return read(sessionId).hostMentions
+}
+
 export function readDraftArtifacts(sessionId: string): AttachedArtifact[] {
   return read(sessionId).artifacts
 }
@@ -381,6 +408,7 @@ interface UndoInlineRefs {
   quotes: DraftQuote[]
   sessionMentions: SessionMentionRef[]
   modelMentions: ModelMentionRef[]
+  hostMentions: HostMentionRef[]
 }
 
 // In-memory retention of inline chip records per draft so undoing a deletion even after a flush
@@ -391,7 +419,8 @@ function rememberUndoRefs(sessionId: string, draft: Draft): void {
   if (
     draft.quotes.length === 0 &&
     draft.sessionMentions.length === 0 &&
-    draft.modelMentions.length === 0
+    draft.modelMentions.length === 0 &&
+    draft.hostMentions.length === 0
   ) {
     return
   }
@@ -399,10 +428,12 @@ function rememberUndoRefs(sessionId: string, draft: Draft): void {
     quotes: [],
     sessionMentions: [],
     modelMentions: [],
+    hostMentions: [],
   }
   if (draft.quotes.length > 0) entry.quotes = draft.quotes
   if (draft.sessionMentions.length > 0) entry.sessionMentions = draft.sessionMentions
   if (draft.modelMentions.length > 0) entry.modelMentions = draft.modelMentions
+  if (draft.hostMentions.length > 0) entry.hostMentions = draft.hostMentions
   undoInlineRefs.set(sessionId, entry)
 }
 
@@ -418,13 +449,19 @@ function setUndoRefKind<K extends keyof UndoInlineRefs>(
     if (
       existing.quotes.length === 0 &&
       existing.sessionMentions.length === 0 &&
-      existing.modelMentions.length === 0
+      existing.modelMentions.length === 0 &&
+      existing.hostMentions.length === 0
     ) {
       undoInlineRefs.delete(sessionId)
     }
     return
   }
-  const entry = existing ?? { quotes: [], sessionMentions: [], modelMentions: [] }
+  const entry = existing ?? {
+    quotes: [],
+    sessionMentions: [],
+    modelMentions: [],
+    hostMentions: [],
+  }
   entry[kind] = items
   undoInlineRefs.set(sessionId, entry)
 }
@@ -466,7 +503,20 @@ export function writeDraft(sessionId: string, text: string): void {
     next,
     '[[model:',
   )
-  write(sessionId, { ...current, text: next, quotes, sessionMentions, modelMentions })
+  const hostMentions = restoreMissingRefs(
+    current.hostMentions,
+    retained?.hostMentions,
+    next,
+    '[[host:',
+  )
+  write(sessionId, {
+    ...current,
+    text: next,
+    quotes,
+    sessionMentions,
+    modelMentions,
+    hostMentions,
+  })
 }
 
 export function writeDraftAttachments(sessionId: string, attachments: SavedAttachment[]): void {
@@ -497,6 +547,11 @@ export function writeDraftSessionMentions(
 export function writeDraftModelMentions(sessionId: string, modelMentions: ModelMentionRef[]): void {
   setUndoRefKind(sessionId, 'modelMentions', modelMentions)
   write(sessionId, { ...read(sessionId), modelMentions })
+}
+
+export function writeDraftHostMentions(sessionId: string, hostMentions: HostMentionRef[]): void {
+  setUndoRefKind(sessionId, 'hostMentions', hostMentions)
+  write(sessionId, { ...read(sessionId), hostMentions })
 }
 
 export function writeDraftArtifacts(sessionId: string, artifacts: AttachedArtifact[]): void {

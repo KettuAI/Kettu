@@ -1,97 +1,224 @@
-// Unified Remote Desktop management hub:
-// - Active & background keep-alive suspended sessions (with last-frame thumbnail, countdown, instant resume & disconnect)
-// - Paired graphical desktop fleet (filtering out confirmed headless Linux daemons)
-// - This computer: whether it may be controlled (set in Settings), and who is connected now
-// - Recent control activity for this window session
+// Unified Remote Desktop hub page:
+// Each reachable computer is its screen in a concentric mat with one metadata/action line below;
+// the entire connection lifecycle (connecting, paused with countdown ring, in its own window,
+// agent operating, P2P-needed, error) stays on that card. This computer's host status and settings
+// live in the title-bar popover.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Alert02Icon,
   ArrowReloadHorizontalIcon,
   ComputerIcon,
-  Cursor02Icon,
-  StopCircleIcon,
+  FullScreenIcon,
+  LinkSquare02Icon,
+  PlayIcon,
+  PlusSignIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   REMOTE_DESKTOP_IDLE_SUSPEND_MS,
+  type RemoteDesktopAgentOperator,
   type RemoteDesktopHostStatus,
+  type RemoteDesktopRouteKind,
 } from '@shared/remote-desktop'
+import { isLocalHost } from '@shared/remote/address'
 import { isHostOnCommunityRelay } from '@shared/remote/relay-ui-model'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
-import { Switch } from '@renderer/components/ui/switch'
-import { toast } from '@renderer/components/ui/toast'
-import { TurnDots } from '@renderer/features/session/turn-dots'
-import {
-  connectionText,
-  mainRelayOrigin,
-  platformName,
-  routeName,
-} from '@renderer/features/settings/host-text'
+import { SystemLogo } from '@renderer/components/system-logo'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { AddHostDialog } from '@renderer/features/settings/host-add'
+import { connectionText, mainRelayOrigin, routeName } from '@renderer/features/settings/host-text'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
-import { PageHead } from '@renderer/features/shell/top-bar'
-import { errorMessage } from '@renderer/lib/host'
-import { pageGlide } from '@renderer/lib/row-glide'
-import { isMac, isWeb, isWindows } from '@renderer/lib/platform'
+import { systemLogoOf } from '@renderer/features/settings/remote-text'
+import { usePhoneWindow } from '@renderer/features/shell/narrow'
+import { BarRoom, PageHead } from '@renderer/features/shell/top-bar'
+import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
+import { isMac, isWeb, isWindows, multiHost } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
-import { cn } from '@renderer/lib/utils'
 import { isAway, useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
 import {
+  connectRemoteDesktopSession,
   disconnectRemoteDesktopSession,
   isRemoteDesktopSessionAlive,
+  remoteDesktopRouteCopyKey,
   remoteDesktopSessionKey,
   useRemoteDesktopSessionsStore,
+  type RemoteDesktopLastConnection,
   type RemoteDesktopSessionSnapshot,
 } from '@renderer/stores/remote-desktop-sessions'
-import { useScreenWindow } from '@renderer/stores/screen-window-list'
-import { showScreenWindow } from '@renderer/stores/screen-windows'
-import { useSettingsStore } from '@renderer/stores/settings'
-import { openRemoteDesktop, openSettingsRow } from '@renderer/stores/view'
+import {
+  useScreenWindow,
+  useScreenWindowOpening,
+  useScreenWindowsStore,
+} from '@renderer/stores/screen-window-list'
+import {
+  cancelOpenScreenInOwnWindow,
+  hasScreenWindows,
+  openScreenInOwnWindow,
+  showScreenWindow,
+} from '@renderer/stores/screen-windows'
+import { openRemoteDesktop } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   refreshRemoteDesktopHostStatus,
-  requestRemoteDesktop,
   retainRemoteDesktopStatusSubscription,
   useCachedRemoteDesktopStatuses,
   useRemoteDesktopHostStatus,
   useUnknownRemoteDesktopHosts,
 } from './remote-desktop-client'
+import { preloadRemoteDesktopViews, transitionRemoteDesktopScreen } from './screen-transition'
+import { ThisComputerStatusButton } from './this-computer-popover'
 import './remote-desktop-hub.css'
-import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 
-const glideRows = pageGlide('.k-rd-hub__row--clickable')
+const RING_RADIUS = 29
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
+const AGENT_DOT_ORDER = [0, 1, 2, 7, 8, 3, 6, 5, 4] as const
 
-function formatRemaining(expiresAt: number | null, now: number): string {
-  if (!expiresAt) return '00:00'
-  const maxSec = Math.round(REMOTE_DESKTOP_IDLE_SUSPEND_MS / 1000)
-  const sec = Math.min(maxSec, Math.max(0, Math.ceil((expiresAt - now) / 1000)))
-  const m = Math.floor(sec / 60)
-  const s = sec % 60
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+interface HubComputer {
+  key: string
+  hostId: string | null
+  name: string
+  platform: string
+  online: boolean
+  routeLabel: string
+  fallbackRouteKind: RemoteDesktopRouteKind
+  communityRelayOnly: boolean
+  status: RemoteDesktopHostStatus | null
+  unknown: boolean
+  session: RemoteDesktopSessionSnapshot | null
+  offlineReason: string | null
 }
 
-function formatDuration(startedAt: number, endedAt: number | null, now: number): string {
-  const sec = Math.max(1, Math.round(((endedAt ?? now) - startedAt) / 1000))
-  if (sec < 60) return `${sec}s`
+function wireOsOf(platform: string): 'apple' | 'windows' | null {
+  const logo = systemLogoOf(platform)
+  if (logo === 'apple' || logo === 'windows') return logo
+  return null
+}
+
+function routeKindOfHost(host: OtherHost): RemoteDesktopRouteKind {
+  if (host.ssh) return 'ssh'
+  if (host.connection.state === 'online') {
+    if ('peer' in host.connection) return 'p2p'
+    if ('address' in host.connection) {
+      return isLocalHost(host.connection.address.host) ? 'lan-direct' : 'direct'
+    }
+    return host.connection.own ? 'own-relay' : 'relay'
+  }
+  return 'relay'
+}
+
+function formatCountdown(
+  expiresAt: number | null,
+  now: number,
+): {
+  text: string
+  dashOffset: number
+} {
+  const remainingMs = expiresAt ? Math.max(0, expiresAt - now) : 0
+  const maxSec = Math.round(REMOTE_DESKTOP_IDLE_SUSPEND_MS / 1000)
+  const sec = Math.min(maxSec, Math.max(0, Math.ceil(remainingMs / 1000)))
   const min = Math.floor(sec / 60)
   const rem = sec % 60
-  return rem > 0 ? `${min}m ${rem}s` : `${min}m`
+  const fraction = Math.min(1, Math.max(0, (sec * 1000) / REMOTE_DESKTOP_IDLE_SUSPEND_MS))
+  return {
+    text: `${min}:${String(rem).padStart(2, '0')}`,
+    dashOffset: RING_CIRCUMFERENCE * (1 - fraction),
+  }
+}
+
+function formatClockTime(timestamp: number, now: number, locale: string): string {
+  const date = new Date(timestamp)
+  const current = new Date(now)
+  const sameDay =
+    date.getFullYear() === current.getFullYear() &&
+    date.getMonth() === current.getMonth() &&
+    date.getDate() === current.getDate()
+  const hh = String(date.getHours()).padStart(2, '0')
+  const mm = String(date.getMinutes()).padStart(2, '0')
+  if (sameDay) return `${hh}:${mm}`
+  const monthDay = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }).format(date)
+  return `${monthDay} ${hh}:${mm}`
+}
+
+function formatLastDuration(
+  durationMs: number,
+  t: ReturnType<typeof useTranslation<'remoteDesktop'>>['t'],
+): string {
+  const totalSec = Math.max(1, Math.round(durationMs / 1000))
+  if (totalSec < 60) return t('hub.duration.seconds', { count: totalSec })
+  const totalMin = Math.floor(totalSec / 60)
+  const remSec = totalSec % 60
+  if (totalMin < 60) {
+    return remSec > 0
+      ? t('hub.duration.minutesSeconds', { minutes: totalMin, seconds: remSec })
+      : t('hub.duration.minutes', { count: totalMin })
+  }
+  const hours = Math.floor(totalMin / 60)
+  const remMin = totalMin % 60
+  return remMin > 0
+    ? t('hub.duration.hoursMinutes', { hours, minutes: remMin })
+    : t('hub.duration.hours', { count: hours })
+}
+
+function formatLastConnectionText(
+  last: RemoteDesktopLastConnection | null,
+  now: number,
+  t: ReturnType<typeof useTranslation<'remoteDesktop'>>['t'],
+  locale: string,
+): string | null {
+  if (!last) return null
+  const time = formatClockTime(last.endedAt, now, locale)
+  const duration = formatLastDuration(Math.max(1_000, last.endedAt - last.startedAt), t)
+  return t('hub.lastConnection', { time, duration })
+}
+
+function cardErrorMessage(
+  session: RemoteDesktopSessionSnapshot,
+  t: ReturnType<typeof useTranslation<'remoteDesktop'>>['t'],
+): string {
+  const err = session.viewerError
+  if (!err) return t('viewer.errorTitle')
+  if (err.officialRelayRestricted || err.code === 'restricted') {
+    switch (err.p2pReason) {
+      case 'symmetric_nat':
+        return t('viewer.p2p.symmetricNat')
+      case 'udp_blocked':
+        return t('viewer.p2p.udpBlocked')
+      case 'timeout':
+        return t('viewer.p2p.timeout')
+      case 'rate_limited':
+        return t('viewer.p2p.rateLimited')
+      case 'unsupported':
+        return t('viewer.p2p.unsupported')
+      default:
+        return t('viewer.p2p.iceFailed')
+    }
+  }
+  return err.message || t('viewer.errorTitle')
+}
+
+function AgentMatrixDots() {
+  return (
+    <span className="k-rd-dots" aria-hidden>
+      {AGENT_DOT_ORDER.map((n, index) => (
+        <i key={index} style={{ animationDelay: `${n * -0.15}s` }} />
+      ))}
+    </span>
+  )
 }
 
 export function RemoteDesktopHub() {
-  const { t } = useTranslation(['remoteDesktop', 'sidebar'])
+  const { t, i18n } = useTranslation(['remoteDesktop', 'sidebar', 'common'])
   const { t: ts } = useTranslation('settings')
+  const phone = usePhoneWindow()
   const otherHosts = useOtherHosts()
+  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const webHost = useWebHostStore((s) => (isWeb ? s.host : null))
   const cachedStatuses = useCachedRemoteDesktopStatuses()
   const unknownHosts = useUnknownRemoteDesktopHosts()
   const sessionsByKey = useRemoteDesktopSessionsStore((s) => s.byKey)
-  const recentActivity = useRemoteDesktopSessionsStore((s) => s.recentActivity)
-  const rdEnabled = useSettingsStore((s) => s.settings.remoteDesktop.enabled)
-  const allowRemoteAgentAutomation = useSettingsStore(
-    (s) => s.settings.computerUse.allowRemoteAgentAutomation,
-  )
-  const updateLocalSettings = useSettingsStore((s) => s.update)
+  const screenWindows = useScreenWindowsStore((s) => s.windows)
+  const openingWindows = useScreenWindowsStore((s) => s.opening)
 
   const canShowLocalHost = !isWeb && (isMac || isWindows)
   const { status: localStatus, unknown: localUnknown } = useRemoteDesktopHostStatus(
@@ -100,8 +227,14 @@ export function RemoteDesktopHub() {
   )
 
   const [refreshing, setRefreshing] = useState(false)
-  const [disconnectingLocal, setDisconnectingLocal] = useState(false)
+  const [addOpen, setAddOpen] = useState(false)
+  const pendingPageKeyRef = useRef<string | null>(null)
+  const addBtnRef = useRef<HTMLButtonElement | null>(null)
   const spinTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    preloadRemoteDesktopViews()
+  }, [])
 
   // Subscribe to live status events for online paired hosts while the hub is open.
   const onlineHostIds = useMemo(
@@ -133,15 +266,31 @@ export function RemoteDesktopHub() {
     [],
   )
 
-  const activeSessions = useMemo(
-    () =>
-      Object.values(sessionsByKey)
-        .filter((session) => isRemoteDesktopSessionAlive(session.phase))
-        .sort((a, b) => (b.connectedAt ?? 0) - (a.connectedAt ?? 0)),
+  // Open the viewer with the shared screen expansion as soon as a card-initiated connect goes live.
+  useEffect(() => {
+    const stop = useRemoteDesktopSessionsStore.subscribe((state) => {
+      const key = pendingPageKeyRef.current
+      if (!key) return
+      const session = state.byKey[key]
+      if (!session) return
+      if (session.phase === 'live') {
+        pendingPageKeyRef.current = null
+        const { hostId, hostName } = session
+        transitionRemoteDesktopScreen(hostId, () => openRemoteDesktop(hostId, hostName))
+      } else if (session.phase === 'error' || session.phase === 'closed') {
+        pendingPageKeyRef.current = null
+      }
+    })
+    return () => {
+      pendingPageKeyRef.current = null
+      stop()
+    }
+  }, [])
+
+  const hasPausedSession = useMemo(
+    () => Object.values(sessionsByKey).some((session) => session.phase === 'paused'),
     [sessionsByKey],
   )
-
-  const hasPausedSession = activeSessions.some((session) => session.phase === 'paused')
   const baseNow = useNow()
   const [pausedTickNow, setPausedTickNow] = useState(() => Date.now())
   useEffect(() => {
@@ -151,27 +300,106 @@ export function RemoteDesktopHub() {
   }, [hasPausedSession])
   const now = hasPausedSession ? Math.max(pausedTickNow, baseNow) : baseNow
 
-  // Partition paired hosts into graphical desktop hosts vs confirmed headless daemons.
-  const { desktopHosts, headlessCount } = useMemo(() => {
-    const list: OtherHost[] = []
-    let headless = 0
-    for (const host of otherHosts) {
-      const status = cachedStatuses[host.id]
-      if (status && !status.supported) {
-        headless += 1
-        continue
+  // Build normalized computer list (filtering confirmed headless daemons) and split into
+  // reachable screens vs quiet unreachable lines.
+  const { reachable, unreachable } = useMemo(() => {
+    const items: HubComputer[] = []
+
+    if (webHost) {
+      if (!localStatus || localStatus.supported) {
+        const key = remoteDesktopSessionKey(null)
+        const conn = webHost.connection
+        const online = conn.state === 'online'
+        const fallbackRouteKind: RemoteDesktopRouteKind =
+          conn.state !== 'online'
+            ? 'relay'
+            : 'peer' in conn
+              ? 'p2p'
+              : 'address' in conn
+                ? isLocalHost(conn.address.host)
+                  ? 'lan-direct'
+                  : 'direct'
+                : conn.own
+                  ? 'own-relay'
+                  : 'relay'
+        items.push({
+          key,
+          hostId: null,
+          name: webHost.name,
+          platform: webHost.platform ?? '',
+          online,
+          routeLabel: t(remoteDesktopRouteCopyKey(fallbackRouteKind, false)),
+          fallbackRouteKind,
+          communityRelayOnly: false,
+          status: localStatus,
+          unknown: localUnknown,
+          session: sessionsByKey[key] ?? null,
+          offlineReason: online ? null : t('entry.offlineHint'),
+        })
       }
-      list.push(host)
+    } else {
+      const mainOrigin = mainRelayOrigin(relayNodes)
+      for (const host of otherHosts) {
+        const status = cachedStatuses[host.id] ?? null
+        if (status && !status.supported) continue
+        const away = isAway(host.connection)
+        const key = remoteDesktopSessionKey(host.id)
+        const communityRelayOnly = !away && isHostOnCommunityRelay(host, relayNodes, mainOrigin)
+        items.push({
+          key,
+          hostId: host.id,
+          name: host.name,
+          platform: host.platform,
+          online: !away,
+          routeLabel: away ? '' : routeName(ts, host, relayNodes),
+          fallbackRouteKind: routeKindOfHost(host),
+          communityRelayOnly,
+          status,
+          unknown: unknownHosts.has(host.id),
+          session: sessionsByKey[key] ?? null,
+          offlineReason: away ? connectionText(ts, host, now) : null,
+        })
+      }
     }
-    // Sort online & ready hosts before offline ones.
-    list.sort((a, b) => {
-      const aAway = isAway(a.connection) ? 1 : 0
-      const bAway = isAway(b.connection) ? 1 : 0
-      if (aAway !== bAway) return aAway - bAway
-      return a.name.localeCompare(b.name)
-    })
-    return { desktopHosts: list, headlessCount: headless }
-  }, [otherHosts, cachedStatuses])
+
+    const up: HubComputer[] = []
+    const out: HubComputer[] = []
+    for (const item of items) {
+      const session = item.session
+      const alive = session !== null && isRemoteDesktopSessionAlive(session.phase)
+      const hasError = session?.phase === 'error'
+      const inWindow =
+        item.hostId !== null && screenWindows.some((w) => w.hostId === item.hostId && w.taken)
+      const openingWin = item.hostId !== null && openingWindows[item.hostId] === true
+      const ready = Boolean(
+        item.online &&
+        item.status?.supported &&
+        item.status.installed &&
+        item.status.enabled &&
+        item.status.permissionsReady,
+      )
+      if (ready || alive || hasError || inWindow || openingWin) up.push(item)
+      else out.push(item)
+    }
+
+    up.sort((a, b) => a.name.localeCompare(b.name))
+    out.sort((a, b) => a.name.localeCompare(b.name))
+    return { reachable: up, unreachable: out }
+  }, [
+    webHost,
+    localStatus,
+    localUnknown,
+    otherHosts,
+    cachedStatuses,
+    unknownHosts,
+    sessionsByKey,
+    screenWindows,
+    openingWindows,
+    relayNodes,
+    now,
+    t,
+    ts,
+  ])
 
   const handleRefresh = (): void => {
     setRefreshing(true)
@@ -179,7 +407,9 @@ export function RemoteDesktopHub() {
     const tasks: Promise<unknown>[] = []
     if (isWeb) {
       if (webHost?.connection.state === 'online') tasks.push(refreshRemoteDesktopHostStatus(null))
-    } else if (canShowLocalHost) tasks.push(refreshRemoteDesktopHostStatus(null))
+    } else if (canShowLocalHost) {
+      tasks.push(refreshRemoteDesktopHostStatus(null))
+    }
     for (const hostId of onlineHostIds) tasks.push(refreshRemoteDesktopHostStatus(hostId))
     const minSpin = new Promise((resolve) => {
       spinTimerRef.current = setTimeout(resolve, 520)
@@ -187,593 +417,469 @@ export function RemoteDesktopHub() {
     void Promise.allSettled([...tasks, minSpin]).finally(() => setRefreshing(false))
   }
 
-  const handleDisconnectLocalViewers = async (): Promise<void> => {
-    setDisconnectingLocal(true)
-    try {
-      await requestRemoteDesktop(null, 'remoteDesktop.disconnectAll', {})
-      void refreshRemoteDesktopHostStatus(null)
-    } catch (err) {
-      toast(errorMessage(err), undefined, { tone: 'warning' })
-    } finally {
-      setDisconnectingLocal(false)
+  const handleConnectCard = (item: HubComputer): void => {
+    const inWindow =
+      item.hostId !== null && screenWindows.some((w) => w.hostId === item.hostId && w.taken)
+    if (inWindow && item.hostId !== null) {
+      showScreenWindow(item.hostId)
+      return
     }
+    const phase = item.session?.phase
+    if (phase === 'paused' || phase === 'live') {
+      transitionRemoteDesktopScreen(item.hostId, () => openRemoteDesktop(item.hostId, item.name))
+      return
+    }
+    if (phase === 'connecting' || phase === 'p2p' || phase === 'reconnecting-p2p') return
+    pendingPageKeyRef.current = item.key
+    connectRemoteDesktopSession(item.hostId, item.name, {
+      intent: 'page',
+      bypassP2pBackoff: true,
+    })
   }
 
-  const openOwnSettings = (): void => openSettingsRow('remote', null, 'remote-desktop')
+  const handleCancelCard = (item: HubComputer): void => {
+    if (pendingPageKeyRef.current === item.key) pendingPageKeyRef.current = null
+    if (item.hostId !== null && openingWindows[item.hostId]) {
+      cancelOpenScreenInOwnWindow(item.hostId)
+      return
+    }
+    disconnectRemoteDesktopSession(item.hostId, 'user')
+  }
 
-  const localStatusBadge =
-    localStatus && !localStatus.installed
-      ? { label: t('hub.local.unavailable'), tone: 'neutral' as const }
-      : !rdEnabled
-        ? { label: t('hub.local.off'), tone: 'neutral' as const }
-        : localStatus && !localStatus.permissionsReady
-          ? { label: t('hub.local.permissionsRequired'), tone: 'warning' as const }
-          : localUnknown
-            ? { label: t('sidebar:work.unknown'), tone: 'neutral' as const }
-            : (localStatus?.viewerCount ?? 0) > 0
-              ? {
-                  label: t('hub.local.connectedCount', { count: localStatus!.viewerCount }),
-                  tone: 'success' as const,
-                }
-              : { label: t('hub.local.ready'), tone: 'success' as const }
+  const handleOpenInWindow = (item: HubComputer): void => {
+    if (item.hostId === null || !hasScreenWindows) return
+    if (pendingPageKeyRef.current === item.key) pendingPageKeyRef.current = null
+    openScreenInOwnWindow(item.hostId, item.name, item.fallbackRouteKind)
+  }
+
+  const hasAnyComputer = reachable.length > 0 || unreachable.length > 0
+  const singleReachable = reachable.length === 1
 
   return (
     <div data-kettu-region="remote-desktop" className="k-rd-hub">
-      <PageHead page="remoteDesktop" title={t('title')} />
+      <PageHead page="remoteDesktop" title={t('title')}>
+        <BarRoom />
+        <span className="k-rd-tools">
+          <ThisComputerStatusButton status={localStatus} />
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  className="k-rd-ghost app-region-no-drag"
+                  data-busy={refreshing || undefined}
+                  aria-label={t('hub.refresh')}
+                  onClick={handleRefresh}
+                />
+              }
+            >
+              <Icon icon={ArrowReloadHorizontalIcon} size={16} />
+            </TooltipTrigger>
+            <TooltipContent side="bottom">{t('hub.refresh')}</TooltipContent>
+          </Tooltip>
+          {multiHost && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    ref={addBtnRef}
+                    type="button"
+                    className="k-rd-ghost app-region-no-drag"
+                    aria-label={t('hub.addComputer')}
+                    onClick={() => setAddOpen(true)}
+                  />
+                }
+              >
+                <Icon icon={PlusSignIcon} size={16} />
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{t('hub.addComputer')}</TooltipContent>
+            </Tooltip>
+          )}
+        </span>
+      </PageHead>
+
       <div className="k-rd-hub__scroll">
         <div className="k-rd-hub__col">
-          <header className="k-rd-hub__header">
-            <div>
-              <h1 className="k-rd-hub__title hidden phone:block">{t('title')}</h1>
-              <p className="k-rd-hub__sub">{t('hub.subtitle')}</p>
-            </div>
-            <div className="k-rd-hub__header-actions">
-              <Button
-                size="sm"
-                variant="secondary"
-                icon={
-                  <span className={cn('inline-flex', refreshing && 'k-rd-hub__spin')} aria-hidden>
-                    <Icon icon={ArrowReloadHorizontalIcon} size={14} />
-                  </span>
-                }
+          {phone && (
+            <div className="k-rd-phone-head">
+              <h1>{t('title')}</h1>
+              <button
+                type="button"
+                className="k-rd-ghost"
+                data-busy={refreshing || undefined}
+                aria-label={t('hub.refresh')}
+                title={t('hub.refresh')}
                 onClick={handleRefresh}
               >
-                {t('hub.refresh')}
-              </Button>
+                <Icon icon={ArrowReloadHorizontalIcon} size={16} />
+              </button>
             </div>
-          </header>
-
-          {/* Section 1: Active & Suspended Keep-Alive Sessions */}
-          {activeSessions.length > 0 && (
-            <section className="k-rd-hub__sec" aria-label={t('hub.active.title')}>
-              <div className="k-rd-hub__sec-head">
-                <h2 className="k-rd-hub__sec-title">
-                  <span>{t('hub.active.title')}</span>
-                  <span className="k-rd-hub__sec-count">{activeSessions.length}</span>
-                </h2>
-                <span className="k-rd-hub__sec-hint">{t('hub.active.keepAliveHint')}</span>
-              </div>
-
-              <div className="k-rd-hub__session-grid">
-                {activeSessions.map((session) => (
-                  <ActiveSessionCard key={session.key} session={session} now={now} />
-                ))}
-              </div>
-            </section>
           )}
 
-          {/* Section 2: Paired Desktop Fleet (or connected host on Web) */}
-          <section className="k-rd-hub__sec" aria-label={t('hub.hosts.title')}>
-            <div className="k-rd-hub__sec-head">
-              <h2 className="k-rd-hub__sec-title">
-                <span>{t('hub.hosts.title')}</span>
-                <span className="k-rd-hub__sec-count">
-                  {desktopHosts.length + (webHost ? 1 : 0)}
-                </span>
-              </h2>
-              {headlessCount > 0 && (
-                <span className="k-rd-hub__sec-hint">
-                  {t('hub.hosts.headlessOmitted', { count: headlessCount })}
-                </span>
-              )}
-            </div>
-
-            <div ref={glideRows} className="k-rd-hub__card">
-              {webHost && (
-                <WebHostRow
-                  name={webHost.name}
-                  online={webHost.connection.state === 'online'}
-                  status={localStatus}
-                  unknown={localUnknown}
-                  session={sessionsByKey[remoteDesktopSessionKey(null)] ?? null}
+          {!hasAnyComputer ? (
+            <EmptyState onAdd={multiHost ? () => setAddOpen(true) : undefined} />
+          ) : (
+            <>
+              {reachable.length === 1 ? (
+                <ComputerCard
+                  item={reachable[0]!}
+                  big={singleReachable}
+                  now={now}
+                  locale={i18n.language}
+                  onConnect={() => handleConnectCard(reachable[0]!)}
+                  onCancel={() => handleCancelCard(reachable[0]!)}
+                  onOpenWindow={() => handleOpenInWindow(reachable[0]!)}
+                  onDisconnect={() => disconnectRemoteDesktopSession(reachable[0]!.hostId, 'user')}
                 />
-              )}
-              {desktopHosts.length === 0 && !webHost ? (
-                <div className="k-rd-hub__empty">
-                  <span className="k-rd-hub__empty-icon" aria-hidden>
-                    <Icon icon={ComputerIcon} size={18} />
-                  </span>
-                  <h3>{t('hub.hosts.emptyTitle')}</h3>
-                  <p>{t('hub.hosts.emptyDesc')}</p>
-                </div>
-              ) : (
-                desktopHosts.map((host) => (
-                  <DesktopHostRow
-                    key={host.id}
-                    host={host}
-                    status={cachedStatuses[host.id] ?? null}
-                    unknown={unknownHosts.has(host.id)}
-                    session={sessionsByKey[remoteDesktopSessionKey(host.id)] ?? null}
-                    now={now}
-                    ts={ts}
-                  />
-                ))
-              )}
-            </div>
-          </section>
-
-          {/* Section 3: This Computer Host Status (Desktop macOS & Windows) */}
-          {canShowLocalHost && (
-            <section className="k-rd-hub__sec" aria-label={t('hub.local.title')}>
-              <div className="k-rd-hub__sec-head">
-                <h2 className="k-rd-hub__sec-title">{t('hub.local.title')}</h2>
-              </div>
-
-              <div ref={glideRows} className="k-rd-hub__card">
-                <div
-                  role="button"
-                  tabIndex={0}
-                  className="k-rd-hub__row k-rd-hub__row--clickable"
-                  onClick={openOwnSettings}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      openOwnSettings()
-                    }
-                  }}
-                >
-                  <span className="k-rd-hub__tile" aria-hidden>
-                    <Icon icon={ComputerIcon} size={15} />
-                  </span>
-                  <div className="k-rd-hub__row-main">
-                    <div className="k-rd-hub__row-title">
-                      <span className="k-rd-hub__row-name">{t('hub.local.allow')}</span>
-                      <span
-                        className={cn(
-                          'k-rd-hub__pill',
-                          localStatusBadge.tone === 'success' && 'k-rd-hub__pill--success',
-                          localStatusBadge.tone === 'warning' && 'k-rd-hub__pill--warning',
-                        )}
-                      >
-                        {localStatusBadge.label}
-                      </span>
-                    </div>
-                    <div className="k-rd-hub__row-desc">
-                      {t(isMac ? 'hub.local.allowMac' : 'hub.local.allowOther')}
-                    </div>
-                  </div>
-                  <div className="k-rd-hub__row-end">
-                    <span className="k-rd-hub__row-link">{t('hub.local.manage')}</span>
-                  </div>
-                </div>
-
-                <div className="k-rd-hub__row">
-                  <span className="k-rd-hub__tile" aria-hidden>
-                    <Icon icon={Cursor02Icon} size={15} />
-                  </span>
-                  <div className="k-rd-hub__row-main">
-                    <div className="k-rd-hub__row-title">
-                      <span className="k-rd-hub__row-name">{t('hub.local.allowRemoteAgent')}</span>
-                    </div>
-                    <div className="k-rd-hub__row-desc">{t('hub.local.allowRemoteAgentDesc')}</div>
-                  </div>
-                  <div className="k-rd-hub__row-end">
-                    <Switch
-                      aria-label={t('hub.local.allowRemoteAgent')}
-                      checked={allowRemoteAgentAutomation}
-                      onCheckedChange={(on) => {
-                        void updateLocalSettings({
-                          computerUse: { allowRemoteAgentAutomation: on },
-                        }).catch((error: unknown) => {
-                          toast(errorMessage(error))
-                        })
-                      }}
+              ) : reachable.length > 1 ? (
+                <div className="k-rd-grid">
+                  {reachable.map((item) => (
+                    <ComputerCard
+                      key={item.key}
+                      item={item}
+                      big={false}
+                      now={now}
+                      locale={i18n.language}
+                      onConnect={() => handleConnectCard(item)}
+                      onCancel={() => handleCancelCard(item)}
+                      onOpenWindow={() => handleOpenInWindow(item)}
+                      onDisconnect={() => disconnectRemoteDesktopSession(item.hostId, 'user')}
                     />
-                  </div>
+                  ))}
                 </div>
+              ) : null}
 
-                {localStatus && localStatus.viewerCount > 0 && (
-                  <div className="k-rd-hub__row">
-                    <span className="k-rd-hub__dot k-rd-hub__dot--live" aria-hidden />
-                    <div className="k-rd-hub__row-main">
-                      <div className="k-rd-hub__row-title">
-                        <span className="k-rd-hub__row-name">
-                          {localStatus.activeController
-                            ? t('hub.local.controlledBy', {
-                                device: localStatus.activeController.deviceName,
-                              })
-                            : t('hub.local.connectedCount', { count: localStatus.viewerCount })}
-                        </span>
-                      </div>
-                      <div className="k-rd-hub__row-desc">{t('hub.local.activeNotice')}</div>
-                    </div>
-                    <div className="k-rd-hub__row-end">
-                      <button
-                        type="button"
-                        className="k-rd-hub__danger-btn"
-                        disabled={disconnectingLocal}
-                        onClick={() => void handleDisconnectLocalViewers()}
-                      >
-                        <Icon icon={StopCircleIcon} size={13} />
-                        <span>{t('hub.local.disconnectAll')}</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </section>
-          )}
-
-          {/* Section 4: Recent Control Activity (shown only when non-empty) */}
-          {recentActivity.length > 0 && (
-            <section className="k-rd-hub__sec" aria-label={t('hub.activity.title')}>
-              <div className="k-rd-hub__sec-head">
-                <h2 className="k-rd-hub__sec-title">{t('hub.activity.title')}</h2>
-              </div>
-              <div className="k-rd-hub__card">
-                {recentActivity.map((item) => (
-                  <div key={item.id} className="k-rd-hub__row">
-                    <span
-                      className={cn(
-                        'k-rd-hub__dot',
-                        item.status === 'live' && 'k-rd-hub__dot--live',
-                        item.status === 'paused' && 'k-rd-hub__dot--paused',
-                      )}
-                      aria-hidden
-                    />
-                    <div className="k-rd-hub__row-main">
-                      <div className="k-rd-hub__row-desc">
-                        <strong className="font-medium text-primary">{item.hostName}</strong>
-                        {item.routeKind && ` · ${t(`viewer.route.${item.routeKind}`)}`}
-                        {item.status === 'paused'
-                          ? ` · ${t('hub.state.paused')}`
-                          : item.status === 'live'
-                            ? ` · ${t('hub.state.live')}`
-                            : item.closeReason === 'idle_timeout'
-                              ? ` · ${t('hub.activity.idleEnded')}`
-                              : ` · ${t('hub.activity.ended')}`}
-                      </div>
-                    </div>
-                    <span className="k-rd-hub__activity-time">
-                      {formatDuration(item.startedAt, item.endedAt, now)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </section>
+              {unreachable.length > 0 && (
+                <div className="k-rd-out">
+                  {unreachable.map((item) => (
+                    <UnreachableRow key={item.key} item={item} />
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
+
+      {multiHost && (
+        <AddHostDialog open={addOpen} onOpenChange={setAddOpen} finalFocus={addBtnRef} />
+      )}
     </div>
   )
 }
 
-function ActiveSessionCard({
-  session,
+function ComputerCard({
+  item,
+  big,
   now,
+  locale,
+  onConnect,
+  onCancel,
+  onOpenWindow,
+  onDisconnect,
 }: {
-  session: RemoteDesktopSessionSnapshot
+  item: HubComputer
+  big: boolean
   now: number
+  locale: string
+  onConnect: () => void
+  onCancel: () => void
+  onOpenWindow: () => void
+  onDisconnect: () => void
 }) {
-  const { t } = useTranslation('remoteDesktop')
-  const isPaused = session.phase === 'paused'
-  const isAgent = Boolean(session.agentOperator)
-  const routeLabel = session.routeKind ? t(`viewer.route.${session.routeKind}`) : null
-  const displayCount = session.displays.length
+  const { t } = useTranslation(['remoteDesktop', 'common'])
+  const ownWin = useScreenWindow(item.hostId)
+  const openingWindow = useScreenWindowOpening(item.hostId)
+  const inWindow = ownWin?.taken === true
+  const session = item.session
+  const sessionPhase = session?.phase ?? null
 
-  const detailParts: string[] = []
-  if (session.rttMs !== null) detailParts.push(`${session.rttMs} ms`)
-  if (displayCount > 0) {
-    detailParts.push(t('viewer.displayIndex', { index: session.activeDisplayIndex + 1 }))
-  }
-  detailParts.push(
-    isPaused
-      ? t('hub.active.pausedDesc')
-      : session.mode === 'view'
-        ? t('viewer.readOnly')
-        : t('viewer.controlling'),
-  )
+  const isConnecting =
+    !inWindow &&
+    (openingWindow ||
+      sessionPhase === 'connecting' ||
+      sessionPhase === 'p2p' ||
+      sessionPhase === 'reconnecting-p2p')
+  const isPaused = !inWindow && !isConnecting && sessionPhase === 'paused'
+  const isError = !inWindow && !isConnecting && sessionPhase === 'error'
+  const isLive = !inWindow && !isConnecting && sessionPhase === 'live'
+  const hasActivePhase = inWindow || isConnecting || isPaused || isError || isLive
+
+  const agentOperator: RemoteDesktopAgentOperator | null =
+    !inWindow && !isConnecting && !isPaused && !isError
+      ? (session?.agentOperator ?? item.status?.agentOperator ?? null)
+      : null
+
+  const lastFrame = session?.lastFrameDataUrl ?? null
+  const wireOs = wireOsOf(item.platform)
+  const displayCount =
+    (session?.displays.length ?? 0) > 0
+      ? session!.displays.length
+      : (item.status?.displays.length ?? 0)
+
+  const routeText =
+    item.communityRelayOnly && !isLive && !isPaused && !inWindow && !isError
+      ? t('hub.p2pRouteNote')
+      : session?.routeKind && (isLive || isPaused || inWindow)
+        ? t(remoteDesktopRouteCopyKey(session.routeKind, true))
+        : item.routeLabel
+
+  const showDisplays = displayCount > 1 || (big && displayCount > 0)
+  const lastText =
+    big && !hasActivePhase
+      ? formatLastConnectionText(session?.lastConnection ?? null, now, t, locale)
+      : null
+
+  const metaParts = [
+    routeText,
+    showDisplays ? t('hub.displays', { count: displayCount }) : '',
+    lastText ?? '',
+  ].filter(Boolean)
+  const metaText = metaParts.join(t('hub.metaSeparator'))
+
+  const countdown = isPaused ? formatCountdown(session?.pauseExpiresAt ?? null, now) : null
+  const iconSize = big ? 24 : 20
+  const showOverlayAlways = isPaused || isConnecting || isError
+  const canOpenWindow = item.hostId !== null && hasScreenWindows
+
+  const connectingLabel =
+    sessionPhase === 'p2p'
+      ? t('hub.state.connectingP2p')
+      : sessionPhase === 'reconnecting-p2p'
+        ? t('hub.state.reconnectingP2p')
+        : t('hub.state.connecting')
+
+  const errorText = isError && session ? cardErrorMessage(session, t) : null
+
+  const screenActionLabel = inWindow
+    ? t('hub.screenAria.showWindow', { host: item.name })
+    : isPaused
+      ? t('hub.screenAria.resume', { host: item.name })
+      : isError
+        ? t('hub.screenAria.retry', { host: item.name })
+        : t('hub.screenAria.connect', { host: item.name })
+
+  const agentTagLabel = agentOperator
+    ? agentOperator.sourceHostName
+      ? t('hub.state.remoteAgentActive', {
+          host: agentOperator.sourceHostName,
+          agent: agentOperator.agentName,
+        })
+      : t('hub.state.agentActive', { agent: agentOperator.agentName })
+    : null
 
   return (
-    <article className="k-rd-hub__session-card">
-      <div className="k-rd-hub__thumb">
-        {session.lastFrameDataUrl ? (
-          <img
-            src={session.lastFrameDataUrl}
-            alt={t('viewer.canvasLabel', { host: session.hostName })}
-            className="k-rd-hub__thumb-img"
-          />
+    <article className={big ? 'k-rd-pc k-rd-one' : 'k-rd-pc'}>
+      <button
+        type="button"
+        className="k-rd-scr"
+        data-rd-screen={item.key}
+        data-on={showOverlayAlways ? '' : undefined}
+        disabled={isConnecting}
+        aria-label={screenActionLabel}
+        onClick={() => {
+          if (!isConnecting) onConnect()
+        }}
+      >
+        {lastFrame ? (
+          <img src={lastFrame} alt="" draggable={false} />
         ) : (
-          <div className="k-rd-hub__thumb-placeholder">
-            <Icon icon={ComputerIcon} size={22} />
-            <span>{session.hostName}</span>
-          </div>
-        )}
-        <span className="k-rd-hub__thumb-badge">
-          {isAgent ? (
-            <TurnDots phase="working" />
-          ) : (
-            <span
-              className={cn(
-                'k-rd-hub__dot',
-                isPaused ? 'k-rd-hub__dot--paused' : 'k-rd-hub__dot--live',
-              )}
-              aria-hidden
-            />
-          )}
-          <span>
-            {isPaused
-              ? t('hub.active.pausedCountdown', {
-                  time: formatRemaining(session.pauseExpiresAt, now),
-                })
-              : session.phase === 'live'
-                ? t('hub.state.live')
-                : t('hub.state.connecting')}
+          <span className="k-rd-wire" data-os={wireOs ?? undefined} aria-hidden>
+            <HostIcon platform={item.platform} className="k-rd-wire__logo" />
           </span>
+        )}
+
+        {inWindow ? (
+          <span className="k-rd-tag">
+            <i className="k-rd-dot" aria-hidden />
+            <span>{t('hub.state.ownWindow')}</span>
+          </span>
+        ) : agentTagLabel ? (
+          <span className="k-rd-tag">
+            <AgentMatrixDots />
+            <span>{agentTagLabel}</span>
+          </span>
+        ) : null}
+
+        <span className="k-rd-over">
+          {isPaused && countdown ? (
+            <>
+              <span className="k-rd-knob">
+                <svg viewBox="0 0 60 60" aria-hidden>
+                  <circle cx="30" cy="30" r={RING_RADIUS} />
+                  <circle
+                    cx="30"
+                    cy="30"
+                    r={RING_RADIUS}
+                    strokeDasharray={RING_CIRCUMFERENCE}
+                    strokeDashoffset={countdown.dashOffset}
+                  />
+                </svg>
+                <Icon icon={PlayIcon} size={iconSize} stroke={1.7} />
+              </span>
+              <span>{t('hub.pausedOverlay', { time: countdown.text })}</span>
+            </>
+          ) : isConnecting ? (
+            <>
+              <span className="k-rd-knob">
+                <span className="k-rd-spin" aria-hidden />
+              </span>
+              <span>{connectingLabel}</span>
+            </>
+          ) : isError ? (
+            <>
+              <span className="k-rd-knob">
+                <Icon icon={Alert02Icon} size={iconSize} stroke={1.7} />
+              </span>
+              <span className="k-rd-over__err" title={errorText ?? undefined}>
+                {errorText}
+              </span>
+            </>
+          ) : (
+            <span className="k-rd-knob">
+              <Icon
+                icon={inWindow ? LinkSquare02Icon : FullScreenIcon}
+                size={iconSize}
+                stroke={1.7}
+              />
+            </span>
+          )}
         </span>
-      </div>
+      </button>
 
-      <div className="k-rd-hub__card-body">
-        <div className="k-rd-hub__card-meta">
-          <div className="k-rd-hub__card-title">
-            <span>{session.hostName}</span>
-            {routeLabel && (
-              <span className="k-rd-hub__pill k-rd-hub__pill--success">{routeLabel}</span>
-            )}
-          </div>
-          <div className="k-rd-hub__card-desc">{detailParts.join(' · ')}</div>
+      <div className="k-rd-line">
+        <HostIcon platform={item.platform} className="k-rd-os" />
+        <div className="k-rd-who">
+          <strong className="k-rd-cut" title={item.name}>
+            {item.name}
+          </strong>
+          {metaText && (
+            <small className="k-rd-cut" title={metaText}>
+              {metaText}
+            </small>
+          )}
         </div>
-
-        <div className="k-rd-hub__card-actions">
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={() => openRemoteDesktop(session.hostId, session.hostName)}
-          >
-            {isPaused ? t('hub.actions.resume') : t('hub.actions.open')}
-          </Button>
-          <button
-            type="button"
-            className="k-rd-hub__danger-btn k-rd-hub__card-actions-end"
-            onClick={() => disconnectRemoteDesktopSession(session.hostId, 'user')}
-          >
-            <Icon icon={StopCircleIcon} size={13} />
-            <span>{t('viewer.disconnect')}</span>
-          </button>
+        <div className="k-rd-acts">
+          {isConnecting ? (
+            <button type="button" className="k-rd-btn" onClick={onCancel}>
+              {t('hub.actions.cancel')}
+            </button>
+          ) : isPaused ? (
+            <>
+              {canOpenWindow && <OpenWindowIconButton onClick={onOpenWindow} />}
+              <button type="button" className="k-rd-btn" data-v="danger" onClick={onDisconnect}>
+                {t('viewer.disconnect')}
+              </button>
+              <button type="button" className="k-rd-btn" data-v="primary" onClick={onConnect}>
+                {t('hub.actions.resume')}
+              </button>
+            </>
+          ) : inWindow ? (
+            <button type="button" className="k-rd-btn" data-v="primary" onClick={onConnect}>
+              {t('viewer.ownWindow.show')}
+            </button>
+          ) : isError ? (
+            <>
+              {canOpenWindow && <OpenWindowIconButton onClick={onOpenWindow} />}
+              <button type="button" className="k-rd-btn" data-v="primary" onClick={onConnect}>
+                {t('common:actions.retry')}
+              </button>
+            </>
+          ) : (
+            <>
+              {canOpenWindow && <OpenWindowIconButton onClick={onOpenWindow} />}
+              <button type="button" className="k-rd-btn" data-v="primary" onClick={onConnect}>
+                {item.communityRelayOnly
+                  ? t('hub.actions.connectDirect')
+                  : t('hub.actions.connect')}
+              </button>
+            </>
+          )}
         </div>
       </div>
     </article>
   )
 }
 
-function DesktopHostRow({
-  host,
-  status,
-  unknown,
-  session,
-  now,
-  ts,
-}: {
-  host: OtherHost
-  status: RemoteDesktopHostStatus | null
-  unknown: boolean
-  session: RemoteDesktopSessionSnapshot | null
-  now: number
-  ts: ReturnType<typeof useTranslation<'settings'>>['t']
-}) {
-  const { t } = useTranslation(['remoteDesktop', 'sidebar', 'common'])
-  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
-  const away = isAway(host.connection)
-  const communityRelayOnly =
-    !away && isHostOnCommunityRelay(host, relayNodes, mainRelayOrigin(relayNodes))
-  const sessionAlive = session !== null && isRemoteDesktopSessionAlive(session.phase)
-  const isPaused = session?.phase === 'paused'
-  const ownWindow = useScreenWindow(host.id)?.taken === true
-
-  const ready = Boolean(
-    !away && status?.supported && status.installed && status.enabled && status.permissionsReady,
+function OpenWindowIconButton({ onClick }: { onClick: () => void }) {
+  const { t } = useTranslation(['remoteDesktop', 'common'])
+  const label = t('viewer.ownWindow.open')
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button type="button" className="k-rd-ghost" aria-label={label} onClick={onClick} />
+        }
+      >
+        <Icon icon={LinkSquare02Icon} size={17} stroke={1.7} />
+      </TooltipTrigger>
+      <TooltipContent side="top">{label}</TooltipContent>
+    </Tooltip>
   )
+}
 
-  let unavailableHint: string | null = null
-  if (away) unavailableHint = connectionText(ts, host, now)
-  else if (unknown) unavailableHint = t('sidebar:work.unknown')
-  else if (!status) unavailableHint = t('entry.checking')
-  else if (!status.installed) unavailableHint = t('entry.updateLocalHint')
-  else if (!status.enabled) unavailableHint = t('entry.enableLocalHint')
-  else if (!status.permissionsReady) unavailableHint = t('entry.permissionLocalHint')
+function UnreachableRow({ item }: { item: HubComputer }) {
+  const { t } = useTranslation(['remoteDesktop', 'common'])
+  const canRetry = item.online && item.unknown
 
-  const metaParts: string[] = [platformName(host.platform)]
-  if (!away) metaParts.push(routeName(ts, host, relayNodes))
-  if (status && status.displays.length > 0) {
-    metaParts.push(t('hub.hosts.displays', { count: status.displays.length }))
-  }
-  const descText = unavailableHint
-    ? away
-      ? `${platformName(host.platform)} · ${unavailableHint}`
-      : `${metaParts.join(' · ')} · ${unavailableHint}`
-    : communityRelayOnly
-      ? `${metaParts.join(' · ')} · ${t('hub.hosts.p2pHint')}`
-      : metaParts.join(' · ')
-
-  const badge = ownWindow
-    ? { label: t('hub.state.ownWindow'), tone: 'success' as const }
-    : isPaused
-      ? { label: t('hub.state.paused'), tone: 'success' as const }
-      : sessionAlive
-        ? { label: t('hub.state.live'), tone: 'success' as const }
-        : status?.agentOperator
-          ? {
-              label: status.agentOperator.sourceHostName
-                ? t('hub.state.remoteAgentActive', {
-                    host: status.agentOperator.sourceHostName,
-                    agent: status.agentOperator.agentName,
-                  })
-                : t('hub.state.agentActive', { agent: status.agentOperator.agentName }),
-              tone: 'attention' as const,
-            }
-          : !away && ready && communityRelayOnly
-            ? { label: t('hub.state.p2pNeeded'), tone: 'warning' as const }
-            : !away && ready
-              ? { label: t('hub.state.ready'), tone: 'neutral' as const }
-              : null
-
-  const actionLabel = ownWindow
-    ? t('viewer.ownWindow.show')
-    : isPaused
-      ? t('hub.actions.resume')
-      : sessionAlive
-        ? t('hub.actions.return')
-        : communityRelayOnly
-          ? t('hub.actions.connectP2p')
-          : t('hub.actions.connect')
-
-  const canOpen = ready || sessionAlive || ownWindow
-  const canRetry = unknown && !away && !sessionAlive && !ownWindow
-  const open = (): void => {
-    if (ownWindow) showScreenWindow(host.id)
-    else openRemoteDesktop(host.id, host.name)
-  }
+  let reason: string
+  if (!item.online) reason = item.offlineReason ?? t('entry.offlineHint')
+  else if (item.unknown) reason = t('hub.out.unknown')
+  else if (!item.status) reason = t('entry.checking')
+  else if (!item.status.installed) reason = t('entry.updateLocalHint')
+  else if (!item.status.enabled) reason = t('hub.out.enableLocal')
+  else reason = t('entry.permissionLocalHint')
 
   return (
-    <div
-      className={cn(
-        'k-rd-hub__row',
-        canOpen && 'k-rd-hub__row--clickable',
-        away && 'k-rd-hub__row--dimmed',
-      )}
-      onClick={() => {
-        if (canOpen) open()
-      }}
-    >
-      <span className="k-rd-hub__tile" aria-hidden>
-        <HostIcon platform={host.platform} className="size-4" />
-      </span>
-      <div className="k-rd-hub__row-main">
-        <div className="k-rd-hub__row-title">
-          <span className="k-rd-hub__row-name">{host.name}</span>
-          {badge && (
-            <span
-              className={cn(
-                'k-rd-hub__pill',
-                badge.tone === 'success' && 'k-rd-hub__pill--success',
-                badge.tone === 'warning' && 'k-rd-hub__pill--warning',
-                badge.tone === 'attention' && 'k-rd-hub__pill--attention',
-              )}
-            >
-              {badge.label}
-            </span>
-          )}
-        </div>
-        <div className="k-rd-hub__row-desc" title={descText}>
-          {descText}
-        </div>
+    <div className="k-rd-out__row">
+      <HostIcon platform={item.platform} className="k-rd-os" />
+      <div className="k-rd-out__text">
+        <strong className="k-rd-cut" title={item.name}>
+          {item.name}
+        </strong>
+        <small className="k-rd-cut" title={reason}>
+          {reason}
+        </small>
       </div>
-      <div className="k-rd-hub__row-end" onClick={(e) => e.stopPropagation()}>
-        <Button
-          size="sm"
-          variant={isPaused || sessionAlive || ownWindow ? 'primary' : 'secondary'}
-          disabled={!canOpen && !canRetry}
-          title={!canOpen && unavailableHint ? unavailableHint : undefined}
-          onClick={() => {
-            if (canRetry) void refreshRemoteDesktopHostStatus(host.id)
-            else open()
-          }}
+      {canRetry && (
+        <button
+          type="button"
+          className="k-rd-btn k-rd-out__retry"
+          onClick={() => void refreshRemoteDesktopHostStatus(item.hostId)}
         >
-          {away ? t('hub.state.offline') : canRetry ? t('common:actions.retry') : actionLabel}
-        </Button>
-      </div>
+          {t('common:actions.retry')}
+        </button>
+      )}
     </div>
   )
 }
 
-function WebHostRow({
-  name,
-  online,
-  status,
-  unknown,
-  session,
-}: {
-  name: string
-  online: boolean
-  status: RemoteDesktopHostStatus | null
-  unknown: boolean
-  session: RemoteDesktopSessionSnapshot | null
-}) {
-  const { t } = useTranslation(['remoteDesktop', 'sidebar', 'common'])
-  const sessionAlive = session !== null && isRemoteDesktopSessionAlive(session.phase)
-  const isPaused = session?.phase === 'paused'
-  const ready = Boolean(
-    online && status?.supported && status.installed && status.enabled && status.permissionsReady,
-  )
-  const canOpen = ready || sessionAlive
-  const canRetry = unknown && online && !sessionAlive
-  const hint = !online
-    ? t('entry.offlineHint')
-    : unknown
-      ? t('sidebar:work.unknown')
-      : !status
-        ? t('entry.checking')
-        : !status.installed
-          ? t('entry.updateLocalHint')
-          : !status.enabled
-            ? t('entry.enableLocalHint')
-            : !status.permissionsReady
-              ? t('entry.permissionLocalHint')
-              : t('entry.readyDesc', { host: name })
-
+function EmptyState({ onAdd }: { onAdd?: () => void }) {
+  const { t } = useTranslation(['remoteDesktop', 'common'])
+  const selfLogo = isMac ? 'apple' : isWindows ? 'windows' : null
   return (
-    <div
-      className={cn(
-        'k-rd-hub__row',
-        canOpen && 'k-rd-hub__row--clickable',
-        !online && 'k-rd-hub__row--dimmed',
-      )}
-      onClick={() => {
-        if (canOpen) openRemoteDesktop(null, name)
-      }}
-    >
-      <span className="k-rd-hub__tile" aria-hidden>
-        <Icon icon={ComputerIcon} size={15} />
-      </span>
-      <div className="k-rd-hub__row-main">
-        <div className="k-rd-hub__row-title">
-          <span className="k-rd-hub__row-name">{name}</span>
-          {(isPaused || sessionAlive) && (
-            <span className="k-rd-hub__pill k-rd-hub__pill--success">
-              {isPaused ? t('hub.state.paused') : t('hub.state.live')}
-            </span>
-          )}
+    <div className="k-rd-pc">
+      <div className="k-rd-none">
+        <div className="k-rd-pair" aria-hidden>
+          <span>
+            {selfLogo ? (
+              <SystemLogo name={selfLogo} className="k-rd-os" />
+            ) : (
+              <Icon icon={ComputerIcon} size={26} />
+            )}
+          </span>
+          <i />
+          <span>
+            <Icon icon={PlusSignIcon} size={24} stroke={1.6} />
+          </span>
         </div>
-        <div className="k-rd-hub__row-desc">{hint}</div>
-      </div>
-      <div className="k-rd-hub__row-end" onClick={(e) => e.stopPropagation()}>
-        <Button
-          size="sm"
-          variant={isPaused || sessionAlive ? 'primary' : 'secondary'}
-          disabled={!canOpen && !canRetry}
-          onClick={() => {
-            if (canRetry) void refreshRemoteDesktopHostStatus(null)
-            else openRemoteDesktop(null, name)
-          }}
-        >
-          {canRetry
-            ? t('common:actions.retry')
-            : isPaused
-              ? t('hub.actions.resume')
-              : sessionAlive
-                ? t('hub.actions.return')
-                : t('hub.actions.connect')}
-        </Button>
+        <strong>{t('hub.empty.title')}</strong>
+        <p>{t('hub.empty.summary')}</p>
+        {onAdd && (
+          <button type="button" className="k-rd-btn" data-v="primary" onClick={onAdd}>
+            {t('hub.addComputer')}
+          </button>
+        )}
       </div>
     </div>
   )

@@ -7,7 +7,7 @@ import {
   normalizeStepAllowedPath,
 } from '@shared/workflow'
 import type { Platform } from '@shared/platform'
-import { isLegacyBotWorkRoleContext } from '../bots/delivery'
+import { isBotWorkRulesContext, isLegacyBotWorkRoleContext } from '../bots/delivery'
 import type { SessionOptions } from '../connection'
 import { invalidParams } from '../errors'
 import { isDirectory, isInside, mappedDrivePath, pathKey, verifiedDriveCwd } from '../paths'
@@ -129,14 +129,15 @@ export function isExternalWorktreeRecord(
 }
 
 /**
- * Extracts a trailing `<kettu-bot-work>` or `<kettu-bot-context>` block appended by `kettuAhead()`
- * at the end of a frozen `systemPromptAppend` string. Inspecting only a trailing top-level block
- * avoids false positives when `<kettu-memory>` or `<kettu-role>` mentions those tag names in text.
+ * Extracts a trailing `<kettu-bot-work>`, `<kettu-bot-work-rules>`, or `<kettu-bot-context>` block
+ * appended by `kettuAhead()` at the end of a frozen `systemPromptAppend` string. Inspecting only a
+ * trailing top-level block avoids false positives when `<kettu-memory>` or `<kettu-role>` mentions
+ * those tag names in text.
  */
 function trailingBotBlockOf(append: string | null | undefined): string | null {
   if (!append) return null
   const trimmed = append.trimEnd()
-  for (const tag of ['kettu-bot-work', 'kettu-bot-context'] as const) {
+  for (const tag of ['kettu-bot-work', 'kettu-bot-work-rules', 'kettu-bot-context'] as const) {
     const closeTag = `</${tag}>`
     if (!trimmed.endsWith(closeTag)) continue
     const openTag = `<${tag}>`
@@ -156,14 +157,17 @@ function trailingBotBlockOf(append: string | null | undefined): string | null {
 function isFrozenBotContextCompatible(record: SessionRecord, botContext: string | null): boolean {
   if (botContext === null || botContext === '') return true
   if (!record.bot?.botId) return false
+  const trimmed = botContext.trimStart()
   if (record.origin === 'bot_main') {
-    return !botContext.trimStart().startsWith('<kettu-bot-work>')
+    return !trimmed.startsWith('<kettu-bot-work>') && !trimmed.startsWith('<kettu-bot-work-rules>')
   }
   if (record.origin === 'bot_work') {
-    if (!hasActiveWorktree(record.worktree)) return false
-    if (botContext.trimStart().startsWith('<kettu-bot-context>')) return false
+    if (trimmed.startsWith('<kettu-bot-context>')) return false
     if (isLegacyBotWorkRoleContext(botContext)) return false
-    return true
+    if (!hasActiveWorktree(record.worktree)) {
+      return isBotWorkRulesContext(botContext)
+    }
+    return !trimmed.startsWith('<kettu-bot-work-rules>')
   }
   return false
 }

@@ -22,6 +22,7 @@ import { supportsDiskDiscovery } from '../session-import/config-dirs'
 import type { ImportedLookupMatch, ImportSource } from '../session-import/discovery-service'
 import type { DiskReplicaTurn } from '../session-import/reader-types'
 import { attributeDirectory } from '../session-import/worktree-attribution'
+import os from 'node:os'
 import { randomUUID } from 'node:crypto'
 import type { ImportableSession, SessionSummary } from '@shared/agent-host'
 import type { HarnessId } from '@shared/agents'
@@ -44,9 +45,10 @@ import { storedSession, type PositionedEntry } from '../threads/model'
 import type { Live, ResolvedImport } from './live'
 import type { SessionManagerDeps } from './deps'
 import { OUTSIDE_WINDOW_MS, LISTED_SESSIONS } from './constants'
-import { sanitizedTitle, isIgnoredCodexTitle } from './titles'
+import { sanitizedTitle, isIgnoredUpstreamTitle } from './titles'
 import { isListAllFallbackError, classifyImportBatchError } from './notices'
 import { outsideValuesOf } from './config-values'
+import { readImportedKimiGoal } from './kimi-goal'
 import { refuseMovedChat } from './moved-bot-chats'
 
 /** An import with the title its caller knows, as a migration's plan does; clients send none. */
@@ -81,6 +83,7 @@ export interface SessionImportsHost {
   syncUpstreamArchive(items: readonly SessionRecord[], archive: boolean): Promise<void>
   removeThreads(sessionIds: string[]): void
   refuseHeld(agentId: AgentId, acpSessionId: string, configDir: string | null): Promise<void>
+  syncLiveOutside?(sessionId: string): Promise<Live | null>
 }
 
 /** Bringing in sessions that other apps on this computer hold. */
@@ -232,7 +235,7 @@ export class SessionImports {
         return {
           sessions: diskPage.sessions.map((item): ImportableSession => ({
             acpSessionId: item.acpSessionId,
-            title: isIgnoredCodexTitle(agentId, item.title) ? null : sanitizedTitle(item.title),
+            title: isIgnoredUpstreamTitle(agentId, item.title) ? null : sanitizedTitle(item.title),
             updatedAt: item.updatedAt,
             imported: item.imported,
             ...(item.cwd ? { cwd: item.cwd } : {}),
@@ -343,7 +346,7 @@ export class SessionImports {
         const earlier = existing === undefined && this.takenEarlier(agentId, item.sessionId)
         return {
           acpSessionId: item.sessionId,
-          title: isIgnoredCodexTitle(agentId, item.title) ? null : sanitizedTitle(item.title),
+          title: isIgnoredUpstreamTitle(agentId, item.title) ? null : sanitizedTitle(item.title),
           updatedAt: item.updatedAt,
           imported: existing !== undefined || earlier,
           ...(item.cwd ? { cwd: item.cwd } : {}),
@@ -399,7 +402,7 @@ export class SessionImports {
     this.listed.delete(key)
     const cwd = item.cwd ? normalizeLocalPath(item.cwd, this.host.deps.platform) : null
     this.listed.set(key, {
-      title: isIgnoredCodexTitle(agentId, item.title) ? null : item.title,
+      title: isIgnoredUpstreamTitle(agentId, item.title) ? null : item.title,
       updatedAt: item.updatedAt,
       cwd,
     })
@@ -838,12 +841,15 @@ export class SessionImports {
         this.host.takeBackSubSessions(existing)
         changed = true
       }
+      const isIgnoredImportTitle = (title: string): boolean =>
+        isIgnoredUpstreamTitle(targetAgentId, title) ||
+        isIgnoredUpstreamTitle(sourceHarnessId, title)
       const listed = this.listed.get(`${targetAgentId}\n${lookupSessionId}`)
       const listedImportTitle =
         sanitizedTitle(params.title ?? null) ??
-        (listed?.title && !isIgnoredCodexTitle(targetAgentId, listed.title)
+        (listed?.title && !isIgnoredImportTitle(listed.title)
           ? listed.title
-          : candidate?.session.title && !isIgnoredCodexTitle(targetAgentId, candidate.session.title)
+          : candidate?.session.title && !isIgnoredImportTitle(candidate.session.title)
             ? candidate.session.title
             : null)
       if (existing.title === null && listedImportTitle) {
@@ -863,6 +869,14 @@ export class SessionImports {
         this.host.writeIndexNow()
         this.host.touch(existing.id)
       }
+      if (this.host.syncLiveOutside) {
+        await this.host.syncLiveOutside(existing.id).catch((error: unknown) => {
+          this.host.deps.diagnostics?.log(
+            'warn',
+            `Could not sync external updates for re-imported session ${existing.id}: ${(error as Error).message}`,
+          )
+        })
+      }
       return this.host.summary(existing.id)
     }
 
@@ -880,6 +894,20 @@ export class SessionImports {
         ? this.host.deps.agents.name(params.agentId)
         : sourceHarnessId
     const sourceConfigDir = source.canonicalConfigDir || undefined
+    const importedGoal =
+      sourceHarnessId === 'kimi'
+        ? await readImportedKimiGoal({
+            acpSessionId: params.acpSessionId,
+            cwd: execCwd,
+            configDir: candidate?.session.configDir ?? source.configDir,
+            sourceFile: candidate?.sourceFile ?? null,
+            pauseOnDisk: effectiveTier !== 'replica' && !params.fork,
+            env: process.env,
+            home: os.homedir(),
+            platform: this.host.deps.platform,
+            now,
+          }).catch(() => null)
+        : null
 
     // --- Tier C: Transcript Replica + Switch-Agent Continuation ---
     if (effectiveTier === 'replica') {
@@ -899,7 +927,11 @@ export class SessionImports {
         this.listed.get(`${params.agentId}\n${params.acpSessionId}`)?.title ??
         null
       const importedTitle =
-        rawTitle && !isIgnoredCodexTitle(targetAgentId, rawTitle) ? sanitizedTitle(rawTitle) : null
+        rawTitle &&
+        !isIgnoredUpstreamTitle(targetAgentId, rawTitle) &&
+        !isIgnoredUpstreamTitle(sourceHarnessId, rawTitle)
+          ? sanitizedTitle(rawTitle)
+          : null
       const createdAt =
         params.replica?.createdAt ??
         (candidate?.session.createdAt ? Date.parse(candidate.session.createdAt) : NaN)
@@ -940,6 +972,7 @@ export class SessionImports {
           : {}),
         imported: true,
         importInfo,
+        ...(importedGoal ? { goal: importedGoal } : {}),
       }
       return this.addImported(record, autoAddProject, noProject, () =>
         this.seedImportedThread(record, turns, {
@@ -956,7 +989,11 @@ export class SessionImports {
       const rawTitle =
         sanitizedTitle(params.title ?? null) ?? candidate?.session.title ?? listed?.title ?? null
       const importedTitle =
-        rawTitle && !isIgnoredCodexTitle(targetAgentId, rawTitle) ? sanitizedTitle(rawTitle) : null
+        rawTitle &&
+        !isIgnoredUpstreamTitle(targetAgentId, rawTitle) &&
+        !isIgnoredUpstreamTitle(sourceHarnessId, rawTitle)
+          ? sanitizedTitle(rawTitle)
+          : null
       const createdAt = candidate?.session.createdAt ? Date.parse(candidate.session.createdAt) : NaN
       const updatedAt = candidate?.session.updatedAt
         ? Date.parse(candidate.session.updatedAt)
@@ -1002,6 +1039,7 @@ export class SessionImports {
         ...(localTurns.length > 0 ? { hasMessages: true as const } : {}),
         imported: true,
         importInfo,
+        ...(importedGoal ? { goal: importedGoal } : {}),
       }
       return this.addImported(record, autoAddProject, noProject, () =>
         this.seedImportedThread(record, localTurns, { tier: 'resumable', sourceLabel }),
@@ -1046,7 +1084,11 @@ export class SessionImports {
     const rawTitle =
       sanitizedTitle(params.title ?? null) ?? listed?.title ?? candidate?.session.title ?? null
     const importedTitle =
-      rawTitle && !isIgnoredCodexTitle(targetAgentId, rawTitle) ? rawTitle : null
+      rawTitle &&
+      !isIgnoredUpstreamTitle(targetAgentId, rawTitle) &&
+      !isIgnoredUpstreamTitle(sourceHarnessId, rawTitle)
+        ? rawTitle
+        : null
     const createdAt = candidate?.session.createdAt ? Date.parse(candidate.session.createdAt) : NaN
     const updatedAt = listed?.updatedAt
       ? Date.parse(listed.updatedAt)
@@ -1089,6 +1131,7 @@ export class SessionImports {
         : {}),
       imported: true,
       importInfo,
+      ...(importedGoal ? { goal: importedGoal } : {}),
     }
     return this.addImported(record, autoAddProject, noProject)
   }

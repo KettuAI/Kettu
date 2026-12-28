@@ -183,4 +183,32 @@ describe('attentionNotice and workflow task navigation (#6204)', () => {
       hostId: hostA,
     })
   })
+
+  it('preserves sideSessionId on side-chat attention targets and notices with distinct dedup keys (#12214)', () => {
+    const sideMsg: HostAttention = {
+      kind: 'turn-ended',
+      sessionId: 'main-1',
+      sideSessionId: 'side-1',
+      title: 'Done: Why this approach?',
+      body: 'Because the parser stays linear.',
+    }
+    const target = attentionTarget(sideMsg)
+    expect(target).toEqual({
+      key: 'side-1',
+      command: { kind: 'open-session', sessionId: 'main-1', sideSessionId: 'side-1' },
+    })
+
+    const notice = attentionNotice(sideMsg)
+    expect(notice).toMatchObject({
+      sessionId: 'main-1',
+      sideSessionId: 'side-1',
+      kind: 'turn-ended',
+    })
+    expect(attentionNoticeKey(notice!)).toBe('side-1')
+    expect(attentionNoticeCommand(notice!)).toEqual({
+      kind: 'open-session',
+      sessionId: 'main-1',
+      sideSessionId: 'side-1',
+    })
+  })
 })

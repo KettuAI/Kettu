@@ -5,6 +5,7 @@ import { ActivityBar } from '@renderer/features/sidebar/activity-bar'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { newSession } from '@renderer/app/actions'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -20,6 +21,7 @@ import { mountGuard, seedStores, settle } from './fixtures'
 
 afterEach(() => {
   cleanup()
+  useAgentInboxStore.setState({ byId: {}, hosts: {}, loadedHosts: {}, loaded: false })
 })
 
 function setupActivityEnv(locale: 'en' | 'zh-CN' = 'en') {
@@ -104,7 +106,36 @@ describe('ActivityBar Sessions button', () => {
       )
       expect(items[0]).toBe('newSession')
       expect(items[1]).toBe('sessions')
-      expect(items[2]).toBe('overview')
+      // Inbox is hidden while there are no messages; seeding one brings `overview` right after Sessions.
+      expect(items[2]).toBe('artifacts')
+      expect(items).not.toContain('overview')
+
+      act(() => {
+        useAgentInboxStore.setState({
+          byId: {
+            'ab-msg-1': {
+              id: 'ab-msg-1',
+              sessionId: session.id,
+              kind: 'report',
+              renderKind: 'report',
+              title: 'First message arrived',
+              taskTitle: 'Session',
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+              unread: true,
+              status: 'open',
+            },
+          },
+          hosts: { 'ab-msg-1': null },
+          loadedHosts: { local: true },
+          loaded: true,
+        })
+      })
+      await settle()
+      const itemsWithInbox = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[data-ab-item]'),
+      ).map((el) => el.dataset.abItem)
+      expect(itemsWithInbox[2]).toBe('overview')
 
       const sessionsBtn = container.querySelector<HTMLButtonElement>('[data-ab-item="sessions"]')!
       expect(sessionsBtn.hasAttribute('data-page')).toBe(false)
@@ -315,7 +346,7 @@ describe('ActivityBar Sessions button', () => {
       act(() => {
         fireEvent.keyDown(nav, { key: 'ArrowDown' })
       })
-      expect((document.activeElement as HTMLElement | null)?.dataset.abItem).toBe('overview')
+      expect((document.activeElement as HTMLElement | null)?.dataset.abItem).toBe('artifacts')
       act(() => {
         fireEvent.keyDown(nav, { key: 'ArrowUp' })
       })

@@ -5,6 +5,8 @@ import type { Platform } from '@shared/platform'
 
 export type Canonicalize = (path: string) => Promise<string>
 
+export const DEFAULT_CANONICALIZE_TIMEOUT_MS = 3_000
+
 const nativeRealpath: Canonicalize = (path) => realpath(path)
 
 /** How two canonical paths compare: case-insensitively on Windows, as they are on its volumes. */
@@ -17,41 +19,101 @@ export interface ProjectMatch {
   cwd: string // canonical, for the shell
 }
 
+interface RegistrySnapshot {
+  readonly byCanonical: Map<string, ProjectMatch>
+  readonly byCanonicalIndex: Map<string, number>
+  pending: number
+  readonly waiters: Set<() => void>
+}
+
+function emptySnapshot(): RegistrySnapshot {
+  return {
+    byCanonical: new Map(),
+    byCanonicalIndex: new Map(),
+    pending: 0,
+    waiters: new Set(),
+  }
+}
+
 /**
  * The project folders a terminal may open in, from the list the agent host keeps. Paths are
- * compared after `path.resolve` and `realpath`, never as raw strings.
+ * compared after `path.resolve` and `realpath`, never as raw strings. Each path canonicalization
+ * is bounded and isolated so one hung filesystem mount cannot block healthy projects.
  */
 export class ProjectRegistry {
-  private known: Promise<Map<string, ProjectMatch>> = Promise.resolve(new Map())
+  private snapshot: RegistrySnapshot = emptySnapshot()
 
   constructor(
     private readonly platform: Platform,
     private readonly canonicalize: Canonicalize = nativeRealpath,
     private readonly homeFolder: () => string = homedir,
+    private readonly canonicalizeTimeoutMs: number = DEFAULT_CANONICALIZE_TIMEOUT_MS,
   ) {}
+
+  private canonicalizeBounded(target: string): Promise<string | null> {
+    const timeoutMs =
+      Number.isFinite(this.canonicalizeTimeoutMs) && this.canonicalizeTimeoutMs > 0
+        ? this.canonicalizeTimeoutMs
+        : DEFAULT_CANONICALIZE_TIMEOUT_MS
+    return new Promise<string | null>((resolve) => {
+      let settled = false
+      const finish = (value: string | null): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(value)
+      }
+      const timer = setTimeout(() => finish(null), timeoutMs)
+      timer.unref?.()
+      Promise.resolve()
+        .then(() => this.canonicalize(target))
+        .then(
+          (canonical) => finish(canonical),
+          () => finish(null),
+        )
+    })
+  }
 
   /** The user's home folder, where a sign-in runs without a project; null when it is missing. */
   async home(): Promise<ProjectMatch | null> {
+    let raw: string
     try {
-      const cwd = await this.canonicalize(this.homeFolder())
-      return { projectPath: cwd, cwd }
+      raw = this.homeFolder()
     } catch {
       return null
     }
+    const cwd = await this.canonicalizeBounded(raw)
+    return cwd === null ? null : { projectPath: cwd, cwd }
   }
 
   set(paths: string[]): void {
     const resolve = this.platform === 'win32' ? win32.resolve : posix.resolve
-    this.known = Promise.all(
-      paths.map(async (projectPath) => {
-        try {
-          const cwd = await this.canonicalize(resolve(projectPath))
-          return [pathKey(cwd, this.platform), { projectPath, cwd }] as const
-        } catch {
-          return null // a missing folder cannot host a terminal
+    const snapshot: RegistrySnapshot = {
+      byCanonical: new Map(),
+      byCanonicalIndex: new Map(),
+      pending: paths.length,
+      waiters: new Set(),
+    }
+    this.snapshot = snapshot
+    const notify = (): void => {
+      const current = [...snapshot.waiters]
+      snapshot.waiters.clear()
+      for (const wake of current) wake()
+    }
+    for (const [index, projectPath] of paths.entries()) {
+      void this.canonicalizeBounded(resolve(projectPath)).then((cwd) => {
+        if (cwd !== null) {
+          const key = pathKey(cwd, this.platform)
+          const prevIndex = snapshot.byCanonicalIndex.get(key)
+          if (prevIndex === undefined || index > prevIndex) {
+            snapshot.byCanonicalIndex.set(key, index)
+            snapshot.byCanonical.set(key, { projectPath, cwd })
+          }
         }
-      }),
-    ).then((entries) => new Map(entries.filter((entry) => entry !== null)))
+        snapshot.pending--
+        notify()
+      })
+    }
   }
 
   /** The known project a path names, or null when it is not one or no longer exists. */
@@ -59,13 +121,18 @@ export class ProjectRegistry {
     const isAbsolute = this.platform === 'win32' ? win32.isAbsolute : posix.isAbsolute
     if (!isAbsolute(path)) return null
     const resolve = this.platform === 'win32' ? win32.resolve : posix.resolve
-    let canonical: string
-    try {
-      canonical = await this.canonicalize(resolve(path))
-    } catch {
-      return null
+    const canonical = await this.canonicalizeBounded(resolve(path))
+    if (canonical === null) return null
+    const key = pathKey(canonical, this.platform)
+    const snapshot = this.snapshot
+    for (;;) {
+      const found = snapshot.byCanonical.get(key)
+      if (found) return found
+      if (snapshot.pending === 0) return null
+      await new Promise<void>((wake) => {
+        snapshot.waiters.add(wake)
+      })
     }
-    return (await this.known).get(pathKey(canonical, this.platform)) ?? null
   }
 
   /**
@@ -74,12 +141,8 @@ export class ProjectRegistry {
    */
   async folderIn(project: ProjectMatch, folder: string): Promise<string | null> {
     const paths = this.platform === 'win32' ? win32 : posix
-    let canonical: string
-    try {
-      canonical = await this.canonicalize(paths.resolve(project.cwd, folder))
-    } catch {
-      return null
-    }
+    const canonical = await this.canonicalizeBounded(paths.resolve(project.cwd, folder))
+    if (canonical === null) return null
     const top = pathKey(project.cwd, this.platform)
     const key = pathKey(canonical, this.platform)
     const prefix = top.endsWith(paths.sep) ? top : top + paths.sep

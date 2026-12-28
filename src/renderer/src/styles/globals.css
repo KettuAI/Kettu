@@ -472,7 +472,7 @@ html[data-window-translucent] .ui-as-side {
 [data-kettu-region='composer'] > .kettu-theme-bg {
   border-radius: var(--composer-radius);
 }
-[data-kettu-region='composer']:has(> .kettu-theme-bg) > .ui-ccc > .ui-ccc__body > .ui-ccc__write {
+[data-kettu-region='composer'] > .kettu-theme-bg ~ .ui-ccc > .ui-ccc__body > .ui-ccc__write {
   background: transparent;
 }
 
@@ -759,12 +759,9 @@ html[data-window-translucent] .ui-as-side {
   opacity: 0.22;
 }
 
-/* 环形加载指示器隔离绘制边界，侧栏及更新卡片内的旋转小环限帧至 20fps，避免高刷屏空烧 GPU。 */
+/* Isolate spinner paint boundaries and cap sidebar/update rings to 20fps without holding a permanent layer when hidden or paused. */
 [data-slot='spinner'] {
   contain: layout paint style;
-}
-span[data-slot='spinner'] {
-  will-change: transform;
 }
 .ui-as-side :is([data-slot='spinner'], [data-slot='spinner'] .animate-spin),
 [data-update-card] :is([data-slot='spinner'], [data-slot='spinner'] .animate-spin) {
@@ -996,6 +993,8 @@ span[data-slot='spinner'] {
   & .k-vs-band::after,
   & .k-vs-pulse,
   & .ks-jump[data-mark='waiting'] circle[data-cell='4'],
+  & .rc-wait,
+  & .rc-progress[data-live] > i[data-state='run']::after,
   & .ui-gf-bleed {
     animation-play-state: paused !important;
   }
@@ -1029,6 +1028,7 @@ span[data-slot='spinner'] {
   & .ui-crsc__logo[data-busy],
   & .ksw-board-toggle__pulse,
   & .command-run-state__dot::before,
+  & .rc-spin,
   & .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before {
     animation-play-state: paused !important;
   }
@@ -1373,7 +1373,7 @@ span[data-slot='spinner'] {
     background: var(--control-on);
     box-shadow: none;
   }
-  & .task-list-item:has(> [data-task-box][aria-checked='true']) {
+  & .task-list-item[data-task-checked='true'] {
     color: var(--text-tertiary);
     text-decoration: line-through;
     text-decoration-color: var(--border-strong);
@@ -1793,7 +1793,7 @@ span[data-slot='spinner'] {
   }
   & [data-table-frame]:hover > [data-table-tools],
   & [data-table-frame]:focus-within > [data-table-tools],
-  & [data-table-tools]:has([data-copied]) {
+  & [data-table-tools][data-has-copied] {
     opacity: 1;
     pointer-events: auto;
   }
@@ -1862,25 +1862,25 @@ span[data-slot='spinner'] {
   }
   /* Formulas with an explicit \tag{...} or numbered environment supply their own label: drop the
      auto equation counter and lay out .tag in-flow so wide equations never collide with it. */
-  & [data-math-block]:has(.katex-display > .katex > .katex-html > .tag) {
+  & [data-math-block][data-math-tagged] {
     counter-increment: none;
     --formula-column: 1 / -1;
     &::after {
       content: none;
     }
-    & .katex-display:not(.leqno) > .katex > .katex-html:has(> .tag) {
+    & .katex-display:not(.leqno) > .katex > .katex-html[data-has-tag] {
       display: inline-flex;
       align-items: baseline;
       min-width: 100%;
     }
-    & .katex-display:not(.leqno) > .katex > .katex-html:has(> .tag)::before {
+    & .katex-display:not(.leqno) > .katex > .katex-html[data-has-tag]::before {
       content: '';
       flex: 1 0 0;
     }
-    & .katex-display:not(.leqno) > .katex > .katex-html:has(> .tag) > .base {
+    & .katex-display:not(.leqno) > .katex > .katex-html[data-has-tag] > .base {
       flex: 0 0 auto;
     }
-    & .katex-display:not(.leqno) > .katex > .katex-html:has(> .tag) > .tag {
+    & .katex-display:not(.leqno) > .katex > .katex-html[data-has-tag] > .tag {
       position: static;
       flex: 1 0 0;
       padding-left: 1.5em;
@@ -2005,7 +2005,7 @@ span[data-slot='spinner'] {
 }
 .block-frame:hover .block-frame-tools,
 .block-frame:focus-within .block-frame-tools,
-.block-frame-tools:has([data-copied]) {
+.block-frame-tools[data-has-copied] {
   opacity: 1;
   pointer-events: auto;
 }
@@ -2029,7 +2029,7 @@ span[data-slot='spinner'] {
 }
 .block-frame:hover > .block-frame-float,
 .block-frame:focus-within > .block-frame-float,
-.block-frame-float:has([data-copied]) {
+.block-frame-float[data-has-copied] {
   backdrop-filter: blur(var(--blur-subtle));
   opacity: 1;
   pointer-events: auto;
@@ -2240,7 +2240,7 @@ span[data-slot='spinner'] {
 }
 .block-picture:hover .block-picture-actions,
 .block-picture:focus-within .block-picture-actions,
-.block-picture-actions:has([data-copied]) {
+.block-picture-actions[data-has-copied] {
   opacity: 1;
   pointer-events: auto;
 }
@@ -2433,7 +2433,7 @@ body > div[id^='dkettu-mermaid-'] {
 .command-bar:hover .command-bar-actions,
 .command-bar:focus-within .command-bar-actions,
 .command-bar[data-menu-open] .command-bar-actions,
-.command-bar-actions:has([data-copied]) {
+.command-bar-actions[data-has-copied] {
   opacity: 1;
   pointer-events: auto;
 }

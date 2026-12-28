@@ -78,6 +78,15 @@ export class WorktreeManager {
     return this.deps.settings(projectPath)
   }
 
+  /** Whether `projectPath` currently contains a Git repository that can produce a worktree. */
+  async hasRepository(projectPath: string): Promise<boolean> {
+    if (this.deps.projectRepositories) {
+      const discovered = await this.deps.projectRepositories(projectPath)
+      if (discovered && discovered.repositories.length > 0) return true
+    }
+    return (await this.deps.git.defaultBase(projectPath).catch(() => null)) !== null
+  }
+
   /** Creates the branch and the worktree; rejects as the git side does, before any session. */
   async create(
     projectPath: string,

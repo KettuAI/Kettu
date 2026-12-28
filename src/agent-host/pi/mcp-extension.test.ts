@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest'
 import type { McpServer } from '../connection'
 import { SERVICE_NAME } from '../service-name'
-import { piLeftOut, piServers } from './extension'
-import { mcpByExtension } from './mcp-extension'
+import { MCP_RESUME_WAIT_VARIABLE, piLeftOut, piServers, SERVERS_VARIABLE } from './extension'
+import { handMcpServers, mcpByExtension } from './mcp-extension'
 
 const server = (name: string, replaces?: string[]): McpServer => ({
   type: 'http',
@@ -35,4 +35,20 @@ it("leaves out the tools of Pi's own servers that Kettu's stand in for", () => {
     '--exclude-tools',
     'mcp__docs__*,mcp__my_docs__*',
   ])
+})
+
+it('marks KETTU_MCP_RESUME_WAIT only when resuming with an enabled 3rd-party MCP server (#11245)', async () => {
+  const env = { HOME: '/nonexistent-home-for-test' }
+  const extraOnlyKettu: Record<string, string> = {}
+  await handMcpServers([server(SERVICE_NAME)], env, 'darwin', [], extraOnlyKettu, true)
+  expect(extraOnlyKettu[SERVERS_VARIABLE]).toBeDefined()
+  expect(extraOnlyKettu[MCP_RESUME_WAIT_VARIABLE]).toBeUndefined()
+
+  const extraFresh: Record<string, string> = {}
+  await handMcpServers([server(SERVICE_NAME), server('dbx')], env, 'darwin', [], extraFresh, false)
+  expect(extraFresh[MCP_RESUME_WAIT_VARIABLE]).toBeUndefined()
+
+  const extraResumed: Record<string, string> = {}
+  await handMcpServers([server(SERVICE_NAME), server('dbx')], env, 'darwin', [], extraResumed, true)
+  expect(extraResumed[MCP_RESUME_WAIT_VARIABLE]).toBe('1')
 })

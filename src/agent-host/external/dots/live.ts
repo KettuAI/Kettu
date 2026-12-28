@@ -76,7 +76,7 @@ export class DotLive {
     this.timer = null
     this.abort?.abort()
     this.abort = null
-    this.socket?.terminate()
+    safeTerminate(this.socket)
     this.socket = null
     this.subscription = null
     this.revision = -1
@@ -114,21 +114,40 @@ export class DotLive {
       const socket = await this.options.socket(
         liveAddress(ticket.websocket_url, !!this.options.origin),
       )
-      if (!current()) return socket.terminate()
+      // Attach error and close handlers before checking whether this round was superseded:
+      // terminating a connecting ws.WebSocket emits an asynchronous 'error' event that would
+      // otherwise crash the host process as an unhandled EventEmitter error.
+      socket.on('error', () => {
+        if (current()) this.again()
+      })
+      socket.on('close', () => {
+        if (current()) this.again()
+      })
+      if (!current()) {
+        safeTerminate(socket)
+        return
+      }
       this.socket = socket
       const topic = `calpico-room-live:${this.options.room}`
       let streaming = false
       socket.on('open', () => {
-        if (!current()) return
-        socket.send(
-          JSON.stringify([
-            {
-              id: 1,
-              command: { type: 'connect', presence: { state: 'foreground', type: 'presence' } },
-            },
-            { id: 2, command: { type: 'subscribe', topic_id: topic } },
-          ]),
-        )
+        if (!current()) {
+          safeTerminate(socket)
+          return
+        }
+        try {
+          socket.send(
+            JSON.stringify([
+              {
+                id: 1,
+                command: { type: 'connect', presence: { state: 'foreground', type: 'presence' } },
+              },
+              { id: 2, command: { type: 'subscribe', topic_id: topic } },
+            ]),
+          )
+        } catch {
+          if (current()) this.again()
+        }
       })
       socket.on('message', (data) => {
         if (!current()) return
@@ -142,8 +161,6 @@ export class DotLive {
           }
         }
       })
-      socket.on('error', () => current() && this.again())
-      socket.on('close', () => current() && this.again())
     } catch {
       if (current()) this.again()
     }
@@ -224,6 +241,15 @@ export class DotLive {
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     this.works = roomWorks(list(state.threads))
+  }
+}
+
+function safeTerminate(socket: LiveSocket | null): void {
+  if (!socket) return
+  try {
+    socket.terminate()
+  } catch {
+    // Ignore teardown errors from an already-closing or late socket.
   }
 }
 

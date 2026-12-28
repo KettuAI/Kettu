@@ -1,7 +1,8 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import net from 'node:net'
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -781,6 +782,377 @@ describe.skipIf(!system.supported || process.platform !== 'darwin')(
       expect(removed.stdout).toContain('kettu-uninstall done')
       expect(existsSync(linkPath)).toBe(false)
       expect(existsSync(versionsDir)).toBe(false)
+    })
+  },
+)
+
+describe.skipIf(!system.supported)(
+  'the install script locking and activate resilience (#12480, #12432)',
+  () => {
+    function addLocalArchive(root: string, version: string, kettuScript: string) {
+      const stage = path.join(root, `pkg-${version}`)
+      const pkgBin = path.join(stage, system.name, 'bin')
+      mkdirSync(pkgBin, { recursive: true })
+      writeFileSync(path.join(pkgBin, 'kettu'), kettuScript, { mode: 0o755 })
+      const archivePath = path.join(root, `${system.name}-${version}.tar.gz`)
+      const tar = spawnSync('tar', ['-czf', archivePath, '-C', stage, system.name])
+      expect(tar.status).toBe(0)
+      const hash = createHash('sha256').update(readFileSync(archivePath)).digest('hex')
+      return { archivePath, checksums: `${hash}  ${system.name}.tar.gz\n` }
+    }
+
+    function runInstallAsync(
+      args: string[],
+      home: string,
+      env: Record<string, string>,
+    ): Promise<{ status: number | null; stdout: string; stderr: string }> {
+      return new Promise((resolve, reject) => {
+        const child = spawn('sh', [INSTALL, ...args], {
+          cwd: home,
+          env: { HOME: home, PATH: '/usr/bin:/bin', ...env },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
+        let stdout = ''
+        let stderr = ''
+        child.stdout.on('data', (chunk: Buffer) => {
+          stdout += chunk.toString('utf8')
+        })
+        child.stderr.on('data', (chunk: Buffer) => {
+          stderr += chunk.toString('utf8')
+        })
+        child.on('error', reject)
+        child.on('close', (status) => resolve({ status, stdout, stderr }))
+      })
+    }
+
+    it('serializes concurrent installs with an atomic lock so activate() never deletes an in-flight version (#12480)', async () => {
+      const root = mkdtempSync(path.join(tmpdir(), 'kettu-install-lock-'))
+      folders.push(root)
+      const home = path.join(root, 'home')
+      mkdirSync(home)
+      const versionsDir = path.join(home, '.local', 'share', 'kettu', 'versions')
+      const linkPath = path.join(home, '.local', 'bin', 'kettu')
+      const slowStarted = path.join(root, 'slow-started')
+      const slowStillPresent = path.join(root, 'slow-ok')
+
+      installPrevious(
+        home,
+        '0.1.0',
+        [
+          '#!/bin/sh',
+          'case $1 in',
+          '  --version) echo 0.1.0 ;;',
+          "  status) echo 'Kettu daemon 0.1.0 is running as a service (pid 10)' ;;",
+          '  service) exit 0 ;;',
+          'esac',
+          '',
+        ].join('\n'),
+      )
+
+      const slowPkg = addLocalArchive(
+        root,
+        '0.3.0',
+        [
+          '#!/bin/sh',
+          'case $1 in',
+          '  --version) echo 0.3.0 ;;',
+          "  status) echo 'Kettu daemon 0.3.0 is running as a service (pid 30)' ;;",
+          '  service)',
+          `    printf 'started\\n' > '${slowStarted}'`,
+          '    sleep 2',
+          '    self_dir=$(cd "$(dirname "$0")/.." && pwd)',
+          '    [ -x "$self_dir/bin/kettu" ] || { echo "own version dir $self_dir is gone" >&2; exit 1; }',
+          `    printf '%s\\n' "$self_dir" > '${slowStillPresent}'`,
+          '    exit 0',
+          '    ;;',
+          'esac',
+          '',
+        ].join('\n'),
+      )
+      const fastPkg = addLocalArchive(
+        root,
+        '0.2.0',
+        [
+          '#!/bin/sh',
+          'case $1 in',
+          '  --version) echo 0.2.0 ;;',
+          "  status) echo 'Kettu daemon 0.2.0 is running as a service (pid 20)' ;;",
+          '  service) exit 0 ;;',
+          'esac',
+          '',
+        ].join('\n'),
+      )
+
+      const slowRun = runInstallAsync(
+        ['--version', '0.3.0', '--local-archive', slowPkg.archivePath],
+        home,
+        { [CHECKSUMS_ENV]: slowPkg.checksums, KETTU_INSTALL_LOCK_TIMEOUT: '15' },
+      )
+
+      // Wait until slow 0.3.0 is inside service install holding the lock before launching fast 0.2.0.
+      const deadline = Date.now() + 10_000
+      while (!existsSync(slowStarted) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      expect(existsSync(slowStarted)).toBe(true)
+
+      const fastRun = runInstallAsync(
+        ['--version', '0.2.0', '--local-archive', fastPkg.archivePath],
+        home,
+        { [CHECKSUMS_ENV]: fastPkg.checksums, KETTU_INSTALL_LOCK_TIMEOUT: '15' },
+      )
+
+      const [slowRes, fastRes] = await Promise.all([slowRun, fastRun])
+      expect(slowRes.status, slowRes.stderr).toBe(0)
+      expect(fastRes.status, fastRes.stderr).toBe(0)
+      expect(existsSync(slowStillPresent)).toBe(true)
+      expect(fastRes.stdout).toContain('Waiting for another Kettu daemon install')
+      expect(existsSync(path.join(versionsDir, '.install.lock'))).toBe(false)
+      const finalDir = path.join(versionsDir, process.platform === 'darwin' ? 'current' : '0.2.0')
+      expect(readlinkSync(linkPath)).toBe(path.join(finalDir, 'bin', 'kettu'))
+      expect(existsSync(path.join(versionsDir, '0.3.0'))).toBe(true)
+    })
+
+    it('recovers stale PID/empty locks and fails cleanly when an active lock times out (#12480)', () => {
+      const t = setup()
+      const lockDir = path.join(t.versionsDir, '.install.lock')
+      mkdirSync(lockDir, { recursive: true })
+
+      // Obtain a guaranteed-dead PID by spawning and reaping a trivial process.
+      const dead = spawnSync('sh', ['-c', 'echo $$'], { encoding: 'utf8' })
+      const deadPid = dead.stdout.trim()
+      expect(deadPid).toMatch(/^\d+$/)
+      writeFileSync(path.join(lockDir, 'pid'), `${deadPid}\n`)
+
+      // Stale lock with dead PID is recovered automatically.
+      const recovered = sh(null, [INSTALL, '--no-service', '--version', '0.2.0'], t.home, {
+        [CHECKSUMS_ENV]: `${t.hash}  ${t.file}\n`,
+        [RELEASES_ENV]: t.releases,
+        KETTU_INSTALL_LOCK_TIMEOUT: '0',
+      })
+      expect(recovered.status, recovered.stderr).toBe(0)
+      expect(existsSync(lockDir)).toBe(false)
+      expect(t.linked()).toBe(true)
+
+      // Empty stale lock (no PID file) is also recovered cleanly.
+      mkdirSync(lockDir, { recursive: true })
+      const emptyRecovered = sh(null, [INSTALL, '--no-service', '--version', '0.2.0'], t.home, {
+        [CHECKSUMS_ENV]: `${t.hash}  ${t.file}\n`,
+        [RELEASES_ENV]: t.releases,
+        KETTU_INSTALL_LOCK_TIMEOUT: '0',
+      })
+      expect(emptyRecovered.status, emptyRecovered.stderr).toBe(0)
+      expect(existsSync(lockDir)).toBe(false)
+
+      // Active lock held by a live PID fails cleanly without removing the holder's lock.
+      mkdirSync(lockDir, { recursive: true })
+      writeFileSync(path.join(lockDir, 'pid'), `${process.pid}\n`)
+      const blocked = sh(null, [INSTALL, '--no-service', '--version', '0.2.0'], t.home, {
+        [CHECKSUMS_ENV]: `${t.hash}  ${t.file}\n`,
+        [RELEASES_ENV]: t.releases,
+        KETTU_INSTALL_LOCK_TIMEOUT: '0',
+      })
+      expect(blocked.status).toBe(1)
+      expect(blocked.stderr).toContain(
+        `Another Kettu daemon install is already in progress (pid ${process.pid})`,
+      )
+      expect(existsSync(lockDir)).toBe(true)
+    })
+
+    it('pre-checks $bin writability and type before touching the service (#12432)', () => {
+      // Case 1: ~/.local/bin is a regular file (works under any uid, including root).
+      const fileRoot = mkdtempSync(path.join(tmpdir(), 'kettu-install-bin-file-'))
+      folders.push(fileRoot)
+      const fileHome = path.join(fileRoot, 'home')
+      mkdirSync(path.join(fileHome, '.local'), { recursive: true })
+      writeFileSync(path.join(fileHome, '.local', 'bin'), 'not-a-directory')
+      const serviceTouchedFile = path.join(fileRoot, 'service-touched')
+      const pkg = addLocalArchive(
+        fileRoot,
+        '0.2.0',
+        [
+          '#!/bin/sh',
+          'case $1 in',
+          '  --version) echo 0.2.0 ;;',
+          `  service) printf 'called\\n' > '${serviceTouchedFile}'; exit 0 ;;`,
+          'esac',
+          '',
+        ].join('\n'),
+      )
+      const fileRun = sh(
+        null,
+        [INSTALL, '--version', '0.2.0', '--local-archive', pkg.archivePath],
+        fileHome,
+        { [CHECKSUMS_ENV]: pkg.checksums },
+      )
+      expect(fileRun.status).toBe(1)
+      expect(fileRun.stderr).toContain('not a directory')
+      expect(existsSync(serviceTouchedFile)).toBe(false)
+
+      // Case 2: ~/.local/bin is read-only (0500) during an upgrade (skip only when running as root).
+      if (process.getuid?.() !== 0) {
+        const roRoot = mkdtempSync(path.join(tmpdir(), 'kettu-install-bin-ro-'))
+        folders.push(roRoot)
+        const roHome = path.join(roRoot, 'home')
+        mkdirSync(roHome)
+        const serviceTouchedRo = path.join(roRoot, 'service-touched-ro')
+        const { prevExe } = installPrevious(
+          roHome,
+          '0.1.0',
+          [
+            '#!/bin/sh',
+            'case $1 in',
+            '  --version) echo 0.1.0 ;;',
+            "  status) echo 'Kettu daemon 0.1.0 is running as a service (pid 42)' ;;",
+            'esac',
+            '',
+          ].join('\n'),
+        )
+        const roPkg = addLocalArchive(
+          roRoot,
+          '0.2.0',
+          [
+            '#!/bin/sh',
+            'case $1 in',
+            '  --version) echo 0.2.0 ;;',
+            `  service) printf 'called\\n' > '${serviceTouchedRo}'; exit 0 ;;`,
+            'esac',
+            '',
+          ].join('\n'),
+        )
+        const binDir = path.join(roHome, '.local', 'bin')
+        chmodSync(binDir, 0o500)
+        try {
+          const roRun = sh(
+            null,
+            [INSTALL, '--version', '0.2.0', '--local-archive', roPkg.archivePath],
+            roHome,
+            { [CHECKSUMS_ENV]: roPkg.checksums },
+          )
+          expect(roRun.status).toBe(1)
+          expect(roRun.stderr).toContain('Cannot write to')
+          expect(roRun.stderr).toContain('nothing was installed')
+          expect(existsSync(serviceTouchedRo)).toBe(false)
+          expect(readlinkSync(path.join(binDir, 'kettu'))).toBe(prevExe)
+          expect(
+            existsSync(path.join(roHome, '.local', 'share', 'kettu', 'versions', '0.2.0')),
+          ).toBe(false)
+        } finally {
+          chmodSync(binDir, 0o755)
+        }
+      }
+    })
+
+    it('keeps $target intact when activate() fails after service install already switched the service (#12432)', () => {
+      const root = mkdtempSync(path.join(tmpdir(), 'kettu-install-activate-fail-'))
+      folders.push(root)
+      const home = path.join(root, 'home')
+      mkdirSync(home)
+      const versionsDir = path.join(home, '.local', 'share', 'kettu', 'versions')
+      const binDir = path.join(home, '.local', 'bin')
+      const linkPath = path.join(binDir, 'kettu')
+      const serviceTargetFile = path.join(root, 'service-target')
+
+      installPrevious(
+        home,
+        '0.1.0',
+        [
+          '#!/bin/sh',
+          'case $1 in',
+          '  --version) echo 0.1.0 ;;',
+          "  status) echo 'Kettu daemon 0.1.0 is running as a service (pid 42)' ;;",
+          'esac',
+          '',
+        ].join('\n'),
+      )
+
+      // Simulate a failure between precheck_bin and activate(): during service install, replace
+      // $link with a non-empty directory so mv -f "$tmp_link" "$link" fails (even under root).
+      const pkg = addLocalArchive(
+        root,
+        '0.2.0',
+        [
+          '#!/bin/sh',
+          'case $1 in',
+          '  --version) echo 0.2.0 ;;',
+          "  status) echo 'Kettu daemon 0.2.0 is running as a service (pid 99)' ;;",
+          '  service)',
+          `    printf '%s\\n' "$0" > '${serviceTargetFile}'`,
+          `    rm -f '${linkPath}'`,
+          `    mkdir -p '${linkPath}'`,
+          `    printf 'block\\n' > '${linkPath}/keep'`,
+          '    exit 0',
+          '    ;;',
+          'esac',
+          '',
+        ].join('\n'),
+      )
+
+      const run = sh(
+        null,
+        [INSTALL, '--version', '0.2.0', '--local-archive', pkg.archivePath],
+        home,
+        { [CHECKSUMS_ENV]: pkg.checksums },
+      )
+      expect(run.status).toBe(1)
+      expect(run.stderr).toContain('service was updated and started')
+      expect(run.stderr).toContain('could not be updated')
+      const serviceTarget = readFileSync(serviceTargetFile, 'utf8').trim()
+      expect(existsSync(serviceTarget)).toBe(true)
+      expect(existsSync(path.join(versionsDir, '.install.lock'))).toBe(false)
+
+      // Also test permission loss between precheck_bin and activate() when running as non-root.
+      if (process.getuid?.() !== 0) {
+        const roRoot = mkdtempSync(path.join(tmpdir(), 'kettu-install-activate-ro-'))
+        folders.push(roRoot)
+        const roHome = path.join(roRoot, 'home')
+        mkdirSync(roHome)
+        const roBin = path.join(roHome, '.local', 'bin')
+        const roTargetFile = path.join(roRoot, 'service-target-ro')
+        installPrevious(
+          roHome,
+          '0.1.0',
+          [
+            '#!/bin/sh',
+            'case $1 in',
+            '  --version) echo 0.1.0 ;;',
+            "  status) echo 'Kettu daemon 0.1.0 is running as a service (pid 42)' ;;",
+            'esac',
+            '',
+          ].join('\n'),
+        )
+        const roPkg = addLocalArchive(
+          roRoot,
+          '0.2.0',
+          [
+            '#!/bin/sh',
+            'case $1 in',
+            '  --version) echo 0.2.0 ;;',
+            "  status) echo 'Kettu daemon 0.2.0 is running as a service (pid 99)' ;;",
+            '  service)',
+            `    printf '%s\\n' "$0" > '${roTargetFile}'`,
+            `    chmod 0500 '${roBin}'`,
+            '    exit 0',
+            '    ;;',
+            'esac',
+            '',
+          ].join('\n'),
+        )
+        try {
+          const roRun = sh(
+            null,
+            [INSTALL, '--version', '0.2.0', '--local-archive', roPkg.archivePath],
+            roHome,
+            { [CHECKSUMS_ENV]: roPkg.checksums },
+          )
+          expect(roRun.status).toBe(1)
+          expect(roRun.stderr).toContain('service was updated and started')
+          const roTarget = readFileSync(roTargetFile, 'utf8').trim()
+          expect(existsSync(roTarget)).toBe(true)
+        } finally {
+          chmodSync(roBin, 0o755)
+        }
+      }
     })
   },
 )

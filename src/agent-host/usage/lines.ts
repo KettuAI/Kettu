@@ -14,6 +14,8 @@ export const TAIL_BYTES = 4096
 const NEWLINE = 0x0a
 /** How far a zstd log may inflate; a larger one is left unread, as a damaged one is. */
 export const MAX_INFLATED = 2 ** 30
+/** Maximum bytes retained for a single line; longer lines are skipped until the next newline. */
+export const MAX_LINE_BYTES = 16 * 1024 * 1024
 /** A compressed log goes on past `limit`; reading it again ends the same way until it changes. */
 export class TooLargeError extends Error {
   constructor(limit: number) {
@@ -205,12 +207,14 @@ export async function resumeOffset(
 export interface EachLineOptions {
   /** Only lines holding one of these are decoded and passed on; the rest are skipped unread. */
   contains?: string | readonly string[]
+  /** Maximum bytes buffered for one line before switching to skipping mode until the next newline. */
+  maxLineBytes?: number
   signal?: AbortSignal
 }
 
 /**
  * Calls `line` with every complete line from `start`, without its newline, and the offset just
- * past it. Resolves with the offset after the last complete line.
+ * past it. Resolves with the offset after the last complete line (or skipped oversized bytes).
  */
 export async function eachLine(
   source: ByteSource,
@@ -223,10 +227,15 @@ export async function eachLine(
   const holdsNeedle = (bytes: Buffer): boolean =>
     needles === null || needles.some((needle) => bytes.indexOf(needle) >= 0)
   const overlapLen = Math.max(0, ...(needles ?? []).map((needle) => needle.length - 1))
+  const maxLineBytes =
+    options.maxLineBytes !== undefined && Number.isFinite(options.maxLineBytes)
+      ? Math.max(0, Math.floor(options.maxLineBytes))
+      : MAX_LINE_BYTES
   let carryParts: Buffer[] = []
   let carryLen = 0
   let carryMatched = false
   let carryTail: Buffer | null = null
+  let skipping = false
   let offset = start
 
   const checkPieceMatchesNeedle = (piece: Buffer): boolean => {
@@ -264,32 +273,54 @@ export async function eachLine(
       const newline = chunk.indexOf(NEWLINE, from)
       if (newline < 0) {
         if (from < chunk.length) {
-          const piece = from === 0 ? chunk : chunk.subarray(from)
-          if (needles && !carryMatched) {
-            if (checkPieceMatchesNeedle(piece)) {
-              carryMatched = true
+          if (skipping) {
+            offset += chunk.length - from
+          } else {
+            const piece = from === 0 ? chunk : chunk.subarray(from)
+            if (carryLen + piece.length > maxLineBytes) {
+              // Drop buffered slices immediately and advance `offset` across the oversized line
+              // so later polls do not re-read an unterminated giant line from the beginning.
+              offset += carryLen + piece.length
+              carryParts = []
+              carryLen = 0
+              carryMatched = false
               carryTail = null
+              skipping = true
             } else {
-              updateCarryTail(piece)
+              if (needles && !carryMatched) {
+                if (checkPieceMatchesNeedle(piece)) {
+                  carryMatched = true
+                  carryTail = null
+                } else {
+                  updateCarryTail(piece)
+                }
+              }
+              // Only retain unfinished slices while within `maxLineBytes`. Concatenating once at
+              // the delimiter keeps copies O(n) linear.
+              carryParts.push(piece)
+              carryLen += piece.length
             }
           }
-          // Only retain unfinished slices when unfiltered or when a match is still possible.
-          // When `needles` are set and none matched yet, slices are still needed in case a later
-          // chunk matches; concatenating only once at the delimiter keeps copies O(n) linear.
-          carryParts.push(piece)
-          carryLen += piece.length
         }
         break
+      }
+      if (skipping) {
+        offset += newline - from + 1
+        skipping = false
+        from = newline + 1
+        continue
       }
       const piece = chunk.subarray(from, newline)
       if (carryParts.length > 0) {
         const totalLen = carryLen + piece.length
         const end = offset + totalLen + 1
-        const matched = carryMatched || checkPieceMatchesNeedle(piece)
-        if (totalLen > 0 && matched) {
-          if (piece.length > 0) carryParts.push(piece)
-          const joined = Buffer.concat(carryParts, totalLen)
-          line(joined.toString('utf8').replace(/\r$/, ''), end)
+        if (totalLen > 0 && totalLen <= maxLineBytes) {
+          const matched = carryMatched || checkPieceMatchesNeedle(piece)
+          if (matched) {
+            if (piece.length > 0) carryParts.push(piece)
+            const joined = Buffer.concat(carryParts, totalLen)
+            line(joined.toString('utf8').replace(/\r$/, ''), end)
+          }
         }
         carryParts = []
         carryLen = 0
@@ -298,7 +329,7 @@ export async function eachLine(
         offset = end
       } else {
         const end = offset + piece.length + 1
-        if (piece.length > 0 && holdsNeedle(piece)) {
+        if (piece.length > 0 && piece.length <= maxLineBytes && holdsNeedle(piece)) {
           line(piece.toString('utf8').replace(/\r$/, ''), end)
         }
         offset = end

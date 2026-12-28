@@ -21,11 +21,13 @@ import { cn } from '@renderer/lib/utils'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { setSplitShares, setVisiblePanes, useViewStore } from '@renderer/stores/view'
 import {
+  allPanes,
   cornerPane,
   isSplit,
   resolveSplitShownPanes,
   shownLayout,
   shownMinLength,
+  type Layout,
   type PaneView,
   type ShownNode,
   type Size,
@@ -42,12 +44,24 @@ import { registerSplitBox } from './session-drag-model'
 // 跨视图切换缓存最近一次测得的非零分屏容器尺寸，切回会话视图时首帧即可直接定位可见窗格，消除白屏空帧。
 let lastSplitSize: Size | null = null
 
-export function SplitView() {
-  const layout = useViewStore((s) => s.layout)
-  const visiblePanes = useViewStore((s) => s.visiblePanes)
+export const SplitView = memo(function SplitView({
+  layout: passedLayout,
+  visiblePanes: passedVisiblePanes,
+}: {
+  /** Optional deferred layout supplied by MainArea so session switches yield the click frame. */
+  layout?: Layout
+  visiblePanes?: string[]
+} = {}) {
+  const storeLayout = useViewStore((s) => (passedLayout === undefined ? s.layout : undefined))
+  const storeVisiblePanes = useViewStore((s) =>
+    passedVisiblePanes === undefined ? s.visiblePanes : undefined,
+  )
+  const layout = passedLayout ?? storeLayout!
+  const visiblePanes = passedVisiblePanes ?? storeVisiblePanes!
   const box = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState<Size | null>(() => lastSplitSize)
   const split = isSplit(layout)
+  const paneCount = allPanes(layout).length
 
   useEffect(() => {
     registerSplitBox(box.current)
@@ -133,11 +147,12 @@ export function SplitView() {
           focus={layout.focus}
           split={split}
           corner={cornerPane(visible.root)}
+          panes={paneCount}
         />
         <DropHint />
       </>
     ),
-    [visible, layout.focus, split],
+    [visible, layout.focus, split, paneCount],
   )
 
   return (
@@ -145,7 +160,7 @@ export function SplitView() {
       {parts}
     </div>
   )
-}
+})
 
 /** A shown part of the split: a pane, or a group of parts with the desk between two to resize. */
 function Part({
@@ -153,12 +168,14 @@ function Part({
   focus,
   split,
   corner,
+  panes,
 }: {
   node: ShownNode
   focus: string
   split: boolean
   /** The pane at the top left, which leaves room for the traffic lights. */
   corner: string
+  panes: number
 }) {
   const end = useContext(RowEndContext)
   if (node.kind === 'pane') {
@@ -169,6 +186,7 @@ function Part({
         focused={node.pane.id === focus}
         split={split}
         cornered={node.pane.id === corner}
+        panes={panes}
       />
     )
   }
@@ -201,7 +219,7 @@ function Part({
             className={cn('min-w-0', !row && index > 0 && SHEET_BELOW)}
           >
             <RowEndContext value={end && (row ? index === node.children.length - 1 : index === 0)}>
-              <Part node={child} focus={focus} split={split} corner={corner} />
+              <Part node={child} focus={focus} split={split} corner={corner} panes={panes} />
             </RowEndContext>
           </ResizablePanel>
         </Fragment>
@@ -216,12 +234,14 @@ const Frame = memo(function Frame({
   focused,
   split,
   cornered,
+  panes,
 }: {
   paneId: string
   view: PaneView
   focused: boolean
   split: boolean
   cornered: boolean
+  panes: number
 }) {
   const name = usePaneName(view)
   return (
@@ -233,7 +253,7 @@ const Frame = memo(function Frame({
       split={split}
       cornered={cornered}
     >
-      <PaneContent paneId={paneId} />
+      <PaneContent paneId={paneId} view={view} panes={panes} />
     </PaneFrame>
   )
 })

@@ -443,6 +443,13 @@ export type MainToHost =
   | { type: 'file-access-reopen-result'; callId: number; ok: boolean; error?: string }
   // Ask agent-host to safely rebuild and compact the derived search index online (threads.db stays read-only).
   | { type: 'host:storage-rebuild-search-request'; requestId: number }
+  // Stop active agent processes and cancel/settle in-flight refreshes before removing an agent folder.
+  | {
+      type: 'host:prepare-agent-remove-request'
+      requestId: number
+      agentId: AgentId
+      release?: boolean
+    }
   | { type: 'host:shutdown' }
 
 /**
@@ -782,6 +789,8 @@ export type HostToMain =
   | {
       type: 'host:attention'
       sessionId: string
+      /** Originating side-chat session ID when this attention came from a side chat of `sessionId`. */
+      sideSessionId?: string
       kind: 'permission' | 'turn-ended' | 'error' | 'routine-ended'
       /** 触发通知的智能体标识，供移动端通知副标题展示。 */
       agentId?: AgentId
@@ -1037,6 +1046,8 @@ export type HostToMain =
   | { type: 'host:sync-backend-result'; requestId: number; answer: PluginSyncBackendAnswer }
   // Answer to host:storage-rebuild-search-request after the thread workers finish rebuilding search.db.
   | { type: 'host:storage-rebuild-search'; requestId: number; ok: boolean; error?: string }
+  // Answer to host:prepare-agent-remove-request once the agent process and refreshes have settled.
+  | { type: 'host:prepare-agent-remove'; requestId: number; ok: boolean; error?: string }
   // agent-host 向主进程发起插件远程数据原语调用（`remote.*`），由 plugin-remote-result 应答。
   | { type: 'host:plugin-remote-call'; callId: number; pluginId: string; call: PluginRemoteCall }
   // 插件被禁用或卸载时，通知主进程关闭该插件在 remote-host 中残留的全部端口隧道。
@@ -1102,6 +1113,7 @@ export type MainToTerminalHost =
 
 export type TerminalHostToMain =
   | { type: 'terminal-host:ready' }
+  | { type: 'terminal-host:activity'; activeCount: number }
   | { type: 'terminal-host:busy'; requestId: number; terminals: BusyTerminal[] }
   | { type: 'terminal-host:answer'; callId: number; answer: TerminalCallAnswer }
   | { type: 'terminal-host:handed-back'; sessionId: string; durationMs: number }

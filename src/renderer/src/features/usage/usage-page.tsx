@@ -37,7 +37,7 @@ import { useTranslation } from 'react-i18next'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import type { AgentId } from '@shared/thread'
-import type { UsageScope, UsageSource } from '@shared/usage'
+import type { TokenParts, UsageScope, UsageSource } from '@shared/usage'
 import { countedSpan } from '@shared/plan-quota'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -1907,7 +1907,7 @@ function Body({
         rangeLabel={rangeText(shownDays.from, shownDays.to)}
       />
       <CardSlot slot="usage.card" card="k-u-card" />
-      <Footnote page={page} agent={agent} unpriced={facts.parts.unpricedTokens} />
+      <Footnote page={page} agent={agent} parts={facts.parts} />
     </div>
   )
 }
@@ -1956,18 +1956,15 @@ function zoneName(language: string, at: number): string {
   return parts.find((part) => part.type === 'timeZoneName')?.value ?? ''
 }
 
-/**
- * What the numbers rest on: the price list and the tokens it has no price for, then where each
- * agent's usage is counted from and the time zone the days and hours are in.
- */
+/** Footnote naming the price list, excluded unpriced/unknown items, log sources, and time zone. */
 function Footnote({
   page,
   agent,
-  unpriced,
+  parts,
 }: {
   page: PageData
   agent: AgentFilter
-  unpriced: number
+  parts: TokenParts
 }) {
   const { t, i18n } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
@@ -1989,7 +1986,10 @@ function Footnote({
       <Icon icon={InformationCircleIcon} size={13} />
       <span>
         {t('foot.prices', { date: priceDate(page.summary.pricesAsOf, i18n.language) })}
-        {unpriced > 0 && ` · ${t('foot.unpriced', { tokens: tokens(unpriced, tokenUnit) })}`}
+        {parts.unpricedTokens > 0 &&
+          ` · ${t('foot.unpriced', { tokens: tokens(parts.unpricedTokens, tokenUnit) })}`}
+        {(parts.unknownRequests ?? 0) > 0 &&
+          ` · ${t('foot.unknown', { count: parts.unknownRequests })}`}
       </span>
       <span className="k-u-note__end" title={zone}>
         {[...sources, t('foot.zone', { zone: zoneName(i18n.language, page.today) })].join(' · ')}

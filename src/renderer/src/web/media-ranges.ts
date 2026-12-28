@@ -7,8 +7,8 @@ import { parseRange } from '@shared/media'
 /** Where the page's media URLs live: `/media/<token>/<file name>`, `?save` to download it. */
 export const MEDIA_PATH = '/media/'
 
-/** The most one part asks of the host, as the desktop app reads another host's media. */
-export const PART_BYTES = 1024 * 1024
+/** The most one part asks of the host, sized to fill the encrypted channel's in-flight window. */
+export const PART_BYTES = 4 * 1024 * 1024
 
 /**
  * The most one response to a range carries. A player asks again past it, so no response stays
@@ -249,6 +249,7 @@ export async function respondMedia(
       size,
       firstVersion,
       report,
+      save,
     )
     return { response: new Response(body, { status: code, headers }), done }
   }
@@ -261,7 +262,7 @@ export async function respondMedia(
   return answered(status(502))
 }
 
-/** The range after its first part, a part at a time as the player reads it. */
+/** The range after its first part, pipelining one part ahead during full-file saves. */
 function rest(
   ask: AskPart,
   first: ArrayBuffer,
@@ -270,11 +271,35 @@ function rest(
   totalSize: number,
   baseline: FileVersion,
   report: (update: MediaTransferReport) => void,
+  prefetch = false,
 ): { body: ReadableStream<Uint8Array>; done: Promise<void> } {
   let next = from
-  let reading: AbortController | null = null
+  let scheduled = from
+  const inflight: Array<{
+    offset: number
+    length: number
+    controller: AbortController
+    promise: Promise<Part>
+  }> = []
   let finish = () => {}
   const done = new Promise<void>((resolve) => (finish = resolve))
+  const abortInflight = (): void => {
+    for (const item of inflight.splice(0)) {
+      item.controller.abort()
+      void item.promise.catch(() => {})
+    }
+  }
+  const fill = (depth: number): void => {
+    while (inflight.length < depth && scheduled <= end) {
+      const offset = scheduled
+      const length = Math.min(PART_BYTES, end - offset + 1)
+      scheduled += length
+      const controller = new AbortController()
+      const promise = ask(offset, length, controller.signal)
+      promise.catch(() => {})
+      inflight.push({ offset, length, controller, promise })
+    }
+  }
   const body = new ReadableStream<Uint8Array>({
     start: (controller) => {
       controller.enqueue(new Uint8Array(first))
@@ -292,12 +317,13 @@ function rest(
       }
     },
     pull: async (controller) => {
-      const active = new AbortController()
-      reading = active
-      const part = await ask(next, Math.min(PART_BYTES, end - next + 1), active.signal)
-      if (reading === active) reading = null
+      fill(prefetch ? 2 : 1)
+      const active = inflight.shift()
+      if (!active) return
+      const part = await active.promise
       if (part.kind === 'cancelled') {
-        if (active.signal.aborted) return
+        if (active.controller.signal.aborted) return
+        abortInflight()
         finish()
         report({
           state: 'cancelled',
@@ -322,6 +348,7 @@ function rest(
               (part.kind === 'not_found'
                 ? 'File not found on host'
                 : 'The file is no longer available on its host'))
+        abortInflight()
         finish()
         report({
           state: 'error',
@@ -332,10 +359,15 @@ function rest(
         controller.error(new Error(message))
         return
       }
+      if (part.length < active.length && next + part.length <= end) {
+        abortInflight()
+        scheduled = next + part.length
+      }
       controller.enqueue(new Uint8Array(part.bytes))
       next += part.length
       const bytesDone = Math.min(totalSize, next)
       if (next > end) {
+        abortInflight()
         controller.close()
         finish()
         report({
@@ -344,11 +376,12 @@ function rest(
           bytesTotal: totalSize,
         })
       } else {
+        if (prefetch) fill(2)
         report({ state: 'running', bytesDone, bytesTotal: totalSize })
       }
     },
     cancel: () => {
-      reading?.abort()
+      abortInflight()
       finish()
       report({
         state: 'cancelled',

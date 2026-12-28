@@ -9,6 +9,7 @@ import {
   type KnownHost,
   type SshAddFailure,
   type SshAddress,
+  type SshConnectionFailure,
   type SshManageAction,
   type SshManageFailure,
   type SshManageResult,
@@ -52,6 +53,38 @@ export const sshManageFailure = (reason: SshManageFailure, detail?: string): Ssh
   ...(detail ? { detail } : {}),
 })
 
+/** Normalizes an SSH forward/command problem and stderr detail into a `SshConnectionFailure`. */
+export function sshConnectionFailure(
+  problem: SshProblem | null,
+  detail?: string,
+): SshConnectionFailure {
+  const trimmed = detail?.trim() ?? ''
+  return { problem: problem ?? 'failed', ...(trimmed ? { detail: trimmed } : {}) }
+}
+
+/** Extracts an `SshConnectionFailure` from a `kettu ssh-setup` probe result when it failed. */
+export function sshSetupConnectionFailure(
+  setup: { run: SshRun; report: SshSetupReport } | null | undefined,
+): SshConnectionFailure | undefined {
+  if (!setup) return undefined
+  if (setup.run.problem) return sshConnectionFailure(setup.run.problem, lastLines(setup.run.stderr))
+  if (setup.report.failed === NOT_RUNNING) {
+    return sshConnectionFailure('refused', lastLines(setup.run.stderr))
+  }
+  if (setup.run.code !== 0) return sshConnectionFailure(null, lastLines(setup.run.stderr))
+  return undefined
+}
+
+/** Formats a concise warning line for `remote-host.log` describing a failed SSH dial/probe. */
+export function formatSshFailureLog(
+  name: string,
+  target: string,
+  failure: SshConnectionFailure,
+): string {
+  const summary = failure.detail ? `${failure.problem}: ${failure.detail}` : failure.problem
+  return `SSH connection to ${name} (${target}) failed (${summary})`
+}
+
 /** What an action ends with once the client stopped under it. */
 const STOPPED = sshManageFailure('ssh_failed')
 
@@ -87,6 +120,7 @@ export interface SshManageClient {
     signal: AbortSignal,
   ): Promise<{ run: SshRun; report: SshSetupReport } | null>
   reconnect(id: string): Promise<void>
+  sshFailureOf?(id: string): SshConnectionFailure | null
   retryOfflineHost(id: string): Promise<void>
   setSshStartup(id: string, startup: HostStartupMode): void
   setSshIdleTimeout(id: string, minutes: number): void
@@ -117,7 +151,12 @@ export class SshManaging {
       case 'uninstall':
         return this.uninstall(action.data)
       case 'reconnect':
-        return this.client.reconnect(this.host.id).then(() => ({ ok: true }))
+        return this.client.reconnect(this.host.id).then(() => {
+          const failure = this.client.sshFailureOf?.(this.host.id)
+          if (!failure) return { ok: true }
+          const reason = failure.problem === 'failed' ? 'ssh_failed' : SSH_FAILURES[failure.problem]
+          return sshManageFailure(reason, failure.detail)
+        })
       case 'startup':
         this.client.setSshStartup(this.host.id, action.startup)
         return Promise.resolve({ ok: true })

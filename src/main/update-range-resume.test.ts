@@ -343,4 +343,165 @@ describe('update-range-resume security boundaries (#6384)', () => {
     })
     await expect(removePartEntry(missing.partPath, missing.metaPath)).resolves.toBeUndefined()
   })
+
+  it('discards unrelated stale symlink entries without touching targets and allows normal update downloads (#12311)', async () => {
+    const dir = await makeTempDir()
+    const victimDir = await makeTempDir()
+    const victimPart = path.join(victimDir, 'victim-part-target')
+    const victimMeta = path.join(victimDir, 'victim-meta-target')
+    await writeFile(victimPart, 'precious-part-data', 'utf8')
+    await writeFile(victimMeta, 'precious-meta-data', 'utf8')
+
+    // Case 1: unrelated stale entry whose .part is a symlink (with a valid non-expired .meta.json)
+    const staleLinkedPart = partFilePaths(dir, {
+      version: '0.1.9',
+      fileName: 'OtherPackage-0.1.9.zip',
+      expectedHash: '1'.repeat(64),
+    })
+    await symlink(victimPart, staleLinkedPart.partPath)
+    await writePartMeta(staleLinkedPart.metaPath, {
+      version: '0.1.9',
+      fileName: 'OtherPackage-0.1.9.zip',
+      expectedHash: '1'.repeat(64),
+      hashAlgorithm: 'sha256',
+      hashEncoding: 'hex',
+      totalLength: 100,
+      etag: null,
+      sourceUrl: null,
+      updatedAt: 9_500,
+    })
+
+    // Case 2: unrelated stale entry whose .part.meta.json is a symlink
+    const staleLinkedMeta = partFilePaths(dir, {
+      version: '0.1.8',
+      fileName: 'OtherPackage-0.1.8.zip',
+      expectedHash: '2'.repeat(64),
+    })
+    await writeFile(staleLinkedMeta.partPath, 'stale-bytes')
+    await symlink(victimMeta, staleLinkedMeta.metaPath)
+
+    // Case 3: rogue directories wearing .part / .part.meta.json / .tmp suffixes
+    const roguePartDir = path.join(dir, 'rogue-entry.part')
+    const rogueMetaDir = path.join(dir, 'rogue-meta.part.meta.json')
+    const rogueTmpDir = path.join(dir, 'rogue-temp.tmp')
+    await mkdir(roguePartDir)
+    await mkdir(rogueMetaDir)
+    await mkdir(rogueTmpDir)
+
+    const payload = Buffer.from('normal-update-download-bytes')
+    const expectedHash = createHash('sha256').update(payload).digest('hex')
+    const prepared = await prepareResumePart(dir, {
+      version: '0.2.0',
+      fileName: 'Kettu-0.2.0-arm64-mac.zip',
+      expectedHash,
+      hashAlgorithm: 'sha256',
+      hashEncoding: 'hex',
+      maxBytes: 1024 * 1024,
+      now: 10_000,
+    })
+
+    expect(prepared.offset).toBe(0)
+    expect(prepared.alreadyVerified).toBe(false)
+
+    // Unrelated symlinks were safely unlinked without touching their victim targets.
+    expect(existsSync(staleLinkedPart.partPath)).toBe(false)
+    expect(existsSync(staleLinkedPart.metaPath)).toBe(false)
+    expect(existsSync(staleLinkedMeta.partPath)).toBe(false)
+    expect(existsSync(staleLinkedMeta.metaPath)).toBe(false)
+    expect(await readFile(victimPart, 'utf8')).toBe('precious-part-data')
+    expect(await readFile(victimMeta, 'utf8')).toBe('precious-meta-data')
+
+    // Rogue directories were skipped rather than recursively deleted or aborting prepare.
+    expect(existsSync(roguePartDir)).toBe(true)
+    expect(existsSync(rogueMetaDir)).toBe(true)
+    expect(existsSync(rogueTmpDir)).toBe(true)
+
+    // Follow-up normal download writes and verifies cleanly even with rogue directories present.
+    const handle = await openResumePartForWrite(prepared.partPath, 'truncate')
+    try {
+      await handle.writeFile(payload)
+    } finally {
+      await handle.close()
+    }
+    await writePartMeta(prepared.metaPath, {
+      version: '0.2.0',
+      fileName: 'Kettu-0.2.0-arm64-mac.zip',
+      expectedHash,
+      hashAlgorithm: 'sha256',
+      hashEncoding: 'hex',
+      totalLength: payload.byteLength,
+      etag: '"fresh"',
+      sourceUrl: null,
+      updatedAt: 10_000,
+    })
+
+    const resumed = await prepareResumePart(dir, {
+      version: '0.2.0',
+      fileName: 'Kettu-0.2.0-arm64-mac.zip',
+      expectedHash,
+      hashAlgorithm: 'sha256',
+      hashEncoding: 'hex',
+      maxBytes: 1024 * 1024,
+      now: 10_500,
+    })
+    expect(resumed.alreadyVerified).toBe(true)
+    expect(resumed.offset).toBe(payload.byteLength)
+  })
+
+  it('discards foreign-owned unrelated stale entries in cleanupStaleParts while keeping keepBaseName fail-closed (#12311)', async () => {
+    if (!isPosix) return
+
+    const dir = await makeTempDir()
+    const wrongUid = (process.getuid?.() ?? 0) + 1
+    const stale = partFilePaths(dir, {
+      version: '0.1.9',
+      fileName: 'Old-0.1.9.zip',
+      expectedHash: '3'.repeat(64),
+    })
+    await writeFile(stale.partPath, 'foreign-stale')
+    await writePartMeta(stale.metaPath, {
+      version: '0.1.9',
+      fileName: 'Old-0.1.9.zip',
+      expectedHash: '3'.repeat(64),
+      hashAlgorithm: 'sha256',
+      hashEncoding: 'hex',
+      totalLength: 13,
+      etag: null,
+      sourceUrl: null,
+      updatedAt: 10_000,
+    })
+
+    // Without keepBaseName, the foreign-owned entry is unrelated and discarded without throwing.
+    await expect(
+      cleanupStaleParts(dir, { now: 10_500, expectedUid: wrongUid }),
+    ).resolves.toBeUndefined()
+    expect(existsSync(stale.partPath)).toBe(false)
+    expect(existsSync(stale.metaPath)).toBe(false)
+
+    // When the unsafe entry IS the active target (keepBaseName), cleanupStaleParts stays fail-closed.
+    const target = partFilePaths(dir, {
+      version: '0.2.0',
+      fileName: 'Kettu-0.2.0.zip',
+      expectedHash: '4'.repeat(64),
+    })
+    await writeFile(target.partPath, 'target-bytes')
+    await writePartMeta(target.metaPath, {
+      version: '0.2.0',
+      fileName: 'Kettu-0.2.0.zip',
+      expectedHash: '4'.repeat(64),
+      hashAlgorithm: 'sha256',
+      hashEncoding: 'hex',
+      totalLength: 12,
+      etag: null,
+      sourceUrl: null,
+      updatedAt: 10_000,
+    })
+    await expect(
+      cleanupStaleParts(dir, {
+        now: 10_500,
+        keepBaseName: target.baseName,
+        expectedUid: wrongUid,
+      }),
+    ).rejects.toThrow(UnsafeResumePathError)
+  })
 })

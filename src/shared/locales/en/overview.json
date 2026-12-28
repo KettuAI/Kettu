@@ -8,44 +8,82 @@
   },
   "inbox": {
     "title": "Inbox",
+    "groups": {
+      "todo": "To do",
+      "news": "New",
+      "later": "Later",
+      "seen": "Seen"
+    },
     "list": {
       "sessions": "Sessions",
       "more": "More",
-      "markAllRead": "Mark all as read",
+      "markAllRead": "Mark all read",
+      "times": ", {{count}} times",
       "youPrefix": "You: {{text}}"
     },
     "status": {
       "handOff": "Needs your action",
       "unread": "Unread",
       "muted": "Muted",
-      "working": "Working"
+      "working": "Got it, working on it"
     },
     "meta": {
-      "routine": "Routine"
+      "routine": "Routine",
+      "sep": ", ",
+      "took": ", took {{duration}}"
     },
     "menu": {
       "markUnread": "Mark as unread",
-      "muteSender": "Mute this sender",
-      "unmuteSender": "Unmute this sender",
+      "muteSender": "Mute notifications",
+      "unmuteSender": "Unmute notifications",
       "removeFromInbox": "Remove from Inbox"
     },
     "toast": {
-      "muted": "Muted {{name}}",
-      "unmuted": "Unmuted {{name}}",
+      "muted": "Muted notifications from {{name}}",
+      "unmuted": "Unmuted notifications from {{name}}",
       "removed": "Removed {{name}} from Inbox"
+    },
+    "failed": {
+      "repeatedHeading": "Failed {{count}} times in a row",
+      "singleHeading": "Stopped before finishing"
+    },
+    "chosen": {
+      "current": "Chosen for now",
+      "alternative": "Or instead",
+      "switchTo": "Switch to \"{{title}}\""
+    },
+    "items": {
+      "recommended": "Recommended",
+      "writeOwn": "Write a note",
+      "writeOwnPlaceholder": "Write your answer and press Enter",
+      "notePlaceholder": "Add a note, if any",
+      "sendAll": "Send answers",
+      "sendPartial_one": "Send {{count}} now",
+      "sendPartial_other": "Send {{count}} now",
+      "answered": "Answered"
+    },
+    "later": {
+      "oneHour": "In 1 hour",
+      "tonight": "Tonight",
+      "tomorrowMorning": "Tomorrow morning",
+      "nextMonday": "Next Monday",
+      "pickTime": "Pick a time…"
+    },
+    "undo": {
+      "sentItems_one": "{{name}}: sent {{count}} answer",
+      "sentItems_other": "{{name}}: sent {{count}} answers",
+      "replied": "{{name}}: replied \"{{text}}\"",
+      "done": "{{name}}: done",
+      "later": "{{name}}: remind {{when}}"
     },
     "attachments": {
       "pullRequest": "Pull request #{{number}}",
       "artifact": "Artifact",
-      "fullSession": "Full session",
-      "lastRun": "Last run",
-      "steps_one": "{{count}} step",
-      "steps_other": "{{count}} steps",
-      "stoppedAfter": "stopped after {{duration}}",
-      "failedRun": "{{time}}, failed"
+      "openSession": "Open session"
     },
     "reply": {
       "placeholder": "Reply",
+      "followUpPlaceholder": "Add a follow-up",
       "ariaLabel": "Reply to {{name}}",
       "send": "Send"
     },
@@ -53,9 +91,15 @@
       "back": "Back",
       "close": "Close",
       "done": "Done",
-      "open": "Open",
+      "open": "View",
       "snooze": "Later",
       "undo": "Undo"
+    },
+    "reminder": {
+      "heading": "Reminder",
+      "due": "Reminder for this session",
+      "snooze": "Snooze reminder",
+      "markDone": "Mark reminder done"
     },
     "answers": {
       "done": "Done",
@@ -67,11 +111,20 @@
       "reviewWork_other": "Review {{count}} changes"
     },
     "earlier": {
-      "heading": "Earlier"
+      "heading": "Earlier",
+      "toggle_one": "{{count}} earlier",
+      "toggle_other": "{{count}} earlier"
+    },
+    "clear": {
+      "title": "All caught up",
+      "moreNews_one": "{{count}} new message left. Reading it won't hold up the agent.",
+      "moreNews_other": "{{count}} new messages left. Reading them won't hold up the agents.",
+      "noneLeft": "When an agent needs you, it will appear on the left.",
+      "readNews": "Read new messages"
     },
     "empty": {
       "title": "No messages yet",
-      "body": "When a session finishes while you are away, or an agent has something to tell you, it lands here."
+      "body": "When an agent has something for you or a routine fails, it lands here."
     },
     "requests": {
       "needYou_one": "{{count}} needs you",

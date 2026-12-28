@@ -12,15 +12,19 @@ import {
   TurnEndEntry,
   UserEntry,
 } from './basic'
-import { ArtifactEntry } from './artifact-entry'
 import { FileAccessEntry } from './file-access-entry'
 import { MemoryEntry } from './memory-entry'
 import { SubagentCard } from './subagent-card'
-import { TakeoverEntry } from './takeover-entry'
 import { ToolCard } from './tool-card'
 import { SessionStartedEntry } from './session-started-entry'
 
 // Rare and cross-feature entry cards load on demand when a thread contains that entry kind.
+const ArtifactEntry = lazyPart(() =>
+  import('./artifact-entry').then((m) => ({ default: m.ArtifactEntry })),
+)
+const TakeoverEntry = lazyPart(() =>
+  import('./takeover-entry').then((m) => ({ default: m.TakeoverEntry })),
+)
 const BrowserOriginEntry = lazyPart(() =>
   import('./browser-origin-entry').then((m) => ({ default: m.BrowserOriginEntry })),
 )
@@ -169,10 +173,6 @@ export const Entry = memo(function Entry({
       return <TurnEndEntry {...props} />
     case 'git':
       return <GitEventEntry {...props} />
-    case 'takeover':
-      return <TakeoverEntry {...props} />
-    case 'artifact':
-      return <ArtifactEntry {...props} />
     case 'file_access':
       return <FileAccessEntry {...props} agentName={agentName} />
     case 'memory':
@@ -183,6 +183,12 @@ export const Entry = memo(function Entry({
 
   let lazyEntry: ReactNode
   switch (kind) {
+    case 'takeover':
+      lazyEntry = <TakeoverEntry {...props} />
+      break
+    case 'artifact':
+      lazyEntry = <ArtifactEntry {...props} />
+      break
     case 'browser_origin':
       lazyEntry = <BrowserOriginEntry {...props} agentName={agentName} />
       break

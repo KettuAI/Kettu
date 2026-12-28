@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect } from 'react'
+import { createContext, createElement, useContext, useEffect, useMemo, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
@@ -54,7 +54,144 @@ export const WorkspaceFoldersContext = createContext<readonly string[] | null>(n
 /** Additional root directories explicitly granted to the shown session's Bot on the matching host. */
 export const BotGrantedFoldersContext = createContext<readonly string[] | null>(null)
 
+/** Shared per-session snapshot of active roots' file indices, avoiding per-code-span store subscriptions. */
+export interface FileRefsSnapshot {
+  readonly projectPath: string | null
+  readonly roots: readonly string[]
+  readonly grantedRoots: readonly string[] | null
+  readonly byProject: Readonly<Record<string, ProjectFiles | undefined>>
+  readonly folderReads: Readonly<Record<string, Readonly<Record<string, FolderRead>> | undefined>>
+  readonly linkChecks: Readonly<
+    Record<string, Readonly<Record<string, ReplyPathCheck>> | undefined>
+  >
+  readonly platformForRoot: (root: string) => Platform | undefined
+}
+
+export const UNPROVIDED_FILE_REFS = Symbol('unprovided-file-refs')
+
+export const FileRefsSnapshotContext = createContext<
+  FileRefsSnapshot | typeof UNPROVIDED_FILE_REFS
+>(UNPROVIDED_FILE_REFS)
+
 const EMPTY_ROOTS: readonly string[] = []
+const EMPTY_PLATFORMS: readonly (Platform | undefined)[] = []
+
+/**
+ * Provides project/workspace/Bot-granted root contexts alongside a single shared subscription to
+ * `useFilesStore` and `useHostPlatformsStore` for those roots so inline code spans and links in a
+ * thread do not each open independent Zustand subscriptions.
+ */
+export function ProjectFileRefsProvider({
+  projectPath,
+  workspaceFolders,
+  botGrantedFolders,
+  children,
+}: {
+  projectPath: string | null
+  workspaceFolders: readonly string[] | null
+  botGrantedFolders: readonly string[] | null
+  children: ReactNode
+}) {
+  const roots = useMemo<readonly string[]>(() => {
+    if (workspaceFolders && workspaceFolders.length > 0) {
+      if (projectPath && workspaceFolders[0] !== projectPath) {
+        return [projectPath, ...workspaceFolders.filter((root) => root !== projectPath)]
+      }
+      return workspaceFolders
+    }
+    return projectPath ? [projectPath] : EMPTY_ROOTS
+  }, [projectPath, workspaceFolders])
+
+  const trackedRoots = useMemo<readonly string[]>(() => {
+    if (!botGrantedFolders || botGrantedFolders.length === 0) return roots
+    const merged = [...roots]
+    for (const root of botGrantedFolders) {
+      if (!merged.includes(root)) merged.push(root)
+    }
+    return merged
+  }, [roots, botGrantedFolders])
+
+  const filesSlice = useFilesStore(
+    useShallow((s) => {
+      const out: unknown[] = []
+      for (const root of trackedRoots) {
+        out.push(s.byProject[root], s.folderReads[root], s.linkChecks[root])
+      }
+      return out
+    }),
+  )
+
+  const remoteHostIds = useMemo<readonly string[]>(() => {
+    const ids: string[] = []
+    for (const root of trackedRoots) {
+      const hostId = hostOfPath(root)
+      if (hostId !== null && !ids.includes(hostId)) ids.push(hostId)
+    }
+    return ids
+  }, [trackedRoots])
+
+  const remotePlatforms = useHostPlatformsStore(
+    useShallow((s) =>
+      remoteHostIds.length === 0
+        ? EMPTY_PLATFORMS
+        : remoteHostIds.map((id) => hostPlatformById(s, id)),
+    ),
+  )
+
+  const snapshot = useMemo<FileRefsSnapshot>(() => {
+    const byProject: Record<string, ProjectFiles | undefined> = {}
+    const folderReads: Record<string, Readonly<Record<string, FolderRead>> | undefined> = {}
+    const linkChecks: Record<string, Readonly<Record<string, ReplyPathCheck>> | undefined> = {}
+    for (let i = 0; i < trackedRoots.length; i++) {
+      const root = trackedRoots[i]!
+      byProject[root] = filesSlice[i * 3] as ProjectFiles | undefined
+      folderReads[root] = filesSlice[i * 3 + 1] as Readonly<Record<string, FolderRead>> | undefined
+      linkChecks[root] = filesSlice[i * 3 + 2] as
+        Readonly<Record<string, ReplyPathCheck>> | undefined
+    }
+    const platformByHost =
+      remoteHostIds.length > 0
+        ? new Map(remoteHostIds.map((id, i) => [id, remotePlatforms[i]]))
+        : null
+    return {
+      projectPath,
+      roots,
+      grantedRoots: botGrantedFolders,
+      byProject,
+      folderReads,
+      linkChecks,
+      platformForRoot: (root) => {
+        const hostId = hostOfPath(root)
+        if (hostId === null) return localHostPlatform()
+        return platformByHost?.has(hostId)
+          ? platformByHost.get(hostId)
+          : hostPlatformById(useHostPlatformsStore.getState(), hostId)
+      },
+    }
+  }, [
+    projectPath,
+    roots,
+    botGrantedFolders,
+    trackedRoots,
+    filesSlice,
+    remoteHostIds,
+    remotePlatforms,
+  ])
+
+  return createElement(
+    ProjectPathContext,
+    { value: projectPath },
+    createElement(
+      WorkspaceFoldersContext,
+      { value: workspaceFolders },
+      createElement(
+        BotGrantedFoldersContext,
+        { value: botGrantedFolders },
+        createElement(FileRefsSnapshotContext, { value: snapshot }, children),
+      ),
+    ),
+  )
+}
 
 /**
  * Resolves the Bot-granted project and extra-folder roots on `sessionHostId` for `summary` when
@@ -269,6 +406,138 @@ export function classifyProjectRef(
       pathChecks,
     )?.kind ?? null
   )
+}
+
+export interface ResolvedFileRefLookup {
+  ref: (FileRef & { projectPath: string }) | null
+  unindexedInlineRoots: string
+  pendingLinkChecks: string
+}
+
+const EMPTY_FILE_REF_LOOKUP: ResolvedFileRefLookup = {
+  ref: null,
+  unindexedInlineRoots: '',
+  pendingLinkChecks: '',
+}
+
+/** Purely resolves `text` against a shared `FileRefsSnapshot` with zero store subscriptions. */
+export function resolveFileRefInSnapshot(
+  text: string | null,
+  link: boolean,
+  snapshot: FileRefsSnapshot,
+): ResolvedFileRefLookup {
+  const { projectPath, roots, grantedRoots, byProject, folderReads, linkChecks, platformForRoot } =
+    snapshot
+  if (!text || (roots.length === 0 && (!grantedRoots || grantedRoots.length === 0))) {
+    return EMPTY_FILE_REF_LOOKUP
+  }
+  const candidates = collectReplyFileCandidates({
+    text,
+    workspaceRoots: roots,
+    grantedRoots: grantedRoots ?? undefined,
+    link,
+    platformForRoot,
+  })
+  if (candidates.length === 0) return EMPTY_FILE_REF_LOOKUP
+
+  const primaryRoot = projectPath ?? roots[0]
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i]!
+    const allowUnindexed =
+      candidate.source === 'workspace' && i === 0 && candidate.root === primaryRoot
+    const result = classifyReplyProjectRef(
+      candidate.ref,
+      byProject[candidate.root],
+      folderReads[candidate.root],
+      link,
+      allowUnindexed,
+      candidate.platform,
+      linkChecks[candidate.root],
+    )
+    if (result !== null) {
+      if (!projectPath) return EMPTY_FILE_REF_LOOKUP
+      const { ref, root, source } = candidate
+      return {
+        ref: {
+          path: result.path,
+          line: result.kind === 'folder' ? null : ref.line,
+          ...(result.kind !== 'folder' && ref.endLine != null && { endLine: ref.endLine }),
+          ...(result.kind === 'folder' && { folder: true }),
+          ...(root !== projectPath && { root }),
+          ...(source === 'bot_grant' && { granted: true }),
+          projectPath,
+        },
+        unindexedInlineRoots: '',
+        pendingLinkChecks: '',
+      }
+    }
+  }
+
+  if (!link) {
+    let unindexedInlineRoots = ''
+    for (const candidate of candidates) {
+      if (candidate.source !== 'workspace') continue
+      if (!byProject[candidate.root]) {
+        unindexedInlineRoots = unindexedInlineRoots
+          ? `${unindexedInlineRoots}\0${candidate.root}`
+          : candidate.root
+      }
+    }
+    return { ref: null, unindexedInlineRoots, pendingLinkChecks: '' }
+  }
+
+  let pendingLinkChecks = ''
+  for (const candidate of candidates) {
+    if (candidate.source !== 'workspace') continue
+    if (!shouldVerifyReplyLink(candidate.ref)) continue
+    if (lookupReplyPathCheck(linkChecks[candidate.root], candidate.ref.path, candidate.platform)) {
+      continue
+    }
+    const entry = `${candidate.root}\x01${candidate.ref.path}\x01${candidate.platform ?? ''}`
+    pendingLinkChecks = pendingLinkChecks ? `${pendingLinkChecks}\0${entry}` : entry
+  }
+  return { ref: null, unindexedInlineRoots: '', pendingLinkChecks }
+}
+
+/** Triggers lazy file indexing or on-demand link verification requested by a snapshot lookup. */
+export function FileRefPendingEffect({
+  unindexedInlineRoots,
+  pendingLinkChecks,
+}: {
+  unindexedInlineRoots: string
+  pendingLinkChecks: string
+}) {
+  useEffect(() => {
+    if (unindexedInlineRoots) {
+      for (const root of unindexedInlineRoots.split('\0')) {
+        if (root) ensureFiles(root)
+      }
+    }
+    if (pendingLinkChecks) {
+      for (const entry of pendingLinkChecks.split('\0')) {
+        const firstSep = entry.indexOf('\x01')
+        const secondSep = entry.indexOf('\x01', firstSep + 1)
+        if (firstSep <= 0 || secondSep <= firstSep + 1) continue
+        const root = entry.slice(0, firstSep)
+        const path = entry.slice(firstSep + 1, secondSep)
+        const rawPlatform = entry.slice(secondSep + 1)
+        const platform =
+          rawPlatform === 'darwin' || rawPlatform === 'win32' || rawPlatform === 'linux'
+            ? rawPlatform
+            : undefined
+        ensureLinkChecked(root, path, platform)
+      }
+    }
+  }, [unindexedInlineRoots, pendingLinkChecks])
+  return null
+}
+
+/** Fast syntactic pre-check for strings that can possibly resolve as outside/agent absolute paths. */
+const OUTSIDE_OR_AGENT_PREFIX = /^(?:\/|~[\\/]|[a-z]:[\\/]|file:|%)/i
+
+export function mightBeOutsideOrAgentPath(text: string | null): boolean {
+  if (!text) return false
+  return OUTSIDE_OR_AGENT_PREFIX.test(text.trim())
 }
 
 /**

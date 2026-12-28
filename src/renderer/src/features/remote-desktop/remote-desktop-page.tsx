@@ -1,14 +1,13 @@
 // The main window's page for a computer's screen: the viewer with the way back to the hub, or where
 // the screen went when a window of its own has it.
 
-import { useMemo, type ReactNode } from 'react'
-import { ArrowLeft01Icon, ComputerIcon, LinkSquare02Icon } from '@hugeicons/core-free-icons'
+import { useEffect, useMemo, type ReactNode } from 'react'
+import { ArrowLeft01Icon, LinkSquare02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { RemoteDesktopRouteKind } from '@shared/remote-desktop'
 import { isLocalHost } from '@shared/remote/address'
 import { backTo } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
 import { useCaptioned, useCornered } from '@renderer/features/shell/corner'
 import { SHEET_HEAD } from '@renderer/features/shell/sheet'
 import { CaptionSpace, CornerControlsSpace } from '@renderer/features/shell/top-bar'
@@ -24,35 +23,52 @@ import {
   moveScreenOut,
   showScreenWindow,
 } from '@renderer/stores/screen-windows'
-import { useScreenReturn, useScreenWindow } from '@renderer/stores/screen-window-list'
+import {
+  useScreenReturn,
+  useScreenWindow,
+  useScreenWindowOpening,
+} from '@renderer/stores/screen-window-list'
 import { openRemoteDesktopHub } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { RemoteDesktopViewer } from './remote-desktop-viewer'
+import { preloadRemoteDesktopViews, transitionRemoteDesktopScreen } from './screen-transition'
 import './remote-desktop-viewer.css'
 
 // Leaving does not disconnect: the viewer's unmount pauses the picture and keeps the connection.
-const backToHub = (): void =>
+const navigateBackToHub = (): void =>
   backTo({ kind: 'remote-desktop-hub' }, () => openRemoteDesktopHub({ forceList: true }))
 
-function BarStart({ cornered }: { cornered: boolean }) {
+function BarStart({
+  hostId,
+  cornered,
+  divided = true,
+  animate = true,
+}: {
+  hostId: string | null
+  cornered: boolean
+  divided?: boolean
+  animate?: boolean
+}) {
   const { t } = useTranslation('remoteDesktop')
+  const onBack = (): void => {
+    if (animate) transitionRemoteDesktopScreen(hostId, navigateBackToHub)
+    else navigateBackToHub()
+  }
   return (
     <>
       {cornered && <CornerControlsSpace />}
       <div className="k-rd-header__start">
         <button
           type="button"
-          className="k-rd-back-pill"
+          className="k-rd-back-pill app-region-no-drag"
           aria-label={t('viewer.backToHubHint')}
           title={t('viewer.backToHubHint')}
-          onClick={backToHub}
+          onClick={onBack}
         >
-          <Icon icon={ArrowLeft01Icon} size={14} />
+          <Icon icon={ArrowLeft01Icon} size={16} />
           <span>{t('title')}</span>
         </button>
-        <span className="k-rd-crumb-sep" aria-hidden>
-          /
-        </span>
+        {divided && <i className="k-rd-div" aria-hidden />}
       </div>
     </>
   )
@@ -87,20 +103,25 @@ function InItsWindow({
         </div>
         {barEnd}
       </header>
-      <div className="k-rd-stage">
-        <div className="k-rd-empty" role="status">
-          <span className="k-rd-empty__icon" aria-hidden>
-            <Icon icon={ComputerIcon} size={18} />
-          </span>
+      <div className="k-rd-stage" data-away="">
+        <div className="k-rd-away" role="status">
+          <div className="k-rd-away__frame" aria-hidden>
+            <Icon icon={LinkSquare02Icon} size={24} stroke={1.6} />
+          </div>
           <h2>{t('viewer.ownWindow.title')}</h2>
           <p>{t('viewer.ownWindow.summary', { host: name })}</p>
           <div className="k-rd-empty__actions">
-            <Button size="sm" variant="secondary" onClick={() => bringScreenBack(hostId)}>
+            <button type="button" className="k-rd-btn" onClick={() => bringScreenBack(hostId)}>
               {t('viewer.ownWindow.back')}
-            </Button>
-            <Button size="sm" variant="primary" onClick={() => showScreenWindow(hostId)}>
+            </button>
+            <button
+              type="button"
+              className="k-rd-btn"
+              data-v="primary"
+              onClick={() => showScreenWindow(hostId)}
+            >
               {t('viewer.ownWindow.show')}
-            </Button>
+            </button>
           </div>
         </div>
       </div>
@@ -119,11 +140,16 @@ export function RemoteDesktopPage({
   const cornered = useCornered()
   const captioned = useCaptioned()
   const own = useScreenWindow(hostId)
+  const opening = useScreenWindowOpening(hostId)
   const returning = useScreenReturn(hostId)
   const movable = useRemoteDesktopSessionsStore((s) => {
     const session = s.byKey[remoteDesktopSessionKey(hostId)]
     return session?.phase === 'live' && session.ownLane
   })
+
+  useEffect(() => {
+    preloadRemoteDesktopViews()
+  }, [])
 
   const desktopHost = useHostsStore((s) =>
     hostId ? (s.status?.hosts?.find((h) => h.id === hostId) ?? null) : null,
@@ -153,7 +179,6 @@ export function RemoteDesktopPage({
     return 'local'
   }, [hostId, desktopHost, webHost])
 
-  const barStart = <BarStart cornered={cornered} />
   const barEnd = captioned && <CaptionSpace />
 
   if (hostId !== null && own?.taken && !returning) {
@@ -161,7 +186,7 @@ export function RemoteDesktopPage({
       <InItsWindow
         hostId={hostId}
         name={displayName}
-        barStart={barStart}
+        barStart={<BarStart hostId={hostId} cornered={cornered} divided={false} animate={false} />}
         barEnd={barEnd}
         cornered={cornered}
       />
@@ -172,7 +197,7 @@ export function RemoteDesktopPage({
       hostId={hostId}
       name={displayName}
       routeKind={fallbackRouteKind}
-      barStart={barStart}
+      barStart={<BarStart hostId={hostId} cornered={cornered} />}
       barEnd={barEnd}
       cornered={cornered}
       attach={returning ?? undefined}
@@ -180,8 +205,9 @@ export function RemoteDesktopPage({
         hostId !== null && hasScreenWindows
           ? {
               icon: LinkSquare02Icon,
-              label: t('viewer.ownWindow.open'),
-              disabled: !movable,
+              label: opening ? t('viewer.ownWindow.opening') : t('viewer.ownWindow.open'),
+              disabled: !movable || opening,
+              busy: opening,
               run: () => moveScreenOut(hostId),
             }
           : undefined

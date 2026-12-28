@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { connectionText } from '@renderer/features/settings/host-text'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
@@ -41,9 +41,19 @@ function HostedHostBadge() {
     statusText,
   })
   const note = noteTextOf(ts, badge.indicator.noteKind)
+  const rootRef = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const ws = rootRef.current?.closest('.ui-as-side__ws')
+    if (!ws) return
+    ws.setAttribute('data-has-host-switcher', '')
+    return () => {
+      ws.removeAttribute('data-has-host-switcher')
+    }
+  }, [])
 
   return (
     <span
+      ref={rootRef}
       className="ui-as-anchor kettu-host-switcher"
       data-readonly=""
       data-away={badge.indicator.away || undefined}

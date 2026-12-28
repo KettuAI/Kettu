@@ -13,7 +13,6 @@ import {
   clampBotPanelWidth,
   dragBotPanelWidth,
   ICONS_ONLY_BOT_PANEL_WIDTH,
-  MAX_BOT_PANEL_WIDTH,
   MIN_BOT_PANEL_WIDTH,
   resetBotPanelWidth,
   setBotPanelWidth,
@@ -158,8 +157,9 @@ export function BotColumnResizer({
         handle.setAttribute('aria-valuenow', String(latest))
       } else {
         const stored = botPanelWidth(useBotPanelStore.getState(), botId)
-        slot.style.setProperty('--kbp-w', `${stored}px`)
-        handle.setAttribute('aria-valuenow', String(stored))
+        const restored = clampBotPanelWidth(stored, metrics.available)
+        slot.style.setProperty('--kbp-w', `${restored}px`)
+        handle.setAttribute('aria-valuenow', String(restored))
       }
       if (reportedIconsOnly) {
         reportedIconsOnly = false
@@ -213,7 +213,6 @@ export function BotColumnResizer({
       aria-orientation="vertical"
       aria-label={t('panel.resize')}
       aria-valuemin={MIN_BOT_PANEL_WIDTH}
-      aria-valuemax={MAX_BOT_PANEL_WIDTH}
       aria-valuenow={preferredWidth}
       title={t('panel.resizeHint')}
       data-separator={dragging ? 'active' : undefined}

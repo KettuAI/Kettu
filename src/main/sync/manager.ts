@@ -4,7 +4,6 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { DEFAULT_BOT_LIMITS, isBotSyncMode } from '@shared/bots'
-import type { SyncUnavailableScope } from '@shared/config-sync-bridge'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
   CONFIG_SYNC_DOMAINS,
@@ -73,7 +72,12 @@ import {
 } from './back-and-forth'
 import { noteLocalChoices, settleLocalChoices, type LocalAgentChoices } from './local-agents'
 import { deletedChecksum, isProjectLeft, mayStillExist, projectsLeft } from './deletions'
-import { isScopeUnavailable, optionalDomainKeyOf } from './item-scopes'
+import {
+  buildUnavailableFilter,
+  isScopeUnavailable,
+  optionalDomainKeyOf,
+  type SyncUnavailableFilter,
+} from './item-scopes'
 import { MemoryVersions, replacedVersions, type KnownMemoryVersions } from './memory-versions'
 import { SyncPayloads, type DeviceNames } from './payloads'
 import { formatQuotaExceededError } from './quota-error'
@@ -1849,7 +1853,10 @@ export class ConfigSyncManager {
       ...this.providerOptions,
       enabledDomains: [domain],
     })
-    if (local.skippedSensitiveItems?.some((i) => i.domain === domain && i.itemId === itemId)) {
+    if (
+      local.skippedSensitiveItems?.some((i) => i.domain === domain && i.itemId === itemId) ||
+      isScopeUnavailable(domain, itemId, buildUnavailableFilter(local))
+    ) {
       throw new Error('The version on this computer cannot be synced as it is now')
     }
     const items = local[domain] as Record<string, unknown>
@@ -2160,7 +2167,7 @@ export class ConfigSyncManager {
         this.localHostId = rawLocal.optional.botOwner.hostId
       }
       const selfOwner = this.localBotOwner(rawLocal.optional?.botOwner?.hostId)
-      let unavailableScopes = new Set<SyncUnavailableScope>(exportedLocal.unavailableScopes ?? [])
+      let unavailableScopes = buildUnavailableFilter(exportedLocal)
       const now = this.now()
       const memories = new MemoryVersions(draftState, rawLocal.memoryProjects)
       const isBootstrapSync = draftState.lastSyncAt === null && draftState.cursor === 0
@@ -2235,7 +2242,7 @@ export class ConfigSyncManager {
       ) {
         rawLocal = await this.options.adapter.readLocalInput()
         exportedLocal = exportPortableWorkspace(rawLocal, this.providerOptions)
-        unavailableScopes = new Set(exportedLocal.unavailableScopes ?? [])
+        unavailableScopes = buildUnavailableFilter(exportedLocal)
         for (const [key, entry] of Object.entries(draftState.items)) {
           const { domain, itemId } = entry.record
           const providerId =
@@ -3610,7 +3617,7 @@ export class ConfigSyncManager {
     selfOwner: LocalBotOwnerScope = this.localBotOwner(),
   ): Set<string> {
     const dirtyKeys = new Set<string>()
-    const unavailableScopes = new Set<SyncUnavailableScope>(exported.unavailableScopes ?? [])
+    const unavailableScopes = buildUnavailableFilter(exported)
     const failedThemeIds = new Set<string>(exported.failedThemeIds ?? [])
     const skippedSensitiveKeys = new Set<string>(
       (exported.skippedSensitiveItems ?? []).map((entry) => itemKey(entry.domain, entry.itemId)),
@@ -3950,7 +3957,7 @@ export class ConfigSyncManager {
   private async separateUnsyncedProviders(
     remoteItems: readonly SyncRemoteItemMeta[],
     exported: ExportedSyncItems,
-    unavailableScopes: ReadonlySet<SyncUnavailableScope>,
+    unavailableScopes: SyncUnavailableFilter,
     state: PersistedSyncState,
     masterKey: Uint8Array,
   ): Promise<boolean> {

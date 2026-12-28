@@ -23,8 +23,8 @@ import type { UserContent } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
 import { GitBar } from '@renderer/features/git/parts/bar'
 import { GitButton } from '@renderer/features/git/parts/button'
-import { host, sessionHost } from '@renderer/lib/host'
-import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
+import { sendSessionMessage } from '@renderer/features/session/send-with-switch'
+import { sendErrorMessage } from '@renderer/lib/send-once'
 import { setDiffAskDraft, usePreviewChatStore } from '@renderer/stores/preview-chat'
 import { focusSession, showSending, useThreadsStore } from '@renderer/stores/threads'
 import { useNoteSendAvailability } from './file-note-send'
@@ -106,14 +106,14 @@ export function DiffAskBar({
     const content: UserContent[] = [{ type: 'text', text }]
     const optimistic = availability.canSend && availability.mode === 'send'
     let unshow: ReturnType<typeof showSending> | null = null
-    void sendOnce({
+    void sendSessionMessage({
+      sessionId,
+      content,
+      method: 'queue',
       place: 'diff-ask',
-      hostId: sessionHost(sessionId),
-      scope: sessionId,
       sent: text,
-      send: (requestId, again) => {
-        if (optimistic && !again) unshow = showSending(sessionId, content)
-        return host('sessions.queue', { sessionId, content, requestId })
+      beforeSend: ({ again, switching }) => {
+        if (optimistic && !again && !switching) unshow = showSending(sessionId, content)
       },
       onArrived: () => {
         setError(null)

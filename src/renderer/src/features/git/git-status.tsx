@@ -33,7 +33,6 @@ import {
 import { findProjectForRepoPath } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { BranchSwitcherPopover } from './switcher'
 import { useDialogReturn } from './dialog-focus'
 import { openGitPane, type OpenGitPane } from './pane/open-pane'
 import { LineCounts } from './parts/counts'
@@ -42,6 +41,9 @@ import { PUSHING } from './sync'
 
 const BranchPopover = lazySoon(() =>
   import('./branch-popover').then((module) => ({ default: module.BranchPopover })),
+)
+const BranchSwitcherPopover = lazySoon(() =>
+  import('./switcher').then((module) => ({ default: module.BranchSwitcherPopover })),
 )
 
 /**
@@ -87,6 +89,9 @@ export function BranchTrayLink({
     return !!project?.repositories?.some((repo) => repo.git && !repo.missing)
   })
   const [open, setOpen] = useState<'branch' | 'switch' | 'create' | null>(null)
+  const switcherOpen = open === 'switch' || open === 'create'
+  const [switcherMounted, setSwitcherMounted] = useState(false)
+  if (switcherOpen && !switcherMounted) setSwitcherMounted(true)
   const popup = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   useDialogReturn(projectPath, trigger)
@@ -226,15 +231,19 @@ export function BranchTrayLink({
           </LinkSessionContext>
         </PopoverContent>
       </Popover>
-      <BranchSwitcherPopover
-        status={status}
-        open={open === 'switch' || open === 'create'}
-        initialMode={open === 'create' ? { kind: 'create' } : undefined}
-        anchor={trigger}
-        side="top"
-        sideOffset={8}
-        onOpenChange={(next) => setOpen(next ? 'switch' : null)}
-      />
+      {switcherMounted && (
+        <PartBoundary>
+          <BranchSwitcherPopover
+            status={status}
+            open={switcherOpen}
+            initialMode={open === 'create' ? { kind: 'create' } : undefined}
+            anchor={trigger}
+            side="top"
+            sideOffset={8}
+            onOpenChange={(next) => setOpen(next ? 'switch' : null)}
+          />
+        </PartBoundary>
+      )}
     </>
   )
 }

@@ -22,11 +22,25 @@ const MEDIUM_EFFORT_RANK = EFFORT_ORDER.indexOf('medium')
 const DEFAULT_EFFORT_VALUE = 'default'
 
 /**
+ * Comparable rank for a standard effort level (`none`/`off` = 0 up to `persistent`), or -1 when
+ * `level` is not a ranked effort tier.
+ */
+export function effortRank(level: string | null | undefined): number {
+  if (typeof level !== 'string') return -1
+  const normalized = level.trim().toLowerCase()
+  if (normalized === 'off') return 0
+  return EFFORT_ORDER.indexOf(normalized)
+}
+
+/**
  * The level of `offered` that `wanted` carries to: itself, or the highest offered level below it.
  * Null when there is none, or `wanted` is not a level Kettu can rank.
  */
 export function carriedEffort(offered: readonly string[], wanted: string): string | null {
   if (offered.includes(wanted)) return wanted
+  // `none` and `off` both mean disabled reasoning across harnesses (e.g. Codex `none` vs DSH `off`).
+  if (wanted === 'none' && offered.includes('off')) return 'off'
+  if (wanted === 'off' && offered.includes('none')) return 'none'
   const rank = EFFORT_ORDER.indexOf(wanted)
   if (rank < 0) return null
   let best: string | null = null
@@ -464,6 +478,76 @@ const KNOWN_EFFORT_LABELS: Readonly<Record<string, string>> = {
   persistent: 'Persistent',
 }
 
+const THINKING_COLON_PREFIX = /^thinking\s*:\s*(.+)$/i
+const THINKING_SPACE_PREFIX = /^thinking\s+(.+)$/i
+const THINKING_HEADING = /^thinking(?:\s+(?:level|effort))?$/i
+const STRIPPABLE_THINKING_SUFFIXES: ReadonlySet<string> = new Set([
+  'off',
+  'on',
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'extra high',
+  'max',
+  'ultra',
+  'persistent',
+  'default',
+])
+
+/**
+ * Removes a redundant leading option heading or "Thinking" prefix from an effort choice label
+ * (such as Pi's `"Thinking: high"` or Kimi Code's `"Thinking High"` / `"Thinking Max"`), leaving
+ * standalone or descriptive names untouched.
+ */
+export function stripEffortPrefix(name: string, heading?: string | null): string {
+  const trimmed = name.trim()
+  if (!trimmed) return ''
+  const cleanHeading = heading?.trim()
+  if (cleanHeading) {
+    const escaped = cleanHeading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const colonMatch = new RegExp(`^${escaped}\\s*:\\s*(.+)$`, 'i').exec(trimmed)
+    if (colonMatch?.[1]?.trim()) return colonMatch[1].trim()
+    const spaceMatch = new RegExp(`^${escaped}\\s+(.+)$`, 'i').exec(trimmed)
+    if (spaceMatch?.[1]?.trim() && THINKING_HEADING.test(cleanHeading)) {
+      return spaceMatch[1].trim()
+    }
+  }
+  const colon = THINKING_COLON_PREFIX.exec(trimmed)
+  if (colon?.[1]?.trim()) return colon[1].trim()
+  const space = THINKING_SPACE_PREFIX.exec(trimmed)
+  const rest = space?.[1]?.trim()
+  if (rest && STRIPPABLE_THINKING_SUFFIXES.has(rest.toLowerCase())) {
+    return rest
+  }
+  return trimmed
+}
+
+/**
+ * Normalizes redundant heading / "Thinking" prefixes on `thought_level` select choice labels
+ * (e.g. Kimi Code's `"Thinking High"` -> `"High"`, Pi's `"Thinking: low"` -> `"Low"`) so
+ * agent-reported options and synthesized provider options use consistent tier names. Returns
+ * `option` unchanged by reference when no choice label changes.
+ */
+export function normalizeEffortOption<T extends ConfigOption>(option: T): T {
+  if (option.category !== 'thought_level' || option.type !== 'select' || !option.choices?.length) {
+    return option
+  }
+  let changed = false
+  const choices = option.choices.map((choice) => {
+    const stripped = stripEffortPrefix(choice.name, option.name)
+    if (!stripped || stripped === choice.name) return choice
+    const known = KNOWN_EFFORT_LABELS[stripped.toLowerCase()]
+    const nextName = known ?? `${stripped[0]!.toUpperCase()}${stripped.slice(1)}`
+    if (nextName === choice.name) return choice
+    changed = true
+    return { ...choice, name: nextName }
+  })
+  return changed ? { ...option, choices } : option
+}
+
 /**
  * Extracts the confirmed concrete reasoning effort value from a session's agent-reported config
  * options, or returns `null` when the model does not offer `thought_level` or uses a bare
@@ -490,17 +574,16 @@ export function formatEffortLabel(
   if (known) return known
   const choiceName = option?.choices?.find((choice) => choice.value === raw)?.name?.trim()
   if (choiceName) {
-    const heading = option?.name?.trim()
-    const stripped =
-      heading && choiceName.toLowerCase().startsWith(`${heading.toLowerCase()}:`)
-        ? choiceName.slice(heading.length + 1).trim()
-        : choiceName
+    const stripped = stripEffortPrefix(choiceName, option?.name)
     if (stripped !== '') {
       const strippedKnown = KNOWN_EFFORT_LABELS[stripped.toLowerCase()]
       return strippedKnown ?? `${stripped[0]!.toUpperCase()}${stripped.slice(1)}`
     }
   }
-  return `${raw[0]!.toUpperCase()}${raw.slice(1)}`
+  const bare = stripEffortPrefix(raw, option?.name)
+  const bareKnown = KNOWN_EFFORT_LABELS[bare.toLowerCase()]
+  if (bareKnown) return bareKnown
+  return `${bare[0]!.toUpperCase()}${bare.slice(1)}`
 }
 
 /** Whether `config` contains at least one real agent-reported option (not only Kettu synthetic toggles). */

@@ -66,9 +66,17 @@ export interface BotDelivery {
    */
   stoppedAt?: number
   /**
-   * When the user moved on in chat (or the work session was reworked) instead of picking an action
-   * on this waiting delivery card, so it stops waiting for a card click while keeping the worktree
-   * eligible for later merge/cleanup convergence or a newer `report_delivery`.
+   * When a stuck rule-based delivery was handed to the Bot's owning chat via `[Bot work report]`
+   * and is waiting for that chat turn to settle or fail. While set, the delivery stays out of
+   * Waiting for you; a normal chat turn turns it into `passedAt`, while a failed/skipped report or
+   * chat turn clears `triaging` so it falls back to Waiting for you.
+   */
+  triaging?: true
+  /**
+   * When the user moved on in chat, the Bot coordinator took over a stuck delivery, or the work
+   * session was reworked instead of picking an action on this waiting delivery card, so it stops
+   * waiting for a card click while keeping the worktree eligible for later merge/cleanup
+   * convergence or a newer `report_delivery`.
    */
   passedAt?: number
   reportedAt: number
@@ -180,6 +188,7 @@ export function parseBotDelivery(raw: unknown): BotDelivery | null {
     ...(typeof o.cleanedAt === 'number' ? { cleanedAt: o.cleanedAt } : {}),
     ...(o.empty === true ? { empty: true as const } : {}),
     ...(typeof o.stoppedAt === 'number' ? { stoppedAt: o.stoppedAt } : {}),
+    ...(o.triaging === true ? { triaging: true as const } : {}),
     ...(typeof o.passedAt === 'number' ? { passedAt: o.passedAt } : {}),
     reportedAt: o.reportedAt,
   }
@@ -206,21 +215,7 @@ export function botDeliveryHasSteps(delivery: BotDelivery | null | undefined): b
   return delivery?.steps.some((step) => step.kind !== 'cleanup') === true
 }
 
-/**
- * The step a delivery with steps did not get through: one that failed, or, once its work
- * session's turn ended, the first one still to do. A merge the user held is not left to do.
- */
-export function botDeliveryStuck(
-  delivery: BotDelivery | null | undefined,
-): BotDeliveryStuck | null {
-  if (!delivery || delivery.empty || delivery.choice === 'discard') return null
-  if (
-    delivery.cleanedAt !== undefined ||
-    delivery.passedAt !== undefined ||
-    botDeliveryMerged(delivery)
-  ) {
-    return null
-  }
+function findStuckStep(delivery: BotDelivery): BotDeliveryStuck | null {
   const steps = delivery.steps.filter((step) => step.kind !== 'cleanup')
   const failed = steps.find((step) => step.state === 'failed')
   if (failed) return { step: failed, failed: true }
@@ -232,14 +227,44 @@ export function botDeliveryStuck(
 }
 
 /**
+ * The step that failed or was left unfinished after turn end, even while Bot-chat triage is
+ * holding the delivery out of Waiting for you.
+ */
+export function botDeliveryStuckStep(
+  delivery: BotDelivery | null | undefined,
+): BotDeliveryStuck | null {
+  if (!delivery || delivery.empty || delivery.choice === 'discard') return null
+  if (
+    delivery.cleanedAt !== undefined ||
+    delivery.passedAt !== undefined ||
+    botDeliveryMerged(delivery)
+  ) {
+    return null
+  }
+  return findStuckStep(delivery)
+}
+
+/**
+ * The step a delivery with steps did not get through: one that failed, or, once its work
+ * session's turn ended, the first one still to do. A merge the user held is not left to do, and a
+ * stuck delivery currently under Bot-chat triage does not wait for the user yet.
+ */
+export function botDeliveryStuck(
+  delivery: BotDelivery | null | undefined,
+): BotDeliveryStuck | null {
+  if (!delivery || delivery.triaging === true) return null
+  return botDeliveryStuckStep(delivery)
+}
+
+/**
  * Whether a delivery waits for the user: the role file said nothing for its project (or no
  * automated git delivery steps were recorded), so the change stays in its worktree until the user
- * picks what happens to it; or its steps stopped short.
+ * picks what happens to it; or its steps stopped short and are not being triaged by the Bot chat.
  */
 export function botDeliveryWaits(delivery: BotDelivery | null | undefined): boolean {
   if (!delivery) return false
   if (botDeliveryMerged(delivery)) return false
-  if (delivery.passedAt !== undefined) return false
+  if (delivery.passedAt !== undefined || delivery.triaging === true) return false
   const awaitingChoice =
     delivery.empty !== true &&
     delivery.choice === undefined &&
@@ -251,6 +276,15 @@ export function botDeliveryWaits(delivery: BotDelivery | null | undefined): bool
 /** The pull request a delivery opened, from its `pr` step. */
 export function botDeliveryPr(delivery: BotDelivery | null | undefined): number | null {
   return delivery?.steps.find((step) => step.kind === 'pr')?.pr ?? null
+}
+
+/** Whether a delivery already opened a pull request (by step completion or recorded PR number). */
+export function botDeliveryHasPr(delivery: BotDelivery | null | undefined): boolean {
+  return (
+    delivery?.steps.some(
+      (step) => step.kind === 'pr' && (step.state === 'done' || step.pr !== undefined),
+    ) === true
+  )
 }
 
 /** Whether a delivery is behind the work: its change was thrown away, or merged and cleaned up. */
@@ -273,12 +307,13 @@ export function isBotDeliveryPendingDecision(delivery: BotDelivery | null | unde
   if (
     delivery.cleanedAt !== undefined ||
     delivery.choice === 'discard' ||
-    delivery.passedAt !== undefined
+    delivery.passedAt !== undefined ||
+    delivery.triaging === true
   ) {
     return false
   }
   if (botDeliveryMerged(delivery)) return false
-  if (delivery.held === true) return true
+  if (delivery.held === true || delivery.triaging === true) return true
   const awaitingChoice = delivery.choice === undefined && !botDeliveryHasSteps(delivery)
   return awaitingChoice || botDeliveryStuck(delivery) !== null
 }
@@ -299,7 +334,7 @@ export function hasPendingBotDelivery(delivery: BotDelivery | null | undefined):
     return false
   }
   if (botDeliveryMerged(delivery)) return false
-  if (delivery.held === true) return true
+  if (delivery.held === true || delivery.triaging === true) return true
   if (botDeliveryWaits(delivery) || isBotDeliveryPendingDecision(delivery)) return true
   return delivery.steps.some((step) => step.kind !== 'cleanup' && step.state !== 'done')
 }

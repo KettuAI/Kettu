@@ -1,13 +1,17 @@
 // Everything Kettu itself puts into slots, in one list for each.
 
+import { useHasInboxMessages } from '@renderer/features/inbox/senders-model'
 import { KETTU_PAGES } from '@renderer/features/sidebar/own-pages'
 import { REMOTE_DESKTOP_SLOTS } from '@renderer/features/remote-desktop/slots'
 import type { SearchAction } from '@renderer/features/search/search-model'
 import type { OwnSlots } from './own-types'
 
 export const OWN_SLOTS: OwnSlots = {
-  ...REMOTE_DESKTOP_SLOTS,
   'sidebar.page': [...KETTU_PAGES, ...REMOTE_DESKTOP_SLOTS['sidebar.page']],
+  'search.action': [
+    { key: 'openOverview', useAvailable: useHasInboxMessages },
+    ...REMOTE_DESKTOP_SLOTS['search.action'],
+  ],
 }
 
 /** The keys of the entries that are there now. The lists never change, nor does the hooks' order. */

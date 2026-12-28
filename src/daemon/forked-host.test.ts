@@ -8,7 +8,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SocketPath } from '@shared/socket-port'
 import type { Logger } from '../main/log'
-import { ForkedHost, type ForkedHostConfig } from './forked-host'
+import { ForkedHost, isUnavailable, type ForkedHostConfig } from './forked-host'
 
 type FromChild =
   | { type: 'ready' }
@@ -19,7 +19,14 @@ type ToChild =
   | {
       type: 'init'
       start: number
-      mode?: 'normal' | 'slow-progress' | 'livelock' | 'stall-after-progress' | 'long-stderr'
+      mode?:
+        | 'normal'
+        | 'slow-progress'
+        | 'livelock'
+        | 'stall-after-progress'
+        | 'long-stderr'
+        | 'renew-before-ready'
+        | 'renew-after-ready'
     }
   | { type: 'shutdown' }
   | { type: 'renew' }
@@ -62,6 +69,10 @@ process.on('message', (message) => {
       process.stderr.write('y'.repeat(10 * 1024) + '\\nafter-long\\n')
       for (let i = 1; i <= 10; i++) process.stderr.write('step ' + i + '\\r')
       process.stderr.write('final-progress\\n', () => process.send({ type: 'ready' }))
+    } else if (message.mode === 'renew-before-ready') {
+      process.send({ type: 'renewing' }, stop)
+    } else if (message.mode === 'renew-after-ready') {
+      process.send({ type: 'ready' }, () => process.send({ type: 'renewing' }, stop))
     } else {
       process.send({ type: 'ready' })
     }
@@ -453,5 +464,78 @@ describe('ForkedHost', () => {
       child.kill = realKill
       realKill('SIGKILL')
     }
+  })
+
+  it('bounds repeated self-renew requests before ready with crash budget and rejects ready() waiters (#12370)', async () => {
+    gate.open()
+    const errors: string[] = []
+    let starts = 0
+    let recover = false
+    makeHost({
+      log: {
+        debug() {},
+        info() {},
+        warn() {},
+        error(message: string) {
+          errors.push(message)
+        },
+      } as unknown as Logger,
+      initMessage: () => ({
+        type: 'init',
+        start: ++starts,
+        mode: recover ? 'normal' : 'renew-before-ready',
+      }),
+      policy: {
+        initialDelayMs: 25,
+        maxDelayMs: 50,
+        healthyAfterMs: 60_000,
+        maxCrashes: 3,
+        crashWindowMs: 60_000,
+      },
+    })
+
+    const caught = await host.ready().catch((error: unknown) => error)
+    expect(isUnavailable(caught)).toBe(true)
+    expect((caught as Error).message).toContain('exited too often')
+    expect(host.state).toBe('failed')
+    expect(starts).toBe(3)
+    expect(host.restarts).toBe(2)
+    expect(running()).toHaveLength(0)
+    expect(errors.some((line) => /renewed too often/i.test(line))).toBe(true)
+
+    // Ensure no further spawns occur after giving up.
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(starts).toBe(3)
+
+    // Owner-requested restart resets the budget and recovers cleanly.
+    recover = true
+    expect(host.restart()).toBe(true)
+    await expectOneProcess()
+  })
+
+  it('bounds rapid post-ready self-renew loops via crash budget and fails cleanly (#12370)', async () => {
+    gate.open()
+    let starts = 0
+    makeHost({
+      initMessage: () => ({
+        type: 'init',
+        start: ++starts,
+        mode: 'renew-after-ready',
+      }),
+      policy: {
+        initialDelayMs: 20,
+        maxDelayMs: 40,
+        healthyAfterMs: 60_000,
+        maxCrashes: 3,
+        crashWindowMs: 60_000,
+      },
+    })
+
+    host.start()
+    await vi.waitFor(() => expect(host.state).toBe('failed'), { timeout: 5_000 })
+    expect(starts).toBe(3)
+    expect(host.restarts).toBe(2)
+    expect(running()).toHaveLength(0)
+    await expect(host.ready()).rejects.toThrow('exited too often')
   })
 })

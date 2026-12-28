@@ -1,6 +1,7 @@
 // 各智能体模型服务商适配器共用的安全校验、脱敏、自定义请求头编解码与端点匹配工具。
 
 import {
+  PROVIDER_MAX_MODEL_ID_CHARS,
   maskKeyLast4,
   matchesEndpointMap,
   normalizeProtocolEndpointUrl,
@@ -10,7 +11,6 @@ import {
 import type { ProviderPresetHint } from './port'
 
 const MAX_URL_CHARS = 2048
-const MAX_MODEL_CHARS = 256
 const MAX_KEY_CHARS = 4096
 const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/
 
@@ -18,6 +18,16 @@ function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i)
     if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+
+function hasDisallowedModelChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029) {
+      return true
+    }
   }
   return false
 }
@@ -46,15 +56,20 @@ export function validateBaseUrl(raw: string, protocol?: ProviderProtocol): strin
   return protocol ? normalizeProtocolEndpointUrl(validated, protocol) : validated
 }
 
-/** 校验模型 ID 为非空、无空白与控制字符的单个标识。 */
+/** Whether `id` is a trimmed, non-empty model identifier free of control characters and line breaks. */
+export function isValidModelId(id: string): boolean {
+  return (
+    id.length > 0 &&
+    id.length <= PROVIDER_MAX_MODEL_ID_CHARS &&
+    id.trim() === id &&
+    !hasDisallowedModelChar(id)
+  )
+}
+
+/** Validates a model identifier as non-empty and free of control characters or line breaks. */
 export function validateModelId(raw: string): string {
   const trimmed = raw.trim()
-  if (
-    trimmed.length === 0 ||
-    trimmed.length > MAX_MODEL_CHARS ||
-    /\s/.test(trimmed) ||
-    hasControlChar(trimmed)
-  ) {
+  if (!isValidModelId(trimmed)) {
     throw new Error('Invalid model identifier')
   }
   return trimmed

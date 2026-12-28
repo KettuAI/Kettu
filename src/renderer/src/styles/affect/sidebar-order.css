@@ -47,7 +47,7 @@
 .ui-as-app[data-collapsed] .kettu-pinned-sort {
   display: none;
 }
-.kettu-pinned-head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-pinned-sort {
+.kettu-pinned-head:is(:hover, [data-focus-visible-within], [data-menu]) .kettu-pinned-sort {
   opacity: 1;
 }
 @media (hover: none), (pointer: coarse), (max-width: 719px) {
@@ -202,7 +202,7 @@ body[data-sidebar-sorting]
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
-.kettu-pg-head-row:is(:hover, :has(:focus-visible), [data-menu]) > .kettu-pg-head {
+.kettu-pg-head-row:is(:hover, [data-focus-visible-within], [data-menu]) > .kettu-pg-head {
   background: var(--hover);
   color: var(--ink);
 }
@@ -228,7 +228,7 @@ body[data-sidebar-sorting]
 .kettu-pg-rename[data-open] .kettu-pg-head__arrow {
   transform: rotate(90deg);
 }
-.kettu-pg-head-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-pg-head__arrow {
+.kettu-pg-head-row:is(:hover, [data-focus-visible-within], [data-menu]) .kettu-pg-head__arrow {
   color: var(--muted);
 }
 /* The count is smaller than the name, so the two share a baseline rather than a middle. */
@@ -269,16 +269,16 @@ body[data-sidebar-sorting]
   opacity: 0;
   transition: opacity var(--duration-fast) ease;
 }
-.kettu-pg-head-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-pg-head__tools {
+.kettu-pg-head-row:is(:hover, [data-focus-visible-within], [data-menu]) .kettu-pg-head__tools {
   opacity: 1;
 }
 @media (hover: hover) and (pointer: fine) and (min-width: 720px) {
-  .kettu-pg-head-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-pg-head__status {
+  .kettu-pg-head-row:is(:hover, [data-focus-visible-within], [data-menu]) .kettu-pg-head__status {
     opacity: 0;
     transition: none;
   }
   /* A long name stops short of the More and New tools that overlay the row end. */
-  .kettu-pg-head-row:is(:hover, :has(:focus-visible), [data-menu]) > .kettu-pg-head {
+  .kettu-pg-head-row:is(:hover, [data-focus-visible-within], [data-menu]) > .kettu-pg-head {
     padding-right: 58px;
   }
 }

@@ -6,6 +6,7 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import { hostOfScopedBotId } from '@shared/bot-sidebar-dedupe'
+import { referencedHostMentions } from '@shared/host-mentions'
 import { referencedModelMentions } from '@shared/model-mentions'
 import { PLUGIN_REF_ID, PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import { PLUGIN_ID } from '@shared/plugins'
@@ -41,14 +42,12 @@ import {
   draftArtifactAttachments,
   formatAttachedArtifactsPrompt,
   hydrateDraftArtifactAttachments,
-  restoreDraftArtifactAttachments,
   setDraftArtifactAttachments,
 } from '@renderer/features/session/composer/artifact-attachments'
 import {
   draftBrowserAnnotations,
   formatBrowserAnnotationsPrompt,
   hydrateDraftBrowserAnnotations,
-  restoreDraftBrowserAnnotations,
   setDraftBrowserAnnotations,
 } from '@renderer/features/session/composer/browser-annotations'
 import {
@@ -66,15 +65,13 @@ import {
 } from '@renderer/features/session/composer/returned-messages'
 import { textAbove } from '@renderer/features/session/composer/returned-text'
 import { mentionResolver, NO_SURFACES, pluginRefs } from '@renderer/features/session/composer/chips'
+import { draftQuotes, setDraftQuotes } from '@renderer/features/session/composer/draft-quotes'
 import {
-  draftQuotes,
-  hydrateDraftQuotes,
-  setDraftQuotes,
-} from '@renderer/features/session/composer/draft-quotes'
+  draftHostMentions,
+  setDraftHostMentions,
+} from '@renderer/features/session/composer/host-mentions'
 import {
   draftModelMentions,
-  hydrateDraftModelMentions,
-  restoreDraftModelMentions,
   setDraftModelMentions,
 } from '@renderer/features/session/composer/model-mentions'
 import {
@@ -84,9 +81,7 @@ import {
 } from '@renderer/features/session/composer/plugin-mentions'
 import {
   draftSessionMentions,
-  hydrateDraftSessionMentions,
   noteSessionMentionDeleted,
-  restoreDraftSessionMentions,
   setDraftSessionMentions,
 } from '@renderer/features/session/composer/session-mentions'
 import {
@@ -107,7 +102,12 @@ import {
   savedAttachmentsOf,
 } from '@renderer/features/session/composer/attachments'
 import { noteGoneSession, saysGone } from './gone-sessions'
-import { splitRestorablePrompt } from './restorable-prompt'
+import {
+  clearDraftPromptRefs,
+  hydrateInlinePromptRefs,
+  restoreParsedPromptRefs,
+  splitRestorablePrompt,
+} from './restorable-prompt'
 import { composeNewSessionDraftText } from '@renderer/features/session/new-session/first-prompt'
 import { loadMarkdown, preloadRenderers } from '@renderer/features/session/markdown/preload'
 import { refreshQueue, settleQueuedRequest } from '@renderer/features/session/queue-request'
@@ -141,7 +141,8 @@ import {
   useAgentOptionsStore,
   type OptionValues,
 } from '@renderer/stores/agent-options'
-import { setPendingSwitch, useAgentSwitchStore } from '@renderer/stores/agent-switch'
+import { clearStagedSwitch, stagedSwitchTarget } from '@renderer/features/session/send-with-switch'
+import { setPendingSwitch } from '@renderer/stores/agent-switch'
 import { agentName, useAgentsStore } from '@renderer/stores/agents'
 import {
   draftAttachments,
@@ -459,9 +460,7 @@ function draftIsPrompt(
   draft: string,
   expectedText: string = promptText(prompt),
 ): boolean {
-  hydrateDraftQuotes(draft)
-  hydrateDraftSessionMentions(draft)
-  hydrateDraftModelMentions(draft)
+  hydrateInlinePromptRefs(draft)
   const ids = contentAttachments(prompt).map((a) => a.id)
   const items = draftAttachments(draft).filter((item) => item.status !== 'failed')
   const composed = composeNewSessionDraftText({
@@ -469,6 +468,7 @@ function draftIsPrompt(
     quotes: draftQuotes(draft),
     sessionMentions: draftSessionMentions(draft),
     modelMentions: draftModelMentions(draft),
+    hostMentions: draftHostMentions(draft),
     browserAnnotations: draftBrowserAnnotations(draft),
     artifacts: draftArtifactAttachments(draft),
   })
@@ -656,6 +656,7 @@ export async function createSession(
         heldQuotes: held?.quotes ?? [],
         heldSessionMentions: held?.sessionMentions ?? [],
         heldModelMentions: held?.modelMentions ?? [],
+        heldHostMentions: held?.hostMentions ?? [],
         heldArtifacts: held?.artifacts ?? [],
         heldBrowserAnnotations: held?.browserAnnotations ?? [],
       })
@@ -726,14 +727,7 @@ export async function createSession(
     } else if (prompt !== null && draftIsEmpty(draftKey)) {
       const parsed = splitRestorablePrompt(expectedDraftText, hostId)
       writeDraft(draftKey, parsed.text)
-      if (parsed.artifacts.length > 0) {
-        restoreDraftArtifactAttachments(draftKey, parsed.artifacts)
-      }
-      if (parsed.browserAnnotations.length > 0) {
-        restoreDraftBrowserAnnotations(draftKey, parsed.browserAnnotations)
-      }
-      restoreDraftSessionMentions(draftKey, parsed.sessionMentions)
-      restoreDraftModelMentions(draftKey, parsed.modelMentions)
+      restoreParsedPromptRefs(draftKey, parsed)
       restoreAttachments(draftKey, prompt, hostId)
       flushDraft(draftKey)
       noteDraftReturned(draftKey, messageId)
@@ -782,10 +776,8 @@ export async function editFromMessage(
   const incoming = sentAttachmentCount(sessionId, entryId)
   const over = attachmentsOver(sessionId, incoming)
   if (over > 0) return { edited: false, over }
-  hydrateDraftQuotes(sessionId)
+  hydrateInlinePromptRefs(sessionId)
   hydrateDraftMentions(sessionId)
-  hydrateDraftSessionMentions(sessionId)
-  hydrateDraftModelMentions(sessionId)
   hydrateDraftArtifactAttachments(sessionId)
   hydrateDraftBrowserAnnotations(sessionId)
   hydrateDraftDelegateTarget(sessionId)
@@ -801,6 +793,7 @@ export async function editFromMessage(
     {
       quotes: draftQuotes(sessionId),
       modelMentions: draftModelMentions(sessionId),
+      hostMentions: draftHostMentions(sessionId),
       sessionMentions: draftSessionMentions(sessionId),
       delegateTarget: draftDelegateTarget(sessionId),
     },
@@ -841,16 +834,7 @@ export async function editFromMessage(
   const message = parsed.text
   const written = readDraft(sessionId)
   writeDraft(sessionId, !message ? written : written.trim() ? `${message}\n\n${written}` : message)
-  if (parsed.artifacts.length > 0) {
-    restoreDraftArtifactAttachments(sessionId, parsed.artifacts)
-  }
-  if (parsed.browserAnnotations.length > 0) {
-    restoreDraftBrowserAnnotations(sessionId, parsed.browserAnnotations)
-  }
-  if (parsed.sessionMentions.length > 0) {
-    restoreDraftSessionMentions(sessionId, parsed.sessionMentions)
-  }
-  restoreDraftModelMentions(sessionId, parsed.modelMentions)
+  restoreParsedPromptRefs(sessionId, parsed)
   const items = draftAttachments(sessionId)
   const left = restoreAttachments(sessionId, content, hostId)
   // The message's attachments go in front of those the composer held.
@@ -937,22 +921,10 @@ export async function editQueuedMessage(
       writeDraftAttachments(sessionId, savedAttachmentsOf(draftAttachments(sessionId)))
     }
     const parsed = splitRestorablePrompt(promptText(item.content), hostId)
-    if (parsed.artifacts.length > 0) {
-      hydrateDraftArtifactAttachments(sessionId)
-      restoreDraftArtifactAttachments(sessionId, parsed.artifacts)
-    }
-    if (parsed.browserAnnotations.length > 0) {
-      hydrateDraftBrowserAnnotations(sessionId)
-      restoreDraftBrowserAnnotations(sessionId, parsed.browserAnnotations)
-    }
-    if (parsed.sessionMentions.length > 0) {
-      hydrateDraftSessionMentions(sessionId)
-      restoreDraftSessionMentions(sessionId, parsed.sessionMentions)
-    }
-    if (parsed.modelMentions.length > 0) {
-      hydrateDraftModelMentions(sessionId)
-      restoreDraftModelMentions(sessionId, parsed.modelMentions)
-    }
+    restoreParsedPromptRefs(sessionId, parsed, {
+      hydrateFirst: true,
+      hydrateArtifactsAndBrowser: true,
+    })
     const body = parsed.text.trim() ? parsed.text.trimEnd() : ''
     const links = item.content.flatMap((c) =>
       c.type === 'ref' && c.ref.kind === 'link' && c.ref.uri.trim() ? [c.ref.uri.trim()] : [],
@@ -992,15 +964,15 @@ export async function putBackRewound(sessionId: string): Promise<void> {
   const raw = promptText(draft)
   const meta = splitRewoundDraftMetadata(raw)
   const parsed = splitRestorablePrompt(meta ? meta.text : raw, hostId)
-  if (!meta) {
-    hydrateDraftQuotes(sessionId)
-    hydrateDraftModelMentions(sessionId)
-    hydrateDraftSessionMentions(sessionId)
-  }
+  if (!meta) hydrateInlinePromptRefs(sessionId)
   const quotes = referencedDraftQuotes(parsed.text, meta ? meta.quotes : draftQuotes(sessionId))
   const modelMentions = referencedModelMentions(parsed.text, [
     ...parsed.modelMentions,
     ...(meta ? meta.modelMentions : draftModelMentions(sessionId)),
+  ])
+  const hostMentions = referencedHostMentions(parsed.text, [
+    ...parsed.hostMentions,
+    ...(meta ? meta.hostMentions : draftHostMentions(sessionId)),
   ])
   const sessionMentions = referencedDraftSessionMentions(
     parsed.text,
@@ -1011,6 +983,7 @@ export async function putBackRewound(sessionId: string): Promise<void> {
   setDraftBrowserAnnotations(sessionId, parsed.browserAnnotations)
   setDraftQuotes(sessionId, quotes)
   setDraftModelMentions(sessionId, modelMentions)
+  setDraftHostMentions(sessionId, hostMentions)
   setDraftSessionMentions(sessionId, sessionMentions)
   setDraftDelegateTarget(sessionId, meta?.delegateTarget ?? null)
   resetAttachments(sessionId, draft, hostId)
@@ -1032,31 +1005,17 @@ export async function retrySession(
     switchAgent?: RetrySwitchAgentParams
   },
 ): Promise<void> {
-  const pending = options?.switchAgent
-    ? null
-    : (useAgentSwitchStore.getState().pending[sessionId] ?? null)
-  const language = i18n.language || undefined
-  const switchAgent: RetrySwitchAgentParams | undefined =
-    options?.switchAgent ??
-    (pending
-      ? {
-          agentId: pending.agentId,
-          ...(Object.keys(pending.values).length > 0 ? { options: pending.values } : {}),
-          ...(pending.provider !== undefined ? { provider: pending.provider } : {}),
-          ...(pending.role !== undefined
-            ? { role: pending.role === null ? null : pending.role.ref }
-            : {}),
-          ...(pending.summarize ? { summarize: true } : {}),
-          ...(language ? { language } : {}),
-        }
-      : undefined)
+  const staged = options?.switchAgent ? null : stagedSwitchTarget(sessionId)
+  const switchAgent: RetrySwitchAgentParams | undefined = options?.switchAgent ?? staged?.target
   const state = useThreadsStore.getState().replicas[sessionId]?.state
   const failed = state ? retryableTurn(state) : null
   const continuesInPlace =
     state !== null && state !== undefined && failed !== null && failedAfterTurnEnd(state, failed)
   const retryContent = options?.content ?? failed?.prompt.content
   await host('sessions.retry', switchAgent ? { sessionId, switchAgent } : { sessionId })
-  if (pending || options?.switchAgent) {
+  if (staged) {
+    clearStagedSwitch(sessionId, staged.kind)
+  } else if (options?.switchAgent) {
     setPendingSwitch(sessionId, null)
   }
   if (continuesInPlace || !retryContent || retryContent.length === 0) return
@@ -1081,17 +1040,16 @@ export function clearReturnedDraft(
 ): void {
   if (expectedText === undefined) return
   hydrateDraftAttachments(sessionId)
-  hydrateDraftQuotes(sessionId)
+  hydrateInlinePromptRefs(sessionId)
   hydrateDraftBrowserAnnotations(sessionId)
   hydrateDraftArtifactAttachments(sessionId)
   hydrateDraftDelegateTarget(sessionId)
-  hydrateDraftModelMentions(sessionId)
-  hydrateDraftSessionMentions(sessionId)
   const composed = composeNewSessionDraftText({
     text: readDraft(sessionId),
     quotes: draftQuotes(sessionId),
     sessionMentions: draftSessionMentions(sessionId),
     modelMentions: draftModelMentions(sessionId),
+    hostMentions: draftHostMentions(sessionId),
     browserAnnotations: draftBrowserAnnotations(sessionId),
     artifacts: draftArtifactAttachments(sessionId),
   })
@@ -1102,11 +1060,7 @@ export function clearReturnedDraft(
   if (held.sort().join('\n') !== [...(expectedAttachmentIds ?? [])].sort().join('\n')) return
   // Neither comes back with a message, so the user added it since.
   if (commentsOf(sessionId).length > 0 || draftDelegateTarget(sessionId)) return
-  setDraftArtifactAttachments(sessionId, [])
-  setDraftBrowserAnnotations(sessionId, [])
-  setDraftQuotes(sessionId, [])
-  setDraftModelMentions(sessionId, [])
-  setDraftSessionMentions(sessionId, [])
+  clearDraftPromptRefs(sessionId)
   clearDraft(sessionId)
   if (retryContent) releaseResent(sessionId, retryContent)
   else releaseResentDraft(sessionId)
@@ -1151,20 +1105,7 @@ export async function takeReturnedMessages(
     const written = readDraft(draft)
     const next = draftIsEmpty(draft) || !written ? text : text ? `${written}\n\n${text}` : written
     writeDraft(draft, next)
-    if (parsed.artifacts.length > 0) {
-      restoreDraftArtifactAttachments(draft, parsed.artifacts)
-    }
-    if (parsed.browserAnnotations.length > 0) {
-      restoreDraftBrowserAnnotations(draft, parsed.browserAnnotations)
-    }
-    if (parsed.sessionMentions.length > 0) {
-      hydrateDraftSessionMentions(draft)
-      restoreDraftSessionMentions(draft, parsed.sessionMentions)
-    }
-    if (parsed.modelMentions.length > 0) {
-      hydrateDraftModelMentions(draft)
-      restoreDraftModelMentions(draft, parsed.modelMentions)
-    }
+    restoreParsedPromptRefs(draft, parsed, { hydrateFirst: true })
     over = Math.max(over, restoreAttachments(draft, content, messageHostId))
     setSendAside(draft, true)
     flushDraft(draft)

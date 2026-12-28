@@ -1276,7 +1276,7 @@
     opacity var(--duration-fast) var(--ease-out-quint),
     transform var(--duration-fast) var(--ease-out-quint);
 }
-.kp-ftab:is(:hover, :has(:focus-visible)):not([data-dragging]) .kp-ftab__dirty {
+.kp-ftab:is(:hover, [data-focus-visible-within]):not([data-dragging]) .kp-ftab__dirty {
   opacity: 0;
   transform: translateY(-50%) scale(0.5);
 }
@@ -1298,7 +1298,7 @@
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
-.kp-ftab:is(:hover, :has(:focus-visible)):not([data-dragging]) .kp-ftab__close {
+.kp-ftab:is(:hover, [data-focus-visible-within]):not([data-dragging]) .kp-ftab__close {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;

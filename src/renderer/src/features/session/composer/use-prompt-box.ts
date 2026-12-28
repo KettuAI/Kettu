@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -13,6 +14,7 @@ import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import { resolveComposerPasteAction } from '@shared/composer-attachments'
 import { SESSION_MENTION_LIMIT, type SessionMentionRef } from '@shared/bot-session-mentions'
 import type { BrowserElementAnnotation } from '@shared/browser'
+import type { HostMentionRef } from '@shared/host-mentions'
 import type { ModelMentionRef } from '@shared/model-mentions'
 import type { PendingSend } from '@shared/pending-send'
 import type { PluginMentionRef } from '@shared/plugin-refs'
@@ -97,6 +99,12 @@ import {
 import type { ComposerEditorHandle } from './editor'
 import { mapCaretOffset, normalizeLineBreaks } from './editor-selection'
 import {
+  draftHostMentions,
+  hydrateDraftHostMentions,
+  restoreDraftHostMentions,
+  setDraftHostMentions,
+} from './host-mentions'
+import {
   draftModelMentions,
   hydrateDraftModelMentions,
   restoreDraftModelMentions,
@@ -131,6 +139,7 @@ export interface Taken {
   quotes: readonly DraftQuote[]
   sessionMentions: readonly SessionMentionRef[]
   modelMentions: readonly ModelMentionRef[]
+  hostMentions: readonly HostMentionRef[]
   artifacts: readonly AttachedArtifact[]
   browserAnnotations: readonly BrowserElementAnnotation[]
   delegateTarget: DelegateTarget | null
@@ -277,6 +286,7 @@ export function usePromptBox({
     hydrateDraftQuotes(draft)
     hydrateDraftSessionMentions(draft)
     hydrateDraftModelMentions(draft)
+    hydrateDraftHostMentions(draft)
     hydrateDraftArtifactAttachments(draft)
     hydrateDraftBrowserAnnotations(draft)
     hydrateDraftDelegateTarget(draft)
@@ -306,6 +316,7 @@ export function usePromptBox({
   const editor = useRef<ComposerEditorHandle>(null)
   const {
     position: historyPosition,
+    isBrowsing: isBrowsingHistory,
     move: moveHistory,
     cancel: cancelHistory,
     close: closeHistory,
@@ -344,6 +355,7 @@ export function usePromptBox({
     hydrateDraftQuotes(draft)
     hydrateDraftSessionMentions(draft)
     hydrateDraftModelMentions(draft)
+    hydrateDraftHostMentions(draft)
     hydrateDraftArtifactAttachments(draft)
     hydrateDraftBrowserAnnotations(draft)
     hydrateDraftDelegateTarget(draft)
@@ -368,6 +380,65 @@ export function usePromptBox({
     setError(pendingSendError(nextPendingState))
   }, [draft, source, closeHistory, pendingSendError])
   useEffect(() => showsDraft(draft, () => editor.current?.text() ?? source.text), [draft, source])
+  // Sync external draft mutations (e.g. failed send restore) when a kept composer becomes visible
+  // again from an Activity slot, without clobbering restored input-history browsing.
+  const needsRevealSync = useRef(false)
+  const syncDraftOnReveal = useEffectEvent(() => {
+    if (activeDraft.current !== draft) return
+    hydrateDraftMentions(draft)
+    hydrateDraftQuotes(draft)
+    hydrateDraftSessionMentions(draft)
+    hydrateDraftModelMentions(draft)
+    hydrateDraftHostMentions(draft)
+    hydrateDraftArtifactAttachments(draft)
+    hydrateDraftBrowserAnnotations(draft)
+    hydrateDraftDelegateTarget(draft)
+    if (isBrowsingHistory()) return
+    const stored = readDraft(draft)
+    const current = editor.current?.text() ?? source.text
+    if (stored !== current) {
+      source.set(stored, null)
+      editor.current?.openDraft(stored)
+    } else if (source.text !== stored) {
+      source.set(stored, null)
+    }
+  })
+  useLayoutEffect(() => {
+    if (needsRevealSync.current) {
+      needsRevealSync.current = false
+      syncDraftOnReveal()
+    }
+    return () => {
+      needsRevealSync.current = true
+    }
+  }, [])
+  const needsPendingSync = useRef(false)
+  const pendingStateRef = useRef(pendingSendState)
+  useEffect(() => {
+    pendingStateRef.current = pendingSendState
+  }, [pendingSendState])
+  const syncPendingSendOnReveal = useEffectEvent(() => {
+    const nextPendingState = pendingSendStateOf(draft)
+    if (pendingStateRef.current === nextPendingState) return
+    setPendingSendState(nextPendingState)
+    setError((prevError) => {
+      if (nextPendingState !== null) return pendingSendError(nextPendingState)
+      return prevError === unsureText || prevError === unconfirmedText ? null : prevError
+    })
+  })
+  useEffect(() => {
+    let cancelled = false
+    if (needsPendingSync.current) {
+      needsPendingSync.current = false
+      queueMicrotask(() => {
+        if (!cancelled) syncPendingSendOnReveal()
+      })
+    }
+    return () => {
+      cancelled = true
+      needsPendingSync.current = true
+    }
+  }, [])
   // A send that got no answer, from before the app restarted or the session was left, too.
   useEffect(() => watchDraftSend(draft, hostId), [draft, hostId])
 
@@ -836,6 +907,7 @@ export function usePromptBox({
     const quotes = draftQuotes(draft)
     const sessionMentions = draftSessionMentions(draft)
     const modelMentions = draftModelMentions(draft)
+    const hostMentions = draftHostMentions(draft)
     const attachedArtifacts = draftArtifactAttachments(draft)
     const annotations = draftBrowserAnnotations(draft)
     const delegate = draftDelegateTarget(draft)
@@ -851,6 +923,7 @@ export function usePromptBox({
     setDraftQuotes(draft, [])
     setDraftSessionMentions(draft, [])
     setDraftModelMentions(draft, [])
+    setDraftHostMentions(draft, [])
     setDraftArtifactAttachments(draft, [])
     setDraftBrowserAnnotations(draft, [])
     setDraftDelegateTarget(draft, null)
@@ -864,6 +937,7 @@ export function usePromptBox({
       quotes,
       sessionMentions,
       modelMentions,
+      hostMentions,
       artifacts: attachedArtifacts,
       browserAnnotations: annotations,
       delegateTarget: delegate,
@@ -879,6 +953,7 @@ export function usePromptBox({
       quotes,
       sessionMentions,
       modelMentions,
+      hostMentions,
       artifacts: attachedArtifacts,
       browserAnnotations: annotations,
       delegateTarget: delegate,
@@ -888,6 +963,7 @@ export function usePromptBox({
         restoreDraftQuotes(draft, quotes)
         restoreDraftSessionMentions(draft, sessionMentions)
         restoreDraftModelMentions(draft, modelMentions)
+        restoreDraftHostMentions(draft, hostMentions)
         putBackDraft(draft, prompt, held)
         restoreDraftMentions(draft, mentions)
         restoreDraftArtifactAttachments(draft, attachedArtifacts)

@@ -39,14 +39,17 @@ beforeEach(() => {
   calls = []
   answer = ({ hostId, method, params }) => {
     if (method === 'artifacts.read') {
+      const version = (params.version as number | undefined) ?? 2
+      const fileEntry = (filePath: string, type: string) => ({
+        path: filePath,
+        size: Buffer.byteLength(`${hostId[0]}:${filePath}:v${String(version)}`),
+        type,
+      })
       return {
         title: `On ${hostId[0]}`,
-        version: (params.version as number | undefined) ?? 2,
+        version,
         html: '',
-        files: [
-          { path: 'index.html', size: 1, type: 'text/html' },
-          { path: 'img/a.png', size: 1, type: 'image/png' },
-        ],
+        files: [fileEntry('index.html', 'text/html'), fileEntry('img/a.png', 'image/png')],
       }
     }
     if (method === 'artifacts.file') {
@@ -200,6 +203,57 @@ describe("another host's artifacts in main", () => {
     await again.fetch(HOST_A, ID, 2, ['index.html'])
     expect(fileCalls()).toHaveLength(2)
     expect(readFileSync(found.files[0]!.file, 'utf8')).toBe('a:index.html:v2')
+  })
+
+  it('refetches a cached file whose on-disk size disagrees with declared file.size (#12427)', async () => {
+    const found = await remote.content(HOST_A, ID, 2)
+    if (found.kind !== 'found') throw new Error('not found')
+    await remote.fetch(HOST_A, ID, 2, ['index.html'])
+    expect(fileCalls()).toHaveLength(1)
+    expect(readFileSync(found.files[0]!.file, 'utf8')).toBe('a:index.html:v2')
+
+    // Truncating the cached file on disk must invalidate the cache hit even after prune/changed.
+    writeFileSync(found.files[0]!.file, 'a:in')
+    await remote.prune()
+    remote.changed()
+    await remote.fetch(HOST_A, ID, 2, ['index.html'])
+    expect(fileCalls()).toHaveLength(2)
+    expect(readFileSync(found.files[0]!.file, 'utf8')).toBe('a:index.html:v2')
+
+    // Oversized corruption on disk must also trigger a refetch.
+    writeFileSync(found.files[0]!.file, 'a:index.html:v2:extra-bytes')
+    await remote.fetch(HOST_A, ID, 2, ['index.html'])
+    expect(fileCalls()).toHaveLength(3)
+    expect(readFileSync(found.files[0]!.file, 'utf8')).toBe('a:index.html:v2')
+  })
+
+  it('rejects writing downloaded bytes whose byteLength does not match declared file.size (#12427)', async () => {
+    const base = answer
+    let mode: 'short' | 'long' | 'full' = 'short'
+    answer = (call) => {
+      if (call.method === 'artifacts.file') {
+        if (mode === 'short') return { type: '', bytes: new TextEncoder().encode('a:in') }
+        if (mode === 'long') {
+          return { type: '', bytes: new TextEncoder().encode('a:index.html:v2:extra') }
+        }
+      }
+      return base(call)
+    }
+
+    const found = await remote.content(HOST_A, ID, 2)
+    if (found.kind !== 'found') throw new Error('not found')
+
+    await expect(remote.fetch(HOST_A, ID, 2, ['index.html'])).rejects.toThrow(/expected/)
+    expect(existsSync(found.files[0]!.file)).toBe(false)
+
+    mode = 'long'
+    await expect(remote.fetch(HOST_A, ID, 2, ['index.html'])).rejects.toThrow(/expected/)
+    expect(existsSync(found.files[0]!.file)).toBe(false)
+
+    mode = 'full'
+    await remote.fetch(HOST_A, ID, 2, ['index.html'])
+    expect(readFileSync(found.files[0]!.file, 'utf8')).toBe('a:index.html:v2')
+    expect(fileCalls()).toHaveLength(3)
   })
 
   it('stays within its size, the versions used longest ago going first', async () => {

@@ -27,7 +27,7 @@ export function DataTable({ card, plain = false }: { card: ReplyCard; plain?: bo
       return descending ? -order : order
     })
   }, [card.rows, sort, kinds, i18n.language])
-  if (!card.head) return <WaitRows count={3} height={40} />
+  if (!card.head) return card.done ? null : <WaitRows count={3} height={40} />
 
   const press = (column: number) =>
     remember({

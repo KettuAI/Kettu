@@ -509,6 +509,11 @@
 .kmp-prov[data-first] {
   margin-right: 2px;
 }
+/* When a model line also surfaces a speed tier (e.g. Fast), collapse origin before truncating
+   the model name at narrow widths. */
+.kmp-model-words:has(> [data-model-speed]) > .kmp-prov {
+  min-width: 0;
+}
 .ui-mdpc__trigger > .kmp-prov {
   margin-left: -2px;
   color: var(--ui-mdpc-muted);

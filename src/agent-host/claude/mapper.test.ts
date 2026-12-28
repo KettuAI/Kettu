@@ -1666,3 +1666,192 @@ describe('thought closing on content_block_stop', () => {
     expect(scope.thoughts.size).toBe(0)
   })
 })
+
+describe('system/quick_reply mapping', () => {
+  it('attaches quick_reply text to the matching steered user entry by message_uuid', () => {
+    let thread = threadFromSnapshot({
+      session: {
+        id: 's',
+        agentId: 'claude-code',
+        projectPath: os.tmpdir(),
+        acpSessionId: 'claude-1',
+        status: 'running',
+        title: null,
+        config: [],
+        commands: [],
+        usage: null,
+        error: null,
+        turnStartedAt: 1_000,
+        turnStartUsed: null,
+        createdAt: 0,
+        updatedAt: 0,
+        parentId: null,
+        origin: 'user',
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries: [
+        {
+          kind: 'user',
+          id: 'e:1',
+          content: [{ type: 'text', text: 'Check tests too' }],
+          steered: true,
+          agentRef: 'steer-uuid-1',
+          quickReply: { pendingRead: true, pendingReply: true },
+        },
+      ],
+      seq: 0,
+    })
+    const mapper = new ClaudeMapper('claude-1', os.tmpdir())
+    const scope = newTurnScope()
+    let n = 1
+    const apply = (message: SdkMessage) => {
+      for (const delivery of mapper.live(message) ?? []) {
+        const out = delivery.map({
+          thread,
+          replaying: false,
+          cancelling: false,
+          scope,
+          now: 1_000,
+          nextId: () => `e:${++n}`,
+          sessionIdFor: () => null,
+        })
+        thread = applyPatches(thread, out.patches)
+      }
+    }
+
+    apply({
+      type: 'system',
+      subtype: 'quick_reply',
+      message_uuid: 'steer-uuid-1',
+      text: 'Got it — will run tests right after this step.\r\n',
+      session_id: 'claude-1',
+    } as SdkMessage)
+
+    expect(thread.byId['e:1']).toMatchObject({
+      kind: 'user',
+      agentRef: 'steer-uuid-1',
+      quickReply: {
+        pendingRead: true,
+        text: 'Got it — will run tests right after this step.',
+      },
+    })
+
+    // Unknown uuid is safely ignored.
+    apply({
+      type: 'system',
+      subtype: 'quick_reply',
+      message_uuid: 'missing-uuid',
+      text: 'Ignored',
+      session_id: 'claude-1',
+    } as SdkMessage)
+
+    // Once settled to null (main turn read/cancelled before reply), a late quick_reply does not pop in.
+    thread = applyPatches(thread, [
+      { op: 'entry.update', id: 'e:1', changes: { quickReply: null } },
+    ])
+    apply({
+      type: 'system',
+      subtype: 'quick_reply',
+      message_uuid: 'steer-uuid-1',
+      text: 'Too late',
+      session_id: 'claude-1',
+    } as SdkMessage)
+    expect(thread.byId['e:1']).toMatchObject({ quickReply: null })
+  })
+
+  it('filters initial streaming placeholder usage records until real token usage arrives (#12887)', () => {
+    const initialUsage = {
+      used: 340_000,
+      size: 1_000_000,
+      cost: null,
+      tokens: null,
+    }
+    // Streaming placeholder on message_start and intermediate assistant record exceeds 1M window.
+    const midStream = run(
+      [
+        {
+          type: 'stream_event',
+          uuid: 's-placeholder',
+          event: {
+            type: 'message_start',
+            message: {
+              id: 'msg-1m',
+              model: 'claude-opus-5',
+              usage: {
+                input_tokens: 1_570_000,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+                output_tokens: 0,
+              },
+            },
+          },
+        },
+        {
+          type: 'assistant',
+          uuid: 'a-placeholder-1',
+          message: {
+            id: 'msg-1m',
+            model: 'claude-opus-5',
+            stop_reason: null,
+            content: [{ type: 'thinking', thinking: 'Checking...' }],
+            usage: {
+              input_tokens: 1_570_000,
+              cache_read_input_tokens: 0,
+              cache_creation_input_tokens: 0,
+              output_tokens: 0,
+            },
+          },
+        },
+        {
+          type: 'assistant',
+          uuid: 'a-placeholder-2',
+          message: {
+            id: 'msg-1m',
+            model: 'claude-opus-5',
+            stop_reason: null,
+            content: [{ type: 'text', text: 'Working' }],
+            usage: {
+              input_tokens: 720_000,
+              cache_read_input_tokens: 0,
+              cache_creation_input_tokens: 0,
+              output_tokens: 0,
+            },
+          },
+        },
+      ],
+      initialUsage,
+    )
+    expect(midStream.thread.session.usage?.used).toBe(340_000)
+    expect(midStream.thread.session.lastRequest?.input).toBeNull()
+
+    // Once real token usage arrives on the final assistant message, usage and lastRequest update.
+    const settled = run(
+      [
+        {
+          type: 'assistant',
+          uuid: 'a-final',
+          message: {
+            id: 'msg-1m',
+            model: 'claude-opus-5',
+            stop_reason: 'end_turn',
+            content: [{ type: 'text', text: 'Done.' }],
+            usage: {
+              input_tokens: 120,
+              cache_read_input_tokens: 345_000,
+              cache_creation_input_tokens: 1_200,
+              output_tokens: 480,
+            },
+          },
+        },
+      ],
+      midStream.thread.session.usage,
+    )
+    expect(settled.thread.session.usage).toMatchObject({
+      used: 346_800,
+      size: 1_000_000,
+    })
+  })
+})

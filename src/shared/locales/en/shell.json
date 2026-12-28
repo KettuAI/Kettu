@@ -102,6 +102,9 @@
     "wheelZoom": "Zoom over a conversation",
     "wheel": "Scroll",
     "showShortcuts": "This list",
+    "filesSearch": "Find file in workspace",
+    "newBrowserTab": "New browser tab",
+    "devTools": "Toggle browser DevTools",
     "close": "Close tab or leave session",
     "quit": "Quit Kettu",
     "previousSession": "Previous session",
@@ -218,6 +221,15 @@
     "empty": {
       "title": "Open in the side panel",
       "text": "Everything open beside the session sits in one row of tabs. What the agent opens shows here too."
+    },
+    "cards": {
+      "noChanges": "No changes",
+      "off": {
+        "noProject": "No project",
+        "firstMessage": "Send a message",
+        "noDevices": "Needs an SDK",
+        "otherHost": "This computer only"
+      }
     },
     "unavailable": {
       "noProjectTitle": "No project selected",

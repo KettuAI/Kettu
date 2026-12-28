@@ -8,6 +8,7 @@ import type { RoutinesManager } from '../routines/manager'
 export function routineSessions(
   sessions: SessionManager,
   ready: () => Promise<void>,
+  hasOpenDispatches?: (sessionId: string) => boolean,
 ): RoutineSessions {
   return {
     createRun: async (params) => {
@@ -21,6 +22,8 @@ export function routineSessions(
     settledRunHold: (sessionId) => sessions.runRetention.settledHold(sessionId),
     isUnreadable: (sessionId) => sessions.isUnreadable(sessionId),
     inFront: (sessionId) => sessions.showing(sessionId).length > 0,
+    hasOpenChildSessions: (sessionId) =>
+      sessions.hasOpenRoutineChildSessions(sessionId) || (hasOpenDispatches?.(sessionId) ?? false),
     summary: (sessionId) => (sessions.has(sessionId) ? sessions.summary(sessionId) : null),
   }
 }

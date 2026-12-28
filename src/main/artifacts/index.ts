@@ -1,6 +1,6 @@
 // Main's side of artifacts: the protocol, its guards, and the origins each window opened.
 
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   app,
   type BrowserWindow,
@@ -91,6 +91,8 @@ export interface ArtifactsDeps {
   /** Where the files main fetched from other hosts lie. */
   remoteDir?: string
   thumbnailDir: string
+  /** Where open-external/reveal copies are staged. Defaults to a private sibling folder of `contentDir`. */
+  tempDir?: string
   /** Has the host make an artifact of a file or folder, in a project, or No project when null. */
   importFile(path: string, project: string | null): Promise<NonNullable<ArtifactImportResult>>
   /** Passes a page's capability message to the host; returns the cancel. */
@@ -171,6 +173,7 @@ export class Artifacts {
       ...(deps.ready && { ready: deps.ready }),
       contentDir: deps.contentDir,
       remoteDir: deps.remoteDir,
+      tempDir: deps.tempDir ?? join(dirname(deps.contentDir), 'staged'),
       importFile: (path, project) => deps.importFile(path, project),
       ...(deps.embeddedDiagrams && { embeddedDiagrams: deps.embeddedDiagrams }),
     })

@@ -19,6 +19,7 @@ export interface BotPrepareTarget {
   agentId: AgentId
   model: string | null
   effort: string | null
+  serviceTier?: string | null
   mode: string | null
   /** Effective chat grant level so level changes re-prepare cleanly. */
   level: BotGrantLevel
@@ -68,7 +69,17 @@ const botScopeOf = (hostId: string | null, botId: string): string =>
   `${hostKeyOf(hostId)}\0${botId}`
 
 const keyOf = (t: BotPrepareTarget): string =>
-  JSON.stringify([t.hostId, t.botId, t.chatId, t.agentId, t.model, t.effort, t.mode, t.level])
+  JSON.stringify([
+    t.hostId,
+    t.botId,
+    t.chatId,
+    t.agentId,
+    t.model,
+    t.effort,
+    t.serviceTier ?? null,
+    t.mode,
+    t.level,
+  ])
 
 const scopeKeyOf = (t: Pick<BotPrepareTarget, 'hostId' | 'botId' | 'agentId'>): string =>
   JSON.stringify([t.hostId, t.botId, t.agentId])
@@ -98,6 +109,7 @@ function startPayloadOf(t: BotPrepareTarget): BotChatStart {
     agentId: t.agentId,
     model: t.model,
     effort: t.effort,
+    ...(t.serviceTier ? { serviceTier: t.serviceTier } : {}),
     ...(t.mode !== null ? { mode: t.mode } : {}),
   }
 }

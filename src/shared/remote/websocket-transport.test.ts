@@ -3,7 +3,7 @@ import { Channel } from './channel'
 import { hello, HostLink, type LinkState } from './link'
 import { generateKeyPair, Handshake } from './noise'
 import type { Welcome } from './protocol'
-import { webSocketTransport } from './websocket-transport'
+import { DRAIN_POLL_MS, webSocketTransport } from './websocket-transport'
 
 const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
 
@@ -226,6 +226,40 @@ describe('webSocketTransport local close teardown (#11914)', () => {
     await vi.advanceTimersByTimeAsync(20)
     await drained
     expect(settled).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+
+    transport.close()
+  })
+
+  it('wakes drained(lowWater) promptly at DRAIN_POLL_MS once bufferedAmount drops to threshold (#11247)', async () => {
+    vi.useFakeTimers()
+    expect(DRAIN_POLL_MS).toBeLessThanOrEqual(5)
+    const fake = makeFakeWebSocket({ bufferedAmount: 2 * 1024 * 1024 })
+    const transport = await webSocketTransport(fake.socket)
+
+    let lowSettled = false
+    let zeroSettled = false
+    const lowDrain = transport.drained(512 * 1024).then(() => {
+      lowSettled = true
+    })
+    const zeroDrain = transport.drained().then(() => {
+      zeroSettled = true
+    })
+    expect(vi.getTimerCount()).toBe(1)
+
+    // Dropping to the low watermark wakes lowDrain immediately without waiting for zero.
+    fake.setBufferedAmount(512 * 1024)
+    await vi.advanceTimersByTimeAsync(DRAIN_POLL_MS)
+    await lowDrain
+    expect(lowSettled).toBe(true)
+    expect(zeroSettled).toBe(false)
+    expect(vi.getTimerCount()).toBe(1)
+
+    // Dropping to zero wakes zeroDrain and clears the timer.
+    fake.setBufferedAmount(0)
+    await vi.advanceTimersByTimeAsync(DRAIN_POLL_MS)
+    await zeroDrain
+    expect(zeroSettled).toBe(true)
     expect(vi.getTimerCount()).toBe(0)
 
     transport.close()

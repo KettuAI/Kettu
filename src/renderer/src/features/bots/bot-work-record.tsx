@@ -861,6 +861,8 @@ function ResultPill({ request }: { request: BotRequest }) {
       return <Badge variant="neutral">{t('tasks.expired')}</Badge>
     case 'cancelled':
       return <Badge variant="neutral">{t('tasks.cancelled')}</Badge>
+    case 'paused':
+      return <Badge variant="neutral">{t('requestStatus.paused')}</Badge>
     case 'queued':
       return <Badge variant="neutral">{t('tasks.groups.queued')}</Badge>
     case 'waiting_host':

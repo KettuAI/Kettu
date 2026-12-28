@@ -5,6 +5,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AgentProtocol, Server as SshServer, utils as sshUtils, type ParsedKey } from 'ssh2'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  DROID_MODE_OPTION_ID,
+  effectiveModeOf,
+  FULL_ACCESS_RANK,
+  isRankedHarness,
+  permissionModeRank,
+} from '@shared/permission-modes'
 import type {
   ManagedSshServer,
   SshAuditRecord,
@@ -12,16 +19,17 @@ import type {
   SshSecretsPush,
   SshVaultSnapshot,
 } from '@shared/ssh-vault'
-import type { SshExecEntry } from '@shared/thread'
+import type { ConfigOption, SshExecEntry } from '@shared/thread'
+import type { AccessTier } from '../permission-gates'
 import { formatHostKeyFingerprint } from '../../main/ssh-secrets'
+import { resolveSshAgentEndpoint } from './agent-client'
 import {
   probeManagedSshServer,
   probeManagedSshServers,
-  resolveSshAgentEndpoint,
   SshClientPool,
   SshExecAbortedError,
 } from './client-pool'
-import { evaluateSshExecPolicy } from './policy'
+import { evaluateSshExecPolicy, type SshSessionMode } from './policy'
 import {
   SSH_EXEC,
   SSH_FORWARD_PORT,
@@ -714,6 +722,144 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
         command: 'uptime',
       }).decision,
     ).toBe('deny')
+  })
+
+  it('maps Factory Droid autonomy_level auto-high to Auto (rank 3) in managed SSH exec policy without elevating to Full access (#12895)', () => {
+    const std: ManagedSshServer = {
+      id: 's1',
+      alias: 'staging-01',
+      host: '127.0.0.1',
+      port: 22,
+      username: 'ops',
+      groups: ['staging'],
+      tier: 'standard',
+      note: '',
+      updatedAt: 1,
+    }
+    const prod: ManagedSshServer = { ...std, id: 'p1', alias: 'prod-01', tier: 'production' }
+    const batch = [std, { ...std, id: 's2' }, { ...std, id: 's3' }, { ...std, id: 's4' }]
+    const droidConfig = (value: string): ConfigOption[] => [
+      {
+        id: DROID_MODE_OPTION_ID,
+        name: 'Autonomy Level',
+        category: 'mode',
+        type: 'select',
+        value,
+        choices: ['spec', 'normal', 'auto-low', 'auto-medium', 'auto-high'].map((v) => ({
+          value: v,
+          name: v,
+        })),
+      },
+    ]
+    const resolveDroidSsh = (
+      autonomy: string,
+      strictPermissions = false,
+    ): { mode: SshSessionMode; tier: AccessTier } => {
+      const effective = effectiveModeOf('droid', droidConfig(autonomy))
+      if (effective?.planning) return { mode: 'plan', tier: 'ask' }
+      const rank =
+        effective && isRankedHarness('droid')
+          ? (permissionModeRank('droid', effective.value) ?? 1)
+          : null
+      const tier: AccessTier =
+        rank === FULL_ACCESS_RANK ? 'full' : !strictPermissions && rank === 3 ? 'auto' : 'ask'
+      const mode: SshSessionMode =
+        rank === 4
+          ? 'full_access'
+          : rank === 3 || rank === 2
+            ? 'auto'
+            : rank === 1
+              ? 'ask'
+              : 'unknown'
+      return { mode, tier }
+    }
+
+    // Auto (High) maps to mode=auto, tier=auto (never full_access) and allows ordinary standard commands.
+    const autoHigh = resolveDroidSsh('auto-high')
+    expect(autoHigh).toEqual({ mode: 'auto', tier: 'auto' })
+    for (const command of ['date', 'uptime', 'hostname']) {
+      expect(
+        evaluateSshExecPolicy({
+          ...autoHigh,
+          unattended: false,
+          servers: [std],
+          command,
+        }).decision,
+      ).toBe('allow')
+    }
+    // Production servers, high-risk commands, and unattended runs remain protected.
+    expect(
+      evaluateSshExecPolicy({
+        ...autoHigh,
+        unattended: false,
+        servers: [prod],
+        command: 'uptime',
+      }).decision,
+    ).toBe('ask')
+    expect(
+      evaluateSshExecPolicy({
+        ...autoHigh,
+        unattended: false,
+        servers: [std],
+        command: 'sudo rm -rf /etc/nginx/*',
+      }).decision,
+    ).toBe('ask')
+    expect(
+      evaluateSshExecPolicy({
+        ...autoHigh,
+        unattended: true,
+        servers: [std],
+        command: 'uptime',
+      }).decision,
+    ).toBe('deny')
+
+    // Spec maps to plan (denied); Normal and unknown modes require confirmation; auto-low/medium stay conservative.
+    expect(
+      evaluateSshExecPolicy({
+        ...resolveDroidSsh('spec'),
+        unattended: false,
+        servers: [std],
+        command: 'uptime',
+      }).decision,
+    ).toBe('deny')
+    expect(
+      evaluateSshExecPolicy({
+        ...resolveDroidSsh('normal'),
+        unattended: false,
+        servers: [std],
+        command: 'uptime',
+      }).decision,
+    ).toBe('ask')
+    expect(
+      evaluateSshExecPolicy({
+        ...resolveDroidSsh('unknown-level'),
+        unattended: false,
+        servers: [std],
+        command: 'uptime',
+      }).decision,
+    ).toBe('ask')
+    for (const conservative of ['auto-low', 'auto-medium'] as const) {
+      const state = resolveDroidSsh(conservative)
+      expect(state.tier).toBe('ask')
+      expect(
+        evaluateSshExecPolicy({ ...state, unattended: false, servers: [prod], command: 'uptime' })
+          .decision,
+      ).toBe('ask')
+      expect(
+        evaluateSshExecPolicy({ ...state, unattended: false, servers: batch, command: 'uptime' })
+          .decision,
+      ).toBe('ask')
+    }
+    // Strict permissions drops auto-high tier back to ask (canary batch > 3 asks).
+    expect(resolveDroidSsh('auto-high', true)).toEqual({ mode: 'auto', tier: 'ask' })
+    expect(
+      evaluateSshExecPolicy({
+        ...resolveDroidSsh('auto-high', true),
+        unattended: false,
+        servers: batch,
+        command: 'uptime',
+      }).decision,
+    ).toBe('ask')
   })
 
   it('probes new fingerprints, detects mismatches, reads files over SFTP, and runs canary + circuit breaker', async () => {

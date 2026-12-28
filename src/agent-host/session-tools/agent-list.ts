@@ -3,8 +3,8 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { AgentLimitWindows } from '@shared/host-dispatch'
 import type { AgentId } from '@shared/thread'
-import type { OfferedModel, OfferedServiceTier } from '../started-options'
-import { limitOutput, limitText, modelsText, result } from './text'
+import type { OfferedServiceTier } from '../started-options'
+import { limitOutput, limitText, modelsText, result, type ListAgentModel } from './text'
 import type { ToolAgentStatus } from './types'
 
 /** What `list_agents` answers, as text and as data. */
@@ -16,7 +16,7 @@ export function agentListText(
     is_you: boolean
     status: ToolAgentStatus
     modes: { id: string; name: string; description: string }[]
-    models: OfferedModel[] | null
+    models: ListAgentModel[] | null
     efforts: string[] | null
     service_tiers?: OfferedServiceTier[] | null
   }[],

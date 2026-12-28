@@ -121,7 +121,7 @@ vi.mock('./window', () => ({
   isHiddenOnClose: () => false,
 }))
 
-const { CONFIRM_ACK_TIMEOUT_MS, QuitFlow } = await import('./quit')
+const { CONFIRM_ACK_TIMEOUT_MS, FLUSH_BEFORE_QUIT_TIMEOUT_MS, QuitFlow } = await import('./quit')
 
 const BUSY_SESSION: BusySession = {
   sessionId: 'sess-1',
@@ -553,5 +553,120 @@ describe('QuitFlow unresponsive page fallback and shutdown handling', () => {
     resolveFirst({ response: 0 })
     await flushMicrotasks()
     expect(mockState.showMessageBox).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('QuitFlow pre-shutdown window flush', () => {
+  it('flushes windows with pending work and waits for acknowledgement before stopping hosts', async () => {
+    const win1 = new FakeWindow(21)
+    const win2 = new FakeWindow(22)
+    mockState.windows = [win1, win2]
+    mockState.currentWindow = win1
+
+    const events: string[] = []
+    const shutDown = vi.fn(async () => {
+      events.push('shutDown')
+    })
+    const { quit } = makeQuitFlow({
+      busySessions: async () => [],
+      shutDown,
+    })
+    quit.setPendingFlush(win1.webContents as never, true)
+    quit.setPendingFlush(win2.webContents as never, true)
+
+    expect(quit.request('quit')).toBe(true)
+    await flushMicrotasks()
+
+    const flushCalls = mockState.sendEvent.mock.calls.filter(
+      ([, channel]) => channel === 'app:flush-before-quit',
+    )
+    expect(flushCalls).toHaveLength(2)
+    const flushId = flushCalls[0]![2] as number
+    expect(flushCalls[1]![2]).toBe(flushId)
+    expect(shutDown).not.toHaveBeenCalled()
+    expect(mockState.quit).not.toHaveBeenCalled()
+
+    // First window finishes; QuitFlow still waits for the second window before stopping hosts.
+    events.push('flush-win1')
+    quit.flushedBeforeQuit(flushId, win1.webContents as never)
+    await flushMicrotasks()
+    expect(shutDown).not.toHaveBeenCalled()
+
+    // Second window finishes; hosts stop only now.
+    events.push('flush-win2')
+    quit.flushedBeforeQuit(flushId, win2.webContents as never)
+    await flushMicrotasks()
+    expect(events).toEqual(['flush-win1', 'flush-win2', 'shutDown'])
+    expect(shutDown).toHaveBeenCalledTimes(1)
+    expect(mockState.quit).toHaveBeenCalledTimes(1)
+  })
+
+  it('caps waiting at FLUSH_BEFORE_QUIT_TIMEOUT_MS and still quits when a window hangs', async () => {
+    vi.useFakeTimers()
+    const win = new FakeWindow(23)
+    mockState.windows = [win]
+    mockState.currentWindow = win
+
+    const { quit, shutDown } = makeQuitFlow({
+      busySessions: async () => [],
+    })
+    quit.setPendingFlush(win.webContents as never, true)
+
+    expect(quit.request('quit')).toBe(true)
+    await flushMicrotasks()
+
+    expect(
+      mockState.sendEvent.mock.calls.filter(([, channel]) => channel === 'app:flush-before-quit'),
+    ).toHaveLength(1)
+    expect(shutDown).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(FLUSH_BEFORE_QUIT_TIMEOUT_MS - 1)
+    await flushMicrotasks()
+    expect(shutDown).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(1)
+    await flushMicrotasks()
+    expect(shutDown).toHaveBeenCalledTimes(1)
+    expect(mockState.quit).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not flush when the user cancels quit or when no window reported pending work', async () => {
+    const win = new FakeWindow(24)
+    mockState.windows = [win]
+    mockState.currentWindow = win
+
+    const { quit, shutDown } = makeQuitFlow()
+    quit.setPendingFlush(win.webContents as never, true)
+
+    expect(quit.request('quit')).toBe(true)
+    await flushMicrotasks()
+
+    const prompt = mockState.sendEvent.mock.calls.find(
+      ([, channel]) => channel === 'app:confirm-quit',
+    )?.[2] as { id: number }
+    expect(prompt).toBeDefined()
+    expect(
+      mockState.sendEvent.mock.calls.filter(([, channel]) => channel === 'app:flush-before-quit'),
+    ).toHaveLength(0)
+
+    // User cancels quit: must NOT flush pending answers early.
+    quit.respond(prompt.id, false)
+    await flushMicrotasks()
+    expect(
+      mockState.sendEvent.mock.calls.filter(([, channel]) => channel === 'app:flush-before-quit'),
+    ).toHaveLength(0)
+    expect(shutDown).not.toHaveBeenCalled()
+
+    // Once pending work is cleared, quitting skips the flush round-trip entirely.
+    quit.setPendingFlush(win.webContents as never, false)
+    const { quit: idleQuit, shutDown: idleShutDown } = makeQuitFlow({
+      busySessions: async () => [],
+    })
+    expect(idleQuit.request('quit')).toBe(true)
+    await flushMicrotasks()
+    expect(
+      mockState.sendEvent.mock.calls.filter(([, channel]) => channel === 'app:flush-before-quit'),
+    ).toHaveLength(0)
+    expect(idleShutDown).toHaveBeenCalledTimes(1)
   })
 })

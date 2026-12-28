@@ -4,6 +4,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { resolveLocale } from '@shared/locale'
 import type { TrayPanelApi } from '@shared/tray'
+import { ThemeUiIconsProvider } from '@renderer/lib/themed-hugeicons'
 import { applyAppearance, applyTheme, followSystemMode } from './appearance'
 import { showLanguage } from './i18n'
 import { trayController, useTrayStore } from './store'
@@ -42,6 +43,8 @@ controller.open()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <TrayRoot api={api} controller={controller} />
+    <ThemeUiIconsProvider>
+      <TrayRoot api={api} controller={controller} />
+    </ThemeUiIconsProvider>
   </StrictMode>,
 )

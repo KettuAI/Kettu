@@ -1342,6 +1342,20 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
           return { permissionResult: { optionId: 'allow', kind: 'allow_once' } }
         case 'sessions.copyBotWork':
           return { session: { id: 'copy-1', title: 'Copied' } }
+        case 'bots.list':
+          return { bots: [], requests: [], channels: [] }
+        case 'bots.agentHandoff':
+          return {
+            handoffId: 'ho-remote-1',
+            botId: 'bot-1',
+            botName: 'Helper',
+            botHandle: 'helper',
+            botSessionId: 'remote-ho-sess-1',
+          }
+        case 'bots.agentHandoffResult':
+          return { found: true, status: 'running', botSessionId: 'remote-ho-sess-1' }
+        case 'bots.agentHandoffFollowUp':
+          return { delivered: 'sent' }
         case 'sessions.botWorkDelivery':
           return { delivery: null }
         default:
@@ -1393,10 +1407,40 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       },
       move_bot: { kind: 'move_bot', hostId: HOST_ID, bundle: sampleMoveBundle },
       work_delivery: { kind: 'work_delivery', hostId: HOST_ID, sessionId: 'work-1', op: 'read' },
+      list_remote_bots: { kind: 'list_remote_bots' },
+      agent_handoff: {
+        kind: 'agent_handoff',
+        hostId: HOST_ID,
+        payload: {
+          botId: 'bot-1',
+          sourceSessionId: 'sess-a',
+          sourceHostId: 'host-a',
+          text: 'Take over this task',
+          callerLevel: 'commands',
+          origin: 'owner',
+          chain: [],
+          fromBotId: null,
+        },
+      },
+      read_remote_handoff: {
+        kind: 'read_remote_handoff',
+        hostId: HOST_ID,
+        handoffId: 'ho-remote-1',
+      },
+      agent_handoff_follow_up: {
+        kind: 'agent_handoff_follow_up',
+        hostId: HOST_ID,
+        payload: {
+          handoffId: 'ho-remote-1',
+          sourceSessionId: 'sess-a',
+          text: 'One more detail',
+          now: false,
+        },
+      },
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(17)
+    expect(kinds).toHaveLength(21)
 
     const results = {} as Record<BotRemoteCall['kind'], Awaited<ReturnType<typeof run>>>
     for (const kind of kinds) {
@@ -1420,6 +1464,69 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     })
     expect(results.copy_work_session).toEqual({ ok: true, data: { id: 'copy-1', title: 'Copied' } })
     expect(results.work_delivery).toEqual({ ok: true, data: { delivery: null } })
+    expect(results.list_remote_bots).toEqual({
+      ok: true,
+      data: [
+        {
+          hostId: HOST_ID,
+          hostName: onlineHost.name,
+          platform: onlineHost.platform,
+          online: true,
+          bots: [],
+        },
+      ],
+    })
+    expect(results.agent_handoff).toEqual({
+      ok: true,
+      data: {
+        handoffId: 'ho-remote-1',
+        botId: 'bot-1',
+        botName: 'Helper',
+        botHandle: 'helper',
+        botSessionId: 'remote-ho-sess-1',
+      },
+    })
+    expect(results.read_remote_handoff).toEqual({
+      ok: true,
+      data: { found: true, status: 'running', botSessionId: 'remote-ho-sess-1' },
+    })
+    expect(results.agent_handoff_follow_up).toEqual({ ok: true, data: { delivered: 'sent' } })
+
+    // Outdated remote host rejecting bots.agentHandoff with unknown_method fails closed as outdated.
+    const outdated = await handleBotRemoteCall({
+      call: allCalls.agent_handoff,
+      hosts: [onlineHost],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => accountContext,
+      callHost: async () => {
+        throw { code: 'unknown_method', message: 'Unknown method: bots.agentHandoff' }
+      },
+    })
+    expect(outdated).toMatchObject({ ok: false, code: 'outdated' })
+    if (!outdated.ok) {
+      expect(outdated.message).toMatch(/older version of Kettu/i)
+    }
+
+    // Explicit <kettu-bot-work-rules> context is forwarded even on non-worktree remote dispatches (#11661).
+    let forwardedNonWtPayload: Record<string, unknown> | undefined
+    const nonWtRes = await handleBotRemoteCall({
+      call: makeCall({
+        hostId: HOST_ID,
+        scope: { level: 'read', web: true },
+        worktree: false,
+        context:
+          '<kettu-bot-work-rules>\n## Work rules (from ROLE.md)\n- Keep files small.\n</kettu-bot-work-rules>',
+      }),
+      hosts: [onlineHost],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => accountContext,
+      callHost: async (_hostId, method, payload) => {
+        if (method === 'sessions.create') forwardedNonWtPayload = payload as Record<string, unknown>
+        return { id: 'remote-ro-1', branch: null }
+      },
+    })
+    expect(nonWtRes.ok).toBe(true)
+    expect(forwardedNonWtPayload?.botContext).toContain('<kettu-bot-work-rules>')
     expect(results.session_state).toEqual({
       ok: true,
       data: {

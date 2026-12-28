@@ -38,7 +38,7 @@
   justify-content: center;
 }
 .kettu-agent-picker__glyph-in {
-  animation: kettu-picker-blur-in var(--duration-open) var(--kettu-picker-glide) both;
+  animation: kettu-picker-blur-in var(--duration-open) var(--kettu-picker-glide) backwards;
 }
 @keyframes kettu-picker-blur-in {
   from {

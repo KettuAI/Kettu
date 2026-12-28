@@ -44784,7 +44784,18 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       prompt: async (acpId: string, content: { type: string; text?: string }[]) => {
         const text = content.find((c) => c.type === 'text')?.text ?? ''
         if (text.includes('FAIL_TURN')) {
-          throw new Error('simulated turn failure')
+          const reason = text.split('FAIL_TURN:')[1]?.trim() || 'simulated turn failure'
+          throw new Error(reason)
+        }
+        if (text.includes('CANCEL_TURN')) {
+          return { stopReason: 'cancelled' as StopReason, tokens: null, models: [] }
+        }
+        if (text.includes('POST_FAILED_TWICE')) {
+          onPostFailed?.(acpId, 'Agent reported failure (first)')
+          onPostFailed?.(acpId, 'Agent reported failure (second)')
+        } else if (text.includes('POST_FAILED')) {
+          const title = text.split('POST_FAILED:')[1]?.trim() || 'Agent reported failure'
+          onPostFailed?.(acpId, title)
         }
         const target = targets.get(acpId)
         const now = Date.now()
@@ -44900,6 +44911,8 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       ensureReady: async () => runtime,
     }
 
+    let onPostFailed: ((acpId: string, title: string) => void) | null = null
+    const attention = vi.fn()
     const hostSettings: Record<string, unknown> = { botWorkNotifications: false }
     const reportedWorkIds: string[] = []
     const { sessions } = manager(
@@ -44907,6 +44920,7 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       {
         agents,
         settings: hostSettings,
+        events: { attention },
         botMainReportedWorkSessions: (sid) => (sid === mainId ? reportedWorkIds : []),
         agentInbox: {
           hasTurnItem: (sid, turnId, kinds) => inbox.hasTurnItem(sid, turnId, kinds),
@@ -44917,12 +44931,39 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
           resolveOpenForSessions: (sessionIds, opts) => {
             inbox.resolveOpenForSessions(sessionIds, opts)
           },
+          resolveOpenFailuresForScope: (scope, opts) => {
+            inbox.resolveOpenFailuresForScope(scope, opts)
+          },
           removeForSessions: (sessionIds) => {
             inbox.removeForSessions(sessionIds)
           },
         },
       },
     )
+    const sessionIdForAcp = (acpId: string): string | null => {
+      const liveMap = (
+        sessions as unknown as {
+          live: Map<string, { id: string; record: { acpSessionId: string } }>
+        }
+      ).live
+      for (const live of liveMap.values()) {
+        if (live.record.acpSessionId === acpId) return live.id
+      }
+      return null
+    }
+    onPostFailed = (acpId, title) => {
+      const sid = sessionIdForAcp(acpId)
+      if (!sid) return
+      const meta = sessions.inboxSessionMeta(sid)
+      if (!meta) return
+      sessions.noteTurnPostedFailedInbox(sid)
+      inbox.add({
+        ...meta,
+        kind: 'failed',
+        title,
+        context: `Details for ${title}`,
+      })
+    }
     await sessions.load()
 
     const { sessionId: mainId } = await sessions.createBotMainSession({
@@ -44978,22 +45019,76 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     }
     expect(inbox.list({ status: 'open' })).toEqual([])
 
-    // 2. Bot main chat replies post as the Bot sender; its auto failures are hidden from legacy clients.
+    // 2. Bot main chat adds nothing on clean finish; repeated automatic failures merge with
+    // `times: 2` and close on a later clean turn, while explicit `post_inbox` failures stay
+    // separate from each other and from automatic failures, and stay open across normal chat turns.
     await sessions.queue(mainId, [{ type: 'text', text: 'Run main turn' }])
     await vi.waitFor(() => expect(sessions.summary(mainId).status).toBe('ready'))
-    await sessions.queue(mainId, [{ type: 'text', text: 'FAIL_TURN' }])
+    expect(inbox.list({ status: 'all' }).filter((item) => item.sessionId === mainId)).toEqual([])
+
+    await sessions.queue(mainId, [{ type: 'text', text: 'FAIL_TURN:First bot error' }])
     await vi.waitFor(() => expect(sessions.summary(mainId).lastTurn?.reason).toBe('failed'))
-    const botItems = inbox.list({ status: 'open' }).filter((item) => item.sessionId === mainId)
-    expect(botItems.map((item) => item.kind).sort()).toEqual(['failed', 'report'])
-    expect(
-      botItems.every((item) => item.sender?.kind === 'bot' && item.sender.id === 'bot-inbox'),
-    ).toBe(true)
+    await sessions.queue(mainId, [{ type: 'text', text: 'FAIL_TURN:Second bot error' }])
+    await vi.waitFor(() =>
+      expect(inbox.list({ status: 'open' }).find((item) => item.sessionId === mainId)?.times).toBe(
+        2,
+      ),
+    )
+    const botAutoItems = inbox
+      .list({ status: 'open' })
+      .filter((item) => item.sessionId === mainId && item.autoGenerated === true)
+    expect(botAutoItems).toHaveLength(1)
+    const botAutoFailId = botAutoItems[0]!.id
+    expect(botAutoItems[0]).toMatchObject({
+      kind: 'failed',
+      times: 2,
+      autoGenerated: true,
+      sender: { kind: 'bot', id: 'bot-inbox' },
+    })
     expect(inbox.read({ status: 'all' }).items.filter((item) => item.sessionId === mainId)).toEqual(
       [],
     )
 
+    // Cancelled turn does not count as success and leaves the open automatic failure untouched.
+    await sessions.queue(mainId, [{ type: 'text', text: 'CANCEL_TURN' }])
+    await vi.waitFor(() => expect(sessions.summary(mainId).lastTurn?.reason).toBe('cancelled'))
+    expect(inbox.get(botAutoFailId)?.status).toBe('open')
+
+    // Two distinct explicit `post_inbox` failures stay separate from each other and from the open
+    // automatic failure, and neither turn auto-closes the open automatic failure.
+    await sessions.queue(mainId, [{ type: 'text', text: 'POST_FAILED:Mail auth expired' }])
+    await vi.waitFor(() => expect(sessions.summary(mainId).lastTurn?.reason).toBe('end_turn'))
+    await sessions.queue(mainId, [{ type: 'text', text: 'POST_FAILED:Deploy failed' }])
+    await vi.waitFor(() => expect(sessions.summary(mainId).lastTurn?.reason).toBe('end_turn'))
+    const openBotFailures = inbox
+      .list({ status: 'open' })
+      .filter((item) => item.sessionId === mainId && item.kind === 'failed')
+    expect(openBotFailures).toHaveLength(3)
+    const botMailFail = openBotFailures.find((item) => item.title === 'Mail auth expired')!
+    const botDeployFail = openBotFailures.find((item) => item.title === 'Deploy failed')!
+    expect(botMailFail.times).toBeUndefined()
+    expect(botDeployFail.times).toBeUndefined()
+    expect(inbox.get(botAutoFailId)).toMatchObject({ status: 'open', times: 2 })
+
+    // Next clean turn closes ONLY the automatic failure as Resolved; both explicit `post_inbox`
+    // failures remain open (and stay open across further normal chat turns).
+    await sessions.queue(mainId, [{ type: 'text', text: 'Recover bot cleanly' }])
+    await vi.waitFor(() => expect(inbox.get(botAutoFailId)?.status).toBe('done'))
+    expect(inbox.get(botAutoFailId)).toMatchObject({
+      status: 'done',
+      times: 2,
+      done: { answer: 'archive', label: 'Resolved', outcome: 'Resolved by a later run' },
+    })
+    expect(inbox.get(botMailFail.id)?.status).toBe('open')
+    expect(inbox.get(botDeployFail.id)?.status).toBe('open')
+
+    await sessions.queue(mainId, [{ type: 'text', text: 'Normal chat turn' }])
+    await vi.waitFor(() => expect(sessions.summary(mainId).status).toBe('ready'))
+    expect(inbox.get(botMailFail.id)?.status).toBe('open')
+    expect(inbox.get(botDeployFail.id)?.status).toBe('open')
+
     // 2b. Workflow step (`task`) auto failure stays visible to legacy clients; recovering in the
-    // session marks the prior auto failure done (Handled in session) while keeping it in the list.
+    // session marks the prior auto failure done (Handled in session) without adding an auto report.
     const taskStep = await sessions.createStep({
       projectPath: repo,
       agentId: 'codex',
@@ -45018,24 +45113,21 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     ).toBe(true)
     await sessions.queue(taskStep.id, [{ type: 'text', text: 'Recover step cleanly' }])
     await vi.waitFor(() => expect(sessions.summary(taskStep.id).status).toBe('ready'))
-    const openTaskItems = inbox
-      .list({ status: 'open' })
-      .filter((item) => item.sessionId === taskStep.id)
-    expect(openTaskItems.map((item) => item.kind)).toEqual(['report'])
+    expect(inbox.list({ status: 'open' }).filter((item) => item.sessionId === taskStep.id)).toEqual(
+      [],
+    )
     const allTaskItems = inbox
       .list({ status: 'all' })
       .filter((item) => item.sessionId === taskStep.id)
-    expect(allTaskItems.map((item) => item.kind).sort()).toEqual(['failed', 'report'])
-    expect(allTaskItems.find((item) => item.kind === 'failed')).toMatchObject({
+    expect(allTaskItems.map((item) => item.kind)).toEqual(['failed'])
+    expect(allTaskItems[0]).toMatchObject({
       status: 'done',
       done: { answer: 'archive', label: 'Handled in session', outcome: 'Continued in session' },
+      sender: { kind: 'task', id: 'task-1' },
     })
-    expect(
-      allTaskItems.every((item) => item.sender?.kind === 'task' && item.sender.id === 'task-1'),
-    ).toBe(true)
 
-    // 2b-ii. When a turn finishes cleanly while a prior auto failure is still open, maybeEmitAutoTurnEndInbox
-    // marks the auto failure done (Superseded) without touching open auto reports.
+    // 2b-ii. When a task step finishes cleanly while a prior auto failure is still open,
+    // maybeEmitAutoTurnEndInbox marks the auto failure done (Superseded).
     const supersededFail = inbox.add({
       sessionId: taskStep.id,
       taskId: 'task-1',
@@ -45066,10 +45158,8 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       status: 'done',
       done: { answer: 'archive', label: 'Superseded', outcome: 'Superseded by a newer turn' },
     })
-    expect(inbox.get(openTaskItems[0]!.id)?.status).toBe('open')
 
-    // 2b-iii. Rewinding a session resolves its open auto failure (Handled in session / Rewound in session)
-    // while keeping earlier auto reports open.
+    // 2b-iii. Rewinding a session resolves its open auto failure (Handled in session / Rewound in session).
     const rewindFail = inbox.add({
       sessionId: mainId,
       botId: 'bot-inbox',
@@ -45080,15 +45170,15 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       autoGenerated: true,
       turnId: 'turn-rewind-fail',
     })
-    const mainReport = botItems.find((item) => item.kind === 'report')!
     sessions.decisions.resolveInboxOnContinuation(mainId, { outcome: 'Rewound in session' })
     expect(inbox.get(rewindFail.id)).toMatchObject({
       status: 'done',
       done: { answer: 'archive', label: 'Handled in session', outcome: 'Rewound in session' },
     })
-    expect(inbox.get(mainReport.id)?.status).toBe('open')
 
-    // 2c. Routine run (`routine`) posts `report` on finish and `failed` on failure as its routine sender.
+    // 2c. Routine run (`routine`) adds nothing on clean finish; 3 failed runs merge into one open
+    // item with times: 3; a run posting `failed` keeps it open (times: 4); cancelled run keeps it
+    // open; next clean run closes it as Resolved.
     const routineOk = await sessions.createRun({
       projectPath: repo,
       agentId: 'codex',
@@ -45099,52 +45189,18 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       options: {},
     })
     await vi.waitFor(() => expect(sessions.summary(routineOk.id).status).toBe('ready'))
-    expect(
-      inbox
-        .list({ status: 'open' })
-        .some(
-          (item) =>
-            item.sessionId === routineOk.id &&
-            item.kind === 'report' &&
-            item.sender?.kind === 'routine' &&
-            item.sender.id === 'rt-1',
-        ),
-    ).toBe(true)
+    expect(inbox.list({ status: 'all' }).filter((item) => item.routineId === 'rt-1')).toEqual([])
 
-    const routineRun = await sessions.createRun({
-      projectPath: repo,
-      agentId: 'codex',
-      prompt: 'FAIL_TURN',
-      routine: { routineId: 'rt-1', runId: 'run-1', trigger: 'manual', scheduledFor: null },
-      mode: null,
-      scope: { level: 'read', web: false },
-      options: {},
-    })
-    await vi.waitFor(() =>
-      expect(
-        inbox
-          .list({ status: 'open' })
-          .some(
-            (item) =>
-              item.sessionId === routineRun.id &&
-              item.kind === 'failed' &&
-              item.sender?.kind === 'routine' &&
-              item.sender.id === 'rt-1',
-          ),
-      ).toBe(true),
-    )
-    await sessions.archive(routineRun.id)
-    expect(
-      inbox.list({ status: 'open' }).filter((item) => item.sessionId === routineRun.id),
-    ).toEqual([])
-
-    // Runs of one routine that fail the same way share one card, about the latest run.
     const failedRuns: string[] = []
-    for (const runId of ['run-2', 'run-3']) {
+    for (const [runId, msg] of [
+      ['run-1', 'FAIL_TURN:Network down'],
+      ['run-2', 'FAIL_TURN:HTTP 502'],
+      ['run-3', 'FAIL_TURN:DNS timeout'],
+    ] as const) {
       const run = await sessions.createRun({
         projectPath: repo,
         agentId: 'codex',
-        prompt: 'FAIL_TURN',
+        prompt: msg,
         routine: { routineId: 'rt-1', runId, trigger: 'schedule', scheduledFor: null },
         mode: null,
         scope: { level: 'read', web: false },
@@ -45156,41 +45212,99 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     const openRoutineFails = inbox
       .list({ status: 'open' })
       .filter((item) => item.routineId === 'rt-1' && item.kind === 'failed')
-    expect(openRoutineFails.map((item) => item.sessionId)).toEqual([failedRuns[1]])
+    expect(openRoutineFails).toHaveLength(1)
+    expect(openRoutineFails[0]).toMatchObject({
+      sessionId: failedRuns[2],
+      times: 3,
+      sender: { kind: 'routine', id: 'rt-1' },
+    })
+    const routineFailId = openRoutineFails[0]!.id
 
-    // 3. Turn with tool call, artifact write, and PR records finished stats and artifacts on the report.
-    await sessions.queue(mainId, [{ type: 'text', text: 'WITH_ARTIFACTS_AND_PR' }])
+    // A run that posts `failed` twice via post_inbox in the same turn increments `times` once
+    // (3 -> 4, not 5), keeps the newest content, and stays open on turn end.
+    const runSelfFailed = await sessions.createRun({
+      projectPath: repo,
+      agentId: 'codex',
+      prompt: 'POST_FAILED_TWICE',
+      routine: { routineId: 'rt-1', runId: 'run-4', trigger: 'schedule', scheduledFor: null },
+      mode: null,
+      scope: { level: 'read', web: false },
+      options: {},
+    })
     await vi.waitFor(() =>
-      expect(
-        inbox
-          .list({ status: 'open' })
-          .some((item) => item.sessionId === mainId && item.artifacts?.length === 1),
-      ).toBe(true),
+      expect(sessions.summary(runSelfFailed.id).lastTurn?.reason).toBe('end_turn'),
     )
-    const richReport = inbox
-      .list({ status: 'open' })
-      .find((item) => item.sessionId === mainId && item.artifacts?.length === 1)!
-    expect(richReport.artifacts).toEqual([
-      { id: 'art_inbox_spec', title: 'Inbox Architecture', version: 2 },
-    ])
-    expect(richReport.finished).toMatchObject({
-      steps: 1,
-      pullRequests: [
-        {
-          url: 'https://github.com/KettuAI/Kettu/pull/12546',
-          repo: 'KettuAI/Kettu',
-          number: 12546,
-        },
-      ],
+    expect(inbox.get(routineFailId)).toMatchObject({
+      status: 'open',
+      sessionId: runSelfFailed.id,
+      title: 'Agent reported failure (second)',
+      times: 4,
     })
 
+    // A cancelled run does not close the open failure.
+    const runCancelled = await sessions.createRun({
+      projectPath: repo,
+      agentId: 'codex',
+      prompt: 'CANCEL_TURN',
+      routine: { routineId: 'rt-1', runId: 'run-5', trigger: 'schedule', scheduledFor: null },
+      mode: null,
+      scope: { level: 'read', web: false },
+      options: {},
+    })
+    await vi.waitFor(() =>
+      expect(sessions.summary(runCancelled.id).lastTurn?.reason).toBe('cancelled'),
+    )
+    expect(inbox.get(routineFailId)?.status).toBe('open')
+
+    // The next good run closes the routine's open failure as Resolved and adds no report.
+    const runGood = await sessions.createRun({
+      projectPath: repo,
+      agentId: 'codex',
+      prompt: 'All checks green',
+      routine: { routineId: 'rt-1', runId: 'run-6', trigger: 'schedule', scheduledFor: null },
+      mode: null,
+      scope: { level: 'read', web: false },
+      options: {},
+    })
+    await vi.waitFor(() => expect(sessions.summary(runGood.id).status).toBe('ready'))
+    expect(inbox.get(routineFailId)).toMatchObject({
+      status: 'done',
+      times: 4,
+      done: { answer: 'archive', label: 'Resolved', outcome: 'Resolved by a later run' },
+    })
+    expect(inbox.list({ status: 'open' }).filter((item) => item.routineId === 'rt-1')).toEqual([])
+
+    // 3. Ordinary user session: clean turn adds nothing to Inbox, yet still sets sidebar unread
+    // and emits the `turn-ended` attention event; failing turn also adds nothing to Inbox.
+    const userSession = await sessions.create({ agentId: 'codex', projectPath: repo })
+    attention.mockClear()
+    await sessions.queue(userSession.id, [{ type: 'text', text: 'Ordinary user turn' }])
+    await vi.waitFor(() => expect(sessions.summary(userSession.id).status).toBe('ready'))
+    expect(inbox.list({ status: 'all' }).some((item) => item.sessionId === userSession.id)).toBe(
+      false,
+    )
+    expect(sessions.summary(userSession.id).attention).toBe('unread')
+    expect(attention).toHaveBeenCalledWith(
+      userSession.id,
+      'turn-ended',
+      expect.any(String),
+      expect.any(String),
+      undefined,
+      undefined,
+      expect.anything(),
+    )
+    await sessions.queue(userSession.id, [{ type: 'text', text: 'FAIL_TURN' }])
+    await vi.waitFor(() => expect(sessions.summary(userSession.id).lastTurn?.reason).toBe('failed'))
+    expect(inbox.list({ status: 'all' }).some((item) => item.sessionId === userSession.id)).toBe(
+      false,
+    )
+
     // 4. Sub-session started by another session (`startedBy`) never posts automatically.
-    const parentUser = await sessions.create({ agentId: 'codex', projectPath: repo })
     const subSession = await sessions.create({
       agentId: 'codex',
       projectPath: repo,
-      parentId: parentUser.id,
-      startedBy: parentUser.id,
+      parentId: userSession.id,
+      startedBy: userSession.id,
     })
     await sessions.queue(subSession.id, [{ type: 'text', text: 'Delegated work' }])
     await vi.waitFor(() => expect(sessions.summary(subSession.id).status).toBe('ready'))

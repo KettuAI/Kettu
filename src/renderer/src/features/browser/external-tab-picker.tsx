@@ -207,7 +207,7 @@ export function ExternalTabList({
         placeholder={t('external.searchTabs')}
         aria-label={t('external.searchTabs')}
         spellCheck={false}
-        className="h-8 rounded-md border-0 bg-subtle shadow-none has-[[data-slot=input-group-control]:focus-visible]:shadow-none"
+        className="h-8 rounded-md border-0 bg-subtle shadow-none data-[control-focus-visible]:shadow-none"
       >
         <InputGroupAddon>
           <Glyph icon={Search01Icon} className="size-3.5" />

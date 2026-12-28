@@ -61,27 +61,176 @@ export interface ComputerApp {
   /** A bundle id on macOS; on Windows and Linux the executable's file name, lowercased. */
   id: string
   name: string
+  /**
+   * Normalized install root prefix on Windows/Linux (stripped of versioned subdirectories so
+   * updates keep matching while unrelated executables with the same basename cannot share a grant).
+   */
+  installRoot?: string
+  /** Verified publisher signature identity (e.g. Authenticode signer subject), when available. */
+  publisher?: string
+  /** Full executable path reported by the driver, shown in approval cards and settings. */
+  path?: string
 }
+
+const COMPUTER_APP_KEYS = new Set(['id', 'name', 'installRoot', 'publisher', 'path'])
 
 /** Normalizes a computer app identity (bundle id or executable filename) for case-insensitive matching. */
 export function normalizeComputerAppId(id: string): string {
   return id.trim().toLowerCase()
 }
 
-/** Whether two computer app identities refer to the same app. */
+/** Whether two computer app identities refer to the same app id (bundle id or executable basename). */
 export function sameComputerAppId(a: string, b: string): boolean {
   return normalizeComputerAppId(a) === normalizeComputerAppId(b)
 }
 
+/** Normalizes an install root prefix for consistent cross-write comparison. */
+export function normalizeComputerAppRoot(root: string): string {
+  let text = root.trim()
+  if (!text) return ''
+  if (/^\\\\\?\\unc\\/i.test(text)) {
+    text = `//${text.slice(8)}`
+  } else if (/^\\\\\?\\[a-z]:[\\/]/i.test(text)) {
+    text = text.slice(4)
+  }
+  const unc = text.startsWith('\\\\') || text.startsWith('//')
+  const normalized = text.replace(/\\/g, '/')
+  const winDrive = /^[a-z]:(?:\/|$)/i.test(normalized)
+  const posixAbs = !unc && !winDrive && normalized.startsWith('/')
+  const body = unc ? normalized.replace(/^\/+/, '') : normalized
+  const rawParts = body.split('/').filter((part) => part.length > 0 && part !== '.')
+  const resolved: string[] = []
+  const minDepth = unc ? 2 : winDrive ? 1 : 0
+  for (const part of rawParts) {
+    if (part === '..') {
+      if (resolved.length > minDepth) resolved.pop()
+      continue
+    }
+    resolved.push(part)
+  }
+  let joined: string
+  if (unc) {
+    joined = resolved.length > 0 ? `//${resolved.join('/')}` : '//'
+  } else if (winDrive) {
+    const drive = (resolved[0] ?? normalized.slice(0, 2)).toLowerCase()
+    const rest = resolved.slice(1)
+    joined = rest.length > 0 ? `${drive}/${rest.join('/')}` : `${drive}/`
+  } else if (posixAbs) {
+    joined = resolved.length > 0 ? `/${resolved.join('/')}` : '/'
+  } else {
+    joined = resolved.join('/')
+  }
+  if (joined.length > 1 && !(winDrive && joined.length === 3)) {
+    joined = joined.replace(/\/+$/, '')
+  }
+  return unc || winDrive ? joined.toLowerCase() : joined
+}
+
+/** Normalizes a verified publisher signature string for case- and whitespace-insensitive matching. */
+export function normalizeComputerAppPublisher(publisher: string): string {
+  return publisher.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+/** Normalizes a display executable path without altering platform casing. */
+export function normalizeComputerAppPath(path: string): string {
+  return path.trim()
+}
+
+/**
+ * Canonical grant key distinguishing same-named executables across different install roots or
+ * publishers while remaining identical to `normalizeComputerAppId` for unbound/macOS entries.
+ */
+export function computerAppGrantKey(
+  app: Pick<ComputerApp, 'id' | 'installRoot' | 'publisher'>,
+): string {
+  const id = normalizeComputerAppId(app.id)
+  const root = app.installRoot ? normalizeComputerAppRoot(app.installRoot) : ''
+  const publisher = app.publisher ? normalizeComputerAppPublisher(app.publisher) : ''
+  if (!root && !publisher) return id
+  return `${id}\0${root}\0${publisher}`
+}
+
+/** Extracts the normalized app id (basename or bundle id) from a `computerAppGrantKey`. */
+export function computerAppIdFromGrantKey(key: string): string {
+  const sep = key.indexOf('\0')
+  return normalizeComputerAppId(sep === -1 ? key : key.slice(0, sep))
+}
+
+/** Whether two computer app entries represent the exact same grant binding. */
+export function sameComputerAppGrant(
+  a: Pick<ComputerApp, 'id' | 'installRoot' | 'publisher'>,
+  b: Pick<ComputerApp, 'id' | 'installRoot' | 'publisher'>,
+): boolean {
+  return computerAppGrantKey(a) === computerAppGrantKey(b)
+}
+
+/**
+ * Whether a stored/session grant authorizes `candidate`:
+ * - Executable basename / bundle id must always match.
+ * - Legacy or macOS grants without `installRoot` or `publisher` match any candidate with that id.
+ * - Grants bound to `installRoot` and/or `publisher` require the candidate to match every bound
+ *   constraint so unrelated executables sharing a basename cannot reuse the grant.
+ */
+export function matchesComputerAppGrant(
+  grant: Pick<ComputerApp, 'id' | 'installRoot' | 'publisher'>,
+  candidate: Pick<ComputerApp, 'id' | 'installRoot' | 'publisher'>,
+): boolean {
+  if (!sameComputerAppId(grant.id, candidate.id)) return false
+  const grantRoot = grant.installRoot ? normalizeComputerAppRoot(grant.installRoot) : ''
+  const grantPublisher = grant.publisher ? normalizeComputerAppPublisher(grant.publisher) : ''
+  if (grantRoot) {
+    const candidateRoot = candidate.installRoot
+      ? normalizeComputerAppRoot(candidate.installRoot)
+      : ''
+    if (!candidateRoot || candidateRoot !== grantRoot) return false
+  }
+  if (grantPublisher) {
+    const candidatePublisher = candidate.publisher
+      ? normalizeComputerAppPublisher(candidate.publisher)
+      : ''
+    if (!candidatePublisher || candidatePublisher !== grantPublisher) return false
+  }
+  return true
+}
+
+/** Returns a sanitized, normalized copy of a valid `ComputerApp` for persistence. */
+export function normalizeComputerApp(app: ComputerApp): ComputerApp {
+  const id = normalizeComputerAppId(app.id)
+  const name = app.name.trim() || id
+  const installRoot = app.installRoot ? normalizeComputerAppRoot(app.installRoot) : ''
+  const publisher = app.publisher ? normalizeComputerAppPublisher(app.publisher) : ''
+  const path = app.path ? normalizeComputerAppPath(app.path) : ''
+  return {
+    id,
+    name,
+    ...(installRoot ? { installRoot } : {}),
+    ...(publisher ? { publisher } : {}),
+    ...(path ? { path } : {}),
+  }
+}
+
+/** Whether `value` has no unexpected keys outside the `ComputerApp` schema. */
+export function hasOnlyComputerAppKeys(value: Record<string, unknown>): boolean {
+  return Object.keys(value).every((key) => COMPUTER_APP_KEYS.has(key))
+}
+
 export function isComputerApp(value: unknown): value is ComputerApp {
-  if (typeof value !== 'object' || value === null) return false
-  const { id, name } = value as Record<string, unknown>
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const { id, name, installRoot, publisher, path } = value as Record<string, unknown>
   return (
     typeof id === 'string' &&
     id.trim().length > 0 &&
     id.length <= 512 &&
     typeof name === 'string' &&
-    name.length <= 512
+    name.length <= 512 &&
+    (installRoot === undefined ||
+      (typeof installRoot === 'string' &&
+        installRoot.trim().length > 0 &&
+        installRoot.length <= 1024)) &&
+    (publisher === undefined ||
+      (typeof publisher === 'string' && publisher.trim().length > 0 && publisher.length <= 512)) &&
+    (path === undefined ||
+      (typeof path === 'string' && path.trim().length > 0 && path.length <= 4096))
   )
 }
 
@@ -94,6 +243,24 @@ export function isComputerAppDecision(value: unknown): value is ComputerAppDecis
 
 /** The answer to a first use of an app; `timeout` when the user did not answer. */
 export type ComputerAppAnswer = ComputerAppDecision | 'timeout'
+
+/** Runtime validator for the fields of a `computer_app` thread entry. */
+export function isComputerAppEntryFields(value: Record<string, unknown>): boolean {
+  return (
+    Number.isSafeInteger(value.requestId) &&
+    typeof value.appId === 'string' &&
+    typeof value.appName === 'string' &&
+    (value.appPath === undefined || typeof value.appPath === 'string') &&
+    (value.decision === null ||
+      value.decision === 'session' ||
+      value.decision === 'always' ||
+      value.decision === 'deny' ||
+      value.decision === 'timeout') &&
+    (value.workSessionId === undefined || typeof value.workSessionId === 'string') &&
+    (value.workSessionTitle === undefined || typeof value.workSessionTitle === 'string') &&
+    (value.after === null || typeof value.after === 'string')
+  )
+}
 
 /** How long a call waits for the user to answer a first use of an app. */
 export const COMPUTER_APP_WAIT_MS = 120_000

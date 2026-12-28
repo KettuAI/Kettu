@@ -42,11 +42,7 @@ import {
   updateCommitBox,
   useGitStore,
 } from '@renderer/stores/git'
-import {
-  clearPartialForFiles,
-  collectPartialFileCommits,
-  usePartialSelections,
-} from '@renderer/stores/git-partial-selection'
+import { clearPartialForFiles, usePartialSelections } from '@renderer/stores/git-partial-selection'
 import { sameRepoPath } from '@renderer/stores/project-repos'
 import { useViewStore } from '@renderer/stores/view'
 import { conflictsFirst } from '../change-order'
@@ -177,11 +173,9 @@ export function ChangesPage({
         ),
       ]
       if (tickedPaths.length > 0 && (!afterClear.edited || afterClear.message.trim() === '')) {
-        const partialFiles = collectPartialFileCommits(projectPath, tickedPaths)
         void generateCommitMessage(projectPath, tickedPaths, {
           quiet: true,
           onConflict: () => refreshFiles(projectPath),
-          ...(partialFiles.length > 0 ? { partialFiles } : {}),
         })
       }
     }
@@ -777,6 +771,28 @@ function Loading() {
   )
 }
 
+function findVerticalScrollAncestor(el: HTMLElement): HTMLElement | null {
+  let parent = el.parentElement
+  while (parent) {
+    if (parent.hasAttribute('data-tree-scroll')) return parent
+    const { overflowY } = getComputedStyle(parent)
+    if (
+      (overflowY === 'auto' || overflowY === 'scroll') &&
+      parent.scrollHeight > parent.clientHeight
+    ) {
+      return parent
+    }
+    parent = parent.parentElement
+  }
+  return null
+}
+
+function wheelDeltaPx(event: WheelEvent, pageHeight: number): number {
+  if (event.deltaMode === 1) return event.deltaY * 16
+  if (event.deltaMode === 2) return event.deltaY * pageHeight
+  return event.deltaY
+}
+
 /** Lazily loaded, height-capped scrollable inline diff preview shown directly below a file row. */
 function InlineDiff({
   id,
@@ -797,6 +813,36 @@ function InlineDiff({
   const { data, error, retry } = useFileDiff(status.projectPath, file, true)
   const view = useMemo(() => prepareInlineDiff(file, data, error), [file, data, error])
   const fileDiff = useInlineFileDiff(file, view, data?.newText === null)
+
+  // Hand vertical wheel scrolling off to the outer file tree once the inline diff hits its top
+  // or bottom bound (or fits without scrolling), so users can scroll to neighboring files without
+  // collapsing the diff or lifting a continuous trackpad gesture.
+  const attachInlineDiffWheel = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return
+    const onWheel = (event: WheelEvent): void => {
+      if (event.defaultPrevented || event.ctrlKey || event.deltaY === 0) return
+      if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
+      const innerMax = Math.max(0, el.scrollHeight - el.clientHeight)
+      const canScrollInner =
+        innerMax > 1 &&
+        ((event.deltaY < 0 && el.scrollTop > 0.5) ||
+          (event.deltaY > 0 && el.scrollTop + el.clientHeight < el.scrollHeight - 1))
+      if (canScrollInner) return
+      const outer = findVerticalScrollAncestor(el)
+      if (!outer) return
+      const outerMax = Math.max(0, outer.scrollHeight - outer.clientHeight)
+      const canScrollOuter =
+        outerMax > 0 &&
+        ((event.deltaY < 0 && outer.scrollTop > 0) ||
+          (event.deltaY > 0 && outer.scrollTop < outerMax - 0.5))
+      if (!canScrollOuter) return
+      event.preventDefault()
+      const deltaPx = wheelDeltaPx(event, outer.clientHeight)
+      outer.scrollTop = Math.max(0, Math.min(outerMax, outer.scrollTop + deltaPx))
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
 
   let body
   if (view.kind === 'loading') {
@@ -880,7 +926,11 @@ function InlineDiff({
             </Button>
           </div>
         )}
-        <div data-inline-diff-scroll="" className="max-h-88 overflow-auto overscroll-contain">
+        <div
+          ref={attachInlineDiffWheel}
+          data-inline-diff-scroll=""
+          className="max-h-88 overflow-auto"
+        >
           <FilesDiff
             fileDiff={fileDiff}
             diffStyle="unified"

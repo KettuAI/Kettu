@@ -201,4 +201,13 @@ describe('MODEL_PICKER_SWAP_CSS invariants', () => {
     const keysRule = ruleBlock(MODEL_PICKER_SWAP_CSS, '.ui-mdpc__keys')
     expect(keysRule).toContain('flex-shrink: 0')
   })
+
+  it('releases filter blur after swap-in completes without retaining forwards fill-mode', () => {
+    const inRule = ruleBlock(MODEL_PICKER_SWAP_CSS, '.ui-mdpc__swap-item')
+    expect(inRule).toContain('animation: ui-mdpc-swap-in')
+    expect(inRule).not.toMatch(/\b(?:both|forwards)\b/)
+    expect(MODEL_PICKER_SWAP_CSS).toMatch(
+      /@keyframes\s+ui-mdpc-swap-in\s*\{\s*from\s*\{[^}]*filter:\s*blur\([^)]+\)[^}]*\}\s*to\s*\{[^}]*filter:\s*none/,
+    )
+  })
 })

@@ -30,7 +30,12 @@ import {
   resolveReviewNoteKey,
   shouldBlurFieldOnEscape,
 } from '@shared/ime-guard'
-import { getTaskNeedDraft, taskNeedKey } from '@shared/task-workbench'
+import {
+  EMPTY_TASK_NEED_DRAFT,
+  getTaskNeedDraft,
+  taskNeedDraftKey,
+  taskNeedKey,
+} from '@shared/task-workbench'
 import {
   DEFAULT_EXTEND_DURATION_MINUTES,
   DEFAULT_EXTEND_ROUNDS,
@@ -313,7 +318,40 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
   const round = view.rounds.find((r) => r.id === roundId)
   const step = view.workflow.steps.find((s) => s.id === round?.stepId)
   const draftKey = `person:${roundId}`
-  const draft = useTasksStore((s) => getTaskNeedDraft(s.needDrafts, view.id, draftKey))
+  const targetHostId =
+    taskHost(view.id) ??
+    useTasksStore.getState().hosts[view.id] ??
+    hostOfPath(view.projectPath) ??
+    null
+  const pendingInput = round?.userInput ?? null
+  const initialRetryDraft = useMemo(() => {
+    if (!pendingInput) return null
+    const pendingText = pendingInput.text ?? ''
+    const pendingChoice = pendingInput.choice ?? null
+    const pendingAttachments: StepAttachmentDraft[] = (pendingInput.attachments ?? []).map(
+      (attachment, index) => ({
+        id: `retry:${roundId}:${index}:${attachment.attachmentId ?? attachment.path ?? attachment.name}`,
+        attachment,
+        uploadedHostId: targetHostId,
+        preserved: true,
+      }),
+    )
+    if (!pendingText && !pendingChoice && pendingAttachments.length === 0) return null
+    return {
+      text: pendingText,
+      choice: pendingChoice,
+      attachments: pendingAttachments,
+    }
+  }, [pendingInput, roundId, targetHostId])
+  const storedDraft = useTasksStore((s) => {
+    const key = taskNeedDraftKey(view.id, draftKey)
+    return key ? s.needDrafts[key] : undefined
+  })
+  const draft =
+    storedDraft ??
+    (initialRetryDraft
+      ? { ...initialRetryDraft, error: null, seeded: true }
+      : EMPTY_TASK_NEED_DRAFT)
   const text = draft.text
   const choice = draft.choice
   const attachments = draft.attachments
@@ -332,13 +370,18 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
     }
   }, [])
 
+  useEffect(() => {
+    if (!initialRetryDraft) return
+    useTasksStore.getState().seedNeedDraft(view.id, draftKey, initialRetryDraft)
+  }, [view.id, draftKey, initialRetryDraft])
+
   if (!round || !step) return null
 
-  const targetHostId =
-    taskHost(view.id) ??
-    useTasksStore.getState().hosts[view.id] ??
-    hostOfPath(view.projectPath) ??
-    null
+  const ensureSeeded = () => {
+    if (initialRetryDraft) {
+      useTasksStore.getState().seedNeedDraft(view.id, draftKey, initialRetryDraft)
+    }
+  }
   const allowAttachments = step.input?.allowAttachments !== false
   const required = step.input?.required !== false
   const choices = step.input?.choices ?? []
@@ -348,7 +391,13 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
 
   const submit = (outcome?: string, overrideChoice?: string | null) => {
     if (busyOrUploading) return
-    const liveDraft = getTaskNeedDraft(useTasksStore.getState().needDrafts, view.id, draftKey)
+    const storeKey = taskNeedDraftKey(view.id, draftKey)
+    const liveStored = storeKey ? useTasksStore.getState().needDrafts[storeKey] : undefined
+    const liveDraft =
+      liveStored ??
+      (initialRetryDraft
+        ? { ...initialRetryDraft, error: null, seeded: true }
+        : EMPTY_TASK_NEED_DRAFT)
     const activeChoice = overrideChoice !== undefined ? overrideChoice : liveDraft.choice
     const trimmed = liveDraft.text.trim()
     if (
@@ -362,8 +411,12 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
       return
     }
     setMissingInput(false)
+    ensureSeeded()
     useTasksStore.getState().setNeedDraftError(view.id, draftKey, null)
     setChosenOutcome(outcome ?? step.outcomes[0]?.name ?? null)
+    const hadPendingText = Boolean(pendingInput?.text)
+    const hadPendingChoice = Boolean(pendingInput?.choice)
+    const hadPendingAttachments = (pendingInput?.attachments?.length ?? 0) > 0
     void run(async () => {
       const currentDrafts = getTaskNeedDraft(
         useTasksStore.getState().needDrafts,
@@ -387,10 +440,12 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
         taskId: view.id,
         stepId: step.id,
         roundId,
-        ...(trimmed ? { text: trimmed } : {}),
-        ...(activeChoice ? { choice: activeChoice } : {}),
+        ...(trimmed || hadPendingText ? { text: trimmed } : {}),
+        ...(activeChoice ? { choice: activeChoice } : hadPendingChoice ? { choice: '' } : {}),
         ...(outcome ? { outcome } : {}),
-        ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
+        ...(readyAttachments.length > 0 || hadPendingAttachments
+          ? { attachments: readyAttachments }
+          : {}),
       }
       return sendStepInput(step, input, {
         triggerInput: (params) => hostAt(targetHostId, 'tasks.triggerInput', params),
@@ -406,6 +461,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
     event.target.value = ''
     if (picked.length === 0) return
     const targetTaskId = view.id
+    ensureSeeded()
     setUploadingCount((count) => count + 1)
     useTasksStore.getState().setNeedDraftError(targetTaskId, draftKey, null)
     try {
@@ -452,6 +508,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
   }
 
   const handleRemoveAttachment = (item: StepAttachmentDraft) => {
+    ensureSeeded()
     void removeStepAttachment(item, { hostId: targetHostId })
     useTasksStore.getState().removeNeedDraftAttachment(view.id, draftKey, item.id)
     const remaining = getTaskNeedDraft(useTasksStore.getState().needDrafts, view.id, draftKey)
@@ -531,6 +588,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
                 disabled={busy}
                 onClick={() => {
                   const next = active ? null : item
+                  ensureSeeded()
                   useTasksStore.getState().setNeedDraftChoice(view.id, draftKey, next)
                   setMissingInput(false)
                 }}
@@ -555,6 +613,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
         placeholder={step.input?.placeholder || t('workbench.inputPlaceholder')}
         aria-label={step.input?.placeholder || t('workbench.inputPlaceholder')}
         onChange={(event) => {
+          ensureSeeded()
           useTasksStore.getState().setNeedDraftText(view.id, draftKey, event.target.value)
           setMissingInput(false)
         }}

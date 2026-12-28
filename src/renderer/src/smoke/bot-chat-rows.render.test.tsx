@@ -166,7 +166,8 @@ describe("a Bot's chat rows", () => {
 
     // Private or Bot-workspace work stays reachable under the Bot row, with the main chat first.
     act(() => setWork('Fix the build', { status: 'running' }))
-    expect(toggle()?.textContent).toContain('1 task')
+    expect(toggle()?.textContent).toBe('1')
+    expect(toggle()?.getAttribute('aria-label')).toContain('1 task')
     expect(titles(container)).toEqual(['Main chat', 'Fix the build'])
     expect(row('Main chat')?.querySelector('[role="img"][aria-label="Running"]')).toBeNull()
     expect(row('Fix the build')?.querySelector('[role="img"][aria-label="Running"]')).not.toBeNull()
@@ -273,6 +274,55 @@ describe("a Bot's chat rows", () => {
     expect(useBotChatListStore.getState().all).toEqual({})
   })
 
+  it('lists running work before MoreChatsRow and puts the tree-line last flag on the final row (#11110)', async () => {
+    patchBot({ chats: [chat('main', 'bot-main', 'main'), ...many] })
+    setWork('Run nightly build', { status: 'running' })
+    const { container } = await mount()
+
+    const rowEntries = () =>
+      [...container.querySelectorAll<HTMLElement>('.kettu-bot-subchat-row')].map((rowEl) => {
+        const btn = rowEl.querySelector<HTMLElement>('.kettu-bot-subchat')
+        const line = rowEl.querySelector<HTMLElement>('.kettu-tree-line')
+        return {
+          title: btn?.getAttribute('data-row-title') ?? btn?.textContent ?? '',
+          more: btn?.classList.contains('kettu-bot-subchat--more') ?? false,
+          last: line?.hasAttribute('data-last') ?? false,
+        }
+      })
+
+    // With hidden chats ("4 more"): running work appears BEFORE "4 more", and only "4 more" is last.
+    const collapsed = rowEntries()
+    const workIdx = collapsed.findIndex((entry) => entry.title === 'Run nightly build')
+    const moreIdx = collapsed.findIndex((entry) => entry.more)
+    expect(workIdx).toBeGreaterThan(0)
+    expect(moreIdx).toBe(collapsed.length - 1)
+    expect(workIdx).toBeLessThan(moreIdx)
+    expect(collapsed[workIdx]!.last).toBe(false)
+    expect(collapsed[moreIdx]!.last).toBe(true)
+    expect(collapsed.filter((entry) => entry.last)).toHaveLength(1)
+
+    // After expanding ("Show less"): running work still appears BEFORE "Show less", and only "Show less" is last.
+    fireEvent.click(container.querySelector<HTMLElement>('.kettu-bot-subchat--more')!)
+    const expanded = rowEntries()
+    const expandedWorkIdx = expanded.findIndex((entry) => entry.title === 'Run nightly build')
+    const fewerIdx = expanded.findIndex((entry) => entry.more)
+    expect(fewerIdx).toBe(expanded.length - 1)
+    expect(expandedWorkIdx).toBeLessThan(fewerIdx)
+    expect(expanded[expandedWorkIdx]!.last).toBe(false)
+    expect(expanded[fewerIdx]!.last).toBe(true)
+    expect(expanded.filter((entry) => entry.last)).toHaveLength(1)
+
+    // Without a MoreChatsRow: the final work row owns the tree-line last flag.
+    act(() => {
+      patchBot({ chats: [chat('main', 'bot-main', 'main'), chat('second', 'other')] })
+      setWork('Second work item', { status: 'running' })
+    })
+    const noMore = rowEntries()
+    expect(noMore.some((entry) => entry.more)).toBe(false)
+    expect(noMore[noMore.length - 1]!.last).toBe(true)
+    expect(noMore.filter((entry) => entry.last)).toHaveLength(1)
+  })
+
   it('keep the order they were moved into, the main chat first (#9962)', async () => {
     const three = many.slice(0, 3)
     patchBot({ chats: [chat('main', 'bot-main', 'main'), ...three] })
@@ -344,5 +394,47 @@ describe("a Bot's chat rows", () => {
         .querySelector<HTMLElement>('.kettu-bot-row__item[aria-current="page"]')
         ?.querySelector('.kettu-bot-row__name')?.textContent,
     ).toBe('Paused Idle')
+  })
+
+  it('keeps @handle on line 1 across active and empty states and marks external Bots (#13042)', async () => {
+    patchBot({
+      name: 'Release Bot',
+      handle: 'release-bot',
+      description: '',
+      roleMarkdown: '',
+      chats: [chat('main', null, 'main')],
+    })
+    const { botRow } = await mount()
+    expect(botRow().querySelector('.kettu-bot-row__handle')?.textContent).toBe('@release-bot')
+    expect(botRow().querySelector('.kettu-bot-row__sub')?.textContent).toBe('Ready to chat')
+    expect(botRow().querySelector('.kettu-bot-row__agent')).not.toBeNull()
+    expect(botRow().querySelector('.kettu-bot-row__external')).toBeNull()
+
+    // Once a Bot has a reply summary, @handle still remains visible on line 1.
+    act(() => {
+      patchBot({ chats: [chat('main', 'bot-main', 'main')] })
+      setSession('bot-main', {
+        lastTurn: {
+          endedAt: 100,
+          summary: 'Published v0.1.111 Beta',
+        } as SessionSummary['lastTurn'],
+      })
+    })
+    expect(botRow().querySelector('.kettu-bot-row__handle')?.textContent).toBe('@release-bot')
+    expect(botRow().querySelector('.kettu-bot-row__sub')?.textContent).toBe(
+      'Published v0.1.111 Beta',
+    )
+
+    // External Bots show a subtle External badge instead of an internal Agent mark.
+    act(() => {
+      patchBot({
+        name: 'Muse',
+        handle: 'muse',
+        external: { provider: 'muse' },
+      })
+    })
+    expect(botRow().querySelector('.kettu-bot-row__handle')?.textContent).toBe('@muse')
+    expect(botRow().querySelector('.kettu-bot-row__agent')).toBeNull()
+    expect(botRow().querySelector('.kettu-bot-row__external')?.textContent).toBe('External')
   })
 })

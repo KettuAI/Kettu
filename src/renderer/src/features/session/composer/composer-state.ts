@@ -1,4 +1,30 @@
-import type { SessionStatus } from '@shared/thread'
+import type { AgentId, SessionStatus, SessionView } from '@shared/thread'
+import type { PendingSwitch } from '@renderer/stores/agent-switch'
+
+/** Slow-changing session fields read by the composer body; fast meters live in leaf subscribers. */
+export interface ComposerSessionSlice {
+  id: string
+  origin: SessionView['origin']
+  agentId: AgentId
+  projectPath: string
+  status: SessionView['status']
+  heldOutside: SessionView['heldOutside']
+  waitingBackground: SessionView['waitingBackground']
+  parentId: SessionView['parentId']
+  title: SessionView['title']
+  commands: SessionView['commands']
+  config: SessionView['config']
+  bot: SessionView['bot']
+  pendingProvider: SessionView['pendingProvider']
+  provider: SessionView['provider']
+  role: SessionView['role']
+  suggestion: SessionView['suggestion']
+  rewound: SessionView['rewound']
+  hasOptimisticSending: boolean
+  turnStartedAt: SessionView['turnStartedAt']
+  subagentModel: string | undefined
+  subagentCanCancel: boolean | undefined
+}
 
 export interface ComposerRunInput {
   status: SessionStatus
@@ -58,4 +84,116 @@ export function composerRunState({
     escapeCancels: activeRunning,
     showStopWhenEmpty: activeRunning,
   }
+}
+
+export type PendingSwitchBlockDescriptor =
+  | { key: 'switchAgent.waitForTurn'; params: { agent: string } }
+  | { key: 'switchAgent.waitForTurnRole'; params: { role: string } }
+  | { key: 'switchAgent.waitForTurnRoleExit'; params: { role: string } }
+  | { key: 'switchAgent.waitForTurnGeneric'; params?: undefined }
+
+/**
+ * Returns the localized reason key when a staged agent or role switch is waiting for the current
+ * turn to finish, so Enter, disabled-Send hover tooltips, and the composer placeholder all agree.
+ */
+export function pendingSwitchBlockDescriptor(
+  pending: PendingSwitch | null,
+  currentAgentId: AgentId,
+  targetAgentName: string,
+  blocked: boolean,
+): PendingSwitchBlockDescriptor | null {
+  if (!pending || !blocked) return null
+  if (pending.agentId !== currentAgentId) {
+    return { key: 'switchAgent.waitForTurn', params: { agent: targetAgentName } }
+  }
+  if (pending.role === null && pending.prevRoleTitle) {
+    return { key: 'switchAgent.waitForTurnRoleExit', params: { role: pending.prevRoleTitle } }
+  }
+  if (pending.role) {
+    return { key: 'switchAgent.waitForTurnRole', params: { role: pending.role.title } }
+  }
+  return { key: 'switchAgent.waitForTurnGeneric' }
+}
+
+export type ComposerPlaceholderDescriptor =
+  | { literal: string }
+  | { key: 'prompt.placeholder.starting'; params: { agent: string } }
+  | { key: 'delegation.placeholder'; params: { agent: string } }
+  | { key: 'prompt.placeholder.pickAgent' }
+  | { key: 'prompt.placeholder.awaitingAnswer' | 'prompt.placeholder.awaiting' }
+  | { key: 'prompt.placeholder.pendingSwitchEsc'; params: { reason: string } }
+  | {
+      key:
+        | 'prompt.placeholder.limitExtraUsage'
+        | 'prompt.placeholder.limitReachedContinue'
+        | 'prompt.placeholder.limitReached'
+      params: { limit: string; time: string }
+    }
+  | { key: 'prompt.placeholder.editWorkflow'; params: { agent: string } }
+  | { key: 'prompt.placeholder.denied' }
+  | { key: 'prompt.placeholder.taskRunning' }
+
+/** Picks the composer placeholder text or i18n key for the current turn state. */
+export function composerPlaceholderDescriptor(params: {
+  starting: boolean
+  agentName: string
+  delegateName: string | null
+  mustSwitch: boolean
+  hasPendingSwitch: boolean
+  awaiting: boolean
+  asked: boolean
+  pendingSwitchBlockedReason: string | null
+  activeRunning: boolean
+  phone: boolean
+  effectiveEscapeCancels: boolean
+  limitReached: { extraUsage?: boolean; limit: string; time: string; continues: boolean } | null
+  editingSuggestion: boolean
+  rejected: boolean
+  hasSide: boolean
+  sideRunningLine: string | null
+  runningPlaceholder: string
+  taskRunning: boolean
+  idleLine: string
+}): ComposerPlaceholderDescriptor {
+  if (params.starting) {
+    return { key: 'prompt.placeholder.starting', params: { agent: params.agentName } }
+  }
+  if (params.delegateName) {
+    return { key: 'delegation.placeholder', params: { agent: params.delegateName } }
+  }
+  if (params.mustSwitch && !params.hasPendingSwitch) return { key: 'prompt.placeholder.pickAgent' }
+  if (params.awaiting) {
+    return {
+      key: params.asked ? 'prompt.placeholder.awaitingAnswer' : 'prompt.placeholder.awaiting',
+    }
+  }
+  if (params.pendingSwitchBlockedReason) {
+    return params.activeRunning && !params.phone && params.effectiveEscapeCancels
+      ? {
+          key: 'prompt.placeholder.pendingSwitchEsc',
+          params: { reason: params.pendingSwitchBlockedReason },
+        }
+      : { literal: params.pendingSwitchBlockedReason }
+  }
+  if (!params.activeRunning && params.limitReached) {
+    return {
+      key: params.limitReached.extraUsage
+        ? 'prompt.placeholder.limitExtraUsage'
+        : params.limitReached.continues
+          ? 'prompt.placeholder.limitReachedContinue'
+          : 'prompt.placeholder.limitReached',
+      params: { limit: params.limitReached.limit, time: params.limitReached.time },
+    }
+  }
+  if (!params.activeRunning && params.editingSuggestion) {
+    return { key: 'prompt.placeholder.editWorkflow', params: { agent: params.agentName } }
+  }
+  if (!params.activeRunning && params.rejected && !params.hasSide) {
+    return { key: 'prompt.placeholder.denied' }
+  }
+  if (params.activeRunning) {
+    return { literal: params.hasSide ? (params.sideRunningLine ?? '') : params.runningPlaceholder }
+  }
+  if (params.taskRunning) return { key: 'prompt.placeholder.taskRunning' }
+  return { literal: params.idleLine }
 }

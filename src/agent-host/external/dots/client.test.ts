@@ -1,5 +1,7 @@
 import { EventEmitter } from 'node:events'
+import net from 'node:net'
 import { describe, expect, it, vi } from 'vitest'
+import { WebSocket } from 'ws'
 import { DotsClient } from './client'
 import type { LiveSocket } from './live'
 import type { CodexSignIn } from './sign-in'
@@ -22,25 +24,32 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-function fakeSocket(): LiveSocket & { terminated: boolean } {
+function fakeSocket(): LiveSocket & { terminated: boolean; emitter: EventEmitter } {
   const emitter = new EventEmitter()
   const socket = {
     terminated: false,
+    emitter,
     on: emitter.on.bind(emitter),
     send: vi.fn(),
     terminate: vi.fn(() => {
       socket.terminated = true
     }),
   }
-  return socket as unknown as LiveSocket & { terminated: boolean }
+  return socket as unknown as LiveSocket & { terminated: boolean; emitter: EventEmitter }
 }
 
-function createHarness(options: { holdRoom?: boolean; failFirstRoom?: boolean } = {}) {
+function createHarness(
+  options: {
+    holdRoom?: boolean
+    failFirstRoom?: boolean
+    socketFactory?: (url: string) => Promise<LiveSocket>
+  } = {},
+) {
   const roomGate = options.holdRoom ? deferred<void>() : null
   let roomAttempts = 0
   let liveTicketCalls = 0
   let closedSignIn = false
-  const sockets: Array<LiveSocket & { terminated: boolean }> = []
+  const sockets: Array<LiveSocket & { terminated: boolean; emitter: EventEmitter }> = []
 
   const signIn = {
     credentials: vi.fn(async () => ({
@@ -86,7 +95,8 @@ function createHarness(options: { holdRoom?: boolean; failFirstRoom?: boolean } 
     throw new Error(`Unexpected fetch: ${url.pathname}`)
   }) as unknown as typeof globalThis.fetch
 
-  const socket = vi.fn(async () => {
+  const socket = vi.fn(async (url: string) => {
+    if (options.socketFactory) return options.socketFactory(url)
     const s = fakeSocket()
     sockets.push(s)
     return s
@@ -161,6 +171,90 @@ describe('DotsClient.watch lifecycle races', () => {
 
     h.client.watch(false)
     expect(h.sockets[0]!.terminated).toBe(true)
+    h.client.close()
+  })
+
+  it('absorbs error events from a connecting real ws.WebSocket returned after watch(false) without crashing (#12391)', async () => {
+    const serverConns = new Set<net.Socket>()
+    const server = net.createServer((conn) => {
+      serverConns.add(conn)
+      conn.on('close', () => serverConns.delete(conn))
+      conn.on('error', () => {})
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as net.AddressInfo
+
+    const socketStarted = deferred<void>()
+    const socketGate = deferred<void>()
+    let createdSocket: WebSocket | null = null
+    const uncaught: unknown[] = []
+    const onUncaught = (error: unknown) => {
+      uncaught.push(error)
+    }
+    process.on('uncaughtException', onUncaught)
+
+    try {
+      const h = createHarness({
+        socketFactory: async () => {
+          socketStarted.resolve()
+          await socketGate.promise
+          // Mirrors HostExternalBots: real ws.WebSocket in CONNECTING state with no error listener.
+          createdSocket = new WebSocket(`ws://127.0.0.1:${port}/ws`, {
+            followRedirects: false,
+            handshakeTimeout: 15_000,
+          })
+          return createdSocket
+        },
+      })
+
+      h.client.watch(true)
+      await socketStarted.promise
+
+      // Unsubscribe while the async socket factory is still awaiting proxy resolution.
+      h.client.watch(false)
+      socketGate.resolve()
+
+      await vi.waitFor(() => expect(createdSocket).not.toBeNull())
+      await new Promise<void>((resolve) => {
+        if (createdSocket!.readyState === WebSocket.CLOSED) return resolve()
+        createdSocket!.once('close', () => resolve())
+      })
+      await flush()
+
+      expect(uncaught).toEqual([])
+      expect(h.liveTicketCalls()).toBe(1)
+      h.client.close()
+    } finally {
+      process.off('uncaughtException', onUncaught)
+      for (const conn of serverConns) conn.destroy()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('ignores late open, message, error, and close events emitted after unsubscribe without throwing or reconnecting (#12391)', async () => {
+    const h = createHarness()
+    h.client.watch(true)
+    await vi.waitFor(() => expect(h.sockets).toHaveLength(1))
+    const oldSocket = h.sockets[0]!
+
+    h.client.watch(false)
+    expect(oldSocket.terminated).toBe(true)
+
+    expect(() => {
+      oldSocket.emitter.emit('error', new Error('late socket error'))
+      oldSocket.emitter.emit('open')
+      oldSocket.emitter.emit(
+        'message',
+        JSON.stringify([
+          { id: 2, reply: { type: 'subscribe', topic_id: 'calpico-room-live:room-1' } },
+        ]),
+      )
+      oldSocket.emitter.emit('close', 1006, Buffer.alloc(0))
+    }).not.toThrow()
+
+    await flush()
+    expect(oldSocket.send).not.toHaveBeenCalled()
+    expect(h.liveTicketCalls()).toBe(1)
     h.client.close()
   })
 })

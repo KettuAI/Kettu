@@ -1,7 +1,8 @@
 // 浏览器本地文件上传路径安全核验：解析相对与家目录路径、阻断设备/控制字符路径、
 // 核验存在性/非目录/常规文件/可读性，并通过 realpath 揭示符号链接真实目标。
 
-import { access, constants as fsConstants, realpath, stat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { access, constants as fsConstants, open, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import {
@@ -99,6 +100,119 @@ function errnoCode(error: unknown): string | undefined {
     return typeof code === 'string' ? code : undefined
   }
   return undefined
+}
+
+const HASH_CHUNK_BYTES = 64 * 1024
+
+/** Content and metadata fingerprint captured when an upload approval is issued. */
+export interface UploadFileFingerprint {
+  path: string
+  sha256: string
+  size: number
+  mtimeMs: number
+  ino: number
+}
+
+/** Computes a SHA-256 content hash plus size/mtime/inode metadata on an open read-only handle. */
+export async function fingerprintLocalUploadFile(
+  canonicalPath: string,
+): Promise<UploadFileFingerprint> {
+  const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)
+  let handle: Awaited<ReturnType<typeof open>>
+  try {
+    handle = await open(canonicalPath, openFlags)
+  } catch (caught) {
+    const code = errnoCode(caught)
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw new ToolFailure('invalid', `Local file does not exist: "${canonicalPath}".`)
+    }
+    if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP') {
+      throw new ToolFailure('not_allowed', `Local file cannot be read safely: "${canonicalPath}".`)
+    }
+    throw new ToolFailure(
+      'invalid',
+      `Cannot read local file "${canonicalPath}": ${(caught as Error)?.message ?? String(caught)}`,
+    )
+  }
+
+  try {
+    const before = await handle.stat()
+    if (before.isDirectory()) {
+      throw new ToolFailure(
+        'invalid',
+        `"${canonicalPath}" is a directory, not a file. Specify one or more regular files to upload.`,
+      )
+    }
+    if (!before.isFile()) {
+      throw new ToolFailure(
+        'invalid',
+        `"${canonicalPath}" is not a regular file and cannot be uploaded.`,
+      )
+    }
+
+    const hash = createHash('sha256')
+    const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES)
+    let totalBytes = 0
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null)
+      if (bytesRead === 0) break
+      hash.update(buffer.subarray(0, bytesRead))
+      totalBytes += bytesRead
+    }
+
+    const after = await handle.stat()
+    if (
+      totalBytes !== before.size ||
+      before.size !== after.size ||
+      before.mtimeMs !== after.mtimeMs ||
+      before.ino !== after.ino
+    ) {
+      throw new ToolFailure(
+        'not_allowed',
+        'Local file changed while being inspected for upload. Call browser_upload_file again to request approval.',
+      )
+    }
+
+    const size = Number.isFinite(before.size) && before.size >= 0 ? Math.trunc(before.size) : 0
+    return {
+      path: canonicalPath,
+      sha256: hash.digest('hex'),
+      size,
+      mtimeMs: before.mtimeMs,
+      ino: before.ino,
+    }
+  } finally {
+    await handle.close().catch(() => {})
+  }
+}
+
+/** Fingerprints every validated local upload file in order. */
+export async function fingerprintLocalUploadFiles(
+  files: readonly BrowserUploadFileInfo[],
+): Promise<UploadFileFingerprint[]> {
+  const out: UploadFileFingerprint[] = []
+  for (const file of files) {
+    out.push(await fingerprintLocalUploadFile(file.path))
+  }
+  return out
+}
+
+/** Verifies that two upload file fingerprint sequences match identically in path, content, and metadata. */
+export function uploadFingerprintsMatch(
+  expected: readonly UploadFileFingerprint[],
+  actual: readonly UploadFileFingerprint[],
+): boolean {
+  if (expected.length !== actual.length) return false
+  return expected.every((item, index) => {
+    const candidate = actual[index]!
+    return (
+      item.path === candidate.path &&
+      item.sha256 === candidate.sha256 &&
+      item.size === candidate.size &&
+      item.mtimeMs === candidate.mtimeMs &&
+      item.ino === candidate.ino
+    )
+  })
 }
 
 /**

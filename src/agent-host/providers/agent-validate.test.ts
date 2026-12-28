@@ -25,8 +25,28 @@ describe('agent-validate 静态模型服务商 RPC 校验', () => {
       model: 'deepseek-chat',
       protocol: 'anthropic',
     })
+    expect(
+      validateOptionalSessionProvider({
+        providerId: 'deepseek',
+        model: '前缀 名称/model-name',
+        protocol: 'anthropic',
+      }),
+    ).toEqual({
+      providerId: 'deepseek',
+      model: '前缀 名称/model-name',
+      protocol: 'anthropic',
+    })
     expect(() =>
-      validateOptionalSessionProvider({ providerId: 'deepseek', model: 'bad model' }),
+      validateOptionalSessionProvider({ providerId: 'deepseek', model: 'bad\nmodel' }),
+    ).toThrow()
+    expect(() =>
+      validateOptionalSessionProvider({ providerId: 'deepseek', model: 'bad\tmodel' }),
+    ).toThrow()
+    expect(() =>
+      validateOptionalSessionProvider({ providerId: 'deepseek', model: 'bad\0model' }),
+    ).toThrow()
+    expect(() =>
+      validateOptionalSessionProvider({ providerId: 'deepseek', model: '   ' }),
     ).toThrow()
     expect(() =>
       validateOptionalSessionProvider({
@@ -49,6 +69,25 @@ describe('agent-validate 静态模型服务商 RPC 校验', () => {
       agentId: 'claude-code',
       selections: [{ providerId: 'deepseek', mainModel: 'deepseek-chat', contextWindow: 128_000 }],
     })
+    expect(
+      validateAgentProvidersSetSelected({
+        agentId: 'claude-code',
+        selections: [
+          { providerId: 'deepseek', mainModel: '前缀 名称/sub/model-name', contextWindow: 128_000 },
+        ],
+      }),
+    ).toEqual({
+      agentId: 'claude-code',
+      selections: [
+        { providerId: 'deepseek', mainModel: '前缀 名称/sub/model-name', contextWindow: 128_000 },
+      ],
+    })
+    expect(() =>
+      validateAgentProvidersSetSelected({
+        agentId: 'claude-code',
+        selections: [{ providerId: 'deepseek', mainModel: 'bad\x1fmodel' }],
+      }),
+    ).toThrow()
     expect(() =>
       validateAgentProvidersSetSelected({
         agentId: 'claude-code',

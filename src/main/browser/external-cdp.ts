@@ -13,6 +13,7 @@ export interface RemoteTargetInfo {
   title: string
   url: string
   attached?: boolean
+  active?: boolean
   openerId?: string
   browserContextId?: string
 }

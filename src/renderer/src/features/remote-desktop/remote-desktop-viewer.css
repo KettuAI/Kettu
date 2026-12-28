@@ -1,6 +1,7 @@
-/* Built-in Desktop & Web Remote Desktop viewer.
-   Uses Kettu design tokens exclusively (zero literal colors, full Light + Dark parity,
-   minimalist header in the title row, 28px controls, no left colored vertical bars). */
+/* Built-in Desktop & Web Remote Desktop viewer:
+   One unified toolbar for the main page, its own window, and full screen.
+   Uses Kettu design tokens exclusively (zero literal colors, Light + Dark parity,
+   no black bars outside full screen, 9 px rounded viewport on the page surface). */
 
 .k-rd-page {
   display: flex;
@@ -8,16 +9,39 @@
   height: 100%;
   min-height: 0;
   color: var(--text-primary);
+  font-size: var(--ui-size);
+  line-height: calc(20px * var(--ui-scale));
+  --rd-plate: color-mix(in srgb, var(--bg-subtle) 35%, var(--bg-surface));
+  --rd-edge: var(--border-default);
+  --rd-knob-bg: rgb(from var(--night) r g b / 72%);
+  --rd-tag-bg: rgb(from var(--night) r g b / 78%);
+  --rd-on-dark: var(--canvas);
+  --rd-handle: rgb(from var(--canvas) r g b / 70%);
+  --rd-handle-edge: rgb(from var(--night) r g b / 20%);
 }
 
-/* Minimalist header in the title row */
+[data-theme='dark'] .k-rd-page {
+  --rd-plate: color-mix(in srgb, var(--bg-app) 55%, var(--bg-surface));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .k-rd-page {
+    --rd-plate: color-mix(in srgb, var(--bg-app) 55%, var(--bg-surface));
+  }
+}
+
+/* Unified bar across main page, own window, and full screen */
 .k-rd-header {
+  position: relative;
+  z-index: 30;
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: 16px;
   height: var(--head-height);
-  padding: 0 12px;
+  box-sizing: border-box;
+  padding: 0 12px 0 16px;
   flex: none;
+  color: var(--text-primary);
 }
 
 .k-rd-header[data-cornered] {
@@ -29,73 +53,75 @@
 .k-rd-header__right {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
   min-width: 0;
-}
-
-.k-rd-header__left {
-  flex: 0 1 auto;
-  padding-right: var(--bar-room);
 }
 
 .k-rd-header__start {
   flex: none;
-  margin-right: calc(var(--space-2) - var(--space-3));
+  gap: 8px;
+  margin-right: -8px;
+}
+
+.k-rd-header__left {
+  flex: 0 1 auto;
+  gap: 8px;
+  padding-right: var(--bar-room);
 }
 
 .k-rd-header__right {
   flex: none;
+  gap: 2px;
   margin-left: auto;
 }
 
-.k-rd-back,
+.k-rd-div {
+  width: 1px;
+  height: 16px;
+  flex: none;
+  margin: 0 6px;
+  background: var(--border-default);
+}
+
+.k-rd-header__start .k-rd-div {
+  margin: 0 4px 0 -2px;
+}
+
 .k-rd-back-pill {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  height: calc(28px * var(--ui-scale));
-  border-radius: var(--radius);
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px 0 5px;
+  border: 0;
+  border-radius: 7px;
   background: transparent;
   color: var(--text-secondary);
-  transition:
-    background-color var(--duration-xs) ease,
-    color var(--duration-xs) ease;
-}
-
-.k-rd-back {
-  width: 28px;
-}
-
-.k-rd-back-pill {
-  flex: none;
-  gap: 4px;
-  padding: 0 8px 0 5px;
-  font-size: var(--text-small);
+  font-size: var(--ui-size);
   font-weight: var(--weight-medium);
+  line-height: 20px;
   white-space: nowrap;
+  flex: none;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
-.k-rd-back:hover,
 .k-rd-back-pill:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
 
-.k-rd-crumb-sep {
-  font-size: var(--text-caption);
-  color: var(--text-tertiary);
-  user-select: none;
-}
-
 .k-rd-host-name {
   font-size: var(--ui-size);
   font-weight: var(--weight-semibold);
-  color: var(--text-primary);
+  color: var(--sidebar-item-hover-fg);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+/* Stream stats trigger & diagnostics popover */
 .k-rd-stats-wrap {
   position: relative;
   display: inline-flex;
@@ -106,33 +132,35 @@
 .k-rd-stats {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: calc(24px * var(--ui-scale));
+  gap: 8px;
+  height: 24px;
   padding: 0 8px;
-  border-radius: var(--radius);
-  background: var(--bg-subtle);
-  box-shadow: inset 0 0 0 0.5px var(--border-subtle);
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
   font-size: var(--text-caption);
+  font-weight: var(--weight-normal);
+  line-height: 18px;
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
   white-space: nowrap;
   flex: none;
   cursor: pointer;
   transition:
-    background-color var(--duration-xs) ease,
-    color var(--duration-xs) ease;
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .k-rd-stats:hover,
 .k-rd-stats[aria-expanded='true'] {
-  background: var(--bg-hover);
+  background: var(--bg-selected);
   color: var(--text-primary);
 }
 
 .k-rd-stats__dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
   background: var(--text-tertiary);
   flex: none;
 }
@@ -149,36 +177,38 @@
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
-  z-index: 40;
-  min-width: calc(224px * var(--ui-scale));
-  padding: 10px 12px;
-  border-radius: var(--radius-card);
-  background: var(--bg-surface);
-  box-shadow:
-    var(--card-shadow),
-    inset 0 0 0 0.5px var(--border-default);
+  z-index: 50;
+  width: 244px;
+  box-sizing: border-box;
+  padding: 10px 14px;
+  border-radius: 11px;
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-menu);
   color: var(--text-primary);
+  transform-origin: 20% 0;
+  animation: k-rd-pop 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.k-rd-hud-popover__title {
-  margin: 0 0 8px;
-  font-size: var(--text-caption);
-  font-weight: var(--weight-semibold);
-  color: var(--text-secondary);
+@keyframes k-rd-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
 }
 
 .k-rd-hud-grid {
   display: grid;
   grid-template-columns: auto 1fr;
-  gap: 5px 14px;
+  gap: 6px 16px;
   margin: 0;
   font-size: var(--text-caption);
+  line-height: 18px;
   font-variant-numeric: tabular-nums;
 }
 
 .k-rd-hud-grid dt {
   margin: 0;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
 }
 
 .k-rd-hud-grid dd {
@@ -188,114 +218,153 @@
   color: var(--text-primary);
 }
 
-.k-rd-toggle-btn {
+/* Toolbar ghost buttons & icon toggles */
+.k-rd-t {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: calc(28px * var(--ui-scale));
-  padding: 0 10px;
-  border-radius: var(--radius);
-  background: var(--bg-subtle);
-  box-shadow: inset 0 0 0 0.5px var(--border-default);
-  font-size: var(--text-small);
-  font-weight: var(--weight-medium);
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
   color: var(--text-secondary);
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  line-height: 20px;
   white-space: nowrap;
+  flex: none;
+  cursor: pointer;
   transition:
-    background-color var(--duration-xs) ease,
-    color var(--duration-xs) ease,
-    box-shadow var(--duration-xs) ease;
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
-.k-rd-toggle-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
+.k-rd-i {
+  width: 30px;
+  padding: 0;
+}
+
+.k-rd-t:hover:not(:disabled),
+.k-rd-t[aria-expanded='true'],
+.k-rd-t[data-popup-open] {
+  background: var(--bg-selected);
   color: var(--text-primary);
 }
 
-.k-rd-toggle-btn:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.k-rd-toggle-btn[data-active='true'] {
+.k-rd-t[aria-pressed='true'] {
   background: var(--primary-from);
-  box-shadow: inset 0 0 0 0.5px var(--border-default);
   color: var(--primary-foreground);
 }
 
-.k-rd-disconnect {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: calc(28px * var(--ui-scale));
-  padding: 0 10px;
-  border-radius: var(--radius);
-  background: var(--danger-tint);
-  box-shadow: inset 0 0 0 0.5px var(--danger-border);
-  font-size: var(--text-small);
-  font-weight: var(--weight-medium);
-  color: var(--danger);
-  white-space: nowrap;
-  transition: background-color var(--duration-xs) ease;
+.k-rd-t[aria-pressed='true']:hover:not(:disabled) {
+  background: var(--primary-hover-from);
+  color: var(--primary-foreground);
 }
 
-.k-rd-disconnect:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--danger) 16%, var(--bg-surface));
-}
-
-.k-rd-disconnect:disabled {
+.k-rd-t:disabled {
   opacity: 0.45;
   cursor: default;
 }
 
-/* Icon alone, at any width */
-.k-rd-bar-icon {
-  flex: none;
-  justify-content: center;
-  width: calc(28px * var(--ui-scale));
-  padding: 0;
+.k-rd-t[data-busy] {
+  opacity: 0.85;
+  background: var(--bg-selected);
+  color: var(--text-primary);
+  cursor: progress;
 }
 
-/* What useViewerBarFold folds away, a step at a time */
+.k-rd-bar-spin {
+  width: 15px;
+  height: 15px;
+  box-sizing: border-box;
+  border: 1.75px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: k-rd-viewer-spin 760ms linear infinite;
+}
+
+/* Action buttons inside viewer bar & overlays */
+.k-rd-page .k-rd-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  flex: none;
+  border: 0;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+  color: var(--text-primary);
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  line-height: 20px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.k-rd-page .k-rd-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 5%, var(--bg-surface));
+}
+
+.k-rd-page .k-rd-btn[data-v='primary'] {
+  background: var(--primary-from);
+  box-shadow: none;
+  color: var(--primary-foreground);
+}
+
+.k-rd-page .k-rd-btn[data-v='primary']:hover:not(:disabled) {
+  background: var(--primary-hover-from);
+}
+
+.k-rd-page .k-rd-btn[data-v='danger'] {
+  background: var(--button-danger-bg);
+  box-shadow: none;
+  color: var(--danger);
+}
+
+.k-rd-page .k-rd-btn[data-v='danger']:hover:not(:disabled) {
+  background: var(--button-danger-hover-bg);
+}
+
+.k-rd-page .k-rd-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.k-rd-header__right .k-rd-disconnect {
+  margin-left: 6px;
+}
+
+.k-rd-page button:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--focus) 50%, transparent);
+  outline-offset: 1px;
+}
+
+/* Progressive folding controlled by useViewerBarFold */
 .k-rd-bar-more {
   display: none;
-  justify-content: center;
-  width: 28px;
-  padding: 0;
 }
 
 .k-rd-header[data-fold~='quality'] .k-rd-bar-more {
   display: inline-flex;
 }
 
-.k-rd-bar-more[data-popup-open] {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-/* Out of the row but still laid out: a segmented control sizes its options from their text, which
-   has no width under `display: none`, and would come back too narrow. */
+.k-rd-header[data-fold~='route'] .k-rd-route,
 .k-rd-header[data-fold~='quality'] .k-rd-bar-quality,
-.k-rd-header[data-fold~='display'] .k-rd-bar-display {
-  position: absolute;
-  max-width: none;
-  visibility: hidden;
-}
-
-.k-rd-header[data-fold~='words'],
-.k-rd-header[data-fold~='words'] :is(.k-rd-header__start, .k-rd-header__left, .k-rd-header__right) {
-  gap: var(--space-1);
-}
-
 .k-rd-header[data-fold~='shortcuts'] .k-rd-bar-shortcuts,
+.k-rd-header[data-fold~='display'] .k-rd-bar-display,
+.k-rd-header[data-fold~='readOnly'] .k-rd-bar-readonly,
 .k-rd-header[data-fold~='status'] .k-rd-back-pill > span,
-.k-rd-header[data-fold~='status'] .k-rd-stats > span:not(.k-rd-stats__dot),
-.k-rd-header[data-fold~='words'] .k-rd-crumb-sep,
-.k-rd-header[data-fold~='words'] :is(.k-rd-toggle-btn, .k-rd-disconnect) > span {
+.k-rd-header[data-fold~='status'] .k-rd-stats > span:not(.k-rd-stats__dot) {
   display: none;
 }
 
-/* Contextual info/warning banners (no left vertical colored bars) */
+/* Contextual info/warning banners (flat, zero colored left vertical bars) */
 .k-rd-banners {
   display: flex;
   flex-direction: column;
@@ -308,9 +377,9 @@
   justify-content: space-between;
   gap: var(--space-3);
   min-height: calc(36px * var(--ui-scale));
-  padding: 6px 12px;
-  background: var(--bg-surface);
-  box-shadow: inset 0 -0.5px 0 var(--border-subtle);
+  padding: 6px 16px;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 -1px 0 var(--border-subtle);
   font-size: var(--text-small);
   color: var(--text-primary);
 }
@@ -337,47 +406,74 @@
   flex: none;
 }
 
-/* Stage & aspect-ratio-preserving canvas container */
+/* Stage & aspect-ratio-preserving picture on the page surface; no black bars */
 .k-rd-stage {
   position: relative;
-  display: flex;
+  display: grid;
+  place-items: center;
   flex: 1;
   min-width: 0;
   min-height: 0;
-  align-items: center;
-  justify-content: center;
   overflow: hidden;
-  padding: 12px;
+  padding: 6px;
+  container-type: size;
   background: var(--bg-app);
   outline: none;
 }
-/* With no banner, the screen comes first on the card, whose rounded top it takes. */
-.kettu-sheet-head + .k-rd-banners:empty + .k-rd-stage {
-  border-top-left-radius: var(--sheet-inside-radius);
-  border-top-right-radius: var(--sheet-inside-radius);
+
+.k-rd-stage[data-away] {
+  place-items: start center;
 }
 
 .k-rd-viewport {
   position: relative;
   isolation: isolate;
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
+  overflow: hidden;
+  width: min(100cqw, calc(100cqh * 16 / 9));
+  aspect-ratio: 16 / 9;
   max-width: 100%;
   max-height: 100%;
-  border-radius: var(--radius-card);
-  overflow: hidden;
-  background: var(--bg-surface);
-  box-shadow: var(--card-shadow);
+  border-radius: 9px;
+  background: var(--rd-plate);
+}
+
+.k-rd-viewport::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--rd-edge);
+  pointer-events: none;
+}
+
+.k-rd-poster {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  user-select: none;
+}
+
+.k-rd-viewport[data-waiting] .k-rd-poster {
+  filter: blur(7px) brightness(0.58) saturate(0.9);
+  transform: scale(1.04);
 }
 
 .k-rd-canvas {
+  position: relative;
+  z-index: 1;
   display: block;
   width: 100%;
   height: 100%;
   user-select: none;
   touch-action: none;
+}
+
+.k-rd-canvas[data-poster='true'] {
+  opacity: 0;
 }
 
 .k-rd-canvas[data-hide-cursor='true'] {
@@ -388,11 +484,31 @@
   cursor: default;
 }
 
+/* Read-only tag over the picture */
+.k-rd-viewport .k-rd-tag {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 12px;
+  background: var(--rd-tag-bg);
+  color: var(--rd-on-dark);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  pointer-events: none;
+}
+
 /* Zero-lag local cursor overlay when host frames exclude the hardware cursor */
 .k-rd-cursor {
   position: absolute;
   top: 0;
   left: 0;
+  z-index: 2;
   pointer-events: none;
   transform: translate(-2px, -2px);
   color: var(--text-primary);
@@ -400,12 +516,7 @@
   will-change: left, top;
 }
 
-/*
- * IME / paste input sink. It sits right below where the screen was last clicked, since an input
- * method shows its candidates there, and stays inside the viewport so typing never scrolls or clips
- * it. Its text stays on one line with room to grow, which keeps the candidates in place while
- * typing, and becomes visible only while actively composing in control mode.
- */
+/* IME / paste input sink positioned at the last click point */
 .k-rd-ime-sink {
   position: absolute;
   top: clamp(4px, var(--sink-y, 50%) + 12px, 100% - 28px);
@@ -427,9 +538,8 @@
   pointer-events: none;
 }
 
-/* Preedit text exists only here because the remote host receives text once composition commits. */
 .k-rd-ime-sink[data-composing] {
-  z-index: 1;
+  z-index: 4;
   border-radius: var(--radius-sm);
   background: var(--bg-surface);
   box-shadow:
@@ -439,32 +549,120 @@
   opacity: 1;
 }
 
-/* Empty / connecting / disconnected overlay */
+/* Placeholder when screen lives in its own window */
+.k-rd-away {
+  margin-top: 64px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  font-size: var(--ui-size);
+  padding: 0 24px;
+}
+
+.k-rd-away__frame {
+  display: grid;
+  place-items: center;
+  width: 136px;
+  height: 82px;
+  margin-bottom: 20px;
+  box-sizing: border-box;
+  border: 1.5px dashed var(--text-disabled);
+  border-radius: 10px;
+  color: var(--text-disabled);
+}
+
+.k-rd-away h2 {
+  margin: 0;
+  font-size: calc(15px * var(--ui-scale));
+  line-height: calc(22px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--sidebar-item-hover-fg);
+}
+
+.k-rd-away p {
+  margin: 4px 0 18px;
+  max-width: 380px;
+  color: var(--text-secondary);
+}
+
+/* Status / connecting / locked / asleep / error overlays */
 .k-rd-overlay {
   position: absolute;
   inset: 0;
+  z-index: 10;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: color-mix(in srgb, var(--bg-app) 88%, transparent);
+  background: var(--bg-app);
 }
 
-/* Moving the mouse over the message still reaches the computer. */
+.k-rd-page[data-fullscreen] .k-rd-overlay:not([data-soft]) {
+  background: var(--night);
+}
+
+.k-rd-overlay[data-soft] {
+  background: transparent;
+}
+
 .k-rd-overlay[data-passthrough] {
   pointer-events: none;
+}
+
+.k-rd-wait {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  color: var(--rd-on-dark);
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+}
+
+.k-rd-wait__knob {
+  display: grid;
+  place-items: center;
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  background: var(--rd-knob-bg);
+  color: var(--rd-on-dark);
+}
+
+.k-rd-wait__spin {
+  width: 24px;
+  height: 24px;
+  box-sizing: border-box;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: k-rd-viewer-spin 800ms linear infinite;
+}
+
+.k-rd-wait__spin--sm {
+  width: 18px;
+  height: 18px;
+}
+
+@keyframes k-rd-viewer-spin {
+  to {
+    transform: rotate(1turn);
+  }
 }
 
 .k-rd-empty {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--space-3);
-  max-width: calc(380px * var(--ui-scale));
-  padding: 22px 24px;
-  border-radius: var(--radius-card);
+  gap: 10px;
+  max-width: calc(400px * var(--ui-scale));
+  padding: 24px 26px;
+  border-radius: 14px;
   background: var(--bg-surface);
-  box-shadow: var(--card-shadow);
+  box-shadow:
+    0 0 0 1px var(--border-default),
+    var(--card-shadow);
   text-align: center;
 }
 
@@ -472,32 +670,33 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-card);
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
   background: var(--bg-subtle);
   color: var(--text-secondary);
 }
 
 .k-rd-empty h2 {
   margin: 0;
-  font-size: var(--ui-size);
+  font-size: calc(15px * var(--ui-scale));
+  line-height: calc(22px * var(--ui-scale));
   font-weight: var(--weight-semibold);
-  color: var(--text-primary);
+  color: var(--sidebar-item-hover-fg);
 }
 
 .k-rd-empty p {
   margin: 0;
   font-size: var(--text-small);
-  line-height: calc(18px * var(--ui-scale));
+  line-height: calc(19px * var(--ui-scale));
   color: var(--text-secondary);
 }
 
 .k-rd-guidance {
   width: 100%;
-  margin: 2px 0 0;
+  margin: 2px 0 4px;
   padding: 10px 12px;
-  border-radius: var(--radius);
+  border-radius: 9px;
   background: var(--bg-subtle);
   text-align: left;
 }
@@ -506,7 +705,7 @@
   margin: 0 0 6px;
   font-size: var(--text-caption);
   font-weight: var(--weight-semibold);
-  color: var(--text-primary);
+  color: var(--sidebar-item-hover-fg);
 }
 
 .k-rd-guidance ul {
@@ -516,7 +715,7 @@
   flex-direction: column;
   gap: 4px;
   font-size: var(--text-caption);
-  line-height: calc(16px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
   color: var(--text-secondary);
 }
 
@@ -524,11 +723,10 @@
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: var(--space-2);
+  gap: 8px;
 }
 
-/* Full screen: the picture reaches the edges, and the bar is a card over it that comes out at the
-   handle in the middle of the top edge. */
+/* Full screen: dark canvas allows letterbox; bar floats at top and hides until top edge hover */
 .k-rd-page[data-fullscreen] {
   position: relative;
   background: var(--night);
@@ -542,32 +740,36 @@
 .k-rd-page[data-fullscreen] .k-rd-viewport {
   border-radius: 0;
   background: transparent;
+}
+
+.k-rd-page[data-fullscreen] .k-rd-viewport::after {
   box-shadow: none;
 }
 
 .k-rd-page[data-fullscreen] .k-rd-header {
   position: absolute;
-  top: 8px;
+  top: 10px;
   left: 50%;
   z-index: 30;
-  width: min(calc(960px * var(--ui-scale)), calc(100% - 24px));
-  border-radius: var(--radius-card);
+  width: min(860px, calc(100% - 24px));
+  padding: 0 8px 0 16px;
+  border-radius: 13px;
   background: var(--bg-surface);
   box-shadow:
-    var(--card-shadow),
-    inset 0 0 0 0.5px var(--border-default);
+    0 0 0 1px var(--border-default),
+    var(--shadow-menu);
   transform: translateX(-50%);
   transition:
-    transform var(--duration-base) var(--ease-standard),
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
     visibility 0s;
 }
 
 .k-rd-page[data-fullscreen] .k-rd-header[data-hidden] {
   visibility: hidden;
-  transform: translate(-50%, calc(-100% - 16px));
+  transform: translate(-50%, calc(-100% - 18px));
   transition:
-    transform var(--duration-base) var(--ease-standard),
-    visibility 0s var(--duration-base);
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s 260ms;
 }
 
 .k-rd-edge {
@@ -577,22 +779,51 @@
   z-index: 20;
   display: flex;
   justify-content: center;
-  width: 160px;
-  height: 8px;
-  padding-top: 2px;
+  width: 180px;
+  height: 14px;
+  padding-top: 4px;
   transform: translateX(-50%);
 }
 
 .k-rd-edge > span {
   width: 56px;
   height: 4px;
-  border-radius: 999px;
-  background: var(--hud-bg);
-  box-shadow: 0 0 0 0.5px var(--hud-border, transparent);
+  border-radius: 2px;
+  background: var(--rd-handle);
+  box-shadow: 0 0 0 1px var(--rd-handle-edge);
 }
 
-/* A window of its own holds the viewer alone: its bar is the title row. */
+/* Standalone screen window: bar is the title row, picture fills below with 6 px inset */
 .k-screen-window {
   height: 100svh;
-  background: var(--bg-desk);
+  background: var(--bg-sidebar);
+}
+
+.k-screen-window .k-rd-stage {
+  background: var(--bg-sidebar);
+  padding: 0 6px 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .k-rd-hud-popover,
+  .k-rd-wait__spin,
+  .k-rd-bar-spin {
+    animation: none;
+  }
+
+  .k-rd-page[data-fullscreen] .k-rd-header,
+  .k-rd-page[data-fullscreen] .k-rd-header[data-hidden] {
+    transition: none;
+  }
+}
+
+[data-reduce-motion='always'] .k-rd-hud-popover,
+[data-reduce-motion='always'] .k-rd-wait__spin,
+[data-reduce-motion='always'] .k-rd-bar-spin {
+  animation: none;
+}
+
+[data-reduce-motion='always'] .k-rd-page[data-fullscreen] .k-rd-header,
+[data-reduce-motion='always'] .k-rd-page[data-fullscreen] .k-rd-header[data-hidden] {
+  transition: none;
 }

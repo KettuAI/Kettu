@@ -144,7 +144,6 @@ export function IdleCompact({ text }: { text: ReactNode }) {
           )}
         </div>
       )}
-      <p className="k-block-note">{t('agents.idle.compact.support')}</p>
     </>
   )
 }

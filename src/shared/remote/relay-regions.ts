@@ -582,6 +582,34 @@ export function hostRegions(input: HostRegionsInput): RelayRegion[] {
     if (picked.length === MAX_REGIONS) break
     if (usable(region)) picked.push(asRelay(region))
   }
+
+  // Ensure the official pool retains at least one browser-reachable domain (non-pin) node when
+  // available, staying within MAX_REGIONS without falling back to main or community nodes.
+  if (group === 'official') {
+    const hasOfficialDomain = picked.some(
+      (kept) =>
+        kept.url !== main && kept.id !== 'main' && !kept.pin && trustedRelay(kept.url, main),
+    )
+    if (!hasOfficialDomain) {
+      const domainCandidate =
+        ownCandidates.find(
+          ({ region }) => !region.pin && trustedRelay(region.url, main) && usable(region),
+        )?.region ??
+        preferred.find((region) => !region.pin && trustedRelay(region.url, main) && usable(region))
+      if (domainCandidate) {
+        if (picked.length < MAX_REGIONS) {
+          picked.push(asRelay(domainCandidate))
+        } else {
+          for (let i = picked.length - 1; i >= 0; i--) {
+            if (picked[i]!.pin) {
+              picked[i] = asRelay(domainCandidate)
+              break
+            }
+          }
+        }
+      }
+    }
+  }
   return picked
 }
 

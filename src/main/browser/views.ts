@@ -48,7 +48,6 @@ import {
   type PageSize,
   type PanePageSizeMode,
 } from '@shared/browser'
-import { httpFallbackUrlForSslError, isCertErrorDescription } from '@shared/browser-address'
 import {
   IDLE_CONTROL,
   type ControlAgent,
@@ -82,6 +81,7 @@ import {
 } from './cert-exceptions'
 import { appendConsoleError, parseCdpConsoleError } from './console-errors'
 import { deviceCommands, deviceOf, metricsOf } from './emulation'
+import { isBlockingBrowserNotice, LocalMediaRangeTracker } from './media-range'
 import {
   classifyNavigationGuard,
   formResubmitMessage,
@@ -293,6 +293,8 @@ interface Tab {
   consoleErrorSeq: number
   /** Throttled timer flushing updated console errors to the renderer. */
   consoleErrorFlushTimer: ReturnType<typeof setTimeout> | null
+  /** Active HTTP upload request ids tracked via session.webRequest. */
+  activeUploads: Set<number>
 }
 
 /** Tracks whether a host window's own renderer (e.g. composer) currently owns keyboard focus. */
@@ -315,6 +317,18 @@ function delay(ms: number): Promise<void> {
 
 function abortReason(signal?: AbortSignal): unknown {
   return signal?.reason ?? new Error('aborted')
+}
+
+function isUploadRequest(details: Electron.OnBeforeRequestListenerDetails): boolean {
+  if (details.resourceType === 'ping' || details.resourceType === 'cspReport') return false
+  const method = details.method?.toUpperCase()
+  if (!isHttp(details.url) || method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return false
+  }
+  return (
+    Array.isArray(details.uploadData) &&
+    details.uploadData.some((part) => Boolean(part?.file || part?.blobUUID || part?.bytes?.length))
+  )
 }
 
 function normalizeDialogType(value: unknown): BrowserDialogType {
@@ -541,6 +555,7 @@ export class BrowserViews {
   private readonly idleReleaseMs: number
   private readonly certExceptions = new BrowserCertExceptions()
   private readonly navReplay = new NavigationReplayTracker()
+  private readonly mediaRange = new LocalMediaRangeTracker()
   private nextDialogId = 1
   private nextCertErrorId = 1
 
@@ -550,16 +565,32 @@ export class BrowserViews {
       downloadBlocked: (contents) => this.downloadBlocked(contents.id),
       requestObserved: (details) => {
         const tab = this.tabByContentsId(details.webContentsId)
-        if (tab) this.navReplay.observeBeforeRequest(tab.id, details)
+        if (!tab) return
+        this.navReplay.observeBeforeRequest(tab.id, details)
+        if (typeof details.id === 'number' && isUploadRequest(details)) {
+          tab.activeUploads.add(details.id)
+        }
       },
     })
     this.policy.install()
-    if (typeof this.browserSession.webRequest.onBeforeRedirect === 'function') {
-      this.browserSession.webRequest.onBeforeRedirect((d) => {
-        const tab = this.tabByContentsId(d.webContentsId)
-        if (tab) this.navReplay.observeBeforeRedirect(tab.id, d)
-      })
-    }
+    this.mediaRange.installWebRequest(this.browserSession.webRequest, {
+      tabIdOf: (id) => this.tabByContentsId(id)?.id ?? null,
+      onBeforeRedirect: (tabId, d) => this.navReplay.observeBeforeRedirect(tabId, d),
+      endUpload: (id) => this.endUpload(id),
+      onUnsupported: (tabId, url) => {
+        const tab = this.tabs.get(tabId)
+        this.mediaRange.applyUnsupported(
+          tab,
+          url,
+          () => {
+            if (tab) void this.disableAnnotate(tab, false)
+          },
+          () => {
+            if (tab) this.emitTab(tab)
+          },
+        )
+      },
+    })
     this.origins = new BrowserOrigins(deps.origins, {
       asked: (request) => deps.originAsked?.(request),
       settled: (request) => deps.originAnswered?.(request),
@@ -1589,6 +1620,7 @@ export class BrowserViews {
         throw new NoBrowserWindowError(result.error)
       }
     }
+    this.size(tab)
     await this.pointScale(tab.id)
   }
 
@@ -2172,9 +2204,8 @@ export class BrowserViews {
   }
 
   openExternal(sessionId: string): void {
-    const tab = this.selected(sessionId)
-    const url = tab?.view?.webContents.getURL() || tab?.lastUrl
-    if (url && isHttp(url)) void shell.openExternal(url)
+    const url = this.mediaRange.externalUrlOf(this.selected(sessionId), isHttp)
+    if (url) void shell.openExternal(url)
   }
 
   /**
@@ -2763,6 +2794,7 @@ export class BrowserViews {
       consoleErrors: [],
       consoleErrorSeq: 0,
       consoleErrorFlushTimer: null,
+      activeUploads: new Set(),
     }
     this.tabs.set(tab.id, tab)
     browser.strip.add(tab.id, how)
@@ -3129,40 +3161,47 @@ export class BrowserViews {
     this.emitTab(tab)
   }
 
-  /** 汇总当前所有标签页的存活与保活状态（`strictIdle` 用于后台超时释放，附加保护加载中/调试中/推流中页面）。 */
-  private collectLiveTabs(making?: Tab, strictIdle = false): LiveTab[] {
+  /** Collects live/keep state for every tab, protecting visible, agent, busy, and uploading tabs. */
+  private collectLiveTabs(making?: Tab): LiveTab[] {
     return [...this.tabs.values()].map((tab) => {
       const browser = this.browsers.get(tab.sessionId)
       const onScreen = !!browser?.shown && browser.strip.selected === tab.id
       const controlActive = (this.deps.control?.(tab.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
-      const agentInTurn =
-        browser?.strip.agent === tab.id && (controlActive || (strictIdle && !!browser?.driving))
-      const extraKeep =
-        strictIdle &&
-        (tab.loading ||
-          tab.asking ||
-          tab.pending !== null ||
-          tab.dialog !== null ||
-          tab.devtoolsMode !== 'closed' ||
-          tab.frameSubscribers.size > 0)
+      const agentInTurn = browser?.strip.agent === tab.id && (controlActive || !!browser?.driving)
+      const busy =
+        tab.loading ||
+        tab.asking ||
+        tab.pending !== null ||
+        tab.dialog !== null ||
+        tab.devtoolsMode !== 'closed' ||
+        tab.frameSubscribers.size > 0 ||
+        tab.activeUploads.size > 0
       return {
         id: tab.id,
         live: tab.view !== null,
         lastShown: tab.lastShown,
-        keep: tab === making || onScreen || agentInTurn || extraKeep,
+        keep: tab === making || onScreen || agentInTurn || busy,
       }
     })
   }
 
-  /**
-   * 释放最久未展示的空闲页面，使新页面可落入常驻上限；屏幕可见或 Agent 正在操控的页面始终保留。
-   */
+  /** Releases idle tabs to stay within MAX_LIVE_TABS while keeping busy or uploading tabs alive. */
   private releaseFor(making: Tab): void {
-    for (const id of tabsToRelease(this.collectLiveTabs(making, false), MAX_LIVE_TABS)) {
+    for (const id of tabsToRelease(this.collectLiveTabs(making), MAX_LIVE_TABS)) {
       const tab = this.tabs.get(id)
       if (!tab) continue
       this.releaseTab(tab)
     }
+  }
+
+  private endUpload(requestId: number): void {
+    let changed = false
+    for (const tab of this.tabs.values()) {
+      if (!tab.activeUploads.delete(requestId)) continue
+      if (tab.activeUploads.size === 0 && !tab.shown) tab.lastShown = Date.now()
+      changed = true
+    }
+    if (changed) this.scheduleIdleRelease()
   }
 
   private clearIdleReleaseTimer(): void {
@@ -3179,7 +3218,7 @@ export class BrowserViews {
     try {
       this.clearIdleReleaseTimer()
       const { release, nextCheckIn } = idleTabsToRelease(
-        this.collectLiveTabs(undefined, true),
+        this.collectLiveTabs(),
         Date.now(),
         this.idleReleaseMs,
       )
@@ -3190,11 +3229,7 @@ export class BrowserViews {
           this.releaseTab(tab)
         }
         // 释放完毕后再检查是否还有未到期的隐藏页面需要继续计时。
-        const follow = idleTabsToRelease(
-          this.collectLiveTabs(undefined, true),
-          Date.now(),
-          this.idleReleaseMs,
-        )
+        const follow = idleTabsToRelease(this.collectLiveTabs(), Date.now(), this.idleReleaseMs)
         if (follow.nextCheckIn !== null) this.armIdleReleaseTimer(follow.nextCheckIn)
         return
       }
@@ -3291,9 +3326,16 @@ export class BrowserViews {
   /** Whether `tab` needs CDP device metrics emulation for its current viewport and scale. */
   private needsEmulation(tab: Tab, viewport: PageSize | null, scale: number): boolean {
     if (!viewport) return false
-    // A desktop page in a wide pane fills natively at 1:1; only emulate when width-locked mid-turn
-    // so shrinking the panel during an agent turn never triggers a narrow responsive breakpoint.
-    if (viewport.name === 'desktop' && scale === 1 && tab.frozenDesktopWidth === null) return false
+    // A desktop page in a wide pane fills natively at 1:1 once its browser is framed and shown on
+    // a visible host window; keep CDP metrics active while unframed or hidden so Windows never
+    // collapses the viewport to 0x0, and while width-locked mid-turn.
+    if (viewport.name === 'desktop' && scale === 1 && tab.frozenDesktopWidth === null) {
+      const browser = this.browsers.get(tab.sessionId)
+      const onVisibleWindow =
+        this.isWindowVisible() &&
+        (tab.hostWindow === null || tab.hostWindow === this.visibleWindow())
+      if (browser?.framed && this.isShown(tab) && onVisibleWindow) return false
+    }
     return true
   }
 
@@ -3815,6 +3857,7 @@ export class BrowserViews {
     const wasTabFocused = !visible && this.isContentsFocused(this.contentsOf(tab))
     view.setVisible(visible)
     if (keepHostFocus || wasTabFocused) this.restoreHostFocus(hostWindow)
+    this.size(tab)
   }
 
   private destroy(tab: Tab): void {
@@ -3833,6 +3876,8 @@ export class BrowserViews {
     }
     this.dropCover(tab.id)
     tab.frameSubscribers.clear()
+    tab.activeUploads.clear()
+    this.mediaRange.clearTab(tab.id)
     const view = tab.view
     const hostWindow = tab.hostWindow ?? this.visibleWindow()
     const keepHostFocus = this.isHostRendererFocused(hostWindow)
@@ -3972,6 +4017,7 @@ export class BrowserViews {
       if (!tab.asking) {
         this.endNavigation(tab, { ok: true, url: contents.getURL(), title: contents.getTitle() })
       }
+      this.mediaRange.checkStandaloneError(tab, contents)
       this.scheduleIdleRelease()
     })
     // Chromium sends the size only to a frame its renderer has made, and sends it again only when a
@@ -3987,7 +4033,10 @@ export class BrowserViews {
       if (details.url.startsWith('chrome-error://')) return
       this.syncHostFocus(tab.hostWindow)
       void this.disableAnnotate(tab, details.isSameDocument)
-      if (!details.isSameDocument) tab.pendingCertError = null
+      if (!details.isSameDocument) {
+        tab.pendingCertError = null
+        this.mediaRange.clearTab(tab.id)
+      }
       tab.notice = null
       emit()
     })
@@ -4076,27 +4125,11 @@ export class BrowserViews {
       if (!isMainFrame || code === -3) return
       void this.disableAnnotate(tab, false)
       log.warn(`A page failed to load: ${description} (${code})`)
-      const pendingCert = tab.pendingCertError
-      const failedUrl = validatedURL || tab.lastUrl
-      if (
-        pendingCert &&
-        (isCertErrorDescription(description, code) ||
-          (failedUrl !== null && httpsOriginOf(failedUrl) === pendingCert.origin))
-      ) {
-        tab.notice = { kind: 'cert-error', error: pendingCert }
-      } else {
-        tab.pendingCertError = null
-        const httpFallbackUrl = httpFallbackUrlForSslError(failedUrl, description, code)
-        tab.notice = {
-          kind: 'load-failed',
-          description,
-          ...(httpFallbackUrl ? { httpFallbackUrl } : {}),
-        }
-      }
+      const error = this.mediaRange.applyMainFrameLoadFailure(tab, validatedURL, description, code)
       tab.loading = false
       emit()
       if (tab.asking) return
-      this.endNavigation(tab, { ok: false, error: description })
+      this.endNavigation(tab, { ok: false, error })
     })
     // A crashed or hung page shows as it was; the pane says so, with Reload.
     const fail = (kind: 'crashed' | 'unresponsive', message: string): void => {
@@ -4113,10 +4146,12 @@ export class BrowserViews {
       // A page closed on purpose is gone before its renderer.
       if (tab.view?.webContents !== contents) return
       tab.dialog = null
+      tab.activeUploads.clear()
       const browser = this.browsers.get(tab.sessionId)
       if (browser && browser.strip.selected === tab.id) this.abortPendingThaw(browser)
       log.warn(`A page's renderer is gone: ${details.reason} (${details.exitCode})`)
       fail('crashed', 'The page crashed.')
+      this.scheduleIdleRelease()
     })
     contents.on('unresponsive', () => {
       log.warn('A page stopped responding')
@@ -4295,6 +4330,8 @@ export class BrowserViews {
       }
       this.dropCover(tab.id)
       tab.frameSubscribers.clear()
+      tab.activeUploads.clear()
+      this.mediaRange.clearTab(tab.id)
       tab.view = null
       tab.hostWindow = null
       tab.loading = false
@@ -4825,14 +4862,7 @@ export class BrowserViews {
     const contents = this.contentsOf(tab)
     if (!contents || contents.isCrashed() || !contents.debugger.isAttached()) return false
     if (tab.loading || tab.dialog !== null) return false
-    if (
-      tab.notice?.kind === 'load-failed' ||
-      tab.notice?.kind === 'cert-error' ||
-      tab.notice?.kind === 'crashed' ||
-      tab.notice?.kind === 'unresponsive'
-    ) {
-      return false
-    }
+    if (isBlockingBrowserNotice(tab.notice)) return false
     const committedUrl = contents.getURL()
     if (!committedUrl || committedUrl === 'about:blank' || !isAnnotatableBrowserUrl(committedUrl)) {
       return false

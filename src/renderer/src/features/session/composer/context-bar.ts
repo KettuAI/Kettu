@@ -138,7 +138,7 @@ export function contextSummary(
     used = Number.isFinite(usage.used) ? Math.max(0, usage.used) : 0
   }
   const share = cap > 0 ? used / cap : 0
-  const percent = Math.round(share * 100)
+  const percent = Math.min(100, Math.max(0, Math.round(share * 100)))
   const free = Math.max(0, cap - used - reserved)
   const over = Math.max(0, used - cap)
   const level = percent >= 95 ? 'full' : percent >= 80 ? 'warn' : 'ok'
@@ -191,7 +191,7 @@ export function barSegments(
 /** Formats a single breakdown row's share of the context window compactly (e.g. "37%", "<1%"). */
 export function formatPartShare(partTokens: number, cap: number): string {
   if (cap <= 0 || !Number.isFinite(partTokens) || partTokens <= 0) return '0%'
-  const pct = (partTokens / cap) * 100
+  const pct = Math.min(100, (partTokens / cap) * 100)
   if (pct < 1) return '<1%'
   return `${Math.round(pct)}%`
 }

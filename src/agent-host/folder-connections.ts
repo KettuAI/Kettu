@@ -628,6 +628,16 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     return this.of(sessionId).steer(sessionId, prompt, options)
   }
 
+  promoteSteer(
+    sessionId: string,
+    messageRef: string,
+  ): Promise<{ interrupted: boolean; ref?: string }> {
+    const conn = this.of(sessionId)
+    return conn.promoteSteer
+      ? conn.promoteSteer(sessionId, messageRef)
+      : Promise.resolve({ interrupted: false })
+  }
+
   cancel(sessionId: string): Promise<void> {
     return this.of(sessionId).cancel(sessionId)
   }

@@ -1,8 +1,9 @@
-// Regression tests for reply-cards prompts and values (#12341, #12342, #12079, #12080).
+// Regression tests for reply-cards prompts, readers, files, answers, and steps.
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { parseReplyCard } from '@shared/reply-cards'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { ProjectPathContext } from '@renderer/features/files/file-refs'
 import { Markdown } from '@renderer/features/session/markdown'
 import { EntryIdContext } from '@renderer/features/session/media/grants'
 import { ReplyContext } from '@renderer/features/session/markdown/live'
@@ -12,10 +13,11 @@ import {
   readFields,
   written,
 } from '@renderer/features/session/reply-cards/read-fields'
-import { readQuestions } from '@renderer/features/session/reply-cards/readers'
+import { readFiles, readQuestions } from '@renderer/features/session/reply-cards/readers'
 import ReplyCardView from '@renderer/features/session/reply-cards/reply-card'
 import { seriesOf } from '@renderer/features/session/reply-cards/series'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { useFilesStore, type ProjectFiles } from '@renderer/stores/files'
 import { useReplyCardsStore } from '@renderer/stores/reply-cards'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { mountGuard, seedStores, settle } from './fixtures'
@@ -717,5 +719,293 @@ describe('#12080 negative signs and currency prefixes stay consistent across for
       (td) => td.textContent,
     )
     expect(currencyCells).toEqual(['-$25', '−$10', '$5'])
+  })
+})
+
+describe('#12978 ask card exact suggestions take precedence over + splitting', () => {
+  it('selects and submits C++ instead of C regardless of option order', async () => {
+    const cFirst = [
+      'title: Options',
+      '| Question | Options | Suggested |',
+      '|---|---|---|',
+      '| Language | C, C++, Rust | C++ |',
+      '| OS | Windows, Linux | Linux |',
+    ].join('\n')
+
+    const view1 = render(
+      <TooltipProvider>
+        <EntryIdContext value={AGENT_ENTRY}>
+          <ReplyCardView name="ask" source={cFirst} done sessionId={SESSION} />
+        </EntryIdContext>
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    expect(screen.getByRole('radio', { name: 'C' }).getAttribute('aria-checked')).toBe('false')
+    expect(screen.getByRole('radio', { name: 'C++' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('radio', { name: 'Linux' }).getAttribute('aria-checked')).toBe('true')
+
+    act(() => screen.getByRole('button', { name: 'Go with these' }).click())
+    await settle()
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]!.text).toBe('Language C++\nOS Linux')
+    view1.unmount()
+
+    prompts = []
+    useReplyCardsStore.setState({ byKey: {} })
+    const cppFirst = cFirst.replace('C, C++, Rust', 'C++, C, Rust')
+    render(
+      <TooltipProvider>
+        <EntryIdContext value={AGENT_ENTRY}>
+          <ReplyCardView name="ask" source={cppFirst} done sessionId={SESSION} />
+        </EntryIdContext>
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    expect(screen.getByRole('radio', { name: 'C++' }).getAttribute('aria-checked')).toBe('true')
+    act(() => screen.getByRole('button', { name: 'Go with these' }).click())
+    await settle()
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]!.text).toBe('Language C++\nOS Linux')
+  })
+
+  it('handles exact matches, comma lists, spaced/tight plus lists, and non-matching trailing pluses', () => {
+    const card = parseReplyCard(
+      'ask',
+      [
+        '| Question | Options | Suggested |',
+        '|---|---|---|',
+        '| Languages (pick multiple) | C, C++, Rust | C++ |',
+        '| Languages (pick multiple) | C, C++, Rust | C++, Rust |',
+        '| Languages (pick multiple) | C, C++, Rust | C++ + Rust |',
+        '| Flags (pick multiple) | A, B, C | A + B |',
+        '| Flags (pick multiple) | A, B, C | A+B |',
+        '| Flags (pick multiple) | A, B, C | A＋B |',
+        '| Missing | C, Rust | C++ |',
+        '| Literal plus (pick multiple) | A, A + B, B | A + B |',
+      ].join('\n'),
+      true,
+    )
+    const questions = readQuestions(card)
+    expect(questions[0]!.suggested).toEqual(['C++'])
+    expect(questions[1]!.suggested).toEqual(['C++', 'Rust'])
+    expect(questions[2]!.suggested).toEqual(['C++', 'Rust'])
+    expect(questions[3]!.suggested).toEqual(['A', 'B'])
+    expect(questions[4]!.suggested).toEqual(['A', 'B'])
+    expect(questions[5]!.suggested).toEqual(['A', 'B'])
+    expect(questions[6]!.suggested).toEqual([])
+    expect(questions[7]!.suggested).toEqual(['A + B'])
+  })
+})
+
+describe('#12979 files card resolves Markdown link destinations', () => {
+  const PROJECT = '/Users/me/code/app'
+
+  function seedProjectFiles(paths: string[]): void {
+    useFilesStore.setState({
+      byProject: {
+        [PROJECT]: {
+          paths,
+          folders: ['packages', 'packages/web'],
+          ignored: [],
+          ignoredFolders: [],
+          partialFolders: [],
+          externalSymlinks: [],
+          known: new Set(paths),
+          knownFolders: new Set(['packages', 'packages/web']),
+          truncated: false,
+          error: null,
+        } satisfies ProjectFiles,
+      },
+      open: {},
+    })
+  }
+
+  afterEach(() => {
+    useFilesStore.setState({ byProject: {}, open: {} })
+  })
+
+  it('preserves link destinations in readFiles while keeping display labels', () => {
+    const card = parseReplyCard(
+      'files',
+      [
+        '| Path | +added −removed | Note |',
+        '|---|---|---|',
+        '| [package.json](packages/web/package.json) | +4 −2 | Price update |',
+        '| [Web package](packages/web/package.json) | +1 −0 | Descriptive label |',
+        '| [`[id].tsx`](src/app/(auth)/[id].tsx) | +2 −1 | Route group |',
+        '| [notes.md](<docs/my notes.md> "Notes") | +3 −0 | Angle brackets |',
+        '| packages/web/package.json | +4 −2 | Bare path |',
+      ].join('\n'),
+      true,
+    )
+    const files = readFiles(card)
+    expect(files[0]).toMatchObject({
+      path: 'package.json',
+      target: 'packages/web/package.json',
+    })
+    expect(files[1]).toMatchObject({
+      path: 'Web package',
+      target: 'packages/web/package.json',
+    })
+    expect(files[2]).toMatchObject({
+      path: '[id].tsx',
+      target: 'src/app/(auth)/[id].tsx',
+    })
+    expect(files[3]).toMatchObject({
+      path: 'notes.md',
+      target: 'docs/my notes.md',
+    })
+    expect(files[4]).toMatchObject({ path: 'packages/web/package.json' })
+    expect(files[4]!.target).toBeUndefined()
+  })
+
+  it('opens the Markdown link destination instead of a root file sharing the label', async () => {
+    seedProjectFiles(['package.json', 'packages/web/package.json'])
+    const source = [
+      'title: Changes',
+      '| Path | +added −removed | Note |',
+      '|---|---|---|',
+      '| [package.json](packages/web/package.json) | +4 −2 | Price update |',
+      '| [Web package](packages/web/package.json) | +1 −0 | Friendly label |',
+      '| [package.json](https://example.com/package.json) | +1 −0 | External URL |',
+    ].join('\n')
+
+    const view = render(
+      <TooltipProvider>
+        <ProjectPathContext value={PROJECT}>
+          <ReplyCardView name="files" source={source} done sessionId={SESSION} />
+        </ProjectPathContext>
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    const rows = view.container.querySelectorAll<HTMLElement>('.rc-row.rc-file')
+    expect(rows).toHaveLength(3)
+    expect(rows[0]!.getAttribute('role')).toBe('button')
+    expect(rows[1]!.getAttribute('role')).toBe('button')
+    expect(rows[2]!.getAttribute('role')).toBeNull()
+
+    act(() => rows[0]!.click())
+    await settle()
+    expect(useFilesStore.getState().open[PROJECT]?.map((file) => file.path)).toEqual([
+      'packages/web/package.json',
+    ])
+
+    useFilesStore.setState((s) => ({ open: { ...s.open, [PROJECT]: [] } }))
+    act(() => rows[1]!.click())
+    await settle()
+    expect(useFilesStore.getState().open[PROJECT]?.map((file) => file.path)).toEqual([
+      'packages/web/package.json',
+    ])
+  })
+})
+
+describe('#12980 ask card restores answers from unconsumed lines in order', () => {
+  const PREFIX_ASK = [
+    'title: Options',
+    '| Question | Options | Suggested |',
+    '|---|---|---|',
+    '| Deploy target | Beta, Stable | Beta |',
+    '| Deploy | Yes, No | Yes |',
+  ].join('\n')
+
+  const REVERSED_ASK = [
+    'title: Options',
+    '| Question | Options | Suggested |',
+    '|---|---|---|',
+    '| Deploy | Yes, No | Yes |',
+    '| Deploy target | Beta, Stable | Beta |',
+  ].join('\n')
+
+  it('preserves Beta · Yes on reopen when a shorter question shares a prefix with an earlier one', async () => {
+    const view = render(
+      <TooltipProvider>
+        <EntryIdContext value={AGENT_ENTRY}>
+          <ReplyCardView name="ask" source={PREFIX_ASK} done sessionId={SESSION} />
+        </EntryIdContext>
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    act(() => screen.getByRole('button', { name: 'Go with these' }).click())
+    await settle()
+
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]!.text).toBe('Deploy target Beta\nDeploy Yes')
+    expect(view.container.querySelector('[data-card="ask"]')!.textContent).toContain('Beta · Yes')
+
+    view.unmount()
+    useReplyCardsStore.setState({ byKey: {} })
+    seedThread(`\`\`\`ui ask\n${PREFIX_ASK}\n\`\`\``, prompts[0]!.text)
+    const reopened = render(
+      <TooltipProvider>
+        <EntryIdContext value={AGENT_ENTRY}>
+          <ReplyCardView name="ask" source={PREFIX_ASK} done sessionId={SESSION} />
+        </EntryIdContext>
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    const cardEl = reopened.container.querySelector('[data-card="ask"]')!
+    expect(cardEl.hasAttribute('data-folded')).toBe(true)
+    expect(cardEl.textContent).toContain('Beta · Yes')
+    expect(cardEl.textContent).not.toContain('target Beta')
+  })
+
+  it('keeps reversed question order working and never reuses a single line for two questions', async () => {
+    seedThread(`\`\`\`ui ask\n${REVERSED_ASK}\n\`\`\``, 'Deploy Yes\nDeploy target Beta')
+    const reversed = render(
+      <TooltipProvider>
+        <EntryIdContext value={AGENT_ENTRY}>
+          <ReplyCardView name="ask" source={REVERSED_ASK} done sessionId={SESSION} />
+        </EntryIdContext>
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    expect(reversed.container.querySelector('[data-card="ask"]')!.textContent).toContain(
+      'Yes · Beta',
+    )
+    reversed.unmount()
+
+    useReplyCardsStore.setState({ byKey: {} })
+    seedThread(`\`\`\`ui ask\n${PREFIX_ASK}\n\`\`\``, 'Deploy target Beta')
+    const partial = render(
+      <TooltipProvider>
+        <EntryIdContext value={AGENT_ENTRY}>
+          <ReplyCardView name="ask" source={PREFIX_ASK} done sessionId={SESSION} />
+        </EntryIdContext>
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    const cardEl = partial.container.querySelector('[data-card="ask"]')!
+    expect(cardEl.hasAttribute('data-folded')).toBe(true)
+    expect(cardEl.textContent).not.toContain('target Beta')
+  })
+})
+
+describe('#12982 unchecked steps with ing words render as wait', () => {
+  it('renders - [ ] Review pricing as wait and - [x] Verify as ok', async () => {
+    const source = ['- [ ] Review pricing', '- [x] Verify'].join('\n')
+    const view = render(
+      <TooltipProvider>
+        <ReplyCardView name="steps" source={source} done sessionId={SESSION} />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    const items = [...view.container.querySelectorAll<HTMLLIElement>('.rc-steps > li')]
+    expect(items).toHaveLength(2)
+    expect(items[0]!.getAttribute('data-state')).toBe('wait')
+    expect(items[1]!.getAttribute('data-state')).toBe('ok')
   })
 })

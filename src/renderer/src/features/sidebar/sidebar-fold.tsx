@@ -24,6 +24,7 @@ export function SidebarFold({ open, children }: { open: boolean; children: React
     const settle = () => {
       if (turn.current !== mine) return
       // Closed, it stays at no height until it is gone.
+      frame.parentElement?.removeAttribute('data-folding')
       if (open) releaseFold(part)
       setKept(open)
     }
@@ -34,9 +35,13 @@ export function SidebarFold({ open, children }: { open: boolean; children: React
     releaseFold(part)
     // Set before anything is measured, so what follows the fold's state in the styles glides too.
     frame.dataset['folding'] = 'at'
+    frame.parentElement?.setAttribute('data-folding', 'at')
     const full = { height: frame.getBoundingClientRect().height, opacity: 1 }
     const none = { height: 0, opacity: 0 }
     glideFold([{ part, from: midway ?? (open ? none : full), to: open ? full : none }], settle)
+    return () => {
+      frame.parentElement?.removeAttribute('data-folding')
+    }
   }, [open])
 
   if (!open && !kept) return null

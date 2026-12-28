@@ -13,7 +13,7 @@ import {
 import { codexProviderLevels, hasListedLevels } from '@shared/codex-modes'
 import { hasOwnLevels } from '@shared/provider-start-levels'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
-import { supportedRememberedEffort } from '@shared/effort'
+import { effortRank, supportedRememberedEffort } from '@shared/effort'
 import type { ProviderModel } from '@shared/providers'
 import type { ConfigOption, SessionProviderView, SessionView, ThreadEntry } from '@shared/thread'
 import { t } from '../i18n'
@@ -251,15 +251,23 @@ export class ProviderEfforts {
           current?.choices?.find((c) => c.value === v)?.name ??
           nextEffort?.choices?.find((c) => c.value === v)?.name ??
           v
+        const fromRank = effortRank(currentValue)
+        const toRank = effortRank(nextValue)
+        const strictlyLower = fromRank >= 0 && toRank >= 0 && toRank < fromRank
         loweredNotice = {
           kind: 'notice',
           severity: 'warning',
           title:
             nextValue !== null
-              ? t('notice.effortLowered.title', {
-                  from: nameOf(currentValue),
-                  to: nameOf(nextValue),
-                })
+              ? t(
+                  strictlyLower
+                    ? 'notice.effortLowered.title'
+                    : 'notice.effortLowered.titleChanged',
+                  {
+                    from: nameOf(currentValue),
+                    to: nameOf(nextValue),
+                  },
+                )
               : t('notice.effortLowered.titleCleared', { from: nameOf(currentValue) }),
           description: t('notice.effortLowered.description', { from: nameOf(wanted) }),
         }

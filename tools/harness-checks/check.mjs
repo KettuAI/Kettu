@@ -10,7 +10,6 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promise
 import os from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
-import { autohand } from './autohand.mjs'
 import { claudeCode } from './claude-code.mjs'
 import { clineSdk } from './cline-sdk.mjs'
 import { codex } from './codex.mjs'
@@ -18,21 +17,11 @@ import { expect, Log } from './common.mjs'
 import { deepseek } from './deepseek.mjs'
 import { beyondCatalog } from './hosted.mjs'
 import { loadKettu, ROOT } from './kettu.mjs'
-import { muse } from './muse.mjs'
 import { opencodeServer } from './opencode-server.mjs'
 import { qoderCn } from './qoder-cn.mjs'
 
 /** The checks; one with a `protocol` checks a harness's preferred interface, kept apart. */
-export const HARNESSES = [
-  claudeCode,
-  codex,
-  deepseek,
-  qoderCn,
-  autohand,
-  muse,
-  opencodeServer,
-  clineSdk,
-]
+export const HARNESSES = [claudeCode, codex, deepseek, qoderCn, opencodeServer, clineSdk]
 
 /** How long after publishing a version waits, so npm has every platform package of it. */
 const WAIT_MS = 6 * 60 * 60_000
@@ -61,13 +50,17 @@ if (only && chosen.length !== only.length)
 if (options.version && chosen.length !== 1)
   throw new Error('--version needs --only with one harness')
 
-const seen = structuredClone(previous.seen)
+const activeIds = new Set(HARNESSES.map((harness) => harness.id))
+const seen = Object.fromEntries(
+  Object.entries(structuredClone(previous.seen)).filter(([id]) => activeIds.has(id)),
+)
 const outcomes = await Promise.all(chosen.map((harness) => checkHarness(harness)))
 const listed = (list) => [
   ...chosen.flatMap((harness, at) => (listOf(harness) === list ? outcomes[at] : [])),
   // A harness left out with --only keeps what the previous run found.
   ...previous[list].filter(
     (result) =>
+      HARNESSES.some((harness) => listOf(harness) === list && harness.id === result.harness) &&
       !chosen.some((harness) => listOf(harness) === list && harness.id === result.harness),
   ),
 ]

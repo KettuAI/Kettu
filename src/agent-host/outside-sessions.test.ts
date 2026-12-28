@@ -2,7 +2,14 @@ import { appendFile, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { claudeOutside, findHolder, readCodexTail, readTail } from './outside-sessions'
+import {
+  claudeOutside,
+  findHolder,
+  outsideConfigDirOf,
+  readAgyTail,
+  readCodexTail,
+  readTail,
+} from './outside-sessions'
 
 const dirs: string[] = []
 
@@ -321,5 +328,135 @@ describe('claudeOutside Codex rollout discovery', () => {
 
     // Non-UUID session ids are rejected safely.
     expect(await reader.tail('codex', '/repo', '../escape', null)).toBeNull()
+  })
+})
+
+describe('readAgyTail and outsideConfigDirOf', () => {
+  const row = (obj: Record<string, unknown>) => JSON.stringify(obj)
+
+  it('tracks offset + digest, skips blank/partial trailing lines, and advances on identical appends', async () => {
+    const dir = await tempDir()
+    const file = path.join(dir, 'transcript.jsonl')
+    await writeFile(
+      file,
+      [
+        row({ step_index: 1, type: 'USER_INPUT', text: 'hello' }),
+        row({ step_index: 2, type: 'PLANNER_RESPONSE', text: 'world' }),
+        '',
+        '{"step_index":3,"partial":',
+      ].join('\n') + '\n',
+    )
+
+    const first = await readAgyTail(file)
+    expect(first?.outside).toBe(true)
+    expect(first?.uuid).toMatch(/^\d+:[0-9a-f]{16}$/)
+    expect(typeof first?.updatedAt).toBe('number')
+
+    // Valid append advances the fingerprint even if payload matches an earlier line.
+    await appendFile(file, `${row({ step_index: 2, type: 'PLANNER_RESPONSE', text: 'world' })}\n`)
+    const second = await readAgyTail(file)
+    expect(second?.uuid).not.toBe(first?.uuid)
+
+    // Empty or non-object-only files return null.
+    const emptyFile = path.join(dir, 'empty.jsonl')
+    await writeFile(emptyFile, '\n"not-an-object"\n123\n{broken\n')
+    expect(await readAgyTail(emptyFile)).toBeNull()
+  })
+
+  it('falls back to importInfo.sourceConfigDir for imported Antigravity records only', () => {
+    expect(
+      outsideConfigDirOf({
+        agentId: 'antigravity',
+        importInfo: { sourceHarness: 'antigravity', sourceConfigDir: '/Users/dev/.gemini' },
+      }),
+    ).toBe('/Users/dev/.gemini')
+    expect(
+      outsideConfigDirOf({
+        agentId: 'antigravity~work',
+        configDir: '/Users/dev/.agy-work',
+        importInfo: { sourceHarness: 'antigravity', sourceConfigDir: '/Users/dev/.gemini' },
+      }),
+    ).toBe('/Users/dev/.agy-work')
+    expect(
+      outsideConfigDirOf({
+        agentId: 'codex',
+        importInfo: { sourceHarness: 'codex', sourceConfigDir: '/Users/dev/.codex' },
+      }),
+    ).toBeNull()
+  })
+})
+
+describe('claudeOutside Antigravity transcript discovery', () => {
+  const sessionId = '11111111-2222-3333-4444-555555555555'
+  const altSessionId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+
+  it('resolves transcripts across default home, <home>/.gemini, <home>, and non-default appDataDir', async () => {
+    const root = await tempDir()
+    const defaultTranscript = path.join(
+      root,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      sessionId,
+      '.system_generated',
+      'logs',
+      'transcript.jsonl',
+    )
+    await mkdir(path.dirname(defaultTranscript), { recursive: true })
+    await writeFile(
+      defaultTranscript,
+      `${JSON.stringify({ step_index: 1, type: 'USER_INPUT' })}\n`,
+      'utf8',
+    )
+
+    const altHome = path.join(root, 'alt-home')
+    const altTranscript = path.join(
+      altHome,
+      '.gemini',
+      'antigravity',
+      'brain',
+      altSessionId,
+      '.system_generated',
+      'logs',
+      'transcript.jsonl',
+    )
+    await mkdir(path.dirname(altTranscript), { recursive: true })
+    await writeFile(
+      altTranscript,
+      `${JSON.stringify({ step_index: 1, type: 'USER_INPUT' })}\n`,
+      'utf8',
+    )
+
+    const reader = claudeOutside({
+      platform: 'darwin',
+      home: root,
+      env: async () => ({}),
+      log: () => {},
+    })
+
+    const initial = await reader.tail('antigravity', '/repo', sessionId, null)
+    expect(initial?.outside).toBe(true)
+
+    await appendFile(
+      defaultTranscript,
+      `${JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE' })}\n`,
+      'utf8',
+    )
+    const updated = await reader.tail('antigravity', '/repo', sessionId, path.join(root, '.gemini'))
+    expect(updated?.uuid).not.toBe(initial?.uuid)
+
+    // Accepts both <home>/.gemini and <home> as configDir and falls back across AGY_APP_DATA_DIRS.
+    const fromGeminiDir = await reader.tail(
+      'antigravity',
+      '/repo',
+      altSessionId,
+      path.join(altHome, '.gemini'),
+    )
+    const fromHomeDir = await reader.tail('antigravity', '/repo', altSessionId, altHome)
+    expect(fromGeminiDir?.outside).toBe(true)
+    expect(fromHomeDir?.uuid).toBe(fromGeminiDir?.uuid)
+
+    // Unsafe session ids are rejected safely.
+    expect(await reader.tail('antigravity', '/repo', '../escape', null)).toBeNull()
   })
 })

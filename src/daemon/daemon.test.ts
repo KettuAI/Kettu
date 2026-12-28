@@ -18,7 +18,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocketServer } from 'ws'
 import { INSPECT_ENV } from '@shared/log/debug-inspector'
-import { RELAY_LINK_ENV } from '@shared/remote/own-relay'
+import { RELAY_LINK_ENV, RELAY_MODE_ENV } from '@shared/remote/own-relay'
 import { newRelayToken } from '@shared/remote/relay'
 import {
   flushLog,
@@ -44,7 +44,13 @@ import {
   type DaemonStatus,
 } from './control'
 import { claimControlSocket, controlLockPath, type ClaimedControlSocket } from './control-socket'
-import { collectDaemonBusyWork, createDaemonStorageCleanup, startDaemon } from './daemon'
+import {
+  collectDaemonBusyWork,
+  createDaemonStorageCleanup,
+  DIRECT_PORT_ENV,
+  startDaemon,
+  WEB_REMOTE_ADMIN_ENV,
+} from './daemon'
 import { runningReport } from './report'
 import { formatDaemonStartLine, formatDaemonStopLine } from './run-output'
 import { StartupInterruptedError } from './run-signals'
@@ -1892,6 +1898,139 @@ describeUnix('startDaemon debug mode and SIGUSR1 hardening (#12385)', () => {
     } finally {
       inspector.close()
       await debugDaemon.stop()
+    }
+  })
+})
+
+describeUnix('startDaemon unread settings.json recovery (#12383)', () => {
+  it('recovers unread settings on demand via control RPCs, re-applies daemon env overrides, broadcasts updates, and allows saving', async () => {
+    const fixture = await createDaemonFixture()
+    const settingsPath = path.join(fixture.dataPath, 'settings.json')
+    await mkdir(settingsPath, { recursive: true, mode: 0o700 })
+
+    vi.spyOn(Hosts.prototype, 'start').mockImplementation(() => {})
+    vi.spyOn(Hosts.prototype, 'stop').mockResolvedValue()
+    const settingsChangedSpy = vi.spyOn(Hosts.prototype, 'settingsChanged')
+
+    const daemon = await startDaemon({
+      dataPath: fixture.dataPath,
+      controlSocket: fixture.controlSocket,
+      version: '0.1.0-test',
+      bundleDir: fixture.dataPath,
+      env: {
+        XDG_RUNTIME_DIR: fixture.xdgRun,
+        [DIRECT_PORT_ENV]: '43210',
+        [WEB_REMOTE_ADMIN_ENV]: 'on',
+        [RELAY_MODE_ENV]: 'auto',
+      },
+      debug: false,
+      // Keep periodic timer long so this test strictly exercises on-demand recovery.
+      unreadRetryIntervalMs: 60_000,
+    })
+
+    try {
+      const beforeStatus = await callControl(fixture.controlSocket, 'status', undefined, 5000)
+      expect(beforeStatus.settingsWarning).toMatch(/unreadable/i)
+
+      await expect(
+        callControl(fixture.controlSocket, 'web-admin.set', { enabled: false }, 5000),
+      ).rejects.toMatchObject({ code: 'unavailable' })
+
+      // Make settings.json readable again with saved proxy and conflicting direct/relay/webAdmin settings.
+      await rm(settingsPath, { recursive: true, force: true })
+      await writeFile(
+        settingsPath,
+        JSON.stringify({
+          version: 1,
+          proxy: { mode: 'custom', url: 'http://127.0.0.1:8123', noProxy: 'localhost' },
+          remote: {
+            enabled: false,
+            relayMode: 'priority',
+            webRemoteAdmin: false,
+            direct: { enabled: true, port: 54321, listen: null },
+          },
+        }),
+        'utf8',
+      )
+
+      // On-demand recovery through status clears the warning, re-applies env overrides, and broadcasts.
+      const recoveredStatus = await callControl(fixture.controlSocket, 'status', undefined, 5000)
+      expect(recoveredStatus.settingsWarning).toBeUndefined()
+      expect(recoveredStatus.webRemoteAdmin).toBe(true)
+      expect(recoveredStatus.relay?.mode).toBe('auto')
+      expect(settingsChangedSpy).toHaveBeenCalledTimes(1)
+
+      const proxy = await callControl(fixture.controlSocket, 'proxy.get', undefined, 5000)
+      expect(proxy).toMatchObject({ mode: 'custom', url: 'http://127.0.0.1:8123' })
+
+      const direct = await callControl(fixture.controlSocket, 'direct.get', undefined, 5000)
+      expect(direct.port).toBe(43210)
+
+      // Writes are now accepted and persisted to settings.json.
+      const updatedWebAdmin = await callControl(
+        fixture.controlSocket,
+        'web-admin.set',
+        { enabled: false },
+        5000,
+      )
+      expect(updatedWebAdmin).toEqual({ enabled: false })
+      const saved = JSON.parse(await readFile(settingsPath, 'utf8')) as {
+        proxy?: { url?: string }
+        remote?: { webRemoteAdmin?: boolean; direct?: { port?: number }; relayMode?: string }
+      }
+      expect(saved.proxy?.url).toBe('http://127.0.0.1:8123')
+      expect(saved.remote?.webRemoteAdmin).toBe(false)
+      expect(saved.remote?.direct?.port).toBe(43210)
+      expect(saved.remote?.relayMode).toBe('auto')
+    } finally {
+      await daemon.stop()
+    }
+  })
+
+  it('recovers unread settings automatically on the periodic retry timer without any RPC trigger', async () => {
+    const fixture = await createDaemonFixture()
+    const settingsPath = path.join(fixture.dataPath, 'settings.json')
+    await mkdir(settingsPath, { recursive: true, mode: 0o700 })
+
+    vi.spyOn(Hosts.prototype, 'start').mockImplementation(() => {})
+    vi.spyOn(Hosts.prototype, 'stop').mockResolvedValue()
+    const settingsChangedSpy = vi.spyOn(Hosts.prototype, 'settingsChanged')
+
+    const daemon = await startDaemon({
+      dataPath: fixture.dataPath,
+      controlSocket: fixture.controlSocket,
+      version: '0.1.0-test',
+      bundleDir: fixture.dataPath,
+      env: { XDG_RUNTIME_DIR: fixture.xdgRun, [DIRECT_PORT_ENV]: '43211' },
+      debug: false,
+      unreadRetryIntervalMs: 40,
+    })
+
+    try {
+      await rm(settingsPath, { recursive: true, force: true })
+      await writeFile(
+        settingsPath,
+        JSON.stringify({
+          version: 1,
+          proxy: { mode: 'custom', url: 'http://127.0.0.1:9123', noProxy: '' },
+          remote: { direct: { enabled: true, port: 59999 } },
+        }),
+        'utf8',
+      )
+
+      // Periodic recovery broadcasts updated settings without needing any control socket call.
+      await vi.waitFor(() => expect(settingsChangedSpy).toHaveBeenCalledTimes(1), {
+        timeout: 3_000,
+      })
+
+      const status = await callControl(fixture.controlSocket, 'status', undefined, 5000)
+      expect(status.settingsWarning).toBeUndefined()
+      const proxy = await callControl(fixture.controlSocket, 'proxy.get', undefined, 5000)
+      expect(proxy).toMatchObject({ mode: 'custom', url: 'http://127.0.0.1:9123' })
+      const direct = await callControl(fixture.controlSocket, 'direct.get', undefined, 5000)
+      expect(direct.port).toBe(43211)
+    } finally {
+      await daemon.stop()
     }
   })
 })

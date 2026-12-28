@@ -369,6 +369,9 @@ export function BlockAction({
   )
 }
 
+const COPY_TOOLS_HOST =
+  '.block-frame-tools, .block-frame-float, .block-picture-actions, .command-bar-actions, [data-table-tools]'
+
 /**
  * Copies `text` (or what the function returns, at the click) and shows a check for a moment. With
  * nothing to copy the clipboard keeps what it holds.
@@ -383,8 +386,22 @@ export function BlockCopy({
   className?: string
 }) {
   const [copied, setCopied] = useState(false)
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const host = buttonRef.current?.closest(COPY_TOOLS_HOST)
+    if (!host) return
+    if (copied) {
+      host.setAttribute('data-has-copied', '')
+      return () => {
+        host.removeAttribute('data-has-copied')
+      }
+    }
+    host.removeAttribute('data-has-copied')
+    return undefined
+  }, [copied])
   return (
     <BlockAction
+      ref={buttonRef}
       label={label}
       className={className}
       data-copied={copied || undefined}

@@ -8,7 +8,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentId, ConfigOption, StopReason } from '@shared/thread'
-import type { BotGrantLevel, BotRemoteCall } from '@shared/bots'
+import type { HostEvent } from '@shared/agent-host'
+import { normalizeBotProjectPath, type BotGrantLevel, type BotRemoteCall } from '@shared/bots'
 import { DEFAULT_WORKTREE_SETTINGS } from '@shared/git'
 import { toHostTargetProject } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
@@ -374,5 +375,239 @@ describe('Bot work on the current branch (#8476)', () => {
     expect(toHostTargetProject(listed!, PLATFORM).botsOnCurrentBranch).toBe(true)
     h.allow(false)
     expect(h.projects.list()[0]?.botsOnCurrentBranch).toBeUndefined()
+  })
+
+  it('propagates botsOnCurrentBranch across shallow/empty repo scans, Windows paths, and cache invalidation (#12668)', async () => {
+    // 1. Windows path matching: case, separators, extended prefixes, and mapped drive paths.
+    expect(normalizeBotProjectPath('c:/Work/App/', 'win32')).toBe(
+      normalizeBotProjectPath('C:\\Work\\App', 'win32'),
+    )
+    expect(normalizeBotProjectPath('//?/C:/Work/App/', 'win32')).toBe('c:\\work\\app')
+    expect(normalizeBotProjectPath('\\\\?\\unc\\SERVER\\Share\\App\\', 'win32')).toBe(
+      '\\\\server\\share\\app',
+    )
+
+    const winDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-win-branch-')))
+    cleanups.push(() => rm(winDir, { recursive: true, force: true, maxRetries: 5 }))
+    const winProjects = new Projects({
+      file: projectsFile(winDir, () => {}),
+      platform: 'win32',
+      now: () => 1_000,
+      realpath: async (value) =>
+        value.toLowerCase().startsWith('z:\\') ? `\\\\Server\\Share\\${value.slice(3)}` : value,
+      isDirectory: async () => true,
+    } as ConstructorParameters<typeof Projects>[0])
+    await winProjects.load()
+    cleanups.push(async () => {
+      await winProjects.flush()
+      winProjects.dispose()
+    })
+    await winProjects.add('C:\\Users\\Alice\\MyApp')
+    await winProjects.add('Z:\\SharedRepo')
+    winProjects.updateWorktreeSettings('c:/users/alice/myapp/', { botsOnCurrentBranch: true })
+    expect(winProjects.worktreeSettings('C:\\Users\\Alice\\MyApp').botsOnCurrentBranch).toBe(true)
+    expect(winProjects.worktreeSettings('c:/users/alice/myapp').botsOnCurrentBranch).toBe(true)
+    expect(winProjects.worktreeSettings('//?/C:/Users/Alice/MyApp').botsOnCurrentBranch).toBe(true)
+    winProjects.updateWorktreeSettings('z:/sharedrepo/', { botsOnCurrentBranch: true })
+    expect(winProjects.worktreeSettings('Z:\\SharedRepo').botsOnCurrentBranch).toBe(true)
+    expect(winProjects.worktreeSettings('\\\\server\\share\\SharedRepo').botsOnCurrentBranch).toBe(
+      true,
+    )
+
+    // 2. Local + remote BotTargets cache invalidation and propagation without repo-scan gating.
+    const events: HostEvent[] = []
+    const dirtySessions: string[] = []
+    let nowMs = 10_000
+    let localAllowed = false
+    let remoteAllowed = false
+    let remoteListCalls = 0
+    const remoteDispatches: Extract<BotRemoteCall, { kind: 'dispatch_session' }>[] = []
+    const localCreates: Array<{ projectPath: string; worktree: boolean; currentBranch?: true }> = []
+
+    const botDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-cache-branch-')))
+    cleanups.push(() => rm(botDir, { recursive: true, force: true, maxRetries: 5 }))
+    const makeLocalProject = (lastActivityAt = 1) => ({
+      path: 'C:\\Work\\WinRepo',
+      name: 'WinRepo',
+      missing: false,
+      lastOpenedAt: 1,
+      lastActivityAt,
+      // Simulate a stale/non-git shallow scan result while the project actually enables the toggle.
+      repositories: [
+        { path: 'C:\\Work\\WinRepo', name: 'WinRepo', source: 'root' as const, git: false },
+      ],
+      ...(localAllowed ? { botsOnCurrentBranch: true as const } : {}),
+    })
+    const mgr = new BotManager({
+      userDataPath: botDir,
+      platform: 'win32',
+      homeDir: 'C:\\Users\\Alice',
+      hostName: () => 'WinPC',
+      now: () => nowMs,
+      settings: () => ({ ...DEFAULT_SETTINGS, bots: { maxConcurrent: 6 } }) as never,
+      projects: () => [makeLocalProject()],
+      projectsScanned: async () => [makeLocalProject()],
+      agents: () => [],
+      sessions: {
+        createMainSession: async () => ({ sessionId: 'main-win-1' }),
+        createWorkSession: async (params: Parameters<BotSessionBridge['createWorkSession']>[0]) => {
+          localCreates.push({
+            projectPath: params.projectPath,
+            worktree: params.worktree,
+            ...(params.currentBranch ? { currentBranch: true as const } : {}),
+          })
+          return {
+            sessionId: `local-${localCreates.length}`,
+            branch: params.worktree ? 'kettu/isolated' : 'main',
+            worktree: params.worktree,
+          }
+        },
+        sendMessage: async () => {},
+        deliverReport: async () => true,
+        addNotice: () => {},
+        readLatestReply: async () => 'Done.',
+        archiveSession: () => {},
+        deleteSession: async () => {},
+        countBotWorkSessions: () => 0,
+        isBotMainNonEmpty: () => false,
+        hasActiveMainSession: () => true,
+        isSessionRunning: () => false,
+        upsertReceiptJob: () => {},
+        addHandoffEntry: () => null,
+        updateHandoffEntry: () => {},
+        markBotContextDirty: (id: string) => dirtySessions.push(id),
+      } as unknown as BotSessionBridge,
+      remote: (async (call: BotRemoteCall) => {
+        if (call.kind === 'list_targets') {
+          remoteListCalls += 1
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'win-remote',
+                name: 'Win Remote',
+                platform: 'win32',
+                online: true,
+                self: false,
+                projects: [
+                  {
+                    path: 'D:\\Repos\\App',
+                    name: 'App',
+                    ...(remoteAllowed ? { botsOnCurrentBranch: true } : {}),
+                  },
+                ],
+                agents: [],
+                load: null,
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          remoteDispatches.push(call)
+          return {
+            ok: true,
+            data: {
+              sessionId: `rem-${remoteDispatches.length}`,
+              branch: call.currentBranch ? 'main' : 'kettu/rem',
+              worktree: !call.currentBranch,
+            },
+          }
+        }
+        return { ok: false, code: 'failed', message: 'unexpected' }
+      }) as BotManagerDeps['remote'],
+      emit: (event) => events.push(event),
+      log: () => {},
+    } as BotManagerDeps)
+    cleanups.push(() => mgr.dispose())
+
+    const bot = await mgr.create({
+      name: 'WinWorker',
+      handle: 'winworker',
+      agentId: 'codex',
+      grants: [
+        { kind: 'project', hostId: null, path: 'c:/work/winrepo/', level: 'full' },
+        { kind: 'project', hostId: 'win-remote', path: 'd:/repos/app/', level: 'full' },
+      ],
+    })
+    await mgr.ensureMainSession(bot.id, 'Hi')
+
+    // Warm targets cache and local project signature.
+    const beforePreamble = await mgr.mainContextPreamble(bot.id)
+    expect(beforePreamble).not.toContain('worktree: false allowed')
+    expect(remoteListCalls).toBe(1)
+
+    // Activity-only local project updates must NOT emit bot.targetsChanged or dirty chats.
+    events.length = 0
+    dirtySessions.length = 0
+    mgr.onLocalProjectsChanged([makeLocalProject(999)])
+    expect(events).toEqual([])
+    expect(dirtySessions).toEqual([])
+
+    // Toggling local botsOnCurrentBranch notifies BotTargets, dirties open chat, and honors worktree:false
+    // even when passing a Windows path variant with mixed case & forward slashes and non-git shallow scan.
+    localAllowed = true
+    mgr.onLocalProjectsChanged([makeLocalProject(1000)])
+    expect(events).toContainEqual({ type: 'bot.targetsChanged' })
+    expect(dirtySessions).toContain('main-win-1')
+    const afterLocalPreamble = await mgr.mainContextPreamble(bot.id)
+    expect(afterLocalPreamble).toContain('worktree: false allowed')
+
+    const localReq = await mgr.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: 'c:/work/winrepo/',
+      title: 'Merge local',
+      prompt: 'Merge locally',
+      currentBranch: true,
+    })
+    expect(localReq).toMatchObject({ status: 'running', worktree: false, inPlace: true })
+    expect(localCreates.at(-1)).toMatchObject({
+      projectPath: 'C:\\Work\\WinRepo',
+      worktree: false,
+      currentBranch: true,
+    })
+
+    // Activity-only remote projects_changed with identical metadata must NOT invalidate cache.
+    events.length = 0
+    dirtySessions.length = 0
+    const callsBeforeNoOp = remoteListCalls
+    nowMs += 2_000
+    await mgr.onRemoteEvent({
+      kind: 'projects_changed',
+      hostId: 'win-remote',
+      projects: [{ path: 'D:\\Repos\\App', name: 'App' }],
+    })
+    expect(events).toEqual([])
+    expect(dirtySessions).toEqual([])
+    await mgr.mainContextPreamble(bot.id)
+    expect(remoteListCalls).toBe(callsBeforeNoOp)
+
+    // Toggling remote botsOnCurrentBranch invalidates warm cache within TTL and updates preamble + dispatch.
+    remoteAllowed = true
+    await mgr.onRemoteEvent({
+      kind: 'projects_changed',
+      hostId: 'win-remote',
+      projects: [{ path: 'D:\\Repos\\App', name: 'App', botsOnCurrentBranch: true }],
+    })
+    expect(events).toContainEqual({ type: 'bot.targetsChanged' })
+    expect(dirtySessions).toContain('main-win-1')
+
+    const afterRemotePreamble = await mgr.mainContextPreamble(bot.id)
+    expect(remoteListCalls).toBe(callsBeforeNoOp + 1)
+    expect(afterRemotePreamble).toContain('D:\\Repos\\App, worktree: false allowed')
+
+    const remoteReq = await mgr.dispatch({
+      botId: bot.id,
+      targetHostId: 'win-remote',
+      projectPath: 'd:/repos/app',
+      title: 'Merge remote',
+      prompt: 'Merge remotely',
+      currentBranch: true,
+    })
+    expect(remoteReq).toMatchObject({ status: 'running', worktree: false, inPlace: true })
+    expect(remoteDispatches.at(-1)).toMatchObject({
+      projectPath: 'D:\\Repos\\App',
+      currentBranch: true,
+    })
   })
 })

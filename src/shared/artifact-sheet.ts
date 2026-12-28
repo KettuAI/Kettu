@@ -57,6 +57,8 @@ export interface Cell {
   s?: string | CellStyle
   /** A number's text in the CSV file it is from, such as `1.10`; void once the number differs. */
   text?: string
+  /** Whether `v` is an Excel error value (such as `#N/A`), rather than plain text. */
+  error?: true
 }
 
 /** A cell as written in `cells`: its value alone, where text starting with `=` is a formula. */
@@ -468,7 +470,7 @@ function checkCell(check: Check, value: unknown, at: string, names: ReadonlySet<
   if (!isObject(value)) {
     return void check.add(`${at} must be text, a number, true, false, null or {v, f, s}.`)
   }
-  check.fields(value, at, ['v', 'f', 's', 'text'])
+  check.fields(value, at, ['v', 'f', 's', 'text', 'error'])
   if (value.v !== undefined) {
     if (isObject(value.v) || Array.isArray(value.v)) check.add(`${at}.v must be a plain value.`)
     else checkCell(check, value.v, `${at}.v`, names)
@@ -485,6 +487,9 @@ function checkCell(check: Check, value: unknown, at: string, names: ReadonlySet<
   const { text } = value
   if (text !== undefined && (typeof text !== 'string' || text.length > SHEET_LIMITS.text)) {
     check.add(`${at}.text must be a number's text as its CSV file has it.`)
+  }
+  if (value.error !== undefined && value.error !== true) {
+    check.add(`${at}.error must be true, or left out.`)
   }
 }
 
@@ -833,6 +838,8 @@ export interface ResolvedCell {
   style: CellStyle
   /** The number's text in its CSV file, while it still is that number. */
   text?: string
+  /** Whether `value` is an Excel error value (such as `#N/A`), rather than plain text. */
+  error?: true
 }
 
 function styleOf(style: string | CellStyle | undefined, book: Workbook): CellStyle {
@@ -896,6 +903,9 @@ export function resolveCells(book: Workbook, sheet: WorkbookSheet): ResolvedCell
     if (input.v !== undefined) cell.value = input.v
     const { text } = input
     if (text !== undefined && isTextOf(text, input)) cell.text = text
+    if (input.error === true && typeof cell.value === 'string' && cell.value !== '') {
+      cell.error = true
+    }
     cell.style = mergeStyle(cell.style, styleOf(input.s, book))
   }
   return [...out.values()]
@@ -961,7 +971,12 @@ export function writeCells(
       name = named.name
     }
     const address = cellName(cell)
-    if (cell.formula === null && name === undefined && cell.text === undefined) {
+    if (
+      cell.formula === null &&
+      name === undefined &&
+      cell.text === undefined &&
+      cell.error === undefined
+    ) {
       if (cell.value === null) continue
       // Text that starts with `=` but is no formula is written out, so it is not read as one.
       out[address] =
@@ -975,6 +990,7 @@ export function writeCells(
     if (cell.formula !== null) written.f = cell.formula
     if (name !== undefined) written.s = name
     if (cell.text !== undefined) written.text = cell.text
+    if (cell.error) written.error = true
     out[address] = written
   }
   return out
@@ -1239,6 +1255,7 @@ export interface ChangedRange {
 function cellKey(cell: ResolvedCell): string {
   return JSON.stringify([
     cell.formula === null ? cell.value : null,
+    cell.formula === null ? Boolean(cell.error) : false,
     cell.formula,
     sortedKeys(cell.style),
   ])
@@ -1584,9 +1601,11 @@ export function withResults(book: Workbook, results: SheetResults): Workbook {
         if (result === undefined) cells[address] = input
         else if (typeof input === 'string' && input.startsWith('='))
           cells[address] = { f: input, v: result }
-        else if (typeof input === 'object' && input !== null && input.f !== undefined)
-          cells[address] = { ...input, v: result }
-        else cells[address] = input
+        else if (typeof input === 'object' && input !== null && input.f !== undefined) {
+          const next: Cell = { ...input, v: result }
+          if (result !== input.v) delete next.error
+          cells[address] = next
+        } else cells[address] = input
       }
       return { ...sheet, cells }
     }),

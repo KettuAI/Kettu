@@ -58,6 +58,7 @@ import { ChipView } from './chip-view'
 import { isSurfaceMention, mentionResolver, type BotMentionRef, type Chip } from './chips'
 import { draftQuotes, switchSideQuote, useDraftQuotes } from './draft-quotes'
 import { useMentionSurfaces } from './mention-surfaces'
+import { draftHostMentions, useDraftHostMentions } from './host-mentions'
 import { draftModelMentions, useDraftModelMentions } from './model-mentions'
 import { useDraftMentions } from './plugin-mentions'
 import { sessionMentionHost } from './session-mentions'
@@ -211,6 +212,7 @@ export function usePromptChips({
   const quotes = useDraftQuotes(draft)
   const sessionMentions = useDraftSessionMentions(draft)
   const modelMentions = useDraftModelMentions(draft)
+  const hostMentions = useDraftHostMentions(draft)
   // Narrow bot subscription to mention metadata so bot status/activity updates keep `chipContext` stable.
   const botsMetaKey = useBotsStore((s) => {
     let key = ''
@@ -253,6 +255,13 @@ export function usePromptChips({
       draftModelMentions(draft).find((item) => item.id === id) ??
       null,
     [draft, modelMentions],
+  )
+  const resolveHost = useMemo(
+    () => (id: string) =>
+      hostMentions.find((item) => item.id === id) ??
+      draftHostMentions(draft).find((item) => item.id === id) ??
+      null,
+    [draft, hostMentions],
   )
   const exclusiveNames = useMemo(
     () => commands.filter((c) => !isSkillCommand(c)).map((c) => c.name),
@@ -323,7 +332,7 @@ export function usePromptChips({
   const links = useLinkOpener(panelBrowserSession(panel))
   const open = (chip: Chip, meta?: { element: HTMLElement; part?: string }) => {
     setHover(null)
-    if (chip.kind === 'command' || chip.kind === 'skill') return
+    if (chip.kind === 'command' || chip.kind === 'skill' || chip.kind === 'host') return
     if (chip.kind === 'model') {
       if (meta?.element) onOpenModelChip?.(chip.model, meta.element, meta.part)
       return
@@ -423,6 +432,7 @@ export function usePromptChips({
       resolveQuote,
       resolveSession,
       resolveModel,
+      resolveHost,
       githubRepo,
       githubRepos,
       onHover: (chip, element) => handlers.current.onHover(chip, element),
@@ -442,6 +452,7 @@ export function usePromptChips({
       resolveQuote,
       resolveSession,
       resolveModel,
+      resolveHost,
       githubRepo,
       githubRepos,
       pasted,

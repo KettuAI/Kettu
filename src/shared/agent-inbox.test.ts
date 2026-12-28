@@ -9,6 +9,8 @@ import {
   defaultAgentInboxAnswerLabel,
   defaultAgentInboxRenderKind,
   formatAgentInboxFollowUpPrompt,
+  formatAgentInboxItemsFallbackMarkdown,
+  isAgentInboxActionRequired,
   isArchivableInboxReport,
   isArchivedInboxItem,
   isHiddenFromLegacyInbox,
@@ -16,9 +18,11 @@ import {
   parseAgentInboxItem,
   resolveAgentInboxSender,
   shouldNotifySessionOnInboxAnswer,
+  unansweredAgentInboxSubItems,
   validateAgentInboxAnswer,
   validateAgentInboxArtifactsInput,
   validateAgentInboxFacts,
+  validateAgentInboxItemsInput,
   validateAgentInboxLink,
   validateAgentInboxOptionsInput,
   validateAgentInboxSender,
@@ -530,6 +534,12 @@ describe('shared agent-inbox contract', () => {
     expect(defaultAgentInboxAnswerLabel(item, { option: 'compact' })).toBe('Kept the default')
     expect(defaultAgentInboxAnswerLabel(item, { option: 'cozy' })).toBe('Cozy')
     expect(defaultAgentInboxAnswerLabel(item, 'archive')).toBe('Archived')
+    expect(defaultAgentInboxAnswerLabel(item, { text: 'a'.repeat(161) })).toBe(`${'a'.repeat(79)}…`)
+    expect(defaultAgentInboxAnswerLabel(item, { text: 'b'.repeat(4_000) }).length).toBe(80)
+
+    const optionOnlyPrompt = formatAgentInboxFollowUpPrompt(item, { option: 'cozy' })
+    expect(optionOnlyPrompt).toContain('"cozy" (Cozy)')
+    expect(optionOnlyPrompt).not.toContain('User note:')
 
     const prompt = formatAgentInboxFollowUpPrompt(item, { option: 'cozy', text: 'more padding' })
     expect(prompt).toContain('Inbox response to')
@@ -582,6 +592,11 @@ describe('shared agent-inbox contract', () => {
     expect(parseAgentInboxItem({ ...item, status: 'done' })).toBeNull()
     // Unknown kind is rejected
     expect(parseAgentInboxItem({ ...item, kind: 'unknown' })).toBeNull()
+    // Optional `times` field is preserved when positive integer and ignored otherwise.
+    expect(parseAgentInboxItem({ ...item, kind: 'failed', times: 3 })?.times).toBe(3)
+    expect(parseAgentInboxItem({ ...item, kind: 'failed', times: 0 })?.times).toBeUndefined()
+    expect(parseAgentInboxItem({ ...item, kind: 'failed', times: -2 })?.times).toBeUndefined()
+    expect(parseAgentInboxItem({ ...item, kind: 'failed', times: '3' })?.times).toBeUndefined()
   })
 
   it('rejects external frame, embed, and object previews in inbox option HTML (#12210)', () => {
@@ -607,5 +622,159 @@ describe('shared agent-inbox contract', () => {
       validateAgentInboxOptionsInput(makeOptions('<iframe srcdoc="<p>Inline</p>"></iframe>')).ok,
     ).toBe(true)
     expect(validateAgentInboxOptionsInput(makeOptions('<div>Safe preview</div>')).ok).toBe(true)
+  })
+
+  it('validates multi-item inputs, answers, fallback Markdown, combined prompt, and persisted round-trip', () => {
+    const valid = validateAgentInboxItemsInput([
+      {
+        id: 'dst',
+        title: 'Reminder fires an hour early after DST',
+        tag: 'User impact',
+        context: 'Uses `+24h` in `src/reminders/schedule.ts`.',
+        choices: [
+          { id: 'now', title: 'Fix now', recommended: true },
+          { id: 'later', title: 'Move to 1.5' },
+        ],
+      },
+      {
+        id: 'weekly',
+        title: 'Show weekly view on home',
+        choices: [
+          { id: 'opt', title: 'Make it a setting', recommended: true },
+          { id: 'skip', title: 'Skip' },
+        ],
+      },
+    ])
+    expect(valid.ok).toBe(true)
+    if (!valid.ok || !valid.value) throw new Error('expected valid items')
+    const validItems = valid.value
+
+    // Limits and duplicates rejected
+    expect(validateAgentInboxItemsInput([])).toMatchObject({ ok: false })
+    expect(
+      validateAgentInboxItemsInput([
+        { id: 'dup', title: 'A', choices: [{ id: 'x', title: 'X' }] },
+        { id: 'dup', title: 'B', choices: [{ id: 'y', title: 'Y' }] },
+      ]),
+    ).toMatchObject({ ok: false })
+    expect(
+      validateAgentInboxItemsInput([
+        {
+          id: 'two-rec',
+          title: 'Two recommended',
+          choices: [
+            { id: 'a', title: 'A', recommended: true },
+            { id: 'b', title: 'B', recommended: true },
+          ],
+        },
+      ]),
+    ).toMatchObject({ ok: false })
+    expect(
+      validateAgentInboxItemsInput([
+        {
+          id: 'dup-choice',
+          title: 'Dup choice',
+          choices: [
+            { id: 'a', title: 'A' },
+            { id: 'a', title: 'B' },
+          ],
+        },
+      ]),
+    ).toMatchObject({ ok: false })
+    expect(
+      validateAgentInboxItemsInput(
+        Array.from({ length: 13 }, (_, i) => ({
+          id: `item-${i}`,
+          title: `Item ${i}`,
+          choices: [{ id: 'c1', title: 'Choice' }],
+        })),
+      ),
+    ).toMatchObject({ ok: false })
+
+    // Answer validation for items & mutual exclusion with option
+    expect(
+      validateAgentInboxAnswer({
+        items: [
+          { itemId: 'dst', choiceId: 'now' },
+          { itemId: 'weekly', text: 'Ship behind a flag' },
+        ],
+        text: 'Handle DST first',
+      }),
+    ).toEqual({
+      ok: true,
+      value: {
+        items: [
+          { itemId: 'dst', choiceId: 'now' },
+          { itemId: 'weekly', text: 'Ship behind a flag' },
+        ],
+        text: 'Handle DST first',
+      },
+    })
+    expect(
+      validateAgentInboxAnswer({ option: 'a', items: [{ itemId: 'dst', choiceId: 'now' }] }),
+    ).toMatchObject({ ok: false })
+    expect(
+      validateAgentInboxAnswer({
+        items: [
+          { itemId: 'dst', choiceId: 'now' },
+          { itemId: 'dst', choiceId: 'later' },
+        ],
+      }),
+    ).toMatchObject({ ok: false })
+    expect(validateAgentInboxAnswer({ items: [{ itemId: 'dst' }] })).toMatchObject({ ok: false })
+
+    // Legacy fallback Markdown combines intro + numbered items and choices
+    const fallback = formatAgentInboxItemsFallbackMarkdown('Reviewed 41 items.', validItems)
+    expect(fallback).toContain('Reviewed 41 items.')
+    expect(fallback).toContain('1. **Reminder fires an hour early after DST** (User impact)')
+    expect(fallback).toContain('Fix now (Recommended)')
+    expect(fallback).toContain('2. **Show weekly view on home**')
+
+    // Combined follow-up prompt names each item title + answer and optional note
+    const multiItem: AgentInboxItem = {
+      id: 'ibx-multi',
+      sessionId: 's1',
+      kind: 'hand_off',
+      renderKind: 'question',
+      title: '2 decisions for you',
+      taskTitle: 'Feedback triage',
+      intro: 'Reviewed 41 items.',
+      context: fallback,
+      items: validItems,
+      createdAt: 1_000,
+      updatedAt: 1_000,
+      unread: true,
+      status: 'open',
+    }
+    expect(isAgentInboxActionRequired(multiItem)).toBe(true)
+    expect(unansweredAgentInboxSubItems(multiItem)).toHaveLength(2)
+
+    const combined = formatAgentInboxFollowUpPrompt(multiItem, {
+      items: [
+        { itemId: 'dst', choiceId: 'now' },
+        { itemId: 'weekly', text: 'Ship behind a flag' },
+      ],
+      text: 'Handle DST first',
+    })
+    expect(combined).toContain('1. Reminder fires an hour early after DST: Fix now')
+    expect(combined).toContain('2. Show weekly view on home: Ship behind a flag')
+    expect(combined).toContain('User note: Handle DST first')
+
+    // Persisted round-trip preserves intro, items, and answered sub-item records
+    const withPartial: AgentInboxItem = {
+      ...multiItem,
+      items: [
+        {
+          ...validItems[0]!,
+          answered: { choiceId: 'now', label: 'Fix now', at: 2_000 },
+        },
+        validItems[1]!,
+      ],
+    }
+    const parsed = parseAgentInboxItem(withPartial)
+    expect(parsed).not.toBeNull()
+    expect(parsed?.intro).toBe('Reviewed 41 items.')
+    expect(parsed?.items).toEqual(withPartial.items)
+    expect(unansweredAgentInboxSubItems(parsed!).map((s) => s.id)).toEqual(['weekly'])
   })
 })

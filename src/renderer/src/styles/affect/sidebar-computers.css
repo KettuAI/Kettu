@@ -152,6 +152,40 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.kettu-host-card__title-line {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+.kettu-host-card__title-line > b {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-host-card__handle {
+  flex: 0 3 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-normal);
+  color: var(--shell-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-host-card__role {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-caption);
+  line-height: 1.45;
+  color: var(--shell-muted);
+}
 .kettu-host-card__title > small {
   display: flex;
   align-items: center;

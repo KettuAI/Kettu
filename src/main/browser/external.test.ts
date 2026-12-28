@@ -33,12 +33,15 @@ interface MockTarget {
   type: 'page'
   title: string
   url: string
+  active?: boolean
+  openerId?: string
 }
 
 class MockChromeCdpServer {
   private readonly wss: WebSocketServer
   private readonly sockets = new Set<WebSocket>()
   readonly targets = new Map<string, MockTarget>()
+  readonly targetVisibility = new Map<string, 'visible' | 'hidden'>()
   readonly sessions = new Map<string, string>() // sessionId -> targetId
   readonly commands: { sessionId?: string; method: string; params: Record<string, unknown> }[] = []
   failNextAttachError: string | null = null
@@ -52,6 +55,8 @@ class MockChromeCdpServer {
   private nextWorldId = 7
   attachGate: Promise<void> | null = null
   createWorldGate: Promise<void> | null = null
+  idleOverlayGate: Promise<void> | null = null
+  onIdleOverlayEntered: (() => void) | null = null
   failHeartbeatForSessions = new Set<string>()
   port = 0
 
@@ -233,6 +238,18 @@ class MockChromeCdpServer {
           }
           case 'Runtime.evaluate': {
             const expr = String(params.expression ?? '')
+            if (expr.includes('"kind":"idle"') && this.idleOverlayGate) {
+              this.onIdleOverlayEntered?.()
+              const gate = this.idleOverlayGate
+              void gate.then(() => reply({ result: { type: 'string', value: 'ok' } }))
+              return
+            }
+            if (expr.includes('document.visibilityState')) {
+              const vis = targetId ? this.targetVisibility.get(targetId) : undefined
+              if (vis !== undefined) {
+                return reply({ result: { type: 'string', value: vis } })
+              }
+            }
             if (
               expr.includes('__kettuExternalHeartbeat') &&
               msg.sessionId &&
@@ -2671,5 +2688,419 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     disabled.tools.turnEnded('s-off')
     await new Promise((r) => setTimeout(r, 30))
     expect(disabled.server.targets.has(offId)).toBe(true)
+  })
+
+  it('keeps background direct Chrome tabs that the user selects in foreground across turnEnded and shutdown (#12950)', async () => {
+    const { server, external, tools } = await setup({
+      browserSettings: { defaultEngine: 'autoconnect', autoCloseTabs: true, idleDetach: 'manual' },
+    })
+
+    // 1. User selects a background tab during the turn (tab-visible event), then switches away:
+    // the tab stays protected across turnEnded and shutdown.
+    expect(
+      'result' in
+        (await tools.call(1, 's-vis-evt', 'browser_navigate', {
+          url: 'http://localhost:5173/vis-evt',
+        })),
+    ).toBe(true)
+    const visEvtId = external.agentTab('s-vis-evt')!
+    server.targetVisibility.set(visEvtId, 'hidden')
+    const visEvtSession = [...server.sessions.entries()].find(([, tid]) => tid === visEvtId)![0]
+    server.emitBinding(
+      visEvtSession,
+      '__kettuExternalControl',
+      JSON.stringify({ type: 'tab-visible' }),
+    )
+    await new Promise((r) => setTimeout(r, 20))
+    tools.turnEnded('s-vis-evt')
+    await new Promise((r) => setTimeout(r, 40))
+    expect(server.targets.has(visEvtId)).toBe(true)
+
+    // 2. User leaves the background tab in front at turn end (probed via document.visibilityState
+    // without relying on an earlier binding event): stays open across turnEnded and shutdown.
+    expect(
+      'result' in
+        (await tools.call(2, 's-vis-probe', 'browser_navigate', {
+          url: 'http://localhost:5173/vis-probe',
+        })),
+    ).toBe(true)
+    const visProbeId = external.agentTab('s-vis-probe')!
+    server.targetVisibility.set(visProbeId, 'visible')
+    tools.turnEnded('s-vis-probe')
+    await new Promise((r) => setTimeout(r, 40))
+    expect(server.targets.has(visProbeId)).toBe(true)
+
+    // 3. Background tab that stays hidden is still closed automatically on turnEnded.
+    expect(
+      'result' in
+        (await tools.call(3, 's-hidden', 'browser_navigate', {
+          url: 'http://localhost:5173/hidden',
+        })),
+    ).toBe(true)
+    const hiddenId = external.agentTab('s-hidden')!
+    server.targetVisibility.set(hiddenId, 'hidden')
+    tools.turnEnded('s-hidden')
+    await vi.waitFor(() => {
+      expect(server.targets.has(hiddenId)).toBe(false)
+    })
+
+    // 4. Direct target with active metadata also stays open on turnEnded.
+    expect(
+      'result' in
+        (await tools.call(4, 's-meta', 'browser_navigate', {
+          url: 'http://localhost:5173/meta',
+        })),
+    ).toBe(true)
+    const metaId = external.agentTab('s-meta')!
+    server.targets.get(metaId)!.active = true
+    server.broadcast({
+      method: 'Target.targetInfoChanged',
+      params: { targetInfo: server.targets.get(metaId)! },
+    })
+    tools.turnEnded('s-meta')
+    await new Promise((r) => setTimeout(r, 40))
+    expect(server.targets.has(metaId)).toBe(true)
+
+    await external.shutdown()
+    expect(server.targets.has(visEvtId)).toBe(true)
+    expect(server.targets.has(visProbeId)).toBe(true)
+    expect(server.targets.has(metaId)).toBe(true)
+
+    // 5. Under idleDetach: 'immediate', pre-detach visibility probing still keeps a visible tab open.
+    const imm = await setup({
+      browserSettings: {
+        defaultEngine: 'autoconnect',
+        autoCloseTabs: true,
+        idleDetach: 'immediate',
+      },
+    })
+    expect(
+      'result' in
+        (await imm.tools.call(1, 's-imm', 'browser_navigate', {
+          url: 'http://localhost:5173/imm-visible',
+        })),
+    ).toBe(true)
+    const immId = imm.external.agentTab('s-imm')!
+    imm.server.targetVisibility.set(immId, 'visible')
+    imm.tools.turnEnded('s-imm')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(imm.server.targets.has(immId)).toBe(true)
+  })
+
+  it('inherits shared/kept protection for direct Chrome popups and guards closeSessionTab, endSessions, and shutdown across sessions and transports (#12910)', async () => {
+    const { server, external, tools } = await setup({
+      browserSettings: { defaultEngine: 'autoconnect', autoCloseTabs: true, idleDetach: 'manual' },
+      withExtensionHost: true,
+    })
+
+    // Connect an extension profile sharing the same Chrome targets for cross-transport checks.
+    const extServer = external.getExtensionServer()
+    const ext = new DualModeMockExtensionClient()
+    await ext.connectTcp(extServer.port!, extServer.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-dual', 'Work')
+    await vi.waitFor(() => {
+      expect(extServer.listConnections()).toHaveLength(1)
+    })
+
+    // 1. Direct Chrome popup opened from a user-shared tab inherits sharedTabs and never auto-closes.
+    await external.shareTab('s-shared', 'priv-1')
+    const oauthPopup: MockTarget = {
+      targetId: 'popup-oauth',
+      type: 'page',
+      title: 'OAuth Sign-In',
+      url: 'https://auth.example.com/login',
+      openerId: 'priv-1',
+    }
+    server.targets.set(oauthPopup.targetId, oauthPopup)
+    server.broadcast({ method: 'Target.targetCreated', params: { targetInfo: oauthPopup } })
+    await vi.waitFor(() => {
+      expect(external.agentTab('s-shared')).toBe('popup-oauth')
+    })
+    expect(external.sessionState('s-shared').tabs.find((t) => t.id === 'popup-oauth')?.owner).toBe(
+      'user',
+    )
+    tools.turnEnded('s-shared')
+    await new Promise((r) => setTimeout(r, 40))
+    expect(server.targets.has('popup-oauth')).toBe(true)
+    await external.closeSessionTab('s-shared', 'popup-oauth')
+    expect(server.targets.has('popup-oauth')).toBe(true)
+
+    // 2. Direct Chrome popup opened from a kept agent tab inherits keptTabs and never auto-closes.
+    expect(
+      'result' in
+        (await tools.call(1, 's-kept', 'browser_navigate', {
+          url: 'http://localhost:5173/kept-parent',
+          keep_open: true,
+        })),
+    ).toBe(true)
+    const keptParentId = external.agentTab('s-kept')!
+    const keptChild: MockTarget = {
+      targetId: 'popup-kept-child',
+      type: 'page',
+      title: 'Kept Child',
+      url: 'http://localhost:5173/kept-child',
+      openerId: keptParentId,
+    }
+    server.targets.set(keptChild.targetId, keptChild)
+    server.broadcast({ method: 'Target.targetCreated', params: { targetInfo: keptChild } })
+    await vi.waitFor(() => {
+      expect(external.agentTab('s-kept')).toBe('popup-kept-child')
+    })
+    tools.turnEnded('s-kept')
+    await new Promise((r) => setTimeout(r, 40))
+    expect(server.targets.has('popup-kept-child')).toBe(true)
+
+    // 3. Popup opened from a temporary unkept tab still auto-closes on turnEnded.
+    expect(
+      'result' in
+        (await tools.call(2, 's-temp-pop', 'browser_navigate', {
+          url: 'http://localhost:5173/temp-parent',
+        })),
+    ).toBe(true)
+    const tempParentId = external.agentTab('s-temp-pop')!
+    const tempChild: MockTarget = {
+      targetId: 'popup-temp-child',
+      type: 'page',
+      title: 'Temp Child',
+      url: 'http://localhost:5173/temp-child',
+      openerId: tempParentId,
+    }
+    server.targets.set(tempChild.targetId, tempChild)
+    server.broadcast({ method: 'Target.targetCreated', params: { targetInfo: tempChild } })
+    await vi.waitFor(() => {
+      expect(external.agentTab('s-temp-pop')).toBe('popup-temp-child')
+    })
+    tools.turnEnded('s-temp-pop')
+    await vi.waitFor(() => {
+      expect(server.targets.has(tempParentId)).toBe(false)
+      expect(server.targets.has('popup-temp-child')).toBe(false)
+    })
+
+    // 4. closeSessionTab ignores unowned targets and does not close tabs shared by another session.
+    expect(
+      'result' in
+        (await tools.call(3, 's-owner-a', 'browser_navigate', {
+          url: 'http://localhost:5173/shared-across',
+          keep_open: true,
+        })),
+    ).toBe(true)
+    const sharedAcrossId = external.agentTab('s-owner-a')!
+    // Unowned target ID must never be closed by closeSessionTab.
+    await external.closeSessionTab('s-owner-a', 'priv-2')
+    expect(server.targets.has('priv-2')).toBe(true)
+    // Tab owned by s-owner-a and shared by s-reader-b must stay open when s-owner-a closes it.
+    await external.shareTab('s-reader-b', sharedAcrossId)
+    await external.closeSessionTab('s-owner-a', sharedAcrossId)
+    expect(server.targets.has(sharedAcrossId)).toBe(true)
+
+    // 5. Cross-transport shutdown protection: physical tab kept/shared in extension stays open
+    // even when another direct Chrome session owns it as a temporary tab (and vice versa).
+    expect(
+      'result' in
+        (await tools.call(4, 's-direct-temp', 'browser_navigate', {
+          url: 'http://localhost:5173/cross-transport',
+        })),
+    ).toBe(true)
+    const crossCdpId = external.agentTab('s-direct-temp')!
+    ext.tabs.set(301, {
+      tabId: 301,
+      windowId: 1,
+      title: 'Cross Transport Tab',
+      url: 'http://localhost:5173/cross-transport',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+      targetId: crossCdpId,
+    })
+    ext.attachTargetIds.set(301, crossCdpId)
+    external.setSessionEngine('s-ext-share', 'extension')
+    await external.shareTab('s-ext-share', 'ext:prof-dual:301')
+
+    // Also test the reverse direction: temporary extension owned tab whose direct equivalent is kept.
+    expect(
+      'result' in
+        (await tools.call(5, 's-direct-kept', 'browser_navigate', {
+          url: 'http://localhost:5173/cross-kept',
+          keep_open: true,
+        })),
+    ).toBe(true)
+    const keptCrossCdpId = external.agentTab('s-direct-kept')!
+    ext.tabs.set(302, {
+      tabId: 302,
+      windowId: 1,
+      title: 'Cross Kept Tab',
+      url: 'http://localhost:5173/cross-kept',
+      active: false,
+      groupId: 77,
+      inKettuGroup: true,
+      targetId: keptCrossCdpId,
+    })
+    ext.attachTargetIds.set(302, keptCrossCdpId)
+    external.setSessionEngine('s-ext-temp', 'extension')
+    await external.tabs('s-ext-temp', { action: 'list' })
+    const sessionsMap = (
+      external as unknown as {
+        sessions: Map<string, { ownedTabs: string[]; agentTab: string | null }>
+      }
+    ).sessions
+    const extTempSession = sessionsMap.get('s-ext-temp')!
+    extTempSession.ownedTabs.push('ext:prof-dual:302')
+    extTempSession.agentTab = 'ext:prof-dual:302'
+
+    // One unrelated temporary direct tab that SHOULD close on shutdown.
+    expect(
+      'result' in
+        (await tools.call(6, 's-shut-only', 'browser_navigate', {
+          url: 'http://localhost:5173/shut-only',
+        })),
+    ).toBe(true)
+    const shutOnlyId = external.agentTab('s-shut-only')!
+
+    await external.shutdown()
+    expect(server.targets.has(shutOnlyId)).toBe(false)
+    expect(server.targets.has(crossCdpId)).toBe(true)
+    expect(server.targets.has(keptCrossCdpId)).toBe(true)
+    expect(ext.tabRequests.some((r) => r.method === 'tabs.close' && r.params.tabId === 302)).toBe(
+      false,
+    )
+    expect(server.targets.has('popup-kept-child')).toBe(true)
+  })
+
+  it('re-checks tab eligibility after async direct detach so sharing, focusing, or starting a new turn cancels closing (#12909)', async () => {
+    const { server, external, tools } = await setup({
+      browserSettings: { defaultEngine: 'autoconnect', autoCloseTabs: true, idleDetach: 'manual' },
+    })
+
+    // 1. User shares the tab to another session while detachTargetClean is awaiting sendIdleOverlay.
+    expect(
+      'result' in
+        (await tools.call(1, 's-race-share', 'browser_navigate', {
+          url: 'http://localhost:5173/race-share',
+        })),
+    ).toBe(true)
+    const shareRaceId = external.agentTab('s-race-share')!
+    let releaseOverlay!: () => void
+    let enteredResolve!: () => void
+    const entered = new Promise<void>((r) => {
+      enteredResolve = r
+    })
+    server.idleOverlayGate = new Promise<void>((r) => {
+      releaseOverlay = r
+    })
+    server.onIdleOverlayEntered = () => enteredResolve()
+
+    tools.turnEnded('s-race-share')
+    await entered
+    const sharePromise = external.shareTab('s-other-share', shareRaceId)
+    await new Promise((r) => setTimeout(r, 20))
+    server.idleOverlayGate = null
+    server.onIdleOverlayEntered = null
+    releaseOverlay()
+    await sharePromise
+
+    await new Promise((r) => setTimeout(r, 50))
+    expect(server.targets.has(shareRaceId)).toBe(true)
+
+    // 2. Starting a new turn while detachTargetClean is in-flight cancels close and preserves the tab.
+    expect(
+      'result' in
+        (await tools.call(2, 's-race-turn', 'browser_navigate', {
+          url: 'http://localhost:5173/race-turn',
+        })),
+    ).toBe(true)
+    const turnRaceId = external.agentTab('s-race-turn')!
+    let releaseTurnOverlay!: () => void
+    let turnEnteredResolve!: () => void
+    const turnEntered = new Promise<void>((r) => {
+      turnEnteredResolve = r
+    })
+    server.idleOverlayGate = new Promise<void>((r) => {
+      releaseTurnOverlay = r
+    })
+    server.onIdleOverlayEntered = () => turnEnteredResolve()
+
+    tools.turnEnded('s-race-turn')
+    await turnEntered
+    const nextSnapPromise = tools.call(3, 's-race-turn', 'browser_snapshot', {})
+    await new Promise((r) => setTimeout(r, 20))
+    server.idleOverlayGate = null
+    server.onIdleOverlayEntered = null
+    releaseTurnOverlay()
+
+    const nextSnap = await nextSnapPromise
+    expect('result' in nextSnap).toBe(true)
+    expect(server.targets.has(turnRaceId)).toBe(true)
+    expect(external.agentTab('s-race-turn')).toBe(turnRaceId)
+  })
+
+  it('closes agent-owned tabs when setSessions() removes a session before endSessions() arrives, and clears retained tabs if the session returns (#12818)', async () => {
+    const { server, external, tools } = await setup({
+      browserSettings: { defaultEngine: 'autoconnect', autoCloseTabs: false, idleDetach: 'manual' },
+    })
+
+    // 1. Sidebar archive/delete order: setSessions() drops s-archive first, then endSessions() arrives.
+    expect(
+      'result' in
+        (await tools.call(1, 's-archive', 'browser_navigate', {
+          url: 'http://localhost:5173/sidebar-archive',
+        })),
+    ).toBe(true)
+    const archivedOwned = external.agentTab('s-archive')!
+    await external.shareTab('s-archive', 'priv-1')
+
+    // Renderer removes s-archive before host:sessions-ended arrives: detach only, no close yet.
+    external.setSessions(['s-other'])
+    await vi.waitFor(() => {
+      expect(external.tabTarget(archivedOwned)).toBeNull()
+      expect(external.tabTarget('priv-1')).toBeNull()
+    })
+    expect(server.targets.has(archivedOwned)).toBe(true)
+    expect(server.targets.has('priv-1')).toBe(true)
+
+    // Repeated setSessions() reconciliation while s-archive is absent keeps the pending record.
+    external.setSessions(['s-other', 's-another'])
+    expect(server.targets.has(archivedOwned)).toBe(true)
+
+    // Subsequent endSessions() closes the retained agent-owned tab without touching user-shared priv-1.
+    external.endSessions(['s-archive'])
+    await vi.waitFor(() => {
+      expect(server.targets.has(archivedOwned)).toBe(false)
+    })
+    expect(server.targets.has('priv-1')).toBe(true)
+
+    // 2. If a forgotten session returns in setSessions(), its pending owned-tab record is cleared.
+    expect(
+      'result' in
+        (await tools.call(2, 's-return', 'browser_navigate', {
+          url: 'http://localhost:5173/returns',
+        })),
+    ).toBe(true)
+    const returningOwned = external.agentTab('s-return')!
+    external.setSessions(['s-other'])
+    await vi.waitFor(() => {
+      expect(external.tabTarget(returningOwned)).toBeNull()
+    })
+    external.setSessions(['s-return', 's-other'])
+    external.endSessions(['s-return'])
+    await new Promise((r) => setTimeout(r, 30))
+    expect(server.targets.has(returningOwned)).toBe(true)
+
+    // 3. If another live session references the tab before endSessions() arrives, it stays open.
+    expect(
+      'result' in
+        (await tools.call(3, 's-claimed', 'browser_navigate', {
+          url: 'http://localhost:5173/claimed',
+        })),
+    ).toBe(true)
+    const claimedOwned = external.agentTab('s-claimed')!
+    external.setSessions(['s-keeper'])
+    await vi.waitFor(() => {
+      expect(external.tabTarget(claimedOwned)).toBeNull()
+    })
+    await external.shareTab('s-keeper', claimedOwned)
+    external.endSessions(['s-claimed'])
+    await new Promise((r) => setTimeout(r, 30))
+    expect(server.targets.has(claimedOwned)).toBe(true)
   })
 })

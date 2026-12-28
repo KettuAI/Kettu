@@ -1,4 +1,5 @@
-import { chmod, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { chmod, mkdtemp, open, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
@@ -13,9 +14,11 @@ import type { ToolSession } from '../agent-host/session-tools/types'
 import {
   AGENTS_HELP,
   AGENTS_SUBCOMMAND_HELP,
+  PROMPT_FILE_MAX_BYTES,
   parseAgentsCommand,
   parseLoopbackBridgePort,
   readBridgeConnectFile,
+  readStreamUtf8,
   resolveCliProjectArg,
   runAgentsCli,
 } from './agents-cli'
@@ -505,5 +508,69 @@ describe('runAgentsCli end-to-end against loopback ArtifactService', () => {
     })
     expect(toggled).toBe(0)
     expect(JSON.parse(toggleOut)).toEqual({ enabled: true })
+  })
+
+  it('rejects oversized and non-regular --prompt-file paths upfront and bounds streaming reads (#12244)', async () => {
+    const dir = await makeTempDir()
+    const runPromptFile = async (promptFile: string) => {
+      let stderr = ''
+      const code = await runAgentsCli(
+        ['run', '--project', '/repo', '--agent', 'codex', '--prompt-file', promptFile],
+        {
+          cwd: dir,
+          stderr: (text) => {
+            stderr += text
+          },
+        },
+      )
+      return { code, stderr }
+    }
+
+    // Sparse oversized file rejected upfront via stat without reading all bytes.
+    const hugePath = path.join(dir, 'huge.txt')
+    const fh = await open(hugePath, 'w')
+    try {
+      await fh.truncate(PROMPT_FILE_MAX_BYTES + 1)
+    } finally {
+      await fh.close()
+    }
+    const oversized = await runPromptFile(hugePath)
+    expect(oversized.code).toBe(2)
+    expect(oversized.stderr).toContain(
+      `Prompt file exceeds maximum size (${PROMPT_FILE_MAX_BYTES} bytes).`,
+    )
+
+    // Directory rejected upfront as non-regular file.
+    const dirRes = await runPromptFile(dir)
+    expect(dirRes.code).toBe(2)
+    expect(dirRes.stderr).toContain('Prompt file must be a regular file')
+
+    // Character device and FIFO rejected upfront on POSIX without hanging.
+    if (process.platform !== 'win32') {
+      const zeroRes = await runPromptFile('/dev/zero')
+      expect(zeroRes.code).toBe(2)
+      expect(zeroRes.stderr).toContain('Prompt file must be a regular file')
+
+      const fifoPath = path.join(dir, 'prompt.fifo')
+      execFileSync('mkfifo', [fifoPath])
+      const fifoRes = await runPromptFile(fifoPath)
+      expect(fifoRes.code).toBe(2)
+      expect(fifoRes.stderr).toContain('Prompt file must be a regular file')
+    }
+
+    // Streaming read stops immediately once cumulative bytes exceed the cap.
+    let emitted = 0
+    const stream = Readable.from(
+      (async function* () {
+        for (let i = 0; i < 100; i += 1) {
+          emitted += 1
+          yield Buffer.alloc(64, 0x61)
+        }
+      })(),
+    )
+    await expect(readStreamUtf8(stream, 128)).rejects.toThrow(
+      'Prompt exceeds maximum size (128 bytes).',
+    )
+    expect(emitted).toBeLessThanOrEqual(4)
   })
 })

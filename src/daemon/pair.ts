@@ -18,6 +18,7 @@ import {
   type PairingState,
 } from '@shared/remote/pairing'
 import type { ControlClient } from './control'
+import { pairSshUser } from './paths'
 import { terminalQr } from './qr'
 import { canConfirm, type ConfirmTerminal } from './questions'
 
@@ -129,6 +130,27 @@ export function sshTarget(
   // SSH_CONNECTION is "client-ip client-port server-ip server-port".
   const server = env.SSH_CONNECTION?.trim().split(/\s+/)[2]
   return `${user}@${server || name}`
+}
+
+/**
+ * Builds the SSH forward hint for `kettu pair`, or null when direct web is off, the direct port is
+ * not listening, or no username is available (e.g. arbitrary container UID without `/etc/passwd`).
+ */
+export function pairSshForward(
+  env: NodeJS.ProcessEnv,
+  status: DirectStatus | null | undefined,
+  directWeb: boolean,
+  hostName: string,
+  readUserInfo?: () => { username: string },
+): SshForward | null {
+  if (!directWeb || status?.state !== 'listening') return null
+  const user = pairSshUser(env, readUserInfo)
+  if (!user) return null
+  return {
+    port: status.port,
+    host: forwardHost(status),
+    target: sshTarget(env, user, hostName),
+  }
 }
 
 /**

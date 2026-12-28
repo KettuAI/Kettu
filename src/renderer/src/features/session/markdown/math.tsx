@@ -34,6 +34,19 @@ function Formula({ tex, display }: { tex: string; display: boolean }) {
     if (drawn.current?.tex === tex && drawn.current.display === display) return
     const error = drawTex(tex, display, element, live)
     drawn.current = error ? null : { tex, display }
+    if (display) {
+      const katexHtml = element.querySelector('.katex-display > .katex > .katex-html')
+      const hasTag = Boolean(katexHtml?.querySelector(':scope > .tag'))
+      const mathBlock = element.closest('[data-math-block]')
+      if (mathBlock) {
+        if (hasTag) mathBlock.setAttribute('data-math-tagged', '')
+        else mathBlock.removeAttribute('data-math-tagged')
+      }
+      if (katexHtml) {
+        if (hasTag) katexHtml.setAttribute('data-has-tag', '')
+        else katexHtml.removeAttribute('data-has-tag')
+      }
+    }
     const view = formulaView(!!error, live, element.childNodes.length > 0)
     setFailed((current) => {
       if (!error) return current === null ? current : null

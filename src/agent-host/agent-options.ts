@@ -205,6 +205,15 @@ export function resolveStartOption(
   if (speedMapped) {
     return { option: speedMapped.option, value: speedMapped.value, mapped: true }
   }
+  if (isSpeedOptionId(id)) {
+    const speedOption = findSpeedOption(config)
+    if (speedOption) {
+      const translated = translateSpeedValue(speedOption, id, asked)
+      if (translated !== null) {
+        return { option: speedOption, value: translated, mapped: true }
+      }
+    }
+  }
 
   if (id === 'model' || id === 'thought_level') {
     const matches = config.filter((o) => o.category === id)
@@ -246,13 +255,13 @@ function startOptionConflictGroup(
     if (match.category === 'thought_level') return 'cat:thought_level'
     if (match.category === 'model') return 'cat:model'
     if (match.category === 'mode') return 'cat:mode'
-    if (peerSpeedOptionId(key) !== null) return 'cat:codex_speed'
+    if (peerSpeedOptionId(key) !== null || isSpeedOption(match)) return 'cat:codex_speed'
     return null
   }
   if (THOUGHT_LEVEL_ALIASES.has(key)) return 'cat:thought_level'
   if (key === 'model') return 'cat:model'
   if (key === 'mode' || key === SYNTHETIC_MODE_ID) return 'cat:mode'
-  if (peerSpeedOptionId(key) !== null) return 'cat:codex_speed'
+  if (peerSpeedOptionId(key) !== null || isSpeedOptionId(key)) return 'cat:codex_speed'
   return null
 }
 

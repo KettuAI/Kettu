@@ -25,9 +25,16 @@ import {
   formatBrowserTargetsText,
   type ExternalBrowserManager,
 } from './external'
+import { ExternalScreenshotHelper, type ExternalScreenshotTimings } from './external-screenshot'
 import { listTabs, tabsText } from './tabs'
 import type { CdpTargetLike } from './transport'
-import { validateLocalUploadFiles, type ValidateUploadFilesOptions } from './upload'
+import {
+  fingerprintLocalUploadFiles,
+  uploadFingerprintsMatch,
+  validateLocalUploadFiles,
+  type UploadFileFingerprint,
+  type ValidateUploadFilesOptions,
+} from './upload'
 import { NoBrowserWindowError, type BrowserViews, type NavigateResult } from './views'
 
 /** 单次文件上传审批令牌最长保留时长（覆盖审批卡等待窗口 + 重试缓冲）。 */
@@ -41,8 +48,10 @@ interface PendingUploadApproval {
   url: string
   site: string
   origin: string
-  /** 审批通过时锁定的规范化绝对路径序列，防止重试篡改或符号链接替换。 */
+  /** Canonical absolute paths locked at approval time to prevent path or symlink swaps. */
   paths: string[]
+  /** SHA-256 content hashes and stat metadata locked at approval time to stop TOCTOU content swaps. */
+  fingerprints: UploadFileFingerprint[]
   createdAt: number
 }
 
@@ -68,6 +77,10 @@ export interface BrowserToolsDeps {
     rawPaths: unknown,
     options?: ValidateUploadFilesOptions,
   ) => ReturnType<typeof validateLocalUploadFiles>
+  /** Optional override for upload file content fingerprinting (defaults to local SHA-256 + stat). */
+  fingerprintUploadFiles?: typeof fingerprintLocalUploadFiles
+  /** Optional timing overrides for external browser screenshot stall recovery (tests). */
+  externalScreenshotTimings?: ExternalScreenshotTimings
 }
 
 function isName(value: string): value is BrowserToolName {
@@ -87,8 +100,11 @@ export class BrowserTools {
   private readonly pendingUploads = new Map<string, PendingUploadApproval>()
   /** Isolated Bot work sessions permanently locked to Kettu built-in browser. */
   private readonly isolatedSessions = new Set<string>()
+  /** Stalled-screenshot recovery and occluded capture fallback for external CDP targets. */
+  private readonly externalScreenshots: ExternalScreenshotHelper
 
   constructor(private readonly deps: BrowserToolsDeps) {
+    this.externalScreenshots = new ExternalScreenshotHelper(deps.externalScreenshotTimings)
     deps.external?.setIsolationCheck((sessionId) => this.isIsolated(sessionId))
     const useExternal = (sessionId: string): boolean => this.useExternal(sessionId)
     this.controls = new SurfaceControls({
@@ -109,7 +125,12 @@ export class BrowserTools {
         useExternal(sessionId)
           ? (deps.external?.agentTab(sessionId) ?? null)
           : deps.views.agentTab(sessionId),
-      tabContents: (tabId) => deps.external?.tabTarget(tabId) ?? deps.views.tabContents(tabId),
+      tabContents: (tabId) => {
+        const externalTarget = deps.external?.tabTarget(tabId)
+        return externalTarget
+          ? this.externalScreenshots.observeTarget(tabId, externalTarget)
+          : deps.views.tabContents(tabId)
+      },
       load: async (sessionId, url, options) => {
         if (useExternal(sessionId) && deps.external) {
           // External desktop browsers render in their own window; never force-open Kettu's side panel.
@@ -148,8 +169,14 @@ export class BrowserTools {
       pointScale: (tabId) =>
         deps.external?.tabTarget(tabId) ? Promise.resolve(1) : deps.views.pointScale(tabId),
       unpinch: (tabId) => (deps.external?.tabTarget(tabId) ? null : deps.views.unpinch(tabId)),
-      steady: (tabId, capture, options) =>
-        deps.external?.tabTarget(tabId) ? capture() : deps.views.steady(tabId, capture, options),
+      steady: (tabId, capture, options) => {
+        const externalTarget = deps.external?.tabTarget(tabId)
+        if (!externalTarget) return deps.views.steady(tabId, capture, options)
+        return this.externalScreenshots.steady(tabId, externalTarget, capture, {
+          ...options,
+          log: (level, message) => deps.log(level, message),
+        })
+      },
       acted: (sessionId, at, click) => {
         if (!useExternal(sessionId)) deps.acted?.(sessionId, at, click)
       },
@@ -296,6 +323,7 @@ export class BrowserTools {
 
   /** A tab's page is gone: nothing more reads its events. */
   forgetTab(tabId: string): void {
+    this.externalScreenshots.forgetTab(tabId)
     this.cdp.forget(tabId)
   }
 
@@ -465,9 +493,10 @@ export class BrowserTools {
       }
       if (tool === 'browser_upload_file') {
         const validate = this.deps.validateUploadFiles ?? validateLocalUploadFiles
-        const files = await validate(args.paths, { baseDir: projectPath })
+        const fingerprint = this.deps.fingerprintUploadFiles ?? fingerprintLocalUploadFiles
         this.prunePendingUploads()
         if (!options?.allowUpload) {
+          const files = await validate(args.paths, { baseDir: projectPath })
           const target = await this.cdp.inspectUpload(
             sessionId,
             args,
@@ -475,6 +504,11 @@ export class BrowserTools {
             waitOpts,
             callOpts,
           )
+          const fingerprints = await fingerprint(files)
+          const approvedFiles = files.map((file, index) => ({
+            ...file,
+            size: fingerprints[index]!.size,
+          }))
           const id = randomUUID()
           this.pendingUploads.set(id, {
             id,
@@ -482,39 +516,71 @@ export class BrowserTools {
             url: target.url,
             site: target.site,
             origin: target.origin,
-            paths: files.map((file) => file.path),
+            paths: approvedFiles.map((file) => file.path),
+            fingerprints,
             createdAt: Date.now(),
           })
           return {
             error: {
               code: 'needs_allow',
-              message: `Uploading ${files.length} local file${files.length === 1 ? '' : 's'} to ${target.site} requires explicit user approval.`,
+              message: `Uploading ${approvedFiles.length} local file${approvedFiles.length === 1 ? '' : 's'} to ${target.site} requires explicit user approval.`,
               upload: {
                 id,
                 site: target.site,
                 url: target.url,
-                files,
+                files: approvedFiles,
               },
             },
           }
         }
         const pending = this.pendingUploads.get(options.allowUpload)
         this.pendingUploads.delete(options.allowUpload)
-        const pathsMatch =
+        const tokenValid =
           pending !== undefined &&
           pending.sessionId === sessionId &&
-          Date.now() - pending.createdAt <= UPLOAD_APPROVAL_TTL_MS &&
-          pending.paths.length === files.length &&
-          pending.paths.every((expected, index) => expected === files[index]!.path)
-        if (!pending || !pathsMatch) {
+          Date.now() - pending.createdAt <= UPLOAD_APPROVAL_TTL_MS
+        if (!tokenValid) {
           return error(
             'not_allowed',
             'Upload approval is missing, expired, already used, or does not match the local files. Call browser_upload_file again to request approval.',
           )
         }
+        const verifyApprovedFiles = async () => {
+          let currentFiles: Awaited<ReturnType<typeof validateLocalUploadFiles>>
+          let currentFingerprints: UploadFileFingerprint[]
+          try {
+            currentFiles = await validate(args.paths, { baseDir: projectPath })
+            currentFingerprints = await fingerprint(currentFiles)
+          } catch {
+            throw new ToolFailure(
+              'not_allowed',
+              'Approved local files changed or became unavailable before upload. Call browser_upload_file again to request approval.',
+            )
+          }
+          const pathsMatch =
+            pending.paths.length === currentFiles.length &&
+            pending.paths.every((expected, index) => expected === currentFiles[index]!.path)
+          if (!pathsMatch || !uploadFingerprintsMatch(pending.fingerprints, currentFingerprints)) {
+            throw new ToolFailure(
+              'not_allowed',
+              'Local file contents changed after upload approval. Call browser_upload_file again to request approval.',
+            )
+          }
+          return currentFiles.map((file, index) => ({
+            ...file,
+            size: currentFingerprints[index]!.size,
+          }))
+        }
+        const files = await verifyApprovedFiles()
         const result = await this.cdp.call(sessionId, tool, args, waitOpts, {
           ...callOpts,
-          upload: { files, approvedOrigin: pending.origin },
+          upload: {
+            files,
+            approvedOrigin: pending.origin,
+            verifyFiles: async () => {
+              await verifyApprovedFiles()
+            },
+          },
         })
         return {
           result: {

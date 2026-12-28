@@ -32,6 +32,7 @@ async function createWorktreeAndBotRoleHarness(options?: {
   worktreeRemove?: WorktreeManager['remove']
   resolveLinkedWorktree?: WorktreeManager['resolveLinkedWorktree']
   botWorkContext?: (botId: string, sessionId: string) => Promise<string | null>
+  botWorkRulesContext?: (botId: string, sessionId: string) => Promise<string | null>
   roles?: Record<string, { ref: string; title: string; instructions: string }>
 }) {
   const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-start-worktree-')))
@@ -171,6 +172,7 @@ async function createWorktreeAndBotRoleHarness(options?: {
     git: () => null,
     events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
     ...(options?.botWorkContext ? { botWorkContext: options.botWorkContext } : {}),
+    ...(options?.botWorkRulesContext ? { botWorkRulesContext: options.botWorkRulesContext } : {}),
     settings: () => ({ startModes: {} }) as never,
   })
   managers.push(sessions)
@@ -493,6 +495,91 @@ describe('Non-Git Bot work sessions suppress worktree delivery context (#6622)',
     expect(remote.worktree?.branch).toBe('kettu/git-2')
     expect(h.sessions.worktreeState(remote.id)).toBe('active')
     expect(h.newSessionCalls[1]?.options?.systemPromptAppend).toContain(remoteContext)
+  })
+
+  it('propagates explicit <kettu-bot-work-rules> to local and remote non-worktree Bot work sessions without leaking report_delivery (#11661)', async () => {
+    const explicitRules = [
+      '<kettu-bot-work-rules>',
+      'You are an execution work session running a task dispatched by Kettu Bot "Dev" (@dev).',
+      '',
+      '## Work rules (from ROLE.md)',
+      '## Coding Rules',
+      '- Keep files under 500 lines.',
+      '</kettu-bot-work-rules>',
+    ].join('\n')
+    const remoteWorktreeWithExplicitRules = [
+      '<kettu-bot-work>',
+      'You are an execution work session running a task dispatched by Kettu Bot "Dev" (@dev) in an isolated git worktree.',
+      'Once the checks pass for a code change, call report_delivery once.',
+      '',
+      '## Work rules (from ROLE.md)',
+      '## Coding Rules',
+      '- Keep files under 500 lines.',
+      '',
+      '## Delivery & check rules (apply only when changing code)',
+      '- Open a PR into dev.',
+      '</kettu-bot-work>',
+    ].join('\n')
+    const botWorkContext = vi.fn(async () => remoteWorktreeWithExplicitRules)
+    const botWorkRulesContext = vi.fn(async () => explicitRules)
+    const h = await createWorktreeAndBotRoleHarness({
+      worktreeCreateDefault: async () => null,
+      botWorkContext,
+      botWorkRulesContext,
+    })
+
+    const local = await h.sessions.createBotWorkSession({
+      projectPath: h.repoDir,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Audit file lengths',
+      title: 'Local non-git audit',
+      level: 'read',
+      worktree: false,
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        requestId: 'req-ro-rules',
+        sourceKind: 'main',
+      },
+    })
+    await vi.waitFor(() => expect(h.newSessionCalls).toHaveLength(1))
+    expect(local.worktree).toBe(false)
+    expect(botWorkContext).not.toHaveBeenCalled()
+    expect(botWorkRulesContext).toHaveBeenCalledWith('bot-1', local.sessionId)
+    const localAppend = h.newSessionCalls[0]?.options?.systemPromptAppend ?? ''
+    expect(localAppend).toContain('<kettu-bot-work-rules>')
+    expect(localAppend).toContain('Keep files under 500 lines.')
+    expect(localAppend).not.toContain('report_delivery')
+    expect(localAppend).not.toContain('<kettu-bot-work>')
+
+    const remote = await h.sessions.create(
+      {
+        agentId: 'codex',
+        projectPath: h.repoDir,
+        prompt: [{ type: 'text', text: 'Update plain script' }],
+        title: 'Remote non-git fallback',
+        scope: { level: 'commands', web: true },
+        permissionMode: 'full-access',
+        worktree: { base: 'HEAD' },
+        bot: {
+          botId: 'bot-1',
+          role: 'work',
+          requestId: 'req-remote-non-git-rules',
+          homeHostId: 'host-home',
+          sourceKind: 'main',
+        },
+        botContext: remoteWorktreeWithExplicitRules,
+      },
+      'remote-port',
+    )
+    await vi.waitFor(() => expect(h.newSessionCalls).toHaveLength(2))
+    expect(remote.worktree).toBeUndefined()
+    const remoteAppend = h.newSessionCalls[1]?.options?.systemPromptAppend ?? ''
+    expect(remoteAppend).toContain('<kettu-bot-work-rules>')
+    expect(remoteAppend).toContain('Keep files under 500 lines.')
+    expect(remoteAppend).not.toContain('report_delivery')
+    expect(remoteAppend).not.toContain('Open a PR into dev.')
   })
 })
 

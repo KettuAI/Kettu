@@ -607,3 +607,33 @@
   align-items: center;
   gap: 8px;
 }
+
+.k-bi-outcome-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.k-bi-outcome-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+}
+
+.k-bi-outcome-item__label {
+  overflow-wrap: anywhere;
+  font-weight: var(--weight-medium);
+  color: var(--strong);
+}
+
+.k-bi-outcome-item__detail,
+.k-bi-outcome-item--more {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}

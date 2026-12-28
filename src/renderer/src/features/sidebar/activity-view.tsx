@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
+import { Archive03Icon, CheckListIcon, MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -15,10 +16,17 @@ import { formatActivityWorkflowSummary, summarizeActivityWorkflow } from '@share
 import type { SessionSummary } from '@shared/agent-host'
 import { completedKey } from '@shared/completed-selection'
 import type { TaskSummary } from '@shared/workflow'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { setTaskArchived, updateTask } from '@renderer/features/tasks/actions'
 import { deepActiveElement, eventOriginTarget } from '@renderer/lib/affect-popover'
 import { isOutOfReach } from '@renderer/lib/covered'
@@ -376,42 +384,27 @@ export function ActivityView() {
                   >
                     {t('activity.cancelSelect')}
                   </button>
-                ) : archivableCompleted.total > 0 ? (
-                  <span className="flex flex-none items-center">
-                    {pickOrder.length > 1 && (
+                ) : hasUnreadCompleted || archivableCompleted.total > 0 ? (
+                  <span className="flex flex-none items-center gap-0.5">
+                    {hasUnreadCompleted && (
                       <button
                         type="button"
-                        disabled={archivingCompleted}
-                        data-activity-select=""
-                        title={t('activity.selectLabel')}
-                        aria-label={t('activity.selectLabel')}
-                        onClick={startCompletedSelection}
+                        data-activity-mark-all-read=""
+                        onClick={handleMarkAllRead}
                         className="kettu-activity-section__action"
                       >
-                        {t('activity.select')}
+                        {t('activity.markAllRead')}
                       </button>
                     )}
-                    <button
-                      type="button"
-                      disabled={archivingCompleted}
-                      data-activity-archive-all=""
-                      title={t('activity.archiveAllCompleted')}
-                      aria-label={t('activity.archiveAllCompleted')}
-                      onClick={handleArchiveAllCompleted}
-                      className="kettu-activity-section__action"
-                    >
-                      {t('activity.archiveAll')}
-                    </button>
+                    {archivableCompleted.total > 0 && (
+                      <CompletedOverflowMenu
+                        canSelect={pickOrder.length > 1}
+                        disabled={archivingCompleted}
+                        onSelect={startCompletedSelection}
+                        onArchiveAll={handleArchiveAllCompleted}
+                      />
+                    )}
                   </span>
-                ) : hasUnreadCompleted ? (
-                  <button
-                    type="button"
-                    data-activity-mark-all-read=""
-                    onClick={handleMarkAllRead}
-                    className="kettu-activity-section__action"
-                  >
-                    {t('activity.markAllRead')}
-                  </button>
                 ) : undefined
               }
             />
@@ -419,6 +412,55 @@ export function ActivityView() {
         </div>
       )}
     </section>
+  )
+}
+
+function CompletedOverflowMenu({
+  canSelect,
+  disabled,
+  onSelect,
+  onArchiveAll,
+}: {
+  canSelect: boolean
+  disabled: boolean
+  onSelect: () => void
+  onArchiveAll: () => void
+}) {
+  const { t } = useTranslation('sidebar')
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <button
+            type="button"
+            disabled={disabled}
+            data-activity-completed-more=""
+            title={t('activity.completedMore')}
+            aria-label={t('activity.completedMore')}
+            className="kettu-activity-section__action kettu-activity-section__action--icon"
+          />
+        }
+      >
+        <Glyph icon={MoreHorizontalIcon} size={14} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" sideOffset={4} className="min-w-40">
+        {canSelect && (
+          <DropdownMenuItem disabled={disabled} data-activity-select="" onClick={onSelect}>
+            <MenuGlyph icon={CheckListIcon} />
+            {t('activity.select')}
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem
+          disabled={disabled}
+          data-activity-archive-all=""
+          aria-label={t('activity.archiveAllCompleted')}
+          onClick={onArchiveAll}
+        >
+          <MenuGlyph icon={Archive03Icon} />
+          {t('activity.archiveAll')}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 

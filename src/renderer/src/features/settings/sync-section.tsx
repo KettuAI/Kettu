@@ -873,13 +873,13 @@ export function SyncRemoteBotBackupsRow() {
   }
 
   return (
-    <div className="ui-sg-row">
+    <div className="ui-sg-row ks-remote-bot-backups">
       <span className="ui-sg-label">
         <b>{t('sync.optional.remoteBotBackups.name', { count: backups.length })}</b>
         <small>{t('sync.optional.remoteBotBackups.description')}</small>
       </span>
       <span className="ui-sg-control">
-        <SyncActionError target="remote-bot-backups" />
+        <SyncActionError target="remote-bot-backups" wrap />
         <span className="ks-inline-actions ks-inline-actions--wrap">
           {backups.map((item) => (
             <SetButton

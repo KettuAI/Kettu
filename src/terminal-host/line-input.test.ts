@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest'
-import { mayContinueAcrossLines, UnsubmittedInputTracker } from './line-input'
+import { describe, expect, it, vi } from 'vitest'
+import { ControlWait } from '@shared/control'
+import {
+  mayContinueAcrossLines,
+  runAgentInExisting,
+  UnsubmittedInputTracker,
+  verifyAndRunExisting,
+  type ExistingRunTarget,
+} from './line-input'
 
 describe('UnsubmittedInputTracker', () => {
   it('starts clean and marks plain typing dirty until Enter on a complete line', () => {
@@ -257,5 +264,190 @@ describe('UnsubmittedInputTracker', () => {
     staleCached.recordInput('rm -rf ')
     staleCached.recordTtyMode(key, true)
     expect(staleCached.hasUnsubmitted).toBe(true)
+  })
+})
+
+describe('verifyAndRunExisting and runAgentInExisting async guards (#12916)', () => {
+  function makeTarget(overrides: Partial<ExistingRunTarget> = {}): ExistingRunTarget {
+    return {
+      info: {
+        owner: null,
+        exitCode: null,
+        title: 'pwsh.exe',
+        busy: false,
+        waiting: null,
+      },
+      pty: { pid: 4242 },
+      generation: 1,
+      command: null,
+      lineInput: new UnsubmittedInputTracker(),
+      windowsBackground: new Set(),
+      ...overrides,
+    }
+  }
+
+  it('returns held cleanly on asks/you even if ownership was revoked during Windows sampling', async () => {
+    const target = makeTarget()
+    let ownershipRevoked = false
+    let control: 'idle' | 'agent' | 'you' | 'asks' = 'agent'
+    let finishSample: (() => void) | null = null
+    let sampleCall = 0
+    const execute = vi.fn(() => ({ kind: 'held' as const }))
+
+    const pending = runAgentInExisting(
+      {
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'claude-code',
+        folder: 'C:\\work',
+        command: 'echo hi',
+        terminalId: 't1',
+      },
+      't1',
+      {
+        platform: 'win32',
+        windowsProcesses: () => {
+          sampleCall++
+          if (sampleCall === 1) return Promise.resolve([])
+          return new Promise((resolve) => {
+            finishSample = () => resolve([])
+          })
+        },
+        owned: () => {
+          if (ownershipRevoked) throw new Error('AskFirst must not be thrown on held')
+          return target
+        },
+        isLive: (live) => live === target,
+        refreshInfo: () => {},
+        controlKind: () => control,
+        fail: (kind, message) => new Error(`${kind}:${message ?? ''}`),
+        failure: (code, message) => ({ error: { code, message } }),
+        agentAct: async (act) => ({ result: await act() }),
+        execute,
+      },
+    )
+
+    await vi.waitFor(() => expect(finishSample).not.toBeNull())
+    // Simulate user takeover/asks + ownership revocation while sampling is in flight.
+    control = 'asks'
+    target.info.waiting = 'password'
+    ownershipRevoked = true
+    finishSample!()
+
+    const answer = await pending
+    expect(answer).toEqual({ result: { kind: 'held', waiting: 'password' } })
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('returns stopped when control turns idle and restarted when pty/generation swaps during sampling', async () => {
+    // 1. Control becomes 'idle' -> stopped (throws ControlWait('stopped') in runAgentInExisting).
+    {
+      const target = makeTarget()
+      let control: 'idle' | 'agent' | 'you' | 'asks' = 'agent'
+      let finishSample: (() => void) | null = null
+      const run = vi.fn(() => 'ran')
+      const pending = verifyAndRunExisting(
+        't1',
+        () => target,
+        undefined,
+        {
+          platform: 'win32',
+          windowsProcesses: () =>
+            new Promise((resolve) => {
+              finishSample = () => resolve([])
+            }),
+          refreshInfo: () => {},
+          isLive: (live) => live === target,
+          controlKind: () => control,
+        },
+        run,
+      )
+      await vi.waitFor(() => expect(finishSample).not.toBeNull())
+      control = 'idle'
+      finishSample!()
+      expect(await pending).toEqual({ kind: 'stopped', processes: [] })
+      expect(run).not.toHaveBeenCalled()
+    }
+
+    // 2. Same pty reference check & generation check catches replacement during sampling.
+    {
+      const target = makeTarget()
+      let finishSample: (() => void) | null = null
+      const run = vi.fn(() => 'ran')
+      const pending = verifyAndRunExisting(
+        't1',
+        () => target,
+        undefined,
+        {
+          platform: 'win32',
+          windowsProcesses: () =>
+            new Promise((resolve) => {
+              finishSample = () => resolve([])
+            }),
+          refreshInfo: () => {},
+          isLive: (live) => live === target,
+          controlKind: () => 'agent',
+        },
+        run,
+      )
+      await vi.waitFor(() => expect(finishSample).not.toBeNull())
+      target.pty = { pid: 4242 }
+      target.generation = 2
+      finishSample!()
+      expect(await pending).toEqual({ kind: 'restarted', processes: [] })
+      expect(run).not.toHaveBeenCalled()
+    }
+
+    // 3. runAgentInExisting converts 'stopped' into ControlWait('stopped').
+    {
+      const target = makeTarget()
+      let control: 'idle' | 'agent' | 'you' | 'asks' = 'agent'
+      let sampleCall = 0
+      let finishSample: (() => void) | null = null
+      let caught: unknown = null
+      const pending = runAgentInExisting(
+        {
+          kind: 'run',
+          sessionId: 's1',
+          agentId: 'claude-code',
+          folder: 'C:\\work',
+          command: 'echo hi',
+          terminalId: 't1',
+        },
+        't1',
+        {
+          platform: 'win32',
+          windowsProcesses: () => {
+            sampleCall++
+            if (sampleCall === 1) return Promise.resolve([])
+            return new Promise((resolve) => {
+              finishSample = () => resolve([])
+            })
+          },
+          owned: () => target,
+          isLive: (live) => live === target,
+          refreshInfo: () => {},
+          controlKind: () => control,
+          fail: (kind, message) => new Error(`${kind}:${message ?? ''}`),
+          failure: (code, message) => ({ error: { code, message } }),
+          agentAct: async (act) => {
+            try {
+              return { result: await act() }
+            } catch (error) {
+              caught = error
+              return { error: { code: 'stopped', message: 'stopped' } }
+            }
+          },
+          execute: () => ({ kind: 'held' }),
+        },
+      )
+      await vi.waitFor(() => expect(finishSample).not.toBeNull())
+      control = 'idle'
+      finishSample!()
+      const answer = await pending
+      expect(caught).toBeInstanceOf(ControlWait)
+      expect((caught as ControlWait).reason).toBe('stopped')
+      expect(answer).toEqual({ error: { code: 'stopped', message: 'stopped' } })
+    }
   })
 })

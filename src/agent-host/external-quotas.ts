@@ -18,6 +18,7 @@ import {
 } from '@shared/external-quotas'
 import type { ModelProvider } from '@shared/providers'
 import { hostFetch } from './network'
+import { externalQuotaBroadcastKey } from './agent-manager/status-dedup'
 import type { Fetch } from './proxy-fetch'
 import type { InstalledQuotaSource, PluginQuotaReadResult } from './plugin-runtime/quota-source'
 import { unconfirmedKeyError } from './providers/library'
@@ -136,6 +137,7 @@ export class ExternalQuotaRegistry {
   private readonly now: () => number
   private readonly timers: ExternalQuotaPollTimers
   private updatedAt = 0
+  private lastEmittedContent: string | null = null
   private started = false
   private disposed = false
 
@@ -176,6 +178,16 @@ export class ExternalQuotaRegistry {
 
   private emitChanged(): void {
     if (this.disposed) return
+    const snapshot = this.snapshot()
+    const settledStates = new Map<string, ExternalQuotaSourceRef['state']>()
+    for (const source of snapshot.sources) {
+      if (source.state !== 'reading') continue
+      const cached = this.cache.get(source.sourceKey)
+      settledStates.set(source.sourceKey, cached?.failed ? 'error' : 'ready')
+    }
+    const contentKey = externalQuotaBroadcastKey(snapshot, settledStates)
+    if (contentKey === this.lastEmittedContent) return
+    this.lastEmittedContent = contentKey
     this.updatedAt = Math.max(this.now(), this.updatedAt + 1)
     for (const listener of this.listeners) {
       try {
@@ -296,16 +308,24 @@ export class ExternalQuotaRegistry {
 
     if (live.kind === 'plugin' && live.plugin) {
       const plugin = live.plugin
-      void this.runSourceRefresh(sourceKey, live.minRefreshSeconds, live.configSignature, () =>
-        this.deps.readPluginQuota(plugin.pluginId, 'poll', false),
+      void this.runSourceRefresh(
+        sourceKey,
+        live.minRefreshSeconds,
+        live.configSignature,
+        () => this.deps.readPluginQuota(plugin.pluginId, 'poll', false),
+        { silent: true },
       )
       return
     }
 
     if (live.kind === 'provider' && live.provider) {
       const provider = live.provider
-      void this.runSourceRefresh(sourceKey, live.minRefreshSeconds, live.configSignature, () =>
-        this.readProvider(provider),
+      void this.runSourceRefresh(
+        sourceKey,
+        live.minRefreshSeconds,
+        live.configSignature,
+        () => this.readProvider(provider),
+        { silent: true },
       )
     }
   }
@@ -679,6 +699,7 @@ export class ExternalQuotaRegistry {
     minRefreshSeconds: number,
     configSignature: string,
     runner: () => Promise<PluginQuotaReadResult | null>,
+    options?: { silent?: boolean },
   ): Promise<void> {
     if (this.disposed) return Promise.resolve()
     const existing = this.inFlight.get(sourceKey)
@@ -759,7 +780,11 @@ export class ExternalQuotaRegistry {
       }
     })()
 
-    if (this.inFlight.get(sourceKey) === entry && !this.isStaleRun(sourceKey, generation)) {
+    if (
+      !options?.silent &&
+      this.inFlight.get(sourceKey) === entry &&
+      !this.isStaleRun(sourceKey, generation)
+    ) {
       this.emitChanged()
     }
     return promise

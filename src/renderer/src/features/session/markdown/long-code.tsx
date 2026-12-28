@@ -13,8 +13,7 @@ import {
 import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import {
-  codeRows,
-  lineStarts,
+  createIncrementalCodeLayout,
   UNWRAPPED_COLUMNS,
   type CodeMatch,
   type CodeRows,
@@ -92,30 +91,28 @@ export function LongCode({
   // A place to bring into view, until it is.
   const [target, setTarget] = useState<{ match: CodeMatch } | null>(null)
   if (code !== seenCode) {
+    const isAppend =
+      seenCode.length > 0 && code.length > seenCode.length && code.startsWith(seenCode)
     setSeenCode(code)
-    setWhole(new Set())
-    setPins(NO_PINS)
-    setTarget(null)
+    if (!isAppend) {
+      setWhole(new Set())
+      setPins(NO_PINS)
+      setTarget(null)
+    }
   }
 
-  const starts = useMemo(() => lineStarts(code), [code])
   const columns = wrap ? metrics?.columns : UNWRAPPED_COLUMNS
   const rowHeight = metrics?.rowHeight ?? 0
-  const rows = useMemo(
-    () => (columns === undefined ? null : codeRows(code, starts, columns, whole)),
-    [code, starts, columns, whole],
+  const [layoutState] = useState(createIncrementalCodeLayout)
+  const layout = useMemo(
+    () => layoutState.update(code, columns, whole),
+    [layoutState, code, columns, whole],
   )
+  const { starts, rows } = layout
   // A match in a part left out shows its line whole.
   const cutTarget = target && rows ? rows.cutAt(target.match.from) : null
   if (cutTarget !== null) setWhole(new Set(whole).add(cutTarget))
-  const widest = useMemo(() => {
-    if (wrap) return 0
-    let most = 0
-    for (let i = 1; i <= starts.length; i++) {
-      most = Math.max(most, (starts[i] ?? code.length) - starts[i - 1]!)
-    }
-    return Math.min(most, UNWRAPPED_COLUMNS)
-  }, [wrap, starts, code])
+  const widest = wrap ? 0 : Math.min(layout.widestLine, UNWRAPPED_COLUMNS)
 
   const rowHeightNow = useRef(0)
   const syncView = useCallback((el: HTMLElement) => {

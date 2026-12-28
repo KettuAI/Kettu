@@ -22,8 +22,10 @@ import { Diagnostics } from '../diagnostics'
 import { HostError } from '../errors'
 import { setLocale } from '../i18n'
 import type { Projects } from '../projects'
+import { sessionGone } from '../resume-failure'
 import { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
+import { resumeOrAgyLoad } from './quiet-load'
 import type { SessionEvents, SessionManagerDeps } from './deps'
 import { JsonFile, parseSessionsFile, returnedFile, type SessionsFile } from '../storage'
 import type { StoredThread } from '../threads/model'
@@ -574,5 +576,132 @@ describe('Antigravity session/load fallback (#11671)', () => {
       true,
     )
     expect(snap.entries.filter((entry) => entry.kind === 'agent')).toHaveLength(1)
+  })
+
+  it('preserves AgentRequestError in resumeOrAgyLoad when session/load reports Session not found (#12894)', async () => {
+    const acpId = 'agy-missing-12894'
+    const fallbackErr = new AgentRequestError(
+      'agent_error',
+      `Failed to read session ${acpId}; retry, or load it with session/load`,
+      -32603,
+    )
+    const notFoundErr = new AgentRequestError('agent_error', `Session not found: ${acpId}`, -32603)
+    const resourceMissingErr = new AgentRequestError('agent_error', 'Resource not found', -32002)
+    const transientErr = new AgentRequestError(
+      'agent_error',
+      'Trajectory database is temporarily locked',
+      -32603,
+    )
+
+    const makeLive = () =>
+      ({
+        id: 'session-12894',
+        record: { agentId: 'antigravity', acpSessionId: acpId },
+        thread: {
+          session: {
+            id: 'session-12894',
+            agentId: 'antigravity',
+            projectPath: null,
+            acpSessionId: acpId,
+            status: 'ready',
+            title: null,
+            config: [],
+            commands: [],
+            usage: null,
+            error: null,
+            turnStartedAt: null,
+            turnStartUsed: null,
+            createdAt: 0,
+            updatedAt: 0,
+            parentId: null,
+            origin: 'user',
+            subagent: null,
+            routine: null,
+            queue: [],
+            queuePaused: false,
+          },
+        },
+      }) as unknown as Parameters<typeof resumeOrAgyLoad>[0]['live']
+
+    const makeConn = (loadError: unknown) =>
+      ({
+        resumeSession: async () => {
+          throw fallbackErr
+        },
+        loadSession: async () => {
+          throw loadError
+        },
+        register: () => {},
+        unregister: () => {},
+        reopen: () => {},
+      }) as unknown as Parameters<typeof resumeOrAgyLoad>[0]['connection']
+
+    const runWith = (loadError: unknown) =>
+      resumeOrAgyLoad({
+        live: makeLive(),
+        connection: makeConn(loadError),
+        cwd: '/repo',
+        attach: {},
+        canLoad: true,
+        agentName: 'Google Antigravity',
+        now: () => 1_000,
+        otherConfig: (err) => err,
+        log: () => {},
+      })
+
+    for (const missing of [notFoundErr, resourceMissingErr]) {
+      let caught: unknown
+      try {
+        await runWith(missing)
+      } catch (err) {
+        caught = err
+      }
+      expect(caught).toBe(missing)
+      expect(caught).toBeInstanceOf(AgentRequestError)
+      expect(caught).not.toBeInstanceOf(HostError)
+      expect(sessionGone('antigravity', acpId, caught)).toBe(true)
+    }
+
+    // Non-missing fallback errors still surface as a clear localized HostError.
+    await expect(runWith(transientErr)).rejects.toBeInstanceOf(HostError)
+  })
+
+  it('routes Antigravity session recovery cleanly through renewGone when session/load fallback returns Session not found (#12894)', async () => {
+    const h = await createAgyHarness({
+      onResume: (_attempt, sessionId) => {
+        throw new RequestError(
+          -32603,
+          `Failed to read session ${sessionId}; retry, or load it with session/load`,
+        )
+      },
+      onLoad: (_attempt, sessionId) => {
+        throw new RequestError(-32603, `Session not found: ${sessionId}`)
+      },
+    })
+
+    const created = await h.sessions.create({ agentId: 'antigravity', projectPath: null })
+    const sessionId = created.id
+    await h.sessions.setConfigOption(sessionId, 'mode', FULL_ACCESS)
+    await h.sessions.prompt(sessionId, [{ type: 'text', text: 'First turn before loss' }])
+    const beforeClose = await waitForStatus(h.sessions, sessionId, ['ready'])
+    const priorAcpId = beforeClose.session.acpSessionId
+    const newCallsBeforeClose = h.newCalls.length
+
+    await h.sessions.close(sessionId)
+
+    // Follow-up turn hits session/resume fallback -> session/load Session not found ->
+    // SessionManager recognizes sessionGone(), recreates a fresh session, and delivers the turn.
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'Continue after missing session' }])
+    const recovered = await waitForStatus(h.sessions, sessionId, ['ready'])
+
+    expect(h.resumeCalls).toHaveLength(1)
+    expect(h.loadCalls.length).toBeGreaterThanOrEqual(1)
+    expect(h.newCalls).toHaveLength(newCallsBeforeClose + 1)
+    expect(recovered.session.acpSessionId).not.toBe(priorAcpId)
+    expect(recovered.session.error).toBeNull()
+    expect(h.promptCalls).toHaveLength(2)
+    expect(h.promptCalls[1]!.sessionId).toBe(recovered.session.acpSessionId)
+    expect(h.promptCalls[1]!.text).toContain('Continue after missing session')
+    expect(recovered.entries.some((entry) => entry.kind === 'notice')).toBe(true)
   })
 })

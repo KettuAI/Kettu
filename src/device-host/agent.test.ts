@@ -9,7 +9,9 @@ import {
   AgentActions,
   agentDeviceStateDir,
   isAgentDeviceDaemonCommand,
+  LOG_TAIL_MAX_BYTES,
   readAgentDeviceDaemonPid,
+  readBoundedLogTail,
   reapAgentDeviceDaemonByStateFile,
 } from './agent'
 import type { FoundDevice, Tools } from './discovery'
@@ -737,5 +739,55 @@ describe('AgentActions CLI abort termination (#11619)', () => {
       actions.run('s1', DEVICE_A, { type: 'launch', app: 'com.example.a' }, controller.signal),
     ).rejects.toMatchObject({ code: 'stopped' })
     expect(spawnCli).not.toHaveBeenCalled()
+  })
+
+  it('reads only a bounded tail window for large device log files without OOM or broken UTF-8 (#12074)', async () => {
+    const root = await makeTempDir()
+    const logPath = path.join(root, 'huge.log')
+    // Build a >1 MiB log file containing multi-byte UTF-8 lines.
+    const fillerLine = `${'日志条目-'.repeat(20)}payload\n`
+    const fillerCount = Math.ceil((LOG_TAIL_MAX_BYTES * 2) / Buffer.byteLength(fillerLine, 'utf8'))
+    const trailing = ['tail-line-1-中文', 'tail-line-2-🚀', 'tail-line-3-end']
+    await writeFile(logPath, fillerLine.repeat(fillerCount) + trailing.join('\n'), 'utf8')
+
+    // Requesting a few trailing lines returns them cleanly without truncation notice.
+    const exactTail = await readBoundedLogTail(logPath, 3)
+    expect(exactTail.truncated).toBe(false)
+    expect(exactTail.text).toBe(trailing.join('\n'))
+
+    // Requesting more lines than fit inside the byte cap truncates cleanly with notice and valid UTF-8.
+    const capped = await readBoundedLogTail(logPath, 50_000, 16 * 1024)
+    expect(capped.truncated).toBe(true)
+    expect(capped.text.startsWith('[truncated: showing tail (')).toBe(true)
+    expect(capped.text).toContain('tail-line-3-end')
+    expect(capped.text).not.toContain('\uFFFD')
+    expect(Buffer.byteLength(capped.text, 'utf8')).toBeLessThanOrEqual(16 * 1024 + 128)
+
+    // End-to-end through AgentActions `logs` action on the real file.
+    const actions = new AgentActions(
+      root,
+      async () => ({}),
+      async () => TOOLS,
+      () => {},
+      'darwin',
+      {
+        execCli: async (args) => {
+          if (args[0] === 'logs' && args[1] === 'path') {
+            return { code: 0, stdout: JSON.stringify({ path: logPath, active: true }), stderr: '' }
+          }
+          return { code: 0, stdout: 'ok', stderr: '' }
+        },
+        readDaemonPid: async () => null,
+        reapDaemon: async () => false,
+      },
+    )
+    const res = await actions.run(
+      's1',
+      DEVICE_A,
+      { type: 'logs', lines: 2 },
+      new AbortController().signal,
+    )
+    expect(res).toEqual({ text: 'tail-line-2-🚀\ntail-line-3-end' })
+    await actions.dispose()
   })
 })

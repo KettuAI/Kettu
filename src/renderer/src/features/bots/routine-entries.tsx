@@ -2,7 +2,15 @@
 // an inline detail/edit page with recent run history, and a streamlined creation page that
 // defaults to inheriting the Bot's agent, model, effort, workspace, grants, and guardrails.
 
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import {
   Add01Icon,
   Alert02Icon,
@@ -10,6 +18,7 @@ import {
   ArrowLeft01Icon,
   ArrowUpRight01Icon,
   Clock01Icon,
+  Link01Icon,
   PauseIcon,
   PlayIcon,
   SparklesIcon,
@@ -53,6 +62,8 @@ import { toast } from '@renderer/components/ui/toast'
 import { SheetTextarea } from '@renderer/components/ui/themed-field'
 import { openActiveRun } from '@renderer/features/routines/actions'
 import { DeleteRoutineDialog } from '@renderer/features/routines/delete-routine-dialog'
+import { MODE_GLYPH, modeLook } from '@renderer/features/session/composer/modes'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { FailedRunDetails } from '@renderer/features/routines/failed-run'
 import { useHoldText } from '@renderer/features/routines/hold-text'
 import {
@@ -125,22 +136,16 @@ const SCOPE_LEVELS: readonly PermissionScope['level'][] = ['read', 'edit', 'comm
 
 type PermissionModeSelectValue = '' | WorkflowPermissionMode
 
-function permissionModeTextKey(mode: WorkflowPermissionMode) {
+function permissionModeLabelKey(mode: WorkflowPermissionMode) {
   switch (mode) {
     case 'ask':
-      return { label: 'permission.mode.ask', desc: 'permission.mode.askDesc' } as const
+      return 'permission.mode.ask' as const
     case 'accept-edits':
-      return {
-        label: 'permission.mode.acceptEdits',
-        desc: 'permission.mode.acceptEditsDesc',
-      } as const
+      return 'permission.mode.acceptEdits' as const
     case 'auto':
-      return { label: 'permission.mode.auto', desc: 'permission.mode.autoDesc' } as const
+      return 'permission.mode.auto' as const
     case 'full-access':
-      return {
-        label: 'permission.mode.fullAccess',
-        desc: 'permission.mode.fullAccessDesc',
-      } as const
+      return 'permission.mode.fullAccess' as const
   }
 }
 
@@ -156,13 +161,11 @@ function BotRoutinePermissionModeRow({
   const { t: tr } = useTranslation('routines')
   const effectivePermissionMode = capBotRoutinePermissionMode(permissionMode, grantLevel)
   const maxMode = grantLevel !== null ? workflowPermissionOfGrantLevel(grantLevel) : null
-  const maxLabel = maxMode !== null ? tr(permissionModeTextKey(maxMode).label) : null
+  const maxLabel = maxMode !== null ? tr(permissionModeLabelKey(maxMode)) : null
   const configuredLabel =
-    permissionMode !== null ? tr(permissionModeTextKey(permissionMode).label) : null
+    permissionMode !== null ? tr(permissionModeLabelKey(permissionMode)) : null
   const effectiveLabel =
-    effectivePermissionMode !== null
-      ? tr(permissionModeTextKey(effectivePermissionMode).label)
-      : null
+    effectivePermissionMode !== null ? tr(permissionModeLabelKey(effectivePermissionMode)) : null
   const modeCapped = permissionMode !== null && effectivePermissionMode !== permissionMode
   const modeDisabled = grantLevel === null && permissionMode === null
   const isFullAccess = effectivePermissionMode === 'full-access'
@@ -175,7 +178,8 @@ function BotRoutinePermissionModeRow({
   const options: {
     value: PermissionModeSelectValue
     label: string
-    hint: string
+    icon: ReactNode
+    hint?: string
     divider?: boolean
     disabled?: boolean
     danger?: boolean
@@ -183,18 +187,24 @@ function BotRoutinePermissionModeRow({
     {
       value: '',
       label: tr('permission.mode.followScope'),
-      hint: tr('permission.mode.followScopeDesc'),
+      icon: <Glyph icon={Link01Icon} size={14} className="text-icon" />,
     },
     ...WORKFLOW_PERMISSION_MODES.map((mode, index) => {
-      const keys = permissionModeTextKey(mode)
       const disabled = !botRoutinePermissionAllowed(mode, grantLevel)
+      const danger = mode === 'full-access' && !disabled
       return {
         value: mode,
-        label: tr(keys.label),
-        hint: disabled ? tr('permission.mode.botOptionExceedsGrant') : tr(keys.desc),
-        ...(index === 0 ? { divider: true } : {}),
-        ...(disabled ? { disabled: true } : {}),
-        ...(mode === 'full-access' && !disabled ? { danger: true } : {}),
+        label: tr(permissionModeLabelKey(mode)),
+        icon: (
+          <Glyph
+            icon={MODE_GLYPH[modeLook(mode)]}
+            size={14}
+            className={danger ? undefined : 'text-icon'}
+          />
+        ),
+        ...(disabled ? { hint: tr('permission.mode.botOptionExceedsGrant'), disabled: true } : {}),
+        ...(index === 0 || mode === 'full-access' ? { divider: true } : {}),
+        ...(danger ? { danger: true } : {}),
       }
     }),
   ]

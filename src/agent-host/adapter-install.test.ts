@@ -185,3 +185,97 @@ describe('runProgram transient EBUSY/ETXTBSY spawn retry (#7028)', () => {
     expect(Date.now() - started).toBeLessThan(1_000)
   })
 })
+
+describe('runProgram bounded stdout accumulation (#12312)', () => {
+  it('caps retained stdout at maxStdoutBytes without splitting UTF-8 while streaming full output', async () => {
+    const streamedStdout: string[] = []
+    const streamedOutput: string[] = []
+    const run = await runProgram({
+      program: '/usr/bin/fake',
+      args: ['install'],
+      cwd: '/tmp',
+      env: {},
+      platform: 'darwin',
+      timeoutMs: 5_000,
+      maxStdoutBytes: 10,
+      onStdout: (chunk) => streamedStdout.push(chunk),
+      onOutput: (chunk) => streamedOutput.push(chunk),
+      spawnImpl: (() => {
+        const child = makeFakeChild(9010)
+        process.nextTick(() => {
+          // 8 ASCII bytes + 4-byte emoji exceeds 10 bytes: emoji must not be split into U+FFFD.
+          child.stdout.write('12345678')
+          child.stdout.write('😀tail-line\n')
+          child.stdout.write('final-line\n')
+          child.stdout.end()
+          child.stderr.write('stderr-line\n')
+          child.stderr.end()
+          child.emit('close', 0, null)
+        })
+        return child as unknown as ChildProcess
+      }) as unknown as SpawnImpl,
+    })
+
+    expect(run.code).toBe(0)
+    expect(run.stdout).toBe('12345678')
+    expect(Buffer.byteLength(run.stdout, 'utf8')).toBeLessThanOrEqual(10)
+    expect(run.stdout).not.toContain('\ufffd')
+    expect(run.stdoutTruncated).toBe(true)
+    expect(streamedStdout.join('')).toBe('12345678😀tail-line\nfinal-line\n')
+    expect(streamedOutput.join('')).toContain('final-line\n')
+    expect(run.output.toString()).toContain('final-line\n')
+    expect(run.output.toString()).toContain('stderr-line\n')
+  })
+
+  it('supports maxStdoutBytes: 0 while keeping TextRing and callbacks intact, and omits stdoutTruncated when within cap', async () => {
+    const onOutput: string[] = []
+    const skipped = await runProgram({
+      program: '/usr/bin/fake',
+      args: ['install'],
+      cwd: '/tmp',
+      env: {},
+      platform: 'darwin',
+      timeoutMs: 5_000,
+      maxStdoutBytes: 0,
+      onOutput: (chunk) => onOutput.push(chunk),
+      spawnImpl: (() => {
+        const child = makeFakeChild(9011)
+        process.nextTick(() => {
+          child.stdout.write('verbose output\n')
+          child.stdout.end()
+          child.stderr.end()
+          child.emit('close', 0, null)
+        })
+        return child as unknown as ChildProcess
+      }) as unknown as SpawnImpl,
+    })
+
+    expect(skipped.stdout).toBe('')
+    expect(skipped.stdoutTruncated).toBe(true)
+    expect(onOutput.join('')).toBe('verbose output\n')
+    expect(skipped.output.toString()).toBe('verbose output\n')
+
+    const exact = await runProgram({
+      program: '/usr/bin/fake',
+      args: ['--version'],
+      cwd: '/tmp',
+      env: {},
+      platform: 'darwin',
+      timeoutMs: 5_000,
+      maxStdoutBytes: 6,
+      spawnImpl: (() => {
+        const child = makeFakeChild(9012)
+        process.nextTick(() => {
+          child.stdout.write('1.2.3\n')
+          child.stdout.end()
+          child.stderr.end()
+          child.emit('close', 0, null)
+        })
+        return child as unknown as ChildProcess
+      }) as unknown as SpawnImpl,
+    })
+
+    expect(exact.stdout).toBe('1.2.3\n')
+    expect(exact.stdoutTruncated).toBeUndefined()
+  })
+})

@@ -117,6 +117,7 @@ import type { Platform } from '@shared/platform'
 import { isPermissionScope, isRoutineReportPolicy } from '@shared/routines'
 import { cutText } from '@shared/whole-text'
 import { avatarFileName } from './avatar-files'
+import { parseBotHandoffRemoteSource, type BotHandoffRemoteSource } from './remote-handoffs'
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
 import { writeFileAtomic, type LogFn } from '../storage'
@@ -247,6 +248,8 @@ export interface BotHandoffRecord {
   id: string
   botId: string
   sourceSessionId: string
+  /** Origin host metadata when this handoff arrived from a paired remote host. */
+  remoteSource?: BotHandoffRemoteSource
   /** Bot work request whose session handed this job off, when handed from a work session. */
   sourceRequestId?: string
   /** Parent main-chat hand-off whose turn handed this job off, when handed from main chat. */
@@ -1711,10 +1714,12 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
   const prompt = typeof o.prompt === 'string' ? o.prompt : ''
   const fromBotId =
     typeof o.fromBotId === 'string' && BOT_ID_RE.test(o.fromBotId) ? o.fromBotId : null
+  const remoteSource = parseBotHandoffRemoteSource(o.remoteSource)
   return {
     id: o.id,
     botId: o.botId,
     sourceSessionId: o.sourceSessionId,
+    ...(remoteSource ? { remoteSource } : {}),
     ...(typeof o.sourceRequestId === 'string' && o.sourceRequestId.length > 0
       ? { sourceRequestId: o.sourceRequestId }
       : {}),

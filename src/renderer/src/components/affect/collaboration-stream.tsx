@@ -1331,7 +1331,7 @@ const css = /* css */ `
 .ui-crsc__option-model { margin-left: auto; font-size: calc(11.5px * var(--ui-scale)); color: var(--ui-crsc-faint); }
 
 /* A new message comes up softly, like a step in Thinking State */
-.ui-crsc :is(.ui-crsc__msg, .ui-crsc__system)[data-fresh] { animation: ui-crsc-in 420ms var(--ui-crsc-ease) both; }
+.ui-crsc :is(.ui-crsc__msg, .ui-crsc__system)[data-fresh] { animation: ui-crsc-in 420ms var(--ui-crsc-ease) backwards; }
 
 .ui-crsc__empty { padding: 20px 0; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-crsc-muted); }
 /* Scrolled up while new messages came in: a small way down to them */

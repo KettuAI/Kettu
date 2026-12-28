@@ -7,7 +7,8 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { McpServer } from '../connection'
 import type { Env } from '../find-command'
-import { piLeftOut, piServers, SERVERS_VARIABLE } from './extension'
+import { MCP_RESUME_WAIT_VARIABLE, piLeftOut, piServers, SERVERS_VARIABLE } from './extension'
+import { SERVICE_NAME } from '../service-name'
 import { piAgentDir } from './session-files'
 
 const object = (value: unknown): Record<string, unknown> =>
@@ -45,10 +46,17 @@ export async function handMcpServers(
   platform: Platform,
   args: string[],
   extra: Record<string, string>,
+  waitOnResume = false,
 ): Promise<void> {
   if (!servers || servers.length === 0) return
   const byExtension = await usesMcpExtension(piAgentDir(env, os.homedir(), platform))
   const list = piServers(servers, byExtension)
   if (list.length > 0) extra[SERVERS_VARIABLE] = JSON.stringify(list)
+  if (
+    waitOnResume &&
+    list.some((server) => server.name !== SERVICE_NAME && server.config.enabled !== false)
+  ) {
+    extra[MCP_RESUME_WAIT_VARIABLE] = '1'
+  }
   args.push(...piLeftOut(servers))
 }

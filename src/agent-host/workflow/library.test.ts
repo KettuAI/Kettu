@@ -723,4 +723,80 @@ describe('concurrent changes of one library (#9328)', () => {
     expect(existsSync(path.join(dir, 'workflow.yaml'))).toBe(false)
     expect(existsSync(path.join(dir, 'emptytest.yaml'))).toBe(false)
   })
+
+  it('serializes setPin, setEnabled, and syncRefresh through queued() against concurrent remove/approve (#12972)', async () => {
+    const { dir, library } = await open()
+    const root = path.dirname(dir)
+    const { entry } = await library.saveUserWorkflow({
+      text: FLOW('Serialize me.', 'Race Flow'),
+      approve: true,
+    })
+    const id = entry.id
+
+    // 1. Concurrent remove() then setEnabled() must not resurrect a deleted entry record.
+    const [removeRes, enabledRes] = await Promise.allSettled([
+      library.remove(id),
+      library.setEnabled(id, false),
+    ])
+    expect(removeRes.status).toBe('fulfilled')
+    expect(enabledRes.status).toBe('rejected')
+    await library.flush()
+    const savedAfterRemove = JSON.parse(
+      readFileSync(path.join(root, 'state', 'workflows.json'), 'utf8'),
+    ) as { entries: Record<string, unknown>; pins: Record<string, unknown> }
+    expect(savedAfterRemove.entries[id]).toBeUndefined()
+
+    // 2. Concurrent remove() then setPin() must not leave an orphan pin entry.
+    const second = (
+      await library.saveUserWorkflow({ text: FLOW('Pin race.', 'Pin Race'), approve: true })
+    ).entry
+    const [removePinRes, setPinRes] = await Promise.allSettled([
+      library.remove(second.id),
+      library.setPin(second.id, 'work', { agentId: 'codex', model: null, effort: null }),
+    ])
+    expect(removePinRes.status).toBe('fulfilled')
+    expect(setPinRes.status).toBe('rejected')
+    expect(library.pins(second.id)).toEqual({})
+
+    // 3. Concurrent approve() followed by syncRefresh([id]) after cloud deletion leaves no stale
+    // approved snapshot, metadata record, or pin behind.
+    const third = (
+      await library.saveUserWorkflow({
+        text: FLOW('Sync delete race.', 'Sync Race'),
+        approve: false,
+      })
+    ).entry
+    await library.setPin(third.id, 'work', { agentId: 'claude-code', model: null, effort: null })
+    const [approveRes, syncRes] = await Promise.allSettled([
+      library.approve(third.id, third.hash),
+      library.syncRefresh([third.id]),
+    ])
+    expect(approveRes.status).toBe('fulfilled')
+    expect(syncRes.status).toBe('fulfilled')
+    await library.flush()
+    expect(existsSync(path.join(dir, '.approved', `${third.id}.yaml`))).toBe(false)
+    expect(library.pins(third.id)).toEqual({})
+    const savedAfterSync = JSON.parse(
+      readFileSync(path.join(root, 'state', 'workflows.json'), 'utf8'),
+    ) as { entries: Record<string, unknown>; pins: Record<string, unknown> }
+    expect(savedAfterSync.entries[third.id]).toBeUndefined()
+    expect(savedAfterSync.pins[third.id]).toBeUndefined()
+
+    // 4. Reverse order: syncRefresh([id]) followed by approve() after file deletion must fail
+    // instead of writing back a stale pre-deletion record.
+    const fourth = (
+      await library.saveUserWorkflow({
+        text: FLOW('Reverse sync.', 'Reverse Sync'),
+        approve: false,
+      })
+    ).entry
+    rmSync(path.join(dir, `${fourth.id}.yaml`))
+    const [syncFirst, approveSecond] = await Promise.allSettled([
+      library.syncRefresh([fourth.id]),
+      library.approve(fourth.id, fourth.hash),
+    ])
+    expect(syncFirst.status).toBe('fulfilled')
+    expect(approveSecond.status).toBe('rejected')
+    expect(existsSync(path.join(dir, '.approved', `${fourth.id}.yaml`))).toBe(false)
+  })
 })

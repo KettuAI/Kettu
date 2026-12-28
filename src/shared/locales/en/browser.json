@@ -131,6 +131,7 @@
     "stop": "Stop",
     "tryAgain": "Try again",
     "openExternal": "Open in browser",
+    "openExternalBrowser": "Open in external browser",
     "maximize": "Maximize",
     "restore": "Restore",
     "closeBrowser": "Close browser",
@@ -195,6 +196,7 @@
     "downloadBlocked": "Downloads are blocked in Kettu's browser",
     "formResubmit": "Allowed {{origin}}. Submit the form again to send your data.",
     "loadFailed": "This page did not load: {{error}}",
+    "mediaRangeUnsupported": "Cannot play local media: this server doesn’t support HTTP Range (206) requests.",
     "openWithHttp": "Open with http://",
     "crashed": "This page crashed",
     "unresponsive": "This page stopped responding"

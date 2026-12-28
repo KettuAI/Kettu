@@ -26,10 +26,16 @@ export function StartAgentPicker({
       <AgentModelPicker
         hostId={home}
         owner={bot.name}
+        allowServiceTier
         value={
           start?.agentId
-            ? { agentId: start.agentId, model: start.model ?? null, effort: start.effort ?? null }
-            : { agentId: bot.agentId, model: bot.model, effort: bot.effort }
+            ? {
+                agentId: start.agentId,
+                model: start.model ?? null,
+                effort: start.effort ?? null,
+                serviceTier: start.serviceTier ?? null,
+              }
+            : { agentId: bot.agentId, model: bot.model, effort: bot.effort, serviceTier: null }
         }
         onChange={onChange}
         side="bottom"

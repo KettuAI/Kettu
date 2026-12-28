@@ -1,7 +1,10 @@
-// Ephemeral UI state for the Inbox view, Request Bar popover, new-message toast,
+// Ephemeral UI state for the Inbox view, 6-second delayed commit & Undo queue,
+// per-message drafts and sub-item selections, Request Bar popover, new-message toast,
 // and enlarged Decision comparison modal rendered over the session.
 
 import { create } from 'zustand'
+import type { AgentInboxAnswer, AgentInboxKind, AgentInboxSubItemAnswer } from '@shared/agent-inbox'
+import { INBOX_UNDO_MS, InboxUndoQueue } from '@shared/inbox-undo'
 import type { AgentId } from '@shared/thread'
 import { openOverview, openSession, useViewStore } from '@renderer/stores/view'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -12,6 +15,8 @@ export interface InboxToastPayload {
   hostId: string | null
   senderName: string
   title: string
+  kind?: AgentInboxKind
+  hasItems?: boolean
   agentId?: AgentId
   botId?: string
 }
@@ -24,19 +29,106 @@ export interface EnlargedDecisionTarget {
 export interface OptimisticReplyEntry {
   id: string
   text: string
+  /** False when the answer settles silently without waking the session. */
+  expectsWork?: boolean
 }
+
+export interface InboxSubItemPick {
+  choiceId?: string
+  text?: string
+  label: string
+}
+
+export interface InboxUndoBanner {
+  commitId: string
+  senderKey: string
+  label: string
+  kind: 'done' | 'later'
+}
+
+export type OptimisticInboxOverlay =
+  | {
+      kind: 'done'
+      itemId: string
+      answer: AgentInboxAnswer
+      label: string
+      at: number
+    }
+  | {
+      kind: 'later'
+      itemId: string
+      until: number
+    }
+  | {
+      kind: 'partial'
+      itemId: string
+      answered: Record<string, AgentInboxSubItemAnswer>
+      at: number
+    }
+  | {
+      kind: 'reminder_done'
+      reminderId: string
+      sessionId: string
+    }
+  | {
+      kind: 'reminder_later'
+      reminderId: string
+      sessionId: string
+      until: number
+    }
+
+export interface OptimisticInboxCommit {
+  commitId: string
+  senderKey: string
+  overlay: OptimisticInboxOverlay
+}
+
+export interface ScheduleInboxCommitInput {
+  senderKey: string
+  messageKey: string
+  bannerLabel: string
+  bannerKind: 'done' | 'later'
+  overlay: OptimisticInboxOverlay
+  /** Draft text and sub-item picks snapshot to restore if undone or if host commit fails. */
+  savedDraft?: string
+  savedPicks?: Record<string, InboxSubItemPick>
+  /** Optional reply bubble shown immediately while settled (e.g. if user re-opens during undo). */
+  replyBubble?: { itemId: string; text: string; expectsWork?: boolean }
+  /** Executes the real host mutation after the 6s undo window (or on flush). */
+  commit: () => Promise<void>
+  /** Called on commit error (after optimistic state, draft, and picks are restored). */
+  onError: (error: unknown) => void
+}
+
+/** Shared 6-second undo queue; flushes immediately on window close, quit, or reload. */
+export const inboxUndoQueue = new InboxUndoQueue<InboxUndoBanner>(INBOX_UNDO_MS)
+
+let replySeq = 0
+let commitSeq = 0
 
 interface InboxUiStore {
   /** Currently selected sender key in the Inbox list. */
   selectedSenderKey: string | null
+  /** True right after clearing the last Todo so the main area shows the all-clear state. */
+  allClearShown: boolean
   /** In a narrow window (< 760px), whether the user drilled into a sender's message. */
   narrowOpened: boolean
   /** Sender manually marked as unread while staying on its view; cleared upon leaving it. */
   heldUnreadSenderKey: string | null
-  /** Optimistic replies sent from Inbox keyed by senderKey, paired with the latest item id. */
+  /** Sender clicked in New messages; kept in New messages until leaving or Mark all read. */
+  heldNewsSenderKey: string | null
+  /** Whether the Seen group in the sidebar list is collapsed. */
+  seenCollapsed: boolean
+  /** Optimistic replies sent from Inbox keyed by senderKey, paired with the item id. */
   sentReplies: Record<string, { itemId: string; entries: OptimisticReplyEntry[] }>
-  /** Unsent reply drafts isolated per senderKey. */
+  /** Unsent reply drafts isolated per message key (`item.id` or `sender.key`). */
   drafts: Record<string, string>
+  /** Unsent sub-item selections isolated per message key (`item.id`). */
+  itemPicks: Record<string, Record<string, InboxSubItemPick>>
+  /** Active pending / in-flight 6-second optimistic commits applied in sender projection. */
+  optimisticCommits: OptimisticInboxCommit[]
+  /** Currently visible bottom-left 6-second Undo banner, if any. */
+  undoBanner: InboxUndoBanner | null
   /** In-flight send/done state isolated per senderKey. */
   busyBySender: Record<string, boolean>
   /** Whether the floating Request Bar card popover is open. */
@@ -50,14 +142,30 @@ interface InboxUiStore {
   /** In-app new message toast shown under the title bar when the user is elsewhere. */
   inboxToast: InboxToastPayload | null
 
-  selectSender(senderKey: string | null, options?: { narrowOpen?: boolean }): void
+  selectSender(
+    senderKey: string | null,
+    options?: { narrowOpen?: boolean; holdInNews?: boolean; showAllClear?: boolean },
+  ): void
   closeNarrowMessage(): void
   holdSenderUnread(senderKey: string | null): void
-  recordReply(senderKey: string, itemId: string, text: string): string
+  clearHeldNews(): void
+  toggleSeenCollapsed(): void
+  recordReply(
+    senderKey: string,
+    itemId: string,
+    text: string,
+    options?: { expectsWork?: boolean },
+  ): string
   removeReply(senderKey: string, itemId: string, replyId: string): void
   clearReplies(senderKey: string): void
-  setDraft(senderKey: string, text: string): void
-  restoreDraftIfEmpty(senderKey: string, text: string): void
+  setDraft(messageKey: string, text: string): void
+  restoreDraftIfEmpty(messageKey: string, text: string): void
+  setItemPick(messageKey: string, subItemId: string, pick: InboxSubItemPick | null): void
+  restoreItemPicksIfEmpty(messageKey: string, picks: Record<string, InboxSubItemPick>): void
+  clearItemPicks(messageKey: string): void
+  scheduleCommit(input: ScheduleInboxCommitInput): string
+  undoPendingCommit(): boolean
+  flushPendingCommit(): Promise<void>
   setSenderBusy(senderKey: string, busy: boolean): void
   openRequestCard(requestKey?: string | null): void
   setActiveRequestKey(requestKey: string | null): void
@@ -70,14 +178,18 @@ interface InboxUiStore {
   dismissInboxToast(itemId?: string): void
 }
 
-let replySeq = 0
-
-export const useInboxUiStore = create<InboxUiStore>()((set) => ({
+export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
   selectedSenderKey: null,
+  allClearShown: false,
   narrowOpened: false,
   heldUnreadSenderKey: null,
+  heldNewsSenderKey: null,
+  seenCollapsed: false,
   sentReplies: {},
   drafts: {},
+  itemPicks: {},
+  optimisticCommits: [],
+  undoBanner: null,
   busyBySender: {},
   requestCardOpen: false,
   requestCardHasUndo: false,
@@ -86,23 +198,51 @@ export const useInboxUiStore = create<InboxUiStore>()((set) => ({
   inboxToast: null,
 
   selectSender: (senderKey, options) =>
-    set((s) => ({
-      selectedSenderKey: senderKey,
-      narrowOpened: options?.narrowOpen ?? (senderKey !== null ? s.narrowOpened : false),
-      heldUnreadSenderKey: s.heldUnreadSenderKey === senderKey ? s.heldUnreadSenderKey : null,
-      inboxToast: senderKey && s.inboxToast?.senderKey === senderKey ? null : s.inboxToast,
-    })),
+    set((s) => {
+      const nextHeldNews =
+        options?.holdInNews === true && senderKey
+          ? senderKey
+          : senderKey === s.heldNewsSenderKey
+            ? s.heldNewsSenderKey
+            : null
+      return {
+        selectedSenderKey: senderKey,
+        allClearShown:
+          options?.showAllClear !== undefined
+            ? options.showAllClear
+            : senderKey !== null
+              ? false
+              : s.allClearShown,
+        narrowOpened: options?.narrowOpen ?? (senderKey !== null ? s.narrowOpened : false),
+        heldUnreadSenderKey: s.heldUnreadSenderKey === senderKey ? s.heldUnreadSenderKey : null,
+        heldNewsSenderKey: nextHeldNews,
+        inboxToast: senderKey && s.inboxToast?.senderKey === senderKey ? null : s.inboxToast,
+      }
+    }),
 
-  closeNarrowMessage: () => set({ narrowOpened: false, heldUnreadSenderKey: null }),
+  closeNarrowMessage: () =>
+    set({
+      narrowOpened: false,
+      heldUnreadSenderKey: null,
+      heldNewsSenderKey: null,
+    }),
 
   holdSenderUnread: (heldUnreadSenderKey) => set({ heldUnreadSenderKey }),
 
-  recordReply: (senderKey, itemId, text) => {
+  clearHeldNews: () => set({ heldNewsSenderKey: null }),
+
+  toggleSeenCollapsed: () => set((s) => ({ seenCollapsed: !s.seenCollapsed })),
+
+  recordReply: (senderKey, itemId, text, options) => {
     const id = `r-${++replySeq}`
+    const entry: OptimisticReplyEntry = {
+      id,
+      text,
+      ...(options?.expectsWork === false ? { expectsWork: false } : {}),
+    }
     set((s) => {
       const prev = s.sentReplies[senderKey]
-      const entries =
-        prev && prev.itemId === itemId ? [...prev.entries, { id, text }] : [{ id, text }]
+      const entries = prev && prev.itemId === itemId ? [...prev.entries, entry] : [entry]
       return {
         sentReplies: { ...s.sentReplies, [senderKey]: { itemId, entries } },
       }
@@ -132,23 +272,128 @@ export const useInboxUiStore = create<InboxUiStore>()((set) => ({
       return { sentReplies: next }
     }),
 
-  setDraft: (senderKey, text) =>
+  setDraft: (messageKey, text) =>
     set((s) => {
       if (text === '') {
-        if (!(senderKey in s.drafts)) return s
+        if (!(messageKey in s.drafts)) return s
         const next = { ...s.drafts }
-        delete next[senderKey]
+        delete next[messageKey]
         return { drafts: next }
       }
-      if (s.drafts[senderKey] === text) return s
-      return { drafts: { ...s.drafts, [senderKey]: text } }
+      if (s.drafts[messageKey] === text) return s
+      return { drafts: { ...s.drafts, [messageKey]: text } }
     }),
 
-  restoreDraftIfEmpty: (senderKey, text) =>
+  restoreDraftIfEmpty: (messageKey, text) =>
     set((s) => {
-      if (!text || (s.drafts[senderKey] && s.drafts[senderKey]!.length > 0)) return s
-      return { drafts: { ...s.drafts, [senderKey]: text } }
+      if (!text || (s.drafts[messageKey] && s.drafts[messageKey]!.length > 0)) return s
+      return { drafts: { ...s.drafts, [messageKey]: text } }
     }),
+
+  setItemPick: (messageKey, subItemId, pick) =>
+    set((s) => {
+      const prevMap = s.itemPicks[messageKey] ?? {}
+      if (pick === null) {
+        if (!(subItemId in prevMap)) return s
+        const nextMap = { ...prevMap }
+        delete nextMap[subItemId]
+        const nextAll = { ...s.itemPicks }
+        if (Object.keys(nextMap).length === 0) delete nextAll[messageKey]
+        else nextAll[messageKey] = nextMap
+        return { itemPicks: nextAll }
+      }
+      return {
+        itemPicks: {
+          ...s.itemPicks,
+          [messageKey]: { ...prevMap, [subItemId]: pick },
+        },
+      }
+    }),
+
+  restoreItemPicksIfEmpty: (messageKey, picks) =>
+    set((s) => {
+      if (Object.keys(picks).length === 0) return s
+      const existing = s.itemPicks[messageKey] ?? {}
+      const merged = { ...picks, ...existing }
+      return { itemPicks: { ...s.itemPicks, [messageKey]: merged } }
+    }),
+
+  clearItemPicks: (messageKey) =>
+    set((s) => {
+      if (!(messageKey in s.itemPicks)) return s
+      const next = { ...s.itemPicks }
+      delete next[messageKey]
+      return { itemPicks: next }
+    }),
+
+  scheduleCommit: (input) => {
+    const commitId = `c-${++commitSeq}`
+    const {
+      senderKey,
+      messageKey,
+      bannerLabel,
+      bannerKind,
+      overlay,
+      savedDraft,
+      savedPicks,
+      replyBubble,
+      commit,
+      onError,
+    } = input
+
+    const replyId = replyBubble
+      ? get().recordReply(senderKey, replyBubble.itemId, replyBubble.text, {
+          expectsWork: replyBubble.expectsWork,
+        })
+      : null
+
+    const removeOverlay = () => {
+      set((s) => ({
+        optimisticCommits: s.optimisticCommits.filter((entry) => entry.commitId !== commitId),
+      }))
+    }
+
+    const restoreInputs = () => {
+      if (replyBubble && replyId) {
+        get().removeReply(senderKey, replyBubble.itemId, replyId)
+      }
+      if (savedDraft) {
+        get().restoreDraftIfEmpty(messageKey, savedDraft)
+      }
+      if (savedPicks && Object.keys(savedPicks).length > 0) {
+        get().restoreItemPicksIfEmpty(messageKey, savedPicks)
+      }
+    }
+
+    set((s) => ({
+      optimisticCommits: [...s.optimisticCommits, { commitId, senderKey, overlay }],
+    }))
+
+    inboxUndoQueue.schedule({
+      id: commitId,
+      meta: { commitId, senderKey, label: bannerLabel, kind: bannerKind },
+      commit,
+      onCommitted: () => {
+        removeOverlay()
+      },
+      onUndo: () => {
+        removeOverlay()
+        restoreInputs()
+        get().selectSender(senderKey, { narrowOpen: true, showAllClear: false })
+      },
+      onError: (error) => {
+        removeOverlay()
+        restoreInputs()
+        onError(error)
+      },
+    })
+
+    return commitId
+  },
+
+  undoPendingCommit: () => inboxUndoQueue.undo(),
+
+  flushPendingCommit: () => inboxUndoQueue.flushNow(),
 
   setSenderBusy: (senderKey, busy) =>
     set((s) => {
@@ -200,9 +445,28 @@ export const useInboxUiStore = create<InboxUiStore>()((set) => ({
     ),
 }))
 
+inboxUndoQueue.subscribe((banner) => {
+  useInboxUiStore.setState({ undoBanner: banner })
+})
+
+inboxUndoQueue.subscribeWork((pending) => {
+  if (typeof window !== 'undefined') {
+    window.kettu?.app?.setPendingFlush?.(pending)
+  }
+})
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  const flushOnUnload = () => {
+    void inboxUndoQueue.flushNow()
+  }
+  window.addEventListener('beforeunload', flushOnUnload)
+  window.addEventListener('pagehide', flushOnUnload)
+  window.kettu?.app?.onBeforeQuitFlush?.(() => inboxUndoQueue.flushNow())
+}
+
 /** Opens Inbox focused on a specific sender (e.g. from the new-message toast). */
 export function openInboxSender(senderKey: string): void {
-  useInboxUiStore.getState().selectSender(senderKey, { narrowOpen: true })
+  useInboxUiStore.getState().selectSender(senderKey, { narrowOpen: true, showAllClear: false })
   useInboxUiStore.getState().dismissInboxToast()
   openOverview()
 }

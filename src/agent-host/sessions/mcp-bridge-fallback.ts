@@ -148,6 +148,7 @@ function versionKey(agentId: AgentId, version: string | null | undefined): strin
 export class McpBridgeFallback {
   private readonly broken = new Set<string>()
   private readonly sessionTransport = new Map<string, 'http' | 'stdio'>()
+  private readonly disconnectedHttpSessions = new Set<string>()
 
   canUseStdioBridge(
     agentId: AgentId,
@@ -200,6 +201,7 @@ export class McpBridgeFallback {
   }
 
   noteHanded(sessionId: string, servers: readonly McpServer[]): void {
+    this.disconnectedHttpSessions.delete(sessionId)
     const kettu = servers.find((server) => server.name === SERVICE_NAME)
     if (!kettu) this.sessionTransport.delete(sessionId)
     else this.sessionTransport.set(sessionId, kettu.type === 'stdio' ? 'stdio' : 'http')
@@ -207,6 +209,12 @@ export class McpBridgeFallback {
 
   forgetSession(sessionId: string): void {
     this.sessionTransport.delete(sessionId)
+    this.disconnectedHttpSessions.delete(sessionId)
+  }
+
+  /** Whether `sessionId` completed a turn over HTTP MCP without connecting and fell back to stdio. */
+  didSessionFallBack(sessionId: string): boolean {
+    return this.disconnectedHttpSessions.has(sessionId)
   }
 
   /**
@@ -228,6 +236,7 @@ export class McpBridgeFallback {
     if (this.sessionTransport.get(sessionId) !== 'http') return false
     if (!this.canUseStdioBridge(agentId, runtime)) return false
     if (runtime.connection.kettuMcpDisabled === true) return false
+    this.disconnectedHttpSessions.add(sessionId)
     const key = versionKey(agentId, runtime.init.version)
     if (this.broken.has(key)) return false
     this.broken.add(key)

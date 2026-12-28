@@ -34,11 +34,42 @@ export interface CodeRows {
   cutAt(offset: number): number | null
 }
 
+function appendLineStarts(starts: number[], text: string, fromLen: number): void {
+  if (fromLen > 0 && text.charCodeAt(fromLen - 1) === 10) {
+    starts.push(fromLen)
+  }
+  for (let i = text.indexOf('\n', fromLen); i !== -1; i = text.indexOf('\n', i + 1)) {
+    starts.push(i + 1)
+  }
+  if (starts.length > 1 && starts.at(-1) === text.length) starts.pop()
+}
+
 /** Where each line of the text starts. A line break at its very end starts no line. */
 export function lineStarts(text: string): number[] {
   const starts = [0]
-  for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) starts.push(i + 1)
-  if (starts.length > 1 && starts.at(-1) === text.length) starts.pop()
+  appendLineStarts(starts, text, 0)
+  return starts
+}
+
+/**
+ * Incrementally extends `previousStarts` when `text` is a pure suffix append of `previousText`,
+ * scanning only the newly appended bytes instead of rescanning from index 0.
+ */
+export function extendLineStarts(
+  text: string,
+  previousText: string,
+  previousStarts: readonly number[],
+): number[] {
+  if (text === previousText) return previousStarts as number[]
+  if (
+    previousText.length === 0 ||
+    text.length < previousText.length ||
+    !text.startsWith(previousText)
+  ) {
+    return lineStarts(text)
+  }
+  const starts = previousStarts.slice()
+  appendLineStarts(starts, text, previousText.length)
   return starts
 }
 
@@ -94,6 +125,98 @@ function lastAtMost(values: ArrayLike<number>, value: number): number {
   return low
 }
 
+function lineEndOf(text: string, starts: readonly number[], line: number): number {
+  if (line + 1 < starts.length) return starts[line + 1]! - 1
+  const end = text.length
+  return end > starts[line]! && text.endsWith('\n') ? end - 1 : end
+}
+
+function lineShownEnd(
+  text: string,
+  starts: readonly number[],
+  whole: ReadonlySet<number>,
+  line: number,
+): number {
+  const from = starts[line]!
+  const end = lineEndOf(text, starts, line)
+  if (end - from <= MAX_LINE_CHARS || whole.has(line)) return end
+  const at = from + MAX_LINE_CHARS
+  return isLow(text.charCodeAt(at)) ? at - 1 : at
+}
+
+function lineHasTab(text: string, from: number, end: number): boolean {
+  const idx = text.indexOf('\t', from)
+  return idx !== -1 && idx < end
+}
+
+function rowCountForLine(
+  text: string,
+  starts: readonly number[],
+  whole: ReadonlySet<number>,
+  width: number,
+  line: number,
+): number {
+  const from = starts[line]!
+  const fullEnd = lineEndOf(text, starts, line)
+  const end =
+    fullEnd - from <= MAX_LINE_CHARS || whole.has(line)
+      ? fullEnd
+      : isLow(text.charCodeAt(from + MAX_LINE_CHARS))
+        ? from + MAX_LINE_CHARS - 1
+        : from + MAX_LINE_CHARS
+  const length = end - from
+  if (length * 2 <= width && !lineHasTab(text, from, end)) return 1
+  return wrap(text, from, end, width).length + (end < fullEnd ? 1 : 0)
+}
+
+function buildCodeRowsView(
+  text: string,
+  starts: readonly number[],
+  firstRows: ArrayLike<number>,
+  width: number,
+  whole: ReadonlySet<number>,
+  wrapped: Map<number, number[]>,
+): CodeRows {
+  const lines = starts.length
+  const count = firstRows[lines]!
+  const rowsOf = (line: number): number[] => {
+    const known = wrapped.get(line)
+    if (known) return known
+    const rows = wrap(text, starts[line]!, lineShownEnd(text, starts, whole, line), width)
+    if (wrapped.size > 500) wrapped.clear()
+    wrapped.set(line, rows)
+    return rows
+  }
+  const lineOfRow = (row: number): number => lastAtMost(firstRows, row)
+  const lineOf = (offset: number): number => lastAtMost(starts, offset)
+
+  return {
+    count,
+    row(index) {
+      const line = lineOfRow(index)
+      const part = index - firstRows[line]!
+      const rows = rowsOf(line)
+      const end = lineShownEnd(text, starts, whole, line)
+      if (part >= rows.length) {
+        return { line, first: false, from: end, to: end, cut: lineEndOf(text, starts, line) - end }
+      }
+      return { line, first: part === 0, from: rows[part]!, to: rows[part + 1] ?? end, cut: 0 }
+    },
+    rowOf(offset) {
+      const line = lineOf(offset)
+      const rows = rowsOf(line)
+      const end = lineShownEnd(text, starts, whole, line)
+      const cut = offset >= end && end < lineEndOf(text, starts, line)
+      return firstRows[line]! + (cut ? rows.length : lastAtMost(rows, offset))
+    },
+    cutAt(offset) {
+      const line = lineOf(offset)
+      const end = lineShownEnd(text, starts, whole, line)
+      return offset >= end && end < lineEndOf(text, starts, line) ? line : null
+    },
+  }
+}
+
 /** Lays the text out in rows of `columns`; the lines in `whole` are not cut. */
 export function codeRows(
   text: string,
@@ -102,71 +225,108 @@ export function codeRows(
   whole: ReadonlySet<number>,
 ): CodeRows {
   const width = Math.max(1, Math.floor(columns))
-  const tabs = text.includes('\t')
   const lines = starts.length
-
-  const endOf = (line: number): number => {
-    if (line + 1 < lines) return starts[line + 1]! - 1
-    const end = text.length
-    return end > starts[line]! && text.endsWith('\n') ? end - 1 : end
-  }
-  const shownEnd = (line: number): number => {
-    const from = starts[line]!
-    const end = endOf(line)
-    if (end - from <= MAX_LINE_CHARS || whole.has(line)) return end
-    const at = from + MAX_LINE_CHARS
-    return isLow(text.charCodeAt(at)) ? at - 1 : at
-  }
-
-  // The rows of the lines drawn last, which are the ones asked for again.
-  const wrapped = new Map<number, number[]>()
-  const rowsOf = (line: number): number[] => {
-    const known = wrapped.get(line)
-    if (known) return known
-    const rows = wrap(text, starts[line]!, shownEnd(line), width)
-    if (wrapped.size > 500) wrapped.clear()
-    wrapped.set(line, rows)
-    return rows
-  }
-
-  // The first row of each line, and after them how many rows there are.
   const firstRows = new Uint32Array(lines + 1)
   for (let line = 0; line < lines; line++) {
-    const end = shownEnd(line)
-    const length = end - starts[line]!
-    const rows =
-      !tabs && length * 2 <= width
-        ? 1
-        : wrap(text, starts[line]!, end, width).length + (end < endOf(line) ? 1 : 0)
-    firstRows[line + 1] = firstRows[line]! + rows
+    firstRows[line + 1] = firstRows[line]! + rowCountForLine(text, starts, whole, width, line)
   }
+  return buildCodeRowsView(text, starts, firstRows, width, whole, new Map<number, number[]>())
+}
 
-  const lineOfRow = (row: number): number => lastAtMost(firstRows, row)
-  const lineOf = (offset: number): number => lastAtMost(starts, offset)
+export interface CodeLayoutSnapshot {
+  readonly starts: readonly number[]
+  readonly rows: CodeRows | null
+  /** Maximum character length across all logical lines (excluding line breaks). */
+  readonly widestLine: number
+  /** How many lines were laid out on the most recent update. */
+  readonly lastComputedLines: number
+}
+
+export interface IncrementalCodeLayout {
+  update(text: string, columns: number | undefined, whole: ReadonlySet<number>): CodeLayoutSnapshot
+}
+
+/**
+ * Maintains incremental line starts, row offsets, and widest-line tracking across streaming
+ * appends so growing long code blocks only split and wrap newly appended text.
+ */
+export function createIncrementalCodeLayout(): IncrementalCodeLayout {
+  let prevText = ''
+  let prevWidth: number | undefined = undefined
+  let prevWhole: ReadonlySet<number> | null = null
+  let starts: number[] = []
+  let firstRows: number[] = [0]
+  let wrapped = new Map<number, number[]>()
+  let widestLine = 0
+  let snapshot: CodeLayoutSnapshot | null = null
 
   return {
-    count: firstRows[lines]!,
-    row(index) {
-      const line = lineOfRow(index)
-      const part = index - firstRows[line]!
-      const rows = rowsOf(line)
-      const end = shownEnd(line)
-      if (part >= rows.length) {
-        return { line, first: false, from: end, to: end, cut: endOf(line) - end }
+    update(text, columns, whole) {
+      const width = columns === undefined ? undefined : Math.max(1, Math.floor(columns))
+      if (snapshot !== null && text === prevText && width === prevWidth && whole === prevWhole) {
+        return snapshot
       }
-      return { line, first: part === 0, from: rows[part]!, to: rows[part + 1] ?? end, cut: 0 }
-    },
-    rowOf(offset) {
-      const line = lineOf(offset)
-      const rows = rowsOf(line)
-      const end = shownEnd(line)
-      const cut = offset >= end && end < endOf(line)
-      return firstRows[line]! + (cut ? rows.length : lastAtMost(rows, offset))
-    },
-    cutAt(offset) {
-      const line = lineOf(offset)
-      const end = shownEnd(line)
-      return offset >= end && end < endOf(line) ? line : null
+
+      const isSameText = snapshot !== null && text === prevText
+      const isAppend =
+        snapshot !== null &&
+        prevText.length > 0 &&
+        text.length > prevText.length &&
+        text.startsWith(prevText)
+
+      let dirtyFromLine = 0
+      if (isSameText) {
+        dirtyFromLine = starts.length
+      } else if (isAppend) {
+        const prevEndsWithNewline = prevText.charCodeAt(prevText.length - 1) === 10
+        dirtyFromLine = prevEndsWithNewline ? starts.length : Math.max(0, starts.length - 1)
+        appendLineStarts(starts, text, prevText.length)
+        for (let line = dirtyFromLine; line < starts.length; line++) {
+          const len = lineEndOf(text, starts, line) - starts[line]!
+          if (len > widestLine) widestLine = len
+        }
+      } else {
+        starts = lineStarts(text)
+        widestLine = 0
+        for (let line = 0; line < starts.length; line++) {
+          const len = lineEndOf(text, starts, line) - starts[line]!
+          if (len > widestLine) widestLine = len
+        }
+      }
+
+      let rows: CodeRows | null = null
+      let lastComputedLines = 0
+
+      if (width !== undefined) {
+        const canExtendRows = isAppend && width === prevWidth && whole === prevWhole
+        if (canExtendRows) {
+          if (dirtyFromLine < starts.length) wrapped.delete(dirtyFromLine)
+          firstRows.length = dirtyFromLine + 1
+          for (let line = dirtyFromLine; line < starts.length; line++) {
+            firstRows.push(firstRows[line]! + rowCountForLine(text, starts, whole, width, line))
+          }
+          lastComputedLines = starts.length - dirtyFromLine
+        } else {
+          wrapped = new Map<number, number[]>()
+          firstRows = new Array<number>(starts.length + 1)
+          firstRows[0] = 0
+          for (let line = 0; line < starts.length; line++) {
+            firstRows[line + 1] =
+              firstRows[line]! + rowCountForLine(text, starts, whole, width, line)
+          }
+          lastComputedLines = starts.length
+        }
+        rows = buildCodeRowsView(text, starts, firstRows, width, whole, wrapped)
+      } else {
+        wrapped = new Map<number, number[]>()
+        firstRows = [0]
+      }
+
+      prevText = text
+      prevWidth = width
+      prevWhole = whole
+      snapshot = { starts, rows, widestLine, lastComputedLines }
+      return snapshot
     },
   }
 }

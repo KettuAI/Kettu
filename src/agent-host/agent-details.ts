@@ -3,9 +3,10 @@
 
 import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
-import type { AgentConfigItem, AgentDetails } from '@shared/agent-host'
+import type { AgentConfigItem, AgentDetails, DshHarnessDiagnostics } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import type { AgentId, HarnessId } from '@shared/thread'
+import { DSH_SDK_PROFILE, type DshSdkProfile } from './dsh/presets'
 import type { LogFn } from './storage'
 
 /** One configuration entry; `candidates` are the paths the agent tries, first choice first. */
@@ -29,6 +30,7 @@ export function configLocations(
   home: string,
   platform: Platform,
   chosen: string | null = null,
+  options?: { dshProfile?: DshSdkProfile },
 ): ConfigLocation[] {
   const p = platform === 'win32' ? path.win32 : path.posix
   // A relative value is taken from the home directory, where agents are spawned.
@@ -75,13 +77,14 @@ export function configLocations(
       const folder = moved ?? p.join(home, '.dsh')
       // dsh reads AGENTS.md from the shared agents folder, not from its home.
       const agents = variable('DSH_AGENTS_HOME') ?? p.join(home, '.agents')
+      const profile = options?.dshProfile ?? DSH_SDK_PROFILE
       return [
         chosen !== null && folder === chosen
           ? { id: 'folder', candidates: [folder], env: null, chosen: true }
           : { id: 'folder', candidates: [folder], env: moved ? 'DSH_HOME' : null },
         {
           id: 'settings',
-          candidates: [p.join(folder, 'profiles', 'sdk', 'cordis.patch.yml')],
+          candidates: [p.join(folder, 'profiles', profile, 'cordis.patch.yml')],
           env: null,
         },
         { id: 'instructions', candidates: [p.join(agents, 'AGENTS.md')], env: null },
@@ -653,6 +656,24 @@ export function configLocations(
         'AGENTS.md',
       )
     }
+    case 'doubao':
+      // Doubao CLI keeps its runtime and protected session store in its app data folder and
+      // exposes no user-edited settings file.
+      return []
+    case 'gitlab-duo': {
+      const xdg = variable('XDG_CONFIG_HOME')
+      const appData = platform === 'win32' ? variable('APPDATA') : null
+      const folder = xdg
+        ? p.join(xdg, 'gitlab', 'duo')
+        : platform === 'win32'
+          ? p.join(appData ?? p.join(home, 'AppData', 'Roaming'), 'GitLab', 'duo')
+          : p.join(home, '.gitlab', 'duo')
+      const env = xdg ? 'XDG_CONFIG_HOME' : appData ? 'APPDATA' : null
+      return [
+        { id: 'folder', candidates: [folder], env },
+        { id: 'settings', candidates: [p.join(folder, 'settings.json')], env: null },
+      ]
+    }
     case 'plugin':
     case 'external':
     case 'fake-agent':
@@ -743,6 +764,10 @@ export interface AgentDetailsContext {
   chosen?: string | null
   /** The directory of the adapter install a package agent runs; null for the others. */
   adapterDir: string | null
+  /** Active DeepSeek Harness SDK profile (`sdk-preset` on 0.4+, else `sdk`). */
+  dshProfile?: DshSdkProfile
+  /** Optional read-only DeepSeek Harness plugin/profile diagnostic reader. */
+  readDshDiagnostics?: () => Promise<DshHarnessDiagnostics>
   log: LogFn
 }
 
@@ -751,17 +776,26 @@ export async function readAgentDetails(
   agentId: HarnessId,
   ctx: AgentDetailsContext,
 ): Promise<AgentDetails> {
-  const locations = configLocations(agentId, ctx.getEnv, ctx.home, ctx.platform, ctx.chosen)
+  const locations = configLocations(agentId, ctx.getEnv, ctx.home, ctx.platform, ctx.chosen, {
+    ...(ctx.dshProfile ? { dshProfile: ctx.dshProfile } : {}),
+  })
   const installRoot = ctx.adapterDir
-  const [items, version] = await Promise.all([
+  const [items, version, dsh] = await Promise.all([
     Promise.all(locations.map((location) => withLogs((log) => resolveItem(location, log)))),
     withLogs(async (log) =>
       installRoot === null ? null : readCliVersion(agentId, installRoot, log),
     ),
+    ctx.readDshDiagnostics
+      ? ctx.readDshDiagnostics().catch(() => undefined)
+      : Promise.resolve(undefined),
   ])
   // The reads finish in any order; replay their logs in the order the page lists them.
   for (const [, entries] of [...items, version]) for (const entry of entries) ctx.log(...entry)
-  return { cliVersion: version[0], config: items.map(([item]) => item) }
+  return {
+    cliVersion: version[0],
+    config: items.map(([item]) => item),
+    ...(dsh ? { dsh } : {}),
+  }
 }
 
 /** Where the agent keeps MCP servers of its own, and what moved the file, if anything. */
@@ -850,6 +884,22 @@ export async function mcpLocation(
         path: file,
         env: chosen ? null : env ? 'TRAE_HOME' : null,
         chosen: chosen !== null,
+        exists: await exists(file, 'file', log),
+      }
+    }
+    case 'gitlab-duo': {
+      const xdg = variable('XDG_CONFIG_HOME')
+      const appData = platform === 'win32' ? variable('APPDATA') : null
+      const dir = xdg
+        ? p.join(xdg, 'gitlab', 'duo')
+        : platform === 'win32'
+          ? p.join(appData ?? p.join(home, 'AppData', 'Roaming'), 'GitLab', 'duo')
+          : p.join(home, '.gitlab', 'duo')
+      const file = p.join(dir, 'mcp.json')
+      return {
+        path: file,
+        env: xdg ? 'XDG_CONFIG_HOME' : appData ? 'APPDATA' : null,
+        chosen: false,
         exists: await exists(file, 'file', log),
       }
     }

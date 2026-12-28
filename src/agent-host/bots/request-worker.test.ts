@@ -21,7 +21,12 @@ import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile } from '../storage'
 import { BotManager } from './manager'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
-import { noteWorker, RequestWorkers } from './request-worker'
+import {
+  elevateWorkPermission,
+  noteWorker,
+  RequestWorkers,
+  workPermissionCeiling,
+} from './request-worker'
 import { BotStorage } from './storage'
 
 const MODELS: Partial<Record<AgentId, string[]>> = {
@@ -433,4 +438,40 @@ it('asks another computer once about a session it no longer has, and again when 
   await workers.catchUpRemote([gone, away])
   expect(asked).toEqual(['req_gone', 'req_away', 'req_away'])
   expect(gone).toMatchObject({ agentId: 'claude-code', model: 'opus' })
+})
+
+it('elevates a read-only work order permission ceiling in place without narrowing (#12653)', () => {
+  const req = stored({
+    agentId: 'codex',
+    level: 'read',
+    scope: { level: 'read', web: true },
+    requestedMode: 'read-only',
+    status: 'paused',
+  })
+  expect(workPermissionCeiling(req)).toBe('read')
+
+  // Elevate to commands (agent): raises level & scope and records new mode.
+  expect(elevateWorkPermission(req, { agentId: 'codex', mode: 'agent', maxLevel: 'full' })).toBe(
+    true,
+  )
+  expect(req.level).toBe('commands')
+  expect(req.scope.level).toBe('commands')
+  expect(req.requestedMode).toBe('agent')
+  expect(workPermissionCeiling(req)).toBe('commands')
+
+  // Attempting to "elevate" to a narrower mode is a no-op.
+  expect(
+    elevateWorkPermission(req, { agentId: 'codex', mode: 'read-only', maxLevel: 'full' }),
+  ).toBe(false)
+  expect(workPermissionCeiling(req)).toBe('commands')
+
+  // Elevate to full-access: raises level to full and clears requestedMode.
+  expect(
+    elevateWorkPermission(req, { agentId: 'codex', mode: 'agent-full-access', maxLevel: 'full' }),
+  ).toBe(true)
+  expect(req.level).toBe('full')
+  expect(req.scope.level).toBe('commands')
+  expect(req.requestedMode).toBeUndefined()
+  expect(workPermissionCeiling(req)).toBe('full')
+  expect(effectiveBotRequestLevel(req)).toBe('full')
 })

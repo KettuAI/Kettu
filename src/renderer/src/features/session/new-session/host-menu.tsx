@@ -1,6 +1,6 @@
 import { useState, type ComponentProps } from 'react'
 import { useTranslation } from 'react-i18next'
-import { isHostOnDemandStandby } from '@shared/remote/hosts'
+import { isHostOnDemandWakeable } from '@shared/remote/hosts'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -11,6 +11,7 @@ import {
 import { HostChip } from '@renderer/features/session/composer/host-chip'
 import { useHostInfo } from '@renderer/features/session/composer/host-info'
 import { HostMenuLoad } from '@renderer/features/settings/host-menu-load'
+import { sshFailureText } from '@renderer/features/settings/host-text'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import {
   isAway,
@@ -86,7 +87,7 @@ export function HostMenuContent({
           </DropdownMenuRadioItem>
         )}
         {hosts.map((host) => {
-          const wakeable = isHostOnDemandStandby(host)
+          const wakeable = isHostOnDemandWakeable(host)
           return (
             <DropdownMenuRadioItem
               key={host.id}
@@ -102,9 +103,11 @@ export function HostMenuContent({
                     ? ts('hosts.state.disconnected')
                     : host.connection.state === 'offline' && host.connection.sshPaused
                       ? ts(`hosts.state.ssh.${host.connection.sshPaused}`)
-                      : host.connection.state === 'offline' && host.connection.wslPaused
-                        ? ts(`hosts.state.wsl.${host.connection.wslPaused}`)
-                        : t('newSession.hostOffline')}
+                      : host.connection.state === 'offline' && host.connection.sshFailure
+                        ? sshFailureText(ts, host.connection.sshFailure)
+                        : host.connection.state === 'offline' && host.connection.wslPaused
+                          ? ts(`hosts.state.wsl.${host.connection.wslPaused}`)
+                          : t('newSession.hostOffline')}
                 </span>
               ) : (
                 <HostMenuLoad hostId={host.id} watch={host.connection.state === 'online'} />

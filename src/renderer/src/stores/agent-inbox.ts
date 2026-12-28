@@ -8,12 +8,14 @@ import {
   AGENT_INBOX_DEFAULT_LATER_MS,
   AGENT_INBOX_LIMITS,
   defaultAgentInboxAnswerLabel,
+  resolveSubItemAnswerLabel,
   sameAgentInboxSender,
   type AgentInboxAnswer,
   type AgentInboxArchiveReportsParams,
   type AgentInboxItem,
   type AgentInboxSender,
 } from '@shared/agent-inbox'
+import { cutText } from '@shared/whole-text'
 import {
   agentInboxHostKey,
   AgentInboxPageLoad,
@@ -191,20 +193,70 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
   async answer(id, answer, label) {
     const prev = get().byId[id]
     const hostId = get().hosts[id] ?? null
+    const trimmedLabel = label?.trim()
+    const wireLabel = trimmedLabel
+      ? trimmedLabel.length > AGENT_INBOX_LIMITS.maxLabelChars
+        ? `${cutText(trimmedLabel, AGENT_INBOX_LIMITS.maxLabelChars - 1)}…`
+        : trimmedLabel
+      : undefined
     if (prev) {
       const at = Date.now()
-      const optimistic: AgentInboxItem = {
-        ...prev,
-        status: 'done',
-        unread: false,
-        laterAt: undefined,
-        updatedAt: at,
-        done: {
-          answer,
-          at,
-          label: label?.trim() || defaultAgentInboxAnswerLabel(prev, answer),
-          ...(prev.artifacts && prev.artifacts.length > 0 ? { artifacts: prev.artifacts } : {}),
-        },
+      let optimistic: AgentInboxItem
+      if (typeof answer === 'object' && answer.items && answer.items.length > 0 && prev.items) {
+        const answersById = new Map(answer.items.map((entry) => [entry.itemId, entry]))
+        const nextItems = prev.items.map((sub) => {
+          const entry = answersById.get(sub.id)
+          if (!entry) return sub
+          const text = entry.text?.trim()
+          return {
+            ...sub,
+            answered: {
+              ...(entry.choiceId !== undefined ? { choiceId: entry.choiceId } : {}),
+              ...(text ? { text } : {}),
+              label: resolveSubItemAnswerLabel(sub, entry),
+              at,
+            },
+          }
+        })
+        const allAnswered = nextItems.every((sub) => sub.answered !== undefined)
+        optimistic = allAnswered
+          ? {
+              ...prev,
+              items: nextItems,
+              status: 'done',
+              unread: false,
+              laterAt: undefined,
+              updatedAt: at,
+              done: {
+                answer,
+                at,
+                label: wireLabel ?? defaultAgentInboxAnswerLabel(prev, answer),
+                ...(prev.artifacts && prev.artifacts.length > 0
+                  ? { artifacts: prev.artifacts }
+                  : {}),
+              },
+            }
+          : {
+              ...prev,
+              items: nextItems,
+              unread: false,
+              laterAt: undefined,
+              updatedAt: at,
+            }
+      } else {
+        optimistic = {
+          ...prev,
+          status: 'done',
+          unread: false,
+          laterAt: undefined,
+          updatedAt: at,
+          done: {
+            answer,
+            at,
+            label: wireLabel ?? defaultAgentInboxAnswerLabel(prev, answer),
+            ...(prev.artifacts && prev.artifacts.length > 0 ? { artifacts: prev.artifacts } : {}),
+          },
+        }
       }
       set((state) => applyAgentInboxEvent(state, hostId, { item: optimistic }))
     }
@@ -212,7 +264,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
       const { item } = await hostAt(hostId, 'agentInbox.answer', {
         id,
         answer,
-        ...(label ? { label } : {}),
+        ...(wireLabel ? { label: wireLabel } : {}),
       })
       learnAgentInboxHost(item.id, hostId)
       set((state) => applyAgentInboxEvent(state, hostId, { item }))

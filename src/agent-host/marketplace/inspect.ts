@@ -7,7 +7,7 @@ import { lstat, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { Readable } from 'node:stream'
 import { crc32 } from 'node:zlib'
-import JSZip from 'jszip'
+import type JSZip from 'jszip'
 import {
   AVATAR_PACK_MANIFEST,
   AVATAR_PACK_MAX_BYTES,
@@ -1364,6 +1364,7 @@ export async function readSafeZipFiles(
   let zip: JSZip
   try {
     // Skip eager CRC verification so JSZip does not inflate entries before limits are checked.
+    const { default: JSZip } = await import('jszip')
     zip = await JSZip.loadAsync(data, { checkCRC32: false })
   } catch {
     throw new HostError('invalid_params', 'Not a valid .zip archive.')

@@ -6,17 +6,17 @@ import { useUiPart, wordsOf } from './ui-part'
 
 const SIZES = {
   default:
-    'h-(--button-height) gap-1.5 px-3.5 has-data-[icon=inline-end]:pr-3 has-data-[icon=inline-start]:pl-3',
-  xs: "h-(--control-height-sm) gap-1 rounded-md px-2 text-xs in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
-  sm: "h-(--control-height) gap-1.5 px-2.75 text-control in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-3.5",
-  lg: 'h-(--control-height-lg) gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2',
+    'h-(--button-height) gap-1.5 px-3.5 [&_[data-icon=inline-end]]:-mr-0.5 [&_[data-icon=inline-start]]:-ml-0.5',
+  xs: "h-(--control-height-sm) gap-1 rounded-md px-2 text-xs in-data-[slot=button-group]:rounded-lg [&_[data-icon=inline-end]]:-mr-0.5 [&_[data-icon=inline-start]]:-ml-0.5 [&_svg:not([class*='size-'])]:size-3",
+  sm: "h-(--control-height) gap-1.5 px-2.75 text-control in-data-[slot=button-group]:rounded-lg [&_[data-icon=inline-end]]:-mr-0.75 [&_[data-icon=inline-start]]:-ml-0.75 [&_svg:not([class*='size-'])]:size-3.5",
+  lg: 'h-(--control-height-lg) gap-1.5 px-2.5 [&_[data-icon=inline-end]]:-mr-0.5 [&_[data-icon=inline-start]]:-ml-0.5',
   // 28 px, 13 px label, --radius corners: the shared button size for dialog footers.
-  md: "h-(--control-height) min-w-14 gap-1.5 rounded-lg px-3 text-ui leading-none has-data-[icon=inline-end]:pr-2.5 has-data-[icon=inline-start]:pl-2.5 [&_svg:not([class*='size-'])]:size-4",
+  md: "h-(--control-height) min-w-14 gap-1.5 rounded-lg px-3 text-ui leading-none [&_[data-icon=inline-end]]:-mr-0.5 [&_[data-icon=inline-start]]:-ml-0.5 [&_svg:not([class*='size-'])]:size-4",
   // Compact inline card/bar action buttons outside dialogs.
   dialog:
-    'h-6.5 gap-1.25 rounded-(--button-radius-sm) px-2.25 text-hint has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*=size-])]:size-3.5',
+    'h-6.5 gap-1.25 rounded-(--button-radius-sm) px-2.25 text-hint [&_[data-icon=inline-end]]:-mr-0.25 [&_[data-icon=inline-start]]:-ml-0.25 [&_svg:not([class*=size-])]:size-3.5',
   compact:
-    "h-control gap-1.5 px-2.5 text-control has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-4",
+    "h-control gap-1.5 px-2.5 text-control [&_[data-icon=inline-end]]:-mr-0.5 [&_[data-icon=inline-start]]:-ml-0.5 [&_svg:not([class*='size-'])]:size-4",
   // Icon buttons hover on the option tile's corner.
   'icon-compact': "size-(--control-height) rounded-tile [&_svg:not([class*='size-'])]:size-5",
   icon: 'size-(--button-height) rounded-tile',

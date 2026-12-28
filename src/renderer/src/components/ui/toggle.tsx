@@ -23,9 +23,9 @@ const toggleVariants = cva(
       },
       size: {
         default:
-          'h-8 min-w-8 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2',
-        sm: "h-7 min-w-7 px-2.5 text-small has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
-        lg: 'h-9 min-w-9 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2',
+          'h-8 min-w-8 px-2.5 [&_[data-icon=inline-end]]:-mr-0.5 [&_[data-icon=inline-start]]:-ml-0.5',
+        sm: "h-7 min-w-7 px-2.5 text-small [&_[data-icon=inline-end]]:-mr-1 [&_[data-icon=inline-start]]:-ml-1 [&_svg:not([class*='size-'])]:size-3.5",
+        lg: 'h-9 min-w-9 px-2.5 [&_[data-icon=inline-end]]:-mr-0.5 [&_[data-icon=inline-start]]:-ml-0.5',
         compact: "h-control-sm min-w-0 px-2.5 text-control [&_svg:not([class*='size-'])]:size-3.5",
         tile: 'h-auto min-w-0 p-1.5 pb-0 text-ui',
         legend: 'h-control-sm min-w-0 gap-1.5 px-1.5 text-xs',

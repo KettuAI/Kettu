@@ -11,27 +11,37 @@ import { CATALOG } from './settings-catalog'
 import {
   CUSTOMIZABLE_SHORTCUTS,
   CUSTOMIZABLE_SHORTCUT_IDS,
+  DEFAULT_STOP_SESSION_SHORTCUT,
+  DOUBLE_ESC_WINDOW_MS,
+  DoubleEscGate,
   buildShortcutList,
+  builtinReservedShortcuts,
   canTriggerFindInSession,
+  customStopSessionBinding,
   eventToShortcut,
   findAllShortcutConflicts,
   findCaptureAreaConflict,
   findShortcutConflict,
+  findStopSessionConflict,
   findToggleWindowConflict,
   formatShortcutForPlatform,
   historyShortcutsForPlatform,
   isCustomizableShortcutId,
+  isValidStopSessionShortcut,
   isValidToggleWindowShortcut,
   matchesShortcutEvent,
   menuRegistersAcceleratorOnMac,
   pageHandlesCustomizableShortcut,
   resolveShortcut,
+  sanitizeStopSessionShortcut,
   sanitizeToggleWindowShortcut,
   shouldAllowShortcutInFocus,
+  stopSessionMode,
   toElectronAccelerator,
   tryResetShortcutOverride,
   validateCustomShortcut,
   validateGlobalShortcut,
+  validateStopSessionShortcut,
   type BotFindInSessionContext,
   type CustomShortcutOverrides,
   type FindInSessionContext,
@@ -1009,6 +1019,9 @@ describe('shortcut list desktopOnly filtering (#8073)', () => {
     expect(defaultDesktop.find((row) => row.action === 'send')?.keys).toBe('Mod+Enter')
     expect(defaultDesktop.find((row) => row.action === 'queue')?.keys).toBe('Mod+Shift+Enter')
     expect(defaultDesktop.find((row) => row.action === 'newLine')?.keys).toBe('Enter')
+
+    const quickReplyDesktop = buildShortcutList({ sendKey: 'enter', runningSend: 'quickReply' })
+    expect(quickReplyDesktop.find((row) => row.action === 'queue')?.keys).toBe('Mod+Enter')
   })
 
   it('places editable shortcuts before fixed shortcuts within every group', () => {
@@ -1324,5 +1337,205 @@ describe('Git menu and diff shortcuts (#11102)', () => {
     expect(zhMain.menu.git).toBe('Git')
     expect(enMain.menu.gitInit).toBe('Initialize Git')
     expect(zhMain.menu.gitInit).toBe('初始化 Git')
+  })
+})
+
+describe('built-in shortcuts visibility and Mod+T browser scoping (#12334)', () => {
+  it('includes filesSearch, newBrowserTab, and platform-specific devTools in buildShortcutList', () => {
+    const macDesktop = buildShortcutList({ sendKey: 'enter', desktop: true, platform: 'darwin' })
+    expect(macDesktop.find((row) => row.action === 'filesSearch')).toEqual({
+      group: 'general',
+      action: 'filesSearch',
+      keys: 'Mod+P',
+    })
+    expect(macDesktop.find((row) => row.action === 'newBrowserTab')).toEqual({
+      group: 'general',
+      action: 'newBrowserTab',
+      keys: 'Mod+T',
+    })
+    expect(macDesktop.find((row) => row.action === 'devTools')).toEqual({
+      group: 'general',
+      action: 'devTools',
+      keys: 'Mod+Alt+I',
+    })
+
+    const winDesktop = buildShortcutList({
+      sendKey: 'enter',
+      desktop: true,
+      platform: 'win32',
+      historyShortcuts: historyShortcutsForPlatform('win32'),
+    })
+    expect(winDesktop.find((row) => row.action === 'devTools')).toEqual({
+      group: 'general',
+      action: 'devTools',
+      keys: 'Mod+Shift+I',
+    })
+    expect(winDesktop.find((row) => row.action === 'newBrowserTab')?.keys).toBe('Mod+T')
+    expect(winDesktop.find((row) => row.action === 'filesSearch')?.keys).toBe('Mod+P')
+
+    const web = buildShortcutList({ sendKey: 'enter', desktop: false, platform: 'darwin' })
+    expect(web.find((row) => row.action === 'filesSearch')?.keys).toBe('Mod+P')
+    expect(web.some((row) => row.action === 'newBrowserTab')).toBe(false)
+    expect(web.some((row) => row.action === 'devTools')).toBe(false)
+
+    for (const id of ['filesSearch', 'newBrowserTab', 'devTools'] as const) {
+      expect(enShell.shortcuts[id]).toBeTruthy()
+      expect(zhShell.shortcuts[id]).toBeTruthy()
+    }
+  })
+
+  it('scopes Mod+T to the browser pane instead of reserving it globally against main-session shortcuts', () => {
+    for (const platform of ['darwin', 'win32', 'linux'] as const) {
+      const reserved = builtinReservedShortcuts(platform, true)
+      expect(reserved.some((item) => item.keys === 'Mod+T')).toBe(false)
+      expect(reserved.some((item) => item.id === 'filesSearch' && item.keys === 'Mod+P')).toBe(true)
+      expect(reserved.some((item) => item.id === 'devTools')).toBe(true)
+
+      expect(findShortcutConflict('sideChat', 'Mod+T', {}, platform, { desktop: true })).toBeNull()
+      expect(
+        findShortcutConflict('toggleSidebar', 'Mod+T', {}, platform, { desktop: true }),
+      ).toBeNull()
+      expect(
+        findShortcutConflict('sideChat', 'Mod+P', {}, platform, { desktop: true }),
+      ).toMatchObject({ kind: 'builtin', builtinId: 'filesSearch' })
+      expect(
+        findShortcutConflict(
+          'sideChat',
+          platform === 'darwin' ? 'Mod+Alt+I' : 'Mod+Shift+I',
+          {},
+          platform,
+          { desktop: true },
+        ),
+      ).toMatchObject({ kind: 'builtin', builtinId: 'devTools' })
+    }
+  })
+})
+
+describe('Stop running session shortcut setting (#12224)', () => {
+  it('validates, classifies, and sanitizes preset and custom stopSession values', () => {
+    expect(DEFAULT_STOP_SESSION_SHORTCUT).toBe('esc')
+    expect(validateStopSessionShortcut('esc')).toEqual({ ok: true, normalized: 'esc' })
+    expect(validateStopSessionShortcut('double-esc')).toEqual({
+      ok: true,
+      normalized: 'double-esc',
+    })
+    expect(validateStopSessionShortcut('off')).toEqual({ ok: true, normalized: 'off' })
+    expect(validateStopSessionShortcut('cmd+.')).toEqual({ ok: true, normalized: 'Mod+.' })
+    expect(validateStopSessionShortcut('F8')).toEqual({ ok: true, normalized: 'F8' })
+
+    expect(validateStopSessionShortcut('K')).toEqual({ ok: false, reason: 'missing-modifier' })
+    expect(validateStopSessionShortcut('Mod+C')).toEqual({ ok: false, reason: 'reserved-system' })
+    expect(validateStopSessionShortcut('Esc')).toEqual({ ok: false, reason: 'invalid' })
+    expect(isValidStopSessionShortcut('double-esc')).toBe(true)
+    expect(isValidStopSessionShortcut('Mod+.')).toBe(true)
+    expect(isValidStopSessionShortcut('')).toBe(false)
+
+    expect(sanitizeStopSessionShortcut('cmd+.')).toBe('Mod+.')
+    expect(sanitizeStopSessionShortcut('invalid')).toBe('esc')
+    expect(stopSessionMode('esc')).toBe('esc')
+    expect(stopSessionMode('double-esc')).toBe('double-esc')
+    expect(stopSessionMode('off')).toBe('off')
+    expect(stopSessionMode('Mod+.')).toBe('custom')
+    expect(customStopSessionBinding('esc')).toBeNull()
+    expect(customStopSessionBinding('double-esc')).toBeNull()
+    expect(customStopSessionBinding('off')).toBeNull()
+    expect(customStopSessionBinding('cmd+.')).toBe('Mod+.')
+  })
+
+  it('handles single Esc, double Esc, disabled, and custom bindings in DoubleEscGate', () => {
+    const gate = new DoubleEscGate(DOUBLE_ESC_WINDOW_MS)
+    const esc = { key: 'Escape', code: 'Escape' }
+
+    // Default single Esc stops on first press and ignores modified or composing events.
+    expect(gate.handle(esc, 'esc', 'darwin', 's1', 1000)).toBe('stop')
+    expect(gate.handle({ ...esc, ctrlKey: true }, 'esc', 'darwin', 's1', 1100)).toBe('none')
+    expect(gate.handle({ ...esc, isComposing: true }, 'esc', 'darwin', 's1', 1200)).toBe('none')
+
+    // Disabled never stops.
+    expect(gate.handle(esc, 'off', 'darwin', 's1', 1300)).toBe('none')
+    expect(gate.handle(esc, 'off', 'darwin', 's1', 1400)).toBe('none')
+
+    // Double Esc requires two distinct presses within the window for the same session.
+    expect(gate.handle(esc, 'double-esc', 'darwin', 's1', 2000)).toBe('arm')
+    expect(gate.handle({ ...esc, repeat: true }, 'double-esc', 'darwin', 's1', 2100)).toBe('none')
+    expect(gate.handle(esc, 'double-esc', 'darwin', 's1', 2300)).toBe('stop')
+
+    // Expired window re-arms instead of stopping.
+    expect(gate.handle(esc, 'double-esc', 'darwin', 's1', 3000)).toBe('arm')
+    expect(gate.handle(esc, 'double-esc', 'darwin', 's1', 3000 + DOUBLE_ESC_WINDOW_MS + 1)).toBe(
+      'arm',
+    )
+
+    // Any non-Esc key or session switch clears arming.
+    expect(gate.handle({ key: 'a', code: 'KeyA' }, 'double-esc', 'darwin', 's1', 3900)).toBe('none')
+    expect(gate.handle(esc, 'double-esc', 'darwin', 's1', 4000)).toBe('arm')
+    expect(gate.handle(esc, 'double-esc', 'darwin', 's2', 4100)).toBe('arm')
+    expect(gate.handle(esc, 'double-esc', 'darwin', 's2', 4200)).toBe('stop')
+
+    // Custom shortcut ignores plain Esc and matches the configured combination.
+    expect(gate.handle(esc, 'Mod+.', 'darwin', 's1', 5000)).toBe('none')
+    expect(
+      gate.handle({ key: '.', code: 'Period', metaKey: true }, 'Mod+.', 'darwin', 's1', 5100),
+    ).toBe('stop')
+    expect(
+      gate.handle({ key: '.', code: 'Period', ctrlKey: true }, 'Mod+.', 'win32', 's1', 5200),
+    ).toBe('stop')
+  })
+
+  it('checks conflicts against custom stopSession shortcuts and reflects stopSession in buildShortcutList', () => {
+    expect(findStopSessionConflict('Mod+K', {}, 'darwin')).toMatchObject({
+      kind: 'custom',
+      actionId: 'searchSessions',
+    })
+    expect(findStopSessionConflict('Mod+P', {}, 'darwin')).toMatchObject({
+      kind: 'builtin',
+      builtinId: 'filesSearch',
+    })
+    expect(findStopSessionConflict('Mod+T', {}, 'darwin')).toBeNull()
+    expect(findStopSessionConflict('Mod+.', {}, 'darwin')).toBeNull()
+
+    expect(
+      findShortcutConflict('sideChat', 'Mod+.', {}, 'darwin', { stopSessionShortcut: 'Mod+.' }),
+    ).toEqual({ kind: 'stop-session', binding: 'Mod+.' })
+    expect(
+      findToggleWindowConflict('Mod+.', {}, 'darwin', { stopSessionShortcut: 'Mod+.' }),
+    ).toEqual({ kind: 'stop-session', binding: 'Mod+.' })
+    expect(
+      findCaptureAreaConflict('Mod+.', {}, 'darwin', { stopSessionShortcut: 'Mod+.' }),
+    ).toEqual({ kind: 'stop-session', binding: 'Mod+.' })
+    expect(
+      findAllShortcutConflicts({ sideChat: 'Mod+.' }, 'darwin', {
+        stopSessionShortcut: 'Mod+.',
+      }),
+    ).toEqual({ sideChat: { kind: 'stop-session', binding: 'Mod+.' } })
+
+    expect(
+      buildShortcutList({ sendKey: 'enter', stopSession: 'esc' }).find(
+        (row) => row.action === 'cancelTurn',
+      )?.keys,
+    ).toBe('Esc')
+    expect(
+      buildShortcutList({ sendKey: 'enter', stopSession: 'double-esc' }).find(
+        (row) => row.action === 'cancelTurn',
+      )?.keys,
+    ).toBe('Esc Esc')
+    expect(
+      buildShortcutList({ sendKey: 'enter', stopSession: 'Mod+.' }).find(
+        (row) => row.action === 'cancelTurn',
+      )?.keys,
+    ).toBe('Mod+.')
+    expect(
+      buildShortcutList({ sendKey: 'enter', stopSession: 'off' }).some(
+        (row) => row.action === 'cancelTurn',
+      ),
+    ).toBe(false)
+
+    expect(CATALOG['shortcuts.stopSession']).toMatchObject({
+      section: 'shortcuts',
+      row: 'shortcut-stopSession',
+      group: 'shortcuts.groups.sessions',
+    })
+    expect(enSettings.shortcuts.items.stopSession.name).toBeTruthy()
+    expect(zhSettings.shortcuts.items.stopSession.name).toBeTruthy()
   })
 })

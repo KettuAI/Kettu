@@ -9,6 +9,7 @@ import {
   type ClientRelayNodes,
   type HostChangeFailure,
   type HostStatus,
+  type SshConnectionFailure,
 } from '@shared/remote/hosts'
 import type { DirectAddress } from '@shared/remote/protocol'
 import { hostOwnRelay, RELAY_URL, trustedRelay } from '@shared/remote/relay'
@@ -329,6 +330,20 @@ export function hostLine(
 // Read when the text is made; the switch changes rarely and Settings redraws when it does.
 const cloudOff = (): boolean => !isWeb && !useSettingsStore.getState().settings.cloud.enabled
 
+/** Concise localized label for an SSH connection failure surfaced on an offline host. */
+export function sshFailureText(t: TFunction<'settings'>, failure: SshConnectionFailure): string {
+  if (failure.problem === 'failed' && failure.detail) {
+    const firstLine = failure.detail
+      .split(/\r?\n/)
+      .find((line) => line.trim().length > 0)
+      ?.trim()
+    if (firstLine) {
+      return t('hosts.state.ssh.failedDetail', { detail: firstLine.slice(0, 120) })
+    }
+  }
+  return t(`hosts.state.ssh.${failure.problem}`)
+}
+
 /** Whether a host is online, and when it last was while it is not. */
 export function connectionText(
   t: TFunction<'settings'>,
@@ -350,6 +365,9 @@ export function connectionText(
         return t(`hosts.state.ssh.${connection.sshPaused}`)
       }
       if (connection.retrying) return t('hosts.state.connecting')
+      if (connection.sshFailure) {
+        return sshFailureText(t, connection.sshFailure)
+      }
       // Every relay saying the host is not signed in is as offline as no answer at all, and so
       // is any relay reason while this computer keeps off Kettu's cloud.
       if (connection.relay && connection.relay !== 'host_offline' && !cloudOff()) {

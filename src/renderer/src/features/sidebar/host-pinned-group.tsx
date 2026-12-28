@@ -43,6 +43,7 @@ import {
   projectSessionTree,
   reorderRowIds,
   sessionTree,
+  sideChatsForSummaries,
   sortedSidebarRows,
   useSessionsStore,
   type SessionNode,
@@ -364,16 +365,19 @@ export const HostPinnedGroup = memo(function HostPinnedGroup({
   const customOrder = localNoProject?.pinnedSessionOrder
   const canSort = canSortPinnedSessions(localNoProject)
   const summaries = useSessionsStore(useShallow((s) => pinnedSummaries(s.byId)))
+  const sideChats = useSessionsStore(
+    useShallow((s) => sideChatsForSummaries(s.byId, pinnedSummaries(s.byId))),
+  )
   const tree = useKeptNodes(
     useMemo(
       () =>
-        pinnedTree(Object.fromEntries(summaries.map((x) => [x.id, x]))).filter(
+        pinnedTree(Object.fromEntries([...summaries, ...sideChats].map((x) => [x.id, x]))).filter(
           (node) =>
             isHostPinned(node.summary) &&
             hostOfSession(node.summary) === hostId &&
             !isSessionInArchivedProject(node.summary, allProjects),
         ),
-      [summaries, hostId, allProjects],
+      [summaries, sideChats, hostId, allProjects],
     ),
   )
   const tasks = useTasksStore(

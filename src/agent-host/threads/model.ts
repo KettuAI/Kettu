@@ -430,8 +430,16 @@ export interface StoredHistory {
  */
 export function settled(entry: ThreadEntry, now?: number, waits?: string): ThreadEntry {
   switch (entry.kind) {
-    case 'user':
-      return stripLegacyBotContextFromEntry(entry)
+    case 'user': {
+      const clean = stripLegacyBotContextFromEntry(entry)
+      if (clean.quickReply?.pendingRead || clean.quickReply?.pendingReply) {
+        return {
+          ...clean,
+          quickReply: clean.quickReply.text ? { text: clean.quickReply.text } : null,
+        }
+      }
+      return clean
+    }
     case 'agent':
     case 'thought':
       return entry.streaming ? { ...entry, streaming: false } : entry

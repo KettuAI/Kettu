@@ -80,6 +80,17 @@ ipcRenderer.on('app:confirm-quit', (_, request: QuitRequest) => {
   send('app:confirm-quit-shown', request.id)
 })
 
+const beforeQuitFlushListeners = new Set<() => Promise<void> | void>()
+ipcRenderer.on('app:flush-before-quit', (_, id: number) => {
+  if (beforeQuitFlushListeners.size === 0) {
+    send('app:flush-before-quit-done', id)
+    return
+  }
+  void Promise.allSettled(
+    [...beforeQuitFlushListeners].map((listener) => Promise.resolve().then(() => listener())),
+  ).finally(() => send('app:flush-before-quit-done', id))
+})
+
 // A command can arrive before the page subscribes, for example from a notification that
 // opened the window; it is held for the first listener.
 const commandListeners = new Set<(command: AppCommand) => void>()
@@ -141,6 +152,7 @@ const onRemoteInboxAsks = subscribe('remote:inbox-asks')
 const onRemoteTransferEvent = subscribe('remote:transfer-event')
 const onConfigSyncChanged = subscribe('config-sync:changed')
 const onIslandChanged = subscribe('island:changed')
+const onIslandDisplaysChanged = subscribe('island:displays-changed')
 const onNativePluginsChanged = subscribe('native-plugins:changed')
 const onRemotePairing = subscribe('remote:pairing')
 const onRemoteDiscovery = subscribe('remote:discovery')
@@ -194,6 +206,13 @@ const api: KettuApi = {
       }
     },
     onConfirmQuitResolved,
+    onBeforeQuitFlush: (listener) => {
+      beforeQuitFlushListeners.add(listener)
+      return () => {
+        beforeQuitFlushListeners.delete(listener)
+      }
+    },
+    setPendingFlush: (pending) => send('app:set-pending-flush', Boolean(pending)),
     onCommand: (listener) => {
       commandListeners.add(listener)
       const held = heldCommands
@@ -562,6 +581,8 @@ const api: KettuApi = {
     status: () => invoke('island:status'),
     retry: () => invoke('island:retry'),
     onChanged: onIslandChanged,
+    displays: () => invoke('island:displays'),
+    onDisplaysChanged: onIslandDisplaysChanged,
   },
   nativePlugins: {
     list: () => invoke('native-plugins:list'),
@@ -798,6 +819,8 @@ const api: KettuApi = {
   screenWindows: {
     list: () => invoke('screen-windows:list'),
     onChanged: subscribe('screen-windows:changed'),
+    onOpenFailed: subscribe('screen-window:open-failed'),
+    onLastFrame: subscribe('screen-window:last-frame'),
     open: (handover) => send('screen-window:open', handover),
     focus: (hostId) => send('screen-window:focus', hostId),
     askBack: (hostId) => send('screen-window:ask-back', hostId),

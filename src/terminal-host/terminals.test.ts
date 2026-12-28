@@ -4485,4 +4485,218 @@ describe('unsubmitted user input guards on terminal_run', () => {
 
     await manager.dispose()
   })
+
+  it('re-verifies pty, generation, ownership, and strict agent control after async Windows process sampling in verifyAndRunExisting (#12916)', async () => {
+    const ptys: FakePty[] = []
+    let nextPid = 4200
+    let suspendNextSample = false
+    let onSuspend: (() => void) | null = null
+    let finishSample: ((procs: readonly WindowsProcess[] | null) => void) | null = null
+    const windowsProcesses = vi.fn((): Promise<readonly WindowsProcess[] | null> => {
+      if (suspendNextSample) {
+        suspendNextSample = false
+        return new Promise<readonly WindowsProcess[] | null>((resolve) => {
+          finishSample = resolve
+          const notify = onSuspend
+          onSuspend = null
+          notify?.()
+        })
+      }
+      return Promise.resolve(ptys.map((p) => ({ pid: p.pid, parentPid: 1, name: 'pwsh.exe' })))
+    })
+
+    const projects = new ProjectRegistry(
+      'win32',
+      async (path) => path,
+      () => 'C:\\Users\\me',
+    )
+    projects.set(['C:\\work\\app'])
+
+    const manager = new TerminalManager({
+      platform: 'win32',
+      appVersion: '0.0.0',
+      env: {},
+      projects,
+      findOnPath: async (cmd) => (cmd === 'pwsh.exe' ? 'C:\\pwsh.exe' : null),
+      loadPty: async () => () => {
+        const pty = new FakePty(++nextPid)
+        pty.process = 'pwsh.exe'
+        ptys.push(pty)
+        return pty
+      },
+      sink: {
+        data: () => undefined,
+        replay: () => undefined,
+        info: () => undefined,
+        removed: () => undefined,
+      },
+      windowsProcesses,
+    })
+
+    const startIdleAgentTerminal = async () => {
+      const beforeCount = ptys.length
+      const id = terminalOf(
+        await manager.agentCall({
+          kind: 'run',
+          sessionId: 's1',
+          agentId: 'claude-code',
+          folder: 'C:\\work\\app',
+          command: 'echo ready',
+        }),
+      )
+      const pty = ptys.at(-1)!
+      if (ptys.length > beforeCount) {
+        pty.emit('PS C:\\work\\app> ')
+        await vi.advanceTimersByTimeAsync(500)
+      }
+      pty.emit('ready\r\nPS C:\\work\\app> ')
+      await vi.advanceTimersByTimeAsync(2_000)
+      pty.written.length = 0
+      finishSample = null
+      return { id, pty }
+    }
+
+    const runWithSuspendedPostControlSample = async (terminalId: string, command: string) => {
+      let notifySuspended!: () => void
+      const suspended = new Promise<void>((resolve) => {
+        notifySuspended = resolve
+      })
+      // Call 1 is the pre-check before agentAct; call 2 is inside verifyAndRunExisting after
+      // controls.begin acquires 'agent' control.
+      windowsProcesses.mockImplementationOnce(async () => {
+        suspendNextSample = true
+        onSuspend = notifySuspended
+        return ptys.map((p) => ({ pid: p.pid, parentPid: 1, name: 'pwsh.exe' }))
+      })
+      const pending = manager.agentCall({
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'claude-code',
+        folder: 'C:\\work\\app',
+        command,
+        terminalId,
+      })
+      await suspended
+      expect(finishSample).not.toBeNull()
+      return { pending }
+    }
+
+    // (a) Terminal restarts during async Windows process sampling -> failed, zero bytes written.
+    {
+      const { id, pty: oldPty } = await startIdleAgentTerminal()
+      const { pending } = await runWithSuspendedPostControlSample(id, 'echo after-restart')
+      const restartPromise = manager.restart(id)
+      await vi.advanceTimersByTimeAsync(10)
+      await restartPromise
+      const newPty = ptys.at(-1)!
+      expect(newPty).not.toBe(oldPty)
+      finishSample!([{ pid: oldPty.pid, parentPid: 1, name: 'pwsh.exe' }])
+      const answer = await pending
+      expect(answer).toMatchObject({ error: { code: 'failed' } })
+      expect(oldPty.written).toEqual([])
+      expect(newPty.written).toEqual([])
+    }
+
+    // (b1) User revokes allow(false) on an allowed user terminal during sampling -> stopped, zero bytes.
+    {
+      const created = await manager.create('p1', {
+        projectPath: 'C:\\work\\app',
+        sessionId: 's1',
+        cols: 100,
+        rows: 24,
+      })
+      const pty = ptys.at(-1)!
+      pty.emit('PS C:\\work\\app> ')
+      await vi.advanceTimersByTimeAsync(150)
+      await manager.agentCall({
+        kind: 'allow',
+        sessionId: 's1',
+        terminalId: created.id,
+        allowed: true,
+      })
+      pty.written.length = 0
+      finishSample = null
+
+      const { pending } = await runWithSuspendedPostControlSample(created.id, 'echo after-revoke')
+      await manager.agentCall({
+        kind: 'allow',
+        sessionId: 's1',
+        terminalId: created.id,
+        allowed: false,
+      })
+      finishSample!([{ pid: pty.pid, parentPid: 1, name: 'pwsh.exe' }])
+      const answer = await pending
+      expect(answer).toMatchObject({ error: { code: 'stopped' } })
+      expect(pty.written).toEqual([])
+    }
+
+    // (b2) Session turn ends during async Windows process sampling -> stopped, zero bytes written.
+    {
+      const { id, pty } = await startIdleAgentTerminal()
+      const { pending } = await runWithSuspendedPostControlSample(id, 'echo after-turn-end')
+      manager.turnEnded('s1')
+      finishSample!([{ pid: pty.pid, parentPid: 1, name: 'pwsh.exe' }])
+      const answer = await pending
+      expect(answer).toMatchObject({ error: { code: 'stopped' } })
+      expect(pty.written).toEqual([])
+    }
+
+    // (c) User takes over (control -> 'you') during sampling -> held, zero bytes written.
+    {
+      const { id, pty } = await startIdleAgentTerminal()
+      const { pending } = await runWithSuspendedPostControlSample(id, 'echo during-takeover')
+      expect(manager.takeOver(id)).toBe(true)
+      finishSample!([{ pid: pty.pid, parentPid: 1, name: 'pwsh.exe' }])
+      const answer = await pending
+      expect(answer).toEqual({ result: { kind: 'held' } })
+      expect(pty.written).toEqual([])
+    }
+
+    // (d) Auto-reuse path (runReusedTerminal) rejects a restarted terminal during sampling.
+    {
+      const { id, pty: oldPty } = await startIdleAgentTerminal()
+      let notifySuspended!: () => void
+      const suspended = new Promise<void>((resolve) => {
+        notifySuspended = resolve
+      })
+      windowsProcesses.mockImplementationOnce(async () => {
+        suspendNextSample = true
+        onSuspend = notifySuspended
+        return ptys.map((p) => ({ pid: p.pid, parentPid: 1, name: 'pwsh.exe' }))
+      })
+      const pending = manager.agentCall({
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'claude-code',
+        folder: 'C:\\work\\app',
+        command: 'echo auto-reuse-restart',
+      })
+      await suspended
+      const restartPromise = manager.restart(id)
+      await vi.advanceTimersByTimeAsync(10)
+      await restartPromise
+      const restartedPty = ptys.at(-1)!
+      expect(restartedPty).not.toBe(oldPty)
+      finishSample!([{ pid: oldPty.pid, parentPid: 1, name: 'pwsh.exe' }])
+      const answer = await pending
+      expect(answer).toMatchObject({ result: { kind: 'terminal' } })
+      expect(terminalOf(answer)).not.toBe(id)
+      expect(oldPty.written).toEqual([])
+      expect(restartedPty.written).toEqual([])
+    }
+
+    // (e) Normal Windows existing-terminal run without interleaving still writes after sampling.
+    {
+      const { id, pty } = await startIdleAgentTerminal()
+      const { pending } = await runWithSuspendedPostControlSample(id, 'echo still-valid')
+      finishSample!([{ pid: pty.pid, parentPid: 1, name: 'pwsh.exe' }])
+      const answer = await pending
+      expect(answer).toMatchObject({
+        result: { kind: 'terminal', reused: true, terminal: { id } },
+      })
+      expect(pty.written).toEqual(['echo still-valid\r'])
+    }
+
+    await manager.dispose()
+  })
 })

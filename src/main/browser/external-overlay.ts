@@ -75,6 +75,19 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
         } catch {}
       };
 
+      let reportedVisible = false;
+      const reportTabVisible = () => {
+        if (reportedVisible) return;
+        if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+          reportedVisible = true;
+          send('tab-visible');
+        }
+      };
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', reportTabVisible);
+      }
+      reportTabVisible();
+
       const checkPeerOverlayConflict = () => {
         const peer = document.getElementById(PEER_HOST_ID);
         if (!peer) {

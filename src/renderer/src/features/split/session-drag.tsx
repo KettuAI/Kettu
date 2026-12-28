@@ -291,16 +291,21 @@ function SidebarLiftedRow() {
 
 const SESSION_SETTLE_DURATION_MS = 230
 
+function findVisibleComposer(selector: string): HTMLElement | null {
+  for (const el of document.querySelectorAll<HTMLElement>(selector)) {
+    if (!el.closest('[inert]') && el.checkVisibility?.() !== false) return el
+  }
+  return null
+}
+
 function findComposerElementForSettling(draft: string, paneId: string | null): HTMLElement | null {
   if (paneId) {
-    const inPane = document.querySelector<HTMLElement>(
-      `[data-split-pane="${CSS.escape(paneId)}"] [data-composer]`,
-    )
+    const inPane = findVisibleComposer(`[data-split-pane="${CSS.escape(paneId)}"] [data-composer]`)
     if (inPane) return inPane
   }
   return (
-    document.querySelector<HTMLElement>(`[data-composer-session="${CSS.escape(draft)}"]`) ??
-    document.querySelector<HTMLElement>('[data-composer]')
+    findVisibleComposer(`[data-composer-session="${CSS.escape(draft)}"]`) ??
+    findVisibleComposer('[data-composer]')
   )
 }
 

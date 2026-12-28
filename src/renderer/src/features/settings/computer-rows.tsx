@@ -123,10 +123,11 @@ export function PermissionRow({
 
 export function AllowedAppRow({ app, onRemove }: { app: ComputerApp; onRemove?: () => void }) {
   const { t } = useTranslation('settings')
+  const detail = app.path ?? (app.installRoot ? `${app.id} · ${app.installRoot}` : app.id)
   return (
     <div className="ui-sg-row">
       <Thing mark={<Icon icon={BrowserIcon} size={20} />} name={app.name}>
-        <ItemLine>{app.id}</ItemLine>
+        <ItemLine>{detail}</ItemLine>
       </Thing>
       {onRemove && <SetButton onClick={onRemove}>{t('computer.allowedApps.remove')}</SetButton>}
     </div>

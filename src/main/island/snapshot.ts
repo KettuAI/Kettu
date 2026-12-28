@@ -670,6 +670,13 @@ export class IslandSnapshotWriter {
     }
   }
 
+  /** Stops any pending throttled write without permanently disposing the writer. */
+  cancel(): void {
+    this.clearTimer()
+    this.pending = null
+    this.pendingBuilder = null
+  }
+
   /**
    * Stops all pending throttled writes and synchronously persists an offline snapshot atomically
    * so external displays immediately observe that Kettu has exited. Idempotent.

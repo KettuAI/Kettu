@@ -46,6 +46,13 @@ export const asksHere = (setup: SideSetup | null): boolean =>
   setup?.way === 'cached' || setup?.way === 'uncached'
 
 const loading = new Map<string, Promise<SideSetup | null>>()
+const openSeq = new Map<string, number>()
+
+function nextOpenSeq(sessionId: string): number {
+  const seq = (openSeq.get(sessionId) ?? 0) + 1
+  openSeq.set(sessionId, seq)
+  return seq
+}
 
 /** Reads a session's side chats and how a new one would answer; null when its host did not say. */
 export function loadSides(sessionId: string): Promise<SideSetup | null> {
@@ -99,25 +106,30 @@ interface OpenOptions {
 export function openSide(sessionId: string, options: OpenOptions = {}): void {
   const { open } = sideWindowOf(sessionId)
   const fresh = options.fresh ?? (!open && options.passage !== undefined)
-  setSideWindow(sessionId, { open: true, error: null })
-  void show(sessionId, { ...options, fresh }).catch((error: unknown) => {
-    setSideWindow(sessionId, { error: errorMessage(error) })
+  const seq = nextOpenSeq(sessionId)
+  setSideWindow(sessionId, { open: true, openingFresh: fresh, error: null })
+  void show(sessionId, { ...options, fresh }, seq).catch((error: unknown) => {
+    if (openSeq.get(sessionId) !== seq) return
+    setSideWindow(sessionId, { openingFresh: false, error: errorMessage(error) })
   })
 }
 
-async function show(sessionId: string, options: OpenOptions): Promise<void> {
+async function show(sessionId: string, options: OpenOptions, seq: number): Promise<void> {
   const setup = sideWindowOf(sessionId).setup ?? (await loadSides(sessionId))
+  if (openSeq.get(sessionId) !== seq) return
   const { passage, question } = options
   if (!asksHere(setup)) {
     // One asked before its session was given to this agent stays readable.
-    setSideWindow(sessionId, { shown: lastShown(sessionId) })
+    setSideWindow(sessionId, { shown: lastShown(sessionId), openingFresh: false })
     if (passage) heldPassages.set(sessionId, passage)
     return
   }
   const side = (options.fresh ? null : lastShown(sessionId)) ?? (await openBlank(sessionId))
-  setSideWindow(sessionId, { shown: side })
+  if (openSeq.get(sessionId) !== seq) return
+  const before = sideWindowOf(sessionId)
+  const alreadyMounted = before.shown === side && !before.openingFresh
   if (passage) {
-    quoteInto(side, { ...passage, sessionId })
+    quoteInto(side, { ...passage, sessionId }, alreadyMounted)
     const { entryId, start, end } = passage
     // Its mark is a way back to the side chat and nothing the question waits for.
     host('sessions.sideMark', { sessionId: side, passage: { entryId, start, end } }).catch(() => {})
@@ -125,8 +137,9 @@ async function show(sessionId: string, options: OpenOptions): Promise<void> {
   if (question) {
     const draft = readDraft(side).trimEnd()
     writeDraft(side, draft ? `${draft}\n\n${question}` : question)
-    emitAppEvent({ kind: 'draft-written', draft: side })
+    if (alreadyMounted) emitAppEvent({ kind: 'draft-written', draft: side })
   }
+  setSideWindow(sessionId, { shown: side, openingFresh: false })
   useSidesStore.setState({ arriving: { id: side, send: Boolean(question) } })
 }
 
@@ -137,22 +150,23 @@ export const heldPassage = (sessionId: string): AskedPassage | undefined =>
   heldPassages.get(sessionId)
 
 /** Puts a quote after what a draft holds, in the composer too when it is on screen. */
-function quoteInto(draft: string, quote: DraftQuoteInput): void {
+function quoteInto(draft: string, quote: DraftQuoteInput, emit = true): void {
   hydrateDraftQuotes(draft)
   const text = readDraft(draft)
   const added = addDraftQuote(draft, text, quote)
   if (!added) return
   const before = text === '' || /\s$/.test(text) ? text : `${text} `
   writeDraft(draft, `${before}${quoteToken(added.id)} `)
-  emitAppEvent({ kind: 'draft-written', draft, focus: true })
+  if (emit) emitAppEvent({ kind: 'draft-written', draft, focus: true })
 }
 
 /** Closes the window and gives the keyboard back to the main conversation; what runs goes on. */
 export function hideSide(sessionId: string): void {
   if (!sideWindowOf(sessionId).open) return
+  nextOpenSeq(sessionId)
   heldPassages.delete(sessionId)
   const { active } = useSidesStore.getState()
-  setSideWindow(sessionId, { open: false, error: null })
+  setSideWindow(sessionId, { open: false, openingFresh: false, error: null })
   if (active === null) return
   useSidesStore.setState({ active: null })
   emitAppEvent({ kind: 'focus-composer', sessionId })
@@ -168,8 +182,12 @@ export function newSide(sessionId: string): void {
 }
 
 export function pickSide(sessionId: string, sideId: string): void {
-  setSideWindow(sessionId, { open: true, shown: sideId, error: null })
+  nextOpenSeq(sessionId)
+  setSideWindow(sessionId, { open: true, shown: sideId, openingFresh: false, error: null })
   useSidesStore.setState({ arriving: { id: sideId, send: false } })
+  if (!useSessionsStore.getState().byId[sideId]) {
+    void loadSides(sessionId).catch(() => {})
+  }
 }
 
 const tell = (error: unknown): void => toast(errorMessage(error), undefined, { tone: 'warning' })
@@ -197,7 +215,8 @@ export async function setSideAccess(sideId: string, access: SideAccess): Promise
 export async function keepSide(sessionId: string, sideId: string): Promise<void> {
   try {
     const kept = await host('sessions.sideKeep', { sessionId: sideId })
-    setSideWindow(sessionId, { open: false, shown: null })
+    nextOpenSeq(sessionId)
+    setSideWindow(sessionId, { open: false, shown: null, openingFresh: false })
     useSidesStore.setState({ active: null })
     useSessionsStore.getState().upsert(kept)
     openSession(kept.id, kept.projectPath)
@@ -213,7 +232,8 @@ export async function openApart(sessionId: string): Promise<void> {
   useSessionsStore.getState().upsert(apart)
   if (passage) quoteInto(apart.id, { ...passage, sessionId })
   heldPassages.delete(sessionId)
-  setSideWindow(sessionId, { open: false })
+  nextOpenSeq(sessionId)
+  setSideWindow(sessionId, { open: false, openingFresh: false })
   openSession(apart.id, apart.projectPath)
 }
 

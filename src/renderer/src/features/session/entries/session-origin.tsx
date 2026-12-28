@@ -353,7 +353,7 @@ export function KettuResumeDivider({
         </CollapsibleTrigger>
       </Marker>
       {expandable && (
-        <CollapsibleContent className={PANEL}>
+        <CollapsibleContent className={PANEL} keepMounted={false}>
           <div
             className="ks-compaction-summary mx-px mt-1.5 mb-px rounded-xl bg-card px-3.5 py-2.5 text-muted-foreground shadow-card"
             data-selectable=""

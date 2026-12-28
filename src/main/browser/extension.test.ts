@@ -158,10 +158,19 @@ class MockExtensionClient {
   honorCreateActive = false
   /** Optional delay before answering `tabs.list`, for race-condition tests. */
   tabsListDelayMs = 0
+  /** Optional error returned by `tabs.list` while keeping the connection alive. */
+  failTabsListError: string | null = null
+  /** Optional gate pausing `cdp.detach` replies to test mid-detach races. */
+  detachGate: Promise<void> | null = null
+  onDetachEntered: (() => void) | null = null
 
   private handleReq(id: number, method: string, params: Record<string, unknown>): void {
     if (method === 'tabs.list') {
       if (this.dropTabsList) return
+      if (this.failTabsListError) {
+        this.send({ type: 'reply', id, ok: false, error: this.failTabsListError })
+        return
+      }
       const reply = (): void => {
         this.send({ type: 'reply', id, ok: true, result: { tabs: [...this.tabs.values()] } })
       }
@@ -222,8 +231,17 @@ class MockExtensionClient {
       const tabId = Number(params.tabId)
       this.detachedTabs.push(tabId)
       this.protocolLog.push({ method: 'cdp.detach', tabId })
-      this.attached.delete(tabId)
-      this.send({ type: 'reply', id, ok: true, result: { detached: true } })
+      const finish = (): void => {
+        this.attached.delete(tabId)
+        this.send({ type: 'reply', id, ok: true, result: { detached: true } })
+      }
+      if (this.detachGate) {
+        this.onDetachEntered?.()
+        const gate = this.detachGate
+        void gate.then(finish)
+        return
+      }
+      finish()
       return
     }
     if (method === 'overlay.update') {
@@ -1311,6 +1329,14 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     expect(ext.tabs.has(sharedOwnedNumeric)).toBe(true)
     expect(ext.closedTabs).not.toContain(sharedOwnedNumeric)
     expect(ext.attached.has(sharedOwnedNumeric)).toBe(true)
+
+    // Sidebar archive/delete order in extension mode: setSessions() already dropped s-reconcile
+    // above without closing recNumeric; subsequent endSessions(['s-reconcile']) closes it.
+    external.endSessions(['s-reconcile'])
+    await vi.waitFor(() => {
+      expect(ext.closedTabs).toContain(recNumeric)
+    })
+    expect(ext.tabs.has(recNumeric)).toBe(false)
 
     const latestState = ext.receivedStates.at(-1) as Record<string, unknown> | undefined
     expect(latestState?.sessionId).toBeNull()
@@ -3110,6 +3136,226 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     await enabled.external.shutdown()
     expect(extOn.closedTabs).toContain(raceTabId)
     expect(extOn.closedTabs).not.toContain(keptShutTabId)
+  })
+
+  it('fails closed when refreshExtensionTabs fails and re-verifies protection after detach before closing (#12909)', async () => {
+    const { external, tools, server } = await setup({
+      transport: 'tcp',
+      browserSettings: { defaultEngine: 'extension', autoCloseTabs: true, idleDetach: 'manual' },
+    })
+
+    const ext = new MockExtensionClient()
+    ext.honorCreateActive = true
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-failclosed', 'Work')
+    await vi.waitFor(() => {
+      expect(server.listConnections()).toHaveLength(1)
+    })
+
+    // 1. If tabs.list fails transiently on turnEnded (MV3 worker busy while connection stays alive),
+    // cleanup fails closed and does NOT close the tab using stale extKnownTabs metadata.
+    expect(
+      'result' in
+        (await tools.call(1, 's-refresh-fail', 'browser_navigate', {
+          url: 'http://localhost:5173/refresh-fail',
+        })),
+    ).toBe(true)
+    const refreshFailTabId = Number(external.agentTab('s-refresh-fail')!.split(':').at(-1))
+    ext.failTabsListError = 'Extension service worker temporarily busy'
+    tools.turnEnded('s-refresh-fail')
+    await new Promise((r) => setTimeout(r, 60))
+    expect(ext.closedTabs).not.toContain(refreshFailTabId)
+    expect(ext.tabs.has(refreshFailTabId)).toBe(true)
+    expect(external.agentTab('s-refresh-fail')).toBe(`ext:prof-failclosed:${refreshFailTabId}`)
+    ext.failTabsListError = null
+
+    // 2. Post-detach recheck: user shares the tab to another session during detachTargetClean.
+    expect(
+      'result' in
+        (await tools.call(2, 's-detach-share', 'browser_navigate', {
+          url: 'http://localhost:5173/detach-share',
+        })),
+    ).toBe(true)
+    const shareExtId = external.agentTab('s-detach-share')!
+    const shareTabId = Number(shareExtId.split(':').at(-1))
+    let releaseShareGate!: () => void
+    let shareEnteredResolve!: () => void
+    const shareEntered = new Promise<void>((r) => {
+      shareEnteredResolve = r
+    })
+    ext.detachGate = new Promise<void>((r) => {
+      releaseShareGate = r
+    })
+    ext.onDetachEntered = () => shareEnteredResolve()
+    tools.turnEnded('s-detach-share')
+    await shareEntered
+    const sharePromise = external.shareTab('s-borrower', shareExtId)
+    await vi.waitFor(() => {
+      expect(external.sessionState('s-borrower').tabs.some((t) => t.id === shareExtId)).toBe(true)
+    })
+    ext.detachGate = null
+    ext.onDetachEntered = null
+    releaseShareGate()
+    await sharePromise
+    await new Promise((r) => setTimeout(r, 60))
+    expect(ext.closedTabs).not.toContain(shareTabId)
+    expect(ext.tabs.has(shareTabId)).toBe(true)
+
+    // 3. Post-detach recheck: user drags tab out of the Kettu group during detachTargetClean.
+    expect(
+      'result' in
+        (await tools.call(3, 's-detach-drag', 'browser_navigate', {
+          url: 'http://localhost:5173/detach-drag',
+        })),
+    ).toBe(true)
+    const dragExtId = external.agentTab('s-detach-drag')!
+    const dragTabId = Number(dragExtId.split(':').at(-1))
+    let releaseDragGate!: () => void
+    let dragEnteredResolve!: () => void
+    const dragEntered = new Promise<void>((r) => {
+      dragEnteredResolve = r
+    })
+    ext.detachGate = new Promise<void>((r) => {
+      releaseDragGate = r
+    })
+    ext.onDetachEntered = () => dragEnteredResolve()
+    tools.turnEnded('s-detach-drag')
+    await dragEntered
+    const draggedRec = ext.tabs.get(dragTabId)!
+    draggedRec.inKettuGroup = false
+    draggedRec.groupId = -1
+    ext.send({ type: 'tabUpdated', tab: draggedRec })
+    await vi.waitFor(() => {
+      expect(
+        external.sessionState('s-detach-drag').tabs.find((t) => t.id === dragExtId)?.owner,
+      ).toBe('user')
+    })
+    ext.detachGate = null
+    ext.onDetachEntered = null
+    releaseDragGate()
+    await new Promise((r) => setTimeout(r, 60))
+    expect(ext.closedTabs).not.toContain(dragTabId)
+    expect(ext.tabs.has(dragTabId)).toBe(true)
+
+    // 4. Post-detach recheck: user focuses the tab during detachTargetClean.
+    expect(
+      'result' in
+        (await tools.call(4, 's-detach-focus', 'browser_navigate', {
+          url: 'http://localhost:5173/detach-focus',
+        })),
+    ).toBe(true)
+    const focusExtId = external.agentTab('s-detach-focus')!
+    const focusTabId = Number(focusExtId.split(':').at(-1))
+    let releaseFocusGate!: () => void
+    let focusEnteredResolve!: () => void
+    const focusEntered = new Promise<void>((r) => {
+      focusEnteredResolve = r
+    })
+    ext.detachGate = new Promise<void>((r) => {
+      releaseFocusGate = r
+    })
+    ext.onDetachEntered = () => focusEnteredResolve()
+    tools.turnEnded('s-detach-focus')
+    await focusEntered
+    await external.focusTab(focusExtId)
+    ext.detachGate = null
+    ext.onDetachEntered = null
+    releaseFocusGate()
+    await new Promise((r) => setTimeout(r, 60))
+    expect(ext.closedTabs).not.toContain(focusTabId)
+    expect(ext.tabs.has(focusTabId)).toBe(true)
+
+    // 5. Post-detach recheck inside closeSessionTab itself: sharing during detach aborts tabs.close.
+    expect(
+      'result' in
+        (await tools.call(5, 's-close-race', 'browser_navigate', {
+          url: 'http://localhost:5173/close-race',
+        })),
+    ).toBe(true)
+    const closeRaceExtId = external.agentTab('s-close-race')!
+    const closeRaceTabId = Number(closeRaceExtId.split(':').at(-1))
+    let releaseCloseGate!: () => void
+    let closeEnteredResolve!: () => void
+    const closeEntered = new Promise<void>((r) => {
+      closeEnteredResolve = r
+    })
+    ext.detachGate = new Promise<void>((r) => {
+      releaseCloseGate = r
+    })
+    ext.onDetachEntered = () => closeEnteredResolve()
+    const closePromise = external.closeSessionTab('s-close-race', closeRaceExtId)
+    await closeEntered
+    const closeSharePromise = external.shareTab('s-close-saver', closeRaceExtId)
+    await vi.waitFor(() => {
+      expect(external.sessionState('s-close-saver').tabs.some((t) => t.id === closeRaceExtId)).toBe(
+        true,
+      )
+    })
+    ext.detachGate = null
+    ext.onDetachEntered = null
+    releaseCloseGate()
+    await Promise.all([closePromise, closeSharePromise])
+    expect(ext.closedTabs).not.toContain(closeRaceTabId)
+    expect(ext.tabs.has(closeRaceTabId)).toBe(true)
+  })
+
+  it('guards closeSessionTab against unowned tabs, ungrouped tabs, and tabs shared by other sessions (#12910)', async () => {
+    const { external, tools, server } = await setup({
+      transport: 'tcp',
+      browserSettings: { defaultEngine: 'extension', autoCloseTabs: true, idleDetach: 'manual' },
+    })
+
+    const ext = new MockExtensionClient()
+    ext.tabs.set(50, {
+      tabId: 50,
+      windowId: 1,
+      title: 'Personal Tab',
+      url: 'https://personal.example.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-close-guard', 'Work')
+    await vi.waitFor(() => {
+      expect(server.listConnections()).toHaveLength(1)
+    })
+
+    // 1. Unowned personal tab is never closed by closeSessionTab.
+    expect(
+      'result' in
+        (await tools.call(1, 's-a', 'browser_navigate', { url: 'http://localhost:5173/a' })),
+    ).toBe(true)
+    const tabAExtId = external.agentTab('s-a')!
+    const tabATabId = Number(tabAExtId.split(':').at(-1))
+    await external.closeSessionTab('s-a', 'ext:prof-close-guard:50')
+    expect(ext.closedTabs).not.toContain(50)
+    expect(ext.tabs.has(50)).toBe(true)
+
+    // 2. Tab owned by s-a and shared with s-b stays open when s-a calls closeSessionTab.
+    await external.shareTab('s-b', tabAExtId)
+    await external.closeSessionTab('s-a', tabAExtId)
+    expect(ext.closedTabs).not.toContain(tabATabId)
+    expect(ext.tabs.has(tabATabId)).toBe(true)
+
+    // 3. Tab dragged out of Kettu group is revoked rather than closed by closeSessionTab.
+    expect(
+      'result' in
+        (await tools.call(2, 's-ungrouped', 'browser_navigate', {
+          url: 'http://localhost:5173/ungrouped',
+        })),
+    ).toBe(true)
+    const ungroupedExtId = external.agentTab('s-ungrouped')!
+    const ungroupedTabId = Number(ungroupedExtId.split(':').at(-1))
+    ext.tabs.get(ungroupedTabId)!.inKettuGroup = false
+    ext.tabs.get(ungroupedTabId)!.groupId = -1
+    await external.listUserChromeTabs('s-ungrouped')
+    await external.closeSessionTab('s-ungrouped', ungroupedExtId)
+    expect(ext.closedTabs).not.toContain(ungroupedTabId)
+    expect(ext.tabs.has(ungroupedTabId)).toBe(true)
+    expect(external.sessionState('s-ungrouped').tabs).toEqual([])
   })
 })
 

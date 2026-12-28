@@ -100,9 +100,16 @@ ${NO_LINK_LOOKUPS_META}
   function measure() {
     var body = document.body;
     if (!body) return;
-    // The root's own box holds the margins of the first and last element too.
-    var next = Math.ceil(Math.max(body.scrollHeight, document.documentElement.getBoundingClientRect().height));
-    if (next > 0 && next !== height) { height = next; post('size', { height: next }); }
+    // The root's own box holds the margins of the first and last element too; use exact subpixel
+    // height so 125%/150% DPI scaling does not bounce between integer-rounded scrollHeight values.
+    var exact = Math.max(
+      document.documentElement.getBoundingClientRect().height,
+      body.getBoundingClientRect().height
+    );
+    var scroll = body.scrollHeight;
+    var raw = scroll > exact + 1 ? scroll : exact;
+    var next = raw > 0 ? Math.round(raw * 100) / 100 : 0;
+    if (next > 0 && Math.abs(next - height) >= 0.25) { height = next; post('size', { height: next }); }
     if (next > 0 && last && !drawn && !failed) { drawn = true; post('drawn'); }
   }
   function tell(kind, value) {
@@ -176,7 +183,10 @@ export function readCardSaid(data: unknown, token: string): CardSaid | null {
       return typeof message.height === 'number' && Number.isFinite(message.height)
         ? {
             type: 'size',
-            height: Math.min(CARD_HEIGHT.most, Math.max(CARD_HEIGHT.least, message.height)),
+            height:
+              Math.round(
+                Math.min(CARD_HEIGHT.most, Math.max(CARD_HEIGHT.least, message.height)) * 100,
+              ) / 100,
           }
         : null
     case 'failed':

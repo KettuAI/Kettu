@@ -12,6 +12,12 @@ import {
   type SessionMentionRef,
 } from '@shared/bot-session-mentions'
 import { githubReferenceFromLink, type GitHubRepository, type GitStatus } from '@shared/git'
+import {
+  formatHostMentionInlineMarker,
+  splitHostMentionsPrompt,
+  type HostMentionRef,
+} from '@shared/host-mentions'
+import { platformName } from '@shared/platform'
 import { sessionKey } from '@shared/session-keys'
 import {
   formatModelMentionInlineMarker,
@@ -173,18 +179,22 @@ export function UserContentView({
   const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : rawText
   const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
   const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
+  const perspective = { composerHostId, selfHostId }
   const parsedSessions = splitSessionMentionsPrompt(afterBrowser)
   const afterSessions = parsedSessions ? parsedSessions.text : afterBrowser
-  const parsedModels = splitModelMentionsPrompt(afterSessions)
-  const rawBody = parsedModels ? parsedModels.text : afterSessions
+  const parsedHosts = splitHostMentionsPrompt(afterSessions, 'h', perspective)
+  const afterHosts = parsedHosts ? parsedHosts.text : afterSessions
+  const parsedModels = splitModelMentionsPrompt(afterHosts, 'm', perspective)
+  const rawBody = parsedModels ? parsedModels.text : afterHosts
   const restoredSessions = parsedSessions
-    ? restoreSessionMentionTokens(rawBody, parsedSessions.sessions, { composerHostId, selfHostId })
+    ? restoreSessionMentionTokens(rawBody, parsedSessions.sessions, perspective)
     : null
   const text = restoredSessions ? restoredSessions.text : rawBody
   const attachedArtifacts = parsedArtifacts?.artifacts ?? []
   const browserAnnotations = parsedBrowser?.annotations ?? []
   const inlineSessionRefs: SessionMentionRef[] = restoredSessions?.refs ?? []
   const unplacedSessions: SessionMentionRef[] = restoredSessions?.unplaced ?? []
+  const mentionedHosts: HostMentionRef[] = parsedHosts?.hosts ?? []
   const mentionedModels: ModelMentionRef[] = parsedModels?.models ?? []
   const hasAttachedArtifacts = attachedArtifacts.length > 0
   const hiddenArtifacts = useArtifactsStore((s) => (hasAttachedArtifacts ? s.hidden : undefined))
@@ -218,6 +228,7 @@ export function UserContentView({
               entryId={entryId}
               markdown={markdown}
               models={mentionedModels}
+              hosts={mentionedHosts}
               sessions={inlineSessionRefs}
             />
           </Clamp>
@@ -518,6 +529,7 @@ function ChipText({
   entryId,
   markdown,
   models,
+  hosts = [],
   sessions,
 }: {
   text: string
@@ -527,6 +539,7 @@ function ChipText({
   entryId?: string
   markdown: boolean
   models: readonly ModelMentionRef[]
+  hosts?: readonly HostMentionRef[]
   sessions: readonly SessionMentionRef[]
 }) {
   const levelName = useLevelName()
@@ -644,6 +657,11 @@ function ChipText({
       models.length > 0 ? (id: string) => models.find((item) => item.id === id) ?? null : undefined,
     [models],
   )
+  const resolveHost = useMemo(
+    () =>
+      hosts.length > 0 ? (id: string) => hosts.find((item) => item.id === id) ?? null : undefined,
+    [hosts],
+  )
   const resolveSession = useMemo(
     () =>
       sessions.length > 0
@@ -661,15 +679,32 @@ function ChipText({
       skills: commands?.filter(isSkillCommand).map((c) => c.name) ?? [],
       resolve,
       ...(resolveModel ? { resolveModel } : {}),
+      ...(resolveHost ? { resolveHost } : {}),
       ...(resolveSession ? { resolveSession } : {}),
       githubRepo,
       githubRepos,
     }),
-    [commands, command, resolve, resolveModel, resolveSession, githubRepo, githubRepos],
+    [
+      commands,
+      command,
+      resolve,
+      resolveModel,
+      resolveHost,
+      resolveSession,
+      githubRepo,
+      githubRepos,
+    ],
   )
   const links = useLinkOpener(sessionId)
   const opener = (chip: Chip): ((from: HTMLElement) => void) | null => {
-    if (chip.kind === 'command' || chip.kind === 'quote' || chip.kind === 'model') return null
+    if (
+      chip.kind === 'command' ||
+      chip.kind === 'quote' ||
+      chip.kind === 'model' ||
+      chip.kind === 'host'
+    ) {
+      return null
+    }
     if (chip.kind === 'session') {
       return () => {
         const targetId = sessionKey(chip.session.clientHostId ?? null, chip.session.sessionId)
@@ -795,7 +830,7 @@ function ChipText({
     if (chip.kind === 'model') {
       const m = chip.model
       const tooltipLines = [
-        [m.agentName, m.modelName, m.providerName].filter(Boolean).join(' · '),
+        [m.hostName, m.agentName, m.modelName, m.providerName].filter(Boolean).join(' · '),
         `${m.agentId} / ${m.modelId}`,
         m.effortLabel || m.effort
           ? levelName(m.effort ?? m.effortLabel ?? '', m.effortLabel)
@@ -808,6 +843,22 @@ function ChipText({
             <ChipView chip={chip} surface className="mx-0 mb-0 min-w-0" />
           </span>
           <span className="sr-only">{formatModelMentionInlineMarker(m)}</span>
+        </>
+      )
+    }
+    if (chip.kind === 'host') {
+      const h = chip.host
+      const tooltipLines = [
+        h.name,
+        h.hostName && h.hostName !== h.name ? h.hostName : null,
+        platformName(h.platform),
+      ].filter(Boolean)
+      return (
+        <>
+          <span title={tooltipLines.join('\n')} className={SENT_CHIP_BOX}>
+            <ChipView chip={chip} surface className="mx-0 mb-0 min-w-0" />
+          </span>
+          <span className="sr-only">{formatHostMentionInlineMarker(h)}</span>
         </>
       )
     }
@@ -877,7 +928,7 @@ function ChipText({
 
 type SentMentionChip = Exclude<
   Chip,
-  { kind: 'command' | 'skill' | 'link' | 'quote' | 'session' | 'model' }
+  { kind: 'command' | 'skill' | 'link' | 'quote' | 'session' | 'model' | 'host' }
 >
 
 /**

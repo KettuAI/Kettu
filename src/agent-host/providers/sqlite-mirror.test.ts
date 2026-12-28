@@ -345,4 +345,149 @@ describe('snapshotSqliteDatabase and syncSqliteMirrorBack', () => {
     expect(await snapshotSqliteDatabase(fakeSource, fakeTarget)).toBe(false)
     expect(await readFile(fakeSource, 'utf8')).toBe('not-a-sqlite-db')
   })
+
+  it('merges column-level edits on the same primary key without reverting concurrent source edits (#12440)', async () => {
+    const root = await tempDir()
+    const source = path.join(root, 'source', 'conversation_summaries.db')
+    const target = path.join(root, 'mirror', 'conversation_summaries.db')
+    const baseline = path.join(root, 'baselines', 'conversation_summaries.db')
+    await mkdir(path.dirname(source), { recursive: true })
+
+    const official = new DatabaseSync(source)
+    try {
+      createSummariesSchema(official)
+      official
+        .prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)')
+        .run('s1', 'initial', 5, new Uint8Array([1, 2]))
+      official
+        .prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)')
+        .run('s2', 'other', 2, new Uint8Array([3, 4]))
+      official
+        .prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)')
+        .run('s3', 'deleted-in-source', 1, null)
+
+      expect(await snapshotSqliteDatabase(source, target, baseline)).toBe(true)
+
+      // Source updates s1.title and s1.raw_summary, and concurrently deletes s3.
+      official
+        .prepare(
+          'UPDATE conversation_summaries SET title = ?, raw_summary = ? WHERE conversation_id = ?',
+        )
+        .run('new-title', new Uint8Array([9, 9]), 's1')
+      official.prepare('DELETE FROM conversation_summaries WHERE conversation_id = ?').run('s3')
+
+      // Mirror updates only s1.step_count, modifies s3.step_count, and inserts brand-new s4.
+      const provider = new DatabaseSync(target)
+      try {
+        provider.exec('PRAGMA journal_mode = WAL')
+        provider
+          .prepare('UPDATE conversation_summaries SET step_count = ? WHERE conversation_id = ?')
+          .run(9, 's1')
+        provider
+          .prepare('UPDATE conversation_summaries SET step_count = ? WHERE conversation_id = ?')
+          .run(4, 's3')
+        provider
+          .prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)')
+          .run('s4', 'mirror-new', 7, new Uint8Array([7]))
+      } finally {
+        provider.close()
+      }
+
+      await syncSqliteMirrorBack({ source, target, baseline })
+
+      const rows = official
+        .prepare(
+          'SELECT conversation_id, title, step_count, raw_summary FROM conversation_summaries ORDER BY conversation_id',
+        )
+        .all()
+      expect(rows).toEqual([
+        {
+          conversation_id: 's1',
+          title: 'new-title',
+          step_count: 9,
+          raw_summary: new Uint8Array([9, 9]),
+        },
+        {
+          conversation_id: 's2',
+          title: 'other',
+          step_count: 2,
+          raw_summary: new Uint8Array([3, 4]),
+        },
+        {
+          conversation_id: 's3',
+          title: 'deleted-in-source',
+          step_count: 4,
+          raw_summary: null,
+        },
+        {
+          conversation_id: 's4',
+          title: 'mirror-new',
+          step_count: 7,
+          raw_summary: new Uint8Array([7]),
+        },
+      ])
+    } finally {
+      official.close()
+    }
+    expect(integrityCheck(source)).toBe('ok')
+  })
+
+  it('preserves concurrent source column edits during WAL crash recovery without -shm (#12440)', async () => {
+    const root = await tempDir()
+    const source = path.join(root, 'source', 'conversation_summaries.db')
+    const target = path.join(root, 'mirror', 'conversation_summaries.db')
+    const baseline = path.join(root, 'baselines', 'conversation_summaries.db')
+    const scratch = path.join(root, 'scratch.db')
+    await mkdir(path.dirname(source), { recursive: true })
+
+    const official = new DatabaseSync(source)
+    try {
+      createSummariesSchema(official)
+      official
+        .prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)')
+        .run('s1', 'initial', 5, null)
+      official
+        .prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)')
+        .run('s2', 'other', 2, null)
+
+      expect(await snapshotSqliteDatabase(source, target, baseline)).toBe(true)
+
+      // Source concurrently updates s1.title.
+      official
+        .prepare('UPDATE conversation_summaries SET title = ? WHERE conversation_id = ?')
+        .run('new-title', 's1')
+
+      // Simulate crashed mirror process with uncheckpointed WAL updating only s1.step_count.
+      await writeFile(scratch, await readFile(target))
+      const crashed = new DatabaseSync(scratch)
+      try {
+        crashed.exec('PRAGMA journal_mode = WAL')
+        crashed.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+        crashed
+          .prepare('UPDATE conversation_summaries SET step_count = ? WHERE conversation_id = ?')
+          .run(9, 's1')
+        await writeFile(target, await readFile(scratch))
+        await writeFile(`${target}-wal`, await readFile(`${scratch}-wal`))
+        await unlink(`${target}-shm`).catch(() => {})
+      } finally {
+        crashed.close()
+      }
+
+      await syncSqliteMirrorBack({ source, target, baseline })
+
+      expect(
+        official
+          .prepare(
+            'SELECT conversation_id, title, step_count FROM conversation_summaries ORDER BY conversation_id',
+          )
+          .all(),
+      ).toEqual([
+        { conversation_id: 's1', title: 'new-title', step_count: 9 },
+        { conversation_id: 's2', title: 'other', step_count: 2 },
+      ])
+    } finally {
+      official.close()
+    }
+    expect(integrityCheck(source)).toBe('ok')
+  })
 })

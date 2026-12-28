@@ -117,7 +117,7 @@
 }
 .kettu-frame.ui-as-app
   > .ui-as-side
-  > :is(.ui-as-side__search, .ui-as-side__nav, .ui-as-side__ws:has(> .kettu-host-switcher)) {
+  > :is(.ui-as-side__search, .ui-as-side__nav, .ui-as-side__ws[data-has-host-switcher]) {
   /* 12 px on a phone, where no row is above them. */
   margin-top: max(4px, 12px - var(--title-row));
 }

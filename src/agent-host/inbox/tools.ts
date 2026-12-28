@@ -9,11 +9,13 @@ import {
   AGENT_INBOX_LIMITS,
   AGENT_INBOX_RENDER_KINDS,
   defaultAgentInboxRenderKind,
+  formatAgentInboxItemsFallbackMarkdown,
   isAgentInboxKind,
   isAgentInboxRenderKind,
   validateAgentInboxArtifactsInput,
   validateAgentInboxContext,
   validateAgentInboxFacts,
+  validateAgentInboxItemsInput,
   validateAgentInboxLink,
   validateAgentInboxOptionsInput,
   validateAgentInboxSuggestions,
@@ -26,6 +28,7 @@ import {
   type AgentInboxOptionInput,
   type AgentInboxOptionPreview,
   type AgentInboxRenderKind,
+  type AgentInboxSubItem,
 } from '@shared/agent-inbox'
 import type { Platform } from '@shared/platform'
 import { readSource, SourceError } from '../artifacts/sources'
@@ -42,12 +45,15 @@ export const INBOX_TOOLS: Tool[] = [
     title: 'Post a non-blocking message to Inbox',
     description:
       'Posts a non-blocking message to the sidebar Inbox page (Chinese UI: "收件箱", distinct ' +
-      'from Settings > Remote Access > File Inbox) without pausing this turn. NEVER call post_inbox ' +
-      'after an ordinary turn for routine progress recaps ("finished / updated N files")—normal ' +
-      'completions already post to Inbox automatically when needed. Call it only when human ' +
-      'attention or a decision is genuinely needed: hand_off (external user step), default_chosen ' +
-      '(proceeded with a default so the user can keep or switch), report (explicit review/acceptance ' +
-      'of a key deliverable), or failed (unattended non-blocking failure recovery). Returns { id, status: "open" } immediately.',
+      'from Settings > Remote Access > File Inbox) without pausing this turn. Finished turns do ' +
+      'not post to Inbox automatically—the sidebar already marks them with an unread dot. NEVER ' +
+      'call post_inbox after an ordinary turn for routine progress recaps ("finished / updated N ' +
+      'files"). Call it only when human attention or a decision is genuinely needed: hand_off ' +
+      '(external user step or multi-item decisions), default_chosen (proceeded with a default so ' +
+      'the user can keep or switch), report (explicit review/acceptance of a key deliverable), or ' +
+      'failed (unattended non-blocking failure recovery). Use `items` only when asking the user ' +
+      'to decide two or more independent things in one message (such as triaging separate issues ' +
+      'or feedback); do not use `items` for a single decision. Returns { id, status: "open" } immediately.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -74,6 +80,56 @@ export const INBOX_TOOLS: Tool[] = [
           type: 'string',
           maxLength: AGENT_INBOX_LIMITS.maxContextChars,
           description: 'Optional short Markdown prose explaining context or next steps.',
+        },
+        items: {
+          type: 'array',
+          minItems: 1,
+          maxItems: AGENT_INBOX_LIMITS.maxItems,
+          description:
+            'Optional list of independent decisions to answer in one message (use when there are ' +
+            'two or more unrelated things for the user to decide; omit for a single decision).',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', minLength: 1, maxLength: AGENT_INBOX_LIMITS.maxItemIdChars },
+              title: {
+                type: 'string',
+                minLength: 1,
+                maxLength: AGENT_INBOX_LIMITS.maxItemTitleChars,
+              },
+              tag: { type: 'string', minLength: 1, maxLength: AGENT_INBOX_LIMITS.maxItemTagChars },
+              context: {
+                type: 'string',
+                maxLength: AGENT_INBOX_LIMITS.maxItemContextChars,
+                description: 'Optional short Markdown prose for this item.',
+              },
+              choices: {
+                type: 'array',
+                minItems: 1,
+                maxItems: AGENT_INBOX_LIMITS.maxItemChoices,
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: {
+                      type: 'string',
+                      minLength: 1,
+                      maxLength: AGENT_INBOX_LIMITS.maxItemChoiceIdChars,
+                    },
+                    title: {
+                      type: 'string',
+                      minLength: 1,
+                      maxLength: AGENT_INBOX_LIMITS.maxItemChoiceTitleChars,
+                    },
+                    recommended: { type: 'boolean' },
+                  },
+                  required: ['id', 'title'],
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: ['id', 'title', 'choices'],
+            additionalProperties: false,
+          },
         },
         options: {
           type: 'array',
@@ -170,6 +226,8 @@ export interface PostInboxRequest {
   renderKind: AgentInboxRenderKind
   title: string
   context?: string
+  intro?: string
+  items?: AgentInboxSubItem[]
   options?: AgentInboxOption[]
   facts?: AgentInboxFact[]
   suggestions?: string[]
@@ -216,6 +274,7 @@ const ALLOWED_KEYS = new Set([
   'title',
   'renderKind',
   'context',
+  'items',
   'options',
   'facts',
   'suggestions',
@@ -277,8 +336,15 @@ export class InboxTools {
     const contextCheck = validateAgentInboxContext(input.context)
     if (!contextCheck.ok) throw new Refusal(contextCheck.error)
 
+    const itemsCheck = validateAgentInboxItemsInput(input.items)
+    if (!itemsCheck.ok) throw new Refusal(itemsCheck.error)
+
     const optionsCheck = validateAgentInboxOptionsInput(input.options)
     if (!optionsCheck.ok) throw new Refusal(optionsCheck.error)
+
+    if (itemsCheck.value && optionsCheck.value) {
+      throw new Refusal('items cannot be combined with options.')
+    }
 
     let renderKind: AgentInboxRenderKind
     if (input.renderKind !== undefined) {
@@ -341,11 +407,35 @@ export class InboxTools {
       )
     }
 
+    const subItems: AgentInboxSubItem[] | undefined = itemsCheck.value
+      ? itemsCheck.value.map((sub) => ({
+          id: sub.id,
+          title: sub.title,
+          ...(sub.tag !== undefined ? { tag: sub.tag } : {}),
+          ...(sub.context !== undefined ? { context: sub.context } : {}),
+          choices: sub.choices.map((c) => ({
+            id: c.id,
+            title: c.title,
+            ...(c.recommended ? { recommended: true } : {}),
+          })),
+        }))
+      : undefined
+
+    // Keep storage/wire identical when `items` is absent. When `items` is present, populate
+    // `context` with a Markdown rendering of all items so older clients can still read and reply,
+    // while storing the original opening prose in `intro` so newer clients never duplicate it.
+    const intro = subItems ? contextCheck.value : undefined
+    const context = subItems
+      ? formatAgentInboxItemsFallbackMarkdown(intro, subItems)
+      : contextCheck.value
+
     const posted = this.deps.post(caller.sessionId, {
       kind,
       renderKind,
       title,
-      ...(contextCheck.value !== undefined ? { context: contextCheck.value } : {}),
+      ...(context !== undefined ? { context } : {}),
+      ...(intro !== undefined ? { intro } : {}),
+      ...(subItems ? { items: subItems } : {}),
       ...(resolvedOptions.options ? { options: resolvedOptions.options } : {}),
       ...(factsCheck.value ? { facts: factsCheck.value } : {}),
       ...(suggestionsCheck.value ? { suggestions: suggestionsCheck.value } : {}),

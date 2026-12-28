@@ -341,6 +341,8 @@ export interface UserInput {
   uuid: string
   session_id: string
   priority?: 'now' | 'next' | 'later'
+  /** Present in Claude Code with `quick_reply_v1`, though not in the SDK's published types. */
+  quick_reply?: boolean
 }
 
 export interface AssistantMessage {
@@ -447,6 +449,28 @@ export interface ModelRefusalFallbackMessage extends SystemMessage {
   retracted_message_uuids?: string[]
 }
 
+/**
+ * Immediate short reply emitted for a mid-turn user message sent with `quick_reply: true` while
+ * the main turn continues uninterrupted. Present in CLIs advertising `quick_reply_v1`.
+ */
+export interface QuickReplyMessage extends SystemMessage {
+  subtype: 'quick_reply'
+  /** The uuid of the steered user message this quick reply answers. */
+  message_uuid: string
+  /** Short reply text generated beside the running turn. */
+  text: string
+  uuid?: string
+}
+
+/** Lifecycle update emitted for queued/started/completed/cancelled user messages. */
+export interface CommandLifecycleMessage {
+  type: 'command_lifecycle'
+  command_uuid: string
+  state: 'queued' | 'started' | 'completed' | 'cancelled' | string
+  uuid?: string
+  session_id?: string
+}
+
 export interface ToolUseSummaryMessage {
   type: 'tool_use_summary'
   summary: string
@@ -473,6 +497,8 @@ export type SdkMessage =
   | ResultMessage
   | StreamEvent
   | SystemMessage
+  | QuickReplyMessage
+  | CommandLifecycleMessage
   | RateLimitEvent
   | ToolUseSummaryMessage
   | PromptSuggestionMessage
@@ -516,6 +542,8 @@ export interface InitializeAnswer {
   fast_mode_state?: string
   /** The version of the Claude Code process that runs the session's turns. */
   claude_code_version?: string
+  /** Feature capability flags reported by the CLI (e.g. `quick_reply_v1`). */
+  capabilities?: string[]
 }
 
 export interface ContextUsageAnswer {
@@ -561,6 +589,12 @@ export interface Query extends AsyncIterable<SdkMessage> {
   getContextUsage(options?: { detail?: 'summary' | 'full' }): Promise<ContextUsageAnswer>
   accountInfo(): Promise<AccountInfo>
   stopTask(taskId: string): Promise<void>
+  /**
+   * Backgrounds in-flight foreground tasks (shell commands and subagents), like pressing Ctrl+B.
+   * Returns false when `toolUseId` matched no foreground task; throws when background tasks are
+   * disabled for the session.
+   */
+  backgroundTasks?(toolUseId?: string): Promise<boolean>
   /** Takes back a message Claude Code has not read, by its uuid; false when it is too late. */
   cancelAsyncMessage?(uuid: string): Promise<boolean>
   /** Present in the SDK Kettu pins, though not in its published types. */

@@ -1,5 +1,14 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Feature request & ideas · 功能建议
+    url: https://github.com/KettuAI/Kettu/discussions/categories/ideas
+    about: Suggest new features or improvements for Desktop, Web, Daemon, or cross-platform Kettu in Discussions › Ideas. · 桌面端、网页端、守护进程或全端功能建议与改进想法，请前往 Discussions › Ideas 发起讨论。
+  - name: Questions & troubleshooting · 使用提问与排障
+    url: https://github.com/KettuAI/Kettu/discussions/categories/q-a
+    about: Ask how-to questions, setup help, or troubleshooting in Discussions › Q&A. · 使用方法、环境配置与排障求助，请前往 Discussions › Q&A 提问。
+  - name: Bulk non-security static code audit · 非安全类批量静态代码审查
+    url: https://github.com/KettuAI/Kettu/discussions/categories/general
+    about: Group non-security static code audit findings by module in Discussions, or submit a PR with tests instead of opening dozens of separate issues. · 非安全类批量静态代码审查发现，请按模块汇总至 Discussions 或直接提交附带测试的 PR，勿拆成大量零散 Issue。
   - name: iPhone / iPad app · iPhone / iPad 应用
     url: https://github.com/KettuAI/ios/issues/new/choose
     about: Report a bug or request a feature for the iOS / iPadOS app in KettuAI/ios. · iOS / iPadOS 端问题反馈与功能建议，请前往 KettuAI/ios 提交。

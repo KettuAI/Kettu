@@ -275,6 +275,7 @@ export function peerSpeedOptionId(optionId: string): string | null {
 /**
  * Translates a Codex speed option across single-tier (`fast-mode` boolean) and multi-tier
  * (`service-tier` select) models when `optionId` is absent from `config` but its peer is present.
+ * Accepts both hyphenated (`service-tier`) and underscored (`service_tier`) callers.
  * Returns null when no equivalent tier exists on `config` (e.g. `ultrafast` on a Fast-only model).
  */
 export function resolveCrossSpeedOption(
@@ -282,11 +283,36 @@ export function resolveCrossSpeedOption(
   optionId: string,
   value: string | boolean,
 ): { option: ConfigOption; value: string | boolean } | null {
-  if (optionId === SERVICE_TIER_ID && typeof value === 'string') {
+  if ((optionId === SERVICE_TIER_ID || optionId === 'service_tier') && typeof value === 'string') {
     const fast = config.find((o) => o.id === FAST_ID && o.type === 'boolean')
-    if (!fast) return null
-    if (isStandardTier(value)) return { option: fast, value: false }
-    if (isFastAlias(value)) return { option: fast, value: true }
+    if (fast) {
+      if (isStandardTier(value)) return { option: fast, value: false }
+      if (isFastAlias(value)) return { option: fast, value: true }
+      return null
+    }
+    if (optionId === 'service_tier') {
+      const speed = config.find((o) => o.id === SERVICE_TIER_ID && o.type === 'select')
+      if (!speed?.choices) return null
+      if (isStandardTier(value)) {
+        const standard = speed.choices.find((c) => isStandardTier(c.value))
+        return standard ? { option: speed, value: standard.value } : null
+      }
+      if (isFastAlias(value)) {
+        const fastChoice = speed.choices.find((c) => isFastAlias(c.value) || isFastAlias(c.name))
+        return fastChoice ? { option: speed, value: fastChoice.value } : null
+      }
+      if (isUltrafastAlias(value)) {
+        const ultra = speed.choices.find(
+          (c) => isUltrafastAlias(c.value) || isUltrafastAlias(c.name),
+        )
+        return ultra ? { option: speed, value: ultra.value } : null
+      }
+      const lower = value.trim().toLowerCase()
+      const exact = speed.choices.find(
+        (c) => c.value.toLowerCase() === lower || c.name.toLowerCase() === lower,
+      )
+      return exact ? { option: speed, value: exact.value } : null
+    }
     return null
   }
   if (optionId === FAST_ID) {

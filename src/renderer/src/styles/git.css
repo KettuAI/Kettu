@@ -88,7 +88,7 @@
   outline: none;
 }
 /* The row's selection is its focus mark, so the button in it draws no ring of its own. */
-.kg-row:has(> .kg-row__main:focus-visible):not([data-selected]) {
+.kg-row[data-main-focus-visible]:not([data-selected]) {
   background: var(--bg-hover);
 }
 /* The counts and the actions share one cell as wide as the wider, so a hover moves no text. */
@@ -107,10 +107,10 @@
   justify-content: flex-end;
   opacity: 0;
 }
-.kg-row:is(:hover, :has(:focus-visible), [data-actions]) .kg-row__actions {
+.kg-row:is(:hover, [data-focus-visible-within], [data-actions]) .kg-row__actions {
   opacity: 1;
 }
-.kg-row:is(:hover, :has(:focus-visible), [data-actions])
+.kg-row:is(:hover, [data-focus-visible-within], [data-actions])
   .kg-row__actions:not(:empty)
   + .kg-row__counts {
   opacity: 0;

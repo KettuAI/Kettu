@@ -5,23 +5,38 @@ import { ColumnScroller, HostAway, ThreadSkeleton } from '@renderer/features/ses
 import { ClosePaneButton } from '@renderer/features/shell/header-tools'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { isWeb } from '@renderer/lib/platform'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { pendingForPane, usePendingSession } from '@renderer/stores/pending-sessions'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useViewStore } from '@renderer/stores/view'
 import { KeptSessions } from './kept-sessions'
+import { keptSessionCap } from './kept-views'
 import { allPanes, findPane, type PaneView } from './layout'
 import { newSessionFolder, newSessionProject } from './new-session-project'
 import { usePane } from './pane-context'
 
-/** How many sessions a window keeps drawn besides those it shows, shared among its panes. */
-const MAX_KEPT = 5
-
 /** What a pane shows: a session, a session being created, or New session. */
-export const PaneContent = memo(function PaneContent({ paneId }: { paneId: string }) {
-  const view = useViewStore((s) => findPane(s.layout, paneId)?.view)
-  const panes = useViewStore((s) => allPanes(s.layout).length)
+export const PaneContent = memo(function PaneContent({
+  paneId,
+  view: passedView,
+  panes: passedPanes,
+}: {
+  paneId: string
+  /** Optional deferred pane view supplied by SplitView so PaneContext and PaneContent stay in lockstep. */
+  view?: PaneView
+  /** Optional total pane count matching `view`. */
+  panes?: number
+}) {
+  const storeView = useViewStore((s) =>
+    passedView === undefined ? findPane(s.layout, paneId)?.view : undefined,
+  )
+  const storePanes = useViewStore((s) =>
+    passedPanes === undefined ? allPanes(s.layout).length : 0,
+  )
+  const view = passedView ?? storeView
+  const panes = passedPanes ?? storePanes
   const listed = useSessionsStore((s) => view?.kind === 'session' && !!s.byId[view.sessionId])
   if (!view) return null
   const waitsFor = view.kind === 'session' && !listed ? hostOfPath(view.projectPath) : null
@@ -30,7 +45,7 @@ export const PaneContent = memo(function PaneContent({ paneId }: { paneId: strin
       <KeptSessions
         paneId={paneId}
         sessionId={view.kind === 'session' && waitsFor === null ? view.sessionId : null}
-        keep={Math.max(1, Math.floor(MAX_KEPT / panes))}
+        keep={keptSessionCap({ isWeb, panes })}
       />
       {waitsFor !== null && <WaitingForHost hostId={waitsFor} />}
       {view.kind === 'new' && <NewContent paneId={paneId} view={view} />}

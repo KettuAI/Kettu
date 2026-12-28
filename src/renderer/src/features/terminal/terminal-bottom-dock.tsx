@@ -764,6 +764,8 @@ function BottomTerminalTab({
         data-control={item.control ?? undefined}
         data-dragging={isDragging || undefined}
         data-editing={editing || undefined}
+        data-closable={!editing && !readOnly && !themed ? '' : undefined}
+        data-has-dot={item.dot ? '' : undefined}
       >
         {themed ? (
           <ThemedControl

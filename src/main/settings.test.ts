@@ -1324,6 +1324,33 @@ describe('strict permissions', () => {
   })
 })
 
+describe('tool-call loop hard abort cap (#11738)', () => {
+  it('defaults to null (off), validates allowed caps, stays host-scoped, and exposes catalog metadata', () => {
+    expect(DEFAULT_SETTINGS.general.toolLoopAbortCap).toBeNull()
+    expect(hostSettings(DEFAULT_SETTINGS, 'en').toolLoopAbortCap).toBeNull()
+    expect(splitSettingsPatch({ general: { toolLoopAbortCap: 8 } })).toEqual({
+      host: { general: { toolLoopAbortCap: 8 } },
+      client: null,
+    })
+    for (const bad of [0, 3, 5, 99, '8', false]) {
+      expect(() => validateSettingsPatch({ general: { toolLoopAbortCap: bad as never } })).toThrow()
+    }
+    const updated = mergeSettings(DEFAULT_SETTINGS, { general: { toolLoopAbortCap: 8 } })
+    expect(hostSettingsPart(updated).general.toolLoopAbortCap).toBe(8)
+    expect(hostSettings(updated, 'en').toolLoopAbortCap).toBe(8)
+
+    const older = hostSettingsPart(updated)
+    delete older.general.toolLoopAbortCap
+    expect(withHostSettings(DEFAULT_SETTINGS, older).general.toolLoopAbortCap).toBeNull()
+
+    const entry = CATALOG['general.tool-loop-abort-cap']
+    expect(entry.section).toBe('agents')
+    expect(entry.row).toBe('tool-loop-abort-cap')
+    expect(entry.access).toBe('ask')
+    expect(entry.plugins).toBe('closed')
+  })
+})
+
 describe('letting agents type passwords', () => {
   it('is off until the user turns it on', () => {
     expect(DEFAULT_SETTINGS.general.agentPasswords).toBe(false)
@@ -2796,7 +2823,7 @@ describe('the relay a host uses', () => {
 describe('sending while a turn is running', () => {
   it('queues by default and keeps a valid choice on load', async () => {
     expect((await SettingsStore.load(dir)).get().general.runningSend).toBe('queue')
-    for (const choice of ['queue', 'steer'] as const) {
+    for (const choice of ['queue', 'steer', 'quickReply'] as const) {
       await save({ version: 1, general: { runningSend: choice } })
       expect((await SettingsStore.load(dir)).get().general.runningSend).toBe(choice)
     }
@@ -2806,15 +2833,17 @@ describe('sending while a turn is running', () => {
     }
   })
 
-  it('accepts queue or steer in a change, refuses the rest, and keeps it on the client', () => {
-    const patch = validateSettingsPatch({ general: { runningSend: 'steer' } })
-    expect(patch).toEqual({ general: { runningSend: 'steer' } })
-    const next = mergeSettings(DEFAULT_SETTINGS, patch)
-    expect(next.general.runningSend).toBe('steer')
-    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
-    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).general.runningSend).toBe(
-      'steer',
-    )
+  it('accepts queue, steer, or quickReply in a change, refuses the rest, and keeps it on the client', () => {
+    for (const choice of ['steer', 'quickReply'] as const) {
+      const patch = validateSettingsPatch({ general: { runningSend: choice } })
+      expect(patch).toEqual({ general: { runningSend: choice } })
+      const next = mergeSettings(DEFAULT_SETTINGS, patch)
+      expect(next.general.runningSend).toBe(choice)
+      expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+      expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).general.runningSend).toBe(
+        choice,
+      )
+    }
     for (const bad of ['now', '', false, null, 0]) {
       expect(() => validateSettingsPatch({ general: { runningSend: bad } })).toThrow()
     }
@@ -5843,6 +5872,47 @@ describe('global toggle window shortcut setting (#4242)', () => {
   })
 })
 
+describe('stop running session shortcut setting (#12224)', () => {
+  it('defaults to esc, validates presets and custom shortcuts, and persists cleanly', async () => {
+    expect(DEFAULT_SETTINGS.shortcuts.stopSession).toBe('esc')
+    expect(CATALOG['shortcuts.stopSession']?.section).toBe('shortcuts')
+    expect(CATALOG['shortcuts.stopSession']?.get?.(DEFAULT_SETTINGS, null)).toBe('esc')
+
+    const doubleEsc = mergeSettings(
+      DEFAULT_SETTINGS,
+      validateSettingsPatch({ shortcuts: { stopSession: 'double-esc' } }),
+    )
+    expect(doubleEsc.shortcuts.stopSession).toBe('double-esc')
+    expect(changedSections(DEFAULT_SETTINGS, doubleEsc).has('shortcuts')).toBe(true)
+
+    const custom = mergeSettings(
+      doubleEsc,
+      validateSettingsPatch({ shortcuts: { stopSession: 'cmd+.' } }),
+    )
+    expect(custom.shortcuts.stopSession).toBe('Mod+.')
+
+    const off = mergeSettings(custom, validateSettingsPatch({ shortcuts: { stopSession: 'off' } }))
+    expect(off.shortcuts.stopSession).toBe('off')
+
+    for (const bad of ['K', 'Shift+A', 'Mod+C', 'Mod+Q', 'Esc', '', null, 123, {}]) {
+      expect(() => validateSettingsPatch({ shortcuts: { stopSession: bad as never } })).toThrow()
+    }
+
+    const legacy = parseSettingsFile({ version: 1, shortcuts: { overrides: {} } })
+    expect(legacy.settings.shortcuts.stopSession).toBe('esc')
+    expect(legacy.problems).toEqual([])
+
+    const invalidDisk = parseSettingsFile({ version: 1, shortcuts: { stopSession: 'Mod+C' } })
+    expect(invalidDisk.settings.shortcuts.stopSession).toBe('esc')
+    expect(invalidDisk.problems.length).toBeGreaterThan(0)
+
+    const store = await SettingsStore.load(dir)
+    store.update({ shortcuts: { stopSession: 'double-esc' } })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().shortcuts.stopSession).toBe('double-esc')
+  })
+})
+
 describe('area capture shortcut setting', () => {
   it('starts unset and in the foreground only, and keeps valid values across a restart', async () => {
     expect(DEFAULT_SETTINGS.shortcuts).toMatchObject({ captureArea: '', captureAreaGlobal: false })
@@ -6399,10 +6469,18 @@ describe('agents.antigravity.autoCompactThreshold setting', () => {
     expect(antigravityAutoCompactThreshold(store.get())).toBe(85)
 
     // Old settings file without the field keeps the default 85% threshold.
-    await save({ version: 1, agents: { antigravity: { enabled: true } } })
-    const legacy = await SettingsStore.load(dir)
-    expect(legacy.get().agents.antigravity?.autoCompactThreshold).toBeUndefined()
-    expect(antigravityAutoCompactThreshold(legacy.get())).toBe(85)
+    const legacyDir = await mkdtemp(join(tmpdir(), 'kettu-settings-compact-legacy-'))
+    try {
+      await writeFile(
+        join(legacyDir, 'settings.json'),
+        JSON.stringify({ version: 1, agents: { antigravity: { enabled: true } } }),
+      )
+      const legacy = await SettingsStore.load(legacyDir)
+      expect(legacy.get().agents.antigravity?.autoCompactThreshold).toBeUndefined()
+      expect(antigravityAutoCompactThreshold(legacy.get())).toBe(85)
+    } finally {
+      await rm(legacyDir, { recursive: true, force: true })
+    }
 
     expect(
       validateSettingsPatch({ agents: { antigravity: { autoCompactThreshold: 70 } } }),
@@ -6491,6 +6569,59 @@ describe('notifications.islandStyle setting', () => {
     await store.flush()
     expect(store.get().notifications.islandStyle).toBe('pill')
     expect((await SettingsStore.load(dir)).get().notifications.islandStyle).toBe('pill')
+  })
+})
+
+describe('notifications.islandDisplay setting', () => {
+  it('defaults to follow, validates follow/cursor/fixed, and persists across reloads', async () => {
+    const store = await SettingsStore.load(dir)
+    expect(store.get().notifications.islandDisplay).toEqual({ mode: 'follow' })
+
+    expect(validateSettingsPatch({ notifications: { islandDisplay: { mode: 'cursor' } } })).toEqual(
+      {
+        notifications: { islandDisplay: { mode: 'cursor' } },
+      },
+    )
+    expect(
+      validateSettingsPatch({
+        notifications: {
+          islandDisplay: { mode: 'fixed', displayId: 69734400, name: 'DELL U2723QE' },
+        },
+      }),
+    ).toEqual({
+      notifications: {
+        islandDisplay: { mode: 'fixed', displayId: 69734400, name: 'DELL U2723QE' },
+      },
+    })
+    expect(() =>
+      validateSettingsPatch({ notifications: { islandDisplay: { mode: 'fixed', displayId: 0 } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({
+        notifications: { islandDisplay: { mode: 'follow', displayId: 1 } as never },
+      }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ notifications: { islandDisplay: { mode: 'other' } as never } }),
+    ).toThrow()
+
+    store.update({
+      notifications: {
+        islandDisplay: { mode: 'fixed', displayId: 69734400, name: 'DELL U2723QE' },
+      },
+    })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().notifications.islandDisplay).toEqual({
+      mode: 'fixed',
+      displayId: 69734400,
+      name: 'DELL U2723QE',
+    })
+
+    store.update({ notifications: { islandDisplay: { mode: 'follow' } } })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().notifications.islandDisplay).toEqual({
+      mode: 'follow',
+    })
   })
 })
 
@@ -7518,5 +7649,127 @@ describe('where direct connections listen, on load', () => {
     expect(patch(null)).not.toThrow()
     expect(patch([{ address: '0.0.0.0' }])).toThrow()
     expect(patch('all')).toThrow()
+  })
+})
+
+describe('SettingsStore external edit detection and field-level merge (#12310)', () => {
+  it('merges only modified fields onto externally edited settings.json and refreshes in-memory state', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-ext-merge-'))
+    const filePath = join(dir, 'settings.json')
+    try {
+      const store = await SettingsStore.load(dir)
+      store.update({
+        appearance: { textSize: 13 },
+        remote: { webRemoteAdmin: false, direct: { web: false } },
+      })
+      await store.flush()
+
+      const observed: Array<{ textSize: number; webRemoteAdmin: boolean; sections: string[] }> = []
+      store.onChange((next, changed) => {
+        observed.push({
+          textSize: next.appearance.textSize,
+          webRemoteAdmin: next.remote.webRemoteAdmin,
+          sections: [...changed].sort(),
+        })
+      })
+
+      // External edit modifies appearance.textSize (same byte length: 13 -> 16) and remote.webRemoteAdmin.
+      const onDisk = JSON.parse(await readFile(filePath, 'utf8'))
+      onDisk.appearance.textSize = 16
+      onDisk.remote.webRemoteAdmin = true
+      await writeFile(filePath, `${JSON.stringify(onDisk, null, 2)}\n`, 'utf8')
+
+      // Unrelated local write only touches diagnostics.verboseUntil.
+      const until = Date.now() + 60_000
+      store.update({ diagnostics: { verboseUntil: until } })
+      await store.flush()
+
+      const saved = JSON.parse(await readFile(filePath, 'utf8'))
+      expect(saved.appearance.textSize).toBe(16)
+      expect(saved.remote.webRemoteAdmin).toBe(true)
+      expect(saved.diagnostics.verboseUntil).toBe(until)
+
+      // In-memory state and listeners refreshed with the external edits.
+      expect(store.get().appearance.textSize).toBe(16)
+      expect(store.get().remote.webRemoteAdmin).toBe(true)
+      expect(store.get().diagnostics.verboseUntil).toBe(until)
+      expect(observed.some((entry) => entry.sections.includes('appearance'))).toBe(true)
+      expect(observed.some((entry) => entry.sections.includes('remote'))).toBe(true)
+
+      // Sibling keys within the same section (`remote`) also merge cleanly.
+      const onDisk2 = JSON.parse(await readFile(filePath, 'utf8'))
+      onDisk2.remote.webRemoteAdmin = false
+      await writeFile(filePath, `${JSON.stringify(onDisk2, null, 2)}\n`, 'utf8')
+
+      store.update({ remote: { direct: { web: true } } })
+      await store.flush()
+
+      const saved2 = JSON.parse(await readFile(filePath, 'utf8'))
+      expect(saved2.remote.webRemoteAdmin).toBe(false)
+      expect(saved2.remote.direct.web).toBe(true)
+      expect(store.get().remote.webRemoteAdmin).toBe(false)
+      expect(store.get().remote.direct.web).toBe(true)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses to overwrite settings.json when externally replaced by a newer version, corrupt JSON, or invalid schema (#12310)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-ext-guard-'))
+    const filePath = join(dir, 'settings.json')
+    try {
+      const store = await SettingsStore.load(dir)
+      store.update({ appearance: { textSize: 15 } })
+      await store.flush()
+
+      // 1. External edit upgrades file to a newer schema version.
+      const newerRaw = `${JSON.stringify({ version: 99999, appearance: { textSize: 20 } }, null, 2)}\n`
+      await writeFile(filePath, newerRaw, 'utf8')
+      store.update({ diagnostics: { verboseUntil: Date.now() + 60_000 } })
+      await expect(store.flush()).rejects.toThrow(/newer version/i)
+      expect(await readFile(filePath, 'utf8')).toBe(newerRaw)
+      expect(store.hasPendingWrite).toBe(false)
+
+      // 2. External edit leaves corrupt JSON.
+      await writeFile(filePath, '{ not valid json', 'utf8')
+      store.update({ diagnostics: { verboseUntil: null } })
+      await expect(store.flush()).rejects.toThrow(/corrupt/i)
+      expect(await readFile(filePath, 'utf8')).toBe('{ not valid json')
+      expect(store.hasPendingWrite).toBe(false)
+
+      // 3. External edit writes invalid field value.
+      const invalidRaw = `${JSON.stringify({ version: 1, proxy: { mode: 'bogus' } })}\n`
+      await writeFile(filePath, invalidRaw, 'utf8')
+      store.update({ appearance: { textSize: 16 } })
+      await expect(store.flush()).rejects.toThrow(/invalid/i)
+      expect(await readFile(filePath, 'utf8')).toBe(invalidRaw)
+      expect(store.hasPendingWrite).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('applies only current changes onto defaults when settings.json was externally deleted (#12310)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-ext-del-'))
+    const filePath = join(dir, 'settings.json')
+    try {
+      const store = await SettingsStore.load(dir)
+      store.update({ appearance: { textSize: 19 }, remote: { webRemoteAdmin: true } })
+      await store.flush()
+
+      await rm(filePath)
+      const until = Date.now() + 60_000
+      store.update({ diagnostics: { verboseUntil: until } })
+      await store.flush()
+
+      const saved = JSON.parse(await readFile(filePath, 'utf8'))
+      expect(saved.diagnostics.verboseUntil).toBe(until)
+      // Previously modified fields are not resurrected after external deletion.
+      expect(saved.appearance.textSize).toBe(DEFAULT_SETTINGS.appearance.textSize)
+      expect(saved.remote.webRemoteAdmin).toBe(DEFAULT_SETTINGS.remote.webRemoteAdmin)
+      expect(store.get().appearance.textSize).toBe(DEFAULT_SETTINGS.appearance.textSize)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

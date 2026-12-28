@@ -216,6 +216,134 @@ describe('a picture a result names', () => {
       drawing: { state: 'left' },
     })
   })
+
+  it('accumulates distinct inline images across separate result calls and stays drawing until all tracked jobs settle (#12984)', () => {
+    const imgA = {
+      type: 'ref' as const,
+      ref: { kind: 'image' as const, mimeType: 'image/png', data: 'IMG_A_DATA' },
+    }
+    const imgB = {
+      type: 'ref' as const,
+      ref: { kind: 'image' as const, mimeType: 'image/png', data: 'IMG_B_DATA' },
+    }
+    const finishWithRef = (live: Live, id: string, refs: ToolEntry['content']) => {
+      patch(live, [{ op: 'entry.update', id, changes: { status: 'completed', content: refs } }])
+    }
+
+    // Sequential forward order
+    const live = session()
+    start(live, 'a', 'pics: generate_image', { prompt: 'two foxes', count: 2 })
+    end(live, 'a', 'Call generation_result with id img_11111 and id img_22222.')
+    expect(tool(live, 'a').drawing).toMatchObject({ state: 'drawing', count: 2 })
+
+    start(live, 'b1', 'pics: generation_result', { id: 'img_11111' })
+    expect(tool(live, 'b1').drawingOf).toBe('a')
+    finishWithRef(live, 'b1', [imgA])
+    // First result is attached, while drawing stays active until img_22222 settles.
+    expect(tool(live, 'a').drawing?.state).toBe('drawing')
+    expect(tool(live, 'a').content.filter((c) => c.type === 'ref')).toEqual([imgA])
+
+    // Duplicate poll of img_11111 does not duplicate imgA.
+    start(live, 'b1-dup', 'pics: generation_result', { id: 'img_11111' })
+    finishWithRef(live, 'b1-dup', [imgA])
+    expect(tool(live, 'a').drawing?.state).toBe('drawing')
+    expect(tool(live, 'a').content.filter((c) => c.type === 'ref')).toEqual([imgA])
+
+    start(live, 'b2', 'pics: generation_result', { id: 'img_22222' })
+    expect(tool(live, 'b2').drawingOf).toBe('a')
+    finishWithRef(live, 'b2', [imgB])
+    expect(tool(live, 'a').drawing?.state).toBe('done')
+    expect(tool(live, 'a').content.filter((c) => c.type === 'ref')).toEqual([imgA, imgB])
+
+    // Overlapping requests completing in reverse order
+    const rev = session('s-rev')
+    start(rev, 'a', 'pics: generate_image', { prompt: 'two foxes', count: 2 })
+    end(rev, 'a', 'Call generation_result with id img_33333 and id img_44444.')
+    start(rev, 'b1', 'pics: generation_result', { id: 'img_33333' })
+    start(rev, 'b2', 'pics: generation_result', { id: 'img_44444' })
+    finishWithRef(rev, 'b2', [imgB])
+    expect(tool(rev, 'a').drawing?.state).toBe('drawing')
+    expect(tool(rev, 'a').content.filter((c) => c.type === 'ref')).toEqual([imgB])
+    finishWithRef(rev, 'b1', [imgA])
+    expect(tool(rev, 'a').drawing?.state).toBe('done')
+    expect(tool(rev, 'a').content.filter((c) => c.type === 'ref')).toEqual([imgB, imgA])
+
+    // Replay mode (live.turn === null, replaying === true) still accumulates both images
+    const replayed = {
+      id: 's-replay',
+      turn: null,
+      replaying: true,
+      thread: { session: null, order: [], byId: {} },
+    } as unknown as Live
+    start(replayed, 'a', 'pics: generate_image', { prompt: 'two foxes', count: 2 })
+    end(replayed, 'a', 'Call generation_result with id img_55555 and id img_66666.')
+    start(replayed, 'b1', 'pics: generation_result', { id: 'img_55555' })
+    finishWithRef(replayed, 'b1', [imgA])
+    start(replayed, 'b2', 'pics: generation_result', { id: 'img_66666' })
+    finishWithRef(replayed, 'b2', [imgB])
+    expect(tool(replayed, 'a').drawing?.state).toBe('done')
+    expect(tool(replayed, 'a').content.filter((c) => c.type === 'ref')).toEqual([imgA, imgB])
+  })
+
+  it('keeps drawing across file-based multi-job calls and preserves partial results on failure or turn end (#12984)', async () => {
+    // Two file-based jobs keep drawing state until both files settle.
+    const live = session()
+    start(live, 'a', 'pics: generate_image', { prompt: 'two foxes', count: 2 })
+    end(live, 'a', 'Call generation_result with id img_77777 and id img_88888.')
+    const f1 = picture('fox-1.png')
+    const f2 = picture('fox-2.png')
+    start(live, 'b1', 'pics: generation_result', { id: 'img_77777' })
+    end(live, 'b1', `Saved to ${f1}`)
+    await expect.poll(() => paths(live, 'a'), { interval: 5 }).toEqual([f1])
+    expect(tool(live, 'a').drawing?.state).toBe('drawing')
+
+    start(live, 'b2', 'pics: generation_result', { id: 'img_88888' })
+    end(live, 'b2', `Saved to ${f2}`)
+    await over(live, 'a')
+    expect(tool(live, 'a').drawing?.state).toBe('done')
+    expect(paths(live, 'a')).toEqual([f1, f2])
+
+    // If the second job fails after the first succeeded, the first image is kept as done.
+    const partialFail = session('s-partial-fail')
+    start(partialFail, 'a', 'pics: generate_image', { prompt: 'two foxes', count: 2 })
+    end(partialFail, 'a', 'Call generation_result with id img_91111 and id img_92222.')
+    start(partialFail, 'b1', 'pics: generation_result', { id: 'img_91111' })
+    patch(partialFail, [
+      {
+        op: 'entry.update',
+        id: 'b1',
+        changes: {
+          status: 'completed',
+          content: [{ type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: 'IMG_1' } }],
+        },
+      },
+    ])
+    expect(tool(partialFail, 'a').drawing?.state).toBe('drawing')
+    start(partialFail, 'b2', 'pics: generation_result', { id: 'img_92222' })
+    end(partialFail, 'b2', 'Error: backend timeout', 'failed')
+    expect(tool(partialFail, 'a').drawing?.state).toBe('done')
+    expect(tool(partialFail, 'a').content.filter((c) => c.type === 'ref')).toHaveLength(1)
+
+    // If the turn ends while the second job was never polled, the first image settles to done (not left).
+    const partialTurnEnd = session('s-partial-end')
+    start(partialTurnEnd, 'a', 'pics: generate_image', { prompt: 'two foxes', count: 2 })
+    end(partialTurnEnd, 'a', 'Call generation_result with id img_93333 and id img_94444.')
+    start(partialTurnEnd, 'b1', 'pics: generation_result', { id: 'img_93333' })
+    patch(partialTurnEnd, [
+      {
+        op: 'entry.update',
+        id: 'b1',
+        changes: {
+          status: 'completed',
+          content: [{ type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: 'IMG_1' } }],
+        },
+      },
+    ])
+    expect(tool(partialTurnEnd, 'a').drawing?.state).toBe('drawing')
+    drawings.turnEnded(partialTurnEnd)
+    expect(tool(partialTurnEnd, 'a').drawing?.state).toBe('done')
+    expect(tool(partialTurnEnd, 'a').content.filter((c) => c.type === 'ref')).toHaveLength(1)
+  })
 })
 
 describe('a picture given as a web address', () => {

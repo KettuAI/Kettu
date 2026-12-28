@@ -31,7 +31,7 @@ const SIDEBAR_GLIDE: GlideFillOptions = {
       '[aria-current="page"], [data-multi-selected], [data-popup-open]:not([data-base-ui-tooltip-trigger]), .kettu-row-in-view, :focus-visible',
     ) ||
     !!row.parentElement?.matches(
-      `:is(${HOLDERS}):is([data-menu], [data-sticky], :has(:focus-visible))`,
+      `:is(${HOLDERS}):is([data-menu], [data-sticky], [data-focus-visible-within])`,
     ),
 }
 

@@ -19,6 +19,17 @@ import type {
   ThreadWrite,
 } from './model'
 import type { StoredOrigin } from './origins'
+import type { EntryStorageFormat } from './entry-codec'
+
+/** Serializable storage options forwarded from host to thread workers. */
+export interface ThreadWorkerStorageOptions {
+  /** Entry encoding format for new writes. Defaults to `'legacy'` (plaintext / KTGZ). */
+  entryFormat?: EntryStorageFormat
+  /** Write newly persisted blobs to `<stateDir>/blobs` + `blob_refs`. Defaults to `false`. */
+  externalBlobs?: boolean
+  /** Override external blob directory (defaults to `<dirname(file)>/blobs`). */
+  blobsDir?: string | null
+}
 
 /**
  * What the worker is started with: the database, and the folder of the artifacts' HTML. A
@@ -28,6 +39,8 @@ export interface ThreadWorkerData {
   file: string
   contentDir: string | null
   reader?: boolean
+  /** Optional storage format settings (default keeps legacy writes for upgrade compatibility). */
+  storage?: ThreadWorkerStorageOptions
   /** Defer initial search index reconcile until `setSearchExcluded` delivers the exclusion set. */
   deferSearchIndex?: boolean
   /** Initial session IDs excluded from the search index (e.g. archived `bot_work` sessions). */
@@ -142,6 +155,7 @@ export type ThreadRequest =
   | { id: number; op: 'excludeSearchSessions'; sessionIds: string[] }
   | { id: number; op: 'includeSearchSessions'; sessionIds: string[] }
   | { id: number; op: 'rebuildSearchIndex'; excludedSessionIds?: string[] }
+  | { id: number; op: 'shrinkMemory' }
   | { id: number; op: 'close' }
 
 /** 大线程 `load` 响应的分片原始 UTF-8 JSON 数组载荷，经 Transferable 零拷贝回传后在宿主侧逐片解析。 */

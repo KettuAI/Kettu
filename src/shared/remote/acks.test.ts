@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BYTES_PER_FRAME } from './channel'
 import type { Ack } from './protocol'
 import { ACK_BYTES, ACK_EVERY, ACK_MS, Acknowledger } from './acks'
 
@@ -7,10 +8,11 @@ afterEach(() => {
 })
 
 describe('Acknowledger', () => {
-  it('coalesces sparse messages for ACK_MS (150ms) before flushing', () => {
+  it('coalesces sparse messages for ACK_MS before flushing', () => {
     vi.useFakeTimers()
-    expect(ACK_MS).toBe(150)
+    expect(ACK_MS).toBe(40)
     expect(ACK_EVERY).toBe(32)
+    expect(ACK_BYTES).toBe(4 * BYTES_PER_FRAME)
 
     const sent: Ack[] = []
     const acks = new Acknowledger((ack) => sent.push(ack))
@@ -28,7 +30,7 @@ describe('Acknowledger', () => {
     expect(sent).toEqual([{ type: 'ack', received: 3 }])
   })
 
-  it('flushes immediately once a burst hits ACK_EVERY or ACK_BYTES', () => {
+  it('flushes immediately once a burst hits ACK_EVERY or 4 full stream frames (#11247)', () => {
     vi.useFakeTimers()
     const sent: Ack[] = []
     const acks = new Acknowledger((ack) => sent.push(ack))
@@ -39,11 +41,13 @@ describe('Acknowledger', () => {
     acks.counted()
     expect(sent).toEqual([{ type: 'ack', received: ACK_EVERY }])
 
-    // Stream byte threshold flushes immediately as well.
-    acks.counted(ACK_BYTES)
+    // Exactly 4 full stream frames must trigger an immediate ACK without waiting for a 5th frame.
+    for (let i = 0; i < 3; i++) acks.counted(BYTES_PER_FRAME)
+    expect(sent).toHaveLength(1)
+    acks.counted(BYTES_PER_FRAME)
     expect(sent).toEqual([
       { type: 'ack', received: ACK_EVERY },
-      { type: 'ack', received: ACK_EVERY + 1 },
+      { type: 'ack', received: ACK_EVERY + 4 },
     ])
 
     // No dangling timer should fire after immediate flushes.

@@ -10574,3 +10574,219 @@ describe('leading <thinking> streaming with Codex marker stripping and turn abor
     connection.close()
   })
 })
+
+describe('thread/resume kettu MCP injection across release-and-restore cycles (#11236)', () => {
+  const kettuServer = (token: string) => ({
+    type: 'http' as const,
+    name: 'kettu',
+    url: 'http://127.0.0.1:9/mcp',
+    headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
+    autoAllow: ['report_step'],
+    prompt: 'Call report_step when finished.',
+  })
+
+  it('recovers missing kettu MCP after release-and-restore by unsubscribing and retrying thread/resume', async () => {
+    const server = new FakeAppServer()
+    const h = hooks()
+    const connection = new CodexConnection(
+      server.transport,
+      h.value,
+      { spec: SPEC, env: { HOME: '/home' }, platform: 'darwin' },
+      { kettuMcpCloseWaitMs: 10, kettuMcpStartupWaitMs: 50 },
+    )
+    await connection.initialize('1.2.3')
+
+    // Initial workflow step session starts with kettu MCP mounted.
+    const opened = await connection.newSession('/project', { mcpServers: [kettuServer('tok-1')] })
+    const threadId = opened.sessionId
+
+    // Release (e.g. out of view / memory critical): thread/unsubscribe runs and drops local thread state.
+    server.on('thread/unsubscribe', (params) => {
+      queueMicrotask(() => server.notify('thread/closed', { threadId: params.threadId }))
+      return { status: 'unsubscribed' }
+    })
+    await connection.closeSession(threadId)
+
+    // First thread/resume returns a thread missing kettu (only fastctx present); retry mounts kettu.
+    let resumeAttempt = 0
+    server.on('thread/resume', (params) => {
+      resumeAttempt += 1
+      server.mcpServers =
+        resumeAttempt === 1
+          ? [
+              {
+                name: 'fastctx',
+                runtimeStatus: 'connected',
+                tools: { search: {} },
+                toolsError: null,
+                authStatus: 'unsupported',
+              },
+            ]
+          : [
+              {
+                name: 'fastctx',
+                runtimeStatus: 'connected',
+                tools: { search: {} },
+                toolsError: null,
+                authStatus: 'unsupported',
+              },
+              {
+                name: 'kettu',
+                runtimeStatus: 'connected',
+                tools: { report_step: {} },
+                toolsError: null,
+                authStatus: 'bearerToken',
+              },
+            ]
+      return threadResponse(params.threadId as string)
+    })
+
+    await connection.resumeSession(threadId, '/project', { mcpServers: [kettuServer('tok-2')] })
+
+    expect(server.sent('thread/resume')).toHaveLength(2)
+    for (const call of server.sent('thread/resume')) {
+      expect(call).toMatchObject({
+        threadId,
+        config: {
+          mcp_servers: {
+            kettu: {
+              url: 'http://127.0.0.1:9/mcp',
+              http_headers: { Authorization: 'Bearer tok-2' },
+              tools: { report_step: { approval_mode: 'approve' } },
+            },
+          },
+        },
+      })
+    }
+    expect(server.sent('thread/unsubscribe')).toEqual([{ threadId }, { threadId }])
+    expect(h.logs.some((line) => line.includes('did not mount MCP server "kettu"'))).toBe(true)
+    expect(h.logs.some((line) => line.includes('recovered MCP server "kettu"'))).toBe(true)
+    connection.close()
+  })
+
+  it('logs startup status failures and persistent kettu MCP mount failure after retry', async () => {
+    const server = new FakeAppServer()
+    const h = hooks()
+    const connection = new CodexConnection(
+      server.transport,
+      h.value,
+      { spec: SPEC, env: { HOME: '/home' }, platform: 'darwin' },
+      { kettuMcpCloseWaitMs: 10, kettuMcpStartupWaitMs: 50 },
+    )
+    await connection.initialize('1.2.3')
+
+    server.on('thread/unsubscribe', () => ({ status: 'notLoaded' }))
+    server.on('thread/resume', (params) => {
+      const id = params.threadId as string
+      server.notify('mcpServer/startupStatus/updated', {
+        threadId: id,
+        name: 'kettu',
+        status: 'failed',
+        error: 'HTTP 503 Service Unavailable',
+      })
+      server.mcpServers = [
+        {
+          name: 'kettu',
+          runtimeStatus: 'failed',
+          tools: {},
+          toolsError: 'HTTP 503 Service Unavailable',
+          authStatus: 'bearerToken',
+        },
+      ]
+      return threadResponse(id)
+    })
+
+    await connection.loadSession('thread-wf-1', '/project', {
+      mcpServers: [kettuServer('tok-fresh')],
+    })
+
+    expect(server.sent('thread/resume')).toHaveLength(2)
+    expect(
+      h.logs.some(
+        (line) =>
+          line.includes('Codex MCP server "kettu" failed on thread thread-wf-1') &&
+          line.includes('HTTP 503 Service Unavailable'),
+      ),
+    ).toBe(true)
+    expect(
+      h.logs.some(
+        (line) =>
+          line.includes('still lacks healthy MCP server "kettu" after retry') &&
+          line.includes('HTTP 503 Service Unavailable'),
+      ),
+    ).toBe(true)
+    connection.close()
+  })
+
+  it('preserves cached config/read MCP layers across transient failures so kettu never collides on resume', async () => {
+    const server = new FakeAppServer()
+    const h = hooks()
+    const connection = new CodexConnection(
+      server.transport,
+      h.value,
+      { spec: SPEC, env: { HOME: '/home' }, platform: 'darwin' },
+      { kettuMcpCloseWaitMs: 10, kettuMcpStartupWaitMs: 50 },
+    )
+    await connection.initialize('1.2.3')
+
+    let configCalls = 0
+    server.on('config/read', () => {
+      configCalls += 1
+      if (configCalls > 1) throw new FakeRpcError(-32603, 'temporary memory pressure')
+      return {
+        config: {
+          mcp_servers: {
+            kettu: { command: 'kettu-mcp-bridge.exe', args: ['kettu'] },
+          },
+        },
+        layers: [
+          {
+            name: { type: 'user', file: '/home/.codex/config.toml' },
+            config: {
+              mcp_servers: {
+                kettu: { command: 'kettu-mcp-bridge.exe', args: ['kettu'] },
+              },
+            },
+          },
+        ],
+      }
+    })
+    server.mcpServers = [
+      {
+        name: 'kettu-kettu',
+        runtimeStatus: 'connected',
+        tools: { report_step: {} },
+        toolsError: null,
+        authStatus: 'bearerToken',
+      },
+    ]
+
+    const opened = await connection.newSession('/project', { mcpServers: [kettuServer('tok-1')] })
+    await connection.closeSession(opened.sessionId)
+    await connection.resumeSession(opened.sessionId, '/project', {
+      mcpServers: [kettuServer('tok-2')],
+    })
+
+    expect(server.sent('thread/resume')).toHaveLength(1)
+    expect(server.sent('thread/resume')[0]).toMatchObject({
+      config: {
+        mcp_servers: {
+          'kettu-kettu': {
+            url: 'http://127.0.0.1:9/mcp',
+            http_headers: { Authorization: 'Bearer tok-2' },
+            tools: { report_step: { approval_mode: 'approve' } },
+          },
+          kettu: { command: 'kettu-mcp-bridge.exe', enabled: false },
+        },
+      },
+    })
+    expect(
+      h.logs.some(
+        (line) =>
+          line.includes('Codex config/read failed for /project') &&
+          line.includes('temporary memory pressure'),
+      ),
+    ).toBe(true)
+    connection.close()
+  })
+})

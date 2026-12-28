@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -1625,9 +1625,6 @@ function PermissionPicker({
         ? t('workflow.permission.inheritBadge', { mode: inheritedName })
         : t('workflow.permission.inherit')
       : t(`workflow.permission.modes.${value}.name`)
-  const inheritHint = inheritedName
-    ? t('workflow.permission.inheritHintNamed', { mode: inheritedName })
-    : t('workflow.permission.inheritHintDefault')
 
   return (
     <DropdownMenu>
@@ -1652,7 +1649,7 @@ function PermissionPicker({
         <span className="min-w-0 truncate">{triggerLabel}</span>
         <Glyph icon={ArrowDown01Icon} size={11} className="shrink-0 text-tertiary" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="start" sideOffset={6} className="w-76">
+      <DropdownMenuContent side="top" align="start" sideOffset={6} className="min-w-52">
         <DropdownMenuGroup>
           <DropdownMenuLabel>{t('workflow.permission.label')}</DropdownMenuLabel>
           <DropdownMenuRadioGroup
@@ -1662,15 +1659,12 @@ function PermissionPicker({
               if (str === 'inherit' || isWorkflowPermissionMode(str)) onChange(str)
             }}
           >
-            <DropdownMenuRadioItem value="inherit" closeOnClick className="py-1.5">
-              <Glyph
-                icon={MODE_GLYPH[inheritedLook]}
-                size={14}
-                className="mt-0.5 shrink-0 self-start text-icon"
-              />
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate font-medium">{t('workflow.permission.inherit')}</span>
-                <span className="truncate text-meta text-tertiary">{inheritHint}</span>
+            <DropdownMenuRadioItem value="inherit" closeOnClick>
+              <Glyph icon={MODE_GLYPH[inheritedLook]} size={14} className="shrink-0 text-icon" />
+              <span className="truncate font-medium">
+                {inheritedName
+                  ? t('workflow.permission.inheritBadge', { mode: inheritedName })
+                  : t('workflow.permission.inherit')}
               </span>
             </DropdownMenuRadioItem>
             <DropdownMenuSeparator />
@@ -1678,24 +1672,19 @@ function PermissionPicker({
               const look = modeLook(level)
               const danger = look === 'full'
               return (
-                <DropdownMenuRadioItem key={level} value={level} closeOnClick className="py-1.5">
-                  <Glyph
-                    icon={MODE_GLYPH[look]}
-                    size={14}
-                    className={cn(
-                      'mt-0.5 shrink-0 self-start',
-                      danger ? 'text-danger' : 'text-icon',
-                    )}
-                  />
-                  <span className="flex min-w-0 flex-1 flex-col">
+                <Fragment key={level}>
+                  {danger && <DropdownMenuSeparator />}
+                  <DropdownMenuRadioItem value={level} closeOnClick>
+                    <Glyph
+                      icon={MODE_GLYPH[look]}
+                      size={14}
+                      className={cn('shrink-0', danger ? 'text-danger' : 'text-icon')}
+                    />
                     <span className={cn('truncate font-medium', danger && 'text-danger')}>
                       {t(`workflow.permission.modes.${level}.name`)}
                     </span>
-                    <span className="truncate text-meta text-tertiary">
-                      {t(`workflow.permission.modes.${level}.description`)}
-                    </span>
-                  </span>
-                </DropdownMenuRadioItem>
+                  </DropdownMenuRadioItem>
+                </Fragment>
               )
             })}
           </DropdownMenuRadioGroup>

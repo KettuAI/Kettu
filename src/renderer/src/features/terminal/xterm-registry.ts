@@ -578,8 +578,9 @@ export function mount(instance: Instance, container: HTMLElement, webgl: boolean
 }
 
 /**
- * Takes the instance off the page while keeping its buffer, scroll position, and pooled WebGL
- * context so returning to this tab paints immediately without context rebuild flicker.
+ * Takes the instance off the page while keeping its buffer, scroll position, and live PTY intact.
+ * Releases its WebGL2 context once hidden so offscreen terminals do not hold GPU memory; returning
+ * to the tab transparently rebuilds WebGL in `mount()`.
  */
 export function unmount(instance: Instance, container?: HTMLElement | null): void {
   if (container && instance.container !== container) return
@@ -587,6 +588,12 @@ export function unmount(instance: Instance, container?: HTMLElement | null): voi
   instance.visible = false
   instance.container = null
   instance.element.remove()
+  if (instance.webgl) {
+    // Defer by one microtask so same-commit reparenting (e.g. side <-> bottom dock) keeps its context.
+    queueMicrotask(() => {
+      if (!instance.visible && !instance.disposed) releaseWebgl(instance)
+    })
+  }
   if (ready.get(instance.id) === instance) {
     touchHiddenPool(instance.id)
     evictHiddenIfFull()
@@ -682,10 +689,18 @@ function releaseWebgl(instance: Instance): void {
   const webgl = instance.webgl
   if (!webgl) return
   instance.webgl = null
-  webgl.addon.dispose()
+  try {
+    webgl.addon.dispose()
+  } catch {
+    // Ignore errors when the renderer has already detached from its canvas.
+  }
   // A disposed renderer leaves its context to the garbage collector, which the page's limit on
   // live contexts still counts until then.
-  webgl.canvas?.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext()
+  try {
+    webgl.canvas?.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext()
+  } catch {
+    // Ignore context-loss failures if the canvas context is already gone.
+  }
 }
 
 /**

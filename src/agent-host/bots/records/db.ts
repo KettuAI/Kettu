@@ -234,6 +234,16 @@ export class BotRecordsDb {
     return this.db ? foldWal(this.db, this.file, minBytes) : true
   }
 
+  /** Releases unused SQLite page cache memory while idle; safe no-op if closed. */
+  shrinkMemory(): void {
+    if (!this.db) return
+    try {
+      this.db.exec('PRAGMA shrink_memory')
+    } catch {
+      // Ignore closed or unavailable handles during idle memory shrink.
+    }
+  }
+
   close(): void {
     const { db } = this
     this.db = null

@@ -21,7 +21,6 @@ import path from 'node:path'
 import {
   normalizeLocalCustomSkillId,
   type HostSyncAppliedCustomSkill,
-  type HostSyncCustomSkillFile,
   type HostSyncCustomSkillInput,
   type HostSyncCustomSkillItem,
 } from '@shared/config-sync-bridge'
@@ -60,7 +59,11 @@ import { carriesTool, isForChosenBots, type BotCarry } from '@shared/bot-tools'
 import {
   cleanSyncedSkillDescription,
   isSyncBinaryFile,
+  readCustomSkillFilesForSync,
+  SYNC_CUSTOM_SKILL_MAX_FILE_BYTES,
+  SYNC_CUSTOM_SKILL_MAX_TOTAL_BYTES,
   validateSyncSkillRelativePath,
+  type CustomSkillSyncFsOps,
 } from './skill-sync-files'
 import type { MarketInspectLocalResult } from '@shared/market-inspect'
 import { RECENT_UPDATE_WINDOW_MS } from '@shared/skill-usage'
@@ -176,10 +179,6 @@ const PARTIAL = '.partial-'
 const RM_ASIDE = { recursive: true, force: true, maxRetries: 4, retryDelay: 50 } as const
 /** An update check reads a repository's commit from GitHub's API at most this often. */
 const FOLDER_CHECK_MS = 60 * 60_000
-/** 自建纯文本 Skill 云同步单文件体积上限（与主进程 provider.ts 对齐：128 KB）。 */
-const SYNC_CUSTOM_SKILL_MAX_FILE_BYTES = 128 * 1024
-/** 自建纯文本 Skill 云同步单目录总体积上限（与主进程 provider.ts 对齐：512 KB）。 */
-const SYNC_CUSTOM_SKILL_MAX_TOTAL_BYTES = 512 * 1024
 /** Saves a changed skill in the settings; a rejection puts its folders back. */
 export type SaveSkill = (skill: MarketSkill) => Promise<unknown>
 
@@ -655,52 +654,19 @@ export class MarketSkillsService {
   }
 
   /**
-   * 导出用户自建纯文本 Skill 目录（仅 `source === 'local'`，与 Marketplace 引用 `refs` 及插件技能彻底区分），
-   * 递归读取纯文本文件并跳过符号链接与二进制文件，交由主进程 provider.ts 做进一步脱敏与上限校验。
+   * Exports local plain-text custom skills (`source === 'local'`) for config sync.
+   * Non-ENOENT filesystem errors propagate so callers mark `skills.custom` unavailable instead of
+   * exporting an incomplete file list that would delete intact files on peers.
    */
-  async exportCustomSkillsForSync(): Promise<HostSyncCustomSkillInput[]> {
+  async exportCustomSkillsForSync(
+    fsOps?: CustomSkillSyncFsOps,
+  ): Promise<HostSyncCustomSkillInput[]> {
     const customSkills = this.deps.settings().filter((skill) => skill.source === 'local')
     const out: HostSyncCustomSkillInput[] = []
 
     for (const skill of customSkills) {
-      const dir = this.managedSkillDir(skill)
-      const rootInfo = await lstat(dir).catch(() => null)
-      if (!rootInfo || rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) continue
-
-      const files: HostSyncCustomSkillFile[] = []
-      let totalBytes = 0
-      const walk = async (currentDir: string, prefix: string, depth: number): Promise<void> => {
-        if (depth > 16) return
-        const entries = await readdir(currentDir, { withFileTypes: true }).catch(() => [])
-        for (const entry of entries) {
-          if (isIgnoredSkillEntry(entry)) continue
-          const full = path.join(currentDir, entry.name)
-          const info = await lstat(full).catch(() => null)
-          // 严禁跟随任何符号链接（包括目录与文件软链）
-          if (!info || info.isSymbolicLink()) continue
-          const relativePath = prefix === '' ? entry.name : `${prefix}/${entry.name}`
-          if (info.isDirectory()) {
-            await walk(full, relativePath, depth + 1)
-            continue
-          }
-          if (!info.isFile()) continue
-          if (info.size > SYNC_CUSTOM_SKILL_MAX_FILE_BYTES) continue
-          const safeRel = validateSyncSkillRelativePath(relativePath)
-          if (!safeRel) continue
-          const buf = await readFile(full).catch(() => null)
-          if (!buf || isSyncBinaryFile(safeRel, buf)) continue
-          if (totalBytes + buf.byteLength > SYNC_CUSTOM_SKILL_MAX_TOTAL_BYTES) continue
-          totalBytes += buf.byteLength
-          files.push({
-            relativePath: safeRel,
-            content: buf.toString('utf8'),
-          })
-        }
-      }
-
-      await walk(dir, '', 0)
-      if (files.length === 0 || !files.some((file) => file.relativePath === SKILL_FILE)) continue
-      files.sort((a, b) => a.relativePath.localeCompare(b.relativePath))
+      const files = await readCustomSkillFilesForSync(this.managedSkillDir(skill), fsOps)
+      if (!files) continue
       out.push({
         id: skill.id,
         name: skill.name,
@@ -2872,6 +2838,15 @@ export class MarketSkillsService {
         return config
           ? readSkillFolders(agentId, [path.join(config, 'skills')], 1, isManagedTarget)
           : []
+      case 'doubao':
+        return readSkillFolders(agentId, [agents], 1, isManagedTarget)
+      case 'gitlab-duo':
+        return readSkillFolders(
+          agentId,
+          [...(config ? [path.join(config, 'skills')] : []), agents],
+          1,
+          isManagedTarget,
+        )
       default:
         return []
     }

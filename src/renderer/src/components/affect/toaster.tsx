@@ -951,7 +951,7 @@ export const css = /* css */ `
 .ui-ts__title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--ui-ts-ink); font-weight: 500; line-height: calc(20px * var(--ui-scale)); overflow-wrap: anywhere; }
 .ui-ts__desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin-top: 1px; font-size: calc(13px * var(--ui-scale)); line-height: calc(18px * var(--ui-scale)); color: var(--ui-ts-muted); overflow-wrap: anywhere; }
 /* Changed text slides in with a soft blur; the old text fades out on top */
-.ui-ts__copy[data-changed] { animation: ui-ts-text-in 300ms var(--ui-ts-ease) both; }
+.ui-ts__copy[data-changed] { animation: ui-ts-text-in 300ms var(--ui-ts-ease) backwards; }
 .ui-ts__ghost { position: absolute; top: 0; left: 0; right: 0; pointer-events: none; animation: ui-ts-text-out 220ms ease both; }
 
 /* Status icon: one drawing that morphs from spinner to check or cross */

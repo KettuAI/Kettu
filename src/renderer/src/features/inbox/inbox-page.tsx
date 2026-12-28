@@ -1,11 +1,14 @@
 // Main Inbox page (`main.kind === 'overview'`):
-// - Wide windows: shows the selected sender's message (or the Bot's own chat, or empty state).
-// - Narrow windows (< 760px): shows the sender list + Request Bar first, then drills into a message.
-// - Keyboard shortcuts: ArrowUp/ArrowDown switch sender, R focuses reply input.
+// - Wide windows: shows the selected sender's message (or the Bot's own chat, or All-Clear / empty state).
+// - Narrow windows (< 760px): shows the grouped sender list + Request Bar first, then drills into a message.
+// - Leaving Inbox or removing the last message while Inbox is open returns the sidebar to Sessions.
+// - Keyboard shortcuts: ArrowUp/ArrowDown switch sender in visual group order, R focuses reply input.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { InboxIcon } from '@hugeicons/core-free-icons'
+import { InboxIcon, TickDouble02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { partitionInboxSenders } from '@shared/inbox-groups'
+import { resolveLastViewedSessionTarget } from '@shared/sidebar-activity-signals'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
@@ -14,10 +17,17 @@ import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { TopBar } from '@renderer/features/shell/top-bar'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { resolveShownBotChatSession, useBotsStore } from '@renderer/stores/bots'
-import { markSessionUnread } from '@renderer/stores/sessions'
-import { openBot, setInboxShownBot } from '@renderer/stores/view'
+import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'
+import { markSessionUnread, useSessionsStore } from '@renderer/stores/sessions'
+import {
+  openBot,
+  openNewSession,
+  openSession,
+  setInboxShownBot,
+  useViewStore,
+} from '@renderer/stores/view'
 import { InboxMessageView, InboxSenderTopBar } from './inbox-message-view'
-import { InboxListMoreMenu, InboxSenderList } from './inbox-sidebar-list'
+import { InboxSenderList, InboxUndoBannerBar } from './inbox-sidebar-list'
 import { useInboxUiStore } from './inbox-store'
 import { RequestBar } from './request-bar'
 import { useInboxSenders } from './senders-model'
@@ -57,38 +67,86 @@ function isTypingTarget(target: EventTarget | null): boolean {
   )
 }
 
+function returnToSessionsView(): void {
+  const view = useViewStore.getState()
+  const resolved = resolveLastViewedSessionTarget({
+    target: view.lastViewedSession,
+    sessionsById: useSessionsStore.getState().byId,
+    botsById: useBotsStore.getState().byId,
+    isSessionProjectArchived: (session) =>
+      isSessionInArchivedProject(session, useProjectsStore.getState().projects),
+    sessionTitleOf: (s) => s.title?.trim() || s.task?.taskTitle?.trim() || '',
+  })
+  if (resolved) {
+    if (resolved.target.kind === 'bot') openBot(resolved.target.botId)
+    else openSession(resolved.target.sessionId, resolved.target.projectPath)
+  } else {
+    openNewSession(null, null)
+  }
+}
+
 export default function InboxPage() {
   const { t } = useTranslation('overview')
   const narrow = useNarrowWindow()
   const inForeground = useWindowForeground()
-  const { senders } = useInboxSenders()
+  const { senders, loaded } = useInboxSenders()
   const selectedSenderKey = useInboxUiStore((s) => s.selectedSenderKey)
+  const allClearShown = useInboxUiStore((s) => s.allClearShown)
   const narrowOpened = useInboxUiStore((s) => s.narrowOpened)
   const heldUnreadSenderKey = useInboxUiStore((s) => s.heldUnreadSenderKey)
+  const heldNewsSenderKey = useInboxUiStore((s) => s.heldNewsSenderKey)
+  const seenCollapsed = useInboxUiStore((s) => s.seenCollapsed)
   const selectSender = useInboxUiStore((s) => s.selectSender)
   const closeNarrowMessage = useInboxUiStore((s) => s.closeNarrowMessage)
   const botChatShown = useBotsStore((s) => s.chatShown)
   const replyInputRef = useRef<HTMLInputElement>(null)
+  const hadSendersRef = useRef(false)
+
+  const grouped = useMemo(
+    () =>
+      partitionInboxSenders(senders, {
+        heldNewsKey: heldNewsSenderKey,
+        seenCollapsed,
+      }),
+    [senders, heldNewsSenderKey, seenCollapsed],
+  )
+  const visualOrder = grouped.ordered
+
+  // When Inbox had messages and the last one is removed, return to Sessions automatically.
+  useEffect(() => {
+    if (senders.length > 0) {
+      hadSendersRef.current = true
+      return
+    }
+    if (hadSendersRef.current && loaded) {
+      hadSendersRef.current = false
+      selectSender(null, { narrowOpen: false, showAllClear: false })
+      returnToSessionsView()
+    }
+  }, [senders.length, loaded, selectSender])
 
   const selectedSender = useMemo(() => {
     if (senders.length === 0) return null
+    if (allClearShown && selectedSenderKey === null) return null
     if (selectedSenderKey) {
       const found = senders.find((s) => s.key === selectedSenderKey)
       if (found) return found
     }
-    return narrow && !narrowOpened ? null : senders[0]!
-  }, [senders, selectedSenderKey, narrow, narrowOpened])
+    if (narrow && !narrowOpened) return null
+    return visualOrder[0] ?? senders[0]!
+  }, [senders, allClearShown, selectedSenderKey, narrow, narrowOpened, visualOrder])
 
-  // Clear manual-unread hold when leaving Inbox so returning opens normally.
+  // Clear manual-unread and news-hold state when leaving Inbox so returning opens cleanly.
   useEffect(
     () => () => {
-      useInboxUiStore.getState().holdSenderUnread(null)
+      const ui = useInboxUiStore.getState()
+      ui.holdSenderUnread(null)
+      ui.clearHeldNews()
     },
     [],
   )
 
-  // Tell `view` (and thus `showFront`, `noteOpened`, `attention-notices`) whenever a Bot is
-  // visibly open inside Inbox; in a narrow window, only after drilling into the Bot.
+  // Tell `view` whenever a Bot is visibly open inside Inbox; in a narrow window, only after drilling in.
   const visibleInboxBotId =
     (!narrow || narrowOpened) && selectedSender?.sender.kind === 'bot' && selectedSender.bot
       ? selectedSender.bot.id
@@ -102,17 +160,22 @@ export default function InboxPage() {
   useEffect(() => {
     if (narrow) return
     if (senders.length === 0) {
-      if (selectedSenderKey !== null) selectSender(null)
+      if (selectedSenderKey !== null) selectSender(null, { showAllClear: false })
       return
     }
+    if (allClearShown && selectedSenderKey === null) return
     if (!selectedSenderKey || !senders.some((s) => s.key === selectedSenderKey)) {
-      selectSender(senders[0]!.key, { narrowOpen: false })
+      const first = visualOrder[0] ?? senders[0]!
+      selectSender(first.key, {
+        narrowOpen: false,
+        holdInNews: first.baseGroup === 'news',
+        showAllClear: false,
+      })
     }
-  }, [narrow, senders, selectedSenderKey, selectSender])
+  }, [narrow, senders, allClearShown, selectedSenderKey, visualOrder, selectSender])
 
-  // Auto-mark-read ONLY while the window is in the foreground (visible & focused) and the user
-  // hasn't manually marked this sender unread while staying on it. Marks both Inbox items and
-  // the underlying session read even for hand-offs (the orange hand-off state is independent).
+  // Auto-mark-read ONLY while the window is in the foreground and the user hasn't manually
+  // marked this sender unread while staying on it. Marks both Inbox items and the session read.
   useEffect(() => {
     if (!inForeground) return
     if (!selectedSender) return
@@ -136,7 +199,7 @@ export default function InboxPage() {
     }
   }, [inForeground, selectedSender, narrow, narrowOpened, heldUnreadSenderKey])
 
-  // Keyboard navigation: Up/Down change sender, R focuses Reply.
+  // Keyboard navigation: Up/Down change sender in visual group order, R focuses Reply.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
@@ -145,18 +208,22 @@ export default function InboxPage() {
       if (useInboxUiStore.getState().requestCardOpen) return
 
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        if (senders.length === 0) return
-        const idx = selectedSender ? senders.findIndex((s) => s.key === selectedSender.key) : -1
+        if (visualOrder.length === 0) return
+        const idx = selectedSender ? visualOrder.findIndex((s) => s.key === selectedSender.key) : -1
         const nextIdx =
           idx < 0
             ? 0
             : event.key === 'ArrowDown'
-              ? Math.min(senders.length - 1, idx + 1)
+              ? Math.min(visualOrder.length - 1, idx + 1)
               : Math.max(0, idx - 1)
-        const next = senders[nextIdx]
+        const next = visualOrder[nextIdx]
         if (next && next.key !== selectedSender?.key) {
           event.preventDefault()
-          selectSender(next.key, { narrowOpen: narrowOpened })
+          selectSender(next.key, {
+            narrowOpen: narrowOpened,
+            holdInNews: next.baseGroup === 'news',
+            showAllClear: false,
+          })
         }
         return
       }
@@ -170,29 +237,34 @@ export default function InboxPage() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [senders, selectedSender, narrowOpened, selectSender])
+  }, [visualOrder, selectedSender, narrowOpened, selectSender])
 
   const handleAfterRemove = useCallback(() => {
+    if (senders.length <= 1) {
+      hadSendersRef.current = false
+      selectSender(null, { narrowOpen: false, showAllClear: false })
+      returnToSessionsView()
+      return
+    }
     if (narrow) {
       closeNarrowMessage()
       return
     }
-    const idx = selectedSender ? senders.findIndex((s) => s.key === selectedSender.key) : -1
-    const fallback = senders[idx + 1] ?? senders[idx - 1] ?? null
-    selectSender(fallback?.key ?? null, { narrowOpen: false })
-  }, [narrow, closeNarrowMessage, selectedSender, senders, selectSender])
+    const idx = selectedSender ? visualOrder.findIndex((s) => s.key === selectedSender.key) : -1
+    const fallback = visualOrder[idx + 1] ?? visualOrder[idx - 1] ?? null
+    selectSender(fallback?.key ?? null, {
+      narrowOpen: false,
+      holdInNews: fallback?.baseGroup === 'news',
+      showAllClear: false,
+    })
+  }, [senders.length, narrow, closeNarrowMessage, selectedSender, visualOrder, selectSender])
 
-  // Narrow window list view: full-width senders list + Request Bar at bottom.
+  // Narrow window list view: full-width grouped senders list + Request Bar + floating Undo bar.
   if (narrow && (!narrowOpened || !selectedSender)) {
     return (
       <div className="k-ib-sheet" data-kettu-region="overview">
         <TopBar className="k-ib-top">
-          <span className="k-ib-top__mark">
-            <Icon icon={InboxIcon} size={17} stroke={1.7} />
-          </span>
           <span className="k-ib-top__name">{t('inbox.title')}</span>
-          <span className="flex-1" />
-          {senders.length > 0 && <InboxListMoreMenu />}
         </TopBar>
         {senders.length > 0 ? (
           <>
@@ -205,6 +277,45 @@ export default function InboxPage() {
             <RequestBar variant="narrow" />
           </>
         )}
+        <InboxUndoBannerBar floating />
+      </div>
+    )
+  }
+
+  // All-Clear state right after finishing the last Todo.
+  if (!selectedSender && allClearShown && senders.length > 0) {
+    const unreadNews = grouped.news.filter((s) => s.isUnread)
+    const firstNews = unreadNews[0] ?? grouped.news[0] ?? null
+    return (
+      <div className="k-ib-sheet" data-kettu-region="overview">
+        <TopBar className="k-ib-top">{null}</TopBar>
+        <div className="k-ib-none" data-kettu-region="inbox-clear">
+          <span className="k-ib-none__glyph" aria-hidden="true">
+            <Icon icon={TickDouble02Icon} size={20} stroke={1.8} />
+          </span>
+          <b className="k-ib-none__title">{t('inbox.clear.title')}</b>
+          <p className="k-ib-none__body">
+            {unreadNews.length > 0
+              ? t('inbox.clear.moreNews', { count: unreadNews.length })
+              : t('inbox.clear.noneLeft')}
+          </p>
+          {firstNews && (
+            <button
+              type="button"
+              className="k-ib-btn k-ib-none__btn"
+              onClick={() =>
+                selectSender(firstNews.key, {
+                  narrowOpen: true,
+                  holdInNews: true,
+                  showAllClear: false,
+                })
+              }
+            >
+              {t('inbox.clear.readNews')}
+            </button>
+          )}
+        </div>
+        {narrow && <InboxUndoBannerBar floating />}
       </div>
     )
   }
@@ -246,6 +357,7 @@ export default function InboxPage() {
       return (
         <div className="k-ib-sheet" data-kettu-region="overview">
           <SessionView key={shownSessionId} sessionId={shownSessionId} header={botHeader} />
+          {narrow && <InboxUndoBannerBar floating />}
         </div>
       )
     }
@@ -254,6 +366,7 @@ export default function InboxPage() {
         <PartBoundary>
           <BotWorkbench key={bot.id} botId={bot.id} />
         </PartBoundary>
+        {narrow && <InboxUndoBannerBar floating />}
       </div>
     )
   }
@@ -267,6 +380,7 @@ export default function InboxPage() {
         replyInputRef={replyInputRef}
         onAfterRemove={handleAfterRemove}
       />
+      {narrow && <InboxUndoBannerBar floating />}
     </div>
   )
 }

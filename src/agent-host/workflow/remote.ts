@@ -18,7 +18,8 @@ import {
   type StepTools,
   type WorkflowStep,
 } from '@shared/workflow'
-import { fallbackOptionIds } from './host-agents'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
+import { fallbackOptionIds, normalizeFallbackEffort } from './host-agents'
 import type { TaskRecord } from './model'
 import { STEP_HARNESSES } from './picks'
 
@@ -199,7 +200,9 @@ export function remoteSessionOptions(
     options[fallback.model] = pick.model
   }
   if (pick.effort !== null && fallback.level !== null) {
-    options[fallback.level] = pick.effort
+    const isProviderModel = pick.model !== null && decodeProviderModelChoice(pick.model) !== null
+    const normalized = normalizeFallbackEffort(pick.agentId, pick.effort, isProviderModel)
+    if (normalized !== null) options[fallback.level] = normalized
   }
   if (pick.serviceTier) {
     options['service-tier'] = pick.serviceTier

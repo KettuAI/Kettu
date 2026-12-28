@@ -63,7 +63,7 @@ html[data-overlay] body {
   align-items: center;
   gap: calc(9px * var(--spacing-scale));
   padding: 0 5px 0 12px;
-  animation: kco-blur-rise var(--duration-present-step) var(--ease-out-quint) both;
+  animation: kco-blur-rise var(--duration-present-step) var(--ease-out-quint) backwards;
 }
 .kco-float__icon {
   display: block;
@@ -229,6 +229,11 @@ html[data-overlay] body {
     transform: translateY(4px);
     filter: blur(4px);
     opacity: 0;
+  }
+  to {
+    transform: none;
+    filter: none;
+    opacity: 1;
   }
 }
 

@@ -2,6 +2,27 @@
 
 import type { Shell } from '../command-safety'
 import { ENV_ASSIGN } from './agy-shell-variables'
+import {
+  readPsAssignmentClause,
+  readPsBalanced,
+  readPsHereString,
+  readPsIfClause,
+  readPsTryClause,
+  type PowerShellAssignment,
+  type PowerShellConditionalBranch,
+  type PowerShellHereString,
+  type PowerShellTryBlock,
+} from './powershell-lex'
+
+export type {
+  PowerShellAssignment,
+  PowerShellConditionalBranch,
+  PowerShellHereString,
+  PowerShellTryBlock,
+}
+
+const PS_ASSIGN_LOOKAHEAD =
+  /^\$(?:[A-Za-z_][A-Za-z0-9_]*:)?[A-Za-z_][A-Za-z0-9_]*[ \t]*[+\-*/%]?=(?!=)/
 
 type ClauseOperator = '&&' | '||' | ';' | '&' | '|'
 
@@ -21,6 +42,18 @@ export interface ParsedClause {
   quotedAssignment?: boolean
   /** What a subshell holds, when groups are read; `()` stands for it among the words. */
   group?: string
+  /** PowerShell `{ ... }` script block bodies attached to this clause (in order). */
+  psScriptBlocks?: string[]
+  /** Standalone PowerShell here-string clause (`@'...'@` / `@"..."@`). */
+  psHereString?: PowerShellHereString
+  /** PowerShell `if (...) { ... } [elseif ...] [else ...]` branches. */
+  psIf?: PowerShellConditionalBranch[]
+  /** PowerShell `try { ... } [catch ...] [finally ...]` blocks. */
+  psTry?: PowerShellTryBlock
+  /** PowerShell `$var = ...` / `$env:NAME = ...` assignment clause. */
+  psAssignment?: PowerShellAssignment
+  /** True when an expandable `@"..."@` argument containing `$var`/`$(...)` was passed to this clause. */
+  hasPsExpandedHereStringArg?: boolean
 }
 
 export interface ParsedCommand {
@@ -49,12 +82,18 @@ const CASE_PATTERN = /\s*\(?[\w\s.*?[\]\-+/:,!|"']*\)/y
  *
  * `groups` also reads subshells, `{ }`, `case`, `<( )` and function definitions, for a caller that
  * judges what they hold. Without it they stay unparseable.
+ * `powershellConstructs` (when `shell === 'powershell'`) also reads PowerShell script blocks
+ * (`{ ... }`), here-strings (`@'...'@` / `@"..."@`), `if`/`try` blocks, and `$var =` assignments.
  */
 export function parseShellCommand(
   command: string,
   shell: Shell = 'posix',
-  { groups = false }: { groups?: boolean } = {},
+  {
+    groups = false,
+    powershellConstructs = false,
+  }: { groups?: boolean; powershellConstructs?: boolean } = {},
 ): ParsedCommand {
+  const ps = shell === 'powershell' && powershellConstructs
   const clauses: ParsedClause[] = []
   const substitutions: string[] = []
   let hasHiddenExpansion = false
@@ -79,6 +118,12 @@ export function parseShellCommand(
   let operator: ClauseOperator = ';'
   let pendingRedirect: 'read' | 'write' | 'heredoc' | null = null
   let group: string | undefined
+  let psScriptBlocks: string[] | undefined
+  let psHereString: PowerShellHereString | undefined
+  let psIf: PowerShellConditionalBranch[] | undefined
+  let psTry: PowerShellTryBlock | undefined
+  let psAssignment: PowerShellAssignment | undefined
+  let hasPsExpandedHereStringArg = false
   let caseDepth = 0
   let atPattern = false
   // Every word of the step so far may stand before a command.
@@ -142,20 +187,33 @@ export function parseShellCommand(
         operator,
         ...(quotedAssignment ? { quotedAssignment } : {}),
         ...(group === undefined ? {} : { group }),
+        ...(psScriptBlocks ? { psScriptBlocks } : {}),
+        ...(psHereString ? { psHereString } : {}),
+        ...(psIf ? { psIf } : {}),
+        ...(psTry ? { psTry } : {}),
+        ...(psAssignment ? { psAssignment } : {}),
+        ...(hasPsExpandedHereStringArg ? { hasPsExpandedHereStringArg: true } : {}),
       })
       quotedAssignment = false
       group = undefined
+      psScriptBlocks = undefined
+      psHereString = undefined
+      psIf = undefined
+      psTry = undefined
+      psAssignment = undefined
+      hasPsExpandedHereStringArg = false
       operator = nextOperator
       words = []
       leading = true
       writeRedirects = []
       readRedirects = []
       heredocBody = null
+      pipedFromPrev = nextOperator === '|'
     } else if (nextOperator !== ';') {
       // A line break after an operator continues the list, so it keeps that operator.
       operator = nextOperator
+      pipedFromPrev = nextOperator === '|'
     }
-    pipedFromPrev = nextOperator === '|'
     return true
   }
 
@@ -185,6 +243,12 @@ export function parseShellCommand(
 
   // Parse command substitution $(...) starting right after `$(`; returns closing `)` index or -1.
   const readDollarParenIn = (src: string, start: number): number => {
+    if (ps) {
+      const close = readPsBalanced(src, start, '(', ')')
+      if (close === -1) return -1
+      substitutions.push(src.slice(start, close))
+      return close
+    }
     let depth = 1
     let k = start
     while (k < src.length && depth > 0) {
@@ -242,14 +306,26 @@ export function parseShellCommand(
     let hasAnyCommandSub = false
     let hasArithCommandSub = false
     let j = start
-    while (j < src.length && src[j] !== '"') {
+    while (j < src.length) {
       const d = src[j]!
       const dn = src[j + 1]
+      if (d === '"') {
+        if (ps && dn === '"') {
+          text += '"'
+          j += 2
+          continue
+        }
+        break
+      }
       if (d === '\\' && shell === 'posix' && dn !== undefined) {
         text += dn
         j += 2
+      } else if (d === '`' && ps) {
+        if (dn === undefined) return null
+        text += dn
+        j += 2
       } else if (d === '$' && dn === '(') {
-        if (src[j + 2] === '(') {
+        if (!ps && src[j + 2] === '(') {
           const arith = readArithmeticIn(src, j + 3)
           if (arith === null) return null
           if (arith.hasCommandSub) {
@@ -556,8 +632,93 @@ export function parseShellCommand(
       continue
     }
 
+    // PowerShell structured clause-start constructs (`if`, `try`, `$var =`, and call operator `&`).
+    if (ps && words.length === 0 && word === null && pendingRedirect === null) {
+      if ((c === 'i' || c === 'I') && /^if(?=[\s(])/i.test(command.slice(i))) {
+        const parsedIf = readPsIfClause(command, i)
+        if (parsedIf === null) return unparseableResult()
+        psIf = parsedIf.branches
+        words.push('if')
+        i = parsedIf.end
+        continue
+      }
+      if ((c === 't' || c === 'T') && /^try(?=[\s{])/i.test(command.slice(i))) {
+        const parsedTry = readPsTryClause(command, i)
+        if (parsedTry === null) return unparseableResult()
+        psTry = parsedTry.tryBlock
+        words.push('try')
+        i = parsedTry.end
+        continue
+      }
+      if (c === '$' && PS_ASSIGN_LOOKAHEAD.test(command.slice(i))) {
+        const parsedAssign = readPsAssignmentClause(command, i, substitutions)
+        if (parsedAssign === null) return unparseableResult()
+        psAssignment = parsedAssign.assignment
+        words.push(parsedAssign.assignment.target, parsedAssign.assignment.operator)
+        i = parsedAssign.end
+        continue
+      }
+      if (c === '&' && next !== '&' && next !== '>') {
+        // PowerShell call operator `&` fails closed.
+        return unparseableResult()
+      }
+    }
+
+    // Nothing but redirections or operators may follow a PowerShell structured clause or here-string.
+    if (
+      ps &&
+      pendingRedirect === null &&
+      (psHereString !== undefined ||
+        psIf !== undefined ||
+        psTry !== undefined ||
+        psAssignment !== undefined) &&
+      c !== '>' &&
+      c !== '<' &&
+      c !== '&' &&
+      c !== '|' &&
+      c !== ';' &&
+      !(c >= '0' && c <= '9' && next === '>')
+    ) {
+      return unparseableResult()
+    }
+
+    // PowerShell here-strings (`@'...'@` / `@"..."@`).
+    if (ps && word === null && c === '@' && (next === "'" || next === '"')) {
+      const hs = readPsHereString(command, i, substitutions)
+      if (hs === null) return unparseableResult()
+      if (words.length === 0 && pendingRedirect === null) {
+        psHereString = hs.hereString
+      } else if (!hs.hereString.quoted && hs.hereString.hasExpansion) {
+        hasPsExpandedHereStringArg = true
+      }
+      pushWord(hs.hereString.body, true)
+      i = hs.end
+      continue
+    }
+
     // 单引号字面量。
     if (c === "'") {
+      if (ps) {
+        let j = i + 1
+        let text = ''
+        while (j < command.length) {
+          if (command[j] === "'") {
+            if (command[j + 1] === "'") {
+              text += "'"
+              j += 2
+              continue
+            }
+            break
+          }
+          text += command[j]!
+          j++
+        }
+        if (j >= command.length) return unparseableResult()
+        word = (word ?? '') + text
+        wordQuoted = true
+        i = j + 1
+        continue
+      }
       const close = command.indexOf("'", i + 1)
       if (close === -1) return unparseableResult()
       word = (word ?? '') + command.slice(i + 1, close)
@@ -593,7 +754,7 @@ export function parseShellCommand(
 
     // 裸命令替换 $(...) 或算术 $((...))。
     if (c === '$' && next === '(') {
-      if (command[i + 2] === '(') {
+      if (!ps && command[i + 2] === '(') {
         const arith = readArithmeticIn(command, i + 3)
         if (arith === null) return unparseableResult()
         if (arith.hasCommandSub) hasHiddenExpansion = true
@@ -608,8 +769,23 @@ export function parseShellCommand(
       continue
     }
 
-    // 裸反引号命令替换。
+    // Backtick: PowerShell escape / line continuation, or POSIX command substitution.
     if (c === '`') {
+      if (ps) {
+        if (next === '\n') {
+          i += 2
+          continue
+        }
+        if (next === '\r' && command[i + 2] === '\n') {
+          i += 3
+          continue
+        }
+        if (next === undefined) return unparseableResult()
+        word = (word ?? '') + next
+        wordQuoted = true
+        i += 2
+        continue
+      }
       const close = readBacktickIn(command, i + 1)
       if (close === -1) return unparseableResult()
       word = (word ?? '') + command.slice(i, close + 1)
@@ -716,6 +892,23 @@ export function parseShellCommand(
         i += 1
         continue
       }
+    }
+
+    // PowerShell script block `{ ... }` passed as an argument to a command (e.g. `Where-Object { ... }`).
+    if (
+      ps &&
+      c === '{' &&
+      pendingRedirect === null &&
+      ((word === null && words.length > 0) ||
+        (word !== null && !wordQuoted && !word.endsWith('$') && !word.endsWith('@')))
+    ) {
+      if (word !== null) endWord()
+      const close = readPsBalanced(command, i + 1, '{', '}')
+      if (close === -1) return unparseableResult()
+      ;(psScriptBlocks ??= []).push(command.slice(i + 1, close))
+      pushWord('{...}', false)
+      i = close + 1
+      continue
     }
 
     // 子 shell / 代码块分组 / 函数定义（() { ... }）：保守标记不可安全解析。

@@ -78,8 +78,9 @@ import './side-window.css'
 export default function SideWindow({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation(['session', 'common'])
   const shown = useSideWindow(sessionId, (window) => window.shown)
+  const openingFresh = useSideWindow(sessionId, (window) => window.openingFresh)
   const side = useSessionsStore((s) => {
-    const summary = shown === null ? undefined : s.byId[shown]
+    const summary = openingFresh || shown === null ? undefined : s.byId[shown]
     return summary?.side ? summary : undefined
   })
   const setup = useSideWindow(sessionId, (window) => window.setup)
@@ -125,7 +126,7 @@ export default function SideWindow({ sessionId }: { sessionId: string }) {
             />
           </SideChatContext>
         </PaneContext>
-      ) : setup && !asksHere(setup) ? (
+      ) : !openingFresh && setup && !asksHere(setup) ? (
         <CannotAsk sessionId={sessionId} />
       ) : (
         <div className="ks-side__note">

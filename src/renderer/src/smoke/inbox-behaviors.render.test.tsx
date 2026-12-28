@@ -25,13 +25,16 @@ import { dismissAllAttentionNotices, noticeOf } from '@renderer/app/attention-no
 import InboxPage from '@renderer/features/inbox/inbox-page'
 import { notifyInboxMessageArrived } from '@renderer/features/inbox/inbox-notify'
 import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
-import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import { inboxUndoQueue, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import {
+  _getInboxBadgeComputeCountForTests,
   buildInboxSenders,
+  computeInboxBadge,
   inboxSenderHostKey,
   useInboxBadge,
   useInboxSenders,
 } from '@renderer/features/inbox/senders-model'
+import { useTimeAsk } from '@renderer/features/reminders/model'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { botKey, routineKey } from '@renderer/lib/host'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
@@ -65,12 +68,19 @@ function makeItem(overrides: Partial<AgentInboxItem> = {}): AgentInboxItem {
 beforeEach(() => {
   applyLanguage('en')
   seedStores()
+  inboxUndoQueue.clearForTest()
   useInboxUiStore.setState({
     selectedSenderKey: null,
+    allClearShown: false,
     narrowOpened: false,
     heldUnreadSenderKey: null,
+    heldNewsSenderKey: null,
+    seenCollapsed: false,
     sentReplies: {},
     drafts: {},
+    itemPicks: {},
+    optimisticCommits: [],
+    undoBanner: null,
     busyBySender: {},
     requestCardOpen: false,
     activeRequestKey: null,
@@ -88,10 +98,12 @@ beforeEach(() => {
     remoteErrors: {},
   })
   useRemindersStore.setState({ byId: {}, openBySession: {} })
+  useTimeAsk.setState({ menu: null, custom: null })
   openOverview()
 })
 
 afterEach(() => {
+  inboxUndoQueue.clearForTest()
   vi.restoreAllMocks()
   cleanup()
 })
@@ -432,6 +444,10 @@ describe('Inbox review fixes (items 2–13)', () => {
         }))
       })
 
+    const firstKey = inboxSenderHostKey(null, { kind: 'session', id: 'running' })
+    const secondKey = inboxSenderHostKey(null, { kind: 'session', id: 'finished' })
+    useInboxUiStore.getState().selectSender(firstKey)
+
     render(
       <TooltipProvider>
         <InboxPage />
@@ -454,20 +470,7 @@ describe('Inbox review fixes (items 2–13)', () => {
 
     // Switch to Second sender and back to First sender -> now First sender IS marked read.
     markReadSpy.mockClear()
-    const keyB = useInboxUiStore.getState().selectedSenderKey
-    expect(keyB).toContain('running')
-    const secondKey = buildInboxSenders({
-      byId: useAgentInboxStore.getState().byId,
-      hosts: useAgentInboxStore.getState().hosts,
-      sessionsById: useSessionsStore.getState().byId,
-      botsById: {},
-      botRequestsById: {},
-      routinesById: {},
-      tasksById: {},
-      remindersById: {},
-      now: Date.now(),
-    }).senders[1]!.key
-    const firstKey = useInboxUiStore.getState().selectedSenderKey!
+    expect(useInboxUiStore.getState().selectedSenderKey).toBe(firstKey)
 
     act(() => useInboxUiStore.getState().selectSender(secondKey))
     await settle()
@@ -883,7 +886,7 @@ describe('Inbox review fixes (items 2–13)', () => {
         ],
       ])
 
-      // Verify clicking "Last run" on the remote routine opens the qualified remote routine id.
+      // Verify clicking "Open session" on the remote routine opens the qualified remote routine id.
       useRoutinesStore.setState((s) => ({
         byId: { ...s.byId, [remoteRoutineId]: remoteRoutine },
       }))
@@ -893,7 +896,7 @@ describe('Inbox review fixes (items 2–13)', () => {
         </TooltipProvider>,
       )
       await settle()
-      fireEvent.click(screen.getByText('Last run'))
+      fireEvent.click(screen.getByRole('button', { name: 'Open session' }))
       await settle()
       expect(useViewStore.getState().main).toEqual({
         kind: 'routine',
@@ -1114,16 +1117,20 @@ describe('Inbox review fixes (items 2–13)', () => {
     )
     await settle()
 
+    // Earlier is collapsed by default; expand it before verifying history entries.
+    fireEvent.click(screen.getByRole('button', { name: /earlier/i }))
+    await settle()
+
     // Earlier section: must NOT show auto-settled archive labels as "You: ...".
     expect(screen.queryByText(/You: Handled in session/i)).toBeNull()
     expect(screen.queryByText(/You: Superseded/i)).toBeNull()
 
     // Earlier section: real user answers ARE shown.
     expect(screen.getByText('You: Ship it')).toBeTruthy()
-    expect(screen.getAllByText('You: Keep weekly grid').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('You: Keep weekly grid')).toBeTruthy()
     expect(screen.getByText('You: Done')).toBeTruthy()
     expect(screen.getByText('You: Approved')).toBeTruthy()
-    expect(screen.getAllByText('You: Declined').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('You: Declined')).toBeTruthy()
 
     // Sidebar list row for the auto-settled latest item shows the message headline, not "You: ...".
     const firstRow = document.querySelector('[data-inbox-sender="local:session:running"]')
@@ -1184,10 +1191,10 @@ describe('Inbox review fixes (items 2–13)', () => {
       // Message displays normally.
       expect(screen.getByRole('heading', { level: 1 }).textContent).toContain('Legacy host report')
 
-      // "..." menu hides "Mute this sender", keeps "Mark as unread" and "Remove from Inbox".
+      // "..." menu hides mute control on legacy hosts, keeps "Mark as unread" and "Remove from Inbox".
       fireEvent.click(screen.getByRole('button', { name: 'More' }))
       await settle()
-      expect(screen.queryByText('Mute this sender')).toBeNull()
+      expect(screen.queryByText('Mute notifications')).toBeNull()
       expect(screen.getByText('Mark as unread')).toBeTruthy()
       fireEvent.click(screen.getByText('Remove from Inbox'))
       await settle()
@@ -1293,5 +1300,681 @@ describe('Inbox review fixes (items 2–13)', () => {
     expect(input.value).toBe('Draft for A')
     expect(input.disabled).toBe(false)
     expect(document.querySelector('.k-ib-mine__bubble')).toBeNull()
+  })
+
+  it('#12951: marking a hand-off Done leaves a separate due reminder in the same chat visible and pending', async () => {
+    const handOff = makeItem({
+      id: 'ho-proofread',
+      sessionId: 'running',
+      sender: { kind: 'session', id: 'running' },
+      kind: 'hand_off',
+      renderKind: 'question',
+      title: 'Proofread',
+      context: 'Check the intro copy before publishing.',
+      createdAt: 1_000,
+      updatedAt: 1_000,
+      unread: false,
+      status: 'open',
+    })
+    const dueReminder: SessionReminder = {
+      id: 'rem-printer',
+      sessionId: 'running',
+      at: 2_000,
+      dueAt: 2_000,
+      note: 'Call the printer',
+      setAt: 500,
+      updatedAt: 2_000,
+      status: 'due',
+    }
+
+    const projected = buildInboxSenders({
+      byId: { [handOff.id]: handOff },
+      hosts: { [handOff.id]: null },
+      supportsV2ByHost: { local: true },
+      sessionsById: useSessionsStore.getState().byId,
+      botsById: {},
+      botRequestsById: {},
+      routinesById: {},
+      tasksById: {},
+      remindersById: { [dueReminder.id]: dueReminder },
+      now: 3_000,
+    })
+    expect(projected.senders).toHaveLength(1)
+    expect(projected.senders[0]!.latestAt).toBe(2_000)
+    expect(projected.senders[0]!.headline).toBe('Call the printer')
+    expect(projected.senders[0]!.hasHandOff).toBe(true)
+
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = []
+    const mockRequest = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params: params ?? {} })
+      if (method === 'agentInbox.answer') {
+        const answer = params?.answer as sharedAgentInbox.AgentInboxAnswer
+        const label = typeof params?.label === 'string' ? params.label : undefined
+        return {
+          item: {
+            ...handOff,
+            status: 'done',
+            unread: false,
+            updatedAt: 3_000,
+            done: { answer, at: 3_000, label: label ?? 'Done', outcome: 'Sent follow-up' },
+          },
+        }
+      }
+      if (method === 'reminders.complete') {
+        return {
+          reminder: {
+            ...dueReminder,
+            status: 'done',
+            doneAt: 3_100,
+            how: params?.how ?? 'done',
+            updatedAt: 3_100,
+          },
+        }
+      }
+      return {}
+    })
+
+    const kettuTarget = window.kettu as unknown as Record<string, unknown>
+    kettuTarget['agents'] = { request: mockRequest }
+    try {
+      useAgentInboxStore.setState({
+        byId: { [handOff.id]: handOff },
+        hosts: { [handOff.id]: null },
+        supportsV2ByHost: { local: true },
+        loadedHosts: { local: true },
+        loaded: true,
+      })
+      useRemindersStore.setState({
+        byId: { [dueReminder.id]: dueReminder },
+        openBySession: { [dueReminder.sessionId]: dueReminder },
+      })
+
+      render(
+        <TooltipProvider>
+          <InboxSenderList variant="activity" />
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      // Both the message hand-off ("Proofread") and the separate reminder ("Call the printer") are visible.
+      expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Proofread')
+      const reminderSection = document.querySelector('[data-kettu-region="inbox-reminder"]')
+      expect(reminderSection?.textContent).toContain('Call the printer')
+      expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Snooze reminder' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Mark reminder done' })).toBeTruthy()
+
+      // Clicking Done for "Proofread" queues a 6s undo commit for ONLY the hand-off,
+      // stays on this sender because the reminder is still pending, and never completes the reminder.
+      fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+      await settle()
+      expect(calls.filter((c) => c.method === 'agentInbox.answer')).toHaveLength(0)
+
+      await act(async () => {
+        await useInboxUiStore.getState().flushPendingCommit()
+      })
+      await settle()
+
+      expect(calls.filter((c) => c.method === 'agentInbox.answer')).toHaveLength(1)
+      expect(calls.find((c) => c.method === 'agentInbox.answer')?.params).toMatchObject({
+        id: 'ho-proofread',
+        answer: 'approve',
+      })
+      expect(calls.some((c) => c.method === 'reminders.complete')).toBe(false)
+      expect(useRemindersStore.getState().byId['rem-printer']?.status).toBe('due')
+
+      // Reminder stays visible & actionable; sidebar keeps the sender in To do showing the pending reminder.
+      expect(document.querySelector('[data-kettu-region="inbox-reminder"]')).toBeTruthy()
+      const row = document.querySelector('[data-inbox-sender="local:session:running"]')
+      expect(row?.textContent).toContain('Call the printer')
+      expect(row?.hasAttribute('data-wait')).toBe(true)
+
+      // Now explicitly marking the reminder done completes ONLY the reminder.
+      fireEvent.click(screen.getByRole('button', { name: 'Mark reminder done' }))
+      await settle()
+
+      expect(calls.filter((c) => c.method === 'reminders.complete')).toHaveLength(1)
+      expect(calls.find((c) => c.method === 'reminders.complete')?.params).toEqual({
+        sessionId: 'running',
+        id: 'rem-printer',
+        how: 'done',
+      })
+      expect(calls.filter((c) => c.method === 'agentInbox.answer')).toHaveLength(1)
+      expect(useRemindersStore.getState().byId['rem-printer']?.status).toBe('done')
+      expect(document.querySelector('[data-kettu-region="inbox-reminder"]')).toBeNull()
+    } finally {
+      delete kettuTarget['agents']
+    }
+  })
+
+  it('#12951: snoozing or completing a reminder first, or replying to an open message, keeps the other action independent', async () => {
+    const handOff = makeItem({
+      id: 'ho-independent',
+      sessionId: 'running',
+      sender: { kind: 'session', id: 'running' },
+      kind: 'hand_off',
+      renderKind: 'question',
+      title: 'Confirm release notes',
+      createdAt: 1_000,
+      updatedAt: 1_000,
+      unread: false,
+      status: 'open',
+    })
+    const dueReminder: SessionReminder = {
+      id: 'rem-independent',
+      sessionId: 'running',
+      at: 2_000,
+      dueAt: 2_000,
+      note: 'Call the printer',
+      setAt: 500,
+      updatedAt: 2_000,
+      status: 'due',
+    }
+
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = []
+    const mockRequest = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params: params ?? {} })
+      if (method === 'agentInbox.answer') {
+        const answer = params?.answer as sharedAgentInbox.AgentInboxAnswer
+        return {
+          item: {
+            ...handOff,
+            status: 'done',
+            unread: false,
+            updatedAt: 3_000,
+            done: { answer, at: 3_000, label: 'Replied', outcome: 'Sent follow-up' },
+          },
+        }
+      }
+      if (method === 'reminders.complete') {
+        return {
+          reminder: {
+            ...dueReminder,
+            status: 'done',
+            doneAt: 3_100,
+            how: params?.how ?? 'done',
+            updatedAt: 3_100,
+          },
+        }
+      }
+      return {}
+    })
+
+    const kettuTarget = window.kettu as unknown as Record<string, unknown>
+    kettuTarget['agents'] = { request: mockRequest }
+    try {
+      useAgentInboxStore.setState({
+        byId: { [handOff.id]: handOff },
+        hosts: { [handOff.id]: null },
+        supportsV2ByHost: { local: true },
+        loadedHosts: { local: true },
+        loaded: true,
+      })
+      useRemindersStore.setState({
+        byId: { [dueReminder.id]: dueReminder },
+        openBySession: { [dueReminder.sessionId]: dueReminder },
+      })
+
+      const { unmount } = render(
+        <TooltipProvider>
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      // Clicking Snooze opens the reminder time menu without answering the hand-off.
+      fireEvent.click(screen.getByRole('button', { name: 'Snooze reminder' }))
+      await settle()
+      expect(useTimeAsk.getState().menu).not.toBeNull()
+      expect(calls.some((c) => c.method === 'agentInbox.answer')).toBe(false)
+      useTimeAsk.setState({ menu: null, custom: null })
+
+      // Replying to the open hand-off queues a 6s commit and must NOT auto-complete the separate due reminder.
+      const input = screen.getByPlaceholderText('Reply') as HTMLInputElement
+      fireEvent.change(input, { target: { value: 'Looks good to ship' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await act(async () => {
+        await useInboxUiStore.getState().flushPendingCommit()
+      })
+      await settle()
+      expect(calls.filter((c) => c.method === 'agentInbox.answer')).toHaveLength(1)
+      expect(calls.some((c) => c.method === 'reminders.complete')).toBe(false)
+      expect(useRemindersStore.getState().byId['rem-independent']?.status).toBe('due')
+      unmount()
+
+      // Fresh mount: completing the reminder FIRST must leave the hand-off open.
+      calls.length = 0
+      inboxUndoQueue.clearForTest()
+      useInboxUiStore.setState({
+        sentReplies: {},
+        drafts: {},
+        optimisticCommits: [],
+        undoBanner: null,
+        busyBySender: {},
+      })
+      useAgentInboxStore.setState({
+        byId: { [handOff.id]: handOff },
+        hosts: { [handOff.id]: null },
+        supportsV2ByHost: { local: true },
+        loadedHosts: { local: true },
+        loaded: true,
+      })
+      useRemindersStore.setState({
+        byId: { [dueReminder.id]: dueReminder },
+        openBySession: { [dueReminder.sessionId]: dueReminder },
+      })
+
+      render(
+        <TooltipProvider>
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Mark reminder done' }))
+      await settle()
+      expect(calls.filter((c) => c.method === 'reminders.complete')).toHaveLength(1)
+      expect(calls.some((c) => c.method === 'agentInbox.answer')).toBe(false)
+      expect(useAgentInboxStore.getState().byId[handOff.id]?.status).toBe('open')
+      expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy()
+    } finally {
+      delete kettuTarget['agents']
+    }
+  })
+
+  it('#12952: replies of 161 and 4,000 characters omit overlong wire labels and succeed while preserving full text', async () => {
+    const report161 = makeItem({
+      id: 'rep-161',
+      sessionId: 'running',
+      sender: { kind: 'session', id: 'running' },
+      kind: 'report',
+      renderKind: 'report',
+      title: 'First completion report',
+      createdAt: 2_000,
+      unread: false,
+      status: 'open',
+    })
+    const report4000 = makeItem({
+      id: 'rep-4000',
+      sessionId: 'finished',
+      sender: { kind: 'session', id: 'finished' },
+      kind: 'report',
+      renderKind: 'report',
+      title: 'Second completion report',
+      createdAt: 1_000,
+      unread: false,
+      status: 'open',
+    })
+
+    const captured: Array<{ id: string; answer: unknown; label?: unknown }> = []
+    const mockRequest = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method !== 'agentInbox.answer') return {}
+      const id = String(params?.id ?? '')
+      const checked = sharedAgentInbox.validateAgentInboxAnswer(params?.answer)
+      if (!checked.ok) throw new Error(checked.error)
+      if (params?.label !== undefined) {
+        if (
+          typeof params.label !== 'string' ||
+          params.label.length === 0 ||
+          params.label.length > sharedAgentInbox.AGENT_INBOX_LIMITS.maxLabelChars
+        ) {
+          throw new Error(
+            `label must be at most ${sharedAgentInbox.AGENT_INBOX_LIMITS.maxLabelChars} characters`,
+          )
+        }
+      }
+      captured.push({ id, answer: checked.value, label: params?.label })
+      const current = useAgentInboxStore.getState().byId[id]!
+      const label =
+        (typeof params?.label === 'string' && params.label.trim()) ||
+        sharedAgentInbox.defaultAgentInboxAnswerLabel(current, checked.value)
+      return {
+        item: {
+          ...current,
+          status: 'done',
+          unread: false,
+          updatedAt: Date.now(),
+          done: { answer: checked.value, at: Date.now(), label, outcome: 'Sent follow-up' },
+        },
+      }
+    })
+
+    const kettuTarget = window.kettu as unknown as Record<string, unknown>
+    kettuTarget['agents'] = { request: mockRequest }
+    try {
+      useAgentInboxStore.setState({
+        byId: { [report161.id]: report161, [report4000.id]: report4000 },
+        hosts: { [report161.id]: null, [report4000.id]: null },
+        supportsV2ByHost: { local: true },
+        loadedHosts: { local: true },
+        loaded: true,
+      })
+
+      render(
+        <TooltipProvider>
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      // 1) 161-character reply passes validation, keeps full text in answer & bubble, and clears draft.
+      const reply161 = 'a'.repeat(161)
+      let input = screen.getByPlaceholderText('Reply') as HTMLInputElement
+      fireEvent.change(input, { target: { value: reply161 } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await settle()
+
+      expect(captured).toHaveLength(1)
+      expect(captured[0]).toEqual({
+        id: 'rep-161',
+        answer: { text: reply161 },
+        label: undefined,
+      })
+      expect(input.value).toBe('')
+      expect(document.querySelector('.k-ib-mine__bubble')?.textContent).toBe(reply161)
+      expect(
+        (useAgentInboxStore.getState().byId['rep-161']?.done?.label ?? '').length,
+      ).toBeLessThanOrEqual(sharedAgentInbox.AGENT_INBOX_LIMITS.maxLabelChars)
+
+      // 2) 4,000-character reply (the full supported limit) also succeeds without failing label checks.
+      const secondKey = inboxSenderHostKey(null, { kind: 'session', id: 'finished' })
+      act(() => useInboxUiStore.getState().selectSender(secondKey))
+      await settle()
+
+      const reply4000 = 'b'.repeat(sharedAgentInbox.AGENT_INBOX_LIMITS.maxAnswerTextChars)
+      input = screen.getByPlaceholderText('Reply') as HTMLInputElement
+      fireEvent.change(input, { target: { value: reply4000 } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await settle()
+
+      expect(captured).toHaveLength(2)
+      expect(captured[1]).toEqual({
+        id: 'rep-4000',
+        answer: { text: reply4000 },
+        label: undefined,
+      })
+      expect(input.value).toBe('')
+      expect(document.querySelector('.k-ib-mine__bubble')?.textContent).toBe(reply4000)
+
+      // 3) Defensive store safeguard: an explicit overlong label passed to store.answer is bounded <= 160 chars.
+      const extraReport = makeItem({
+        id: 'rep-store-bound',
+        sessionId: 'running',
+        kind: 'report',
+        renderKind: 'report',
+        status: 'open',
+      })
+      useAgentInboxStore.setState((s) => ({
+        byId: { ...s.byId, [extraReport.id]: extraReport },
+        hosts: { ...s.hosts, [extraReport.id]: null },
+      }))
+      await useAgentInboxStore.getState().answer(extraReport.id, { text: 'short' }, 'z'.repeat(250))
+      expect(captured).toHaveLength(3)
+      expect(typeof captured[2]!.label).toBe('string')
+      expect((captured[2]!.label as string).length).toBeLessThanOrEqual(
+        sharedAgentInbox.AGENT_INBOX_LIMITS.maxLabelChars,
+      )
+    } finally {
+      delete kettuTarget['agents']
+    }
+  })
+
+  it('#12953: keeping a recommended default_chosen option without a note confirms silently, while non-default or typed note still notifies', async () => {
+    const makeDefaultChosen = (id: string, sessionId: string, createdAt: number) =>
+      makeItem({
+        id,
+        sessionId,
+        sender: { kind: 'session', id: sessionId },
+        kind: 'default_chosen',
+        renderKind: 'pick',
+        title: 'Proceeded with default layout',
+        createdAt,
+        updatedAt: createdAt,
+        unread: false,
+        status: 'open',
+        options: [
+          { id: 'keep', title: 'Keep layout', recommended: true },
+          { id: 'change', title: 'Change layout' },
+        ],
+      })
+
+    const itemKeep = makeDefaultChosen('dc-keep', 'finished', 3_000)
+    const itemChange = makeDefaultChosen('dc-change', 'waiting', 2_000)
+    const itemKeepWithNote = makeDefaultChosen('dc-note', 'running', 1_000)
+
+    const delivered: Array<{
+      id: string
+      answer: sharedAgentInbox.AgentInboxAnswer
+      label?: string
+    }> = []
+    const mockRequest = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method !== 'agentInbox.answer') return {}
+      const id = String(params?.id ?? '')
+      const checked = sharedAgentInbox.validateAgentInboxAnswer(params?.answer)
+      if (!checked.ok) throw new Error(checked.error)
+      const label = typeof params?.label === 'string' ? params.label : undefined
+      delivered.push({ id, answer: checked.value, label })
+      const current = useAgentInboxStore.getState().byId[id]!
+      const notify = sharedAgentInbox.shouldNotifySessionOnInboxAnswer(current, checked.value)
+      return {
+        item: {
+          ...current,
+          status: 'done',
+          unread: false,
+          updatedAt: Date.now(),
+          done: {
+            answer: checked.value,
+            at: Date.now(),
+            label: label ?? sharedAgentInbox.defaultAgentInboxAnswerLabel(current, checked.value),
+            outcome: notify ? 'Sent follow-up to session' : 'Kept the default',
+          },
+        },
+      }
+    })
+
+    const kettuTarget = window.kettu as unknown as Record<string, unknown>
+    kettuTarget['agents'] = { request: mockRequest }
+    try {
+      useAgentInboxStore.setState({
+        byId: {
+          [itemKeep.id]: itemKeep,
+          [itemChange.id]: itemChange,
+          [itemKeepWithNote.id]: itemKeepWithNote,
+        },
+        hosts: {
+          [itemKeep.id]: null,
+          [itemChange.id]: null,
+          [itemKeepWithNote.id]: null,
+        },
+        supportsV2ByHost: { local: true },
+        loadedHosts: { local: true },
+        loaded: true,
+      })
+
+      render(
+        <TooltipProvider>
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      // 1) v2 default_chosen renders side-by-side Chosen/Alternative cards and only offers the
+      //    switch chip (no unnecessary "Keep" chip); store contract still confirms keep silently.
+      expect(document.querySelector('[data-kettu-region="inbox-chosen"]')?.textContent).toContain(
+        'Keep layout',
+      )
+      expect(document.querySelector('[data-kettu-region="inbox-chosen"]')?.textContent).toContain(
+        'Change layout',
+      )
+      expect(screen.queryByRole('button', { name: 'Keep layout' })).toBeNull()
+
+      await useAgentInboxStore.getState().answer(itemKeep.id, { option: 'keep' }, 'Keep layout')
+      await settle()
+
+      expect(delivered).toHaveLength(1)
+      expect(delivered[0]).toEqual({
+        id: 'dc-keep',
+        answer: { option: 'keep' },
+        label: 'Keep layout',
+      })
+      expect(
+        sharedAgentInbox.shouldNotifySessionOnInboxAnswer(itemKeep, delivered[0]!.answer),
+      ).toBe(false)
+      expect(useAgentInboxStore.getState().byId['dc-keep']?.done?.outcome).toBe('Kept the default')
+
+      // 2) Clicking the alternative switch chip with EMPTY reply field sends { option: 'change' }
+      //    (NO bogus note), stays in place, and wakes the session.
+      const changeKey = inboxSenderHostKey(null, { kind: 'session', id: 'waiting' })
+      act(() => useInboxUiStore.getState().selectSender(changeKey))
+      await settle()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Switch to "Change layout"' }))
+      await settle()
+
+      expect(delivered).toHaveLength(2)
+      expect(delivered[1]).toEqual({
+        id: 'dc-change',
+        answer: { option: 'change' },
+        label: 'Switch to "Change layout"',
+      })
+      expect(
+        sharedAgentInbox.shouldNotifySessionOnInboxAnswer(itemChange, delivered[1]!.answer),
+      ).toBe(true)
+      const changePrompt = sharedAgentInbox.formatAgentInboxFollowUpPrompt(
+        itemChange,
+        delivered[1]!.answer,
+      )
+      expect(changePrompt).not.toContain('User note:')
+      expect(document.querySelector('.k-ib-mine__bubble')?.textContent).toBe(
+        'Switch to "Change layout"',
+      )
+      expect(document.querySelector('.k-ib-mine__status')).toBeTruthy()
+
+      // 3) Recommended option with a typed note still includes user's note and wakes the session.
+      const noteKey = inboxSenderHostKey(null, { kind: 'session', id: 'running' })
+      act(() => useInboxUiStore.getState().selectSender(noteKey))
+      await settle()
+
+      const input = screen.getByPlaceholderText('Reply') as HTMLInputElement
+      fireEvent.change(input, { target: { value: 'Increase card spacing' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Switch to "Change layout"' }))
+      await settle()
+
+      expect(delivered).toHaveLength(3)
+      expect(delivered[2]).toEqual({
+        id: 'dc-note',
+        answer: { option: 'change', text: 'Increase card spacing' },
+        label: 'Switch to "Change layout"',
+      })
+      expect(
+        sharedAgentInbox.shouldNotifySessionOnInboxAnswer(itemKeepWithNote, delivered[2]!.answer),
+      ).toBe(true)
+      const notePrompt = sharedAgentInbox.formatAgentInboxFollowUpPrompt(
+        itemKeepWithNote,
+        delivered[2]!.answer,
+      )
+      expect(notePrompt).toContain('User note: Increase card spacing')
+    } finally {
+      delete kettuTarget['agents']
+    }
+  })
+
+  it('useInboxBadge ignores unrelated session and routine updates without recomputing or re-rendering', async () => {
+    const item = makeItem({
+      id: 'badge-ho-1',
+      sessionId: 'running',
+      kind: 'hand_off',
+      renderKind: 'question',
+      unread: true,
+    })
+    useAgentInboxStore.setState({
+      byId: { [item.id]: item },
+      hosts: { [item.id]: null },
+      mutedByHost: {},
+      supportsV2ByHost: { local: true },
+      loadedHosts: { local: true },
+      loaded: true,
+    })
+
+    let renders = 0
+    function BadgeOnly() {
+      renders += 1
+      const badge = useInboxBadge()
+      return <span data-testid="badge-counts">{`${badge.handOffs}:${badge.unread}`}</span>
+    }
+
+    render(<BadgeOnly />)
+    await settle()
+    expect(screen.getByTestId('badge-counts').textContent).toBe('1:0')
+
+    const rendersAfterMount = renders
+    const computesAfterMount = _getInboxBadgeComputeCountForTests()
+
+    // Simulate 30 streaming ticks on an unrelated session and a watched session's non-badge fields.
+    const existingSessions = useSessionsStore.getState().byId
+    const baseRunning = existingSessions['running']!
+    const baseWaiting = existingSessions['waiting']!
+    act(() => {
+      for (let i = 0; i < 30; i++) {
+        useSessionsStore.setState({
+          byId: {
+            ...useSessionsStore.getState().byId,
+            waiting: { ...baseWaiting, title: `Streaming tick ${i}`, updatedAt: i + 1 },
+            running: { ...baseRunning, title: `Active title ${i}`, updatedAt: i + 1 },
+          },
+        })
+      }
+      useRoutinesStore.setState({
+        byId: {
+          'routine-unrelated': {
+            id: 'routine-unrelated',
+            name: 'Nightly',
+          } as RoutineView,
+        },
+      })
+    })
+    await settle()
+
+    expect(renders).toBe(rendersAfterMount)
+    expect(_getInboxBadgeComputeCountForTests()).toBe(computesAfterMount)
+    expect(screen.getByTestId('badge-counts').textContent).toBe('1:0')
+
+    // Archiving the referenced session immediately updates the badge.
+    act(() => {
+      useSessionsStore.setState({
+        byId: {
+          ...useSessionsStore.getState().byId,
+          running: { ...baseRunning, archivedAt: Date.now() },
+        },
+      })
+    })
+    await settle()
+    expect(screen.getByTestId('badge-counts').textContent).toBe('0:0')
+
+    // Parity check between computeInboxBadge and buildInboxSenders across mixed items.
+    const parityInput = {
+      byId: {
+        a: makeItem({ id: 'a', sessionId: 'waiting', kind: 'hand_off', unread: true }),
+        b: makeItem({ id: 'b', sessionId: 'other', kind: 'report', unread: true }),
+        c: makeItem({
+          id: 'c',
+          sessionId: 'muted-s',
+          kind: 'hand_off',
+          unread: true,
+          sender: { kind: 'session', id: 'muted-s' },
+        }),
+      },
+      hosts: { a: null, b: null, c: null },
+      mutedByHost: { local: [{ kind: 'session' as const, id: 'muted-s' }] },
+      sessionsById: useSessionsStore.getState().byId,
+      botsById: useBotsStore.getState().byId,
+      botRequestsById: useBotsStore.getState().requestsById,
+      routinesById: useRoutinesStore.getState().byId,
+      tasksById: {},
+      remindersById: {},
+      now: Date.now(),
+    }
+    expect(computeInboxBadge(parityInput).badge).toEqual(buildInboxSenders(parityInput).badge)
   })
 })

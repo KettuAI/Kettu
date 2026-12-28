@@ -15,7 +15,7 @@ import { isHiddenSidebarPageActive, partitionSidebarPages } from '@shared/sideba
 import { newSession, resolveCurrentNewSessionDraft } from '@renderer/app/actions'
 import { Icon, type AppShellProps, type ShellNavItem } from '@renderer/components/affect/app-shell'
 import { useLocalMarketplaceSummary } from '@renderer/features/marketplace/hooks'
-import { useInboxBadge } from '@renderer/features/inbox/senders-model'
+import { useHasInboxMessages, useInboxBadge } from '@renderer/features/inbox/senders-model'
 import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
 import {
   runningRoutinesCount,
@@ -81,7 +81,9 @@ export interface SidebarNavModel {
 export function useSidebarNavModel(): SidebarNavModel {
   const { t } = useTranslation('sidebar')
   const labels = { newSession: t('nav.newSession'), more: t('nav.more') }
-  const pages = useSidebarPages()
+  const hasInboxMessages = useHasInboxMessages()
+  // An empty Inbox has no entry here, while Settings still lists the page to place or hide it.
+  const pages = useSidebarPages().filter((page) => page.key !== 'overview' || hasInboxMessages)
   const routines = useRoutinesRow()
   const inboxBadge = useInboxBadge()
   const remoteDesktop = useRemoteDesktopAvailability()
@@ -297,16 +299,21 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
       ),
     },
     ...visiblePages.map((page) => {
-      const { key: id, label, icon } = page
+      const { key: id, icon } = page
+      const label = page.title ?? page.label
       const { end, ariaLabel, detail } = endOf(page)
       return {
         id,
         label,
         icon,
         end,
-        ariaLabel,
+        ariaLabel: ariaLabel ?? page.title,
         wrap: (row: ReactElement) => (
-          <NavMenu row={draw(row, { id, label, icon }, end, detail)} page={page} />
+          <NavMenu
+            row={draw(row, { id, label, icon }, end, detail)}
+            page={page}
+            tooltip={page.hostLabel ? label : undefined}
+          />
         ),
       }
     }),

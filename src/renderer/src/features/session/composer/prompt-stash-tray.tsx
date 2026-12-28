@@ -32,16 +32,18 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { isLongStashedPrompt } from '@shared/prompt-stash'
+import { isLongStashedPrompt, PROMPT_STASH_SHORTCUT } from '@shared/prompt-stash'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useToastFloor } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { usePane } from '@renderer/features/split/pane-context'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { mediumAgo } from '@renderer/lib/format'
+import { formatShortcut } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import {
@@ -148,7 +150,8 @@ export interface StashTraySectionProps {
 
 /**
  * The Prompt Stash row & upward-expanding list section inside `.ks-tray__stack`.
- * Renders nothing (`null`) when empty so idle composers pay 0 px visual overhead.
+ * Renders nothing (`null`) at rest when empty so idle composers pay 0 px overhead,
+ * and shows a lightweight empty-state guide when explicitly opened with 0 entries.
  */
 export function StashTraySection({
   items,
@@ -162,6 +165,7 @@ export function StashTraySection({
   maxListHeight = null,
 }: StashTraySectionProps) {
   const { t } = useTranslation(['composer', 'common'])
+  const phone = usePhoneWindow()
   const hasDraft = useBoxText(draft, draft.holds)
   const n = items.length
   const root = useRef<HTMLDivElement>(null)
@@ -177,7 +181,47 @@ export function StashTraySection({
     [],
   )
 
-  if (n === 0) return null
+  if (n === 0) {
+    if (!open) return null
+    const shortcut = formatShortcut(PROMPT_STASH_SHORTCUT)
+    return (
+      <div
+        ref={root}
+        className="ks-tray__section"
+        data-section="stash"
+        role="region"
+        aria-label={t('stash.emptyHeader')}
+      >
+        <div className="ks-row ks-row--head">
+          <span className="ks-row__mark" aria-hidden>
+            <Glyph icon={Archive02Icon} size={15} />
+          </span>
+          <span className="ks-row__text">
+            <b>{t('stash.emptyHeader')}</b>
+            <i aria-hidden>·</i>
+            <span className="ks-row__sub">{t('stash.emptySub')}</span>
+          </span>
+          <div className="ks-row__end">
+            <button
+              type="button"
+              className="ks-more"
+              aria-expanded
+              data-tray-collapse=""
+              onClick={() => onOpenChange(false)}
+            >
+              <span>{t('stash.hide')}</span>
+              <Glyph icon={ArrowDown01Icon} size={12} />
+            </button>
+          </div>
+        </div>
+        <div className="ks-qlist ks-stash-empty">
+          <p className="ks-stash-empty__text">
+            {phone ? t('stash.emptyBodyTouch') : t('stash.emptyBody', { shortcut })}
+          </p>
+        </div>
+      </div>
+    )
+  }
 
   const first = items[0]!
   const restoreLabel = hasDraft ? t('stash.swapRestore') : t('stash.restore')
@@ -624,7 +668,8 @@ export interface PromptStashTrayProps {
 
 /**
  * Standalone upward-expanding `.ks-tray` for composers without `ComposerTray` (NewSession and Bot).
- * Renders `null` (0 px) whenever the current scope has 0 stashed entries.
+ * Renders `null` (0 px) at rest whenever the current scope has 0 stashed entries, while staying
+ * mounted to answer explicit toggle/open events with an empty-state guide.
  */
 export function PromptStashTray({
   scopeKey,
@@ -645,17 +690,22 @@ export function PromptStashTray({
   const [listMax, setListMax] = useState<number | null>(null)
   const [prevScope, setPrevScope] = useState(scopeKey)
   const hasItems = items.length > 0
+  const [prevHasItems, setPrevHasItems] = useState(hasItems)
 
   if (prevScope !== scopeKey) {
     setPrevScope(scopeKey)
+    setPrevHasItems(hasItems)
     if (open) {
       setOpen(false)
       setRestHeight(null)
     }
-  }
-  if (open && !hasItems) {
-    setOpen(false)
-    setRestHeight(null)
+  } else if (prevHasItems !== hasItems) {
+    setPrevHasItems(hasItems)
+    // Deleting or clearing the last stashed entry while open collapses the tray cleanly.
+    if (!hasItems && open) {
+      setOpen(false)
+      setRestHeight(null)
+    }
   }
 
   useToastFloor('tray', stack, open && focused)
@@ -668,7 +718,7 @@ export function PromptStashTray({
   }, [])
 
   const show = useCallback(() => {
-    if (!open) setRestHeight(stack.current?.offsetHeight ?? null)
+    if (!open) setRestHeight(stack.current?.offsetHeight ?? 0)
     setOpen(true)
   }, [open])
 
@@ -681,9 +731,9 @@ export function PromptStashTray({
   )
 
   useBackLayer(open, close)
-  useLayoutEffect(() => glideTrayRows(stack.current), [hasItems])
+  useLayoutEffect(() => glideTrayRows(stack.current), [hasItems, open])
 
-  // Listen for targeted Alt+Shift+S toggle or restore-close events scoped to this composer/pane.
+  // Listen for targeted Alt+Shift+S / button toggle or restore-close events scoped to this composer/pane.
   useEffect(
     () =>
       onAppEvent((event) => {
@@ -694,13 +744,13 @@ export function PromptStashTray({
           setOpen(false)
           setRestHeight(null)
         } else if (event.action === 'open') {
-          if (hasItems) show()
+          show()
         } else if (event.action === 'toggle') {
           if (open) close()
-          else if (hasItems) show()
+          else show()
         }
       }),
-    [scopeKey, paneId, hasItems, open, show, close],
+    [scopeKey, paneId, open, show, close],
   )
 
   useEffect(() => {
@@ -711,10 +761,14 @@ export function PromptStashTray({
     const onPointerDown = (event: PointerEvent) => {
       const origin = eventOriginTarget(event)
       const target = origin instanceof Element ? origin : (event.target as Element | null)
+      const sameComposerTrigger = target?.closest('[data-kettu-slot="composer-stash-trigger"]')
       if (
         target &&
         (root.current?.contains(target) ||
-          target.closest('.kettu-toasts, [data-kettu-top-layer="toast"]'))
+          target.closest('.kettu-toasts, [data-kettu-top-layer="toast"]') ||
+          (sameComposerTrigger != null &&
+            sameComposerTrigger.closest('[data-composer]') ===
+              root.current?.closest('[data-composer]')))
       ) {
         return
       }
@@ -774,7 +828,7 @@ export function PromptStashTray({
     }
   }, [open, restHeight])
 
-  if (!hasItems) return null
+  if (!hasItems && !open) return null
 
   return (
     <div
@@ -782,6 +836,7 @@ export function PromptStashTray({
       data-kettu-slot="composer-tray"
       className="ks-tray"
       data-open={open ? '' : undefined}
+      data-empty-rest={open && restHeight === 0 ? '' : undefined}
       style={
         open && restHeight !== null ? ({ height: restHeight } satisfies CSSProperties) : undefined
       }

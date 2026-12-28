@@ -69,6 +69,7 @@ describe('a round', () => {
     'waiting_host',
     'running',
     'waiting_user',
+    'paused',
     'approval_timeout',
   ]
   it.each(open)('clears nothing while work is %s', async (status) => {
