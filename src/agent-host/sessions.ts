@@ -248,6 +248,7 @@ import {
   grantLevelOfScope,
   grantLevelOfWorkflowPermission,
   grantLevelRank,
+  isTrustedBotWorkSource,
   minGrantLevel,
   requestedModeGrantLevel,
   scopeLevelOf,
@@ -872,7 +873,6 @@ import {
   type MemoryWritten,
   type MemoryProposal,
   type BotWorkPermissionSnapshot,
-  type BotWorkPermissionReason,
 } from './sessions/deps'
 import { AtLimitController, preSendSwitchOptions } from './sessions/at-limit'
 import {
@@ -1141,7 +1141,12 @@ import { SideSessions } from './sessions/side-sessions'
 import { BotLevels } from './sessions/bot-levels'
 import { droppedNotice, planBotTurn, type BotTurnPlan } from './sessions/bot-turn-plan'
 import { holdWithoutSession, pluginHold, routineHoldOfTurn } from './sessions/routine-holds'
-import { assertHeldToRead, assertReadHold, assertRunHold } from './sessions/read-hold'
+import {
+  assertHeldToRead,
+  assertReadHold,
+  assertRunHold,
+  isOutsideWork,
+} from './sessions/read-hold'
 import { SessionImports, type TitledImportParams } from './sessions/imports'
 import { MovedBotChats, refuseMovedChat, type LeavingBotChats } from './sessions/moved-bot-chats'
 import { DecisionCards } from './sessions/decision-cards'
@@ -1217,6 +1222,14 @@ import {
 import { shouldDisableDefaultModeRequestUserInput } from './sessions/default-mode-questions'
 import { KimiGoalController } from './sessions/kimi-goal'
 import { computeBackgroundWork, computeRunningWork } from './sessions/running-work'
+import {
+  buildBotWorkPermissionSnapshot as buildBotWorkPermissionSnapshotHelper,
+  resolveBotWorkspaceAdditionalDirectories,
+  resolveNativeCallerLevel,
+  savedModeRankOfRecord as resolveSavedModeRankOfRecord,
+  starterRankFromConfig as resolveStarterRankFromConfig,
+  storedModeOfRecord,
+} from './sessions/native-caller'
 import { WorkViews } from './sessions/work-views'
 
 /** Input shared by `prepareBotMainSession` and `createBotMainSession`. */
@@ -7140,7 +7153,13 @@ export class SessionManager {
     live.unread = false
     live.used = true
     const requestedMode = params.mode ?? null
-    this.configureBotLevel(live, params.agentId, level, requestedMode)
+    this.configureBotLevel(
+      live,
+      params.agentId,
+      level,
+      requestedMode,
+      params.from?.outside === true,
+    )
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
     const fromBot = params.from ?? this.botWorkFromSession(params.bot, level)
     live.first = {
@@ -11687,6 +11706,21 @@ export class SessionManager {
         : record.stepAllowedPaths && record.stepAllowedPaths.length > 0
           ? [...record.stepAllowedPaths]
           : undefined
+    const botWriteRootsForAttach =
+      record.origin === 'bot_work' &&
+      record.bot &&
+      (record.bot.homeHostId === undefined || record.bot.homeHostId === null)
+        ? (this.deps.botWriteRoots?.(record.bot.botId, sessionId) ?? [])
+        : []
+    const additionalDirectories = resolveBotWorkspaceAdditionalDirectories({
+      record,
+      cwd: workspace.cwd,
+      extraRoots: workspace.extraRoots,
+      botWriteRoots: botWriteRootsForAttach,
+      routineScopeLevel: liveForPerms?.routineScope?.level ?? null,
+      isReadOnlyOrPlan: this.isReadOnlyOrPlanMode(sessionId),
+      platform: this.deps.platform,
+    })
     return {
       mcpServers: [...own, ...library],
       ...claudeDriveCwd(this.deps, record),
@@ -11702,7 +11736,7 @@ export class SessionManager {
       ...(workspacePrompt ? { workspace: workspacePrompt } : {}),
       ...(botContext ? { botContext } : {}),
       ...(this.deps.botTools?.leavesOwnOut(record) ? { leaveOwnOut: true as const } : {}),
-      ...(workspace.extraRoots.length > 0 ? { additionalDirectories: workspace.extraRoots } : {}),
+      ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
       ...(append ? { systemPromptAppend: append } : {}),
       ...(this.wantsPromptSuggestions(record) ? { suggestions: true } : {}),
       ...(agySuggestRoute !== undefined ? { agySuggestRoute } : {}),
@@ -14945,7 +14979,7 @@ export class SessionManager {
           ? (this.recordOf(params.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
           : this.projectOwnerOf(projectPath, startedFrom)
     const isTrustedBotSource =
-      params.bot?.sourceKind === 'main' || params.bot?.sourceKind === 'handoff'
+      params.from?.outside !== true && isTrustedBotWorkSource(params.bot?.sourceKind)
     const rawBotMode = typeof params.options?.mode === 'string' ? params.options.mode : null
     const botModeLevel =
       params.bot !== undefined ? requestedModeGrantLevel(params.agentId, rawBotMode) : null
@@ -18575,6 +18609,7 @@ export class SessionManager {
     agentId: AgentId,
     level: BotGrantLevel,
     requestedMode: string | null,
+    fromOutside = false,
   ): void {
     if (level === 'full') {
       this.configureScopedOrTieredPermission(live, {
@@ -18588,7 +18623,9 @@ export class SessionManager {
     const harness = harnessOf(agentId)
     const isTrustedNativeWork =
       live.record.origin === 'bot_work' &&
-      (live.record.bot?.sourceKind === 'main' || live.record.bot?.sourceKind === 'handoff')
+      !fromOutside &&
+      !isOutsideWork(live.record.bot) &&
+      isTrustedBotWorkSource(live.record.bot?.sourceKind)
     if (isTrustedNativeWork && level !== 'read' && isRanked(harness)) {
       this.configureScopedOrTieredPermission(live, {
         agentId,
@@ -36765,10 +36802,11 @@ export class SessionManager {
   /** Extra readable and writable roots configured for a routine or Bot session. */
   private scopeExtraRoots(live: Live): { readRoots: string[]; writeRoots: string[] } {
     const bot = live.record.bot
-    const readRoots = bot
-      ? (this.deps.botReadRoots?.(bot.botId, live.id) ?? [])
+    const localBot = bot && (bot.homeHostId === undefined || bot.homeHostId === null) ? bot : null
+    const readRoots = localBot
+      ? (this.deps.botReadRoots?.(localBot.botId, live.id) ?? [])
       : live.routineReadRoots
-    const writeRoots = bot ? (this.deps.botWriteRoots?.(bot.botId, live.id) ?? []) : []
+    const writeRoots = localBot ? (this.deps.botWriteRoots?.(localBot.botId, live.id) ?? []) : []
     return { readRoots: [...new Set(readRoots)], writeRoots: [...new Set(writeRoots)] }
   }
 
@@ -36812,87 +36850,19 @@ export class SessionManager {
     permission: NonNullable<ToolEntry['permission']>,
     mcpTool?: { server: string; tool: string } | null,
   ): BotWorkPermissionSnapshot | null {
-    const bot = live.record.bot
-    if (!bot) return null
-    const toolKind = tool?.toolKind ?? 'other'
-    const locations = tool?.locations ?? []
-    let reason: BotWorkPermissionReason
-    let requiresUser: boolean
-    if (permission.questions && permission.questions.length > 0) {
-      reason = 'question'
-      requiresUser = false
-    } else if (permission.plan !== undefined) {
-      reason = 'plan'
-      requiresUser = false
-    } else if (permission.elicitation) {
-      reason = 'elicitation'
-      requiresUser = true
-    } else if (permission.risky || (permission.risk && permission.risk !== 'safe')) {
-      reason = 'risky'
-      requiresUser = true
-    } else {
-      const policyLevel = live.record.permissionPolicy?.level ?? null
-      const effectiveScope =
-        live.routineScope ??
-        (policyLevel !== null
-          ? scopeOfLevel(
-              policyLevel === 'full-access' || policyLevel === 'auto'
-                ? 'commands'
-                : policyLevel === 'accept-edits'
-                  ? 'write'
-                  : 'read',
-            )
-          : null)
-      const { readRoots, writeRoots } = this.scopeExtraRoots(live)
-      const scopeOptions = writeRoots.length > 0 ? { writeRoots } : undefined
-      const inGrant =
-        effectiveScope !== null &&
-        withinResolvedScope(
-          effectiveScope,
-          workDir(live.record),
-          { toolKind, locations: locations.map((loc) => loc.path) },
-          this.deps.platform,
-          readRoots,
-          scopeOptions,
-        )
-      if (!inGrant) {
-        const outsidePath =
-          locations.length > 0 &&
-          effectiveScope !== null &&
-          withinResolvedScope(
-            { ...effectiveScope, level: 'commands', web: true },
-            workDir(live.record),
-            { toolKind, locations: locations.map((loc) => loc.path) },
-            this.deps.platform,
-            readRoots,
-            scopeOptions,
-          ) === false
-        reason = outsidePath ? 'outside_scope' : 'above_grant'
-        requiresUser = true
-      } else {
-        reason = 'other'
-        requiresUser = false
-      }
-    }
-    return {
-      workSessionId: live.id,
-      botId: bot.botId,
-      ...(bot.requestId ? { botRequestId: bot.requestId } : {}),
+    const { readRoots, writeRoots } = this.scopeExtraRoots(live)
+    return buildBotWorkPermissionSnapshotHelper({
+      live,
       requestId,
-      toolEntryId: tool?.id ?? '',
-      toolTitle: tool?.title ?? t('attention.permission'),
-      toolKind,
-      agentId: live.record.agentId,
-      hostId: this.deps.hostId ?? null,
-      hostName: null,
-      projectPath: live.record.projectPath,
-      locations,
-      ...(tool?.rawInput !== undefined ? { rawInput: tool.rawInput } : {}),
+      tool,
       permission,
-      reason,
-      requiresUser,
-      ...(mcpTool ? { mcpTool } : {}),
-    }
+      mcpTool,
+      hostId: this.deps.hostId ?? null,
+      platform: this.deps.platform,
+      defaultTitle: t('attention.permission'),
+      readRoots,
+      writeRoots,
+    })
   }
 
   /**
@@ -40426,33 +40396,47 @@ export class SessionManager {
     return liveRank
   }
 
+  /** Effective handoff caller permission level for verified top-level native/unranked user sessions. */
+  nativeCallerLevel(sessionId: string): BotGrantLevel | null {
+    if (!sessionId || isPluginStarter(sessionId) || isExternalStarter(sessionId)) return null
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId) ?? null
+    if (!record) return null
+    return resolveNativeCallerLevel({
+      record,
+      prepared: Boolean(live?.prepared),
+      liveConfig: live ? live.thread.session.config : null,
+      cachedModeId: this.cachedModeIdOf(record.agentId),
+      settings: this.deps.settings(),
+      turnOrigin: this.turnOrigin(sessionId),
+      outsideHeld: live !== undefined && this.outsideTurns.isHeld(live),
+      botTurn: live?.botTurn === true,
+      routineScope: live?.routineScope ?? null,
+      hasStartedMode: live?.startedMode != null,
+      taskPermission: live?.taskPermission ?? null,
+      isReadOnlyOrPlan: this.isReadOnlyOrPlanMode(sessionId),
+    })
+  }
+
+  private cachedModeIdOf(agentId: AgentId): string | null | undefined {
+    return modeOptionIdFor(agentId) === null
+      ? this.deps.options?.get(agentId)?.config.find((o) => o.category === 'mode')?.id
+      : null
+  }
+
   /** Reads the saved mode rank from `record.config` and reports whether a mode key was persisted. */
   private savedModeRankOfRecord(record: SessionRecord): {
     hasMode: boolean
     rank: ModeRank | null
   } {
-    const harness = harnessOf(record.agentId)
-    const saved = record.config
-    const piNative = harness === 'pi' && !piPermissionModesEnabled(this.deps.settings())
-    if (!saved) return { hasMode: false, rank: isRanked(harness) && !piNative ? 1 : null }
-    const knownId = modeOptionIdFor(record.agentId)
-    const cachedModeId =
-      knownId === null
-        ? this.deps.options?.get(record.agentId)?.config.find((o) => o.category === 'mode')?.id
-        : null
-    const rawMode =
-      (knownId !== null && typeof saved[knownId] === 'string' ? saved[knownId] : undefined) ??
-      (typeof saved[SYNTHETIC_MODE_ID] === 'string' ? saved[SYNTHETIC_MODE_ID] : undefined) ??
-      (cachedModeId && typeof saved[cachedModeId] === 'string' ? saved[cachedModeId] : undefined)
-    const planning =
-      rawMode === 'plan' || (harness === 'codex' && saved[CODEX_COLLABORATION_OPTION_ID] === 'plan')
-    const hasMode = rawMode !== undefined || planning
-    if (piNative && rawMode === undefined) return { hasMode, rank: null }
-    if (!isRanked(harness)) return { hasMode, rank: planning ? 1 : null }
-    return { hasMode, rank: starterRank(harness, rawMode, planning) }
+    return resolveSavedModeRankOfRecord(
+      record,
+      this.deps.settings(),
+      this.cachedModeIdOf(record.agentId),
+    )
   }
 
-  /** 从已持久化会话记录的 config 字段恢复权限模式等级（用于休眠或重启后尚未唤醒的会话）。 */
+  /** Restores permission mode rank from a persisted session record's `config` field. */
   private starterRankFromRecord(record: SessionRecord): ModeRank | null {
     return this.savedModeRankOfRecord(record).rank
   }
@@ -40461,16 +40445,7 @@ export class SessionManager {
     agentId: AgentId,
     config: readonly ConfigOption[],
   ): ModeRank | null {
-    const harness = harnessOf(agentId)
-    const effective = effectiveModeOf(agentId, config)
-    if (harness === 'pi' && effective === null && !piPermissionModesEnabled(this.deps.settings())) {
-      return null
-    }
-    if (!isRanked(harness)) {
-      // Unranked agents in an explicit plan mode (e.g. OpenCode/Cline `plan`) stay capped to rank 1.
-      return effective?.planning ? 1 : null
-    }
-    return starterRank(harness, effective?.value, effective?.planning === true)
+    return resolveStarterRankFromConfig(agentId, config, this.deps.settings())
   }
 
   /** Reads `starterRank` from memory when live, or from the stored thread when closed. */
@@ -40501,18 +40476,7 @@ export class SessionManager {
 
   /** The permission mode a session's stored options hold, for a session with no live mode yet. */
   private storedModeOf(record: SessionRecord): string | undefined {
-    const saved = record.config
-    if (!saved) return undefined
-    const knownId = modeOptionIdFor(record.agentId)
-    const cachedModeId =
-      knownId === null
-        ? this.deps.options?.get(record.agentId)?.config.find((o) => o.category === 'mode')?.id
-        : null
-    return (
-      (knownId !== null && typeof saved[knownId] === 'string' ? saved[knownId] : undefined) ??
-      (typeof saved[SYNTHETIC_MODE_ID] === 'string' ? saved[SYNTHETIC_MODE_ID] : undefined) ??
-      (cachedModeId && typeof saved[cachedModeId] === 'string' ? saved[cachedModeId] : undefined)
-    )
+    return storedModeOfRecord(record, this.cachedModeIdOf(record.agentId))
   }
 
   /**

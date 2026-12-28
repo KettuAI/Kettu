@@ -687,6 +687,15 @@ export function isOwnerBotSource(kind: BotRequestSourceKind): boolean {
 }
 
 /**
+ * Whether a Bot work source originates from a trusted owner-owned execution path (`main`,
+ * `handoff`, or `routine`) rather than an external channel or webhook. Callers must still pair
+ * this with outside/untrusted-origin checks so outside-held sessions never bypass scope gates.
+ */
+export function isTrustedBotWorkSource(kind: BotRequestSourceKind | undefined): boolean {
+  return kind === 'main' || kind === 'handoff' || kind === 'routine'
+}
+
+/**
  * The level a session from another session may reach: one whose changes all ask is read-only,
  * one that edits without asking reaches read-write + commands, full access reaches the grant.
  */

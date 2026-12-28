@@ -4,7 +4,6 @@
 // event-driven merged reports, and @Bot handoff flows.
 
 import { randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
 import { realpath, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -78,7 +77,6 @@ import {
   normalizeBotAvatar,
   isBotGrant,
   isBotHandle,
-  isBotPlaceGrant,
   isBotSyncMode,
   isBotWorkVisibility,
   normalizeBotChannels,
@@ -179,6 +177,7 @@ import {
   grantsFromAuthorizedHosts,
   hasBotMcpToolGrant,
   isOwnerBotSource,
+  isTrustedBotWorkSource,
   maxGrantLevel,
   minGrantLevel,
   normalizeBotGrants,
@@ -314,6 +313,12 @@ import {
   resolveHandoffCallerContext,
   type BotHandoffRemoteSource,
 } from './remote-handoffs'
+import {
+  computeBotHandoffWorkspaceAccess,
+  computeBotReadRoots,
+  computeBotWriteRoots,
+  isCanonicalGrantedReadRoot,
+} from './work-roots'
 import type {
   RemoteAgentHandoffFollowUpParams,
   RemoteAgentHandoffFollowUpResult,
@@ -3587,11 +3592,21 @@ export class BotManager {
     )
   }
 
-  /** 安全读取会话当前或持久化的权限模式等级；会话不存在或桥接未提供时返回 null。 */
+  /** Safely reads the session's current or persisted permission mode rank; returns null when unavailable. */
   private safeStarterRank(sessionId: string | null | undefined): ModeRank | null {
     if (!sessionId || !this.deps.sessions.starterRank) return null
     try {
       return this.deps.sessions.starterRank(sessionId) ?? null
+    } catch {
+      return null
+    }
+  }
+
+  /** Safely reads the effective handoff caller level for top-level native/unranked user sessions. */
+  private safeNativeCallerLevel(sessionId: string | null | undefined): BotGrantLevel | null {
+    if (!sessionId || !this.deps.sessions.nativeCallerLevel) return null
+    try {
+      return this.deps.sessions.nativeCallerLevel(sessionId) ?? null
     } catch {
       return null
     }
@@ -3651,23 +3666,6 @@ export class BotManager {
     return minGrantLevel(level, ceiling)
   }
 
-  /** Expands local root paths with their resolved realpaths so symlinked grants match cleanly. */
-  private expandLocalRootPaths(rawPaths: Iterable<string>): string[] {
-    const out = new Set<string>()
-    for (const raw of rawPaths) {
-      const trimmed = raw.trim()
-      if (!trimmed) continue
-      out.add(trimmed)
-      try {
-        const resolved = realpathSync(trimmed)
-        if (resolved) out.add(resolved)
-      } catch {
-        // Keep the configured path even if the folder is temporarily unavailable.
-      }
-    }
-    return [...out]
-  }
-
   /**
    * Folders on this computer a Bot session may read outside its own folder: every granted local
    * project and folder, and what the user allowed once in that session.
@@ -3675,47 +3673,28 @@ export class BotManager {
   readRoots(botId: string, sessionId: string): string[] {
     const bot = this.bots.get(botId)
     if (!bot) return []
-    const roots: string[] = []
-    const localProjects = () =>
-      this.deps
-        .projects()
-        .filter((p) => !p.missing)
-        .map((p) => p.path)
-    for (const grant of bot.grants) {
-      if (!isBotPlaceGrant(grant) || grant.hostId !== null) continue
-      if (grant.kind === 'computer') roots.push(...localProjects())
-      else roots.push(grant.path)
-    }
-    for (const once of this.getTemporaryGrants(botId, sessionId)) {
-      if (once.hostId !== null) continue
-      if (once.projectMode === 'all_projects') roots.push(...localProjects())
-      else roots.push(...once.projectPaths)
-      if (once.folderPaths?.length) roots.push(...once.folderPaths)
-    }
-    return this.expandLocalRootPaths(roots)
+    return computeBotReadRoots({
+      bot,
+      projects: this.deps.projects(),
+      temporaryGrants: this.getTemporaryGrants(botId, sessionId),
+      platform: this.deps.platform,
+    })
   }
 
   /**
-   * Local extra folders explicitly granted write/commands/full access to this Bot (never
-   * registered Git projects, which still route edits through isolated worktree sessions).
+   * Local directories explicitly granted write/commands/full access to this Bot (extra folders and
+   * existing non-Git local projects; registered Git projects still route edits through isolated
+   * worktree sessions).
    */
   writeRoots(botId: string, sessionId: string): string[] {
     const bot = this.bots.get(botId)
     if (!bot) return []
-    const roots: string[] = []
-    for (const grant of bot.grants) {
-      if (grant.kind !== 'folder' || grant.hostId !== null) continue
-      if (grantLevelRank(grant.level) >= grantLevelRank('write')) {
-        roots.push(grant.path)
-      }
-    }
-    for (const once of this.getTemporaryGrants(botId, sessionId)) {
-      if (once.hostId !== null || !once.folderPaths?.length) continue
-      if (grantLevelRank(once.level ?? 'read') >= grantLevelRank('write')) {
-        roots.push(...once.folderPaths)
-      }
-    }
-    return this.expandLocalRootPaths(roots)
+    return computeBotWriteRoots({
+      bot,
+      projects: this.deps.projects(),
+      temporaryGrants: this.getTemporaryGrants(botId, sessionId),
+      platform: this.deps.platform,
+    })
   }
 
   /** Whether `canonical` is the workspace directory of any Bot on this host. */
@@ -3751,55 +3730,13 @@ export class BotManager {
     if (!botId) return false
     const bot = this.bots.get(botId)
     if (!bot) return false
-
-    const platform = this.deps.platform
-    const candidates = new Set<string>()
-    const localProjects = this.deps.projects().filter((project) => !project.missing)
-    const addProjectRoots = (project: Project): void => {
-      candidates.add(project.path)
-      const missingFolders = new Set(project.missingFolders ?? [])
-      for (const folder of project.folders ?? []) {
-        if (!missingFolders.has(folder)) candidates.add(folder)
-      }
-    }
-    const addMatchingProjectFolders = (rawPath: string): void => {
-      const matched = localProjects.find((project) => samePath(project.path, rawPath, platform))
-      if (matched) addProjectRoots(matched)
-    }
-
-    for (const grant of bot.grants) {
-      if (!isBotPlaceGrant(grant) || grant.hostId !== null) continue
-      if (grant.kind === 'computer') {
-        for (const project of localProjects) addProjectRoots(project)
-      } else {
-        candidates.add(grant.path)
-        if (grant.kind === 'project') addMatchingProjectFolders(grant.path)
-      }
-    }
-    for (const once of this.getTemporaryGrants(botId, sessionId)) {
-      if (once.hostId !== null) continue
-      if (once.projectMode === 'all_projects') {
-        for (const project of localProjects) addProjectRoots(project)
-      } else {
-        for (const projectPath of once.projectPaths) {
-          candidates.add(projectPath)
-          addMatchingProjectFolders(projectPath)
-        }
-      }
-      for (const folderPath of once.folderPaths ?? []) {
-        candidates.add(folderPath)
-      }
-    }
-
-    for (const raw of candidates) {
-      const trimmed = raw.trim()
-      if (!trimmed) continue
-      const resolved = await canonicalizePath(trimmed, platform, realpath).catch(() => null)
-      if (resolved !== null && samePath(canonical, resolved, platform)) {
-        return true
-      }
-    }
-    return false
+    return isCanonicalGrantedReadRoot({
+      bot,
+      projects: this.deps.projects(),
+      temporaryGrants: this.getTemporaryGrants(botId, sessionId),
+      canonical,
+      platform: this.deps.platform,
+    })
   }
 
   /** Lists the folders and files in the Bot's own folder (workspace/). */
@@ -9413,6 +9350,7 @@ export class BotManager {
       activeMainHandoff: sourceMainBot ? this.activeHandoffOf(sessionId) : undefined,
       workspaceBaseLevel: (bot, sid) => this.workspaceBaseLevel(bot, sid),
       starterRank: (sid) => this.safeStarterRank(sid),
+      nativeCallerLevel: (sid) => this.safeNativeCallerLevel(sid),
       pluginLevel: (sid, agentId) => this.pluginLevel(sid, agentId),
       sessionTitle: (sid) => this.deps.sessions.sessionTitle?.(sid),
     })
@@ -9500,12 +9438,20 @@ export class BotManager {
     try {
       await this.persistHandoffs()
       await this.emitHandoffBots(record)
+      const workLevel = resolveBotHandoffWorkspaceLevel({
+        callerLevel: job.callerLevel,
+        targetChatLevel: bot.chatLevel,
+        targetConfiguredLevel: this.inheritedAgentStartLevel(bot, null) ?? DEFAULT_BOT_CHAT_LEVEL,
+        targetGrants: bot.grants,
+        targetAgentId: bot.agentId,
+        requestedMode: params.mode,
+      })
       request = await this.dispatch({
         botId: bot.id,
         targetHostId: null,
         projectPath: '',
         title: job.title,
-        prompt: this.handoffPrompt(record, params),
+        prompt: this.handoffPrompt(record, params, { workLevel }),
         ...(params.mode ? { mode: params.mode } : {}),
         workspace: true,
         source: {
@@ -9608,7 +9554,19 @@ export class BotManager {
   private handoffPrompt(
     record: BotHandoffRecord,
     params: { sessionId: string; text: string; contextSummary?: string },
+    options?: { workLevel?: BotGrantLevel },
   ): string {
+    const bot = options?.workLevel ? this.bots.get(record.botId) : undefined
+    const workAccess =
+      bot && options?.workLevel
+        ? computeBotHandoffWorkspaceAccess({
+            bot,
+            workspaceDir: this.storage.workspaceDir(bot.id),
+            projects: this.deps.projects(),
+            level: options.workLevel,
+            platform: this.deps.platform,
+          })
+        : undefined
     return formatHandoffPrompt({
       record,
       bots: this.bots,
@@ -9616,6 +9574,7 @@ export class BotManager {
       sessionId: params.sessionId,
       text: params.text,
       contextSummary: params.contextSummary,
+      ...(workAccess ? { workAccess } : {}),
     })
   }
 
@@ -10110,6 +10069,7 @@ export class BotManager {
           ...(parent.source.handoffId ? { handoffId: parent.source.handoffId } : {}),
           ...(parent.source.routineId ? { routineId: parent.source.routineId } : {}),
           ...(parent.source.runId ? { runId: parent.source.runId } : {}),
+          ...(parent.source.outside ? { outside: true as const } : {}),
           ...(this.narrowTurn(params.parentSessionId)
             ? this.askerOfTurn(params.parentSessionId!)
             : this.askerOf(parent)),
@@ -10254,12 +10214,17 @@ export class BotManager {
       await this.assertUnattendedPlanQuota(bot, agentId, model, source, fromMain, parent)
     }
 
-    // Only the owner's personal conversation or a trusted handoff chain may narrow its session
-    // further with an explicit mode (never recording a mode wider than the resolved level).
+    // Only the owner's personal conversation, a trusted handoff chain, or a trusted non-outside
+    // routine may narrow its session further with an explicit mode (never wider than `level`).
     const rawRequestedMode =
       typeof params.mode === 'string' && params.mode.trim() !== '' ? params.mode.trim() : null
     const isTrustedHandoffChild =
       entry.kind === 'handoff' &&
+      !this.outsideChatOf(freshBot, source?.sessionId) &&
+      (!parent || !this.isRequestFromOutside(parent))
+    const isTrustedRoutineChild =
+      source?.kind === 'routine' &&
+      source.outside !== true &&
       !this.outsideChatOf(freshBot, source?.sessionId) &&
       (!parent || !this.isRequestFromOutside(parent))
     const modeWithinLevel =
@@ -10267,7 +10232,7 @@ export class BotManager {
       (modeLevel === null || grantLevelRank(modeLevel) <= grantLevelRank(level))
     const requestedMode =
       ((fromMain && !this.outsideChatOf(freshBot, source?.sessionId)) ||
-        (isTrustedHandoffChild && modeWithinLevel)) &&
+        ((isTrustedHandoffChild || isTrustedRoutineChild) && modeWithinLevel)) &&
       rawRequestedMode !== null
         ? rawRequestedMode
         : null
@@ -11640,7 +11605,7 @@ export class BotManager {
       botName: bot.name,
       botHandle: bot.handle,
       sourceKind:
-        fromOutside && (request.source.kind === 'main' || request.source.kind === 'handoff')
+        fromOutside && isTrustedBotWorkSource(request.source.kind)
           ? 'channel'
           : request.source.kind,
       visibility: request.workspace
@@ -11663,10 +11628,9 @@ export class BotManager {
     // project's setting was turned off since, so what it answers is what gets recorded.
     const currentBranch = useWorktree && request.currentBranch === true
     request.worktree = useWorktree && !currentBranch
-    const launchRequestedMode =
-      botRef.sourceKind === 'main' || botRef.sourceKind === 'handoff'
-        ? (request.requestedMode ?? null)
-        : null
+    const launchRequestedMode = isTrustedBotWorkSource(botRef.sourceKind)
+      ? (request.requestedMode ?? null)
+      : null
     const { inboundId } = request.source
     const workFrom: FromSession = {
       ...this.buildWorkFrom(bot, request, level),
@@ -11735,7 +11699,7 @@ export class BotManager {
         this.deps.sessions.refreshRelease?.(created.sessionId)
       } else {
         const remotePermissionMode =
-          (botRef.sourceKind === 'main' || botRef.sourceKind === 'handoff') && level !== 'read'
+          isTrustedBotWorkSource(botRef.sourceKind) && level !== 'read'
             ? workflowPermissionOfGrantLevel(level)
             : level === 'full'
               ? ('full-access' as const)

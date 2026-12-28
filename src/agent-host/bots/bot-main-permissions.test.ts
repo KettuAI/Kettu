@@ -123,8 +123,12 @@ describe("A Bot main chat's permissions in its workspace", () => {
     botChatCeiling?: ConstructorParameters<typeof SessionManager>[0]['botChatCeiling']
     botReadRoots?: ConstructorParameters<typeof SessionManager>[0]['botReadRoots']
     botWriteRoots?: ConstructorParameters<typeof SessionManager>[0]['botWriteRoots']
+    botWorkPermissionRequested?: ConstructorParameters<
+      typeof SessionManager
+    >[0]['botWorkPermissionRequested']
     initialConfig?: ConfigOption[]
     agentId?: Bot['agentId']
+    agents?: HostSettings['agents']
     startModes?: Partial<Record<Bot['agentId'], string>>
     offersFullAccess?: (agentId: Bot['agentId']) => boolean
     worktrees?: ConstructorParameters<typeof SessionManager>[0]['worktrees']
@@ -137,8 +141,16 @@ describe("A Bot main chat's permissions in its workspace", () => {
       ? structuredClone(options.initialConfig)
       : []
     const setConfigCalls: { optionId: string; value: string | boolean }[] = []
-    const newSessionCalls: { cwd: string; fullAccess?: boolean }[] = []
-    const loadSessionCalls: { sessionId: string; fullAccess?: boolean }[] = []
+    const newSessionCalls: {
+      cwd: string
+      fullAccess?: boolean
+      additionalDirectories?: readonly string[]
+    }[] = []
+    const loadSessionCalls: {
+      sessionId: string
+      fullAccess?: boolean
+      additionalDirectories?: readonly string[]
+    }[] = []
     const agentId = options?.agentId ?? 'claude-code'
     const connection = {
       isClosed: false,
@@ -148,16 +160,35 @@ describe("A Bot main chat's permissions in its workspace", () => {
       },
       unregister: () => {},
       reopen: () => {},
-      newSession: async (cwd: string, attach?: { fullAccess?: boolean }) => {
-        newSessionCalls.push({ cwd, fullAccess: attach?.fullAccess })
+      newSession: async (
+        cwd: string,
+        attach?: { fullAccess?: boolean; additionalDirectories?: readonly string[] },
+      ) => {
+        newSessionCalls.push({
+          cwd,
+          fullAccess: attach?.fullAccess,
+          ...(attach?.additionalDirectories
+            ? { additionalDirectories: [...attach.additionalDirectories] }
+            : {}),
+        })
         return {
           sessionId: 'acp-bot-main',
           config: structuredClone(currentConfig),
           commands: [],
         }
       },
-      loadSession: async (sessionId: string, _cwd: string, attach?: { fullAccess?: boolean }) => {
-        loadSessionCalls.push({ sessionId, fullAccess: attach?.fullAccess })
+      loadSession: async (
+        sessionId: string,
+        _cwd: string,
+        attach?: { fullAccess?: boolean; additionalDirectories?: readonly string[] },
+      ) => {
+        loadSessionCalls.push({
+          sessionId,
+          fullAccess: attach?.fullAccess,
+          ...(attach?.additionalDirectories
+            ? { additionalDirectories: [...attach.additionalDirectories] }
+            : {}),
+        })
         return {
           config: structuredClone(currentConfig),
           commands: [],
@@ -231,6 +262,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
         ({
           startModes: options?.startModes ?? {},
           strictPermissions: options?.strictPermissions?.() ?? false,
+          ...(options?.agents ? { agents: options.agents } : {}),
         }) as never,
       ...(options?.releaseHiddenMs !== undefined
         ? { timings: { releaseHiddenMs: options.releaseHiddenMs } }
@@ -240,6 +272,9 @@ describe("A Bot main chat's permissions in its workspace", () => {
       ...(options?.botChatCeiling ? { botChatCeiling: options.botChatCeiling } : {}),
       ...(options?.botReadRoots ? { botReadRoots: options.botReadRoots } : {}),
       ...(options?.botWriteRoots ? { botWriteRoots: options.botWriteRoots } : {}),
+      ...(options?.botWorkPermissionRequested
+        ? { botWorkPermissionRequested: options.botWorkPermissionRequested }
+        : {}),
       ...(options?.worktrees ? { worktrees: options.worktrees } : {}),
     })
     managers.push(sessions)
@@ -2291,6 +2326,492 @@ describe("A Bot main chat's permissions in its workspace", () => {
     ).records
     internalRecords.get(mainId)!.config = { model: 'o3' }
     expect(hClosed.sessions.starterRank(mainId)).toBe(4)
+  })
+
+  it('launches trusted routine bot_work in native full/auto/accept-edits modes locally and remotely while keeping outside-held routines scoped (#13479)', async () => {
+    const claudeMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Ask' },
+        { value: 'acceptEdits', name: 'Accept edits' },
+        { value: 'plan', name: 'Plan' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'bypassPermissions', name: 'Full access' },
+      ],
+    }
+
+    // 1. Local createBotWorkSession with trusted sourceKind: 'routine' maps full/commands/write to native modes.
+    for (const [level, expectedMode] of [
+      ['full', 'bypassPermissions'],
+      ['commands', 'auto'],
+      ['write', 'acceptEdits'],
+    ] as const) {
+      const h = createHarness({ agentId: 'claude-code', initialConfig: [claudeMode] })
+      await h.sessions.load()
+      await h.sessions.createBotWorkSession({
+        projectPath: projectDir,
+        agentId: 'claude-code',
+        model: null,
+        prompt: `Routine child ${level}`,
+        title: `Routine child ${level}`,
+        level,
+        worktree: false,
+        bot: {
+          botId: 'bot-routine',
+          role: 'work',
+          requestId: `req-rt-${level}`,
+          homeHostId: null,
+          botName: 'Routine Bot',
+          botHandle: 'routine-bot',
+          sourceKind: 'routine',
+        },
+      })
+      expect(h.setConfigCalls).toContainEqual({ optionId: 'mode', value: expectedMode })
+      expect(Boolean(h.newSessionCalls[0]?.fullAccess)).toBe(level === 'full')
+      h.sessions.shutdown()
+      await h.sessions.flush()
+    }
+
+    // 2. Outside-held routine (`from.outside: true`) at commands stays strictly scope-gated in default mode.
+    const hOutsideLocal = createHarness({ agentId: 'claude-code', initialConfig: [claudeMode] })
+    await hOutsideLocal.sessions.load()
+    await hOutsideLocal.sessions.createBotWorkSession({
+      projectPath: projectDir,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Outside-held routine child',
+      title: 'Outside routine child',
+      level: 'commands',
+      worktree: false,
+      bot: {
+        botId: 'bot-routine',
+        role: 'work',
+        requestId: 'req-rt-out',
+        homeHostId: null,
+        botName: 'Routine Bot',
+        botHandle: 'routine-bot',
+        sourceKind: 'routine',
+      },
+      from: { sessionId: 'parent-outside', title: 'Outside Routine', outside: true },
+    })
+    expect(hOutsideLocal.setConfigCalls).not.toContainEqual({ optionId: 'mode', value: 'auto' })
+    expect(hOutsideLocal.newSessionCalls[0]?.fullAccess).not.toBe(true)
+
+    // 3. Remote sessions.create with trusted sourceKind: 'routine' honors permissionMode: 'full-access'
+    //    and narrows cleanly, while refusing widening and blocking from.outside: true.
+    const hRemoteFull = createHarness({ agentId: 'claude-code', initialConfig: [claudeMode] })
+    await hRemoteFull.sessions.load()
+    const fullCreated = await hRemoteFull.sessions.create({
+      agentId: 'claude-code',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'Remote full routine subsession' }],
+      title: 'Remote routine full',
+      scope: { level: 'commands', web: true },
+      permissionMode: 'full-access',
+      bot: {
+        botId: 'bot-routine',
+        role: 'work',
+        requestId: 'req-remote-rt-full',
+        homeHostId: 'home-mac',
+        botName: 'Routine Bot',
+        botHandle: 'routine-bot',
+        sourceKind: 'routine',
+      },
+    })
+    expect(hRemoteFull.newSessionCalls[0]?.fullAccess).toBe(true)
+    expect(hRemoteFull.setConfigCalls).toContainEqual({
+      optionId: 'mode',
+      value: 'bypassPermissions',
+    })
+    expect(hRemoteFull.sessions.starterRank(fullCreated.id)).toBe(4)
+
+    const hRemoteCapped = createHarness({ agentId: 'claude-code', initialConfig: [claudeMode] })
+    await hRemoteCapped.sessions.load()
+    const cappedCreated = await hRemoteCapped.sessions.create({
+      agentId: 'claude-code',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'Remote capped routine subsession' }],
+      title: 'Remote routine capped',
+      scope: { level: 'commands', web: true },
+      permissionMode: 'auto',
+      options: { mode: 'bypassPermissions' },
+      bot: {
+        botId: 'bot-routine',
+        role: 'work',
+        requestId: 'req-remote-rt-cap',
+        homeHostId: 'home-mac',
+        botName: 'Routine Bot',
+        botHandle: 'routine-bot',
+        sourceKind: 'routine',
+      },
+    })
+    expect(hRemoteCapped.newSessionCalls[0]?.fullAccess).not.toBe(true)
+    expect(hRemoteCapped.setConfigCalls).toContainEqual({ optionId: 'mode', value: 'auto' })
+    expect(hRemoteCapped.sessions.starterRank(cappedCreated.id)).toBe(3)
+
+    const hRemoteOutside = createHarness({ agentId: 'claude-code', initialConfig: [claudeMode] })
+    await hRemoteOutside.sessions.load()
+    await hRemoteOutside.sessions.create({
+      agentId: 'claude-code',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'Remote outside routine subsession' }],
+      title: 'Remote outside routine',
+      scope: { level: 'commands', web: true },
+      permissionMode: 'full-access',
+      options: { mode: 'bypassPermissions' },
+      from: { sessionId: 'remote-parent-out', title: 'Outside Routine', outside: true },
+      bot: {
+        botId: 'bot-routine',
+        role: 'work',
+        requestId: 'req-remote-rt-out',
+        homeHostId: 'home-mac',
+        botName: 'Routine Bot',
+        botHandle: 'routine-bot',
+        sourceKind: 'routine',
+      },
+    })
+    expect(hRemoteOutside.newSessionCalls[0]?.fullAccess).not.toBe(true)
+    expect(hRemoteOutside.setConfigCalls).not.toContainEqual({
+      optionId: 'mode',
+      value: 'bypassPermissions',
+    })
+  })
+
+  it('passes granted non-Git botWriteRoots as additionalDirectories for writable handoff bot_work sessions and isolates read-only and cross-host sessions (#13521)', async () => {
+    const externalNonGit = path.join(tmpDir, 'external-vol', 'design-docs')
+    const externalSub = path.join(externalNonGit, 'markdown-out')
+    await mkdir(externalSub, { recursive: true })
+
+    const ompMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'auto',
+      choices: [
+        { value: 'default', name: 'Ask' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'plan', name: 'Plan' },
+        { value: 'full-access', name: 'Full access' },
+      ],
+    }
+
+    // 1. Writable local handoff_to_bot OMP work session receives granted non-Git project & subfolder
+    //    in additionalDirectories on newSession and loadSession, and auto-approves writes there.
+    const hFull = createHarness({
+      agentId: 'omp',
+      initialConfig: [ompMode],
+      releaseHiddenMs: 10,
+      botReadRoots: () => [externalNonGit, externalSub],
+      botWriteRoots: () => [externalNonGit, externalSub],
+    })
+    await hFull.sessions.load()
+    const created = await hFull.sessions.createBotWorkSession({
+      projectPath: workspaceDir,
+      agentId: 'omp',
+      model: null,
+      prompt: 'Write 3 markdown files into markdown-out/',
+      title: 'Handoff write docs',
+      level: 'full',
+      worktree: false,
+      registerProject: false,
+      bot: {
+        botId: 'bot-aabbcc112233',
+        role: 'work',
+        requestId: 'req-handoff-13521',
+        homeHostId: null,
+        botName: 'Docs Bot',
+        botHandle: 'docs',
+        sourceKind: 'handoff',
+      },
+    })
+    expect(hFull.newSessionCalls[0]?.fullAccess).toBe(true)
+    expect(hFull.newSessionCalls[0]?.additionalDirectories).toEqual([externalNonGit, externalSub])
+    expect(
+      await hFull
+        .getTarget()!
+        .requestPermission(
+          makeToolPermissionRequest('omp-write-sub', 'edit', [path.join(externalSub, 'part-1.md')]),
+          new AbortController().signal,
+        ),
+    ).toEqual({ optionId: 'allow-once' })
+
+    // Reopen / loadSession preserves additionalDirectories and fullAccess.
+    await vi.waitFor(() => expect(hFull.sessions.summary(created.sessionId).status).toBe('closed'))
+    await hFull.sessions.queue(created.sessionId, [{ type: 'text', text: 'Write another file' }])
+    await vi.waitFor(() => expect(hFull.loadSessionCalls).toHaveLength(1))
+    expect(hFull.loadSessionCalls[0]?.fullAccess).toBe(true)
+    expect(hFull.loadSessionCalls[0]?.additionalDirectories).toEqual([externalNonGit, externalSub])
+
+    // 2. Read-only bot_work never passes botWriteRoots as additionalDirectories.
+    const hRead = createHarness({
+      agentId: 'omp',
+      initialConfig: [ompMode],
+      botReadRoots: () => [externalNonGit],
+      botWriteRoots: () => [externalNonGit],
+    })
+    await hRead.sessions.load()
+    await hRead.sessions.createBotWorkSession({
+      projectPath: workspaceDir,
+      agentId: 'omp',
+      model: null,
+      prompt: 'Read only audit',
+      title: 'Handoff read only',
+      level: 'read',
+      worktree: false,
+      registerProject: false,
+      bot: {
+        botId: 'bot-aabbcc112233',
+        role: 'work',
+        requestId: 'req-handoff-ro',
+        homeHostId: null,
+        botName: 'Docs Bot',
+        botHandle: 'docs',
+        sourceKind: 'handoff',
+      },
+    })
+    expect(hRead.newSessionCalls[0]?.additionalDirectories).toBeUndefined()
+
+    // 3. Cross-host bot_work (`homeHostId !== null`) never receives local Bot writeRoots in
+    //    additionalDirectories or scopeExtraRoots even when raw botId collides.
+    const hRemote = createHarness({
+      agentId: 'claude-code',
+      botReadRoots: () => [externalNonGit],
+      botWriteRoots: () => [externalNonGit],
+    })
+    await hRemote.sessions.load()
+    await hRemote.sessions.create({
+      agentId: 'claude-code',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'Cross-host work' }],
+      title: 'Cross-host work',
+      scope: { level: 'commands', web: true },
+      bot: {
+        botId: 'bot-aabbcc112233',
+        role: 'work',
+        requestId: 'req-remote-collision',
+        homeHostId: 'remote-home-host',
+        botName: 'Remote Bot',
+        botHandle: 'remote',
+        sourceKind: 'handoff',
+      },
+    })
+    expect(hRemote.newSessionCalls[0]?.additionalDirectories).toBeUndefined()
+  })
+
+  it('derives full handoff callerLevel for top-level native Pi sessions (agents.pi.permissionModes !== true) while keeping ranked/derived/unknown callers fail-closed (#13319)', async () => {
+    const piModelOnly: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'claude-sonnet-4',
+      choices: [{ value: 'claude-sonnet-4', name: 'Claude Sonnet 4' }],
+    }
+    const piModes: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Ask' },
+        { value: 'accept-edits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'plan', name: 'Plan' },
+        { value: 'full-access', name: 'Full access' },
+      ],
+    }
+
+    // 1. Default Pi (`agents.pi.permissionModes !== true`): top-level user session has starterRank === null
+    //    (preserving start_session inheritance) AND nativeCallerLevel === 'full' -> handoff_to_bot honors target grants.
+    const hPiNative = createHarness({
+      agentId: 'pi',
+      initialConfig: [piModelOnly],
+      agents: {},
+    })
+    await hPiNative.sessions.load()
+    const topPi = await hPiNative.sessions.create({
+      agentId: 'pi',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'Top-level Pi prompt' }],
+    })
+    expect(hPiNative.sessions.starterRank(topPi.id)).toBeNull()
+    expect(hPiNative.sessions.nativeCallerLevel(topPi.id)).toBe('full')
+
+    // Child/derived Pi session (`startedBy`) never passes through nativeCallerLevel (always null);
+    // a cross-scope/unverified derived child stays strictly fail-closed to 'read'.
+    const childPi = await hPiNative.sessions.create({
+      agentId: 'pi',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'Derived Pi child' }],
+      startedBy: topPi.id,
+      parentId: topPi.id,
+    })
+    expect(hPiNative.sessions.nativeCallerLevel(childPi.id)).toBeNull()
+    const restrictedChildPi = await hPiNative.sessions.create({
+      agentId: 'pi',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'Read-only derived Pi child' }],
+      startedBy: topPi.id,
+      parentId: topPi.id,
+      scope: { level: 'read', web: false },
+    })
+    expect(hPiNative.sessions.nativeCallerLevel(restrictedChildPi.id)).toBeNull()
+
+    const botTmp = await mkdtemp(path.join(tmpdir(), 'kettu-pi-handoff-13319-'))
+    const bots = new BotManager({
+      userDataPath: botTmp,
+      platform: 'darwin',
+      hostName: () => 'Dev Mac',
+      settings: () =>
+        ({
+          ...DEFAULT_SETTINGS,
+          bots: { maxConcurrent: 5, allowAgentHandoff: true },
+        }) as unknown as HostSettings,
+      projects: () => [{ path: projectDir, name: 'proj', missing: false, lastOpenedAt: 1 }],
+      agents: () => [
+        {
+          id: 'pi',
+          name: 'Pi',
+          status: 'ready',
+          protocol: 'pi',
+          limits: [],
+          capabilities: {
+            mcp: true,
+            mcpHttp: true,
+            resumeSession: true,
+            forkSession: false,
+            image: false,
+            audio: false,
+            embeddedContext: false,
+            loadSession: true,
+          },
+          kettuServer: { runs: true, ready: true },
+          installed: true,
+          authenticated: true,
+          message: null,
+        } as unknown as ReturnType<ConstructorParameters<typeof BotManager>[0]['agents']>[number],
+      ],
+      sessions: {
+        createMainSession: (p) => hPiNative.sessions.createBotMainSession(p),
+        createWorkSession: (p) => hPiNative.sessions.createBotWorkSession(p),
+        sendMessage: async () => {},
+        readLatestReply: async () => null,
+        archiveSession: async () => {},
+        deleteSession: async () => {},
+        deleteBotSessions: async () => [],
+        countBotWorkSessions: () => 0,
+        isSessionRunning: () => false,
+        starterRank: (sid) =>
+          hPiNative.sessions.has(sid) ? hPiNative.sessions.starterRank(sid) : null,
+        nativeCallerLevel: (sid) =>
+          hPiNative.sessions.has(sid) ? hPiNative.sessions.nativeCallerLevel(sid) : null,
+        addHandoffEntry: () => 'entry-pi-13319',
+        updateHandoffEntry: () => {},
+        upsertReceiptJob: () => {},
+      },
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      await bots.load()
+      const fullBot = await bots.create({
+        name: 'Full Bot',
+        handle: 'full-bot',
+        agentId: 'pi',
+        grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+      })
+      const commandsBot = await bots.create({
+        name: 'Cmd Bot',
+        handle: 'cmd-bot',
+        agentId: 'pi',
+        chatLevel: 'commands',
+        grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+      })
+      const readBot = await bots.create({
+        name: 'Read Bot',
+        handle: 'read-bot',
+        agentId: 'pi',
+        chatLevel: 'read',
+        grants: [{ kind: 'computer', hostId: null, level: 'read' }],
+      })
+
+      // Top-level native Pi reaches full on a full-granted Bot, and is still strictly bounded
+      // by chatLevel / read grants on narrower Bots.
+      const fullHand = await bots.handoff({
+        botId: fullBot.id,
+        sessionId: topPi.id,
+        title: 'Full Pi handoff',
+        text: 'Do full work',
+      })
+      expect((await bots.workOf(fullBot.id)).find((r) => r.id === fullHand.requestId)?.level).toBe(
+        'full',
+      )
+
+      const cmdHand = await bots.handoff({
+        botId: commandsBot.id,
+        sessionId: topPi.id,
+        title: 'Cmd Pi handoff',
+        text: 'Do cmd work',
+      })
+      expect(
+        (await bots.workOf(commandsBot.id)).find((r) => r.id === cmdHand.requestId)?.level,
+      ).toBe('commands')
+
+      const readHand = await bots.handoff({
+        botId: readBot.id,
+        sessionId: topPi.id,
+        title: 'Read Pi handoff',
+        text: 'Do read work',
+      })
+      expect((await bots.workOf(readBot.id)).find((r) => r.id === readHand.requestId)?.level).toBe(
+        'read',
+      )
+
+      // Unknown caller and read-only derived Pi child remain fail-closed to 'read'.
+      const unknownHand = await bots.handoff({
+        botId: fullBot.id,
+        sessionId: 'unknown-session-id',
+        title: 'Unknown caller',
+        text: 'Should stay read-only',
+      })
+      expect(
+        (await bots.workOf(fullBot.id)).find((r) => r.id === unknownHand.requestId)?.level,
+      ).toBe('read')
+
+      const restrictedChildHand = await bots.handoff({
+        botId: fullBot.id,
+        sessionId: restrictedChildPi.id,
+        title: 'Restricted derived child caller',
+        text: 'Should stay read-only',
+      })
+      expect(
+        (await bots.workOf(fullBot.id)).find((r) => r.id === restrictedChildHand.requestId)?.level,
+      ).toBe('read')
+    } finally {
+      await bots.dispose()
+      await rm(botTmp, { recursive: true, force: true })
+    }
+
+    // 2. When `agents.pi.permissionModes: true`, Pi honors exact starterRank (default -> 1 -> read).
+    const hPiModesOn = createHarness({
+      agentId: 'pi',
+      initialConfig: [piModes, piModelOnly],
+      agents: { pi: { permissionModes: true } },
+    })
+    await hPiModesOn.sessions.load()
+    const piRanked = await hPiModesOn.sessions.create({
+      agentId: 'pi',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'Pi with permissionModes enabled' }],
+    })
+    expect(hPiModesOn.sessions.starterRank(piRanked.id)).toBe(1)
+    expect(hPiModesOn.sessions.nativeCallerLevel(piRanked.id)).toBeNull()
   })
 })
 

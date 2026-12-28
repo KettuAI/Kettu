@@ -218,6 +218,7 @@ export async function resolveHandoffCallerContext(params: {
   activeMainHandoff: BotHandoffRecord | undefined
   workspaceBaseLevel(bot: Bot, sessionId: string): BotGrantLevel
   starterRank(sessionId: string): ModeRank | null
+  nativeCallerLevel?(sessionId: string): BotGrantLevel | null
   pluginLevel(sessionId: string, agentId: Bot['agentId']): Promise<BotGrantLevel>
   sessionTitle?(sessionId: string): string | null | undefined
 }): Promise<{
@@ -236,6 +237,10 @@ export async function resolveHandoffCallerContext(params: {
     activeMainHandoff,
   } = params
   const starterRank = params.starterRank(sessionId)
+  const nativeCallerLevel =
+    !sourceMainBot && !sourceWorkRequest && starterRank === null
+      ? (params.nativeCallerLevel?.(sessionId) ?? null)
+      : null
   const ownLevel: BotGrantLevel = sourceMainBot
     ? minGrantLevel(
         params.workspaceBaseLevel(sourceMainBot, sessionId),
@@ -245,7 +250,9 @@ export async function resolveHandoffCallerContext(params: {
       ? effectiveBotRequestLevel(sourceWorkRequest)
       : starterRank !== null
         ? grantLevelOfModeRank(starterRank)
-        : await params.pluginLevel(sessionId, targetAgentId)
+        : nativeCallerLevel !== null
+          ? nativeCallerLevel
+          : await params.pluginLevel(sessionId, targetAgentId)
   const sourceRequestId =
     sourceWorkRequest &&
     !BOT_TERMINAL_STATUSES.has(sourceWorkRequest.status) &&
@@ -270,8 +277,14 @@ export function formatHandoffPrompt(params: {
   sessionId: string
   text: string
   contextSummary?: string
+  workAccess?: {
+    workspaceDir: string
+    writableDirs: readonly string[]
+    gitProjectDirs: readonly string[]
+    readOnlyDirs?: readonly string[]
+  }
 }): string {
-  const { record, bots, handoffFilesDir, sessionId, text, contextSummary } = params
+  const { record, bots, handoffFilesDir, sessionId, text, contextSummary, workAccess } = params
   const from = record.fromBotId ? bots.get(record.fromBotId) : undefined
   const remote = record.remoteSource
   const hostSuffix = remote ? ` on "${remote.hostName ?? remote.hostId}"` : ''
@@ -283,7 +296,7 @@ export function formatHandoffPrompt(params: {
       : `[From session ${sessionId}${hostSuffix}]`
   const others = record.chain.filter((id) => id !== record.botId)
   const chainNames = others.map((id) => bots.get(id)?.name ?? id)
-  const note = [
+  const noteParts = [
     'Only your answer to this job goes back to whoever handed it, with the files you save in ' +
       `${handoffFilesDir}; they never see your memory, your space or your other chats.`,
     ...(chainNames.length > 0
@@ -291,7 +304,36 @@ export function formatHandoffPrompt(params: {
           `Bots already on this job's chain, which cannot be handed it again: ${chainNames.join(', ')}.`,
         ]
       : []),
-  ].join(' ')
+  ]
+  const hasWorkAccess =
+    workAccess !== undefined &&
+    (workAccess.writableDirs.length > 0 ||
+      workAccess.gitProjectDirs.length > 0 ||
+      (workAccess.readOnlyDirs?.length ?? 0) > 0)
+  if (hasWorkAccess) {
+    const accessLines = [
+      `Workspace note: your current working directory (cwd) is this Bot's own workspace (${workAccess.workspaceDir}), not a granted target directory.`,
+      ...(workAccess.writableDirs.length > 0
+        ? [
+            `Granted writable local directories: ${workAccess.writableDirs.join(', ')}. ` +
+              'You may read and write directly inside these granted directories when your agent permits paths outside cwd; ' +
+              'if your agent sandbox restricts writes outside cwd, call start_session with that directory as project so it runs with that directory as its cwd.',
+          ]
+        : []),
+      ...(workAccess.gitProjectDirs.length > 0
+        ? [
+            `Granted local Git projects: ${workAccess.gitProjectDirs.join(', ')}. ` +
+              'Use start_session with the project path to edit code in an isolated worktree.',
+          ]
+        : []),
+      ...(workAccess.readOnlyDirs && workAccess.readOnlyDirs.length > 0
+        ? [`Granted read-only local directories: ${workAccess.readOnlyDirs.join(', ')}.`]
+        : []),
+      'If writing to a granted directory fails, report the exact target path, the error message, and which layer blocked it (OS permission such as macOS protected volumes, agent sandbox, or Kettu grant); on macOS protected folders/volumes, call request_file_access when available.',
+    ]
+    noteParts.push(accessLines.join('\n'))
+  }
+  const note = noteParts.join('\n\n')
   const body = contextSummary ? `${contextSummary}\n\nUser request:\n${text}` : text
   return `${head}\n${body}\n\n${note}`
 }
