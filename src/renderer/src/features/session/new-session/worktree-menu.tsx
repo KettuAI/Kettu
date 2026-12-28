@@ -1389,7 +1389,7 @@ function LocalBranchPage({
             placeholder={t('worktree.findOrCreateBranch')}
             aria-label={t('worktree.findOrCreateBranch')}
             spellCheck={false}
-            className="mb-1 h-8 rounded-none border-0 border-b border-subtle bg-transparent shadow-none has-[[data-slot=input-group-control]:focus-visible]:border-subtle has-[[data-slot=input-group-control]:focus-visible]:shadow-none"
+            className="mb-1 h-8 rounded-none border-0 border-b border-subtle bg-transparent shadow-none data-[control-focus-visible]:border-subtle data-[control-focus-visible]:shadow-none"
           >
             <InputGroupAddon>
               <Glyph icon={Search01Icon} size={14} className="text-icon" />
@@ -1582,7 +1582,7 @@ function BasePage({
             placeholder={t('worktree.findBranch')}
             aria-label={t('worktree.findBranch')}
             spellCheck={false}
-            className="mb-1 h-8 rounded-none border-0 border-b border-subtle bg-transparent shadow-none has-[[data-slot=input-group-control]:focus-visible]:border-subtle has-[[data-slot=input-group-control]:focus-visible]:shadow-none"
+            className="mb-1 h-8 rounded-none border-0 border-b border-subtle bg-transparent shadow-none data-[control-focus-visible]:border-subtle data-[control-focus-visible]:shadow-none"
           >
             <InputGroupAddon>
               <Glyph icon={Search01Icon} size={14} className="text-icon" />

@@ -118,6 +118,7 @@ function SubagentBlock({
 
   const { scrollToMessage } = useMessageScroller()
   const [highlight, setHighlight] = useState(0)
+  const [menuMounted, setMenuMounted] = useState(false)
   const reveal = useRevealRequest(entryId)
   useRevealScroll(
     reveal,
@@ -290,19 +291,29 @@ function SubagentBlock({
 
   if (!child) return block
   return (
-    <ContextMenu onOpenChangeComplete={rename.menu.onOpenChangeComplete}>
+    <ContextMenu
+      onOpenChange={(open) => {
+        if (open) setMenuMounted(true)
+      }}
+      onOpenChangeComplete={(open) => {
+        rename.menu.onOpenChangeComplete(open)
+        if (!open) setMenuMounted(false)
+      }}
+    >
       {themed ? block : <ContextMenuTrigger render={block} className="select-auto" />}
-      <ContextMenuContent
-        finalFocus={rename.menu.finalFocus}
-        onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
-      >
-        {/* A sub-agent's menu has no Delete: it goes when its parent goes. */}
-        <SessionMenuItems
-          summary={child}
-          onNewSubSession={rename.menu.onLeave}
-          onDelete={() => {}}
-        />
-      </ContextMenuContent>
+      {menuMounted && (
+        <ContextMenuContent
+          finalFocus={rename.menu.finalFocus}
+          onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
+        >
+          {/* A sub-agent's menu has no Delete: it goes when its parent goes. */}
+          <SessionMenuItems
+            summary={child}
+            onNewSubSession={rename.menu.onLeave}
+            onDelete={() => {}}
+          />
+        </ContextMenuContent>
+      )}
     </ContextMenu>
   )
 }

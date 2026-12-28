@@ -472,7 +472,7 @@ html[data-window-translucent] .ui-as-side {
 [data-kettu-region='composer'] > .kettu-theme-bg {
   border-radius: var(--composer-radius);
 }
-[data-kettu-region='composer']:has(> .kettu-theme-bg) > .ui-ccc > .ui-ccc__body > .ui-ccc__write {
+[data-kettu-region='composer'] > .kettu-theme-bg ~ .ui-ccc > .ui-ccc__body > .ui-ccc__write {
   background: transparent;
 }
 
@@ -1373,7 +1373,7 @@ html[data-window-translucent] .ui-as-side {
     background: var(--control-on);
     box-shadow: none;
   }
-  & .task-list-item:has(> [data-task-box][aria-checked='true']) {
+  & .task-list-item[data-task-checked='true'] {
     color: var(--text-tertiary);
     text-decoration: line-through;
     text-decoration-color: var(--border-strong);
@@ -1793,7 +1793,7 @@ html[data-window-translucent] .ui-as-side {
   }
   & [data-table-frame]:hover > [data-table-tools],
   & [data-table-frame]:focus-within > [data-table-tools],
-  & [data-table-tools]:has([data-copied]) {
+  & [data-table-tools][data-has-copied] {
     opacity: 1;
     pointer-events: auto;
   }
@@ -1862,25 +1862,25 @@ html[data-window-translucent] .ui-as-side {
   }
   /* Formulas with an explicit \tag{...} or numbered environment supply their own label: drop the
      auto equation counter and lay out .tag in-flow so wide equations never collide with it. */
-  & [data-math-block]:has(.katex-display > .katex > .katex-html > .tag) {
+  & [data-math-block][data-math-tagged] {
     counter-increment: none;
     --formula-column: 1 / -1;
     &::after {
       content: none;
     }
-    & .katex-display:not(.leqno) > .katex > .katex-html:has(> .tag) {
+    & .katex-display:not(.leqno) > .katex > .katex-html[data-has-tag] {
       display: inline-flex;
       align-items: baseline;
       min-width: 100%;
     }
-    & .katex-display:not(.leqno) > .katex > .katex-html:has(> .tag)::before {
+    & .katex-display:not(.leqno) > .katex > .katex-html[data-has-tag]::before {
       content: '';
       flex: 1 0 0;
     }
-    & .katex-display:not(.leqno) > .katex > .katex-html:has(> .tag) > .base {
+    & .katex-display:not(.leqno) > .katex > .katex-html[data-has-tag] > .base {
       flex: 0 0 auto;
     }
-    & .katex-display:not(.leqno) > .katex > .katex-html:has(> .tag) > .tag {
+    & .katex-display:not(.leqno) > .katex > .katex-html[data-has-tag] > .tag {
       position: static;
       flex: 1 0 0;
       padding-left: 1.5em;
@@ -2005,7 +2005,7 @@ html[data-window-translucent] .ui-as-side {
 }
 .block-frame:hover .block-frame-tools,
 .block-frame:focus-within .block-frame-tools,
-.block-frame-tools:has([data-copied]) {
+.block-frame-tools[data-has-copied] {
   opacity: 1;
   pointer-events: auto;
 }
@@ -2029,7 +2029,7 @@ html[data-window-translucent] .ui-as-side {
 }
 .block-frame:hover > .block-frame-float,
 .block-frame:focus-within > .block-frame-float,
-.block-frame-float:has([data-copied]) {
+.block-frame-float[data-has-copied] {
   backdrop-filter: blur(var(--blur-subtle));
   opacity: 1;
   pointer-events: auto;
@@ -2240,7 +2240,7 @@ html[data-window-translucent] .ui-as-side {
 }
 .block-picture:hover .block-picture-actions,
 .block-picture:focus-within .block-picture-actions,
-.block-picture-actions:has([data-copied]) {
+.block-picture-actions[data-has-copied] {
   opacity: 1;
   pointer-events: auto;
 }
@@ -2433,7 +2433,7 @@ body > div[id^='dkettu-mermaid-'] {
 .command-bar:hover .command-bar-actions,
 .command-bar:focus-within .command-bar-actions,
 .command-bar[data-menu-open] .command-bar-actions,
-.command-bar-actions:has([data-copied]) {
+.command-bar-actions[data-has-copied] {
   opacity: 1;
   pointer-events: auto;
 }

@@ -1,4 +1,4 @@
-import { memo, useState } from 'react'
+import { memo, useLayoutEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
   Alert02Icon,
@@ -139,11 +139,30 @@ export const UserEntry = memo(function UserEntry({
     const replica = s.replicas[sessionId]
     return !!replica && replica.older === null && replica.state?.order[0] === entryId
   })
+  const userRootRef = useRef<HTMLDivElement>(null)
+  const attachments = entry
+    ? entry.content.flatMap((c) =>
+        c.type === 'ref' && c.ref.kind === 'attachment' ? [c.ref.attachment] : [],
+      )
+    : []
+  const rest = entry
+    ? entry.content.filter((c) => c.type !== 'ref' || c.ref.kind !== 'attachment')
+    : []
+  const userSurface: 'primary' | 'attachments' | 'none' =
+    rest.length > 0 ? 'primary' : attachments.length > 0 ? 'attachments' : 'none'
+  useLayoutEffect(() => {
+    const slot = userRootRef.current?.closest('[data-message-id]')
+    if (!slot) return
+    if (userSurface !== 'none') {
+      slot.setAttribute('data-user-found-surface', '')
+      return () => {
+        slot.removeAttribute('data-user-found-surface')
+      }
+    }
+    slot.removeAttribute('data-user-found-surface')
+    return undefined
+  }, [userSurface])
   if (!entry) return null
-  const attachments = entry.content.flatMap((c) =>
-    c.type === 'ref' && c.ref.kind === 'attachment' ? [c.ref.attachment] : [],
-  )
-  const rest = entry.content.filter((c) => c.type !== 'ref' || c.ref.kind !== 'attachment')
   const only = rest.length === 1 ? rest[0] : undefined
   const command = rest.flatMap((c) => (c.type === 'text' && c.command ? [c.command] : []))[0]
   const runNotice = only?.type === 'text' ? parseReplyRunNotice(only.text) : null
@@ -251,7 +270,12 @@ export const UserEntry = memo(function UserEntry({
     />
   )
   const own = (
-    <div data-kettu-slot="message-user" className={cn('ks-user', animation)}>
+    <div
+      ref={userRootRef}
+      data-kettu-slot="message-user"
+      data-user-surface={userSurface}
+      className={cn('ks-user', animation)}
+    >
       {entry.read && <SideRead read={entry.read} />}
       {channel}
       {sent && <div className="flex w-full justify-end pb-1">{sent}</div>}
@@ -383,36 +407,53 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
     'data-agent-message': '',
     'data-entry-id': entryId,
   }
+  const answerContent = (
+    <SessionIdContext value={sessionId}>
+      <EntryIdContext value={entryId}>
+        <ReplyContext value={sessionId}>
+          <Markdown
+            markdown={bodyMarkdown}
+            streaming={entry.streaming}
+            textLineage={entryTextLineage(entry)}
+            bareJson
+            windowed
+          />
+        </ReplyContext>
+      </EntryIdContext>
+    </SessionIdContext>
+  )
   const message = (
     <>
       {entry.proactive && (
         <ExternalProactive sessionId={sessionId} entryId={entryId} at={entry.at} />
       )}
-      <AIAnswer
-        sources={NO_SOURCES}
-        answer=""
-        streaming={writing}
-        glideHeight={false}
-        // Written, the hidden dots stop instead of looping on.
-        mark={wrote && <TurnDots phase="writing" still={!writing} />}
-        // Keep the localized writing text while the label fades out so AIAnswer never flashes its
-        // English "Answer" fallback, and leave settled replies loaded from history unlabeled.
-        labels={{ writing: writingLabel, answer: wrote ? writingLabel : '' }}
-      >
-        <SessionIdContext value={sessionId}>
-          <EntryIdContext value={entryId}>
-            <ReplyContext value={sessionId}>
-              <Markdown
-                markdown={bodyMarkdown}
-                streaming={entry.streaming}
-                textLineage={entryTextLineage(entry)}
-                bareJson
-                windowed
-              />
-            </ReplyContext>
-          </EntryIdContext>
-        </SessionIdContext>
-      </AIAnswer>
+      {wrote || writing ? (
+        <AIAnswer
+          sources={NO_SOURCES}
+          answer=""
+          streaming={writing}
+          glideHeight={false}
+          // Written, the hidden dots stop instead of looping on.
+          mark={wrote && <TurnDots phase="writing" still={!writing} />}
+          // Keep the localized writing text while the label fades out so AIAnswer never flashes its
+          // English "Answer" fallback, and leave settled replies loaded from history unlabeled.
+          labels={{ writing: writingLabel, answer: wrote ? writingLabel : '' }}
+        >
+          {answerContent}
+        </AIAnswer>
+      ) : (
+        // Settled replies loaded from history never show AIAnswer's writing label, footer actions,
+        // or feedback reasons, so render the matching static shell directly without hidden nodes.
+        <div className="ui-ansc" data-phase="done">
+          <div className="ui-ansc__card">
+            <div className="ui-ansc__body">
+              <div className="ui-ansc__inner">
+                <div className="ui-ansc__answer">{answerContent}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
       {entry.attachments.length > 0 && (
         <SessionIdContext value={sessionId}>
           <div className="mt-2 flex flex-wrap items-start gap-1.5">
@@ -714,7 +755,7 @@ export const CompactionEntry = memo(function CompactionEntry({ sessionId, entryI
   if (!entry) return null
   const running = entry.status === 'in_progress'
   const expandable = !running && !!entry.summary
-  const summary = (
+  const renderSummary = () => (
     <Markdown
       markdown={entry.summary}
       textLineage={entryTextLineage(entry)}
@@ -759,17 +800,19 @@ export const CompactionEntry = memo(function CompactionEntry({ sessionId, entryI
           )}
         </CollapsibleTrigger>
       </Marker>
-      <CollapsibleContent className={PANEL}>
-        <div
-          className="ks-compaction-summary mx-px mt-1.5 mb-px rounded-xl bg-card px-3.5 py-2.5 text-muted-foreground shadow-card"
-          data-selectable=""
-        >
-          <div className="mb-1 text-[calc(10px*var(--ui-scale))] leading-4 font-medium tracking-[0.5px] uppercase">
-            {t('compaction.summary')}
+      {expandable && (
+        <CollapsibleContent className={PANEL} keepMounted={false}>
+          <div
+            className="ks-compaction-summary mx-px mt-1.5 mb-px rounded-xl bg-card px-3.5 py-2.5 text-muted-foreground shadow-card"
+            data-selectable=""
+          >
+            <div className="mb-1 text-[calc(10px*var(--ui-scale))] leading-4 font-medium tracking-[0.5px] uppercase">
+              {t('compaction.summary')}
+            </div>
+            {renderSummary()}
           </div>
-          {summary}
-        </div>
-      </CollapsibleContent>
+        </CollapsibleContent>
+      )}
     </Collapsible>
   )
   if (!themed) return own
@@ -796,7 +839,7 @@ export const CompactionEntry = memo(function CompactionEntry({ sessionId, entryI
       parts={{
         summary: expandable && open && (
           <div className="k-block" data-selectable="">
-            {summary}
+            {renderSummary()}
           </div>
         ),
       }}

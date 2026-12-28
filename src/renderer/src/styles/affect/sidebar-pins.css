@@ -42,7 +42,7 @@
   display: none;
 }
 
-.kettu-pins-label:is(:hover, :has(:focus-visible), [data-menu]) .kettu-pins-label__end {
+.kettu-pins-label:is(:hover, [data-focus-visible-within], [data-menu]) .kettu-pins-label__end {
   display: none;
 }
 
@@ -194,9 +194,7 @@
   .ui-as.ui-as .kettu-pin-tool {
     display: none;
   }
-  .ui-as.ui-as
-    .ui-as-chat-row:has(> .ui-as-chat-row__tools > .kettu-pin-tool)
-    .ui-as-chat-row__link {
+  .ui-as.ui-as .ui-as-chat-row[data-has-pin] .ui-as-chat-row__link {
     padding-right: 34px;
   }
 }

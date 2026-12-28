@@ -265,6 +265,7 @@ function ExplorerViewSection({
     <div
       data-kettu-slot="sidebar-group"
       className="kettu-ab-view__head"
+      data-has-filter-chip={chip ? '' : undefined}
       data-menu={isHot ? '' : undefined}
     >
       <button

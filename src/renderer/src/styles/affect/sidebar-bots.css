@@ -21,7 +21,7 @@
   pointer-events: none;
   transition: opacity var(--duration-fast) ease;
 }
-.kettu-bots-head:is(:hover, :has(:focus-visible), [data-menu]) > .kettu-bots-head__tools {
+.kettu-bots-head:is(:hover, [data-focus-visible-within], [data-menu]) > .kettu-bots-head__tools {
   opacity: 1;
   pointer-events: auto;
 }
@@ -31,7 +31,7 @@
     pointer-events: auto;
   }
 }
-.kettu-bots-head:is([data-folded], :has(> .kettu-bot-fold)) > .kettu-host-label.kettu-side-label {
+.kettu-bots-head:is([data-folded], [data-has-bot-fold]) > .kettu-host-label.kettu-side-label {
   flex: 0 1 auto;
   width: auto;
   min-width: 0;
@@ -44,13 +44,13 @@
   margin-left: 0;
 }
 /* The activity bar's folded Bot view: the avatars end the heading, before its tools' own room. */
-.kettu-ab-view__head:has(> .kettu-bot-fold) > .kettu-ab-view__toggle {
+.kettu-ab-view__head[data-has-bot-fold] > .kettu-ab-view__toggle {
   flex: 0 1 auto;
 }
 .kettu-ab-view__head > .kettu-bot-fold {
   margin: 0 4px 0 6px;
 }
-.kettu-ab-view__head:has(> .kettu-bot-fold) > .kettu-ab-view__tools {
+.kettu-ab-view__head[data-has-bot-fold] > .kettu-ab-view__tools {
   margin-left: 0;
 }
 /* Folded Bots as a row of small avatars, each with its strongest state in the corner. */
@@ -230,7 +230,7 @@
   transition: background-color var(--duration-fast) ease;
 }
 /* Hover and selected match session rows: hover uses --hover, active page uses --select. */
-.ui-as-chat-folder-row.kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu])
+.ui-as-chat-folder-row.kettu-bot-row:is(:hover, [data-focus-visible-within], [data-menu])
   > .ui-as-chat-folder.kettu-bot-row__item {
   padding-right: 6px;
   background: var(--hover);
@@ -256,28 +256,34 @@
   right: 4px;
   translate: none;
 }
-.kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__top-end {
+.kettu-bot-row:is(:hover, [data-focus-visible-within], [data-menu]) .kettu-bot-row__top-end {
   opacity: 0;
 }
 /* Fade the name line's end under the hover tools on fine-pointer desktops. */
 @media (hover: hover) and (pointer: fine) and (min-width: 720px) {
-  .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head {
+  .kettu-bot-row:is(:hover, [data-focus-visible-within], [data-menu]) .kettu-bot-row__head {
     mask-image: linear-gradient(to right, black calc(100% - 66px), transparent calc(100% - 50px));
   }
-  .kettu-bot-row[data-away]:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head {
+  .kettu-bot-row[data-away]:is(:hover, [data-focus-visible-within], [data-menu])
+    .kettu-bot-row__head {
     mask-image: linear-gradient(to right, black calc(100% - 40px), transparent calc(100% - 24px));
   }
   .kettu-bot-row > .ui-as-chat-row__tools {
     transition: none;
   }
-  .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) > .ui-as-chat-row__tools {
+  .kettu-bot-row:is(:hover, [data-focus-visible-within], [data-menu]) > .ui-as-chat-row__tools {
     transition: opacity var(--duration-fast) ease;
   }
 }
 /* With a badge, the row makes room for the tools instead, as a session's row does, so the badge
    stays in reach; one that does not fit wraps below the clipped line and hides whole. */
 @media (hover: hover) and (pointer: fine) and (min-width: 720px) {
-  .kettu-bot-row[data-has-badges]:is(:hover, :has(:focus-visible), [data-menu], [data-badge-open]) {
+  .kettu-bot-row[data-has-badges]:is(
+      :hover,
+      [data-focus-visible-within],
+      [data-menu],
+      [data-badge-open]
+    ) {
     .kettu-bot-row__head {
       flex-wrap: wrap;
       align-content: flex-start;
@@ -550,7 +556,7 @@
     color var(--duration-fast) ease;
 }
 .kettu-bot-subchat:hover,
-.kettu-bot-subchat-row:is(:hover, :has(:focus-visible), [data-menu]) > .kettu-bot-subchat {
+.kettu-bot-subchat-row:is(:hover, [data-focus-visible-within], [data-menu]) > .kettu-bot-subchat {
   background: var(--hover);
   color: var(--ink);
 }
@@ -570,12 +576,14 @@
   pointer-events: none;
   transition: opacity var(--duration-fast) ease;
 }
-.kettu-bot-subchat-row:is(:hover, :has(:focus-visible), [data-menu]) > .kettu-bot-subchat__tools {
+.kettu-bot-subchat-row:is(:hover, [data-focus-visible-within], [data-menu])
+  > .kettu-bot-subchat__tools {
   opacity: 1;
   pointer-events: auto;
 }
 @media (hover: hover) and (pointer: fine) and (min-width: 720px) {
-  .kettu-bot-subchat-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-subchat__end {
+  .kettu-bot-subchat-row:is(:hover, [data-focus-visible-within], [data-menu])
+    .kettu-bot-subchat__end {
     opacity: 0;
   }
 }

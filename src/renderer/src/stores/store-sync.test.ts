@@ -34319,4 +34319,139 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
   })
+
+  describe('prefetchSession', () => {
+    it('deduplicates ready and in-flight requests, enforces concurrency cap, and promotes cleanly on focus', async () => {
+      const threads = await import('./threads')
+      const openDeferreds = new Map<string, ReturnType<typeof deferred<SessionSnapshot>>>()
+      const openedIds: string[] = []
+      hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+        if (method === 'sessions.open' && params?.sessionId) {
+          openedIds.push(params.sessionId)
+          const d = deferred<SessionSnapshot>()
+          openDeferreds.set(params.sessionId, d)
+          return d.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Fire 3 concurrent prefetches: only the first 2 should start (MAX_CONCURRENT_PREFETCHES = 2).
+      const p1 = threads.prefetchSession('pf-1')
+      const p1Dup = threads.prefetchSession('pf-1')
+      const p2 = threads.prefetchSession('pf-2')
+      const p3 = threads.prefetchSession('pf-3')
+      expect(openedIds).toEqual(['pf-1', 'pf-2'])
+
+      // Speculative prefetch must not prematurely write a loading replica to Zustand.
+      expect(threads.useThreadsStore.getState().replicas['pf-1']).toBeUndefined()
+
+      // Promoting pf-1 while still in-flight deduplicates onto the existing sessions.open RPC.
+      const focused1 = threads.focusSession('pf-1')
+      expect(openedIds).toEqual(['pf-1', 'pf-2'])
+
+      openDeferreds.get('pf-1')!.resolve(makeSnapshot('pf-1', 1))
+      await Promise.all([p1, p1Dup, focused1])
+      expect(threads.useThreadsStore.getState().replicas['pf-1']?.status).toBe('ready')
+
+      // Now a concurrency slot opened; pf-3 can start while pf-2 is still in-flight.
+      const p3Retry = threads.prefetchSession('pf-3')
+      expect(openedIds).toEqual(['pf-1', 'pf-2', 'pf-3'])
+
+      openDeferreds.get('pf-2')!.resolve(makeSnapshot('pf-2', 1))
+      openDeferreds.get('pf-3')!.resolve(makeSnapshot('pf-3', 1))
+      await Promise.all([p2, p3, p3Retry])
+      expect(threads.useThreadsStore.getState().replicas['pf-2']?.status).toBe('ready')
+      expect(threads.useThreadsStore.getState().replicas['pf-3']?.status).toBe('ready')
+
+      // Focusing an already-prefetched ready session needs zero extra sessions.open RPCs.
+      const countBeforeFocus = openedIds.length
+      await threads.focusSession('pf-2')
+      expect(openedIds.length).toBe(countBeforeFocus)
+
+      // Calling prefetchSession on an already-ready session is a no-op.
+      await threads.prefetchSession('pf-3')
+      expect(openedIds.length).toBe(countBeforeFocus)
+    })
+
+    it('skips offline remote hosts and silently cleans up failed pure prefetches', async () => {
+      const threads = await import('./threads')
+      const hosts = await import('./hosts')
+      const openedIds: string[] = []
+      const failSpy = vi.fn()
+      threads.registerOpenFailed(failSpy)
+
+      sessionHosts.set('remote-off', 'host-off')
+      sessionHosts.set('remote-on', 'host-on')
+      hosts.useHostsStore.setState({
+        status: {
+          self: { name: 'Local', platform: 'darwin', version: '0.1.0', model: 'Mac' },
+          hosts: [
+            {
+              id: 'host-off',
+              name: 'Offline Box',
+              platform: 'linux',
+              connection: { state: 'offline', relay: 'unreachable' },
+            },
+            {
+              id: 'host-on',
+              name: 'Online Box',
+              platform: 'linux',
+              connection: { state: 'online', peer: true },
+            },
+          ],
+          plainTextKey: false,
+          keyFailed: false,
+        } as never,
+      })
+
+      hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+        if (method === 'sessions.open' && params?.sessionId) {
+          openedIds.push(params.sessionId)
+          if (params.sessionId === 'pf-fail') return Promise.reject(new Error('transient error'))
+          return Promise.resolve(makeSnapshot(params.sessionId, 1))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await threads.prefetchSession('remote-off')
+      expect(openedIds).toEqual([])
+
+      await threads.prefetchSession('remote-on')
+      expect(openedIds).toEqual(['remote-on'])
+      expect(threads.useThreadsStore.getState().replicas['remote-on']?.status).toBe('ready')
+
+      await threads.prefetchSession('pf-fail')
+      expect(threads.useThreadsStore.getState().replicas['pf-fail']).toBeUndefined()
+      expect(failSpy).not.toHaveBeenCalled()
+    })
+
+    it('keeps prefetch eviction isolated from watched and pinned sessions', async () => {
+      const threads = await import('./threads')
+      hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+        if (method === 'sessions.open' && params?.sessionId) {
+          return Promise.resolve(makeSnapshot(params.sessionId, 1))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Fill watched + pinned sessions first.
+      await threads.focusSession('active-1')
+      threads.keepWatched(['active-1'])
+      for (let i = 2; i <= 8; i++) await threads.focusSession(`active-${i}`)
+
+      // Prefetch 6 cold sessions sequentially (exceeding KEEP_PREFETCHED_DESKTOP = 4).
+      for (let i = 1; i <= 6; i++) await threads.prefetchSession(`cold-pf-${i}`)
+
+      const replicas = threads.useThreadsStore.getState().replicas
+      // None of the active watched/pinned sessions may be evicted by prefetching.
+      for (let i = 1; i <= 8; i++) {
+        expect(replicas[`active-${i}`]?.status).toBe('ready')
+      }
+      // Oldest prefetched-only entries were bounded to 4.
+      expect(replicas['cold-pf-1']).toBeUndefined()
+      expect(replicas['cold-pf-2']).toBeUndefined()
+      expect(replicas['cold-pf-3']?.status).toBe('ready')
+      expect(replicas['cold-pf-6']?.status).toBe('ready')
+    })
+  })
 })

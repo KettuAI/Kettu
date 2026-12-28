@@ -9,6 +9,7 @@ import { openSession, useViewStore } from '@renderer/stores/view'
 import { botWorkStatus } from './row-status'
 import { SessionIndicator } from './session-indicator'
 import { TreeLine } from './tree-line'
+import { useSessionPrefetch } from './use-hover-prefetch'
 
 /** The work sessions a Bot has under way or that wait for the user, below its chats. */
 export function BotWorkRows({
@@ -53,6 +54,7 @@ const BotWorkRow = memo(function BotWorkRow({
   const current = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'session' && s.main.sessionId === summary.id,
   )
+  const sessionPrefetch = useSessionPrefetch(summary.id, !current)
   const title = sessionTitle(summary)
   return (
     <div className="kettu-bot-subchat-row">
@@ -64,7 +66,13 @@ const BotWorkRow = memo(function BotWorkRow({
         tabIndex={-1}
         title={`${title}\n${sender.label}`}
         aria-current={current ? 'page' : undefined}
-        onClick={() => openSession(summary.id, summary.projectPath)}
+        onPointerEnter={sessionPrefetch.onPointerEnter}
+        onPointerLeave={sessionPrefetch.onPointerLeave}
+        onPointerDown={sessionPrefetch.onPointerDown}
+        onClick={() => {
+          sessionPrefetch.cancel()
+          openSession(summary.id, summary.projectPath)
+        }}
         className="kettu-bot-subchat"
       >
         <span className="kettu-bot-subchat__icon">

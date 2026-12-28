@@ -198,7 +198,7 @@
   padding-block: 5px;
   align-items: flex-start;
 }
-.ui-as-chat-row:has(> .kettu-activity-row__link) > .ui-as-chat-row__tools {
+.ui-as-chat-row[data-activity-row] > .ui-as-chat-row__tools {
   top: 4px;
 }
 /* 活动视图次要副标题带迷你 Bot 头像或渠道标志时保持同行垂直居中对齐 */
@@ -421,7 +421,7 @@
   overflow-x: clip;
   overflow-y: visible;
 }
-.ui-as-chat-row .kettu-row-body:has(> .ui-as-chat-row__logo--bot) {
+.ui-as-chat-row .kettu-row-body[data-bot-logo] {
   margin-left: -1px;
 }
 /* While a project folder shows all rows, stick its header to the top of the sidebar scroller with
@@ -446,7 +446,7 @@
   pointer-events: none;
 }
 .ui-as.ui-as
-  .ui-as-chat-folder-row[data-sticky]:is(:hover, :has(:focus-visible), [data-menu])::before {
+  .ui-as-chat-folder-row[data-sticky]:is(:hover, [data-focus-visible-within], [data-menu])::before {
   background: var(--hover);
 }
 .ui-as.ui-as .ui-as-chat-folder-row[data-sticky] > .ui-as-chat-folder {
@@ -468,16 +468,16 @@
   .ui-as.ui-as .ui-as-chat-row__archive {
     display: none;
   }
-  .ui-as.ui-as
-    .ui-as-chat-row:has(> .ui-as-chat-row__tools > .ui-as-chat-row__archive)
-    .ui-as-chat-row__link {
+  .ui-as.ui-as .ui-as-chat-row[data-has-archive] .ui-as-chat-row__link {
     padding-right: 34px;
   }
 }
 @media (hover: hover) and (pointer: fine) and (width > 719px) {
-  .ui-as.ui-as .ui-as-chat-row:is(:hover, :has(:focus-visible), [data-menu]) .ui-as-chat-row__link,
   .ui-as.ui-as
-    .ui-as-chat-folder-row:is(:hover, :has(:focus-visible), [data-menu])
+    .ui-as-chat-row:is(:hover, [data-focus-visible-within], [data-menu])
+    .ui-as-chat-row__link,
+  .ui-as.ui-as
+    .ui-as-chat-folder-row:is(:hover, [data-focus-visible-within], [data-menu])
     > .ui-as-chat-folder {
     padding-right: 6px;
   }
@@ -487,7 +487,7 @@
   .ui-as-chat-folder-row[data-has-tools] .kettu-row-end {
     min-width: calc(42px * var(--ui-scale));
   }
-  .ui-as-chat-folder-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])
+  .ui-as-chat-folder-row[data-has-tools]:is(:hover, [data-focus-visible-within], [data-menu])
     .kettu-row-end {
     opacity: 0;
     pointer-events: none;
@@ -515,7 +515,7 @@
     }
     &[data-has-tools]:not([data-reserve-end], [data-on-clock]):is(
         :hover,
-        :has(:focus-visible),
+        [data-focus-visible-within],
         [data-menu],
         [data-badge-open]
       ) {
@@ -551,7 +551,7 @@
       min-width: 18px;
       margin-left: 0;
     }
-    &:is(:hover, :has(:focus-visible), [data-menu], [data-badge-open]) .kettu-row-end {
+    &:is(:hover, [data-focus-visible-within], [data-menu], [data-badge-open]) .kettu-row-end {
       opacity: 0;
       pointer-events: none;
       transition: none;
@@ -561,7 +561,7 @@
      gradient interpolation, and hide all trailing end pills/indicators at once. */
   .ui-as-chat-row[data-has-tools]:not([data-has-badges]):is(
       :hover,
-      :has(:focus-visible),
+      [data-focus-visible-within],
       [data-menu]
     )
     .kettu-row-body {
@@ -573,7 +573,7 @@
   }
   .ui-as-chat-row[data-has-tools]:not([data-has-badges]):is(
       :hover,
-      :has(:focus-visible),
+      [data-focus-visible-within],
       [data-menu]
     )
     .kettu-row-end {
@@ -582,7 +582,7 @@
     transition: none;
   }
   /* Under the hover tools the host pill, draft tag, pin mark, side-chat source and time hide at once, not half-cut by the fade. */
-  .ui-as-chat-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])
+  .ui-as-chat-row[data-has-tools]:is(:hover, [data-focus-visible-within], [data-menu])
     :is(
       .kettu-host-pill,
       .kettu-draft-tag,
@@ -596,7 +596,7 @@
   }
   /* A pointer that came straight to the clock at the end stays on it: no tool takes its place. */
   .ui-as.ui-as
-    .ui-as-chat-row[data-has-badges]:not(:hover, :has(:focus-visible), [data-menu])
+    .ui-as-chat-row[data-has-badges]:not(:hover, [data-focus-visible-within], [data-menu])
     > .ui-as-chat-row__tools {
     pointer-events: none;
   }
@@ -608,7 +608,7 @@
   .ui-as-chat-row > .ui-as-chat-row__tools {
     transition: none;
   }
-  .ui-as-chat-row:is(:hover, :has(:focus-visible), [data-menu]) > .ui-as-chat-row__tools {
+  .ui-as-chat-row:is(:hover, [data-focus-visible-within], [data-menu]) > .ui-as-chat-row__tools {
     transition: opacity var(--duration-fast) ease;
   }
 }
@@ -1085,7 +1085,8 @@ li[data-row-exit='dust'] > * {
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
-.kettu-projects-label:is(:hover, :has(:focus-visible), [data-menu]) .kettu-projects-toggle-all {
+.kettu-projects-label:is(:hover, [data-focus-visible-within], [data-menu])
+  .kettu-projects-toggle-all {
   opacity: 1;
   pointer-events: auto;
 }
@@ -1110,7 +1111,7 @@ li[data-row-exit='dust'] > * {
   margin-bottom: calc(22px - var(--kettu-side-row-gap));
 }
 /* The room under an open computer comes and goes with its list, and never while it is dragged. */
-.kettu-side-list .kettu-host-section:has(> .kettu-side-fold[data-folding]) {
+.kettu-side-list .kettu-host-section[data-folding] {
   transition: margin-bottom var(--duration-open) var(--ease-fold);
 }
 .kettu-side-list
@@ -1151,7 +1152,7 @@ li[data-row-exit='dust'] > * {
   flex: 1 1 0;
   min-width: calc(30px * var(--ui-scale));
 }
-.kettu-host-row .kettu-row-end:has(> .kettu-bot-fold) {
+.kettu-host-row .kettu-row-end[data-has-bot-fold] {
   min-width: calc(58px * var(--ui-scale));
 }
 .kettu-host-row .kettu-bot-fold[data-fit] {
@@ -1218,7 +1219,7 @@ li[data-row-exit='dust'] > * {
     color var(--duration-fast) ease,
     opacity var(--duration-fast) ease;
 }
-.kettu-projects-label:is(:hover, :has(:focus-visible), [data-menu])
+.kettu-projects-label:is(:hover, [data-focus-visible-within], [data-menu])
   .kettu-locate-session:not([data-disabled]) {
   color: var(--muted);
 }

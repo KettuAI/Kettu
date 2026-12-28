@@ -156,13 +156,10 @@
   display: none;
 }
 /* It takes the place where the nav starts with one host; the nav follows 6 px under it. */
-.kettu-frame .ui-as-side__ws:has(> .kettu-host-switcher) {
+.kettu-frame .ui-as-side__ws[data-has-host-switcher] {
   margin: 12px 0 0;
 }
-.kettu-frame.ui-as-app
-  > .ui-as-side
-  > .ui-as-side__ws:has(> .kettu-host-switcher)
-  + .ui-as-side__nav {
+.kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__ws[data-has-host-switcher] + .ui-as-side__nav {
   margin-top: 6px;
 }
 .kettu-host-switcher {

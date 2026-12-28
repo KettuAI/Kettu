@@ -292,9 +292,12 @@ export function CollapsedFolderIndicator({
  * static mask; on badged rows its end slot swaps on hover so badges clear the tools
  * (styles/affect.css).
  */
-export function RowBody({ children }: { children: ReactNode }) {
+export function RowBody({ children, botLogo = false }: { children: ReactNode; botLogo?: boolean }) {
   return (
-    <span className="kettu-row-body flex min-w-0 flex-1 items-center gap-2 self-stretch">
+    <span
+      data-bot-logo={botLogo ? '' : undefined}
+      className="kettu-row-body flex min-w-0 flex-1 items-center gap-2 self-stretch"
+    >
       {children}
     </span>
   )
