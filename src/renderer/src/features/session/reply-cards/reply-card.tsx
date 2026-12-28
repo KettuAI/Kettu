@@ -18,7 +18,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { findCard } from '@shared/market-cards'
 import {
-  isReplyCardKind,
+  isBuiltInReplyCardKind,
   listOf,
   parseReplyCard,
   replyCardMarkdown,
@@ -105,7 +105,7 @@ export default function ReplyCardView({
   plain = false,
   page,
 }: ReplyCardProps) {
-  const cards = useReplyCards(sessionId, !plain && !isReplyCardKind(name))
+  const cards = useReplyCards(sessionId, !plain && !isBuiltInReplyCardKind(name))
   const card = useMemo(
     () => parseReplyCard(name, source, done, (said) => findCard(cards ?? [], said)?.ref ?? null),
     [name, source, done, cards],

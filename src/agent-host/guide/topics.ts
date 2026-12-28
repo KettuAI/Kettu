@@ -1080,9 +1080,10 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
     name: 'kettu-genui',
     topic: 'genui',
     description: () =>
-      'Render an interactive UI card inline in the conversation (configurator, live calculator, ' +
-      'filterable table, chart, multi-field form) using render_ui, or make a card replies can ' +
-      'draw again with save_card.',
+      'Use render_ui only when a turn genuinely needs a blocking interactive control or an ' +
+      'in-place updating widget (live configurator, calculator, filterable table), or save_card ' +
+      'when the user asks to save a reply card. Prefer plain Markdown or built-in ui blocks for ' +
+      'ordinary replies.',
     body: (flags) => {
       const artifactsOn = groupOn(flags, 'artifacts')
       const canArtifact = toolOn(flags, 'artifacts', 'create_artifact')
@@ -1098,8 +1099,11 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
               : ''
       return (
         '# Kettu in-session GenUI (`render_ui`)\n\n' +
-        'Use `render_ui` when a live interactive control inside the conversation serves the user ' +
-        `better than a wall of Markdown text${artifactsOn ? ' or a separate full-page artifact' : ''}:\n` +
+        'Default to plain Markdown. Use `render_ui` sparingly — only when the turn truly needs a ' +
+        'blocking interactive control or an in-place updating widget that serves the user clearly ' +
+        `better than Markdown, a built-in \`ui\` block${artifactsOn ? ', or a separate full-page artifact' : ''}. ` +
+        'Never use `render_ui` for routine summaries, files edited in this turn (Kettu shows the ' +
+        'turn diff natively), duplicate views of data already shown, or internal self-check screenshots:\n' +
         '- **Tier-1 (`mode: "spec"`, default)**: native parameter configurators, live calculators, ' +
         'filterable/selectable tables, bar/line/donut charts, and structured forms. Works natively ' +
         'across Desktop, Web, iOS, and Android with zero HTML boilerplate.\n' +

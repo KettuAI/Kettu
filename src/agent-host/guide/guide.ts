@@ -251,7 +251,7 @@ export function guidePrompt(
     uses.push(['show the user a page, report or document', ['artifacts']])
   }
   if (topicVisible('genui')) {
-    uses.push(['render an interactive UI card inline in the conversation', ['genui']])
+    uses.push(['render a blocking or live-updating interactive UI widget inline', ['genui']])
   }
   if (topicVisible('sessions')) {
     uses.push(['hand work to another session or agent', ['sessions']])
@@ -545,8 +545,9 @@ export function serviceInstructions(
       : []),
     ...(isGuideGroupEnabled('genui', flags)
       ? [
-          'In-session GenUI: render_ui renders interactive configurators, calculators, tables, charts or ' +
-            `forms inline in the thread (passive or blocking until submit).${topicSuffix('genui')}`,
+          'In-session GenUI: use render_ui sparingly for blocking or live-updating interactive ' +
+            'configurators, calculators, or forms when plain Markdown and ui blocks are not ' +
+            `enough.${topicSuffix('genui')}`,
         ]
       : []),
     ...(sessionsOn ? [sessionsLine()] : []),
