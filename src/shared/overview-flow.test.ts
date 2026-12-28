@@ -9,6 +9,7 @@ import {
 import {
   buildOverviewFlow,
   defaultOverviewFlowStep,
+  spaceCjkLatin,
   type OverviewFlowLabels,
 } from './overview-flow'
 
@@ -273,5 +274,58 @@ describe('buildOverviewFlow', () => {
         status: 'cancelled',
       }),
     ).toBe('b')
+  })
+
+  it('drops trailing vertical icons before truncating step names when three parallel columns hold long R2 steps', () => {
+    const steps: TaskStepSummary[] = [
+      makeStep('rule', 'Rules', 'done', { agentId: 'claude-code' }),
+      makeStep('api', 'Backend', 'done', { rounds: 2, agentId: 'claude-code' }),
+      makeStep('load', 'Load test', 'done', { rounds: 2, agentId: 'codex' }),
+      makeStep('web', 'Web checkout flow', 'needs_you', { mode: 'review', agentId: 'claude-code' }),
+      makeStep('app', 'Mobile client', 'running', { rounds: 2, agentId: 'claude-code' }),
+      makeStep('join', 'Integration', 'not_reached'),
+    ]
+    const edges: TaskSummaryEdge[] = [
+      { from: 'rule', outcome: 'Done', to: ['api', 'web', 'app'], back: false, taken: 1 },
+      { from: 'api', outcome: 'Done', to: ['load'], back: false, taken: 1 },
+      { from: 'load', outcome: 'Too slow', to: ['api'], back: true, taken: 1, limit: 3 },
+      { from: 'load', outcome: 'Fast', to: ['join'], back: false, taken: 1 },
+      { from: 'web', outcome: 'Done', to: ['join'], back: false, taken: 0 },
+      { from: 'app', outcome: 'Done', to: ['join'], back: false, taken: 0 },
+      { from: 'join', outcome: 'Mismatch', to: ['rule'], back: true, taken: 0, limit: 3 },
+      { from: 'join', outcome: 'Ship', to: [], end: 'done', back: false, taken: 0 },
+    ]
+    const layout = buildOverviewFlow({
+      steps,
+      edges,
+      sendBackLimit: 3,
+      taskStatus: 'running',
+      mode: 'vertical',
+      availableWidth: 392,
+      labels: LABELS,
+    })
+    expect(layout.kind).toBe('graph')
+    if (layout.kind !== 'graph') return
+    expect(layout.zoom).toBeGreaterThanOrEqual(0.72)
+    const loadNode = layout.nodes.find((n) => n.id === 'load')!
+    const webNode = layout.nodes.find((n) => n.id === 'web')!
+    const ruleNode = layout.nodes.find((n) => n.id === 'rule')!
+    // Long three-column nodes drop their trailing icon first so the label never escapes the box.
+    expect(loadNode.showIcon).toBe(false)
+    expect(webNode.showIcon).toBe(false)
+    // Short single-word step still has room for its icon.
+    expect(ruleNode.showIcon).toBe(true)
+  })
+
+  it('inserts spaces between CJK and Latin step names without adding spaces between pure CJK characters', () => {
+    expect(spaceCjkLatin('Web等你审阅')).toBe('Web 等你审阅')
+    expect(spaceCjkLatin('Plan等你审阅')).toBe('Plan 等你审阅')
+    expect(spaceCjkLatin('网页等你审阅')).toBe('网页等你审阅')
+    expect(spaceCjkLatin('批准，进入Integration')).toBe('批准，进入 Integration')
+    expect(spaceCjkLatin('批准，进入发布')).toBe('批准，进入发布')
+    expect(spaceCjkLatin('正在做Backend、Mobile')).toBe('正在做 Backend、Mobile')
+    expect(spaceCjkLatin('正在做服务端、手机')).toBe('正在做服务端、手机')
+    expect(spaceCjkLatin('等Web、Mobile做完就开始。')).toBe('等 Web、Mobile 做完就开始。')
+    expect(spaceCjkLatin('给「Web」补充要求并重跑…')).toBe('给「Web」补充要求并重跑…')
   })
 })

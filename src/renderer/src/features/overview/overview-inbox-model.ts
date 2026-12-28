@@ -9,6 +9,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import type { BotView } from '@shared/bots'
 import { partitionInboxSenders, type InboxVisualKind } from '@shared/inbox-groups'
 import { getProjectOwnershipIndex } from '@shared/project-ownership'
+import { spaceCjkLatin } from '@shared/overview-flow'
 import type { RoutineView } from '@shared/routines'
 import type { AgentId } from '@shared/thread'
 import type { TaskSummary } from '@shared/workflow'
@@ -147,13 +148,15 @@ function workflowWaitingHeadline(
 ): string {
   const errorStep = task.steps.find((s) => s.state === 'error')
   if (errorStep) {
-    return t('overview.status.stepError', { step: errorStep.displayName ?? errorStep.name })
+    return spaceCjkLatin(
+      t('overview.status.stepError', { step: errorStep.displayName ?? errorStep.name }),
+    )
   }
   const waitStep = task.steps.find((s) => s.state === 'needs_you')
   if (waitStep) {
     const step = waitStep.displayName ?? waitStep.name
-    if (waitStep.mode === 'review') return t('overview.status.stepReview', { step })
-    return t('overview.status.stepWaiting', { step })
+    if (waitStep.mode === 'review') return spaceCjkLatin(t('overview.status.stepReview', { step }))
+    return spaceCjkLatin(t('overview.status.stepWaiting', { step }))
   }
   return task.title
 }

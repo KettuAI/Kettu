@@ -1106,8 +1106,34 @@
   font-size: calc(13px * var(--ui-scale));
 }
 
+.k-ov-node__inner {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.k-ov-node__inner > b {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.k-ov-node__inner > small,
+.k-ov-node__inner > svg,
+.k-ov-node__trail {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
 .k-ov-node__spacer {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .k-ov-graph[data-k='vertical'] .k-ov-node[data-on]::after {

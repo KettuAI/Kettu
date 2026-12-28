@@ -8,6 +8,7 @@ import type { AgentInboxItem } from '@shared/agent-inbox'
 import { showsFailure, type SessionSummary } from '@shared/agent-host'
 import type { BotView } from '@shared/bots'
 import { getProjectOwnershipIndex } from '@shared/project-ownership'
+import { spaceCjkLatin } from '@shared/overview-flow'
 import { FAILED_RUN_STATUSES, isActiveRun, type RoutineView } from '@shared/routines'
 import type { AgentId } from '@shared/thread'
 import type { TaskSummary } from '@shared/workflow'
@@ -1214,31 +1215,41 @@ export function overviewRowStatusLine(
       const step = labelOf(first)
       const runningCount = runningSteps.length
       if (first.question) {
-        return runningCount > 0
-          ? t('overview.status.questionWithRunning', {
-              question: first.question,
-              count: runningCount,
-            })
-          : first.question
+        return spaceCjkLatin(
+          runningCount > 0
+            ? t('overview.status.questionWithRunning', {
+                question: first.question,
+                count: runningCount,
+              })
+            : first.question,
+        )
       }
       if (first.state === 'error') {
-        return runningCount > 0
-          ? t('overview.status.stepErrorWithRunning', { step, count: runningCount })
-          : t('overview.status.stepError', { step })
+        return spaceCjkLatin(
+          runningCount > 0
+            ? t('overview.status.stepErrorWithRunning', { step, count: runningCount })
+            : t('overview.status.stepError', { step }),
+        )
       }
       if (first.mode === 'review') {
-        return runningCount > 0
-          ? t('overview.status.stepReviewWithRunning', { step, count: runningCount })
-          : t('overview.status.stepReview', { step })
+        return spaceCjkLatin(
+          runningCount > 0
+            ? t('overview.status.stepReviewWithRunning', { step, count: runningCount })
+            : t('overview.status.stepReview', { step }),
+        )
       }
-      return runningCount > 0
-        ? t('overview.status.stepWaitingWithRunning', { step, count: runningCount })
-        : t('overview.status.stepWaiting', { step })
+      return spaceCjkLatin(
+        runningCount > 0
+          ? t('overview.status.stepWaitingWithRunning', { step, count: runningCount })
+          : t('overview.status.stepWaiting', { step }),
+      )
     }
     if (runningSteps.length > 0) {
-      return t('overview.status.stepsRunning', {
-        steps: runningSteps.map(labelOf).join(t('overview.away.sep')),
-      })
+      return spaceCjkLatin(
+        t('overview.status.stepsRunning', {
+          steps: runningSteps.map(labelOf).join(t('overview.away.sep')),
+        }),
+      )
     }
     return t('overview.status.running')
   }
@@ -1274,9 +1285,11 @@ export function overviewRowStatusLine(
       if (summary.activity) {
         const target = summary.activity.detail || summary.activity.title
         if (target) {
-          return summary.activity.toolKind === 'execute'
-            ? t('overview.status.waitingRun', { target })
-            : t('overview.status.waitingApprove', { target })
+          return spaceCjkLatin(
+            summary.activity.toolKind === 'execute'
+              ? t('overview.status.waitingRun', { target })
+              : t('overview.status.waitingApprove', { target }),
+          )
         }
       }
       return t('overview.status.waitingApproval')
@@ -1286,7 +1299,7 @@ export function overviewRowStatusLine(
     }
     if (summary.activity) {
       const target = summary.activity.detail || summary.activity.title
-      if (target) return t('overview.status.waitingApprove', { target })
+      if (target) return spaceCjkLatin(t('overview.status.waitingApprove', { target }))
     }
     return t('overview.status.waitingDecision')
   }

@@ -30,6 +30,7 @@ import { createImeCompositionGuard, shouldSubmitOnEnterKeyDown } from '@shared/i
 import {
   defaultOverviewFlowStep,
   overviewFlowStepState,
+  spaceCjkLatin,
   summaryStepLabel,
   taskViewSummarySteps,
   taskViewToSummaryEdges,
@@ -1124,9 +1125,11 @@ function WorkflowDetailSection({
               {ended
                 ? t('overview.flow.notReachedStopped')
                 : waitingForSteps.length > 0
-                  ? t('overview.flow.waitingOnSteps', {
-                      steps: waitingForSteps.join(t('overview.away.sep')),
-                    })
+                  ? spaceCjkLatin(
+                      t('overview.flow.waitingOnSteps', {
+                        steps: waitingForSteps.join(t('overview.away.sep')),
+                      }),
+                    )
                   : t('overview.flow.waitingPrev')}
             </p>
           ) : (

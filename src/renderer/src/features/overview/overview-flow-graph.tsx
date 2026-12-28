@@ -311,12 +311,24 @@ export function OverviewFlowGraph({
         }
 
         if (resolvedMode === 'vertical') {
+          const fullTitle =
+            node.step.rounds > 1
+              ? `${node.label} ${labels.shortRound(node.step.rounds)}`
+              : node.label
+          const trailIcon = !node.showIcon ? null : node.state === 'todo' ? (
+            node.review ? (
+              <Icon icon={UserIcon} size={12} stroke={1.8} />
+            ) : null
+          ) : node.step.agentId ? (
+            <AgentMark agent={node.step.agentId} size={13} hostId={effectiveHost(node.step)} />
+          ) : null
           return (
             <button
               key={node.id}
               type="button"
               className="k-ov-node"
               style={style}
+              title={fullTitle}
               data-s={node.state}
               data-on={isSelected ? '' : undefined}
               onClick={(event) => {
@@ -324,17 +336,19 @@ export function OverviewFlowGraph({
                 onSelectStep?.(node.id)
               }}
             >
-              <StepStateGlyph state={node.state} />
-              <b>{node.label}</b>
-              {node.step.rounds > 1 && <small>{labels.shortRound(node.step.rounds)}</small>}
-              <span className="k-ov-node__spacer" />
-              {node.state === 'todo' ? (
-                node.review ? (
-                  <Icon icon={UserIcon} size={12} stroke={1.8} />
-                ) : null
-              ) : layout.maxParallel <= 3 && node.step.agentId ? (
-                <AgentMark agent={node.step.agentId} size={13} hostId={effectiveHost(node.step)} />
-              ) : null}
+              <span className="k-ov-node__inner">
+                <StepStateGlyph state={node.state} />
+                <b>{node.label}</b>
+                {node.step.rounds > 1 && <small>{labels.shortRound(node.step.rounds)}</small>}
+                {trailIcon && (
+                  <>
+                    <span className="k-ov-node__spacer" />
+                    <span className="k-ov-node__trail" aria-hidden="true">
+                      {trailIcon}
+                    </span>
+                  </>
+                )}
+              </span>
             </button>
           )
         }

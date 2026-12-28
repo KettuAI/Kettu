@@ -32,6 +32,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { createImeCompositionGuard, shouldSubmitOnEnterKeyDown } from '@shared/ime-guard'
+import { spaceCjkLatin } from '@shared/overview-flow'
 import type { RoutineRun } from '@shared/routines'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -1003,7 +1004,7 @@ function WaitingRequestReader({
 
   const subtitle = useMemo(() => {
     const parts: string[] = []
-    if (item.botName) parts.push(t('inbox.meta.botWork', { name: item.botName }))
+    if (item.botName) parts.push(spaceCjkLatin(t('inbox.meta.botWork', { name: item.botName })))
     else if (item.projectName) parts.push(item.projectName)
     if (otherHosts.length > 0 || item.hostId !== null) {
       const hName = hostName(item.hostId)

@@ -27,6 +27,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
+import { spaceCjkLatin } from '@shared/overview-flow'
 import {
   createImeCompositionGuard,
   resolveReviewNoteKey,
@@ -497,10 +498,12 @@ function ReviewCard({
           </p>
         )}
         <ApprovalCard
-          title={t('review.title', { step })}
-          description={t('review.reported', { agent, outcome })}
+          title={spaceCjkLatin(t('review.title', { step }))}
+          description={spaceCjkLatin(t('review.reported', { agent, outcome }))}
           icon={<Glyph icon={FileEditIcon} size={15} />}
-          approveLabel={next ? t('review.approveNext', { next }) : t('review.approve')}
+          approveLabel={
+            next ? spaceCjkLatin(t('review.approveNext', { next })) : t('review.approve')
+          }
           denyLabel={t('review.sendBack')}
           allowAlways={false}
           hideHeader={compactReviewHeader}
