@@ -15,6 +15,7 @@
 @import './session.css';
 @import './control.css';
 @import './composer-tray.css';
+@import './prompt-stash.css';
 @import './git.css';
 @import './providers.css';
 @import './genui.css';

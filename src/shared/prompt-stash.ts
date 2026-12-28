@@ -7,7 +7,6 @@ import { ATTACHMENT_LIMIT } from './attachments'
 import {
   findSessionMentionTokens,
   isSessionMentionRef,
-  referencedSessionMentions,
   SESSION_MENTION_LIMIT,
   type SessionMentionRef,
 } from './bot-session-mentions'
@@ -38,7 +37,7 @@ import { isAgentId, isAttachment, type AgentId, type Attachment } from './thread
 /** LocalStorage key shared across desktop and web (kept v1 for 100% backward compatibility). */
 export const PROMPT_STASH_STORAGE_KEY = 'kettu.prompt-stash.v1'
 
-/** Dual-purpose shortcut: stash active draft when non-empty, or toggle this composer's stash tray when empty. */
+/** Dual-purpose shortcut: stash active draft when non-empty, or toggle this composer's stash menu when empty. */
 export const PROMPT_STASH_SHORTCUT = 'Alt+Shift+S'
 
 /** Maximum number of stashed prompt entries retained before oldest entries are evicted. */
@@ -46,12 +45,6 @@ export const MAX_STASHED_PROMPTS = 50
 
 /** Maximum UTF-16 byte budget for localStorage persistence of stashed prompts. */
 export const MAX_STASH_BYTES = 2 * 1024 * 1024
-
-/** Character length above which a stashed prompt item offers an expand/collapse preview toggle. */
-export const STASH_PREVIEW_EXPAND_CHAR_THRESHOLD = 140
-
-/** Line count at or above which a stashed prompt item offers an expand/collapse preview toggle. */
-export const STASH_PREVIEW_EXPAND_LINE_THRESHOLD = 3
 
 /** Minimal shape required by pure scope-isolation and list-transition helpers. */
 export interface ScopedStashedPrompt {
@@ -192,9 +185,6 @@ interface PersistedPromptStash {
 const TOKEN_ID_RE = /^[A-Za-z0-9_-]+$/
 const QUOTE_TOKEN_RE = /\[\[quote:([A-Za-z0-9_-]+)\]\]/g
 const SESSION_TOKEN_RE = /\[\[session:([A-Za-z0-9_-]+)\]\]/g
-// Match standalone `@` mentions (excluding email addresses preceded by alphanumeric characters).
-const INLINE_MENTION_RE =
-  /(?:^|[\s([{"'\u201C\u2018\uFF0C\u3002\u3001\uFF1A\uFF1B\uFF01\uFF1F])[@\uFF20]([^\s@]+)/g
 
 const ARTIFACT_KINDS: ReadonlySet<string> = new Set([
   'document',
@@ -781,29 +771,6 @@ export function formatStashedPromptFullText(
   return parts.join('')
 }
 
-/** Counts deduplicated `@` mentions (inline file/context/bot mentions, plugin mentions, and referenced session mentions). */
-export function countStashedMentions(
-  entry: Pick<StashedPrompt, 'text' | 'mentions'> & {
-    sessionMentions?: readonly SessionMentionRef[]
-    modelMentions?: readonly ModelMentionRef[]
-    hostMentions?: readonly HostMentionRef[]
-  },
-): number {
-  const words = new Set<string>()
-  INLINE_MENTION_RE.lastIndex = 0
-  for (const match of entry.text.matchAll(INLINE_MENTION_RE)) {
-    const word = match[1]?.trim()
-    if (word) words.add(word)
-  }
-  for (const mention of entry.mentions) {
-    if (mention.word) words.add(mention.word)
-  }
-  const sessions = referencedSessionMentions(entry.text, entry.sessionMentions ?? [])
-  const models = referencedModelMentions(entry.text, entry.modelMentions ?? [])
-  const hosts = referencedHostMentions(entry.text, entry.hostMentions ?? [])
-  return words.size + sessions.length + models.length + hosts.length
-}
-
 /**
  * Normalizes a persisted or caller-supplied scope key: non-empty strings stay exact (preserving
  * path characters in draft keys), while missing, non-string, or whitespace-only values map to
@@ -1130,15 +1097,6 @@ export function applyRestoreRemovedStashedPrompts<T extends ScopedStashedPrompt>
   }
 }
 
-/** Whether a stashed prompt's text is long enough to warrant an expand/collapse preview toggle. */
-export function isLongStashedPrompt(text: string): boolean {
-  const trimmed = text.trim()
-  if (!trimmed) return false
-  if (trimmed.length > STASH_PREVIEW_EXPAND_CHAR_THRESHOLD) return true
-  const lineCount = trimmed.split(/\r?\n/).length
-  return lineCount >= STASH_PREVIEW_EXPAND_LINE_THRESHOLD
-}
-
 /** Checks whether a keyboard event matches the Prompt Stash shortcut (`Alt+Shift+S`). */
 export function isPromptStashShortcutEvent(
   event: ShortcutKeyEventLike & { repeat?: boolean },
@@ -1170,16 +1128,4 @@ export function canTriggerPromptStashShortcut(context: PromptStashShortcutContex
     !context.layerOpen &&
     context.composerVisible
   )
-}
-
-export type PromptStashEscapeAction = 'none' | 'clear-confirm' | 'close'
-
-/** Resolves layered Escape key behavior inside the open Prompt Stash tray. */
-export function resolvePromptStashEscapeAction(state: {
-  readonly open: boolean
-  readonly confirmClear: boolean
-}): PromptStashEscapeAction {
-  if (!state.open) return 'none'
-  if (state.confirmClear) return 'clear-confirm'
-  return 'close'
 }

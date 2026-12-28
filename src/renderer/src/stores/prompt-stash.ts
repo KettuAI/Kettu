@@ -10,7 +10,6 @@ import {
   applyRestoreRemovedStashedPrompts,
   applySwapStashedPrompt,
   botEmptyPromptStashScopeKey,
-  countStashedMentions,
   filterStashedPromptsForScope,
   formatStashedPromptFullText,
   formatStashedPromptPreview,
@@ -45,7 +44,6 @@ import { readJson, removeKey, writeRaw } from '@renderer/lib/storage'
 
 export {
   botEmptyPromptStashScopeKey,
-  countStashedMentions,
   filterStashedPromptsForScope,
   formatStashedPromptFullText,
   formatStashedPromptPreview,

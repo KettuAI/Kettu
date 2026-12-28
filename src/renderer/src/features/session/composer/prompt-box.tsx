@@ -204,6 +204,7 @@ import {
   useBotGrantedSessions,
   useRegularMentionableSessions,
 } from './session-mentions'
+import { useStashPreview } from './stash-preview'
 import { useAttachmentRemoval } from './use-attachment-removal'
 import { useGitHubRefPicker } from './use-github-ref-picker'
 import { useMentionList } from './use-mention-list'
@@ -326,6 +327,7 @@ export const PromptBox = memo(function PromptBox({
     editor,
     setCaret,
   } = box
+  const stashPreview = useStashPreview(source)
   // The `/` whose list Esc or leaving the box closed.
   const [slashDismissed, setSlashDismissed] = useState<number | null>(null)
   // The slash token just chosen from the list, kept suppressed if selection lands on its edge or
@@ -2095,6 +2097,7 @@ export const PromptBox = memo(function PromptBox({
             label={label}
             placeholder={placeholder}
             suggestion={suggestion}
+            preview={stashPreview}
             disabled={disabled}
             chipContext={chips.chipContext}
             size={size}

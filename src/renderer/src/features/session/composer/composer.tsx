@@ -135,7 +135,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { openSide } from '@renderer/features/side-window/side-actions'
 import { SideError, SideModelSlot } from '@renderer/features/side-window/side-composer'
 import { useSideComposer } from '@renderer/features/side-window/use-side-composer'
-import { ComposerTray, type ComposerTrayStashProps } from '../composer-tray'
+import { ComposerTray } from '../composer-tray'
 import { QueueStack } from '../queue-stack'
 import { settleQueuedRequest } from '../queue-request'
 import {
@@ -228,7 +228,7 @@ import { useAddMenu } from './add-menu'
 import { COMPOSER_EDITOR_SIZE } from './box-height'
 import { builtinCommands } from './builtin-commands'
 import { PromptBox } from './prompt-box'
-import { PromptStashTrigger } from './prompt-stash-trigger'
+import { PromptStashControl } from './prompt-stash-menu'
 import { usePromptStash } from './use-prompt-stash'
 import {
   CACHE_NOTICE_MIN_TOKENS,
@@ -366,7 +366,6 @@ const ComposerTopTray = memo(function ComposerTopTray({
   showComputer,
   showBackground,
   swarmWorker,
-  stash,
   onBeforeOpen,
   closeRef,
 }: {
@@ -378,7 +377,6 @@ const ComposerTopTray = memo(function ComposerTopTray({
   showComputer: boolean
   showBackground: boolean
   swarmWorker?: SwarmMemberInfo
-  stash?: ComposerTrayStashProps
   onBeforeOpen?: () => void
   closeRef?: RefObject<(() => void) | null>
 }) {
@@ -413,7 +411,6 @@ const ComposerTopTray = memo(function ComposerTopTray({
       computerView={trayData.computer}
       showBackground={showBackground}
       swarmWorker={swarmWorker}
-      stash={stash}
       onBeforeOpen={onBeforeOpen}
       closeRef={closeRef}
     />
@@ -3225,24 +3222,6 @@ function ComposerInner({
       stableRemoveBotHandoff,
     ],
   )
-  const trayStash = useMemo<ComposerTrayStashProps>(
-    () => ({
-      items: stash.items,
-      draft: stash.draft,
-      disabled: stash.disabled,
-      onRestore: stash.restoreEntry,
-      onRemove: stash.removeEntry,
-      onClearAll: stash.clearAll,
-    }),
-    [
-      stash.items,
-      stash.draft,
-      stash.disabled,
-      stash.restoreEntry,
-      stash.removeEntry,
-      stash.clearAll,
-    ],
-  )
   const otherWorktreeRunningCount = useSessionsStore((s) => {
     const wt = s.byId[sessionId]?.worktree
     if (!wt || !isUsableExistingWorktree(wt)) return 0
@@ -3324,7 +3303,6 @@ function ComposerInner({
           showComputer={trayShowComputer}
           showBackground={trayShowBackground}
           swarmWorker={swarmWorker}
-          stash={inSide ? undefined : trayStash}
           onBeforeOpen={closeQueueFan}
           closeRef={closeTrayRef}
         />
@@ -3341,7 +3319,6 @@ function ComposerInner({
       trayShowComputer,
       trayShowBackground,
       swarmWorker,
-      trayStash,
       closeQueueFan,
       inSide,
     ],
@@ -3516,12 +3493,15 @@ function ComposerInner({
             <>
               <ComposerSlot box={box} />
               {!starting && (
-                <PromptStashTrigger
+                <PromptStashControl
+                  scopeKey={stash.scopeKey}
+                  items={stash.items}
                   draft={stash.draft}
-                  count={stash.items.length}
                   disabled={stash.disabled}
                   onStash={stash.stashCurrent}
-                  onToggleTray={stash.toggleTray}
+                  onRestore={stash.restoreEntry}
+                  onRemove={stash.removeEntry}
+                  onClearAll={stash.clearAll}
                 />
               )}
               {!starting && (
