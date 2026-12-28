@@ -3951,12 +3951,19 @@ async function start(): Promise<void> {
     startDeferredServices()
   }, 10_000)
   deferredServicesTimer.unref?.()
+  let firstWindowShownNotified = false
+  const notifyFirstWindowShown = (): void => {
+    if (firstWindowShownNotified) return
+    firstWindowShownNotified = true
+    void nativePluginsReady.finally(() => island.firstWindowShown())
+  }
   if (window.isVisible()) {
     startDeferredServices()
+    notifyFirstWindowShown()
   }
   window.once('show', () => {
     startDeferredServices()
-    void nativePluginsReady.finally(() => island.firstWindowShown())
+    notifyFirstWindowShown()
   })
   ready = true
   deepLinks.markReady()
