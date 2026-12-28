@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+<defs>
+    <linearGradient id="nx-ti-base" x1="10" y1="2" x2="54" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#26262A"/>
+      <stop offset="52%" stop-color="#161619"/>
+      <stop offset="100%" stop-color="#0A0A0C"/>
+    </linearGradient>
+    <radialGradient id="nx-ti-crown" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(32 4) rotate(90) scale(30 42)">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="nx-pt-star" x1="16" y1="12" x2="48" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="58%" stop-color="#F2F2F7"/>
+      <stop offset="100%" stop-color="#D4D4DC"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#nx-ti-base)"/>
+  <rect width="64" height="64" rx="15" fill="url(#nx-ti-crown)"/>
+  <rect x="0.5" y="0.5" width="63" height="63" rx="14.5" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1"/>
+  <circle cx="32" cy="32" r="20" stroke="#F5F5F7" stroke-opacity="0.22" stroke-width="1.35"/>
+  <path d="M32 10C33.5 23.1 40.9 30.5 54 32C40.9 33.5 33.5 40.9 32 54C30.5 40.9 23.1 33.5 10 32C23.1 30.5 30.5 23.1 32 10Z" fill="url(#nx-pt-star)"/>
+  <circle cx="45.5" cy="18.5" r="2.2" fill="#F5F5F7" fill-opacity="0.92"/>
+  <circle cx="32" cy="32" r="3.2" fill="#121215"/>
+</svg>
