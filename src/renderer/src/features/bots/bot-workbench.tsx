@@ -944,6 +944,14 @@ export default function BotWorkbench({ botId }: { botId: string }) {
           >
             {slotMountedNow && (
               <div className="kbp-slot__inner">
+                <BotColumn
+                  bot={bot}
+                  hostName={hostName}
+                  offlineHost={offline ? hostName : null}
+                  floating={false}
+                  iconsOnly={iconsOnly}
+                  onClose={handleCloseColumn}
+                />
                 <BotColumnResizer
                   botId={bot.id}
                   containerRef={oneRef}
@@ -954,14 +962,6 @@ export default function BotWorkbench({ botId }: { botId: string }) {
                   }}
                   onLiveIconsOnly={setLiveIconsOnly}
                   onResizeEnd={() => setResizing(false)}
-                />
-                <BotColumn
-                  bot={bot}
-                  hostName={hostName}
-                  offlineHost={offline ? hostName : null}
-                  floating={false}
-                  iconsOnly={iconsOnly}
-                  onClose={handleCloseColumn}
                 />
               </div>
             )}
