@@ -74,6 +74,15 @@ export interface SshKeyFileInspection {
   algorithm?: string
 }
 export type SshAuthType = 'managed_key' | 'managed_password' | 'key_file' | 'ssh_agent'
+/** Sync issue blocking a server's credential binding until resolved (host-local, never synced). */
+export type SshSyncCredentialIssue = 'waiting_credential' | 'source_conflict'
+
+/** True when a credential auth type can be synced across devices. */
+export function isPortableSshAuthType(
+  authType: SshAuthType,
+): authType is 'managed_key' | 'managed_password' {
+  return authType === 'managed_key' || authType === 'managed_password'
+}
 /** SSH agent source preset: system SSH_AUTH_SOCK (default), 1Password, or a custom socket path. */
 export type SshAgentProvider = '1password' | 'system' | 'custom'
 export type SshAccessLevel = 'read' | 'exec'
@@ -218,6 +227,8 @@ export interface ManagedSshServer {
   configFile?: string
   jumpServerId?: string
   credentialId?: string
+  /** Host-local sync issue when a synced managed credential is missing or conflicts with a local key. */
+  syncCredentialIssue?: SshSyncCredentialIssue
   hostKey?: SshHostKey
   /** Last detected remote OS family and label from a check. */
   remoteOs?: SshRemoteOsFamily
@@ -417,6 +428,7 @@ export interface SshServerUpsertInput {
   configFile?: string | null
   jumpServerId?: string | null
   credentialId?: string | null
+  syncCredentialIssue?: SshSyncCredentialIssue | null
 }
 
 export interface SshCredentialUpsertInput {
@@ -781,7 +793,7 @@ export function classifySshProbeError(
 
   // Credential binding and SSH agent errors.
   if (
-    /No credential bound|Credential for server .+ was not found|missing from the secret store|Key file path for credential .+ is missing/i.test(
+    /No credential bound|Credential for server .+ was not found|missing from the secret store|Key file path for credential .+ is missing|Waiting for synced SSH credential|SSH credential source conflict/i.test(
       text,
     )
   ) {

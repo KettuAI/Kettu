@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { createImeCompositionGuard, resolveApprovalCardKey } from "@shared/ime-guard";
+import { isPageHidden, subscribePageVisibility } from "@renderer/lib/page-visibility";
 import { activeElementInRoot } from "../../lib/affect-popover";
 
 /*
@@ -219,19 +220,43 @@ export function ApprovalCard({
   useEffect(() => {
     if (!total || resolved || paused) return;
     let last = performance.now();
-    let raf = 0;
-    const tick = (now: number) => {
+    let timer: number | null = null;
+    const step = () => {
+      const now = performance.now();
       left.current -= now - last;
       last = now;
-      setSecondsLeft(Math.max(0, Math.ceil(left.current / 1000)));
       if (left.current <= 0) {
+        if (timer !== null) {
+          window.clearInterval(timer);
+          timer = null;
+        }
+        setSecondsLeft(0);
         expire.current();
         return;
       }
-      raf = requestAnimationFrame(tick);
+      if (!isPageHidden()) {
+        setSecondsLeft(Math.max(0, Math.ceil(left.current / 1000)));
+      }
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
+    const start = () => {
+      if (timer !== null) return;
+      // Use a coarse timer instead of a per-frame rAF loop; throttle further while hidden.
+      const intervalMs = isPageHidden() ? 1000 : 250;
+      timer = window.setInterval(step, intervalMs);
+    };
+    const unsubVis = subscribePageVisibility(() => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+      step();
+      if (left.current > 0) start();
+    });
+    start();
+    return () => {
+      unsubVis();
+      if (timer !== null) window.clearInterval(timer);
+    };
   }, [total, resolved, paused]);
 
   /* ---------- Height morph ---------- */
@@ -290,8 +315,29 @@ export function ApprovalCard({
   const [, setNow] = useState(0);
   useEffect(() => {
     if (!resolved) return;
-    const t = window.setInterval(() => setNow((n) => n + 1), 30000);
-    return () => window.clearInterval(t);
+    let timer: number | null = null;
+    const stop = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+    const start = () => {
+      if (timer !== null || isPageHidden()) return;
+      timer = window.setInterval(() => setNow((n) => n + 1), 30000);
+    };
+    const unsubVis = subscribePageVisibility((hidden) => {
+      if (hidden) stop();
+      else {
+        setNow((n) => n + 1);
+        start();
+      }
+    });
+    start();
+    return () => {
+      unsubVis();
+      stop();
+    };
   }, [resolved]);
 
   /* ---------- Render ---------- */

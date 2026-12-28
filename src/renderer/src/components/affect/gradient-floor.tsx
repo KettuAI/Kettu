@@ -3,6 +3,12 @@
 
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { nextLoopFrame } from "@renderer/lib/beat";
+import {
+  isPageHidden,
+  isWindowBlurred,
+  subscribePageVisibility,
+  subscribeWindowBlurred,
+} from "@renderer/lib/page-visibility";
 
 /*
  * Gradient Floor – a blurred colour gradient that glows up from the bottom edge, in a single self-contained file.
@@ -76,7 +82,9 @@ export function GradientFloor({
     const morph = speed > 0 && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let cancel = () => {};
     let drawn = 0;
+    let intersecting = typeof IntersectionObserver === "undefined";
     const tick = (now: number) => {
+      if (!intersecting || isPageHidden() || isWindowBlurred()) return;
       cancel = nextLoopFrame(tick);
       // The shapes move slowly and sit under a heavy blur – 30 redraws a second look the same as 60
       if (now - drawn < 32) return;
@@ -85,18 +93,32 @@ export function GradientFloor({
       color.current?.setAttribute("d", shapePath(COLOR, t));
       light.current?.setAttribute("d", shapePath(LIGHT, t));
     };
+    const sync = () => {
+      cancel();
+      cancel = () => {};
+      const active = intersecting && !isPageHidden() && !isWindowBlurred();
+      el.toggleAttribute("data-paused", !active);
+      if (active && morph) cancel = nextLoopFrame(tick);
+    };
+    const unsubVis = subscribePageVisibility(sync);
+    const unsubBlur = subscribeWindowBlurred(sync);
     if (typeof IntersectionObserver === "undefined") {
-      if (morph) cancel = nextLoopFrame(tick);
-      return () => cancel();
+      sync();
+      return () => {
+        unsubVis();
+        unsubBlur();
+        cancel();
+      };
     }
     const io = new IntersectionObserver(([e]) => {
-      cancel();
-      el.toggleAttribute("data-paused", !e.isIntersecting);
-      if (e.isIntersecting && morph) cancel = nextLoopFrame(tick);
+      intersecting = Boolean(e?.isIntersecting);
+      sync();
     });
     io.observe(el);
     return () => {
       io.disconnect();
+      unsubVis();
+      unsubBlur();
       cancel();
     };
   }, [speed]);

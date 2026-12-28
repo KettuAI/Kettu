@@ -378,4 +378,70 @@ describe('startTerminalHost shutdown (#7049)', () => {
       2,
     )
   })
+
+  it('answers terminal-host:alive and terminal-host:idle-check over the control channel without allocating MessagePorts (#13187)', async () => {
+    const ptys: FakePty[] = []
+    const exitCallbacks: Array<(event: { exitCode: number }) => void> = []
+    const control = createFakeControl()
+
+    const host = startTerminalHost(control.channel, {
+      env: { SHELL: '/bin/bash' },
+      findOnPath: async () => null,
+      canonicalizeProject: async (p) => p,
+      loadPty: async () => () => {
+        const pty = new FakePty(5500, 'bash')
+        pty.onExit = ((cb: (event: { exitCode: number }) => void) => {
+          exitCallbacks.push(cb)
+          return { dispose: () => undefined }
+        }) as FakePty['onExit']
+        ptys.push(pty)
+        return pty
+      },
+      exit: () => {},
+    })
+
+    // Heartbeat echoes alive before and after init.
+    control.deliver({ type: 'terminal-host:alive' })
+    expect(control.sent).toContainEqual({ type: 'terminal-host:alive' })
+
+    control.deliver(initMessage('linux', '/work/app'))
+    control.deliver({ type: 'terminal-host:idle-check', requestId: 1 })
+    await vi.waitFor(() => {
+      expect(control.sent).toContainEqual({
+        type: 'terminal-host:idle-status',
+        requestId: 1,
+        idle: true,
+      })
+    })
+
+    // Once a terminal exists, idle-check reports false until the terminal is removed.
+    const client = createFakePort()
+    host.connect(client.port, 1)
+    const created = await client.request(1, 'terminals.create', {
+      projectPath: '/work/app',
+      cols: 80,
+      rows: 24,
+    })
+    const terminalId = (created as { result?: { id: string } })?.result?.id
+    expect(terminalId).toBeTruthy()
+    control.deliver({ type: 'terminal-host:idle-check', requestId: 2 })
+    await vi.waitFor(() => {
+      expect(control.sent).toContainEqual({
+        type: 'terminal-host:idle-status',
+        requestId: 2,
+        idle: false,
+      })
+    })
+
+    for (const cb of exitCallbacks) cb({ exitCode: 0 })
+    await client.request(2, 'terminals.kill', { id: terminalId })
+    control.deliver({ type: 'terminal-host:idle-check', requestId: 3 })
+    await vi.waitFor(() => {
+      expect(control.sent).toContainEqual({
+        type: 'terminal-host:idle-status',
+        requestId: 3,
+        idle: true,
+      })
+    })
+  })
 })

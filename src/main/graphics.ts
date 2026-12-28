@@ -116,6 +116,11 @@ export function startGraphics(): void {
     // The system or the user ends it as "killed", such as when the computer shuts down.
     if (type === 'GPU' && reason !== 'clean-exit' && reason !== 'killed') {
       started.crashed(Date.now())
+      // Tell open renderer windows immediately so terminals/canvases drop WebGL to DOM rendering
+      // instead of creating new WebGL contexts that trigger consecutive GPU crashes (#13187).
+      void import('./events')
+        .then(({ broadcast }) => broadcast('app:command', { kind: 'gpu-crashed' }))
+        .catch(() => {})
     }
   })
 }
@@ -123,4 +128,9 @@ export function startGraphics(): void {
 export function currentGraphics(): Graphics {
   if (!graphics) throw new Error('The graphics choice was not read')
   return graphics
+}
+
+/** True unless hardware acceleration was explicitly disabled for this run. */
+export function isHardwareAccelerationActive(): boolean {
+  return graphics ? graphics.status().active : true
 }

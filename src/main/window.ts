@@ -9,6 +9,7 @@ import { themeVariant, type Theme } from '@shared/themes'
 import { mayOpenWindow } from './artifacts/guards'
 import { applyWindowAppIcon, currentWindowIcon } from './app-icon'
 import { attachContextMenu } from './context-menu'
+import { isHardwareAccelerationActive } from './graphics'
 import { JsonFileWriter, readJsonFile, type JsonFileFlushOptions } from './json-file'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
@@ -386,6 +387,7 @@ function windowMaterial(mode: WindowColorMode = effectiveColorMode()): ResolvedW
     mode,
     process.platform,
     nativeTheme.prefersReducedTransparency === true,
+    isHardwareAccelerationActive(),
   )
 }
 
@@ -469,6 +471,7 @@ export function applyZoom(factor: ZoomLevel): void {
 /** 将指定主窗口的置顶状态同步到系统层级（开启时使用 floating 级，避免压盖托盘面板与系统弹窗）。 */
 function applyAlwaysOnTopToWindow(window: BrowserWindow, enabled: boolean): void {
   if (window.isDestroyed()) return
+  if (typeof window.isAlwaysOnTop === 'function' && window.isAlwaysOnTop() === enabled) return
   if (enabled) window.setAlwaysOnTop(true, 'floating')
   else window.setAlwaysOnTop(false)
 }
@@ -996,7 +999,14 @@ const visibilityTracker = new WindowVisibilityTracker<BrowserWindow>({
   isHiddenOnClose,
   isAppHidden: () => appHiddenReader(),
   isWindowFocused: (window) => isWindowFocusActive(window),
-  sendCommand: (window, kind) => tell(window, { kind }),
+  sendCommand: (window, kind, detail) =>
+    tell(
+      window,
+      kind === 'window-hidden' && detail?.blurredOnly ? { kind, blurredOnly: true } : { kind },
+    ),
+  onOscillationDetected: (window) => {
+    log.warn(`Damping rapid hide/show oscillation on window ${window.id}`)
+  },
   onVisibilityChanged: () => visibilityChangedListener?.(),
 })
 

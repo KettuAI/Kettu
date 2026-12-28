@@ -2,6 +2,12 @@
 "use client";
 
 import { useEffect, useMemo, useRef } from "react";
+import {
+  isPageHidden,
+  isWindowBlurred,
+  subscribePageVisibility,
+  subscribeWindowBlurred,
+} from "@renderer/lib/page-visibility";
 
 /*
  * Model Wheel – AI model names on a turning drum, in a single self-contained file.
@@ -107,6 +113,10 @@ export function ModelWheel({
       damping = 2 * Math.sqrt(k) * ratio;
     };
     const loop = (now: number) => {
+      if (isPageHidden() || isWindowBlurred()) {
+        frame = 0;
+        return;
+      }
       const dt = Math.min(0.032, (now - last) / 1000);
       last = now;
       if (!drag) {
@@ -126,7 +136,7 @@ export function ModelWheel({
       frame = requestAnimationFrame(loop);
     };
     const run = () => {
-      if (frame) return;
+      if (frame || isPageHidden() || isWindowBlurred()) return;
       last = performance.now();
       frame = requestAnimationFrame(loop);
     };
@@ -134,8 +144,9 @@ export function ModelWheel({
     // Auto turn: a slow, soft spring to the next row
     const schedule = () => {
       window.clearTimeout(timer);
-      if (still || !visible || hovered || drag) return;
+      if (still || !visible || hovered || drag || isPageHidden() || isWindowBlurred()) return;
       timer = window.setTimeout(() => {
+        if (isPageHidden() || isWindowBlurred()) return;
         // Turns downwards: the model above rolls into the middle
         target = Math.round(offset) - 1;
         spring(70, 0.66);
@@ -192,6 +203,19 @@ export function ModelWheel({
       else window.clearTimeout(timer);
     });
     io.observe(el);
+    const syncVisibility = () => {
+      if (isPageHidden() || isWindowBlurred()) {
+        window.clearTimeout(timer);
+        if (frame) {
+          cancelAnimationFrame(frame);
+          frame = 0;
+        }
+      } else if (visible) {
+        schedule();
+      }
+    };
+    const unsubVis = subscribePageVisibility(syncVisibility);
+    const unsubBlur = subscribeWindowBlurred(syncVisibility);
     const enter = () => {
       hovered = true;
       window.clearTimeout(timer);
@@ -213,6 +237,8 @@ export function ModelWheel({
 
     return () => {
       io.disconnect();
+      unsubVis();
+      unsubBlur();
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
       el.removeEventListener("pointerenter", enter);

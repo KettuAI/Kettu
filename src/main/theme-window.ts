@@ -12,13 +12,15 @@ export type ResolvedWindowMaterial =
 
 /**
  * Resolves a theme's window material for `platform` and `mode`. System reduce-transparency always
- * wins and forces an opaque window; unsupported platforms (such as Linux) also fall back to opaque.
+ * wins and forces an opaque window; Windows with hardware acceleration disabled also forces an
+ * opaque window so software compositing never draws transparent Mica/Acrylic black screens (#13483).
  */
 export function resolveWindowMaterial(
   theme: Theme | null,
   mode: ThemeMode,
   platform: NodeJS.Platform,
   prefersReducedTransparency: boolean,
+  hardwareAccelerationActive = true,
 ): ResolvedWindowMaterial {
   if (!theme || prefersReducedTransparency) return { kind: 'opaque' }
   const style = resolveThemeWindow(theme, mode)
@@ -32,6 +34,7 @@ export function resolveWindowMaterial(
   }
 
   if (platform === 'win32') {
+    if (!hardwareAccelerationActive) return { kind: 'opaque' }
     if (material === 'acrylic' || material === 'hud') {
       return { kind: 'material', material: 'acrylic' }
     }

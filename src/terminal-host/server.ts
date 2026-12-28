@@ -119,10 +119,13 @@ export class PortServer {
   }
 
   private closed(id: string): void {
-    if (!this.ports.delete(id)) return
+    const port = this.ports.get(id)
+    if (!port) return
+    this.ports.delete(id)
     this.devices.delete(id)
     const devicePortId = this.devicePortIds.get(id)
     this.devicePortIds.delete(id)
+    port.close()
     if (devicePortId !== undefined) this.onClose(id, devicePortId)
     else this.onClose(id)
   }

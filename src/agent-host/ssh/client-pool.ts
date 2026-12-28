@@ -136,6 +136,12 @@ async function resolveAuth(
   secrets: SshSecretsPush,
   signal?: AbortSignal,
 ): Promise<ResolvedAuth> {
+  if (server.syncCredentialIssue === 'waiting_credential') {
+    throw new Error(`Waiting for synced SSH credential for server "${server.alias}".`)
+  }
+  if (server.syncCredentialIssue === 'source_conflict') {
+    throw new Error(`SSH credential source conflict for server "${server.alias}".`)
+  }
   if (!server.credentialId) {
     throw new Error(`No credential bound to server "${server.alias}".`)
   }

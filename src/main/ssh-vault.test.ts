@@ -230,6 +230,8 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
       agentSocketPath: rawQuotedPath,
       agentPublicKey: pair.public,
     })
+    // Switching authType allocates a new ID and retires the unreferenced old credential + secret.
+    expect(customAgent.id).not.toBe(id)
     expect(secrets.has(id)).toBe(false)
     expect(customAgent.agentProvider).toBe('custom')
     expect(customAgent.agentSocketPath).toBe(expectedPath)
@@ -240,13 +242,14 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
 
     // 切回 1Password 默认模式并清空限定公钥与路径。
     const opAgent = await vault.upsertCredential({
-      id,
+      id: customAgent.id,
       name: '1Password',
       authType: 'ssh_agent',
       agentProvider: '1password',
       agentSocketPath: '',
       agentPublicKey: '',
     })
+    expect(opAgent.id).toBe(customAgent.id)
     expect(opAgent.agentProvider).toBe('1password')
     expect(opAgent.agentSocketPath).toBeUndefined()
     expect(opAgent.agentPublicKey).toBeUndefined()
@@ -254,19 +257,20 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
 
     // 切换到系统代理时忽略显式路径。
     const sysAgent = await vault.upsertCredential({
-      id,
+      id: customAgent.id,
       name: 'System Agent',
       authType: 'ssh_agent',
       agentProvider: 'system',
       agentSocketPath: '/tmp/ignored.sock',
     })
+    expect(sysAgent.id).toBe(customAgent.id)
     expect(sysAgent.agentProvider).toBe('system')
     expect(sysAgent.agentSocketPath).toBeUndefined()
 
     // 从 ssh_agent 切回 managed_key 时若未提供私钥，必须拒绝保存。
     await expect(
       vault.upsertCredential({
-        id,
+        id: customAgent.id,
         name: 'System Agent',
         authType: 'managed_key',
       }),
@@ -763,7 +767,8 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(afterClear.hasPassphrase).toBe(false)
     expect(secrets.has(created.id)).toBe(false)
 
-    // 6. Converting a managed_key credential to key_file without a passphrase drops the old secret.
+    // 6. Converting a managed_key credential to key_file allocates a new ID so synced devices
+    // never collide on the same ID with mismatched auth types (#13476), and derives fingerprint.
     const managed = await vault.upsertCredential({
       name: 'managed-to-keyfile',
       authType: 'managed_key',
@@ -779,9 +784,39 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
       authType: 'key_file',
       keyFilePath: plainKeyPath,
     })
+    expect(converted.id).not.toBe(managed.id)
     expect(converted.authType).toBe('key_file')
     expect(converted.hasPassphrase).toBe(false)
+    expect(converted.keyFingerprint).toMatch(/^SHA256:/)
     expect(secrets.has(managed.id)).toBe(false)
+
+    // When a server still references the old credential, changing authType allocates a new ID
+    // while leaving the old credential intact until the server rebinds.
+    const boundManaged = await vault.upsertCredential({
+      name: 'bound-managed',
+      authType: 'managed_key',
+      privateKey: encryptedPair.private,
+      passphrase: 'initial-passphrase',
+    })
+    await vault.upsertServer({
+      alias: 'bound-box',
+      host: '10.0.0.50',
+      username: 'ops',
+      tier: 'standard',
+      signIn: 'credential',
+      credentialId: boundManaged.id,
+    })
+    const forkedKeyFile = await vault.upsertCredential({
+      id: boundManaged.id,
+      name: 'bound-now-keyfile',
+      authType: 'key_file',
+      keyFilePath: plainKeyPath,
+    })
+    expect(forkedKeyFile.id).not.toBe(boundManaged.id)
+    expect(vault.snapshot().credentials.find((c) => c.id === boundManaged.id)?.authType).toBe(
+      'managed_key',
+    )
+    expect(secrets.has(boundManaged.id)).toBe(true)
 
     // 7. Read-only secret store: preserving passphrase on rename succeeds without altering secrets
     // on disk, while explicit clear or passphrase rotation fails cleanly with SshSecretsError.
@@ -914,6 +949,19 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(revived.id).toBe('cred-remote-key')
     expect(revived.name).toBe('Deploy Key Revived')
     expect(vault.snapshot().credentials.some((c) => c.id === 'cred-remote-key')).toBe(true)
+
+    // Incoming synced credential must refuse to overwrite an active host-local credential with
+    // the same ID (#13476).
+    await expect(
+      vault.upsertSyncedCredential({
+        id: localAgent.id,
+        name: 'Conflicting Managed Key',
+        authType: 'managed_key',
+      }),
+    ).rejects.toThrow(/conflicts with local/i)
+    expect(vault.snapshot().credentials.find((c) => c.id === localAgent.id)?.authType).toBe(
+      'ssh_agent',
+    )
   })
 
   it('rejects untrusted configFile values on upsert/import/configFileFor while preserving legitimate SSH config edits', async () => {

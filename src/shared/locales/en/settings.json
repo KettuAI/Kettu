@@ -5617,7 +5617,9 @@
       "unreachable": "Unreachable",
       "gitOnly": "Git only",
       "unchecked": "Not checked",
-      "readyChecked": "Ready · checked {{when}}"
+      "readyChecked": "Ready · checked {{when}}",
+      "waitingCredentialSync": "Waiting for credential sync",
+      "credentialSourceConflict": "Credential source conflict"
     },
     "badges": {
       "production": "Production"
@@ -5626,7 +5628,9 @@
       "via": "via {{jump}}",
       "sharedPassword": "Password shared with {{names}}",
       "sharedKey": "Key shared with {{names}}",
-      "noLogin": "No sign-in yet"
+      "noLogin": "No sign-in yet",
+      "waitingCredentialSync": "Waiting for credential sync",
+      "credentialSourceConflict": "Credential source conflict"
     },
     "fix": {
       "newKeyDesc": "First connection to {{alias}}: its host key is not in <code>known_hosts</code> yet. Check that it matches the server.",
@@ -5637,6 +5641,8 @@
       "signinTooManyFailures": "{{alias}} closed the connection after too many key attempts from your SSH setup.",
       "signinConfigFailed": "{{alias}} did not accept the sign-in from your SSH setup.",
       "signinNoCredential": "{{alias}} has no saved credential to sign in with yet.",
+      "waitingCredentialSync": "{{alias}} uses a synced credential from another device that has not arrived yet. Connections stay blocked until sync completes or you choose a sign-in method.",
+      "credentialSourceConflict": "{{alias}} references a synced credential ID that conflicts with a local key on this computer. Connections stay blocked until you choose a sign-in method.",
       "signinCredentialFailed": "The server didn't accept this password; it may have been changed on the server.",
       "changedTitle": "Host key changed, connection stopped",
       "changedBody": "Expected <code1>{{expected}}</code1>, got <code2>{{received}}</code2>. Normal after a reinstall; if the server was not reinstalled, do not trust it.",
@@ -5871,7 +5877,12 @@
       "agentEmpty": "The agent holds no key yet.",
       "agentKeys_one": "The agent holds {{count}} key: {{names}}",
       "agentKeys_other": "The agent holds {{count}} keys: {{names}}",
-      "configHint": "Signs in the way ssh does in your terminal, with your keys and config."
+      "configHint": "Signs in the way ssh does in your terminal, with your keys and config.",
+      "originSyncedKey": "Synced key",
+      "originSyncedPassword": "Synced password",
+      "originLocalFile": "Local file",
+      "originLocalFileNamed": "Local file ({{file}})",
+      "originLocalAgent": "SSH agent (local)"
     },
     "more": {
       "title": "More options",

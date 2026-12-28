@@ -2,6 +2,7 @@
 // off, still or paused it holds no timer.
 
 import { createCssColorResolver, parseCssColor } from '@renderer/lib/css-color'
+import { sharedWebglPolicy } from '@renderer/features/terminal/webgl-policy'
 import {
   isPageHidden,
   isWindowBlurred,
@@ -98,10 +99,12 @@ export function createGlow(
   findBox: () => Element | null,
   initial: GlowState,
 ): Glow | null {
+  if (!sharedWebglPolicy.isAllowed()) return null
   // A canvas of its own: once its context is given back, the same canvas never gets another.
   const canvas = document.createElement('canvas')
   const made = createProgram(canvas)
   if (!made) return null
+  const contextGeneration = sharedWebglPolicy.currentGeneration()
   const { gl, at } = made
   const uniforms = {
     size: at('uSize'),
@@ -209,12 +212,20 @@ export function createGlow(
     sizes.disconnect()
     unsubscribeVisibility()
     unsubscribeBlur()
+    unsubscribeWebgl()
     surface.removeEventListener('pointermove', onPointerMove)
     surface.removeEventListener('pointerleave', onPointerLeave)
     surface.removeEventListener('scroll', wake, true)
-    canvas.removeEventListener('webglcontextlost', dispose)
-    gl.getExtension('WEBGL_lose_context')?.loseContext()
+    canvas.removeEventListener('webglcontextlost', onContextLost)
+    if (!gl.isContextLost()) {
+      gl.getExtension('WEBGL_lose_context')?.loseContext()
+    }
     canvas.remove()
+  }
+
+  const onContextLost = (): void => {
+    sharedWebglPolicy.recordContextLoss(contextGeneration)
+    dispose()
   }
 
   const onPointerMove = (event: PointerEvent): void => {
@@ -229,13 +240,14 @@ export function createGlow(
   surface.addEventListener('pointermove', onPointerMove, { passive: true })
   surface.addEventListener('pointerleave', onPointerLeave)
   surface.addEventListener('scroll', wake, { capture: true, passive: true })
-  canvas.addEventListener('webglcontextlost', dispose)
+  canvas.addEventListener('webglcontextlost', onContextLost)
   const sizes = new ResizeObserver(wake)
   sizes.observe(host)
   const box = findBox()
   if (box) sizes.observe(box)
   const unsubscribeVisibility = subscribePageVisibility(wake)
   const unsubscribeBlur = subscribeWindowBlurred(wake)
+  const unsubscribeWebgl = sharedWebglPolicy.onDisabled(dispose)
 
   readTokens()
   wake()

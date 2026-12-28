@@ -1,6 +1,7 @@
 // Two computers that sync SSH bookmarks through a cloud in memory, each with a vault of its own.
 
-import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { generateKeyPairSync } from 'node:crypto'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -86,6 +87,7 @@ async function createDevice(name: string) {
   return {
     dir,
     ssh,
+    adapter,
     manager,
     server,
     trust: (fingerprint: string) =>
@@ -260,6 +262,230 @@ describe('an SSH bookmark on two computers', () => {
     expect((await b.manager.listBackups()).map(({ id }) => id)).toEqual(kept)
     const files = (await readdir(backups)).filter((name) => name.startsWith('snap_'))
     expect(files.sort()).toEqual(kept.map((id) => `${id}.json`).sort())
+  })
+})
+
+describe('cross-device SSH credential sync safety (#13476)', () => {
+  function generatePrivateKeyPem(): string {
+    const { privateKey } = generateKeyPairSync('ed25519', {
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+    })
+    // Convert PKCS8 PEM to a valid OpenSSH/RSA PEM accepted by ssh2 & inspectLocalSshKeyFile.
+    void privateKey
+    const rsa = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+    })
+    return rsa.privateKey
+  }
+
+  it('fails closed instead of retaining receiver local key_file when synced bookmark arrives before managed credential', async () => {
+    const devB = await createDevice('b-early')
+    const keyPath = path.join(devB.dir, 'local_id_rsa')
+    await writeFile(keyPath, generatePrivateKeyPem(), { encoding: 'utf8', mode: 0o600 })
+
+    const localKey = await devB.ssh.upsertCredential({
+      name: 'B Local Key',
+      authType: 'key_file',
+      keyFilePath: keyPath,
+    })
+    const localServer = await devB.ssh.upsertServer(
+      {
+        id: 'srv-shared',
+        ...BOOKMARK,
+        signIn: 'credential',
+        credentialId: localKey.id,
+      },
+      { preserveId: true },
+    )
+    expect(localServer.credentialId).toBe(localKey.id)
+
+    // Remote bookmark specifying a managed credential arrives BEFORE the credential itself.
+    const earlyResult = await devB.adapter.applyRemoteChanges({
+      settings: {},
+      upserts: [
+        {
+          domain: 'hosts-network',
+          itemId: 'ssh-bookmark:srv-shared',
+          value: {
+            kind: 'ssh_bookmark',
+            id: 'srv-shared',
+            ...BOOKMARK,
+            signIn: 'credential',
+            credentialId: 'cred-managed-from-a',
+          },
+        },
+      ],
+      deletes: [],
+    })
+
+    expect(earlyResult.upserts).toContainEqual({
+      domain: 'hosts-network',
+      itemId: 'ssh-bookmark:srv-shared',
+      status: 'deferred',
+      reason: 'missing_ssh_credential',
+    })
+    const afterEarly = devB.ssh.snapshot().servers.find((s) => s.id === 'srv-shared')
+    expect(afterEarly?.credentialId).toBeUndefined()
+    expect(afterEarly?.syncCredentialIssue).toBe('waiting_credential')
+
+    // Once the managed credential arrives, the bookmark binds to it and clears the sync issue.
+    const settledResult = await devB.adapter.applyRemoteChanges({
+      settings: {},
+      upserts: [
+        {
+          domain: 'hosts-network',
+          itemId: 'ssh-credential:cred-managed-from-a',
+          value: {
+            kind: 'ssh_credential',
+            id: 'cred-managed-from-a',
+            name: 'A Managed Key',
+            authType: 'managed_key',
+            keyAlgorithm: 'ssh-rsa',
+            keyFingerprint: KEY_ONE,
+          },
+        },
+        {
+          domain: 'hosts-network',
+          itemId: 'ssh-bookmark:srv-shared',
+          value: {
+            kind: 'ssh_bookmark',
+            id: 'srv-shared',
+            ...BOOKMARK,
+            signIn: 'credential',
+            credentialId: 'cred-managed-from-a',
+          },
+        },
+      ],
+      deletes: [],
+    })
+
+    expect(settledResult.upserts).toContainEqual({
+      domain: 'hosts-network',
+      itemId: 'ssh-bookmark:srv-shared',
+      status: 'applied',
+    })
+    const afterSettled = devB.ssh.snapshot().servers.find((s) => s.id === 'srv-shared')
+    expect(afterSettled?.credentialId).toBe('cred-managed-from-a')
+    expect(afterSettled?.syncCredentialIssue).toBeUndefined()
+  })
+
+  it('detects same-ID local key_file vs synced managed_key conflict and refuses silent fallback', async () => {
+    const devB = await createDevice('b-conflict')
+    const keyPath = path.join(devB.dir, 'conflict_id_rsa')
+    await writeFile(keyPath, generatePrivateKeyPem(), { encoding: 'utf8', mode: 0o600 })
+
+    const localKey = await devB.ssh.upsertCredential({
+      name: 'B Local Key File',
+      authType: 'key_file',
+      keyFilePath: keyPath,
+    })
+    await devB.ssh.upsertServer(
+      {
+        id: 'srv-conflict',
+        ...BOOKMARK,
+        signIn: 'credential',
+        credentialId: localKey.id,
+      },
+      { preserveId: true },
+    )
+
+    // Remote sends both a managed_key credential and a bookmark using the exact same ID as B's local key_file.
+    const result = await devB.adapter.applyRemoteChanges({
+      settings: {},
+      upserts: [
+        {
+          domain: 'hosts-network',
+          itemId: `ssh-credential:${localKey.id}`,
+          value: {
+            kind: 'ssh_credential',
+            id: localKey.id,
+            name: 'A Managed Key',
+            authType: 'managed_key',
+            keyAlgorithm: 'ssh-rsa',
+            keyFingerprint: KEY_TWO,
+          },
+        },
+        {
+          domain: 'hosts-network',
+          itemId: 'ssh-bookmark:srv-conflict',
+          value: {
+            kind: 'ssh_bookmark',
+            id: 'srv-conflict',
+            ...BOOKMARK,
+            signIn: 'credential',
+            credentialId: localKey.id,
+          },
+        },
+      ],
+      deletes: [],
+    })
+
+    expect(result.upserts).toContainEqual({
+      domain: 'hosts-network',
+      itemId: `ssh-credential:${localKey.id}`,
+      status: 'deferred',
+      reason: 'ssh_credential_source_conflict',
+    })
+    expect(result.upserts).toContainEqual({
+      domain: 'hosts-network',
+      itemId: 'ssh-bookmark:srv-conflict',
+      status: 'deferred',
+      reason: 'ssh_credential_source_conflict',
+    })
+    // Local key_file remains intact, while the server fails closed with source_conflict.
+    expect(devB.ssh.snapshot().credentials.find((c) => c.id === localKey.id)?.authType).toBe(
+      'key_file',
+    )
+    const server = devB.ssh.snapshot().servers.find((s) => s.id === 'srv-conflict')
+    expect(server?.credentialId).toBeUndefined()
+    expect(server?.syncCredentialIssue).toBe('source_conflict')
+  })
+
+  it('allocates a new ID when switching managed_key to key_file on device A so device B never sees a type collision', async () => {
+    const [a, b] = await createPair()
+    const keyPem = generatePrivateKeyPem()
+    const localKeyPath = path.join(a.dir, 'a_local_rsa')
+    await writeFile(localKeyPath, keyPem, { encoding: 'utf8', mode: 0o600 })
+
+    const managed = await a.ssh.upsertCredential({
+      name: 'Shared Managed Key',
+      authType: 'managed_key',
+      privateKey: keyPem,
+    })
+    const srv = await a.ssh.upsertServer({
+      ...BOOKMARK,
+      signIn: 'credential',
+      credentialId: managed.id,
+    })
+    await settle(a, b, 2)
+    expect(b.server()?.credentialId).toBe(managed.id)
+    expect(b.ssh.snapshot().credentials.find((c) => c.id === managed.id)?.authType).toBe(
+      'managed_key',
+    )
+
+    // Device A converts the credential from managed_key to local key_file: gets a new ID.
+    const localFileCred = await a.ssh.upsertCredential({
+      id: managed.id,
+      name: 'A Local File Key',
+      authType: 'key_file',
+      keyFilePath: localKeyPath,
+    })
+    expect(localFileCred.id).not.toBe(managed.id)
+    await a.ssh.upsertServer({
+      id: srv.id,
+      ...BOOKMARK,
+      signIn: 'credential',
+      credentialId: localFileCred.id,
+    })
+    await settle(a, b, 2)
+
+    // Device B clears the stale portable binding (no source conflict) and never binds to A's local key ID.
+    expect(b.server()?.credentialId).toBeUndefined()
+    expect(b.server()?.syncCredentialIssue).toBeUndefined()
+    expect(b.ssh.snapshot().credentials.find((c) => c.id === localFileCred.id)).toBeUndefined()
   })
 })
 
