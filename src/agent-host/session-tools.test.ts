@@ -617,14 +617,75 @@ function text(out: Awaited<ReturnType<SessionTools['call']>>): string {
   return out.content.map((block) => (block.type === 'text' ? block.text : '')).join('')
 }
 
+const validSelfSummary = {
+  title: 'Login flicker fixed and merged',
+  done: 'Loaded the theme before first paint and verified light and dark modes.',
+  outputs: [{ label: 'Changed 3 files', value: '+24 -9' }],
+  not_done: 'Hero image jitter is out of scope.',
+  suggestions: ['Fix hero image jitter too'],
+}
+
 describe('archive_session', () => {
   it('archives the caller once its turn ends when only the turn runs', async () => {
     const { tools: t, archiveAfterTurn } = archiving({
       starter: [work('starter', { turn: true, waiting: 1 })],
     })
-    const out = await t.call(caller, 'archive_session', {})
+    const out = await t.call(caller, 'archive_session', { summary: validSelfSummary })
     expect(out.isError).toBeUndefined()
     expect(archiveAfterTurn).toHaveBeenCalledWith('starter', 'Claude Code')
+  })
+
+  it('requires a 3-part summary for top-level user self-archive and refuses to archive when summary persistence fails', async () => {
+    const sessions: ToolSession[] = [
+      { ...session('starter', null), status: 'running', origin: 'user' },
+      { ...session('child', 'starter'), status: 'running', origin: 'user', startedBy: 'starter' },
+    ]
+    const archiveAfterTurn = vi.fn<SessionToolsDeps['archiveAfterTurn']>()
+    const postAutoArchiveSummary = vi.fn<NonNullable<SessionToolsDeps['postAutoArchiveSummary']>>()
+    const t = new SessionTools({
+      info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+      agentName: () => 'Claude Code',
+      work: () => [],
+      archiveAfterTurn,
+      archiveNow: async () => {},
+      postAutoArchiveSummary,
+    } as unknown as SessionToolsDeps)
+
+    // Missing summary -> error, does not post or arm archiveAfterTurn.
+    const missing = await t.call(caller, 'archive_session', {})
+    expect(missing.isError).toBe(true)
+    expect(text(missing)).toContain('summary')
+    expect(postAutoArchiveSummary).not.toHaveBeenCalled()
+    expect(archiveAfterTurn).not.toHaveBeenCalled()
+
+    // Summary write fails -> returns reason and does NOT arm archiveAfterTurn.
+    postAutoArchiveSummary.mockRejectedValueOnce(new Error('disk full'))
+    const failedWrite = await t.call(caller, 'archive_session', { summary: validSelfSummary })
+    expect(failedWrite.isError).toBe(true)
+    expect(text(failedWrite)).toContain('disk full')
+    expect(archiveAfterTurn).not.toHaveBeenCalled()
+
+    // Summary write succeeds -> arms archiveAfterTurn with inboxItemId.
+    postAutoArchiveSummary.mockResolvedValueOnce({ id: 'ibx-sum-1' })
+    const ok = await t.call(caller, 'archive_session', { summary: validSelfSummary })
+    expect(ok.isError).toBeUndefined()
+    expect(ok.structuredContent).toEqual({
+      id: 'starter',
+      archived: 'after_turn',
+      inboxItemId: 'ibx-sum-1',
+    })
+    expect(archiveAfterTurn).toHaveBeenCalledWith('starter', 'Claude Code', {
+      inboxItemId: 'ibx-sum-1',
+    })
+
+    // Sub-session self-archive NEVER posts to user Inbox (summary stays with parent).
+    postAutoArchiveSummary.mockClear()
+    archiveAfterTurn.mockClear()
+    const childCaller: Caller = { sessionId: 'child', project: '/repo' }
+    const childSelf = await t.call(childCaller, 'archive_session', { summary: validSelfSummary })
+    expect(childSelf.isError).toBeUndefined()
+    expect(postAutoArchiveSummary).not.toHaveBeenCalled()
+    expect(archiveAfterTurn).toHaveBeenCalledWith('child', 'Claude Code')
   })
 
   it('refuses to archive the caller while its background work runs, and names it', async () => {
@@ -737,9 +798,9 @@ describe('archive_session', () => {
     const stillBlocked = await t.call(caller, 'archive_session', {})
     expect(stillBlocked.isError).toBe(true)
 
-    // Turn on finishedSessions -> top-level user self-archive succeeds
+    // Turn on finishedSessions -> top-level user self-archive succeeds with summary
     finishedSessions = true
-    const selfAllowed = await t.call(caller, 'archive_session', {})
+    const selfAllowed = await t.call(caller, 'archive_session', { summary: validSelfSummary })
     expect(selfAllowed.isError).toBeUndefined()
     expect(archiveAfterTurn).toHaveBeenCalledWith('starter', 'Claude Code')
   })
@@ -6626,7 +6687,10 @@ describe('acpSessionId fallback resolution (#5232)', () => {
     expect(archived.structuredContent).toEqual({ id: 'peer-1', archived: 'now' })
     expect(fx.archiveNow).toHaveBeenCalledWith('peer-1', 'Codex')
 
-    const archivedSelf = await fx.tools.call(caller, 'archive_session', { id: 'acp-starter' })
+    const archivedSelf = await fx.tools.call(caller, 'archive_session', {
+      id: 'acp-starter',
+      summary: validSelfSummary,
+    })
     expect(archivedSelf.isError).toBeUndefined()
     expect(archivedSelf.structuredContent).toEqual({ id: 'starter', archived: 'after_turn' })
     expect(fx.archiveAfterTurn).toHaveBeenCalledWith('starter', 'Codex')

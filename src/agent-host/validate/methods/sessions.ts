@@ -721,11 +721,29 @@ export function sessionsValidators(
     },
     'sessions.prompt': (params) => {
       const o = fields(params)
+      if (o.unarchive !== undefined && typeof o.unarchive !== 'boolean') {
+        throw invalidParams('unarchive must be a boolean')
+      }
       const language = optionalLanguageTag(o)
       return {
         sessionId: sessionId(o),
         content: promptContent(o.content),
         ...(language !== undefined ? { language } : {}),
+        ...(o.unarchive === true ? { unarchive: true } : {}),
+        ...optionalRequestId(o),
+      }
+    },
+    'sessions.send': (params) => {
+      const o = fields(params)
+      if (o.unarchive !== undefined && typeof o.unarchive !== 'boolean') {
+        throw invalidParams('unarchive must be a boolean')
+      }
+      const language = optionalLanguageTag(o)
+      return {
+        sessionId: sessionId(o),
+        content: promptContent(o.content),
+        ...(language !== undefined ? { language } : {}),
+        ...(o.unarchive === true ? { unarchive: true } : {}),
         ...optionalRequestId(o),
       }
     },
@@ -1002,6 +1020,9 @@ export function sessionsValidators(
       if (o.summarize !== undefined && typeof o.summarize !== 'boolean') {
         throw invalidParams('summarize must be a boolean')
       }
+      if (o.unarchive !== undefined && typeof o.unarchive !== 'boolean') {
+        throw invalidParams('unarchive must be a boolean')
+      }
       const options = o.options === undefined ? undefined : configValues(o.options)
       const provider = validateOptionalSessionProvider(o.provider)
       const role = optionalSwitchRole(o)
@@ -1014,6 +1035,7 @@ export function sessionsValidators(
         ...(provider !== undefined ? { provider } : {}),
         ...(role !== undefined ? { role } : {}),
         ...(o.summarize === true ? { summarize: true } : {}),
+        ...(o.unarchive === true ? { unarchive: true } : {}),
         ...(language !== undefined ? { language } : {}),
         ...optionalRequestId(o),
       }
@@ -1294,6 +1316,9 @@ export function sessionsValidators(
         if (!parsed) throw invalidParams('commentBatch must be a valid artifact comment batch')
         commentBatch = parsed
       }
+      if (o.unarchive !== undefined && typeof o.unarchive !== 'boolean') {
+        throw invalidParams('unarchive must be a boolean')
+      }
       const language = optionalLanguageTag(o)
       return {
         sessionId: sessionId(o),
@@ -1303,6 +1328,7 @@ export function sessionsValidators(
           : { comments: { count: o.comments.count, text: o.comments.text } }),
         ...(commentBatch !== undefined ? { commentBatch } : {}),
         ...(language !== undefined ? { language } : {}),
+        ...(o.unarchive === true ? { unarchive: true } : {}),
         ...optionalRequestId(o),
       }
     },

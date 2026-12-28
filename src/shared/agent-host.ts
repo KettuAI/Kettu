@@ -1773,6 +1773,8 @@ export interface SessionPullRequest {
   failing: boolean // an open one has a failing check
 }
 
+import type { SessionAutoArchived, SessionSendParams } from './session-auto-archive'
+export type { SessionAutoArchived } from './session-auto-archive'
 export interface SessionSummary {
   id: string
   agentId: AgentId
@@ -1835,6 +1837,7 @@ export interface SessionSummary {
   pinnedAt: number | null // when the user pinned it; a top-level session only
   pinScope?: SessionPinScope // 'project' top of project/No project; omitted/'global' on its computer; 'sidebar' global Pinned
   archivedAt: number | null // when the user archived it; off the sidebar while set
+  autoArchived?: SessionAutoArchived | null
   acpSessionId: string | null // the harness's own id for it, which its CLI resumes; null until known
   /** Set on untouched bot_main sessions that have no conversation content yet. */
   empty?: true
@@ -3900,10 +3903,8 @@ export interface HostContract
     params: { sessionIds: string[]; focused?: boolean; opened?: string[]; reminders?: boolean }
     result: void
   }
-  'sessions.prompt': {
-    params: { sessionId: string; content: UserContent[]; language?: string; requestId?: string }
-    result: void
-  }
+  'sessions.prompt': { params: SessionSendParams; result: void }
+  'sessions.send': { params: SessionSendParams; result: { itemId: string | null } }
   /**
    * Whether a message sent with `requestId` ran, for a client that got no answer to it. `scope` is
    * what it was to: the id of its session, Bot or task, or the method for a start of one.
@@ -4032,6 +4033,7 @@ export interface HostContract
       summarize?: boolean
       language?: string
       requestId?: string
+      unarchive?: boolean
     }
     result: void
   }
@@ -4178,6 +4180,7 @@ export interface HostContract
        * gets the first answer and runs nothing, after a restart of the host too.
        */
       requestId?: string
+      unarchive?: boolean
     }
     result: { itemId: string | null } // null when it was sent at once
   }
@@ -5541,6 +5544,7 @@ export const HOST_METHODS = [
   'sessions.unwatch',
   'sessions.show',
   'sessions.prompt',
+  'sessions.send',
   'sessions.checkSend',
   'sessions.attachEarly',
   'sessions.cancel',

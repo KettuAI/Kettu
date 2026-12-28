@@ -32,6 +32,8 @@ export interface OptimisticReplyEntry {
   text: string
   /** False when the answer settles silently without waking the session. */
   expectsWork?: boolean
+  /** True when sending this reply restored an archived session. */
+  restored?: boolean
 }
 
 export interface InboxSubItemPick {
@@ -176,7 +178,7 @@ interface InboxUiStore {
     senderKey: string,
     itemId: string,
     text: string,
-    options?: { expectsWork?: boolean },
+    options?: { expectsWork?: boolean; restored?: boolean },
   ): string
   removeReply(senderKey: string, itemId: string, replyId: string): void
   clearReplies(senderKey: string): void
@@ -299,6 +301,7 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
       id,
       text,
       ...(options?.expectsWork === false ? { expectsWork: false } : {}),
+      ...(options?.restored === true ? { restored: true } : {}),
     }
     set((s) => {
       const prev = s.sentReplies[senderKey]

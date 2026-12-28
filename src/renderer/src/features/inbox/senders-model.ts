@@ -187,6 +187,19 @@ function isMutedSender(
   return list.some((entry) => sameAgentInboxSender(entry, sender))
 }
 
+/**
+ * Effective archived state of an Inbox item's linked session: live `SessionSummary.archivedAt`
+ * wins whenever present locally; falls back to the item's `sessionArchived` snapshot for lazy
+ * archived hosts.
+ */
+export function isInboxItemSessionArchived(
+  session: SessionSummary | null | undefined,
+  item: Pick<AgentInboxItem, 'sessionArchived'> | null | undefined,
+): boolean {
+  if (session) return session.archivedAt != null
+  return item?.sessionArchived === true
+}
+
 function isItemVisibleInInbox(
   item: AgentInboxItem,
   sessionsById: Readonly<Record<string, SessionSummary>>,
@@ -195,7 +208,7 @@ function isItemVisibleInInbox(
   // Only genuinely archived items stay hidden; "Handled in session" / "Superseded" remain visible.
   if (isArchivedInboxItem(item)) return false
   const session = sessionsById[item.sessionId]
-  if (session?.archivedAt != null) return false
+  if (session?.archivedAt != null && item.autoArchiveSummary !== true) return false
   const taskId = item.taskId ?? session?.task?.taskId
   if (taskId && tasksById[taskId]?.archivedAt != null) return false
   return true

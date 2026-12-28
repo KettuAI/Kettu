@@ -46,7 +46,7 @@ import type {
 } from '@shared/thread'
 import type { ProtocolBridgeSupervisor } from '../bridge'
 import type { AgentProviderManager } from '../providers/manager'
-import type { AgentInboxKind } from '@shared/agent-inbox'
+import type { AgentInboxFinished, AgentInboxKind } from '@shared/agent-inbox'
 import type { CreateAgentInboxItemInput, ResolveAgentInboxOptions } from '../inbox/store'
 import type { AgentOptionsStore } from '../agent-options'
 import type { Attachments } from '../attachments'
@@ -841,6 +841,11 @@ export interface SessionManagerDeps {
     add(input: CreateAgentInboxItemInput): void
     blobHashesForSession(sessionId: string): Set<string>
     resolveOpenForSessions?(sessionIds: readonly string[], options?: ResolveAgentInboxOptions): void
+    updateAutoArchiveSummaryMeta?(
+      id: string,
+      meta: { finished?: AgentInboxFinished; sessionArchived?: boolean },
+    ): void
+    setSessionArchived?(sessionIds: readonly string[], archived: boolean): void
     resolveOpenFailuresForScope?(
       scope: { routineId?: string; botId?: string; projectPath?: string },
       options?: {

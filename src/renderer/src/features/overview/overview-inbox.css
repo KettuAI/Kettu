@@ -369,6 +369,18 @@
   margin-top: 8px;
 }
 
+.k-ib-notdone {
+  margin: 18px 0 0;
+  font-size: calc(14px * var(--ui-scale));
+  line-height: 1.65;
+  color: var(--thread-ink);
+}
+
+.k-ib-notdone strong {
+  font-weight: var(--weight-semibold);
+  margin-inline-end: 8px;
+}
+
 /* ---------- Centered floating Undo pill ---------- */
 .k-oi-undo {
   position: absolute;

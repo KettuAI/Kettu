@@ -15,7 +15,11 @@ import type { AgentId } from '@shared/thread'
 import type { TaskSummary } from '@shared/workflow'
 import type { InboxRequestItem } from '@renderer/features/inbox/requests-model'
 import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
-import { useInboxSenders, type InboxSenderRow } from '@renderer/features/inbox/senders-model'
+import {
+  isInboxItemSessionArchived,
+  useInboxSenders,
+  type InboxSenderRow,
+} from '@renderer/features/inbox/senders-model'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { hostPath } from '@renderer/lib/host-paths'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -354,7 +358,7 @@ export function useOverviewInboxModel(
         laterAt: null,
         isUnread: true,
         isMuted: false,
-        isArchivedSession: Boolean(session?.archivedAt != null),
+        isArchivedSession: isInboxItemSessionArchived(session, sender?.latest),
         visualKind,
       })
     }
@@ -384,7 +388,7 @@ export function useOverviewInboxModel(
               sender.session?.scratch,
               sender.session?.projectOwner,
             )
-      const isArchivedSession = Boolean(sender.session?.archivedAt != null)
+      const isArchivedSession = isInboxItemSessionArchived(sender.session, sender.latest)
       const hostLabel = multiHost || sender.hostId !== null ? hostName(sender.hostId) : null
       const replyBucket = sentReplies[sender.key]
       const lastLocalReply =

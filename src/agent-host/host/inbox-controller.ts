@@ -8,7 +8,11 @@ import {
   formatAgentInboxFollowUpPrompt,
   shouldNotifySessionOnInboxAnswer,
   type AgentInboxAnswer,
+  type AgentInboxArtifact,
+  type AgentInboxFact,
+  type AgentInboxFinished,
   type AgentInboxItem,
+  type AgentInboxLink,
   type AgentInboxSender,
 } from '@shared/agent-inbox'
 import type { HostParams } from '@shared/agent-host'
@@ -19,6 +23,17 @@ import type { AgentInboxChangedEvent, AgentInboxChangedMeta, AgentInboxStore } f
 import type { PostInboxRequest, PostInboxResult } from '../inbox/tools'
 import type { PortHub } from '../rpc'
 import type { StoredBlob } from '../threads/model'
+
+export interface AutoArchiveSummaryInput {
+  title: string
+  context: string
+  notDone?: string
+  facts?: AgentInboxFact[]
+  artifacts?: AgentInboxArtifact[]
+  link?: AgentInboxLink
+  suggestions?: string[]
+  finished?: AgentInboxFinished
+}
 
 export interface HostInboxSessions {
   has(sessionId: string): boolean
@@ -31,6 +46,7 @@ export interface HostInboxSessions {
     event: FromKettuEvent,
     portId?: string,
     device?: FromDevice,
+    options?: { unarchive?: boolean },
   ): Promise<boolean>
   isMarkedUnread(sessionId: string): boolean
   markUnread(sessionId: string, unread: boolean, byUser?: boolean): void
@@ -194,6 +210,33 @@ export class HostInboxController {
     return { id: created.id, title: created.title, status: 'open' }
   }
 
+  async postAutoArchiveSummary(
+    sessionId: string,
+    req: AutoArchiveSummaryInput,
+  ): Promise<AgentInboxItem> {
+    const sessions = this.deps.sessions()
+    const meta = sessions.inboxSessionMeta(sessionId)
+    if (!meta) {
+      throw new HostError('not_found', `Session "${sessionId}" is not available for Inbox summary.`)
+    }
+    return this.deps.store.upsertAutoArchiveSummary({
+      ...meta,
+      kind: 'report',
+      renderKind: 'report',
+      title: req.title,
+      context: req.context,
+      ...(req.notDone !== undefined ? { notDone: req.notDone } : {}),
+      ...(req.facts && req.facts.length > 0 ? { facts: req.facts } : {}),
+      ...(req.artifacts && req.artifacts.length > 0 ? { artifacts: req.artifacts } : {}),
+      ...(req.link ? { link: req.link } : {}),
+      ...(req.suggestions && req.suggestions.length > 0 ? { suggestions: req.suggestions } : {}),
+      ...(req.finished ? { finished: req.finished } : {}),
+      autoArchiveSummary: true,
+      sessionArchived: false,
+      unread: true,
+    })
+  }
+
   async answer(
     params: { id: string; answer: AgentInboxAnswer; label?: string },
     portId?: string,
@@ -211,7 +254,7 @@ export class HostInboxController {
           : params.answer === 'decline'
             ? 'Declined'
             : AGENT_INBOX_ARCHIVED_LABEL
-    const item = this.deps.store.markAnswered(params.id, params.answer, {
+    let item = this.deps.store.markAnswered(params.id, params.answer, {
       label: resolvedLabel,
       outcome,
     })
@@ -233,7 +276,9 @@ export class HostInboxController {
       try {
         delivered = await this.deps
           .sessions()
-          .deliverInboxAnswer(open.sessionId, prompt, event, portId, device)
+          .deliverInboxAnswer(open.sessionId, prompt, event, portId, device, {
+            unarchive: requireDelivery,
+          })
       } catch (error) {
         if (requireDelivery) {
           this.deps.store.restoreSnapshot(open)
@@ -247,6 +292,7 @@ export class HostInboxController {
           'Could not deliver your answer because the session is no longer available.',
         )
       }
+      item = this.deps.store.get(params.id) ?? item
     }
     return { item }
   }

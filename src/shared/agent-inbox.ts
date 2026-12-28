@@ -68,6 +68,7 @@ export const AGENT_INBOX_LIMITS = {
   maxTitleChars: 160,
   maxTaskTitleChars: 200,
   maxContextChars: 16_384,
+  maxNotDoneChars: 1_000,
   maxOptionTitleChars: 120,
   maxOptionSummaryChars: 240,
   maxOptions: 8,
@@ -285,6 +286,12 @@ export interface AgentInboxItem {
   finished?: AgentInboxFinished
   /** Number of failed runs merged into this item (omitted when 1). */
   times?: number
+  /** Marks an auto-archive summary so archiving its session never hides or closes it. */
+  autoArchiveSummary?: true
+  /** Explicit out-of-scope / remaining items listed below the summary attachments card. */
+  notDone?: string
+  /** Snapshot of whether the linked session is archived (live `SessionSummary.archivedAt` wins). */
+  sessionArchived?: boolean
 }
 
 export type AgentInboxCheck<T> = { ok: true; value: T } | { ok: false; error: string }
@@ -519,6 +526,20 @@ export function validateAgentInboxContext(raw: unknown): AgentInboxCheck<string 
     return {
       ok: false,
       error: `context must be at most ${AGENT_INBOX_LIMITS.maxContextChars} characters.`,
+    }
+  }
+  return { ok: true, value: trimmed }
+}
+
+export function validateAgentInboxNotDone(raw: unknown): AgentInboxCheck<string | undefined> {
+  if (raw === undefined) return { ok: true, value: undefined }
+  if (typeof raw !== 'string') return { ok: false, error: 'notDone must be a string.' }
+  const trimmed = raw.trim()
+  if (trimmed === '') return { ok: true, value: undefined }
+  if (trimmed.length > AGENT_INBOX_LIMITS.maxNotDoneChars) {
+    return {
+      ok: false,
+      error: `notDone must be at most ${AGENT_INBOX_LIMITS.maxNotDoneChars} characters.`,
     }
   }
   return { ok: true, value: trimmed }
@@ -1805,5 +1826,10 @@ export function parseAgentInboxItem(raw: unknown): AgentInboxItem | null {
     sender,
     ...(finished ? { finished } : {}),
     ...(isPositiveInt(raw.times) ? { times: raw.times } : {}),
+    ...(raw.autoArchiveSummary === true ? { autoArchiveSummary: true as const } : {}),
+    ...(typeof raw.notDone === 'string' && raw.notDone.trim() !== ''
+      ? { notDone: raw.notDone.trim().slice(0, AGENT_INBOX_LIMITS.maxNotDoneChars) }
+      : {}),
+    ...(typeof raw.sessionArchived === 'boolean' ? { sessionArchived: raw.sessionArchived } : {}),
   }
 }

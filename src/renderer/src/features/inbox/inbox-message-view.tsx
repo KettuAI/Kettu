@@ -20,6 +20,7 @@ import {
   CheckmarkCircle02Icon,
   Clock01Icon,
   Delete02Icon,
+  File02Icon,
   GitPullRequestIcon,
   Globe02Icon,
   InformationCircleIcon,
@@ -85,7 +86,12 @@ import { useInboxUiStore, type InboxSubItemPick } from './inbox-store'
 import { inboxLaterPresets, type InboxLaterPresetId } from './later-presets'
 import { buildRoutineFailureRunSpecs } from './routine-runs-model'
 import { sendInboxNote } from './send-note'
-import { useInboxSenders, userReplyTextOfItem, type InboxSenderRow } from './senders-model'
+import {
+  isInboxItemSessionArchived,
+  useInboxSenders,
+  userReplyTextOfItem,
+  type InboxSenderRow,
+} from './senders-model'
 import {
   formatEarlierTime,
   formatInboxClock,
@@ -546,6 +552,7 @@ export function InboxMessageView({
     [localReplyEntries],
   )
   const expectsOptimisticWork = localReplyEntries.some((entry) => entry.expectsWork !== false)
+  const restoredByReply = localReplyEntries.some((entry) => entry.restored === true)
 
   const answerLabels = useMemo(
     () => ({
@@ -603,10 +610,13 @@ export function InboxMessageView({
   const sessionRunning = Boolean(
     sender.session && (isActivelyRunning(sender.session) || sender.session.status === 'starting'),
   )
-  const liveDoingText =
-    sender.session?.activity?.title?.trim() ||
-    sender.session?.activity?.detail?.trim() ||
-    t('inbox.status.working')
+  const rawLiveActivity =
+    sender.session?.activity?.title?.trim() || sender.session?.activity?.detail?.trim() || ''
+  const liveDoingText = restoredByReply
+    ? rawLiveActivity
+      ? t('inbox.status.restoredWorking', { activity: rawLiveActivity })
+      : t('inbox.status.restoredIdle')
+    : rawLiveActivity || t('inbox.status.working')
 
   // default_chosen side-by-side cards (chosen vs alternative(s)).
   const chosenSplit = useMemo(() => {
@@ -704,13 +714,16 @@ export function InboxMessageView({
     }
 
     if (latest.finished?.pullRequests) {
+      const sessionPrs = sender.session?.prs ?? []
       for (const pr of latest.finished.pullRequests) {
+        const matched = sessionPrs.find((p) => p.url === pr.url || p.number === pr.number)
+        const isMerged = matched?.state === 'merged' || /^(?:merged|已合并)$/i.test(pr.repo.trim())
         rows.push({
           key: `pr:${pr.url}`,
           icon: GitPullRequestIcon,
           title: t('inbox.attachments.pullRequest', { number: pr.number }),
           detail: pr.repo,
-          tone: 'ok',
+          tone: isMerged ? 'merged' : 'ok',
           chevron: 'up-right',
           href: pr.url,
           sessionId: latest.sessionId,
@@ -747,13 +760,20 @@ export function InboxMessageView({
     }
 
     if (latest.facts) {
+      const isAutoSummary = latest.autoArchiveSummary === true
       for (let i = 0; i < latest.facts.length; i++) {
         const fact = latest.facts[i]!
         rows.push({
           key: `fact:${i}:${fact.label}`,
-          icon: InformationCircleIcon,
+          icon: isAutoSummary ? File02Icon : InformationCircleIcon,
           title: fact.label,
           detail: fact.value,
+          ...(isAutoSummary && sender.sessionId
+            ? {
+                chevron: 'up-right' as const,
+                onClick: () => openSenderTarget(sender),
+              }
+            : {}),
         })
       }
     }
@@ -822,7 +842,10 @@ export function InboxMessageView({
       rows.push({
         key: 'session:open',
         icon: BubbleChatIcon,
-        title: t('inbox.attachments.openSession'),
+        title:
+          latest.autoArchiveSummary === true
+            ? t('inbox.attachments.fullSession')
+            : t('inbox.attachments.openSession'),
         detail: detailParts.length > 0 ? detailParts.join(t('inbox.meta.sep')) : undefined,
         chevron: 'up-right',
         onClick: () => openSenderTarget(sender),
@@ -904,9 +927,11 @@ export function InboxMessageView({
           ? shouldNotifySessionOnInboxAnswer(latest, answer)
           : Boolean(sender.sessionId && (trimmedText || optionLabel))
 
+      const wasArchived = isInboxItemSessionArchived(sender.session, latest)
       setSenderBusy(targetSenderKey, true)
       const replyId = recordReply(targetSenderKey, targetMessageKey, bubbleText, {
         expectsWork: willWakeSession,
+        restored: wasArchived && willWakeSession,
       })
       setDraft(targetMessageKey, '')
       try {
@@ -917,7 +942,7 @@ export function InboxMessageView({
         } else if (sender.sessionId) {
           const fallbackText = trimmedText || optionLabel || ''
           if (fallbackText) {
-            await sendInboxNote(sender.sessionId, fallbackText)
+            await sendInboxNote(sender.sessionId, fallbackText, { unarchive: wasArchived })
           }
         }
         if (sender.sessionId) {
@@ -1348,7 +1373,7 @@ export function InboxMessageView({
     </DropdownMenu>
   ) : null
 
-  const isArchivedSession = Boolean(sender.session?.archivedAt != null)
+  const isArchivedSession = isInboxItemSessionArchived(sender.session, latest)
   const readTimeLabel = embedded
     ? formatInboxDetailTime(
         sender.latest ? sender.latest.createdAt : sender.latestAt,
@@ -1437,7 +1462,13 @@ export function InboxMessageView({
                   value={draft}
                   disabled={busy}
                   placeholder={
-                    hasReplied ? t('inbox.reply.followUpPlaceholder') : t('inbox.reply.placeholder')
+                    isArchivedSession && !hasReplied
+                      ? t('inbox.reply.archivedPlaceholder')
+                      : embedded
+                        ? t('inbox.reply.placeholder')
+                        : hasReplied
+                          ? t('inbox.reply.followUpPlaceholder')
+                          : t('inbox.reply.placeholder')
                   }
                   aria-label={t('inbox.reply.ariaLabel', { name: sender.name })}
                   dir="auto"
@@ -1720,6 +1751,18 @@ export function InboxMessageView({
                 )
               })}
             </div>
+          )}
+
+          {latest?.notDone && (
+            <p
+              className="k-ib-notdone"
+              dir="auto"
+              data-selectable=""
+              data-kettu-region="inbox-not-done"
+            >
+              <strong>{t('inbox.summary.notDone')}</strong>
+              <span>{latest.notDone}</span>
+            </p>
           )}
 
           {hasReplied && (

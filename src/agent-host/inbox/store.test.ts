@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ALREADY_ANSWERED } from '@shared/agent-host'
-import { AGENT_INBOX_DEFAULT_LATER_MS } from '@shared/agent-inbox'
+import { AGENT_INBOX_ARCHIVED_LABEL, AGENT_INBOX_DEFAULT_LATER_MS } from '@shared/agent-inbox'
 import { HostError } from '../errors'
 import {
   agentInboxFile,
@@ -1733,5 +1733,119 @@ describe('AgentInboxStore', () => {
     const legacyDone = store.markAnswered(legacyMulti.id, { text: 'Do both defaults' })
     expect(legacyDone.status).toBe('done')
     expect(legacyDone.done?.answer).toEqual({ text: 'Do both defaults' })
+  })
+
+  it('persists auto-archive summaries durably, rolls back on write failure, deduplicates per turn, and survives session archive reconciliation', async () => {
+    let clock = 5_000_000
+    let diskWritesFail = false
+    const dir = await makeTempDir()
+    const realFile = agentInboxFile(dir, () => {})
+    const file = {
+      load: () => realFile.load(),
+      save: (data: AgentInboxFile) => realFile.save(data),
+      flush: () => realFile.flush(),
+      flushWritten: async () => (diskWritesFail ? false : realFile.flushWritten()),
+    }
+    const events: AgentInboxChangedEvent[] = []
+    const store = new AgentInboxStore({
+      file,
+      now: () => ++clock,
+      onChanged: (e) => events.push(e),
+    })
+
+    // 1. Disk write failure rolls back cleanly without emitting any changed event.
+    diskWritesFail = true
+    await expect(
+      store.upsertAutoArchiveSummary({
+        sessionId: 's-fail',
+        kind: 'report',
+        title: 'Should roll back',
+        context: 'Done details',
+        notDone: 'Not done details',
+        taskTitle: 'Fail session',
+        turnId: 'turn-1-100',
+        autoArchiveSummary: true,
+        sessionArchived: false,
+      }),
+    ).rejects.toThrow(/persist/i)
+    expect(store.list()).toHaveLength(0)
+    expect(events).toHaveLength(0)
+
+    // 2. Agent already posted a report in turn-2 -> upsertAutoArchiveSummary merges in-place (no duplicate!).
+    diskWritesFail = false
+    const first = store.add({
+      sessionId: 's-dup',
+      kind: 'report',
+      title: 'Initial report',
+      context: 'Initial body',
+      taskTitle: 'Fix login flicker',
+      turnId: 'turn-2-200',
+    })
+    const upgraded = await store.upsertAutoArchiveSummary({
+      sessionId: 's-dup',
+      kind: 'report',
+      title: 'Login flicker fixed and merged',
+      context: 'Loaded theme before first paint.',
+      notDone: 'Hero image jitter left for later.',
+      taskTitle: 'Fix login flicker',
+      turnId: 'turn-2-200',
+      autoArchiveSummary: true,
+      sessionArchived: false,
+    })
+    expect(upgraded.id).toBe(first.id)
+    expect(upgraded.autoArchiveSummary).toBe(true)
+    expect(upgraded.notDone).toBe('Hero image jitter left for later.')
+    expect(upgraded.sessionArchived).toBeUndefined()
+    expect(store.list()).toHaveLength(1)
+
+    // 3. Re-posting with the same turnId (e.g. after restart) stays idempotent with zero duplicates.
+    const again = await store.upsertAutoArchiveSummary({
+      sessionId: 's-dup',
+      kind: 'report',
+      title: 'Login flicker fixed and merged',
+      context: 'Loaded theme before first paint.',
+      notDone: 'Hero image jitter left for later.',
+      taskTitle: 'Fix login flicker',
+      turnId: 'turn-2-200',
+      autoArchiveSummary: true,
+      sessionArchived: false,
+    })
+    expect(again.id).toBe(first.id)
+    expect(store.list()).toHaveLength(1)
+
+    // 4. Resolving open items on session archive preserves autoArchiveSummary items and keeps them open.
+    store.add({
+      sessionId: 's-dup',
+      kind: 'hand_off',
+      title: 'Ordinary handoff',
+      taskTitle: 'Fix login flicker',
+    })
+    store.resolveOpenForSessions(['s-dup'], {
+      label: AGENT_INBOX_ARCHIVED_LABEL,
+      outcome: 'Session archived',
+      preserveAutoArchiveSummaries: true,
+    })
+    store.setSessionArchived(['s-dup'], true)
+    const afterArchive = store.get(first.id)!
+    expect(afterArchive.status).toBe('open')
+    expect(afterArchive.autoArchiveSummary).toBe(true)
+    expect(afterArchive.sessionArchived).toBe(true)
+
+    // 5. Startup reconciliation keeps autoArchiveSummary open when archived and clears stale sessionArchived when unarchived.
+    reconcileOpenAgentInbox(store, {
+      hasSession: (id) => id === 's-dup',
+      sessionSummary: () => ({ archivedAt: 5_100_000 }),
+      tasksById: null,
+    })
+    expect(store.get(first.id)?.status).toBe('open')
+    expect(store.get(first.id)?.sessionArchived).toBe(true)
+
+    reconcileOpenAgentInbox(store, {
+      hasSession: (id) => id === 's-dup',
+      sessionSummary: () => ({ archivedAt: null }),
+      tasksById: null,
+    })
+    expect(store.get(first.id)?.status).toBe('open')
+    expect(store.get(first.id)?.sessionArchived).toBeUndefined()
   })
 })

@@ -781,7 +781,8 @@ function SessionBody({
                         )
                       ) : isBotWork ? (
                         <BotWorkBar summary={summary} />
-                      ) : sessionIsArchived ? (
+                      ) : sessionIsArchived &&
+                        (archivedBar !== undefined || summary.botMoved === true) ? (
                         archivedBar !== undefined ? (
                           archivedBar
                         ) : (
@@ -794,7 +795,12 @@ function SessionBody({
                         <WorktreeGoneComposer />
                       ) : session ? (
                         // Its menus and its tray, grown upward, open over the thread above it.
-                        <div className="relative z-10 flex min-h-0 flex-col has-aria-expanded:z-20">
+                        // Keeping <Composer key={sessionId}> mounted across auto-archive and manual
+                        // archive preserves half-typed drafts and prevents scroll/focus jumps.
+                        <div className="relative z-10 flex min-h-0 flex-col gap-2 has-aria-expanded:z-20">
+                          {sessionIsArchived && summary.autoArchived == null && (
+                            <ArchivedComposer key="archived-bar" sessionId={sessionId} />
+                          )}
                           {/* An agent removed or turned off: the session goes on with another one. */}
                           {hasCustomComposer ? (
                             composer
@@ -804,8 +810,9 @@ function SessionBody({
                               sessionId={sessionId}
                               agentName={name}
                               mustSwitch={agentRemoved || agentOff}
+                              archivedRestore={sessionIsArchived}
                               swarmWorker={swarmDirect && swarmMember ? swarmMember : undefined}
-                              trayState={stateRow}
+                              trayState={sessionIsArchived ? null : stateRow}
                               trayAgentId={summary.agentId}
                               trayHostId={hostId}
                               trayShowComputer={computer}

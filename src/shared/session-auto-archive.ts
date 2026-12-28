@@ -2,6 +2,22 @@ import type { SessionSummary } from './agent-host'
 import { botDeliveryWaits, isBotDeliveryPendingDecision, type BotDelivery } from './bot-delivery'
 import type { BotRequestSource, BotRequestStatus } from './bots'
 import { canArchiveSession, type ArchivableSession } from './session-archive'
+import type { UserContent } from './thread'
+
+/** Metadata set on a session auto-archived after posting an Inbox summary; cleared on restore. */
+export interface SessionAutoArchived {
+  at: number
+  inboxItemId?: string
+}
+
+/** Parameters for `sessions.send` / `sessions.prompt` with optional atomic unarchive. */
+export interface SessionSendParams {
+  sessionId: string
+  content: UserContent[]
+  language?: string
+  requestId?: string
+  unarchive?: boolean
+}
 
 /** User settings governing whether agents or Bots may auto-archive finished sessions. */
 export interface AutoArchiveSettings {

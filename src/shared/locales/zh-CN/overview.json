@@ -193,7 +193,9 @@
       "handOff": "等你处理",
       "unread": "未读",
       "muted": "已静音",
-      "working": "收到，正在处理"
+      "working": "收到，正在处理",
+      "restoredWorking": "会话已恢复，{{activity}}",
+      "restoredIdle": "会话已恢复，正在处理"
     },
     "meta": {
       "routine": "定时任务",
@@ -254,8 +256,12 @@
       "pullRequest": "合并请求 #{{number}}",
       "artifact": "产物",
       "openSession": "打开会话",
+      "fullSession": "完整会话",
       "thisRun": "这次运行",
       "steps_other": "{{count}} 步"
+    },
+    "summary": {
+      "notDone": "没做的"
     },
     "routineRuns": {
       "lastNight": "昨晚那次",
@@ -267,6 +273,7 @@
     "reply": {
       "placeholder": "回复",
       "followUpPlaceholder": "再补一句",
+      "archivedPlaceholder": "回复它，会话会恢复并接着干…",
       "ariaLabel": "回复 {{name}}",
       "send": "发送"
     },
