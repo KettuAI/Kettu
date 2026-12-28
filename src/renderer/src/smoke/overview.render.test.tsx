@@ -19,11 +19,14 @@ import { formatInboxDetailTime, formatInboxTime } from '@renderer/features/inbox
 import {
   clearOptimisticRequest,
   markRequestAnsweredOptimistic,
+  observeInboxSessionSummary,
   resetInboxRequestsStore,
   useInboxRequests,
+  useInboxRequestsStore,
 } from '@renderer/features/inbox/use-requests'
 import { useOverviewInboxModel } from '@renderer/features/overview/overview-inbox-model'
 import {
+  overviewRowStatusLine,
   useOverviewAwayCard,
   useOverviewModel,
   useOverviewNavBadge,
@@ -1461,5 +1464,405 @@ describe('OverviewPage render smoke', () => {
     await settle()
     expect(counts).toEqual({ badge: 1, modelWait: 1, inboxWait: 1 })
     resetInboxRequestsStore()
+  })
+
+  it('does not send undo when the original blocking answer fails to reach the host', async () => {
+    applyLanguage('zh-CN')
+    resetInboxRequestsStore()
+    const base = Object.values(useSessionsStore.getState().byId)[0]!
+    useSessionsStore.setState({
+      byId: {
+        'sess-fail-ans': {
+          ...base,
+          id: 'sess-fail-ans',
+          projectPath: '/work/kettu',
+          title: 'Order migration',
+          status: 'awaiting_permission',
+          attention: 'permission',
+          permissionCount: 1,
+          archivedAt: null,
+          pinnedAt: null,
+          empty: undefined,
+        },
+      },
+    })
+    useTasksStore.setState({ summaries: {}, views: {}, hosts: {} })
+    useRoutinesStore.setState({ byId: {}, order: [] })
+    useBotsStore.setState({ byId: {}, requestsById: {} })
+    useRemindersStore.setState({ byId: {}, openBySession: {} })
+    useAgentInboxStore.setState({ byId: {}, hosts: {}, loaded: true })
+
+    let rejectRespond!: (err: Error) => void
+    const respondPromise = new Promise<never>((_res, rej) => {
+      rejectRespond = rej
+    })
+    const calledMethods: string[] = []
+    const permEntry = {
+      kind: 'tool' as const,
+      id: 'e-fail-1',
+      callId: 'c-fail-1',
+      toolKind: 'execute' as const,
+      title: 'Run pnpm db:migrate',
+      description: 'Run migration?',
+      rawInput: 'pnpm db:migrate',
+      locations: [],
+      content: [],
+      status: 'running' as const,
+      permission: {
+        requestId: 'req-fail-1',
+        risk: 'risky' as const,
+        options: [
+          { id: 'allow-once', name: 'Allow once', kind: 'allow_once' as const },
+          { id: 'deny', name: 'Deny', kind: 'reject_once' as const },
+        ],
+      },
+    }
+
+    const origKettu = window.kettu
+    const mockRequest = vi.fn(async (method: string, params?: unknown) => {
+      calledMethods.push(method)
+      if (method === 'sessions.requests') {
+        return {
+          entries: [permEntry],
+          askedAt: { 'e-fail-1': Date.now() - 60_000 },
+          suggestions: [],
+        }
+      }
+      if (method === 'sessions.snapshot' || method === 'sessions.open') {
+        return {
+          session: useSessionsStore.getState().byId['sess-fail-ans'],
+          entries: [permEntry],
+          seq: 1,
+          older: null,
+          plan: null,
+        }
+      }
+      if (method === 'sessions.outputs') {
+        return { artifacts: [], references: [], reply: null, turnMs: null }
+      }
+      if (method === 'permissions.respond') return respondPromise
+      return origKettu.agents.request(method as never, params as never)
+    })
+    const mockedKettu = new Proxy(origKettu, {
+      get(target, prop) {
+        if (prop === 'agents') {
+          return new Proxy(target.agents, {
+            get(agentTarget, agentProp) {
+              if (agentProp === 'request') return mockRequest
+              return Reflect.get(agentTarget, agentProp)
+            },
+          })
+        }
+        return Reflect.get(target, prop)
+      },
+    })
+    Object.defineProperty(window, 'kettu', { value: mockedKettu, configurable: true })
+
+    try {
+      useOverviewUiStore.getState().setTab('inbox')
+      useInboxUiStore.getState().selectInboxItem(null, { senderKey: null, narrowOpen: false })
+      render(
+        <TooltipProvider>
+          <OverviewPage />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      // Click Allow once -> Undo pill appears optimistically while RPC is still in flight.
+      const allowBtn = await screen.findByRole('button', { name: '允许一次' })
+      fireEvent.click(allowBtn)
+      await settle()
+      const undoBtn = await screen.findByRole('button', { name: '撤销' })
+
+      // Click Undo BEFORE the original answer settles, then fail the original RPC.
+      fireEvent.click(undoBtn)
+      await act(async () => {
+        rejectRespond(new Error('host disconnected'))
+        await Promise.resolve()
+      })
+      await settle()
+
+      expect(calledMethods).toContain('permissions.respond')
+      expect(calledMethods).not.toContain('sessions.queue')
+      expect(calledMethods).not.toContain('decisions.undo')
+      // Item returns to Waiting after rollback.
+      expect(useInboxRequestsStore.getState().answeredOptimistic).toEqual({})
+    } finally {
+      Object.defineProperty(window, 'kettu', { value: origKettu, configurable: true })
+      resetInboxRequestsStore()
+    }
+  })
+
+  it('keeps the second optimistic answer hidden when the host confirms only the first in the same session', async () => {
+    resetInboxRequestsStore()
+    const base = Object.values(useSessionsStore.getState().byId)[0]!
+    const makeSummary = (permissionCount: number) => ({
+      ...base,
+      id: 'sess-two-reqs',
+      projectPath: '/work/kettu',
+      title: 'Parallel approvals',
+      status: 'awaiting_permission' as const,
+      attention: 'permission' as const,
+      permissionCount,
+      turnStartedAt: 10_000,
+      archivedAt: null,
+      pinnedAt: null,
+      empty: undefined,
+    })
+    const makeToolEntry = (id: string) => ({
+      kind: 'tool' as const,
+      id,
+      callId: `call-${id}`,
+      toolKind: 'execute' as const,
+      title: `Run ${id}`,
+      rawInput: `echo ${id}`,
+      locations: [],
+      content: [],
+      status: 'running' as const,
+      permission: {
+        requestId: `req-${id}`,
+        risk: 'safe' as const,
+        options: [{ id: 'allow-once', name: 'Allow once', kind: 'allow_once' as const }],
+      },
+    })
+
+    const e1 = makeToolEntry('e-1')
+    const e2 = makeToolEntry('e-2')
+    const e3 = makeToolEntry('e-3')
+    let hostEntries = [e1, e2]
+
+    const origKettu = window.kettu
+    const mockRequest = vi.fn(async (method: string, params?: unknown) => {
+      if (method === 'sessions.requests') {
+        return { entries: hostEntries, askedAt: {}, suggestions: [] }
+      }
+      return origKettu.agents.request(method as never, params as never)
+    })
+    const mockedKettu = new Proxy(origKettu, {
+      get(target, prop) {
+        if (prop === 'agents') {
+          return new Proxy(target.agents, {
+            get(agentTarget, agentProp) {
+              if (agentProp === 'request') return mockRequest
+              return Reflect.get(agentTarget, agentProp)
+            },
+          })
+        }
+        return Reflect.get(target, prop)
+      },
+    })
+    Object.defineProperty(window, 'kettu', { value: mockedKettu, configurable: true })
+
+    try {
+      useSessionsStore.setState({ byId: { 'sess-two-reqs': makeSummary(2) } })
+      useTasksStore.setState({ summaries: {}, views: {}, hosts: {} })
+      useRoutinesStore.setState({ byId: {}, order: [] })
+      useBotsStore.setState({ byId: {}, requestsById: {} })
+      useRemindersStore.setState({ byId: {}, openBySession: {} })
+      useAgentInboxStore.setState({ byId: {}, hosts: {}, loaded: true })
+
+      let visibleKeys: string[] = []
+      let waitingCount = -1
+      function Probe() {
+        const reqs = useInboxRequests('zh-CN')
+        const ov = useOverviewModel('all')
+        visibleKeys = reqs.map((r) => r.key)
+        waitingCount = ov.waitingItems.length
+        return null
+      }
+
+      render(<Probe />)
+      await settle()
+      expect(visibleKeys).toEqual(['sess-two-reqs:e-1', 'sess-two-reqs:e-2'])
+      expect(waitingCount).toBe(1)
+
+      // Prime lastObserved with permissionCount = 2, then answer e-1 and e-2 back-to-back.
+      act(() => {
+        observeInboxSessionSummary(makeSummary(2))
+        markRequestAnsweredOptimistic('sess-two-reqs', 'sess-two-reqs:e-1', 'e-1')
+        markRequestAnsweredOptimistic('sess-two-reqs', 'sess-two-reqs:e-2', 'e-2')
+      })
+      await settle()
+      expect(visibleKeys).toEqual([])
+      expect(waitingCount).toBe(0)
+
+      // Host confirms ONLY e-1 (permissionCount drops 2 -> 1, fresh requests returns [e-2]).
+      // e-1 should be pruned while e-2 stays optimistically hidden without flashing back.
+      hostEntries = [e2]
+      act(() => {
+        observeInboxSessionSummary(makeSummary(1))
+        useSessionsStore.setState({ byId: { 'sess-two-reqs': makeSummary(1) } })
+      })
+      await settle()
+      expect(visibleKeys).toEqual([])
+      expect(waitingCount).toBe(0)
+      expect(Object.keys(useInboxRequestsStore.getState().answeredOptimistic)).toEqual([
+        'sess-two-reqs:e-2',
+      ])
+
+      // A brand-new e-3 arriving while e-2 is still in flight shows up immediately.
+      hostEntries = [e2, e3]
+      act(() => {
+        observeInboxSessionSummary(makeSummary(2))
+        useSessionsStore.setState({ byId: { 'sess-two-reqs': makeSummary(2) } })
+      })
+      await settle()
+      expect(visibleKeys).toEqual(['sess-two-reqs:e-3'])
+      expect(waitingCount).toBe(1)
+    } finally {
+      Object.defineProperty(window, 'kettu', { value: origKettu, configurable: true })
+      resetInboxRequestsStore()
+    }
+  })
+
+  it('preserves verbatim commands, file paths, and agent questions in overviewRowStatusLine', () => {
+    applyLanguage('zh-CN')
+    const stubT = ((key: string, opts?: Record<string, unknown>) => {
+      if (key === 'overview.status.waitingRun') return `等你同意运行 ${opts?.target}`
+      if (key === 'overview.status.waitingApprove') return `等你同意${opts?.target}`
+      if (key === 'overview.status.questionWithRunning') {
+        return `${opts?.question}，${opts?.count} 路还在做`
+      }
+      return key
+    }) as never
+
+    const base = Object.values(useSessionsStore.getState().byId)[0]!
+    const cmdSummary = {
+      ...base,
+      id: 'sess-cmd',
+      status: 'awaiting_permission' as const,
+      permissionCount: 1,
+      activity: {
+        entryId: 'e-act-1',
+        toolKind: 'execute' as const,
+        title: 'Run',
+        detail: 'rm 报告v2.md',
+        startedAt: 1,
+      },
+    }
+    const cmdItem = {
+      key: 'session:sess-cmd',
+      id: 'sess-cmd',
+      kind: 'chat' as const,
+      state: 'wait' as const,
+      ended: false,
+      unread: false,
+      title: 'Clean files',
+      projectKey: '/work/kettu',
+      projectName: 'kettu',
+      projectPath: '/work/kettu',
+      hostId: null,
+      updatedAt: 1,
+      startedAt: 1,
+      agentId: 'claude-code' as const,
+      bot: null,
+      botName: null,
+      stepProgress: null,
+      subsessions: [],
+      canStop: false,
+      canArchive: false,
+      canContinue: false,
+      activitySession: {
+        kind: 'session' as const,
+        id: 'sess-cmd',
+        node: {
+          summary: cmdSummary,
+          children: [],
+          subagents: [],
+          permissionCount: 1,
+          running: false,
+          own: { permissionCount: 1, running: false },
+          latestAt: 1,
+        },
+        bucket: 'waiting' as const,
+        status: {
+          waiting: 1,
+          failed: false,
+          running: false,
+          interrupted: false,
+          background: null,
+          limitWait: null,
+          starting: false,
+          unread: false,
+        },
+        hostId: null,
+        projectName: 'kettu',
+        botId: null,
+        botRole: null,
+        botName: null,
+        updatedAt: 1,
+      },
+    }
+    expect(overviewRowStatusLine(cmdItem, stubT)).toBe('等你同意运行 rm 报告v2.md')
+
+    const editSummary = {
+      ...cmdSummary,
+      activity: {
+        entryId: 'e-act-2',
+        toolKind: 'edit' as const,
+        title: 'Edit 报告v2.md',
+        detail: 'docs/报告v2.md',
+        startedAt: 1,
+      },
+    }
+    expect(
+      overviewRowStatusLine(
+        {
+          ...cmdItem,
+          activitySession: {
+            ...cmdItem.activitySession,
+            node: { ...cmdItem.activitySession.node, summary: editSummary },
+          },
+        },
+        stubT,
+      ),
+    ).toBe('等你同意 docs/报告v2.md')
+
+    const task = makeThreeWayTask({
+      steps: [
+        {
+          id: 'web',
+          name: 'Web',
+          state: 'needs_you',
+          rounds: 1,
+          agentId: 'claude-code',
+          sessionId: null,
+          startedAt: 1,
+          endedAt: null,
+          question: '用v2接口还是v3？',
+        },
+        {
+          id: 'api',
+          name: 'Backend',
+          state: 'running',
+          rounds: 1,
+          agentId: 'codex',
+          sessionId: null,
+          startedAt: 1,
+          endedAt: null,
+        },
+      ],
+    })
+    expect(
+      overviewRowStatusLine(
+        {
+          ...cmdItem,
+          kind: 'flow',
+          activitySession: undefined,
+          activityTask: {
+            kind: 'task',
+            id: task.id,
+            task,
+            stepSessions: [],
+            bucket: 'waiting',
+            status: cmdItem.activitySession.status,
+            hostId: null,
+            projectName: 'kettu',
+            updatedAt: 1,
+          },
+        },
+        stubT,
+      ),
+    ).toBe('用v2接口还是v3？，1 路还在做')
   })
 })

@@ -58,7 +58,7 @@ interface InboxRequestsStore {
   forgetSession(sessionId: string): void
 }
 
-const requestQueue = createConcurrencyQueue(6)
+let requestQueue = createConcurrencyQueue(6)
 const inFlight = new Map<string, string>()
 const retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const retryAttempts = new Map<string, number>()
@@ -85,7 +85,39 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
   versions: {},
   answeredOptimistic: {},
   setBucket: (sessionId, bucket) =>
-    set((s) => ({ bySession: { ...s.bySession, [sessionId]: bucket } })),
+    set((s) => {
+      const nextBySession = { ...s.bySession, [sessionId]: bucket }
+      // When the host returns an authoritative snapshot for this session, prune ONLY the
+      // optimistic entries that the host has confirmed are no longer waiting; keep any other
+      // in-flight optimistic entries for this same session hidden so sequential answers never flash.
+      if (!bucket.loaded || bucket.error !== null) {
+        return { bySession: nextBySession }
+      }
+      const liveKeys = new Set<string>()
+      for (const entry of bucket.entries) {
+        if (isEntryWaiting(entry)) liveKeys.add(`${sessionId}:${entry.id}`)
+      }
+      for (const suggestion of bucket.suggestions) {
+        if (suggestion.purpose === 'start' && suggestion.answer.kind === 'waiting') {
+          liveKeys.add(`suggestion:${suggestion.id}`)
+        }
+      }
+      let nextOptimistic: Record<string, OptimisticAnsweredRequest> | null = null
+      for (const [key, rec] of Object.entries(s.answeredOptimistic)) {
+        if (rec.sessionId !== sessionId) continue
+        if (liveKeys.has(key)) continue
+        const timer = optimisticTimers.get(key)
+        if (timer !== undefined) {
+          clearTimeout(timer)
+          optimisticTimers.delete(key)
+        }
+        nextOptimistic ??= { ...s.answeredOptimistic }
+        delete nextOptimistic[key]
+      }
+      return nextOptimistic
+        ? { bySession: nextBySession, answeredOptimistic: nextOptimistic }
+        : { bySession: nextBySession }
+    }),
   removeSessions: (keep) =>
     set((s) => {
       let changed = false
@@ -271,7 +303,11 @@ export function observeInboxSessionSummary(summary: SessionSummary): void {
   if (!prev) return
   const newTurn = turnStartedAt !== null && prev.turnStartedAt !== turnStartedAt
   const becameWaiting = prev.permissionCount <= 0 || prev.archived
-  if (newTurn || prev.permissionCount !== permissionCount) {
+  // Only clear all optimistic entries on a new turn (or when permissionCount drops to 0 above).
+  // When permissionCount changes while still > 0 (e.g. answering two requests back-to-back in
+  // one session), keep still-in-flight entries intact and let `setBucket` prune only the ones
+  // confirmed gone by the host's fresh `sessions.requests` snapshot.
+  if (newTurn) {
     clearOptimisticRequestsForSession(summary.id)
   }
   if (newTurn) {
@@ -403,6 +439,7 @@ export function inboxHostOpened(hostId: string | null): void {
 }
 
 export function resetInboxRequestsStore(): void {
+  requestQueue = createConcurrencyQueue(6)
   inFlight.clear()
   for (const timer of retryTimers.values()) clearTimeout(timer)
   retryTimers.clear()

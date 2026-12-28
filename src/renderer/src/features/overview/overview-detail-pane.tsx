@@ -29,8 +29,8 @@ import { useTranslation } from 'react-i18next'
 import { createImeCompositionGuard, shouldSubmitOnEnterKeyDown } from '@shared/ime-guard'
 import {
   defaultOverviewFlowStep,
+  formatCjkBoundaries,
   overviewFlowStepState,
-  spaceCjkLatin,
   summaryStepLabel,
   taskViewSummarySteps,
   taskViewToSummaryEdges,
@@ -1125,9 +1125,9 @@ function WorkflowDetailSection({
               {ended
                 ? t('overview.flow.notReachedStopped')
                 : waitingForSteps.length > 0
-                  ? spaceCjkLatin(
+                  ? formatCjkBoundaries((slot) =>
                       t('overview.flow.waitingOnSteps', {
-                        steps: waitingForSteps.join(t('overview.away.sep')),
+                        steps: waitingForSteps.map((s) => slot(s)).join(t('overview.away.sep')),
                       }),
                     )
                   : t('overview.flow.waitingPrev')}

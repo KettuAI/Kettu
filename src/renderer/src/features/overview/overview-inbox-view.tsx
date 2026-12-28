@@ -32,7 +32,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { createImeCompositionGuard, shouldSubmitOnEnterKeyDown } from '@shared/ime-guard'
-import { spaceCjkLatin } from '@shared/overview-flow'
+import { formatCjkBoundaries } from '@shared/overview-flow'
 import type { RoutineRun } from '@shared/routines'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -463,10 +463,15 @@ export function OverviewInboxView({
     if (!requestUndo) return
     const rec = requestUndo
     clearRequestUndo()
-    try {
-      if (rec.settlePromise) {
-        await rec.settlePromise.catch(() => {})
+    if (rec.settlePromise) {
+      try {
+        await rec.settlePromise
+      } catch {
+        // Original answer failed; EntryRequestBody already surfaced the error and restored Waiting.
+        return
       }
+    }
+    try {
       if (rec.isDecision && rec.entryId) {
         clearOptimisticRequest(rec.key)
         await host('decisions.undo', { sessionId: rec.sessionId, entryId: rec.entryId })
@@ -1004,8 +1009,11 @@ function WaitingRequestReader({
 
   const subtitle = useMemo(() => {
     const parts: string[] = []
-    if (item.botName) parts.push(spaceCjkLatin(t('inbox.meta.botWork', { name: item.botName })))
-    else if (item.projectName) parts.push(item.projectName)
+    if (item.botName) {
+      parts.push(
+        formatCjkBoundaries((slot) => t('inbox.meta.botWork', { name: slot(item.botName!) })),
+      )
+    } else if (item.projectName) parts.push(item.projectName)
     if (otherHosts.length > 0 || item.hostId !== null) {
       const hName = hostName(item.hostId)
       if (hName) parts.push(hName)

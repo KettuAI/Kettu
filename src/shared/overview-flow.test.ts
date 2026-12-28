@@ -9,7 +9,7 @@ import {
 import {
   buildOverviewFlow,
   defaultOverviewFlowStep,
-  spaceCjkLatin,
+  formatCjkBoundaries,
   type OverviewFlowLabels,
 } from './overview-flow'
 
@@ -317,15 +317,38 @@ describe('buildOverviewFlow', () => {
     expect(ruleNode.showIcon).toBe(true)
   })
 
-  it('inserts spaces between CJK and Latin step names without adding spaces between pure CJK characters', () => {
-    expect(spaceCjkLatin('Web等你审阅')).toBe('Web 等你审阅')
-    expect(spaceCjkLatin('Plan等你审阅')).toBe('Plan 等你审阅')
-    expect(spaceCjkLatin('网页等你审阅')).toBe('网页等你审阅')
-    expect(spaceCjkLatin('批准，进入Integration')).toBe('批准，进入 Integration')
-    expect(spaceCjkLatin('批准，进入发布')).toBe('批准，进入发布')
-    expect(spaceCjkLatin('正在做Backend、Mobile')).toBe('正在做 Backend、Mobile')
-    expect(spaceCjkLatin('正在做服务端、手机')).toBe('正在做服务端、手机')
-    expect(spaceCjkLatin('等Web、Mobile做完就开始。')).toBe('等 Web、Mobile 做完就开始。')
-    expect(spaceCjkLatin('给「Web」补充要求并重跑…')).toBe('给「Web」补充要求并重跑…')
+  it('spaces CJK/Latin template boundaries without mutating commands, paths, questions, or names', () => {
+    expect(formatCjkBoundaries((slot) => `${slot('Web')}等你审阅`)).toBe('Web 等你审阅')
+    expect(formatCjkBoundaries((slot) => `${slot('Plan')}等你审阅`)).toBe('Plan 等你审阅')
+    expect(formatCjkBoundaries((slot) => `${slot('网页')}等你审阅`)).toBe('网页等你审阅')
+    expect(formatCjkBoundaries((slot) => `批准，进入${slot('Integration')}`)).toBe(
+      '批准，进入 Integration',
+    )
+    expect(formatCjkBoundaries((slot) => `批准，进入${slot('发布')}`)).toBe('批准，进入发布')
+    expect(formatCjkBoundaries((slot) => `正在做${slot('Backend')}、${slot('Mobile')}`)).toBe(
+      '正在做 Backend、Mobile',
+    )
+    expect(formatCjkBoundaries((slot) => `正在做${slot('服务端')}、${slot('手机')}`)).toBe(
+      '正在做服务端、手机',
+    )
+    expect(formatCjkBoundaries((slot) => `等${slot('Web')}、${slot('Mobile')}做完就开始。`)).toBe(
+      '等 Web、Mobile 做完就开始。',
+    )
+    expect(formatCjkBoundaries((slot) => `给「${slot('Web')}」补充要求并重跑…`)).toBe(
+      '给「Web」补充要求并重跑…',
+    )
+    // Inserted commands, file paths, agent questions, and mixed CJK+Latin names stay verbatim.
+    expect(formatCjkBoundaries((slot) => `等你同意运行 ${slot('rm 报告v2.md')}`)).toBe(
+      '等你同意运行 rm 报告v2.md',
+    )
+    expect(formatCjkBoundaries((slot) => `等你同意${slot('rm 报告v2.md')}`)).toBe(
+      '等你同意 rm 报告v2.md',
+    )
+    expect(formatCjkBoundaries((slot) => `${slot('用v2接口还是v3？')}，2 路还在做`)).toBe(
+      '用v2接口还是v3？，2 路还在做',
+    )
+    expect(formatCjkBoundaries((slot) => `${slot('前端v2')}等你审阅`)).toBe('前端v2 等你审阅')
+    expect(formatCjkBoundaries((slot) => `${slot('小橘v2')}派的活`)).toBe('小橘v2 派的活')
+    expect(formatCjkBoundaries((slot) => `${slot('Scout')}派的活`)).toBe('Scout 派的活')
   })
 })

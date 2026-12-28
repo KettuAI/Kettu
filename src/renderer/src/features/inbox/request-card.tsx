@@ -257,14 +257,34 @@ export function RequestCard({
     [requests, setActiveKey, setHasUndo],
   )
 
+  const handleAnswerFailed = useCallback(
+    (requestKey: string) => {
+      setLastAnswered((prev) => {
+        if (prev?.key !== requestKey) return prev
+        if (undoTimerRef.current !== null) {
+          clearTimeout(undoTimerRef.current)
+          undoTimerRef.current = null
+        }
+        setHasUndo(false)
+        return null
+      })
+    },
+    [setHasUndo],
+  )
+
   const handleUndo = useCallback(async () => {
     if (!lastAnswered) return
     const rec = lastAnswered
     clearUndo()
-    try {
-      if (rec.settlePromise) {
-        await rec.settlePromise.catch(() => {})
+    if (rec.settlePromise) {
+      try {
+        await rec.settlePromise
+      } catch {
+        // Original answer failed; EntryRequestBody already surfaced the error and restored Waiting.
+        return
       }
+    }
+    try {
       if (rec.isDecision && rec.entryId) {
         clearOptimisticRequest(rec.key)
         await host('decisions.undo', { sessionId: rec.sessionId, entryId: rec.entryId })
@@ -402,6 +422,7 @@ export function RequestCard({
         item={current}
         ts={ts}
         onAnswered={recordAnswered}
+        onAnswerFailed={handleAnswerFailed}
         onEnlargeDecision={(sessionId, entryId) => openDecisionCompare(sessionId, entryId)}
         onClose={closeCard}
       />
@@ -416,12 +437,14 @@ export function RequestCardBody({
   item,
   ts,
   onAnswered,
+  onAnswerFailed,
   onEnlargeDecision,
   onClose,
 }: {
   item: InboxRequestItem
   ts: ReturnType<typeof useTranslation<'session'>>['t']
   onAnswered: (record: UndoRecord) => void
+  onAnswerFailed?: (requestKey: string) => void
   onEnlargeDecision: (sessionId: string, entryId: string) => void
   onClose: () => void
 }) {
@@ -488,6 +511,7 @@ export function RequestCardBody({
       item={item}
       ts={ts}
       onAnswered={onAnswered}
+      onAnswerFailed={onAnswerFailed}
       onEnlargeDecision={onEnlargeDecision}
       onClose={onClose}
     />

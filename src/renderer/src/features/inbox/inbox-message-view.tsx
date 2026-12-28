@@ -47,7 +47,7 @@ import {
 import type { DecisionOption } from '@shared/decision'
 import { createImeCompositionGuard, shouldSubmitOnEnterKeyDown } from '@shared/ime-guard'
 import { isTodoInboxItem, partitionInboxSenders } from '@shared/inbox-groups'
-import { spaceCjkLatin } from '@shared/overview-flow'
+import { formatCjkBoundaries } from '@shared/overview-flow'
 import type { RoutineRun } from '@shared/routines'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
@@ -187,7 +187,9 @@ export function InboxSenderTopBar({
     const parts: string[] = []
     const sessionBotName = sessionBot?.name ?? sender.session?.bot?.botName ?? null
     if (sessionBotName) {
-      parts.push(spaceCjkLatin(t('inbox.meta.botWork', { name: sessionBotName })))
+      parts.push(
+        formatCjkBoundaries((slot) => t('inbox.meta.botWork', { name: slot(sessionBotName) })),
+      )
     } else if (sender.placeLabel === 'routine') {
       parts.push(t('inbox.meta.routine'))
     } else if (sender.projectPath) {

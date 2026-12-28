@@ -8,7 +8,7 @@ import type { AgentInboxItem } from '@shared/agent-inbox'
 import { showsFailure, type SessionSummary } from '@shared/agent-host'
 import type { BotView } from '@shared/bots'
 import { getProjectOwnershipIndex } from '@shared/project-ownership'
-import { spaceCjkLatin } from '@shared/overview-flow'
+import { formatCjkBoundaries } from '@shared/overview-flow'
 import { FAILED_RUN_STATUSES, isActiveRun, type RoutineView } from '@shared/routines'
 import type { AgentId } from '@shared/thread'
 import type { TaskSummary } from '@shared/workflow'
@@ -1215,39 +1215,39 @@ export function overviewRowStatusLine(
       const step = labelOf(first)
       const runningCount = runningSteps.length
       if (first.question) {
-        return spaceCjkLatin(
-          runningCount > 0
-            ? t('overview.status.questionWithRunning', {
-                question: first.question,
+        return runningCount > 0
+          ? formatCjkBoundaries((slot) =>
+              t('overview.status.questionWithRunning', {
+                question: slot(first.question!),
                 count: runningCount,
-              })
-            : first.question,
-        )
+              }),
+            )
+          : first.question
       }
       if (first.state === 'error') {
-        return spaceCjkLatin(
+        return formatCjkBoundaries((slot) =>
           runningCount > 0
-            ? t('overview.status.stepErrorWithRunning', { step, count: runningCount })
-            : t('overview.status.stepError', { step }),
+            ? t('overview.status.stepErrorWithRunning', { step: slot(step), count: runningCount })
+            : t('overview.status.stepError', { step: slot(step) }),
         )
       }
       if (first.mode === 'review') {
-        return spaceCjkLatin(
+        return formatCjkBoundaries((slot) =>
           runningCount > 0
-            ? t('overview.status.stepReviewWithRunning', { step, count: runningCount })
-            : t('overview.status.stepReview', { step }),
+            ? t('overview.status.stepReviewWithRunning', { step: slot(step), count: runningCount })
+            : t('overview.status.stepReview', { step: slot(step) }),
         )
       }
-      return spaceCjkLatin(
+      return formatCjkBoundaries((slot) =>
         runningCount > 0
-          ? t('overview.status.stepWaitingWithRunning', { step, count: runningCount })
-          : t('overview.status.stepWaiting', { step }),
+          ? t('overview.status.stepWaitingWithRunning', { step: slot(step), count: runningCount })
+          : t('overview.status.stepWaiting', { step: slot(step) }),
       )
     }
     if (runningSteps.length > 0) {
-      return spaceCjkLatin(
+      return formatCjkBoundaries((slot) =>
         t('overview.status.stepsRunning', {
-          steps: runningSteps.map(labelOf).join(t('overview.away.sep')),
+          steps: runningSteps.map((s) => slot(labelOf(s))).join(t('overview.away.sep')),
         }),
       )
     }
@@ -1285,10 +1285,10 @@ export function overviewRowStatusLine(
       if (summary.activity) {
         const target = summary.activity.detail || summary.activity.title
         if (target) {
-          return spaceCjkLatin(
-            summary.activity.toolKind === 'execute'
-              ? t('overview.status.waitingRun', { target })
-              : t('overview.status.waitingApprove', { target }),
+          return formatCjkBoundaries((slot) =>
+            summary.activity!.toolKind === 'execute'
+              ? t('overview.status.waitingRun', { target: slot(target) })
+              : t('overview.status.waitingApprove', { target: slot(target) }),
           )
         }
       }
@@ -1299,7 +1299,11 @@ export function overviewRowStatusLine(
     }
     if (summary.activity) {
       const target = summary.activity.detail || summary.activity.title
-      if (target) return spaceCjkLatin(t('overview.status.waitingApprove', { target }))
+      if (target) {
+        return formatCjkBoundaries((slot) =>
+          t('overview.status.waitingApprove', { target: slot(target) }),
+        )
+      }
     }
     return t('overview.status.waitingDecision')
   }
