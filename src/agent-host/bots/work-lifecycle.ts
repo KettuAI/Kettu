@@ -166,6 +166,7 @@ export interface WorkLifecycleHost {
   emitBotChanged(bot: Bot): Promise<unknown>
   persistRequests(): Promise<void>
   persistHandoffs(): Promise<void>
+  onRequestCancelled?(requestId: string, sessionId: string | null): void
   reconcileHandoffsForRequest(request: BotRequest, options: { allowSettle: boolean }): Promise<void>
   refreshReleaseForRequest(bot: Bot | undefined, request: BotRequest): void
   drainAfter(request: BotRequest): void
@@ -360,6 +361,7 @@ export async function finalizeStoppedWork(
       request.summary = null
       request.error = null
       if (host.requestChildHandoffs.delete(request.id)) clearedChildOutcomes = true
+      host.onRequestCancelled?.(request.id, request.sessionId)
       delete request.cutAt
       delete request.reconnectedAt
       delete request.queuedSince
