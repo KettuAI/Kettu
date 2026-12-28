@@ -103,8 +103,8 @@
 }
 /* Small text on the light is a step stronger than on the plain page. */
 .ks-session-stage__body:has(> .kettu-start-glow > canvas) .kettu-pickup {
-  --composer-faint: rgb(from var(--canvas-ink) r g b / 60%);
-  --composer-muted: rgb(from var(--canvas-ink) r g b / 62%);
+  --composer-faint: rgb(from var(--composer-ink) r g b / 60%);
+  --composer-muted: rgb(from var(--composer-ink) r g b / 62%);
 }
 
 /* New session: the notes under the composer and the sessions to pick up. */

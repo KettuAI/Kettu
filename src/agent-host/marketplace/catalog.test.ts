@@ -3,8 +3,16 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  EXA_KEYLESS_MCP_URL,
+  EXA_MCP_ID,
+  EXA_OAUTH_MCP_URL,
+  FIGMA_LOCAL_MCP_URL,
+  FIGMA_MCP_ID,
+} from '@shared/marketplace'
+import {
   catalogFile,
   catalogSections,
+  isCuratedLocalServer,
   LISTINGS,
   MarketCatalogService,
   parseCatalogFile,
@@ -147,6 +155,56 @@ describe('Marketplace curated catalog', () => {
         },
       }),
     ])
+  })
+
+  it('pins Exa MCP to the ?login OAuth entrypoint while keeping public HTTPS guards enforced (#13481)', () => {
+    const sections = catalogSections({
+      [EXA_MCP_ID]: registryEntry(EXA_MCP_ID, 'Exa Search', EXA_KEYLESS_MCP_URL),
+    })
+
+    const search = sections.find((section) => section.id === 'search')
+    expect(search?.items).toEqual([
+      expect.objectContaining({
+        id: EXA_MCP_ID,
+        title: 'Exa Search',
+        official: true,
+        spec: {
+          type: 'http',
+          transport: 'streamable-http',
+          url: EXA_OAUTH_MCP_URL,
+          headers: [],
+          oauth: { flow: 'browser' },
+        },
+      }),
+    ])
+
+    // Public HTTPS spec overrides like Exa must not bypass local-fetch SSRF guards;
+    // curated loopback overrides like Figma remain allowed.
+    expect(
+      isCuratedLocalServer({
+        id: EXA_MCP_ID,
+        source: 'registry',
+        spec: {
+          type: 'http',
+          transport: 'streamable-http',
+          url: EXA_OAUTH_MCP_URL,
+          headers: [],
+          oauth: { flow: 'browser' },
+        },
+      }),
+    ).toBe(false)
+    expect(
+      isCuratedLocalServer({
+        id: FIGMA_MCP_ID,
+        source: 'registry',
+        spec: {
+          type: 'http',
+          transport: 'streamable-http',
+          url: FIGMA_LOCAL_MCP_URL,
+          headers: [],
+        },
+      }),
+    ).toBe(true)
   })
 
   it('parses legacy catalog files without ids and preserves valid ids arrays', () => {

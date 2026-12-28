@@ -1948,6 +1948,7 @@ export class AgentManager {
             throw new AgentRequestError('closed', 'The agent connection closed')
           }
           void this.usageLimits.readSignInMethod(slot)
+          await this.configWatch.recordStartupInitOptions(slot, runtime)
           diagnostics.event(agentId, 'ready', init.version ?? undefined)
           this.emit(slot)
           if (slot.optionsRefreshPending) {
@@ -6395,7 +6396,7 @@ export class AgentManager {
       if (slot.starting) slot.optionsRefreshPending = true
       return
     }
-    if (!slot.runtime.connection.unpromptedSessions) return
+    if (!this.configWatch.canReadRuntimeOptions(slot.runtime)) return
     if (slot.optionsRun) {
       slot.optionsRefreshPending = true
       return
@@ -6483,8 +6484,9 @@ export class AgentManager {
       }
       const runtime = shouldStart ? await this.ensureReady(agentId) : this.runtime(agentId)
       if (!runtime?.connection.unpromptedSessions) {
-        if (runtime) await freshness.unread?.(ctx, slot, check, 'unsupported', 'background')
-        return null
+        return runtime
+          ? this.configWatch.readInitOrMarkUnread(slot, runtime, folder, check, 'background')
+          : null
       }
       if (check?.list?.stale) await runtime.connection.refreshModels?.()
       const config = await this.readInHiddenSession(slot, runtime, log, folder, {
@@ -6589,7 +6591,7 @@ export class AgentManager {
       return
     }
     if (!runtime.connection.unpromptedSessions) {
-      await freshness.unread?.(ctx, slot, check, 'unsupported', 'first')
+      await this.configWatch.readInitOrMarkUnread(slot, runtime, undefined, check, 'first')
       return
     }
     let read: ConfigOption[] | null
@@ -8142,13 +8144,7 @@ export class AgentManager {
       })
     }
     this.configWatch.forgetOptionsFailures(slot)
-    if (
-      (slot.def.id === 'codebuddy' || slot.def.id === 'devin') &&
-      !slot.optionsRun &&
-      runtime.connection.unpromptedSessions
-    ) {
-      this.scheduleOptionsRefresh(slot)
-    }
+    if (this.configWatch.shouldRefreshAfterSignIn(slot, runtime)) this.scheduleOptionsRefresh(slot)
   }
 
   /** Stops the agent's sign-in in progress, whose `authenticate` then rejects. */

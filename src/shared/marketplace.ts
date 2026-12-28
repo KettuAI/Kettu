@@ -176,6 +176,15 @@ export const FIGMA_MCP_ID = 'com.figma.mcp/mcp'
 export const FIGMA_REMOTE_MCP_URL = 'https://mcp.figma.com/mcp'
 export const FIGMA_LOCAL_MCP_URL = 'http://127.0.0.1:3845/mcp'
 
+/**
+ * Exa's bare `/mcp` endpoint runs in anonymous keyless mode and answers HTTP 200 instead of an
+ * OAuth challenge; `?login` is Exa's documented OAuth entrypoint that answers HTTP 401 with
+ * `WWW-Authenticate` so browser OAuth launches.
+ */
+export const EXA_MCP_ID = 'ai.exa/exa'
+export const EXA_KEYLESS_MCP_URL = 'https://mcp.exa.ai/mcp'
+export const EXA_OAUTH_MCP_URL = 'https://mcp.exa.ai/mcp?login'
+
 export interface MarketCatalog {
   sections: CatalogSection[]
   fetchedAt: number | null // ms since the epoch the registry last answered; null when it never has
@@ -216,20 +225,53 @@ export function serverFor(server: MarketServer, agentId: AgentId): boolean {
 
 export const MARKET_NAME = /^[a-z0-9][a-z0-9_-]{0,47}$/
 
+const VENDOR_HOSTS = new Set(['github', 'gitlab'])
+const VENDOR_NOISE = new Set(['mcp', 'mcp-server', 'www'])
+
+function cleanServerSlug(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[^a-z0-9]+|[-_]+$/g, '')
+}
+
+function stripMcpWords(slug: string): string {
+  return cleanServerSlug(slug.replace(/^mcp[-_]?(?:server)?[-_]?|[-_]?mcp(?:[-_]?server)?$/gi, ''))
+}
+
+/** Derives a handle from the reverse-DNS or GitHub/GitLab namespace before `/` in a registry id. */
+function vendorHandle(namespace: string): string {
+  const raw = namespace
+    .split('.')
+    .map((part) => cleanServerSlug(part))
+    .filter(Boolean)
+  if (raw.length === 0) return ''
+  let parts = raw
+  if (parts.length >= 3 && VENDOR_HOSTS.has(parts[1]!)) {
+    parts = parts.slice(2)
+  } else if (parts.length >= 2) {
+    parts = parts.slice(1)
+  }
+  const meaningful = parts.filter((part) => !VENDOR_NOISE.has(part))
+  const chosen = meaningful.length > 0 ? meaningful : parts
+  return stripMcpWords(chosen.join('-'))
+}
+
 /**
  * The name agents call a registry server by: the last part of its registry name, without the
- * words every server has, made unique among Kettu's and never `kettu`, Kettu's own server's.
+ * words every server has. When that segment is generic (such as `<vendor>/mcp`), falls back to
+ * `fallback` (the listing title) or the vendor namespace before `/`, made unique among Kettu's
+ * and never `kettu`, Kettu's own server's.
  */
-export function serverName(id: string, kept: readonly MarketServer[]): string {
-  const last = id.split('/').pop() ?? id
-  const plain = (text: string) =>
-    text
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, '-')
-      .replace(/-{2,}/g, '-')
-      .replace(/^[^a-z0-9]+|[-_]+$/g, '')
-  const short = plain(last.replace(/^mcp[-_]?(server)?[-_]?|[-_]?mcp([-_]?server)?$/gi, ''))
-  const base = (short || plain(last)).slice(0, 40)
+export function serverName(id: string, kept: readonly MarketServer[], fallback?: string): string {
+  const slash = id.lastIndexOf('/')
+  const namespace = slash > 0 ? id.slice(0, slash) : ''
+  const last = slash >= 0 ? id.slice(slash + 1) : id
+  const short = stripMcpWords(cleanServerSlug(last))
+  const fromFallback = !short && fallback ? stripMcpWords(cleanServerSlug(fallback)) : ''
+  const fromVendor = !short && !fromFallback && namespace ? vendorHandle(namespace) : ''
+  const base = (short || fromFallback || fromVendor || cleanServerSlug(last)).slice(0, 40)
   return uniqueName(MARKET_NAME.test(base) ? base : 'server', kept)
 }
 
