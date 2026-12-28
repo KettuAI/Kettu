@@ -24,7 +24,7 @@ import type { SortableMarketCategory } from '@shared/marketplace-discover'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
-import { TopBar } from '@renderer/features/shell/top-bar'
+import { BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { pageIcon } from '@renderer/features/sidebar/sidebar-pages'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
 import { rowGlide } from '@renderer/lib/row-glide'
@@ -244,6 +244,7 @@ export function MarketNav({
             onPrefetch: onPrefetchPublish,
           })}
       </nav>
+      {!phone && <BarRoom fixed className="-mx-1.5" />}
       <Tooltip>
         <TooltipTrigger
           render={
@@ -323,7 +324,7 @@ export function MarketNav({
   }
   return (
     <TopBar className="pr-2.5">
-      <div className="@container/top-bar min-w-0 flex-1">
+      <div className="@container/top-bar h-full min-w-0 flex-1">
         <div className="mkt-top" data-find={finding || undefined}>
           {row}
         </div>

@@ -122,7 +122,9 @@ export function measureTitleBars({ room }) {
     bars.push(bar)
     // The agent's mark and other icons outside a button say something and do nothing.
     for (const icon of row.querySelectorAll('svg')) {
-      if (icon.closest(`${CONTROLS}, [role="radiogroup"], [data-slot="toggle-group"]`)) continue
+      if (icon.closest(`${CONTROLS}, label, [role="radiogroup"], [data-slot="toggle-group"]`)) {
+        continue
+      }
       const box = icon.getBoundingClientRect()
       if (box.width === 0 || !icon.checkVisibility({ visibilityProperty: true })) continue
       const x = box.left + box.width / 2
