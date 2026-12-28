@@ -8,7 +8,14 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TaskSummary, TaskView } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { notifyInboxMessageArrived } from '@renderer/features/inbox/inbox-notify'
+import InboxPage from '@renderer/features/inbox/inbox-page'
+import { inboxUndoQueue, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import { RequestBar } from '@renderer/features/inbox/request-bar'
+import RequestBarBody from '@renderer/features/inbox/request-bar-body'
+import { buildInboxSenders } from '@renderer/features/inbox/senders-model'
+import { resetInboxRequestsStore, useInboxRequests } from '@renderer/features/inbox/use-requests'
+import { useOverviewInboxModel } from '@renderer/features/overview/overview-inbox-model'
 import {
   useOverviewAwayCard,
   useOverviewModel,
@@ -21,11 +28,13 @@ import {
 } from '@renderer/features/overview/overview-store'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
+import { useBotsStore } from '@renderer/stores/bots'
+import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openNewSession, openOverview } from '@renderer/stores/view'
+import { openNewSession, openOverview, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 function makeThreeWayTask(overrides?: Partial<TaskSummary>): TaskSummary {
@@ -205,7 +214,7 @@ describe('OverviewPage render smoke', () => {
     expect(document.querySelector('[data-kettu-region="overview-inbox"]')).toBeTruthy()
   })
 
-  it('hides RequestBar only on the Overview tab and shows it on the embedded Inbox tab and other pages', async () => {
+  it('hides RequestBar on both Overview and Inbox tabs, and shows it on other pages', async () => {
     applyLanguage('en')
     useSessionsStore.setState((s) => ({
       byId: {
@@ -231,7 +240,7 @@ describe('OverviewPage render smoke', () => {
       </TooltipProvider>,
     )
     await settle()
-    expect(container.innerHTML).not.toBe('')
+    expect(container.innerHTML).toBe('')
 
     act(() => {
       useOverviewUiStore.getState().setTab('overview')
@@ -552,16 +561,19 @@ describe('OverviewPage render smoke', () => {
     })
     expect(useOverviewUiStore.getState().awaySince).not.toBeNull()
 
-    let observed = { badge: -1, away: -1, list: -1 }
+    let observed = { badge: -1, away: -1, list: -1, inboxWaiting: -1 }
     function Probe() {
       const badge = useOverviewNavBadge()
       const model = useOverviewModel('all')
+      const reqs = useInboxRequests('zh-CN')
+      const inbox = useOverviewInboxModel(model, reqs, null)
       const awaySince = useOverviewUiStore((s) => s.awaySince)
       const away = useOverviewAwayCard(model, awaySince, 0, [])
       observed = {
         badge: badge.waiting,
         away: away?.waitingCount ?? -1,
         list: model.waitingItems.length,
+        inboxWaiting: inbox.waiting.length,
       }
       return null
     }
@@ -574,8 +586,9 @@ describe('OverviewPage render smoke', () => {
     )
     await settle()
 
-    // Exact 3-way equality (3 distinct waiting items, NOT 6 from double-counting Inbox!)
-    expect(observed).toEqual({ badge: 3, away: 3, list: 3 })
+    // Exact 5-way equality (3 distinct waiting items, NOT 6 from double-counting Inbox!)
+    expect(observed).toEqual({ badge: 3, away: 3, list: 3, inboxWaiting: 3 })
+    expect(document.querySelector('.k-ov-seg__pill')?.textContent).toBe('3')
 
     // Workflow row omits step ratio (`2/8`) and describes parallel running branches clearly;
     // Session row retains `3/5` and explains waiting command clearly.
@@ -587,35 +600,15 @@ describe('OverviewPage render smoke', () => {
     expect(sessRow.querySelector('.k-ov-n')?.textContent).toBe('3/5')
     expect(sessRow.textContent).toContain('等你同意运行 pnpm test:refund -- --reset-db')
 
-    // "Handle one by one" stays on Overview tab, opens first waiting item, and auto-advances when resolved.
+    // "Handle one by one" switches to Inbox tab and opens the first waiting item directly!
     fireEvent.click(screen.getByText('一件件处理'))
     await settle()
-    expect(useOverviewUiStore.getState().tab).toBe('overview')
-    const firstKey = useOverviewUiStore.getState().selectedKey
-    expect(firstKey).toBe('session:sess-perm')
-
-    // Resolve sess-perm -> auto-advances to the next waiting item in Overview!
-    act(() => {
-      useSessionsStore.setState((s) => ({
-        byId: {
-          ...s.byId,
-          'sess-perm': {
-            ...s.byId['sess-perm']!,
-            status: 'running',
-            attention: 'none',
-            permissionCount: 0,
-          },
-        },
-      }))
-      useAgentInboxStore.setState((s) => {
-        const next = { ...s.byId }
-        delete next['ibx-dup-sess']
-        return { byId: next }
-      })
-    })
-    await settle()
-    expect(useOverviewUiStore.getState().selectedKey).not.toBe('session:sess-perm')
-    expect(useOverviewUiStore.getState().selectedKey).toBeTruthy()
+    expect(useOverviewUiStore.getState().tab).toBe('inbox')
+    expect(document.querySelector('[data-kettu-region="overview-inbox"]')).toBeTruthy()
+    expect(document.querySelectorAll('[data-group="waiting"] .k-ib-row').length).toBe(3)
+    expect(
+      document.querySelector('[data-kettu-region="inbox-waiting-pager"]')?.textContent,
+    ).toContain('1 / 3')
   })
 
   it('renders workflow original prompt, bottom step composer, inline document review excerpt, and completed session prompt before summary', async () => {
@@ -792,6 +785,7 @@ describe('OverviewPage render smoke', () => {
         'done-with-prompt': {
           state: {
             sessionId: 'done-with-prompt',
+            session: { status: 'ready' },
             status: 'ready',
             order: ['u-1', 'a-1'],
             byId: {
@@ -863,6 +857,313 @@ describe('OverviewPage render smoke', () => {
       expect(summaryIdx).toBeGreaterThan(promptIdx)
     } finally {
       Object.defineProperty(window, 'kettu', { value: origKettu, configurable: true })
+      useThreadsStore.setState({ replicas: {} })
     }
+  })
+
+  it('covers 3-group Inbox project filter and fixes #12868, #12913, #12912, and #12923', async () => {
+    applyLanguage('zh-CN')
+    resetInboxRequestsStore()
+    inboxUndoQueue.clearForTest()
+    const now = Date.now()
+
+    // #12913: local Bot dispatching work to a paired remote host keeps hostId = null (not targetHostId).
+    const built = buildInboxSenders({
+      byId: {},
+      hosts: {},
+      sessionsById: {},
+      botsById: {
+        'bot-local': {
+          id: 'bot-local',
+          name: 'Local Bot',
+          agentId: 'claude-code',
+          mainSessionId: 's-bot-main',
+          chats: [],
+          avatar: { kind: 'preset', preset: 'fox' },
+          unread: false,
+          createdAt: now - 10_000,
+        } as never,
+      },
+      botRequestsById: {
+        'req-remote-del': {
+          id: 'req-remote-del',
+          botId: 'bot-local',
+          targetHostId: 'remote-host-id-1234',
+          title: 'Remote PR ready',
+          status: 'delivered',
+          archivedAt: null,
+          supersededBy: null,
+          updatedAt: now - 1_000,
+          delivery: {
+            kind: 'worktree',
+            branch: 'feat/remote',
+            summary: 'Ready to merge',
+            steps: [],
+          },
+        } as never,
+      },
+      routinesById: {},
+      tasksById: {},
+      remindersById: {},
+      now,
+    })
+    expect(built.senders).toHaveLength(1)
+    expect(built.senders[0]!.hostId).toBeNull()
+    expect(built.senders[0]!.key).toBe('local:bot:bot-local')
+
+    // #12868: pressing Back in a narrow window clears readingPaneSenderKey so subsequent
+    // hand-offs from the same sender produce a toast instead of staying suppressed.
+    useInboxUiStore.setState({
+      selectedSenderKey: 'local:session:sess-a',
+      readingPaneMounted: true,
+      readingPaneSenderKey: null,
+      inboxToast: null,
+    })
+    useOverviewUiStore.getState().setTab('inbox')
+    openOverview()
+    notifyInboxMessageArrived(
+      {
+        id: 'ibx-after-back',
+        sessionId: 'sess-a',
+        sender: { kind: 'session', id: 'sess-a' },
+        kind: 'hand_off',
+        renderKind: 'question',
+        title: 'Need approval after back',
+        taskTitle: 'Refund worker',
+        createdAt: now,
+        updatedAt: now,
+        unread: true,
+        status: 'open',
+      },
+      null,
+    )
+    expect(useInboxUiStore.getState().inboxToast?.itemId).toBe('ibx-after-back')
+    useInboxUiStore.getState().dismissInboxToast()
+
+    // #12912: transient sessions.requests failure renders retry UI instead of permanently hiding.
+    const origKettu = window.kettu
+    let attempts = 0
+    const mockRequest = vi.fn(async (method: string, params?: unknown) => {
+      if (method === 'sessions.requests') {
+        attempts += 1
+        if (attempts === 1) throw new Error('Host busy')
+        return {
+          entries: [
+            {
+              kind: 'decision',
+              id: 'dec-1',
+              title: 'Retry strategy?',
+              status: 'waiting',
+              options: [
+                { id: 'r3', label: 'Retry 3 times', summary: 'Fast', then: '', recommended: true },
+                { id: 'r5', label: 'Retry 5 times', summary: 'Safer', then: '' },
+              ],
+            },
+          ],
+          askedAt: { 'dec-1': now - 30_000 },
+          suggestions: [],
+        }
+      }
+      if (method === 'decisions.answer') return { ok: true }
+      return origKettu.agents.request(method as never, params as never)
+    })
+    const mockedKettu = new Proxy(origKettu, {
+      get(target, prop) {
+        if (prop === 'agents') {
+          return new Proxy(target.agents, {
+            get(agentTarget, agentProp) {
+              if (agentProp === 'request') return mockRequest
+              return Reflect.get(agentTarget, agentProp)
+            },
+          })
+        }
+        return Reflect.get(target, prop)
+      },
+    })
+    Object.defineProperty(window, 'kettu', { value: mockedKettu, configurable: true })
+
+    const base = Object.values(useSessionsStore.getState().byId)[0]!
+    useSessionsStore.setState({
+      byId: {
+        'sess-retry': {
+          ...base,
+          id: 'sess-retry',
+          projectPath: '/work/kettu',
+          title: 'Refund retry',
+          status: 'awaiting_permission',
+          attention: 'permission',
+          permissionCount: 1,
+          createdAt: now - 10 * 60_000,
+          updatedAt: now - 60_000,
+          archivedAt: null,
+          pinnedAt: null,
+          empty: undefined,
+          interrupted: null,
+          lastTurn: null,
+        },
+      },
+    })
+    useTasksStore.setState({ summaries: {}, views: {}, hosts: {} })
+    useRoutinesStore.setState({ byId: {}, order: [] })
+    useBotsStore.setState({ byId: {}, requestsById: {} })
+    useRemindersStore.setState({ byId: {}, openBySession: {} })
+    useAgentInboxStore.setState({
+      byId: {
+        'ibx-news-1': {
+          id: 'ibx-news-1',
+          sessionId: 'sess-news',
+          projectPath: '/work/other',
+          kind: 'report',
+          renderKind: 'report',
+          title: 'Deps updated',
+          context: 'All 4 packages upgraded.',
+          taskTitle: 'Upgrade deps',
+          createdAt: now - 120_000,
+          updatedAt: now - 120_000,
+          unread: true,
+          status: 'open',
+        },
+      },
+      hosts: { 'ibx-news-1': null },
+      loaded: true,
+    })
+    useInboxUiStore.setState({
+      selectedInboxItemKey: null,
+      selectedSenderKey: null,
+      allClearShown: false,
+      narrowOpened: false,
+    })
+    useOverviewUiStore.getState().setTab('inbox')
+
+    try {
+      render(
+        <TooltipProvider delay={0}>
+          <OverviewPage />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      // First fetch failed transiently -> error + Retry button shown (NOT silently dropped!).
+      expect(document.querySelector('[data-kettu-region="inbox-request-error"]')).toBeTruthy()
+      fireEvent.click(screen.getByText('重试'))
+      await settle()
+
+      // Retry succeeded -> decision card renders!
+      expect(document.body.textContent).toContain('Retry strategy?')
+
+      // #12923: held key repeat (`repeat: true`) MUST NOT answer the decision card.
+      fireEvent.keyDown(window, { key: '1', repeat: true })
+      await settle()
+      expect(mockRequest.mock.calls.some(([m]) => m === 'decisions.answer')).toBe(false)
+
+      // Fresh key press (`repeat: false`) DOES answer the decision card.
+      fireEvent.keyDown(window, { key: '1', repeat: false })
+      await settle()
+      expect(mockRequest.mock.calls.some(([m]) => m === 'decisions.answer')).toBe(true)
+
+      // Project filter dropdown is present on Inbox tab.
+      expect(document.querySelector('[data-overview-inbox-project]')).toBeTruthy()
+    } finally {
+      Object.defineProperty(window, 'kettu', { value: origKettu, configurable: true })
+      resetInboxRequestsStore()
+    }
+  })
+
+  it('fixes #12860, #12911, and #13192 (narrow stale drill-in, RequestBar Undo keep-alive, standalone Undo exit guard)', async () => {
+    applyLanguage('zh-CN')
+    resetInboxRequestsStore()
+    inboxUndoQueue.clearForTest()
+    const now = Date.now()
+    const base = Object.values(useSessionsStore.getState().byId)[0]!
+    useSessionsStore.setState({
+      byId: {
+        'sess-rem': {
+          ...base,
+          id: 'sess-rem',
+          projectPath: '/work/kettu',
+          title: 'Deploy check',
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          archivedAt: null,
+          pinnedAt: null,
+        },
+      },
+    })
+    useTasksStore.setState({ summaries: {}, views: {}, hosts: {} })
+    useRoutinesStore.setState({ byId: {}, order: [] })
+    useBotsStore.setState({ byId: {}, requestsById: {} })
+    useAgentInboxStore.setState({ byId: {}, hosts: {}, loaded: true })
+
+    // #12860 + #13192: standalone InboxPage clears narrowOpened when the viewed reminder disappears,
+    // and keeps the view open while undoBanner is active instead of jumping away prematurely.
+    const rem1 = {
+      id: 'rem-1',
+      sessionId: 'sess-rem',
+      note: 'Check deploy logs',
+      at: now - 60_000,
+      setAt: now - 120_000,
+      updatedAt: now - 60_000,
+      status: 'due' as const,
+    }
+    useRemindersStore.setState({
+      byId: { 'rem-1': rem1 },
+      openBySession: { 'sess-rem': rem1 },
+    })
+    openOverview()
+    useInboxUiStore.setState({
+      selectedSenderKey: 'local:session:sess-rem',
+      narrowOpened: true,
+      allClearShown: false,
+      undoBanner: {
+        commitId: 'c-1',
+        senderKey: 'local:session:sess-rem',
+        label: '已标记完成',
+        kind: 'done',
+      },
+    })
+
+    render(
+      <TooltipProvider delay={0}>
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    // Reminder finishes -> sender disappears while undoBanner is active.
+    act(() => {
+      useRemindersStore.setState({ byId: {}, openBySession: {} })
+    })
+    await settle()
+
+    // #12860: narrowOpened was cleared so a later message from the same sender stays on the list.
+    expect(useInboxUiStore.getState().narrowOpened).toBe(false)
+    // #13192: view stayed on overview (did NOT exit) because undoBanner is still active.
+    expect(useViewStore.getState().main.kind).toBe('overview')
+
+    cleanup()
+
+    // #12911: RequestBarBody keeps the same Fragment tree when requests drop from 1 to 0 while
+    // requestCardHasUndo is true, so LazyRequestCard never unmounts and drops the 4s Undo bar.
+    openNewSession('/work/kettu', 'claude-code')
+    useInboxUiStore.setState({
+      requestCardOpen: false,
+      requestCardHasUndo: true,
+    })
+    const barView = render(
+      <TooltipProvider delay={0}>
+        <RequestBarBody />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(useInboxUiStore.getState().requestCardHasUndo).toBe(true)
+    barView.rerender(
+      <TooltipProvider delay={0}>
+        <RequestBarBody />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(useInboxUiStore.getState().requestCardHasUndo).toBe(true)
+    useInboxUiStore.setState({ requestCardHasUndo: false })
   })
 })

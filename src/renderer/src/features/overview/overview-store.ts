@@ -74,6 +74,7 @@ function writeDismissedAway(state: AwayDismissedState): void {
 interface OverviewUiState {
   tab: OverviewTab
   kind: OverviewFilterKind
+  inboxProjectFilter: string | null
   foldedProjects: Record<string, boolean>
   expandedSubs: Record<string, boolean>
   idleExpanded: boolean
@@ -92,6 +93,7 @@ interface OverviewUiState {
   dismissedAwayIds: string[]
   setTab(tab: OverviewTab): void
   setKind(kind: OverviewFilterKind): void
+  setInboxProjectFilter(projectKey: string | null): void
   toggleProject(projectKey: string): void
   toggleSubs(itemKey: string): void
   setIdleExpanded(expanded: boolean): void
@@ -112,6 +114,7 @@ const initialDismissed = readDismissedAway()
 export const useOverviewUiStore = create<OverviewUiState>()((set, get) => ({
   tab: readStoredTab(),
   kind: 'all',
+  inboxProjectFilter: null,
   foldedProjects: {},
   expandedSubs: {},
   idleExpanded: false,
@@ -132,6 +135,10 @@ export const useOverviewUiStore = create<OverviewUiState>()((set, get) => ({
 
   setKind(kind) {
     set({ kind })
+  },
+
+  setInboxProjectFilter(inboxProjectFilter) {
+    set({ inboxProjectFilter })
   },
 
   toggleProject(projectKey) {
@@ -218,6 +225,7 @@ export const useOverviewUiStore = create<OverviewUiState>()((set, get) => ({
     set({
       tab: 'overview',
       kind: 'all',
+      inboxProjectFilter: null,
       foldedProjects: {},
       expandedSubs: {},
       idleExpanded: false,

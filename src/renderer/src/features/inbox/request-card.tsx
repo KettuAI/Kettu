@@ -463,12 +463,14 @@ export function RequestCardBody({
 export function EntryRequestBody({
   item,
   ts,
+  omitQuestionHeading = false,
   onAnswered,
   onEnlargeDecision,
   onClose,
 }: {
   item: InboxEntryItem
   ts: ReturnType<typeof useTranslation<'session'>>['t']
+  omitQuestionHeading?: boolean
   onAnswered: (record: UndoRecord) => void
   onEnlargeDecision: (sessionId: string, entryId: string) => void
   onClose: () => void
@@ -593,7 +595,9 @@ export function EntryRequestBody({
   // Keyboard shortcuts for Question (1-9) and Decision (1-4) and Destructive (Mod+Enter).
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) {
+        return
+      }
       const target = event.target as HTMLElement | null
       const typing =
         target?.tagName === 'INPUT' ||
@@ -804,9 +808,11 @@ export function EntryRequestBody({
       const allowsText = q.allowsText || q.options.length === 0
       return (
         <div>
-          <p className="k-ib-q" dir="auto">
-            {q.question}
-          </p>
+          {!omitQuestionHeading && (
+            <p className="k-ib-q" dir="auto">
+              {q.question}
+            </p>
+          )}
           <div ref={OPTS_GLIDE} className="k-ib-opts">
             {q.options.map((opt, idx) => {
               const parsed = splitRecommendedOption(opt.label)
@@ -870,9 +876,11 @@ export function EntryRequestBody({
   if (decisionEntry) {
     return (
       <div>
-        <p className="k-ib-q" dir="auto">
-          {decisionEntry.title}
-        </p>
+        {!omitQuestionHeading && (
+          <p className="k-ib-q" dir="auto">
+            {decisionEntry.title}
+          </p>
+        )}
         <div ref={OPTS_GLIDE} className="k-ib-opts">
           {decisionEntry.options.map((opt, idx) => (
             <button

@@ -54,6 +54,8 @@ export interface InboxSenderRow {
   name: string
   /** Secondary context (project name, "routine", etc.) without computer name. */
   placeLabel: string | null
+  /** Associated project path for filtering (null for scratch / project-less items). */
+  projectPath: string | null
   /** Agent mark to draw when not a Bot. */
   agentId: AgentId | null
   /** Qualified Bot id in `useBotsStore` when `sender.kind === 'bot'`. */
@@ -396,7 +398,7 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
     if (!isPendingBotWorktreeDelivery(req)) continue
     const bot = botsById[req.botId]
     if (!bot) continue
-    const hostId = botHost(req.botId) ?? req.targetHostId ?? null
+    const hostId = botHost(req.botId)
     const sender: AgentInboxSender = { kind: 'bot', id: rawBotId(bot.id) }
     const key = inboxSenderHostKey(hostId, sender)
     const list = pendingDeliveriesByBotKey.get(key) ?? []
@@ -477,15 +479,20 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
               snoozedRem?.reminder.note ||
               sender.id
 
+    const rawProjectPath =
+      session?.scratch === true
+        ? null
+        : (latest?.projectPath ??
+          session?.projectPath ??
+          task?.projectPath ??
+          routine?.projectPath ??
+          null)
     const placeLabel =
       sender.kind === 'bot'
         ? null
         : sender.kind === 'routine'
           ? 'routine'
-          : projectPlaceOf(
-              latest?.projectPath ?? session?.projectPath ?? task?.projectPath,
-              session?.scratch,
-            )
+          : projectPlaceOf(rawProjectPath ?? undefined, session?.scratch)
 
     const agentId = latest?.agentId ?? session?.agentId ?? bot?.agentId ?? routine?.agentId ?? null
 
@@ -531,6 +538,7 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
       sender,
       name,
       placeLabel,
+      projectPath: rawProjectPath,
       agentId,
       botKeyId,
       bot,
@@ -858,7 +866,7 @@ export function computeInboxBadge(input: ComputeInboxBadgeInput): ComputedInboxB
     if (!isPendingBotWorktreeDelivery(req)) continue
     const bot = watchBot(req.botId)
     if (!bot) continue
-    const hostId = botHost(req.botId) ?? req.targetHostId ?? null
+    const hostId = botHost(req.botId)
     const sender: AgentInboxSender = { kind: 'bot', id: rawBotId(bot.id) }
     getBucket(hostId, sender).hasPendingDelivery = true
   }

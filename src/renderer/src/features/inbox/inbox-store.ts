@@ -8,6 +8,7 @@ import { INBOX_UNDO_MS, InboxUndoQueue } from '@shared/inbox-undo'
 import type { AgentId } from '@shared/thread'
 import { openOverview, openSession, useViewStore } from '@renderer/stores/view'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 
 export interface InboxToastPayload {
   itemId: string
@@ -109,6 +110,12 @@ let commitSeq = 0
 interface InboxUiStore {
   /** Currently selected sender key in the Inbox list. */
   selectedSenderKey: string | null
+  /** Currently selected unified Inbox item key (covers blocking requests, tasks, routines, and senders). */
+  selectedInboxItemKey: string | null
+  /** Whether an Inbox reading view is mounted (tracks visible sender accurately across narrow Back). */
+  readingPaneMounted: boolean
+  /** Sender key currently visible in the Inbox reading pane (null on narrow list / Overview tab). */
+  readingPaneSenderKey: string | null
   /** True right after clearing the last Todo so the main area shows the all-clear state. */
   allClearShown: boolean
   /** In a narrow window (< 760px), whether the user drilled into a sender's message. */
@@ -146,6 +153,16 @@ interface InboxUiStore {
     senderKey: string | null,
     options?: { narrowOpen?: boolean; holdInNews?: boolean; showAllClear?: boolean },
   ): void
+  selectInboxItem(
+    itemKey: string | null,
+    options?: {
+      senderKey?: string | null
+      narrowOpen?: boolean
+      holdInNews?: boolean
+      showAllClear?: boolean
+    },
+  ): void
+  setReadingPaneState(mounted: boolean, senderKey: string | null): void
   closeNarrowMessage(): void
   holdSenderUnread(senderKey: string | null): void
   clearHeldNews(): void
@@ -180,6 +197,9 @@ interface InboxUiStore {
 
 export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
   selectedSenderKey: null,
+  selectedInboxItemKey: null,
+  readingPaneMounted: false,
+  readingPaneSenderKey: null,
   allClearShown: false,
   narrowOpened: false,
   heldUnreadSenderKey: null,
@@ -207,6 +227,7 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
             : null
       return {
         selectedSenderKey: senderKey,
+        selectedInboxItemKey: null,
         allClearShown:
           options?.showAllClear !== undefined
             ? options.showAllClear
@@ -220,9 +241,43 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
       }
     }),
 
+  selectInboxItem: (itemKey, options) =>
+    set((s) => {
+      const senderKey = options?.senderKey ?? null
+      const nextHeldNews =
+        options?.holdInNews === true && senderKey
+          ? senderKey
+          : senderKey && senderKey === s.heldNewsSenderKey
+            ? s.heldNewsSenderKey
+            : null
+      return {
+        selectedInboxItemKey: itemKey,
+        selectedSenderKey: senderKey,
+        allClearShown:
+          options?.showAllClear !== undefined
+            ? options.showAllClear
+            : itemKey !== null
+              ? false
+              : s.allClearShown,
+        narrowOpened: options?.narrowOpen ?? (itemKey !== null ? s.narrowOpened : false),
+        heldUnreadSenderKey:
+          senderKey && s.heldUnreadSenderKey === senderKey ? s.heldUnreadSenderKey : null,
+        heldNewsSenderKey: nextHeldNews,
+        inboxToast: senderKey && s.inboxToast?.senderKey === senderKey ? null : s.inboxToast,
+      }
+    }),
+
+  setReadingPaneState: (readingPaneMounted, readingPaneSenderKey) =>
+    set((s) =>
+      s.readingPaneMounted === readingPaneMounted && s.readingPaneSenderKey === readingPaneSenderKey
+        ? s
+        : { readingPaneMounted, readingPaneSenderKey },
+    ),
+
   closeNarrowMessage: () =>
     set({
       narrowOpened: false,
+      readingPaneSenderKey: null,
       heldUnreadSenderKey: null,
       heldNewsSenderKey: null,
     }),
@@ -466,6 +521,7 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 
 /** Opens Inbox focused on a specific sender (e.g. from the new-message toast). */
 export function openInboxSender(senderKey: string): void {
+  useOverviewUiStore.getState().setTab('inbox')
   useInboxUiStore.getState().selectSender(senderKey, { narrowOpen: true, showAllClear: false })
   useInboxUiStore.getState().dismissInboxToast()
   openOverview()

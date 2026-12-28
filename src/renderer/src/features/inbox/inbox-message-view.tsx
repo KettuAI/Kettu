@@ -9,8 +9,11 @@
 import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
+  Archive03Icon,
+  ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
+  ArrowUp01Icon,
   ArrowUp02Icon,
   ArrowUpRight01Icon,
   BubbleChatIcon,
@@ -52,6 +55,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { showToast, toast } from '@renderer/components/ui/toast'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { askCustomTime, openTimeMenu, sessionTimeAsk } from '@renderer/features/reminders/model'
 import { DecisionPreviewMedia } from '@renderer/features/session/decision/decision-preview'
 import { SafeMarkdown } from '@renderer/features/session/markdown/safe-markdown'
@@ -64,7 +68,9 @@ import { rowGlide } from '@renderer/lib/row-glide'
 import { sendErrorMessage } from '@renderer/lib/send-once'
 import { useNow } from '@renderer/lib/use-now'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useOtherHosts } from '@renderer/stores/hosts'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { completeReminder, setReminder } from '@renderer/stores/reminders'
 import { markSessionUnread } from '@renderer/stores/sessions'
 import { openArtifact, openRoutine, openSession, openTask } from '@renderer/stores/view'
@@ -134,15 +140,26 @@ function clampLabel(text: string): string {
   return `${trimmed.slice(0, AGENT_INBOX_LIMITS.maxLabelChars - 1)}…`
 }
 
+export interface InboxWaitingPager {
+  current: number
+  total: number
+  onPrev: () => void
+  onNext: () => void
+}
+
 /** Shared top bar for both message reading view and Bot chat inside Inbox. */
 export function InboxSenderTopBar({
   sender,
   narrow,
+  embedded = false,
+  pager,
   extraEnd,
   onAfterRemove,
 }: {
   sender: InboxSenderRow
   narrow: boolean
+  embedded?: boolean
+  pager?: InboxWaitingPager | null
   extraEnd?: ReactNode
   onAfterRemove: () => void
 }) {
@@ -150,13 +167,27 @@ export function InboxSenderTopBar({
   const now = useNow()
   const hostName = useHostName()
   const otherHosts = useOtherHosts()
+  const projects = useProjectsStore((s) => s.projects)
+  const botsById = useBotsStore((s) => s.byId)
   const closeNarrowMessage = useInboxUiStore((s) => s.closeNarrowMessage)
   const [menuOpen, setMenuOpen] = useState(false)
 
+  const sessionBot = useMemo(() => {
+    if (sender.bot) return null
+    const botId = sender.session?.bot?.botId
+    return botId ? (botsById[botId] ?? null) : null
+  }, [sender.bot, sender.session?.bot?.botId, botsById])
+
   const subtitle = useMemo(() => {
     const parts: string[] = []
-    if (sender.placeLabel === 'routine') {
+    const sessionBotName = sessionBot?.name ?? sender.session?.bot?.botName ?? null
+    if (sessionBotName) {
+      parts.push(t('inbox.meta.botWork', { name: sessionBotName }))
+    } else if (sender.placeLabel === 'routine') {
       parts.push(t('inbox.meta.routine'))
+    } else if (sender.projectPath) {
+      const matched = projects.find((p) => p.path === sender.projectPath)
+      parts.push(matched?.name || sender.placeLabel || '')
     } else if (sender.placeLabel) {
       parts.push(sender.placeLabel)
     }
@@ -164,8 +195,18 @@ export function InboxSenderTopBar({
       const hName = hostName(sender.hostId)
       if (hName) parts.push(hName)
     }
-    return parts.join(t('inbox.meta.sep'))
-  }, [sender.placeLabel, sender.hostId, otherHosts.length, hostName, t])
+    return parts.filter(Boolean).join(t('inbox.meta.sep'))
+  }, [
+    sessionBot?.name,
+    sender.session?.bot?.botName,
+    sender.placeLabel,
+    sender.projectPath,
+    sender.hostId,
+    projects,
+    otherHosts.length,
+    hostName,
+    t,
+  ])
 
   const timeMeta = useMemo(() => {
     const at = formatInboxTime(
@@ -243,8 +284,8 @@ export function InboxSenderTopBar({
     }
   }, [sender, onAfterRemove, t])
 
-  return (
-    <TopBar className="k-ib-top">
+  const headerContent = (
+    <>
       {narrow && (
         <button
           type="button"
@@ -257,7 +298,16 @@ export function InboxSenderTopBar({
         </button>
       )}
       <span className="k-ib-top__mark">
-        <InboxSenderMark sender={sender} size={17} botSize={22} />
+        {sessionBot ? (
+          <BotAvatar
+            avatar={sessionBot.avatar}
+            name={sessionBot.name}
+            botId={sessionBot.id}
+            size={22}
+          />
+        ) : (
+          <InboxSenderMark sender={sender} size={17} botSize={22} />
+        )}
       </span>
       <span className="k-ib-top__name" dir="auto">
         {sender.name}
@@ -267,10 +317,33 @@ export function InboxSenderTopBar({
           {subtitle}
         </span>
       )}
-      {timeMeta && <time className="k-ib-top__time">{timeMeta}</time>}
+      {!embedded && timeMeta && <time className="k-ib-top__time">{timeMeta}</time>}
       <span className="flex-1" />
       <BarGroup>
         {extraEnd}
+        {pager && pager.total > 1 && (
+          <span className="k-oi-turn" data-kettu-region="inbox-waiting-pager">
+            <span>{t('inbox.requests.pager', { current: pager.current, total: pager.total })}</span>
+            <button
+              type="button"
+              className="ui-as-icon-btn app-region-no-drag"
+              aria-label={t('inbox.requests.previous')}
+              title={t('inbox.requests.previous')}
+              onClick={pager.onPrev}
+            >
+              <Icon icon={ArrowUp01Icon} size={15} stroke={2} />
+            </button>
+            <button
+              type="button"
+              className="ui-as-icon-btn app-region-no-drag"
+              aria-label={t('inbox.requests.next')}
+              title={t('inbox.requests.next')}
+              onClick={pager.onNext}
+            >
+              <Icon icon={ArrowDown01Icon} size={15} stroke={2} />
+            </button>
+          </span>
+        )}
         {canOpenSession && (
           <button
             type="button"
@@ -313,8 +386,14 @@ export function InboxSenderTopBar({
           </DropdownMenuContent>
         </DropdownMenu>
       </BarGroup>
-    </TopBar>
+    </>
   )
+
+  if (embedded) {
+    return <header className="k-oi-from">{headerContent}</header>
+  }
+
+  return <TopBar className="k-ib-top">{headerContent}</TopBar>
 }
 
 interface AttachmentRowSpec {
@@ -355,13 +434,19 @@ function laterPresetLabelKey(id: InboxLaterPresetId): InboxLaterLabelKey {
 export function InboxMessageView({
   sender,
   narrow,
+  embedded = false,
+  pager,
   replyInputRef,
   onAfterRemove,
+  onAfterTodoAdvance,
 }: {
   sender: InboxSenderRow
   narrow: boolean
+  embedded?: boolean
+  pager?: InboxWaitingPager | null
   replyInputRef: React.RefObject<HTMLInputElement | null>
   onAfterRemove: () => void
+  onAfterTodoAdvance?: (settledKind: 'item' | 'reminder', sameSenderHasMore: boolean) => void
 }) {
   const { t, i18n } = useTranslation('overview')
   const now = useNow()
@@ -600,6 +685,10 @@ export function InboxMessageView({
             sender.dueReminder !== null ||
             sender.pendingDeliveries.length > 0
           : sender.activeTodoCount > 0 || sender.pendingDeliveries.length > 0
+      if (onAfterTodoAdvance) {
+        onAfterTodoAdvance(settledKind, sameSenderHasMore)
+        return
+      }
       if (sameSenderHasMore) return
 
       if (narrow) {
@@ -632,6 +721,7 @@ export function InboxMessageView({
       closeNarrowMessage,
       senders,
       selectSender,
+      onAfterTodoAdvance,
     ],
   )
 
@@ -1083,12 +1173,36 @@ export function InboxMessageView({
     </DropdownMenu>
   ) : null
 
+  const isArchivedSession = Boolean(sender.session?.archivedAt != null)
+  const readTimeLabel = formatInboxTime(
+    sender.latest ? sender.latest.createdAt : sender.latestAt,
+    i18n.language,
+    now,
+  )
+
   return (
     <div className="k-ib-sheet" data-kettu-region="inbox-message">
-      <InboxSenderTopBar sender={sender} narrow={narrow} onAfterRemove={onAfterRemove} />
+      <InboxSenderTopBar
+        sender={sender}
+        narrow={narrow}
+        embedded={embedded}
+        pager={pager}
+        onAfterRemove={onAfterRemove}
+      />
 
       <div className="k-ib-talk">
         <article key={messageKey} className="k-ib-read">
+          {(embedded || isArchivedSession) && (readTimeLabel || isArchivedSession) && (
+            <div className="k-oi-read-meta">
+              {readTimeLabel && <time>{readTimeLabel}</time>}
+              {isArchivedSession && (
+                <span className="k-oi-arch" data-kettu-region="inbox-archived-notice">
+                  <Icon icon={Archive03Icon} size={13} stroke={1.8} />
+                  <span>{t('inbox.meta.sessionArchived')}</span>
+                </span>
+              )}
+            </div>
+          )}
           {hasSeparateReminder && sender.dueReminder && (
             <section
               className="k-ib-reminder"

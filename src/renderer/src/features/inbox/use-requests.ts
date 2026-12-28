@@ -52,6 +52,18 @@ interface InboxRequestsStore {
 
 const requestQueue = createConcurrencyQueue(6)
 const inFlight = new Map<string, string>()
+const retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const retryAttempts = new Map<string, number>()
+const RETRY_DELAYS_MS = [2_000, 5_000, 10_000] as const
+
+function clearSessionRetry(sessionId: string): void {
+  const timer = retryTimers.get(sessionId)
+  if (timer !== undefined) {
+    clearTimeout(timer)
+    retryTimers.delete(sessionId)
+  }
+  retryAttempts.delete(sessionId)
+}
 const lastObserved = new Map<
   string,
   { permissionCount: number; turnStartedAt: number | null; archived: boolean }
@@ -71,6 +83,7 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
         if (keep.has(id)) next[id] = bucket
         else {
           inFlight.delete(id)
+          clearSessionRetry(id)
           changed = true
         }
       }
@@ -78,6 +91,7 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
     }),
   invalidateSession: (sessionId, options) => {
     inFlight.delete(sessionId)
+    clearSessionRetry(sessionId)
     const bumpVersion = options?.bumpVersion ?? true
     set((s) => {
       const clearBucket = options?.clearBucket === true && sessionId in s.bySession
@@ -95,7 +109,10 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
   },
   invalidateSessions: (sessionIds, options) => {
     if (sessionIds.length === 0) return
-    for (const id of sessionIds) inFlight.delete(id)
+    for (const id of sessionIds) {
+      inFlight.delete(id)
+      clearSessionRetry(id)
+    }
     set((s) => {
       const nextVersions = { ...s.versions }
       let nextBySession: Record<string, SessionRequestsBucket> | null = null
@@ -155,6 +172,7 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
   },
   forgetSession: (sessionId) => {
     inFlight.delete(sessionId)
+    clearSessionRetry(sessionId)
     set((s) => {
       if (!(sessionId in s.bySession) && !(sessionId in s.versions)) return s
       const nextBySession = { ...s.bySession }
@@ -174,6 +192,7 @@ function fetchSessionRequests(sessionId: string, signature: string): void {
       try {
         const result = await host('sessions.requests', { sessionId })
         if (inFlight.get(sessionId) !== signature) return
+        clearSessionRetry(sessionId)
         const suggestions = result.suggestions ?? []
         const receive = useSuggestionsStore.getState().receive
         for (const suggestion of suggestions) receive(suggestion)
@@ -192,9 +211,27 @@ function fetchSessionRequests(sessionId: string, signature: string): void {
           entries: [],
           askedAt: {},
           suggestions: [],
-          loaded: true,
+          loaded: false,
           error: errorMessage(caught),
         })
+        const attempt = retryAttempts.get(sessionId) ?? 0
+        if (attempt < RETRY_DELAYS_MS.length && !retryTimers.has(sessionId)) {
+          retryAttempts.set(sessionId, attempt + 1)
+          const delay = RETRY_DELAYS_MS[attempt]!
+          const timer = setTimeout(() => {
+            retryTimers.delete(sessionId)
+            const summary = useSessionsStore.getState().byId[sessionId]
+            if (!summary || summary.archivedAt !== null || userWaitingCount(summary) <= 0) {
+              retryAttempts.delete(sessionId)
+              return
+            }
+            inFlight.delete(sessionId)
+            useInboxRequestsStore.setState((s) => ({
+              versions: { ...s.versions, [sessionId]: (s.versions[sessionId] ?? 0) + 1 },
+            }))
+          }, delay)
+          retryTimers.set(sessionId, timer)
+        }
       } finally {
         if (inFlight.get(sessionId) === signature) inFlight.delete(sessionId)
       }
@@ -258,6 +295,9 @@ export function inboxHostOpened(hostId: string | null): void {
 
 export function resetInboxRequestsStore(): void {
   inFlight.clear()
+  for (const timer of retryTimers.values()) clearTimeout(timer)
+  retryTimers.clear()
+  retryAttempts.clear()
   lastObserved.clear()
   mountSeq = 0
   useInboxRequestsStore.setState({ bySession: {}, versions: {} })
@@ -504,7 +544,7 @@ export function useInboxRequests(language: string): InboxRequestItem[] {
         }
       }
 
-      if (addedForSession === 0 && !bucket?.loaded) {
+      if (addedForSession === 0 && (!bucket?.loaded || bucket?.error)) {
         const hostId = hostOfPath(summary.projectPath)
         items.push({
           source: 'loading',
@@ -521,6 +561,7 @@ export function useInboxRequests(language: string): InboxRequestItem[] {
           title: summary.title?.trim() || summary.id,
           subtitleSession: summary.title?.trim() || summary.id,
           askedAt: summary.updatedAt,
+          error: bucket?.error ?? null,
         })
       }
     }

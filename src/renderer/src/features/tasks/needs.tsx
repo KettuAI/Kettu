@@ -118,8 +118,25 @@ function useTaskRequest(taskId: string) {
 }
 
 /** What waits for you on the task, a card each, in the order it came. */
-export function NeedCards({ view }: { view: TaskView }) {
-  return <Needs key={view.id} view={view} needs={view.needs} className="mt-2 flex flex-col gap-3" />
+export function NeedCards({
+  view,
+  inlineDocumentPreview = false,
+  onOpenArtifact,
+}: {
+  view: TaskView
+  inlineDocumentPreview?: boolean
+  onOpenArtifact?: (artifactId: string) => void
+}) {
+  return (
+    <Needs
+      key={view.id}
+      view={view}
+      needs={view.needs}
+      className="mt-2 flex flex-col gap-3"
+      inlineDocumentPreview={inlineDocumentPreview}
+      onOpenArtifact={onOpenArtifact}
+    />
+  )
 }
 
 /** The cards pause when one handled elsewhere leaves and the ones below move to where it was. */
