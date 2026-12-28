@@ -7,6 +7,7 @@ import { AiMagicIcon, PaintBoardIcon } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { CatalogSort, SortableMarketCategory } from '@shared/marketplace-discover'
+import { DropdownMenuSeparator } from '@renderer/components/ui/dropdown-menu'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { CatalogOffCard } from './catalog-off-card'
@@ -239,7 +240,7 @@ function OrderPick({
           ))}
           {kind !== 'workflow' && model.makers.length > 1 && (
             <>
-              <hr className="mkt-menu-line" />
+              <DropdownMenuSeparator />
               <small className="mkt-menu-head">{t('market.sort.publisher')}</small>
               {model.makers.slice(0, MAKERS).map((one) => (
                 <MarketChoice

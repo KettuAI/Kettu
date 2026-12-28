@@ -17,6 +17,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { MARKET_PEOPLE_LIMITS, type MarketIssue, type MarketIssuePost } from '@shared/market-people'
 import { compareVersions } from '@shared/market-publish'
+import { DropdownMenuSeparator } from '@renderer/components/ui/dropdown-menu'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { DialogClose } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
@@ -36,7 +37,7 @@ import {
   MarketDialogFoot,
   MarketDialogHead,
 } from './market-dialog'
-import { ItemButton, MoreMenu } from './market-item'
+import { ItemButton, MoreMenu, SideTop } from './market-item'
 import { MakerAvatar } from './market-person'
 import { Facts, MarketButton, MarketChoice, MarketPick } from './market-ui'
 import { askPeople, keepPeople, refreshPeople, usePeople } from './people-data'
@@ -103,6 +104,7 @@ function Issue({ issue }: { issue: MarketIssue }) {
   const [reporting, setReporting] = useState(false)
   const person = usePersonWord()
   const name = workName(issue.listing)
+  const action = useIssueAction(issue, here, name)
   const idea = issue.kind === 'idea'
   const writes = issue.owner || issue.yours || here.version !== null
   return (
@@ -119,25 +121,25 @@ function Issue({ issue }: { issue: MarketIssue }) {
       </div>
       <aside className="mkt-side">
         <div className="mkt-side__a">
-          <div className="mkt-side__go">
-            <IssueAction issue={issue} here={here} name={name} />
-            {!issue.yours && (
-              <MoreMenu
-                name={issue.title}
-                actions={[
-                  {
-                    label: t('market.do.report'),
-                    icon: Flag01Icon,
-                    onSelect: () => setReporting(true),
-                  },
-                ]}
-              />
-            )}
-          </div>
-          <div className="mkt-state-row">
-            <IssueState issue={issue} mine={issue.owner} />
-            {issue.owner && isOpenIssue(issue) && <SetState issue={issue} />}
-          </div>
+          <SideTop
+            action={action}
+            menu={
+              !issue.yours && (
+                <MoreMenu
+                  name={issue.title}
+                  actions={[
+                    {
+                      label: t('market.do.report'),
+                      icon: Flag01Icon,
+                      onSelect: () => setReporting(true),
+                    },
+                  ]}
+                />
+              )
+            }
+            state={<IssueState issue={issue} mine={issue.owner} />}
+            toggle={issue.owner && isOpenIssue(issue) && <SetState issue={issue} />}
+          />
           <Facts
             items={[
               {
@@ -172,15 +174,11 @@ function Issue({ issue }: { issue: MarketIssue }) {
 }
 
 /** The page's one step: for its publisher, having it done; for others, their part of it. */
-function IssueAction({
-  issue,
-  here,
-  name,
-}: {
-  issue: MarketIssue
-  here: ReturnType<typeof useWorkHere>
-  name: string
-}) {
+function useIssueAction(
+  issue: MarketIssue,
+  here: ReturnType<typeof useWorkHere>,
+  name: string,
+): ReactNode {
   const { t } = useTranslation('marketplace')
   const meToo = useMeToo()
   const update = useUpdateWork(issue.listing.id)
@@ -191,9 +189,8 @@ function IssueAction({
     setBusy(true)
     void work().finally(() => setBusy(false))
   }
-  const nothing = <span className="flex-1" />
   if (issue.owner) {
-    if (!isOpenIssue(issue)) return nothing
+    if (!isOpenIssue(issue)) return null
     return (
       <ItemButton deed="get" onClick={askToFix}>
         <Icon icon={MagicWand01Icon} size={16} />
@@ -203,14 +200,14 @@ function IssueAction({
   }
   if (issue.state === 'fixed') {
     const { update: next } = here
-    if (!next || (issue.fixedIn && compareVersions(next, issue.fixedIn) < 0)) return nothing
+    if (!next || (issue.fixedIn && compareVersions(next, issue.fixedIn) < 0)) return null
     return (
       <ItemButton deed="new" busy={busy} onClick={() => run(update)}>
         {t('market.feedback.updateTo', { version: next })}
       </ItemButton>
     )
   }
-  if (!isOpenIssue(issue) || issue.yours || here.version === null) return nothing
+  if (!isOpenIssue(issue) || issue.yours || here.version === null) return null
   const on = issue.hit
   return (
     <button
@@ -306,7 +303,7 @@ function SetState({ issue }: { issue: MarketIssue }) {
                 void set('seen')
               }}
             />
-            <div className="mx-menu__sep" role="separator" />
+            <DropdownMenuSeparator />
             <MarketChoice
               label={t('market.feedback.set.fixed')}
               line={t('market.feedback.set.fixedLine')}

@@ -778,11 +778,16 @@
   gap: 6px;
   margin-right: -6px;
 }
-.mkt-side__go:has(> .mkt-side__none) {
-  height: 0;
-  margin: 0;
-  translate: 0 14px;
+/* The menu alone, on a line of its own: closer to the edge, as the state is. */
+.mkt-side__go--menu {
   justify-content: flex-end;
+  margin-top: -6px;
+}
+.mkt-side__go--menu:empty {
+  display: none;
+}
+.mkt .mkt-side__go--menu:not(:empty) + .mkt-facts {
+  margin-top: 2px;
 }
 .mkt .mkt-go {
   flex: 1;
@@ -799,8 +804,18 @@
   margin-top: 8px;
   border-bottom: 1px solid var(--border-subtle);
 }
+.mkt-state-row:first-child {
+  margin-top: -8px;
+}
 .mkt-state-row .mkt-status {
   flex: 1;
+}
+/* The menu's dots line up with the edge, not its hover. */
+.mkt-state-row > .mkt-ib {
+  margin: 0 -4px;
+}
+.mkt-state-row > .mkt-ib:last-child {
+  margin-right: -6px;
 }
 .mkt .mkt-facts {
   margin-top: 8px;
@@ -1689,73 +1704,15 @@
   opacity: 0.55;
   cursor: default;
 }
-/* menus */
+/* menus: the app's own, as wide as their words */
 .mkt-menu {
-  gap: 0;
   width: max-content;
   min-width: calc(196px * var(--ui-scale));
   max-width: min(320px * var(--ui-scale), calc(100vw - 24px));
-  padding: 5px;
-  border-radius: 12px;
-  font-size: calc(13px * var(--ui-scale));
-  color: var(--text-primary);
 }
-.mkt-menu > [role='menu'] {
-  position: relative;
-  isolation: isolate;
-  --glide-fill-bg: var(--bg-hover);
-}
-.mkt-mi {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  min-height: calc(28px * var(--ui-scale));
-  padding: 4px 9px;
-  border: 0;
-  border-radius: 7px;
-  background: none;
-  font: inherit;
-  line-height: calc(18px * var(--ui-scale));
-  text-align: left;
-  color: inherit;
-  cursor: pointer;
-}
-.mkt-mi:focus-visible {
-  background: var(--bg-hover);
-  outline: none;
-}
-.mkt-mi:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.mkt-mi > svg {
-  flex: none;
-  color: var(--text-tertiary);
-}
-.mkt-mi > span:not([class]) {
-  flex: 1;
-  min-width: 0;
-}
-.mkt-mi[data-danger],
-.mkt-mi[data-danger] > svg {
-  color: var(--danger);
-}
-.mkt-mi__n {
-  margin-left: auto;
-  padding-left: 12px;
-  font-size: calc(12px * var(--ui-scale));
-  font-variant-numeric: tabular-nums;
-  color: var(--text-tertiary);
-}
-.mkt-mi__on {
-  display: inline-flex;
-  flex: none;
-  margin-left: auto;
-  padding-left: 8px;
-}
-.mkt-mi__n + .mkt-mi__on {
-  margin-left: 0;
+/* The check stands in the middle of an entry of two lines, as its badge does. */
+.mkt-menu [data-slot='dropdown-menu-checkbox-item-indicator'] {
+  height: 100%;
 }
 .mkt-mi2 {
   display: grid;
@@ -1859,12 +1816,6 @@
   font-size: calc(13px * var(--ui-scale));
   line-height: calc(19px * var(--ui-scale));
   color: var(--text-secondary);
-}
-.mkt-menu-line {
-  height: 1px;
-  margin: 5px 8px;
-  border: 0;
-  background: var(--border-subtle);
 }
 .mkt-menu-head {
   display: block;

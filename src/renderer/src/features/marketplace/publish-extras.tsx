@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { linkText } from '@shared/listing-links'
 import { CATEGORIES } from '@shared/market-categories'
 import { LICENSE_ID, LISTING_EXAMPLES_MAX } from '@shared/market-publish'
+import { DropdownMenuSeparator } from '@renderer/components/ui/dropdown-menu'
 import { cn } from '@renderer/lib/utils'
 import { MarketButton, MarketChoice, MarketPick, Shelf } from './market-ui'
 import { InPlace, type PublishMode } from './publish-page'
@@ -162,7 +163,7 @@ export function LicensePick({
               }}
             />
           ))}
-          <div className="mx-menu__sep" role="separator" />
+          <DropdownMenuSeparator />
           <MarketChoice
             label={t('market.draft.otherLicense')}
             onSelect={() => {

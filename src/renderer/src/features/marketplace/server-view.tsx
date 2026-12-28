@@ -600,16 +600,14 @@ function ServerHere({
           ]}
         />
       }
-      state={
-        <>
-          <MarketStatus tone={tone[standing]}>{word}</MarketStatus>
-          <SettingSwitch
-            label={t('listing.switch', { name: thing.name })}
-            checked={server.on}
-            disabled={pluginOff}
-            onChange={turn}
-          />
-        </>
+      state={<MarketStatus tone={tone[standing]}>{word}</MarketStatus>}
+      toggle={
+        <SettingSwitch
+          label={t('listing.switch', { name: thing.name })}
+          checked={server.on}
+          disabled={pluginOff}
+          onChange={turn}
+        />
       }
       facts={said.facts}
       notice={notice}

@@ -24,6 +24,7 @@ import {
   startReviewFailureMessage,
 } from '@shared/market-publish-flow'
 import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
+import { DropdownMenuSeparator } from '@renderer/components/ui/dropdown-menu'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { errorMessage } from '@renderer/lib/host'
@@ -593,7 +594,7 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
                       askAgent(t('published.askPrompt'), null)
                     }}
                   />
-                  <div className="mx-menu__sep" role="separator" />
+                  <DropdownMenuSeparator />
                   <MarketChoice
                     icon={ArrowUpRight01Icon}
                     label={t('publishFlow.sheet.formatGuide')}
