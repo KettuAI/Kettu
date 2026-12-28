@@ -1,13 +1,6 @@
 /* What Marketplace lists share beside their cards: paging, marked search words and the offline
    notes. */
 
-.mx-menu__sep {
-  border: 0;
-  height: 1px;
-  margin: 5px 6px;
-  background: var(--border-subtle);
-}
-
 .mx-pager-wrap {
   display: flex;
   flex-direction: column;

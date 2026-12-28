@@ -419,16 +419,14 @@ function SkillHere({
           ]}
         />
       }
-      state={
-        <>
-          <MarketStatus tone={status.tone}>{status.word}</MarketStatus>
-          <SettingSwitch
-            label={t('listing.switch', { name: thing.name })}
-            checked={skill.on}
-            disabled={pluginOff}
-            onChange={(on) => void setSkillOn(scope, skill.id, on)}
-          />
-        </>
+      state={<MarketStatus tone={status.tone}>{status.word}</MarketStatus>}
+      toggle={
+        <SettingSwitch
+          label={t('listing.switch', { name: thing.name })}
+          checked={skill.on}
+          disabled={pluginOff}
+          onChange={(on) => void setSkillOn(scope, skill.id, on)}
+        />
       }
       facts={facts}
       notice={notice || undefined}

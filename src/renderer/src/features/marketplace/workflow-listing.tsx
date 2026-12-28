@@ -294,16 +294,18 @@ function WorkflowPage({
                   : t('market.is.on')}
               </MarketStatus>
             )}
-            <SettingSwitch
-              label={t('listing.switch', { name })}
-              checked={enabled}
-              disabled={toggling || offline}
-              onChange={(on) => {
-                setToggling(true)
-                void setWorkflowEnabled(scope, entry.id, on).finally(() => setToggling(false))
-              }}
-            />
           </>
+        }
+        toggle={
+          <SettingSwitch
+            label={t('listing.switch', { name })}
+            checked={enabled}
+            disabled={toggling || offline}
+            onChange={(on) => {
+              setToggling(true)
+              void setWorkflowEnabled(scope, entry.id, on).finally(() => setToggling(false))
+            }}
+          />
         }
         facts={[
           installsFact(t, listing?.visibility === 'private' ? null : listing?.installs),

@@ -600,16 +600,14 @@ function PluginPage({
         about={about}
         action={action}
         menu={<MoreMenu name={name} actions={menu.actions} />}
-        state={
-          <>
-            <PluginStatus plugin={plugin} state={state} />
-            <SettingSwitch
-              label={t('listing.switch', { name })}
-              checked={plugin.enabled}
-              disabled={busy || offline}
-              onChange={setOn}
-            />
-          </>
+        state={<PluginStatus plugin={plugin} state={state} />}
+        toggle={
+          <SettingSwitch
+            label={t('listing.switch', { name })}
+            checked={plugin.enabled}
+            disabled={busy || offline}
+            onChange={setOn}
+          />
         }
         facts={[
           installsFact(t, listing?.visibility === 'private' ? null : listing?.installs),

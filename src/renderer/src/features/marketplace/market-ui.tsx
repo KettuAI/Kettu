@@ -21,9 +21,16 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
-import { pageGlide, rowGlide } from '@renderer/lib/row-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { cn } from '@renderer/lib/utils'
 import { opens } from './market-rows'
 import { shortNumber, useInstallsText } from './market-numbers'
@@ -34,8 +41,6 @@ import { shortNumber, useInstallsText } from './market-numbers'
  * already, and `tip` gives points.
  */
 export type MarketDeed = 'get' | 'link' | 'new' | 'warn' | 'own' | 'tip'
-
-const glideMenu = pageGlide('.mkt-mi', ':focus-visible')
 
 const glideChips = rowGlide('.mkt-chips > button', '[aria-pressed="true"]')
 
@@ -323,13 +328,13 @@ export function MarketPick({
   const open = asked ?? own
   const setOpen = onOpenChange ?? setOwn
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
+    // Not modal: the backdrop would hand a click outside to the row that holds the menu.
+    <DropdownMenu modal={false} open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger
         render={
           <button
             type="button"
             className={cn(bare ? 'mkt-ib' : 'mkt-pick-b', className)}
-            aria-haspopup="menu"
             aria-label={bare ? menuLabel : undefined}
             title={bare ? menuLabel : undefined}
             onClick={(event) => event.stopPropagation()}
@@ -339,13 +344,18 @@ export function MarketPick({
         {icon}
         {label}
         {!bare && <Icon icon={ArrowDown01Icon} size={12} />}
-      </PopoverTrigger>
-      <PopoverContent align="end" sideOffset={6} className="mkt-menu">
-        <div ref={glideMenu} role="menu" aria-label={menuLabel}>
-          {children(() => setOpen(false))}
-        </div>
-      </PopoverContent>
-    </Popover>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        sideOffset={6}
+        className="mkt-menu"
+        aria-label={menuLabel}
+        // The menu may hang from a card that opens on a click, which hears its clicks too.
+        onClick={(event) => event.stopPropagation()}
+      >
+        {children(() => setOpen(false))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 
@@ -373,19 +383,8 @@ export function MarketChoice({
   disabled?: boolean
   onSelect: () => void
 }) {
-  return (
-    <button
-      type="button"
-      role={on === undefined ? 'menuitem' : 'menuitemradio'}
-      aria-checked={on}
-      className="mkt-mi"
-      data-danger={danger || undefined}
-      disabled={disabled}
-      onClick={(event) => {
-        event.stopPropagation()
-        onSelect()
-      }}
-    >
+  const words = (
+    <>
       {mark ?? (icon && <Icon icon={icon} size={15} />)}
       {line ? (
         <span className="mkt-mi2">
@@ -393,15 +392,34 @@ export function MarketChoice({
           <small>{line}</small>
         </span>
       ) : (
-        <span>{label}</span>
+        <span className="min-w-0 flex-1">{label}</span>
       )}
-      {badge !== undefined && <span className="mkt-mi__n">{badge}</span>}
-      {on && (
-        <span className="mkt-mi__on" aria-hidden>
-          <Icon icon={Tick02Icon} size={14} />
-        </span>
-      )}
-    </button>
+      {badge !== undefined && <DropdownMenuShortcut>{badge}</DropdownMenuShortcut>}
+    </>
+  )
+  // Whoever draws the menu closes it, since some let several be chosen.
+  if (on === undefined) {
+    return (
+      <DropdownMenuItem
+        variant={danger ? 'destructive' : 'default'}
+        disabled={disabled}
+        closeOnClick={false}
+        onClick={onSelect}
+      >
+        {words}
+      </DropdownMenuItem>
+    )
+  }
+  return (
+    <DropdownMenuCheckboxItem
+      role="menuitemradio"
+      checked={on}
+      disabled={disabled}
+      closeOnClick={false}
+      onClick={onSelect}
+    >
+      {words}
+    </DropdownMenuCheckboxItem>
   )
 }
 

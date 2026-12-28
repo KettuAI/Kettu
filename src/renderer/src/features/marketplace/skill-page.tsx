@@ -296,16 +296,14 @@ function BuiltinSkillPage({ name, back }: { name: string; back: ItemBack }) {
           </ItemButton>
         )
       }
-      state={
-        <>
-          <MarketStatus tone={on ? 'ok' : 'off'}>{status}</MarketStatus>
-          <SettingSwitch
-            label={t('listing.switch', { name: title })}
-            checked={on}
-            disabled={offWithGroup}
-            onChange={(next) => void setBuiltinSkillOn(scope, name, next)}
-          />
-        </>
+      state={<MarketStatus tone={on ? 'ok' : 'off'}>{status}</MarketStatus>}
+      toggle={
+        <SettingSwitch
+          label={t('listing.switch', { name: title })}
+          checked={on}
+          disabled={offWithGroup}
+          onChange={(next) => void setBuiltinSkillOn(scope, name, next)}
+        />
       }
       facts={[
         { label: t('market.facts.worksWith'), value: t('market.facts.allAgents') },
