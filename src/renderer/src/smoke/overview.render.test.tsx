@@ -5,17 +5,26 @@
 // - Switcher between Overview and embedded Inbox, RequestBar hiding on Overview, and Away card
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { TaskSummary } from '@shared/workflow'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { TaskSummary, TaskView } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { RequestBar } from '@renderer/features/inbox/request-bar'
+import {
+  useOverviewAwayCard,
+  useOverviewModel,
+  useOverviewNavBadge,
+} from '@renderer/features/overview/overview-model'
 import OverviewPage from '@renderer/features/overview/overview-page'
-import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
+import {
+  OVERVIEW_AWAY_THRESHOLD_MS,
+  useOverviewUiStore,
+} from '@renderer/features/overview/overview-store'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { openNewSession, openOverview } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
@@ -196,7 +205,7 @@ describe('OverviewPage render smoke', () => {
     expect(document.querySelector('[data-kettu-region="overview-inbox"]')).toBeTruthy()
   })
 
-  it('hides RequestBar while Overview is open and shows it on other pages', async () => {
+  it('hides RequestBar only on the Overview tab and shows it on the embedded Inbox tab and other pages', async () => {
     applyLanguage('en')
     useSessionsStore.setState((s) => ({
       byId: {
@@ -206,6 +215,7 @@ describe('OverviewPage render smoke', () => {
     }))
 
     openOverview()
+    useOverviewUiStore.getState().setTab('overview')
     const { container, rerender } = render(
       <TooltipProvider delay={0}>
         <RequestBar variant="activity" />
@@ -214,7 +224,19 @@ describe('OverviewPage render smoke', () => {
     await settle()
     expect(container.innerHTML).toBe('')
 
-    act(() => openNewSession(null, null))
+    act(() => useOverviewUiStore.getState().setTab('inbox'))
+    rerender(
+      <TooltipProvider delay={0}>
+        <RequestBar variant="activity" />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(container.innerHTML).not.toBe('')
+
+    act(() => {
+      useOverviewUiStore.getState().setTab('overview')
+      openNewSession(null, null)
+    })
     rerender(
       <TooltipProvider delay={0}>
         <RequestBar variant="activity" />
@@ -336,5 +358,511 @@ describe('OverviewPage render smoke', () => {
     fireEvent.click(idleToggle!)
     await settle()
     expect(document.querySelector('[data-overview-row="session:quiet-old"]')).toBeTruthy()
+  })
+
+  it('deduplicates waiting counts across sidebar badge, Away card, and Overview list (session + workflow + routine)', async () => {
+    applyLanguage('zh-CN')
+    const now = Date.now()
+    const base = Object.values(useSessionsStore.getState().byId)[0]!
+    const flow = makeThreeWayTask({
+      steps: [
+        {
+          id: 'rule',
+          name: '定规则',
+          state: 'done',
+          rounds: 1,
+          agentId: 'claude-code',
+          sessionId: 's-rule',
+          startedAt: now - 30 * 60_000,
+          endedAt: now - 20 * 60_000,
+        },
+        {
+          id: 'web',
+          name: '网页',
+          mode: 'review',
+          state: 'needs_you',
+          rounds: 1,
+          agentId: 'claude-code',
+          sessionId: 's-web',
+          startedAt: now - 20 * 60_000,
+          endedAt: null,
+        },
+        {
+          id: 'api',
+          name: '服务端',
+          state: 'running',
+          rounds: 1,
+          agentId: 'codex',
+          sessionId: 's-api',
+          startedAt: now - 15 * 60_000,
+          endedAt: null,
+        },
+        {
+          id: 'app',
+          name: '手机',
+          state: 'running',
+          rounds: 1,
+          agentId: 'claude-code',
+          sessionId: 's-app',
+          startedAt: now - 12 * 60_000,
+          endedAt: null,
+        },
+      ],
+    })
+
+    useSessionsStore.setState({
+      byId: {
+        'sess-perm': {
+          ...base,
+          id: 'sess-perm',
+          agentId: 'claude-code',
+          projectPath: '/work/kettu',
+          title: '退款回调校验',
+          status: 'awaiting_permission',
+          attention: 'permission',
+          permissionCount: 1,
+          createdAt: now - 25 * 60_000,
+          updatedAt: now - 2 * 60_000,
+          archivedAt: null,
+          pinnedAt: null,
+          empty: undefined,
+          interrupted: null,
+          plan: { done: 3, total: 5, current: null },
+          activity: {
+            entryId: 'e-1',
+            toolKind: 'execute',
+            title: 'Run tests',
+            detail: 'pnpm test:refund -- --reset-db',
+            startedAt: now - 2 * 60_000,
+          },
+        },
+      },
+    })
+    useTasksStore.setState({
+      summaries: { [flow.id]: flow },
+      views: {},
+      hosts: { [flow.id]: null },
+    })
+    useRoutinesStore.setState({
+      byId: {
+        'r-night': {
+          id: 'r-night',
+          name: '夜间备份',
+          prompt: 'Run backup check',
+          agentId: 'claude-code',
+          projectPath: '/work/kettu',
+          options: [],
+          trigger: { kind: 'schedule', schedule: { kind: 'cron', expression: '0 3 * * *' } },
+          scope: { level: 'read', web: false },
+          timeLimitMinutes: 30,
+          keptRunSessions: 25,
+          enabled: true,
+          state: 'on',
+          nextRunAt: now + 3_600_000,
+          pause: null,
+          activeRun: null,
+          lastRun: {
+            id: 'run-1',
+            routineId: 'r-night',
+            trigger: 'schedule',
+            scheduledFor: now - 60 * 60_000,
+            count: 1,
+            status: 'failed',
+            reason: null,
+            sessionId: null,
+            startedAt: now - 60 * 60_000,
+            endedAt: now - 59 * 60_000,
+            workingMs: 60_000,
+            stopReason: null,
+            error: { message: 'HTTP 401' },
+            output: null,
+            usage: null,
+            changedFiles: [],
+            seen: false,
+          },
+          unseen: { failed: 3, ended: 0 },
+          runs: 3,
+          sessions: 3,
+          recent: [],
+          createdAt: now - 86_400_000,
+          updatedAt: now - 59 * 60_000,
+          checkedThrough: now - 59 * 60_000,
+        },
+      },
+      order: ['r-night'],
+    })
+    // Add overlapping open Inbox hand-offs for the SAME session, SAME workflow step, and SAME routine!
+    useAgentInboxStore.setState({
+      byId: {
+        'ibx-dup-sess': {
+          id: 'ibx-dup-sess',
+          sessionId: 'sess-perm',
+          kind: 'hand_off',
+          renderKind: 'approval',
+          title: '需要你确认退款测试',
+          taskTitle: '退款回调校验',
+          createdAt: now - 2 * 60_000,
+          updatedAt: now - 2 * 60_000,
+          unread: true,
+          status: 'open',
+        },
+        'ibx-dup-flow': {
+          id: 'ibx-dup-flow',
+          sessionId: 's-web',
+          kind: 'hand_off',
+          renderKind: 'question',
+          title: '网页审阅等待中',
+          taskTitle: 'Coupon stacking rules',
+          createdAt: now - 3 * 60_000,
+          updatedAt: now - 3 * 60_000,
+          unread: true,
+          status: 'open',
+        },
+        'ibx-dup-routine': {
+          id: 'ibx-dup-routine',
+          sessionId: 'routine-run-1',
+          routineId: 'r-night',
+          sender: { kind: 'routine', id: 'r-night' },
+          kind: 'failed',
+          renderKind: 'report',
+          title: '夜间备份失败',
+          taskTitle: '夜间备份',
+          times: 3,
+          createdAt: now - 59 * 60_000,
+          updatedAt: now - 59 * 60_000,
+          unread: true,
+          status: 'open',
+        },
+      },
+      hosts: { 'ibx-dup-sess': null, 'ibx-dup-flow': null, 'ibx-dup-routine': null },
+      loaded: true,
+    })
+
+    // Away threshold must be 15 minutes (10m should NOT trigger; 20m SHOULD trigger).
+    expect(OVERVIEW_AWAY_THRESHOLD_MS).toBe(15 * 60 * 1000)
+    act(() => {
+      useOverviewUiStore.getState().noteWindowLeft(now - 10 * 60_000)
+      useOverviewUiStore.getState().noteWindowReturned(now)
+    })
+    expect(useOverviewUiStore.getState().awaySince).toBeNull()
+
+    act(() => {
+      useOverviewUiStore.getState().noteWindowLeft(now - 20 * 60_000)
+      useOverviewUiStore.getState().noteWindowReturned(now)
+    })
+    expect(useOverviewUiStore.getState().awaySince).not.toBeNull()
+
+    let observed = { badge: -1, away: -1, list: -1 }
+    function Probe() {
+      const badge = useOverviewNavBadge()
+      const model = useOverviewModel('all')
+      const awaySince = useOverviewUiStore((s) => s.awaySince)
+      const away = useOverviewAwayCard(model, awaySince, 0, [])
+      observed = {
+        badge: badge.waiting,
+        away: away?.waitingCount ?? -1,
+        list: model.waitingItems.length,
+      }
+      return null
+    }
+
+    render(
+      <TooltipProvider delay={0}>
+        <Probe />
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    // Exact 3-way equality (3 distinct waiting items, NOT 6 from double-counting Inbox!)
+    expect(observed).toEqual({ badge: 3, away: 3, list: 3 })
+
+    // Workflow row omits step ratio (`2/8`) and describes parallel running branches clearly;
+    // Session row retains `3/5` and explains waiting command clearly.
+    const flowRow = document.querySelector(`[data-overview-row="task:${flow.id}"]`)!
+    expect(flowRow.querySelector('.k-ov-n')?.textContent).toBe('')
+    expect(flowRow.textContent).toContain('网页等你审阅，2 路还在做')
+
+    const sessRow = document.querySelector('[data-overview-row="session:sess-perm"]')!
+    expect(sessRow.querySelector('.k-ov-n')?.textContent).toBe('3/5')
+    expect(sessRow.textContent).toContain('等你同意运行 pnpm test:refund -- --reset-db')
+
+    // "Handle one by one" stays on Overview tab, opens first waiting item, and auto-advances when resolved.
+    fireEvent.click(screen.getByText('一件件处理'))
+    await settle()
+    expect(useOverviewUiStore.getState().tab).toBe('overview')
+    const firstKey = useOverviewUiStore.getState().selectedKey
+    expect(firstKey).toBe('session:sess-perm')
+
+    // Resolve sess-perm -> auto-advances to the next waiting item in Overview!
+    act(() => {
+      useSessionsStore.setState((s) => ({
+        byId: {
+          ...s.byId,
+          'sess-perm': {
+            ...s.byId['sess-perm']!,
+            status: 'running',
+            attention: 'none',
+            permissionCount: 0,
+          },
+        },
+      }))
+      useAgentInboxStore.setState((s) => {
+        const next = { ...s.byId }
+        delete next['ibx-dup-sess']
+        return { byId: next }
+      })
+    })
+    await settle()
+    expect(useOverviewUiStore.getState().selectedKey).not.toBe('session:sess-perm')
+    expect(useOverviewUiStore.getState().selectedKey).toBeTruthy()
+  })
+
+  it('renders workflow original prompt, bottom step composer, inline document review excerpt, and completed session prompt before summary', async () => {
+    applyLanguage('zh-CN')
+    const now = Date.now()
+    const base = Object.values(useSessionsStore.getState().byId)[0]!
+    const flow = makeThreeWayTask()
+    const fullView: TaskView = {
+      ...flow,
+      from: flow.from ?? null,
+      text: '让一单能用两张优惠券，退款时也算得对。这里是补充说明，长文本默认折叠。',
+      workflow: {
+        format: 2,
+        name: '多端一起做',
+        shortName: '多端一起做',
+        description: '',
+        locales: {},
+        sendBackLimit: 3,
+        steps: [
+          {
+            id: 'rule',
+            name: 'Rules',
+            mode: 'auto',
+            prompt: '',
+            by: 'agent',
+            handIn: 'note',
+            youReview: false,
+            outcomes: [{ name: 'Done', to: ['api', 'web'], end: null, limit: null }],
+            hint: null,
+            reviewOf: [],
+            tools: { mcp: [], skills: [] },
+          },
+          {
+            id: 'api',
+            name: 'Backend',
+            mode: 'auto',
+            prompt: '',
+            by: 'agent',
+            handIn: 'note',
+            youReview: false,
+            outcomes: [{ name: 'Done', to: ['join'], end: null, limit: null }],
+            hint: null,
+            reviewOf: [],
+            tools: { mcp: [], skills: [] },
+          },
+          {
+            id: 'web',
+            name: 'Web',
+            mode: 'review',
+            prompt: '',
+            by: 'agent',
+            handIn: 'document',
+            youReview: true,
+            outcomes: [{ name: 'Done', to: ['join'], end: null, limit: null }],
+            hint: null,
+            reviewOf: [],
+            tools: { mcp: [], skills: [] },
+          },
+          {
+            id: 'join',
+            name: 'Integration',
+            mode: 'auto',
+            prompt: '',
+            by: 'agent',
+            handIn: 'outcome',
+            youReview: false,
+            outcomes: [{ name: 'Pass', to: [], end: 'done', limit: null }],
+            hint: null,
+            reviewOf: [],
+            tools: { mcp: [], skills: [] },
+          },
+        ],
+      },
+      workflowHash: 'h1',
+      pins: {},
+      notes: [],
+      waiting: [],
+      arrows: [],
+      deliverables: [],
+      needs: [{ kind: 'review', stepId: 'web', roundId: 'r-web-1' }],
+      rounds: [
+        {
+          id: 'r-web-1',
+          stepId: 'web',
+          n: 1,
+          state: 'reviewing',
+          by: { agentId: 'claude-code', model: null, effort: null },
+          pickedBy: { kind: 'first' },
+          reason: null,
+          sessionId: 's-web',
+          branch: 'kettu/coupon',
+          queuedAt: now - 10 * 60_000,
+          startedAt: now - 10 * 60_000,
+          endedAt: null,
+          outcome: 'Done',
+          note: '结算页直接选券。',
+          document: { artifactId: 'art-doc-1', version: 1, title: '网页界面稿' },
+          deliverables: [],
+          sentBack: null,
+          stuck: null,
+          asking: false,
+          merge: null,
+        },
+      ],
+    }
+
+    const origKettu = window.kettu
+    const docBytes = new TextEncoder().encode(
+      '# 网页界面稿\n\n入口放在结算页金额上方，最多选两张券，不能一起用的自动变灰。',
+    )
+    const mockRequest = vi.fn(async (method: string, params?: unknown) => {
+      if (method === 'artifacts.read') {
+        return {
+          title: '网页界面稿',
+          version: 1,
+          html: '',
+          files: [{ path: 'document.md', size: docBytes.byteLength }],
+          type: { name: 'document', format: 1 },
+        }
+      }
+      if (method === 'artifacts.file') {
+        return { type: 'text/markdown', bytes: docBytes.buffer }
+      }
+      return origKettu.agents.request(method as never, params as never)
+    })
+    const mockedKettu = new Proxy(origKettu, {
+      get(target, prop) {
+        if (prop === 'agents') {
+          return new Proxy(target.agents, {
+            get(agentTarget, agentProp) {
+              if (agentProp === 'request') return mockRequest
+              return Reflect.get(agentTarget, agentProp)
+            },
+          })
+        }
+        return Reflect.get(target, prop)
+      },
+    })
+    Object.defineProperty(window, 'kettu', { value: mockedKettu, configurable: true })
+
+    useTasksStore.setState({
+      summaries: { [flow.id]: flow },
+      views: { [flow.id]: fullView },
+      hosts: { [flow.id]: null },
+    })
+    useSessionsStore.setState({
+      byId: {
+        'done-with-prompt': {
+          ...base,
+          id: 'done-with-prompt',
+          agentId: 'claude-code',
+          projectPath: '/work/kettu',
+          title: '搜索结果加高亮',
+          status: 'ready',
+          attention: 'unread',
+          permissionCount: 0,
+          createdAt: now - 30 * 60_000,
+          updatedAt: now - 5 * 60_000,
+          archivedAt: null,
+          pinnedAt: null,
+          empty: undefined,
+          interrupted: null,
+          lastTurn: {
+            endedAt: now - 5 * 60_000,
+            reason: 'end_turn',
+            summary: '中英文都能匹配，深色下也看得清。',
+          },
+        },
+      },
+    })
+    useThreadsStore.setState((s) => ({
+      replicas: {
+        ...s.replicas,
+        'done-with-prompt': {
+          state: {
+            sessionId: 'done-with-prompt',
+            status: 'ready',
+            order: ['u-1', 'a-1'],
+            byId: {
+              'u-1': {
+                kind: 'user',
+                id: 'u-1',
+                at: now - 28 * 60_000,
+                content: [{ type: 'text', text: '搜索结果里，把搜的词标出来。' }],
+              },
+              'a-1': {
+                kind: 'assistant',
+                id: 'a-1',
+                text: '中英文都能匹配，深色下也看得清。',
+              },
+            },
+            streaming: {},
+            plan: null,
+            commands: [],
+          },
+          seq: 1,
+          older: null,
+          gap: null,
+          loading: false,
+          loadingOlder: false,
+          error: null,
+        } as never,
+      },
+    }))
+    useRoutinesStore.setState({ byId: {}, order: [] })
+
+    try {
+      render(
+        <TooltipProvider delay={0}>
+          <OverviewPage />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      // Open workflow detail -> original prompt (with fold toggle), bottom step composer, and document preview!
+      fireEvent.click(document.querySelector(`[data-overview-row="task:${flow.id}"] .k-ov-l1`)!)
+      await settle()
+      const prompt = document.querySelector('[data-testid="overview-detail-prompt"]')!
+      expect(prompt).toBeTruthy()
+      expect(prompt.textContent).toContain('让一单能用两张优惠券，退款时也算得对。')
+      expect(prompt.textContent).toContain('展开')
+      expect(document.querySelector('[data-testid="overview-flow-composer"]')).toBeTruthy()
+      const findInProtected = (selector: string): Element | null => {
+        const direct = document.querySelector(selector)
+        if (direct) return direct
+        for (const hostEl of document.querySelectorAll('[data-kettu-protected]')) {
+          const found = hostEl.shadowRoot?.querySelector(selector)
+          if (found) return found
+        }
+        return null
+      }
+      const docPreview = findInProtected('[data-testid="review-document-preview"]')!
+      expect(docPreview).toBeTruthy()
+      expect(docPreview.textContent).toContain('入口放在结算页金额上方')
+      expect(docPreview.textContent).toContain('看全文')
+
+      // Open completed session -> user's prompt renders BEFORE Agent's summary!
+      fireEvent.click(document.querySelector('[data-overview-row="session:done-with-prompt"]')!)
+      await settle()
+      const detailText =
+        document.querySelector('[data-kettu-region="overview-detail"]')?.textContent ?? ''
+      const promptIdx = detailText.indexOf('搜索结果里，把搜的词标出来。')
+      const summaryIdx = detailText.indexOf('中英文都能匹配，深色下也看得清。')
+      expect(promptIdx).toBeGreaterThan(-1)
+      expect(summaryIdx).toBeGreaterThan(promptIdx)
+    } finally {
+      Object.defineProperty(window, 'kettu', { value: origKettu, configurable: true })
+    }
   })
 })

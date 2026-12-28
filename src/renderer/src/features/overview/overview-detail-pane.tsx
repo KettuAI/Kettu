@@ -35,7 +35,15 @@ import {
   taskViewToSummaryEdges,
 } from '@shared/overview-flow'
 import type { RoutineRun } from '@shared/routines'
-import type { TaskView } from '@shared/workflow'
+import {
+  canSubmitTaskStepDraft,
+  EMPTY_TASK_STEP_DRAFT,
+  getTaskStepDraft,
+  getTaskStepDraftVersion,
+  resolveTaskComposerStepId,
+  resolveTaskStepSendMode,
+} from '@shared/task-workbench'
+import type { TaskSummary, TaskView } from '@shared/workflow'
 import { markSessionUnread } from '@renderer/app/actions'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -53,11 +61,15 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { quickArchiveSession } from '@renderer/features/sidebar/archive-with-undo'
 import { useOutputs } from '@renderer/features/sidebar/use-outputs'
 import { archiveTask, updateTask } from '@renderer/features/tasks/actions'
+import { latestRound } from '@renderer/features/tasks/model'
 import { StepNeedCards } from '@renderer/features/tasks/needs'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, hostAt, sessionHost, taskHost } from '@renderer/lib/host'
+import { hostOfPath } from '@renderer/lib/host-paths'
+import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
+import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { resumeInterruptedSession } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { focusSession, registerLiveViewer, useThreadsStore } from '@renderer/stores/threads'
@@ -72,6 +84,41 @@ function githubRefLabel(url: string): string {
   const match = /\/(pull|issues)\/(\d+)$/.exec(url)
   if (match) return match[1] === 'pull' ? `PR #${match[2]}` : `#${match[2]}`
   return url
+}
+
+/** Splits off the first sentence when the request spans multiple sentences or lines. */
+function splitFirstSentence(raw: string): { lead: string; hasMore: boolean } {
+  const text = raw.trim()
+  const firstLine = text.split('\n')[0]?.trim() ?? text
+  const sentenceMatch = /^(.+?[。！？!?]|.+?\.(?=\s|$))/.exec(firstLine)
+  const lead = sentenceMatch ? sentenceMatch[1]!.trim() : firstLine
+  const hasMore = lead.length < text.length || lead.length > 110
+  return {
+    lead: lead.length > 110 ? `${lead.slice(0, 110).trimEnd()}…` : lead,
+    hasMore,
+  }
+}
+
+/** Original task or session request shown at the top of the detail pane; folds long text. */
+function PromptIntro({ text }: { text: string }) {
+  const { t } = useTranslation('overview')
+  const [expanded, setExpanded] = useState(false)
+  const { lead, hasMore } = useMemo(() => splitFirstSentence(text), [text])
+  return (
+    <div className="k-ov-prompt" data-testid="overview-detail-prompt">
+      <p dir="auto">{expanded || !hasMore ? text.trim() : lead}</p>
+      {hasMore && (
+        <button
+          type="button"
+          className="k-ov-prompt__toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          {expanded ? t('overview.detail.promptCollapse') : t('overview.detail.promptExpand')}
+        </button>
+      )}
+    </div>
+  )
 }
 
 export function OverviewDetailPane({
@@ -234,20 +281,25 @@ export function OverviewDetailPane({
     if (!state)
       return {
         firstPrompt: null as string | null,
+        firstPromptAt: null as number | null,
         pastDecisions: [] as Array<{ id: string; title: string; picked: string }>,
       }
     let firstPrompt: string | null = null
+    let firstPromptAt: number | null = null
     const pastDecisions: Array<{ id: string; title: string; picked: string }> = []
     for (const entryId of state.order) {
       const entry = state.byId[entryId]
       if (!entry) continue
-      if (firstPrompt === null && entry.kind === 'user') {
+      if (firstPrompt === null && entry.kind === 'user' && !entry.approval && !entry.kettu) {
         const text = entry.content
           .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
           .map((part) => part.text)
           .join('\n')
           .trim()
-        if (text) firstPrompt = text
+        if (text) {
+          firstPrompt = text
+          firstPromptAt = entry.at ?? null
+        }
       }
       if (entry.kind === 'decision' && entry.status === 'answered' && entry.answer) {
         const picked =
@@ -260,7 +312,7 @@ export function OverviewDetailPane({
         if (picked) pastDecisions.push({ id: entry.id, title: entry.title, picked })
       }
     }
-    return { firstPrompt, pastDecisions: pastDecisions.slice(-4).reverse() }
+    return { firstPrompt, firstPromptAt, pastDecisions: pastDecisions.slice(-4).reverse() }
   }, [replica])
 
   const openFullTarget = () => {
@@ -313,6 +365,11 @@ export function OverviewDetailPane({
         ? selectedStepId
         : defaultOverviewFlowStep(taskSummary)
       : null
+  const activeStepSummary =
+    isFlow && taskSummary && activeStepId
+      ? (taskSummary.steps.find((s) => s.id === activeStepId) ?? null)
+      : null
+  const propAgentId = activeStepSummary?.agentId ?? item.agentId
 
   const statusText =
     item.state === 'wait'
@@ -341,6 +398,11 @@ export function OverviewDetailPane({
 
   const showComposer =
     sessionSummary !== null && sessionSummary.origin !== 'bot_work' && item.state !== 'idle'
+  const showWorkflowComposer = isFlow && taskSummary !== undefined && !item.ended
+  const promptAtLabel =
+    threadExtracts.firstPromptAt !== null
+      ? formatInboxTime(threadExtracts.firstPromptAt, i18n.language, now)
+      : startedLabel
 
   return (
     <aside
@@ -396,6 +458,12 @@ export function OverviewDetailPane({
               {t('inbox.actions.undo')}
             </button>
           </div>
+        )}
+
+        {/* 0. Original request sentence at the top for workflows and active/interrupted sessions */}
+        {isFlow && taskView?.text?.trim() && <PromptIntro text={taskView.text} />}
+        {!isFlow && item.state !== 'done' && threadExtracts.firstPrompt && (
+          <PromptIntro text={threadExtracts.firstPrompt} />
         )}
 
         {/* 1. Workflow vertical flowchart & selected step card */}
@@ -501,7 +569,7 @@ export function OverviewDetailPane({
                 <div>
                   <p className="k-ov-thread__h">
                     <b>{t('overview.detail.you')}</b>
-                    {startedLabel && <time>{startedLabel}</time>}
+                    {promptAtLabel && <time>{promptAtLabel}</time>}
                   </p>
                   <p dir="auto">{threadExtracts.firstPrompt}</p>
                 </div>
@@ -612,14 +680,14 @@ export function OverviewDetailPane({
                     size={16}
                     surface="sidebar"
                   />
-                ) : item.agentId ? (
-                  <AgentMark agent={item.agentId} size={14} hostId={item.hostId} />
+                ) : propAgentId ? (
+                  <AgentMark agent={propAgentId} size={14} hostId={item.hostId} />
                 ) : null}
               </span>
               <span className="truncate">
                 {item.botName ??
-                  (item.agentId
-                    ? agentName(item.agentId, item.hostId)
+                  (propAgentId
+                    ? agentName(propAgentId, item.hostId)
                     : t('overview.detail.unknown'))}
               </span>
             </dd>
@@ -839,15 +907,8 @@ export function OverviewDetailPane({
         )}
       </div>
 
-      {/* Footer: composer for sessions, Stop/Archive actions; empty for cancelled workflows */}
+      {/* Footer: step composer for workflows, session composer for chats; empty for cancelled workflows */}
       <footer className="k-ov-pane__foot">
-        {isFlow && item.canStop && (
-          <div className="k-ov-pane__flow-foot">
-            <button type="button" className="k-ov-stop-btn" onClick={() => onRequestStop(item)}>
-              {t('overview.menu.stopFlow')}
-            </button>
-          </div>
-        )}
         {item.state === 'done' && item.canArchive && (
           <div className="k-ov-pane__actions">
             <button
@@ -866,6 +927,15 @@ export function OverviewDetailPane({
               {t('overview.actions.archive')}
             </button>
           </div>
+        )}
+        {showWorkflowComposer && taskSummary && (
+          <WorkflowStepComposer
+            task={taskSummary}
+            view={taskView}
+            selectedStepId={activeStepId ?? ''}
+            canStop={item.canStop}
+            onRequestStop={() => onRequestStop(item)}
+          />
         )}
         {showComposer && (
           <div className="k-ov-say">
@@ -1003,7 +1073,12 @@ function WorkflowDetailSection({
 
       {taskView && inspectedStep && stepHasNeed && (
         <div className="k-ov-flow-needs">
-          <StepNeedCards view={taskView} stepId={inspectedStep.id} />
+          <StepNeedCards
+            view={taskView}
+            stepId={inspectedStep.id}
+            inlineDocumentPreview
+            onOpenArtifact={(artifactId) => openArtifact(artifactId)}
+          />
         </div>
       )}
 
@@ -1095,6 +1170,182 @@ function WorkflowDetailSection({
           )}
         </section>
       )}
+    </div>
+  )
+}
+
+/**
+ * Step-targeted workflow composer reusing the exact same rules and send actions as TaskPage:
+ * - Running local step -> `sessions.queue` into that step's live session
+ * - Completed / waiting / stuck / not-reached step -> `tasks.retriggerStep` with new instructions
+ */
+function WorkflowStepComposer({
+  task,
+  view,
+  selectedStepId,
+  canStop,
+  onRequestStop,
+}: {
+  task: TaskSummary
+  view: TaskView | undefined
+  selectedStepId: string
+  canStop: boolean
+  onRequestStop: () => void
+}) {
+  const { t, i18n } = useTranslation(['overview', 'tasks'])
+  const [sending, setSending] = useState(false)
+  const [ime] = useState(createImeCompositionGuard)
+
+  const targetHostId =
+    taskHost(task.id) ??
+    useTasksStore.getState().hosts[task.id] ??
+    hostOfPath(task.projectPath) ??
+    null
+  const other = useOtherHost(targetHostId)
+  const away = targetHostId !== null && (!other || isAway(other.connection))
+
+  const activeStepId = resolveTaskComposerStepId(view, selectedStepId)
+  const stepDef = activeStepId ? view?.workflow.steps.find((s) => s.id === activeStepId) : undefined
+  const summaryStep = task.steps.find((s) => s.id === (activeStepId || selectedStepId))
+  const stepLabel = summaryStep ? summaryStepLabel(summaryStep) : (stepDef?.name ?? task.title)
+  const round = view && stepDef ? latestRound(view, stepDef.id) : undefined
+  const sendMode = resolveTaskStepSendMode({
+    taskStatus: task.status,
+    viewStatus: view?.status,
+    round,
+  })
+  const draft = useTasksStore((s) =>
+    activeStepId ? getTaskStepDraft(s.stepDrafts, task.id, activeStepId) : EMPTY_TASK_STEP_DRAFT,
+  )
+  const off = away || !view || !stepDef
+  const canSend = !off && !sending && canSubmitTaskStepDraft(sendMode, draft)
+
+  const placeholder =
+    sendMode === 'queue'
+      ? t('overview.detail.stepNotePlaceholder', { step: stepLabel })
+      : t('overview.detail.stepRetriggerPlaceholder', { step: stepLabel })
+
+  const handleSend = async () => {
+    if (!canSend || !view || !stepDef || !activeStepId) return
+    const targetTaskId = task.id
+    const targetStepId = stepDef.id
+    const liveState = useTasksStore.getState()
+    const liveTask = liveState.summaries[targetTaskId] ?? task
+    const liveView = liveState.views[targetTaskId] ?? view
+    const liveRound = liveView ? latestRound(liveView, targetStepId) : round
+    const targetSendMode = resolveTaskStepSendMode({
+      taskStatus: liveTask.status,
+      viewStatus: liveView?.status,
+      round: liveRound,
+    })
+    const targetSessionId = liveRound?.sessionId ?? null
+    const liveDraft = getTaskStepDraft(liveState.stepDrafts, targetTaskId, targetStepId)
+    const sentText = liveDraft.text
+    const sentTextVersion = getTaskStepDraftVersion(
+      liveState.stepDraftVersions,
+      targetTaskId,
+      targetStepId,
+    )
+    if (!canSubmitTaskStepDraft(targetSendMode, liveDraft)) return
+    const trimmed = sentText.trim()
+    setSending(true)
+    try {
+      if (targetSendMode === 'queue' && targetSessionId) {
+        const clearSent = () =>
+          useTasksStore.getState().clearStepDraft(targetTaskId, targetStepId, {
+            mode: 'text-only',
+            onlyIfTextEquals: sentText,
+            onlyIfTextVersion: sentTextVersion,
+          })
+        const language = i18n.language
+        await sendOnce({
+          place: 'task-step',
+          hostId: sessionHost(targetSessionId),
+          scope: targetSessionId,
+          sent: [trimmed, language],
+          send: (requestId) =>
+            host('sessions.queue', {
+              sessionId: targetSessionId,
+              content: [{ type: 'text', text: trimmed }],
+              ...(language ? { language } : {}),
+              requestId,
+            }),
+          onArrived: clearSent,
+        })
+        clearSent()
+        toast(t('overview.toast.sent'))
+      } else {
+        const clearSent = () =>
+          useTasksStore.getState().clearStepDraft(targetTaskId, targetStepId, {
+            mode: 'all',
+            onlyIfTextEquals: sentText,
+            onlyIfTextVersion: sentTextVersion,
+          })
+        await sendOnce({
+          place: 'task-retrigger',
+          hostId: targetHostId,
+          scope: targetTaskId,
+          sent: [targetStepId, trimmed, []],
+          send: (requestId) =>
+            useTasksStore.getState().request(targetHostId, () =>
+              hostAt(targetHostId, 'tasks.retriggerStep', {
+                taskId: targetTaskId,
+                stepId: targetStepId,
+                ...(trimmed ? { text: trimmed } : {}),
+                requestId,
+              }),
+            ),
+          onArrived: clearSent,
+        })
+        clearSent()
+        toast(t('tasks:workbench.retriggerSuccess', { step: stepLabel }), undefined, {
+          tone: 'success',
+        })
+      }
+    } catch (reason) {
+      toast(sendErrorMessage(reason), undefined, { tone: 'warning' })
+    } finally {
+      setSending(false)
+    }
+  }
+
+  return (
+    <div className="k-ov-say" data-testid="overview-flow-composer">
+      <input
+        type="text"
+        value={draft.text}
+        disabled={off || sending}
+        placeholder={placeholder}
+        aria-label={placeholder}
+        dir="auto"
+        onChange={(e) => {
+          if (!activeStepId) return
+          useTasksStore.getState().setStepDraftText(task.id, activeStepId, e.target.value)
+        }}
+        onBlur={() => ime.reset()}
+        onCompositionStart={() => ime.onCompositionStart()}
+        onCompositionEnd={() => ime.onCompositionEnd()}
+        onKeyDown={(e) => {
+          if (shouldSubmitOnEnterKeyDown(e, { imeGuard: ime }) && canSend) {
+            e.preventDefault()
+            void handleSend()
+          }
+        }}
+      />
+      {canStop && (
+        <button type="button" className="k-ov-stop-btn" onClick={onRequestStop}>
+          {t('overview.actions.stop')}
+        </button>
+      )}
+      <button
+        type="button"
+        className="k-ov-send-btn"
+        disabled={!canSend}
+        aria-label={t('inbox.reply.send')}
+        onClick={() => void handleSend()}
+      >
+        <Icon icon={ArrowUp02Icon} size={15} stroke={2.2} />
+      </button>
     </div>
   )
 }

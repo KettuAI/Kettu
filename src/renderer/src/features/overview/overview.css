@@ -1294,6 +1294,33 @@
   display: none;
 }
 
+.k-ov-prompt {
+  margin-bottom: 14px;
+  font-size: calc(13.5px * var(--ui-scale));
+  line-height: 1.55;
+  color: var(--thread-text);
+}
+
+.k-ov-prompt p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.k-ov-prompt__toggle {
+  margin-top: 4px;
+  padding: 0;
+  font-size: calc(12.5px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--thread-muted);
+  cursor: default;
+}
+
+.k-ov-prompt__toggle:hover {
+  color: var(--thread-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .k-ov-undo-inline {
   display: flex;
   align-items: center;

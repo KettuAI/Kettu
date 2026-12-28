@@ -25,6 +25,7 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import {
   createImeCompositionGuard,
   resolveReviewNoteKey,
@@ -126,10 +127,14 @@ function Needs({
   view,
   needs,
   className,
+  inlineDocumentPreview = false,
+  onOpenArtifact,
 }: {
   view: TaskView
   needs: TaskNeed[]
   className: string
+  inlineDocumentPreview?: boolean
+  onOpenArtifact?: (artifactId: string) => void
 }) {
   const root = useRef<HTMLDivElement>(null)
   const [pause] = useState(() => new AnswerPause())
@@ -149,7 +154,12 @@ function Needs({
       {shown.map((need, i) => (
         <div key={keys[i]} data-need-key={needKey(need)}>
           <AnswerKeyContext value={keys[i]!}>
-            <NeedCard view={view} need={need} />
+            <NeedCard
+              view={view}
+              need={need}
+              inlineDocumentPreview={inlineDocumentPreview}
+              onOpenArtifact={onOpenArtifact}
+            />
           </AnswerKeyContext>
         </div>
       ))}
@@ -158,7 +168,17 @@ function Needs({
 }
 
 /** Need cards belonging specifically to `stepId` (plus global circuit-breaker pauses). */
-export function StepNeedCards({ view, stepId }: { view: TaskView; stepId: string }) {
+export function StepNeedCards({
+  view,
+  stepId,
+  inlineDocumentPreview = false,
+  onOpenArtifact,
+}: {
+  view: TaskView
+  stepId: string
+  inlineDocumentPreview?: boolean
+  onOpenArtifact?: (artifactId: string) => void
+}) {
   const matching = view.needs.filter(
     (need) => need.kind === 'circuit_breaker' || need.stepId === stepId,
   )
@@ -168,14 +188,33 @@ export function StepNeedCards({ view, stepId }: { view: TaskView; stepId: string
       view={view}
       needs={matching}
       className="flex flex-col gap-2.5"
+      inlineDocumentPreview={inlineDocumentPreview}
+      onOpenArtifact={onOpenArtifact}
     />
   )
 }
 
-function NeedCard({ view, need }: { view: TaskView; need: TaskNeed }) {
+function NeedCard({
+  view,
+  need,
+  inlineDocumentPreview = false,
+  onOpenArtifact,
+}: {
+  view: TaskView
+  need: TaskNeed
+  inlineDocumentPreview?: boolean
+  onOpenArtifact?: (artifactId: string) => void
+}) {
   switch (need.kind) {
     case 'review':
-      return <ReviewCard view={view} roundId={need.roundId} />
+      return (
+        <ReviewCard
+          view={view}
+          roundId={need.roundId}
+          inlineDocumentPreview={inlineDocumentPreview}
+          onOpenArtifact={onOpenArtifact}
+        />
+      )
     case 'person':
       return <PersonCard view={view} roundId={need.roundId} />
     case 'asking':
@@ -191,11 +230,171 @@ function NeedCard({ view, need }: { view: TaskView; need: TaskNeed }) {
   }
 }
 
+function extractDocumentOpeningExcerpt(markdown: string, title: string): string {
+  const cleaned = markdown.replace(/\r\n/g, '\n').trim()
+  if (!cleaned) return ''
+  const lines = cleaned.split('\n')
+  let start = 0
+  // Skip a leading `# Title` line when it repeats the document title.
+  const first = lines[0]?.trim() ?? ''
+  if (/^#\s+/.test(first)) {
+    const headingText = first.replace(/^#\s+/, '').trim()
+    if (!title || headingText === title.trim() || lines.length > 1) {
+      start = 1
+      while (start < lines.length && lines[start]!.trim() === '') start += 1
+    }
+  }
+  const picked: string[] = []
+  let chars = 0
+  for (let i = start; i < lines.length; i++) {
+    const line = lines[i]!
+    if (picked.length > 0 && line.trim() === '' && chars >= 80) break
+    if (picked.length >= 6 || chars >= 320) break
+    picked.push(line)
+    chars += line.length + 1
+  }
+  const excerpt = picked.join('\n').trim()
+  if (!excerpt) return ''
+  return excerpt.length > 340 ? `${excerpt.slice(0, 340).trimEnd()}…` : excerpt
+}
+
+/**
+ * Shows the opening excerpt directly for document artifacts alongside a "View full document"
+ * button; falls back to the compact DocumentChip for non-document artifact types.
+ */
+function ReviewDocumentPreview({
+  taskId,
+  artifactId,
+  version,
+  title,
+  onOpenArtifact,
+}: {
+  taskId: string
+  artifactId: string
+  version: number
+  title: string
+  onOpenArtifact?: (artifactId: string) => void
+}) {
+  const { t } = useTranslation('tasks')
+  const [preview, setPreview] = useState<
+    { kind: 'loading' } | { kind: 'document'; excerpt: string; version: number } | { kind: 'other' }
+  >({ kind: 'loading' })
+
+  useEffect(() => {
+    let live = true
+    void host('artifacts.read', { id: artifactId, version })
+      .then(async (read) => {
+        if (!live) return
+        const isDoc =
+          read.type?.name === 'document' || read.files.some((f) => f.path === DOCUMENT_ENTRY)
+        if (!isDoc) {
+          setPreview({ kind: 'other' })
+          return
+        }
+        const file = await host('artifacts.file', {
+          id: artifactId,
+          version: read.version,
+          path: DOCUMENT_ENTRY,
+        })
+        if (!live) return
+        const raw = new TextDecoder().decode(file.bytes)
+        const excerpt = extractDocumentOpeningExcerpt(raw, title)
+        if (!excerpt) {
+          setPreview({ kind: 'other' })
+          return
+        }
+        setPreview({ kind: 'document', excerpt, version: read.version })
+      })
+      .catch(() => {
+        if (live) setPreview({ kind: 'other' })
+      })
+    return () => {
+      live = false
+    }
+  }, [artifactId, version, title])
+
+  if (preview.kind === 'document') {
+    return (
+      <div
+        data-testid="review-document-preview"
+        className="flex min-w-0 flex-col gap-2 rounded-[10px] border border-(--border-subtle) bg-(--bg-hover) px-3 py-2.5"
+      >
+        <div className="flex items-center justify-between gap-2 text-hint text-(--thread-muted)">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <Glyph icon={File01Icon} size={13} className="shrink-0" />
+            <span className="truncate font-medium text-(--thread-ink)">{title}</span>
+            <span className="shrink-0">
+              {t('review.versionOnly', { version: preview.version })}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => onOpenArtifact?.(artifactId)}
+            className="shrink-0 rounded-md px-1.5 py-0.5 text-hint font-medium text-(--control-on) hover:bg-(--bg-selected)"
+          >
+            {t('review.viewFull')}
+          </button>
+        </div>
+        <div className="min-w-0 text-small text-(--thread-text)" data-selectable="">
+          <MarkdownNote text={preview.excerpt} maxHeight={180} />
+        </div>
+      </div>
+    )
+  }
+
+  if (onOpenArtifact) {
+    return (
+      <button
+        type="button"
+        onClick={() => onOpenArtifact(artifactId)}
+        className="flex w-full max-w-full items-center gap-2 rounded-[10px] bg-(--thread-chip) px-3 py-2 text-hint text-(--thread-ink) hover:bg-(--shell-chip-hover) focus-visible:outline-[1.5px] focus-visible:outline-(--focus)"
+      >
+        <Glyph icon={File01Icon} size={13} className="shrink-0" />
+        <span className="flex min-w-0 flex-col text-left">
+          <span className="truncate text-small font-medium">{title}</span>
+          <span className="truncate text-hint text-(--thread-muted)">
+            {t('review.versionOnly', { version })}
+          </span>
+        </span>
+        <span className="ml-auto shrink-0 font-medium text-(--control-on)">
+          {t('review.viewFull')}
+        </span>
+      </button>
+    )
+  }
+
+  return (
+    <DocumentChip
+      taskId={taskId}
+      artifactId={artifactId}
+      label={title}
+      className="w-full rounded-[10px] px-3 py-2"
+    >
+      <span className="flex min-w-0 flex-col text-left">
+        <span className="truncate text-small font-medium">{title}</span>
+        <span className="truncate text-hint text-(--thread-muted)">
+          {t('review.version', { version })}
+        </span>
+      </span>
+    </DocumentChip>
+  )
+}
+
 /**
  * A document waiting for your review, on affectUI's Approval Card: the document, which opens
  * beside the page, how many of your comments on it go back with a send back, and a note.
  */
-function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
+function ReviewCard({
+  view,
+  roundId,
+  inlineDocumentPreview = false,
+  onOpenArtifact,
+}: {
+  view: TaskView
+  roundId: string
+  inlineDocumentPreview?: boolean
+  onOpenArtifact?: (artifactId: string) => void
+}) {
   const { t } = useTranslation('tasks')
   const round = view.rounds.find((r) => r.id === roundId)
   const draftKey = `review:${roundId}`
@@ -266,21 +465,33 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
                   <MarkdownNote text={reportedNote} maxHeight={200} />
                 </div>
               )}
-              {round.document && (
-                <DocumentChip
-                  taskId={view.id}
-                  artifactId={round.document.artifactId}
-                  label={round.document.title}
-                  className="w-full rounded-[10px] px-3 py-2"
-                >
-                  <span className="flex min-w-0 flex-col text-left">
-                    <span className="truncate text-small font-medium">{round.document.title}</span>
-                    <span className="truncate text-hint text-(--thread-muted)">
-                      {t('review.version', { version: round.document.version })}
+              {round.document &&
+                (inlineDocumentPreview ? (
+                  <ReviewDocumentPreview
+                    key={`${round.document.artifactId}:${round.document.version}`}
+                    taskId={view.id}
+                    artifactId={round.document.artifactId}
+                    version={round.document.version}
+                    title={round.document.title}
+                    onOpenArtifact={onOpenArtifact}
+                  />
+                ) : (
+                  <DocumentChip
+                    taskId={view.id}
+                    artifactId={round.document.artifactId}
+                    label={round.document.title}
+                    className="w-full rounded-[10px] px-3 py-2"
+                  >
+                    <span className="flex min-w-0 flex-col text-left">
+                      <span className="truncate text-small font-medium">
+                        {round.document.title}
+                      </span>
+                      <span className="truncate text-hint text-(--thread-muted)">
+                        {t('review.version', { version: round.document.version })}
+                      </span>
                     </span>
-                  </span>
-                </DocumentChip>
-              )}
+                  </DocumentChip>
+                ))}
               {comments > 0 && (
                 <span className="flex items-center gap-1.5 text-hint text-(--thread-muted)">
                   <Glyph icon={Comment01Icon} size={13} />

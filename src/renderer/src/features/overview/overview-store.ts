@@ -13,8 +13,8 @@ export type OverviewFilterKind = 'all' | 'flow' | 'chat' | 'bot' | 'time'
 const TAB_STORAGE_KEY = 'kettu:overview:tab'
 const AWAY_DISMISSED_KEY = 'kettu:overview:away-dismissed'
 
-/** Minimum time away (window blurred or hidden) before the "While you were away" card can appear. */
-export const OVERVIEW_AWAY_THRESHOLD_MS = 5 * 60 * 1000
+/** Minimum time away (window blurred or hidden) before the "While you were away" card can appear (15 minutes, aligned with iOS). */
+export const OVERVIEW_AWAY_THRESHOLD_MS = 15 * 60 * 1000
 
 interface AwayDismissedState {
   watermark: number
