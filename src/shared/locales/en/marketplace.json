@@ -1063,7 +1063,9 @@
       "hex": "{{name}}, as hex",
       "invalidHex": "Enter a 3- or 6-digit hex color (e.g. #3b82f6).",
       "providers": "Model providers",
-      "agents": "Agents"
+      "agents": "Agents",
+      "unsupportedModel": "Not supported for plugin model calls. Pick a model provider or choose Not set.",
+      "noAskProviders": "No ready model providers. Add one in Settings › Model providers, or leave Not set for the default light model."
     },
     "opens": {
       "folder": {

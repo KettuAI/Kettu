@@ -9,7 +9,6 @@ import { isExistingWorktreeRequest } from '@shared/existing-worktree'
 import {
   classifyProviderSwitch,
   decodeProviderModelChoice,
-  encodeProviderModelChoice,
   moveProviderRefs,
   type ProviderMoved,
   resolveProviderRoute,
@@ -396,6 +395,17 @@ import * as commentBatches from './sessions/comment-batches'
 import { parseCodexResumeProviderError } from './codex/connection'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
 import { managedProviderKey } from './providers/backup'
+import {
+  canRecoverSessionWithProvider,
+  encodedWorkflowProviderChoice,
+  extractStartProviderModel,
+  providerModelFromConfig as normalizeProviderModelFromConfig,
+  shouldResetStoppedSameProviderSwitch,
+} from './sessions/provider-switch'
+import {
+  applyImportedZCodeProviderFallback,
+  zcodeAttachInitialModel,
+} from './sessions/zcode-import'
 import type { AgentProvidersChangeMeta, PreparedSessionProviderLaunch } from './providers/manager'
 import { WORKFLOW_CARD_TOOLS, workflowToolOfCall, type WorkflowCardTool } from '@shared/mcp-call'
 import {
@@ -11644,6 +11654,9 @@ export class SessionManager {
         officialProviderIsolation = true
       }
     }
+    if (applyImportedZCodeProviderFallback(this.deps, record) && this.records.has(record.id)) {
+      this.saveIndex(record.id)
+    }
     if (record.provider && this.deps.agentProviders) {
       // 纯静态直连参数装配：无动态网关租约，不干扰任何运行中的会话或后台上下文读取。
       const prepared = await this.deps.agentProviders.prepareSessionLaunch({
@@ -11770,6 +11783,7 @@ export class SessionManager {
       ...(record.importInfo?.tier === 'resumable' && record.acpSessionId !== ''
         ? { importedRemoteSessionId: record.acpSessionId }
         : {}),
+      ...(zcodeAttachInitialModel(record) ? { initialModel: zcodeAttachInitialModel(record) } : {}),
     }
   }
 
@@ -12176,41 +12190,11 @@ export class SessionManager {
     return null
   }
 
-  /**
-   * Normalizes a runtime `session.config` model option value into the bare provider model ID for a
-   * provider-backed session, returning `null` when empty, a placeholder sentinel (such as Claude
-   * Code's `'default'`), or explicitly prefixed with another provider namespace.
-   */
   private providerModelFromConfig(
     record: Pick<SessionRecord, 'agentId' | 'provider'>,
     config: readonly ConfigOption[],
   ): string | null {
-    const provider = record.provider
-    if (!provider) return null
-    const raw = modelOf(config)?.trim() ?? ''
-    if (!raw) return null
-    const decoded = decodeProviderModelChoice(raw)
-    if (decoded) {
-      return decoded.providerId === provider.providerId ? decoded.modelId : null
-    }
-    const harness = harnessOf(record.agentId)
-    if (harness === 'claude-code' && raw === 'default') return null
-    if (harness === 'opencode' || harness === 'pi') {
-      const prefix = `${managedProviderKey(provider.providerId)}/`
-      if (raw.startsWith(prefix)) {
-        const bare = raw.slice(prefix.length).trim()
-        return bare || null
-      }
-      if (raw.includes('/')) return null
-    }
-    if (harness === 'deepseek') {
-      const prefix = `${managedProviderKey(provider.providerId)}/`
-      if (raw.startsWith(prefix)) {
-        const bare = raw.slice(prefix.length).trim()
-        return bare || null
-      }
-    }
-    return raw
+    return normalizeProviderModelFromConfig(record, config)
   }
 
   /**
@@ -12253,20 +12237,12 @@ export class SessionManager {
     options: Record<string, string | boolean>
   } {
     const cleanOptions: Record<string, string | boolean> = options ? { ...options } : {}
-    let decodedFromOption: SessionProviderView | null = null
-    let bareModelFromOption: string | null = null
-    for (const modelId of this.modelOptionIdsOf(agentId)) {
-      const raw = cleanOptions[modelId]
-      if (typeof raw !== 'string') continue
-      const decoded = decodeProviderModelChoice(raw)
-      if (decoded) {
-        decodedFromOption ??= { providerId: decoded.providerId, model: decoded.modelId }
-        cleanOptions[modelId] = decoded.modelId
-        continue
-      }
-      const trimmed = raw.trim()
-      if (trimmed) bareModelFromOption ??= trimmed
-    }
+    const { decodedFromOption, bareModelFromOption } = extractStartProviderModel(
+      agentId,
+      this.modelOptionIdsOf(agentId),
+      cleanOptions,
+      this.deps.agentProviders,
+    )
     const cfg = this.deps.agentProviders?.getConfig(agentId)
     const officialDisabled = cfg?.officialDisabled === true
     if (explicit !== undefined) {
@@ -18398,7 +18374,10 @@ export class SessionManager {
         typeof asked === 'string' &&
         live.record.provider !== undefined &&
         this.providerModelFromConfig(live.record, activeConfig) === asked &&
-        !((harness === 'opencode' || harness === 'pi') && modelOf(activeConfig)?.trim() === asked)
+        !(
+          (harness === 'opencode' || harness === 'pi' || harness === 'omp') &&
+          modelOf(activeConfig)?.trim() === asked
+        )
       const offerMissing =
         restore &&
         activeOption?.category === 'model' &&
@@ -26594,12 +26573,14 @@ export class SessionManager {
 
     if (prevPid === nextPid) {
       if (
-        !provider &&
-        !live.connection &&
-        (live.thread.session.status === 'failed' ||
-          live.thread.session.status === 'auth_required') &&
-        this.isCodexProviderFailure(live)
+        shouldResetStoppedSameProviderSwitch({
+          status: live.thread.session.status,
+          provider,
+          hasConnection: live.connection !== null,
+          isCodexProviderFailure: this.isCodexProviderFailure(live),
+        })
       ) {
+        await this.letGo(live)
         live.failure = null
         this.update(live, { status: 'closed', error: null })
         this.save(live)
@@ -26824,11 +26805,17 @@ export class SessionManager {
       provider === null &&
       live.record.explicitOfficial !== true &&
       this.isCodexExplicitOfficialAllowed(live.record.agentId)
-    const canRecoverWithProvider =
-      (status === 'failed' || status === 'auth_required') &&
-      (danglingProvider ||
-        ((providerChanged || canRecoverCodexOfficial) &&
-          (!hasTurns || sameProtocol || !this.isProviderHandoffWhileRunning(live, prev, provider))))
+    const canRecoverWithProvider = canRecoverSessionWithProvider({
+      status,
+      prev,
+      next: provider,
+      danglingProvider,
+      sameProtocol,
+      hasTurns,
+      canRecoverCodexOfficial,
+      isProviderHandoffWhileRunning:
+        status === 'auth_required' && this.isProviderHandoffWhileRunning(live, prev, provider),
+    })
     if (!canSend(status) && !canRecoverWithProvider) throw busyError(status)
     live.pendingProviderSwitch = null
     return this.applyProviderSwitch(live, provider, sameProtocol)
@@ -41464,9 +41451,11 @@ export class SessionManager {
     const record = this.live.get(sourceSessionId)?.record ?? this.records.get(sourceSessionId)
     if (!record) return {}
     const rawConfig = await this.toolConfig(record)
-    const encodedProvider = record.provider
-      ? encodeProviderModelChoice(record.provider.providerId, record.provider.model)
-      : null
+    const encodedProvider = encodedWorkflowProviderChoice(
+      record,
+      rawConfig,
+      this.deps.agentProviders,
+    )
     const config = encodedProvider
       ? rawConfig.map((o) =>
           o.category === 'model' && o.type === 'select' ? { ...o, value: encodedProvider } : o,

@@ -193,7 +193,13 @@ export function PluginSettingRow({
       return (
         <RowFrame id={id} text={text}>
           <ControlError error={error} />
-          <Field setting={setting} value={value} onCommit={commit} focus={focus} />
+          <Field
+            setting={setting}
+            value={value}
+            onCommit={commit}
+            focus={focus}
+            pluginPermissions={plugin.contents.permissions}
+          />
         </RowFrame>
       )
     }

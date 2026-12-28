@@ -56,6 +56,8 @@ export interface FieldProps {
   /** Sends the value to the host; why it was not taken, or null. */
   onCommit: (value: PluginSettingValue) => Promise<string | null>
   focus?: boolean
+  /** Permissions declared by the owning plugin, used to scope model choices to its APIs. */
+  pluginPermissions?: readonly string[]
 }
 
 const textOf = (value: PluginSettingValue): string => (typeof value === 'string' ? value : '')

@@ -2357,6 +2357,38 @@ describe('buildSessionProviderLaunch on OMP', () => {
     expect(payload.api).toBe('google-generative-ai')
     expect(payload.baseUrl).toBe('https://generativelanguage.example.com/v1beta')
   })
+
+  it('strips a redundant kettu_<slug>/ prefix from the model so --model is never double-prefixed (#13482)', () => {
+    const provider = makeProvider({
+      id: 'magpie-1234',
+      name: 'Magpie',
+      models: [
+        {
+          id: 'auto/deepseek-flash',
+          name: 'DeepSeek Flash',
+          contextWindow: null,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'omp',
+      provider,
+      binding: { providerId: provider.id, mainModel: 'auto/deepseek-flash' },
+      protocol: 'chat',
+      model: 'kettu_magpie-1234/auto/deepseek-flash',
+      baseUrl: 'https://magpie.example.com/v1',
+      apiKey: secret,
+    })
+    expect(spec.argsBefore?.slice(0, 2)).toEqual([
+      '--model',
+      'kettu_magpie-1234/auto/deepseek-flash',
+    ])
+    const [payload] = JSON.parse(spec.env.KETTU_MODEL_PROVIDERS!) as { model: string }[]
+    expect(payload!.model).toBe('auto/deepseek-flash')
+  })
 })
 
 describe('buildSessionProviderLaunch on Hermes (#8383)', () => {

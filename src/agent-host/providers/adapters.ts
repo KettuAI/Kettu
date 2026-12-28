@@ -714,8 +714,12 @@ function buildExtensionLaunch(params: {
   contextWindow: number | null
   customHeaders: Readonly<Record<string, string>>
 }): SessionProviderLaunchSpec {
-  const { provider, protocol, model, contextWindow } = params
+  const { provider, protocol, contextWindow } = params
   const providerKey = managedProviderKey(provider.id)
+  const prefix = `${providerKey}/`
+  const model = params.model.startsWith(prefix)
+    ? params.model.slice(prefix.length).trim() || params.model
+    : params.model
   const listed =
     provider.models.length > 0
       ? provider.models
