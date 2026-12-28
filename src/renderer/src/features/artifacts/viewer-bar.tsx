@@ -456,7 +456,7 @@ function Bar(props: BarProps) {
           plugins,
           more,
         },
-        root: { render: <div className="app-region-no-drag" /> },
+        root: { render: <div /> },
       })}
     >
       <div ref={bar} className="avs-bar" data-tight={tight || undefined}>

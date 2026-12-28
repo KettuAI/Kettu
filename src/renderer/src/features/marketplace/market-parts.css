@@ -1458,8 +1458,11 @@
     display: flex;
     flex: 1;
   }
-  :lang(en) .mkt-top[data-find] > .flex-1 {
-    display: none;
+  :lang(en) .mkt-top[data-find] > [data-bar-room] {
+    order: 1;
+  }
+  :lang(en) .mkt-top[data-find] > .mkt-add {
+    order: 2;
   }
 }
 @container top-bar (max-width: 900px) {
@@ -1470,8 +1473,11 @@
     display: flex;
     flex: 1;
   }
-  .mkt-top[data-find] > .flex-1 {
-    display: none;
+  .mkt-top[data-find] > [data-bar-room] {
+    order: 1;
+  }
+  .mkt-top[data-find] > .mkt-add {
+    order: 2;
   }
 }
 /* the preview's own controls: not part of the design */
