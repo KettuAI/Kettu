@@ -2053,10 +2053,10 @@ export function computeDarkenOverlayFixes(
   const ignoreSyntax = options?.ignoreSyntax === true
   const checkCount = (bgs: ThemeBackgrounds | undefined): number =>
     contrastIssues(colors, {
+      modes: [mode],
       backgrounds: { [mode]: bgs },
       window: { [mode]: windowStyle },
-    }).filter((issue) => issue.mode === mode && !(ignoreSyntax && issue.fg.startsWith('syntax-')))
-      .length
+    }).filter((issue) => !(ignoreSyntax && issue.fg.startsWith('syntax-'))).length
 
   const fixes: DarkenOverlayFix[] = []
   let working: ThemeBackgrounds = { ...backgrounds }
@@ -2077,15 +2077,21 @@ export function computeDarkenOverlayFixes(
     const existingOverlay = existingParsed && existingParsed.a > 0 ? current.overlay!.trim() : null
 
     const findPassingOpacity = (overlayColor: string, minStart: number): number | null => {
-      for (let pct = Math.ceil(minStart * 100); pct <= 100; pct++) {
+      const startPct = Math.ceil(minStart * 100)
+      const passesAt = (pct: number): boolean => {
         const candidateOpacity = Number((pct / 100).toFixed(2))
         const candidate: ThemeBackgrounds = {
           ...working,
           [region]: { ...current, overlay: overlayColor, overlayOpacity: candidateOpacity },
         }
-        if (checkCount(candidate) <= withoutCount) return candidateOpacity
+        return checkCount(candidate) <= withoutCount
       }
-      return null
+      // Fast bailout when even full opacity cannot restore passing contrast.
+      if (!passesAt(100)) return null
+      for (let pct = startPct; pct < 100; pct++) {
+        if (passesAt(pct)) return Number((pct / 100).toFixed(2))
+      }
+      return 1
     }
 
     const startOpacity = Math.min(1, Math.max(0.05, (current.overlayOpacity ?? 0) + 0.05))

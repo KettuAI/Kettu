@@ -269,4 +269,66 @@ describe('AgentFolders.remove', () => {
       ),
     ).toBe(true)
   })
+
+  it('permanently deletes the managed folder via fs.rm fallback after shell.trashItem fails (#13480)', async () => {
+    const store = await SettingsStore.load(dataDir)
+    const trash = vi.fn<(folder: string) => Promise<void>>()
+    const beforeRemove = vi.fn(async () => {})
+    const onRemoveFailed = vi.fn(async () => {})
+    const folders = new AgentFolders(store, agentsRoot, trash, () => {}, homeDir, {
+      beforeRemove,
+      onRemoveFailed,
+      platform: 'win32',
+      trashRetryDelaysMs: [0, 0],
+    })
+
+    const id = await folders.add('codebuddy', 'Agent', null)
+    const configDir = store.get().addedAgents[0]!.configDir
+    await writeFile(join(configDir, 'state.json'), '{"ok":true}')
+
+    trash.mockRejectedValue(new Error('Failed to perform delete operation'))
+    await expect(folders.remove(id, true)).rejects.toThrow('Failed to perform delete operation')
+    expect(store.get().addedAgents.some((agent) => agent.id === id)).toBe(true)
+    expect(onRemoveFailed).toHaveBeenCalledTimes(1)
+
+    // Explicit permanent-delete fallback bypasses shell.trashItem and removes the folder with fs.rm.
+    await folders.remove(id, true, { permanent: true })
+    expect(store.get().addedAgents).toEqual([])
+    await expect(lstat(configDir)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(trash).toHaveBeenCalledTimes(3)
+    expect(beforeRemove).toHaveBeenCalledTimes(2)
+  })
+
+  it('detaches shared Antigravity config before permanent delete and never permanently deletes picked folders (#13480)', async () => {
+    const store = await SettingsStore.load(dataDir)
+    const trash = vi.fn<(folder: string) => Promise<void>>()
+    const folders = new AgentFolders(store, agentsRoot, trash, () => {}, homeDir)
+
+    const sharedSource = join(homeDir, '.gemini', 'config')
+    await mkdir(sharedSource, { recursive: true })
+    const sharedFile = join(sharedSource, 'prefs.json')
+    await writeFile(sharedFile, '{"keep":true}')
+
+    const agyId = await folders.add('antigravity', 'Shared', null, { sharedConfig: true })
+    const agyDir = store.get().addedAgents.find((agent) => agent.id === agyId)!.configDir
+    expect(await isSharedAgyConfigLinked(agyDir, { homeDir })).toBe(true)
+
+    await folders.remove(agyId, true, { permanent: true })
+    expect(store.get().addedAgents).toEqual([])
+    await expect(lstat(agyDir)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(sharedFile, 'utf8')).toBe('{"keep":true}')
+
+    const pickedDir = join(baseDir, 'user-picked')
+    await mkdir(pickedDir, { recursive: true })
+    folders.remember(pickedDir)
+    const pickedId = await folders.add('codebuddy', 'Picked', pickedDir)
+
+    await folders.remove(pickedId, true, { permanent: true })
+    expect(store.get().addedAgents).toEqual([])
+    expect((await lstat(pickedDir)).isDirectory()).toBe(true)
+
+    await expect(folders.remove('claude-code', true, { permanent: 'yes' })).rejects.toThrow(
+      '"permanent" must be a boolean',
+    )
+  })
 })

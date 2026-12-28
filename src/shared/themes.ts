@@ -3002,6 +3002,7 @@ export interface ContrastIssue {
 }
 
 export interface ContrastCheckOptions {
+  modes?: readonly ThemeMode[]
   backgrounds?: Partial<Record<ThemeMode, ThemeBackgrounds | undefined>>
   window?: Partial<Record<ThemeMode, ThemeWindowStyle | undefined>>
 }
@@ -3059,10 +3060,14 @@ export function contrastIssues(
   options: ContrastCheckOptions = {},
 ): ContrastIssue[] {
   const issues: ContrastIssue[] = []
-  for (const mode of THEME_MODES) {
-    const read = (token: string) => {
+  for (const mode of options.modes ?? THEME_MODES) {
+    const parsed = new Map<string, Rgba | null>()
+    const read = (token: string): Rgba | null => {
+      if (parsed.has(token)) return parsed.get(token)!
       const value = colors[mode][token]
-      return value === undefined ? null : (parseColor(value) ?? gradientFallbackColor(value))
+      const out = value === undefined ? null : (parseColor(value) ?? gradientFallbackColor(value))
+      parsed.set(token, out)
+      return out
     }
     const modeBgs = options.backgrounds?.[mode]
     const modeWin = options.window?.[mode]

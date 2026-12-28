@@ -2287,7 +2287,14 @@
       "keepsSessions": "Its sessions, marked “removed”, still readable",
       "keepsDefaultConfig": "{{name}}’s settings and sign-in in Terminal",
       "keepsDefaultProgram": "{{name}} itself won’t be uninstalled",
-      "keepsOwnFolder": "Its config folder, which you picked, stays untouched"
+      "keepsOwnFolder": "Its config folder, which you picked, stays untouched",
+      "failedTitle": "Couldn’t remove {{name}}",
+      "trashFailedTitle": "Couldn’t move folder to Trash",
+      "trashFailedBody": "{{name}}’s managed config folder could not be moved to Trash, so the agent was kept in your list. Choose how to continue:",
+      "trashFailedWarning": "Permanently deleting the folder removes its sign-in and local config immediately and cannot be restored from Trash.",
+      "deletePermanently": "Delete permanently & remove",
+      "keepFolderAndRemove": "Keep folder & remove from list",
+      "chooseFallback": "Choose fallback…"
     },
     "turnedOff": "Turned off",
     "enable": {

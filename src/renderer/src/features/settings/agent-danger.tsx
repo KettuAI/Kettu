@@ -16,7 +16,12 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
-import { DialogLedger, DialogNote, DialogOption } from '@renderer/components/ui/dialog-parts'
+import {
+  DialogCode,
+  DialogLedger,
+  DialogNote,
+  DialogOption,
+} from '@renderer/components/ui/dialog-parts'
 import { RadioGroup, RadioGroupItem } from '@renderer/components/ui/radio-group'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -31,7 +36,7 @@ import {
   SettingsDialogHeader,
   SettingsField,
 } from './settings-dialog'
-import { RowFrame, RowGroup, RowText } from './rows'
+import { Notice, RowFrame, RowGroup, RowText } from './rows'
 import { useScopedDot } from './use-scoped-dot'
 
 /** Remove an agent; a default one simply stops being registered. */
@@ -39,21 +44,39 @@ export function DangerGroup({ status }: { status: AgentStatus }) {
   const { api } = useHostScope()
   const { t } = useTranslation('settings')
   const [removing, setRemoving] = useState(false)
+  const [fallbackOpen, setFallbackOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const remove = async (trashFolder: boolean): Promise<void> => {
+  const [canOfferFallback, setCanOfferFallback] = useState(false)
+  const created = !!status.configDir?.created
+
+  const remove = async (
+    trashFolder: boolean,
+    options?: { permanent?: boolean; fromFallback?: boolean },
+  ): Promise<void> => {
     if (busy) return
     setRemoving(false)
     setBusy(true)
     setError(null)
     try {
-      await api.settings.removeAgent(status.id, trashFolder)
+      await api.settings.removeAgent(
+        status.id,
+        trashFolder,
+        options?.permanent ? { permanent: true } : undefined,
+      )
+      setFallbackOpen(false)
+      setCanOfferFallback(false)
       openAgentSettings(null)
     } catch (e) {
-      setError(errorMessage(e))
+      const reason = errorMessage(e)
+      setError(reason)
+      const offerFallback = created && (trashFolder || options?.fromFallback === true)
+      setCanOfferFallback(offerFallback)
+      if (offerFallback) setFallbackOpen(true)
       setBusy(false)
     }
   }
+
   return (
     <section className="k-group">
       <RowGroup>
@@ -63,18 +86,52 @@ export function DangerGroup({ status }: { status: AgentStatus }) {
             <RowText name={t('agents.remove.name')} description={t('agents.remove.description')} />
           }
         >
-          <ControlError error={error} />
           <DangerButton busy={busy} onClick={() => setRemoving(true)}>
             {t('agents.remove.buttonEllipsis')}
           </DangerButton>
         </RowFrame>
       </RowGroup>
+      {error && (
+        <Notice
+          variant="error"
+          title={t(
+            canOfferFallback ? 'agents.remove.trashFailedTitle' : 'agents.remove.failedTitle',
+            {
+              name: status.name,
+            },
+          )}
+          action={
+            canOfferFallback ? (
+              <SetButton size="sm" disabled={busy} onClick={() => setFallbackOpen(true)}>
+                {t('agents.remove.chooseFallback')}
+              </SetButton>
+            ) : undefined
+          }
+        >
+          <p className="m-0 wrap-anywhere" data-selectable="">
+            {error}
+          </p>
+        </Notice>
+      )}
       <RemoveDialog
         status={status}
         open={removing}
         onOpenChange={setRemoving}
         onConfirm={(trashFolder) => void remove(trashFolder)}
       />
+      {created && (
+        <TrashFallbackDialog
+          status={status}
+          open={fallbackOpen}
+          busy={busy}
+          error={error}
+          onOpenChange={(next) => {
+            if (!busy) setFallbackOpen(next)
+          }}
+          onDeletePermanently={() => void remove(true, { permanent: true, fromFallback: true })}
+          onKeepFolderAndRemove={() => void remove(false, { fromFallback: true })}
+        />
+      )}
     </section>
   )
 }
@@ -175,6 +232,51 @@ function RemoveDialog({
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" onClick={() => onConfirm(created && trash)}>
             {t('agents.remove.button')}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
+function TrashFallbackDialog({
+  status,
+  open,
+  busy,
+  error,
+  onOpenChange,
+  onDeletePermanently,
+  onKeepFolderAndRemove,
+}: {
+  status: AgentStatus
+  open: boolean
+  busy: boolean
+  error: string | null
+  onOpenChange: (open: boolean) => void
+  onDeletePermanently: () => void
+  onKeepFolderAndRemove: () => void
+}) {
+  const { t } = useTranslation(['settings', 'common'])
+  const folderPath = status.configDir?.runs
+  return (
+    <AlertDialog protected surface="confirm" open={open} onOpenChange={onOpenChange}>
+      <AlertDialogContent size="form">
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t('agents.remove.trashFailedTitle')}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {t('agents.remove.trashFailedBody', { name: status.name })}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {error && <DialogNote tone="danger">{error}</DialogNote>}
+        {folderPath && <DialogCode>{folderPath}</DialogCode>}
+        <DialogNote tone="warn">{t('agents.remove.trashFailedWarning')}</DialogNote>
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={busy}>{t('common:actions.cancel')}</AlertDialogCancel>
+          <AlertDialogAction variant="outline" disabled={busy} onClick={onKeepFolderAndRemove}>
+            {t('agents.remove.keepFolderAndRemove')}
+          </AlertDialogAction>
+          <AlertDialogAction variant="destructive" disabled={busy} onClick={onDeletePermanently}>
+            {t('agents.remove.deletePermanently')}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
