@@ -444,6 +444,14 @@ describe('the mode of a started session', () => {
     expect(safeUnrankedModeFrom(['act', 'plan'])).toBe('plan')
     expect(safeUnrankedModeFrom(['build', 'plan'])).toBe('plan')
     expect(safeUnrankedModeFrom(['yolo', 'act'])).toBeNull()
+
+    // Kimi Code (#13529): auto is Full access while yolo is Ask When Needed.
+    expect(isUnrankedFullAccessMode('auto', 'kimi')).toBe(true)
+    expect(isUnrankedFullAccessMode('yolo', 'kimi')).toBe(false)
+    expect(isUnrankedFullAccessMode('yolo', 'zcode')).toBe(true)
+    expect(unrankedModeAllowed('auto', 3, 'kimi')).toBe(false)
+    expect(unrankedModeAllowed('yolo', 3, 'kimi')).toBe(false)
+    expect(unrankedModeAllowed('default', 1, 'kimi')).toBe(true)
   })
 
   it('ranks Factory Droid autonomy_level modes without offering spec as startable or Full access (#12895)', () => {

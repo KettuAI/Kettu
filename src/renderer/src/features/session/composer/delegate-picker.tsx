@@ -307,7 +307,7 @@ export function DelegateAgentPickerPopover({
       return {
         label: agent.inheritedMode.name,
         tone:
-          isFullAccessMode(agent.inheritedMode.id) ||
+          isFullAccessMode(agent.inheritedMode.id, agent.id) ||
           isUnrestrictedSandboxMode(agent.inheritedMode.id)
             ? 'text-danger'
             : 'text-tertiary',

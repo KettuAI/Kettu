@@ -544,6 +544,8 @@ export interface Live {
   closing: boolean
   /** Set while a native branch switch is in progress for this session. */
   switchingBranch?: boolean
+  /** Permission rank ceiling carried from a pre-send at-limit switch on `sessions.create`. */
+  createMaxRank?: ModeRank | null
   /** Set as it is deleted, or its project removed, so a start it interrupts fails `not_found`. */
   removing: boolean
   /** Each entry's position in the stored thread, which pages are read by. */

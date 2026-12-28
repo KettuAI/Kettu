@@ -102,6 +102,7 @@ export function toSelectedBackup(choice: AtLimitTakeoverChoice): SelectedLimitBa
     modelValue,
     modelName: choice.modelName ?? modelValue,
     remainingPercent: choice.remainingPercent,
+    ...(choice.maxRank !== undefined ? { maxRank: choice.maxRank } : {}),
     options: choice.options,
   }
 }
@@ -122,6 +123,17 @@ export function routableAccounts(
       harnessOf(account.agentId) === harnessOf(agentId) &&
       (account.modelValue === model || account.canonicalModelId === canonical),
   )
+}
+
+/** Merges pre-send switch target options without leaking incompatible options across harnesses. */
+export function preSendSwitchOptions(
+  preSendSwitch: CreateSwitch,
+  callerOptions?: Record<string, string | boolean>,
+): Record<string, string | boolean> {
+  if (harnessOf(preSendSwitch.backup.agentId) !== harnessOf(preSendSwitch.fromAgentId)) {
+    return { ...preSendSwitch.backup.options }
+  }
+  return { ...(callerOptions ?? {}), ...preSendSwitch.backup.options }
 }
 
 export interface CreateSwitch {

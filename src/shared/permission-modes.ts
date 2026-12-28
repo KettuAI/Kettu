@@ -254,7 +254,7 @@ export function botModeAllowedByCeiling(
   ceiling: 'read' | 'write' | 'commands' | 'full',
 ): boolean {
   if (ceiling === 'full') return true
-  if (isFullAccessMode(mode) || isUnrestrictedSandboxMode(mode)) return false
+  if (isFullAccessMode(mode, agentId) || isUnrestrictedSandboxMode(mode)) return false
   const harness = harnessOf(agentId)
   if (isRankedHarness(harness)) {
     const rank = permissionModeRank(harness, mode)
@@ -304,7 +304,7 @@ export function effectiveModeOf(
   const effectiveValue =
     option.pending &&
     typeof option.pending.value === 'string' &&
-    isFullAccessMode(option.pending.value)
+    isFullAccessMode(option.pending.value, agentId)
       ? option.pending.value
       : option.value
   const planning =
@@ -336,8 +336,32 @@ function targetModeOptionOf(
   return modes.length === 1 ? modes[0]! : null
 }
 
+/** Unranked asking/read-only mode ids considered safe below Full access, ordered by clamping priority. */
+const SAFE_UNRANKED_MODES: readonly string[] = [
+  'default',
+  'ask',
+  'read-only',
+  'read_only',
+  'readonly',
+  PLAN_MODE,
+]
+
+/** Whether an unranked harness mode id is an explicit asking or read-only mode. */
+export function isSafeUnrankedModeValue(mode: string): boolean {
+  return SAFE_UNRANKED_MODES.includes(mode.trim().toLowerCase())
+}
+
+/** Picks the safest offered mode from an unranked harness's choices (preferring asking over plan). */
+export function safeUnrankedModeValue(choices: readonly string[]): string | null {
+  for (const preferred of SAFE_UNRANKED_MODES) {
+    const matched = choices.find((choice) => choice.trim().toLowerCase() === preferred)
+    if (matched !== undefined) return matched
+  }
+  return null
+}
+
 /** Widest non-plan mode of `harness` with rank <= `ceiling`, respecting full-access & offered choices. */
-function widestAllowedRankedMode(
+export function widestAllowedRankedMode(
   harness: RankedHarness,
   ceiling: ModeRank,
   allowFullAccess: boolean,
@@ -390,7 +414,8 @@ export function resolveInheritedParentMode(input: {
       const rank = permissionModeRank(targetHarness, parentMode.value)
       if (rank !== null) {
         const requiresFullAccess =
-          isFullAccessMode(parentMode.value) || isUnrestrictedSandboxMode(parentMode.value)
+          isFullAccessMode(parentMode.value, targetAgentId) ||
+          isUnrestrictedSandboxMode(parentMode.value)
         const allowedFull = !requiresFullAccess || allowFullAccess
         if (allowedFull && (!targetOption || isConfigValue(targetOption, parentMode.value))) {
           return { optionId, value: parentMode.value }
@@ -728,18 +753,18 @@ export function resolveWorkflowStepPermission(input: {
       const rank = permissionModeRank(targetHarness, policy.mode)
       if (rank !== null) {
         const requiresFullAccess =
-          isFullAccessMode(policy.mode) || isUnrestrictedSandboxMode(policy.mode)
+          isFullAccessMode(policy.mode, targetAgentId) || isUnrestrictedSandboxMode(policy.mode)
         const allowedFull = !requiresFullAccess || allowFullAccess
         if (allowedFull && (!targetOption || isConfigValue(targetOption, policy.mode))) {
           return {
             mode: { optionId, value: policy.mode },
-            fullAccess: isFullAccessMode(policy.mode),
+            fullAccess: isFullAccessMode(policy.mode, targetAgentId),
           }
         }
         const clamped = widestAllowedRankedMode(targetHarness, rank, allowFullAccess, targetOption)
         return {
           mode: clamped ? { optionId, value: clamped } : null,
-          fullAccess: clamped !== null && isFullAccessMode(clamped),
+          fullAccess: clamped !== null && isFullAccessMode(clamped, targetAgentId),
         }
       }
       const fallback = widestAllowedRankedMode(targetHarness, 1, allowFullAccess, targetOption)
@@ -751,7 +776,7 @@ export function resolveWorkflowStepPermission(input: {
     const mapped = widestAllowedRankedMode(targetHarness, rank, allowFullAccess, targetOption)
     return {
       mode: mapped ? { optionId, value: mapped } : null,
-      fullAccess: mapped !== null && isFullAccessMode(mapped),
+      fullAccess: mapped !== null && isFullAccessMode(mapped, targetAgentId),
     }
   }
 
@@ -760,10 +785,14 @@ export function resolveWorkflowStepPermission(input: {
     return { mode: null, fullAccess: false }
   }
   const disallowsFull =
+    !allowFullAccess ||
     policy.readOnly === true ||
     (policy.ceiling !== undefined && policy.ceiling !== 'full-access') ||
     (policy.level !== null && policy.level !== 'full-access')
-  if (disallowsFull && (isFullAccessMode(policy.mode) || isUnrestrictedSandboxMode(policy.mode))) {
+  if (
+    disallowsFull &&
+    (isFullAccessMode(policy.mode, targetAgentId) || isUnrestrictedSandboxMode(policy.mode))
+  ) {
     return { mode: null, fullAccess: false }
   }
   if (!targetConfig) {
