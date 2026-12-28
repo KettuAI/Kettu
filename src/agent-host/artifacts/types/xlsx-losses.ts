@@ -3,8 +3,10 @@
 // colors, print settings and the like change how the file looks or prints.
 
 import JSZip from 'jszip'
-import { readText } from '@shared/office-xml'
+import { SHEET_LIMITS } from '@shared/artifact-sheet'
+import { parseXml, readText } from '@shared/office-xml'
 import type { OfficeLossKind } from '@shared/artifact-office-file'
+import { parseAutoFilter, type FilterLimits } from '@shared/xlsx-read'
 
 type Counts = Partial<Record<OfficeLossKind, number>>
 
@@ -17,7 +19,6 @@ const FORMULA = /<(?:\w+:)?f\s[^>]*\bt="(?:array|dataTable)"/g
 const CF_RULE = tag('cfRule')
 const PLOT =
   /<(?:\w+:)?(?:bar|bar3D|line|line3D|area|area3D|pie|pie3D|doughnut|ofPie|scatter|bubble|radar|stock|surface|surface3D)Chart[\s>]/g
-const FILTER_COLUMN = /<((?:\w+:)?)filterColumn\s[^>]*[^/]>([\s\S]*?)<\/\1filterColumn>/g
 const DEFINED_NAME = /<(?:\w+:)?definedName\s([^>]*)>([^<]*)</g
 
 /** Names people gave ranges; Excel's own, hidden ones and ones that lead nowhere are not counted. */
@@ -31,23 +32,23 @@ function definedNames(workbook: string): number {
   ).length
 }
 
-/** Filter criteria a sheet's filter cannot say, such as colors, dates by month and top tens. */
-function filterRules(sheet: string, values: number): number {
+/** Filter criteria a sheet's filter cannot say, such as colors, dates by month, top tens, or over-limit lists. */
+function filterRules(sheet: string, limits: FilterLimits): number {
   const filter = /<((?:\w+:)?)autoFilter\s[^>]*[^/]>[\s\S]*?<\/\1autoFilter>/.exec(sheet)?.[0]
   if (!filter) return 0
-  return [...filter.matchAll(FILTER_COLUMN)].filter(
-    ([, , inner]) =>
-      !/<(?:\w+:)?(?:filters|customFilters)[\s/>]/.test(inner!) ||
-      tag('dateGroupItem').test(inner!) ||
-      count(inner!, tag('filter')) > values,
-  ).length
+  const node = parseXml(filter)
+  return node ? parseAutoFilter(node, limits).lostColumns : 0
 }
 
 /** `charts` is how many of the file's charts the workbook took. */
 export async function xlsxLosses(
   bytes: Uint8Array,
-  kept: { charts: number; filterValues: number },
+  kept: { charts: number; filterValues: number; filterValue?: number },
 ): Promise<Counts> {
+  const filterLimits: FilterLimits = {
+    filterValues: kept.filterValues,
+    filterValue: kept.filterValue ?? SHEET_LIMITS.filterValue,
+  }
   const zip = await JSZip.loadAsync(bytes)
   const lost: Counts = {}
   const add = (kind: OfficeLossKind, n: number): void => {
@@ -74,7 +75,7 @@ export async function xlsxLosses(
       add('links', count(rest, tag('hyperlink')))
       add('validations', count(rest, tag('dataValidation')))
       add('sparklines', count(rest, tag('sparklineGroup')))
-      add('filters', filterRules(rest, kept.filterValues))
+      add('filters', filterRules(rest, filterLimits))
       // Excel writes some rules twice, the second time with what older versions do not know.
       const again = count(rest, /<x14:cfRule[\s/>]/g)
       add('conditions', count(rest, CF_RULE) - again || again)

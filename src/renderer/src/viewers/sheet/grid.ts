@@ -111,6 +111,20 @@ function interfaceFace(): string {
   return names.slice(0, chinese > 0 ? chinese : 1).join(', ') || 'system-ui'
 }
 
+/**
+ * Returns the 0-based sort column offset relative to `range.startColumn` for Univer's
+ * `FRange.sort`, falling back to `0` (first column of the selection) when `activeCell` is absent
+ * or lies outside `range`.
+ */
+export function sortColumnOffset(
+  range: { startColumn: number; endColumn: number },
+  activeCell?: { startColumn: number } | null,
+): number {
+  const column = activeCell?.startColumn
+  if (column === undefined || column < range.startColumn || column > range.endColumn) return 0
+  return column - range.startColumn
+}
+
 export class Grid {
   readonly face = interfaceFace()
   private book: FWorkbook | null = null
@@ -866,9 +880,10 @@ export class Grid {
         return
       case 'sort-asc':
       case 'sort-desc': {
+        const area = range.getRange()
         const cell = this.book?.getActiveCell()?.getRange()
         range.sort({
-          column: cell?.startColumn ?? range.getColumn(),
+          column: sortColumnOffset(area, cell),
           ascending: format === 'sort-asc',
         })
         return
