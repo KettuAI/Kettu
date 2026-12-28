@@ -10,7 +10,7 @@ import { leavesOut } from '@renderer/features/theme-components/placed'
 const NO_FRAME: CSSProperties = { background: 'none', borderRadius: 0, boxShadow: 'none' }
 
 const MOTION =
-  'z-50 w-fit max-w-(--available-width) origin-(--transform-origin) duration-(--duration-fast) ease-standard outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95'
+  'relative z-50 w-fit max-w-(--available-width) origin-(--transform-origin) duration-(--duration-fast) ease-standard outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95'
 
 /** The highlight that glides between a menu's entries, in the color the theme gives it. */
 export const THEMED_GLIDE =
