@@ -181,9 +181,18 @@ export async function checkRest(app, page) {
   })
   const own = await page.context().newCDPSession(page)
   const browser = await app.newBrowserCDPSession()
+  let disabledGlow = false
   try {
     await own.send('Emulation.setFocusEmulationEnabled', { enabled: true })
     await page.locator('.kbf[data-state="idle"]').first().waitFor()
+    // In packaged builds `checkBeat` returns early without leaving New session, where the
+    // intentional background glow drifts continuously. Turn it off here so this step measures the
+    // resting Bot avatar (and verifies turning the glow off stops drawing).
+    const glowSwitch = page.locator('button.kettu-start-glow-switch[aria-checked="true"]')
+    if ((await glowSwitch.count()) > 0) {
+      await glowSwitch.click()
+      disabledGlow = true
+    }
     // The text caret blinks, and would be counted.
     await page.evaluate(() => /** @type {any} */ (document.activeElement)?.blur())
     await page.mouse.move(0, 0)
@@ -201,6 +210,12 @@ export async function checkRest(app, page) {
       )
     }
   } finally {
+    if (disabledGlow) {
+      await page
+        .locator('button.kettu-start-glow-switch[aria-checked="false"]')
+        .click()
+        .catch(() => {})
+    }
     await host('bots.delete', { botId: bot.id })
     await own.detach()
     await browser.detach()
