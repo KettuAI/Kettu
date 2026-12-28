@@ -6,6 +6,7 @@ const LISTING = 'abcdefgh23'
 
 interface Sent {
   path: string
+  search: string
   method: string
   signedIn: boolean
   body: unknown
@@ -15,8 +16,10 @@ interface Sent {
 async function ask(call: MarketPeopleCall, answer: () => Response, token: string | null = 't1') {
   const sent: Sent[] = []
   const fetch: Fetch = async (url, init) => {
+    const parsed = new URL(url)
     sent.push({
-      path: new URL(url).pathname,
+      path: parsed.pathname,
+      search: parsed.search,
       method: init.method ?? 'GET',
       signedIn: new Headers(init.headers).has('authorization'),
       body: typeof init.body === 'string' ? JSON.parse(init.body) : null,
@@ -60,15 +63,37 @@ it('keeps only links that stay an https address once they are one', async () => 
   })
 })
 
-it('takes a picture only as one of the kinds it shows', async () => {
+it('takes a picture only as one of the kinds it shows, without doubling the API prefix', async () => {
   const picture = (type: string) => () =>
     new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': type } })
-  const call = { do: 'picture', path: '/avatars/miyuu.webp?v=3' } as const
-  expect((await ask(call, picture('image/webp'))).answered).toEqual({
+  const prefixed = {
+    do: 'picture',
+    path: '/api/v1/marketplace/authors/miyuu/avatar?v=3',
+  } as const
+  const ok = await ask(prefixed, picture('image/webp'), null)
+  expect(ok.sent).toEqual([
+    {
+      path: '/api/v1/marketplace/authors/miyuu/avatar',
+      search: '?v=3',
+      method: 'GET',
+      signedIn: false,
+      body: null,
+    },
+  ])
+  expect(ok.answered).toEqual({
     result: { type: 'image/webp', data: 'AQID' },
   })
-  expect((await ask(call, picture('image/svg+xml'))).answered).toHaveProperty('error')
-  expect((await ask(call, picture('text/html'))).answered).toHaveProperty('error')
+  const relative = { do: 'picture', path: '/authors/miyuu/avatar?v=4' } as const
+  const relOk = await ask(relative, picture('image/png'))
+  expect(relOk.sent[0]).toMatchObject({
+    path: '/api/v1/marketplace/authors/miyuu/avatar',
+    search: '?v=4',
+  })
+  expect(relOk.answered).toEqual({
+    result: { type: 'image/png', data: 'AQID' },
+  })
+  expect((await ask(prefixed, picture('image/svg+xml'))).answered).toHaveProperty('error')
+  expect((await ask(prefixed, picture('text/html'))).answered).toHaveProperty('error')
 })
 
 it('sends a tip once, with the key that names it', async () => {
@@ -80,6 +105,7 @@ it('sends a tip once, with the key that names it', async () => {
   expect(sent).toEqual([
     {
       path: expect.stringMatching(new RegExp(`/listings/${LISTING}/tips$`)) as string,
+      search: '',
       method: 'POST',
       signedIn: true,
       body: { amount: 5, message: 'Thanks', anonymous: true, key },

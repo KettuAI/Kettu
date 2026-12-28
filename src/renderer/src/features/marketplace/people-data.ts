@@ -169,7 +169,7 @@ export function usePeople<K extends Reading['do']>(
   useEffect(() => {
     if (!key) return
     const now = usePeopleStore.getState().kept[key]
-    const fresh = key.includes('"do":"picture"') ? PICTURES_MS : FRESH_MS
+    const fresh = key.includes('"do":"picture"') && !now?.error ? PICTURES_MS : FRESH_MS
     if (!now || (!now.loading && Date.now() - now.at > fresh)) reload()
   }, [key, reload])
   return {
@@ -183,8 +183,9 @@ export function usePeople<K extends Reading['do']>(
 
 /** A person's picture as an address an image can show; null without one, or until it is read. */
 export function usePersonPicture(path: string | null): string | null {
-  const { data } = usePeople(path ? { do: 'picture', path } : null)
-  return data ? `data:${data.type};base64,${data.data}` : null
+  const direct = path?.startsWith('data:image/') ? path : null
+  const { data } = usePeople(path && !direct ? { do: 'picture', path } : null)
+  return direct ?? (data ? `data:${data.type};base64,${data.data}` : null)
 }
 
 /**
