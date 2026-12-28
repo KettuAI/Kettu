@@ -21,6 +21,7 @@ import { SystemSshTransport } from './system-transport'
 import {
   SSH_EXEC,
   SSH_FORWARD_PORT,
+  SSH_LIST_PORTS,
   SSH_READ_FILE,
   SshTools,
   type SshExecAnswer,
@@ -318,12 +319,44 @@ describe('taking back what a Bot may use over SSH', { timeout: 20_000 }, () => {
     expectRevoked(await running, /lowered to reading/)
     await vi.waitFor(() => expect(a.open.size).toBe(0))
 
-    await h.call('chat', SSH_FORWARD_PORT, { server: 'alpha', remotePort: 9 })
+    // Read-only grant refuses writable port forwards while still allowing read-only port listing.
+    const fwdDenied = await h.call('chat', SSH_FORWARD_PORT, { server: 'alpha', remotePort: 9 })
+    expect(fwdDenied.isError).toBe(true)
+    expect(a.open.size).toBe(0)
+
+    await h.call('chat', SSH_LIST_PORTS, { server: 'alpha' })
     expect(a.open.size).toBe(1)
     // Nothing it did needs more than reading, so a further change leaves it alone.
     h.set('chat', { [a.server.id]: 'read' })
     await settle()
     expect(a.open.size).toBe(1)
+  })
+
+  it('closes active port forwards when Bot access is lowered from exec to read (#13510)', async () => {
+    const a = await sshd('alpha')
+    const h = start([a.server])
+    h.set('chat', { [a.server.id]: 'exec' })
+    const ownForward = await h.call('chat', SSH_FORWARD_PORT, { server: 'alpha', remotePort: 9 })
+    expect(ownForward.isError).toBeUndefined()
+    expect(h.tools.portForwards.list('chat')).toHaveLength(1)
+
+    h.set('chat', { [a.server.id]: 'read' })
+    await vi.waitFor(() => expect(h.tools.portForwards.list('chat')).toEqual([]))
+    await vi.waitFor(() => expect(a.open.size).toBe(0))
+
+    // An outside-turn forward closes immediately when outside access drops to read, even while
+    // owner turns still hold exec.
+    h.set('group', { [a.server.id]: 'exec' }, { [a.server.id]: 'exec' })
+    h.outsideTurns.add('group')
+    const outsideForward = await h.call('group', SSH_FORWARD_PORT, {
+      server: 'alpha',
+      remotePort: 9,
+    })
+    expect(outsideForward.isError).toBeUndefined()
+    expect(h.tools.portForwards.list('group')).toHaveLength(1)
+
+    h.set('group', { [a.server.id]: 'exec' }, { [a.server.id]: 'read' })
+    await vi.waitFor(() => expect(h.tools.portForwards.list('group')).toEqual([]))
   })
 
   it('counts what the user allowed the session apart from its grants', async () => {

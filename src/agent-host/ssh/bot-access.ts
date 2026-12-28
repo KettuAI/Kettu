@@ -197,7 +197,7 @@ export class SshBotAccess {
       ...turn,
       serverId: forward.serverId,
       hopIds: [],
-      level: 'read',
+      level: 'exec',
       loss: null,
     })
   }

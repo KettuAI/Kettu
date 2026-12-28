@@ -736,8 +736,10 @@ export class BotManager {
   private readonly workStalls = new Map<string, WorkStallMonitor>()
   /** Active local work session ID -> request ID index for O(1) streaming activity notifications. */
   private readonly workStallSessionToRequest = new Map<string, string>()
-  /** Signed webhook deduplication across settled and in-flight Kettu calls. */
-  private readonly signedWebhooks = new SignedWebhookDedup<RoutedWebhookCall>(WEBHOOK_SEEN_MS)
+  /** Signed webhook deduplication across settled and in-flight calls (Kettu/GitHub/Gitee). */
+  private readonly signedWebhooks = new SignedWebhookDedup<RoutedWebhookCall>(WEBHOOK_SEEN_MS, {
+    onChanged: () => this.saveRuntimeSoon(),
+  })
   /** Webhook work being started, by delivery id, which the same call sent again waits for. */
   private readonly webhookStarts = new Map<string, Promise<unknown>>()
   private readonly webhookTraffic = new WebhookTraffic()
@@ -1566,6 +1568,9 @@ export class BotManager {
         this.bots.get(botId)?.webhooks?.some((hook) => hook.id === webhookId) === true,
     )
     this.webhookSessions.restore(runtime.webhookSessions)
+    this.signedWebhooks.restore(runtime.webhookSignedSeen, this.now(), (id) =>
+      Boolean(this.findWebhook(id)),
+    )
     this.channelInbound.waiting.restore(runtime.channelWaiting, (botId) => this.bots.has(botId))
     this.pausedCalls.clear()
     for (const [botId, calls] of Object.entries(runtime.pausedCalls)) {
@@ -1599,6 +1604,7 @@ export class BotManager {
       memoryProposals: byBot(this.memoryProposals, (items) => [...items]),
       webhookDeliveries: this.webhookCalls.waiting(),
       webhookSessions: this.webhookSessions.snapshot(),
+      webhookSignedSeen: this.signedWebhooks.snapshot(this.now()),
       channelWaiting: this.channelInbound.waiting.snapshot(),
       pausedCalls: byBot(this.pausedCalls, (items) => [...items]),
       temporarySshGrants: byBot(this.temporarySshGrants, (items) => [...items]),
@@ -13746,6 +13752,7 @@ export class BotManager {
 
   private forgetWebhookSecret(entryId: string): void {
     this.webhookTraffic.forget(entryId)
+    this.signedWebhooks.removeHook(entryId)
     void this.deps.webhooks?.setSecret(entryId, null).catch((error: unknown) => {
       this.deps.log('warn', `Could not clear the secret of webhook ${entryId}: ${String(error)}`)
     })
@@ -13815,6 +13822,7 @@ export class BotManager {
     const base = this.webhookBase()
     const secret = newWebhookSecret()
     await this.webhookStore().setSecret(webhookId, secret)
+    this.signedWebhooks.removeHook(webhookId)
     const now = this.now()
     const view = await this.changeWebhooks(botId, (hooks) =>
       hooks.map((item) => (item.id === webhookId ? { ...item, secretAt: now } : item)),
@@ -13963,26 +13971,22 @@ export class BotManager {
         },
       )
     }
-    let outcome: Promise<RoutedWebhookCall>
-    if (auth.kind === 'kettu') {
-      const signature = `${hook.id}\n${call.headers['x-kettu-signature']!.trim().toLowerCase()}`
-      const resolved = this.signedWebhooks.resolve(
-        signature,
-        () => this.now(),
-        routeOnce,
-        (routed) => routed.answer.status === 'accepted',
-        () => ({ answer: { status: 'accepted' }, outcome: 'repeat' }),
+    const resolved = this.signedWebhooks.resolveCall(
+      hook.id,
+      auth,
+      call,
+      () => this.now(),
+      routeOnce,
+      (routed) => routed.answer.status === 'accepted',
+      () => ({ answer: { status: 'accepted' }, outcome: 'repeat' }),
+    )
+    if (!resolved) {
+      return answerNow(
+        { status: 'accepted' },
+        { answer: { status: 'accepted' }, outcome: 'repeat' },
       )
-      if (!resolved) {
-        return answerNow(
-          { status: 'accepted' },
-          { answer: { status: 'accepted' }, outcome: 'repeat' },
-        )
-      }
-      outcome = resolved
-    } else {
-      outcome = routeOnce()
     }
+    const outcome = resolved
     let timer: ReturnType<typeof setTimeout> | undefined
     const deadline = new Promise<WebhookAnswer>((resolve) => {
       timer = setTimeout(() => resolve({ status: 'accepted' }), WEBHOOK_ANSWER_MS)
