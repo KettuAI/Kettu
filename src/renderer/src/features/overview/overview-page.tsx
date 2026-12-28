@@ -93,6 +93,7 @@ export default function OverviewPage() {
   const [stopTargets, setStopTargets] = useState<OverviewWorkItem[] | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<OverviewWorkItem | null>(null)
   const [archivingBatch, setArchivingBatch] = useState(false)
+  const [triageWaiting, setTriageWaiting] = useState(false)
   // Keep finished unread items in place after opening them during this Overview visit
   // so marking them read clears their dot without yanking the row or closing the detail pane.
   const [visitedDoneKeys, setVisitedDoneKeys] = useState<ReadonlySet<string>>(() => new Set())
@@ -116,9 +117,22 @@ export default function OverviewPage() {
   }, [])
 
   const model = useOverviewModel(kind, visitedDoneKeys)
-  const { badge: inboxBadge, senders: inboxSenders } = useInboxSenders()
+  const { badge: inboxBadge } = useInboxSenders()
   const requests = useInboxRequests(i18n.language)
   const awayCard = useOverviewAwayCard(model, awaySince, dismissedWatermark, dismissedAwayIds)
+
+  // Auto-advance through Overview waiting items while triaging from "Handle one by one".
+  useEffect(() => {
+    if (!triageWaiting) return
+    if (pickMode || tab !== 'overview' || !selectedKey) return
+    if (model.waitingItems.some((item) => item.key === selectedKey)) return
+    const nextWaiting = model.waitingItems[0]
+    if (nextWaiting) {
+      selectItem(nextWaiting.key)
+    } else {
+      selectItem(null)
+    }
+  }, [triageWaiting, pickMode, tab, selectedKey, model.waitingItems, selectItem])
 
   // If the selected filter kind empties out (except `chat` when idle sessions exist), reset to `all`.
   useEffect(() => {
@@ -171,6 +185,7 @@ export default function OverviewPage() {
 
   const handleSelectRow = useCallback(
     (item: OverviewWorkItem) => {
+      setTriageWaiting(false)
       if (selectedKey !== item.key) rememberDoneVisit(item)
       selectItem(selectedKey === item.key ? null : item.key)
     },
@@ -179,6 +194,7 @@ export default function OverviewPage() {
 
   const handleSelectStep = useCallback(
     (item: OverviewWorkItem, stepId: string) => {
+      setTriageWaiting(false)
       rememberDoneVisit(item)
       selectItem(item.key, stepId)
     },
@@ -187,6 +203,7 @@ export default function OverviewPage() {
 
   const handleOpenInboxSender = useCallback(
     (senderKey: string) => {
+      setTriageWaiting(false)
       useInboxUiStore.getState().selectSender(senderKey, {
         narrowOpen: true,
         showAllClear: false,
@@ -197,19 +214,16 @@ export default function OverviewPage() {
   )
 
   const handleAwayWaiting = useCallback(() => {
-    const firstInboxTodo = inboxSenders.find((s) => s.hasHandOff && !s.isMuted)
-    if (firstInboxTodo) {
-      handleOpenInboxSender(firstInboxTodo.key)
-      return
-    }
     const firstWaiting = model.waitingItems[0]
     if (firstWaiting) {
+      setTriageWaiting(true)
       selectItem(firstWaiting.key)
     }
-  }, [inboxSenders, handleOpenInboxSender, model.waitingItems, selectItem])
+  }, [model.waitingItems, selectItem])
 
   const handleAwaySummary = useCallback(
     (summary: OverviewAwaySummaryItem) => {
+      setTriageWaiting(false)
       if (summary.itemKey && model.byKey.has(summary.itemKey)) {
         rememberDoneVisit(model.byKey.get(summary.itemKey))
         selectItem(summary.itemKey)
@@ -262,7 +276,10 @@ export default function OverviewPage() {
   }
 
   const switchTab = (next: OverviewTab) => {
-    if (next !== tab) setTab(next)
+    if (next !== tab) {
+      setTriageWaiting(false)
+      setTab(next)
+    }
   }
 
   const hasAnySelectable = selectableItems.length > 0
@@ -545,7 +562,10 @@ export default function OverviewPage() {
               narrow={narrow}
               requests={requests}
               onSelectStep={selectStep}
-              onClose={() => selectItem(null)}
+              onClose={() => {
+                setTriageWaiting(false)
+                selectItem(null)
+              }}
               onOpenInboxSender={handleOpenInboxSender}
               onRequestStop={(target) => setStopTargets([target])}
             />

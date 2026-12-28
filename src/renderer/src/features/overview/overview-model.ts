@@ -201,10 +201,11 @@ function mapTaskToWorkItem(
 ): OverviewWorkItem {
   const { task } = item
   const cancelled = task.status === 'cancelled'
+  const hasInboxWait = Boolean(inboxSender?.hasHandOff && !inboxSender.isMuted)
   let state: OverviewWorkState
   if (cancelled) {
     state = 'cut'
-  } else if (item.bucket === 'waiting') {
+  } else if (item.bucket === 'waiting' || hasInboxWait) {
     state = 'wait'
   } else if (item.bucket === 'interrupted') {
     state = 'cut'
@@ -256,9 +257,10 @@ function mapSessionToWorkItem(
   const { summary } = node
   const subsessions = collectSubsessions(node)
   const subWaiting = subsessions.some((sub) => sub.state === 'wait')
+  const hasInboxWait = Boolean(inboxSender?.hasHandOff && !inboxSender.isMuted)
 
   let state: OverviewWorkState
-  if (item.bucket === 'waiting' || subWaiting || inboxSender?.hasHandOff) {
+  if (item.bucket === 'waiting' || subWaiting || hasInboxWait) {
     state = 'wait'
   } else if (item.bucket === 'interrupted' || showsFailure(summary)) {
     state = 'cut'
@@ -359,11 +361,13 @@ function mapRoutineToWorkItem(
   const hasUnseenFailure = routine.unseen.failed > 0 || (lastFailed && !last.seen) || hasOpenFail
   const hasUnseenEnded = routine.unseen.ended > 0
 
+  const hasInboxWait = Boolean(inboxSender?.hasHandOff && !inboxSender.isMuted)
+
   let state: OverviewWorkState | null = null
-  if (active?.status === 'waiting') {
+  if (active?.status === 'waiting' || hasOpenFail || hasInboxWait) {
     state = 'wait'
   } else if (hasUnseenFailure) {
-    state = hasOpenFail ? 'wait' : 'cut'
+    state = 'cut'
   } else if (active && isActiveRun(active.status)) {
     state = 'run'
   } else if (last?.status === 'interrupted' && !last.seen) {
@@ -408,10 +412,185 @@ function mapRoutineToWorkItem(
   }
 }
 
+function rootSessionIdOf(
+  sessionId: string,
+  sessionsById: Readonly<Record<string, SessionSummary>>,
+): string {
+  let cur = sessionId
+  const seen = new Set<string>()
+  while (cur && !seen.has(cur)) {
+    seen.add(cur)
+    const parentId = sessionsById[cur]?.parentId
+    if (!parentId || !sessionsById[parentId]) break
+    cur = parentId
+  }
+  return cur
+}
+
+function indexSendersAndFailures(
+  inboxSenders: readonly InboxSenderRow[],
+  inboxById: Readonly<Record<string, AgentInboxItem>>,
+  sessionsById: Readonly<Record<string, SessionSummary>>,
+  taskIdByStepSession: ReadonlyMap<string, string>,
+) {
+  const senderBySession = new Map<string, InboxSenderRow>()
+  const senderByTask = new Map<string, InboxSenderRow>()
+  const senderByRoutine = new Map<string, InboxSenderRow>()
+  const senderByBot = new Map<string, InboxSenderRow>()
+  const putIfStronger = (map: Map<string, InboxSenderRow>, key: string, next: InboxSenderRow) => {
+    const prev = map.get(key)
+    if (!prev) {
+      map.set(key, next)
+      return
+    }
+    const prevWait = prev.hasHandOff && !prev.isMuted
+    const nextWait = next.hasHandOff && !next.isMuted
+    if (nextWait && !prevWait) {
+      map.set(key, next)
+    }
+  }
+  for (const sender of inboxSenders) {
+    if (sender.task) {
+      putIfStronger(senderByTask, sender.task.id, sender)
+      continue
+    }
+    if (sender.routine) {
+      putIfStronger(senderByRoutine, sender.routine.id, sender)
+      continue
+    }
+    if (sender.sessionId) {
+      const owningTaskId = taskIdByStepSession.get(sender.sessionId)
+      if (owningTaskId) {
+        putIfStronger(senderByTask, owningTaskId, sender)
+      } else {
+        const rootId = rootSessionIdOf(sender.sessionId, sessionsById)
+        putIfStronger(senderBySession, rootId, sender)
+      }
+    }
+    if (sender.bot) putIfStronger(senderByBot, sender.bot.id, sender)
+  }
+
+  const failedInboxByRoutine = new Map<string, AgentInboxItem>()
+  for (const msg of Object.values(inboxById)) {
+    if (msg.kind !== 'failed' || !msg.routineId || msg.status !== 'open') continue
+    const prev = failedInboxByRoutine.get(msg.routineId)
+    if (!prev || msg.createdAt > prev.createdAt) failedInboxByRoutine.set(msg.routineId, msg)
+  }
+
+  return { senderBySession, senderByTask, senderByRoutine, senderByBot, failedInboxByRoutine }
+}
+
+/**
+ * Pure single-source-of-truth projection of Overview waiting item keys, deduplicated by canonical
+ * target (`task:<id>`, `routine:<id>`, `session:<rootId>`). Shared between the sidebar Overview
+ * badge, the "While you were away" card, and the Overview list so all three counts always match.
+ */
+export function collectOverviewWaitingKeys(input: {
+  activityList: readonly ActivityItem[]
+  routines: readonly RoutineView[]
+  inboxSenders: readonly InboxSenderRow[]
+  inboxById: Readonly<Record<string, AgentInboxItem>>
+  sessionsById: Readonly<Record<string, SessionSummary>>
+  tasksById: Readonly<Record<string, TaskSummary>>
+  projects: ReturnType<typeof useProjectsStore.getState>['projects']
+  hosts: readonly (string | null)[] | null
+  awayHosts: ReadonlySet<string>
+}): Set<string> {
+  const {
+    activityList,
+    routines,
+    inboxSenders,
+    inboxById,
+    sessionsById,
+    tasksById,
+    projects,
+    hosts,
+    awayHosts,
+  } = input
+  const ownership = getProjectOwnershipIndex(projects)
+  const taskIdByStepSession = new Map<string, string>()
+  for (const task of Object.values(tasksById)) {
+    if (task.archivedAt !== null) continue
+    for (const step of task.steps) {
+      if (step.sessionId) taskIdByStepSession.set(step.sessionId, task.id)
+      for (const ref of step.roundSessions ?? []) {
+        taskIdByStepSession.set(ref.sessionId, task.id)
+      }
+    }
+  }
+  const { senderBySession, senderByTask, senderByRoutine, senderByBot, failedInboxByRoutine } =
+    indexSendersAndFailures(inboxSenders, inboxById, sessionsById, taskIdByStepSession)
+
+  const waitingKeys = new Set<string>()
+  const activeSessionIds = new Set<string>()
+
+  for (const entry of activityList) {
+    if (entry.kind === 'task') {
+      const sender = senderByTask.get(entry.task.id) ?? null
+      const taskWait =
+        entry.task.status !== 'cancelled' &&
+        (entry.bucket === 'waiting' || Boolean(sender?.hasHandOff && !sender.isMuted))
+      if (taskWait) waitingKeys.add(`task:${entry.task.id}`)
+      continue
+    }
+    const { summary } = entry.node
+    activeSessionIds.add(summary.id)
+    const subs = collectSubsessions(entry.node)
+    const sender =
+      senderBySession.get(summary.id) ??
+      (summary.origin === 'bot_main' && entry.botId ? (senderByBot.get(entry.botId) ?? null) : null)
+    if (
+      entry.bucket === 'waiting' ||
+      subs.some((sub) => sub.state === 'wait') ||
+      Boolean(sender?.hasHandOff && !sender.isMuted)
+    ) {
+      waitingKeys.add(`session:${summary.id}`)
+    }
+  }
+
+  for (const routine of routines) {
+    const hostId = routineHost(routine.id)
+    if (hostId !== null && awayHosts.has(hostId)) continue
+    const owner = routine.projectPath ? ownership.ownerForPath(routine.projectPath) : undefined
+    if (owner && isProjectArchived(owner)) continue
+    const failedInbox = failedInboxByRoutine.get(routine.id) ?? null
+    const sender = senderByRoutine.get(routine.id) ?? null
+    const hasOpenFail = failedInbox !== null && failedInbox.status === 'open'
+    if (
+      routine.activeRun?.status === 'waiting' ||
+      hasOpenFail ||
+      Boolean(sender?.hasHandOff && !sender.isMuted)
+    ) {
+      waitingKeys.add(`routine:${routine.id}`)
+    }
+  }
+
+  // Include non-archived sessions whose only waiting signal is an unmuted open Inbox hand-off.
+  for (const summary of Object.values(sessionsById)) {
+    if (summary.archivedAt != null || summary.prepared || summary.empty || summary.parentId) {
+      continue
+    }
+    if (summary.origin === 'subagent' || summary.origin === 'routine') continue
+    if (activeSessionIds.has(summary.id) || taskIdByStepSession.has(summary.id)) continue
+    const sender = senderBySession.get(summary.id)
+    if (!sender?.hasHandOff || sender.isMuted) continue
+    const hostId = hostOfSession(summary)
+    if (hosts ? !hosts.includes(hostId) : hostId !== null) continue
+    if (hostId !== null && awayHosts.has(hostId)) continue
+    if (!summary.scratch) {
+      const owner = ownership.ownerForSession(summary)
+      if (owner && isProjectArchived(owner)) continue
+    }
+    waitingKeys.add(`session:${summary.id}`)
+  }
+
+  return waitingKeys
+}
+
 /**
  * Lightweight sidebar badge hook for the fixed Overview entry.
- * Combines Activity waiting/unread counts with Inbox hand-off/unread counts using shared
- * memoized external stores so streaming session text never re-renders the sidebar.
+ * Deduplicates waiting items by canonical target (session / workflow / routine) so the sidebar
+ * badge, the "While you were away" count, and the Overview list waiting rows always match.
  */
 export function useOverviewNavBadge(): {
   waiting: number
@@ -420,8 +599,53 @@ export function useOverviewNavBadge(): {
   inboxUnread: number
 } {
   const activity = useActivityCounts()
+  const { items: activityList } = useActivitySessions()
+  const routines = useShownRoutines()
+  const { senders: inboxSenders } = useInboxSenders()
   const inbox = useInboxBadge()
-  const waiting = activity.waiting + inbox.handOffs
+  const inboxById = useAgentInboxStore((s) => s.byId)
+  const sessionsById = useSessionsStore((s) => s.byId)
+  const tasksById = useTasksStore((s) => s.summaries)
+  const projects = useProjectsStore((s) => s.projects)
+  const others = useOtherHosts()
+  const hostFilter = useViewStore((s) => s.hostFilter)
+  const hostOrder = useViewStore((s) => s.hostOrder)
+  const hostWorkspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
+
+  const hosts = useMemo(
+    () => (others.length > 0 ? shownHosts(others, hostFilter, hostOrder, hostWorkspaces) : null),
+    [others, hostFilter, hostOrder, hostWorkspaces],
+  )
+  const awayHosts = useMemo(
+    () => new Set(others.filter((h) => isAway(h.connection)).map((h) => h.id)),
+    [others],
+  )
+
+  const waiting = useMemo(
+    () =>
+      collectOverviewWaitingKeys({
+        activityList,
+        routines,
+        inboxSenders,
+        inboxById,
+        sessionsById,
+        tasksById,
+        projects,
+        hosts,
+        awayHosts,
+      }).size,
+    [
+      activityList,
+      routines,
+      inboxSenders,
+      inboxById,
+      sessionsById,
+      tasksById,
+      projects,
+      hosts,
+      awayHosts,
+    ],
+  )
   const unread = inbox.unread + activity.unreadCompleted
   return {
     waiting,
@@ -491,44 +715,40 @@ export function useOverviewModel(
       }
     }
 
-    // Index inbox senders by session/task/routine/bot id for fast correlation.
-    const senderBySession = new Map<string, InboxSenderRow>()
-    const senderByTask = new Map<string, InboxSenderRow>()
-    const senderByRoutine = new Map<string, InboxSenderRow>()
-    const senderByBot = new Map<string, InboxSenderRow>()
-    for (const sender of inboxSenders) {
-      if (sender.sessionId) senderBySession.set(sender.sessionId, sender)
-      if (sender.task) senderByTask.set(sender.task.id, sender)
-      if (sender.routine) senderByRoutine.set(sender.routine.id, sender)
-      if (sender.bot) senderByBot.set(sender.bot.id, sender)
-    }
-
-    // Index latest open failure inbox item by routine id (gives consecutive failure count `times`).
-    const failedInboxByRoutine = new Map<string, AgentInboxItem>()
-    for (const msg of Object.values(inboxById)) {
-      if (msg.kind !== 'failed' || !msg.routineId || msg.status !== 'open') continue
-      const prev = failedInboxByRoutine.get(msg.routineId)
-      if (!prev || msg.createdAt > prev.createdAt) failedInboxByRoutine.set(msg.routineId, msg)
-    }
-
-    const activeItems: OverviewWorkItem[] = []
-    const activeSessionIds = new Set<string>()
+    // Track all step session IDs owned by active tasks so idle sessions exclude them and
+    // step-session inbox items resolve to the owning workflow task.
     const claimedStepSessionIds = new Set<string>()
-
-    // Track all step session IDs owned by active tasks so idle sessions exclude them.
+    const taskIdByStepSession = new Map<string, string>()
     for (const task of Object.values(tasksById)) {
       if (task.archivedAt !== null) continue
       for (const step of task.steps) {
-        if (step.sessionId) claimedStepSessionIds.add(step.sessionId)
-        for (const ref of step.roundSessions ?? []) claimedStepSessionIds.add(ref.sessionId)
+        if (step.sessionId) {
+          claimedStepSessionIds.add(step.sessionId)
+          taskIdByStepSession.set(step.sessionId, task.id)
+        }
+        for (const ref of step.roundSessions ?? []) {
+          claimedStepSessionIds.add(ref.sessionId)
+          taskIdByStepSession.set(ref.sessionId, task.id)
+        }
       }
     }
+
+    const { senderBySession, senderByTask, senderByRoutine, senderByBot, failedInboxByRoutine } =
+      indexSendersAndFailures(inboxSenders, inboxById, sessionsById, taskIdByStepSession)
+
+    const activeItems: OverviewWorkItem[] = []
+    const activeSessionIds = new Set<string>()
 
     const pushActivityItem = (entry: ActivityItem) => {
       if (entry.kind === 'task') {
         const proj = resolveProject(entry.task.projectPath, false)
         const sender = senderByTask.get(entry.task.id) ?? null
-        activeItems.push(mapTaskToWorkItem(entry, proj.key, proj.name, sender))
+        const mapped = mapTaskToWorkItem(entry, proj.key, proj.name, sender)
+        if (sender?.hasHandOff && !sender.isMuted && mapped.state !== 'wait') {
+          activeItems.push({ ...mapped, state: 'wait' })
+        } else {
+          activeItems.push(mapped)
+        }
         for (const s of entry.stepSessions) claimedStepSessionIds.add(s.id)
         return
       }
@@ -540,7 +760,8 @@ export function useOverviewModel(
         : resolveProject(summary.projectPath, summary.scratch, summary.projectOwner)
       const bot = entry.botId ? (botsById[entry.botId] ?? null) : null
       const sender =
-        senderBySession.get(summary.id) ?? (bot ? (senderByBot.get(bot.id) ?? null) : null)
+        senderBySession.get(summary.id) ??
+        (isBotMain && bot ? (senderByBot.get(bot.id) ?? null) : null)
       activeItems.push(mapSessionToWorkItem(entry, proj.key, proj.name, bot, sender))
     }
 
@@ -605,14 +826,7 @@ export function useOverviewModel(
     for (const summary of Object.values(sessionsById)) {
       if (summary.archivedAt != null || summary.prepared || summary.empty) continue
       if (summary.parentId) continue
-      if (
-        summary.origin === 'subagent' ||
-        summary.origin === 'bot_main' ||
-        summary.origin === 'bot_work' ||
-        summary.origin === 'routine'
-      ) {
-        continue
-      }
+      if (summary.origin === 'subagent' || summary.origin === 'routine') continue
       if (activeSessionIds.has(summary.id) || claimedStepSessionIds.has(summary.id)) continue
       const hostId = hostOfSession(summary)
       if (hosts ? !hosts.includes(hostId) : hostId !== null) continue
@@ -621,15 +835,33 @@ export function useOverviewModel(
         const owner = ownership.ownerForSession(summary)
         if (owner && isProjectArchived(owner)) continue
       }
-      const proj = resolveProject(summary.projectPath, summary.scratch, summary.projectOwner)
+      const sender = senderBySession.get(summary.id) ?? null
+      const hasInboxWait = Boolean(sender?.hasHandOff && !sender.isMuted)
+      const isBotOrigin = summary.origin === 'bot_main' || summary.origin === 'bot_work'
+      if (isBotOrigin && !hasInboxWait) continue
+      const proj =
+        summary.origin === 'bot_main'
+          ? { key: NO_PROJECT_GROUP_KEY, name: null }
+          : resolveProject(summary.projectPath, summary.scratch, summary.projectOwner)
       const node = buildSimpleNode(summary)
       const mapped = mapIdleSessionToWorkItem(node, hostId, proj.key, proj.name)
-      if (keptDoneKeys?.has(mapped.key)) {
+      const bot = summary.bot?.botId ? (botsById[summary.bot.botId] ?? null) : null
+      if (hasInboxWait) {
+        activeItems.push({
+          ...mapped,
+          kind: isBotOrigin ? 'bot' : 'chat',
+          state: 'wait',
+          bot,
+          botName: bot?.name ?? summary.bot?.botName ?? null,
+          canArchive: false,
+          inboxSender: sender,
+        })
+      } else if (keptDoneKeys?.has(mapped.key)) {
         activeItems.push({
           ...mapped,
           state: 'done',
           unread: false,
-          inboxSender: senderBySession.get(summary.id) ?? null,
+          inboxSender: sender,
         })
       } else {
         idleSessions.push(mapped)
@@ -747,9 +979,6 @@ export function useOverviewAwayCard(
     const since = Math.max(awaySince, dismissedWatermark)
 
     const waiting = model.waitingItems.filter((item) => !dismissed.has(`wait:${item.key}`))
-    const inboxTodos = senders.filter(
-      (s) => s.hasHandOff && !s.isMuted && !dismissed.has(`todo:${s.key}`),
-    )
 
     // Summaries received while away (non-todo reports/completions in agentInbox).
     const summaries: OverviewAwaySummaryItem[] = []
@@ -777,23 +1006,15 @@ export function useOverviewAwayCard(
     }
     summaries.sort((a, b) => b.createdAt - a.createdAt)
 
-    const waitingCount = Math.max(waiting.length, inboxTodos.length)
+    const waitingCount = waiting.length
     if (waitingCount === 0 && summaries.length === 0) return null
 
-    const previewNames = waiting.slice(0, 3).map((item) => item.title)
-    const waitingPreview =
-      previewNames.length > 0
-        ? previewNames.join(t('overview.away.sep'))
-        : inboxTodos
-            .slice(0, 3)
-            .map((s) => s.headline)
-            .join(t('overview.away.sep'))
+    const waitingPreview = waiting
+      .slice(0, 3)
+      .map((item) => item.title)
+      .join(t('overview.away.sep'))
 
-    const batchIds = [
-      ...waiting.map((item) => `wait:${item.key}`),
-      ...inboxTodos.map((s) => `todo:${s.key}`),
-      ...summaries.map((s) => s.id),
-    ]
+    const batchIds = [...waiting.map((item) => `wait:${item.key}`), ...summaries.map((s) => s.id)]
 
     return {
       since: awaySince,
@@ -825,15 +1046,33 @@ export function overviewRowStatusLine(
     const labelOf = (step: TaskSummary['steps'][number]) =>
       formatStepName ? formatStepName(step) : step.displayName || step.name
     const waitingSteps = task.steps.filter((s) => s.state === 'needs_you' || s.state === 'error')
+    const runningSteps = task.steps.filter((s) => s.state === 'running')
     if (waitingSteps.length > 0) {
       const first = waitingSteps[0]!
-      if (first.question) return first.question
-      if (first.state === 'error') {
-        return t('overview.status.stepError', { step: labelOf(first) })
+      const step = labelOf(first)
+      const runningCount = runningSteps.length
+      if (first.question) {
+        return runningCount > 0
+          ? t('overview.status.questionWithRunning', {
+              question: first.question,
+              count: runningCount,
+            })
+          : first.question
       }
-      return t('overview.status.stepWaiting', { step: labelOf(first) })
+      if (first.state === 'error') {
+        return runningCount > 0
+          ? t('overview.status.stepErrorWithRunning', { step, count: runningCount })
+          : t('overview.status.stepError', { step })
+      }
+      if (first.mode === 'review') {
+        return runningCount > 0
+          ? t('overview.status.stepReviewWithRunning', { step, count: runningCount })
+          : t('overview.status.stepReview', { step })
+      }
+      return runningCount > 0
+        ? t('overview.status.stepWaitingWithRunning', { step, count: runningCount })
+        : t('overview.status.stepWaiting', { step })
     }
-    const runningSteps = task.steps.filter((s) => s.state === 'running')
     if (runningSteps.length > 0) {
       return t('overview.status.stepsRunning', {
         steps: runningSteps.map(labelOf).join(t('overview.away.sep')),
@@ -868,8 +1107,25 @@ export function overviewRowStatusLine(
     if (waitingSub && summary.permissionCount === 0 && !summary.folderAsk) {
       return t('overview.status.subsessionWaiting', { title: waitingSub.title })
     }
-    if (item.inboxSender?.hasHandOff) return item.inboxSender.headline
-    if (summary.activity) return summary.activity.detail || summary.activity.title
+    if (summary.folderAsk) return t('overview.status.waitingFolder')
+    if (summary.permissionCount > 0 || summary.status === 'awaiting_permission') {
+      if (summary.activity) {
+        const target = summary.activity.detail || summary.activity.title
+        if (target) {
+          return summary.activity.toolKind === 'execute'
+            ? t('overview.status.waitingRun', { target })
+            : t('overview.status.waitingApprove', { target })
+        }
+      }
+      return t('overview.status.waitingApproval')
+    }
+    if (item.inboxSender?.hasHandOff && !item.inboxSender.isMuted) {
+      return item.inboxSender.headline
+    }
+    if (summary.activity) {
+      const target = summary.activity.detail || summary.activity.title
+      if (target) return t('overview.status.waitingApprove', { target })
+    }
     return t('overview.status.waitingDecision')
   }
 

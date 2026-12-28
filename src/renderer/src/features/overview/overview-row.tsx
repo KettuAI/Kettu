@@ -515,9 +515,8 @@ export const OverviewRow = memo(function OverviewRow({
   const task = item.activityTask?.task
   const session = item.activitySession?.node.summary ?? item.idleNode?.summary
 
-  const stepCountText = item.stepProgress
-    ? `${item.stepProgress.done}/${item.stepProgress.total}`
-    : ''
+  const stepCountText =
+    !isFlow && item.stepProgress ? `${item.stepProgress.done}/${item.stepProgress.total}` : ''
 
   const showQuickStop = !pickMode && item.canStop && item.state === 'run'
   const showQuickArchive =

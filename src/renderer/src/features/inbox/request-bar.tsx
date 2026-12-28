@@ -8,6 +8,7 @@ import { PartBoundary } from '@renderer/components/part-boundary'
 import { useSessionsStore, waitingSessionSummaries } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useViewStore } from '@renderer/stores/view'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { useInboxUiStore } from './inbox-store'
 
 const LazyRequestBarBody = lazyPart(() => import('./request-bar-body'))
@@ -17,7 +18,9 @@ export function RequestBar({
 }: {
   variant?: 'activity' | 'classic' | 'narrow'
 }) {
-  const isOverviewOpen = useViewStore((s) => s.main.kind === 'overview' && !s.settings.open)
+  const isOverviewPageOpen = useViewStore((s) => s.main.kind === 'overview' && !s.settings.open)
+  const overviewTab = useOverviewUiStore((s) => s.tab)
+  const isOverviewTabOpen = isOverviewPageOpen && overviewTab === 'overview'
   const hasWaitingSessions = useSessionsStore((s) => waitingSessionSummaries(s.byId).length > 0)
   const hasWaitingTasks = useTasksStore((s) => {
     for (const task of Object.values(s.summaries)) {
@@ -28,7 +31,7 @@ export function RequestBar({
   const open = useInboxUiStore((s) => s.requestCardOpen)
   const hasUndo = useInboxUiStore((s) => s.requestCardHasUndo)
 
-  if (isOverviewOpen && !open && !hasUndo) return null
+  if (isOverviewTabOpen && !open && !hasUndo) return null
   if (!hasWaitingSessions && !hasWaitingTasks && !open && !hasUndo) return null
 
   return (
