@@ -45,7 +45,12 @@ import {
 } from '@shared/remote/topology-relays'
 import { Trans } from '@renderer/components/trans'
 import { isWeb } from '@renderer/lib/platform'
-import { isWindowBlurred, subscribeWindowBlurred } from '@renderer/lib/page-visibility'
+import {
+  isPageHidden,
+  isWindowBlurred,
+  subscribePageVisibility,
+  subscribeWindowBlurred,
+} from '@renderer/lib/page-visibility'
 import { DeviceIcon, HostIcon } from '../settings/remote-parts'
 import { kindLabel } from '../settings/remote-text'
 import {
@@ -728,15 +733,18 @@ function Particles({
         halo.style.opacity = String(a * 0.16)
       })
       // The dots rest with the window's other decorative motion and go on from where they stopped.
-      if (isWindowBlurred()) restedAt = now
+      if (isWindowBlurred() || isPageHidden()) restedAt = now
       else cancel = nextLoopFrame(step)
     }
-    cancel = nextLoopFrame(step)
-    const unsubscribe = subscribeWindowBlurred(() => {
-      if (!isWindowBlurred() && !cancel) cancel = nextLoopFrame(step)
-    })
+    const wake = () => {
+      if (!isWindowBlurred() && !isPageHidden() && !cancel) cancel = nextLoopFrame(step)
+    }
+    if (!isWindowBlurred() && !isPageHidden()) cancel = nextLoopFrame(step)
+    const unsubscribeBlur = subscribeWindowBlurred(wake)
+    const unsubscribeVis = subscribePageVisibility(wake)
     return () => {
-      unsubscribe()
+      unsubscribeBlur()
+      unsubscribeVis()
       cancel?.()
     }
   }, [particles])

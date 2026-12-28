@@ -1109,10 +1109,14 @@ export type MainToTerminalHost =
   | { type: 'terminal-host:call'; callId: number; call: TerminalCall }
   // The turn of a session whose agent used a terminal ended; null: every turn of the host.
   | { type: 'terminal-host:turn-ended'; sessionId: string | null }
+  | { type: 'terminal-host:alive' }
+  | { type: 'terminal-host:idle-check'; requestId: number }
   | { type: 'terminal-host:shutdown' }
 
 export type TerminalHostToMain =
   | { type: 'terminal-host:ready' }
+  | { type: 'terminal-host:alive' }
+  | { type: 'terminal-host:idle-status'; requestId: number; idle: boolean }
   | { type: 'terminal-host:activity'; activeCount: number }
   | { type: 'terminal-host:busy'; requestId: number; terminals: BusyTerminal[] }
   | { type: 'terminal-host:answer'; callId: number; answer: TerminalCallAnswer }

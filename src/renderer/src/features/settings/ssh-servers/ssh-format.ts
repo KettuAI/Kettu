@@ -11,6 +11,7 @@ import {
   type SshProbeErrorCode,
   type SshRemoteOsFamily,
   type SshServerCheckStatus,
+  type SshSyncCredentialIssue,
 } from '@shared/ssh-vault'
 import type { SystemLogoName } from '@renderer/components/system-logo'
 
@@ -58,6 +59,13 @@ export function effectiveServerStatus(
   checkingIds: ReadonlySet<string>,
 ): SshRowDisplayStatus {
   if (checkingIds.has(server.id)) return 'checking'
+  if (
+    serverSignInMode(server) === 'credential' &&
+    !server.credentialId &&
+    server.syncCredentialIssue
+  ) {
+    return 'signin_failed'
+  }
   if (server.lastCheck) return server.lastCheck.status
   if (
     server.hostKey &&
@@ -80,6 +88,35 @@ export function displayConfigPath(raw?: string, fallback = '~/.ssh/config'): str
   return raw
 }
 
+/** Formats a credential's origin, syncability, and compact public key fingerprint for UI lists. */
+export function formatCredentialOriginSummary(
+  cred: SshCredentialMeta,
+  t: TFunction<'settings'>,
+): string {
+  const parts: string[] = []
+  if (cred.authType === 'managed_key') {
+    parts.push(t('sshServers.login.originSyncedKey'))
+  } else if (cred.authType === 'managed_password') {
+    parts.push(t('sshServers.login.originSyncedPassword'))
+  } else if (cred.authType === 'key_file') {
+    const file = cred.keyFilePath?.split(/[\\/]/).pop()
+    parts.push(
+      file
+        ? t('sshServers.login.originLocalFileNamed', { file })
+        : t('sshServers.login.originLocalFile'),
+    )
+  } else {
+    parts.push(
+      cred.agentProvider === '1password' ? '1Password' : t('sshServers.login.originLocalAgent'),
+    )
+  }
+  if (cred.keyFingerprint) {
+    if (cred.keyAlgorithm) parts.push(shortHostKeyAlgo(cred.keyAlgorithm))
+    parts.push(compactFingerprint(cred.keyFingerprint))
+  }
+  return parts.join(' · ')
+}
+
 /**
  * The sign-in part of a row's second line, for servers that do not sign in through SSH config:
  * the method, the key file, or the server it shares the login with.
@@ -88,23 +125,26 @@ export function formatLoginRowSummary(
   cred: SshCredentialMeta | undefined,
   sharedWith: ManagedSshServer[],
   t: TFunction<'settings'>,
+  syncCredentialIssue?: SshSyncCredentialIssue,
 ): string | null {
-  if (!cred) return t('sshServers.row.noLogin')
+  if (!cred) {
+    if (syncCredentialIssue === 'waiting_credential') {
+      return t('sshServers.row.waitingCredentialSync')
+    }
+    if (syncCredentialIssue === 'source_conflict') {
+      return t('sshServers.row.credentialSourceConflict')
+    }
+    return t('sshServers.row.noLogin')
+  }
   if (sharedWith.length > 0) {
     const names = sharedWith.slice(0, 2).map(sshServerDisplayName).join('、')
-    return cred.authType === 'managed_password'
-      ? t('sshServers.row.sharedPassword', { names })
-      : t('sshServers.row.sharedKey', { names })
+    const base =
+      cred.authType === 'managed_password'
+        ? t('sshServers.row.sharedPassword', { names })
+        : t('sshServers.row.sharedKey', { names })
+    return cred.keyFingerprint ? `${base} · ${compactFingerprint(cred.keyFingerprint)}` : base
   }
-  if (cred.authType === 'managed_password') return t('sshServers.login.methodPassword')
-  if (cred.authType === 'ssh_agent') {
-    return cred.agentProvider === '1password' ? '1Password' : t('sshServers.login.methodAgent')
-  }
-  if (cred.authType === 'key_file' && cred.keyFilePath) {
-    const base = cred.keyFilePath.split(/[\\/]/).pop()
-    return `${t('sshServers.login.methodKey')} ${base}`
-  }
-  return t('sshServers.login.methodKey')
+  return formatCredentialOriginSummary(cred, t)
 }
 
 /** Formats a relative "checked X ago" string for the Edit dialog subtitle. */
@@ -223,6 +263,14 @@ export function formatSignInStatusLabel(
   t: TFunction<'settings'>,
   tSsh: TFunction<'ssh'>,
 ): string {
+  if (serverSignInMode(server) === 'credential' && !server.credentialId) {
+    if (server.syncCredentialIssue === 'waiting_credential') {
+      return t('sshServers.status.waitingCredentialSync')
+    }
+    if (server.syncCredentialIssue === 'source_conflict') {
+      return t('sshServers.status.credentialSourceConflict')
+    }
+  }
   const code = resolveProbeErrorCode(server)
   switch (code) {
     case 'unsupported_key_format':
@@ -249,6 +297,14 @@ export function formatProbeErrorSummary(
 ): string {
   const mode = serverSignInMode(server)
   const alias = sshServerDisplayName(server)
+  if (mode === 'credential' && !server.credentialId) {
+    if (server.syncCredentialIssue === 'waiting_credential') {
+      return t('sshServers.fix.waitingCredentialSync', { alias })
+    }
+    if (server.syncCredentialIssue === 'source_conflict') {
+      return t('sshServers.fix.credentialSourceConflict', { alias })
+    }
+  }
   const code = resolveProbeErrorCode(server)
   switch (code) {
     case 'no_credential':

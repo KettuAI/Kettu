@@ -54,6 +54,7 @@ import {
   followPageVisibility,
   followWindowFocus,
   isWindowUnfocused,
+  setHostWindowHidden,
   subscribeWindowBlurred,
 } from '@renderer/lib/page-visibility'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
@@ -894,8 +895,10 @@ let lastShownBot: { botId: string | null; chat: string | null } = { botId: null,
 // Keep main-window hidden state so minimized/hidden windows do not report foreground sessions.
 let windowHidden = false
 
-/** Syncs main-window hidden/visible state and refreshes foreground session reporting. */
-export function setWindowHidden(hidden: boolean): void {
+/** Syncs main-window hidden/visible state, page visibility pause, and foreground session reporting. */
+export function setWindowHidden(hidden: boolean, options?: { blurredOnly?: boolean }): void {
+  const surfaceHidden = hidden && options?.blurredOnly !== true
+  setHostWindowHidden(surfaceHidden)
   if (windowHidden === hidden) return
   windowHidden = hidden
   showFront(true)

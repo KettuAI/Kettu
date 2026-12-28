@@ -3,6 +3,7 @@
 
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { copyOrTell } from "@renderer/lib/clipboard";
+import { isPageHidden, subscribePageVisibility } from "@renderer/lib/page-visibility";
 import { handleSessionLinkAuxClick, handleSessionLinkClick, useLinkSessionId } from "@renderer/features/session/open-link";
 
 /*
@@ -260,20 +261,63 @@ export function AIAnswer({
     if (phase !== "writing" || custom) return;
     let frame = 0;
     let last = performance.now();
-    const tick = (now: number) => {
-      progress.current = Math.min(total, progress.current + ((now - last) / 1000) * rate);
-      last = now;
-      setShown(Math.floor(progress.current));
+    const finishIfDone = () => {
       if (progress.current >= total && !streaming) {
         setSeconds(Math.max(0.1, Math.round((performance.now() - started.current) / 100) / 10));
         setPhase("done");
         doneRef.current?.();
+        return true;
+      }
+      return false;
+    };
+    const tick = (now: number) => {
+      frame = 0;
+      if (isPageHidden()) {
+        progress.current = total;
+        setShown(total);
+        finishIfDone();
         return;
       }
+      progress.current = Math.min(total, progress.current + ((now - last) / 1000) * rate);
+      last = now;
+      setShown(Math.floor(progress.current));
+      if (finishIfDone()) return;
+      if (progress.current < total) frame = requestAnimationFrame(tick);
+    };
+    const start = () => {
+      if (frame !== 0) return;
+      if (isPageHidden()) {
+        progress.current = total;
+        setShown(total);
+        finishIfDone();
+        return;
+      }
+      if (progress.current >= total) {
+        setShown(total);
+        finishIfDone();
+        return;
+      }
+      last = performance.now();
       frame = requestAnimationFrame(tick);
     };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
+    const unsubVis = subscribePageVisibility((hidden) => {
+      if (hidden) {
+        if (frame !== 0) {
+          cancelAnimationFrame(frame);
+          frame = 0;
+        }
+        progress.current = total;
+        setShown(total);
+        finishIfDone();
+      } else {
+        start();
+      }
+    });
+    start();
+    return () => {
+      unsubVis();
+      if (frame !== 0) cancelAnimationFrame(frame);
+    };
   }, [phase, total, streaming, rate]);
 
   // The card glides to its new height instead of jumping

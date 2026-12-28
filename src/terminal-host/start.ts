@@ -11,6 +11,7 @@ import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
 import type { TerminalEvent } from '@shared/terminal-host'
 import { readCommandLine } from './command-title'
+import { TerminalHostReclaimer } from './idle-reclaim'
 import { readTtyModes } from './password'
 import { type Canonicalize, ProjectRegistry } from './projects'
 import { loadNodePty } from './pty-loader'
@@ -74,6 +75,7 @@ export function startTerminalHost(
   let manager: TerminalManager | null = null
   let server: PortServer | null = null
   let projects: ProjectRegistry | null = null
+  const reclaimer = new TerminalHostReclaimer({ warn })
   let shuttingDown = false
 
   function init(message: Extract<MainToTerminalHost, { type: 'terminal-host:init' }>): void {
@@ -89,7 +91,10 @@ export function startTerminalHost(
       findOnPath: options.findOnPath,
       windowsProcesses:
         message.platform === 'win32'
-          ? (timeoutMs) => listWindowsProcesses(env, timeoutMs)
+          ? (timeoutMs) => {
+              reclaimer.noteChurn(1)
+              return listWindowsProcesses(env, timeoutMs)
+            }
           : undefined,
       unixProcesses:
         message.platform !== 'win32' ? () => listUnixProcesses(message.platform) : undefined,
@@ -108,6 +113,7 @@ export function startTerminalHost(
         }
       },
       onCountChange: (activeCount) => {
+        reclaimer.noteChurn(2)
         if (!shuttingDown) send({ type: 'terminal-host:activity', activeCount })
       },
       commandLine: (pty) => readCommandLine(message.platform, pty.pid, pty.ptsName),
@@ -145,6 +151,7 @@ export function startTerminalHost(
       },
       (port, devicePortId) => {
         terminals.detach(port)
+        reclaimer.noteChurn(2)
         if (!shuttingDown && devicePortId !== undefined) {
           send({ type: 'terminal-host:device-port-closed', devicePortId })
         }
@@ -170,6 +177,7 @@ export function startTerminalHost(
     } catch (error) {
       warn(`Terminal manager dispose failed: ${(error as Error).message}`)
     } finally {
+      reclaimer.stop()
       disposeWindowsProcessReader()
       try {
         send({ type: 'terminal-host:stopped' })
@@ -232,6 +240,30 @@ export function startTerminalHost(
       }
       case 'terminal-host:turn-ended':
         manager?.turnEnded(message.sessionId)
+        break
+      case 'terminal-host:alive':
+        send({ type: 'terminal-host:alive' })
+        break
+      case 'terminal-host:idle-check':
+        void (manager?.list() ?? Promise.resolve([]))
+          .then((list) => {
+            if (!shuttingDown) {
+              send({
+                type: 'terminal-host:idle-status',
+                requestId: message.requestId,
+                idle: list.length === 0,
+              })
+            }
+          })
+          .catch(() => {
+            if (!shuttingDown) {
+              send({
+                type: 'terminal-host:idle-status',
+                requestId: message.requestId,
+                idle: false,
+              })
+            }
+          })
         break
       case 'terminal-host:shutdown':
         void shutdown()

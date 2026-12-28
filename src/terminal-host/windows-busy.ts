@@ -197,9 +197,18 @@ function encodedPowerShellArgs(script: string): string[] {
 }
 
 export interface WindowsProcessHelperChild {
-  readonly stdin: { write(chunk: string): boolean; end(): void }
-  readonly stdout: { on(event: 'data', listener: (chunk: Buffer | string) => void): unknown }
+  readonly stdin: {
+    write(chunk: string): boolean
+    end(): void
+    on?(event: 'error', listener: (...args: unknown[]) => void): unknown
+    removeAllListeners?(event?: string): unknown
+  }
+  readonly stdout: {
+    on(event: 'data', listener: (chunk: Buffer | string) => void): unknown
+    removeAllListeners?(event?: string): unknown
+  }
   on(event: 'exit' | 'error', listener: (...args: unknown[]) => void): unknown
+  removeAllListeners?(event?: string): unknown
   kill(): unknown
 }
 
@@ -287,6 +296,10 @@ export function createWindowsProcessReader(
       pending.resolve(null)
     }
     if (!current) return
+    current.stdout.removeAllListeners?.('data')
+    current.stdin.removeAllListeners?.('error')
+    current.removeAllListeners?.('exit')
+    current.removeAllListeners?.('error')
     if (graceful) {
       try {
         current.stdin.write('QUIT\n')
@@ -320,6 +333,9 @@ export function createWindowsProcessReader(
       helper = child
       helperExe = powershell
       stdoutBuf = ''
+      child.stdin.on?.('error', () => {
+        if (helper === child) teardownHelper(false)
+      })
       child.stdout.on('data', (chunk) => {
         if (helper !== child) return
         stdoutBuf += String(chunk)

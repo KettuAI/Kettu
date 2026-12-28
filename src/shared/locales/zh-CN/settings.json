@@ -5520,7 +5520,9 @@
       "unreachable": "连不上",
       "gitOnly": "仅用于 Git",
       "unchecked": "未检测",
-      "readyChecked": "可用 · {{when}}检测"
+      "readyChecked": "可用 · {{when}}检测",
+      "waitingCredentialSync": "等待凭据同步",
+      "credentialSourceConflict": "凭据来源冲突"
     },
     "badges": {
       "production": "生产"
@@ -5529,7 +5531,9 @@
       "via": "经 {{jump}}",
       "sharedPassword": "和 {{names}} 共用密码",
       "sharedKey": "和 {{names}} 共用密钥",
-      "noLogin": "还没设登录方式"
+      "noLogin": "还没设登录方式",
+      "waitingCredentialSync": "等待凭据同步",
+      "credentialSourceConflict": "凭据来源冲突"
     },
     "fix": {
       "newKeyDesc": "首次连接 {{alias}}：它的主机密钥还不在 <code>known_hosts</code> 里，请核对是否与服务器一致。",
@@ -5540,6 +5544,8 @@
       "signinTooManyFailures": "{{alias}} 在尝试过多密钥后断开了连接。",
       "signinConfigFailed": "{{alias}} 未接受你 SSH 配置中的登录方式。",
       "signinNoCredential": "{{alias}} 尚未绑定用于登录的凭据。",
+      "waitingCredentialSync": "{{alias}} 指定的跨设备托管凭据尚未同步到达，在同步完成或重新选择登录方式前不会回退使用本机密钥。",
+      "credentialSourceConflict": "{{alias}} 指定的同步凭据 ID 与本机已有本地密钥类型冲突，已阻止回退使用本机密钥；请核对后重新选择登录方式。",
       "signinCredentialFailed": "服务器没接受这个密码，可能在服务器上改过了。",
       "changedTitle": "主机密钥已变，已停止连接",
       "changedBody": "预期 <code1>{{expected}}</code1>，实际收到 <code2>{{received}}</code2>。重装系统后会出现这种情况；如果未重装，请不要信任。",
@@ -5760,7 +5766,12 @@
       "agentUnavailable": "连不上 agent，看看它开着、解锁了没有。",
       "agentEmpty": "agent 里还没有密钥。",
       "agentKeys_other": "agent 里有 {{count}} 把：{{names}}",
-      "configHint": "照终端里 ssh 的方式登录，沿用你的密钥和配置。"
+      "configHint": "照终端里 ssh 的方式登录，沿用你的密钥和配置。",
+      "originSyncedKey": "同步托管密钥",
+      "originSyncedPassword": "同步托管密码",
+      "originLocalFile": "本机文件密钥",
+      "originLocalFileNamed": "本机文件（{{file}}）",
+      "originLocalAgent": "本机 SSH Agent"
     },
     "more": {
       "title": "更多选项",

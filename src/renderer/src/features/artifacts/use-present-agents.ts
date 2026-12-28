@@ -7,6 +7,7 @@ import { agentName } from '@renderer/stores/agents'
 import { useHostCloudOff } from '@renderer/stores/host-scope'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { artifactHost } from '@renderer/lib/host'
+import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { artifactSharing } from './artifact-host'
 import type { CanvasAgent } from './canvas-editor'
 import type { RunningCommentBatch } from './use-agent-work'
@@ -228,17 +229,33 @@ export function useVisitors(id: string, asking = true): number | null {
   useEffect(() => {
     if (!onKettu) return
     let live = true
+    let timer: ReturnType<typeof setInterval> | null = null
     const ask = () =>
       void artifactSharing(id)
         .visitors(id)
         .then((count) => {
           if (live) setCounted({ id, count })
         })
-    ask()
-    const timer = setInterval(ask, VISITORS_EVERY_MS)
+    const stop = () => {
+      if (timer !== null) {
+        clearInterval(timer)
+        timer = null
+      }
+    }
+    const start = () => {
+      if (timer !== null || isPageHidden()) return
+      ask()
+      timer = setInterval(ask, VISITORS_EVERY_MS)
+    }
+    const unsub = subscribePageVisibility((hidden) => {
+      if (hidden) stop()
+      else start()
+    })
+    start()
     return () => {
       live = false
-      clearInterval(timer)
+      unsub()
+      stop()
       setCounted(null)
     }
   }, [id, onKettu])
