@@ -2852,7 +2852,7 @@ describe('SshClientPool in-flight handshake cancellation', () => {
         sessionId: 'sess-t3',
         agentName: 'Claude Code',
         servers: [server],
-        level: 'read',
+        level: 'exec',
         durationMinutes: 30,
         approvedByDevice: 'Test Mac',
       })

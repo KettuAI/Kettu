@@ -131,6 +131,7 @@ import { parseResume } from './remote-resume'
 import { parseHeldReplyFiles, type HeldReplyFile } from './reply-files'
 import { parseChannelWaiting, type ChannelWaitingMessage } from './channel-waiting'
 import { parseWebhookSessionsState, type WebhookSessionsState } from './webhook-sessions'
+import { parseSignedWebhookSeen } from './webhook-dedup'
 
 /** Bot ID validation pattern preventing path traversal. */
 export const BOT_ID_RE = /^bot-[a-z0-9]{6,24}$/
@@ -346,6 +347,8 @@ export interface BotRuntimeState {
   webhookDeliveries: Record<string, BotWebhookDelivery[]>
   /** The sessions each Bot's webhook calls go on in by their key, and the calls waiting for them. */
   webhookSessions: Record<string, WebhookSessionsState>
+  /** Unexpired signed-webhook replay markers keyed by signature digest. */
+  webhookSignedSeen: Record<string, number>
   /** Messages of shared apps whose work is busy with an earlier one, by Bot, in order. */
   channelWaiting: Record<string, ChannelWaitingMessage[]>
   /** What came from a channel or a webhook while each Bot was paused, the newest first. */
@@ -374,6 +377,7 @@ export function emptyBotRuntimeState(): BotRuntimeState {
     memoryProposals: {},
     webhookDeliveries: {},
     webhookSessions: {},
+    webhookSignedSeen: {},
     channelWaiting: {},
     pausedCalls: {},
     temporarySshGrants: {},
@@ -510,6 +514,7 @@ function parseRuntime(raw: unknown): BotRuntimeState {
     return kept.length > 0 ? kept : null
   })
   state.webhookSessions = botKeyed(raw.webhookSessions, parseWebhookSessionsState)
+  state.webhookSignedSeen = parseSignedWebhookSeen(raw.webhookSignedSeen)
   state.channelWaiting = botKeyed(raw.channelWaiting, list(parseChannelWaiting))
   state.pausedCalls = botKeyed(raw.pausedCalls, (v) => {
     const kept = list(parsePausedCall)(v)?.slice(0, BOT_PAUSED_CALLS_KEPT) ?? []

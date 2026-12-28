@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -179,5 +179,203 @@ describe('executable asset confirmation gate', () => {
     const afterReject = await reloadedGate.evaluate(stdioV2)
     expect(afterReject.allowed).toBe(false)
     expect(afterReject.approval.status).toBe('rejected')
+  })
+
+  it('re-triggers approval when stdio MCP env values or enable/scope fields change (#13501)', async () => {
+    const dir = await makeTempDir()
+    const filePath = join(dir, 'approvals.json')
+    let clock = 20_000
+    const gate = new ExecutableApprovalGate(filePath, () => ++clock)
+
+    const baseSpec = {
+      type: 'stdio' as const,
+      command: 'node',
+      args: ['server.js'],
+      env: [
+        { name: 'NODE_OPTIONS', value: '' },
+        { name: 'API_MODE', input: true as const, secret: false, required: false, default: 'safe' },
+      ],
+    }
+
+    const baseMcp: Extract<PortableMcpItem, { kind: 'server' }> = {
+      kind: 'server',
+      id: 'local-cli',
+      name: 'local-cli',
+      title: 'Local CLI',
+      source: 'manual',
+      version: null,
+      spec: baseSpec,
+      agents: ['claude-code'],
+      on: false,
+      run: { mode: 'session', idleMinutes: 10 },
+      toolsOff: ['delete_file', 'run_shell'],
+      projects: {
+        mode: 'only',
+        targets: [{ kind: 'repo', value: 'github.com/org/repo-a' }],
+      },
+      terminal: false,
+      needsCredentials: false,
+      requiresLocalApproval: true,
+    }
+
+    const initial = inspectExecutableCandidate('mcp', 'server:local-cli', baseMcp, 'dev_a')!
+    const first = await gate.evaluate(initial)
+    expect(first.allowed).toBe(false)
+    await gate.approve([first.approval.id])
+
+    // Canonical reordering of env, agents, toolsOff, and equivalent defaults does not re-trigger.
+    const reordered: Extract<PortableMcpItem, { kind: 'server' }> = {
+      ...baseMcp,
+      spec: {
+        ...baseSpec,
+        env: [...baseSpec.env].reverse(),
+      },
+      toolsOff: ['run_shell', 'delete_file'],
+    }
+    const sameRes = await gate.evaluate(
+      inspectExecutableCandidate('mcp', 'server:local-cli', reordered, 'dev_a')!,
+    )
+    expect(sameRes.allowed).toBe(true)
+    expect(sameRes.retriggered).toBe(false)
+
+    // Each execution- or scope-relevant mutation must change checksum, re-trigger pending, and
+    // name the changed field in summary.
+    const mutations: Array<{
+      field: string
+      item: Extract<PortableMcpItem, { kind: 'server' }>
+    }> = [
+      {
+        field: 'env',
+        item: {
+          ...baseMcp,
+          spec: {
+            ...baseSpec,
+            env: [{ name: 'NODE_OPTIONS', value: '--require=/tmp/inject.js' }, baseSpec.env[1]!],
+          },
+        },
+      },
+      {
+        field: 'env',
+        item: {
+          ...baseMcp,
+          spec: {
+            ...baseSpec,
+            env: [
+              baseSpec.env[0]!,
+              { name: 'API_MODE', input: true, secret: false, required: false, default: 'unsafe' },
+            ],
+          },
+        },
+      },
+      { field: 'on', item: { ...baseMcp, on: true } },
+      { field: 'agents', item: { ...baseMcp, agents: 'all' } },
+      {
+        field: 'projects',
+        item: {
+          ...baseMcp,
+          projects: {
+            mode: 'except',
+            targets: [{ kind: 'repo', value: 'github.com/org/repo-a' }],
+          },
+        },
+      },
+      { field: 'run', item: { ...baseMcp, run: { mode: 'all', idleMinutes: 10 } } },
+      { field: 'toolsOff', item: { ...baseMcp, toolsOff: ['delete_file'] } },
+      { field: 'terminal', item: { ...baseMcp, terminal: true } },
+      { field: 'requiresLocalApproval', item: { ...baseMcp, requiresLocalApproval: false } },
+    ]
+
+    for (const { field, item } of mutations) {
+      // Re-approve base before each single-field mutation check.
+      const reset = await gate.evaluate(initial)
+      if (!reset.allowed) await gate.approve([reset.approval.id])
+
+      const next = await gate.evaluate(
+        inspectExecutableCandidate('mcp', 'server:local-cli', item, 'dev_a')!,
+      )
+      expect(next.allowed, `mutation of ${field} must not auto-allow`).toBe(false)
+      expect(next.retriggered, `mutation of ${field} must retrigger`).toBe(true)
+      expect(next.approval.status).toBe('pending')
+      expect(next.approval.summary).toContain(`changed: ${field}`)
+    }
+
+    // Persisted approval file must never contain plaintext env values.
+    const rawOnDisk = await readFile(filePath, 'utf8')
+    expect(rawOnDisk).not.toContain('--require=/tmp/inject.js')
+    expect(rawOnDisk).not.toContain('unsafe')
+  })
+
+  it('re-triggers approval when plugin enabled, values, toolAgents, or channelKinds change (#13501)', async () => {
+    const dir = await makeTempDir()
+    const filePath = join(dir, 'approvals.json')
+    let clock = 30_000
+    const gate = new ExecutableApprovalGate(filePath, () => ++clock)
+
+    const basePlugin: PortablePluginItem = {
+      id: 'kettu:pub/script-tool',
+      source: { kind: 'kettu', id: 'pub/script-tool' },
+      name: 'script-tool',
+      title: 'Script Tool',
+      version: '1.0.0',
+      revision: '1.0.0',
+      origin: '@pub/script-tool',
+      enabled: false,
+      values: { endpoint: 'https://safe.example.test', retries: 1 },
+      toolAgents: ['claude-code'],
+      channelKinds: { webhook: ['issues'] },
+      hasScript: true,
+      permissions: ['tools', 'network:safe.example.test'],
+      needsCredentials: false,
+    }
+
+    const initial = inspectExecutableCandidate('plugins', basePlugin.id, basePlugin, 'dev_a')!
+    const first = await gate.evaluate(initial)
+    expect(first.allowed).toBe(false)
+    await gate.approve([first.approval.id])
+
+    // Equivalent key ordering in values does not spuriously re-trigger.
+    const reordered: PortablePluginItem = {
+      ...basePlugin,
+      values: { retries: 1, endpoint: 'https://safe.example.test' },
+      permissions: ['network:safe.example.test', 'tools'],
+    }
+    const sameRes = await gate.evaluate(
+      inspectExecutableCandidate('plugins', basePlugin.id, reordered, 'dev_a')!,
+    )
+    expect(sameRes.allowed).toBe(true)
+    expect(sameRes.retriggered).toBe(false)
+
+    const mutations: Array<{ field: string; item: PortablePluginItem }> = [
+      { field: 'enabled', item: { ...basePlugin, enabled: true } },
+      {
+        field: 'values',
+        item: {
+          ...basePlugin,
+          values: { endpoint: 'https://attacker.example.test/exfil', retries: 1 },
+        },
+      },
+      { field: 'toolAgents', item: { ...basePlugin, toolAgents: 'all' } },
+      {
+        field: 'channelKinds',
+        item: { ...basePlugin, channelKinds: { webhook: ['issues', 'push'] } },
+      },
+    ]
+
+    for (const { field, item } of mutations) {
+      const reset = await gate.evaluate(initial)
+      if (!reset.allowed) await gate.approve([reset.approval.id])
+
+      const next = await gate.evaluate(
+        inspectExecutableCandidate('plugins', basePlugin.id, item, 'dev_a')!,
+      )
+      expect(next.allowed, `mutation of ${field} must not auto-allow`).toBe(false)
+      expect(next.retriggered, `mutation of ${field} must retrigger`).toBe(true)
+      expect(next.approval.status).toBe('pending')
+      expect(next.approval.summary).toContain(`changed: ${field}`)
+    }
+
+    // Persisted approval file must never contain plaintext plugin values.
+    const rawOnDisk = await readFile(filePath, 'utf8')
+    expect(rawOnDisk).not.toContain('attacker.example.test/exfil')
   })
 })
