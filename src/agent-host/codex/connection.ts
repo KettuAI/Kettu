@@ -606,8 +606,10 @@ function lacksGeneratedImage(item: ThreadItem): item is GeneratedImageFile {
 export interface CodexConnectionTimings {
   /** How long a control-plane RPC stays unanswered before triggering a liveness probe (0 disables). */
   rpcStallProbeMs?: number
-  /** How long a liveness probe (`account/read`) waits before declaring app-server unresponsive. */
+  /** How long a liveness probe waits before declaring app-server unresponsive. */
   livenessTimeoutMs?: number
+  /** How long pre-session `account/read` waits before falling through when app-server is alive. */
+  accountReadTimeoutMs?: number
   /** How long post-`thread/resume` Kettu MCP verification waits for `starting` state. */
   kettuMcpStartupWaitMs?: number
   /** How long post-`thread/resume` Kettu MCP recovery waits for `thread/closed` after unsubscribe. */
@@ -620,6 +622,9 @@ export interface CodexConnectionTimings {
 
 const DEFAULT_RPC_STALL_PROBE_MS = 15_000
 const DEFAULT_LIVENESS_TIMEOUT_MS = 10_000
+const DEFAULT_ACCOUNT_READ_TIMEOUT_MS = 10_000
+const NETWORK_TROUBLE_RE =
+  /workspace routing discovery|timed? ?out|econnrefused|econnreset|etimedout|enotfound|proxy|network|dns/i
 
 export class CodexConnection implements AgentConnection {
   private readonly rpc: RpcPeer
@@ -694,6 +699,7 @@ export class CodexConnection implements AgentConnection {
   private readonly windows: CodexContextWindows
   private readonly rpcStallProbeMs: number
   private readonly livenessTimeoutMs: number
+  private readonly accountReadTimeoutMs: number
   private readonly kettuMcpStartupWaitMs: number | undefined
   private readonly kettuMcpCloseWaitMs: number | undefined
   private readonly toolLoopAbortCap: () => number | null
@@ -710,6 +716,7 @@ export class CodexConnection implements AgentConnection {
   ) {
     this.rpcStallProbeMs = timings.rpcStallProbeMs ?? DEFAULT_RPC_STALL_PROBE_MS
     this.livenessTimeoutMs = timings.livenessTimeoutMs ?? DEFAULT_LIVENESS_TIMEOUT_MS
+    this.accountReadTimeoutMs = timings.accountReadTimeoutMs ?? DEFAULT_ACCOUNT_READ_TIMEOUT_MS
     this.kettuMcpStartupWaitMs = timings.kettuMcpStartupWaitMs
     this.kettuMcpCloseWaitMs = timings.kettuMcpCloseWaitMs
     this.toolLoopAbortCap = timings.toolLoopAbortCap ?? (() => null)
@@ -778,9 +785,10 @@ export class CodexConnection implements AgentConnection {
   }
 
   /**
-   * Probes whether `codex app-server`'s JSON-RPC loop still responds to a local-only
-   * `account/read({ refreshToken: false })` request. Returns `true` when alive (or already closed)
-   * and `false` when the probe timed out with no answer.
+   * Probes whether `codex app-server`'s JSON-RPC loop still responds. Prefers local-only
+   * `config/read({ includeLayers: false })` so an HTTPS `workspace routing discovery` stall inside
+   * `account/read` never causes a false liveness kill; falls back to `account/read` when an older
+   * server does not implement `config/read`.
    */
   async probeLiveness(timeoutMs = this.livenessTimeoutMs): Promise<boolean> {
     if (this.isClosed || !this.initialized) return true
@@ -796,6 +804,16 @@ export class CodexConnection implements AgentConnection {
       timer.unref?.()
       this.stallTimers.add(timer)
       try {
+        try {
+          await this.rpc.request('config/read', { includeLayers: false }, undefined, abort.signal)
+          return true
+        } catch (error) {
+          if (this.isClosed || error instanceof RpcClosed) return true
+          if (error instanceof RpcError && error.code !== METHOD_NOT_FOUND) return true
+          if (timedOut || abort.signal.aborted) return false
+          // Older app-server without `config/read`: fall back to cached `account/read`.
+          if (!(error instanceof RpcError)) return true
+        }
         await this.rpc.request<GetAccountResponse>(
           'account/read',
           { refreshToken: false },
@@ -847,6 +865,7 @@ export class CodexConnection implements AgentConnection {
       this.stallTimers.delete(timer)
       timer = null
     }
+    let networkTroubleNotified = false
     const arm = (): void => {
       if (settled || this.isClosed || this.unresponsiveReported) return
       timer = setTimeout(() => {
@@ -859,6 +878,9 @@ export class CodexConnection implements AgentConnection {
             this.reportUnresponsive(
               `Codex app-server did not answer liveness probe while waiting on ${method}`,
             )
+          } else if (method === 'account/read' && !networkTroubleNotified) {
+            networkTroubleNotified = true
+            this.hooks.networkTrouble?.()
           }
           arm()
         })
@@ -1175,7 +1197,9 @@ export class CodexConnection implements AgentConnection {
       return await this.takeAccountResponse(response, seq)
     } catch (error) {
       if (!this.isClosed && !(error instanceof AgentRequestError && error.kind === 'closed')) {
-        this.hooks.log('warn', `Could not read the Codex account: ${(error as Error).message}`)
+        const message = (error as Error).message
+        this.hooks.log('warn', `Could not read the Codex account: ${message}`)
+        if (NETWORK_TROUBLE_RE.test(message)) this.hooks.networkTrouble?.()
       }
       return null
     }
@@ -1186,12 +1210,59 @@ export class CodexConnection implements AgentConnection {
     this.initialAccountRead = null
     const seq = ++this.accountReadSeq
     let response: GetAccountResponse
+    const timeoutMs = this.accountReadTimeoutMs
+    const abort = timeoutMs > 0 ? new AbortController() : null
+    let timedOut = false
+    const timer =
+      abort !== null
+        ? setTimeout(() => {
+            timedOut = true
+            abort.abort(new Error(`Codex account/read timed out after ${timeoutMs}ms`))
+          }, timeoutMs)
+        : null
+    if (timer) {
+      timer.unref?.()
+      this.stallTimers.add(timer)
+    }
     try {
-      response = await this.call<GetAccountResponse>('account/read', { refreshToken: false })
+      response =
+        abort !== null
+          ? await this.rpc.request<GetAccountResponse>(
+              'account/read',
+              { refreshToken: false },
+              undefined,
+              abort.signal,
+            )
+          : await this.call<GetAccountResponse>('account/read', { refreshToken: false })
     } catch (error) {
+      if (timedOut) {
+        const alive = await this.probeLiveness()
+        if (!alive) {
+          this.reportUnresponsive(
+            'Codex app-server did not answer liveness probe while waiting on account/read',
+          )
+          throw new AgentRequestError('closed', 'The agent connection closed')
+        }
+        this.hooks.log(
+          'warn',
+          `Codex account/read timed out after ${timeoutMs}ms while app-server remained responsive (likely network or proxy stall); continuing session open`,
+        )
+        this.hooks.networkTrouble?.()
+        return
+      }
       // An answer without the login lets the session open; a missing login fails its first turn.
-      if (error instanceof AgentRequestError && error.kind === 'closed') throw error
+      if (
+        error instanceof RpcClosed ||
+        (error instanceof AgentRequestError && error.kind === 'closed')
+      ) {
+        throw this.toError(error)
+      }
       return
+    } finally {
+      if (timer) {
+        clearTimeout(timer)
+        this.stallTimers.delete(timer)
+      }
     }
     if (seq === this.accountReadSeq) {
       await this.takeAccountResponse(response, seq)

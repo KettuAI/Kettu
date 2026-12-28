@@ -865,6 +865,12 @@ export class EnvironmentService {
     return Promise.all([this.current, this.system.refresh()]).then(() => {})
   }
 
+  /** Re-reads the OS system proxy (returns true when the effective system proxy changed). */
+  refreshSystemProxy(options?: { force?: boolean }): Promise<boolean> {
+    if (!this.system || !this.systemWanted()) return Promise.resolve(false)
+    return this.system.refresh(options)
+  }
+
   /** Whether any agent, or what runs for none, follows the system's proxy. */
   private systemWanted(): boolean {
     const own = Object.keys(this.agentProxies) as AgentId[]
@@ -874,7 +880,8 @@ export class EnvironmentService {
   reload(): Promise<void> {
     this.retries = 0
     this.current = this.run(true)
-    return this.current
+    if (!this.system || !this.systemWanted()) return this.current
+    return Promise.all([this.current, this.system.refresh({ force: true })]).then(() => {})
   }
 
   private async run(again = false): Promise<void> {

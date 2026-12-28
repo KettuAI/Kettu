@@ -2083,6 +2083,11 @@
     "cancel": "Cancel auto-continue",
     "cancelFailed": "Couldn't cancel auto-continue"
   },
+  "remoteCompat": {
+    "hostTooOld": "That computer needs Kettu {{version}} or newer for this action. Update Kettu there and try again.",
+    "hostTooOldNamed": "Update Kettu on “{{host}}” to {{version}} or newer to use this action.",
+    "hostTooOldNamedVersion": "“{{host}}” is running Kettu {{currentVersion}}, which does not support this action yet. Update Kettu on “{{host}}” to {{version}} or newer."
+  },
   "continueTurn": {
     "continue": "Continue",
     "nowPlanned": "Continue now · continues automatically at {{time}}",

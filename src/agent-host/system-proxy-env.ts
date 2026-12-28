@@ -10,6 +10,7 @@ import type { Platform } from '@shared/platform'
 import { bypassEntries } from '@shared/proxy-bypass'
 import { getEnv, type Env } from './find-command'
 import {
+  clearOsProxyCache,
   isLoopbackHost,
   matchesNoProxy,
   parsePacProxyResult,
@@ -110,8 +111,8 @@ function localHosts(addresses: Iterable<string | undefined>): string[] {
 export class SystemProxyEnv {
   private current: SystemProxy | null = null
   private readAt = -Infinity
-  private reading: Promise<void> | null = null
-  private wait: Promise<void> | null = null
+  private reading: Promise<boolean> | null = null
+  private wait: Promise<boolean> | null = null
   private slow = false
   private listeners = new Set<() => void>()
 
@@ -121,38 +122,47 @@ export class SystemProxyEnv {
    * Reads the system's proxy unless it was just read. Never takes longer than the limit: past it
    * there is no proxy until the read ends. While reads are that slow, such as with a PAC file
    * that is far away, nobody waits for the next ones either and the last answer stays.
+   * Returns `true` when this refresh observed a change in the effective system proxy.
    */
-  refresh(): Promise<void> {
+  refresh(options?: { force?: boolean }): Promise<boolean> {
+    const force = options?.force === true
+    if (force) {
+      clearOsProxyCache()
+      this.readAt = -Infinity
+      if (this.reading) {
+        return this.reading.then(() => this.refresh({ force: true }))
+      }
+    }
     const now = this.deps.now ?? Date.now
     if (!this.reading) {
-      if (now() - this.readAt < FRESH_MS) return Promise.resolve()
+      if (!force && now() - this.readAt < FRESH_MS) return Promise.resolve(false)
       this.reading = this.read()
         .catch(() => null)
         .then((found) => {
           this.reading = null
           this.readAt = now()
-          this.set(found)
+          return this.set(found)
         })
       const { reading } = this
-      const known = this.slow
-      const inTime = new Promise<void>((resolve) => {
+      const known = this.slow && !force
+      const inTime = new Promise<boolean>((resolve) => {
         const timer = setTimeout(() => {
           this.slow = true
-          if (!known) this.set(null)
-          resolve()
+          const changed = !known ? this.set(null) : false
+          resolve(changed)
         }, this.deps.waitMs ?? SYSTEM_PROXY_WAIT_MS)
-        void reading.then(() => {
+        void reading.then((changed) => {
           clearTimeout(timer)
-          resolve()
+          resolve(changed)
         })
       })
       const started = now()
       void reading.then(() => {
         this.slow = now() - started > (this.deps.waitMs ?? SYSTEM_PROXY_WAIT_MS)
       })
-      this.wait = known ? Promise.resolve() : inTime
+      this.wait = known ? Promise.resolve(false) : inTime
     }
-    return this.wait ?? Promise.resolve()
+    return this.wait ?? Promise.resolve(false)
   }
 
   onChange(listener: () => void): () => void {
@@ -200,17 +210,20 @@ export class SystemProxyEnv {
     return out
   }
 
-  private set(next: SystemProxy | null): void {
-    if (JSON.stringify(next) === JSON.stringify(this.current)) return
+  private set(next: SystemProxy | null): boolean {
+    if (JSON.stringify(next) === JSON.stringify(this.current)) return false
     this.current = next
     for (const listener of this.listeners) listener()
+    return true
   }
 
   private async read(): Promise<SystemProxy | null> {
     const { platform, resolve } = this.deps
-    // On macOS, a PAC/WPAD system proxy decides per domain; flattening one probe's answer into
-    // global HTTP_PROXY/HTTPS_PROXY breaks domain routing for CLI agents compared to terminal runs.
-    if (platform === 'darwin' && (await this.deps.isPac?.().catch(() => false))) {
+    const guardsPac = platform === 'darwin' || platform === 'win32'
+    // On macOS and Windows, a PAC/WPAD system proxy (such as OpenVPN/corporate PAC) decides per
+    // domain; flattening one probe's answer into global HTTP_PROXY/HTTPS_PROXY breaks domain
+    // routing for CLI agents compared to native/terminal runs.
+    if (guardsPac && (await this.deps.isPac?.().catch(() => false))) {
       return null
     }
     const env = this.deps.env()
@@ -226,9 +239,9 @@ export class SystemProxyEnv {
     if (!http && !https) return null
     const bypass = await (this.deps.bypass?.().catch(() => []) ?? [])
     const around = bypass.flatMap((entry) => noProxyEntry(entry) ?? [])
-    if (platform === 'darwin') {
-      // Even when scutil metadata is unavailable, refuse to flatten split-horizon macOS probe
-      // results (multiple proxies across hosts, or DIRECT hosts not in the static bypass list).
+    if (guardsPac) {
+      // Even when OS PAC metadata is unavailable, refuse to flatten split-horizon probe results
+      // (multiple proxies across hosts, or DIRECT hosts not in the static bypass list).
       const coreSecure = secure.slice(asked.length)
       const distinctHttps = new Set(coreSecure.map(({ proxy }) => proxy).filter((p) => p !== null))
       if (distinctHttps.size > 1) return null

@@ -98,7 +98,6 @@ import { offersTerminalFollow } from '@shared/kettu-builtin'
 import {
   agentColor,
   piPermissionModesEnabled,
-  resolveEffectiveAgentProxy,
   type AddedAgent,
   type HostSettings,
 } from '@shared/settings'
@@ -380,7 +379,6 @@ import {
 } from './agent-manager/program'
 import { movedScriptFolders, ScriptRegions } from './agent-manager/script-install'
 import {
-  sameEffectiveAgentProxy,
   stripZCodeProxyEnv,
   throughGateway,
   claudeWithoutSubscription,
@@ -1216,6 +1214,11 @@ export class AgentManager {
     return this.redetect()
   }
 
+  /** Recycles idle processes (and defers busy ones) following the OS system proxy after it changes. */
+  systemProxyChanged(): Promise<void> {
+    return this.configWatch.reconcileSystemProxyChange()
+  }
+
   /** Detects every harness again in the environment as it is now. */
   async redetect(): Promise<AgentStatus[]> {
     this.npmConfigs.clear()
@@ -1287,17 +1290,11 @@ export class AgentManager {
     )
     // Recycle idle processes (and defer busy ones) whose effective proxy changed so the next start
     // picks up the new proxy environment without interrupting running turns.
-    const removedOrOff = new Set<AgentId>([...removed, ...turnedOff])
-    const proxyChangedSlots = [...this.slots.values()].filter((slot) => {
-      if (removedOrOff.has(slot.id) || this.isDisabled(slot.id)) return false
-      const beforeProxy = resolveEffectiveAgentProxy(
-        previous.proxy,
-        previous.agentProxies?.[slot.id],
-      )
-      const afterProxy = resolveEffectiveAgentProxy(next.proxy, next.agentProxies?.[slot.id])
-      return !sameEffectiveAgentProxy(beforeProxy, afterProxy)
-    })
-    await Promise.all(proxyChangedSlots.map((slot) => this.configWatch.reconcileProxyRuntime(slot)))
+    await this.configWatch.reconcileSettingsProxyChanges(
+      previous,
+      next,
+      new Set<AgentId>([...removed, ...turnedOff]),
+    )
     // A default agent's folder from before agents could be added can only be cleared, which
     // gives its account, limits and prepared session back to the harness's default folder.
     for (const h of this.harnesses.values()) {
@@ -1394,8 +1391,9 @@ export class AgentManager {
       if (slot.stopping) await slot.stopping
       else if (h.installing) await h.installing.catch(() => {})
       else if (slot.runtime?.connection.isClosed) await this.clearClosed(slot)
-      else if (slot.runtime) return slot.runtime
-      else if (slot.starting) return slot.starting
+      else if (slot.runtime) {
+        if (!(await this.configWatch.checkSystemProxyBeforeReuse(slot))) return slot.runtime
+      } else if (slot.starting) return slot.starting
       else if (detected || slot.state === 'failed') {
         return this.start(slot, startSpec(slot, this.stopped))
       } else {
@@ -5459,6 +5457,9 @@ export class AgentManager {
         const launched = slot.launched
         if (!launched || !slot.runtime) return false
         return this.terminateUnresponsive(slot, launched, reason) !== null
+      },
+      networkTrouble: () => {
+        void this.deps.env.refreshSystemProxy({ force: true }).catch(() => {})
       },
       log: (level, message, data) => diagnostics.log(level, `${slot.name}: ${message}`, data),
       threadHeld: (threadId, codexHome) => {

@@ -5248,7 +5248,10 @@ export class AgentHost {
       this.broadcast({ type: 'environment.changed', info })
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
     })
-    this.env.onSystemProxy(() => this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv))
+    this.env.onSystemProxy(() => {
+      this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
+      void this.agents?.systemProxyChanged().catch(() => {})
+    })
     // As Reload does: the fallback's PATH may have missed programs the login shell's finds. Git's
     // tools are probed again by setEnvironment above.
     this.env.onRecovered(() => {

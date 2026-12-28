@@ -2,6 +2,7 @@
 // `stop`, `release`) either to this computer's local `ComputerUse` service or across the encrypted
 // `HostBridge` to a paired desktop host when the optional `host` argument targets another computer.
 
+import { randomUUID } from 'node:crypto'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import {
   isComputerScreenToolName,
@@ -9,6 +10,7 @@ import {
   type ComputerHold,
   type ComputerScreenToolName,
   type ComputerToolErrorCode,
+  type ComputerToolErrorReason,
   type RemoteComputerCallResult,
   type RemoteComputerCaller,
   type RemoteComputerControlAction,
@@ -58,24 +60,35 @@ interface AppliedRemoteControl {
   action: 'take-over' | 'hand-back' | 'stop'
 }
 
+interface PendingRelease {
+  hostName: string
+  inFlight: Promise<boolean> | null
+}
+
 type RemoteControlOutcome =
   | { ok: true; hold: RemoteComputerHoldSnapshot | null }
   | { ok: false; code: 'offline' | 'failed'; message: string }
 
-function failure(code: ComputerToolErrorCode, message: string): CallToolResult {
+function failure(
+  code: ComputerToolErrorCode,
+  message: string,
+  reason?: ComputerToolErrorReason,
+): CallToolResult {
   return {
     content: [{ type: 'text', text: message }],
-    structuredContent: { code, message },
+    structuredContent: { code, message, ...(reason ? { reason } : {}) },
     isError: true,
   }
 }
 
-function stoppedError(): CallToolResult {
-  return failure(
-    'stopped',
-    'The user stopped computer use for this turn. Wait for their next message before using the ' +
-      'computer again.',
-  )
+function stoppedError(hostName?: string): CallToolResult {
+  const message = hostName
+    ? `Computer use on “${hostName}” was stopped by the user for this turn (user stop, not a ` +
+      'pairing permission limit or offline host). Wait for their next message before using ' +
+      `“${hostName}” again.`
+    : 'Computer use was stopped by the user for this turn (user stop, not a settings or ' +
+      'permission limit). Wait for their next message before using the computer again.'
+  return failure('stopped', message, 'user_stopped')
 }
 
 function toView(
@@ -96,16 +109,25 @@ function toView(
 }
 
 export class ComputerToolsRouter {
+  /** Unique router instance prefix so per-turn tokens stay distinct across restarts. */
+  private readonly instanceId = randomUUID().replaceAll('-', '').slice(0, 12)
   /** Which paired remote computer each local session currently holds, if any. */
   private readonly activeRemote = new Map<string, ActiveRemoteHold>()
   /** In-flight remote calls so control actions still reach a host before the first call settles. */
   private readonly pendingRemote = new Map<string, PendingRemoteCall>()
   /** Local sessions holding this computer via full-screen Remote Desktop vision. */
   private readonly activeLocalScreen = new Set<string>()
-  /** Remote hosts stopped by the user during a local session's current turn. */
-  private readonly stoppedRemote = new Map<string, Set<string>>()
+  /** Remote hosts stopped by the user during a local session's current turn (hostId -> hostName). */
+  private readonly stoppedRemote = new Map<string, Map<string, string>>()
   /** Local sessions stopped from local full-screen vision for the current turn. */
   private readonly stoppedLocalScreen = new Set<string>()
+  /** Releases still in flight or needing retry before the next turn calls the same remote host. */
+  private readonly pendingReleaseRemote = new Map<string, Map<string, PendingRelease>>()
+  /** Local screen releases still in flight or needing retry before the next turn calls again. */
+  private readonly pendingReleaseLocalScreen = new Map<
+    string,
+    { inFlight: Promise<boolean> | null }
+  >()
   /** Per-session sequence bumped on each control action to drop stale out-of-order replies. */
   private readonly controlSeq = new Map<string, number>()
   /** Per-session sequence bumped on turn end so late replies never resurrect a finished turn. */
@@ -140,6 +162,7 @@ export class ComputerToolsRouter {
       return failure(
         'unavailable',
         'Computer use is disabled in Kettu settings. Turn on “Allow agents to use this computer” in Settings › Permissions › Computer use first.',
+        'host_disabled',
       )
     }
 
@@ -151,20 +174,21 @@ export class ComputerToolsRouter {
         return failure(
           'unavailable',
           'Computer use is not available on this host: pass host to target a paired desktop computer.',
+          'host_disabled',
         )
       }
       return this.deps.local.call(sessionId, name, rest)
     }
 
     const refusal = this.deps.turnRefusal(sessionId)
-    if (refusal) return failure('unavailable', refusal)
+    if (refusal) return failure('unavailable', refusal, 'session_state')
 
     let target: HostBridgeRef
     try {
       target = await this.deps.resolveHost(hostRef)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      return failure('unavailable', message)
+      return failure('unavailable', message, 'host_offline')
     }
 
     if (target.self || target.hostId === null) {
@@ -175,6 +199,7 @@ export class ComputerToolsRouter {
         return failure(
           'unavailable',
           'Computer use is not available on this host: it runs in the Kettu desktop app.',
+          'host_disabled',
         )
       }
       return this.deps.local.call(sessionId, name, rest)
@@ -182,11 +207,18 @@ export class ComputerToolsRouter {
 
     if (!hostReachable(target)) {
       const offline = `Computer “${target.name}” is offline.`
-      return failure('unavailable', unreachableText(target, offline))
+      return failure('unavailable', unreachableText(target, offline), 'host_offline')
     }
 
     if (this.stoppedRemote.get(sessionId)?.has(target.hostId)) {
-      return stoppedError()
+      return stoppedError(target.name)
+    }
+
+    // Ensure any prior turn's release for this host completes (or retries if previously offline)
+    // before the new turn's call reaches the target host.
+    await this.flushPendingRemoteRelease(sessionId, target.hostId, target.name)
+    if (this.stoppedRemote.get(sessionId)?.has(target.hostId)) {
+      return stoppedError(target.name)
     }
 
     // If this session held a different remote computer earlier in the turn, release the old one.
@@ -195,7 +227,7 @@ export class ComputerToolsRouter {
       this.activeRemote.delete(sessionId)
       this.deps.using(sessionId, null)
       this.publishOutgoingHold()
-      void this.sendRemoteControl(previous.hostId, previous.hostName, sessionId, 'release')
+      void this.dispatchRemoteRelease(sessionId, previous.hostId, previous.hostName)
     }
 
     const caller = this.callerOf(sessionId)
@@ -237,9 +269,9 @@ export class ComputerToolsRouter {
     const alreadyStopped = this.stoppedRemote.get(sessionId)?.has(target.hostId) === true
     if (turnActive && !alreadyStopped) {
       if (errorCode === 'stopped') {
-        const set = this.stoppedRemote.get(sessionId) ?? new Set<string>()
-        set.add(target.hostId)
-        this.stoppedRemote.set(sessionId, set)
+        const stopped = this.stoppedRemote.get(sessionId) ?? new Map<string, string>()
+        stopped.set(target.hostId, target.name)
+        this.stoppedRemote.set(sessionId, stopped)
         if (this.activeRemote.get(sessionId)?.hostId === target.hostId) {
           this.activeRemote.delete(sessionId)
           this.deps.using(sessionId, null)
@@ -313,9 +345,9 @@ export class ComputerToolsRouter {
     const target = active ?? this.pendingRemote.get(sessionId)
     if (target) {
       if (action === 'stop') {
-        const set = this.stoppedRemote.get(sessionId) ?? new Set<string>()
-        set.add(target.hostId)
-        this.stoppedRemote.set(sessionId, set)
+        const stopped = this.stoppedRemote.get(sessionId) ?? new Map<string, string>()
+        stopped.set(target.hostId, target.hostName)
+        this.stoppedRemote.set(sessionId, stopped)
         this.appliedControl.set(sessionId, { seq, hostId: target.hostId, action: 'stop' })
         if (active) {
           this.activeRemote.delete(sessionId)
@@ -377,62 +409,101 @@ export class ComputerToolsRouter {
     if (tasks.length > 0) await Promise.all(tasks)
   }
 
-  /** Releases any remote or local screen hold when the local session's turn ends. */
+  /** Releases any remote or local screen hold (including stopped ones) when the turn ends. */
   turnEnded(sessionId: string): void {
     this.turnSeq.set(sessionId, (this.turnSeq.get(sessionId) ?? 0) + 1)
     this.bumpControlSeq(sessionId)
     this.appliedControl.delete(sessionId)
+    const pending = this.pendingRemote.get(sessionId)
     this.pendingRemote.delete(sessionId)
+    const stoppedRemotes = this.stoppedRemote.get(sessionId)
     this.stoppedRemote.delete(sessionId)
-    this.stoppedLocalScreen.delete(sessionId)
-    if (this.activeLocalScreen.delete(sessionId)) {
+    const wasStoppedLocal = this.stoppedLocalScreen.delete(sessionId)
+    const wasActiveLocal = this.activeLocalScreen.delete(sessionId)
+    if (wasActiveLocal) {
       this.deps.using(sessionId, null)
-      void this.sendLocalScreenControl(sessionId, 'release')
+    }
+    if (wasActiveLocal || wasStoppedLocal) {
+      void this.dispatchLocalScreenRelease(sessionId)
     }
     const active = this.activeRemote.get(sessionId)
-    if (!active) return
-    this.activeRemote.delete(sessionId)
-    this.deps.using(sessionId, null)
-    this.publishOutgoingHold()
-    void this.sendRemoteControl(active.hostId, active.hostName, sessionId, 'release')
+    if (active) {
+      this.activeRemote.delete(sessionId)
+      this.deps.using(sessionId, null)
+      this.publishOutgoingHold()
+    }
+    const hostsToRelease = new Map<string, string>()
+    if (active) hostsToRelease.set(active.hostId, active.hostName)
+    if (pending) hostsToRelease.set(pending.hostId, pending.hostName)
+    if (stoppedRemotes) {
+      for (const [hostId, hostName] of stoppedRemotes) hostsToRelease.set(hostId, hostName)
+    }
+    for (const [hostId, hostName] of hostsToRelease) {
+      void this.dispatchRemoteRelease(sessionId, hostId, hostName)
+    }
   }
 
   /** Cleans up when the local session leaves memory. */
   forget(sessionId: string): void {
     this.turnEnded(sessionId)
+    this.pendingReleaseRemote.delete(sessionId)
+    this.pendingReleaseLocalScreen.delete(sessionId)
     this.turnSeq.delete(sessionId)
     this.controlSeq.delete(sessionId)
   }
 
-  /** Releases every active remote or local screen hold when the host shuts down. */
+  /** Releases every active or stopped remote or local screen hold when the host shuts down. */
   async shutdown(): Promise<void> {
-    const remoteEntries = [...this.activeRemote.entries()]
-    const localEntries = [...this.activeLocalScreen]
+    const remoteTargets = new Map<string, { sessionId: string; hostId: string; hostName: string }>()
+    const addRemote = (sessionId: string, hostId: string, hostName: string) => {
+      remoteTargets.set(`${sessionId}\0${hostId}`, { sessionId, hostId, hostName })
+    }
+    for (const [sessionId, active] of this.activeRemote) {
+      addRemote(sessionId, active.hostId, active.hostName)
+    }
+    for (const [sessionId, pending] of this.pendingRemote) {
+      addRemote(sessionId, pending.hostId, pending.hostName)
+    }
+    for (const [sessionId, stopped] of this.stoppedRemote) {
+      for (const [hostId, hostName] of stopped) addRemote(sessionId, hostId, hostName)
+    }
+    for (const [sessionId, pendingMap] of this.pendingReleaseRemote) {
+      for (const [hostId, entry] of pendingMap) addRemote(sessionId, hostId, entry.hostName)
+    }
+    const localEntries = new Set<string>([
+      ...this.activeLocalScreen,
+      ...this.stoppedLocalScreen,
+      ...this.pendingReleaseLocalScreen.keys(),
+    ])
     this.activeRemote.clear()
     this.pendingRemote.clear()
     this.activeLocalScreen.clear()
     this.stoppedRemote.clear()
     this.stoppedLocalScreen.clear()
+    this.pendingReleaseRemote.clear()
+    this.pendingReleaseLocalScreen.clear()
     this.appliedControl.clear()
     this.controlSeq.clear()
     this.turnSeq.clear()
     this.publishOutgoingHold()
     await Promise.allSettled([
-      ...remoteEntries.map(([sessionId, active]) =>
-        this.sendRemoteControl(active.hostId, active.hostName, sessionId, 'release'),
+      ...[...remoteTargets.values()].map(({ sessionId, hostId, hostName }) =>
+        this.sendRemoteControl(hostId, hostName, sessionId, 'release'),
       ),
-      ...localEntries.map((sessionId) => this.sendLocalScreenControl(sessionId, 'release')),
+      ...[...localEntries].map((sessionId) => this.sendLocalScreenControl(sessionId, 'release')),
     ])
   }
 
   private callerOf(sessionId: string): RemoteComputerCaller {
     const agent = this.deps.agent(sessionId)
+    const turnSeq = this.turnSeq.get(sessionId) ?? 0
     return {
       sourceHostName: this.deps.localHostName() || 'Paired computer',
       sourceSessionId: sessionId,
       agentId: agent.id,
       agentName: agent.name || 'Agent',
       sessionTitle: this.deps.sessionTitle(sessionId) || 'Untitled',
+      turnId: `${this.instanceId}:${turnSeq}`,
     }
   }
 
@@ -442,7 +513,9 @@ export class ComputerToolsRouter {
     input: Record<string, unknown>,
   ): Promise<CallToolResult> {
     const refusal = this.deps.turnRefusal(sessionId)
-    if (refusal) return failure('unavailable', refusal)
+    if (refusal) return failure('unavailable', refusal, 'session_state')
+    if (this.stoppedLocalScreen.has(sessionId)) return stoppedError()
+    await this.flushPendingLocalScreenRelease(sessionId)
     if (this.stoppedLocalScreen.has(sessionId)) return stoppedError()
 
     let answer: HostBridgeAnswer
@@ -548,6 +621,67 @@ export class ComputerToolsRouter {
     const applied = this.appliedControl.get(sessionId)
     if (!applied || applied.seq <= callControlSeq || applied.hostId !== hostId) return false
     return applied.action === 'hand-back' && hold.control === 'you'
+  }
+
+  private dispatchRemoteRelease(
+    sessionId: string,
+    hostId: string,
+    hostName: string,
+  ): Promise<boolean> {
+    const byHost = this.pendingReleaseRemote.get(sessionId) ?? new Map<string, PendingRelease>()
+    const entry: PendingRelease = { hostName, inFlight: null }
+    byHost.set(hostId, entry)
+    this.pendingReleaseRemote.set(sessionId, byHost)
+    const run = this.sendRemoteControl(hostId, hostName, sessionId, 'release').then((result) => {
+      const currentMap = this.pendingReleaseRemote.get(sessionId)
+      if (currentMap?.get(hostId) !== entry) return result.ok
+      if (result.ok) {
+        currentMap.delete(hostId)
+        if (currentMap.size === 0) this.pendingReleaseRemote.delete(sessionId)
+      } else {
+        entry.inFlight = null
+      }
+      return result.ok
+    })
+    entry.inFlight = run
+    return run
+  }
+
+  private async flushPendingRemoteRelease(
+    sessionId: string,
+    hostId: string,
+    hostName: string,
+  ): Promise<void> {
+    const entry = this.pendingReleaseRemote.get(sessionId)?.get(hostId)
+    if (!entry) return
+    if (entry.inFlight) {
+      const ok = await entry.inFlight
+      if (ok || this.pendingReleaseRemote.get(sessionId)?.get(hostId) !== entry) return
+    }
+    await this.dispatchRemoteRelease(sessionId, hostId, hostName)
+  }
+
+  private dispatchLocalScreenRelease(sessionId: string): Promise<boolean> {
+    const entry: { inFlight: Promise<boolean> | null } = { inFlight: null }
+    this.pendingReleaseLocalScreen.set(sessionId, entry)
+    const run = this.sendLocalScreenControl(sessionId, 'release').then((result) => {
+      if (this.pendingReleaseLocalScreen.get(sessionId) !== entry) return result.ok
+      if (result.ok) this.pendingReleaseLocalScreen.delete(sessionId)
+      else entry.inFlight = null
+      return result.ok
+    })
+    entry.inFlight = run
+    return run
+  }
+
+  private async flushPendingLocalScreenRelease(sessionId: string): Promise<void> {
+    const entry = this.pendingReleaseLocalScreen.get(sessionId)
+    if (!entry) return
+    if (entry.inFlight) {
+      const ok = await entry.inFlight
+      if (ok || this.pendingReleaseLocalScreen.get(sessionId) !== entry) return
+    }
+    await this.dispatchLocalScreenRelease(sessionId)
   }
 
   private async sendLocalScreenControl(

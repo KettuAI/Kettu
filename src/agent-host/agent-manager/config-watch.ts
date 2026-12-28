@@ -4,6 +4,7 @@ import path from 'node:path'
 import { antigravityLimitsExpectMultipleModels } from '../vendor-usage/antigravity'
 import { validAgyModelChoices } from '../acp/agy-model'
 import type { OptionsRefresh } from '@shared/agent-host'
+import { resolveEffectiveAgentProxy, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { mergeInitConfig } from '../acp/init-models'
 import { zcodeProviderConfigFile } from '../zcode/credentials'
@@ -33,6 +34,7 @@ import type {
   GenericOptionsCheck,
 } from './slot'
 import type { AgentTimings, AgentSessionHooks, AgentManagerDeps, AgentRuntime } from './deps'
+import { sameEffectiveAgentProxy } from './accounts'
 import { activeSessionCount, busySessionCount, liveSessionCount } from './hidden-activity'
 import { CursorModels } from './cursor-models'
 import { ModelLists, retryWait } from './model-lists'
@@ -855,6 +857,52 @@ export class ConfigWatch {
       return
     }
     slot.proxyRestartPending = true
+  }
+
+  /** Recycles idle processes (and defers busy ones) whose effective proxy changed in settings. */
+  async reconcileSettingsProxyChanges(
+    previous: HostSettings,
+    next: HostSettings,
+    skip: ReadonlySet<AgentId>,
+  ): Promise<void> {
+    const affected = [...this.host.slots.values()].filter((slot) => {
+      if (skip.has(slot.id) || this.host.isDisabled(slot.id)) return false
+      const before = resolveEffectiveAgentProxy(previous.proxy, previous.agentProxies?.[slot.id])
+      const after = resolveEffectiveAgentProxy(next.proxy, next.agentProxies?.[slot.id])
+      return !sameEffectiveAgentProxy(before, after)
+    })
+    await Promise.all(affected.map((slot) => this.reconcileProxyRuntime(slot)))
+  }
+
+  /** Recycles idle processes (and defers busy ones) that follow the OS system proxy after a change. */
+  async reconcileSystemProxyChange(): Promise<void> {
+    if (this.host.stopped()) return
+    const affected = [...this.host.slots.values()].filter(
+      (slot) =>
+        !this.host.isDisabled(slot.id) &&
+        slot.runtime !== null &&
+        this.host.deps.env.followsSystemProxy(slot.id),
+    )
+    await Promise.all(affected.map((slot) => this.reconcileProxyRuntime(slot)))
+  }
+
+  /**
+   * Before reusing an idle process that follows the OS system proxy, checks whether the system
+   * proxy changed (e.g. VPN connected or disconnected) and recycles the stale process if so.
+   */
+  async checkSystemProxyBeforeReuse(slot: Slot): Promise<boolean> {
+    if (
+      !slot.runtime ||
+      this.host.stopped() ||
+      !this.host.deps.env.followsSystemProxy(slot.id) ||
+      liveSessionCount(slot, this.host.hooks()) > 0
+    ) {
+      return false
+    }
+    const changed = await this.host.deps.env.refreshSystemProxy()
+    if (!changed || !slot.runtime) return !slot.runtime
+    await this.reconcileProxyRuntime(slot)
+    return !slot.runtime
   }
 
   scheduleProxyPendingFlush(slot: Slot): void {
