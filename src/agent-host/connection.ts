@@ -222,6 +222,11 @@ export interface ConnectionHooks {
    * Returns whether that was done; a report nothing acted on is made again.
    */
   unresponsive?(reason: string): boolean
+  /**
+   * Called when an agent reports a likely network/proxy stall (for example, Codex `account/read`
+   * stalling while the process itself stays responsive), prompting a system proxy refresh.
+   */
+  networkTrouble?(): void
   /** Codex refused to resume a thread that another process has loaded; who does is only logged. */
   threadHeld?(threadId: string, codexHome: string): void
   log(level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>): void

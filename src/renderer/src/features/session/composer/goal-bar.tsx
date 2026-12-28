@@ -22,7 +22,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { compactDuration, tokens as formatTokens } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
+import { dispatchGoalAction } from '@renderer/lib/remote-session-compat'
 import { secondsTime, subscribeSeconds } from '@renderer/lib/use-now'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { TurnDots } from '../turn-dots'
@@ -69,7 +70,7 @@ export function GoalComposerBar({
     if (busyAction !== null) return
     setBusyAction(action)
     try {
-      await host('sessions.goalAction', { sessionId, action })
+      await dispatchGoalAction(sessionId, action)
     } catch (reason) {
       onError?.(errorMessage(reason))
     } finally {

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import type { SessionInterrupted } from '@shared/thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
+import { remoteSessionActionError } from '@renderer/lib/remote-session-compat'
 import { dismissInterruptedSession, resumeInterruptedSession } from '@renderer/stores/sessions'
 import { StateRow } from './tray-state'
 import { TurnDots } from './turn-dots'
@@ -51,7 +52,7 @@ export function InterruptedRow({
         if (!result.resumed) setResuming(false)
       })
       .catch((cause: unknown) => {
-        setError(errorMessage(cause))
+        setError(remoteSessionActionError('sessions.resumeInterrupted', sessionId, cause))
         setResuming(false)
       })
   }

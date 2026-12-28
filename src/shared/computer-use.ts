@@ -53,6 +53,15 @@ export type ComputerToolErrorCode =
   | 'failed'
   | 'timeout'
 
+/** More specific cause attached to structured tool errors so stop vs permission vs session state are distinct. */
+export type ComputerToolErrorReason =
+  | 'user_stopped'
+  | 'pairing_permission'
+  | 'host_disabled'
+  | 'os_permission'
+  | 'session_state'
+  | 'host_offline'
+
 /** First host version that supports user-configured `computerUse.blockedApps`. */
 export const COMPUTER_BLOCKED_APPS_SINCE = '0.1.109'
 
@@ -417,6 +426,8 @@ export interface RemoteComputerCaller {
   agentId: string
   agentName: string
   sessionTitle: string
+  /** Per-turn token from the calling host so a new turn clears stale remote stop state. */
+  turnId?: string
 }
 
 /** Control actions forwarded from a local session to a paired host holding its remote Computer use. */

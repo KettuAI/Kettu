@@ -42,6 +42,7 @@ import { ProjectConfigSkippedBanner } from './project-config-banner'
 import { RestartBanner } from './restart-banner'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { errorMessage, host, resolveSessionHost } from '@renderer/lib/host'
+import { dispatchGoalAction } from '@renderer/lib/remote-session-compat'
 import { scheduleAfterPaintIdle } from '@renderer/lib/idle-defer'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
@@ -1008,7 +1009,7 @@ function useEscapeToCancel({
       // One Stop key does one thing: this one is not also taken as leaving the sidebar's Activity.
       event.preventDefault()
       if (activeGoal && useSessionsStore.getState().byId[sessionId]?.goal?.status === 'active') {
-        void host('sessions.goalAction', { sessionId, action: 'pause' }).catch(onError)
+        void dispatchGoalAction(sessionId, 'pause').catch(onError)
         return
       }
       if (!running) return
