@@ -3338,6 +3338,7 @@ async function start(): Promise<void> {
       if (target) reloadAppWindow(target)
     },
     restart: () => restartApp(),
+    hidePanel: () => trayPanel?.hide(),
     reportProblem: () => sendCommand({ kind: 'report-problem' }),
     enterThemeSafeMode,
   }
