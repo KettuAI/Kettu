@@ -1,9 +1,10 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushBeforeExit, JsonFileWriter, writeFileAtomic } from './json-file'
+import { flushBeforeExit, JsonFileWriter, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
+import { inspectSettingsFile, SettingsStore } from './settings'
 
 interface RecordedLog {
   errors: Array<{ message: string; error: unknown }>
@@ -413,5 +414,79 @@ describe('flushBeforeExit', () => {
       ),
     ).resolves.toBeUndefined()
     expect(errors).toEqual([])
+  })
+})
+
+describe('UTF-8 BOM JSON reading (#13436)', () => {
+  const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf])
+
+  it('readJsonFile parses valid JSON prefixed with a UTF-8 BOM and rejects corrupt or double-BOM JSON', async () => {
+    const validFile = join(dir, 'bom-valid.json')
+    await writeFile(
+      validFile,
+      Buffer.concat([UTF8_BOM, Buffer.from('{"language":"zh-CN","count":2}\n', 'utf8')]),
+    )
+    expect(await readJsonFile(validFile)).toEqual({
+      kind: 'ok',
+      value: { language: 'zh-CN', count: 2 },
+    })
+
+    const corruptFile = join(dir, 'bom-corrupt.json')
+    await writeFile(corruptFile, Buffer.concat([UTF8_BOM, Buffer.from('{bad json', 'utf8')]))
+    expect((await readJsonFile(corruptFile)).kind).toBe('unreadable')
+
+    const doubleBomFile = join(dir, 'double-bom.json')
+    await writeFile(
+      doubleBomFile,
+      Buffer.concat([UTF8_BOM, UTF8_BOM, Buffer.from('{"ok":true}', 'utf8')]),
+    )
+    expect((await readJsonFile(doubleBomFile)).kind).toBe('unreadable')
+  })
+
+  it('SettingsStore.load and inspectSettingsFile preserve settings.json with UTF-8 BOM without quarantining', async () => {
+    const settingsFile = join(dir, 'settings.json')
+    const raw = JSON.stringify({
+      version: 1,
+      general: { language: 'zh-CN' },
+      agentRegistrationVersion: 1,
+      remoteDirectVersion: 1,
+      usageLogsVersion: 1,
+      startedSessionsLimitsVersion: 1,
+      initialSetup: { done: true },
+      onboarding: { done: true, step: 'welcome' },
+    })
+    await writeFile(settingsFile, Buffer.concat([UTF8_BOM, Buffer.from(raw, 'utf8')]))
+
+    const inspected = await inspectSettingsFile(dir)
+    expect(inspected.kind).toBe('ok')
+    expect(inspected.settings.general.language).toBe('zh-CN')
+
+    const store = await SettingsStore.load(dir)
+    expect(store.get().general.language).toBe('zh-CN')
+    await store.flush()
+
+    const entries = await readdir(dir)
+    expect(entries.filter((name) => name.includes('.corrupt-'))).toEqual([])
+
+    const reloaded = await SettingsStore.load(dir)
+    expect(reloaded.get().general.language).toBe('zh-CN')
+  })
+
+  it('SettingsStore.load still quarantines genuinely corrupt JSON that also has a UTF-8 BOM', async () => {
+    const settingsFile = join(dir, 'settings.json')
+    await writeFile(
+      settingsFile,
+      Buffer.concat([UTF8_BOM, Buffer.from('{"version":1,"general":', 'utf8')]),
+    )
+
+    const inspected = await inspectSettingsFile(dir)
+    expect(inspected.kind).toBe('corrupt')
+
+    const store = await SettingsStore.load(dir)
+    await store.flush()
+
+    const entries = await readdir(dir)
+    expect(entries.some((name) => /^settings\.corrupt-\d+\.json$/.test(name))).toBe(true)
+    expect(store.get().general.language).toBe('system')
   })
 })

@@ -71,6 +71,7 @@ import { openArtifact, openRoutine, openSession, openTask } from '@renderer/stor
 import { useHostName } from '@renderer/stores/window-host'
 import { InboxSubItemsList } from './inbox-items-list'
 import { InboxSenderMark } from './inbox-mark'
+import { InboxOptionsList } from './inbox-options-list'
 import { useInboxUiStore, type InboxSubItemPick } from './inbox-store'
 import { inboxLaterPresets, type InboxLaterPresetId } from './later-presets'
 import { sendInboxNote } from './send-note'
@@ -473,6 +474,23 @@ export function InboxMessageView({
     return { chosen, alternatives }
   }, [latest])
 
+  // Single-decision options rendered as clickable cards/buttons (e.g. hand_off + decision + options).
+  const hasDecisionOptions = Boolean(
+    latest &&
+    !chosenSplit &&
+    (!latest.items || latest.items.length === 0) &&
+    latest.options &&
+    latest.options.length > 0,
+  )
+
+  const selectedOptionId = useMemo(() => {
+    const answer = latest?.done?.answer
+    if (typeof answer === 'object' && answer !== null && typeof answer.option === 'string') {
+      return answer.option
+    }
+    return null
+  }, [latest])
+
   // Suggested reply chips shown in the dock before a user replies.
   const chips = useMemo<Array<{ label: string; optionId?: string }>>(() => {
     if (hasReplied || !latest || hasUnansweredItems) return []
@@ -482,7 +500,7 @@ export function InboxMessageView({
     if (latest.suggestions && latest.suggestions.length > 0) {
       for (const s of latest.suggestions) out.push({ label: s })
     }
-    if (out.length === 0 && latest.status === 'open') {
+    if (out.length === 0 && latest.status === 'open' && !hasDecisionOptions) {
       if (chosenSplit) {
         for (const alt of chosenSplit.alternatives) {
           out.push({
@@ -501,12 +519,13 @@ export function InboxMessageView({
       }
     }
     return out
-  }, [hasReplied, latest, hasUnansweredItems, chosenSplit, t])
+  }, [hasReplied, latest, hasUnansweredItems, hasDecisionOptions, chosenSplit, t])
 
   const previewOption = useMemo(() => {
+    if (hasDecisionOptions) return null
     const opt = latest?.options?.find((o) => Boolean(o.preview))
     return opt && opt.preview ? toPreviewOption(opt, opt.preview) : null
-  }, [latest])
+  }, [hasDecisionOptions, latest])
 
   // Attachments card: PRs, artifacts, link (unless already shown inside failure box), facts.
   // "Open session" lives exclusively in the top bar.
@@ -1185,6 +1204,24 @@ export function InboxMessageView({
             />
           )}
 
+          {hasDecisionOptions && latest?.options && (
+            <InboxOptionsList
+              options={latest.options}
+              sessionId={latest.sessionId}
+              selectedOptionId={selectedOptionId}
+              interactive={latest.status === 'open' && !hasReplied}
+              disabled={busy}
+              onSelect={(opt) =>
+                handleSubmitReply({
+                  kind: 'option',
+                  optionId: opt.id,
+                  optionLabel: opt.title,
+                  noteText: draft,
+                })
+              }
+            />
+          )}
+
           {chosenSplit && (
             <div className="k-ib-two" data-kettu-region="inbox-chosen">
               <div className="k-ib-two__card" data-on="">
@@ -1426,7 +1463,7 @@ export function InboxMessageView({
                   </button>
                 </label>
                 {laterButton}
-                {(isHandOffTodo || isReminderOnly) && (
+                {((isHandOffTodo && !hasDecisionOptions) || isReminderOnly) && (
                   <button
                     type="button"
                     className="k-ib-btn"

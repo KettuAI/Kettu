@@ -2276,7 +2276,14 @@
       "keepsSessions": "它的会话，标为“已移除”，仍可查看",
       "keepsDefaultConfig": "终端里 {{name}} 的配置和登录",
       "keepsDefaultProgram": "{{name}} 程序本身，不会被卸载",
-      "keepsOwnFolder": "它的配置目录，是你选的，原样不动"
+      "keepsOwnFolder": "它的配置目录，是你选的，原样不动",
+      "failedTitle": "无法移除 {{name}}",
+      "trashFailedTitle": "无法将配置目录移到废纸篓",
+      "trashFailedBody": "未能把 {{name}} 的托管配置目录移到废纸篓，因此该智能体仍保留在列表中。请选择后续处理方式：",
+      "trashFailedWarning": "永久删除会直接清空该目录中的登录凭据和本地配置，无法从废纸篓恢复。",
+      "deletePermanently": "永久删除目录并移除",
+      "keepFolderAndRemove": "保留目录，仅从列表移除",
+      "chooseFallback": "选择降级处理…"
     },
     "turnedOff": "已停用",
     "enable": {

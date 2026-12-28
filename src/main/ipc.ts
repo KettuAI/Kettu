@@ -1167,7 +1167,9 @@ export function registerIpcHandlers({
   handle('settings:set-agent-shared-config', 2, (_, id, sharedConfig) =>
     agentFolders.setSharedConfig(id, sharedConfig),
   )
-  handle('settings:remove-agent', 2, (_, id, trash) => agentFolders.remove(id, trash))
+  handle('settings:remove-agent', 3, (_, id, trash, options) =>
+    agentFolders.remove(id, trash, options),
+  )
   handle('login-item:status', 0, () => loginItemStatus())
 
   handle('themes:get', 0, () => themes.refresh())

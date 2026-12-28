@@ -190,6 +190,11 @@ import type {
 } from './updates'
 
 /** Optional configuration passed when creating an added agent. */
+export interface RemoveAgentOptions {
+  /** Permanently delete Kettu's managed folder via `fs.rm` instead of moving it to Trash. */
+  permanent?: boolean
+}
+
 export interface AddAgentOptions {
   sharedConfig?: boolean
 }
@@ -542,8 +547,11 @@ export interface IpcInvokeContract
     args: [agentId: AgentId, sharedConfig: boolean]
     result: void
   }
-  // `trash`: move the folder Kettu made for the agent to the trash.
-  'settings:remove-agent': { args: [agentId: AgentId, trash: boolean]; result: void }
+  // `trash`: remove the folder Kettu made for the agent (to Trash by default, or permanently via `options.permanent`).
+  'settings:remove-agent': {
+    args: [agentId: AgentId, trash: boolean, options: RemoveAgentOptions | null]
+    result: void
+  }
   'dialog:choose-shell': { args: []; result: string | null }
   // `title`: the session's, which names the file; the path written, false when cancelled.
   'dialog:export-conversation': { args: [title: string, markdown: string]; result: string | false }
@@ -1789,7 +1797,7 @@ export interface KettuApi
     setAgentColor(agentId: AgentId, color: AgentColor): Promise<void>
     /** Toggles whether an added Antigravity agent links `~/.gemini/config`. */
     setAgentSharedConfig(agentId: AgentId, sharedConfig: boolean): Promise<void>
-    removeAgent(agentId: AgentId, trash: boolean): Promise<void>
+    removeAgent(agentId: AgentId, trash: boolean, options?: RemoveAgentOptions): Promise<void>
   }
   /** Desktop global shortcut registration status; web clients return a disabled snapshot. */
   shortcuts: {

@@ -118,16 +118,20 @@ function supportsWindowTranslucency(): boolean {
   return kettu?.client !== 'web' && (kettu?.platform === 'darwin' || kettu?.platform === 'win32')
 }
 
-export function syncWindowTranslucencyAttr(theme: Theme | null): void {
-  if (typeof document === 'undefined') return
+export function syncWindowTranslucencyAttr(theme: Theme | null): boolean {
+  if (typeof document === 'undefined') return false
   const root = document.documentElement
+  const had = root.getAttribute('data-window-translucent') !== null
   if (!theme || !supportsWindowTranslucency()) {
+    if (!had) return false
     root.removeAttribute('data-window-translucent')
-    return
+    return true
   }
   const win = resolveThemeWindow(theme, currentDocumentThemeMode())
   const translucent = win?.material !== undefined && win.material !== 'none'
+  if (translucent === had) return false
   root.toggleAttribute('data-window-translucent', translucent)
+  return true
 }
 
 /**
@@ -138,18 +142,32 @@ export function syncWindowTranslucencyAttr(theme: Theme | null): void {
  */
 export function applyThemeStyle(themeId: string | null, theme: Theme | null, hasCss = false): void {
   ensureStyleOrder()
+  let changed = false
   const nextCss = themeCss(theme)
   if (tokenElement && tokenElement.textContent !== nextCss) {
     tokenElement.textContent = nextCss
+    changed = true
   }
   const root = document.documentElement
-  root.toggleAttribute('data-installed-theme', themeReplacesPalette(themeId, theme, hasCss))
-  for (const [name, face] of themeFontAttributes(theme)) {
-    if (face) root.setAttribute(name, face)
-    else root.removeAttribute(name)
+  const nextInstalled = themeReplacesPalette(themeId, theme, hasCss)
+  if ((root.getAttribute('data-installed-theme') !== null) !== nextInstalled) {
+    root.toggleAttribute('data-installed-theme', nextInstalled)
+    changed = true
   }
-  syncWindowTranslucencyAttr(theme)
-  notifyStyleChange()
+  for (const [name, face] of themeFontAttributes(theme)) {
+    const prev = root.getAttribute(name)
+    if (face) {
+      if (prev !== face) {
+        root.setAttribute(name, face)
+        changed = true
+      }
+    } else if (prev !== null) {
+      root.removeAttribute(name)
+      changed = true
+    }
+  }
+  if (syncWindowTranslucencyAttr(theme)) changed = true
+  if (changed) notifyStyleChange()
 }
 
 /** Writes scoped font-role CSS variables for loaded package fonts. */
