@@ -29,7 +29,13 @@ export class StreamedText {
         return markdown === entry.markdown ? patch : { ...patch, entry: { ...entry, markdown } }
       }
       case 'entry.update':
-        if ('markdown' in patch.changes || 'content' in patch.changes) held?.delete(patch.id)
+        if (
+          'markdown' in patch.changes ||
+          'content' in patch.changes ||
+          ('streaming' in patch.changes && patch.changes.streaming === false)
+        ) {
+          held?.delete(patch.id)
+        }
         return patch
       case 'thread.reset':
         this.held.delete(session)

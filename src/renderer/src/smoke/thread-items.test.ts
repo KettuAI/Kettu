@@ -82,6 +82,15 @@ function agentEntry(id: string, markdown: string): ThreadEntry {
   }
 }
 
+function thoughtEntry(id: string, markdown: string): ThreadEntry {
+  return {
+    kind: 'thought',
+    id,
+    markdown,
+    streaming: false,
+  }
+}
+
 function turnEnd(id: string): ThreadEntry {
   return {
     kind: 'turn_end',
@@ -151,5 +160,106 @@ describe('signatureOf Kettu divider events and multi-round tool accumulation', (
       )
       expect(replies).toMatchObject([{ agentIds: ['a1'], toolIds: ['t1'] }])
     }
+  })
+})
+
+describe('mid-turn steer turn_steps grouping (#13477)', () => {
+  it('keeps pre-steer partial assistant text in the main stream when tool calls happen after the steer', () => {
+    const state = threadState([
+      userEntry('u1', 'Inspect the build'),
+      thoughtEntry('h1', 'Initial thought'),
+      agentEntry('a1', 'Partial answer emitted before steering'),
+      userEntry('s1', 'Switch to checking tests', { steered: true }),
+      execTool('t1', 'pnpm test'),
+      agentEntry('a2', 'Tests pass.'),
+      turnEnd('e1'),
+    ])
+
+    const signature = signatureOf(state)
+    expect(signature).toBe('uhastae')
+
+    const items = buildItems(state.order, signature, false, true)
+    expect(items.map((item) => (item.type === 'entry' ? item.id : item.type))).toEqual([
+      'u1',
+      'turn_steps',
+      'a1',
+      's1',
+      'turn_steps',
+      'a2',
+      'reply',
+    ])
+    expect(items[1]).toMatchObject({ type: 'turn_steps', ids: ['h1'] })
+    expect(items[4]).toMatchObject({ type: 'turn_steps', ids: ['t1'] })
+  })
+
+  it('does not fold pre-steer partial assistant text into turn_steps when a trailing thought precedes the steer', () => {
+    const state = threadState([
+      userEntry('u1', 'Explain the architecture'),
+      agentEntry('a1', 'First part of the answer before steer'),
+      thoughtEntry('h1', 'Interleaved trailing thought'),
+      userEntry('s1', 'Run the linter too', { steered: true }),
+      execTool('t1', 'pnpm lint'),
+      agentEntry('a2', 'Lint is clean.'),
+      turnEnd('e1'),
+    ])
+
+    const signature = signatureOf(state)
+    expect(signature).toBe('uahstae')
+
+    const items = buildItems(state.order, signature, false, true)
+    expect(items.map((item) => (item.type === 'entry' ? item.id : item.type))).toEqual([
+      'u1',
+      'a1',
+      'turn_steps',
+      's1',
+      'turn_steps',
+      'a2',
+      'reply',
+    ])
+    expect(items[2]).toMatchObject({ type: 'turn_steps', ids: ['h1'] })
+    expect(items[4]).toMatchObject({ type: 'turn_steps', ids: ['t1'] })
+  })
+
+  it('preserves pre-steer partial text across multiple steers while still folding pre-tool commentary', () => {
+    const state = threadState([
+      userEntry('u1', 'Audit and fix'),
+      thoughtEntry('h1', 'Plan'),
+      agentEntry('a0', 'Checking file first'),
+      editTool('t0', '/repo/a.ts'),
+      agentEntry('a1', 'Updated a.ts, next looking at b.ts'),
+      thoughtEntry('h2', 'Considering b.ts'),
+      userEntry('s1', 'Also check c.ts', { steered: true }),
+      execTool('t1', 'rg foo c.ts'),
+      agentEntry('a2', 'Checked c.ts'),
+      thoughtEntry('h3', 'Wrapping up'),
+      userEntry('s2', 'Run typecheck', { steered: true }),
+      execTool('t2', 'pnpm typecheck:fast'),
+      agentEntry('a3', 'All clean.'),
+      turnEnd('e1'),
+    ])
+
+    const signature = signatureOf(state)
+    expect(signature).toBe('uhatahstahstae')
+
+    const items = buildItems(state.order, signature, false, true)
+    expect(items.map((item) => (item.type === 'entry' ? item.id : item.type))).toEqual([
+      'u1',
+      'turn_steps',
+      'a1',
+      'turn_steps',
+      's1',
+      'turn_steps',
+      'a2',
+      'turn_steps',
+      's2',
+      'turn_steps',
+      'a3',
+      'reply',
+    ])
+    expect(items[1]).toMatchObject({ type: 'turn_steps', ids: ['h1', 'a0', 't0'] })
+    expect(items[3]).toMatchObject({ type: 'turn_steps', ids: ['h2'] })
+    expect(items[5]).toMatchObject({ type: 'turn_steps', ids: ['t1'] })
+    expect(items[7]).toMatchObject({ type: 'turn_steps', ids: ['h3'] })
+    expect(items[9]).toMatchObject({ type: 'turn_steps', ids: ['t2'] })
   })
 })
