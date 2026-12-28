@@ -554,6 +554,22 @@ export class Hosts {
               event: { kind: 'session_update', hostId, summary },
             })
           }
+        } else if (typed?.type === 'bot.handoffSettled' && this.wantsBotRemoteEvents) {
+          this.agent.post({
+            type: 'host:bot-remote-event',
+            event: {
+              kind: 'handoff_settled',
+              hostId,
+              handoffId: typed.handoffId,
+              botId: typed.botId,
+              botName: typed.botName,
+              botHandle: typed.botHandle,
+              status: typed.status,
+              summary: typed.summary,
+              endedAt: typed.endedAt,
+              ...(typed.files ? { files: typed.files } : {}),
+            },
+          })
         } else if (typed?.type === 'session.removed') {
           if (this.wantsBotRemoteEvents) {
             this.agent.post({

@@ -289,6 +289,7 @@ import {
   refusalOf,
   deliveryStopped,
   isMissingWorktreeOrRepoError,
+  workRulesContext,
   type BotDeliveryReport,
 } from './delivery'
 import { DeliveryTriage } from './delivery-triage'
@@ -307,6 +308,19 @@ import {
   type BotSiblingBrief,
   type BotTemporarySshGrant,
 } from './storage'
+import {
+  formatHandoffPrompt,
+  RemoteBotHandoffs,
+  resolveHandoffCallerContext,
+  type BotHandoffRemoteSource,
+} from './remote-handoffs'
+import type {
+  RemoteAgentHandoffFollowUpParams,
+  RemoteAgentHandoffFollowUpResult,
+  RemoteAgentHandoffParams,
+  RemoteAgentHandoffResult,
+  RemoteAgentHandoffStarted,
+} from '@shared/bot-remote-handoff'
 import { resolveBotAgentSwitchSelection } from './agent-switch'
 import { OPEN_BOT_CHAT_BRIEF_CHARS } from './tools'
 import {
@@ -792,6 +806,7 @@ export class BotManager {
   /** Work session IDs currently being removed by `deleteRequests`, so session removal events skip duplicate work. */
   private readonly deletingWorkSessions = new Set<string>()
   readonly avatarPacks: AvatarPackStore
+  readonly remoteHandoffs: RemoteBotHandoffs
   readonly avatars: BotAvatars
   private readonly targets: BotTargets
   private readonly workLevels: WorkLevels
@@ -1092,6 +1107,34 @@ export class BotManager {
       },
       rememberIgnoredRemoteSession: (req) => this.rememberIgnoredRemoteSession(req),
     })
+    this.remoteHandoffs = new RemoteBotHandoffs({
+      deps: this.deps,
+      bots: this.bots,
+      handoffs: this.handoffs,
+      requests: this.requests,
+      now: () => this.now(),
+      callRemote: (call) => this.callRemote(call),
+      syncRemoteEventsNeeded: () => this.syncRemoteEventsNeeded(),
+      handoffTrailOf: (id) => this.handoffTrailOf(id),
+      outsideLevelOf: (id) => this.outsideLevelOf(id),
+      computeCallerLevel: (id, agentId, outside) =>
+        this.computeHandoffCallerContext(id, agentId, outside),
+      deliverInboundFollowUp: async (reqId, srcId, title, text, now) =>
+        (
+          await this.deliverToWorkSession(reqId, text, {
+            from: { sessionId: srcId, title, report: false },
+            now,
+            useToolChannel: true,
+          })
+        ).delivery,
+      assertExternalTakes: (target) => this.external.jobs.assertTakes(target),
+      startExternal: (bot, params, from) => this.external.jobs.start(bot, params, from),
+      startWork: (bot, params, job) => this.handoffToWork(bot, params, job),
+      recordOutboundChildOutcome: (syn, status, summary) =>
+        this.recordChildHandoffOutcome(syn, status, summary),
+      recordSettledOutboundParent: (syn, _status, _summary, delivered) =>
+        this.reconcileParentAfterChildHandoff(syn, { delivered, report: true }),
+    })
     this.workLevels = new WorkLevels({
       deps: this.deps,
       bots: this.bots,
@@ -1210,6 +1253,7 @@ export class BotManager {
       this.storage.requests.load(),
       this.storage.loadHandoffLedger(),
       this.storage.loadRuntime(),
+      this.remoteHandoffs.load(),
     ])
     const webhookCalls = storedBots.some((item) => (item.bot.webhooks?.length ?? 0) > 0)
       ? await this.storage.records.recentWebhookCalls()
@@ -3043,6 +3087,7 @@ export class BotManager {
 
   /** Whether work a regular session handed to a Bot is unfinished or its change still waits. */
   hasOpenWorkFrom(sessionId: string): boolean {
+    if (this.remoteHandoffs.hasOpenOutboundForSession(sessionId)) return true
     for (const handoffs of [this.handoffs, this.settlingHandoffs]) {
       for (const handoff of handoffs.values()) {
         if (handoff.sourceSessionId === sessionId) return true
@@ -3464,7 +3509,8 @@ export class BotManager {
         ...(bot.paused ? { paused: true } : {}),
       })
     }
-    return out
+    const remote = await this.remoteHandoffs.mentionTargetsForSession(sessionId, handles, seen)
+    return [...out, ...remote]
   }
 
   /** Returns the cached ROLE.md markdown for a Bot. */
@@ -4690,6 +4736,7 @@ export class BotManager {
 
   /** Whether any remote Bot request is active or unarchived and still needs remote host updates. */
   private needsRemoteEvents(): boolean {
+    if (this.remoteHandoffs.hasActiveOutbound()) return true
     for (const req of this.requests.values()) {
       if (req.targetHostId === null) continue
       if (!BOT_TERMINAL_STATUSES.has(req.status) || req.archivedAt === null) return true
@@ -9213,31 +9260,12 @@ export class BotManager {
       )
     }
     const sourceBotId = trail.botId
-    const sourceMainBotId = this.botIdOfChat(params.sessionId)
-    const sourceWorkRequest = sourceMainBotId
-      ? undefined
-      : this.findRequestBySession(params.sessionId)
-    const sourceMainBot = sourceMainBotId ? this.bots.get(sourceMainBotId) : undefined
-    const activeMainHandoff = sourceMainBot ? this.activeHandoffOf(params.sessionId) : undefined
-    const starterRank = this.safeStarterRank(params.sessionId)
-    const ownLevel: BotGrantLevel = sourceMainBot
-      ? minGrantLevel(
-          this.workspaceBaseLevel(sourceMainBot, params.sessionId),
-          activeMainHandoff?.callerLevel ?? null,
-        )
-      : sourceWorkRequest
-        ? effectiveBotRequestLevel(sourceWorkRequest)
-        : starterRank !== null
-          ? grantLevelOfModeRank(starterRank)
-          : await this.pluginLevel(params.sessionId, bot.agentId)
-    const callerLevel = minGrantLevel(ownLevel, outsideLevel)
-    const sourceRequestId =
-      sourceWorkRequest &&
-      !BOT_TERMINAL_STATUSES.has(sourceWorkRequest.status) &&
-      sourceWorkRequest.archivedAt === null
-        ? sourceWorkRequest.id
-        : undefined
-    const parentHandoffId = activeMainHandoff?.id
+    const {
+      callerLevel,
+      fromChat: sourceFromChat,
+      sourceRequestId,
+      parentHandoffId,
+    } = await this.computeHandoffCallerContext(params.sessionId, bot.agentId, outsideLevel)
     const contentText = params.content
       ? params.content
           .flatMap((block) =>
@@ -9277,10 +9305,10 @@ export class BotManager {
           title,
           callerLevel,
           fromBotId: sourceBotId,
-          fromChat: sourceMainBotId !== null,
+          fromChat: sourceFromChat,
           chain: [...trail.chain, bot.id],
           origin: trail.origin,
-          ...(trail.origin === 'outside' && sourceMainBotId
+          ...(trail.origin === 'outside' && sourceFromChat
             ? { asker: this.askerOfTurn(params.sessionId) }
             : {}),
           sourceRequestId,
@@ -9298,7 +9326,7 @@ export class BotManager {
         botSessionId,
         prompt: displayPrompt,
         title,
-        ...(sourceMainBotId ? { fromBot: true as const } : {}),
+        ...(sourceFromChat ? { fromBot: true as const } : {}),
       }) ?? makeId('req')
     const now = this.now()
     const record: BotHandoffRecord = {
@@ -9363,6 +9391,47 @@ export class BotManager {
    * it never runs in the Bot's main chat: it lists in the Bot's Tasks as handed in, and only its
    * answer goes back to the session that handed it. Work that cannot start fails the call.
    */
+  private computeHandoffCallerContext(
+    sessionId: string,
+    targetAgentId: Bot['agentId'],
+    outsideLevel: BotGrantLevel | null,
+  ) {
+    const sourceMainBotId = this.botIdOfChat(sessionId)
+    const sourceMainBot = sourceMainBotId ? this.bots.get(sourceMainBotId) : undefined
+    return resolveHandoffCallerContext({
+      sessionId,
+      targetAgentId,
+      outsideLevel,
+      sourceMainBot,
+      sourceWorkRequest: sourceMainBotId ? undefined : this.findRequestBySession(sessionId),
+      activeMainHandoff: sourceMainBot ? this.activeHandoffOf(sessionId) : undefined,
+      workspaceBaseLevel: (bot, sid) => this.workspaceBaseLevel(bot, sid),
+      starterRank: (sid) => this.safeStarterRank(sid),
+      pluginLevel: (sid, agentId) => this.pluginLevel(sid, agentId),
+      sessionTitle: (sid) => this.deps.sessions.sessionTitle?.(sid),
+    })
+  }
+
+  /** Accepts an inbound cross-host `bots.agentHandoff` RPC targeting a Bot on this Home Host. */
+  async acceptRemoteAgentHandoff(
+    input: RemoteAgentHandoffParams,
+  ): Promise<RemoteAgentHandoffStarted> {
+    await this.load()
+    return this.remoteHandoffs.acceptInbound(input)
+  }
+
+  async readRemoteAgentHandoffResult(handoffId: string): Promise<RemoteAgentHandoffResult> {
+    await this.load()
+    return this.remoteHandoffs.readInboundResult(handoffId)
+  }
+
+  async followUpRemoteAgentHandoff(
+    params: RemoteAgentHandoffFollowUpParams,
+  ): Promise<RemoteAgentHandoffFollowUpResult> {
+    await this.load()
+    return this.remoteHandoffs.followUpInbound(params)
+  }
+
   private async handoffToWork(
     bot: Bot,
     params: { sessionId: string; text: string; contextSummary?: string; mode?: string },
@@ -9377,23 +9446,28 @@ export class BotManager {
       asker?: Asker
       sourceRequestId?: string
       parentHandoffId?: string
+      remoteSource?: BotHandoffRemoteSource
+      senderLabel?: string
     },
   ): Promise<BotHandoffStarted> {
-    const entryId =
-      this.deps.sessions.addHandoffEntry(params.sessionId, {
-        botId: bot.id,
-        botName: bot.name,
-        botHandle: bot.handle,
-        botSessionId: null,
-        prompt: params.text,
-        title: job.title,
-        ...(job.fromChat ? { fromBot: true as const } : {}),
-      }) ?? makeId('req')
+    const recordId = makeId('ho')
+    const entryId = job.remoteSource
+      ? recordId
+      : (this.deps.sessions.addHandoffEntry(params.sessionId, {
+          botId: bot.id,
+          botName: bot.name,
+          botHandle: bot.handle,
+          botSessionId: null,
+          prompt: params.text,
+          title: job.title,
+          ...(job.fromChat ? { fromBot: true as const } : {}),
+        }) ?? makeId('req'))
     const now = this.now()
     const record: BotHandoffRecord = {
-      id: makeId('ho'),
+      id: recordId,
       botId: bot.id,
       sourceSessionId: params.sessionId,
+      ...(job.remoteSource ? { remoteSource: job.remoteSource } : {}),
       ...(job.sourceRequestId ? { sourceRequestId: job.sourceRequestId } : {}),
       ...(job.parentHandoffId ? { parentHandoffId: job.parentHandoffId } : {}),
       entryId,
@@ -9412,7 +9486,10 @@ export class BotManager {
     this.startingHandoffs.add(record.id)
     // Who handed it, for the Bot's Tasks when no Bot did: the session's title, shown only.
     const senderLabel =
-      job.fromBotId === null ? cleanText(this.deps.sessions.sessionTitle?.(params.sessionId)) : null
+      job.fromBotId === null
+        ? (cleanText(job.senderLabel) ??
+          cleanText(this.deps.sessions.sessionTitle?.(params.sessionId)))
+        : null
     let request: BotRequest
     try {
       await this.persistHandoffs()
@@ -9428,7 +9505,7 @@ export class BotManager {
         source: {
           kind: 'handoff',
           sessionId: params.sessionId,
-          hostId: null,
+          hostId: job.remoteSource?.hostId ?? null,
           handoffId: record.id,
           ...(job.asker ?? {}),
           ...(senderLabel ? { senderLabel } : {}),
@@ -9450,6 +9527,7 @@ export class BotManager {
     return {
       botSessionId: request.sessionId,
       entryId,
+      handoffId: record.id,
       requestId: request.id,
       status: request.status,
     }
@@ -9525,26 +9603,14 @@ export class BotManager {
     record: BotHandoffRecord,
     params: { sessionId: string; text: string; contextSummary?: string },
   ): string {
-    const from = record.fromBotId ? this.bots.get(record.fromBotId) : undefined
-    const head = from
-      ? `[Handed to you by Bot "${from.name}" (@${from.handle}) from session ${params.sessionId} — job: ${record.title}]`
-      : `[From session ${params.sessionId}]`
-    const others = record.chain.filter((id) => id !== record.botId)
-    const chainNames = others.map((id) => this.bots.get(id)?.name ?? id)
-    const note = [
-      'Only your answer to this job goes back to whoever handed it, with the files you save in ' +
-        `${this.storage.handoffFilesDir(record.botId, record.id)}; they never see your memory, ` +
-        'your space or your other chats.',
-      ...(chainNames.length > 0
-        ? [
-            `Bots already on this job's chain, which cannot be handed it again: ${chainNames.join(', ')}.`,
-          ]
-        : []),
-    ].join(' ')
-    const body = params.contextSummary
-      ? `${params.contextSummary}\n\nUser request:\n${params.text}`
-      : params.text
-    return `${head}\n${body}\n\n${note}`
+    return formatHandoffPrompt({
+      record,
+      bots: this.bots,
+      handoffFilesDir: this.storage.handoffFilesDir(record.botId, record.id),
+      sessionId: params.sessionId,
+      text: params.text,
+      contextSummary: params.contextSummary,
+    })
   }
 
   /**
@@ -11673,14 +11739,10 @@ export class BotManager {
           ...workFrom,
           ...(localHostName ? { hostName: localHostName } : {}),
         }
+        const role = (await this.refreshRole(bot.id)).markdown.trim()
         const dispatchContext = useWorktree
-          ? deliveryContext({
-              botName: bot.name,
-              botHandle: bot.handle,
-              branch: null,
-              role: (await this.refreshRole(bot.id)).markdown.trim(),
-            })
-          : undefined
+          ? deliveryContext({ botName: bot.name, botHandle: bot.handle, branch: null, role })
+          : (workRulesContext({ botName: bot.name, botHandle: bot.handle, role }) ?? undefined)
         this.dispatchingRemote.add(request.id)
         this.observedRemoteDispatches.delete(request.id)
         let remoteRes: BotRemoteAnswer
@@ -15101,7 +15163,12 @@ export class BotManager {
         )
       }
       this.targets.invalidateRemoteTargets()
+      this.remoteHandoffs.invalidateCache()
       this.hostNameChanged()
+      return
+    }
+    if (event.kind === 'handoff_settled') {
+      await this.remoteHandoffs.onHandoffSettled(event)
       return
     }
     if (event.kind === 'projects_changed') {
@@ -15115,12 +15182,14 @@ export class BotManager {
           : t,
       )
       this.targets.invalidateRemoteTargets()
+      this.remoteHandoffs.invalidateCache()
       await this.settleCutWork(event.hostId)
       const remoteReconcile = this.remoteReconciler.reconcileRemoteActiveWork({
         hostId: event.hostId,
         force: true,
       })
       if (remoteReconcile) await remoteReconcile
+      await this.remoteHandoffs.reconcileOutboundForHost(event.hostId)
       await this.startWaitingFor(event.hostId)
       this.wakeWaitingMessages()
       return
@@ -15130,6 +15199,7 @@ export class BotManager {
         t.hostId === event.hostId ? seenHost(t, false) : t,
       )
       this.targets.invalidateRemoteTargets()
+      this.remoteHandoffs.invalidateCache()
       await this.markCut(event.hostId)
       return
     }
@@ -17447,24 +17517,31 @@ export class BotManager {
   }
 
   /**
-   * The worker context block a local Bot worktree session gets: executor boundaries, read-only
-   * no-change guidance, and conditional code-change check/delivery rules (without coordinator ROLE.md).
+   * The worker context block a local Bot work session gets: for worktree sessions, executor
+   * boundaries, read-only no-change guidance, explicit `ROLE.md` work rules, and conditional
+   * code-change delivery rules; for non-worktree sessions, only explicit `ROLE.md` work rules
+   * (`null` when none are declared so orchestrator-only instructions stay isolated).
    */
-  async workContext(botId: string, sessionId: string): Promise<string | null> {
+  async workContext(botId: string, sessionId: string, rulesOnly = false): Promise<string | null> {
     await this.load()
     await this.recallWorkOf(sessionId)
     const bot = this.bots.get(botId)
     const request = this.workRequestOf(sessionId)
-    if (!bot || !request || request.botId !== botId) return null
-    if (request.targetHostId !== null || !this.hasActiveWorkWorktree(request, sessionId)) {
-      return null
+    if (!bot || !request || request.botId !== botId || request.targetHostId !== null) return null
+    const role = (await this.refreshRole(bot.id)).markdown.trim()
+    if (rulesOnly || !this.hasActiveWorkWorktree(request, sessionId)) {
+      return workRulesContext({ botName: bot.name, botHandle: bot.handle, role })
     }
     return deliveryContext({
       botName: bot.name,
       botHandle: bot.handle,
       branch: request.branch,
-      role: (await this.refreshRole(bot.id)).markdown.trim(),
+      role,
     })
+  }
+
+  workRulesContext(botId: string, sessionId: string): Promise<string | null> {
+    return this.workContext(botId, sessionId, true)
   }
 
   /**
@@ -18563,6 +18640,7 @@ export class BotManager {
   }
 
   private hasOpenOutgoingHandoff(request: BotRequest): boolean {
+    if (this.remoteHandoffs.hasOpenOutboundForRequest(request.id)) return true
     for (const handoff of this.handoffs.values()) {
       if (this.isChildHandoffOfRequest(handoff, request)) return true
     }
@@ -18578,6 +18656,7 @@ export class BotManager {
   }
 
   private hasActiveChildHandoffs(handoff: BotHandoffRecord, excludeId?: string): boolean {
+    if (this.remoteHandoffs.hasOpenOutboundForParentHandoff(handoff.id, excludeId)) return true
     for (const child of this.handoffs.values()) {
       if (child.id !== excludeId && child.parentHandoffId === handoff.id) return true
     }
@@ -18675,6 +18754,7 @@ export class BotManager {
       dispatches?: BotHandoffDispatchRef[]
     },
   ): Promise<void> {
+    if (handoff.remoteSource) return
     try {
       await Promise.resolve(
         this.deps.sessions.updateHandoffEntry(handoff.sourceSessionId, handoff.entryId, changes),
@@ -18726,6 +18806,23 @@ export class BotManager {
         endedAt,
         ...(dispatches.length > 0 ? { dispatches } : {}),
       })
+      if (handoff.remoteSource) {
+        this.settlingHandoffs.delete(handoff.id)
+        const bot = this.bots.get(handoff.botId)
+        const files =
+          report && bot
+            ? (
+                await this.storage
+                  .listHandoffFiles(bot.id, handoff.id, this.deps.platform, FROM_HANDOFF_MAX_FILES)
+                  .catch(() => [])
+              ).map(({ name, path: rel, bytes }) => ({ name, path: rel, bytes }))
+            : []
+        if (report) {
+          this.remoteHandoffs.noteSettledInbound(handoff, bot, status, summary, endedAt, files)
+        }
+        await this.emitHandoffBots(handoff)
+        return
+      }
       if (report) {
         await this.reportHandoff(handoff, status, summary, endedAt)
       } else {

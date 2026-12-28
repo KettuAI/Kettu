@@ -1,7 +1,7 @@
 // What the session and Bot tools tell an agent about Bots' work and chats, naming only the tools
 // its session has, and where a follow-up to that work reports.
 
-import type { BotDispatchBridgeResult, SessionToolsDeps } from './types'
+import type { BotDispatchBridgeResult, SessionToolsDeps, ToolDelivery } from './types'
 
 /** Why a message cannot go to a Bot's main chat, and what to do instead. */
 export function botChatRefusal(canHandOff: boolean): string {
@@ -61,6 +61,36 @@ export function botWorkStarted(
   }
   const id = outcome.sessionId ?? requestId
   return `Started "${title}" (id: ${id}, request: ${requestId}) on "${host}" / ${place}. ${back}`
+}
+
+/** Formats the `send_message` answer after delivering a follow-up to a handed-off Bot session. */
+export function handoffFollowUpMessage(label: string, delivery: ToolDelivery): string {
+  const suffix =
+    'as a follow-up for the job you handed over; its answer still comes back here as one report.'
+  if (delivery.delivered === 'sent') return `Sent to ${label} ${suffix}`
+  if (delivery.delivered === 'steered') return `Sent into the running turn of ${label} ${suffix}`
+  if (delivery.delivered === 'interrupted') {
+    return `Stopped the running turn of ${label}; your message goes first in its next one ${suffix}`
+  }
+  return delivery.reason
+    ? `Could not send it now (${delivery.reason}); queued for ${label} ${suffix}`
+    : `Queued for ${label}; it goes when its turn ends, ${suffix}`
+}
+
+/** Builds structured `send_message` result data for a local or cross-host handoff follow-up. */
+export function handoffFollowUpPayload(
+  sessionId: string,
+  label: string,
+  delivery: ToolDelivery,
+): { text: string; structured: Record<string, unknown> } {
+  return {
+    text: handoffFollowUpMessage(label, delivery),
+    structured: {
+      id: sessionId,
+      delivered: delivery.delivered,
+      ...(delivery.reason ? { reason: delivery.reason } : {}),
+    },
+  }
 }
 
 /**

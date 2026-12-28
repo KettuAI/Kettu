@@ -440,7 +440,9 @@ import {
   DeliveryGoesOnError,
   deliveryNextText,
   deliverySynced,
+  isBotWorkRulesContext,
   isMissingWorktreeOrRepoError,
+  nonWorktreeBotWorkContext,
   refusedDiscard,
   sanitizeLegacyBotWorkContext,
   type BotDeliveryReport,
@@ -12751,7 +12753,28 @@ export class SessionManager {
     const botId = record.bot?.botId
     if (!botId) return missing
     if (record.origin === 'bot_work' && !hasActiveWorktree(record.worktree)) {
-      return missing
+      const remoteRules =
+        record.bot?.homeHostId && record.botContext
+          ? nonWorktreeBotWorkContext(record.botContext, {
+              botName: record.bot.botName,
+              botHandle: record.bot.botHandle,
+            })
+          : null
+      const readRules = this.deps.botWorkRulesContext
+      if (readRules) {
+        try {
+          const text = await readRules(botId, sessionId)
+          if (text && isBotWorkRulesContext(text)) {
+            return missing ? `${text}\n\n${missing}` : text
+          }
+        } catch (error) {
+          this.deps.diagnostics.log(
+            'warn',
+            `Could not read Bot work rules context for ${sessionId}: ${(error as Error).message}`,
+          )
+        }
+      }
+      return missing && remoteRules ? `${remoteRules}\n\n${missing}` : (remoteRules ?? missing)
     }
     const remoteFallback = (): string | null => {
       if (record.origin !== 'bot_work' || !record.bot?.homeHostId || !record.botContext) {
@@ -15030,14 +15053,20 @@ export class SessionManager {
             },
           }
         : {}),
-      ...(params.bot && params.botContext && hasActiveWorktree(worktree)
-        ? {
-            botContext: sanitizeLegacyBotWorkContext(params.botContext, {
-              botName: params.bot.botName,
-              botHandle: params.bot.botHandle,
-              branch: worktree?.branch ?? null,
-            }),
-          }
+      ...(params.bot && params.botContext
+        ? (() => {
+            const context = hasActiveWorktree(worktree)
+              ? sanitizeLegacyBotWorkContext(params.botContext, {
+                  botName: params.bot.botName,
+                  botHandle: params.bot.botHandle,
+                  branch: worktree?.branch ?? null,
+                })
+              : nonWorktreeBotWorkContext(params.botContext, {
+                  botName: params.bot.botName,
+                  botHandle: params.bot.botHandle,
+                })
+            return context ? { botContext: context } : {}
+          })()
         : {}),
       description: null,
       branch: worktree?.branch ?? null,

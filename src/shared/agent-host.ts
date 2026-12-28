@@ -7,6 +7,11 @@ import type {
 import type { AgentGateway, AgentGatewayModels, AgentGatewayUpdate } from './agent-gateway'
 import type { SessionHome } from './at-limit'
 import type { BotToolSet } from './bot-tools'
+import {
+  BOT_REMOTE_HANDOFF_METHODS,
+  type BotRemoteHandoffContract,
+  type BotRemoteHandoffEvent,
+} from './bot-remote-handoff'
 import { AVATAR_PACK_METHODS, type AvatarPackContract } from './avatar-pack-calls'
 import type { PackAvatarBundle } from './avatar-packs'
 import { CARD_METHODS, type CardContract } from './market-card-calls'
@@ -269,12 +274,10 @@ import type {
   BotChannelView,
   BotChanges,
   BotChatStart,
-  BotCheckFolderResult,
   BotDraft,
   BotGrantLevel,
   BotGrantRef,
   BotHostProjectMode,
-  BotHostTarget,
   BotList,
   BotMoveBundle,
   BotMoveInResult,
@@ -347,7 +350,6 @@ import {
   type ExternalBotContract,
   type ExternalConnectEvent,
 } from './external-bots'
-import type { BotHandoffPayload } from './bot-handoff'
 import type { ProjectGroup } from './project-groups'
 export {
   MAX_PROJECT_GROUP_ID,
@@ -2424,7 +2426,8 @@ export interface HostContract
     ExternalBotContract,
     SideContract,
     AvatarPackContract,
-    CardContract {
+    CardContract,
+    BotRemoteHandoffContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -3366,19 +3369,6 @@ export interface HostContract
   'bots.readAvatar': {
     params: { botId: string; file?: string }
     result: { dataUrl: string } | null
-  }
-  'bots.listTargets': {
-    params: { botId?: string; force?: boolean } | void
-    result: { targets: BotHostTarget[] }
-  }
-  /** Validates a local or remote extra folder path for safety and existence without adding it to sidebar projects. */
-  'bots.checkFolder': {
-    params: { hostId: string | null; path: string }
-    result: BotCheckFolderResult
-  }
-  'bots.handoff': {
-    params: BotHandoffPayload & { requestId?: string }
-    result: { botSessionId: string; entryId: string }
   }
   /** Detaches a single Bot work session and promotes it to a regular user project session. */
   'bots.detachSession': { params: { sessionId: string }; result: { ok: boolean } }
@@ -5711,9 +5701,7 @@ export const HOST_METHODS = [
   'bots.readAvatar',
   ...AVATAR_PACK_METHODS,
   ...CARD_METHODS,
-  'bots.listTargets',
-  'bots.checkFolder',
-  'bots.handoff',
+  ...BOT_REMOTE_HANDOFF_METHODS,
   'bots.detachSession',
   'bots.copyAsMySession',
   'bots.channelsList',
@@ -6228,6 +6216,7 @@ export type HostEvent =
   | ExternalConnectEvent
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
   | { type: 'bot.requestsRemoved'; botId: string; requestIds: string[] }
+  | BotRemoteHandoffEvent
   | { type: 'bot.memoryProposals'; botId: string; proposals: BotMemoryProposal[] } // Bot memories waiting for the user
   | { type: 'bot.channelsChanged'; channels: BotChannelView[] } // Plugin Bot channel states or config changed
   | { type: 'bot.targetsChanged' } // This computer's target metadata (such as its display name) changed

@@ -5,10 +5,10 @@
 // All but the work rules always carry attributes, whose values may hold any character. A tag
 // without them is a person's own text.
 const HEADER_BLOCK =
-  /^\s*<(?:(kettu-(?:bot-routine|external-trigger|webhook-request|webhook))\s[\s\S]*?<\/\1>|kettu-bot-work>[\s\S]*?<\/kettu-bot-work>)\s*/
+  /^\s*<(?:(kettu-(?:bot-routine|external-trigger|webhook-request|webhook))\s[\s\S]*?<\/\1>|kettu-bot-work(?:-rules)?>[\s\S]*?<\/kettu-bot-work(?:-rules)?>)\s*/
 
 const HEADER_TAG =
-  /^\s*<kettu-(?:(?:bot-routine|external-trigger|webhook-request|webhook)(?:\s|$)|bot-work(?:>|$))/
+  /^\s*<kettu-(?:(?:bot-routine|external-trigger|webhook-request|webhook)(?:\s|$)|bot-work(?:-rules)?(?:>|$))/
 
 const BOT_ROUTINE_TAG = /^\s*<kettu-bot-routine bot="/
 
@@ -26,6 +26,13 @@ export function stripPromptHeaders(text: string): string {
 /** Whether the text starts with a header block, whole or cut. */
 export function startsWithPromptHeader(text: string): boolean {
   return HEADER_TAG.test(text)
+}
+
+/** Whether `text` is a `<kettu-bot-work-rules>` block carrying explicit non-worktree work rules. */
+export function isBotWorkRulesContext(text: string | null | undefined): boolean {
+  if (typeof text !== 'string') return false
+  const trimmed = text.trim()
+  return trimmed.startsWith('<kettu-bot-work-rules>') && trimmed.endsWith('</kettu-bot-work-rules>')
 }
 
 /** Whether a title was cut from the first message of a Bot's Routine run. */

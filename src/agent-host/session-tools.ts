@@ -100,7 +100,12 @@ import type {
   ToolStopResult,
   ToolSessionStatus,
 } from './session-tools/types'
-import { botChatRefusal, botWorkStarted, followUpReport } from './session-tools/bot-replies'
+import {
+  botChatRefusal,
+  botWorkStarted,
+  followUpReport,
+  handoffFollowUpPayload,
+} from './session-tools/bot-replies'
 import {
   formatStopToolResult,
   maybeReconcileMissingRemoteToolTarget,
@@ -4053,6 +4058,19 @@ export class SessionTools {
         id(o, true)!,
         'send messages to',
       )
+      if (this.deps.remoteHandoffFollowUp) {
+        const delivery = await this.deps
+          .remoteHandoffFollowUp(caller.sessionId, remoteHost.hostId, targetId, value, urgent)
+          .catch(mapHostError)
+        if (delivery) {
+          const reply = handoffFollowUpPayload(
+            targetId,
+            `session ${targetId} on "${remoteHost.name}"`,
+            delivery,
+          )
+          return result(reply.text, reply.structured)
+        }
+      }
       let bot: FromBot | undefined
       let ownWorkBot: FromBot | undefined
       let remoteBotSession: ToolSession | null = null
@@ -4197,24 +4215,12 @@ export class SessionTools {
         mapHostError(error)
       }
       if (delivery) {
-        const label = `"${titleOf(session)}" (id: ${session.id})`
-        const suffix =
-          'as a follow-up for the job you handed over; its answer still comes back here as one report.'
-        const message =
-          delivery.delivered === 'sent'
-            ? `Sent to ${label} ${suffix}`
-            : delivery.delivered === 'steered'
-              ? `Sent into the running turn of ${label} ${suffix}`
-              : delivery.delivered === 'interrupted'
-                ? `Stopped the running turn of ${label}; your message goes first in its next one ${suffix}`
-                : delivery.reason
-                  ? `Could not send it now (${delivery.reason}); queued for ${label} ${suffix}`
-                  : `Queued for ${label}; it goes when its turn ends, ${suffix}`
-        return result(message, {
-          id: session.id,
-          delivered: delivery.delivered,
-          ...(delivery.reason ? { reason: delivery.reason } : {}),
-        })
+        const reply = handoffFollowUpPayload(
+          session.id,
+          `"${titleOf(session)}" (id: ${session.id})`,
+          delivery,
+        )
+        return result(reply.text, reply.structured)
       }
     }
     if (botId) {
