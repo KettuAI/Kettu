@@ -1172,6 +1172,11 @@ import { ArchivedList } from './sessions/archived-list'
 import { noteMissingUpstream } from './sessions/missing-upstream'
 import { CommandLists } from './sessions/command-lists'
 import { StreamedText } from './sessions/streamed-text'
+import {
+  closeStreamingPatches,
+  markChosenTurnHandoff,
+  settleChosenTurnHandoff,
+} from './sessions/steer-flush'
 import { SubagentRecords } from './sessions/subagent-records'
 import { subagentTurnUsage } from './sessions/subagent-turn-usage'
 import { tellOwnPlan } from './sessions/own-plan'
@@ -4252,7 +4257,7 @@ export class SessionManager {
     if (!record.bot || record.origin === 'subagent') return false
     if (status !== 'ready' && status !== 'closed') return false
     const live = this.live.get(record.id)
-    if (live && this.goesOnAfterRestart(live)) return true
+    if (live && (live.handoffSendNext || this.goesOnAfterRestart(live))) return true
     if (this.hasPausedTurnFailure(record, live)) return false
     return this.familyBusy(record.id, false)
   }
@@ -28646,6 +28651,7 @@ export class SessionManager {
       this.toolReminders.sent(live)
       if (botContext) this.dirtyBotContextSessions.delete(live.id)
       const now = this.now()
+      this.closeStreamingEntries(live, true, now)
       // A follow-up sent while idle waiting on background work begins a new turn rather than
       // steering mid-reply, so it is emitted as a normal user entry (not `steered: true`).
       const entry: ThreadEntry = {
@@ -29241,6 +29247,7 @@ export class SessionManager {
             }
           : baseSteerOptions
         let outcome
+        this.flushPatches(live)
         try {
           outcome = await live.connection.steer(
             live.record.acpSessionId,
@@ -29252,6 +29259,7 @@ export class SessionManager {
         }
         const { queue } = live.thread.session
         if (outcome === 'promptRequired') {
+          this.flushPatches(live)
           if (attempts.get(itemId) === attempt) attempts.delete(itemId)
           if (!attempt.cancelled) {
             this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
@@ -29263,6 +29271,7 @@ export class SessionManager {
         this.toolReminders.sent(live)
         if (botContext) this.dirtyBotContextSessions.delete(live.id)
         const now = this.now()
+        this.closeStreamingEntries(live, true, now)
         const steered: ThreadEntry = {
           kind: 'user',
           id: this.nextId(live),
@@ -29419,7 +29428,9 @@ export class SessionManager {
    */
   async sendNow(sessionId: string, itemId: string): Promise<void> {
     this.assertRegistered(sessionId)
-    await this.sendItemNow(await this.revive(sessionId), itemId)
+    const live = await this.revive(sessionId)
+    await this.sendItemNow(live, itemId)
+    this.flushPatches(live)
   }
 
   private async cancelToSendNext(live: Live): Promise<'interrupted'> {
@@ -31868,26 +31879,10 @@ export class SessionManager {
    * Ends streaming on open agent and thought entries without touching in-progress tool calls,
    * used when an agent finishes speaking and pauses to wait for background tasks.
    */
-  private closeStreamingEntries(live: Live): void {
-    const now = this.now()
-    const patches: Patch[] = []
-    for (const id of live.thread.order) {
-      const entry = live.thread.byId[id]
-      if ((entry?.kind === 'agent' || entry?.kind === 'thought') && entry.streaming) {
-        const startedAt = live.scope.thoughts.get(id)
-        patches.push({
-          op: 'entry.update',
-          id,
-          changes:
-            entry.kind === 'thought' && startedAt !== undefined
-              ? { streaming: false, durationMs: Math.max(0, now - startedAt) }
-              : { streaming: false },
-        })
-      }
-    }
-    live.scope.thoughts.clear()
-    live.scope.thoughtStarts.clear()
+  private closeStreamingEntries(live: Live, flush = false, now = this.now()): void {
+    const patches = closeStreamingPatches(live, now)
     if (patches.length > 0) this.emit(live, patches)
+    if (flush) this.flushPatches(live)
   }
 
   /** Number of pending requests currently blocking the running turn. */
@@ -33445,6 +33440,7 @@ export class SessionManager {
         live.pendingInterSession.length > 0 ||
         (live.thread.session.queue.length > 0 &&
           (!live.thread.session.queuePaused || autoCompact.chosen === true)))
+    markChosenTurnHandoff(live, chosen, chosenInterSession)
     this.persist(live)
     this.touch(live.id)
     if (suppressTurnEndUnread) this.deps.events.seen(live.id)
@@ -33577,6 +33573,7 @@ export class SessionManager {
       this.pauseQueue(live)
       this.applyPendingSwitchAfterTurn(live)
     }
+    settleChosenTurnHandoff(live, (id) => this.touch(id))
     if (live.turn === null) {
       this.idleCompacts.arm(live.id)
       this.rescheduleIdleCompact(live.id)
@@ -42307,6 +42304,7 @@ export class SessionManager {
     const turn = live.turn
     let read: Promise<boolean> | null = null
     const urgent = batch[0]!.now
+    this.flushPatches(live)
     const outcome = await this.steerUntilTurnEnds(
       live.turn,
       live.connection.steer(live.record.acpSessionId, steerWire, {
@@ -42316,12 +42314,16 @@ export class SessionManager {
         ...(urgent ? {} : { betweenSteps: true as const, read: (told) => void (read = told) }),
       }),
     )
-    if (outcome === 'promptRequired') return 'promptRequired'
+    if (outcome === 'promptRequired') {
+      this.flushPatches(live)
+      return 'promptRequired'
+    }
     if (botContext) this.dirtyBotContextSessions.delete(live.id)
     const batchIds = new Set(batch.map((item) => item.id))
     live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
     this.syncPendingInterSessionView(live)
     const now = this.now()
+    this.closeStreamingEntries(live, true, now)
     if (fromWaiting && live.turn && !live.turn.ended) {
       this.recordTurnReportEntry(live, live.turn, live.turn.entryId)
     }

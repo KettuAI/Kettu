@@ -824,6 +824,8 @@ export interface Live {
   sendNext: boolean
   /** Urgent inter-session `send_message(..., now: true)` stopped the turn and goes first next. */
   sendNextInterSession: boolean
+  /** True while `endTurn` is handing off a `sendNext` cancel directly into the queued follow-up turn. */
+  handoffSendNext?: boolean
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
   pendingInterSession: QueuedPrompt[]
   /** Micro-batch timer coalescing simultaneous inter-session reports into one delivery. */
