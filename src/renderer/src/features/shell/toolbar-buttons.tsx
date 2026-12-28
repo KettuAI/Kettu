@@ -287,6 +287,9 @@ function ActivityToolbarButton({ side }: { side: ToolbarSide }) {
           data-sidebar-activity=""
           data-active={activityOpen ? '' : undefined}
           data-activity-unread={counts.unreadCompleted > 0 ? '' : undefined}
+          data-activity-unread-count={
+            counts.unreadCompleted > 0 ? String(counts.unreadCompleted) : undefined
+          }
           aria-label={name}
           aria-pressed={activityOpen}
           aria-description={description}

@@ -8,7 +8,9 @@ import { DEFAULT_CLI_SETTINGS, resolveCliSettings, type CliSettings } from '../c
 import {
   isComputerApp,
   isStopShortcut,
+  normalizeComputerApp,
   normalizeComputerAppId,
+  sameComputerAppGrant,
   sameComputerAppId,
   type ComputerApp,
   type ComputerUseStatus,
@@ -128,6 +130,7 @@ export const HOST_SETTING_KEYS = {
     'archiveInactiveConfirmedDays',
     'agentPasswords',
     'strictPermissions',
+    'toolLoopAbortCap',
     'documentProjectFiles',
     'replyCards',
     'lightModel',
@@ -219,6 +222,8 @@ export interface HostSettingsPart {
   > & {
     /** Require confirmation cards for non-dangerous guardrails; absent from older hosts (defaults to false). */
     strictPermissions?: SettingsFile['general']['strictPermissions']
+    /** Opt-in hard abort cap for consecutive identical tool-call loops; absent from older hosts (defaults to null). */
+    toolLoopAbortCap?: SettingsFile['general']['toolLoopAbortCap']
     /** Absent from older hosts, which save no document into its project by themselves. */
     documentProjectFiles?: SettingsFile['general']['documentProjectFiles']
     /** Default agent for new sessions on this host; absent from older hosts, which ask each time. */
@@ -545,8 +550,15 @@ function sanitizeAllowedApps(raw: unknown): ComputerApp[] {
   const out: ComputerApp[] = []
   for (const app of raw) {
     if (!isComputerApp(app)) continue
-    if (out.some((known) => sameComputerAppId(known.id, app.id))) continue
-    out.push({ id: app.id, name: app.name })
+    if (out.some((known) => sameComputerAppGrant(known, app))) continue
+    const clean = normalizeComputerApp(app)
+    out.push({
+      id: app.id,
+      name: app.name,
+      ...(clean.installRoot ? { installRoot: clean.installRoot } : {}),
+      ...(clean.publisher ? { publisher: clean.publisher } : {}),
+      ...(clean.path ? { path: clean.path } : {}),
+    })
   }
   return out
 }
@@ -744,6 +756,7 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
           DEFAULT_SETTINGS.general.autoArchiveFinishedBotWork,
         archiveInactiveDays: hostGeneral.archiveInactiveDays ?? null,
         archiveInactiveConfirmedDays: hostGeneral.archiveInactiveConfirmedDays ?? null,
+        toolLoopAbortCap: hostGeneral.toolLoopAbortCap ?? null,
         localizeUpstreamTitles:
           hostGeneral.localizeUpstreamTitles ?? DEFAULT_SETTINGS.general.localizeUpstreamTitles,
         sessionTitleConstraints:

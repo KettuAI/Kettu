@@ -29,6 +29,7 @@ function ofWork(request: BotRequest): WebhookCallResult {
     case 'expired':
       return { result: 'failed', cause: 'expired' }
     case 'cancelled':
+    case 'paused':
       return { result: 'stopped' }
     default:
       return { result: 'queued' }

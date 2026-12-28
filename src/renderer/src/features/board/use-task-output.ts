@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { errorMessage, host } from '@renderer/lib/host'
+import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 
 const POLL_MS = 2_000
 
@@ -28,12 +29,15 @@ export function useTaskOutput(
     if (!enabled) return
     let current = true
     let reading = false
+    let loaded = false
+    let timer: ReturnType<typeof setInterval> | undefined
     const read = () => {
       if (reading) return
       reading = true
       host('sessions.taskOutput', { sessionId, taskId })
         .then((result) => {
           if (!current) return
+          loaded = true
           setOutput((prev) =>
             prev.text === result.output && prev.truncated === result.truncated && !prev.error
               ? prev
@@ -47,11 +51,33 @@ export function useTaskOutput(
           reading = false
         })
     }
-    read()
-    const timer = live ? setInterval(read, every) : undefined
+    const stopPolling = () => {
+      if (timer !== undefined) {
+        clearInterval(timer)
+        timer = undefined
+      }
+    }
+    const startPolling = () => {
+      if (!current || !live || timer !== undefined || isPageHidden()) return
+      timer = setInterval(read, every)
+    }
+    if (!isPageHidden()) {
+      read()
+      startPolling()
+    }
+    const unsubscribeVisibility = subscribePageVisibility((hidden) => {
+      if (!current) return
+      if (hidden) {
+        stopPolling()
+        return
+      }
+      if (live || !loaded) read()
+      startPolling()
+    })
     return () => {
       current = false
-      clearInterval(timer)
+      stopPolling()
+      unsubscribeVisibility()
     }
   }, [sessionId, taskId, enabled, live, every])
 

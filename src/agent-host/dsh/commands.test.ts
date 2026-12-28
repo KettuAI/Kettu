@@ -100,6 +100,8 @@ describe('dsh commandList', () => {
     expect(supportsDshQuery('0.2.2-rc.5')).toBe(true)
     expect(supportsDshQuery('0.3.0-rc.4')).toBe(true)
     expect(supportsDshQuery('v0.3.0-rc.4')).toBe(true)
+    expect(supportsDshQuery('0.4.0-rc.1')).toBe(true)
+    expect(supportsDshQuery('v0.4.0-rc.1')).toBe(true)
     expect(supportsDshQuery(null)).toBe(true)
     expect(supportsDshQuery(undefined)).toBe(true)
     expect(supportsDshQuery('custom-build')).toBe(true)

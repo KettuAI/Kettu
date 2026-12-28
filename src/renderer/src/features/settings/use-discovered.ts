@@ -31,10 +31,16 @@ function enabledOwnRelayDiscoveryKey(remote: {
  * self-hosted relays change. Self-hosted relay discovery works even when signed out or in Local mode.
  */
 export function useDiscoveredHosts(enabled = true): DiscoveredHosts | null {
-  // Re-read when paired hosts are added, removed or renamed so account computers stay in sync.
+  // Re-read when paired hosts are added, removed, renamed, or flip online/offline so account
+  // computers and topology stay in sync.
   const hostKey = useHostsStore(
     (s) =>
-      s.status?.hosts?.map((h) => `${h.id}\0${h.removed ? '1' : '0'}\0${h.name}`).join('\n') ?? '',
+      s.status?.hosts
+        ?.map(
+          (h) =>
+            `${h.id}\0${h.removed ? '1' : '0'}\0${h.name}\0${h.connection.state === 'online' ? '1' : '0'}`,
+        )
+        .join('\n') ?? '',
   )
   const account = useAccountStore((s) =>
     s.status?.state === 'signed-in' ? s.status.account.id : (s.status?.state ?? ''),

@@ -1,9 +1,9 @@
 // Local `kettu agents` CLI subcommand family: progressive-disclosure help, strict option parsing,
 // loopback `mcp-bridge.txt` discovery/auth, and human + `--json` formatting.
 
-import { lstat, readFile } from 'node:fs/promises'
+import { constants as fsConstants } from 'node:fs'
+import { lstat, open, readFile, stat } from 'node:fs/promises'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import {
@@ -22,13 +22,13 @@ import {
   type CliStatusResult,
   type CliWaitResult,
 } from '@shared/cli-agents'
-import { DATA_ENV, dataPath } from './paths'
+import { DATA_ENV, dataPath, HomeDirectoryError, safeHome } from './paths'
 import { escapeControlChars, quoteCliValue as quote } from './terminal-text'
 
 const CONNECT_FILE = 'mcp-bridge.txt'
 const CONNECT_HEADER = 'kettu-mcp-bridge 1'
 const CONNECT_LIMIT_BYTES = 4 * 1024
-const PROMPT_FILE_MAX_BYTES = 1024 * 1024
+export const PROMPT_FILE_MAX_BYTES = 1024 * 1024
 const RESPONSE_MAX_BYTES = 16 * 1024 * 1024
 const NOT_RUNNING_CODE = 3
 const TIMEOUT_EXIT_CODE = 124
@@ -663,26 +663,26 @@ export async function readBridgeConnectFile(
 /** Desktop app default data directory, matching Electron `app.getPath('userData')` and `kettu-mcp-bridge`. */
 export function desktopDataPath(input: {
   platform: NodeJS.Platform
-  home: string
+  home?: string
   env: NodeJS.ProcessEnv
 }): string | null {
   if (input.platform === 'darwin') {
-    return path.join(input.home, 'Library', 'Application Support', 'Kettu')
+    return input.home ? path.join(input.home, 'Library', 'Application Support', 'Kettu') : null
   }
   if (input.platform === 'win32') {
     const appData = input.env.APPDATA?.trim()
     return appData ? path.join(appData, 'Kettu') : null
   }
   const xdg = input.env.XDG_CONFIG_HOME?.trim()
-  const base = xdg && path.isAbsolute(xdg) ? xdg : path.join(input.home, '.config')
-  return path.join(base, 'Kettu')
+  if (xdg && path.isAbsolute(xdg)) return path.join(xdg, 'Kettu')
+  return input.home ? path.join(input.home, '.config', 'Kettu') : null
 }
 
 /** Candidate data directories checked to discover a running Desktop or Daemon Kettu instance. */
 export function candidateBridgeDataDirs(input: {
   explicitData?: string
   platform: NodeJS.Platform
-  home: string
+  home?: string
   env: NodeJS.ProcessEnv
   cwd: string
 }): string[] {
@@ -698,7 +698,14 @@ export function candidateBridgeDataDirs(input: {
     return [path.resolve(input.cwd, daemonOverride)]
   }
   const desktop = desktopDataPath(input)
-  const daemon = input.platform === 'darwin' || input.platform === 'linux' ? dataPath(input) : null
+  let daemon: string | null = null
+  if (input.platform === 'darwin' || input.platform === 'linux') {
+    try {
+      daemon = dataPath(input)
+    } catch (error) {
+      if (!(error instanceof HomeDirectoryError)) throw error
+    }
+  }
   const preferDaemon =
     input.platform === 'linux' && !input.env.DISPLAY && !input.env.WAYLAND_DISPLAY
   const ordered = preferDaemon ? [daemon, desktop] : [desktop, daemon]
@@ -850,18 +857,29 @@ export function callCliAgentsRpc<T = CliAgentsRpcResult>(
   })
 }
 
-async function readStreamUtf8(stream: NodeJS.ReadableStream, maxBytes: number): Promise<string> {
+class PromptTooLargeError extends Error {
+  constructor(maxBytes: number, message = `Prompt exceeds maximum size (${maxBytes} bytes).`) {
+    super(message)
+    this.name = 'PromptTooLargeError'
+  }
+}
+
+export async function readStreamUtf8(
+  stream: NodeJS.ReadableStream,
+  maxBytes: number,
+  tooLargeMessage?: string,
+): Promise<string> {
   const chunks: Buffer[] = []
   let total = 0
   for await (const chunk of stream) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8')
     total += buf.length
     if (total > maxBytes) {
-      throw new Error(`Prompt exceeds maximum size (${maxBytes} bytes).`)
+      throw new PromptTooLargeError(maxBytes, tooLargeMessage)
     }
     chunks.push(buf)
   }
-  return Buffer.concat(chunks).toString('utf8')
+  return Buffer.concat(chunks, total).toString('utf8')
 }
 
 async function resolvePromptInput(
@@ -880,21 +898,60 @@ async function resolvePromptInput(
       }
     } else {
       const filePath = path.resolve(io.cwd, input.promptFile)
+      const tooLargeMessage = `Prompt file exceeds maximum size (${PROMPT_FILE_MAX_BYTES} bytes).`
+      let handle: Awaited<ReturnType<typeof open>> | null = null
+      let streamOwnedByHandle = false
       try {
-        const buf = await readFile(filePath)
-        if (buf.length > PROMPT_FILE_MAX_BYTES) {
+        // Reject non-regular files (devices, FIFOs, directories) and oversized files before opening.
+        const pathInfo = await stat(filePath)
+        if (!pathInfo.isFile()) {
           return {
             ok: false,
-            message: `Prompt file exceeds maximum size (${PROMPT_FILE_MAX_BYTES} bytes).`,
+            message: `Prompt file must be a regular file: ${filePath}`,
             code: 2,
           }
         }
-        raw = buf.toString('utf8')
+        if (pathInfo.size > PROMPT_FILE_MAX_BYTES) {
+          return { ok: false, message: tooLargeMessage, code: 2 }
+        }
+        const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0)
+        handle = await open(filePath, openFlags)
+        const fdInfo = await handle.stat()
+        if (!fdInfo.isFile()) {
+          return {
+            ok: false,
+            message: `Prompt file must be a regular file: ${filePath}`,
+            code: 2,
+          }
+        }
+        if (fdInfo.size > PROMPT_FILE_MAX_BYTES) {
+          return { ok: false, message: tooLargeMessage, code: 2 }
+        }
+        const stream = handle.createReadStream({ highWaterMark: 64 * 1024 })
+        streamOwnedByHandle = true
+        try {
+          raw = await readStreamUtf8(stream, PROMPT_FILE_MAX_BYTES, tooLargeMessage)
+        } finally {
+          stream.once('error', () => {})
+          if (!stream.destroyed) stream.destroy()
+          if (!stream.closed) {
+            await new Promise<void>((resolve) => {
+              stream.once('close', () => resolve())
+            })
+          }
+        }
       } catch (error) {
+        if (error instanceof PromptTooLargeError) {
+          return { ok: false, message: error.message, code: 2 }
+        }
         return {
           ok: false,
           message: `Cannot read prompt file ${filePath}: ${(error as Error).message}`,
           code: 1,
+        }
+      } finally {
+        if (handle && !streamOwnedByHandle) {
+          await handle.close().catch(() => {})
         }
       }
     }
@@ -921,15 +978,15 @@ async function resolvePromptInput(
 /** Resolves relative local project paths while preserving registered project names and remote paths. */
 export function resolveCliProjectArg(
   rawProject: string,
-  options: { host?: string; cwd: string; home: string },
+  options: { host?: string; cwd: string; home?: string },
 ): string {
   const trimmed = rawProject.trim()
   if (options.host && options.host.trim() !== '') {
     const norm = options.host.trim().toLowerCase()
     if (norm !== 'local' && norm !== 'self' && norm !== 'this') return trimmed
   }
-  if (trimmed === '~') return options.home
-  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+  if (trimmed === '~' && options.home) return options.home
+  if ((trimmed.startsWith('~/') || trimmed.startsWith('~\\')) && options.home) {
     return path.join(options.home, trimmed.slice(2))
   }
   if (
@@ -1098,9 +1155,9 @@ export async function runAgentsCli(
   const rawErr = deps.stderr ?? ((text: string) => void process.stderr.write(text))
   const writeErr = (text: string): void => rawErr(escapeControlChars(text, { keepNewlines: true }))
   const cwd = deps.cwd ?? process.cwd()
-  const home = deps.home ?? os.homedir()
   const platform = deps.platform ?? process.platform
   const env = deps.env ?? process.env
+  const home = deps.home ?? safeHome(env)
   const stdin = deps.stdin ?? process.stdin
   const stdinIsTTY = deps.stdinIsTTY ?? process.stdin.isTTY === true
   const rpcCall = deps.callRpc ?? callCliAgentsRpc
@@ -1233,6 +1290,10 @@ export async function runAgentsCli(
     env,
     cwd,
   })
+  if (dirs.length === 0) {
+    writeErr(`kettu agents: ${new HomeDirectoryError().message}\n`)
+    return 1
+  }
   const targets: BridgeConnectTarget[] = []
   let fileError: string | null = null
   for (const dir of dirs) {

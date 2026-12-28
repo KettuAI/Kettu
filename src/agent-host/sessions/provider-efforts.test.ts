@@ -194,8 +194,7 @@ describe('ProviderEfforts', () => {
       kind: 'notice',
       severity: 'warning',
     })
-    expect((notices[0] as { title: string }).title).toContain('xhigh')
-    expect((notices[0] as { title: string }).title).toContain('high')
+    expect((notices[0] as { title: string }).title).toBe('Effort lowered from xhigh to high')
     expect((notices[0] as { description?: string }).description).toContain('xhigh')
     expect((notices[0] as { description?: string }).description).not.toContain('{{')
 
@@ -205,6 +204,35 @@ describe('ProviderEfforts', () => {
     expect(efforts.kept(live.record, live.thread.session.config)).toMatchObject([
       { value: 'xhigh' },
     ])
+  })
+
+  it('uses a neutral changed notice instead of "lowered" when fallback effort is higher or unranked (#12960)', () => {
+    const { live, host, set } = setup('claude-code', 'custom/gemini-4-neon')
+    const notices: { title: string; description?: string }[] = []
+    ;(host as Record<string, unknown>).notice = (
+      _target: Live,
+      entry: { title: string; description?: string },
+    ) => notices.push(entry)
+    live.connection = null
+    live.thread.session.config = [effort('high', ['low', 'medium', 'high', 'max'])]
+    // Only `max` remains, so fallback moves upward from `high` to `max`.
+    set(['max'])
+
+    expect(live.thread.session.config).toMatchObject([{ value: 'max' }])
+    expect(notices).toHaveLength(1)
+    expect(notices[0]!.title).toBe('Effort changed from high to max')
+    expect(notices[0]!.title).not.toContain('lowered')
+    expect(notices[0]!.description).toContain('high')
+
+    // Restores `high` once the model offers it again.
+    set(['low', 'medium', 'high', 'max'])
+    expect(live.thread.session.config).toMatchObject([{ value: 'high' }])
+
+    // Unranked custom effort falling back to `low` also uses the neutral wording.
+    live.thread.session.config = [effort('turbo', ['turbo', 'low'])]
+    set(['low'])
+    expect(notices).toHaveLength(2)
+    expect(notices[1]!.title).toBe('Effort changed from turbo to low')
   })
 
   it('keeps kept() read-only without mutating record and emits no duplicate notices on repeated keep()', () => {

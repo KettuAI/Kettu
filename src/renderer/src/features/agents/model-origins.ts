@@ -338,8 +338,16 @@ export function namedModelLine(line: ModelLine, model: NamedModel, effort?: stri
 }
 
 /** All about a model, for a sentence, a hover text or a screen reader, however it is arranged. */
-export const namedModelText = (model: NamedModel, effort?: string | null): string =>
-  words([[model.name, effort].filter(Boolean).join(' '), originText(model.origin)])
+export const namedModelText = (
+  model: NamedModel,
+  effort?: string | null,
+  speed?: string | null,
+): string =>
+  words([
+    [model.name, effort].filter(Boolean).join(' '),
+    speed ?? undefined,
+    originText(model.origin),
+  ])
 
 /** Where a model of one of `providers` comes from; null for a provider they do not hold. */
 export function providerModelOrigin(

@@ -7,6 +7,7 @@ import {
   matchModelMentionCandidates,
   MODEL_MENTION_LIMIT,
   modelMentionToken,
+  rebaseModelMentions,
   referencedModelMentions,
   resolveTargetAgentModes,
   serializeModelMentionsPrompt,
@@ -281,5 +282,87 @@ describe('model-mentions', () => {
     })
     expect(authoritative.allowedModes.map((m) => m.id)).toEqual(['read-only'])
     expect(authoritative.inheritedMode?.id).toBe('read-only')
+  })
+
+  it('serializes and round-trips remote target host coordinates on model assignment chips', () => {
+    const remoteRef: ModelMentionRef = {
+      ...CLAUDE_REF,
+      id: 'm9',
+      hostId: 'host_friend',
+      clientHostId: 'host_friend',
+      hostName: 'friendMac',
+      hostPlatform: 'darwin',
+    }
+    const serialized = serializeModelMentionsPrompt(
+      `Run tests on ${modelMentionToken('m9')} please.`,
+      [remoteRef],
+    )
+    expect(serialized).toContain('[@friendMac · Claude Code · Claude Opus 5.5 High · Auto edits]')
+    expect(serialized).toContain('`host`: `host_friend`')
+    expect(serialized).toContain('`hostName`: `friendMac`')
+    expect(serialized).toContain('`hostPlatform`: `darwin`')
+
+    const parsed = splitModelMentionsPrompt(serialized, 'm', {
+      composerHostId: null,
+      selfHostId: 'host_self',
+    })
+    expect(parsed).not.toBeNull()
+    expect(parsed!.models).toHaveLength(1)
+    expect(parsed!.models[0]).toMatchObject({
+      hostId: 'host_friend',
+      clientHostId: 'host_friend',
+      hostName: 'friendMac',
+      hostPlatform: 'darwin',
+      agentId: 'claude-code',
+      modelId: 'claude-opus-5-5',
+    })
+    expect(parsed!.text).toBe(`Run tests on ${modelMentionToken('m1')} please.`)
+  })
+
+  it('rebases explicit remote host targets on model chips when moving drafts across computers', () => {
+    const localImplicit: ModelMentionRef = { ...CLAUDE_REF, id: 'm1' }
+    const remoteFriend: ModelMentionRef = {
+      ...CLAUDE_REF,
+      id: 'm2',
+      hostId: 'host_friend',
+      clientHostId: 'host_friend',
+      hostName: 'friendMac',
+      hostPlatform: 'darwin',
+    }
+    const text = `Compare ${modelMentionToken('m1')} and ${modelMentionToken('m2')}`
+    const fromLocal = { composerHostId: null, selfHostId: 'host_self' }
+    const toFriend = { composerHostId: 'host_friend', selfHostId: 'host_self' }
+    const movedToFriend = rebaseModelMentions(
+      text,
+      [localImplicit, remoteFriend],
+      fromLocal,
+      toFriend,
+    )
+    expect(movedToFriend.text).toBe(text)
+    expect(movedToFriend.refs).toHaveLength(2)
+    expect(movedToFriend.refs[0]).toEqual(localImplicit)
+    expect(movedToFriend.refs[1]?.hostId).toBeUndefined()
+    expect(movedToFriend.refs[1]?.hostName).toBeUndefined()
+
+    const localExplicitFromFriend: ModelMentionRef = {
+      ...CLAUDE_REF,
+      id: 'm3',
+      hostId: 'host_self',
+      clientHostId: null,
+      hostName: 'Amigoer',
+      hostPlatform: 'darwin',
+    }
+    const toOther = { composerHostId: 'host_other', selfHostId: 'host_self' }
+    const movedToOther = rebaseModelMentions(
+      `Use ${modelMentionToken('m3')}`,
+      [localExplicitFromFriend],
+      toFriend,
+      toOther,
+    )
+    expect(movedToOther.refs[0]).toMatchObject({
+      hostId: 'host_self',
+      clientHostId: null,
+      hostName: 'Amigoer',
+    })
   })
 })

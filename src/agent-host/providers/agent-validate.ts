@@ -5,14 +5,10 @@ import type {
   AgentProviderBindingUpdateInput,
   AgentProviderSelectionInput,
 } from '@shared/agent-providers'
-import {
-  isProviderProtocol,
-  PROVIDER_MAX_COUNT,
-  PROVIDER_MAX_MODEL_ID_CHARS,
-  PROVIDER_MAX_NAME_CHARS,
-} from '@shared/providers'
+import { isProviderProtocol, PROVIDER_MAX_COUNT, PROVIDER_MAX_NAME_CHARS } from '@shared/providers'
 import { isAgentId, type AgentId, type SessionProviderView } from '@shared/thread'
 import { invalidParams } from '../errors'
+import { isValidModelId } from './backup'
 import { validateProviderId } from './validate'
 
 type Fields = Record<string, unknown>
@@ -37,11 +33,7 @@ function validateAgentId(value: unknown, key = 'agentId'): AgentId {
 function validateModelId(value: unknown, key: string): string {
   if (typeof value !== 'string') throw invalidParams(`${key} must be a string`)
   const trimmed = value.trim()
-  if (
-    trimmed.length === 0 ||
-    trimmed.length > PROVIDER_MAX_MODEL_ID_CHARS ||
-    /\s|\0/.test(trimmed)
-  ) {
+  if (!isValidModelId(trimmed)) {
     throw invalidParams(`${key} must be a valid model id`)
   }
   return trimmed

@@ -258,6 +258,35 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function disposeHandle(handle: QuickJSHandle | null | undefined): void {
+  if (handle?.alive) handle.dispose()
+}
+
+function disposePart(
+  part: { alive: boolean; dispose(): void } | null | undefined,
+  log: EnvironmentOptions['log'],
+): void {
+  if (!part?.alive) return
+  try {
+    part.dispose()
+  } catch (error) {
+    // The engine's instance is dropped with it either way.
+    log('debug', `Could not release the engine cleanly: ${errorText(error)}`, 'host')
+  }
+}
+
+function unwrapOrDispose(
+  vm: QuickJSContext,
+  result: ReturnType<QuickJSContext['callFunction']>,
+): QuickJSHandle {
+  if (!result.error) return result.value
+  try {
+    return vm.unwrapResult(result)
+  } finally {
+    disposeHandle(result.error)
+  }
+}
+
 export class PluginEnvironment {
   private readonly limits: EnvironmentLimits
   private readonly calls = new Map<number, PendingCall>()
@@ -289,39 +318,78 @@ export class PluginEnvironment {
   static async create(options: EnvironmentOptions, source: string): Promise<PluginEnvironment> {
     const limits = { ...DEFAULT_LIMITS, ...options.limits }
     const runtime = (await options.engine.instantiate()).newRuntime()
-    runtime.setMemoryLimit(limits.memoryBytes)
-    runtime.setMaxStackSize(limits.stackBytes)
-    const vm = runtime.newContext()
+    let vm: QuickJSContext | null = null
+    let native: QuickJSHandle | null = null
+    let boot: QuickJSHandle | null = null
+    let entry: QuickJSHandle | null = null
+    let environment: PluginEnvironment
     // Set before the environment exists, so the handler and the host functions can name it.
     const self: { current: PluginEnvironment | null } = { current: null }
-    runtime.setInterruptHandler(() => self.current?.overdue() ?? false)
-    const native = vm.newObject()
-    const expose = (
-      name: string,
-      run: (env: PluginEnvironment, ...args: QuickJSHandle[]) => void,
-    ) =>
-      vm
-        .newFunction(name, (...args) => {
+    try {
+      runtime.setMemoryLimit(limits.memoryBytes)
+      runtime.setMaxStackSize(limits.stackBytes)
+      vm = runtime.newContext()
+      runtime.setInterruptHandler(() => self.current?.overdue() ?? false)
+      native = vm.newObject()
+      const context = vm
+      const nativeHandle = native
+      const expose = (
+        name: string,
+        run: (env: PluginEnvironment, ...args: QuickJSHandle[]) => void,
+      ) => {
+        const handle = context.newFunction(name, (...args) => {
           if (self.current) run(self.current, ...args)
-          return vm.undefined
+          return context.undefined
         })
-        .consume((handle) => vm.setProp(native, name, handle))
-    expose('call', (env, id, name, json) =>
-      env.hostCall(vm.getNumber(id!), vm.getString(name!), vm.getString(json!)),
-    )
-    expose('settle', (env, id, ok, text) =>
-      env.settle(vm.getNumber(id!), vm.getNumber(ok!) === 1, vm.getString(text!)),
-    )
-    expose('timer', (env, id, ms) => env.startTimer(vm.getNumber(id!), vm.getNumber(ms!)))
-    expose('clearTimer', (env, id) => env.clearTimer(vm.getNumber(id!)))
-    expose('log', (env, level, text) => env.guestLog(vm.getString(level!), vm.getString(text!)))
-    const boot = vm.unwrapResult(vm.evalCode(BOOTSTRAP, 'kettu:bootstrap'))
-    const entry = vm.unwrapResult(vm.callFunction(boot, vm.undefined, native))
-    boot.dispose()
-    native.dispose()
-    const environment = new PluginEnvironment(options, runtime, vm, entry)
-    self.current = environment
-    const failed = environment.enter(limits.callMs, () => vm.evalCode(source, 'plugin.js'))
+        try {
+          context.setProp(nativeHandle, name, handle)
+        } finally {
+          disposeHandle(handle)
+        }
+      }
+      expose('call', (env, id, name, json) =>
+        env.hostCall(context.getNumber(id!), context.getString(name!), context.getString(json!)),
+      )
+      expose('settle', (env, id, ok, text) =>
+        env.settle(context.getNumber(id!), context.getNumber(ok!) === 1, context.getString(text!)),
+      )
+      expose('timer', (env, id, ms) =>
+        env.startTimer(context.getNumber(id!), context.getNumber(ms!)),
+      )
+      expose('clearTimer', (env, id) => env.clearTimer(context.getNumber(id!)))
+      expose('log', (env, level, text) =>
+        env.guestLog(context.getString(level!), context.getString(text!)),
+      )
+      boot = unwrapOrDispose(context, context.evalCode(BOOTSTRAP, 'kettu:bootstrap'))
+      entry = unwrapOrDispose(context, context.callFunction(boot, context.undefined, nativeHandle))
+      environment = new PluginEnvironment(options, runtime, context, entry)
+      entry = null
+      self.current = environment
+    } catch (error) {
+      disposeHandle(entry)
+      disposeHandle(boot)
+      boot = null
+      disposeHandle(native)
+      native = null
+      if (runtime.alive) {
+        try {
+          runtime.removeInterruptHandler()
+        } catch (removeError) {
+          options.log(
+            'debug',
+            `Could not release the engine cleanly: ${errorText(removeError)}`,
+            'host',
+          )
+        }
+      }
+      disposePart(vm, options.log)
+      disposePart(runtime, options.log)
+      throw error
+    } finally {
+      disposeHandle(boot)
+      disposeHandle(native)
+    }
+    const failed = environment.enter(limits.callMs, () => vm!.evalCode(source, 'plugin.js'))
     if (failed !== null) {
       const crashed = environment.disposed
       environment.dispose()
@@ -434,17 +502,19 @@ export class PluginEnvironment {
     for (const id of [...this.calls.keys()]) {
       this.finish(id)?.reject(failure('crashed', 'The plugin has stopped'))
     }
-    for (const part of [this.entry, this.vm, this.runtime]) {
+    if (this.runtime.alive) {
       try {
-        part.dispose()
+        this.runtime.removeInterruptHandler()
       } catch (error) {
-        // The engine's instance is dropped with it either way.
         this.options.log(
           'debug',
           `Could not release the engine cleanly: ${errorText(error)}`,
           'host',
         )
       }
+    }
+    for (const part of [this.entry, this.vm, this.runtime]) {
+      disposePart(part, this.options.log)
     }
   }
 
@@ -469,13 +539,14 @@ export class PluginEnvironment {
     origin: Origin | null = null,
   ): string | null {
     const run = (): ReturnType<QuickJSContext['callFunction']> => {
-      const handles = args.map((arg) =>
-        typeof arg === 'string' ? this.vm.newString(arg) : this.vm.newNumber(arg),
-      )
+      const handles: QuickJSHandle[] = []
       try {
+        for (const arg of args) {
+          handles.push(typeof arg === 'string' ? this.vm.newString(arg) : this.vm.newNumber(arg))
+        }
         return this.vm.callFunction(this.entry, this.vm.undefined, ...handles)
       } finally {
-        for (const handle of handles) handle.dispose()
+        for (const handle of handles) disposeHandle(handle)
       }
     }
     return this.origins.within(origin, () => this.enter(limitMs, run))
@@ -496,11 +567,14 @@ export class PluginEnvironment {
     try {
       const result = run()
       if (result.error) failed = this.thrown(result.error)
-      else result.value.dispose()
+      else disposeHandle(result.value)
       // Also after an error: a job left behind would run in the next entry, for another call.
       while (!this.interrupted && !this.outOfMemory && this.runtime.hasPendingJob()) {
         const jobs = this.runtime.executePendingJobs()
-        if (jobs.error) failed ??= this.thrown(jobs.error)
+        if (jobs.error) {
+          const error = this.thrown(jobs.error)
+          failed ??= error
+        }
       }
     } catch (error) {
       // The engine could not even take the arguments, which happens when its memory is full.
@@ -531,8 +605,9 @@ export class PluginEnvironment {
       } else text = String(dumped)
     } catch {
       text = 'Error'
+    } finally {
+      disposeHandle(error)
     }
-    error.dispose()
     if (text === OUT_OF_MEMORY) this.outOfMemory = true
     return text
   }

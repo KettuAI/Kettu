@@ -22,15 +22,15 @@ import {
 } from 'react'
 import {
   Alert02Icon,
+  ArrowDown01Icon,
+  CommandIcon,
   ComputerIcon,
   EyeIcon,
   FullScreenIcon,
   InformationCircleIcon,
-  KeyboardIcon,
   MinimizeScreenIcon,
   MoreHorizontalIcon,
   SquareLock02Icon,
-  StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -46,7 +46,6 @@ import {
   type RemoteDesktopSize,
 } from '@shared/remote-desktop'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -58,9 +57,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { LoadingDots } from '@renderer/features/settings/loading'
-import { Segmented } from '@renderer/features/settings/segmented'
+import { ProtectedPortalContext } from '@renderer/components/ui/protected-surface'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { SHEET_HEAD } from '@renderer/features/shell/sheet'
+import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import {
   attachRemoteDesktopViewer,
@@ -72,6 +73,7 @@ import {
   reconcileRemoteDesktopModifiers,
   reconnectRemoteDesktopSession,
   releaseRemoteDesktopInputs,
+  remoteDesktopRouteCopyKey,
   remoteDesktopSessionKey,
   selectRemoteDesktopDisplay,
   sendRemoteDesktopInput,
@@ -99,12 +101,22 @@ export interface RemoteDesktopViewerProps {
   /** Whether the bar starts in the window's top left corner. */
   cornered?: boolean
   /** Moves the screen to a window of its own, or back from it. */
-  move?: { icon: IconSvgElement; label: string; disabled?: boolean; run: () => void }
+  move?: {
+    icon: IconSvgElement
+    label: string
+    disabled?: boolean
+    busy?: boolean
+    run: () => void
+  }
   /** How to connect, when this viewer is the one that does. */
   attach?: RemoteDesktopAttachOptions
+  /** Hides the Disconnect button in a standalone screen window where closing the window disconnects. */
+  hideDisconnect?: boolean
+  /** Called with the last captured JPEG frame before disconnect/unload (used by standalone windows). */
+  onThumbnail?: (dataUrl: string) => void
 }
 
-const THUMBNAIL_MAX_WIDTH = 480
+const THUMBNAIL_MAX_WIDTH = 960
 
 /** Why the host's screen saver keeps the picture away. */
 const SCREEN_SAVER_COPY = {
@@ -169,7 +181,7 @@ function captureCanvasThumbnail(canvas: HTMLCanvasElement | null): string | null
     const ctx = offscreen.getContext('2d')
     if (!ctx) return null
     ctx.drawImage(canvas, 0, 0, width, height)
-    return offscreen.toDataURL('image/jpeg', 0.72)
+    return offscreen.toDataURL('image/jpeg', 0.85)
   } catch {
     return null
   }
@@ -272,6 +284,8 @@ export function RemoteDesktopViewer({
   cornered = false,
   move,
   attach,
+  hideDisconnect = false,
+  onThumbnail,
 }: RemoteDesktopViewerProps) {
   const { t } = useTranslation('remoteDesktop')
   const sessionKey = remoteDesktopSessionKey(hostId)
@@ -281,12 +295,20 @@ export function RemoteDesktopViewer({
   const [stageSize, setStageSize] = useState<RemoteDesktopSize | null>(null)
   const [captureShortcuts, setCaptureShortcuts] = useState(false)
   const [hudOpen, setHudOpen] = useState(false)
+  const [displayMenuOpen, setDisplayMenuOpen] = useState(false)
+  const [qualityMenuOpen, setQualityMenuOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [switching, setSwitching] = useState(false)
   const [localCursorVisible, setLocalCursorVisible] = useState(false)
+  const [paintedSessionKey, setPaintedSessionKey] = useState<string | null>(null)
+  const [pageNode, setPageNode] = useState<HTMLDivElement | null>(null)
   const pageRef = useRef<HTMLDivElement | null>(null)
   const fullscreen = useViewerFullscreen(pageRef)
   const attachRef = useRef(attach)
+  const onThumbnailRef = useRef(onThumbnail)
+  useEffect(() => {
+    onThumbnailRef.current = onThumbnail
+  }, [onThumbnail])
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null)
@@ -363,6 +385,7 @@ export function RemoteDesktopViewer({
     (source: VideoFrame | ImageBitmap, width: number, height: number) => {
       const canvas = canvasRef.current
       if (!canvas) return
+      const firstLive = !hasDrawnLiveFrameRef.current
       hasDrawnLiveFrameRef.current = true
       if (width > 0 && height > 0 && (canvas.width !== width || canvas.height !== height)) {
         canvas.width = width
@@ -376,8 +399,15 @@ export function RemoteDesktopViewer({
       }
       if (!ctx) return
       ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
+      if (firstLive) {
+        setPaintedSessionKey(sessionKey)
+        if (onThumbnailRef.current) {
+          const thumb = captureCanvasThumbnail(canvas)
+          if (thumb) onThumbnailRef.current(thumb)
+        }
+      }
     },
-    [],
+    [sessionKey],
   )
 
   const resizeCanvas = useCallback((width: number, height: number) => {
@@ -422,13 +452,23 @@ export function RemoteDesktopViewer({
   useEffect(() => {
     hasDrawnLiveFrameRef.current = false
     const canvas = canvasRef.current
+    const captureCurrentThumbnail = (): string | null =>
+      hasDrawnLiveFrameRef.current ? captureCanvasThumbnail(canvas) : null
     const sink = {
       drawFrame: drawFrameToCanvas,
       resizeCanvas,
+      captureThumbnail: captureCurrentThumbnail,
     }
     attachRemoteDesktopViewer(hostId, displayName, sink, attachRef.current)
 
+    const onBeforeUnload = (): void => {
+      const thumb = captureCurrentThumbnail()
+      if (thumb) onThumbnailRef.current?.(thumb)
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+
     return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload)
       if (moveRafRef.current !== null) {
         cancelAnimationFrame(moveRafRef.current)
         moveRafRef.current = null
@@ -437,7 +477,8 @@ export function RemoteDesktopViewer({
         cancelAnimationFrame(wheelRafRef.current)
         wheelRafRef.current = null
       }
-      const thumbnail = hasDrawnLiveFrameRef.current ? captureCanvasThumbnail(canvas) : null
+      const thumbnail = captureCurrentThumbnail()
+      if (thumbnail) onThumbnailRef.current?.(thumbnail)
       detachRemoteDesktopViewer(hostId, thumbnail, sink)
     }
   }, [hostId, displayName, drawFrameToCanvas, resizeCanvas])
@@ -822,7 +863,9 @@ export function RemoteDesktopViewer({
   )
 
   const handleDisconnect = useCallback(() => {
-    disconnectRemoteDesktopSession(hostId, 'user')
+    const thumb = hasDrawnLiveFrameRef.current ? captureCanvasThumbnail(canvasRef.current) : null
+    if (thumb) onThumbnailRef.current?.(thumb)
+    disconnectRemoteDesktopSession(hostId, 'user', thumb)
   }, [hostId])
 
   const handleTakeOver = useCallback(async () => {
@@ -866,7 +909,9 @@ export function RemoteDesktopViewer({
       : null
 
   const effectiveRouteKind = session?.routeKind ?? fallbackRouteKind
-  const routeLabel = t(`viewer.route.${effectiveRouteKind}`)
+  const confirmedVideoRelay =
+    session?.routeKind === 'relay' && (phase === 'live' || phase === 'paused')
+  const routeLabel = t(remoteDesktopRouteCopyKey(effectiveRouteKind, confirmedVideoRelay))
   const effectiveRttMs =
     session?.rttMs ??
     (hostStats && hostStats.rttMs > 0 ? Math.max(1, Math.round(hostStats.rttMs)) : null)
@@ -903,7 +948,12 @@ export function RemoteDesktopViewer({
     ? formatRateKbps(Math.round(hostStats.estimatedBandwidthBps / 1000))
     : t('viewer.hud.na')
   const encodeLabel = hostStats
-    ? `${t('viewer.hud.msValue', { value: (Math.round(hostStats.timing.encodeMs * 10) / 10).toFixed(1) })} · ${t(hostStats.hardware ? 'viewer.hud.hw' : 'viewer.hud.sw')}`
+    ? t('viewer.hud.encodeValue', {
+        ms: t('viewer.hud.msValue', {
+          value: (Math.round(hostStats.timing.encodeMs * 10) / 10).toFixed(1),
+        }),
+        mode: t(hostStats.hardware ? 'viewer.hud.hw' : 'viewer.hud.sw'),
+      })
     : t('viewer.hud.na')
   const sessionResolution = session?.resolution ?? null
   const hostStatsWidth = hostStats?.width ?? 0
@@ -940,14 +990,35 @@ export function RemoteDesktopViewer({
     { value: 'crisp', label: t('viewer.quality.crisp') },
     { value: 'native', label: t('viewer.quality.native') },
   ]
-  const barHidden = fullscreen.active && !fullscreen.barShown && !hudOpen && !moreOpen
+  const currentQualityLabel =
+    qualityOptions.find((o) => o.value === quality)?.label ?? t('viewer.quality.auto')
+  const currentDisplayLabel = t('viewer.displayIndex', { index: activeDisplayIndex + 1 })
+
+  const anyMenuOpen = hudOpen || displayMenuOpen || qualityMenuOpen || moreOpen
+  const barHidden = fullscreen.active && !fullscreen.barShown && !anyMenuOpen
   const { barRef, folded } = useViewerBarFold(
-    [displayName, statsLabel, displays.length, cornered, fullscreen.active].join('|'),
+    [
+      displayName,
+      statsLabel,
+      currentQualityLabel,
+      currentDisplayLabel,
+      displays.length,
+      cornered,
+      fullscreen.active,
+      hideDisconnect,
+    ].join('|'),
   )
+  const hasMoreItems =
+    folded.includes('quality') ||
+    folded.includes('shortcuts') ||
+    (folded.includes('display') && displays.length > 1) ||
+    folded.includes('readOnly')
   const fullscreenLabel = t(fullscreen.active ? 'viewer.exitFullscreen' : 'viewer.fullscreen')
   const toggleFullscreen = (): void => {
     releaseRemoteDesktopInputs(hostId)
     setMoreOpen(false)
+    setDisplayMenuOpen(false)
+    setQualityMenuOpen(false)
     void fullscreen.toggle()
     focusInputSink()
   }
@@ -965,223 +1036,188 @@ export function RemoteDesktopViewer({
           ? t('viewer.connecting', { host: displayName })
           : t('viewer.waitingFrame')
 
+  const showConnectingOverlay =
+    phase === 'connecting' ||
+    phase === 'p2p' ||
+    phase === 'reconnecting-p2p' ||
+    (phase === 'live' &&
+      !hasFirstFrame &&
+      !noActiveDisplay &&
+      !displayAsleep &&
+      !lockedDark &&
+      !screenSaver)
+
+  const showReadOnlyTag =
+    mode === 'view' &&
+    phase === 'live' &&
+    hasFirstFrame &&
+    !noActiveDisplay &&
+    !displayAsleep &&
+    !lockedDark &&
+    !screenSaver
+
+  const captureTooltip = fullscreen.active
+    ? t('viewer.captureShortcutsFullscreen')
+    : t(isMac ? 'viewer.captureShortcutsMac' : 'viewer.captureShortcutsOther')
+  const readOnlyTooltip = t('viewer.readOnlyHint')
+  const showMoveButton = Boolean(move && !fullscreen.active)
+  const showRightDivider = showMoveButton || fullscreen.available || !hideDisconnect
+  const hasBlankOverlay =
+    noActiveDisplay ||
+    displayAsleep ||
+    lockedDark ||
+    Boolean(screenSaver) ||
+    phase === 'closed' ||
+    phase === 'error'
+  const posterUrl =
+    !hasBlankOverlay && paintedSessionKey !== sessionKey
+      ? (session?.lastFrameDataUrl ?? null)
+      : null
+
   return (
     <div
-      ref={pageRef}
+      ref={(el) => {
+        pageRef.current = el
+        setPageNode(el)
+      }}
       data-kettu-region="remote-desktop"
       data-fullscreen={fullscreen.active || undefined}
       className="k-rd-page"
     >
-      {fullscreen.active && (
-        <div className="k-rd-edge" aria-hidden {...fullscreen.edge}>
-          <span />
-        </div>
-      )}
-      <header
-        ref={barRef}
-        data-fold={folded.join(' ')}
-        data-kettu-region="topbar"
-        data-corner-head={fullscreen.active ? undefined : ''}
-        className={cn('k-rd-header', !fullscreen.active && ['app-region-drag', SHEET_HEAD])}
-        data-cornered={(cornered && !fullscreen.active) || undefined}
-        data-hidden={barHidden || undefined}
-        {...fullscreen.bar}
-      >
-        {!fullscreen.active && barStart}
-        <div className="k-rd-header__left">
-          <span className="k-rd-host-name">{displayName}</span>
-          <div ref={hudWrapRef} className="k-rd-stats-wrap">
-            <button
-              type="button"
-              className="k-rd-stats"
-              aria-expanded={hudOpen}
-              aria-haspopup="dialog"
-              title={t('viewer.hud.buttonTitle')}
-              onClick={() => setHudOpen((open) => !open)}
-            >
-              <span
-                className="k-rd-stats__dot"
-                data-live={phase === 'live'}
-                data-reconnecting={phase === 'p2p' || phase === 'reconnecting-p2p'}
-                aria-hidden
-              />
-              <span>{statsLabel}</span>
-            </button>
-            {hudOpen && (
-              <div
-                className="k-rd-hud-popover app-region-no-drag"
-                role="dialog"
-                aria-label={t('viewer.hud.title')}
-              >
-                <p className="k-rd-hud-popover__title">{t('viewer.hud.title')}</p>
-                <dl className="k-rd-hud-grid">
-                  <dt>{t('viewer.hud.transport')}</dt>
-                  <dd>{routeLabel}</dd>
-                  <dt>{t('viewer.hud.rtt')}</dt>
-                  <dd>
-                    {effectiveRttMs !== null
-                      ? t('viewer.hud.msValue', { value: effectiveRttMs })
-                      : t('viewer.hud.na')}
-                  </dd>
-                  <dt>{t('viewer.hud.decode')}</dt>
-                  <dd>
-                    {effectiveDecodeMs !== null
-                      ? t('viewer.hud.msValue', { value: effectiveDecodeMs })
-                      : t('viewer.hud.na')}
-                  </dd>
-                  {hostStats && (
-                    <>
-                      <dt>{t('viewer.hud.encode')}</dt>
-                      <dd>{encodeLabel}</dd>
-                    </>
-                  )}
-                  <dt>{t('viewer.hud.fps')}</dt>
-                  <dd>{t('viewer.hud.fpsValue', { value: effectiveFps })}</dd>
-                  <dt>{t('viewer.hud.bitrate')}</dt>
-                  <dd>{bitrateLabel}</dd>
-                  {hostStats && (
-                    <>
-                      <dt>{t('viewer.hud.bwe')}</dt>
-                      <dd>{bweLabel}</dd>
-                    </>
-                  )}
-                  <dt>{t('viewer.hud.resolution')}</dt>
-                  <dd>
-                    {effectiveResolution
-                      ? `${effectiveResolution.width} × ${effectiveResolution.height}`
-                      : t('viewer.hud.na')}
-                  </dd>
-                  <dt>{t('viewer.hud.idrRate')}</dt>
-                  <dd>{effectiveIdrPerMin}</dd>
-                  <dt>{t('viewer.hud.dropped')}</dt>
-                  <dd>{effectiveDroppedFrames}</dd>
-                </dl>
-              </div>
-            )}
+      <ProtectedPortalContext value={fullscreen.active ? pageNode : null}>
+        {fullscreen.active && (
+          <div className="k-rd-edge" aria-hidden {...fullscreen.edge}>
+            <span />
           </div>
-        </div>
-
-        <div className="k-rd-header__right">
-          {displays.length > 1 && (
-            <Segmented<string>
-              size="sm"
-              label={t('viewer.display')}
-              value={String(activeDisplayIndex)}
-              disabled={phase !== 'live'}
-              className="k-rd-bar-display"
-              options={displayOptions}
-              onChange={(val) => void handleSelectDisplay(Number(val))}
-            />
-          )}
-
-          <Segmented<RemoteDesktopQuality>
-            size="sm"
-            label={t('viewer.quality.label')}
-            value={quality}
-            disabled={phase !== 'live'}
-            className="k-rd-bar-quality"
-            options={qualityOptions}
-            onChange={(next) => void handleChangeQuality(next)}
-          />
-
-          <button
-            type="button"
-            className="k-rd-toggle-btn k-rd-bar-shortcuts"
-            data-active={captureShortcuts}
-            disabled={phase !== 'live' || mode !== 'control'}
-            title={t('viewer.captureShortcutsHint')}
-            onClick={handleToggleCaptureShortcuts}
-          >
-            <Icon icon={KeyboardIcon} size={13} />
-            <span>{t('viewer.captureShortcuts')}</span>
-          </button>
-
-          <button
-            type="button"
-            className="k-rd-toggle-btn"
-            data-active={mode === 'view'}
-            aria-label={t('viewer.readOnly')}
-            title={folded.includes('words') ? t('viewer.readOnly') : undefined}
-            disabled={phase !== 'live' || switching}
-            onClick={() => void handleToggleReadOnly()}
-          >
-            <Icon icon={EyeIcon} size={13} />
-            <span>{t('viewer.readOnly')}</span>
-          </button>
-
-          {move && (
-            <button
-              type="button"
-              className="k-rd-toggle-btn k-rd-bar-icon"
-              aria-label={move.label}
-              title={move.label}
-              disabled={move.disabled}
-              onClick={move.run}
-            >
-              <Icon icon={move.icon} size={14} />
-            </button>
-          )}
-
-          {fullscreen.available && (
-            <button
-              type="button"
-              className="k-rd-toggle-btn k-rd-bar-icon"
-              aria-label={fullscreenLabel}
-              title={fullscreenLabel}
-              onClick={toggleFullscreen}
-            >
-              <Icon icon={fullscreen.active ? MinimizeScreenIcon : FullScreenIcon} size={14} />
-            </button>
-          )}
-
-          <button
-            type="button"
-            className="k-rd-disconnect"
-            aria-label={t('viewer.disconnect')}
-            title={folded.includes('words') ? t('viewer.disconnect') : undefined}
-            disabled={phase === 'closed'}
-            onClick={handleDisconnect}
-          >
-            <Icon icon={StopCircleIcon} size={13} />
-            <span>{t('viewer.disconnect')}</span>
-          </button>
-
-          <DropdownMenu open={moreOpen && folded.length > 0} onOpenChange={setMoreOpen}>
-            <DropdownMenuTrigger
-              className="k-rd-toggle-btn k-rd-bar-more"
-              aria-label={t('viewer.more')}
-              title={t('viewer.more')}
-            >
-              <Icon icon={MoreHorizontalIcon} size={14} />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {folded.includes('display') && displays.length > 1 && (
-                <>
-                  <DropdownMenuGroup>
-                    <DropdownMenuLabel>{t('viewer.display')}</DropdownMenuLabel>
-                    <DropdownMenuRadioGroup
-                      value={String(activeDisplayIndex)}
-                      disabled={phase !== 'live'}
-                      onValueChange={(val) => {
-                        if (Number(val) !== activeDisplayIndex)
-                          void handleSelectDisplay(Number(val))
-                      }}
-                    >
-                      {displayOptions.map((o) => (
-                        <DropdownMenuRadioItem key={o.value} value={o.value}>
-                          {o.label}
-                        </DropdownMenuRadioItem>
-                      ))}
-                    </DropdownMenuRadioGroup>
-                  </DropdownMenuGroup>
-                  <DropdownMenuSeparator />
-                </>
+        )}
+        <header
+          ref={barRef}
+          data-fold={folded.join(' ')}
+          data-kettu-region="topbar"
+          data-corner-head={fullscreen.active ? undefined : ''}
+          className={cn('k-rd-header', !fullscreen.active && ['app-region-drag', SHEET_HEAD])}
+          data-cornered={(cornered && !fullscreen.active) || undefined}
+          data-hidden={barHidden || undefined}
+          {...fullscreen.bar}
+        >
+          {!fullscreen.active && barStart}
+          <div className="k-rd-header__left">
+            <strong className="k-rd-host-name" title={displayName}>
+              {displayName}
+            </strong>
+            <div ref={hudWrapRef} className="k-rd-stats-wrap app-region-no-drag">
+              <button
+                type="button"
+                className="k-rd-stats"
+                aria-expanded={hudOpen}
+                aria-haspopup="dialog"
+                aria-label={t('viewer.hud.buttonTitle')}
+                title={t('viewer.hud.buttonTitle')}
+                onClick={() => setHudOpen((open) => !open)}
+              >
+                <span
+                  className="k-rd-stats__dot"
+                  data-live={phase === 'live'}
+                  data-reconnecting={phase === 'p2p' || phase === 'reconnecting-p2p'}
+                  aria-hidden
+                />
+                <span className="k-rd-route">{routeLabel}</span>
+                {headlineLatency !== null && (
+                  <span>{t('viewer.hud.msValue', { value: headlineLatency })}</span>
+                )}
+                <span>{t('viewer.hud.fpsValue', { value: effectiveFps })}</span>
+              </button>
+              {hudOpen && (
+                <div
+                  className="k-rd-hud-popover app-region-no-drag"
+                  role="dialog"
+                  aria-label={t('viewer.hud.title')}
+                >
+                  <dl className="k-rd-hud-grid">
+                    <dt>{t('viewer.hud.transport')}</dt>
+                    <dd>{routeLabel}</dd>
+                    <dt>{t('viewer.hud.rtt')}</dt>
+                    <dd>
+                      {effectiveRttMs !== null
+                        ? t('viewer.hud.msValue', { value: effectiveRttMs })
+                        : t('viewer.hud.na')}
+                    </dd>
+                    <dt>{t('viewer.hud.fps')}</dt>
+                    <dd>{t('viewer.hud.fpsValue', { value: effectiveFps })}</dd>
+                    <dt>{t('viewer.hud.resolution')}</dt>
+                    <dd>
+                      {effectiveResolution
+                        ? `${effectiveResolution.width} × ${effectiveResolution.height}`
+                        : t('viewer.hud.na')}
+                    </dd>
+                    <dt>{t('viewer.hud.bitrate')}</dt>
+                    <dd>{bitrateLabel}</dd>
+                    {hostStats && (
+                      <>
+                        <dt>{t('viewer.hud.bwe')}</dt>
+                        <dd>{bweLabel}</dd>
+                        <dt>{t('viewer.hud.encode')}</dt>
+                        <dd>{encodeLabel}</dd>
+                      </>
+                    )}
+                    <dt>{t('viewer.hud.decode')}</dt>
+                    <dd>
+                      {effectiveDecodeMs !== null
+                        ? t('viewer.hud.msValue', { value: effectiveDecodeMs })
+                        : t('viewer.hud.na')}
+                    </dd>
+                    <dt>{t('viewer.hud.idrRate')}</dt>
+                    <dd>{effectiveIdrPerMin}</dd>
+                    <dt>{t('viewer.hud.dropped')}</dt>
+                    <dd>{effectiveDroppedFrames}</dd>
+                  </dl>
+                </div>
               )}
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>{t('viewer.quality.label')}</DropdownMenuLabel>
+            </div>
+          </div>
+
+          <div className="k-rd-header__right app-region-no-drag">
+            {displays.length > 1 && (
+              <DropdownMenu open={displayMenuOpen} onOpenChange={setDisplayMenuOpen}>
+                <DropdownMenuTrigger
+                  className="k-rd-t k-rd-bar-display"
+                  disabled={phase !== 'live'}
+                  aria-label={t('viewer.display')}
+                  title={t('viewer.display')}
+                >
+                  <span>{currentDisplayLabel}</span>
+                  <Icon icon={ArrowDown01Icon} size={12} stroke={2.2} />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuRadioGroup
+                    value={String(activeDisplayIndex)}
+                    onValueChange={(val) => {
+                      if (Number(val) !== activeDisplayIndex) void handleSelectDisplay(Number(val))
+                    }}
+                  >
+                    {displayOptions.map((o) => (
+                      <DropdownMenuRadioItem key={o.value} value={o.value}>
+                        {o.label}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+
+            <DropdownMenu open={qualityMenuOpen} onOpenChange={setQualityMenuOpen}>
+              <DropdownMenuTrigger
+                className="k-rd-t k-rd-bar-quality"
+                disabled={phase !== 'live'}
+                aria-label={t('viewer.quality.label')}
+                title={t('viewer.quality.label')}
+              >
+                <span>{currentQualityLabel}</span>
+                <Icon icon={ArrowDown01Icon} size={12} stroke={2.2} />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
                 <DropdownMenuRadioGroup
                   value={quality}
-                  disabled={phase !== 'live'}
                   onValueChange={(next) => {
                     if (next !== quality) void handleChangeQuality(next as RemoteDesktopQuality)
                   }}
@@ -1192,266 +1228,452 @@ export function RemoteDesktopViewer({
                     </DropdownMenuRadioItem>
                   ))}
                 </DropdownMenuRadioGroup>
-              </DropdownMenuGroup>
-              {folded.includes('shortcuts') && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuCheckboxItem
-                    checked={captureShortcuts}
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    className="k-rd-t k-rd-i k-rd-bar-shortcuts"
+                    aria-pressed={capturing}
+                    aria-label={captureTooltip}
                     disabled={phase !== 'live' || mode !== 'control'}
-                    title={t('viewer.captureShortcutsHint')}
-                    onCheckedChange={handleToggleCaptureShortcuts}
-                  >
-                    <Icon icon={KeyboardIcon} size={15} />
-                    {t('viewer.captureShortcuts')}
-                  </DropdownMenuCheckboxItem>
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-        {!fullscreen.active && barEnd}
-      </header>
+                    onClick={() => {
+                      if (!fullscreen.active) handleToggleCaptureShortcuts()
+                    }}
+                  />
+                }
+              >
+                <Icon icon={CommandIcon} size={17} stroke={1.7} />
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{captureTooltip}</TooltipContent>
+            </Tooltip>
 
-      <div className="k-rd-banners">
-        {otherController && (
-          <div className="k-rd-banner" role="status">
-            <span className="k-rd-banner__lead">
-              <Icon icon={InformationCircleIcon} size={15} />
-              <span>{t('viewer.takeOverBanner', { device: otherController.deviceName })}</span>
-            </span>
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={switching}
-              onClick={() => void handleTakeOver()}
-            >
-              {t('viewer.takeOverAction')}
-            </Button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    className="k-rd-t k-rd-i k-rd-bar-readonly"
+                    aria-pressed={mode === 'view'}
+                    aria-label={readOnlyTooltip}
+                    disabled={phase !== 'live' || switching}
+                    onClick={() => void handleToggleReadOnly()}
+                  />
+                }
+              >
+                <Icon icon={EyeIcon} size={17} stroke={1.7} />
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{readOnlyTooltip}</TooltipContent>
+            </Tooltip>
+
+            <DropdownMenu open={moreOpen && hasMoreItems} onOpenChange={setMoreOpen}>
+              <DropdownMenuTrigger
+                className="k-rd-t k-rd-i k-rd-bar-more"
+                aria-label={t('viewer.more')}
+                title={t('viewer.more')}
+              >
+                <Icon icon={MoreHorizontalIcon} size={17} stroke={1.7} />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {folded.includes('display') && displays.length > 1 && (
+                  <>
+                    <DropdownMenuGroup>
+                      <DropdownMenuLabel>{t('viewer.display')}</DropdownMenuLabel>
+                      <DropdownMenuRadioGroup
+                        value={String(activeDisplayIndex)}
+                        disabled={phase !== 'live'}
+                        onValueChange={(val) => {
+                          if (Number(val) !== activeDisplayIndex)
+                            void handleSelectDisplay(Number(val))
+                        }}
+                      >
+                        {displayOptions.map((o) => (
+                          <DropdownMenuRadioItem key={o.value} value={o.value}>
+                            {o.label}
+                          </DropdownMenuRadioItem>
+                        ))}
+                      </DropdownMenuRadioGroup>
+                    </DropdownMenuGroup>
+                    <DropdownMenuSeparator />
+                  </>
+                )}
+                {folded.includes('quality') && (
+                  <DropdownMenuGroup>
+                    <DropdownMenuLabel>{t('viewer.quality.label')}</DropdownMenuLabel>
+                    <DropdownMenuRadioGroup
+                      value={quality}
+                      disabled={phase !== 'live'}
+                      onValueChange={(next) => {
+                        if (next !== quality) void handleChangeQuality(next as RemoteDesktopQuality)
+                      }}
+                    >
+                      {qualityOptions.map((o) => (
+                        <DropdownMenuRadioItem key={o.value} value={o.value}>
+                          {o.label}
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuGroup>
+                )}
+                {(folded.includes('shortcuts') || folded.includes('readOnly')) && (
+                  <>
+                    <DropdownMenuSeparator />
+                    {folded.includes('shortcuts') && (
+                      <DropdownMenuCheckboxItem
+                        checked={capturing}
+                        disabled={phase !== 'live' || mode !== 'control' || fullscreen.active}
+                        title={captureTooltip}
+                        onCheckedChange={handleToggleCaptureShortcuts}
+                      >
+                        <Icon icon={CommandIcon} size={15} />
+                        {t('viewer.captureShortcuts')}
+                      </DropdownMenuCheckboxItem>
+                    )}
+                    {folded.includes('readOnly') && (
+                      <DropdownMenuCheckboxItem
+                        checked={mode === 'view'}
+                        disabled={phase !== 'live' || switching}
+                        title={readOnlyTooltip}
+                        onCheckedChange={() => void handleToggleReadOnly()}
+                      >
+                        <Icon icon={EyeIcon} size={15} />
+                        {t('viewer.readOnly')}
+                      </DropdownMenuCheckboxItem>
+                    )}
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            {showRightDivider && <i className="k-rd-div" aria-hidden />}
+
+            {showMoveButton && move && (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      className="k-rd-t k-rd-i"
+                      aria-label={move.label}
+                      aria-busy={move.busy || undefined}
+                      data-busy={move.busy ? '' : undefined}
+                      disabled={move.disabled || move.busy}
+                      onClick={move.run}
+                    />
+                  }
+                >
+                  {move.busy ? (
+                    <span className="k-rd-bar-spin" aria-hidden />
+                  ) : (
+                    <Icon icon={move.icon} size={17} stroke={1.7} />
+                  )}
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{move.label}</TooltipContent>
+              </Tooltip>
+            )}
+
+            {fullscreen.available && (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      className="k-rd-t k-rd-i"
+                      aria-label={fullscreenLabel}
+                      onClick={toggleFullscreen}
+                    />
+                  }
+                >
+                  <Icon
+                    icon={fullscreen.active ? MinimizeScreenIcon : FullScreenIcon}
+                    size={17}
+                    stroke={1.7}
+                  />
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{fullscreenLabel}</TooltipContent>
+              </Tooltip>
+            )}
+
+            {!hideDisconnect && (
+              <button
+                type="button"
+                className="k-rd-btn k-rd-disconnect"
+                data-v="danger"
+                disabled={phase === 'closed'}
+                onClick={handleDisconnect}
+              >
+                {t('viewer.disconnect')}
+              </button>
+            )}
           </div>
-        )}
+          {!fullscreen.active && barEnd}
+        </header>
 
-        {phase === 'live' && agentOperator && (
-          <div className="k-rd-banner" data-tone="warning" role="status">
-            <span className="k-rd-banner__lead">
-              <Icon icon={Alert02Icon} size={15} />
-              <span>{t('viewer.agentBanner', { agent: agentOperator.agentName })}</span>
-            </span>
-          </div>
-        )}
+        <div className="k-rd-banners">
+          {otherController && (
+            <div className="k-rd-banner" role="status">
+              <span className="k-rd-banner__lead">
+                <Icon icon={InformationCircleIcon} size={15} />
+                <span>{t('viewer.takeOverBanner', { device: otherController.deviceName })}</span>
+              </span>
+              <button
+                type="button"
+                className="k-rd-btn"
+                data-v="primary"
+                disabled={switching}
+                onClick={() => void handleTakeOver()}
+              >
+                {t('viewer.takeOverAction')}
+              </button>
+            </div>
+          )}
 
-        {phase === 'live' && (!webCodecsAvailable || codec === 'jpeg') && (
-          <div className="k-rd-banner" data-tone="warning" role="status">
-            <span className="k-rd-banner__lead">
-              <Icon icon={Alert02Icon} size={15} />
-              <span>{t('viewer.jpegFallbackBanner')}</span>
-            </span>
-          </div>
-        )}
+          {phase === 'live' && agentOperator && (
+            <div className="k-rd-banner" data-tone="warning" role="status">
+              <span className="k-rd-banner__lead">
+                <TurnDots phase="working" />
+                <span>{t('viewer.agentBanner', { agent: agentOperator.agentName })}</span>
+              </span>
+            </div>
+          )}
 
-        {phase === 'live' && notice?.code === 'uipi_blocked' && (
-          <div className="k-rd-banner" data-tone="warning" role="status">
-            <span className="k-rd-banner__lead">
-              <Icon icon={Alert02Icon} size={15} />
-              <span>{t('viewer.uipiBanner')}</span>
-            </span>
-          </div>
-        )}
+          {phase === 'live' && (!webCodecsAvailable || codec === 'jpeg') && (
+            <div className="k-rd-banner" data-tone="warning" role="status">
+              <span className="k-rd-banner__lead">
+                <Icon icon={Alert02Icon} size={15} />
+                <span>{t('viewer.jpegFallbackBanner')}</span>
+              </span>
+            </div>
+          )}
 
-        {locked === 'pictured' && (
-          <div className="k-rd-banner" data-tone="warning" role="status">
-            <span className="k-rd-banner__lead">
-              <Icon icon={SquareLock02Icon} size={15} />
-              <span>{t('viewer.locked.banner')}</span>
-            </span>
-          </div>
-        )}
+          {phase === 'live' && notice?.code === 'uipi_blocked' && (
+            <div className="k-rd-banner" data-tone="warning" role="status">
+              <span className="k-rd-banner__lead">
+                <Icon icon={Alert02Icon} size={15} />
+                <span>{t('viewer.uipiBanner')}</span>
+              </span>
+            </div>
+          )}
 
-        {phase === 'live' && notice?.code === 'permission_lost' && (
-          <div className="k-rd-banner" data-tone="danger" role="alert">
-            <span className="k-rd-banner__lead">
-              <Icon icon={Alert02Icon} size={15} />
-              <span>{t('viewer.permissionLostBanner')}</span>
-            </span>
-          </div>
-        )}
+          {locked === 'pictured' && (
+            <div className="k-rd-banner" data-tone="warning" role="status">
+              <span className="k-rd-banner__lead">
+                <Icon icon={SquareLock02Icon} size={15} />
+                <span>{t('viewer.locked.banner')}</span>
+              </span>
+            </div>
+          )}
 
-        {clipboardNotice && (
-          <ClipboardBanner hostId={hostId} host={displayName} notice={clipboardNotice} />
-        )}
-      </div>
+          {phase === 'live' && notice?.code === 'permission_lost' && (
+            <div className="k-rd-banner" data-tone="danger" role="alert">
+              <span className="k-rd-banner__lead">
+                <Icon icon={Alert02Icon} size={15} />
+                <span>{t('viewer.permissionLostBanner')}</span>
+              </span>
+            </div>
+          )}
 
-      <div
-        ref={stageRef}
-        className="k-rd-stage"
-        tabIndex={-1}
-        data-captures-keys={(phase === 'live' && mode === 'control' && capturing) || undefined}
-        onKeyDown={handleKeyDown}
-        onKeyUp={handleKeyUp}
-        onFocus={handleStageFocus}
-        onBlur={handleStageBlur}
-      >
-        <div className="k-rd-viewport" style={viewportStyle}>
-          <canvas
-            ref={canvasRef}
-            className="k-rd-canvas"
-            aria-label={t('viewer.canvasLabel', { host: displayName })}
-            data-readonly={mode === 'view'}
-            data-hide-cursor={showLocalCursor && mode === 'control'}
-            onPointerMove={handlePointerMove}
-            onPointerDown={handlePointerDown}
-            onPointerUp={handlePointerUp}
-            onDoubleClick={handleDoubleClick}
-            onWheel={handleWheel}
-            onContextMenu={(e) => e.preventDefault()}
-          />
-          <textarea
-            ref={imeRef}
-            className="k-rd-ime-sink"
-            aria-hidden
-            tabIndex={-1}
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            onCompositionStart={handleCompositionStart}
-            onCompositionUpdate={handleCompositionUpdate}
-            onCompositionEnd={handleCompositionEnd}
-            onBlur={resetImeSink}
-            onPaste={handlePaste}
-            onChange={(e) => {
-              if (!composingRef.current) {
-                e.target.value = ''
-                e.target.removeAttribute('data-composing')
-                return
-              }
-              syncCompositionBox(e.target.value.length > 0)
-            }}
-          />
-          {showLocalCursor && (
-            <span
-              ref={cursorElRef}
-              className="k-rd-cursor"
-              style={{
-                left: `${cursor.x * 100}%`,
-                top: `${cursor.y * 100}%`,
-              }}
-            >
-              <CursorGlyph shape={cursor.shape} />
-            </span>
+          {clipboardNotice && (
+            <ClipboardBanner hostId={hostId} host={displayName} notice={clipboardNotice} />
           )}
         </div>
 
-        {(phase === 'connecting' ||
-          phase === 'p2p' ||
-          phase === 'reconnecting-p2p' ||
-          (phase === 'live' &&
-            !hasFirstFrame &&
-            !noActiveDisplay &&
-            !displayAsleep &&
-            !lockedDark &&
-            !screenSaver)) && (
-          <div className="k-rd-overlay" role="status" aria-live="polite">
-            <div className="k-rd-empty">
-              <LoadingDots decorative className="size-4 text-(--accent)" />
-              <p>{connectingMessage}</p>
-            </div>
-          </div>
-        )}
-
-        {noActiveDisplay && (
-          <div className="k-rd-overlay" role="status">
-            <div className="k-rd-empty">
-              <span className="k-rd-empty__icon" aria-hidden>
-                <Icon icon={ComputerIcon} size={18} />
+        <div
+          ref={stageRef}
+          className="k-rd-stage"
+          tabIndex={-1}
+          data-captures-keys={(phase === 'live' && mode === 'control' && capturing) || undefined}
+          onKeyDown={handleKeyDown}
+          onKeyUp={handleKeyUp}
+          onFocus={handleStageFocus}
+          onBlur={handleStageBlur}
+        >
+          <div
+            className="k-rd-viewport"
+            data-rd-screen={sessionKey}
+            data-waiting={showConnectingOverlay || undefined}
+            style={viewportStyle}
+          >
+            {posterUrl && <img className="k-rd-poster" src={posterUrl} alt="" draggable={false} />}
+            <canvas
+              ref={canvasRef}
+              className="k-rd-canvas"
+              aria-label={t('viewer.canvasLabel', { host: displayName })}
+              data-readonly={mode === 'view'}
+              data-hide-cursor={showLocalCursor && mode === 'control'}
+              data-poster={posterUrl ? 'true' : undefined}
+              onPointerMove={handlePointerMove}
+              onPointerDown={handlePointerDown}
+              onPointerUp={handlePointerUp}
+              onDoubleClick={handleDoubleClick}
+              onWheel={handleWheel}
+              onContextMenu={(e) => e.preventDefault()}
+            />
+            {showReadOnlyTag && <span className="k-rd-tag">{t('viewer.readOnly')}</span>}
+            <textarea
+              ref={imeRef}
+              className="k-rd-ime-sink"
+              aria-hidden
+              tabIndex={-1}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              onCompositionStart={handleCompositionStart}
+              onCompositionUpdate={handleCompositionUpdate}
+              onCompositionEnd={handleCompositionEnd}
+              onBlur={resetImeSink}
+              onPaste={handlePaste}
+              onChange={(e) => {
+                if (!composingRef.current) {
+                  e.target.value = ''
+                  e.target.removeAttribute('data-composing')
+                  return
+                }
+                syncCompositionBox(e.target.value.length > 0)
+              }}
+            />
+            {showLocalCursor && (
+              <span
+                ref={cursorElRef}
+                className="k-rd-cursor"
+                style={{
+                  left: `${cursor.x * 100}%`,
+                  top: `${cursor.y * 100}%`,
+                }}
+              >
+                <CursorGlyph shape={cursor.shape} />
               </span>
-              <h2>{t('viewer.noActiveDisplay.title')}</h2>
-              <p>{t('viewer.noActiveDisplay.summary')}</p>
-            </div>
+            )}
           </div>
-        )}
 
-        {displayAsleep && (
-          <div className="k-rd-overlay" data-passthrough={wakesOnInput || undefined} role="status">
-            <div className="k-rd-empty">
-              <span className="k-rd-empty__icon" aria-hidden>
-                <Icon icon={ComputerIcon} size={18} />
-              </span>
-              <h2>{t('viewer.displayAsleep.title')}</h2>
-              {wakesOnInput && <p>{t('viewer.displayAsleep.wakeHint')}</p>}
-            </div>
-          </div>
-        )}
-
-        {lockedDark && (
-          <div className="k-rd-overlay" role="status">
-            <div className="k-rd-empty">
-              <span className="k-rd-empty__icon" aria-hidden>
-                <Icon icon={SquareLock02Icon} size={18} />
-              </span>
-              <h2>{t('viewer.locked.title')}</h2>
-              <p>{t('viewer.locked.summary')}</p>
-            </div>
-          </div>
-        )}
-
-        {screenSaver && (
-          <div className="k-rd-overlay" role="status">
-            <div className="k-rd-empty">
-              <span className="k-rd-empty__icon" aria-hidden>
-                <Icon icon={ComputerIcon} size={18} />
-              </span>
-              <h2>{t('viewer.screenSaver.title')}</h2>
-              <p>{t(screenSaver)}</p>
-            </div>
-          </div>
-        )}
-
-        {(phase === 'closed' || phase === 'error') && (
-          <div className="k-rd-overlay" role="status">
-            <div className="k-rd-empty">
-              <span className="k-rd-empty__icon" aria-hidden>
-                <Icon icon={phase === 'error' ? Alert02Icon : ComputerIcon} size={18} />
-              </span>
-              <h2>
-                {phase === 'error'
-                  ? isRestrictedError
-                    ? t('viewer.p2p.restrictedTitle')
-                    : t('viewer.errorTitle')
-                  : t('viewer.disconnected')}
-              </h2>
-              <p>
-                {phase === 'error'
-                  ? isRestrictedError
-                    ? viewerError?.p2pReason
-                      ? t(p2pReasonCopyKey(viewerError.p2pReason))
-                      : t('viewer.p2p.restrictedSummary')
-                    : viewerError?.message
-                  : closedReason
-                    ? t(`viewer.closed.${closedReason}`)
-                    : t('viewer.disconnected')}
-              </p>
-              {phase === 'error' && isRestrictedError && (
-                <div className="k-rd-guidance">
-                  <p className="k-rd-guidance__title">{t('viewer.p2p.guidanceTitle')}</p>
-                  <ul>
-                    <li>{t('viewer.p2p.guidanceLan')}</li>
-                    <li>{t('viewer.p2p.guidanceIpv6')}</li>
-                    <li>{t('viewer.p2p.guidanceOwnRelay')}</li>
-                  </ul>
+          {showConnectingOverlay && (
+            <div
+              className="k-rd-overlay"
+              data-soft={posterUrl ? '' : undefined}
+              role="status"
+              aria-live="polite"
+            >
+              {posterUrl ? (
+                <div className="k-rd-wait">
+                  <span className="k-rd-wait__knob">
+                    <span className="k-rd-wait__spin" aria-hidden />
+                  </span>
+                  <span>{connectingMessage}</span>
+                </div>
+              ) : (
+                <div className="k-rd-empty">
+                  <span className="k-rd-empty__icon" aria-hidden>
+                    <span className="k-rd-wait__spin k-rd-wait__spin--sm" />
+                  </span>
+                  <p>{connectingMessage}</p>
                 </div>
               )}
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => reconnectRemoteDesktopSession(hostId, displayName)}
-              >
-                {t('viewer.reconnect')}
-              </Button>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+
+          {noActiveDisplay && (
+            <div className="k-rd-overlay" role="status">
+              <div className="k-rd-empty">
+                <span className="k-rd-empty__icon" aria-hidden>
+                  <Icon icon={ComputerIcon} size={18} />
+                </span>
+                <h2>{t('viewer.noActiveDisplay.title')}</h2>
+                <p>{t('viewer.noActiveDisplay.summary')}</p>
+              </div>
+            </div>
+          )}
+
+          {displayAsleep && (
+            <div
+              className="k-rd-overlay"
+              data-passthrough={wakesOnInput || undefined}
+              role="status"
+            >
+              <div className="k-rd-empty">
+                <span className="k-rd-empty__icon" aria-hidden>
+                  <Icon icon={ComputerIcon} size={18} />
+                </span>
+                <h2>{t('viewer.displayAsleep.title')}</h2>
+                {wakesOnInput && <p>{t('viewer.displayAsleep.wakeHint')}</p>}
+              </div>
+            </div>
+          )}
+
+          {lockedDark && (
+            <div className="k-rd-overlay" role="status">
+              <div className="k-rd-empty">
+                <span className="k-rd-empty__icon" aria-hidden>
+                  <Icon icon={SquareLock02Icon} size={18} />
+                </span>
+                <h2>{t('viewer.locked.title')}</h2>
+                <p>{t('viewer.locked.summary')}</p>
+              </div>
+            </div>
+          )}
+
+          {screenSaver && (
+            <div className="k-rd-overlay" role="status">
+              <div className="k-rd-empty">
+                <span className="k-rd-empty__icon" aria-hidden>
+                  <Icon icon={ComputerIcon} size={18} />
+                </span>
+                <h2>{t('viewer.screenSaver.title')}</h2>
+                <p>{t(screenSaver)}</p>
+              </div>
+            </div>
+          )}
+
+          {(phase === 'closed' || phase === 'error') && (
+            <div className="k-rd-overlay" role="status">
+              <div className="k-rd-empty">
+                <span className="k-rd-empty__icon" aria-hidden>
+                  <Icon icon={phase === 'error' ? Alert02Icon : ComputerIcon} size={18} />
+                </span>
+                <h2>
+                  {phase === 'error'
+                    ? isRestrictedError
+                      ? t('viewer.p2p.restrictedTitle')
+                      : t('viewer.errorTitle')
+                    : t('viewer.disconnected')}
+                </h2>
+                <p>
+                  {phase === 'error'
+                    ? isRestrictedError
+                      ? viewerError?.p2pReason
+                        ? t(p2pReasonCopyKey(viewerError.p2pReason))
+                        : t('viewer.p2p.restrictedSummary')
+                      : viewerError?.message
+                    : closedReason
+                      ? t(`viewer.closed.${closedReason}`)
+                      : t('viewer.disconnected')}
+                </p>
+                {phase === 'error' && isRestrictedError && (
+                  <div className="k-rd-guidance">
+                    <p className="k-rd-guidance__title">{t('viewer.p2p.guidanceTitle')}</p>
+                    <ul>
+                      <li>{t('viewer.p2p.guidanceLan')}</li>
+                      <li>{t('viewer.p2p.guidanceIpv6')}</li>
+                      <li>{t('viewer.p2p.guidanceOwnRelay')}</li>
+                    </ul>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className="k-rd-btn"
+                  data-v="primary"
+                  onClick={() => reconnectRemoteDesktopSession(hostId, displayName)}
+                >
+                  {t('viewer.reconnect')}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </ProtectedPortalContext>
     </div>
   )
 }

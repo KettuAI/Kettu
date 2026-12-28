@@ -1,7 +1,19 @@
+import { execFile } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  hasFinderInfoAliasFlag,
+  hasMacosBookmarkAliasHeader,
+  isMacosFinderAlias,
+  parseXattrHexOutput,
+  readMacosFinderInfo,
+  type RunXattrCommand,
+} from './macos-alias'
+
+const execFileAsync = promisify(execFile)
 
 vi.mock('electron', () => ({
   shell: {
@@ -133,7 +145,11 @@ describe('openLocalFile', () => {
     'launcher.desktop',
     'shortcut.lnk',
     'site.webloc',
+    'shortcut.fileloc',
+    'SHORTCUT.FILELOC',
     'site.url',
+    'profile.mobileconfig',
+    'PROFILE.MOBILECONFIG',
     'macro.vbs',
     'tool.jar',
   ])('rejects blocked executable or script file %s even without execute bits', async (filename) => {
@@ -176,6 +192,46 @@ describe('openLocalFile', () => {
     expect(
       isBlockedExecutablePath('C:\\Work\\report.xlsx', 'win32', { PATHEXT: '.EXE;.BAT;.JS' }),
     ).toBe(false)
+    expect(winOpenPath).not.toHaveBeenCalled()
+  })
+
+  it('blocks .chm, .py, .pyw, .pyc, and .pyz on Windows without relying on PATHEXT while allowing non-executable copies on POSIX (#12169)', async () => {
+    const dir = await makeTempDir()
+    const winOpenPath = vi.fn(async () => '')
+    const winStat = vi.fn(async () => ({
+      isFile: () => true,
+      isDirectory: () => false,
+      mode: 0o666,
+    }))
+
+    for (const filename of ['help.chm', 'script.py', 'gui.pyw', 'mod.pyc', 'app.pyz']) {
+      // Blocked on Windows even when PATHEXT is empty, including uppercase and trailing dots.
+      expect(isBlockedExecutablePath(`C:\\Work\\${filename}`, 'win32', { PATHEXT: '' })).toBe(true)
+      expect(
+        isBlockedExecutablePath(`C:\\Work\\${filename.toUpperCase()}. `, 'win32', { PATHEXT: '' }),
+      ).toBe(true)
+      await expect(
+        openLocalFile(`C:\\Work\\${filename}`, {
+          platform: 'win32',
+          env: { PATHEXT: '' },
+          stat: winStat,
+          realpath: async (p) => p,
+          openPath: winOpenPath,
+        }),
+      ).rejects.toThrow(/executable/i)
+
+      // Allowed on POSIX when the regular file does not have execute bits set.
+      const posixFile = path.join(dir, filename)
+      await writeFile(posixFile, 'print("ok")\n', { mode: 0o644 })
+      const posixOpenPath = vi.fn(async () => '')
+      await openLocalFile(posixFile, { platform: 'darwin', openPath: posixOpenPath })
+      expect(posixOpenPath).toHaveBeenCalledTimes(1)
+    }
+
+    // .fileloc is blocked across platforms (macOS, Linux, Windows).
+    expect(isBlockedExecutablePath('/Users/dev/Link.fileloc', 'darwin', {})).toBe(true)
+    expect(isBlockedExecutablePath('/home/dev/Link.fileloc', 'linux', {})).toBe(true)
+    expect(isBlockedExecutablePath('C:\\Work\\Link.fileloc', 'win32', { PATHEXT: '' })).toBe(true)
     expect(winOpenPath).not.toHaveBeenCalled()
   })
 
@@ -358,6 +414,219 @@ describe('openLocalFile', () => {
     }
     expect(openPath).not.toHaveBeenCalled()
   })
+
+  it('blocks macOS Finder bookmark alias files, symlinks to aliases, and fails closed on alias probe errors (#12871)', async () => {
+    const dir = await makeTempDir()
+    const bookmarkPayload = Buffer.concat([
+      Buffer.from('book', 'ascii'),
+      Buffer.alloc(4),
+      Buffer.from('mark', 'ascii'),
+      Buffer.alloc(4),
+      Buffer.from([0x38, 0x00, 0x00, 0x00]),
+    ])
+    const noExtAlias = path.join(dir, 'Calculator')
+    const disguisedAlias = path.join(dir, 'notes.md')
+    const symlinkToAlias = path.join(dir, 'readme.txt')
+    const plainFile = path.join(dir, 'plain.txt')
+    await writeFile(noExtAlias, bookmarkPayload, { mode: 0o644 })
+    await writeFile(disguisedAlias, bookmarkPayload, { mode: 0o644 })
+    await symlink(noExtAlias, symlinkToAlias)
+    await writeFile(plainFile, 'hello world\n', { mode: 0o644 })
+
+    const openPath = vi.fn<(file: string) => Promise<string>>(async () => '')
+
+    // Bookmark header aliases are refused on darwin even without execute bits or blocked extension.
+    await expect(openLocalFile(noExtAlias, { platform: 'darwin', openPath })).rejects.toThrow(
+      /Calculator.*executable/i,
+    )
+    await expect(openLocalFile(disguisedAlias, { platform: 'darwin', openPath })).rejects.toThrow(
+      /notes\.md.*executable/i,
+    )
+    await expect(openLocalFile(symlinkToAlias, { platform: 'darwin', openPath })).rejects.toThrow(
+      /readme\.txt.*executable/i,
+    )
+
+    // Injected classic alias detection and fail-closed probe errors also refuse to open.
+    await expect(
+      openLocalFile(plainFile, {
+        platform: 'darwin',
+        isMacosAlias: async () => true,
+        openPath,
+      }),
+    ).rejects.toThrow(/plain\.txt.*executable/i)
+    await expect(
+      openLocalFile(plainFile, {
+        platform: 'darwin',
+        isMacosAlias: async () => {
+          throw new Error('xattr permission denied')
+        },
+        openPath,
+      }),
+    ).rejects.toThrow(/plain\.txt.*xattr permission denied/i)
+    expect(openPath).not.toHaveBeenCalled()
+
+    // Normal regular file still opens on darwin.
+    await openLocalFile(plainFile, { platform: 'darwin', openPath })
+    expect(openPath).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('macos-alias helpers (#12871)', () => {
+  it('detects macOS bookmark headers and FinderInfo kIsAlias flags without false positives', () => {
+    const bookmark = Buffer.concat([
+      Buffer.from('book', 'ascii'),
+      Buffer.alloc(4),
+      Buffer.from('mark', 'ascii'),
+      Buffer.alloc(4),
+    ])
+    const bookmarkWithLength = Buffer.concat([
+      Buffer.from('book', 'ascii'),
+      Buffer.from([0x20, 0x01, 0x00, 0x00]),
+      Buffer.from('mark', 'ascii'),
+      Buffer.alloc(4),
+    ])
+    expect(hasMacosBookmarkAliasHeader(bookmark)).toBe(true)
+    expect(hasMacosBookmarkAliasHeader(bookmarkWithLength)).toBe(true)
+    expect(hasMacosBookmarkAliasHeader(Buffer.from('book\0\0\0\0mark'))).toBe(false)
+    expect(hasMacosBookmarkAliasHeader(Buffer.from('# Regular markdown file\n'))).toBe(false)
+
+    const aliasInfo = Buffer.alloc(32)
+    Buffer.from('alisMACS', 'ascii').copy(aliasInfo, 0)
+    aliasInfo.writeUInt16BE(0x8000, 8)
+    const combinedAliasInfo = Buffer.alloc(32)
+    combinedAliasInfo.writeUInt16BE(0x800c, 8)
+    const redLabelInfo = Buffer.alloc(32)
+    redLabelInfo.writeUInt16BE(0x000c, 8)
+
+    expect(hasFinderInfoAliasFlag(aliasInfo)).toBe(true)
+    expect(hasFinderInfoAliasFlag(combinedAliasInfo)).toBe(true)
+    expect(hasFinderInfoAliasFlag(redLabelInfo)).toBe(false)
+    expect(hasFinderInfoAliasFlag(Buffer.alloc(32))).toBe(false)
+    expect(hasFinderInfoAliasFlag(Buffer.alloc(8))).toBe(false)
+
+    const parsed = parseXattrHexOutput(
+      '61 6C 69 73 4D 41 43 53 80 00 00 00 00 00 00 00 \n00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 \n',
+    )
+    expect(parsed).not.toBeNull()
+    expect(hasFinderInfoAliasFlag(parsed!)).toBe(true)
+    expect(parseXattrHexOutput('not-hex')).toBeNull()
+    expect(parseXattrHexOutput('abc')).toBeNull()
+  })
+
+  it('invokes /usr/bin/xattr safely with -- guard, ignores missing/unsupported xattrs, and fails closed on errors', async () => {
+    const calls: Array<{ file: string; args: readonly string[]; lcAll?: string }> = []
+    let nextResult: (() => Promise<{ stdout: string; stderr: string }>) | null = null
+    const runCommand: RunXattrCommand = async (file, args, options) => {
+      calls.push({ file, args, lcAll: options.env['LC_ALL'] })
+      return await nextResult!()
+    }
+
+    // 1. Alias FinderInfo hex payload detected on empty data fork (classic resource-fork alias).
+    nextResult = async () => ({
+      stdout:
+        '61 6C 69 73 4D 41 43 53 80 00 00 00 00 00 00 00 \n00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 \n',
+      stderr: '',
+    })
+    expect(
+      await isMacosFinderAlias('/tmp/-weird alias', {
+        readHeader: async () => Buffer.alloc(0),
+        runCommand,
+      }),
+    ).toBe(true)
+    expect(calls[0]).toEqual({
+      file: '/usr/bin/xattr',
+      args: ['-s', '-px', '--', 'com.apple.FinderInfo', '/tmp/-weird alias'],
+      lcAll: 'C',
+    })
+
+    // 2. Missing xattr or unsupported filesystem returns null / false.
+    for (const err of [
+      Object.assign(new Error('missing'), {
+        stderr: 'xattr: /tmp/a: No such xattr: com.apple.FinderInfo\n',
+      }),
+      Object.assign(new Error('enoattr'), { code: 'ENOATTR' }),
+      Object.assign(new Error('enotsup'), { code: 'ENOTSUP' }),
+      Object.assign(new Error('op not supported'), {
+        stderr: "xattr: [Errno 45] Operation not supported: '/mnt/a'\n",
+      }),
+    ]) {
+      nextResult = async () => {
+        throw err
+      }
+      expect(await readMacosFinderInfo('/tmp/a', runCommand)).toBeNull()
+    }
+
+    // 3. Unexpected errors, stderr warnings, and malformed hex fail closed.
+    nextResult = async () => {
+      throw Object.assign(new Error('permission denied'), {
+        stderr: "xattr: [Errno 13] Permission denied: '/tmp/secret'\n",
+      })
+    }
+    await expect(readMacosFinderInfo('/tmp/secret', runCommand)).rejects.toThrow(
+      /Permission denied/,
+    )
+
+    nextResult = async () => ({ stdout: '61 6C', stderr: 'xattr: unexpected warning\n' })
+    await expect(readMacosFinderInfo('/tmp/warn', runCommand)).rejects.toThrow(/unexpected warning/)
+
+    nextResult = async () => ({ stdout: 'ZZ ZZ', stderr: '' })
+    await expect(readMacosFinderInfo('/tmp/badhex', runCommand)).rejects.toThrow(/parse/)
+
+    // 4. Bookmark header short-circuits without spawning xattr.
+    const spyRun = vi.fn(runCommand)
+    const bookmark = Buffer.concat([
+      Buffer.from('book', 'ascii'),
+      Buffer.alloc(4),
+      Buffer.from('mark', 'ascii'),
+      Buffer.alloc(4),
+    ])
+    expect(
+      await isMacosFinderAlias('/tmp/bookmark', {
+        readHeader: async () => bookmark,
+        runCommand: spyRun,
+      }),
+    ).toBe(true)
+    expect(spyRun).not.toHaveBeenCalled()
+  })
+
+  describe.skipIf(process.platform !== 'darwin')(
+    'real macOS FinderInfo extended attributes',
+    () => {
+      it('blocks classic zero-byte FinderInfo alias files while allowing non-alias Finder-tagged files', async () => {
+        const dir = await makeTempDir()
+        const classicAlias = path.join(dir, '-classic-alias')
+        const taggedDoc = path.join(dir, 'tagged.md')
+        await writeFile(classicAlias, '', { mode: 0o644 })
+        await writeFile(taggedDoc, '# Tagged doc\n', { mode: 0o644 })
+
+        const aliasHex = `616c69734d4143538000${'00'.repeat(22)}`
+        const redTagHex = `${'00'.repeat(8)}000c${'00'.repeat(22)}`
+        await execFileAsync('/usr/bin/xattr', [
+          '-wx',
+          '--',
+          'com.apple.FinderInfo',
+          aliasHex,
+          classicAlias,
+        ])
+        await execFileAsync('/usr/bin/xattr', [
+          '-wx',
+          '--',
+          'com.apple.FinderInfo',
+          redTagHex,
+          taggedDoc,
+        ])
+
+        const openPath = vi.fn<(file: string) => Promise<string>>(async () => '')
+        await expect(openLocalFile(classicAlias, { openPath })).rejects.toThrow(
+          /-classic-alias.*executable/i,
+        )
+        expect(openPath).not.toHaveBeenCalled()
+
+        await openLocalFile(taggedDoc, { openPath })
+        expect(openPath).toHaveBeenCalledTimes(1)
+      })
+    },
+  )
 })
 
 describe('showLocalItem', () => {

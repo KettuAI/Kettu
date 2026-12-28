@@ -27,6 +27,8 @@ export interface StepAttachmentDraft<F extends StepAttachmentFileLike = StepAtta
   file?: F
   /** Host that currently holds `attachment.attachmentId` (null = local host). */
   uploadedHostId?: string | null
+  /** True when prefilled from a pending round's already-materialized retry attachment. */
+  preserved?: boolean
   /** Explicit upload failure message when the file has not yet been uploaded to the target host. */
   error?: string
 }
@@ -291,6 +293,10 @@ export async function ensureStepAttachmentsUploaded<F extends StepAttachmentFile
   const formatError = deps.messages?.formatError ?? defaultFormatError
 
   for (const draft of drafts) {
+    if (draft.preserved && !draft.error) {
+      nextDrafts.push(draft)
+      continue
+    }
     const readyOnHost =
       !draft.error &&
       Boolean(draft.attachment.attachmentId) &&
@@ -367,6 +373,7 @@ export async function removeUploadedStepAttachment<F extends StepAttachmentFileL
   remove: (hostId: string | null, id: string) => Promise<void>,
   fallbackHostId: string | null = null,
 ): Promise<void> {
+  if (draft.preserved) return
   const id = draft.attachment.attachmentId
   if (!id) return
   const targetHostId = draft.uploadedHostId !== undefined ? draft.uploadedHostId : fallbackHostId

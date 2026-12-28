@@ -166,7 +166,13 @@ export function botGrants(value: unknown): BotGrant[] {
 export function botChatStart(value: unknown): BotChatStart {
   const o = fields(value)
   for (const key of Object.keys(o)) {
-    if (key !== 'agentId' && key !== 'model' && key !== 'effort' && key !== 'mode') {
+    if (
+      key !== 'agentId' &&
+      key !== 'model' &&
+      key !== 'effort' &&
+      key !== 'serviceTier' &&
+      key !== 'mode'
+    ) {
       throw invalidParams(`Unknown chat start option "${key}"`)
     }
   }
@@ -178,6 +184,9 @@ export function botChatStart(value: unknown): BotChatStart {
     ...(o.effort === undefined
       ? {}
       : { effort: o.effort === null ? null : string(o, 'effort', 200) }),
+    ...(o.serviceTier === undefined
+      ? {}
+      : { serviceTier: o.serviceTier === null ? null : string(o, 'serviceTier', 200) }),
     ...(o.mode === undefined ? {} : { mode: o.mode === null ? null : string(o, 'mode', 200) }),
   }
 }

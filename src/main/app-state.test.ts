@@ -1,12 +1,19 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AppStateStore } from './app-state'
+import { forgetUnread, retryUnread } from './unread-files'
 
+const CAN_TEST_CHMOD = process.platform !== 'win32' && process.getuid?.() !== 0
 const tempDirs: string[] = []
+const lockedPaths: Array<{ path: string; mode: number }> = []
 
 afterEach(async () => {
+  for (const { path, mode } of lockedPaths.splice(0).reverse()) {
+    await chmod(path, mode).catch(() => {})
+    forgetUnread(path)
+  }
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -199,4 +206,51 @@ describe('AppStateStore local rollout and beta fields', () => {
     expect(store.get().betaPromptSnooze).toBeNull()
     await store.flush()
   })
+
+  it.skipIf(!CAN_TEST_CHMOD)(
+    'retains held updates and rolloutSeed across chmod 000 unread recovery and persists them',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'kettu-app-state-held-'))
+      tempDirs.push(dir)
+      const statePath = join(dir, 'app-state.json')
+      await writeFile(
+        statePath,
+        JSON.stringify({
+          version: 1,
+          lastRunVersion: '0.1.109',
+          dismissedUpdate: null,
+          skippedUpdate: '0.1.108',
+          rolloutSeed: null,
+        }),
+        'utf8',
+      )
+      lockedPaths.push({ path: statePath, mode: 0o644 })
+      await chmod(statePath, 0o000)
+
+      const store = await AppStateStore.load(dir)
+      const heldSeed = store.get().rolloutSeed
+      expect(heldSeed).toMatch(/^[0-9a-f]{32}$/)
+      store.update({ dismissedUpdate: '0.1.110' })
+      await store.flush()
+
+      await chmod(statePath, 0o644)
+      expect(await retryUnread()).toEqual([])
+      expect(store.get()).toMatchObject({
+        lastRunVersion: '0.1.109',
+        skippedUpdate: '0.1.108',
+        dismissedUpdate: '0.1.110',
+        rolloutSeed: heldSeed,
+      })
+      await store.flush()
+
+      const reloaded = await AppStateStore.load(dir)
+      expect(reloaded.get()).toMatchObject({
+        lastRunVersion: '0.1.109',
+        skippedUpdate: '0.1.108',
+        dismissedUpdate: '0.1.110',
+        rolloutSeed: heldSeed,
+      })
+      await reloaded.flush()
+    },
+  )
 })

@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import { fetchProgramLatest } from './agent-updates'
 import { ANTIGRAVITY } from './agents/antigravity'
+import { AUTOHAND } from './agents/autohand'
 import { CLAUDE_CODE, claudeReleaseUrl, claudeUpdateChannel } from './agents/claude-code'
 import { CODEX, parseCodexReleaseVersion } from './agents/codex'
+import { DOUBAO } from './agents/doubao'
 import { GEMINI } from './agents/gemini'
+import { GITLAB_DUO } from './agents/gitlab-duo'
 import { GROK } from './agents/grok'
 import { KILO } from './agents/kilo'
+import { MINIMAX } from './agents/minimax'
+import { MUSE } from './agents/muse'
 import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
+import { detectAgent, hasBuild } from './catalog'
 import {
   brewCaskOf,
   decodePnpmNativeShimTarget,
@@ -27,7 +33,9 @@ import {
   type BinaryInstalls,
   type PlanContext,
 } from './binary-install'
+import { BUNDLED, targetRelease } from './harness-versions'
 import { installOffer } from './install-offer'
+import { followsRegistry, registryRelease } from './registry'
 
 function planContext(
   overrides: Partial<PlanContext> & { executables?: readonly string[] } = {},
@@ -1436,5 +1444,350 @@ describe("installs no package manager of Kettu's updates (#6633)", () => {
         'win32',
       ),
     ).toEqual({ manager: 'npm', dir: roaming })
+  })
+})
+
+describe('GitLab Duo registry resolution and bare binary plans', () => {
+  it.each([
+    ['darwin', 'arm64', './duo-darwin-arm64'],
+    ['darwin', 'x64', './duo-darwin-x64-baseline'],
+    ['linux', 'arm64', './duo-linux-arm64'],
+    ['linux', 'x64', './duo-linux-x64'],
+    ['win32', 'arm64', './duo-windows-arm64.exe'],
+    ['win32', 'x64', './duo-windows-x64-baseline.exe'],
+  ] as const)(
+    'resolves bare executable target and archive plan for %s/%s',
+    async (platform, arch, expectedCmd) => {
+      const listed = registryRelease(BUNDLED.registry, GITLAB_DUO, platform, arch)
+      expect(listed).toMatchObject({
+        kind: 'archive',
+        version: '10.11.0',
+        entry: {
+          cmd: expectedCmd,
+          args: ['acp'],
+          bare: true,
+        },
+      })
+      if ('reason' in listed || listed.kind !== 'archive') throw new Error('expected archive')
+      expect(listed.entry.sha256).toMatch(/^[0-9a-f]{64}$/)
+
+      const target = targetRelease(GITLAB_DUO, null, BUNDLED, platform, arch)
+      expect(target).toEqual({ ...listed, source: 'bundled' })
+
+      const plans = await installPlans(
+        GITLAB_DUO.installs!,
+        planContext({
+          platform,
+          agentId: 'gitlab-duo',
+          archive: { version: listed.version, entry: listed.entry },
+        }),
+      )
+      expect(plans).toHaveLength(1)
+      expect(plans[0]).toMatchObject({
+        id: 'archive',
+        available: true,
+        archive: {
+          version: '10.11.0',
+          cmd: expectedCmd,
+          args: ['acp'],
+          bare: true,
+          folder:
+            platform === 'win32'
+              ? 'C:\\Users\\alice\\.kettu\\harnesses\\gitlab-duo\\10.11.0'
+              : '/Users/alice/.kettu/harnesses/gitlab-duo/10.11.0',
+        },
+      })
+    },
+  )
+
+  it('routes an archive-installed GitLab Duo binary through the per-session router', async () => {
+    const dir = '/Users/alice/.kettu/harnesses/gitlab-duo/10.11.0'
+    const binary = `${dir}/duo-darwin-arm64`
+    const detected = await detectAgent(GITLAB_DUO, {
+      platform: 'darwin',
+      env: { PATH: '/usr/bin:/bin' },
+      nodeRuntime: { command: '/usr/local/bin/node', env: {} },
+      binaryOverride: null,
+      node: { nodePath: '/usr/local/bin/node', nodeVersion: '24.0.0', npmPath: null },
+      adaptersDir: '/Users/alice/.kettu/harnesses',
+      sessionRouterPath: '/app/session-router.mjs',
+      versions: { wanted: '10.11.0' },
+      installedArchives: async () => [
+        {
+          version: '10.11.0',
+          dir,
+          url: 'https://gitlab.example.com/duo-darwin-arm64',
+          sha256: 'a'.repeat(64),
+          cmd: './duo-darwin-arm64',
+          args: ['acp'],
+          bare: true,
+          installedAt: 1,
+        },
+      ],
+      isExecutable: async (file) => file === binary,
+    })
+
+    expect(detected.state).toBe('available')
+    if (detected.state !== 'available') throw new Error('expected available')
+    expect(detected.release).toEqual({ version: '10.11.0', dir })
+    expect(detected.spec).toMatchObject({
+      command: '/usr/local/bin/node',
+      args: ['/app/session-router.mjs', '--folder-per-session', binary, 'acp'],
+      program: binary,
+      version: '10.11.0',
+    })
+  })
+})
+
+describe('Doubao CLI build matrix and global npm install plan', () => {
+  it('allows only targets with native runtimes in @bytedance/doubao-cli', () => {
+    expect(hasBuild(DOUBAO, 'darwin', 'arm64')).toBe(true)
+    expect(hasBuild(DOUBAO, 'darwin', 'x64')).toBe(false)
+    expect(hasBuild(DOUBAO, 'linux', 'arm64')).toBe(true)
+    expect(hasBuild(DOUBAO, 'linux', 'x64')).toBe(true)
+    expect(hasBuild(DOUBAO, 'win32', 'x64')).toBe(true)
+    expect(hasBuild(DOUBAO, 'win32', 'arm64')).toBe(false)
+  })
+
+  it('installs globally through npm with scripts enabled and checks Node >=18', async () => {
+    const plans = await installPlans(
+      DOUBAO.installs!,
+      planContext({ platform: 'darwin', agentId: 'doubao' }),
+    )
+    expect(plans).toHaveLength(1)
+    expect(plans[0]?.id).toBe('npm')
+    expect(plans[0]?.command).toBe('npm install -g @bytedance/doubao-cli')
+    expect(plans[0]?.run?.args).not.toContain('--ignore-scripts')
+
+    const offer = installOffer({
+      def: DOUBAO,
+      platform: 'darwin',
+      home: '/Users/alice',
+      root: '/Users/alice/.kettu/harnesses',
+      plans,
+      copy: null,
+      node: {
+        nodePath: '/usr/local/bin/node',
+        nodeVersion: '20.0.0',
+        npmPath: '/usr/local/bin/npm',
+      },
+      uv: false,
+      npm: new Map([['prefix', '/usr/local']]),
+    })
+    expect(offer.routes).toHaveLength(1)
+    expect(offer.routes[0]?.details.needs).toEqual([
+      { kind: 'node', ok: true, minimum: '18', found: '20.0.0' },
+      { kind: 'npm', ok: true },
+    ])
+  })
+})
+
+describe('ACP Registry migration for Muse Code, Autohand Code, and MiniMax Code', () => {
+  it('follows the ACP Registry and ignores stale non-registry manifest recommendations', () => {
+    expect(followsRegistry(MUSE)).toBe(true)
+    expect(followsRegistry(AUTOHAND)).toBe(true)
+    expect(followsRegistry(MINIMAX)).toBe(true)
+    expect(BUNDLED.kettu.has('muse')).toBe(false)
+    expect(BUNDLED.kettu.has('autohand')).toBe(false)
+
+    // Muse Code: bare binary across all 6 platforms with SHA-256 and ./muse(./muse.exe).
+    for (const [platform, arch, expectedCmd] of [
+      ['darwin', 'arm64', './muse'],
+      ['darwin', 'x64', './muse'],
+      ['linux', 'arm64', './muse'],
+      ['linux', 'x64', './muse'],
+      ['win32', 'arm64', './muse.exe'],
+      ['win32', 'x64', './muse.exe'],
+    ] as const) {
+      const release = registryRelease(BUNDLED.registry, MUSE, platform, arch)
+      expect(release).toMatchObject({
+        kind: 'archive',
+        version: '1.5.5',
+        entry: { cmd: expectedCmd, args: ['acp'], bare: true },
+      })
+      if ('entry' in release) expect(release.entry.sha256).toMatch(/^[0-9a-f]{64}$/)
+    }
+
+    const staleMuseRule = {
+      kettu: '*',
+      recommended: '1.5.5-R11585.1',
+      broken: [],
+      sha256: {},
+    }
+    expect(
+      targetRelease(MUSE, BUNDLED.registry, BUNDLED, 'darwin', 'arm64', staleMuseRule),
+    ).toMatchObject({
+      kind: 'archive',
+      version: '1.5.5',
+      source: 'registry',
+      entry: { cmd: './muse', args: ['acp'], bare: true },
+    })
+
+    // Autohand Code: native archive with SHA-256; ignores stale 0.2.1 adapter recommendation.
+    const staleAutohandRule = {
+      kettu: '*',
+      recommended: '0.2.1',
+      broken: [],
+      sha256: {},
+    }
+    const autohandRelease = targetRelease(
+      AUTOHAND,
+      BUNDLED.registry,
+      BUNDLED,
+      'darwin',
+      'arm64',
+      staleAutohandRule,
+    )
+    expect(autohandRelease).toMatchObject({
+      kind: 'archive',
+      version: '0.9.16',
+      source: 'registry',
+      entry: { cmd: './autohand', args: ['--acp'] },
+    })
+    if (autohandRelease?.kind === 'archive') {
+      expect(autohandRelease.entry.bare).toBeUndefined()
+      expect(autohandRelease.entry.sha256).toMatch(/^[0-9a-f]{64}$/)
+    }
+
+    // MiniMax Code: @minimax-ai/code-acp package from ACP Registry.
+    expect(targetRelease(MINIMAX, BUNDLED.registry, BUNDLED, 'darwin', 'arm64')).toEqual({
+      kind: 'package',
+      version: '0.9.2',
+      source: 'registry',
+    })
+  })
+
+  it('offers archive, brew and npm (never script) for Autohand Code and scopes Node need to npm', async () => {
+    const release = targetRelease(AUTOHAND, BUNDLED.registry, BUNDLED, 'darwin', 'arm64')
+    expect(release?.kind).toBe('archive')
+    const archive =
+      release?.kind === 'archive' ? { version: release.version, entry: release.entry } : null
+
+    const plans = await installPlans(
+      AUTOHAND.installs!,
+      planContext({
+        platform: 'darwin',
+        agentId: 'autohand',
+        archive,
+        executables: ['/opt/homebrew/bin/brew', '/bin/bash', '/usr/bin/curl'],
+      }),
+    )
+    expect(plans.map((plan) => plan.id)).toEqual(['archive', 'brew', 'npm'])
+    expect(plans[0]?.archive?.folder).toBe('/Users/alice/.kettu/harnesses/autohand/0.9.16')
+    expect(plans[1]?.command).toBe('brew install autohandai/code/autohand-code')
+    expect(plans[2]?.command).toBe('npm install -g autohand-cli')
+
+    const offer = installOffer({
+      def: AUTOHAND,
+      platform: 'darwin',
+      home: '/Users/alice',
+      root: '/Users/alice/.kettu/harnesses',
+      plans,
+      copy: null,
+      node: {
+        nodePath: '/opt/homebrew/bin/node',
+        nodeVersion: '20.18.0',
+        npmPath: '/opt/homebrew/bin/npm',
+      },
+      uv: false,
+      npm: null,
+    })
+    expect(offer.routes.map((route) => route.id)).toEqual(['archive', 'brew', 'npm'])
+    expect(offer.routes[0]?.details.source.kind).toBe('registry')
+    expect(offer.routes[0]?.details.needs).toEqual([])
+    expect(offer.routes[1]?.details.needs).toEqual([])
+    expect(offer.routes[2]?.details.needs).toEqual([
+      { kind: 'node', minimum: '22', found: '20.18.0', ok: false },
+      { kind: 'npm', ok: true },
+    ])
+
+    expect(
+      installMethodOf(
+        AUTOHAND.installs!,
+        '/opt/homebrew/Cellar/autohand-code/0.9.16/bin/autohand',
+        {
+          platform: 'darwin',
+          home: '/Users/alice',
+        },
+      ),
+    ).toBe('brew')
+    expect(
+      installMethodOf(
+        AUTOHAND.installs!,
+        '/opt/homebrew/lib/node_modules/autohand-cli/dist/index.js',
+        {
+          platform: 'darwin',
+          home: '/Users/alice',
+        },
+      ),
+    ).toBe('npm')
+  })
+
+  it('offers script and npm on Unix (npm only on Windows) and requires Node >=22.19.0 for copy and npm on MiniMax Code', async () => {
+    const plans = await installPlans(
+      MINIMAX.installs!,
+      planContext({
+        platform: 'darwin',
+        agentId: 'minimax',
+        executables: ['/bin/bash', '/usr/bin/curl'],
+      }),
+    )
+    expect(plans.map((plan) => plan.id)).toEqual(['script', 'npm'])
+    expect(plans[0]?.command).toBe(
+      'curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash',
+    )
+
+    const winPlans = await installPlans(
+      MINIMAX.installs!,
+      planContext({ platform: 'win32', agentId: 'minimax' }),
+    )
+    expect(winPlans.map((plan) => plan.id)).toEqual(['npm'])
+
+    const offer = installOffer({
+      def: MINIMAX,
+      platform: 'darwin',
+      home: '/Users/alice',
+      root: '/Users/alice/.kettu/harnesses',
+      plans,
+      copy: { version: '0.9.2', bytes: null },
+      node: {
+        nodePath: '/opt/homebrew/bin/node',
+        nodeVersion: '22.18.0',
+        npmPath: '/opt/homebrew/bin/npm',
+      },
+      uv: false,
+      npm: null,
+    })
+    expect(offer.routes.map((route) => route.id)).toEqual(['copy', 'script', 'npm'])
+    expect(offer.routes[0]?.details.what).toEqual({ kind: 'npm', name: '@minimax-ai/code-acp' })
+    expect(offer.routes[0]?.details.needs).toEqual([
+      { kind: 'node', minimum: '22.19.0', found: '22.18.0', ok: false },
+      { kind: 'npm', ok: true },
+    ])
+    expect(offer.routes[1]?.details.needs).toEqual([])
+    expect(offer.routes[2]?.details.needs).toEqual([
+      { kind: 'node', minimum: '22.19.0', found: '22.18.0', ok: false },
+      { kind: 'npm', ok: true },
+    ])
+
+    expect(
+      installMethodOf(MINIMAX.installs!, '/Users/alice/.minimax-code/bin/mcode', {
+        platform: 'darwin',
+        home: '/Users/alice',
+      }),
+    ).toBe('script')
+    expect(
+      installMethodOf(MINIMAX.installs!, '/opt/homebrew/lib/node_modules/@minimax-ai/code/cli.js', {
+        platform: 'darwin',
+        home: '/Users/alice',
+      }),
+    ).toBe('npm')
+    expect(
+      installMethodOf(
+        MINIMAX.installs!,
+        '/opt/homebrew/lib/node_modules/@minimax-ai/code-acp/acp.js',
+        { platform: 'darwin', home: '/Users/alice' },
+      ),
+    ).toBeNull()
   })
 })

@@ -7,7 +7,7 @@ import { providerModelEffortLevels } from '@shared/agent-providers'
 import type { ContextEstimates } from '@shared/context'
 import { LeadingThinkingStream, splitLeadingThinking } from '@shared/leading-thinking'
 import type { Platform } from '@shared/platform'
-import type { ConfigOption, PermissionOption, SideChatStep, TokenTotals } from '@shared/thread'
+import type { ConfigOption, PermissionOption, TokenTotals } from '@shared/thread'
 import {
   programFailure,
   runProgram,
@@ -28,7 +28,6 @@ import {
   type ForkPoint,
   type HistoryMessage,
   type ListedSession,
-  type McpServer,
   type OpenedSession,
   type PermissionAnswer,
   type PromptBlock,
@@ -134,12 +133,12 @@ import {
   type Settings,
 } from './config'
 import {
-  CODEX_BUNDLED_COMPUTER_USE_PLUGINS,
-  CODEX_COMPUTER_USE_MCP_SERVERS,
-  extractConfiguredMcp,
-  isRecord,
-  type ConfiguredMcpServers,
-} from './configured-mcp'
+  extractConfiguredPermissionConfig,
+  extractConfiguredReasoningEffort,
+  extractConfiguredReasoningSummary,
+  extractConfiguredServiceTier,
+} from './config-read'
+import { extractConfiguredMcp, type ConfiguredMcpServers } from './configured-mcp'
 import { estimateMcpServers, estimateSkills } from './context'
 import { CodexRolloutContextTracker, resolveCodexActiveContextTokens } from './context-usage'
 import {
@@ -188,7 +187,6 @@ import type {
   RequestId,
   ReviewStartResponse,
   ReviewTarget,
-  SandboxMode,
   SandboxPolicy,
   SkillMetadata,
   SkillsListResponse,
@@ -210,26 +208,38 @@ import type {
   UserInput,
 } from './protocol'
 import { neutralCodexCwd } from './neutral-cwd'
-import { readCodexDefaultMode } from './originator'
-import { codexContextWindows, type CodexContextWindows, type ThreadWindow } from './context-windows'
+import { readCodexDefaultMode, readCodexReasoningConfig } from './originator'
+import { isPersistentReasoningEffort } from '../sessions/default-mode-questions'
+import { CodexToolLoopController } from './tool-loop'
+import { codexContextWindows, type CodexContextWindows } from './context-windows'
+import {
+  ensureResumedKettuMcp,
+  logMcpStartupFailure,
+  sessionConfig,
+  type BuiltSessionConfig,
+} from './resume-mcp'
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
+import { unwrapSubagentNotification } from './subagent-notification'
 import {
-  shouldWrapSubagentNotification,
-  unwrapSubagentNotification,
-  wrapSubagentNotification,
-} from './subagent-notification'
+  addUsage,
+  developerInstructions,
+  historyItems,
+  sameUsage,
+  sandboxMode,
+  sideStep,
+  totals,
+  userInputs,
+} from './turn-helpers'
+export { historyItems, sideStep, userInputs } from './turn-helpers'
 import {
-  CLOSING,
-  CLOSING_RETRY_MS,
   CLOSING_WAIT_MS,
   isUnsupportedRpcError,
   METHOD_NOT_FOUND,
-  NOT_ARCHIVED,
   ThreadLifecycle,
   type ThreadLifecycleHost,
 } from './thread-lifecycle'
 import { ranOn } from './ran-on'
-import { SkillLists, type SkillPlan } from './skill-lists'
+import { SkillLists } from './skill-lists'
 import { firstUserItemText, listedTitle, subagentParentId, subagentTitle } from './thread-titles'
 
 /** What the driver knows of the launch, for the sign-in and sign-out Codex runs in a terminal. */
@@ -302,20 +312,9 @@ const NOT_FOUND = /no rollout found|thread not loaded|thread not found|unknown t
 // an editor that has it loaded, which app-server keeps for a minute after its last client leaves.
 const HELD_ELSEWHERE = /already has an active writer|writer lock/i
 const HELD_NOTE_MS = 60_000
-const THREAD_ARCHIVED =
-  /(?:\b(?:session|thread)\b[^.\n]{0,128}\bis\s+(?:already\s+)?archived\b|\bcannot\s+resume\s+(?:an?\s+)?archived\s+(?:session|thread)\b)/i
 const INVALID_TURN_REF =
   /\b(?:before_?turn_?id|turn(?:_?id)?)\b.{0,48}\b(?:not found|unknown|invalid|missing|does not exist|no longer exists|not in thread|cannot be found|not belong)\b|\b(?:unknown|invalid|missing|no such|cannot find|could not find)\s+(?:before_?turn_?id|turn(?:_?id)?)\b/i
 const SCHEMA_MISMATCH_FIELD = /\b(?:unknown|unexpected|missing) field\b/i
-
-function isArchivedThreadError(error: unknown): boolean {
-  return (
-    error instanceof AgentRequestError &&
-    error.kind === 'agent_error' &&
-    !NOT_ARCHIVED.test(error.message) &&
-    THREAD_ARCHIVED.test(error.message)
-  )
-}
 
 function isInvalidTurnRefError(error: unknown, ref: string): boolean {
   if (!(error instanceof AgentRequestError) || error.kind !== 'agent_error') return false
@@ -330,370 +329,6 @@ function isInvalidTurnRefError(error: unknown, ref: string): boolean {
     error.message.includes(ref) &&
     /\b(?:not found|unknown|invalid|missing|does not exist|no such)\b/i.test(error.message)
   )
-}
-
-function totals(usage: TokenUsageBreakdown): TokenTotals {
-  return {
-    total: usage.totalTokens,
-    // Codex counts the cached and cache-written input in its input; Kettu counts them apart.
-    input: Math.max(0, usage.inputTokens - usage.cachedInputTokens - usage.cacheWriteInputTokens),
-    output: usage.outputTokens,
-    thought: usage.reasoningOutputTokens,
-    cacheRead: usage.cachedInputTokens,
-    cacheWrite: usage.cacheWriteInputTokens,
-  }
-}
-
-function addUsage(sum: TokenUsageBreakdown | null, next: TokenUsageBreakdown): TokenUsageBreakdown {
-  if (!sum) return { ...next }
-  return {
-    totalTokens: sum.totalTokens + next.totalTokens,
-    inputTokens: sum.inputTokens + next.inputTokens,
-    cachedInputTokens: sum.cachedInputTokens + next.cachedInputTokens,
-    cacheWriteInputTokens: sum.cacheWriteInputTokens + next.cacheWriteInputTokens,
-    outputTokens: sum.outputTokens + next.outputTokens,
-    reasoningOutputTokens: sum.reasoningOutputTokens + next.reasoningOutputTokens,
-  }
-}
-
-function sameUsage(a: TokenUsageBreakdown, b: TokenUsageBreakdown): boolean {
-  return (
-    a.totalTokens === b.totalTokens &&
-    a.inputTokens === b.inputTokens &&
-    a.cachedInputTokens === b.cachedInputTokens &&
-    a.cacheWriteInputTokens === b.cacheWriteInputTokens &&
-    a.outputTokens === b.outputTokens &&
-    a.reasoningOutputTokens === b.reasoningOutputTokens
-  )
-}
-
-/** `[@name](uri)`, as codex-acp sent a file link, which a replay reads back as an attachment. */
-function fileLink(name: string | null, uri: string): string {
-  if (name) return `[@${name}](${uri})`
-  if (uri.startsWith('file://')) {
-    const file = uri.replace('file://', '')
-    return `[@${file.split('/').pop() ?? file}](${uri})`
-  }
-  return uri
-}
-
-/** Kettu's prompt blocks as Codex's input, in the forms codex-acp sent them. */
-/** Earlier messages as the Responses API items `thread/inject_items` appends to the history. */
-export function historyItems(messages: readonly HistoryMessage[]): JsonValue[] {
-  return messages.map((message) => ({
-    type: 'message',
-    role: message.role,
-    content: [{ type: message.role === 'user' ? 'input_text' : 'output_text', text: message.text }],
-  }))
-}
-
-export function userInputs(prompt: readonly PromptBlock[], options?: PromptOptions): UserInput[] {
-  const inputs = prompt.map((block): UserInput => {
-    switch (block.type) {
-      case 'text':
-        return { type: 'text', text: block.text, text_elements: [] }
-      case 'image':
-        return { type: 'image', url: `data:${block.mimeType};base64,${block.data}` }
-      case 'resource_link':
-        return { type: 'text', text: fileLink(block.name, block.uri), text_elements: [] }
-      case 'audio':
-        return {
-          type: 'text',
-          text: block.uri ? fileLink(null, block.uri) : block.mimeType,
-          text_elements: [],
-        }
-      case 'resource': {
-        const { uri } = block.resource
-        return {
-          type: 'text',
-          text:
-            'text' in block.resource
-              ? `${fileLink(null, uri)}\n<context ref="${uri}">\n${block.resource.text}\n</context>`
-              : fileLink(null, uri),
-          text_elements: [],
-        }
-      }
-    }
-  })
-  if (!shouldWrapSubagentNotification(options)) return inputs
-  return inputs.map((input) =>
-    input.type === 'text' && input.text !== ''
-      ? { ...input, text: wrapSubagentNotification(input.text) }
-      : input,
-  )
-}
-
-function sandboxMode(policy: SandboxPolicy): SandboxMode {
-  if (policy.type === 'readOnly') return 'read-only'
-  if (policy.type === 'dangerFullAccess') return 'danger-full-access'
-  return 'workspace-write'
-}
-
-/**
- * Extracts the effective `service_tier` from `config/read`, honoring `projectTrusted` so
- * untrusted project layers cannot override the user's configured tier.
- */
-function extractConfiguredServiceTier(
-  response: ConfigReadResponse,
-  projectTrusted: boolean,
-): string | null {
-  const readTier = (value: unknown): string | null => {
-    if (!isRecord(value)) return null
-    const raw = typeof value.service_tier === 'string' ? value.service_tier : value.serviceTier
-    if (typeof raw !== 'string') return null
-    const trimmed = raw.trim()
-    return trimmed === '' ? null : trimmed
-  }
-  if (Array.isArray(response.layers) && response.layers.length > 0) {
-    let tier: string | null = null
-    let ignoredProjectTier = false
-    for (const layer of [...response.layers].reverse()) {
-      const layerTier = readTier(layer.config)
-      if (layerTier === null) continue
-      const active = projectTrusted || layer.name?.type !== 'project'
-      if (!active) {
-        ignoredProjectTier = true
-        continue
-      }
-      tier = layerTier
-    }
-    if (tier !== null || ignoredProjectTier) return tier
-  }
-  return readTier(response.config)
-}
-
-/**
- * Extracts effective permission keys (`sandbox_mode`, `approval_policy`, `approvals_reviewer`)
- * from `config/read`, honoring `projectTrusted` so untrusted project layers can never escalate
- * the resolved mode.
- */
-function extractConfiguredPermissionConfig(
-  response: ConfigReadResponse,
-  projectTrusted: boolean,
-): Record<string, unknown> {
-  const readKey = (
-    value: unknown,
-    snake: string,
-    camel: string,
-  ): { present: boolean; value: unknown } => {
-    if (!isRecord(value)) return { present: false, value: undefined }
-    const raw =
-      value[snake] !== undefined && value[snake] !== null
-        ? value[snake]
-        : value[camel] !== undefined && value[camel] !== null
-          ? value[camel]
-          : undefined
-    return raw === undefined ? { present: false, value: undefined } : { present: true, value: raw }
-  }
-  const fields: ReadonlyArray<readonly [string, string]> = [
-    ['sandbox_mode', 'sandboxMode'],
-    ['approval_policy', 'approvalPolicy'],
-    ['approvals_reviewer', 'approvalsReviewer'],
-  ]
-  const resolved: Record<string, unknown> = {}
-  if (Array.isArray(response.layers) && response.layers.length > 0) {
-    for (const [snake, camel] of fields) {
-      let current: unknown = undefined
-      let hasCurrent = false
-      let ignoredProject = false
-      for (const layer of [...response.layers].reverse()) {
-        const entry = readKey(layer.config, snake, camel)
-        if (!entry.present) continue
-        const active = projectTrusted || layer.name?.type !== 'project'
-        if (!active) {
-          ignoredProject = true
-          continue
-        }
-        current = entry.value
-        hasCurrent = true
-      }
-      if (hasCurrent) {
-        resolved[snake] = current
-      } else if (!ignoredProject) {
-        const fallback = readKey(response.config, snake, camel)
-        if (fallback.present) resolved[snake] = fallback.value
-      }
-    }
-    return resolved
-  }
-  for (const [snake, camel] of fields) {
-    const entry = readKey(response.config, snake, camel)
-    if (entry.present) resolved[snake] = entry.value
-  }
-  return resolved
-}
-
-/**
- * Per-session config Codex takes at start: the folder trusted only once the user let its own
- * `.codex` settings apply, and otherwise untrusted, which loads none of them and keeps app-server
- * from writing the folder as trusted into the user's own `config.toml`; Kettu's MCP, with the
- * folder's own servers off, since Kettu runs those the user let start; the question tool in
- * Default mode for interactive user sessions (including manually created sub-sessions; turned off
- * via `disableDefaultModeRequestUserInput` on delegated child sessions and automated runs so they
- * report blockers back to their parent instead of emitting dangling async question cards); `mcp_tool_list_changed` so
- * Codex refreshes MCP tools mid-session after `notifications/tools/list_changed`; and with Kettu's
- * memory Codex's own off, so it neither reads its memories nor makes them from it.
- */
-interface BuiltSessionConfig {
-  config: Record<string, JsonValue>
-  /** MCP server keys injected dynamically for this thread only (absent from `config.toml`). */
-  dynamicMcpServers: ReadonlySet<string>
-  /** `config/read` response reused when checking Codex's configured `service_tier`. */
-  configResponse?: ConfigReadResponse | null
-  window?: ThreadWindow
-  skills?: SkillPlan
-}
-
-function sessionConfig(
-  cwd: string,
-  options: SessionOptions,
-  folders: readonly string[] = [cwd],
-  configured: ConfiguredMcpServers | null = null,
-): BuiltSessionConfig {
-  const trust_level = options.projectTrusted ? 'trusted' : 'untrusted'
-  const features: Record<string, JsonValue> = {
-    default_mode_request_user_input: !options.disableDefaultModeRequestUserInput,
-    // Codex gates `notifications/tools/list_changed` catalog refreshes behind this flag
-    // (off by default since 0.165.0; Kettu requires >= 0.166.0).
-    mcp_tool_list_changed: true,
-  }
-  const config: Record<string, JsonValue> = {
-    // Codex keeps a folder's trust by its repository's root, which the user may have trusted.
-    projects: Object.fromEntries(
-      [...new Set([cwd, ...folders])].map((folder) => [folder, { trust_level }]),
-    ),
-    features,
-    // Codex warns in the thread that an under-development feature is on.
-    suppress_unstable_features_warning: true,
-    // app-server otherwise keeps a thread loaded, and its writer lock held, for 60 s after Kettu
-    // lets go of it, so the user's own Codex cannot open it for that minute.
-    thread_unload_delay_secs: 0,
-  }
-  const reserved = new Set<string>([
-    ...(configured?.names ?? []),
-    ...(options.mcpServers ?? []).flatMap((server) => server.replaces ?? []),
-    ...(options.projectServers ?? []),
-  ])
-  const used = new Set<string>()
-  const entries: [string, JsonValue][] = []
-  const autoReplaced: string[] = []
-  for (const server of options.mcpServers ?? []) {
-    const entry = codexServer(server)
-    if (!entry) continue
-    const base = server.name.replace(/\s+/g, '_')
-    const taken = (candidate: string) => reserved.has(candidate) || used.has(candidate)
-    let name = base
-    if (taken(name)) {
-      if (configured?.enabled.has(base)) autoReplaced.push(base)
-      name = `${base}-kettu`
-      for (let n = 2; taken(name); n++) name = `${base}-kettu-${n}`
-    }
-    used.add(name)
-    entries.push([name, entry])
-  }
-  // Codex merges an entry into its own one of the same name, so its own copy is only turned off.
-  // When Codex reported its active layers, omit `{ enabled: false }` for keys absent from those
-  // layers (such as an untrusted `.codex/config.toml`), and preserve the active layer's minimal
-  // transport (`command` or `url`) so Codex 0.177.1+ workspace routing reloads still deserialize a
-  // valid disabled `McpServerConfig` instead of rejecting a transport-less `{ enabled: false }`.
-  const off = [
-    ...(options.mcpServers ?? []).flatMap((server) => server.replaces ?? []),
-    ...(options.projectServers ?? []),
-    ...autoReplaced,
-    ...(options.disableNativeComputerUse && configured !== null
-      ? CODEX_COMPUTER_USE_MCP_SERVERS.filter((name) => configured.names.has(name))
-      : []),
-    ...(options.leaveOwnOut ? (configured?.own ?? []) : []),
-  ].filter((name) => !used.has(name) && (configured === null || configured.names.has(name)))
-  for (const name of new Set(off)) {
-    const transport = configured?.transports.get(name)
-    entries.push([name, transport ? { ...transport, enabled: false } : { enabled: false }])
-  }
-  if (entries.length > 0) config.mcp_servers = Object.fromEntries(entries)
-  if (options.memory) {
-    features.memories = false
-    config.memories = { use_memories: false, generate_memories: false }
-  }
-  if (options.disableNativeComputerUse) {
-    features.computer_use = false
-    const disabledPlugins: Record<string, JsonValue> = Object.fromEntries(
-      CODEX_BUNDLED_COMPUTER_USE_PLUGINS.map((id) => [id, { enabled: false }]),
-    )
-    for (const pluginId of configured?.computerUsePlugins ?? []) {
-      disabledPlugins[pluginId] = { enabled: false }
-    }
-    config.plugins = disabledPlugins
-  }
-  if (options.leaveOwnOut) {
-    // Codex's apps are the user's own connectors.
-    features.apps = false
-    const plugins = [...(configured?.ownPlugins ?? [])].map((id) => [id, { enabled: false }])
-    config.plugins = { ...(config.plugins as object), ...Object.fromEntries(plugins) }
-  }
-  return { config, dynamicMcpServers: used }
-}
-
-/** A server as a thread's `mcp_servers` entry; none for SSE, which Codex cannot speak. */
-function codexServer(server: McpServer): JsonValue | null {
-  if (server.type === 'stdio') {
-    return {
-      command: server.command,
-      args: [...server.args],
-      ...(server.env.length > 0
-        ? { env: Object.fromEntries(server.env.map((v) => [v.name, v.value])) }
-        : {}),
-    }
-  }
-  if (server.type === 'sse') return null
-  return {
-    url: server.url,
-    http_headers: Object.fromEntries(server.headers.map((h) => [h.name, h.value])),
-    ...(server.autoAllow && server.autoAllow.length > 0
-      ? {
-          tools: Object.fromEntries(
-            server.autoAllow.map((tool) => [tool, { approval_mode: 'approve' }]),
-          ),
-        }
-      : {}),
-  }
-}
-
-/** What a side question's read-only fork looked at, as the side chat lists it. */
-export function sideStep(item: ThreadItem): SideChatStep | null {
-  switch (item.type) {
-    case 'commandExecution': {
-      const action = item.commandActions[0]
-      if (action?.type === 'read') return { kind: 'read', title: action.name }
-      if (action?.type === 'search')
-        return { kind: 'search', title: action.query ?? action.command }
-      if (action?.type === 'listFiles')
-        return { kind: 'read', title: action.path ?? action.command }
-      return { kind: 'run', title: item.command }
-    }
-    case 'webSearch':
-      return { kind: 'search', title: item.query }
-    case 'mcpToolCall':
-      return { kind: 'other', title: `${item.server} ${item.tool}` }
-    default:
-      return null
-  }
-}
-
-/** The servers' paragraphs, Kettu's memory and the role for the model, as a thread takes them. */
-function developerInstructions(
-  options: SessionOptions,
-): { developerInstructions: string } | Record<string, never> {
-  const prompts = [
-    ...(options.mcpServers ?? []).flatMap((server) =>
-      server.type === 'stdio' ? [] : (server.prompt ?? []),
-    ),
-    ...(options.suggestMarkerPrompt ? [options.suggestMarkerPrompt] : []),
-    ...(options.memory ? [options.memory.text] : []),
-    ...(options.role ? [options.role] : []),
-    ...(options.workspace ? [options.workspace] : []),
-    ...(options.botContext ? [options.botContext] : []),
-  ]
-  return prompts.length > 0 ? { developerInstructions: prompts.join('\n\n') } : {}
 }
 
 /** Per-thread streaming marker stripper and turn tracking for Codex next-message suggestions. */
@@ -727,6 +362,8 @@ interface ThreadRecord {
   id: string
   /** The folder the session was opened in; null for a thread Kettu only saw. */
   cwd: string | null
+  /** Last open arguments kept so a closing thread can be re-resumed before retrying `turn/start`. */
+  opened?: { cwd: string; options: SessionOptions }
   /** Extra directories outside `cwd` granted to this thread's writable sandbox. */
   additionalDirectories: string[]
   /** Whether history uses paginated item listing or legacy `thread/read` turns. */
@@ -808,6 +445,10 @@ interface ThreadRecord {
   approvalPolicyOverride: AskForApproval | null
   /** Latest resolved permission policy reported by Codex for this thread. */
   nativePolicy: Pick<ThreadSettings, 'approvalPolicy' | 'approvalsReviewer' | 'sandbox'> | null
+  /** True when Codex's `config.toml` explicitly sets `model_reasoning_summary` (so turns omit `summary`). */
+  configuredReasoningSummary: boolean
+  /** Effective `features.default_mode_request_user_input` applied when opening/resuming this thread. */
+  defaultModeRequestUserInput: boolean
 }
 
 /** Wire response of Codex 0.164+ `thread/sample`. */
@@ -862,6 +503,8 @@ function threadRecord(
     followConfigPolicy: false,
     approvalPolicyOverride: null,
     nativePolicy: null,
+    configuredReasoningSummary: false,
+    defaultModeRequestUserInput: true,
   }
 }
 
@@ -965,6 +608,14 @@ export interface CodexConnectionTimings {
   rpcStallProbeMs?: number
   /** How long a liveness probe (`account/read`) waits before declaring app-server unresponsive. */
   livenessTimeoutMs?: number
+  /** How long post-`thread/resume` Kettu MCP verification waits for `starting` state. */
+  kettuMcpStartupWaitMs?: number
+  /** How long post-`thread/resume` Kettu MCP recovery waits for `thread/closed` after unsubscribe. */
+  kettuMcpCloseWaitMs?: number
+  /** Opt-in hard abort cap for consecutive identical tool-call loops, or null when off. */
+  toolLoopAbortCap?: () => number | null
+  /** Optional consecutive identical tool-call threshold before the one-time corrective nudge. */
+  toolLoopNudgeThreshold?: number
 }
 
 const DEFAULT_RPC_STALL_PROBE_MS = 15_000
@@ -1037,10 +688,16 @@ export class CodexConnection implements AgentConnection {
   private accountReadSeq = 0
   private accountAppliedSeq = 0
   private readonly startup = new McpStartup()
+  /** Last successful `config/read` MCP layers by `(cwd, projectTrusted)` for transient-error fallback. */
+  private readonly lastConfiguredMcp = new Map<string, ConfiguredMcpServers>()
   private readonly suggestions = new Map<string, CodexSuggestionState>()
   private readonly windows: CodexContextWindows
   private readonly rpcStallProbeMs: number
   private readonly livenessTimeoutMs: number
+  private readonly kettuMcpStartupWaitMs: number | undefined
+  private readonly kettuMcpCloseWaitMs: number | undefined
+  private readonly toolLoopAbortCap: () => number | null
+  private readonly loopGuard: CodexToolLoopController
   private readonly stallTimers = new Set<ReturnType<typeof setTimeout>>()
   private livenessProbe: Promise<boolean> | null = null
   private unresponsiveReported = false
@@ -1053,6 +710,10 @@ export class CodexConnection implements AgentConnection {
   ) {
     this.rpcStallProbeMs = timings.rpcStallProbeMs ?? DEFAULT_RPC_STALL_PROBE_MS
     this.livenessTimeoutMs = timings.livenessTimeoutMs ?? DEFAULT_LIVENESS_TIMEOUT_MS
+    this.kettuMcpStartupWaitMs = timings.kettuMcpStartupWaitMs
+    this.kettuMcpCloseWaitMs = timings.kettuMcpCloseWaitMs
+    this.toolLoopAbortCap = timings.toolLoopAbortCap ?? (() => null)
+    this.loopGuard = new CodexToolLoopController(timings.toolLoopNudgeThreshold)
     this.windows = codexContextWindows(launch, (level, message) => hooks.log(level, message))
     const { stream, close } = messageStream(transport)
     this.closeTransport = close
@@ -1639,6 +1300,9 @@ export class CodexConnection implements AgentConnection {
       if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed')) {
         throw error
       }
+      if (!isUnsupportedRpcError(error)) {
+        this.hooks.log('warn', `Codex config/read failed for ${cwd}: ${(error as Error).message}`)
+      }
       // Older Codex releases without `config/read` fall back cleanly.
       return null
     }
@@ -1656,11 +1320,18 @@ export class CodexConnection implements AgentConnection {
     ) {
       return { mcp: null, response: null }
     }
+    const cacheKey = `${options.projectTrusted === true ? '1' : '0'}:${cwd}`
     const response = await this.readConfigForSession(cwd)
-    return {
-      mcp: response ? extractConfiguredMcp(response, options.projectTrusted === true) : null,
-      response,
+    if (response) {
+      const mcp = extractConfiguredMcp(response, options.projectTrusted === true)
+      this.lastConfiguredMcp.delete(cacheKey)
+      this.lastConfiguredMcp.set(cacheKey, mcp)
+      if (this.lastConfiguredMcp.size > 32) {
+        this.lastConfiguredMcp.delete(this.lastConfiguredMcp.keys().next().value!)
+      }
+      return { mcp, response }
     }
+    return { mcp: this.lastConfiguredMcp.get(cacheKey) ?? null, response: null }
   }
 
   /**
@@ -1690,9 +1361,10 @@ export class CodexConnection implements AgentConnection {
   private async buildSessionConfig(
     cwd: string,
     options: SessionOptions,
+    knownEffort?: string | null,
   ): Promise<BuiltSessionConfig> {
     const skills = await this.skillLists.plan(cwd, options)
-    const built = await this.buildConfigOf(cwd, options)
+    const built = await this.buildConfigOf(cwd, options, knownEffort)
     if (skills.off.length === 0) return { ...built, skills }
     const off = skills.off.map((path) => ({ path, enabled: false }))
     return { ...built, skills, config: { ...built.config, skills: { config: off } } }
@@ -1706,17 +1378,56 @@ export class CodexConnection implements AgentConnection {
     built: BuiltSessionConfig,
     saved = true,
   ): void {
+    record.opened = { cwd, options }
     record.dynamicMcpServers = built.dynamicMcpServers
+    record.configuredReasoningSummary = built.configuredReasoningSummary === true
+    record.defaultModeRequestUserInput = built.defaultModeRequestUserInput !== false
     this.windows.opened(record.id, built.window)
     if (built.skills) this.skillLists.opened(record.id, cwd, options, built.skills, saved)
   }
 
-  private async buildConfigOf(cwd: string, options: SessionOptions): Promise<BuiltSessionConfig> {
+  private async buildConfigOf(
+    cwd: string,
+    options: SessionOptions,
+    knownEffort?: string | null,
+  ): Promise<BuiltSessionConfig> {
     const [folders, configured] = await Promise.all([
       this.trustRoots(cwd, options),
       this.configuredMcpServers(cwd, options),
     ])
-    const built = sessionConfig(cwd, options, folders, configured.mcp)
+    const configResponse =
+      configured.response !== null
+        ? configured.response
+        : options.hidden === undefined
+          ? await this.readConfigForSession(cwd)
+          : null
+    let configuredSummary = configResponse
+      ? extractConfiguredReasoningSummary(configResponse, options.projectTrusted === true)
+      : null
+    let configuredEffort = configResponse
+      ? extractConfiguredReasoningEffort(configResponse, options.projectTrusted === true)
+      : null
+    if (configResponse === null && options.hidden === undefined && this.launch) {
+      const disk = await readCodexReasoningConfig(this.launch.env, {
+        platform: this.launch.platform,
+        specEnv: this.launch.spec.env,
+      })
+      configuredSummary = disk.summary
+      configuredEffort = disk.effort
+    }
+    const disableForPersistent =
+      knownEffort !== undefined
+        ? isPersistentReasoningEffort(knownEffort)
+        : isPersistentReasoningEffort(configuredEffort)
+    const effectiveOptions =
+      disableForPersistent && !options.disableDefaultModeRequestUserInput
+        ? { ...options, disableDefaultModeRequestUserInput: true }
+        : options
+    const built = sessionConfig(cwd, effectiveOptions, folders, configured.mcp)
+    const meta = {
+      configuredReasoningSummary: configuredSummary !== null,
+      defaultModeRequestUserInput: built.defaultModeRequestUserInput,
+    }
     const provider = options.providerLaunch?.codexThreadConfig
     if (provider) {
       const window = provider.window
@@ -1724,10 +1435,19 @@ export class CodexConnection implements AgentConnection {
         : undefined
       const providerConfig = provider.config as Record<string, JsonValue>
       return {
-        config: { ...built.config, ...providerConfig, ...window?.config },
+        config: {
+          ...built.config,
+          ...providerConfig,
+          ...window?.config,
+          ...(built.config.mcp_servers !== undefined
+            ? { mcp_servers: built.config.mcp_servers }
+            : {}),
+        },
         window,
         dynamicMcpServers: built.dynamicMcpServers,
-        configResponse: configured.response,
+        kettuMcpName: built.kettuMcpName,
+        configResponse,
+        ...meta,
       }
     }
     const explicitProvider = explicitCodexModelProvider(options)
@@ -1735,10 +1455,12 @@ export class CodexConnection implements AgentConnection {
       return {
         config: { ...built.config, model_provider: explicitProvider },
         dynamicMcpServers: built.dynamicMcpServers,
-        configResponse: configured.response,
+        kettuMcpName: built.kettuMcpName,
+        configResponse,
+        ...meta,
       }
     }
-    return { ...built, configResponse: configured.response }
+    return { ...built, configResponse, ...meta }
   }
 
   private async record(
@@ -1994,37 +1716,45 @@ export class CodexConnection implements AgentConnection {
     const resolvedModeId: ModeId | null =
       explicitModeId ?? (known && !followSeen ? known.mode : null)
     const mode = resolvedModeId ? modeOf(resolvedModeId) : null
-    const builtConfig = await this.buildSessionConfig(cwd, options)
+    const builtConfig = await this.buildSessionConfig(
+      cwd,
+      options,
+      known ? known.effort : undefined,
+    )
     const resumeKnownModel =
       !codexProvider &&
       known?.model &&
       !(seen?.customProvider && !isCustomModelProvider(explicitProvider))
         ? known.model
         : null
-    const response = await this.resumeThread({
-      threadId,
-      cwd,
-      ...(mode
-        ? {
-            approvalPolicy: mode.approvalPolicy,
-            approvalsReviewer: mode.approvalsReviewer,
-            sandbox: sandboxMode(mode.sandbox),
-          }
-        : {}),
-      config: builtConfig.config,
-      ...(codexProvider
-        ? {
-            modelProvider: codexProvider.modelProvider,
-            model: codexProvider.model,
-            serviceTier: STANDARD_SERVICE_TIER,
-          }
-        : {
-            ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
-            ...(resumeKnownModel ? { model: resumeKnownModel } : {}),
-          }),
-      ...developerInstructions(options),
-      excludeTurns: true,
-    })
+    const response = await this.resumeThreadWithKettuMcp(
+      {
+        threadId,
+        cwd,
+        ...(mode
+          ? {
+              approvalPolicy: mode.approvalPolicy,
+              approvalsReviewer: mode.approvalsReviewer,
+              sandbox: sandboxMode(mode.sandbox),
+            }
+          : {}),
+        config: builtConfig.config,
+        ...(codexProvider
+          ? {
+              modelProvider: codexProvider.modelProvider,
+              model: codexProvider.model,
+              serviceTier: STANDARD_SERVICE_TIER,
+            }
+          : {
+              ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
+              ...(resumeKnownModel ? { model: resumeKnownModel } : {}),
+            }),
+        ...developerInstructions(options),
+        excludeTurns: true,
+      },
+      hidden ? null : builtConfig.kettuMcpName,
+      options.signal,
+    )
     this.activeThreads.note(threadId, response.thread.status)
     const resumedKnown = known && followSeen ? { ...known, mode: modeFromPolicy(response) } : known
     const baseSettings: Settings | undefined =
@@ -2098,53 +1828,68 @@ export class CodexConnection implements AgentConnection {
     return record
   }
 
-  /**
-   * `thread/resume`, retrying once via `thread/unarchive` if Codex reports the thread is still
-   * archived, and retrying while app-server finishes closing the thread for up to 10 s.
-   */
-  private async resumeThread(
+  /** Runs `thread/resume` and verifies/recovers the injected Kettu MCP server when expected. */
+  private async resumeThreadWithKettuMcp(
     params: { threadId: string } & Record<string, unknown>,
+    kettuMcpName: string | null,
+    signal?: AbortSignal,
+    until?: number,
   ): Promise<ThreadResponse> {
-    const until = Date.now() + CLOSING_WAIT_MS
-    let unarchiveAttempted = false
-    for (;;) {
-      try {
-        return await this.call<ThreadResponse>('thread/resume', params)
-      } catch (error) {
-        this.noteHeld(params.threadId, error)
-        if (
-          !unarchiveAttempted &&
-          !this.isClosed &&
-          !this.lifecycle.unarchiveUnsupported &&
-          isArchivedThreadError(error)
-        ) {
-          unarchiveAttempted = true
-          this.hooks.log(
-            'warn',
-            `Codex thread/resume reported archived thread ${params.threadId}; unarchiving and retrying once`,
-          )
-          try {
-            await this.lifecycle.call('thread/unarchive', params.threadId)
-          } catch (unarchiveError) {
-            if (this.lifecycle.noteUnsupported('thread/unarchive', unarchiveError)) throw error
-            if (!(
-              unarchiveError instanceof AgentRequestError &&
-              NOT_ARCHIVED.test(unarchiveError.message)
-            )) {
-              this.hooks.log(
-                'warn',
-                `Codex thread/unarchive retry failed for ${params.threadId}: ${(unarchiveError as Error).message}`,
-              )
-              throw unarchiveError
-            }
+    const beforeStartupVersion = this.startup.version()
+    const response = await this.resumeThread(params, until, signal)
+    if (kettuMcpName === null || this.isClosed || signal?.aborted) return response
+    return ensureResumedKettuMcp({
+      threadId: params.threadId,
+      kettuMcpName,
+      response,
+      beforeStartupVersion,
+      startup: this.startup,
+      listMcpServers: async (id) => {
+        try {
+          return await this.mcpPages(id)
+        } catch (error) {
+          if (this.isClosed) return null
+          if (
+            !isUnsupportedRpcError(error) &&
+            !(error instanceof AgentRequestError && error.code === RESOURCE_NOT_FOUND)
+          ) {
+            this.hooks.log(
+              'warn',
+              `Could not verify Codex MCP server "${kettuMcpName}" on ${id}: ${(error as Error).message}`,
+            )
           }
-          continue
+          return null
         }
-        const closing = error instanceof AgentRequestError && CLOSING.test(error.message)
-        if (!closing || this.isClosed || Date.now() >= until) throw error
-        await this.closedOrAfter(params.threadId, CLOSING_RETRY_MS)
-      }
-    }
+      },
+      unsubscribe: (id) =>
+        this.call<{ status?: string }>('thread/unsubscribe', { threadId: id }).catch(
+          (error: unknown) => {
+            if (this.isClosed) return null
+            this.hooks.log(
+              'warn',
+              `Codex thread/unsubscribe before "${kettuMcpName}" retry failed for ${id}: ${(error as Error).message}`,
+            )
+            return null
+          },
+        ),
+      waitClosed: (id, ms) => this.closedOrAfter(id, ms, signal),
+      retryResume: () => this.resumeThread(params, until, signal),
+      isClosed: () => this.isClosed,
+      log: (level, message) => this.hooks.log(level, message),
+      signal,
+      ...(this.kettuMcpStartupWaitMs !== undefined
+        ? { startupWaitMs: this.kettuMcpStartupWaitMs }
+        : {}),
+      ...(this.kettuMcpCloseWaitMs !== undefined ? { closeWaitMs: this.kettuMcpCloseWaitMs } : {}),
+    })
+  }
+
+  private resumeThread(
+    params: { threadId: string } & Record<string, unknown>,
+    until?: number,
+    signal?: AbortSignal,
+  ): Promise<ThreadResponse> {
+    return this.lifecycle.resume(params, until, signal)
   }
 
   /** Has who holds the thread logged, once a minute for each: a sync tries a held one again. */
@@ -2164,22 +1909,26 @@ export class CodexConnection implements AgentConnection {
         return closed()
       },
       call: (method, params) => this.call(method, params),
-      closedOrAfter: (threadId, ms) => this.closedOrAfter(threadId, ms),
+      closedOrAfter: (threadId, ms, signal) => this.closedOrAfter(threadId, ms, signal),
+      noteHeld: (threadId, error) => this.noteHeld(threadId, error),
       codexHome: () => this.effectiveCodexHome(),
       log: (message) => this.hooks.log('warn', message),
     }
   }
 
-  private closedOrAfter(threadId: string, ms: number): Promise<void> {
+  private closedOrAfter(threadId: string, ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.resolve()
     return new Promise((resolve) => {
       const waiters = this.closedWaiters.get(threadId) ?? new Set<() => void>()
       const done = (): void => {
         clearTimeout(timer)
+        signal?.removeEventListener('abort', done)
         waiters.delete(done)
         if (waiters.size === 0) this.closedWaiters.delete(threadId)
         resolve()
       }
       const timer = setTimeout(done, ms)
+      signal?.addEventListener('abort', done, { once: true })
       waiters.add(done)
       this.closedWaiters.set(threadId, waiters)
     })
@@ -2203,7 +1952,7 @@ export class CodexConnection implements AgentConnection {
       return { modelProvider: seen.modelProvider, model: seen.settings.model || null }
     }
     try {
-      const { thread } = await this.call<ThreadReadResponse>('thread/read', { threadId: sessionId })
+      const { thread } = await this.lifecycle.call<ThreadReadResponse>('thread/read', sessionId)
       const modelProvider = thread.modelProvider?.trim()
       if (!modelProvider) return null
       return { modelProvider, model: thread.model ?? null }
@@ -2285,8 +2034,7 @@ export class CodexConnection implements AgentConnection {
       entries: ThreadItemsListResponse['data']
       thread: Thread | null
     }> => {
-      const { thread } = await this.call<ThreadReadResponse>('thread/read', {
-        threadId,
+      const { thread } = await this.lifecycle.call<ThreadReadResponse>('thread/read', threadId, {
         includeTurns: true,
       })
       return {
@@ -2302,9 +2050,10 @@ export class CodexConnection implements AgentConnection {
       const entries: ThreadItemsListResponse['data'] = []
       let cursor: string | null = null
       do {
-        const page: ThreadItemsListResponse = await this.call<ThreadItemsListResponse>(
+        const page: ThreadItemsListResponse = await this.lifecycle.call<ThreadItemsListResponse>(
           'thread/items/list',
-          { threadId, cursor, limit: 200, sortDirection: 'asc' },
+          threadId,
+          { cursor, limit: 200, sortDirection: 'asc' },
         )
         entries.push(...page.data)
         cursor = page.nextCursor
@@ -2367,8 +2116,7 @@ export class CodexConnection implements AgentConnection {
     let thread = loadedThread
     if (!thread) {
       try {
-        const response = await this.call<ThreadReadResponse>('thread/read', {
-          threadId: childId,
+        const response = await this.lifecycle.call<ThreadReadResponse>('thread/read', childId, {
           includeTurns: false,
         })
         thread = response.thread
@@ -2502,40 +2250,49 @@ export class CodexConnection implements AgentConnection {
     const resolvedModeId: ModeId | null =
       explicitModeId ?? (source && !followSource ? source.mode : null)
     const mode = resolvedModeId ? modeOf(resolvedModeId) : null
-    const builtConfig = await this.buildSessionConfig(cwd, options)
+    const builtConfig = await this.buildSessionConfig(
+      cwd,
+      options,
+      source ? source.effort : undefined,
+    )
     const switchingProviderKind =
       !codexProvider &&
       explicitProvider !== null &&
       from !== undefined &&
       from.customProvider !== explicitCustomProvider
-    const response = await this.call<ThreadResponse>('thread/fork', {
-      threadId: sessionId,
-      ...(lastTurnId ? { lastTurnId } : {}),
-      cwd,
-      ...(mode
-        ? {
-            approvalPolicy: mode.approvalPolicy,
-            approvalsReviewer: mode.approvalsReviewer,
-            sandbox: sandboxMode(mode.sandbox),
-          }
-        : {}),
-      // A fork takes the model and effort of the configuration, not of its source.
-      ...(codexProvider
-        ? {
-            modelProvider: codexProvider.modelProvider,
-            model: codexProvider.model,
-            serviceTier: STANDARD_SERVICE_TIER,
-          }
-        : {
-            ...(source && !switchingProviderKind ? { model: source.model } : {}),
-            ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
-            ...(explicitCustomProvider ? { serviceTier: STANDARD_SERVICE_TIER } : {}),
-          }),
-      config: builtConfig.config,
-      ...developerInstructions(options),
-      ephemeral: hidden,
-      excludeTurns: true,
-    })
+    const response = await this.lifecycle.run(
+      sessionId,
+      () =>
+        this.call<ThreadResponse>('thread/fork', {
+          threadId: sessionId,
+          ...(lastTurnId ? { lastTurnId } : {}),
+          cwd,
+          ...(mode
+            ? {
+                approvalPolicy: mode.approvalPolicy,
+                approvalsReviewer: mode.approvalsReviewer,
+                sandbox: sandboxMode(mode.sandbox),
+              }
+            : {}),
+          // A fork takes the model and effort of the configuration, not of its source.
+          ...(codexProvider
+            ? {
+                modelProvider: codexProvider.modelProvider,
+                model: codexProvider.model,
+                serviceTier: STANDARD_SERVICE_TIER,
+              }
+            : {
+                ...(source && !switchingProviderKind ? { model: source.model } : {}),
+                ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
+                ...(explicitCustomProvider ? { serviceTier: STANDARD_SERVICE_TIER } : {}),
+              }),
+          config: builtConfig.config,
+          ...developerInstructions(options),
+          ephemeral: hidden,
+          excludeTurns: true,
+        }),
+      { signal: options.signal },
+    )
     const { baseSettings, effectiveResponse, isCustom, customEffortLevels } =
       await this.resolveForkProviderState(from, response, options)
     const record = await this.record(
@@ -2589,7 +2346,7 @@ export class CodexConnection implements AgentConnection {
 
   /** Only a paginated thread's history can be cut; a legacy one keeps it in one rollout. */
   async canRewind(sessionId: string): Promise<boolean> {
-    const { thread } = await this.call<ThreadReadResponse>('thread/read', { threadId: sessionId })
+    const { thread } = await this.lifecycle.call<ThreadReadResponse>('thread/read', sessionId)
     return thread.historyMode === 'paginated'
   }
 
@@ -2604,7 +2361,7 @@ export class CodexConnection implements AgentConnection {
     let customProvider =
       this.isCustomProviderThread(sessionId) || isCustomModelProvider(known?.modelProvider)
     if (!known && !customProvider) {
-      const response = await this.call<ThreadReadResponse>('thread/read', { threadId: sessionId })
+      const response = await this.lifecycle.call<ThreadReadResponse>('thread/read', sessionId)
       readThread = response.thread
       customProvider = isCustomModelProvider(readThread.modelProvider)
     }
@@ -2695,9 +2452,10 @@ export class CodexConnection implements AgentConnection {
       const ids = new Set<string>()
       let cursor: string | null = null
       do {
-        const page: ThreadTurnsListResponse = await this.call<ThreadTurnsListResponse>(
+        const page: ThreadTurnsListResponse = await this.lifecycle.call<ThreadTurnsListResponse>(
           'thread/turns/list',
-          { threadId, cursor, limit: 200, itemsView: 'notLoaded' },
+          threadId,
+          { cursor, limit: 200, itemsView: 'notLoaded' },
         )
         for (const turn of page.data) ids.add(turn.id)
         cursor = page.nextCursor
@@ -2711,8 +2469,7 @@ export class CodexConnection implements AgentConnection {
 
   private async readTurnIds(threadId: string): Promise<Set<string> | null> {
     try {
-      const { thread } = await this.call<ThreadReadResponse>('thread/read', {
-        threadId,
+      const { thread } = await this.lifecycle.call<ThreadReadResponse>('thread/read', threadId, {
         includeTurns: true,
       })
       const ids = new Set<string>()
@@ -2799,24 +2556,29 @@ export class CodexConnection implements AgentConnection {
     const skillRoots = options.skillRoots ?? this.skillLists.rootsOf(sessionId)
     const sideOptions = { ...options, mcpServers: servers, ...(skillRoots ? { skillRoots } : {}) }
     const builtConfig = await this.buildSessionConfig(cwd, sideOptions)
-    const response = await this.call<ThreadResponse>('thread/fork', {
-      threadId: sessionId,
-      cwd,
-      approvalPolicy: 'never',
-      approvalsReviewer: 'user',
-      sandbox: 'read-only',
-      ...(codexProvider
-        ? { modelProvider: codexProvider.modelProvider }
-        : explicitProvider
-          ? { modelProvider: explicitProvider }
-          : {}),
-      ...(forkModel ? { model: forkModel } : {}),
-      ...(forkServiceTier !== undefined ? { serviceTier: forkServiceTier } : {}),
-      config: builtConfig.config,
-      ...developerInstructions(options),
-      ephemeral: true,
-      excludeTurns: true,
-    })
+    const response = await this.lifecycle.run(
+      sessionId,
+      () =>
+        this.call<ThreadResponse>('thread/fork', {
+          threadId: sessionId,
+          cwd,
+          approvalPolicy: 'never',
+          approvalsReviewer: 'user',
+          sandbox: 'read-only',
+          ...(codexProvider
+            ? { modelProvider: codexProvider.modelProvider }
+            : explicitProvider
+              ? { modelProvider: explicitProvider }
+              : {}),
+          ...(forkModel ? { model: forkModel } : {}),
+          ...(forkServiceTier !== undefined ? { serviceTier: forkServiceTier } : {}),
+          config: builtConfig.config,
+          ...developerInstructions(options),
+          ephemeral: true,
+          excludeTurns: true,
+        }),
+      { signal },
+    )
     const { baseSettings, effectiveResponse, isCustom, customEffortLevels } =
       await this.resolveForkProviderState(parent, response, options, wantedModel, models)
     const record = await this.record(
@@ -3191,6 +2953,8 @@ export class CodexConnection implements AgentConnection {
       }
       this.pending.delete(id)
       this.suggestions.delete(id)
+      this.startup.clearThread(id)
+      this.loopGuard.delete(id)
     }
   }
 
@@ -3275,6 +3039,8 @@ export class CodexConnection implements AgentConnection {
       record.modelProvider = from.modelProvider
       record.followConfigPolicy = from.followConfigPolicy
       record.nativePolicy = from.nativePolicy
+      record.configuredReasoningSummary = from.configuredReasoningSummary
+      record.defaultModeRequestUserInput = from.defaultModeRequestUserInput
     }
     this.threads.set(id, record)
     return record
@@ -3373,7 +3139,9 @@ export class CodexConnection implements AgentConnection {
   /** Pushes updated model settings to Codex app-server without changing permission mode policy. */
   private async syncThreadSettings(record: ThreadRecord): Promise<void> {
     try {
-      await this.call('thread/settings/update', this.settingsParams(record, true))
+      await this.lifecycle.run(record.id, () =>
+        this.call('thread/settings/update', this.settingsParams(record, true)),
+      )
     } catch (error) {
       if (this.isClosed) throw error
       this.hooks.log(
@@ -3394,7 +3162,9 @@ export class CodexConnection implements AgentConnection {
     record.deferredModeSync = midTurnRestrictedUpgrade
     const approvalPolicy = this.approvalPolicyFor(record, mode, true)
     try {
-      await this.call('thread/settings/update', this.settingsParams(record, true))
+      await this.lifecycle.run(record.id, () =>
+        this.call('thread/settings/update', this.settingsParams(record, true)),
+      )
     } catch (error) {
       if (this.isClosed) throw error
       this.hooks.log(
@@ -3409,19 +3179,20 @@ export class CodexConnection implements AgentConnection {
         child.settings = { ...child.settings, mode: record.settings.mode }
       }
       if (this.isClosed) break
-      await this.call('thread/settings/update', {
-        threadId: childId,
-        approvalPolicy,
-        approvalsReviewer: mode.approvalsReviewer,
-        sandboxPolicy: sandboxPolicyFor(mode, record.additionalDirectories),
-      }).catch((error: unknown) => {
-        if (!this.isClosed) {
-          this.hooks.log(
-            'warn',
-            `Could not update Codex subagent settings for ${childId}: ${(error as Error).message}`,
-          )
-        }
-      })
+      await this.lifecycle
+        .call('thread/settings/update', childId, {
+          approvalPolicy,
+          approvalsReviewer: mode.approvalsReviewer,
+          sandboxPolicy: sandboxPolicyFor(mode, record.additionalDirectories),
+        })
+        .catch((error: unknown) => {
+          if (!this.isClosed) {
+            this.hooks.log(
+              'warn',
+              `Could not update Codex subagent settings for ${childId}: ${(error as Error).message}`,
+            )
+          }
+        })
     }
   }
 
@@ -3784,9 +3555,12 @@ export class CodexConnection implements AgentConnection {
       case 'skills/changed':
         for (const id of this.targets.keys()) void this.publishCommands(id)
         return
-      case 'mcpServer/startupStatus/updated':
-        this.startup.record(params as McpServerStartupNotification)
+      case 'mcpServer/startupStatus/updated': {
+        const update = params as McpServerStartupNotification
+        this.startup.record(update)
+        logMcpStartupFailure(update, (level, message) => this.hooks.log(level, message))
         return
+      }
       case 'error':
         this.turnError(p)
         return
@@ -3849,9 +3623,11 @@ export class CodexConnection implements AgentConnection {
         break
       }
       case 'thread/closed': {
-        for (const done of [...(this.closedWaiters.get(threadId) ?? [])]) done()
+        const waiters = this.closedWaiters.get(threadId)
+        const awaited = (waiters?.size ?? 0) > 0
+        for (const done of [...(waiters ?? [])]) done()
         const rec = this.threads.get(threadId)
-        if (rec && !this.targets.has(threadId) && !this.hasActiveTurn(rec)) {
+        if (rec && !awaited && !this.targets.has(threadId) && !this.hasActiveTurn(rec)) {
           this.dropThread(threadId)
         }
         break
@@ -3912,6 +3688,9 @@ export class CodexConnection implements AgentConnection {
       if (isAsyncQuestion(item)) void this.askAsync(threadId, item)
       if (method === 'item/completed' && isToolResultItem(item)) {
         this.scheduleContextSync(threadId)
+      }
+      if (method === 'item/completed') {
+        this.observeToolLoop(threadId, item)
       }
     }
     if (method === 'thread/tokenUsage/updated') {
@@ -4030,6 +3809,7 @@ export class CodexConnection implements AgentConnection {
     if (record.abandonedTurnIds.has(rootTurnId) || record.abandonedTurnIds.has(turn.id)) return
     if (record.running === null && (turn.rootTurnId === undefined || turn.rootTurnId === turn.id)) {
       this.resetCodexSuggestion(threadId)
+      this.loopGuard.reset(threadId)
     }
     record.running = { id: turn.id, usage: null, error: null }
     record.lastCompletedTurnId = null
@@ -4214,6 +3994,7 @@ export class CodexConnection implements AgentConnection {
     const matchesAgentTurn =
       !matchesPrompt && record.agentTurnId !== null && record.agentTurnId === turn.id
     const finishMode: 'end' | 'abort' = turn.status === 'completed' ? 'end' : 'abort'
+    if (matchesPrompt || matchesAgentTurn) this.loopGuard.reset(threadId)
     if (!matchesPrompt && !matchesAgentTurn) {
       if (this.parents.has(threadId)) {
         this.finishCodexSuggestion(record, this.targets.get(threadId), finishMode)
@@ -4548,7 +4329,7 @@ export class CodexConnection implements AgentConnection {
     return {
       threadId: record.id,
       ...permissionOverrides,
-      summary: 'auto',
+      ...(record.configuredReasoningSummary ? {} : { summary: 'auto' }),
       ...(settings.model ? { model: settings.model } : {}),
       ...(settings.effort ? { effort: settings.effort } : {}),
       // Omit serviceTier when the model advertises no speed tiers or does not support the chosen tier.
@@ -4577,39 +4358,115 @@ export class CodexConnection implements AgentConnection {
   }
 
   /**
-   * Skills Kettu gave another thread since this one opened would show here too: app-server loads
-   * the thread again with those turned off, which keeps its history.
+   * Reloads an open thread before its next turn when another thread changed app-server's skill
+   * list or when switching into/out of Codex's `persistent` effort requires toggling
+   * `features.default_mode_request_user_input`.
    */
   private async followSkills(record: ThreadRecord): Promise<void> {
-    const opened = this.skillLists.stale(record.id)
-    if (!opened?.saved || this.descendantsOf(record.id).some((id) => this.threads.get(id)?.running))
-      return
+    const staleSkills = this.skillLists.stale(record.id)
+    const wantDefaultQuestions =
+      record.opened !== undefined
+        ? !(
+            record.opened.options.disableDefaultModeRequestUserInput === true ||
+            isPersistentReasoningEffort(record.settings.effort)
+          )
+        : record.defaultModeRequestUserInput
+    const featureChanged =
+      !record.hidden &&
+      record.prompted &&
+      record.opened !== undefined &&
+      wantDefaultQuestions !== record.defaultModeRequestUserInput
+    if (!staleSkills?.saved && !featureChanged) return
+    if (this.descendantsOf(record.id).some((id) => this.threads.get(id)?.running)) return
+    const opened = staleSkills ?? record.opened
+    if (!opened) return
     const { cwd, options } = opened
-    const built = await this.buildSessionConfig(cwd, options)
+    const built = await this.buildSessionConfig(cwd, options, record.settings.effort)
     const provider =
       options.providerLaunch?.codexThreadConfig?.modelProvider ??
       explicitCodexModelProvider(options)
     await this.call('thread/unsubscribe', { threadId: record.id })
-    await this.resumeThread({
-      threadId: record.id,
-      cwd,
-      config: built.config,
-      ...(provider ? { modelProvider: provider } : {}),
-      ...(record.settings.model ? { model: record.settings.model } : {}),
-      ...developerInstructions(options),
-      excludeTurns: true,
-    })
+    await this.resumeThreadWithKettuMcp(
+      {
+        threadId: record.id,
+        cwd,
+        config: built.config,
+        ...(provider ? { modelProvider: provider } : {}),
+        ...(record.settings.model ? { model: record.settings.model } : {}),
+        ...developerInstructions(options),
+        excludeTurns: true,
+      },
+      record.hidden ? null : built.kettuMcpName,
+    )
     this.noteOpened(record, cwd, options, built)
     void this.publishCommands(record.id)
   }
 
-  private startTurn(
+  /** Re-resumes a thread after `turn/start` raced with teardown so the retried turn finds it loaded. */
+  private async reopenClosingThread(record: ThreadRecord, until: number): Promise<void> {
+    const cwd = record.opened?.cwd ?? record.cwd
+    const options = record.opened?.options ?? {}
+    const built = cwd ? await this.buildSessionConfig(cwd, options, record.settings.effort) : null
+    const mode = !record.followConfigPolicy ? modeOf(record.settings.mode) : null
+    const codexProvider = options.providerLaunch?.codexThreadConfig
+    const explicitProvider = explicitCodexModelProvider(options)
+    const modelProvider =
+      codexProvider?.modelProvider ??
+      explicitProvider ??
+      (record.customProvider ? record.modelProvider : null)
+    const model = record.settings.model || codexProvider?.model || ''
+    const response = await this.resumeThreadWithKettuMcp(
+      {
+        threadId: record.id,
+        ...(cwd ? { cwd } : {}),
+        ...(mode
+          ? {
+              approvalPolicy: mode.approvalPolicy,
+              approvalsReviewer: mode.approvalsReviewer,
+              sandbox: sandboxMode(mode.sandbox),
+            }
+          : {}),
+        ...(built ? { config: built.config } : {}),
+        ...(modelProvider ? { modelProvider } : {}),
+        ...(model ? { model } : {}),
+        ...(codexProvider || isCustomModelProvider(modelProvider)
+          ? { serviceTier: STANDARD_SERVICE_TIER }
+          : {}),
+        ...developerInstructions(options),
+        excludeTurns: true,
+      },
+      record.hidden ? null : (built?.kettuMcpName ?? null),
+      options.signal,
+      until,
+    )
+    this.activeThreads.note(record.id, response.thread.status)
+    if (cwd && built) this.noteOpened(record, cwd, options, built)
+    this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
+  }
+
+  private async startTurn(
     record: ThreadRecord,
     input: Parameters<CodexConnection['turnParams']>[1],
-  ): Promise<{ turn: Turn }> {
-    return this.skillLists.startTurn(record.id, () =>
-      this.call('turn/start', this.turnParams(record, input)),
-    )
+    prompting?: Prompting,
+  ): Promise<{ turn: Turn } | null> {
+    const until = Date.now() + CLOSING_WAIT_MS
+    try {
+      return await this.lifecycle.run(
+        record.id,
+        () =>
+          this.skillLists.startTurn(record.id, () =>
+            this.call<{ turn: Turn }>('turn/start', this.turnParams(record, input)),
+          ),
+        {
+          until,
+          shouldRetry: () => !prompting?.cancel,
+          beforeRetry: () => this.reopenClosingThread(record, until),
+        },
+      )
+    } catch (error) {
+      if (prompting && this.cancelPendingTurn(record, prompting)) return null
+      throw error
+    }
   }
 
   private promptTurn(
@@ -4630,7 +4487,8 @@ export class CodexConnection implements AgentConnection {
         : mode.sandbox.type
       record.activeTurnSandbox = record.sandboxConstrained ? 'workspaceWrite' : turnSandbox
       record.deferredModeSync = false
-      const response = await this.startTurn(record, userInputs(prompt, options))
+      const response = await this.startTurn(record, userInputs(prompt, options), prompting)
+      if (!response) return null
       sent?.(response.turn.id)
       return response.turn.id
     })
@@ -4803,6 +4661,42 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
+  /** Observes completed tool items on live turns to nudge once or abort on opt-in hard caps. */
+  private observeToolLoop(threadId: string, item: ThreadItem): void {
+    const record = this.threads.get(threadId)
+    if (
+      !record ||
+      record.hidden ||
+      this.collectors.has(threadId) ||
+      !record.running ||
+      record.prompting?.cancel === true ||
+      record.prompting?.interruptedTurnId !== null
+    ) {
+      return
+    }
+    const turnId = record.running.id
+    this.loopGuard.observeItem(threadId, item, this.toolLoopAbortCap(), {
+      steer: (message) =>
+        this.rpcRequest(
+          'turn/steer',
+          {
+            threadId,
+            input: [{ type: 'text', text: message, text_elements: [] }],
+            expectedTurnId: turnId,
+          },
+          { watchStall: true },
+        ),
+      abort: async (notice) => {
+        const target = this.targets.get(threadId)
+        if (target) target.apply({ patches: [{ op: 'entry.add', entry: notice }], effects: [] })
+        await this.cancel(threadId)
+      },
+      nextNoticeId: () =>
+        this.targets.get(threadId)?.context().nextId() ?? `tool-loop-${Date.now()}`,
+      log: (level, message) => this.hooks.log(level, message),
+    })
+  }
+
   /** `turn/steer` into the running turn; with no turn, or another one now, the message stays. */
   async steer(
     sessionId: string,
@@ -4824,6 +4718,7 @@ export class CodexConnection implements AgentConnection {
         },
         { watchStall: true },
       )
+      this.loopGuard.reset(sessionId)
       this.flushCodexSuggestionBoundary(sessionId, this.targets.get(sessionId), false)
       return 'injected'
     } catch (error) {
@@ -5094,7 +4989,16 @@ export class CodexConnection implements AgentConnection {
     return this.runTurn(record, async (prompting) => {
       await this.listModels()
       if (this.cancelPendingTurn(record, prompting)) return null
-      await this.call('thread/settings/update', this.settingsParams(record))
+      try {
+        await this.lifecycle.run(
+          record.id,
+          () => this.call('thread/settings/update', this.settingsParams(record)),
+          { shouldRetry: () => !prompting.cancel },
+        )
+      } catch (error) {
+        if (this.cancelPendingTurn(record, prompting)) return null
+        throw error
+      }
       if (this.cancelPendingTurn(record, prompting)) return null
       return start(prompting)
     })
@@ -5144,10 +5048,12 @@ export class CodexConnection implements AgentConnection {
       await this.call<ThreadGoalSetResponse>('thread/goal/set', { threadId: record.id, ...goal })
       if (await this.goalStarted(record, prompting)) return null
       if (this.cancelPendingTurn(record, prompting)) return null
-      const response = await this.startTurn(record, [
-        { type: 'text', text: GOAL_CONTINUATION, text_elements: [] },
-      ])
-      return response.turn.id
+      const response = await this.startTurn(
+        record,
+        [{ type: 'text', text: GOAL_CONTINUATION, text_elements: [] }],
+        prompting,
+      )
+      return response ? response.turn.id : null
     })
   }
 

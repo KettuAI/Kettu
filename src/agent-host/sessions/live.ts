@@ -200,7 +200,7 @@ export interface Turn {
   /** Whether `connection.prompt(...)` has been dispatched for the current attempt (or an agent turn). */
   promptDispatched?: boolean
   /** Queued item ids that asked to steer before `promptDispatched` became true. */
-  deferredSteers?: Set<string>
+  deferredSteers?: Map<string, { quickReply?: true }>
   /** What must finish before the agent gets the prompt; the turn fails when it does. */
   ready?: Promise<void>
   /** Whether its message goes to the agent (`giving`) or got there (`given`); unset before. */
@@ -251,6 +251,8 @@ export interface Turn {
   hadOutput: boolean
   /** True once the human user directly steered a message in Kettu during this turn. */
   userAttended?: boolean
+  /** True once this turn explicitly posted a `failed` item via `post_inbox`. */
+  postedFailedInbox?: boolean
   /** Told once it has ended, as an edit from a message waits for the turn it stops. */
   ends: (() => void)[]
   /** The next message the agent's tool suggested in the turn, shown once it ends normally. */

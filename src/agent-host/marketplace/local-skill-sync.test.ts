@@ -1,5 +1,6 @@
 import {
   chmod,
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
@@ -320,5 +321,158 @@ describe('sessions during a sync', () => {
     const left = await readdir(path.dirname(versions[0]!))
     expect(left).toContain(path.basename(versions[2]!))
     expect(left).not.toContain(path.basename(versions[1]!))
+  })
+})
+
+const CAN_TEST_CHMOD = process.platform !== 'win32' && process.getuid?.() !== 0
+
+function errnoError(code: string, message = code): NodeJS.ErrnoException {
+  const err = new Error(message) as NodeJS.ErrnoException
+  err.code = code
+  return err
+}
+
+describe('exportCustomSkillsForSync read error handling (#12438)', () => {
+  async function installWithNotes(service: MarketSkillsService): Promise<string> {
+    const folder = await put(path.join(root, 'src', 'custom-notes'), {
+      'SKILL.md': md('custom-notes', 'Original.'),
+      'notes.md': 'keep me',
+      'refs/guide.md': 'reference',
+    })
+    kept = [...kept, await service.add({ kind: 'local', path: folder })]
+    return service.managedSkillDir(kept[0]!)
+  }
+
+  it.skipIf(!CAN_TEST_CHMOD)(
+    'aborts with EACCES instead of exporting an incomplete file list when a file or directory is unreadable',
+    async () => {
+      const service = makeService()
+      const managedDir = await installWithNotes(service)
+      const notesPath = path.join(managedDir, 'notes.md')
+      const refsDir = path.join(managedDir, 'refs')
+
+      const baseline = await service.exportCustomSkillsForSync()
+      expect(baseline).toHaveLength(1)
+      expect(baseline[0]!.files.map((f) => f.relativePath)).toEqual([
+        'notes.md',
+        'refs/guide.md',
+        'SKILL.md',
+      ])
+
+      // 1. Auxiliary file chmod 000 -> EACCES aborts export instead of dropping notes.md.
+      await chmod(notesPath, 0o000)
+      try {
+        await expect(service.exportCustomSkillsForSync()).rejects.toMatchObject({ code: 'EACCES' })
+      } finally {
+        await chmod(notesPath, 0o644).catch(() => {})
+      }
+
+      // 2. Nested subdirectory chmod 000 -> EACCES on readdir aborts export.
+      await chmod(refsDir, 0o000)
+      try {
+        await expect(service.exportCustomSkillsForSync()).rejects.toMatchObject({ code: 'EACCES' })
+      } finally {
+        await chmod(refsDir, 0o755).catch(() => {})
+      }
+
+      // 3. Skill root directory chmod 000 -> EACCES aborts export instead of omitting whole skill.
+      await chmod(managedDir, 0o000)
+      try {
+        await expect(service.exportCustomSkillsForSync()).rejects.toMatchObject({ code: 'EACCES' })
+      } finally {
+        await chmod(managedDir, 0o755).catch(() => {})
+      }
+
+      // 4. After restoring permissions, full file list exports cleanly again.
+      const recovered = await service.exportCustomSkillsForSync()
+      expect(recovered[0]!.files.map((f) => f.relativePath)).toEqual([
+        'notes.md',
+        'refs/guide.md',
+        'SKILL.md',
+      ])
+    },
+  )
+
+  it.each(['EACCES', 'EPERM', 'EBUSY'] as const)(
+    'propagates %s from readFile, lstat, and readdir instead of silently skipping entries',
+    async (code) => {
+      const service = makeService()
+      const managedDir = await installWithNotes(service)
+      const notesPath = path.join(managedDir, 'notes.md')
+      const refsDir = path.join(managedDir, 'refs')
+
+      await expect(
+        service.exportCustomSkillsForSync({
+          readFile: async (filePath) => {
+            if (filePath === notesPath) throw errnoError(code)
+            return readFile(filePath)
+          },
+        }),
+      ).rejects.toMatchObject({ code })
+
+      await expect(
+        service.exportCustomSkillsForSync({
+          lstat: async (targetPath) => {
+            if (targetPath === notesPath) throw errnoError(code)
+            return lstat(targetPath)
+          },
+        }),
+      ).rejects.toMatchObject({ code })
+
+      await expect(
+        service.exportCustomSkillsForSync({
+          lstat: async (targetPath) => {
+            if (targetPath === managedDir) throw errnoError(code)
+            return lstat(targetPath)
+          },
+        }),
+      ).rejects.toMatchObject({ code })
+
+      await expect(
+        service.exportCustomSkillsForSync({
+          readdir: async (dirPath, options) => {
+            if (dirPath === refsDir) throw errnoError(code)
+            return readdir(dirPath, options)
+          },
+        }),
+      ).rejects.toMatchObject({ code })
+    },
+  )
+
+  it('preserves ENOENT deletion behavior for vanished files, subdirs, and removed skills', async () => {
+    const service = makeService()
+    const managedDir = await installWithNotes(service)
+    const notesPath = path.join(managedDir, 'notes.md')
+    const refsDir = path.join(managedDir, 'refs')
+
+    // Mid-walk ENOENT on a single file skips only that vanished file.
+    const vanishedFile = await service.exportCustomSkillsForSync({
+      readFile: async (filePath) => {
+        if (filePath === notesPath) throw errnoError('ENOENT')
+        return readFile(filePath)
+      },
+    })
+    expect(vanishedFile[0]!.files.map((f) => f.relativePath)).toEqual(['refs/guide.md', 'SKILL.md'])
+
+    // Mid-walk ENOENT on a subdirectory skips only that vanished directory.
+    const vanishedDir = await service.exportCustomSkillsForSync({
+      readdir: async (dirPath, options) => {
+        if (dirPath === refsDir) throw errnoError('ENOENT')
+        return readdir(dirPath, options)
+      },
+    })
+    expect(vanishedDir[0]!.files.map((f) => f.relativePath)).toEqual(['notes.md', 'SKILL.md'])
+
+    // Genuine file removal on disk omits the deleted file cleanly.
+    await rm(notesPath)
+    const afterFileDelete = await service.exportCustomSkillsForSync()
+    expect(afterFileDelete[0]!.files.map((f) => f.relativePath)).toEqual([
+      'refs/guide.md',
+      'SKILL.md',
+    ])
+
+    // Genuine skill folder removal (ENOENT on root lstat) returns empty cleanly.
+    await rm(managedDir, { recursive: true, force: true })
+    expect(await service.exportCustomSkillsForSync()).toEqual([])
   })
 })

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   BOT_DELIVERY_ACTION_NOTE_SINCE,
+  botDeliveryHasPr,
   botDeliveryHasSteps,
   botDeliveryMerged,
   botDeliveryStuck,
+  botDeliveryStuckStep,
   botDeliveryWaits,
   hasPendingBotDelivery,
   hostSupportsBotDeliveryActionNote,
@@ -17,17 +19,25 @@ import {
   deliveryAfterAction,
   deliveryCleaned,
   deliveryContext,
+  deliveryEndTriage,
   deliveryFromReport,
   deliveryMerged,
   deliveryNextText,
   deliveryPassed,
+  deliveryStartTriage,
   deliveryStopped,
+  deliverySynced,
   extractWorkDeliveryRules,
+  extractWorkRoleRules,
+  isBotWorkRulesContext,
   isLegacyBotWorkRoleContext,
   isMissingWorktreeOrRepoError,
+  nonWorktreeBotWorkContext,
   sanitizeLegacyBotWorkContext,
+  workRulesContext,
   type BotDeliveryReport,
 } from './delivery'
+import { startsWithPromptHeader, stripPromptHeaders } from '@shared/prompt-headers'
 
 const BASE_REPORT: BotDeliveryReport = {
   summary: 'Shipped feature',
@@ -274,6 +284,130 @@ describe('Bot worktree context ROLE.md isolation (#6363)', () => {
       '\n',
     )
     expect(extractWorkDeliveryRules(role)).toBe('')
+  })
+
+  it('prevents orchestrator-tool leaks and false drops of worker-facing delivery rules (#11661)', () => {
+    const role = [
+      '# Main Coordinator',
+      '- 定期调用 `get_session` 和 `read_session_history` 巡检工作子会话，已完成代码提交的会话通过 `send_message` 提醒或 `stop_session` 停止。',
+      '- 调用 `archive_session` 归档已合并的子会话。',
+      '',
+      '## 交付规范',
+      '- 派发的工作会话在完成代码改动后必须调用 `report_delivery`：',
+      '  - `summary` 用一句话写清改了什么',
+      '  - `checks` 列出运行过的检查项',
+      '- 收到派发任务并修改代码后，提交前跑完 `pnpm test` 再提 PR 到 `dev`',
+      '- 不要派发其他工作会话来审查，直接走交付',
+      '- 定期用 `get_session` 检查提交状态并汇报',
+      '  ```bash',
+      '  # orchestrator patrol: call get_session and stop_session',
+      '  ```',
+      '',
+      '## Delivery Rules',
+      '- Dispatched work sessions must call `report_delivery` with `rule` and `steps` before finishing.',
+      '- Dispatch a separate review session before merging:',
+      '  - Pick another model',
+    ].join('\n')
+
+    const extracted = extractWorkDeliveryRules(role)
+    expect(extracted).toContain('派发的工作会话在完成代码改动后必须调用 `report_delivery`')
+    expect(extracted).toContain('`summary` 用一句话写清改了什么')
+    expect(extracted).toContain('`checks` 列出运行过的检查项')
+    expect(extracted).toContain('收到派发任务并修改代码后，提交前跑完 `pnpm test` 再提 PR 到 `dev`')
+    expect(extracted).toContain('Dispatched work sessions must call `report_delivery`')
+    // Orchestrator tools and imperative dispatch directives remain stripped.
+    expect(extracted).not.toContain('get_session')
+    expect(extracted).not.toContain('read_session_history')
+    expect(extracted).not.toContain('send_message')
+    expect(extracted).not.toContain('stop_session')
+    expect(extracted).not.toContain('archive_session')
+    expect(extracted).not.toContain('不要派发其他工作会话')
+    expect(extracted).not.toContain('Dispatch a separate review session')
+    expect(extracted).not.toContain('Pick another model')
+  })
+
+  it('extracts explicit Work Rules / Coding Rules sections for all Bot work sub-sessions while isolating default coordinator instructions (#11661)', () => {
+    const role = [
+      '# Coordinator',
+      '你只负责统筹调度。收到新需求先用 `start_session` 派发工作子会话，并定期 `get_session` 巡检。',
+      '',
+      '## 编码规范',
+      '- 单文件不超过 500 行，超过请拆出辅助模块。',
+      '- 禁止在渲染层引入 Node.js 内置模块。',
+      '',
+      '### 命令超时纪律',
+      '- 执行耗时命令必须显式设置超时参数，防止卡死。',
+      '',
+      '### 派发与分流',
+      '- 复杂需求先拆成多个子会话。',
+      '',
+      '## Work Rules',
+      '- Always quote exact file paths and line numbers in read-only inspection findings.',
+      '',
+      '## 交付规则',
+      '- 修改代码后运行 `pnpm lint` 并提 PR 到 `dev`。',
+    ].join('\n')
+
+    const workRules = extractWorkRoleRules(role)
+    expect(workRules).toContain('## 编码规范')
+    expect(workRules).toContain('单文件不超过 500 行')
+    expect(workRules).toContain('### 命令超时纪律')
+    expect(workRules).toContain('执行耗时命令必须显式设置超时参数')
+    expect(workRules).toContain('## Work Rules')
+    expect(workRules).toContain('Always quote exact file paths and line numbers')
+    // Orchestration headings and delivery headings do not leak into explicit work rules.
+    expect(workRules).not.toContain('统筹调度')
+    expect(workRules).not.toContain('start_session')
+    expect(workRules).not.toContain('### 派发与分流')
+    expect(workRules).not.toContain('拆成多个子会话')
+    expect(workRules).not.toContain('## 交付规则')
+
+    // Delivery rules stay separate and are not duplicated with explicit work rules.
+    const deliveryRules = extractWorkDeliveryRules(role)
+    expect(deliveryRules).toContain('## 交付规则')
+    expect(deliveryRules).toContain('pnpm lint')
+    expect(deliveryRules).not.toContain('## 编码规范')
+    expect(deliveryRules).not.toContain('单文件不超过 500 行')
+
+    // Non-worktree context emits <kettu-bot-work-rules> without git worktree / report_delivery instructions.
+    const nonWt = workRulesContext({ botName: 'Dev', botHandle: 'dev', role })
+    expect(nonWt).not.toBeNull()
+    expect(isBotWorkRulesContext(nonWt)).toBe(true)
+    expect(startsWithPromptHeader(nonWt!)).toBe(true)
+    expect(stripPromptHeaders(`${nonWt!}\nInspect parser.ts`)).toBe('Inspect parser.ts')
+    expect(nonWt).toContain('## Work rules (from ROLE.md)')
+    expect(nonWt).toContain('单文件不超过 500 行')
+    expect(nonWt).toContain('Always quote exact file paths')
+    expect(nonWt).not.toContain('report_delivery')
+    expect(nonWt).not.toContain('git worktree')
+    expect(nonWt).not.toContain('统筹调度')
+
+    // Worktree deliveryContext includes both explicit work rules and code-change delivery rules.
+    const wt = deliveryContext({ botName: 'Dev', botHandle: 'dev', branch: 'kettu/fix', role })
+    expect(wt).toContain('## Work rules (from ROLE.md)')
+    expect(wt).toContain('单文件不超过 500 行')
+    expect(wt).toContain('## Delivery & check rules (apply only when changing code)')
+    expect(wt).toContain('pnpm lint')
+    expect(wt).not.toContain('统筹调度')
+
+    // Remote non-Git fallback downgrades <kettu-bot-work> with explicit work rules into <kettu-bot-work-rules>.
+    const downgraded = nonWorktreeBotWorkContext(wt)
+    expect(downgraded).not.toBeNull()
+    expect(isBotWorkRulesContext(downgraded)).toBe(true)
+    expect(downgraded).toContain('单文件不超过 500 行')
+    expect(downgraded).not.toContain('report_delivery')
+    expect(downgraded).not.toContain('pnpm lint')
+
+    // Without an explicit Work Rules / Coding Rules heading, non-worktree context stays null.
+    const coordinatorOnly = '你只负责统筹调度。## Delivery\n- Open a PR into dev.'
+    expect(workRulesContext({ botName: 'Dev', botHandle: 'dev', role: coordinatorOnly })).toBeNull()
+    const wtWithoutWorkRules = deliveryContext({
+      botName: 'Dev',
+      botHandle: 'dev',
+      branch: 'kettu/fix',
+      role: coordinatorOnly,
+    })
+    expect(nonWorktreeBotWorkContext(wtWithoutWorkRules)).toBeNull()
   })
 })
 
@@ -691,5 +825,125 @@ describe('chat prompt settlement and rule-less follow-up steps for Bot delivery 
       { kind: 'pr', state: 'done', pr: 406 },
     ])
     expect(botDeliveryWaits(freshAfterRework)).toBe(false)
+  })
+})
+
+describe('Bot-chat triage and PR-preserving merge recovery for stuck deliveries', () => {
+  it('holds stuck rule-based deliveries out of Waiting for you while triaging, and settles or falls back cleanly', () => {
+    const stuck: BotDelivery = {
+      summary: 'Fix sync dotfiles and move reads',
+      checks: [{ name: 'Tests', ok: true, count: 82 }],
+      checksMs: 32_000,
+      rule: 'Open a --base dev PR and squash-merge into dev once all required checks pass green.',
+      steps: [
+        { kind: 'push', state: 'done' },
+        { kind: 'pr', state: 'done', pr: 13067 },
+        { kind: 'ci', state: 'failed', passed: 8, total: 10 },
+        { kind: 'merge', state: 'todo', into: 'dev' },
+        { kind: 'cleanup', state: 'todo' },
+      ],
+      base: 'dev',
+      added: 120,
+      removed: 20,
+      files: 6,
+      stoppedAt: 1500,
+      reportedAt: 1000,
+    }
+
+    expect(botDeliveryHasPr(stuck)).toBe(true)
+    expect(botDeliveryStuck(stuck)).toMatchObject({ step: { kind: 'ci' }, failed: true })
+    expect(botDeliveryWaits(stuck)).toBe(true)
+
+    const triaging = deliveryStartTriage(stuck)
+    expect(triaging.triaging).toBe(true)
+    expect(parseBotDelivery(triaging)?.triaging).toBe(true)
+    expect(botDeliveryStuck(triaging)).toBeNull()
+    expect(botDeliveryStuckStep(triaging)).toMatchObject({ step: { kind: 'ci' }, failed: true })
+    expect(botDeliveryWaits(triaging)).toBe(false)
+    expect(isBotDeliveryPendingDecision(triaging)).toBe(false)
+    expect(hasPendingBotDelivery(triaging)).toBe(true)
+
+    // Remote sync preserves and clears triaging.
+    const syncedOn = deliverySynced(stuck, triaging)
+    expect(syncedOn.triaging).toBe(true)
+
+    // Fallback when Bot chat cannot handle it restores stuck waiting state.
+    const escalated = deliveryEndTriage(triaging)
+    expect(escalated.triaging).toBeUndefined()
+    expect(botDeliveryStuck(escalated)).toMatchObject({ step: { kind: 'ci' }, failed: true })
+    expect(botDeliveryWaits(escalated)).toBe(true)
+    expect(deliverySynced(syncedOn, escalated).triaging).toBeUndefined()
+
+    // Normal Bot chat turn settles triaging into passedAt.
+    const settled = deliveryPassed(triaging, 2500)
+    expect(settled.passedAt).toBe(2500)
+    expect(settled.triaging).toBeUndefined()
+    expect(settled.stoppedAt).toBeUndefined()
+    expect(botDeliveryWaits(settled)).toBe(false)
+    expect(botDeliveryStuck(settled)).toBeNull()
+
+    // No-rule deliveries are never put into triage.
+    const noRule = deliveryFromReport(
+      undefined,
+      BASE_REPORT,
+      { base: 'dev', added: 5, removed: 1, files: 1, uncommitted: 0 },
+      1000,
+    )
+    expect(botDeliveryHasPr(noRule)).toBe(false)
+    expect(deliveryStartTriage(noRule)).toBe(noRule)
+  })
+
+  it('preserves completed push, PR number, and CI steps when merging a stuck PR delivery', () => {
+    const stuckWithPr: BotDelivery = {
+      summary: 'Fix sync dotfiles',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 5000,
+      rule: 'Open a --base dev PR and merge when CI is green.',
+      steps: [
+        { kind: 'push', state: 'done' },
+        { kind: 'pr', state: 'done', pr: 13067 },
+        { kind: 'ci', state: 'failed', passed: 8, total: 10 },
+        { kind: 'merge', state: 'todo', into: 'dev' },
+        { kind: 'cleanup', state: 'todo' },
+      ],
+      base: 'dev',
+      added: 40,
+      removed: 10,
+      files: 3,
+      stoppedAt: 1500,
+      reportedAt: 1000,
+    }
+
+    const afterMerge = deliveryAfterAction(stuckWithPr, 'merge')
+    expect(afterMerge.choice).toBe('merge')
+    expect(afterMerge.stoppedAt).toBeUndefined()
+    expect(afterMerge.steps).toEqual([
+      { kind: 'push', state: 'done' },
+      { kind: 'pr', state: 'done', pr: 13067 },
+      { kind: 'ci', state: 'todo' },
+      { kind: 'merge', state: 'todo', into: 'dev' },
+      { kind: 'cleanup', state: 'todo' },
+    ])
+    expect(botDeliveryWaits(afterMerge)).toBe(false)
+    expect(deliveryActionText('merge', afterMerge)).toContain('pull request #13067 into dev')
+
+    // If CI already passed and only merge failed, keep ci: done intact.
+    const ciGreenMergeFailed: BotDelivery = {
+      ...stuckWithPr,
+      steps: [
+        { kind: 'push', state: 'done' },
+        { kind: 'pr', state: 'done', pr: 13067 },
+        { kind: 'ci', state: 'done', passed: 10, total: 10 },
+        { kind: 'merge', state: 'failed', into: 'dev' },
+        { kind: 'cleanup', state: 'todo' },
+      ],
+    }
+    expect(deliveryAfterAction(ciGreenMergeFailed, 'merge').steps).toEqual([
+      { kind: 'push', state: 'done' },
+      { kind: 'pr', state: 'done', pr: 13067 },
+      { kind: 'ci', state: 'done', passed: 10, total: 10 },
+      { kind: 'merge', state: 'todo', into: 'dev' },
+      { kind: 'cleanup', state: 'todo' },
+    ])
   })
 })

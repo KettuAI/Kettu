@@ -2,13 +2,72 @@
 
 import {
   decodeSyncItemId,
+  encodeSyncItemId,
   SYNC_HASHED_ITEM_ID_PREFIX,
   type ConfigSyncDomain,
   type SyncOptionalDomains,
 } from '@shared/config-sync'
 import type { SyncUnavailableScope } from '@shared/config-sync-bridge'
 
-/** 匹配带冒号前缀的逻辑键或其超长哈希截断传输键（`_h1_<stem>-...` / `_h1_<stem>_...`）。 */
+/** Collection item that exists locally on disk but could not be read due to a non-ENOENT error. */
+export interface FailedSyncItem {
+  domain: Exclude<ConfigSyncDomain, 'settings'>
+  itemId: string
+}
+
+/** Combined scope-level and item-level unavailability filter shielding local files from sync loss. */
+export interface SyncUnavailableFilter {
+  readonly scopes: ReadonlySet<SyncUnavailableScope>
+  readonly items: ReadonlySet<string>
+}
+
+/** Deduplicates failed sync item records while dropping invalid empty IDs. */
+export function dedupeFailedSyncItems(
+  items?: readonly FailedSyncItem[],
+): FailedSyncItem[] | undefined {
+  if (!items || items.length === 0) return undefined
+  const seen = new Set<string>()
+  const out: FailedSyncItem[] = []
+  for (const item of items) {
+    if (!item.itemId) continue
+    const key = `${item.domain}\0${item.itemId}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ domain: item.domain, itemId: item.itemId })
+  }
+  return out.length > 0 ? out : undefined
+}
+
+/** Builds a fast lookup filter covering unavailable scopes and unreadable collection items. */
+export function buildUnavailableFilter(source: {
+  unavailableScopes?: readonly SyncUnavailableScope[]
+  failedItems?: readonly FailedSyncItem[]
+}): SyncUnavailableFilter {
+  const scopes = new Set<SyncUnavailableScope>(source.unavailableScopes ?? [])
+  const items = new Set<string>()
+  for (const failed of source.failedItems ?? []) {
+    if (!failed.itemId) continue
+    items.add(`${failed.domain}\0${failed.itemId}`)
+    const encoded = encodeSyncItemId(failed.itemId)
+    if (encoded !== failed.itemId) items.add(`${failed.domain}\0${encoded}`)
+  }
+  return { scopes, items }
+}
+
+/** Combines multiple unavailability filters so rollback preserves items unreadable at any point. */
+export function mergeUnavailableFilters(
+  ...filters: readonly SyncUnavailableFilter[]
+): SyncUnavailableFilter {
+  const scopes = new Set<SyncUnavailableScope>()
+  const items = new Set<string>()
+  for (const filter of filters) {
+    for (const scope of filter.scopes) scopes.add(scope)
+    for (const item of filter.items) items.add(item)
+  }
+  return { scopes, items }
+}
+
+/** Matches a colon-prefixed logical key or its hashed wire key (`_h1_<stem>-...` / `_h1_<stem>_...`). */
 function hasSyncPrefixToken(itemId: string, prefixWithColon: string): boolean {
   const logical = decodeSyncItemId(itemId) ?? itemId
   if (logical.startsWith(prefixWithColon)) return true
@@ -20,7 +79,7 @@ function hasSyncPrefixToken(itemId: string, prefixWithColon: string): boolean {
   return false
 }
 
-/** 解析 `optional` 域条目对应的 4 个可选扩展开关之一；无法识别时返回 null。 */
+/** Resolves which optional domain toggle an `optional` item belongs to, or null when unrecognized. */
 export function optionalDomainKeyOf(
   itemId: string,
   value?: unknown,
@@ -44,36 +103,52 @@ export function optionalDomainKeyOf(
   return null
 }
 
-/** 判断某集合条目所属托管子域当前是否不可用（如 agent-host 暂未就绪或钥匙串不可读）。 */
+/** Returns true when a collection item is unreadable or belongs to an unavailable sync scope. */
 export function isScopeUnavailable(
   domain: Exclude<ConfigSyncDomain, 'settings'>,
   itemId: string,
-  unavailableScopes: ReadonlySet<SyncUnavailableScope>,
+  unavailable: ReadonlySet<SyncUnavailableScope> | SyncUnavailableFilter,
+  value?: unknown,
 ): boolean {
-  if (unavailableScopes.size === 0) return false
-  if (domain === 'plugins') return unavailableScopes.has('plugins')
-  if (domain === 'skills' && hasSyncPrefixToken(itemId, 'custom:')) {
-    return unavailableScopes.has('skills.custom')
+  const scopes = 'scopes' in unavailable ? unavailable.scopes : unavailable
+  const failedItems = 'items' in unavailable ? unavailable.items : null
+  if (failedItems && failedItems.size > 0) {
+    if (failedItems.has(`${domain}\0${itemId}`)) return true
+    const decoded = decodeSyncItemId(itemId)
+    if (decoded !== null && decoded !== itemId && failedItems.has(`${domain}\0${decoded}`)) {
+      return true
+    }
   }
-  if (domain === 'memory') {
-    if (unavailableScopes.has('memory')) return true
-    if (hasSyncPrefixToken(itemId, 'global:')) return unavailableScopes.has('memory.global')
-    if (hasSyncPrefixToken(itemId, 'project:')) return unavailableScopes.has('memory.project')
-    if (hasSyncPrefixToken(itemId, 'bot:')) return unavailableScopes.has('memory.bot')
+  if (scopes.size === 0) return false
+  if (domain === 'plugins') return scopes.has('plugins')
+  if (domain === 'workflows') return scopes.has('workflows')
+  if (domain === 'commands-roles') {
+    if (hasSyncPrefixToken(itemId, 'command:')) return scopes.has('commandsRoles.commands')
+    if (hasSyncPrefixToken(itemId, 'role:')) return scopes.has('commandsRoles.roles')
     return false
   }
-  if (domain === 'tasks-board') return unavailableScopes.has('tasksBoard')
+  if (domain === 'skills' && hasSyncPrefixToken(itemId, 'custom:')) {
+    return scopes.has('skills.custom')
+  }
+  if (domain === 'memory') {
+    if (scopes.has('memory')) return true
+    if (hasSyncPrefixToken(itemId, 'global:')) return scopes.has('memory.global')
+    if (hasSyncPrefixToken(itemId, 'project:')) return scopes.has('memory.project')
+    if (hasSyncPrefixToken(itemId, 'bot:')) return scopes.has('memory.bot')
+    return false
+  }
+  if (domain === 'tasks-board') return scopes.has('tasksBoard')
   if (domain === 'secrets') {
-    if (hasSyncPrefixToken(itemId, 'ssh-secret:')) return unavailableScopes.has('secrets.ssh')
+    if (hasSyncPrefixToken(itemId, 'ssh-secret:')) return scopes.has('secrets.ssh')
     const decodedSecretId = decodeSyncItemId(itemId) ?? itemId
     if (decodedSecretId === 'service:cloudflare-token') {
-      return unavailableScopes.has('secrets.cloudflare')
+      return scopes.has('secrets.cloudflare')
     }
     if (
       decodedSecretId === 'service:own-relay-key' ||
       hasSyncPrefixToken(itemId, 'service:own-relay-key:')
     ) {
-      return unavailableScopes.has('secrets.ownRelay')
+      return scopes.has('secrets.ownRelay')
     }
     if (
       hasSyncPrefixToken(itemId, 'provider-key:') ||
@@ -84,17 +159,17 @@ export function isScopeUnavailable(
       hasSyncPrefixToken(itemId, 'bot-webhook-secret:') ||
       hasSyncPrefixToken(itemId, 'bot-channel-secret:')
     ) {
-      return unavailableScopes.has('secrets.marketKeys')
+      return scopes.has('secrets.marketKeys')
     }
   }
   if (domain === 'hosts-network' && hasSyncPrefixToken(itemId, 'host-alias:')) {
-    return unavailableScopes.has('hostsNetwork.hostAliases')
+    return scopes.has('hostsNetwork.hostAliases')
   }
   if (domain === 'optional') {
-    const optKey = optionalDomainKeyOf(itemId)
-    if (optKey === 'botPersonas') return unavailableScopes.has('optional.botPersonas')
-    if (optKey === 'routines') return unavailableScopes.has('optional.routines')
-    if (optKey === 'modelProviders') return unavailableScopes.has('optional.modelProviders')
+    const optKey = optionalDomainKeyOf(itemId, value)
+    if (optKey === 'botPersonas') return scopes.has('optional.botPersonas')
+    if (optKey === 'routines') return scopes.has('optional.routines')
+    if (optKey === 'modelProviders') return scopes.has('optional.modelProviders')
   }
   return false
 }

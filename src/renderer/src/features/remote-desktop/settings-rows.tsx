@@ -1,62 +1,21 @@
 // Settings › Remote access › Remote Desktop: whether this computer may be controlled, what macOS has
 // to allow for it, and how a session behaves.
 
-import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { RemoteDesktopHostStatus } from '@shared/remote-desktop'
 import type { GroupDef, RowDef } from '@renderer/features/settings/model'
 import { GroupNote } from '@renderer/features/settings/rows'
-import { isMac } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
+import { useOwnRemoteDesktopStatus } from './own-remote-desktop'
 import { Permission, Quality, SwitchText, Toggle } from './settings-controls'
-
-/** How often macOS is asked again while the user is in System Settings. */
-const PERMISSION_POLL_MS = 1_500
-
-type Status = RemoteDesktopHostStatus | null
-
-/** This computer's own state, read while the page shows. */
-function useOwnStatus(here: boolean): [Status, (status: Status) => void] {
-  const shown = useViewStore((s) => here && s.settings.open && s.settings.section === 'remote')
-  const on = useSettingsStore((s) => s.settings.remoteDesktop.enabled)
-  const [status, setStatus] = useState<Status>(null)
-  const waiting = on && isMac && status !== null && status.installed && !status.permissionsReady
-
-  useEffect(() => {
-    if (!shown) return
-    let live = true
-    const read = (): void => {
-      window.kettu.remoteDesktop.request('remoteDesktop.probePermissions', {}).then(
-        (next) => {
-          if (live) setStatus(next)
-        },
-        () => {
-          // Its program may be starting; the next state comes as an event.
-        },
-      )
-    }
-    read()
-    const timer = waiting ? setInterval(read, PERMISSION_POLL_MS) : null
-    const off = window.kettu.remoteDesktop.onEvent((event) => {
-      if (event.type === 'remoteDesktop.status' && live) setStatus(event.status)
-    })
-    return () => {
-      live = false
-      if (timer) clearInterval(timer)
-      off()
-    }
-  }, [shown, on, waiting])
-
-  return [status, setStatus]
-}
 
 /** The rows, on a Mac or a Windows computer's own page. The rest follow once it is on. */
 export function useRemoteDesktopRows(here: boolean): RowDef[] {
   const { t } = useTranslation('settings')
+  const shown = useViewStore((s) => here && s.settings.open && s.settings.section === 'remote')
   const on = useSettingsStore((s) => s.settings.remoteDesktop.enabled)
   const reachable = useSettingsStore((s) => s.settings.remote.enabled)
-  const [status, setStatus] = useOwnStatus(here)
+  const [status, setStatus] = useOwnRemoteDesktopStatus(shown)
   if (!here) return []
 
   const noProgram = status !== null && !status.installed

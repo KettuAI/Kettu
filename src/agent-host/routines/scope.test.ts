@@ -166,6 +166,8 @@ describe('askingModeForScope', () => {
       opencode: ['plan', 'build', 'build'],
       zcode: ['plan', 'edit', 'build'],
       trae: ['plan', 'default', 'default'],
+      doubao: ['plan', 'default', 'default'],
+      'gitlab-duo': ['plan', 'build', 'build'],
       cline: ['plan', null, null],
       'fake-agent': ['ask', 'ask', 'ask'],
     })

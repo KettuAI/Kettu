@@ -33,7 +33,7 @@ interface FoldLayout {
  */
 function foldLayout(
   children: readonly TurnStepChild[],
-  entry: (id: string) => ReactNode,
+  entry: ((id: string) => ReactNode) | null,
 ): FoldLayout {
   const stepIds: string[] = []
   const rows: { key: string; before: string | null; kind: 'message' | 'other'; node: ReactNode }[] =
@@ -55,7 +55,7 @@ function foldLayout(
     }
     signature += child.char
     if (child.char === 'r') {
-      own.set(child.id, entry(child.id))
+      own.set(child.id, entry ? entry(child.id) : null)
       step(child.id)
       continue
     }
@@ -64,7 +64,7 @@ function foldLayout(
       key: child.key,
       before: null,
       kind: child.char === 'a' ? ('message' as const) : ('other' as const),
-      node: entry(child.id),
+      node: entry ? entry(child.id) : null,
     }
     rows.push(row)
     pending.push(row)
@@ -90,6 +90,8 @@ export const TurnStepsGroup = memo(function TurnStepsGroup({
   const revealNonce = useFindRevealGroupNonce(sessionId, entryIds)
   const [dismissedRevealNonce, setDismissedRevealNonce] = useState(0)
   const open = resolveTurnStepsOpen(manualOpen, revealNonce, dismissedRevealNonce)
+  const [everOpened, setEverOpened] = useState(open)
+  if (open && !everOpened) setEverOpened(true)
 
   const onOpenChange = useCallback(
     (next: boolean) => {
@@ -101,16 +103,21 @@ export const TurnStepsGroup = memo(function TurnStepsGroup({
 
   const layout = useMemo(
     () =>
-      foldLayout(childrenItems, (id) => (
-        <Entry
-          key={id}
-          sessionId={sessionId}
-          entryId={id}
-          projectPath={projectPath}
-          agentName={agentName}
-        />
-      )),
-    [childrenItems, sessionId, projectPath, agentName],
+      foldLayout(
+        childrenItems,
+        everOpened
+          ? (id) => (
+              <Entry
+                key={id}
+                sessionId={sessionId}
+                entryId={id}
+                projectPath={projectPath}
+                agentName={agentName}
+              />
+            )
+          : null,
+      ),
+    [childrenItems, everOpened, sessionId, projectPath, agentName],
   )
 
   const messages =

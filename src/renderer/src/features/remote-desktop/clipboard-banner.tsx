@@ -3,7 +3,6 @@ import { InformationCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
 import {
   copyRemoteDesktopText,
   dismissRemoteDesktopClipboardNotice,
@@ -39,13 +38,14 @@ export function ClipboardBanner({
         </span>
       </span>
       {notice.kind === 'blocked' && (
-        <Button
-          size="sm"
-          variant="primary"
+        <button
+          type="button"
+          className="k-rd-btn"
+          data-v="primary"
           onClick={() => copyRemoteDesktopText(hostId, notice.text)}
         >
           {t('viewer.clipboard.copy')}
-        </Button>
+        </button>
       )}
     </div>
   )

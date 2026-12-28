@@ -2,8 +2,8 @@ import type { McpInstallEntry } from '@shared/mcp-discovery'
 import { isProjectMoves, type ProjectFolderMove } from '@shared/project-move'
 import type { DeviceCall, DeviceCallAnswer } from '@shared/device-agent'
 import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
-import { isAbsolute, join } from 'node:path'
-import { app, MessageChannelMain, shell, type MessagePortMain, type WebContents } from 'electron'
+import { join } from 'node:path'
+import { app, MessageChannelMain, type MessagePortMain, type WebContents } from 'electron'
 import {
   errorAnswer,
   isLastAnswer,
@@ -41,20 +41,20 @@ import type {
   HostSyncApplyResult,
   HostSyncSnapshot,
 } from '@shared/config-sync-bridge'
-import { HOLD_TASKS_AFTER } from '@shared/host-control'
-import type {
-  ArtifactBrief,
-  ArtifactContentResult,
-  ArtifactEmbeddedDiagramsResult,
-  ArtifactExportResult,
-  BackgroundWork,
-  BusyCounts,
-  BusySession,
-  ComputerControlAction,
-  HostToMain,
-  MainToHost,
-  SettingsCallAnswer,
-  ThemeCallAnswer,
+import {
+  HOLD_TASKS_AFTER,
+  type ArtifactBrief,
+  type ArtifactContentResult,
+  type ArtifactEmbeddedDiagramsResult,
+  type ArtifactExportResult,
+  type BackgroundWork,
+  type BusyCounts,
+  type BusySession,
+  type ComputerControlAction,
+  type HostToMain,
+  type MainToHost,
+  type SettingsCallAnswer,
+  type ThemeCallAnswer,
 } from '@shared/host-control'
 import {
   isComputerApp,
@@ -104,7 +104,11 @@ import type { BrowserOriginStore } from './browser/origins'
 import { computerHostOptions } from './computer-use'
 import { copyProtectedAttachmentInMain, fullDiskAccessStatus, pickAndCopyFile } from './file-access'
 import { saveFileAccessReopen } from '../agent-host/file-access/reopen'
+import type { AgentId } from '@shared/thread'
 import { GrantRequests } from './grant-requests'
+import { HostAckRequests } from './host-ack-requests'
+import { AGENT_HOST_EXEC_ARGV } from './idle-gc'
+import { openExternalHttpUrl, revealLocalPath, trashAll } from './agent-host-shell'
 import type { MarketKeysPush } from './market-keys'
 import { marketCallOf } from './market-api'
 import { t } from './i18n'
@@ -129,58 +133,6 @@ import {
 } from './utility-host'
 
 const log = createLogger('agent-host')
-
-/** Moves each absolute path to the system's trash, in turn; null once all are, else why not. */
-async function trashAll(paths: unknown): Promise<string | null> {
-  if (!Array.isArray(paths) || !paths.every((p) => typeof p === 'string' && isAbsolute(p))) {
-    return 'Not a list of absolute paths.'
-  }
-  for (const path of paths as string[]) {
-    try {
-      await shell.trashItem(path)
-    } catch (error) {
-      return error instanceof Error ? error.message : String(error)
-    }
-  }
-  return null
-}
-
-/** 在桌面系统文件管理器中打开目录或高亮文件；路径非法或打开失败时安全返回 false。 */
-async function revealLocalPath(target: unknown, isDirectory: unknown): Promise<boolean> {
-  if (typeof target !== 'string' || !target || !isAbsolute(target) || target.includes('\0')) {
-    return false
-  }
-  try {
-    if (isDirectory === true) {
-      const error = await shell.openPath(target)
-      return error === ''
-    }
-    shell.showItemInFolder(target)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/** 在系统默认浏览器中安全打开受信任的 http/https 链接；协议非法或失败时返回 false。 */
-async function openExternalHttpUrl(
-  target: unknown,
-  openBrowser: (url: string) => Promise<void> = (url) => shell.openExternal(url),
-): Promise<boolean> {
-  if (typeof target !== 'string' || target.length === 0 || target.length > 16_384) {
-    return false
-  }
-  const parsed = URL.parse(target)
-  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
-    return false
-  }
-  try {
-    await openBrowser(target)
-    return true
-  } catch {
-    return false
-  }
-}
 
 export interface AgentHostDeps {
   settings(): HostSettings
@@ -606,11 +558,9 @@ export class AgentHost {
   >()
   private nextSyncBackendId = 1
   /** Pending search index rebuild requests answered by host:storage-rebuild-search. */
-  private readonly rebuildSearchRequests = new Map<
-    number,
-    (result: { ok: boolean; error?: string }) => void
-  >()
-  private nextRebuildSearchId = 1
+  private readonly rebuildSearchRequests = new HostAckRequests()
+  /** Pending agent-removal stop/cancel requests answered by host:prepare-agent-remove. */
+  private readonly prepareAgentRemoveRequests = new HostAckRequests()
   /** 最近一次由 agent-host 同步上来的插件同步后端列表与权限快照。 */
   private pluginSyncBackends: PluginSyncBackendInfo[] = []
   private pluginPermissions: Record<string, string[]> = {}
@@ -658,6 +608,7 @@ export class AgentHost {
       channel: 'agent-host',
       modulePath: agentHostPath,
       serviceName: 'Kettu Agent Host',
+      execArgv: [...AGENT_HOST_EXEC_ARGV],
       env: { UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE || '16' },
       initMessage: (failedStarts, replacesSilent) => ({
         type: 'host:init',
@@ -1024,28 +975,25 @@ export class AgentHost {
 
   /** Asks agent-host to rebuild and compact search.db online without modifying threads.db. */
   rebuildSearchIndex(timeoutMs = 120_000): Promise<void> {
-    if (this.host.state !== 'ready') {
-      return Promise.reject(new Error('Agent host is not ready'))
-    }
-    const requestId = this.nextRebuildSearchId++
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.rebuildSearchRequests.delete(requestId)
-        reject(new Error(`Search index rebuild timed out after ${timeoutMs} ms`))
-      }, timeoutMs)
-      this.rebuildSearchRequests.set(requestId, (result) => {
-        clearTimeout(timer)
-        if (result.ok) resolve()
-        else reject(new Error(result.error ?? 'Failed to rebuild search index'))
-      })
-      if (!this.host.post({ type: 'host:storage-rebuild-search-request', requestId })) {
-        this.rebuildSearchRequests.get(requestId)?.({
-          ok: false,
-          error: 'Agent host is not ready',
-        })
-        this.rebuildSearchRequests.delete(requestId)
-      }
-    })
+    return this.rebuildSearchRequests.sendRebuildSearch(
+      this.host.state === 'ready',
+      timeoutMs,
+      (requestId) => this.host.post({ type: 'host:storage-rebuild-search-request', requestId }),
+    )
+  }
+
+  /** Stops active processes and settles refreshes for `agentId` before deleting its folder. */
+  prepareAgentRemove(
+    agentId: AgentId,
+    options?: { release?: boolean; timeoutMs?: number },
+  ): Promise<void> {
+    return this.prepareAgentRemoveRequests.sendPrepareAgentRemove(
+      this.host.state === 'ready',
+      agentId,
+      options,
+      (requestId, release) =>
+        this.host.post({ type: 'host:prepare-agent-remove-request', requestId, agentId, release }),
+    )
   }
 
   /** 返回当前已启用插件的权限与标题快照，供 remote-host 同步鉴权使用。 */
@@ -2009,13 +1957,12 @@ export class AgentHost {
         resolve(message.result ?? null)
         break
       }
-      case 'host:storage-rebuild-search': {
-        const resolve = this.rebuildSearchRequests.get(message.requestId)
-        if (!resolve) break
-        this.rebuildSearchRequests.delete(message.requestId)
-        resolve({ ok: message.ok, ...(message.error ? { error: message.error } : {}) })
+      case 'host:storage-rebuild-search':
+        this.rebuildSearchRequests.answer(message.requestId, message.ok, message.error)
         break
-      }
+      case 'host:prepare-agent-remove':
+        this.prepareAgentRemoveRequests.answer(message.requestId, message.ok, message.error)
+        break
       case 'host:granted':
         this.grants.answered(message.requestId)
         break
@@ -2205,11 +2152,11 @@ export class AgentHost {
     return this.hostBridgeEventsNeeded
   }
 
-  /** Pushes remote host online/offline, rename, and session state updates into local agent-host. */
+  /** Pushes remote host lifecycle, project, and session updates into local agent-host. */
   pushBotRemoteEvent(event: BotRemoteEvent): void {
-    // Always deliver host_renamed so BotManager invalidates remoteTargetsCache and emits
-    // bot.targetsChanged even when no cross-host Bot requests are currently active.
-    if (!this.botRemoteEventsNeeded && event.kind !== 'host_renamed') return
+    // Always deliver rename/project updates so BotManager invalidates remoteTargetsCache.
+    const always = event.kind === 'host_renamed' || event.kind === 'projects_changed'
+    if (!this.botRemoteEventsNeeded && !always) return
     this.host.post({ type: 'host:bot-remote-event', event })
   }
 
@@ -2245,10 +2192,8 @@ export class AgentHost {
       })
     }
     this.syncBackendRequests.clear()
-    for (const resolve of this.rebuildSearchRequests.values()) {
-      resolve({ ok: false, error: 'The agent host stopped before answering' })
-    }
-    this.rebuildSearchRequests.clear()
+    this.rebuildSearchRequests.failAll('The agent host stopped before answering')
+    this.prepareAgentRemoveRequests.failAll('The agent host stopped before answering')
     const hadPluginState =
       this.pluginSyncBackends.length > 0 || Object.keys(this.pluginPermissions).length > 0
     this.pluginSyncBackends = []

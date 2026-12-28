@@ -540,7 +540,10 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
           }
           answer()
         })
-      } else if (message.type === 'host:bot-remote-call' && message.call.kind === 'list_targets') {
+      } else if (
+        message.type === 'host:bot-remote-call' &&
+        (message.call.kind === 'list_targets' || message.call.kind === 'list_remote_bots')
+      ) {
         const { callId } = message
         queueMicrotask(() => started?.botRemoteResult(callId, { ok: true, data: [] }))
       }

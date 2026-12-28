@@ -64,6 +64,17 @@ import {
 import { useMigrationAvailability } from './use-migration-availability'
 
 const NO_DETECTED_SOURCES: DetectedSource[] = []
+const MAX_APPLY_WARNING_ITEMS = 8
+
+interface ImportWarningEntry {
+  label: string
+  detail: string
+}
+
+interface ImportPartialOutcome {
+  botName: string
+  entries: ImportWarningEntry[]
+}
 
 const attachRailGlide = glideRef({
   // The gap between two Bots keeps the fill; the headings and package cards hide it.
@@ -184,6 +195,7 @@ export function ImportBotDialog({
   const [accessByPath, setAccessByPath] = useState<Record<string, BotAccessChoice>>({})
   const [importing, setImporting] = useState(false)
   const [importError, setImportError] = useState<string | null>(null)
+  const [importOutcome, setImportOutcome] = useState<ImportPartialOutcome | null>(null)
   const activeScanRef = useRef<string | null>(null)
   const mountedRef = useRef(true)
 
@@ -302,6 +314,7 @@ export function ImportBotDialog({
     setSelectedKey(key)
     setAccessByPath({})
     setImportError(null)
+    setImportOutcome(null)
     setOfflineError(null)
   }, [])
 
@@ -311,6 +324,7 @@ export function ImportBotDialog({
       setPickingKind(kind)
       setOfflineError(null)
       setImportError(null)
+      setImportOutcome(null)
       try {
         const mode = kind === 'zip' ? 'file' : 'folder'
         const targetPath = await scopeOfHost(hostId).api.dialogs.chooseMigrationPackage(mode)
@@ -379,6 +393,7 @@ export function ImportBotDialog({
     if (!activeCandidate || !proposedIdentity || importing) return
     setImporting(true)
     setImportError(null)
+    setImportOutcome(null)
     try {
       const hostName = hostId === null ? undefined : resolveHostLabel(hostId)
       const grants = buildProjectGrantsFromChoices(projects, accessByPath, hostName)
@@ -410,6 +425,22 @@ export function ImportBotDialog({
       await useBotsStore.getState().load(hostId)
       if (result.createdBotIds?.[0]) {
         openBot(botKey(hostId, result.createdBotIds[0]))
+      }
+      const outcomeEntries: ImportWarningEntry[] = [
+        ...result.skippedItems.map((item) => ({
+          label: item.label || item.path || '',
+          detail: item.reason,
+        })),
+        ...result.warnings.map((warning) => ({
+          label: warning.label || warning.path || warning.code,
+          detail: warning.message,
+        })),
+      ]
+      if (outcomeEntries.length > 0) {
+        if (mountedRef.current) {
+          setImportOutcome({ botName: proposedIdentity.name, entries: outcomeEntries })
+        }
+        return
       }
       toast(t('bots:importDialog.importedToast', { name: proposedIdentity.name }))
       onClose()
@@ -622,7 +653,37 @@ export function ImportBotDialog({
               </Notice>
             )}
 
-            {!activeCandidate || !proposedIdentity ? (
+            {importOutcome ? (
+              <Notice
+                variant="warning"
+                title={t('bots:importDialog.importedWithWarningsTitle', {
+                  name: importOutcome.botName,
+                })}
+                more={
+                  <ul className="k-bi-outcome-list" data-testid="import-bot-warnings">
+                    {importOutcome.entries.slice(0, MAX_APPLY_WARNING_ITEMS).map((entry, idx) => (
+                      <li key={idx} className="k-bi-outcome-item">
+                        {entry.label && (
+                          <strong className="k-bi-outcome-item__label">{entry.label}</strong>
+                        )}
+                        <span className="k-bi-outcome-item__detail">{entry.detail}</span>
+                      </li>
+                    ))}
+                    {importOutcome.entries.length > MAX_APPLY_WARNING_ITEMS && (
+                      <li className="k-bi-outcome-item k-bi-outcome-item--more">
+                        {t('bots:importDialog.importedWithWarningsMore', {
+                          count: importOutcome.entries.length - MAX_APPLY_WARNING_ITEMS,
+                        })}
+                      </li>
+                    )}
+                  </ul>
+                }
+              >
+                {t('bots:importDialog.importedWithWarningsSummary', {
+                  count: importOutcome.entries.length,
+                })}
+              </Notice>
+            ) : !activeCandidate || !proposedIdentity ? (
               <div className="k-bi-empty">
                 <span className="k-bi-empty__icon" aria-hidden>
                   <Icon icon={InboxDownloadIcon} size={20} />
@@ -914,27 +975,37 @@ export function ImportBotDialog({
         {/* Footer */}
         <div className="k-bi-foot">
           <span className="k-bi-foot__summary">
-            {proposedIdentity && activeCandidate
-              ? activeCandidate.bot.routines.length > 0
-                ? t('bots:importDialog.footerSummaryWithRoutines', {
-                    name: proposedIdentity.name,
-                  })
-                : t('bots:importDialog.footerSummary', { name: proposedIdentity.name })
-              : t('bots:importDialog.footerIdle')}
+            {importOutcome
+              ? t('bots:importDialog.footerImportedWithWarnings', { name: importOutcome.botName })
+              : proposedIdentity && activeCandidate
+                ? activeCandidate.bot.routines.length > 0
+                  ? t('bots:importDialog.footerSummaryWithRoutines', {
+                      name: proposedIdentity.name,
+                    })
+                  : t('bots:importDialog.footerSummary', { name: proposedIdentity.name })
+                : t('bots:importDialog.footerIdle')}
           </span>
           <div className="k-bi-foot__actions">
-            <SetButton variant="secondary" disabled={importing} onClick={onClose}>
-              {t('common:actions.cancel')}
-            </SetButton>
-            <SetButton
-              variant="primary"
-              loading={importing}
-              disabled={!activeCandidate || !proposedIdentity || importing}
-              onClick={() => void handleConfirm()}
-              data-testid="import-bot-confirm"
-            >
-              {t('bots:importDialog.confirmButton')}
-            </SetButton>
+            {importOutcome ? (
+              <SetButton variant="primary" onClick={onClose} data-testid="import-bot-done">
+                {t('common:actions.done')}
+              </SetButton>
+            ) : (
+              <>
+                <SetButton variant="secondary" disabled={importing} onClick={onClose}>
+                  {t('common:actions.cancel')}
+                </SetButton>
+                <SetButton
+                  variant="primary"
+                  loading={importing}
+                  disabled={!activeCandidate || !proposedIdentity || importing}
+                  onClick={() => void handleConfirm()}
+                  data-testid="import-bot-confirm"
+                >
+                  {t('bots:importDialog.confirmButton')}
+                </SetButton>
+              </>
+            )}
           </div>
         </div>
       </SettingsDialogContent>

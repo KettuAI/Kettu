@@ -489,7 +489,7 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
     transform var(--duration-fast) var(--ease-standard),
     backdrop-filter 0s var(--duration-fast);
 }
-[data-attachment-tile='image']:is(:hover, :focus-visible, :has(:focus-visible))
+[data-attachment-tile='image']:is(:hover, :focus-visible, [data-focus-visible-within])
   .kettu-attachment-remove,
 .kettu-attachment-remove:is(:focus-visible, :active) {
   backdrop-filter: blur(var(--blur-subtle));
@@ -629,40 +629,40 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   color: var(--ui-ccc-faint);
 }
 /* Every mode shows whole at once; only a frame too short for it scrolls the menu */
-.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__menu-panel {
+.ui-ccc__menu[data-mode-menu] .ui-ccc__menu-panel {
   max-height: none;
 }
-.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__menu-head {
+.ui-ccc__menu[data-mode-menu] .ui-ccc__menu-head {
   white-space: nowrap;
 }
 /* Keep optional footer notes (such as Bot access guardrails) wrapped to the content-fitted menu width. */
-.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__menu-foot {
+.ui-ccc__menu[data-mode-menu] .ui-ccc__menu-foot {
   width: 0;
   min-width: 100%;
 }
-.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option {
+.ui-ccc__menu[data-mode-menu] .ui-ccc__option {
   align-items: center;
   gap: calc(var(--spacing) * 2);
   min-height: var(--row-height);
   padding-block: calc(var(--spacing) * 1);
 }
-.ui-ccc__menu:has(.kettu-mode-title)
+.ui-ccc__menu[data-mode-menu]
   :is(.ui-ccc__option-logo, .ui-ccc__option-key, .ui-ccc__option-check) {
   margin-top: 0;
 }
-.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option-text {
+.ui-ccc__menu[data-mode-menu] .ui-ccc__option-text {
   flex: 1 1 auto;
   flex-direction: row;
   align-items: baseline;
   gap: calc(var(--spacing) * 1.5);
 }
-.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option-name {
+.ui-ccc__menu[data-mode-menu] .ui-ccc__option-name {
   flex: 0 1 auto;
   min-width: 0;
   font-size: var(--text-menu);
   line-height: var(--text-menu--line-height);
 }
-.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option-note {
+.ui-ccc__menu[data-mode-menu] .ui-ccc__option-note {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -672,20 +672,20 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option[data-checked] {
+.ui-ccc__menu[data-mode-menu] .ui-ccc__option[data-checked] {
   background: var(--ui-ccc-wash);
 }
-.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option[data-checked] .ui-ccc__option-name {
+.ui-ccc__menu[data-mode-menu] .ui-ccc__option[data-checked] .ui-ccc__option-name {
   font-weight: var(--weight-medium);
 }
-.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option[data-checked] .ui-ccc__option-key,
-.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option:not([data-checked]) .ui-ccc__option-check {
+.ui-ccc__menu[data-mode-menu] .ui-ccc__option[data-checked] .ui-ccc__option-key,
+.ui-ccc__menu[data-mode-menu] .ui-ccc__option:not([data-checked]) .ui-ccc__option-check {
   display: none;
 }
-.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option[data-tone='alert'] {
+.ui-ccc__menu[data-mode-menu] .ui-ccc__option[data-tone='alert'] {
   margin-block-start: calc(var(--spacing) * 2);
 }
-.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option[data-tone='alert']::before {
+.ui-ccc__menu[data-mode-menu] .ui-ccc__option[data-tone='alert']::before {
   position: absolute;
   inset: calc(var(--spacing) * -1) 0 auto;
   height: var(--hairline);

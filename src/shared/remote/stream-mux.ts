@@ -315,6 +315,7 @@ class MuxStreamImpl implements MuxStream {
   /** 仅属于当前这一条流的发送队列与信用等待者，与其他流完全隔离。 */
   private writeQueue: Promise<void> = Promise.resolve()
   private readonly creditWaiters = new Set<CreditWaiter>()
+  private readonly drainWaiters = new Set<(error: Error) => void>()
 
   private resolveDone!: () => void
   readonly done: Promise<void>
@@ -410,13 +411,13 @@ class MuxStreamImpl implements MuxStream {
           if (this._sendCredit <= 0) continue
         }
 
-        // 若底层传输写缓冲积压超过高水位，等待其排空（仅影响数据面连接，绝不触碰控制面）。
+        // Wait for transport drain when buffered bytes exceed high water, racing against abort and close.
         if (
           this.mux.transport.buffered &&
           this.mux.transport.drained &&
           this.mux.transport.buffered() > TRANSPORT_HIGH_WATER
         ) {
-          await this.mux.transport.drained()
+          await this.waitForDrain(signal)
           if (this._closed) {
             throw new PortRequestError(
               this.closeError ?? { code: 'unavailable', message: `Stream ${this.id} is closed` },
@@ -649,6 +650,56 @@ class MuxStreamImpl implements MuxStream {
     })
   }
 
+  private waitForDrain(signal?: AbortSignal): Promise<void> {
+    const drainedFn = this.mux.transport.drained
+    if (!drainedFn) return Promise.resolve()
+    if (this._closed) {
+      return Promise.reject(
+        new PortRequestError(
+          this.closeError ?? { code: 'unavailable', message: `Stream ${this.id} is closed` },
+        ),
+      )
+    }
+    if (signal?.aborted) return Promise.reject(abortError(signal.reason))
+
+    return new Promise<void>((resolve, reject) => {
+      let settled = false
+      const cleanup = (): void => {
+        this.drainWaiters.delete(onClose)
+        signal?.removeEventListener('abort', onAbort)
+      }
+      const finishResolve = (): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve()
+      }
+      const finishReject = (error: unknown): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(error)
+      }
+      const onAbort = (): void => {
+        finishReject(abortError(signal?.reason))
+      }
+      const onClose = (error: Error): void => {
+        finishReject(error)
+      }
+      this.drainWaiters.add(onClose)
+      signal?.addEventListener('abort', onAbort, { once: true })
+
+      let drained: Promise<void>
+      try {
+        drained = drainedFn.call(this.mux.transport)
+      } catch (error) {
+        finishReject(error)
+        return
+      }
+      drained.then(finishResolve, finishReject)
+    })
+  }
+
   private finalize(error: PortError | undefined, preservePending = false): void {
     if (this._closed) return
     this._closed = true
@@ -663,6 +714,10 @@ class MuxStreamImpl implements MuxStream {
       waiter.cleanup()
       waiter.reject(rejectError)
     }
+    for (const rejectDrain of [...this.drainWaiters]) {
+      rejectDrain(rejectError)
+    }
+    this.drainWaiters.clear()
     this.mux.streamClosed(this.id)
     for (const listener of [...this.closeListeners]) listener(error)
     this.closeListeners.clear()

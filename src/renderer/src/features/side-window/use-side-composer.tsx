@@ -10,6 +10,7 @@ import type { ModeControlProps } from '@renderer/features/session/composer/mode-
 import { useOptionNames } from '@renderer/features/session/composer/option-names'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { ModeMenuTitle } from '@renderer/features/session/composer/mode-menu-title'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useSideWindow } from '@renderer/stores/sides'
@@ -59,7 +60,7 @@ export function useSideComposer(): SideComposer | null {
     mode: {
       approval: own.access,
       approvalMinWidth: 268,
-      approvalHead: <span className="kettu-mode-title">{t('side.access.title')}</span>,
+      approvalHead: <ModeMenuTitle>{t('side.access.title')}</ModeMenuTitle>,
       approvalModes: [
         {
           id: 'read',

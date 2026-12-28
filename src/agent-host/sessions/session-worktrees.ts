@@ -558,6 +558,13 @@ export class SessionWorktrees {
     return this.host.deps.worktrees?.settings(projectPath).botsOnCurrentBranch === true
   }
 
+  /** Whether `projectPath` has a Git repository that a worktree could be created from. */
+  async hasRepository(projectPath: string): Promise<boolean> {
+    const manager = this.host.deps.worktrees
+    if (!manager || typeof manager.hasRepository !== 'function') return true
+    return manager.hasRepository(projectPath)
+  }
+
   /** Creates a worktree and starts writing its branch name while the caller gets it ready. */
   async createWorktree(
     projectPath: string,

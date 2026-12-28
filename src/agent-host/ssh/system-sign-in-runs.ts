@@ -374,8 +374,7 @@ export class SystemSignIns {
 
   /** Repeats a check over a connection of its own that the user signs in to; null when ssh failed. */
   async probeSignedIn(
-    args: string[],
-    limits: RunOptions,
+    runProbe: (controlPath: string | null) => Promise<RawRunResult>,
     target: SignInTarget,
     signIn: SshSignIn,
     signal: AbortSignal = new AbortController().signal,
@@ -385,10 +384,7 @@ export class SystemSignIns {
     try {
       master = await this.signInMaster(controlPath, target, signIn, signal)
       const startedAt = Date.now()
-      const run = await this.host.run(
-        args.map((arg) => (arg === 'ControlPath=none' ? `ControlPath=${controlPath}` : arg)),
-        limits,
-      )
+      const run = await runProbe(controlPath)
       return { run, latencyMs: Date.now() - startedAt }
     } catch (error) {
       if (error instanceof SshSignInError) return error

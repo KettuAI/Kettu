@@ -6,6 +6,7 @@ import { defaultAgentChoice, defaultAgentPatch } from './agent-availability'
 import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
 import { atLimitEntries } from './settings-catalog-at-limit'
 import { compactEntries } from './settings-catalog-compact'
+import { guardrailEntries } from './settings-catalog-guardrail'
 import { IN_APP_TOAST_DURATIONS } from './attention-toast'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import {
@@ -85,6 +86,7 @@ import { onSystem, type SettingSystem } from './settings-systems'
 import { NO_WIDER_THAN_AUTO, type PluginAccess } from './settings-plugins'
 import {
   CUSTOMIZABLE_SHORTCUT_MAP,
+  DEFAULT_STOP_SESSION_SHORTCUT,
   resolveShortcut,
   type CustomizableShortcutId,
 } from './shortcuts'
@@ -634,6 +636,7 @@ const ENTRIES = {
     part: 'host',
     kind: 'info',
   },
+  ...guardrailEntries,
   'general.localize-upstream-titles': {
     section: 'conversation',
     row: 'localize-upstream-titles',
@@ -963,9 +966,9 @@ const ENTRIES = {
     ...flag('thread', 'promptCacheExpiryNotice', (file) => file.thread.promptCacheExpiryNotice),
   },
   'conversation.auto-archive-finished-bot-work': {
-    section: 'workflows',
+    section: 'bots',
     row: 'auto-archive-finished-bot-work',
-    group: 'agents.bots.group',
+    group: 'bots.groups.work',
     name: 'conversation.autoArchiveFinishedBotWork.name',
     description: 'conversation.autoArchiveFinishedBotWork.description',
     keywords: 'conversation.autoArchiveFinishedBotWork.keywords',
@@ -1458,6 +1461,17 @@ const ENTRIES = {
     part: 'desktop',
     access: 'change',
     ...flag('appearance', 'backgroundMotion', (file) => file.appearance.backgroundMotion),
+  },
+  'appearance.new-session-glow': {
+    section: 'appearance',
+    row: 'new-session-glow',
+    group: 'appearance.groups.motion',
+    name: 'appearance.newSessionGlow.name',
+    description: 'appearance.newSessionGlow.description',
+    keywords: 'appearance.newSessionGlow.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'newSessionGlow', (file) => file.appearance.newSessionGlow),
   },
   'appearance.trust-in-kettu-look': {
     section: 'appearance',
@@ -2938,9 +2952,8 @@ const ENTRIES = {
     on: isAgent,
   },
   'agents.bots-manage': {
-    section: 'workflows',
+    section: 'bots',
     row: 'bots-manage',
-    group: 'agents.bots.group',
     name: 'agents.bots.manage.name',
     description: 'agents.bots.manage.description',
     keywords: 'agents.bots.keywords',
@@ -2948,9 +2961,9 @@ const ENTRIES = {
     kind: 'list',
   },
   'agents.bots-max-concurrent': {
-    section: 'workflows',
+    section: 'bots',
     row: 'bots-max-concurrent',
-    group: 'agents.bots.group',
+    group: 'bots.groups.work',
     name: 'agents.bots.maxConcurrent.name',
     description: 'agents.bots.maxConcurrent.description',
     keywords: 'agents.bots.keywords',
@@ -2964,9 +2977,9 @@ const ENTRIES = {
     patch: (value) => ({ bots: { maxConcurrent: value === null ? null : Number(value) } }),
   },
   'agents.bots-allow-handoff': {
-    section: 'workflows',
+    section: 'bots',
     row: 'bots-allow-handoff',
-    group: 'agents.bots.group',
+    group: 'bots.groups.work',
     name: 'agents.bots.allowHandoff.name',
     description: 'agents.bots.allowHandoff.description',
     keywords: 'agents.bots.keywords',
@@ -3309,6 +3322,16 @@ const ENTRIES = {
     part: 'host',
     kind: 'path',
     get: (file) => file.git.worktreeRoot,
+  },
+  'git.bots-on-current-branch': {
+    section: 'git',
+    row: 'bots-on-current-branch',
+    group: 'git.groups.worktrees',
+    name: 'git.botsOnCurrentBranch.name',
+    description: 'git.botsOnCurrentBranch.description',
+    keywords: 'git.botsOnCurrentBranch.keywords',
+    part: 'host',
+    kind: 'info',
   },
   'git.autofix-max-failures': {
     section: 'git',
@@ -4231,6 +4254,17 @@ const ENTRIES = {
     access: 'read',
     systems: ['darwin'],
     get: (file) => file.shortcuts?.captureAreaGlobal ?? false,
+  },
+  'shortcuts.stopSession': {
+    section: 'shortcuts',
+    row: 'shortcut-stopSession',
+    group: 'shortcuts.groups.sessions',
+    name: 'shortcuts.items.stopSession.name',
+    description: 'shortcuts.items.stopSession.description',
+    keywords: 'shortcuts.items.stopSession.keywords',
+    part: 'desktop',
+    kind: 'info',
+    get: (file) => file.shortcuts?.stopSession ?? DEFAULT_STOP_SESSION_SHORTCUT,
   },
   'shortcuts.newSession': customShortcut('newSession'),
   'shortcuts.newSessionNoProject': customShortcut('newSessionNoProject'),

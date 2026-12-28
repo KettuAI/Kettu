@@ -31,6 +31,7 @@ import {
 import { createRoot, type Root } from 'react-dom/client'
 import { findSessionMentionTokens } from '@shared/bot-session-mentions'
 import { inlineCodeSpans } from '@shared/git'
+import { findHostMentionTokens, formatHostMentionInlineMarker } from '@shared/host-mentions'
 import { findModelMentionTokens, formatModelMentionInlineMarker } from '@shared/model-mentions'
 import { sameQuote } from '@shared/prompt-stash'
 import { findSkillTokens } from '@shared/slash'
@@ -453,7 +454,20 @@ function sameChip(a: Chip, b: Chip): boolean {
       a.model.effort === b.model.effort &&
       a.model.effortLabel === b.model.effortLabel &&
       a.model.mode === b.model.mode &&
-      a.model.modeLabel === b.model.modeLabel
+      a.model.modeLabel === b.model.modeLabel &&
+      a.model.hostId === b.model.hostId &&
+      a.model.hostName === b.model.hostName
+    )
+  }
+  if (a.kind === 'host' || b.kind === 'host') {
+    return (
+      a.kind === 'host' &&
+      b.kind === 'host' &&
+      a.host.id === b.host.id &&
+      a.host.hostId === b.host.hostId &&
+      a.host.name === b.host.name &&
+      a.host.platform === b.host.platform &&
+      a.host.status === b.host.status
     )
   }
   if (a.kind === 'bot' || b.kind === 'bot') {
@@ -505,6 +519,7 @@ function chipsOfLine(line: Line, hooks: ChipHooks, inCodeFence = false): Chip[] 
           ...(hooks.resolveQuote ? { resolveQuote: hooks.resolveQuote } : {}),
           ...(hooks.resolveSession ? { resolveSession: hooks.resolveSession } : {}),
           ...(hooks.resolveModel ? { resolveModel: hooks.resolveModel } : {}),
+          ...(hooks.resolveHost ? { resolveHost: hooks.resolveHost } : {}),
           githubRepo,
           githubRepos,
         }
@@ -912,6 +927,7 @@ const chipPlugin = ViewPlugin.fromClass(
         hooks?.resolveQuote !== before?.resolveQuote ||
         hooks?.resolveSession !== before?.resolveSession ||
         hooks?.resolveModel !== before?.resolveModel ||
+        hooks?.resolveHost !== before?.resolveHost ||
         hooks?.githubRepo?.owner !== before?.githubRepo?.owner ||
         hooks?.githubRepo?.repo !== before?.githubRepo?.repo ||
         hooks?.githubRepos !== before?.githubRepos
@@ -998,12 +1014,19 @@ const chipPlugin = ViewPlugin.fromClass(
       const resolveQuote = hooks?.resolveQuote
       const resolveSession = hooks?.resolveSession
       const resolveModel = hooks?.resolveModel
-      if (!resolveQuote && !resolveSession && !resolveModel) return false
+      const resolveHost = hooks?.resolveHost
+      if (!resolveQuote && !resolveSession && !resolveModel && !resolveHost) return false
       const raw = this.view.state.doc.sliceString(sel.from, sel.to)
       const matchedQuotes = resolveQuote ? findQuoteTokens(raw, resolveQuote) : []
       const matchedSessions = resolveSession ? findSessionMentionTokens(raw, resolveSession) : []
       const matchedModels = resolveModel ? findModelMentionTokens(raw, resolveModel) : []
-      if (matchedQuotes.length === 0 && matchedSessions.length === 0 && matchedModels.length === 0)
+      const matchedHosts = resolveHost ? findHostMentionTokens(raw, resolveHost) : []
+      if (
+        matchedQuotes.length === 0 &&
+        matchedSessions.length === 0 &&
+        matchedModels.length === 0 &&
+        matchedHosts.length === 0
+      )
         return false
       const quotes = matchedQuotes.map((item) => item.quote)
       let plain = matchedQuotes.length > 0 ? serializeComposerQuotes(raw, quotes) : raw
@@ -1017,6 +1040,12 @@ const chipPlugin = ViewPlugin.fromClass(
         plain = plain.replace(/\[\[model:([A-Za-z0-9_-]+)\]\]/g, (full, id: string) => {
           const found = resolveModel(id)
           return found ? formatModelMentionInlineMarker(found) : full
+        })
+      }
+      if (matchedHosts.length > 0 && resolveHost) {
+        plain = plain.replace(/\[\[host:([A-Za-z0-9_-]+)\]\]/g, (full, id: string) => {
+          const found = resolveHost(id)
+          return found ? formatHostMentionInlineMarker(found) : full
         })
       }
       event.clipboardData.setData('text/plain', plain)

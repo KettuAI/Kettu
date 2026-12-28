@@ -40,6 +40,7 @@ import {
 } from '@shared/providers'
 import { parseModelEdits } from '@shared/model-edits'
 import { invalidParams } from '../errors'
+import { isValidModelId } from './backup'
 
 type Fields = Record<string, unknown>
 
@@ -176,7 +177,9 @@ function validatePrice(value: unknown): ModelPrice | null {
 function validateModel(value: unknown): ProviderModel {
   const o = fields(value, 'model')
   const id = reqString(o, 'id', PROVIDER_MAX_MODEL_ID_CHARS)
-  if (/\s|\0/.test(id)) throw invalidParams('model.id must not contain whitespace')
+  if (!isValidModelId(id)) {
+    throw invalidParams('model.id must not contain control characters or line breaks')
+  }
 
   const name = optString(o, 'name', PROVIDER_MAX_NAME_CHARS)
   let contextWindow: number | null = null
@@ -508,7 +511,9 @@ export function validateProviderTest(params: unknown): ProviderTestInput {
   }
   if (o.modelId !== undefined) {
     const modelId = reqString(o, 'modelId', PROVIDER_MAX_MODEL_ID_CHARS)
-    if (/\s|\0/.test(modelId)) throw invalidParams('modelId must not contain whitespace')
+    if (!isValidModelId(modelId)) {
+      throw invalidParams('modelId must not contain control characters or line breaks')
+    }
     out.modelId = modelId
   }
   if (o.probeMode !== undefined) {
@@ -532,12 +537,7 @@ export function validateProviderSyncApply(params: unknown): ProviderSyncApplyInp
     }
     const ids: string[] = []
     for (const item of o.remove) {
-      if (
-        typeof item !== 'string' ||
-        item.length === 0 ||
-        item.length > PROVIDER_MAX_MODEL_ID_CHARS ||
-        /\s|\0/.test(item)
-      ) {
+      if (typeof item !== 'string' || !isValidModelId(item)) {
         throw invalidParams('remove must contain valid model ids')
       }
       ids.push(item)

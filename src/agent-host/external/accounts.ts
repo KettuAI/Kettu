@@ -4,7 +4,8 @@
 // beyond what `ExternalAccountsBots` asks.
 
 import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, rename, rm } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { copyFile, link, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import {
@@ -20,7 +21,7 @@ import type { AgentDefinition } from '../catalog'
 import type { HostedContext } from '../driver'
 import type { Env } from '../find-command'
 import { heldBack, type HarnessRule } from '../harness-manifest'
-import { writeFileAtomic } from '../storage'
+import { corruptName, writeFileAtomic } from '../storage'
 import { ExternalChats } from './chats'
 import { ExternalConnection, type HeardSince } from './connection'
 import { CueApi } from './cue/api'
@@ -31,17 +32,19 @@ import { CodexSignIn } from './dots/sign-in'
 import { defaultChromium } from './muse/browser'
 import { MuseClient } from './muse/client'
 import { ensureMused, MUSED_VERSION, musedInstalled, musedRunsOn } from './muse/program'
-import {
-  ExternalError,
-  list,
-  record,
-  text,
-  type ExternalAccountInfo,
-  type ExternalClient,
-} from './types'
+import { ExternalError, list, text, type ExternalAccountInfo, type ExternalClient } from './types'
 
 /** How long the key store may take to be read after a start. */
 const KEYS_MS = 20_000
+const ACCOUNTS_VERSION = 1
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function errorCode(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException | null)?.code
+}
 
 export interface ExternalAccount {
   agentId: AgentId
@@ -104,6 +107,10 @@ export interface ExternalAccountsDeps {
   musedRule(): HarnessRule | null
   /** Stand-ins for the services, only for development. */
   fake?: { mused?: string; codex?: string; server?: string }
+  /** Overrides `Date.now` for deterministic corrupt backup timestamps. */
+  now?: () => number
+  /** Overrides reading `accounts.json` in tests to simulate filesystem errors. */
+  readAccountsFile?: (file: string) => Promise<string>
   log(level: 'info' | 'warn', message: string): void
 }
 
@@ -125,18 +132,50 @@ export class ExternalAccounts {
   /** When a connection that is over last heard from its service. */
   private readonly synced = new Map<AgentId, number>()
   private saving: Promise<void> = Promise.resolve()
+  /** Set when `accounts.json` could not be read or parsed; blocks destructive overwrites. */
+  private saveBlockedReason: string | null = null
 
   constructor(private readonly deps: ExternalAccountsDeps) {}
 
   /** Reads the accounts and lists the agents their Bots run on, before any session needs one. */
   async load(): Promise<void> {
-    let saved: unknown
+    this.saveBlockedReason = null
+    let raw: string
     try {
-      saved = JSON.parse(await readFile(this.file, 'utf8'))
-    } catch {
+      raw = await (this.deps.readAccountsFile
+        ? this.deps.readAccountsFile(this.file)
+        : readFile(this.file, 'utf8'))
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') return
+      const message = error instanceof Error ? error.message : String(error)
+      this.saveBlockedReason = `Could not read accounts.json (${message}); saving is blocked to preserve existing accounts`
+      this.deps.log('warn', this.saveBlockedReason)
       return
     }
-    for (const item of list(record(saved).accounts)) {
+    let saved: unknown
+    try {
+      saved = JSON.parse(raw)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      await this.preserveCorrupt(`invalid JSON: ${message}`)
+      return
+    }
+    if (!isRecord(saved) || !Array.isArray(saved.accounts)) {
+      await this.preserveCorrupt('invalid accounts.json structure')
+      return
+    }
+    if (
+      typeof saved.version === 'number' &&
+      Number.isInteger(saved.version) &&
+      saved.version > ACCOUNTS_VERSION
+    ) {
+      this.saveBlockedReason =
+        `accounts.json has version ${saved.version}, newer than supported (${ACCOUNTS_VERSION}); ` +
+        'saving is blocked to preserve existing accounts'
+      this.deps.log('warn', this.saveBlockedReason)
+      return
+    }
+    for (const item of list(saved.accounts)) {
       const agentId = text(item.agentId)
       const provider = agentId ? externalProvider(agentId as AgentId) : null
       const accountId = text(item.accountId)
@@ -209,6 +248,7 @@ export class ExternalAccounts {
 
   /** Forgets the account and its sign-in; at the service nothing changes. */
   async remove(agentId: AgentId): Promise<void> {
+    this.assertWritable()
     const account = this.accounts.get(agentId)
     this.accounts.delete(agentId)
     this.states.delete(agentId)
@@ -329,6 +369,7 @@ export class ExternalAccounts {
     info: ExternalAccountInfo,
     sign: { apiKey?: string; ownCodex?: true },
   ): Promise<ExternalAccount> {
+    this.assertWritable()
     const secret = sign.apiKey ? newSecretId() : null
     if (secret) await this.deps.secrets.set(secret, { apiKey: sign.apiKey! })
     const account: ExternalAccount = {
@@ -341,7 +382,13 @@ export class ExternalAccounts {
       ...(sign.ownCodex ? { ownCodex: true as const } : {}),
     }
     this.accounts.set(agentId, account)
-    await this.save()
+    try {
+      await this.save()
+    } catch (error) {
+      this.accounts.delete(agentId)
+      if (secret) await this.deps.secrets.set(secret, null).catch(() => {})
+      throw error
+    }
     this.list(account)
     return account
   }
@@ -353,6 +400,7 @@ export class ExternalAccounts {
     info: ExternalAccountInfo,
     sign: { apiKey?: string; ownCodex?: true },
   ): Promise<void> {
+    this.assertWritable()
     const { agents, secrets } = this.deps
     await agents.stop(account.agentId)
     this.running.delete(account.agentId)
@@ -400,11 +448,75 @@ export class ExternalAccounts {
     }
   }
 
+  private assertWritable(): void {
+    if (this.saveBlockedReason !== null) throw new Error(this.saveBlockedReason)
+  }
+
+  /**
+   * Backs up a corrupt `accounts.json` beside the original (keeping the original untouched) and
+   * blocks subsequent saves so existing accounts are not overwritten.
+   */
+  private async preserveCorrupt(reason: string): Promise<void> {
+    let backup: string | null = null
+    try {
+      backup = await this.backupCorruptFile()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.deps.log(
+        'warn',
+        `Could not back up corrupt accounts.json (${reason}): ${message}; existing file is left untouched and saving is blocked`,
+      )
+    }
+    if (backup !== null) {
+      this.deps.log(
+        'warn',
+        `accounts.json could not be parsed (${reason}); backed up as ${path.basename(backup)}, existing file is preserved, and saving is blocked`,
+      )
+    }
+    this.saveBlockedReason = `accounts.json could not be parsed (${reason}); saving is blocked to preserve existing accounts`
+  }
+
+  /** Creates a sibling `.corrupt-<timestamp>.json` copy unless an identical backup already exists. */
+  private async backupCorruptFile(): Promise<string> {
+    const dir = path.dirname(this.file)
+    const prefix = `${path.basename(this.file)}.corrupt-`
+    const bytes = await readFile(this.file)
+    for (const name of await readdir(dir)) {
+      if (!name.startsWith(prefix)) continue
+      const earlier = path.join(dir, name)
+      const same = await stat(earlier)
+        .then(async (info) => info.size === bytes.length && bytes.equals(await readFile(earlier)))
+        .catch(() => false)
+      if (same) return earlier
+    }
+    for (let at = (this.deps.now ?? Date.now)(); ; at++) {
+      const target = corruptName(this.file, at)
+      try {
+        await link(this.file, target)
+        return target
+      } catch (error) {
+        if (errorCode(error) === 'EEXIST') continue
+      }
+      try {
+        await copyFile(this.file, target, constants.COPYFILE_EXCL)
+        return target
+      } catch (error) {
+        if (errorCode(error) === 'EEXIST') continue
+        await rm(target, { force: true }).catch(() => {})
+        throw error
+      }
+    }
+  }
+
   private save(): Promise<void> {
     const write = async (): Promise<void> => {
+      this.assertWritable()
       await mkdir(this.deps.root, { recursive: true, mode: 0o700 })
       const accounts = [...this.accounts.values()]
-      await writeFileAtomic(this.file, JSON.stringify({ version: 1, accounts }, null, 2))
+      await writeFileAtomic(
+        this.file,
+        JSON.stringify({ version: ACCOUNTS_VERSION, accounts }, null, 2),
+      )
     }
     const next = this.saving.then(write, write)
     this.saving = next.catch(() => {})

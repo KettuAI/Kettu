@@ -1,6 +1,21 @@
 // Kettu's own session and thread model, shared by the agent host and the renderer.
 // It never imports ACP types; only the mapper in src/agent-host/acp/ does.
 
+import {
+  booleanConfigValue,
+  isConfigValue,
+  type ConfigOption,
+  type PendingConfig,
+  type PendingConfigWait,
+} from './config-option'
+export {
+  booleanConfigValue,
+  isConfigValue,
+  type ConfigOption,
+  type PendingConfig,
+  type PendingConfigWait,
+}
+import { isValidUserRefAndQuickReply, type UserQuickReply } from './quick-reply'
 import { isAtLimitTakeoverDetails, type AtLimitTakeoverDetails } from './at-limit'
 import { isBotToolReceipt, type BotToolReceipt } from './bot-tools'
 import { isAgentId, type AgentId } from './agents'
@@ -106,7 +121,7 @@ import type {
   ComputerSetupOutcome,
   ComputerSetupStep,
 } from './computer-use'
-import { isComputerSetupStep } from './computer-use'
+import { isComputerAppEntryFields, isComputerSetupStep } from './computer-use'
 import {
   isFileAccessCopiedFile,
   isFileAccessMode,
@@ -1203,68 +1218,6 @@ export interface SubagentInfo {
   swarmMember?: SwarmMemberInfo | null
 }
 
-/** 挂起的配置切换正在等待什么结束，或已在重启切换中。 */
-export type PendingConfigWait = 'turn' | 'background' | 'restarting'
-
-/** 配置选项计划切换到的目标值（仅内存态，不持久化）。 */
-export interface PendingConfig {
-  value: string
-  wait: PendingConfigWait
-}
-
-export interface ConfigOption {
-  id: string
-  name: string
-  description?: string
-  category: 'mode' | 'model' | 'model_config' | 'thought_level' | 'other'
-  type: 'select' | 'boolean'
-  value: string | boolean
-  choices?: {
-    value: string
-    name: string
-    description?: string
-    group?: string
-    /** An earlier version the agent still offers, which menus fold under More models. */
-    older?: true
-    /** Part of the agent's primary model scope (such as Pi's enabledModels), kept ahead of other models. */
-    featured?: true
-    /** The value of the choice this one is shown as, the same model under another name. */
-    shownAs?: string
-    /** The model id the choice stands for, as Claude Code's settings key models. */
-    modelId?: string
-    /** Upstream canonical vendor/model id (e.g. `xiaomi/mimo-v2.6-flash`) when reported. */
-    canonicalId?: string
-    /** Upstream model family id (e.g. `mimo-flash-free`) when reported. */
-    family?: string
-    /** Its context window in tokens, for a model of the gateway the agent's configuration names. */
-    contextWindow?: number
-    /** That gateway began to list it within the last week. */
-    isNew?: true
-  }[]
-  idleOnly?: boolean // can change only while no turn runs
-  /** A boolean's inherited value; null until the agent has resolved its settings. */
-  defaultValue?: boolean | null
-  /** Show the option's name beside the model while it is enabled. */
-  indicator?: boolean
-  /** 目标切换已预约但尚未生效（例如需等当前回合或后台任务结束后重启进程）。 */
-  pending?: PendingConfig
-}
-
-export function booleanConfigValue(option: ConfigOption): boolean | undefined {
-  return typeof option.value === 'boolean'
-    ? option.value
-    : option.value === 'default'
-      ? (option.defaultValue ?? undefined)
-      : undefined
-}
-
-export function isConfigValue(option: ConfigOption, value: string | boolean): boolean {
-  if (option.type === 'boolean') {
-    return typeof value === 'boolean' || (value === 'default' && 'defaultValue' in option)
-  }
-  return typeof value === 'string' && !!option.choices?.some((choice) => choice.value === value)
-}
-
 /** The most of a command or a file name that counts as one line, in the cells `textWidth` counts. */
 export const ONE_LINE_CELLS = 60
 
@@ -1420,6 +1373,7 @@ export type ThreadEntry =
        * report while reports are paused: the agent's replay never sends it, so the host keeps it.
        */
       shown?: true
+      quickReply?: UserQuickReply | null
     }
   | {
       kind: 'agent'
@@ -1858,6 +1812,8 @@ export interface ComputerAppEntry {
   /** The app's identity, which an Always allow is kept under, and its name. */
   appId: string
   appName: string
+  /** Full executable path reported by the driver (shown on Windows/Linux to distinguish apps). */
+  appPath?: string
   decision: ComputerAppAnswer | null
   /** Set when a paired device gave the answer; the host's own windows give none. */
   device?: FromDevice
@@ -4492,7 +4448,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
     case 'user':
       return (
         isListOf(value.content, isUserContent) &&
-        (value.agentRef === undefined || typeof value.agentRef === 'string') &&
+        isValidUserRefAndQuickReply(value) &&
         (value.attached === undefined || isListOf(value.attached, isPluginAttached)) &&
         (value.rewritten === undefined || isPluginRewritten(value.rewritten)) &&
         (value.channel === undefined || parseFromChannel(value.channel) !== undefined)
@@ -4666,19 +4622,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.after === null || typeof value.after === 'string')
       )
     case 'computer_app':
-      return (
-        Number.isSafeInteger(value.requestId) &&
-        typeof value.appId === 'string' &&
-        typeof value.appName === 'string' &&
-        (value.decision === null ||
-          value.decision === 'session' ||
-          value.decision === 'always' ||
-          value.decision === 'deny' ||
-          value.decision === 'timeout') &&
-        (value.workSessionId === undefined || typeof value.workSessionId === 'string') &&
-        (value.workSessionTitle === undefined || typeof value.workSessionTitle === 'string') &&
-        (value.after === null || typeof value.after === 'string')
-      )
+      return isComputerAppEntryFields(value)
     case 'memory':
       return (
         (value.layer === 'global' || value.layer === 'project' || value.layer === 'bot') &&

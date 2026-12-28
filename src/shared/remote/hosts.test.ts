@@ -5,6 +5,7 @@ import {
   hostDisplayName,
   hostOriginalName,
   isHostOnDemandStandby,
+  isHostOnDemandWakeable,
   MAX_HOST_ALIASES,
   mergeHostAliases,
   nextRemoteHostName,
@@ -564,6 +565,21 @@ describe('parseHostStatus', () => {
     })
     expect(connection({ state: 'offline', sshPaused: 'bogus' })).toEqual({ state: 'offline' })
   })
+
+  it('keeps sshFailure on offline connections only for known problems and strips control chars', () => {
+    expect(
+      connection({
+        state: 'offline',
+        sshFailure: { problem: 'auth', detail: 'Permission denied\n\u0007(publickey)' },
+      }),
+    ).toEqual({
+      state: 'offline',
+      sshFailure: { problem: 'auth', detail: 'Permission denied (publickey)' },
+    })
+    expect(connection({ state: 'offline', sshFailure: { problem: 'unknown_reason' } })).toEqual({
+      state: 'offline',
+    })
+  })
 })
 
 describe('foldedHost', () => {
@@ -748,6 +764,30 @@ describe('SSH startup mode parsing', () => {
       isHostOnDemandStandby({
         wsl: { distro: 'Ubuntu', port: 47821, startup: 'on_demand' },
         connection: { state: 'offline', wslPaused: 'disconnected' },
+      }),
+    ).toBe(false)
+    expect(
+      isHostOnDemandStandby({
+        ssh: { target: 'dev@box', port: 47821, startup: 'on_demand' },
+        connection: { state: 'offline', sshFailure: { problem: 'auth' } },
+      }),
+    ).toBe(false)
+    expect(
+      isHostOnDemandWakeable({
+        ssh: { target: 'dev@box', port: 47821, startup: 'on_demand' },
+        connection: { state: 'offline', sshFailure: { problem: 'auth' } },
+      }),
+    ).toBe(true)
+    expect(
+      isHostOnDemandWakeable({
+        ssh: { target: 'dev@box', port: 47821, startup: 'manual' },
+        connection: { state: 'offline', sshFailure: { problem: 'auth' } },
+      }),
+    ).toBe(false)
+    expect(
+      isHostOnDemandWakeable({
+        ssh: { target: 'dev@box', port: 47821, startup: 'on_demand' },
+        connection: { state: 'offline', disconnected: true, sshFailure: { problem: 'auth' } },
       }),
     ).toBe(false)
   })

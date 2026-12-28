@@ -1,13 +1,15 @@
 // The cards an agent draws in its reply: each kind whole, at every stage of being written, and in
 // the plain form, in both languages. A block of one comes from a model, so any of it may be odd.
-import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { Fragment } from 'react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { REPLY_CARD_KINDS } from '@shared/reply-cards'
+import { parseReplyCard, REPLY_CARD_KINDS } from '@shared/reply-cards'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { Markdown } from '@renderer/features/session/markdown'
+import { readCode } from '@renderer/features/session/reply-cards/read-code'
 import ReplyCardView from '@renderer/features/session/reply-cards/reply-card'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { useSettingsStore } from '@renderer/stores/settings-store'
 import { CARD_SAMPLES } from '../../../../tools/fake-agent/card-samples'
 import { mountGuard, seedStores, settle } from './fixtures'
 
@@ -70,6 +72,7 @@ describe.each(['en', 'zh-CN'] as const)('reply cards in %s', (language) => {
     expect(container.querySelector(`[data-card="${kind}"]`)).not.toBeNull()
     rerender(show(name, source, true, true))
     await settle()
+    expect(container.querySelector('.rc-wait-row')).toBeNull()
     guard.expectNoCrash(`${name}, plain`)
   })
 
@@ -134,4 +137,244 @@ it('moves what is under way only while the reply is written', async () => {
   await waitFor(() => expect(moving()).toHaveLength(0), { timeout: 20_000 })
   expect(container.querySelectorAll('.rc-state-icon[data-state="run"]')).toHaveLength(2)
   guard.expectNoCrash('a finished reply')
+})
+
+it('opens an enlarged multi-series bar chart and hovers rows without occluding or crashing (#12662)', async () => {
+  applyLanguage('en')
+  const source = [
+    'title: Latency across services',
+    'kind: bar',
+    'unit: ms',
+    '| Service | P50 | P95 |',
+    '|---|---|---|',
+    '| Auth | 12 | 48 |',
+    '| Billing | 18 | 64 |',
+    '| Catalog | 9 | 31 |',
+    '| Checkout | 24 | 89 |',
+    '| Gateway | 6 | 19 |',
+    '| Indexer | 31 | 112 |',
+    '| Mailer | 15 | 52 |',
+    '| Search | 14 | 44 |',
+    '| Webhook | 21 | 77 |',
+  ].join('\n')
+  const { container } = render(show('chart', source, true), guard.rootOptions)
+  await settle()
+
+  const enlarge = container.querySelector<HTMLButtonElement>('.rc-tools button:last-of-type')
+  expect(enlarge).not.toBeNull()
+  fireEvent.click(enlarge!)
+  await settle()
+
+  const dialog = document.querySelector<HTMLElement>('.rc-large')
+  expect(dialog).not.toBeNull()
+  const enlargedCard = dialog!.querySelector<HTMLElement>(':scope > .rc[data-card="chart"]')
+  expect(enlargedCard).not.toBeNull()
+  expect(enlargedCard!.hasAttribute('data-framed')).toBe(false)
+
+  const list = enlargedCard!.querySelector<HTMLElement>('.rc-bars-many')
+  expect(list).not.toBeNull()
+  expect(list!.className).toContain('isolate')
+
+  const highlight = list!.querySelector<HTMLElement>(':scope > [aria-hidden]')
+  expect(highlight).not.toBeNull()
+  expect(highlight!.className).toContain('-z-1')
+
+  const rows = list!.querySelectorAll<HTMLElement>('.rc-row.rc-bar-many')
+  expect(rows).toHaveLength(9)
+
+  fireEvent.pointerOver(rows[0]!)
+  expect(rows[0]!.hasAttribute('data-highlighted')).toBe(true)
+  fireEvent.pointerOver(rows[8]!)
+  expect(rows[0]!.hasAttribute('data-highlighted')).toBe(false)
+  expect(rows[8]!.hasAttribute('data-highlighted')).toBe(true)
+  fireEvent.pointerLeave(list!)
+  expect(rows[8]!.hasAttribute('data-highlighted')).toBe(false)
+
+  guard.expectNoCrash('enlarged multi-series bar chart')
+})
+
+describe('#12081 turning reply cards Off preserves draft bodies, code, and app source', () => {
+  function setReplyCardsMode(mode: 'auto' | 'ask' | 'off') {
+    act(() => {
+      useSettingsStore.setState((state) => ({
+        settings: {
+          ...state.settings,
+          general: {
+            ...state.settings.general,
+            replyCards: mode,
+          },
+        },
+      }))
+    })
+  }
+
+  it('keeps minimal and sample draft, code, app, and todo replies readable across Auto -> Off -> Auto', async () => {
+    applyLanguage('en')
+    const reply = [
+      '```ui draft',
+      'subject: Update',
+      '---',
+      'Ship on Friday.',
+      '```',
+      '',
+      '```ui code',
+      'lang: text',
+      'return result',
+      '```',
+      '',
+      CARD_SAMPLES.draft,
+      '',
+      CARD_SAMPLES.code,
+      '',
+      CARD_SAMPLES.app,
+      '',
+      CARD_SAMPLES.todo,
+    ].join('\n')
+
+    setReplyCardsMode('auto')
+    const { container } = render(
+      <TooltipProvider>
+        <Markdown markdown={reply} />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await act(() => import('@renderer/features/session/markdown/markdown-impl'))
+    await waitFor(() => expect(container.querySelector('[data-card="draft"]')).not.toBeNull(), {
+      timeout: 20_000,
+    })
+    await settle()
+
+    expect(container.textContent).toContain('Ship on Friday.')
+    expect(container.textContent).toContain('return result')
+    expect(container.textContent).toContain('SORRY10')
+    expect(container.textContent).toContain('clearTimeout')
+    expect(container.textContent).toContain('Update the database')
+
+    setReplyCardsMode('off')
+    await waitFor(() => expect(container.querySelectorAll('[data-card="plain"]').length).toBe(6), {
+      timeout: 20_000,
+    })
+    await settle()
+
+    expect(container.querySelector('.rc-wait-row')).toBeNull()
+    expect(container.querySelector('.rc-wait')).toBeNull()
+    expect(container.querySelector('.rc-foot')).toBeNull()
+    expect(container.querySelector('.rc-draft-body[data-editable]')).toBeNull()
+    expect(container.querySelector('iframe')).toBeNull()
+    expect(container.textContent).toContain('Ship on Friday.')
+    expect(container.textContent).toContain('return result')
+    expect(container.textContent).toContain('SORRY10')
+    expect(container.textContent).toContain('clearTimeout')
+    expect(container.textContent).toContain('Runs after 200 quiet milliseconds')
+    expect(container.textContent).toContain('<!doctype html>')
+    expect(container.textContent).toContain('Update the database')
+
+    setReplyCardsMode('auto')
+    await waitFor(() => expect(container.querySelector('[data-card="draft"]')).not.toBeNull(), {
+      timeout: 20_000,
+    })
+    await settle()
+
+    expect(container.textContent).toContain('Ship on Friday.')
+    expect(container.textContent).toContain('return result')
+    expect(container.textContent).toContain('SORRY10')
+    expect(container.textContent).toContain('clearTimeout')
+    expect(container.textContent).toContain('Update the database')
+    guard.expectNoCrash('reply cards Off toggle')
+  })
+
+  it('shows compare image paths cleanly in plain mode without loading placeholders', async () => {
+    applyLanguage('en')
+    const { container } = render(
+      show('compare', 'title: Layout\nimages: before.png, after.png', true, true),
+      guard.rootOptions,
+    )
+    await settle()
+    expect(container.querySelector('.rc-wait-row')).toBeNull()
+    expect(container.textContent).toContain('before.png')
+    expect(container.textContent).toContain('after.png')
+    guard.expectNoCrash('compare images plain')
+  })
+})
+
+describe('#12330 streaming readCode preserves ordinary trailing numbers', () => {
+  it('does not strip trailing numbers, division, subtraction, or call arguments while streaming', () => {
+    expect(
+      readCode(parseReplyCard('code', 'const x = 1\nconst total = a + 12', false)).lines,
+    ).toEqual([{ text: 'const x = 1' }, { text: 'const total = a + 12' }])
+
+    expect(readCode(parseReplyCard('code', 'const a = 1\nstep 2', false)).lines).toEqual([
+      { text: 'const a = 1' },
+      { text: 'step 2' },
+    ])
+
+    expect(readCode(parseReplyCard('code', 'const a = 1\nreturn a / 2', false)).lines).toEqual([
+      { text: 'const a = 1' },
+      { text: 'return a / 2' },
+    ])
+
+    expect(readCode(parseReplyCard('code', 'const a = 1\nreturn a - 2', false)).lines).toEqual([
+      { text: 'const a = 1' },
+      { text: 'return a - 2' },
+    ])
+
+    expect(readCode(parseReplyCard('code', 'const a = 1\nfoo(12', false)).lines).toEqual([
+      { text: 'const a = 1' },
+      { text: 'foo(12' },
+    ])
+  })
+
+  it('still strips incomplete explicit comment marks and bare opening-paren marks while streaming', () => {
+    const partialCases = [
+      'foo() //',
+      'foo() // (',
+      'foo() // (1',
+      'foo() // 12',
+      'foo() # (1',
+      'foo() -- (2',
+      'foo() /* (3',
+      'foo() /* (3) *',
+      'foo() <!-- (4',
+      'foo() <!-- (4) --',
+      'foo() ; (5',
+      'foo() (',
+      'foo() (1',
+      'foo() （12',
+    ]
+    for (const lastLine of partialCases) {
+      expect(readCode(parseReplyCard('code', `const a = 1\n${lastLine}`, false)).lines).toEqual([
+        { text: 'const a = 1' },
+        { text: 'foo()' },
+      ])
+    }
+
+    expect(readCode(parseReplyCard('code', 'const a = 1\nfoo() // (1)', false)).lines).toEqual([
+      { text: 'const a = 1' },
+      { text: 'foo()', mark: 1 },
+    ])
+
+    expect(readCode(parseReplyCard('code', 'const a = 1\nfoo() (1)', false)).lines).toEqual([
+      { text: 'const a = 1' },
+      { text: 'foo()', mark: 1 },
+    ])
+
+    expect(readCode(parseReplyCard('code', 'const a = 1\nfoo() /* (2) */', false)).lines).toEqual([
+      { text: 'const a = 1' },
+      { text: 'foo()', mark: 2 },
+    ])
+  })
+
+  it('keeps line-number notes mapping intact alongside leading-pipe code lines', () => {
+    const card = parseReplyCard(
+      'code',
+      ['echo hello', '| grep h', '| Line | Note |', '|---|---|', '| 2 | filters for h |'].join(
+        '\n',
+      ),
+      true,
+    )
+    expect(readCode(card)).toEqual({
+      lines: [{ text: 'echo hello' }, { text: '| grep h', mark: 1 }],
+      notes: [{ mark: 1, text: 'filters for h' }],
+    })
+  })
 })

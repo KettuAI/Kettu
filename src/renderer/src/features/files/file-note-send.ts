@@ -3,8 +3,7 @@
 
 import type { SessionSummary } from '@shared/agent-host'
 import type { SessionView, UserContent } from '@shared/thread'
-import { host, sessionHost } from '@renderer/lib/host'
-import { sendOnce } from '@renderer/lib/send-once'
+import { sendSessionMessage } from '@renderer/features/session/send-with-switch'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { showSending, useThreadsStore } from '@renderer/stores/threads'
 import { fileNoteMessage, type FilePassage } from './file-quote'
@@ -104,15 +103,15 @@ export async function sendFileSelectionNote({
   const content: UserContent[] = [{ type: 'text', text }]
   const shown: { undo?: ReturnType<typeof showSending> } = {}
   try {
-    const { itemId } = await sendOnce({
+    const { itemId } = await sendSessionMessage({
+      sessionId,
+      content,
+      method: 'queue',
       place: 'file-note',
-      hostId: sessionHost(sessionId),
-      scope: sessionId,
       sent: text,
-      send: (requestId, again) => {
+      beforeSend: ({ again, switching }) => {
         // One sent again may be in the thread already.
-        if (optimistic && !again) shown.undo = showSending(sessionId, content)
-        return host('sessions.queue', { sessionId, content, requestId })
+        if (optimistic && !again && !switching) shown.undo = showSending(sessionId, content)
       },
       onArrived,
     })

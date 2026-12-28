@@ -5,8 +5,9 @@
 import { randomUUID } from 'node:crypto'
 import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { crc32 } from 'node:zlib'
 import { app, type BrowserWindow, dialog, type NativeImage } from 'electron'
-import JSZip from 'jszip'
+import type JSZip from 'jszip'
 import {
   ensurePrivateFolder,
   PRIVATE_FILE_MODE,
@@ -42,6 +43,224 @@ const log = createLogger('report')
 // What the dialog shows of one text file; saving still takes all of it.
 const VIEW_CHARS = 2 * 1024 * 1024
 const MAX_FILES = 2_000
+
+/** Uncompressed-size limits enforced when adopting or viewing report archives. */
+export const REMOTE_REPORT_MAX_ENTRY_BYTES = 64 * 1024 * 1024
+export const REMOTE_REPORT_MAX_TOTAL_BYTES = 128 * 1024 * 1024
+export const REPORT_VIEW_IMAGE_MAX_BYTES = 20 * 1024 * 1024
+
+export interface ReportZipLimits {
+  maxFiles: number
+  maxEntryBytes: number
+  maxTotalBytes: number
+  maxViewChars: number
+  maxViewImageBytes: number
+}
+
+const DEFAULT_REPORT_ZIP_LIMITS: ReportZipLimits = {
+  maxFiles: MAX_FILES,
+  maxEntryBytes: REMOTE_REPORT_MAX_ENTRY_BYTES,
+  maxTotalBytes: REMOTE_REPORT_MAX_TOTAL_BYTES,
+  maxViewChars: VIEW_CHARS,
+  maxViewImageBytes: REPORT_VIEW_IMAGE_MAX_BYTES,
+}
+
+// What JSZip read from the central directory for an entry; its typings omit `_data` and
+// `internalStream`. For 0-byte entries JSZip replaces the CompressedObject with a Promise,
+// leaving both `uncompressedSize` and `crc32` undefined.
+interface DeclaredZipEntry {
+  _data?: { uncompressedSize?: number; crc32?: number }
+  unsafeOriginalName?: string
+  internalStream(type: 'uint8array'): JSZip.JSZipStreamHelper<Uint8Array>
+}
+
+function declaredUncompressedSize(entry: JSZip.JSZipObject): number | undefined {
+  return (entry as unknown as DeclaredZipEntry)._data?.uncompressedSize
+}
+
+function declaredCrc32(entry: JSZip.JSZipObject): number | undefined {
+  return (entry as unknown as DeclaredZipEntry)._data?.crc32
+}
+
+function hasSafeReportPath(entry: JSZip.JSZipObject): boolean {
+  const original = (entry as unknown as DeclaredZipEntry).unsafeOriginalName
+  return isReportPath(entry.name) && (original === undefined || isReportPath(original))
+}
+
+function assertDeclaredEntrySize(entry: JSZip.JSZipObject, maxBytes: number): number | undefined {
+  const declared = declaredUncompressedSize(entry)
+  if (declared === undefined) return undefined
+  if (typeof declared !== 'number' || !Number.isFinite(declared) || declared < 0) {
+    throw new ReportError('failed', 'The bundle is not a zip')
+  }
+  if (declared > maxBytes) {
+    throw new ReportError('too_large', 'The report is too large')
+  }
+  return declared
+}
+
+/** Streams an entry without buffering it, checking size cap and CRC32. */
+function measureEntryUncompressedSize(entry: JSZip.JSZipObject, maxBytes: number): Promise<number> {
+  assertDeclaredEntrySize(entry, maxBytes)
+  const expectedCrc = declaredCrc32(entry)
+  return new Promise((resolve, reject) => {
+    let size = 0
+    let crc = 0
+    let settled = false
+    const stream = (entry as unknown as DeclaredZipEntry).internalStream('uint8array')
+    const stop = (error: Error): void => {
+      settled = true
+      stream.pause()
+      reject(error)
+    }
+    stream.on('data', (chunk) => {
+      if (settled) return
+      size += chunk.byteLength
+      if (size > maxBytes) {
+        stop(new ReportError('too_large', 'The report is too large'))
+        return
+      }
+      crc = crc32(chunk, crc)
+    })
+    stream.on('error', () => {
+      if (!settled) stop(new ReportError('failed', 'The bundle is not a zip'))
+    })
+    stream.on('end', () => {
+      if (settled) return
+      const validCrc =
+        typeof expectedCrc === 'number'
+          ? expectedCrc >>> 0 === crc >>> 0
+          : expectedCrc === undefined && size === 0
+      if (!validCrc) {
+        stop(new ReportError('failed', 'The bundle is not a zip'))
+        return
+      }
+      settled = true
+      resolve(size)
+    })
+    stream.resume()
+  })
+}
+
+/** Inflates an entry into memory only up to `maxBytes`, aborting early if exceeded. */
+function inflateEntryBounded(entry: JSZip.JSZipObject, maxBytes: number): Promise<Buffer> {
+  assertDeclaredEntrySize(entry, maxBytes)
+  const expectedCrc = declaredCrc32(entry)
+  return new Promise((resolve, reject) => {
+    const chunks: Uint8Array[] = []
+    let size = 0
+    let crc = 0
+    let settled = false
+    const stream = (entry as unknown as DeclaredZipEntry).internalStream('uint8array')
+    const stop = (error: Error): void => {
+      settled = true
+      chunks.length = 0
+      stream.pause()
+      reject(error)
+    }
+    stream.on('data', (chunk) => {
+      if (settled) return
+      size += chunk.byteLength
+      if (size > maxBytes) {
+        stop(new ReportError('too_large', 'The file is too large to view'))
+        return
+      }
+      crc = crc32(chunk, crc)
+      chunks.push(chunk)
+    })
+    stream.on('error', () => {
+      if (!settled) stop(new ReportError('failed', 'The bundle is not a zip'))
+    })
+    stream.on('end', () => {
+      if (settled) return
+      const validCrc =
+        typeof expectedCrc === 'number'
+          ? expectedCrc >>> 0 === crc >>> 0
+          : expectedCrc === undefined && size === 0
+      if (!validCrc) {
+        stop(new ReportError('failed', 'The bundle is not a zip'))
+        return
+      }
+      settled = true
+      resolve(Buffer.concat(chunks, size))
+    })
+    stream.resume()
+  })
+}
+
+/**
+ * Streams a text entry and stops inflating as soon as `maxChars` UTF-16 code units are exceeded,
+ * while also rejecting entries whose declared or read size exceeds `maxEntryBytes`.
+ */
+function readTextPreviewBounded(
+  entry: JSZip.JSZipObject,
+  maxChars: number,
+  maxEntryBytes: number,
+): Promise<{ text: string; truncated: boolean }> {
+  assertDeclaredEntrySize(entry, maxEntryBytes)
+  const maxPreviewBytes = Math.min(maxEntryBytes, maxChars * 3 + 4)
+  return new Promise((resolve, reject) => {
+    const decoder = new TextDecoder('utf-8')
+    const parts: string[] = []
+    let totalChars = 0
+    let inflatedBytes = 0
+    let settled = false
+    const stream = (entry as unknown as DeclaredZipEntry).internalStream('uint8array')
+    const finish = (result: { text: string; truncated: boolean }): void => {
+      settled = true
+      stream.pause()
+      resolve(result)
+    }
+    const fail = (error: Error): void => {
+      settled = true
+      parts.length = 0
+      stream.pause()
+      reject(error)
+    }
+    stream.on('data', (chunk) => {
+      if (settled || chunk.byteLength === 0) return
+      if (totalChars >= maxChars) {
+        finish({ text: parts.join(''), truncated: true })
+        return
+      }
+      inflatedBytes += chunk.byteLength
+      if (inflatedBytes > maxEntryBytes) {
+        fail(new ReportError('too_large', 'The file is too large to view'))
+        return
+      }
+      const decoded = decoder.decode(chunk, { stream: true })
+      if (totalChars + decoded.length > maxChars) {
+        parts.push(decoded.slice(0, maxChars - totalChars))
+        finish({ text: parts.join(''), truncated: true })
+        return
+      }
+      if (decoded.length > 0) {
+        parts.push(decoded)
+        totalChars += decoded.length
+      }
+      if (inflatedBytes > maxPreviewBytes) {
+        const tail = decoder.decode()
+        if (tail.length > 0) parts.push(tail.slice(0, Math.max(0, maxChars - totalChars)))
+        finish({ text: parts.join(''), truncated: true })
+      }
+    })
+    stream.on('error', () => {
+      if (!settled) fail(new ReportError('failed', 'The bundle is not a zip'))
+    })
+    stream.on('end', () => {
+      if (settled) return
+      const tail = decoder.decode()
+      if (totalChars + tail.length > maxChars) {
+        parts.push(tail.slice(0, maxChars - totalChars))
+        finish({ text: parts.join(''), truncated: true })
+        return
+      }
+      if (tail.length > 0) parts.push(tail)
+      finish({ text: parts.join(''), truncated: false })
+    })
+    stream.resume()
+  })
+}
 
 export class ReportError extends Error {
   constructor(
@@ -93,10 +312,14 @@ export class Reports {
     | null = null
   private recordingTimer: NodeJS.Timeout | null = null
 
+  private readonly limits: ReportZipLimits
+
   constructor(
     private readonly deps: ReportDeps,
     readonly folder = path.join(app.getPath('userData'), 'reports'),
+    limits?: Partial<ReportZipLimits>,
   ) {
+    this.limits = { ...DEFAULT_REPORT_ZIP_LIMITS, ...limits }
     this.shelf = new ReportShelf(folder, (id) => this.zips.delete(id))
   }
 
@@ -146,21 +369,43 @@ export class Reports {
       throw new ReportError('failed', 'The bundle is not one a host sends')
     }
     const bytes = Buffer.from(zip, 'base64')
+    if (bytes.byteLength > REMOTE_REPORT_MAX_BYTES) {
+      throw new ReportError('too_large', 'The report is too large')
+    }
     let parsed: JSZip
     try {
-      parsed = await JSZip.loadAsync(bytes)
+      const { default: JSZip } = await import('jszip')
+      parsed = await JSZip.loadAsync(bytes, { checkCRC32: false })
     } catch {
       throw new ReportError('failed', 'The bundle is not a zip')
     }
-    const entries = Object.values(parsed.files).filter((entry) => !entry.dir)
-    if (entries.length > MAX_FILES || !entries.every((entry) => isReportPath(entry.name))) {
+    const allEntries = Object.values(parsed.files)
+    if (allEntries.length > this.limits.maxFiles) {
       throw new ReportError('failed', 'The bundle holds files a report does not')
     }
-    const files: ReportFileInfo[] = []
+    const entries = allEntries.filter((entry) => !entry.dir)
+    if (!entries.every(hasSafeReportPath)) {
+      throw new ReportError('failed', 'The bundle holds files a report does not')
+    }
+    let declaredTotal = 0
     for (const entry of entries) {
-      // Its size is read by inflating it, which also proves it is whole.
-      const content = await entry.async('uint8array')
-      files.push({ path: entry.name, size: content.byteLength, kind: reportFileKind(entry.name) })
+      const declared = assertDeclaredEntrySize(entry, this.limits.maxEntryBytes)
+      if (declared !== undefined) {
+        declaredTotal += declared
+        if (declaredTotal > this.limits.maxTotalBytes) {
+          throw new ReportError('too_large', 'The report is too large')
+        }
+      }
+    }
+    const files: ReportFileInfo[] = []
+    let totalUncompressed = 0
+    for (const entry of entries) {
+      const remaining = this.limits.maxTotalBytes - totalUncompressed
+      const entryCap = Math.min(this.limits.maxEntryBytes, remaining)
+      // Stream-inflate without buffering the entry, enforcing per-entry and cumulative caps.
+      const size = await measureEntryUncompressedSize(entry, entryCap)
+      totalUncompressed += size
+      files.push({ path: entry.name, size, kind: reportFileKind(entry.name) })
     }
     await ensurePrivateFolder(this.folder)
     const file = path.join(this.folder, `${randomUUID()}.zip`)
@@ -178,20 +423,30 @@ export class Reports {
     if (!info) throw new ReportError('not_found', t('report.noFile'))
     let zip = this.zips.get(id as string)
     if (!zip) {
-      zip = await JSZip.loadAsync(await readFile(kept.file))
+      const raw = await readFile(kept.file)
+      if (raw.byteLength > REPORT_MAX_BYTES) {
+        throw new ReportError('too_large', 'The report is too large')
+      }
+      const { default: JSZip } = await import('jszip')
+      zip = await JSZip.loadAsync(raw, { checkCRC32: false })
       if (this.shelf.get(id)) this.zips.set(id as string, zip)
     }
     const entry = zip.file(info.path)
     if (!entry) throw new ReportError('not_found', t('report.noFile'))
     if (info.kind === 'binary') return { kind: 'binary' }
     if (info.kind === 'image') {
-      return { kind: 'image', dataUrl: `data:image/png;base64,${await entry.async('base64')}` }
+      const data = await inflateEntryBounded(entry, this.limits.maxViewImageBytes)
+      return { kind: 'image', dataUrl: `data:image/png;base64,${data.toString('base64')}` }
     }
-    const text = await entry.async('string')
+    const preview = await readTextPreviewBounded(
+      entry,
+      this.limits.maxViewChars,
+      this.limits.maxEntryBytes,
+    )
     return {
       kind: 'text',
-      text: text.length > VIEW_CHARS ? text.slice(0, VIEW_CHARS) : text,
-      truncated: text.length > VIEW_CHARS,
+      text: preview.text,
+      truncated: preview.truncated,
     }
   }
 

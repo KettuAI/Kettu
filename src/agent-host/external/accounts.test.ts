@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -13,11 +13,15 @@ beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), 'kettu-external-'))
 })
 
-afterEach(() => rm(root, { recursive: true, force: true, maxRetries: 3 }))
+afterEach(async () => {
+  await chmod(path.join(root, 'accounts.json'), 0o600).catch(() => {})
+  await rm(root, { recursive: true, force: true, maxRetries: 3 })
+})
 
-function start() {
+function start(overrides: Partial<ExternalAccountsDeps> = {}) {
   const secrets = new Map<string, Record<string, string>>()
   const listed: AgentId[] = []
+  const logs: { level: 'info' | 'warn'; message: string }[] = []
   const accounts = new ExternalAccounts({
     root,
     platform: 'darwin',
@@ -36,9 +40,16 @@ function start() {
       set: async (id: string, values: Record<string, string> | null) =>
         void (values ? secrets.set(id, values) : secrets.delete(id)),
     },
-    log: () => {},
+    log: (level: 'info' | 'warn', message: string) => logs.push({ level, message }),
+    ...overrides,
   } as unknown as ExternalAccountsDeps)
-  return { accounts, secrets, listed }
+  return { accounts, secrets, listed, logs }
+}
+
+function errno(code: string, message: string): NodeJS.ErrnoException {
+  const error = new Error(message) as NodeJS.ErrnoException
+  error.code = code
+  return error
 }
 
 async function written(folder: string): Promise<string> {
@@ -87,5 +98,167 @@ describe('ExternalAccounts', () => {
     const folders = [1, 2].map(() => accounts.folder(newExternalAgentId('muse')))
     expect(new Set(folders).size).toBe(2)
     for (const folder of folders) expect(path.dirname(folder)).toBe(root)
+  })
+
+  it('initializes an empty table on ENOENT and allows subsequent saves (#12903)', async () => {
+    const { accounts, logs } = start()
+    await accounts.load()
+    expect(logs).toEqual([])
+    expect(await readdir(root)).toEqual([])
+
+    const agentId = newExternalAgentId('cue')
+    await accounts.keep(agentId, INFO, { apiKey: 'key-enoent' })
+    const saved = JSON.parse(await readFile(path.join(root, 'accounts.json'), 'utf8')) as {
+      version: number
+      accounts: { agentId: string }[]
+    }
+    expect(saved.version).toBe(1)
+    expect(saved.accounts.map((a) => a.agentId)).toEqual([agentId])
+  })
+
+  it('preserves accounts.json and blocks saves on non-ENOENT read errors (#12903)', async () => {
+    const existingId = newExternalAgentId('cue')
+    const initial = start()
+    await initial.accounts.keep(existingId, INFO, { apiKey: 'keep-secret' })
+    const file = path.join(root, 'accounts.json')
+    const original = await readFile(file, 'utf8')
+
+    let failWith: NodeJS.ErrnoException | null = errno('EBUSY', 'resource busy or locked')
+    const { accounts, secrets, logs } = start({
+      readAccountsFile: async (target) => {
+        if (failWith) throw failWith
+        return readFile(target, 'utf8')
+      },
+    })
+
+    await accounts.load()
+    expect(accounts.has(existingId)).toBe(false)
+    expect(logs.some((entry) => entry.level === 'warn')).toBe(true)
+
+    const anotherId = newExternalAgentId('cue')
+    await expect(
+      accounts.keep(anotherId, { ...INFO, id: 'acc-2' }, { apiKey: 'k2' }),
+    ).rejects.toThrow(/saving is blocked/)
+    await expect(accounts.remove(existingId)).rejects.toThrow(/saving is blocked/)
+    await expect(
+      accounts.renew(
+        {
+          agentId: existingId,
+          provider: 'cue',
+          accountId: INFO.id,
+          name: INFO.name,
+          email: INFO.email,
+        },
+        anotherId,
+        INFO,
+        { apiKey: 'k3' },
+      ),
+    ).rejects.toThrow(/saving is blocked/)
+
+    expect(accounts.has(anotherId)).toBe(false)
+    expect(secrets.size).toBe(0)
+    expect(await readFile(file, 'utf8')).toBe(original)
+    expect((await readdir(root)).filter((name) => name.includes('.corrupt-'))).toEqual([])
+
+    // Once the transient I/O error clears, a fresh load recovers accounts and unblocks saves.
+    failWith = null
+    await accounts.load()
+    expect(accounts.has(existingId)).toBe(true)
+    await accounts.keep(anotherId, { ...INFO, id: 'acc-2' }, { apiKey: 'k2' })
+    const updated = JSON.parse(await readFile(file, 'utf8')) as {
+      accounts: { agentId: string }[]
+    }
+    expect(updated.accounts.map((a) => a.agentId).sort()).toEqual([existingId, anotherId].sort())
+  })
+
+  it('blocks saves on real filesystem EISDIR and unreadable accounts.json permissions (#12903)', async () => {
+    const file = path.join(root, 'accounts.json')
+    await mkdir(file)
+    const dirCase = start()
+    await dirCase.accounts.load()
+    expect(dirCase.logs.some((entry) => entry.level === 'warn')).toBe(true)
+    await expect(dirCase.accounts.keep(newExternalAgentId('cue'), INFO, {})).rejects.toThrow(
+      /saving is blocked/,
+    )
+    expect((await stat(file)).isDirectory()).toBe(true)
+
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      await rm(file, { recursive: true, force: true })
+      const saved = JSON.stringify({
+        version: 1,
+        accounts: [{ agentId: newExternalAgentId('muse'), accountId: 'acc-locked' }],
+      })
+      await writeFile(file, saved, 'utf8')
+      await chmod(file, 0o000)
+
+      const lockedCase = start()
+      await lockedCase.accounts.load()
+      await expect(lockedCase.accounts.keep(newExternalAgentId('muse'), INFO, {})).rejects.toThrow(
+        /saving is blocked/,
+      )
+
+      await chmod(file, 0o600)
+      expect(await readFile(file, 'utf8')).toBe(saved)
+    }
+  })
+
+  it.each([
+    ['truncated JSON', '{"version":1,"accounts":[{"agentId":"external~cue-1"'],
+    ['JSON array', '[]'],
+    ['JSON null', 'null'],
+    ['missing accounts array', '{"version":1}'],
+  ])(
+    'backs up corrupt accounts.json (%s), keeps the original, and blocks overwrites (#12903)',
+    async (_label, content) => {
+      const file = path.join(root, 'accounts.json')
+      await writeFile(file, content, 'utf8')
+      const fixedNow = Date.UTC(2026, 11, 28, 1, 2, 3)
+
+      const first = start({ now: () => fixedNow })
+      await first.accounts.load()
+      expect(first.logs.some((entry) => entry.level === 'warn')).toBe(true)
+
+      const backups = (await readdir(root)).filter((name) =>
+        name.startsWith('accounts.json.corrupt-'),
+      )
+      expect(backups).toHaveLength(1)
+      expect(await readFile(path.join(root, backups[0]!), 'utf8')).toBe(content)
+      expect(await readFile(file, 'utf8')).toBe(content)
+
+      const newId = newExternalAgentId('cue')
+      await expect(first.accounts.keep(newId, INFO, { apiKey: 'secret-1' })).rejects.toThrow(
+        /saving is blocked/,
+      )
+      await expect(first.accounts.remove(newId)).rejects.toThrow(/saving is blocked/)
+      expect(first.secrets.size).toBe(0)
+      expect(await readFile(file, 'utf8')).toBe(content)
+
+      // A restart with the same corrupt bytes reuses the existing backup without creating duplicates.
+      const second = start({ now: () => fixedNow + 5000 })
+      await second.accounts.load()
+      const backupsAfterRestart = (await readdir(root)).filter((name) =>
+        name.startsWith('accounts.json.corrupt-'),
+      )
+      expect(backupsAfterRestart).toEqual(backups)
+      await expect(second.accounts.keep(newId, INFO, {})).rejects.toThrow(/saving is blocked/)
+      expect(await readFile(file, 'utf8')).toBe(content)
+    },
+  )
+
+  it('preserves accounts.json and blocks saves when version is newer than supported (#12903)', async () => {
+    const file = path.join(root, 'accounts.json')
+    const future = JSON.stringify({ version: 99, accounts: [] })
+    await writeFile(file, future, 'utf8')
+
+    const { accounts, logs } = start()
+    await accounts.load()
+    expect(
+      logs.some((entry) => entry.level === 'warn' && entry.message.includes('version 99')),
+    ).toBe(true)
+    await expect(accounts.keep(newExternalAgentId('muse'), INFO, {})).rejects.toThrow(
+      /saving is blocked/,
+    )
+    expect(await readFile(file, 'utf8')).toBe(future)
+    expect((await readdir(root)).filter((name) => name.includes('.corrupt-'))).toEqual([])
   })
 })

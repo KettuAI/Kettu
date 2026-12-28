@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Channel } from './channel'
 import type { DeviceChannel } from './device-channel'
 import { generateKeyPair, Handshake } from './noise'
-import { hello, HostLink, type LinkRoute, type LinkState, type Opened } from './link'
+import { dialWebSocket, hello, HostLink, type LinkRoute, type LinkState, type Opened } from './link'
 import type { Welcome } from './protocol'
 import type { Transport } from './transport'
 
@@ -450,7 +450,7 @@ describe('HostLink stop settles pending work and cleans up (#11852)', () => {
     })
     let drainBlocked = true
     const fake = makeFakeOpened({
-      buffered: () => (drainBlocked ? 512 * 1024 : 0),
+      buffered: () => (drainBlocked ? 4 * 1024 * 1024 : 0),
       drained: () => {
         uploadStarted()
         // Never resolves on its own, proving stop() does not hang on a blocked upload drain.
@@ -785,7 +785,7 @@ describe('HostLink welcomed() backlog replay ordering and deduplication (#11851)
         onMessage: (listener) => void (toDevice = listener),
         onClose: (listener) => void (closed = listener),
         close: () => {},
-        buffered: () => (currentAttempt === 1 ? 512 * 1024 : 0),
+        buffered: () => (currentAttempt === 1 ? 4 * 1024 * 1024 : 0),
         drained: () =>
           currentAttempt === 1
             ? new Promise<void>((resolve) => {
@@ -1132,5 +1132,307 @@ describe('HostLink onMessage listener isolation (#11916)', () => {
     } finally {
       link.stop()
     }
+  })
+})
+
+describe('dialWebSocket and HostLink bounded dial timeouts and stale connect superseding (#12361)', () => {
+  function makeHungWebSocket() {
+    const listeners = new Map<string, Set<() => void>>()
+    let closeCalls = 0
+    const socket = {
+      CONNECTING: 0,
+      OPEN: 1,
+      CLOSING: 2,
+      CLOSED: 3,
+      readyState: 0,
+      binaryType: 'arraybuffer' as const,
+      bufferedAmount: 0,
+      protocol: '',
+      url: 'wss://hung.test/channel',
+      addEventListener: (type: string, fn: () => void) => {
+        let set = listeners.get(type)
+        if (!set) {
+          set = new Set()
+          listeners.set(type, set)
+        }
+        set.add(fn)
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        listeners.get(type)?.delete(fn)
+      },
+      send: () => {},
+      close: () => {
+        closeCalls++
+        // Intentionally do not fire 'close' to test the worst-case hung socket.
+      },
+    } as unknown as WebSocket
+    return {
+      socket,
+      closeCalls: () => closeCalls,
+      fireOpen: () => {
+        ;(socket as { readyState: number }).readyState = 1
+        for (const fn of [...(listeners.get('open') ?? [])]) fn()
+      },
+    }
+  }
+
+  async function makeWorkingTransport(hostKey: Awaited<ReturnType<typeof generateKeyPair>>) {
+    const handshake = await Handshake.create({
+      role: 'responder',
+      pattern: 'IK',
+      staticKey: hostKey,
+      accept: () => true,
+    })
+    let toDevice: ((frame: Uint8Array) => void) | null = null
+    let onClose: (() => void) | null = null
+    let channel: Channel | null = null
+    return {
+      send(frame: Uint8Array) {
+        if (channel) return void channel.receive(frame)
+        void (async () => {
+          await handshake.readMessage(frame)
+          const reply = await handshake.writeMessage()
+          channel = new Channel(await handshake.split(), {
+            write: (out) => toDevice?.(out),
+            message: (msg) => {
+              if (msg.kind === 'json' && (msg.value as { type?: string }).type === 'hello') {
+                void channel?.send({
+                  kind: 'json',
+                  value: { ...makeWelcome(), resume: 'tok-ok' },
+                })
+              }
+            },
+            end: () => {},
+          })
+          toDevice?.(reply)
+        })()
+      },
+      onMessage: (listener: (frame: Uint8Array) => void) => {
+        toDevice = listener
+      },
+      onClose: (listener: () => void) => {
+        onClose = listener
+      },
+      close: () => {
+        onClose?.()
+      },
+      buffered: () => 0,
+      drained: async () => {},
+      pause: () => {},
+      resume: () => {},
+    } satisfies Transport
+  }
+
+  it('times out dialWebSocket on a hung socket, closes the socket, and closes late opens', async () => {
+    vi.useFakeTimers()
+    try {
+      const hung = makeHungWebSocket()
+      const dial = dialWebSocket('wss://hung.test/channel', undefined, {
+        timeoutMs: 250,
+        openSocket: () => hung.socket,
+      })
+
+      const attempt = dial()
+      const expectation = expect(attempt).rejects.toThrow(/timed out/i)
+      await vi.advanceTimersByTimeAsync(250)
+      await expectation
+      expect(hung.closeCalls()).toBe(1)
+
+      // A late open after timeout must immediately close the socket again rather than leaking.
+      hung.fireOpen()
+      await Promise.resolve()
+      expect(hung.closeCalls()).toBe(2)
+
+      // Aborting via call-time AbortSignal closes the socket immediately with AbortError.
+      const hung2 = makeHungWebSocket()
+      const dial2 = dialWebSocket('wss://hung.test/channel', undefined, {
+        timeoutMs: 10_000,
+        openSocket: () => hung2.socket,
+      })
+      const ac = new AbortController()
+      const attempt2 = dial2(ac.signal)
+      ac.abort()
+      await expect(attempt2).rejects.toMatchObject({ name: 'AbortError' })
+      expect(hung2.closeCalls()).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('times out a hung dial in HostLink.race(), retries with backoff, and closes late transports', async () => {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    let dials = 0
+    let resolveLate!: (transport: Transport) => void
+    let lateClosed = 0
+    const lateTransport: Transport = {
+      send: () => {},
+      onMessage: () => {},
+      onClose: () => {},
+      close: () => {
+        lateClosed++
+      },
+      buffered: () => 0,
+      drained: async () => {},
+      pause: () => {},
+      resume: () => {},
+    }
+
+    const link = new HostLink({
+      dial: () => {
+        dials++
+        if (dials === 1) {
+          return new Promise<Transport>((resolve) => {
+            resolveLate = resolve
+          })
+        }
+        return makeWorkingTransport(hostKey)
+      },
+      hostKey: hostKey.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+      dialTimeoutMs: 40,
+      retryDelay: () => 10,
+    })
+
+    link.start()
+    await expect.poll(() => link.state.kind, { timeout: 5_000 }).toBe('connected')
+    expect(dials).toBe(2)
+
+    // Resolving the timed-out first dial late must close its transport immediately.
+    resolveLate(lateTransport)
+    await tick()
+    expect(lateClosed).toBe(1)
+    link.stop()
+  })
+
+  it('allows wake() and recheckRoutes() to supersede stale connecting attempts without thrashing fresh ones', async () => {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    let dials = 0
+    const abortedSignals: boolean[] = []
+
+    const makeLink = () =>
+      new HostLink({
+        dial: (signal) => {
+          const idx = ++dials
+          if (idx === 1) {
+            signal?.addEventListener('abort', () => abortedSignals.push(true), { once: true })
+            return new Promise<Transport>(() => {})
+          }
+          return makeWorkingTransport(hostKey)
+        },
+        hostKey: hostKey.publicKey,
+        key,
+        hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+        dialTimeoutMs: 60_000,
+        staleConnectMs: 30,
+        retryDelay: () => 60_000,
+      })
+
+    // 1. wake() ignores a fresh attempt (< staleConnectMs) and supersedes once stale.
+    const link1 = makeLink()
+    link1.start()
+    expect(dials).toBe(1)
+    link1.wake()
+    expect(dials).toBe(1)
+    await new Promise((resolve) => setTimeout(resolve, 45))
+    link1.wake()
+    await expect.poll(() => link1.state.kind, { timeout: 5_000 }).toBe('connected')
+    expect(dials).toBe(2)
+    expect(abortedSignals).toEqual([true])
+    link1.stop()
+
+    // 2. recheckRoutes() supersedes a stale connecting attempt as well.
+    dials = 0
+    abortedSignals.length = 0
+    const link2 = makeLink()
+    link2.start()
+    expect(dials).toBe(1)
+    await new Promise((resolve) => setTimeout(resolve, 45))
+    link2.recheckRoutes()
+    await expect.poll(() => link2.state.kind, { timeout: 5_000 }).toBe('connected')
+    expect(dials).toBe(2)
+    expect(abortedSignals).toEqual([true])
+    link2.stop()
+  })
+
+  it('times out a hung dial in HostLink.probe() so comparing clears and drained() can still move routes', async () => {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    let altMode: 'hung' | 'working' = 'hung'
+    let altDials = 0
+    let altAborted = 0
+    let resolveLateProbe!: (transport: Transport) => void
+    let lateProbeClosed = 0
+    const lateProbeTransport: Transport = {
+      send: () => {},
+      onMessage: () => {},
+      onClose: () => {},
+      close: () => {
+        lateProbeClosed++
+      },
+      buffered: () => 0,
+      drained: async () => {},
+      pause: () => {},
+      resume: () => {},
+    }
+
+    const primaryRoute: LinkRoute = {
+      key: 'relay primary',
+      relay: true,
+      dial: () => makeWorkingTransport(hostKey),
+    }
+    const altRoute: LinkRoute = {
+      key: 'relay alt',
+      relay: true,
+      dial: (signal) => {
+        altDials++
+        if (altMode === 'hung') {
+          signal?.addEventListener('abort', () => altAborted++, { once: true })
+          return new Promise<Transport>((resolve) => {
+            resolveLateProbe = resolve
+          })
+        }
+        return makeWorkingTransport(hostKey)
+      },
+    }
+
+    let routes: LinkRoute[] = [primaryRoute]
+    const link = new HostLink({
+      dial: primaryRoute.dial,
+      routes: () => routes,
+      hostKey: hostKey.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+      probeTimeoutMs: 40,
+      retryDelay: () => 60_000,
+    })
+
+    link.start()
+    await expect.poll(() => link.state.kind, { timeout: 5_000 }).toBe('connected')
+    expect(link.currentRoute?.key).toBe('relay primary')
+
+    // Start a route comparison where altRoute hangs in dial(); probe() must time out cleanly.
+    routes = [primaryRoute, altRoute]
+    link.recheckRoutes()
+    await expect.poll(() => altDials, { timeout: 5_000 }).toBe(1)
+    await expect.poll(() => altAborted, { timeout: 5_000 }).toBe(1)
+
+    // Late resolution of the timed-out probe closes its transport immediately.
+    resolveLateProbe(lateProbeTransport)
+    await tick()
+    expect(lateProbeClosed).toBe(1)
+
+    // Because comparing cleared, a subsequent drained() call runs a new comparison and moves to altRoute.
+    altMode = 'working'
+    let left = false
+    link.drained('relay primary', () => {
+      left = true
+    })
+    await expect.poll(() => link.currentRoute?.key, { timeout: 5_000 }).toBe('relay alt')
+    expect(left).toBe(false)
+    expect(altDials).toBe(2)
+    link.stop()
   })
 })

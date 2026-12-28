@@ -674,4 +674,55 @@ describe('notification focus detection against auxiliary panel windows (#7516)',
       title: 'Box A · Reminder',
     })
   })
+
+  it('suppresses side-chat notifications while actively viewed in a focused window and delivers them otherwise (#12214)', () => {
+    const mainWindow = new FakeBrowserWindow()
+    FakeBrowserWindow.focused = mainWindow
+    mockPlay.mockResolvedValue(true)
+
+    const sideMessage: HostAttention = {
+      kind: 'turn-ended',
+      sessionId: 'main-1',
+      sideSessionId: 'side-1',
+      title: 'Done: Side question',
+      body: 'Here is the answer',
+      front: { any: true, local: true, devices: [] },
+    }
+
+    // Actively viewing that side chat in the focused window -> completely suppressed.
+    notifyAttention(sideMessage, settingsWith({ turnEnded: true, sound: true }), () => false)
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled()
+    expect(mockNotificationShow).not.toHaveBeenCalled()
+    expect(mockPlay).not.toHaveBeenCalled()
+
+    // Focused window on another session (side chat not in front) -> emits app:attention with sideSessionId.
+    notifyAttention(
+      { ...sideMessage, front: { any: false, local: false, devices: [] } },
+      settingsWith({ turnEnded: true, sound: false }),
+      () => false,
+    )
+    expect(mainWindow.webContents.send).toHaveBeenCalledWith('app:attention', {
+      sessionId: 'main-1',
+      sideSessionId: 'side-1',
+      kind: 'turn-ended',
+      title: 'Done: Side question',
+      body: 'Here is the answer',
+    })
+
+    // Unfocused window -> shows OS notification and click opens parent + sideSessionId.
+    FakeBrowserWindow.focused = null
+    mainWindow.webContents.send.mockClear()
+    const listeners = new Map<string, (...args: unknown[]) => void>()
+    mockNotificationOn.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
+      listeners.set(event, fn)
+    })
+    notifyAttention(sideMessage, settingsWith({ turnEnded: true, sound: false }), () => false)
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    listeners.get('click')?.()
+    expect(mainWindow.webContents.send).toHaveBeenCalledWith('app:command', {
+      kind: 'open-session',
+      sessionId: 'main-1',
+      sideSessionId: 'side-1',
+    })
+  })
 })

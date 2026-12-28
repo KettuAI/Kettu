@@ -170,7 +170,7 @@ import type {
   ThemeTweakSaveResult,
 } from './theme-tweaks'
 import type { ThemeInstallResult, ThemeMarketplaceInstallResult, ThemesState } from './themes'
-import type { IslandState } from './island'
+import type { IslandDisplayInfo, IslandState } from './island'
 import type { NativePluginId, NativePluginRecord, NativePluginsSnapshot } from './native-plugins'
 import type { PluginSlotKey } from './plugin-slot-key'
 import type { AgentId, HarnessId } from './thread'
@@ -615,6 +615,7 @@ export interface IpcInvokeContract
   }
   'island:status': { args: []; result: IslandState }
   'island:retry': { args: []; result: void }
+  'island:displays': { args: []; result: IslandDisplayInfo[] }
   /** 客户端原生插件（Tier 3）：列出、安装、卸载、启停与重启本机原生插件。 */
   'native-plugins:list': { args: []; result: NativePluginRecord[] }
   /** A recalled plugin is installed or turned on only with that recall's id as the user's yes. */
@@ -1155,6 +1156,8 @@ export interface IpcEventContract extends screens.ScreenWindowEvents, unread.Unr
   'app:confirm-quit': QuitRequest
   /** Dismisses an open quit confirmation dialog when resolved remotely or cancelled by main. */
   'app:confirm-quit-resolved': number
+  /** Asks a window with pending work (such as delayed Inbox answers) to flush before hosts stop. */
+  'app:flush-before-quit': number
   'debug:changed': DebugStatus
   'app:command': AppCommand
   /** To the focused window: a session's turn ended, failed or waits, in place of a notification. */
@@ -1186,6 +1189,7 @@ export interface IpcEventContract extends screens.ScreenWindowEvents, unread.Unr
   /** 配置 E2EE 云同步状态、待确认门禁、冲突或密钥转交请求实时推送。 */
   'config-sync:changed': ConfigSyncState
   'island:changed': IslandState
+  'island:displays-changed': IslandDisplayInfo[]
   /** 客户端原生插件（Tier 3）列表、下载进度或运行状态变更推送。 */
   'native-plugins:changed': NativePluginsSnapshot
   /** Sent only to the page that opened the code. */
@@ -1263,6 +1267,10 @@ export interface IpcSendContract
   'app:confirm-quit-unhandled': [id: number]
   /** The page received `app:confirm-quit` and is showing the confirmation dialog. */
   'app:confirm-quit-shown': [id: number]
+  /** The page finished flushing pending work requested by `app:flush-before-quit`. */
+  'app:flush-before-quit-done': [id: number]
+  /** Whether the page holds pending work that must flush before main stops background hosts. */
+  'app:set-pending-flush': [pending: boolean]
   /** Every file with unsaved edits, whenever that changes, so quitting can ask without a round trip. */
   'app:set-unsaved': [files: UnsavedFile[]]
   /** Dirty shared unsaved-guard editor names (e.g. Role editor, Bot memory) for close/quit checks. */
@@ -1291,6 +1299,8 @@ export interface HostResetEvent {
   failed: boolean
   /** Main revoked this window's IPC access until it reloads; the host itself may still be running. */
   revoked?: boolean
+  /** The host stopped cleanly after its idle timeout and will respawn transparently on next use. */
+  idle?: boolean
   /** Why it stays down, for the user, when the host itself could say. */
   reason?: string
 }
@@ -1381,6 +1391,10 @@ export interface KettuApi
     restart(): Promise<void>
     onConfirmQuit(listener: (request: QuitRequest) => void): () => void
     onConfirmQuitResolved(listener: (id: number) => void): () => void
+    /** Registers an async flush hook run once exit is committed, before main stops the hosts. */
+    onBeforeQuitFlush?(listener: () => Promise<void> | void): () => void
+    /** Tells main whether this window has pending work to flush before stopping hosts on exit. */
+    setPendingFlush?(pending: boolean): void
     setUnsaved(files: UnsavedFile[]): void
     setUnsavedGuards(names: string[]): void
     setPageVisibility?(hidden: boolean): void
@@ -1991,6 +2005,9 @@ export interface KettuApi
     /** Starts it again after it stopped on repeated crashes. */
     retry(): Promise<void>
     onChanged(listener: (state: IslandState) => void): () => void
+    /** Lists connected macOS displays for Dynamic Island's Display setting. */
+    displays(): Promise<IslandDisplayInfo[]>
+    onDisplaysChanged(listener: (displays: IslandDisplayInfo[]) => void): () => void
   }
   /** 客户端原生插件（Tier 3）：按需装卸、启停、独立更新与运行状态订阅。 */
   nativePlugins: {

@@ -17,6 +17,7 @@ export function keepsNewer(stored: UsageRow, next: UsageRow): boolean {
   const storedTotal = rowTotal(stored)
   if (nextTotal !== storedTotal) return nextTotal > storedTotal
   if (next.cacheWrite1h !== stored.cacheWrite1h) return next.cacheWrite1h > stored.cacheWrite1h
+  if (!stored.usageUnknown && next.usageUnknown) return true
   if (isUnresolvedModel(stored.model) && !isUnresolvedModel(next.model)) return true
   return (stored.cost ?? null) === null && (next.cost ?? null) !== null
 }

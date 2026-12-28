@@ -135,6 +135,17 @@ export function mcpConfigPaths(
       case 'trae':
         add(p.join(under('.trae', 'TRAE_HOME'), 'traecli.toml'), 'codex')
         break
+      case 'gitlab-duo': {
+        const xdg = configured('XDG_CONFIG_HOME')
+        const appData = platform === 'win32' ? configured('APPDATA') : undefined
+        const dir = xdg
+          ? p.join(xdg, 'gitlab', 'duo')
+          : platform === 'win32'
+            ? p.join(appData ?? p.join(home, 'AppData', 'Roaming'), 'GitLab', 'duo')
+            : p.join(home, '.gitlab', 'duo')
+        add(p.join(dir, 'mcp.json'))
+        break
+      }
     }
   }
 
@@ -191,6 +202,7 @@ const PROJECT_FILES: [string, McpConfigFile['layout'], string?][] = [
   ['.qoder/settings.json', 'standard'],
   ['.kiro/settings/mcp.json', 'standard'],
   ['.trae/traecli.toml', 'codex'],
+  ['.gitlab/duo/mcp.json', 'standard'],
   ['mcp.json', 'standard'],
   ['.zed/settings.json', 'zed', 'Zed'],
 ]

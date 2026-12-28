@@ -834,9 +834,42 @@ describe('AgentManager per-agent proxy lifecycle (#3108)', () => {
       expect(agents.toolListing('codex')).toBe('all')
       expect(agents.toolListing('pi')).toBe('all')
       expect(agents.toolListing('antigravity')).toBe('core')
+      expect(agents.toolGateway('antigravity')).toBe(true)
+      expect(agents.toolListing('antigravity', '1.5.25')).toBe('core')
+      expect(agents.toolGateway('antigravity', '1.5.25')).toBe(true)
+      expect(agents.toolListing('antigravity', '1.5.26')).toBe('all')
+      expect(agents.toolGateway('antigravity', '1.5.26')).toBe(false)
+      expect(agents.defersMcpTools('antigravity', '1.6.4')).toBe(true)
       expect(agents.toolListing('opencode')).toBe('core')
       expect(agents.toolListing('cline')).toBe('core')
       expect(agents.toolListing('kimi')).toBe('core')
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('uses detected Antigravity >= 1.5.26 version to bypass toolGateway and list all MCP tools', async () => {
+    const { agents } = await createManager({
+      catalog: [ANTIGRAVITY],
+      settings: () => makeSettings(),
+      detect: async () => ({
+        state: 'available',
+        spec: {
+          command: '/bin/true',
+          args: ['acp'],
+          env: {},
+          shell: false,
+          display: { command: '/bin/true', args: ['acp'], env: {} },
+        },
+        adapter: null,
+        cli: { path: '/bin/true', version: '1.6.4', variable: null, problem: null },
+      }),
+    })
+    try {
+      await agents.detectAll()
+      expect(agents.defersMcpTools('antigravity')).toBe(true)
+      expect(agents.toolGateway('antigravity')).toBe(false)
+      expect(agents.toolListing('antigravity')).toBe('all')
     } finally {
       await agents.stopAll()
     }
@@ -8931,6 +8964,309 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
       expect(agents.status('opencode').updateChecksOff).toBeUndefined()
       expect(agents.status('opencode').updateSkipped).toBe(false)
       await vi.waitFor(() => expect(requests).toContain('registry'))
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('keeps @minimax-ai/code-acp and global @minimax-ai/code updates and uninstalls separate', async () => {
+    const root = await realpath(await tempFolder('kettu-minimax-split-'))
+    const prefix = path.join(root, 'prefix')
+    const cliEntry = path.join(prefix, 'lib', 'node_modules', '@minimax-ai', 'code', 'cli.js')
+    await mkdir(path.dirname(cliEntry), { recursive: true })
+    await writeFile(cliEntry, '#!/usr/bin/env node\n')
+    await chmod(cliEntry, 0o755)
+    const npm = path.join(root, 'bin', 'npm')
+    await mkdir(path.dirname(npm), { recursive: true })
+    await writeFile(npm, '#!/bin/sh\n')
+    await chmod(npm, 0o755)
+
+    const fetchedPackages: string[] = []
+    const ranPrograms: Array<{ program: string; args: string[] }> = []
+    let useUserMcode = true
+    const managedEntry = path.join(
+      root,
+      'adapters',
+      'minimax',
+      '0.9.2',
+      'node_modules',
+      '@minimax-ai',
+      'code-acp',
+      'acp.js',
+    )
+
+    const env = new EnvironmentService({
+      platform: 'darwin',
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: { PATH: path.dirname(npm), HOME: root },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: '22.19.0', npmPath: npm, nodePath: process.execPath }),
+    })
+
+    const agents = new AgentManager({
+      catalog: [MINIMAX],
+      platform: 'darwin',
+      nodeRuntime: { command: process.execPath, env: {} },
+      appVersion: '0.1.0-test',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('unexpected launch')
+        },
+      },
+      settings: () => makeSettings({ agents: { minimax: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: path.join(root, 'adapters'),
+      detect: async () =>
+        useUserMcode
+          ? {
+              state: 'available',
+              spec: {
+                command: cliEntry,
+                args: ['acp'],
+                env: {},
+                shell: false,
+                display: { command: cliEntry, args: ['acp'], env: {} },
+              },
+              adapter: null,
+              cli: { path: cliEntry, version: '0.9.2', variable: null, problem: null },
+            }
+          : {
+              state: 'available',
+              spec: {
+                command: process.execPath,
+                args: [managedEntry, 'acp'],
+                env: {},
+                shell: false,
+                display: { command: process.execPath, args: [managedEntry, 'acp'], env: {} },
+                version: '0.9.2',
+              },
+              adapter: {
+                package: '@minimax-ai/code-acp',
+                version: '0.9.2',
+                installed: true,
+                current: {
+                  version: '0.9.2',
+                  dir: path.join(root, 'adapters', 'minimax', '0.9.2'),
+                  entry: managedEntry,
+                  installedAt: 1,
+                },
+                node: process.execPath,
+                nodeVersion: '22.19.0',
+                npm,
+                fallback: null,
+              },
+            },
+      fetchLatest: async (options) => {
+        fetchedPackages.push(options.package)
+        return { adapterVersion: '0.9.3', cliVersion: null }
+      },
+      fetchRegistry: async () => BUNDLED.registry,
+      runProgram: async (options) => {
+        ranPrograms.push({ program: options.program, args: [...options.args] })
+        return {
+          code: 0,
+          signal: null,
+          stdout: '',
+          stderr: '',
+          output: new TextRing(1024),
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      // 1. User's global mcode (@minimax-ai/code): checks, updates and uninstalls @minimax-ai/code.
+      await agents.checkUpdates()
+      expect(fetchedPackages).toEqual(['@minimax-ai/code'])
+      const withUserCli = agents.status('minimax')
+      expect(withUserCli.package).toBeNull()
+      expect(withUserCli.automatic).toBeNull()
+      expect(withUserCli.cli?.command).toBe('mcode')
+      expect(withUserCli.cli?.newerVersion).toBe('0.9.3')
+      await vi.waitFor(() =>
+        expect(agents.status('minimax').cli?.update?.command).toBe(
+          `npm install -g --prefix ${prefix} @minimax-ai/code@latest`,
+        ),
+      )
+      expect(withUserCli.uninstallCommand).toBe(
+        `npm uninstall -g --prefix ${prefix} @minimax-ai/code`,
+      )
+
+      // 2. Managed @minimax-ai/code-acp (no user mcode): follows ACP Registry, never queries or
+      // uninstalls @minimax-ai/code globally.
+      fetchedPackages.length = 0
+      useUserMcode = false
+      await agents.check('minimax')
+      await agents.checkUpdates()
+      expect(fetchedPackages).toEqual([])
+      const withManaged = agents.status('minimax')
+      expect(withManaged.package).toEqual({
+        name: '@minimax-ai/code-acp',
+        version: '0.9.2',
+        installed: true,
+      })
+      expect(withManaged.automatic?.follows).toBe('registry')
+      expect(withManaged.uninstallCommand).toBeNull()
+
+      const uninstallResult = await agents.uninstall('minimax', true)
+      expect(uninstallResult).toEqual({ command: null, error: null })
+      expect(ranPrograms).toEqual([])
+    } finally {
+      await agents.stopAll()
+    }
+  })
+})
+
+describe('AgentManager.uninstall guard (#11235)', () => {
+  it('fails cleanly without logging removal when a harness is already not-installed with nothing to remove', async () => {
+    const root = await tempFolder('kettu-uninstall-guard-')
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const diagnostics = new Diagnostics()
+    const eventSpy = vi.spyOn(diagnostics, 'event')
+    let currentSettings = makeSettings({ locale: 'en' })
+    let detectResult: Detection = {
+      state: 'not-installed',
+      detail: 'Google Antigravity is not installed.',
+      reason: { kind: 'not-installed' },
+    }
+
+    const agents = new AgentManager({
+      catalog: [ANTIGRAVITY, CLAUDE_CODE],
+      platform: 'linux',
+      nodeRuntime,
+      appVersion: '0.1.109',
+      env: new EnvironmentService({
+        platform: 'linux',
+        nodeRuntime,
+        baseEnv: { PATH: '', HOME: root },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.19.0',
+          npmPath: '/usr/local/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics,
+      detect: async (def): Promise<Detection> =>
+        def.id === 'antigravity'
+          ? detectResult
+          : {
+              state: 'available',
+              spec: null,
+              adapter: {
+                package: '@anthropic-ai/claude-agent-sdk',
+                version: '0.3.0',
+                installed: false,
+                current: null,
+                node: process.execPath,
+                nodeVersion: '22.19.0',
+                npm: '/usr/local/bin/npm',
+                fallback: null,
+              },
+            },
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch real agent')
+        },
+      },
+      settings: () => currentSettings,
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: path.join(root, 'adapters'),
+      fetchRegistry: emptyRegistry,
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      expect(agents.status('antigravity')).toMatchObject({
+        state: 'not-installed',
+        uninstalled: false,
+        release: null,
+        binaryOverride: null,
+      })
+
+      // 1. Not-installed binary harness with no CLI, release, override, or adapter folder fails cleanly.
+      await expect(agents.uninstall('antigravity', false)).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+      expect(eventSpy).not.toHaveBeenCalledWith('antigravity', 'uninstall', expect.anything())
+
+      // 2. Package harness awaiting initial install (no package on disk, no CLI, no override) also fails cleanly.
+      await expect(agents.uninstall('claude-code', false)).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+      expect(eventSpy).not.toHaveBeenCalledWith('claude-code', 'uninstall', expect.anything())
+
+      // 3. When a Kettu adapter folder exists on disk, uninstall succeeds and removes it; a second call fails cleanly.
+      const adapterDir = path.join(root, 'adapters', 'antigravity')
+      await mkdir(adapterDir, { recursive: true })
+      await writeFile(path.join(adapterDir, 'marker'), 'installed', 'utf8')
+      await expect(agents.uninstall('antigravity', false)).resolves.toEqual({
+        command: null,
+        error: null,
+      })
+      expect(eventSpy).toHaveBeenCalledWith(
+        'antigravity',
+        'uninstall',
+        'removed what Kettu installed',
+      )
+
+      eventSpy.mockClear()
+      await expect(agents.uninstall('antigravity', false)).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+      expect(eventSpy).not.toHaveBeenCalledWith('antigravity', 'uninstall', expect.anything())
+
+      // 4. Custom binaryPath override allows uninstall even when detection reports not-installed.
+      currentSettings = makeSettings({
+        locale: 'en',
+        agents: { antigravity: { binaryPath: '/custom/missing/agy' } },
+      })
+      await agents.redetect()
+      await expect(agents.uninstall('antigravity', false)).resolves.toEqual({
+        command: null,
+        error: null,
+      })
+      expect(eventSpy).toHaveBeenCalledWith(
+        'antigravity',
+        'uninstall',
+        'removed what Kettu installed',
+      )
+
+      // 5. Installed binary on PATH still allows uninstall (to remove from Kettu).
+      currentSettings = makeSettings({ locale: 'en' })
+      detectResult = availableBinaryDetection('/usr/local/bin/agy', ['acp'])
+      await agents.redetect()
+      eventSpy.mockClear()
+      await expect(agents.uninstall('antigravity', false)).resolves.toEqual({
+        command: null,
+        error: null,
+      })
+      expect(eventSpy).toHaveBeenCalledWith(
+        'antigravity',
+        'uninstall',
+        'removed what Kettu installed',
+      )
     } finally {
       await agents.stopAll()
     }

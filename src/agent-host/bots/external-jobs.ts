@@ -35,6 +35,7 @@ import { onceOptions } from '../external/types'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { MainTurns } from './main-turns'
 import type { BotHandoffParams, BotHandoffStarted, BotManagerDeps } from './manager-deps'
+import type { BotHandoffRemoteSource } from './remote-handoffs'
 import { makeId } from './chat-text'
 import { BOT_HANDOFF_RESULT_CHARS, type BotHandoffRecord } from './storage'
 
@@ -85,6 +86,7 @@ export interface ExternalJobSource {
   outside: boolean
   sourceRequestId?: string
   parentHandoffId?: string
+  remoteSource?: BotHandoffRemoteSource
 }
 
 /**
@@ -217,21 +219,24 @@ export class ExternalJobs {
     const title = botHandoffTitle(params.title, text)
     const chatSessionId = await this.account.openFor(bot, !own && startsNew(bot) ? title : null)
     await this.clear(chatSessionId)
-    const entryId =
-      sessions.addHandoffEntry(params.sessionId, {
-        botId: bot.id,
-        botName: bot.name,
-        botHandle: bot.handle,
-        botSessionId: chatSessionId,
-        prompt: text,
-        title,
-        ...(from.fromChat ? { fromBot: true as const } : {}),
-      }) ?? makeId('req')
+    const recordId = makeId('ho')
+    const entryId = from.remoteSource
+      ? recordId
+      : (sessions.addHandoffEntry(params.sessionId, {
+          botId: bot.id,
+          botName: bot.name,
+          botHandle: bot.handle,
+          botSessionId: chatSessionId,
+          prompt: text,
+          title,
+          ...(from.fromChat ? { fromBot: true as const } : {}),
+        }) ?? makeId('req'))
     const now = this.host.now()
     const record: BotHandoffRecord = {
-      id: makeId('ho'),
+      id: recordId,
       botId: bot.id,
       sourceSessionId: params.sessionId,
+      ...(from.remoteSource ? { remoteSource: from.remoteSource } : {}),
       ...(from.sourceRequestId ? { sourceRequestId: from.sourceRequestId } : {}),
       ...(from.parentHandoffId ? { parentHandoffId: from.parentHandoffId } : {}),
       entryId,
@@ -261,7 +266,7 @@ export class ExternalJobs {
     }
     this.sent.add(record.id)
     // The agent that hands a job over gets no session: those conversations are the user's.
-    return { botSessionId: own ? chatSessionId : null, entryId }
+    return { botSessionId: own ? chatSessionId : null, entryId, handoffId: record.id }
   }
 
   /**

@@ -36,6 +36,7 @@ export function AccessCard({
   className,
   action,
   target,
+  targetDetail,
   glyph,
   reason,
   preview,
@@ -54,6 +55,8 @@ export function AccessCard({
   /** What the agent wants to do, after "wants to". */
   action: string
   target: string
+  /** Optional secondary line under the target that wraps cleanly (e.g. full executable path). */
+  targetDetail?: string
   glyph: IconSvgElement
   reason: ReactNode
   /** What an allow starts, listed under the reason. */
@@ -133,6 +136,7 @@ export function AccessCard({
           }}
           action={action}
           target={target}
+          targetDetail={targetDetail}
           toolIcon={<Icon icon={glyph} size={12} />}
           risk="safe"
           reason={reason}
@@ -193,11 +197,12 @@ export function AccessCard({
             ),
             result: () => {
               const headline = words.answer(answer ?? '')
+              const summary = targetDetail ? `${target} (${targetDetail})` : target
               return {
                 headline,
                 note: device
-                  ? t('permission.answer.onDevice', { answer: target, device: device.name })
-                  : target,
+                  ? t('permission.answer.onDevice', { answer: summary, device: device.name })
+                  : summary,
               }
             },
           }}

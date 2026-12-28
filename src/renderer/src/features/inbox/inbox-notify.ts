@@ -147,6 +147,8 @@ function showInboxToastForItem(item: AgentInboxItem, hostId: string | null): voi
     hostId,
     senderName,
     title: item.title,
+    kind: item.kind,
+    hasItems: Boolean(item.items && item.items.length > 0),
     agentId: item.agentId ?? session?.agentId ?? bot?.agentId,
     botId: bot?.id,
   })

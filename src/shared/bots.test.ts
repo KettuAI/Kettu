@@ -429,6 +429,7 @@ describe('canDeleteBotRequest and canUserDeleteBotWorkSession (#4936)', () => {
       'waiting_host',
       'running',
       'waiting_user',
+      'paused',
       'approval_timeout',
     ]
 

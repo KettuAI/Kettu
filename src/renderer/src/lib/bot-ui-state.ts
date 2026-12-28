@@ -73,11 +73,12 @@ export function resolveExampleIdentity(
   return { name, handle, avatar }
 }
 
-/** What a Bot's main chat runs: the agent, its model and effort, null for the agent's own. */
+/** What a Bot's main chat runs: the agent, its model, effort and optional speed tier, null for the agent's own. */
 export interface BotAgentChoice {
   agentId: AgentId
   model: string | null
   effort: string | null
+  serviceTier?: string | null
 }
 
 const isModelOption = (o: ConfigOption): o is SelectOption => o.category === 'model' && isSelect(o)

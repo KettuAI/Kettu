@@ -15,7 +15,7 @@ import {
 } from '@shared/agent-providers'
 import { providerLevelsUnknown, providerStartLevels } from '@shared/provider-start-levels'
 import { harnessOf } from '@shared/agents'
-import { carriedLevel, modelHasNoLevels } from '@shared/effort'
+import { carriedEffort, carriedLevel, modelHasNoLevels } from '@shared/effort'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { limitsHoldingModel, modelOptionForValue } from '@shared/plan-limits'
 import {
@@ -35,6 +35,7 @@ import {
 } from '@shared/workflow-fast'
 import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
 import { modelNoteOf, type AgentDefinition } from '../catalog'
+import { DEEPSEEK_EFFORTS } from '../dsh/options'
 import type { WorkflowAgent, WorkflowModel } from './picks'
 
 /** Standard model, reasoning-effort and fast-mode option ids used when AgentOptions are not cached yet. */
@@ -50,12 +51,29 @@ export function fallbackOptionIds(agentId: AgentId): {
       return { model: 'model', level: 'effort', fast }
     case 'codex':
       return { model: 'model', level: 'reasoning_effort', fast }
+    case 'deepseek':
+      return { model: 'model', level: 'effort', fast }
     case 'pi':
     case 'antigravity':
       return { model: 'model', level: 'thought_level', fast }
     default:
       return { model: 'model', level: null, fast }
   }
+}
+
+/**
+ * Clamps and normalizes a fallback effort value when target model choices are not cached yet.
+ * DeepSeek Harness native models accept `off`, `low`, `high`, `max` (never `medium`/`xhigh`);
+ * custom provider models still normalize `none` -> `off` while letting DSH clamp model-specific sets.
+ */
+export function normalizeFallbackEffort(
+  agentId: AgentId,
+  effort: string,
+  isProviderModel = false,
+): string | null {
+  if (harnessOf(agentId) !== 'deepseek') return effort
+  if (isProviderModel) return effort === 'none' ? 'off' : effort
+  return carriedEffort(DEEPSEEK_EFFORTS, effort)
 }
 
 export function modelOption(options: AgentOptions | null): ConfigOption | undefined {
@@ -383,10 +401,17 @@ export function optionsOfPick(
   const isProviderModel = targetModel !== null && decodeProviderModelChoice(targetModel) !== null
   if (pick.effort !== null) {
     if (isProviderModel) {
-      const levelId =
-        providerEffortOptionId(harnessOf(pick.agentId)) ??
-        levelOptionId(options, pick.agentId, targetModel)
-      if (levelId !== null) out[levelId] = pick.effort
+      const ownLevel = ownLevelOption(options, targetModel)
+      if (ownLevel && ownLevel.choices && ownLevel.choices.length > 0) {
+        const carried = carriedLevel(ownLevel, pick.effort)
+        if (carried !== null) out[ownLevel.id] = carried
+      } else {
+        const levelId =
+          providerEffortOptionId(harnessOf(pick.agentId)) ??
+          levelOptionId(options, pick.agentId, targetModel)
+        const normalized = normalizeFallbackEffort(pick.agentId, pick.effort, true)
+        if (levelId !== null && normalized !== null) out[levelId] = normalized
+      }
     } else {
       const ownLevel = ownLevelOption(options, targetModel)
       if (ownLevel && ownLevel.choices && ownLevel.choices.length > 0) {
@@ -394,7 +419,8 @@ export function optionsOfPick(
         if (carried !== null) out[ownLevel.id] = carried
       } else {
         const levelId = levelOptionId(options, pick.agentId, targetModel)
-        if (levelId !== null) out[levelId] = pick.effort
+        const normalized = normalizeFallbackEffort(pick.agentId, pick.effort, false)
+        if (levelId !== null && normalized !== null) out[levelId] = normalized
       }
     }
   }
@@ -525,11 +551,18 @@ export function workflowOptionsFromConfig(
     }
     if (sourceEffort !== null) {
       if (isProviderSource) {
-        const levelId =
-          providerEffortOptionId(harnessOf(targetAgentId)) ??
-          sourceLevelOpt?.id ??
-          levelOptionId(targetOptions, targetAgentId, sourceModel)
-        if (levelId !== null) out[levelId] = sourceEffort
+        const targetLevel = ownLevelOption(targetOptions, sourceModel)
+        if (targetLevel?.choices && targetLevel.choices.length > 0) {
+          const carried = carriedLevel(targetLevel, sourceEffort)
+          if (carried !== null) out[targetLevel.id] = carried
+        } else {
+          const levelId =
+            providerEffortOptionId(harnessOf(targetAgentId)) ??
+            sourceLevelOpt?.id ??
+            levelOptionId(targetOptions, targetAgentId, sourceModel)
+          const normalized = normalizeFallbackEffort(targetAgentId, sourceEffort, true)
+          if (levelId !== null && normalized !== null) out[levelId] = normalized
+        }
       } else {
         const targetLevel = ownLevelOption(targetOptions, sourceModel)
         if (targetLevel?.choices && targetLevel.choices.length > 0) {
@@ -538,7 +571,8 @@ export function workflowOptionsFromConfig(
         } else {
           const levelId =
             sourceLevelOpt?.id ?? levelOptionId(targetOptions, targetAgentId, sourceModel)
-          if (levelId !== null) out[levelId] = sourceEffort
+          const normalized = normalizeFallbackEffort(targetAgentId, sourceEffort, false)
+          if (levelId !== null && normalized !== null) out[levelId] = normalized
         }
       }
     }

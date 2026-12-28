@@ -603,7 +603,7 @@ const css = /* css */ `
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--ui-segc-text);
-  animation: ui-segc-in 200ms var(--ui-segc-ease) both;
+  animation: ui-segc-in 200ms var(--ui-segc-ease) backwards;
 }
 .ui-segc__opt[data-active] .ui-segc__count { background: var(--ui-segc-card); box-shadow: 0 0 0 0.5px var(--ui-segc-line); color: var(--ui-segc-ink); }
 .ui-segc[data-size="sm"] .ui-segc__count { min-width: 14px; height: calc(14px * var(--ui-scale)); padding: 0 3px; border-radius: 4px; font-size: calc(10px * var(--ui-scale)); line-height: calc(14px * var(--ui-scale)); }

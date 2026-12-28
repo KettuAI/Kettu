@@ -48,6 +48,8 @@ RUN ln -s /opt/kettu/bin/kettu /usr/local/bin/kettu \
 ENV KETTU_DIRECT_PORT=4567
 # Tells the daemon it runs from this image, so apps offer the newer image instead of a self-update.
 ENV KETTU_DOCKER_IMAGE=1
+# Ensures os.homedir() succeeds even when the container runs as an arbitrary UID with no passwd entry.
+ENV HOME=/home/node
 USER node
 WORKDIR /workspace
 # The host's identity, settings, sessions and the agents' sign-ins; losing it unpairs every device.

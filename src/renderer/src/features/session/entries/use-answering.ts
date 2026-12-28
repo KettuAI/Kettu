@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from '@renderer/components/ui/toast'
-import { errorMessage } from '@renderer/lib/host'
+import { dismissStaleRequest } from '@renderer/features/inbox/use-requests'
+import { errorCode, errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -71,6 +72,12 @@ export function useAnswering(sessionId: string, respondSessionId?: string) {
               ? t('permission.answeredOn', { device: host })
               : t('permission.answeredInWindow'),
         )
+      } else if (errorCode(e) === 'not_found') {
+        dismissStaleRequest(sessionId)
+        if (respondSessionId && respondSessionId !== sessionId) {
+          dismissStaleRequest(respondSessionId)
+        }
+        toast(errorMessage(e))
       } else {
         setError(errorMessage(e))
       }

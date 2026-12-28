@@ -125,6 +125,8 @@ export interface BrowserCdpDeps {
 export interface BrowserCdpUploadContext {
   files: BrowserUploadFileInfo[]
   approvedOrigin: string
+  /** Re-verifies approved file fingerprints right before injecting files into the page. */
+  verifyFiles?: () => Promise<void>
 }
 
 /** Optional coordination hooks for a single `BrowserCdp.call` execution. */
@@ -2495,6 +2497,9 @@ export class BrowserCdp {
       false,
     )
     const filePaths = files.map((file) => file.path)
+    if (uploadCtx?.verifyFiles) {
+      await uploadCtx.verifyFiles()
+    }
     await this.send(
       sessionId,
       'DOM.setFileInputFiles',

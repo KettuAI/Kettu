@@ -4,10 +4,12 @@ import { describe, expect, it } from 'vitest'
 import type { Locale } from '@shared/locale'
 import type { ProgramOptions, ProgramRun } from './adapter-install'
 import { ANTIGRAVITY } from './agents/antigravity'
+import { AUTOHAND } from './agents/autohand'
 import { CLAUDE_CODE } from './agents/claude-code'
 import { CLINE } from './agents/cline'
 import { CODEX } from './agents/codex'
 import { DEEPSEEK } from './agents/deepseek'
+import { MINIMAX } from './agents/minimax'
 import { OMP } from './agents/omp'
 import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
@@ -1148,16 +1150,21 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
     })
   })
 
-  it('accepts both v0.2 and v0.3 DeepSeek Harness versions and rejects unrelated versions', async () => {
+  it('accepts v0.2, v0.3, and v0.4 DeepSeek Harness versions and rejects unrelated versions', async () => {
+    expect(BUNDLED.kettu.get('deepseek')?.version).toBe('0.4.0-rc.1')
     expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.2.2-rc.2')).toBe(true)
     expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.2.2-rc.5')).toBe(true)
     expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.3.0-rc.2')).toBe(true)
     expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.3.0-rc.4')).toBe(true)
+    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.4.0-rc.1')).toBe(true)
+    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.4.0')).toBe(true)
+    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.4.1')).toBe(true)
     expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.2.1')).toBe(false)
-    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.4.0')).toBe(false)
+    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.4.0-alpha.1')).toBe(false)
+    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.5.0')).toBe(false)
     expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.25.10')).toBe(false)
 
-    for (const version of ['0.2.2-rc.5', '0.3.0-rc.2', '0.3.0-rc.4']) {
+    for (const version of ['0.2.2-rc.5', '0.3.0-rc.2', '0.3.0-rc.4', '0.4.0-rc.1']) {
       const detected = await detectAgent(DEEPSEEK, {
         platform: 'darwin',
         env: { PATH: '/Users/alice/.nvm/versions/node/v24.22.0/bin' },
@@ -1169,7 +1176,7 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
           npmPath: '/Users/alice/.nvm/versions/node/v24.22.0/bin/npm',
         },
         adaptersDir: '/Users/alice/.kettu/harnesses',
-        versions: { wanted: '0.3.0-rc.2', floor: true },
+        versions: { wanted: '0.4.0-rc.1', floor: true },
         isExecutable: async (file) => file === '/Users/alice/.nvm/versions/node/v24.22.0/bin/dsh',
         isDesktopApp: async () => false,
         installed: async () => [],
@@ -1195,7 +1202,7 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
         npmPath: '/usr/local/bin/npm',
       },
       adaptersDir: '/Users/alice/.kettu/harnesses',
-      versions: { wanted: '0.3.0-rc.2', floor: true },
+      versions: { wanted: '0.4.0-rc.1', floor: true },
       isExecutable: async (file) => file === '/opt/homebrew/bin/dsh',
       isDesktopApp: async () => false,
       installed: async () => [],
@@ -1203,7 +1210,7 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
     })
     expect(unrelated.unused).toMatchObject({
       installed: { path: '/opt/homebrew/bin/dsh', version: '0.25.10' },
-      why: { kind: 'range', range: '~0.2.2-rc.2 || ~0.3.0-rc.2' },
+      why: { kind: 'range', range: '~0.2.2-rc.2 || ~0.3.0-rc.2 || ~0.4.0-rc.1' },
     })
   })
 
@@ -1229,12 +1236,12 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
         return { version }
       }
 
-    for (const version of ['0.2.2-rc.3', '0.3.0-rc.2']) {
+    for (const version of ['0.2.2-rc.3', '0.3.0-rc.2', '0.4.0-rc.1']) {
       const detected = await detectAgent(
         DEEPSEEK,
         winDetectContext(entries, {
           env: { PATH: dshDir, PATHEXT: '.COM;.EXE;.BAT;.CMD', USERPROFILE: 'C:\\Users\\alice' },
-          versions: { wanted: '0.3.0-rc.2', floor: true },
+          versions: { wanted: '0.4.0-rc.1', floor: true },
           probeCli: makeProbe(version),
         }),
       )
@@ -1261,8 +1268,8 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
       winDetectContext(entries, {
         env: { PATH: '', PATHEXT: '.COM;.EXE;.BAT;.CMD', USERPROFILE: 'C:\\Users\\alice' },
         binaryOverride: dshCmd,
-        versions: { wanted: '0.3.0-rc.2', floor: true },
-        probeCli: makeProbe('0.3.0-rc.3'),
+        versions: { wanted: '0.4.0-rc.1', floor: true },
+        probeCli: makeProbe('0.4.0-rc.1'),
       }),
     )
     expect(overrideDetected.state).toBe('available')
@@ -1273,7 +1280,7 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
         shell: false,
         env: { ELECTRON_RUN_AS_NODE: '1' },
       })
-      expect(overrideDetected.cli).toMatchObject({ path: dshCliJs, version: '0.3.0-rc.3' })
+      expect(overrideDetected.cli).toMatchObject({ path: dshCliJs, version: '0.4.0-rc.1' })
     }
   })
 
@@ -1304,7 +1311,7 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
       },
       adaptersDir: '/Users/alice/.kettu/harnesses',
       versions: {
-        wanted: '0.3.0-rc.2',
+        wanted: '0.4.0-rc.1',
         floor: true,
         refused: (v) => !acceptsVersion(DEEPSEEK, BUNDLED, v),
       },
@@ -1322,7 +1329,7 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
       expect(keptOnOlderNode.adapter?.fallback).toBeNull()
     }
 
-    // With Node >=24.22.3, existing v0.2 stays as fallback (not refused) alongside the 0.3.0-rc.2 baseline.
+    // With Node >=24.22.3, existing v0.2 stays as fallback (not refused) alongside the 0.4.0-rc.1 baseline.
     const keptAsFallback = await detectAgent(DEEPSEEK, {
       platform: 'darwin',
       env: { PATH: '' },
@@ -1335,7 +1342,7 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
       },
       adaptersDir: '/Users/alice/.kettu/harnesses',
       versions: {
-        wanted: '0.3.0-rc.2',
+        wanted: '0.4.0-rc.1',
         floor: true,
         refused: (v) => !acceptsVersion(DEEPSEEK, BUNDLED, v),
       },
@@ -1350,7 +1357,7 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
       expect(keptAsFallback.adapter?.fallback?.version).toBe('0.2.2-rc.5')
     }
 
-    // Without any compatible managed install, Node 24.22.0 still reports node-outdated for fresh v0.3 install.
+    // Without any compatible managed install, Node 24.22.0 still reports node-outdated for fresh v0.4 install.
     const freshOnOlderNode = await detectAgent(DEEPSEEK, {
       platform: 'darwin',
       env: { PATH: '' },
@@ -1363,7 +1370,7 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
       },
       adaptersDir: '/Users/alice/.kettu/harnesses',
       versions: {
-        wanted: '0.3.0-rc.2',
+        wanted: '0.4.0-rc.1',
         floor: true,
         refused: (v) => !acceptsVersion(DEEPSEEK, BUNDLED, v),
       },
@@ -1925,4 +1932,118 @@ describe('a picked program that is no longer where it was (#9421)', () => {
       })
     },
   )
+})
+
+describe('MiniMax Code and Autohand Code detection after ACP Registry migration', () => {
+  it('prefers global or ~/.minimax-code/bin/mcode over managed @minimax-ai/code-acp', async () => {
+    const baseCtx = (executables: readonly string[], nodeVersion = '22.19.0'): DetectContext => {
+      const present = new Set(executables)
+      return {
+        platform: 'darwin',
+        env: { HOME: '/Users/alice', PATH: '/opt/homebrew/bin:/usr/bin' },
+        nodeRuntime: { command: '/opt/homebrew/bin/node', env: {} },
+        binaryOverride: null,
+        node: {
+          nodePath: '/opt/homebrew/bin/node',
+          nodeVersion,
+          npmPath: '/opt/homebrew/bin/npm',
+        },
+        adaptersDir: '/Users/alice/.kettu/harnesses',
+        versions: { wanted: '0.9.2' },
+        isExecutable: async (file) => present.has(file),
+        isDesktopApp: async () => false,
+        installed: async () => [],
+        cliFiles: {
+          isFile: async (file) => present.has(file),
+          realpath: async (file) => file,
+          readText: async () => '',
+        },
+        probeCli: async () => ({ version: '0.9.2' }),
+      }
+    }
+
+    // 1. Global mcode on PATH wins.
+    const fromPath = await detectAgent(MINIMAX, baseCtx(['/opt/homebrew/bin/mcode']))
+    expect(fromPath).toMatchObject({
+      state: 'available',
+      adapter: null,
+      cli: { path: '/opt/homebrew/bin/mcode', version: '0.9.2' },
+      spec: { command: '/opt/homebrew/bin/mcode', args: ['acp'] },
+    })
+
+    // 2. ~/.minimax-code/bin/mcode wins when mcode is not on PATH.
+    const fromHome = await detectAgent(MINIMAX, baseCtx(['/Users/alice/.minimax-code/bin/mcode']))
+    expect(fromHome).toMatchObject({
+      state: 'available',
+      adapter: null,
+      cli: { path: '/Users/alice/.minimax-code/bin/mcode', version: '0.9.2' },
+      spec: { command: '/Users/alice/.minimax-code/bin/mcode', args: ['acp'] },
+    })
+
+    // 3. Without mcode, falls back to managed @minimax-ai/code-acp and enforces Node >=22.19.0.
+    const managed = await detectAgent(MINIMAX, baseCtx([]))
+    expect(managed).toMatchObject({
+      state: 'available',
+      spec: null,
+      adapter: { package: '@minimax-ai/code-acp', version: '0.9.2', installed: false },
+    })
+
+    const outdatedNode = await detectAgent(MINIMAX, baseCtx([], '22.18.0'))
+    expect(outdatedNode).toMatchObject({
+      state: 'node-outdated',
+      reason: { kind: 'needs-node', minimum: '22.19.0', installed: '22.18.0' },
+    })
+  })
+
+  it('ignores legacy npm adapter records for Autohand Code and uses archive or PATH binary', async () => {
+    const dir = await tempFolder('kettu-autohand-legacy-')
+    const legacyDir = path.join(dir, 'autohand', '0.2.1')
+    const archiveDir = path.join(dir, 'autohand', '0.9.16')
+    await import('node:fs/promises').then(async ({ mkdir }) => {
+      await mkdir(legacyDir, { recursive: true })
+      await mkdir(archiveDir, { recursive: true })
+    })
+    await writeFile(
+      path.join(legacyDir, 'installed.json'),
+      JSON.stringify({
+        package: '@autohandai/autohand-acp',
+        version: '0.2.1',
+        node: '22.0.0',
+        npm: '10.0.0',
+        installedAt: 1,
+      }),
+    )
+
+    const archiveBin = path.join(archiveDir, 'autohand')
+    await writeFile(archiveBin, '#!/bin/sh\n')
+    await chmod(archiveBin, 0o755)
+    await writeFile(
+      path.join(archiveDir, 'installed.json'),
+      JSON.stringify({
+        version: '0.9.16',
+        url: 'https://github.com/autohandai/code-cli/releases/download/v0.9.16/autohand-macos-arm64.tar.gz',
+        sha256: 'dd936ad873be5b2d02d87c44b5f6bf8133f0c06b7dd683afdd2bafd01634da53',
+        cmd: './autohand',
+        args: ['--acp'],
+        installedAt: 2,
+      }),
+    )
+
+    const detected = await detectAgent(AUTOHAND, {
+      platform: 'darwin',
+      env: { HOME: dir, PATH: '' },
+      nodeRuntime: { command: '/usr/bin/node', env: {} },
+      binaryOverride: null,
+      node: { nodePath: null, nodeVersion: null, npmPath: null },
+      adaptersDir: dir,
+      versions: { wanted: '0.9.16' },
+      isExecutable: async (file) => file === archiveBin,
+      isDesktopApp: async () => false,
+    })
+    expect(detected).toMatchObject({
+      state: 'available',
+      spec: { command: archiveBin, args: ['--acp'], version: '0.9.16' },
+      release: { version: '0.9.16', dir: archiveDir },
+    })
+  })
 })

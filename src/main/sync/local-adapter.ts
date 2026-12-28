@@ -95,6 +95,12 @@ import {
   type PortableWorkflowItem,
 } from './provider'
 import { applySyncFileOps, sanitizeSyncFileStem } from './file-apply'
+import {
+  buildUnavailableFilter,
+  isScopeUnavailable,
+  mergeUnavailableFilters,
+  type FailedSyncItem,
+} from './item-scopes'
 import { withoutLocalChoices } from './local-agents'
 import {
   applyIsolatedSettingsPatch,
@@ -105,7 +111,9 @@ import {
 } from './settings-apply'
 
 const FILE_MODE = 0o600
-const SAFE_NAME_RE = /^[a-zA-Z0-9._-]+$/
+// Reject dot-prefixed filenames (matching CommandsService and RolesService) so hidden files are
+// never exported, renamed by sanitizeSyncFileStem, or resurrected across devices.
+const SAFE_NAME_RE = /^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/
 
 /** 由 agent-host 托管的全部同步子域，未就绪时统一标记为暂不可用。 */
 const ALL_HOST_SYNC_SCOPES: readonly SyncUnavailableScope[] = [
@@ -170,6 +178,8 @@ export interface DesktopLocalSyncAdapterDeps {
   }
   /** Optional policy flag disabling auto-instantiation of synced Bots (backup-only mode). */
   isBotPersonasBackupOnly?: () => boolean
+  /** Optional filesystem overrides for reading local commands, roles, and workflows directories. */
+  syncDirFs?: SyncDirFsOps
   /** 可选：通往 agent-host 的同步读写桥接；未注入或未就绪时优雅降级。 */
   agentHost?: HostConfigSyncBridge
   log?: DesktopLocalSyncLogger
@@ -297,34 +307,60 @@ function mergeSyncedRelayOrder(
   return merged
 }
 
-/** 读取指定目录下的纯文本 Markdown 文件作为命令或角色条目。 */
-async function readMarkdownDir(
+export interface SyncDirFsOps {
+  readdir?: (dirPath: string) => Promise<string[]>
+  readFile?: (filePath: string, encoding: 'utf8') => Promise<string>
+}
+
+export interface SyncDirReadResult<T> {
+  items: T[]
+  failedItemIds: string[]
+  unavailable: boolean
+  warnings: string[]
+}
+
+function isNotFoundError(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
+}
+
+/** Reads plain-text Markdown files as command or role items, surfacing non-ENOENT read errors. */
+export async function readMarkdownDir(
   dir: string,
   kind: 'command' | 'role',
-): Promise<LocalCommandRoleInput[]> {
+  fsOps?: SyncDirFsOps,
+): Promise<SyncDirReadResult<LocalCommandRoleInput>> {
+  const listDir = fsOps?.readdir ?? readdir
+  const readText = fsOps?.readFile ?? readFile
   let entries: string[]
   try {
-    entries = await readdir(dir)
-  } catch {
-    return []
-  }
-  const out: LocalCommandRoleInput[] = []
-  for (const name of entries) {
-    if (!name.endsWith('.md') || !SAFE_NAME_RE.test(name)) continue
-    try {
-      const content = await readFile(join(dir, name), 'utf8')
-      const stem = name.slice(0, -3)
-      out.push({
-        id: stem,
-        kind,
-        name: stem,
-        content,
-      })
-    } catch {
-      // 单文件读取失败不影响其余条目导出
+    entries = await listDir(dir)
+  } catch (error) {
+    if (isNotFoundError(error)) {
+      return { items: [], failedItemIds: [], unavailable: false, warnings: [] }
+    }
+    return {
+      items: [],
+      failedItemIds: [],
+      unavailable: true,
+      warnings: [`Failed to read ${kind}s directory "${dir}" for sync: ${errorMessage(error)}`],
     }
   }
-  return out
+  const items: LocalCommandRoleInput[] = []
+  const failedItemIds: string[] = []
+  const warnings: string[] = []
+  for (const name of entries) {
+    if (!name.endsWith('.md') || !SAFE_NAME_RE.test(name)) continue
+    const stem = name.slice(0, -3)
+    try {
+      const content = await readText(join(dir, name), 'utf8')
+      items.push({ id: stem, kind, name: stem, content })
+    } catch (error) {
+      if (isNotFoundError(error)) continue
+      failedItemIds.push(`${kind}:${stem}`)
+      warnings.push(`Failed to read ${kind} "${name}" for sync: ${errorMessage(error)}`)
+    }
+  }
+  return { items, failedItemIds, unavailable: false, warnings }
 }
 
 /** 从 `state/workflows.json` 解析插件自带的只读工作流 ID 集合，防止裸扫目录时误导出。 */
@@ -364,16 +400,27 @@ function workflowExtRank(name: string): number {
   return 2
 }
 
-/** 读取用户自建 Workflow 定义文件（YAML/Markdown），严格排除插件自带的只读工作流并按后缀优先级去重。 */
-async function readWorkflowsDir(
+/** Reads user-authored workflow files (YAML/Markdown), excluding plugin workflows and surfacing non-ENOENT read errors. */
+export async function readWorkflowsDir(
   dir: string,
   pluginWorkflowIds: ReadonlySet<string>,
-): Promise<LocalWorkflowInput[]> {
+  fsOps?: SyncDirFsOps,
+): Promise<SyncDirReadResult<LocalWorkflowInput>> {
+  const listDir = fsOps?.readdir ?? readdir
+  const readText = fsOps?.readFile ?? readFile
   let entries: string[]
   try {
-    entries = await readdir(dir)
-  } catch {
-    return []
+    entries = await listDir(dir)
+  } catch (error) {
+    if (isNotFoundError(error)) {
+      return { items: [], failedItemIds: [], unavailable: false, warnings: [] }
+    }
+    return {
+      items: [],
+      failedItemIds: [],
+      unavailable: true,
+      warnings: [`Failed to read workflows directory "${dir}" for sync: ${errorMessage(error)}`],
+    }
   }
   const candidates = entries
     .filter(
@@ -383,26 +430,27 @@ async function readWorkflowsDir(
     )
     .sort((a, b) => workflowExtRank(a) - workflowExtRank(b) || a.localeCompare(b))
   const seenStems = new Set<string>()
-  const out: LocalWorkflowInput[] = []
+  const items: LocalWorkflowInput[] = []
+  const failedItemIds: string[] = []
+  const warnings: string[] = []
   for (const name of candidates) {
     const stem = name.replace(/\.(?:ya?ml|md)$/, '')
     const lowerStem = stem.toLowerCase()
     if (pluginWorkflowIds.has(stem) || pluginWorkflowIds.has(lowerStem)) continue
     if (seenStems.has(lowerStem)) continue
-    seenStems.add(lowerStem)
     try {
-      const content = await readFile(join(dir, name), 'utf8')
-      out.push({
-        id: stem,
-        name: stem,
-        content,
-        source: { kind: 'custom' },
-      })
-    } catch {
-      // 跳过无法读取的文件
+      const content = await readText(join(dir, name), 'utf8')
+      seenStems.add(lowerStem)
+      items.push({ id: stem, name: stem, content, source: { kind: 'custom' } })
+    } catch (error) {
+      if (isNotFoundError(error)) continue
+      // Block lower-priority extensions from shadowing an unreadable higher-priority workflow file.
+      seenStems.add(lowerStem)
+      failedItemIds.push(stem)
+      warnings.push(`Failed to read workflow "${name}" for sync: ${errorMessage(error)}`)
     }
   }
-  return out
+  return { items, failedItemIds, unavailable: false, warnings }
 }
 
 /** 将 `PortablePluginItem` 映射为发往 `agent-host` 的结构化同步项。 */
@@ -428,67 +476,6 @@ function toHostPluginItem(item: PortablePluginItem): HostSyncPluginItem {
     permissions: [...item.permissions],
     needsCredentials: Boolean(item.needsCredentials),
   }
-}
-
-/**
- * 桌面端工作区同步适配器：打通全部 7 个核心域 + 4 个可选扩展域的本机读写、删除与安全回滚。
- */
-/** Returns true when the given collection item belongs to a scope flagged unavailable. */
-function isSyncItemScopeUnavailable(
-  domain: Exclude<ConfigSyncDomain, 'settings'>,
-  rawItemId: string,
-  value: unknown,
-  unavailableScopes: ReadonlySet<SyncUnavailableScope>,
-): boolean {
-  if (unavailableScopes.size === 0) return false
-  const itemId = decodeSyncItemId(rawItemId) ?? rawItemId
-  if (domain === 'plugins') return unavailableScopes.has('plugins')
-  if (domain === 'memory') {
-    if (unavailableScopes.has('memory')) return true
-    if (itemId.startsWith('global:') && unavailableScopes.has('memory.global')) return true
-    if (itemId.startsWith('project:') && unavailableScopes.has('memory.project')) return true
-    if (itemId.startsWith('bot:') && unavailableScopes.has('memory.bot')) return true
-    return false
-  }
-  if (domain === 'tasks-board') return unavailableScopes.has('tasksBoard')
-  if (domain === 'secrets') {
-    if (itemId.startsWith('ssh-secret:') && unavailableScopes.has('secrets.ssh')) return true
-    if (itemId === 'service:cloudflare-token' && unavailableScopes.has('secrets.cloudflare')) {
-      return true
-    }
-    if (
-      (itemId === 'service:own-relay-key' || itemId.startsWith('service:own-relay-key:')) &&
-      unavailableScopes.has('secrets.ownRelay')
-    ) {
-      return true
-    }
-    if (
-      (itemId.startsWith('provider-key:') ||
-        itemId.startsWith('mcp-values:') ||
-        itemId.startsWith('mcp-oauth:') ||
-        itemId.startsWith('agent-env:') ||
-        itemId.startsWith('plugin-secret:') ||
-        itemId.startsWith('bot-webhook-secret:') ||
-        itemId.startsWith('bot-channel-secret:')) &&
-      unavailableScopes.has('secrets.marketKeys')
-    ) {
-      return true
-    }
-    return false
-  }
-  if (domain === 'hosts-network') {
-    return itemId.startsWith('host-alias:') && unavailableScopes.has('hostsNetwork.hostAliases')
-  }
-  if (domain === 'skills') {
-    return itemId.startsWith('custom:') && unavailableScopes.has('skills.custom')
-  }
-  if (domain === 'optional') {
-    const optKey = optionalDomainKeyOf(rawItemId, value)
-    if (optKey === 'botPersonas') return unavailableScopes.has('optional.botPersonas')
-    if (optKey === 'routines') return unavailableScopes.has('optional.routines')
-    if (optKey === 'modelProviders') return unavailableScopes.has('optional.modelProviders')
-  }
-  return false
 }
 
 /** The files whose contents sync takes from the stores that hold them, which cannot tell. */
@@ -607,9 +594,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       )
     }
 
-    const [commands, roles, hostSnapshot] = await Promise.all([
-      readMarkdownDir(this.commandsDir, 'command'),
-      readMarkdownDir(this.rolesDir, 'role'),
+    const [commandsResult, rolesResult, hostSnapshot] = await Promise.all([
+      readMarkdownDir(this.commandsDir, 'command', this.deps.syncDirFs),
+      readMarkdownDir(this.rolesDir, 'role', this.deps.syncDirFs),
       this.deps.agentHost
         ? this.deps.agentHost.readSnapshot().catch((error: unknown) => {
             this.deps.log?.warn(
@@ -623,7 +610,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       this.workflowsStateFile,
       hostSnapshot?.pluginWorkflowIds,
     )
-    const workflows = await readWorkflowsDir(this.workflowsDir, pluginWorkflowIds)
+    const workflowsResult = await readWorkflowsDir(
+      this.workflowsDir,
+      pluginWorkflowIds,
+      this.deps.syncDirFs,
+    )
 
     const sshSnapshot = this.deps.sshVault ? this.deps.sshVault.snapshot() : null
     const sshBookmarks = sshSnapshot ? sshSnapshot.servers : []
@@ -634,6 +625,30 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     const unavailableScopes: SyncUnavailableScope[] =
       hostSnapshot === null ? [...ALL_HOST_SYNC_SCOPES] : [...hostSnapshot.unavailableScopes]
+    if (commandsResult.unavailable) unavailableScopes.push('commandsRoles.commands')
+    if (rolesResult.unavailable) unavailableScopes.push('commandsRoles.roles')
+    if (workflowsResult.unavailable) unavailableScopes.push('workflows')
+    const failedItems: FailedSyncItem[] = [
+      ...commandsResult.failedItemIds.map((itemId) => ({
+        domain: 'commands-roles' as const,
+        itemId,
+      })),
+      ...rolesResult.failedItemIds.map((itemId) => ({
+        domain: 'commands-roles' as const,
+        itemId,
+      })),
+      ...workflowsResult.failedItemIds.map((itemId) => ({
+        domain: 'workflows' as const,
+        itemId,
+      })),
+    ]
+    for (const warning of [
+      ...commandsResult.warnings,
+      ...rolesResult.warnings,
+      ...workflowsResult.warnings,
+    ]) {
+      this.deps.log?.warn(warning)
+    }
     if (hostSnapshot === null) {
       if (this.deps.agentHost) {
         this.deps.log?.warn(
@@ -745,6 +760,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       themes,
       ...(themeTweaks.length > 0 ? { themeTweaks } : {}),
       ...(failedThemeIds.length > 0 ? { failedThemeIds } : {}),
+      ...(failedItems.length > 0 ? { failedItems } : {}),
       skills: {
         disabledBuiltinSkills: file.marketplace.disabledBuiltinSkills ?? [],
         refs: skillRefs,
@@ -758,8 +774,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         },
         servers: file.marketplace.mcp,
       },
-      workflows,
-      commandsRoles: [...commands, ...roles],
+      workflows: workflowsResult.items,
+      commandsRoles: [...commandsResult.items, ...rolesResult.items],
       ...(hostSnapshot ? { plugins: hostSnapshot.plugins } : {}),
       optional: {
         sshBookmarks,
@@ -2845,18 +2861,16 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       enabledDomains: [...restoreDomains],
       optionalDomains: effectiveOptional,
     })
-    const restoreUnavailableScopes = new Set<SyncUnavailableScope>(
-      currentExported.unavailableScopes ?? [],
-    )
-    const captureUnavailableScopes = new Set<SyncUnavailableScope>(
-      Array.isArray(snapshotState.unavailableScopes) ? snapshotState.unavailableScopes : [],
-    )
-    // Exclude scopes unavailable at capture or restore time from destructive deletes so
-    // existing local items survive rollback when the snapshot could not read that scope.
-    const unavailableScopes = new Set<SyncUnavailableScope>([
-      ...restoreUnavailableScopes,
-      ...captureUnavailableScopes,
-    ])
+    const restoreUnavailable = buildUnavailableFilter(currentExported)
+    const captureUnavailable = buildUnavailableFilter({
+      unavailableScopes: Array.isArray(snapshotState.unavailableScopes)
+        ? snapshotState.unavailableScopes
+        : [],
+      failedItems: Array.isArray(snapshotState.failedItems) ? snapshotState.failedItems : [],
+    })
+    // Exclude scopes and items unavailable at capture or restore time from destructive deletes so
+    // existing local items survive rollback when the snapshot could not read them.
+    const unavailable = mergeUnavailableFilters(restoreUnavailable, captureUnavailable)
 
     const settingsToRestore: Record<string, unknown> = {}
     if (!hasRetryFilter && restoreDomains.has('settings') && isRecord(snapshotState.settings)) {
@@ -2906,7 +2920,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             const optKey = optionalDomainKeyOf(itemId, currentVal)
             if (!optKey || !effectiveOptional[optKey]) return
           }
-          if (isSyncItemScopeUnavailable(domain, itemId, currentVal, captureUnavailableScopes)) {
+          if (isScopeUnavailable(domain, itemId, captureUnavailable, currentVal)) {
             return
           }
           if (Object.hasOwn(targetMap, itemId) || Object.hasOwn(targetMap, canonicalId)) return
@@ -2930,7 +2944,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             const optKey = optionalDomainKeyOf(itemId, currentVal)
             if (!optKey || !effectiveOptional[optKey]) continue
           }
-          if (isSyncItemScopeUnavailable(domain, itemId, currentVal, unavailableScopes)) continue
+          if (isScopeUnavailable(domain, itemId, unavailable, currentVal)) continue
           if (!Object.hasOwn(targetMap, itemId)) {
             batch.deletes.push({ domain, itemId })
           }
@@ -2946,7 +2960,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         if (hasRetryFilter) {
           if (!matchesRetryKey(retryUpsertKeys, domain, itemId)) continue
         } else if (
-          !isSyncItemScopeUnavailable(domain, itemId, value, restoreUnavailableScopes) &&
+          !isScopeUnavailable(domain, itemId, restoreUnavailable, value) &&
           Object.hasOwn(currentMap, itemId) &&
           computeSyncChecksum(currentMap[itemId]) === computeSyncChecksum(value)
         ) {

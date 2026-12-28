@@ -210,7 +210,7 @@ APPENDIX: How to apply the Apache License to your work.
    See the License for the specific language governing permissions and
    limitations under the License.
 
-CodeBuddy, DeepAgents, DevEco Code, Nova, TRAE, Orca and T3 Code artwork: MIT.
+CodeBuddy, DeepAgents, DevEco Code, Doubao, GitLab Duo, Nova, TRAE, Orca and T3 Code artwork: MIT.
 
 MIT License
 
@@ -218,6 +218,7 @@ Copyright (c) 2023 LobeHub
 Copyright (c) LangChain, Inc.
 Copyright (c) 2026 Compass Agentic Platform
 Copyright (c) 2025 opencode
+Copyright (c) GitLab B.V.
 Copyright (c) 2026 Lovecast Inc.
 Copyright (c) 2026 T3 Tools Inc.
 

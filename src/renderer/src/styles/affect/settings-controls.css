@@ -43,6 +43,12 @@
   height: 16px;
   color: var(--muted);
 }
+.ui-ss-select.k-select > .k-select__lead[data-danger] {
+  color: var(--danger);
+}
+.ui-ss-select.k-select > .k-select__lead svg {
+  color: inherit;
+}
 /* A language's flag, in the menu and on the field; the edge keeps white stripes from fading into the card. */
 :is(.ui-as-menu__logo, .k-select__lead) > svg.k-flag {
   display: block;
@@ -98,7 +104,8 @@
 /* A choice that removes a safeguard keeps the select's red, focused too, as the menu opens on it. */
 :is(.kettu-settings, .kettu-sd)
   :is(.ui-sg-row, .k-block, [data-kc='settings.row'])
-  .ui-as-menu__item[data-danger] {
+  .ui-as-menu__item[data-danger],
+.ui-as-anchor:has(> .k-select) .ui-as-menu__item[data-danger] {
   color: var(--danger);
 }
 :is(.kettu-settings, .kettu-sd) .k-input:is(.ui-sg-input, [data-kc]) {

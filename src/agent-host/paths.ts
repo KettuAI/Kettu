@@ -11,9 +11,10 @@ function api(platform: Platform): path.PlatformPath {
 
 // realpath on Windows can return the extended-length forms; the rest of the app uses plain paths.
 function stripWindowsPrefix(value: string): string {
-  if (/^\\\\\?\\UNC\\/i.test(value)) return `\\\\${value.slice(8)}`
-  if (value.startsWith('\\\\?\\')) return value.slice(4)
-  return value
+  const slashed = value.replace(/\//g, '\\')
+  if (/^\\\\\?\\UNC\\/i.test(slashed)) return `\\\\${slashed.slice(8)}`
+  if (slashed.startsWith('\\\\?\\')) return slashed.slice(4)
+  return slashed
 }
 
 function trimTrailingSeparators(value: string, platform: Platform): string {
@@ -158,7 +159,7 @@ export function pathKey(value: string, platform: Platform): string {
   const local = normalizeLocalPath(value, platform)
   const p = api(platform)
   if (platform === 'win32') {
-    const normalized = p.normalize(stripWindowsPrefix(local).replace(/\//g, '\\'))
+    const normalized = p.normalize(stripWindowsPrefix(local))
     return trimTrailingSeparators(normalized, platform).toLowerCase()
   }
   return trimTrailingSeparators(p.normalize(local), platform)

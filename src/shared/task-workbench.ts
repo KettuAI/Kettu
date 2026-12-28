@@ -453,6 +453,8 @@ export interface TaskNeedDraft<
   readonly choice: string | null
   readonly attachments: readonly TAttachment[]
   readonly error: string | null
+  /** True when seeded from pending retry input so explicitly clearing to empty is retained. */
+  readonly seeded?: boolean
 }
 
 export type TaskNeedDraftMap<
@@ -484,6 +486,7 @@ export function isTaskNeedDraftEmpty<TAttachment extends TaskStepDraftAttachment
   draft: TaskNeedDraft<TAttachment>,
 ): boolean {
   return (
+    draft.seeded !== true &&
     draft.text === '' &&
     draft.choice === null &&
     draft.attachments.length === 0 &&
@@ -518,11 +521,40 @@ function writeTaskNeedDraft<TAttachment extends TaskStepDraftAttachmentLike>(
     prev.text === nextDraft.text &&
     prev.choice === nextDraft.choice &&
     prev.attachments === nextDraft.attachments &&
-    prev.error === nextDraft.error
+    prev.error === nextDraft.error &&
+    prev.seeded === nextDraft.seeded
   ) {
     return drafts
   }
   return { ...drafts, [key]: nextDraft }
+}
+
+/**
+ * Initializes a need draft once from pending retry input when no draft exists for `(taskId, needKey)`.
+ * Marks the draft as `seeded` so explicitly clearing all fields stays empty instead of re-seeding.
+ */
+export function seedTaskNeedDraft<TAttachment extends TaskStepDraftAttachmentLike>(
+  drafts: TaskNeedDraftMap<TAttachment>,
+  taskId: string,
+  needKey: string,
+  initial: {
+    text: string
+    choice: string | null
+    attachments: readonly TAttachment[]
+  },
+): TaskNeedDraftMap<TAttachment> {
+  const key = taskNeedDraftKey(taskId, needKey)
+  if (key === null || drafts[key] !== undefined) return drafts
+  return {
+    ...drafts,
+    [key]: {
+      text: initial.text,
+      choice: initial.choice,
+      attachments: [...initial.attachments],
+      error: null,
+      seeded: true,
+    },
+  }
 }
 
 export function setTaskNeedDraftText<TAttachment extends TaskStepDraftAttachmentLike>(

@@ -53,6 +53,8 @@ export interface PortHubDeps {
   closed(portId: string): void
   /** Sees every event broadcast, whether or not a port is open. */
   broadcasted?(event: HostEvent): void
+  /** Notifies when in-flight RPC request count changes. */
+  onRequestActivity?(activeRequests: number): void
   log(level: 'info' | 'warn' | 'error', message: string): void
 }
 
@@ -85,6 +87,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'host.load.watch',
   'host.load.unwatch',
   'sessions.cancel',
+  'sessions.goalAction',
   'sessions.cancelContinue',
   'sessions.planContinue',
   'sessions.cancelRestart',
@@ -329,8 +332,13 @@ export class PortHub {
   /** The ports that take only some events, by port: the menu bar panel's takes its few. */
   private readonly takes = new Map<string, ReadonlySet<string>>()
   private counter = 0
+  private activeRequests = 0
 
   constructor(private readonly deps: PortHubDeps) {}
+
+  get activeRequestCount(): number {
+    return this.activeRequests
+  }
 
   /**
    * Serves a window's port, or a paired device's when `device` names it; with `events`, the port
@@ -613,60 +621,69 @@ export class PortHub {
     }
     const op = `${portId}.${id}`
     const ctx = { portId, device: device ?? null }
-    let ran = arrived
-    const run = (): Promise<Outcome> => {
-      ran = performance.now()
-      return withOperation(op, () => this.dispatch(method as HostMethod, message.params, ctx)).then(
-        (result): Outcome => ({ ok: true, result }),
-        (error: unknown): Outcome => ({ ok: false, error }),
-      )
-    }
-    const load = this.loads.get(portId)
-    const { outcome, shared } =
-      load && device
-        ? this.throttled(load, device.id, method, message.params, run)
-        : { outcome: run(), shared: false }
-    const answer = (response: FromPort<HostEvent>): void => {
-      const sent = reply(response)
-      if (!sent || !device) return
-      const done = performance.now()
-      withOperation(op, () =>
-        logDeviceAnswer(method, {
-          device: device.id,
-          ms: Math.round(done - arrived),
-          waitedMs: Math.round(ran - arrived),
-          bytes: responseBytes(sent),
-          shared,
-          ...(sent.type === 'error' ? { error: sent.error.code } : {}),
-        }),
-      )
-    }
-    const settled = await outcome
-    if (settled === 'busy') {
-      answer({
-        type: 'error',
-        id,
-        error: { code: 'busy', message: t('hostError.tooManyRequests') },
-      })
-      return
-    }
-    if (settled.ok) {
-      answer({ type: 'response', id, result: settled.result })
-      return
-    }
-    const { error } = settled
-    const portError = toPortError(error)
-    // The request whose answer it shared logged the failure.
-    if (shared) {
+    this.activeRequests++
+    this.deps.onRequestActivity?.(this.activeRequests)
+    try {
+      let ran = arrived
+      const run = (): Promise<Outcome> => {
+        ran = performance.now()
+        return withOperation(op, () =>
+          this.dispatch(method as HostMethod, message.params, ctx),
+        ).then(
+          (result): Outcome => ({ ok: true, result }),
+          (error: unknown): Outcome => ({ ok: false, error }),
+        )
+      }
+      const load = this.loads.get(portId)
+      const { outcome, shared } =
+        load && device
+          ? this.throttled(load, device.id, method, message.params, run)
+          : { outcome: run(), shared: false }
+      const answer = (response: FromPort<HostEvent>): void => {
+        const sent = reply(response)
+        if (!sent || !device) return
+        const done = performance.now()
+        withOperation(op, () =>
+          logDeviceAnswer(method, {
+            device: device.id,
+            ms: Math.round(done - arrived),
+            waitedMs: Math.round(ran - arrived),
+            bytes: responseBytes(sent),
+            shared,
+            ...(sent.type === 'error' ? { error: sent.error.code } : {}),
+          }),
+        )
+      }
+      const settled = await outcome
+      if (settled === 'busy') {
+        answer({
+          type: 'error',
+          id,
+          error: { code: 'busy', message: t('hostError.tooManyRequests') },
+        })
+        return
+      }
+      if (settled.ok) {
+        answer({ type: 'response', id, result: settled.result })
+        return
+      }
+      const { error } = settled
+      const portError = toPortError(error)
+      // The request whose answer it shared logged the failure.
+      if (shared) {
+        answer({ type: 'error', id, error: portError })
+        return
+      }
+      if (portError.code === 'internal') {
+        this.deps.log('error', `${method} failed: ${(error as Error)?.stack ?? String(error)}`)
+      } else if (!isReadMethod(method)) {
+        withOperation(op, () => writeLog('info', 'request', `${method} failed: ${portError.code}`))
+      }
       answer({ type: 'error', id, error: portError })
-      return
+    } finally {
+      this.activeRequests--
+      this.deps.onRequestActivity?.(this.activeRequests)
     }
-    if (portError.code === 'internal') {
-      this.deps.log('error', `${method} failed: ${(error as Error)?.stack ?? String(error)}`)
-    } else if (!isReadMethod(method)) {
-      withOperation(op, () => writeLog('info', 'request', `${method} failed: ${portError.code}`))
-    }
-    answer({ type: 'error', id, error: portError })
   }
 
   /**

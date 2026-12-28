@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto'
 import { chmod, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { ensurePrivateFolder } from '@shared/log/make-folder'
-import { DATA_ENV, logPath } from './paths'
+import { DATA_ENV, HomeDirectoryError, logPath } from './paths'
 import {
   findUnforwardedServiceEnvNames,
   formatBackupNotice,
@@ -122,7 +122,7 @@ export function runTool(
 
 export interface ServiceDeps {
   platform: NodeJS.Platform
-  home: string
+  home?: string
   env: NodeJS.ProcessEnv
   uid: number
   /** Login name for this uid, when known; used for systemd bus fallback and hints. */
@@ -159,11 +159,19 @@ export function serviceCommand(
   return { program, args: [script, 'run'], env: variables }
 }
 
+function requireServiceHome(deps: ServiceDeps): string {
+  if (!deps.home) throw new HomeDirectoryError()
+  return deps.home
+}
+
 function serviceDir(deps: ServiceDeps): string {
   if (deps.dir) return deps.dir
-  if (deps.platform === 'darwin') return path.join(deps.home, 'Library', 'LaunchAgents')
+  if (deps.platform === 'darwin') {
+    return path.join(requireServiceHome(deps), 'Library', 'LaunchAgents')
+  }
   const config = deps.env.XDG_CONFIG_HOME?.trim()
-  const base = config && path.isAbsolute(config) ? config : path.join(deps.home, '.config')
+  const base =
+    config && path.isAbsolute(config) ? config : path.join(requireServiceHome(deps), '.config')
   return path.join(base, 'systemd', 'user')
 }
 
@@ -807,10 +815,11 @@ async function resolveSystemdUnitDir(
   const managerEnv = await systemdManagerEnvironment(deps, systemctl)
   if (managerEnv !== null) {
     const config = managerEnv.XDG_CONFIG_HOME?.trim()
-    const base = config && path.isAbsolute(config) ? config : path.join(deps.home, '.config')
+    const base =
+      config && path.isAbsolute(config) ? config : path.join(requireServiceHome(deps), '.config')
     return path.join(base, 'systemd', 'user')
   }
-  return path.join(deps.home, '.config', 'systemd', 'user')
+  return path.join(requireServiceHome(deps), '.config', 'systemd', 'user')
 }
 
 async function resolveInstalledSystemdUnitFile(
@@ -821,8 +830,13 @@ async function resolveInstalledSystemdUnitFile(
     const file = path.join(deps.dir, SYSTEMD_UNIT)
     return (await exists(file)) ? file : null
   }
-  const primary = path.join(await resolveSystemdUnitDir(deps, systemctl), SYSTEMD_UNIT)
-  if (await exists(primary)) return primary
+  let primary: string | null = null
+  try {
+    primary = path.join(await resolveSystemdUnitDir(deps, systemctl), SYSTEMD_UNIT)
+  } catch (error) {
+    if (!(error instanceof HomeDirectoryError)) throw error
+  }
+  if (primary && (await exists(primary))) return primary
   const fragment = await systemctl.tryRun(['show', '-p', 'FragmentPath', '--value', SYSTEMD_UNIT])
   if (fragment.code === 0) {
     const loaded = fragment.stdout.trim()
@@ -830,10 +844,15 @@ async function resolveInstalledSystemdUnitFile(
       return loaded
     }
   }
-  const fallbacks = [
-    path.join(deps.home, '.config', 'systemd', 'user', SYSTEMD_UNIT),
-    serviceFile(deps),
-  ]
+  const fallbacks: string[] = []
+  if (deps.home) {
+    fallbacks.push(path.join(deps.home, '.config', 'systemd', 'user', SYSTEMD_UNIT))
+  }
+  try {
+    fallbacks.push(serviceFile(deps))
+  } catch (error) {
+    if (!(error instanceof HomeDirectoryError)) throw error
+  }
   for (const candidate of fallbacks) {
     if (candidate !== primary && (await exists(candidate))) return candidate
   }
@@ -849,7 +868,14 @@ export async function resolveServiceFile(deps: ServiceDeps): Promise<string> {
 
 /** Reports whether the Kettu daemon service file is installed for this user. */
 export async function isServiceInstalled(deps: ServiceDeps): Promise<boolean> {
-  if (deps.dir || deps.platform === 'darwin') return exists(serviceFile(deps))
+  if (deps.dir || deps.platform === 'darwin') {
+    try {
+      return await exists(serviceFile(deps))
+    } catch (error) {
+      if (error instanceof HomeDirectoryError) return false
+      throw error
+    }
+  }
   const systemctl = await createSystemctlRunner(deps)
   return (await resolveInstalledSystemdUnitFile(deps, systemctl)) !== null
 }
@@ -891,21 +917,24 @@ export async function inspectSystemdService(
   const unitEnv = parseSystemdUnitEnvironment(props.Environment ?? '')
 
   const defaultConfig = managerEnv?.XDG_CONFIG_HOME?.trim()
-  const unitDir = deps.dir
-    ? deps.dir
-    : path.join(
-        defaultConfig && path.isAbsolute(defaultConfig)
-          ? defaultConfig
-          : path.join(deps.home, '.config'),
-        'systemd',
-        'user',
-      )
-  const defaultUnitFile = path.join(deps.home, '.config', 'systemd', 'user', SYSTEMD_UNIT)
-  const resolvedUnitFile = path.join(unitDir, SYSTEMD_UNIT)
+  const configBase =
+    defaultConfig && path.isAbsolute(defaultConfig)
+      ? defaultConfig
+      : deps.home
+        ? path.join(deps.home, '.config')
+        : null
+  const unitDir = deps.dir ? deps.dir : configBase ? path.join(configBase, 'systemd', 'user') : null
+  const defaultUnitFile = deps.home
+    ? path.join(deps.home, '.config', 'systemd', 'user', SYSTEMD_UNIT)
+    : null
+  const resolvedUnitFile = unitDir ? path.join(unitDir, SYSTEMD_UNIT) : null
   const installed =
     Boolean(fragmentPath && path.isAbsolute(fragmentPath) && (await exists(fragmentPath))) ||
-    (await exists(resolvedUnitFile)) ||
-    (!deps.dir && resolvedUnitFile !== defaultUnitFile && (await exists(defaultUnitFile)))
+    (resolvedUnitFile !== null && (await exists(resolvedUnitFile))) ||
+    (!deps.dir &&
+      defaultUnitFile !== null &&
+      resolvedUnitFile !== defaultUnitFile &&
+      (await exists(defaultUnitFile)))
 
   if (managerEnv === null && show.code !== 0 && !installed) return null
   return {

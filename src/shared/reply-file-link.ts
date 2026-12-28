@@ -6,6 +6,7 @@
 import type { Project } from './agent-host'
 import type { BotGrant } from './bots'
 import type { Platform } from './platform'
+import { foldCaseKey, hasNonAscii, lookupPathInList, lookupPathInSet } from './case-fold-index'
 
 export interface ParsedReplyFileRef {
   /** Relative to the project's root, with `/`. */
@@ -75,13 +76,6 @@ const MAC_PRIVATE_ALIAS = /^\/private(\/(?:tmp|var|etc)(?:\/|$))/i
 const HAS_EXTENSION = /(?:^|\/)[^/.][^/]*\.[a-z\d]{1,16}$/i
 const BARE_DOMAIN_HOST =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|org|net|edu|gov|mil|int|co|cn|uk|de|jp|fr|ca|au|in|ru|br|info|biz|xyz|gg|tv|me|io|ai|dev|app)$/i
-
-function hasNonAscii(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    if (value.charCodeAt(i) > 0x7f) return true
-  }
-  return false
-}
 
 function hostOfQualifiedPath(value: string): string | null {
   const match = HOST_QUALIFIED.exec(value)
@@ -465,39 +459,8 @@ function parentFolderOf(path: string): string {
   return slash < 0 ? '' : path.slice(0, slash)
 }
 
-const caseFoldedSetCache = new WeakMap<ReadonlySet<string>, ReadonlyMap<string, string>>()
-const caseFoldedListCache = new WeakMap<readonly string[], ReadonlyMap<string, string>>()
-
 function isCaseInsensitivePlatform(platform?: Platform): boolean {
   return platform === 'darwin' || platform === 'win32'
-}
-
-function foldCaseKey(value: string): string {
-  return (hasNonAscii(value) ? value.normalize('NFC') : value).toLowerCase()
-}
-
-function caseFoldedSetMap(set: ReadonlySet<string>): ReadonlyMap<string, string> {
-  const cached = caseFoldedSetCache.get(set)
-  if (cached) return cached
-  const map = new Map<string, string>()
-  for (const entry of set) {
-    const key = foldCaseKey(entry)
-    if (!map.has(key)) map.set(key, entry)
-  }
-  caseFoldedSetCache.set(set, map)
-  return map
-}
-
-function caseFoldedListMap(list: readonly string[]): ReadonlyMap<string, string> {
-  const cached = caseFoldedListCache.get(list)
-  if (cached) return cached
-  const map = new Map<string, string>()
-  for (const entry of list) {
-    const key = foldCaseKey(entry)
-    if (!map.has(key)) map.set(key, entry)
-  }
-  caseFoldedListCache.set(list, map)
-  return map
 }
 
 function lookupSet(
@@ -506,16 +469,7 @@ function lookupSet(
   target: string,
   caseInsensitive: boolean,
 ): string | null {
-  if (!set) return null
-  if (set.has(target)) return target
-  if (hasNonAscii(target)) {
-    const nfc = target.normalize('NFC')
-    if (nfc !== target && set.has(nfc)) return nfc
-    const normalized = normalizedMap?.get(nfc)
-    if (normalized !== undefined) return normalized
-  }
-  if (!caseInsensitive) return null
-  return caseFoldedSetMap(set).get(foldCaseKey(target)) ?? null
+  return lookupPathInSet(set, normalizedMap, target, caseInsensitive)
 }
 
 function lookupList(
@@ -524,16 +478,7 @@ function lookupList(
   target: string,
   caseInsensitive: boolean,
 ): string | null {
-  if (!list || list.length === 0) return null
-  if (list.includes(target)) return target
-  if (hasNonAscii(target)) {
-    const nfc = target.normalize('NFC')
-    if (nfc !== target && list.includes(nfc)) return nfc
-    const normalized = normalizedMap?.get(nfc)
-    if (normalized !== undefined) return normalized
-  }
-  if (!caseInsensitive) return null
-  return caseFoldedListMap(list).get(foldCaseKey(target)) ?? null
+  return lookupPathInList(list, normalizedMap, target, caseInsensitive)
 }
 
 function findReadFolder(

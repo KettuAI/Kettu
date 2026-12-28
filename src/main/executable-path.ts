@@ -39,7 +39,7 @@ const BLOCKED_EXTENSIONS = new Set([
   '.scf',
   '.gadget',
   '.application',
-  // macOS app bundles, launchers, installers, scripts, and internet location shortcuts
+  // macOS app bundles, launchers, installers, configuration profiles, scripts, and internet location shortcuts
   '.app',
   '.command',
   '.tool',
@@ -47,6 +47,7 @@ const BLOCKED_EXTENSIONS = new Set([
   '.workflow',
   '.pkg',
   '.mpkg',
+  '.mobileconfig',
   '.osx',
   '.terminal',
   '.scpt',
@@ -54,6 +55,7 @@ const BLOCKED_EXTENSIONS = new Set([
   '.applescript',
   '.inetloc',
   '.webloc',
+  '.fileloc',
   // Unix/Linux/cross-platform shell scripts, launchers, and binaries
   '.sh',
   '.bash',
@@ -71,8 +73,9 @@ const BLOCKED_EXTENSIONS = new Set([
   '.url',
 ])
 
-// On Windows, .js defaults to Windows Script Host (wscript.exe), which executes the file directly.
-const WINDOWS_EXTRA_BLOCKED_EXTENSIONS = new Set(['.js'])
+// On Windows, these default to Windows Script Host (wscript.exe), HTML Help (hh.exe), or the
+// Python launcher/interpreter, which execute the file directly instead of opening an editor.
+const WINDOWS_EXTRA_BLOCKED_EXTENSIONS = new Set(['.js', '.chm', '.py', '.pyw', '.pyc', '.pyz'])
 
 function pathApiFor(platform: Platform): path.PlatformPath {
   return platform === 'win32' ? path.win32 : path.posix

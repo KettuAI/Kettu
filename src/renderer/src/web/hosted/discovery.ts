@@ -20,17 +20,25 @@ import {
   decodeRelayBytes,
   encodeRelayBytes,
   hostsPath,
+  parseAccountRelayGroups,
   parseRelayHosts,
   parseRelayInfo,
   relayInfoPath,
   relayList,
+  relayOrigin,
+  relayTokenGroups,
+  trustedRelay,
+  type RelayGroup,
+  type RelayListedHost,
   type RelayRegion,
 } from '@shared/remote/relay'
+import { regionGroupOf, type ListedRegion } from '@shared/remote/relay-regions'
 import type { Transport } from '@shared/remote/transport'
 import type { SystemLogoName } from '@renderer/components/system-logo'
 import type { HostedHost } from './hosts'
 
 const FETCH_TIMEOUT_MS = 15_000
+const HOSTS_FETCH_CONCURRENCY = 6
 
 /** Whether a paired host is folded away under another account than `accountId`. */
 function isFolded(host: HostedHost, accountId: string): boolean {
@@ -102,6 +110,15 @@ export interface ListAccountHostsOptions {
   token(): Promise<string | null>
   /** Filters relay origins to those allowed to receive the token from `token()`. */
   allowed(urls: string[]): string[]
+  /** Cloud relay groups the current relay token is entitled to; falls back to `kr1` token `g` claim. */
+  relayGroups?(): readonly RelayGroup[] | null | undefined
+  /**
+   * Verified signed region list for merging active domain official nodes when entitled.
+   * May load the list on demand if it has not finished loading yet.
+   */
+  signedRegions?(
+    signal?: AbortSignal,
+  ): readonly ListedRegion[] | null | Promise<readonly ListedRegion[] | null>
   /** Computers already paired in this browser for the signed-in account. */
   paired: readonly HostedHost[]
   /** Signed-in Kettu account id, used to ignore hosts folded under another account. */
@@ -235,19 +252,56 @@ export async function listAccountHosts(
   }
 
   const listedRelays = relayList(options.main, regions).map((region) => region.url)
-  const relays = options.allowed(listedRelays)
+  const entitledGroups = parseAccountRelayGroups(options.relayGroups?.()) ?? relayTokenGroups(token)
+  const officialEntitled = entitledGroups?.includes('official') === true
+  let signed: readonly ListedRegion[] | null = null
+  if (officialEntitled && options.signedRegions) {
+    try {
+      signed = await options.signedRegions(options.signal)
+    } catch {
+      signed = null
+    }
+    if (options.signal?.aborted) return { state: 'unavailable' }
+  }
+
+  const candidateSet = new Set(listedRelays)
+  const officialRelays: string[] = []
+  if (officialEntitled && signed) {
+    const mainOrigin = relayOrigin(options.main)
+    for (const region of signed) {
+      if (region.state !== 'active' || region.pin) continue
+      if (regionGroupOf(region) !== 'official') continue
+      const origin = relayOrigin(region.url)
+      if (!origin || !mainOrigin || origin === mainOrigin || !trustedRelay(origin, mainOrigin)) {
+        continue
+      }
+      if (candidateSet.has(origin)) continue
+      candidateSet.add(origin)
+      officialRelays.push(origin)
+    }
+  }
+
+  const relays = options.allowed([...listedRelays, ...officialRelays])
   if (relays.length === 0) return { state: 'unavailable' }
 
-  const answers = await Promise.all(
-    relays.map(async (url) => {
+  const answers: (RelayListedHost[] | 'unauthorized' | null)[] = new Array(relays.length).fill(null)
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (next < relays.length) {
+      if (options.signal?.aborted) return
+      const index = next++
+      const url = relays[index]!
       try {
         const { status, body } = await fetchJson(`${url}${hostsPath()}`, token, options.signal)
-        if (status === 401) return 'unauthorized' as const
-        return status === 200 ? parseRelayHosts(body) : null
+        if (status === 401) answers[index] = 'unauthorized'
+        else answers[index] = status === 200 ? parseRelayHosts(body) : null
       } catch {
-        return null
+        answers[index] = null
       }
-    }),
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(HOSTS_FETCH_CONCURRENCY, relays.length) }, worker),
   )
   if (options.signal?.aborted) return { state: 'unavailable' }
 

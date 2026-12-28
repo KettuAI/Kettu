@@ -2,6 +2,8 @@
 // 彻底剥离密钥/凭据/本机路径/记忆/会话等红线数据，并在远端条目应用到本地前执行校验与安全降级。
 
 import { basename } from 'node:path'
+import { dedupeFailedSyncItems, type FailedSyncItem } from './item-scopes'
+export type { FailedSyncItem }
 import { harnessOf, isHarnessId, type AgentId, type HarnessId } from '@shared/agents'
 import {
   botSyncMode,
@@ -128,6 +130,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'general.defaultAgentUnset',
   'general.sendKey',
   'general.runningSend',
+  'general.runningSend.choice',
   'general.restoreLastSession',
   'general.newSessionList',
   'general.confirmQuitWhileRunning',
@@ -174,6 +177,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.conversationWidth',
   'appearance.codeBlockWrap',
   'appearance.codeBlockExpand',
+  'appearance.newSessionGlow',
   'appearance.reduceMotion',
   'appearance.zoom',
   'appearance.alwaysOnTop',
@@ -871,6 +875,8 @@ export interface LocalSyncInput {
   unavailableScopes?: readonly SyncUnavailableScope[]
   /** 本地主题目录中存在文件但解析/读取失败的主题 ID 列表（阻止下次同步误推删除墓碑）。 */
   failedThemeIds?: readonly string[]
+  /** Local collection items that failed to read with non-ENOENT errors (shielded from deletion tombstones). */
+  failedItems?: readonly FailedSyncItem[]
   /** 以下红线数据即使意外传入也必须被彻底忽略。 */
   memory?: unknown
   conversations?: unknown
@@ -927,6 +933,8 @@ export interface ExportedSyncItems {
   unavailableScopes?: SyncUnavailableScope[]
   /** 仅当本地存在加载失败的主题文件时附带，用于跳过对应主题的删除墓碑判定。 */
   failedThemeIds?: string[]
+  /** Local collection items that failed to read with non-ENOENT errors (shielded from deletion tombstones). */
+  failedItems?: FailedSyncItem[]
   /** Items on disk that cannot be exported (secret-like content or size) so sync never tombstones remote copies. */
   skippedSensitiveItems?: SkippedSensitiveSyncItem[]
   /** The memories that are gone because they were deleted. */
@@ -2720,6 +2728,7 @@ export function exportPortableWorkspace(
     input.failedThemeIds && input.failedThemeIds.length > 0
       ? [...new Set(input.failedThemeIds.filter((id) => THEME_ID.test(id)))]
       : undefined
+  const failedItems = dedupeFailedSyncItems(input.failedItems)
 
   const bundle: ExportedSyncItems = {
     settings,
@@ -2738,6 +2747,7 @@ export function exportPortableWorkspace(
     warnings,
     ...(unavailableScopes ? { unavailableScopes } : {}),
     ...(failedThemeIds && failedThemeIds.length > 0 ? { failedThemeIds } : {}),
+    ...(failedItems ? { failedItems } : {}),
     ...(skippedSensitiveItems.length > 0 ? { skippedSensitiveItems } : {}),
     ...(input.deletedMemories ? { deletedMemories: input.deletedMemories } : {}),
   }

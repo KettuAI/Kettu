@@ -25,7 +25,14 @@ export {
   scanMigrationTextForSecrets,
 } from './secret-scan'
 export {
+  createHostMigration,
+  type HostMigrationBundle,
+  type HostMigrationWiring,
+} from './host-wiring'
+export {
+  createProjectChangeBatcher,
   MigrationService,
   type MigrationServiceAgentInfo,
   type MigrationServiceDeps,
+  type ProjectChangeBatcher,
 } from './service'

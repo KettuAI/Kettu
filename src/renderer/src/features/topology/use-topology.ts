@@ -14,7 +14,9 @@ import { isWeb } from '@renderer/lib/platform'
 import { useHomeHost, useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
 import { scopeOfHost } from '@renderer/stores/host-scope'
 import { useRemoteStore } from '@renderer/stores/remote'
+import type { TopologyScope } from '@renderer/stores/topology'
 import { mainRelayOrigin } from '../settings/host-text'
+import { useDiscoveredHosts, useRereadDiscovered } from '../settings/use-discovered'
 
 /** How often the all-computers view reads the other computers' sessions while it is open. */
 const FLEET_POLL_MS = 3_000
@@ -165,4 +167,26 @@ export function useFleetTopology(
       account,
     })
   }, [localStatus, others, online, relayNodes, self, statuses, account])
+}
+
+/**
+ * Shared live topology data source used by both the compact `TopologyCard` and the expanded
+ * `TopologyOverlay` so discovery, paired-host status, and remote access state always stay in sync.
+ */
+export function useLiveTopology(
+  hostId: string | null,
+  scope: TopologyScope = 'local',
+): {
+  account: DiscoveredHosts | null
+  local: Topology
+  topology: Topology
+  remoteOn: boolean
+} {
+  const fleet = scope === 'fleet'
+  const account = useDiscoveredHosts()
+  useRereadDiscovered()
+  const local = useLocalTopology(hostId, account)
+  const all = useFleetTopology(fleet, account)
+  const remoteOn = scopeOfHost(hostId).useRemoteStore((s) => s.status?.state === 'on')
+  return { account, local, topology: fleet ? all : local, remoteOn }
 }

@@ -1,36 +1,41 @@
-// Settings > Agents > Bots: manage/create Bots, host-wide concurrency cap, and agent handoff switch.
+// Settings › Bots: manage/create Bots, host-wide concurrency cap, and agent handoff switch.
 
 import { useTranslation } from 'react-i18next'
 import type { GroupDef, RowDef } from './model'
 import { BotAllowHandoffSwitch, BotManageRow, BotMaxConcurrentField } from './bot-settings-rows'
 import { GroupNote } from './rows'
 
-/** Bots settings group under Settings > Agents. */
+/** Rows for Settings › Bots. */
 export function useBotSettingsRows(): RowDef[] {
   const { t } = useTranslation(['settings', 'bots'])
-  const group: GroupDef = {
-    id: 'bots',
-    label: t('settings:agents.bots.group'),
+  const manageGroup: GroupDef = {
+    id: 'bots-manage',
+    label: t('settings:sections.bots'),
+    unlabeled: true,
+  }
+  const workGroup: GroupDef = {
+    id: 'work',
+    label: t('settings:bots.groups.work'),
     note: <GroupNote>{t('settings:agents.bots.note')}</GroupNote>,
   }
   return [
     {
       id: 'bots-manage',
       setting: 'agents.bots-manage',
-      group,
+      group: manageGroup,
       layout: 'block',
       render: (text) => <BotManageRow text={text} />,
     },
     {
       id: 'bots-max-concurrent',
       setting: 'agents.bots-max-concurrent',
-      group,
+      group: workGroup,
       render: () => <BotMaxConcurrentField label={t('settings:agents.bots.maxConcurrent.name')} />,
     },
     {
       id: 'bots-allow-handoff',
       setting: 'agents.bots-allow-handoff',
-      group,
+      group: workGroup,
       render: () => <BotAllowHandoffSwitch label={t('settings:agents.bots.allowHandoff.name')} />,
     },
   ]

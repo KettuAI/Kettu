@@ -167,7 +167,7 @@ const TARGETS = {
   ssh_list_ports: ['server'],
   ssh_forward_port: ['server', 'remotePort'],
   ssh_stop_forward: ['id'],
-  list_bots: [],
+  list_bots: ['host'],
   get_bot: ['bot', 'handle', 'id'],
   create_bot: ['name', 'handle'],
   update_bot: ['name', 'bot', 'handle'],

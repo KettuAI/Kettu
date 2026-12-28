@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { LOCALES, LOCALE_NAMES, type LanguageSetting } from '@shared/locale'
 import { DEFAULT_SETTINGS, NEW_SESSION_LISTS, type DefaultAgentUnset } from '@shared/settings'
+import { TOOL_LOOP_ABORT_CAPS, type ToolLoopAbortCap } from '@shared/tool-loop-guard'
 import type { LoginItemStatus } from '@shared/ipc'
 import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -152,6 +153,36 @@ export function NewSessionListChoice() {
           label: t(`general.newSessionList.${list}`),
         }))}
         onChange={(v) => apply({ general: { newSessionList: v } })}
+      />
+    </>
+  )
+}
+
+export function ToolLoopAbortCapChoice() {
+  const { t } = useTranslation('settings')
+  const cap = useSettings().general.toolLoopAbortCap ?? null
+  const [apply, error] = useApply()
+  const value = cap === null ? 'off' : String(cap)
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSelect
+        label={t('general.toolLoopAbortCap.name')}
+        value={value}
+        options={[
+          { value: 'off', label: t('general.toolLoopAbortCap.off') },
+          ...TOOL_LOOP_ABORT_CAPS.map((count) => ({
+            value: String(count),
+            label: t('general.toolLoopAbortCap.option', { count }),
+          })),
+        ]}
+        onChange={(next) =>
+          apply({
+            general: {
+              toolLoopAbortCap: next === 'off' ? null : (Number(next) as ToolLoopAbortCap),
+            },
+          })
+        }
       />
     </>
   )

@@ -33,7 +33,7 @@ export interface OutboxLimits {
 
 export const OUTBOX_LIMITS: OutboxLimits = {
   inFlight: 256,
-  inFlightBytes: 512 * 1024,
+  inFlightBytes: 4 * 1024 * 1024,
   highPriorityReserveBytes: 64 * 1024,
   smallMessageBytes: 16 * 1024,
   queued: 1024,
@@ -47,7 +47,7 @@ export const OUTBOX_LIMITS: OutboxLimits = {
 const BULK_MESSAGE_BYTES = 64 * 1024
 
 /** Stream bytes a device of version 2 may have on their way before downloads wait. */
-export const IN_FLIGHT_BYTES = 1024 * 1024
+export const IN_FLIGHT_BYTES = 4 * 1024 * 1024
 
 export interface OutboxConnection {
   channel: Pick<Channel, 'send'>

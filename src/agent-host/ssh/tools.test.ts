@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildSshRevokeLeaseParams,
@@ -1454,5 +1457,140 @@ describe('SshTools server names', () => {
     expect((await run()).isError).toBeUndefined()
     expect(h.execSpy.mock.calls.map(([call]) => call.server.id)).toEqual([NAMED.id])
     h.tools.disconnectAll()
+  })
+
+  it('unifies ssh_list_servers fingerprintVerified with ssh_exec trust for non-22 ssh_config servers (#12919)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-ssh-tools-12919-'))
+    const userKh = path.join(dir, 'known_hosts')
+    const fakePubKey = Buffer.concat([
+      Buffer.from([0, 0, 0, 11]),
+      Buffer.from('ssh-ed25519', 'ascii'),
+      Buffer.from([0, 0, 0, 32]),
+      Buffer.alloc(32, 5),
+    ]).toString('base64')
+
+    const non22TrustedServer: ManagedSshServer = {
+      id: 'cfg-2222',
+      alias: 'box-2222',
+      host: '10.0.2.10',
+      port: 2222,
+      username: 'ops',
+      groups: ['stage'],
+      tier: 'standard',
+      note: '',
+      signIn: 'ssh_config',
+      source: 'ssh_config',
+      updatedAt: 1,
+    }
+    const staleReadyUntrustedServer: ManagedSshServer = {
+      id: 'cfg-stale',
+      alias: 'box-stale',
+      host: '10.0.2.20',
+      port: 2222,
+      username: 'ops',
+      groups: ['stage'],
+      tier: 'standard',
+      note: '',
+      signIn: 'ssh_config',
+      source: 'ssh_config',
+      hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:stale', verifiedAt: 1 },
+      lastCheck: { status: 'ready', checkedAt: 1 },
+      updatedAt: 1,
+    }
+
+    try {
+      await writeFile(userKh, `10.0.2.10 ssh-ed25519 ${fakePubKey}\n`)
+      const vault: SshVaultSnapshot = {
+        enabled: true,
+        servers: [non22TrustedServer, staleReadyUntrustedServer],
+        credentials: [],
+        plainTextSecrets: false,
+      }
+      const tools = new SshTools({
+        hostName: () => 'Test Host',
+        vault: () => vault,
+        secrets: () => ({ byId: {}, plainText: false }),
+        sessionMode: () => ({
+          mode: 'full_access',
+          tier: 'full',
+          unattended: false,
+          agentName: 'agy',
+        }),
+        askAccess: () => null,
+        settleAccess: () => {},
+        askExec: () => null,
+        recordExecDirect: () => 'direct-1',
+        updateExec: () => {},
+        askRollout: () => Promise.resolve({ decision: 'stop' }),
+        recordAlert: () => {},
+        audit: () => {},
+        systemTransport: {
+          dataPath: dir,
+          home: dir,
+          platform: 'linux',
+          resolve: async (alias: string) => ({
+            stdout: [
+              `host ${alias}`,
+              'user ops',
+              `hostname ${alias === 'box-2222' ? '10.0.2.10' : '10.0.2.20'}`,
+              'port 2222',
+              ...(alias === 'box-stale' ? ['hostkeyalias missing-alias'] : []),
+              `userknownhostsfile ${userKh}`,
+            ].join('\n'),
+          }),
+        },
+      })
+      const execSpy = vi.spyOn(tools.pool, 'exec').mockResolvedValue({
+        exitCode: 0,
+        stdout: 'ok\n',
+        stderr: '',
+        truncated: false,
+        timedOut: false,
+        durationMs: 5,
+      })
+
+      try {
+        const listed = await tools.call(SSH_LIST_SERVERS, {}, caller)
+        expect(listed.isError).toBeUndefined()
+        const listedServers = (
+          listed.structuredContent as {
+            servers: { alias: string; fingerprintVerified: boolean }[]
+          }
+        ).servers
+        expect(listedServers).toEqual([
+          expect.objectContaining({ alias: 'box-2222', fingerprintVerified: true }),
+          expect.objectContaining({ alias: 'box-stale', fingerprintVerified: false }),
+        ])
+        expect(text(listed)).toContain(
+          'box-2222 (tier=standard, groups=stage, fingerprint=verified',
+        )
+        expect(text(listed)).toContain(
+          'box-stale (tier=standard, groups=stage, fingerprint=unverified',
+        )
+
+        // box-2222 (trusted via bare-hostname fallback) executes without an unverified error.
+        const execOk = await tools.call(
+          SSH_EXEC,
+          { servers: ['box-2222'], command: 'uptime' },
+          caller,
+        )
+        expect(execOk.isError).toBeUndefined()
+        expect(execSpy).toHaveBeenCalledTimes(1)
+
+        // box-stale (stale ready/hostKey but not trusted in known_hosts) is refused identically.
+        const execDenied = await tools.call(
+          SSH_EXEC,
+          { servers: ['box-stale'], command: 'uptime' },
+          caller,
+        )
+        expect(execDenied.isError).toBe(true)
+        expect(text(execDenied)).toContain('unverified')
+        expect(execSpy).toHaveBeenCalledTimes(1)
+      } finally {
+        tools.disconnectAll()
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

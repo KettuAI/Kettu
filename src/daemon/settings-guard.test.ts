@@ -4,6 +4,7 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { SettingsStore } from '../main/settings'
 import { SettingsError } from '../main/settings-schema'
 import { ControlError } from './control'
 import { runningReport, stoppedReport } from './report'
@@ -175,5 +176,46 @@ describe('daemon settings-guard (#11701)', () => {
     await writeFile(newerFile, newerText, 'utf8')
     expect(await stoppedSettingsWarning(newerDir)).toMatch(/newer version.*cannot be saved/i)
     expect(await readFile(newerFile, 'utf8')).toBe(newerText)
+  })
+
+  it('reloads external edits before daemon writes and rejects newer-version/corrupt files without clobbering (#12310)', async () => {
+    const dir = await makeTempDir('kettu-settings-daemon-ext-')
+    const filePath = path.join(dir, 'settings.json')
+    const store = await SettingsStore.load(dir)
+    store.update({ appearance: { textSize: 13 }, remote: { webRemoteAdmin: false } })
+    await store.flush()
+
+    // External edit sets webRemoteAdmin=true and textSize=17 while daemon runs.
+    const raw = JSON.parse(await readFile(filePath, 'utf8'))
+    raw.appearance.textSize = 17
+    raw.remote.webRemoteAdmin = true
+    await writeFile(filePath, `${JSON.stringify(raw, null, 2)}\n`, 'utf8')
+
+    // Unrelated daemon CLI write preserves both external edits and refreshes in-memory state.
+    const until = Date.now() + 60_000
+    await saveDaemonSettings(store, () => {
+      store.update({ diagnostics: { verboseUntil: until } })
+    })
+    expect(store.get().appearance.textSize).toBe(17)
+    expect(store.get().remote.webRemoteAdmin).toBe(true)
+    expect(store.get().diagnostics.verboseUntil).toBe(until)
+    const saved = JSON.parse(await readFile(filePath, 'utf8'))
+    expect(saved.appearance.textSize).toBe(17)
+    expect(saved.remote.webRemoteAdmin).toBe(true)
+    expect(saved.diagnostics.verboseUntil).toBe(until)
+
+    // External newer-version edit blocks daemon write without mutating memory or disk.
+    const newerText = JSON.stringify({ version: 99999 })
+    await writeFile(filePath, newerText, 'utf8')
+    let mutated = false
+    await expect(
+      saveDaemonSettings(store, () => {
+        mutated = true
+        store.update({ diagnostics: { verboseUntil: null } })
+      }),
+    ).rejects.toMatchObject({ name: 'ControlError', code: 'unavailable' })
+    expect(mutated).toBe(false)
+    expect(await readFile(filePath, 'utf8')).toBe(newerText)
+    expect(store.get().diagnostics.verboseUntil).toBe(until)
   })
 })

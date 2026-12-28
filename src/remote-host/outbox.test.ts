@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { ChannelMessage } from '@shared/remote/channel'
-import { Outbox, type OutboxConnection, type OutboxWriteTiming } from './outbox'
+import {
+  IN_FLIGHT_BYTES,
+  OUTBOX_LIMITS,
+  Outbox,
+  type OutboxConnection,
+  type OutboxWriteTiming,
+} from './outbox'
 
 /** 构造可控写入完成时机的模拟连接，便于验证最后一帧写完时刻与前方积压字节。 */
 function fakeConnection(buffered = 0) {
@@ -644,7 +650,12 @@ describe('Outbox order of terminal messages', () => {
   /** What is written, in order, when each message is acknowledged only once the rest waits. */
   async function written(messages: { value: unknown; method?: string; terminalId?: string }[]) {
     const conn = fakeConnection()
-    const outbox = new Outbox({ acks: true, dropped: () => {}, overflowed: () => {} })
+    const outbox = new Outbox({
+      acks: true,
+      limits: { inFlightBytes: 512 * 1024 },
+      dropped: () => {},
+      overflowed: () => {},
+    })
     outbox.attach(conn.connection, 0)
     for (const { value, method, terminalId } of messages) {
       await outbox.push(
@@ -1031,5 +1042,27 @@ describe('Outbox hard byte ceiling for non-patch messages', () => {
       { type: 'agentInbox.changed', item: { id: 'ibx-1' } },
       { type: 'agentInbox.changed', muted: [] },
     ])
+  })
+
+  it('keeps at least 4 MiB of stream bytes in flight before pausing for ACKs (#11247)', async () => {
+    expect(OUTBOX_LIMITS.inFlightBytes).toBe(4 * 1024 * 1024)
+    expect(IN_FLIGHT_BYTES).toBe(4 * 1024 * 1024)
+
+    const conn = fakeConnection()
+    const outbox = new Outbox({
+      acks: true,
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+
+    const frame = new Uint8Array(64 * 1024)
+    for (let i = 0; i < 66; i++) {
+      await outbox.push({ kind: 'bytes', stream: 2, data: frame })
+    }
+    // 64 * 64 KiB = 4 MiB should all be transmitted immediately without waiting for an ACK.
+    expect(conn.sent).toHaveLength(64)
+    outbox.ack(4)
+    expect(conn.sent).toHaveLength(66)
   })
 })

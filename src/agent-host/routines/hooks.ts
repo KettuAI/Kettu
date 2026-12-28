@@ -14,18 +14,26 @@ export interface RunTurnResult {
   output: string | null // the turn's answer, up to 64 KB
   usage: TokenTotals | null // the turn's token counts
   changedFiles: string[] // the locations of its edits, relative to the project
+  /** True when `allowSubsessions` routine turn ended while `report: true` child work stays open. */
+  openChildWork?: boolean
 }
 
 /** What the routines manager hears of the sessions its runs use. */
 export interface RoutineSessionHooks {
   /** The run's session exists, before anything is sent. */
   sessionCreated(sessionId: string, routine: RoutineRef): void
-  /** Its first turn started. */
+  /** A turn of the run started. */
   turnStarted(sessionId: string): void
   /** A permission request waits in it, or the last one was answered; `title` names the tool. */
   waiting(sessionId: string, waiting: boolean, title?: string): void
-  /** Its first turn ended. */
+  /** A turn ended; an `allowSubsessions` run may stay active waiting on `report: true` children. */
   turnEnded(sessionId: string, result: RunTurnResult): void
+  /** Child work settled without waking a new turn (e.g. dropped report); recheck if run can end. */
+  childWorkSettled?(sessionId: string): void
+  /** The run's session was archived while active. */
+  sessionArchived?(sessionId: string): void
+  /** Whether the session still belongs to an active unfinished routine run. */
+  isRunActive?(sessionId: string): boolean
   /** The session left the index: its run keeps the record without it. */
   sessionGone(sessionId: string): void
   /** The routine's current name; null once it is deleted. */
@@ -85,5 +93,7 @@ export interface RoutineSessions {
   isUnreadable?(sessionId: string): boolean
   /** Whether a client shows the session now, so a run that ends there is seen as it ends. */
   inFront?(sessionId: string): boolean
+  /** Whether the session still has open `report: true` child sessions or pending completion reports. */
+  hasOpenChildSessions?(sessionId: string): boolean
   summary(sessionId: string): SessionSummary | null
 }

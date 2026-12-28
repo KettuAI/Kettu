@@ -557,9 +557,43 @@ export async function moveFile(
   }
 }
 
+async function tryUnlinkStaleEntry(target: string): Promise<void> {
+  try {
+    const st = await lstat(target)
+    // Never remove or recurse into a rogue directory inside the resume folder; skip it instead.
+    if (st.isDirectory()) return
+    // POSIX unlink removes symlinks directly without following their target.
+    await unlinkIfExists(target)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (
+      code === 'ENOENT' ||
+      code === 'EISDIR' ||
+      code === 'EPERM' ||
+      code === 'EACCES' ||
+      code === 'EBUSY'
+    ) {
+      return
+    }
+    throw error
+  }
+}
+
+async function discardUnrelatedStaleEntry(partPath: string, metaPath: string): Promise<void> {
+  await Promise.all([tryUnlinkStaleEntry(partPath), tryUnlinkStaleEntry(metaPath)])
+}
+
+function isSkippableStaleInspectionError(error: unknown): boolean {
+  if (error instanceof UnsafeResumePathError) return true
+  const code = (error as NodeJS.ErrnoException | null)?.code
+  return code === 'EACCES' || code === 'EPERM' || code === 'EISDIR'
+}
+
 /**
  * Removes expired, orphaned, cross-version, or superseded `.part` and `.part.meta.json` entries
- * inside `resumeDir`.
+ * inside `resumeDir`. Unrelated unsafe stale entries (such as symlinks, non-regular files, or
+ * foreign-owned files) are discarded or skipped without aborting cleanup or future downloads,
+ * while the active target (`keepBaseName`) stays strictly fail-closed.
  */
 export async function cleanupStaleParts(
   resumeDir: string,
@@ -606,16 +640,30 @@ export async function cleanupStaleParts(
     } else if (name.endsWith(PART_EXT)) {
       bases.add(name.slice(0, -PART_EXT.length))
     } else if (name.endsWith('.tmp')) {
-      await unlinkIfExists(path.join(resumeDir, name))
+      await tryUnlinkStaleEntry(path.join(resumeDir, name))
     }
   }
 
   for (const base of bases) {
+    const isTarget = options.keepBaseName !== undefined && base === options.keepBaseName
     const partPath = path.join(resumeDir, `${base}${PART_EXT}`)
     const metaPath = path.join(resumeDir, `${base}${PART_META_EXT}`)
-    const meta = await readPartMeta(metaPath, security)
+    let meta: PartResumeMeta | null
+    try {
+      meta = await readPartMeta(metaPath, security)
+    } catch (error) {
+      if (!isTarget && isSkippableStaleInspectionError(error)) {
+        await discardUnrelatedStaleEntry(partPath, metaPath)
+        continue
+      }
+      throw error
+    }
     if (!meta) {
-      await removePartEntry(partPath, metaPath)
+      if (isTarget) {
+        await removePartEntry(partPath, metaPath)
+      } else {
+        await discardUnrelatedStaleEntry(partPath, metaPath)
+      }
       continue
     }
 
@@ -626,7 +674,7 @@ export async function cleanupStaleParts(
       compareVersions(meta.version, options.maxVersion) <= 0
     const isOtherVersionForTarget =
       options.keepBaseName !== undefined &&
-      base !== options.keepBaseName &&
+      !isTarget &&
       ((options.currentFileName !== undefined && meta.fileName === options.currentFileName) ||
         (options.currentVersion !== undefined &&
           options.currentVersion !== '' &&
@@ -634,13 +682,30 @@ export async function cleanupStaleParts(
           meta.version !== options.currentVersion))
 
     if (expired || isSupersededByMaxVersion || isOtherVersionForTarget) {
-      await removePartEntry(partPath, metaPath)
+      if (isTarget) {
+        await removePartEntry(partPath, metaPath)
+      } else {
+        await discardUnrelatedStaleEntry(partPath, metaPath)
+      }
       continue
     }
 
-    const partStat = await statSafeResumeFile(partPath, security)
+    let partStat: Stats | null
+    try {
+      partStat = await statSafeResumeFile(partPath, security)
+    } catch (error) {
+      if (!isTarget && isSkippableStaleInspectionError(error)) {
+        await discardUnrelatedStaleEntry(partPath, metaPath)
+        continue
+      }
+      throw error
+    }
     if (!partStat) {
-      await removePartEntry(partPath, metaPath)
+      if (isTarget) {
+        await removePartEntry(partPath, metaPath)
+      } else {
+        await discardUnrelatedStaleEntry(partPath, metaPath)
+      }
     }
   }
 }

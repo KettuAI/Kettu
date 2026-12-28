@@ -632,7 +632,7 @@ const css = /* css */ `
   animation: ui-apc-out 280ms var(--ui-apc-ease) both;
 }
 .ui-apc__pending[data-entering] {
-  animation: ui-apc-in 420ms var(--ui-apc-ease) 80ms both;
+  animation: ui-apc-in 420ms var(--ui-apc-ease) 80ms backwards;
 }
 .ui-apc[data-busy] .ui-apc__pending {
   pointer-events: none;
@@ -1016,7 +1016,7 @@ const css = /* css */ `
   min-height: calc(48px * var(--ui-scale));
   padding: 12px 14px;
   outline: none;
-  animation: ui-apc-in 420ms var(--ui-apc-ease) 120ms both;
+  animation: ui-apc-in 420ms var(--ui-apc-ease) 120ms backwards;
 }
 .ui-apc__resolved:focus-visible {
   box-shadow: 0 0 0 1px var(--ui-apc-line), inset 0 0 0 2px var(--ui-apc-ring);

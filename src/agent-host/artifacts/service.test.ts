@@ -490,6 +490,53 @@ describe('what an agent reads before it searches its tools', () => {
     )
   })
 
+  it('lists all Kettu tools for native-lazy Antigravity >= 1.5.26 with alwaysLoad only on entry tools', async () => {
+    const service = await everythingOn()
+    const [server] = service.servers('s-agy-lazy', '/repo', 'all', 'marker', false, false, true)
+    if (!server || server.type !== 'http') throw new Error('Expected HTTP server')
+    const res = await fetch(server.url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: server.headers[0]!.value,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    })
+    const { tools } = ((await res.json()) as { result: { tools: Tool[] } }).result
+    const names = tools.map((tool) => tool.name)
+    expect(names.length).toBeGreaterThan(50)
+    expect(names).not.toContain('call_kettu_tool')
+    expect(names).not.toContain('find_tools')
+    expect(names).toContain('update_artifact')
+    expect(names).toContain('start_session')
+
+    const eager = tools
+      .filter((tool) => tool._meta?.['antigravity/alwaysLoad'] === true)
+      .map((tool) => tool.name)
+      .sort()
+    expect(eager).toEqual(
+      [
+        'browser_navigate',
+        'create_artifact',
+        'forget_memory',
+        'list_skills',
+        'read_kettu_guide',
+        'read_memory',
+        'remember',
+        'update_memory',
+      ].sort(),
+    )
+    const eagerChars = tools
+      .filter((tool) => tool._meta?.['antigravity/alwaysLoad'] === true)
+      .reduce((sum, tool) => sum + JSON.stringify(declared(tool)).length, 0)
+    expect(eagerChars).toBeLessThanOrEqual(8_000)
+
+    const guide = service.guidePrompt(false, 'all', 'marker', false, 's-agy-lazy')
+    expect(guide).not.toContain('call_kettu_tool')
+    expect(guide).toContain('read_kettu_guide')
+  })
+
   // Claude Code 每次请求都完整发送这些工具：守住 #4435 压下来的体积，新增或加长其中的工具时
   // 需要有意调整这里的上限。
   it('keeps the tools Claude Code loads up front in a user session within their budget', async () => {

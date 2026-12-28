@@ -17,12 +17,18 @@ const BOT_SEND_TEXT_LIMIT = 4_096
  */
 export function buildBotFirstPromptContent(
   taken: Pick<Taken, 'prompt' | 'held' | 'artifacts' | 'mentions'> &
-    Partial<Pick<Taken, 'quotes' | 'sessionMentions' | 'modelMentions' | 'browserAnnotations'>>,
+    Partial<
+      Pick<
+        Taken,
+        'quotes' | 'sessionMentions' | 'modelMentions' | 'hostMentions' | 'browserAnnotations'
+      >
+    >,
 ): { text: string; content: UserContent[] } {
   const formatted = expandComposerPrompt({
     text: taken.prompt,
     quotes: taken.quotes ?? [],
     modelMentions: taken.modelMentions ?? [],
+    hostMentions: taken.hostMentions ?? [],
     sessionMentions: taken.sessionMentions ?? [],
     browserAnnotations: taken.browserAnnotations ?? [],
     artifacts: taken.artifacts,

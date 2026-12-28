@@ -303,6 +303,17 @@ function SettingsLayout({
       openSettingsRow('workflows', null, asked)
       return
     }
+    // Redirect legacy Bot rows that previously lived inside Settings › Workflows or Agents.
+    if (
+      (active === 'workflows' || active === 'agents') &&
+      (asked === 'bots-manage' ||
+        asked === 'bots-max-concurrent' ||
+        asked === 'bots-allow-handoff' ||
+        asked === 'auto-archive-finished-bot-work')
+    ) {
+      openSettingsRow('bots', null, asked)
+      return
+    }
     // Redirect legacy `user-roles` jumps that previously targeted Settings › Agents.
     if (asked === 'user-roles' && active === 'agents') {
       openSettingsRow('roles', null, 'roles-custom')

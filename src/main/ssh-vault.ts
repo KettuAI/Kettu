@@ -61,11 +61,7 @@ import {
   upsertKettuKnownHost,
 } from './ssh-known-hosts'
 import { inspectLocalSshKeyFile, sshKeyFileErrorMessage } from './ssh-key-file'
-import {
-  deriveSshKeyFingerprint,
-  parseSshPublicKeyFilter,
-  type SshSecretsStore,
-} from './ssh-secrets'
+import type { SshSecretsStore } from './ssh-secrets'
 
 const VERSION = 1
 const MAX_NOTE_CHARS = 240
@@ -1095,6 +1091,7 @@ export class SshVault {
     if (input.authType === 'managed_key') {
       const keyPem = input.privateKey?.trim()
       if (keyPem) {
+        const { deriveSshKeyFingerprint } = await import('./ssh-key-parse')
         const info = deriveSshKeyFingerprint(keyPem, input.passphrase)
         keyAlgorithm = info.algorithm
         keyFingerprint = info.fingerprint
@@ -1181,6 +1178,7 @@ export class SshVault {
       // 校验可选公钥过滤项（先完成所有校验再删除旧凭据密钥，避免校验失败导致原密钥丢失）。
       const rawPublicKey = input.agentPublicKey?.trim()
       if (rawPublicKey) {
+        const { parseSshPublicKeyFilter } = await import('./ssh-key-parse')
         const parsedFilter = parseSshPublicKeyFilter(rawPublicKey)
         agentPublicKey = parsedFilter.normalized
         keyAlgorithm = parsedFilter.algorithm

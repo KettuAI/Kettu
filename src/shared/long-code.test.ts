@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { jsonText } from './json-text'
 import {
   codeRows,
+  createIncrementalCodeLayout,
+  extendLineStarts,
   findInCode,
   lineStarts,
   MAX_FOUND,
@@ -127,6 +129,76 @@ describe('codeRows', () => {
     const whole = rowsOf(text, 100, [1])
     expect(whole.cutAt(hidden)).toBeNull()
     expect(whole.count).toBe(1 + (MAX_LINE_CHARS + 500) / 100 + 1)
+  })
+})
+
+describe('incremental long-code streaming layout (C11)', () => {
+  it('extendLineStarts matches full lineStarts across trailing newlines and arbitrary chunks', () => {
+    const samples = [
+      'a\n\nbc\n\n\ndef\n',
+      '\n\n\n',
+      'single line without break',
+      '你好世界\n\t\tindented line\n😀😀😀\nlast',
+    ]
+    for (const full of samples) {
+      for (const step of [1, 2, 5]) {
+        let prev = ''
+        let starts: number[] = [0]
+        for (let end = step; end <= full.length + step; end += step) {
+          const next = full.slice(0, Math.min(full.length, end))
+          starts = extendLineStarts(next, prev, starts)
+          expect(starts).toEqual(lineStarts(next))
+          prev = next
+          if (next.length === full.length) break
+        }
+      }
+    }
+  })
+
+  it('streams chunks incrementally with exact parity to full codeRows and O(delta) work', () => {
+    const full = [
+      'one two three four five six',
+      '\t\tindented\tcode with tabs',
+      '你好世界😀😀😀 wide characters wrap cleanly',
+      '',
+      'x'.repeat(MAX_LINE_CHARS + 120),
+      'tail line after cut',
+      '',
+    ].join('\n')
+    const layout = createIncrementalCodeLayout()
+    const emptyWhole = new Set<number>()
+    const chunkSizes = [7, 13, 250, 4_000, 7_000]
+    let pos = 0
+    let idx = 0
+    while (pos < full.length) {
+      pos = Math.min(full.length, pos + chunkSizes[idx % chunkSizes.length]!)
+      idx += 1
+      const slice = full.slice(0, pos)
+      const snap = layout.update(slice, 20, emptyWhole)
+      const expectedStarts = lineStarts(slice)
+      const expectedRows = codeRows(slice, expectedStarts, 20, emptyWhole)
+      expect(snap.starts).toEqual(expectedStarts)
+      expect(snap.rows).not.toBeNull()
+      expect(snap.rows!.count).toBe(expectedRows.count)
+      expect(shown(slice, snap.rows!)).toEqual(shown(slice, expectedRows))
+      for (const probe of [0, Math.floor(slice.length / 2), Math.max(0, slice.length - 1)]) {
+        expect(snap.rows!.rowOf(probe)).toBe(expectedRows.rowOf(probe))
+        expect(snap.rows!.cutAt(probe)).toBe(expectedRows.cutAt(probe))
+      }
+    }
+
+    // Appending 2 lines to a 2,000-line block only lays out the newly appended lines, not all 2,002.
+    const bigLayout = createIncrementalCodeLayout()
+    const base =
+      Array.from({ length: 2_000 }, (_, i) => `const line_${i} = ${i};`).join('\n') + '\n'
+    const first = bigLayout.update(base, 80, emptyWhole)
+    expect(first.lastComputedLines).toBe(2_000)
+
+    const appended = `${base}const next_a = 1;\nconst next_b = 2;\n`
+    const second = bigLayout.update(appended, 80, emptyWhole)
+    expect(second.lastComputedLines).toBe(2)
+    expect(second.starts).toEqual(lineStarts(appended))
+    expect(second.rows!.count).toBe(codeRows(appended, lineStarts(appended), 80, emptyWhole).count)
   })
 })
 

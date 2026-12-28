@@ -2,7 +2,8 @@
 // read: the sizes and counts an archive declares about itself are never trusted.
 
 import { readFile, stat } from 'node:fs/promises'
-import JSZip from 'jszip'
+import { crc32 } from 'node:zlib'
+import type JSZip from 'jszip'
 
 export interface ZipLimits {
   fileBytes: number
@@ -41,6 +42,20 @@ function megabytes(bytes: number): string {
   return `${Math.round((bytes / 1024 / 1024) * 10) / 10} MB`
 }
 
+// What JSZip read from the central directory for an entry; its typings omit `_data` and
+// `internalStream`. For 0-byte entries JSZip replaces the CompressedObject with a Promise,
+// leaving both `uncompressedSize` and `crc32` undefined.
+interface DeclaredZipEntry {
+  _data?: { uncompressedSize?: number; crc32?: number }
+  internalStream(type: 'uint8array'): JSZip.JSZipStreamHelper<Uint8Array>
+}
+
+/** Uncompressed byte size declared in the ZIP central directory, or undefined when unavailable. */
+export function declaredZipEntrySize(entry: JSZip.JSZipObject): number | undefined {
+  const size = (entry as unknown as DeclaredZipEntry)._data?.uncompressedSize
+  return typeof size === 'number' && Number.isFinite(size) && size >= 0 ? size : undefined
+}
+
 /** Walks the central directory, since parsing a huge one already costs far more than its bytes. */
 function assertRecordCount(bytes: Buffer, maxRecords: number): void {
   const end = bytes.lastIndexOf(END_RECORD)
@@ -62,11 +77,16 @@ function assertRecordCount(bytes: Buffer, maxRecords: number): void {
     if (records > maxRecords) {
       throw new ZipLimitError('entries', `Archive contains more than ${maxRecords} entries`)
     }
-    at +=
-      CENTRAL_RECORD_BYTES +
-      bytes.readUInt16LE(at + 28) +
-      bytes.readUInt16LE(at + 30) +
-      bytes.readUInt16LE(at + 32)
+    const recordCrc = bytes.readUInt32LE(at + 16)
+    const recordUncompressed = bytes.readUInt32LE(at + 24)
+    const nameLen = bytes.readUInt16LE(at + 28)
+    if (recordUncompressed === 0 && recordCrc !== 0) {
+      const name = bytes.subarray(at + CENTRAL_RECORD_BYTES, at + CENTRAL_RECORD_BYTES + nameLen)
+      throw new Error(
+        `Archive entry "${name.toString('utf8')}" failed CRC32 check (corrupted archive)`,
+      )
+    }
+    at += CENTRAL_RECORD_BYTES + nameLen + bytes.readUInt16LE(at + 30) + bytes.readUInt16LE(at + 32)
   }
 }
 
@@ -75,8 +95,10 @@ export interface ZipReader {
   entries: JSZip.JSZipObject[]
   /** The names of its folder entries, which many archives leave out. */
   folders: string[]
-  /** Inflates one entry, stopping as soon as it or the archive as a whole passes its limit. */
+  /** Inflates one entry, checking its CRC32 and stopping as soon as any size limit is passed. */
   read(entry: JSZip.JSZipObject): Promise<Buffer>
+  /** Streams one entry without buffering it, checking size limits and CRC32; returns byte count. */
+  verify(entry: JSZip.JSZipObject): Promise<number>
   /** Bytes inflated so far, those of entries given up on included. */
   inflatedBytes(): number
 }
@@ -94,7 +116,8 @@ export async function openZip(
   }
   const bytes = await readFile(zipPath)
   assertRecordCount(bytes, limits.records)
-  const zip = await JSZip.loadAsync(bytes)
+  const { default: JSZip } = await import('jszip')
+  const zip = await JSZip.loadAsync(bytes, { checkCRC32: false })
   const entries = Object.values(zip.files).filter((entry) => !entry.dir)
   const folders = Object.values(zip.files).flatMap((entry) => (entry.dir ? [entry.name] : []))
   if (entries.length > limits.entries) {
@@ -102,17 +125,18 @@ export async function openZip(
   }
 
   let inflated = 0
-  const read = (entry: JSZip.JSZipObject): Promise<Buffer> =>
+  const streamEntry = (
+    entry: JSZip.JSZipObject,
+    collect: boolean,
+  ): Promise<{ bytes: number; buffer: Buffer | null }> =>
     new Promise((resolve, reject) => {
+      const expectedCrc = (entry as unknown as DeclaredZipEntry)._data?.crc32
       const chunks: Uint8Array[] = []
       let entryBytes = 0
+      let crc = 0
       let settled = false
       // JSZip's typings leave this out. Unlike `nodeStream`, it buffers nothing after a pause.
-      const stream = (
-        entry as unknown as {
-          internalStream(type: 'uint8array'): JSZip.JSZipStreamHelper<Uint8Array>
-        }
-      ).internalStream('uint8array')
+      const stream = (entry as unknown as DeclaredZipEntry).internalStream('uint8array')
       const stop = (error: Error): void => {
         settled = true
         chunks.length = 0
@@ -139,7 +163,8 @@ export async function openZip(
             ),
           )
         } else {
-          chunks.push(chunk)
+          crc = crc32(chunk, crc)
+          if (collect) chunks.push(chunk)
         }
       })
       stream.on('error', (error) => {
@@ -147,11 +172,26 @@ export async function openZip(
       })
       stream.on('end', () => {
         if (settled) return
+        // JSZip omits `_data.crc32` for 0-byte entries because it replaces their CompressedObject.
+        const validCrc =
+          typeof expectedCrc === 'number'
+            ? expectedCrc >>> 0 === crc >>> 0
+            : expectedCrc === undefined && entryBytes === 0
+        if (!validCrc) {
+          stop(new Error(`Archive entry "${entry.name}" failed CRC32 check (corrupted archive)`))
+          return
+        }
         settled = true
-        resolve(Buffer.concat(chunks))
+        resolve({ bytes: entryBytes, buffer: collect ? Buffer.concat(chunks, entryBytes) : null })
       })
       stream.resume()
     })
 
-  return { entries, folders, read, inflatedBytes: () => inflated }
+  const read = (entry: JSZip.JSZipObject): Promise<Buffer> =>
+    streamEntry(entry, true).then((result) => result.buffer!)
+
+  const verify = (entry: JSZip.JSZipObject): Promise<number> =>
+    streamEntry(entry, false).then((result) => result.bytes)
+
+  return { entries, folders, read, verify, inflatedBytes: () => inflated }
 }

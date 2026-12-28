@@ -761,6 +761,8 @@ export const AGENT_NAMES: Record<HarnessId, string> = {
   kiro: 'Kiro CLI',
   trae: 'TRAE CLI',
   deveco: 'DevEco Code',
+  doubao: 'Doubao CLI',
+  'gitlab-duo': 'GitLab Duo',
   plugin: 'Plugins',
   external: 'External account',
   'fake-agent': 'Fake agent',

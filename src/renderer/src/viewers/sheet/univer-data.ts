@@ -212,7 +212,10 @@ function styleData(style: CellStyle): IStyleData {
 }
 
 /** What of a cell the grid neither shows nor changes, which it carries along with the cell. */
-type KeptOfCell = Pick<ResolvedCell, 'text'> & Pick<CellStyle, 'unlocked' | 'hideFormula'>
+type KeptOfCell = Pick<ResolvedCell, 'text'> &
+  Pick<CellStyle, 'unlocked' | 'hideFormula'> & {
+    error?: { value: string; formula: string | null }
+  }
 
 /** What of a sheet the grid has no place for, by the sheet's id. */
 export type KeptOfSheet = Pick<WorkbookSheet, 'charts' | 'hidden' | 'protection'> & {
@@ -248,9 +251,13 @@ function cellData(cell: ResolvedCell): ICellData {
     }
   }
   if (Object.keys(cell.style).length > 0) data.s = styleData(cell.style)
-  const { text, style } = cell
+  const { text, error, style } = cell
   const kept: KeptOfCell = {
     ...(text !== undefined && { text }),
+    ...(error &&
+      typeof cell.value === 'string' && {
+        error: { value: cell.value, formula: cell.formula },
+      }),
     ...(style.unlocked && { unlocked: true }),
     ...(style.hideFormula && { hideFormula: true }),
   }
@@ -529,7 +536,7 @@ export function workbookOf(
         const colIndex = Number(colKey)
         if (!cell || colIndex >= SHEET_LIMITS.columns || total >= SHEET_LIMITS.cells) continue
         const style = styleOf(typeof cell.s === 'string' ? named[cell.s] : cell.s, face)
-        const { text, unlocked, hideFormula } = (cell.custom ?? {}) as KeptOfCell
+        const { text, error, unlocked, hideFormula } = (cell.custom ?? {}) as KeptOfCell
         if (unlocked) style.unlocked = true
         if (hideFormula) style.hideFormula = true
         const formula =
@@ -540,9 +547,16 @@ export function workbookOf(
         if (value === null && formula === null && Object.keys(style).length === 0) continue
         total++
         const same = text !== undefined && isTextOf(text, { v: value, f: formula })
+        const sameError =
+          error !== undefined &&
+          typeof value === 'string' &&
+          value !== '' &&
+          value === error.value &&
+          formula === error.formula
         cells.push({
           ...{ row: rowIndex, col: colIndex, value, formula, style },
           ...(same && { text }),
+          ...(sameError && { error: true as const }),
         })
       }
     }

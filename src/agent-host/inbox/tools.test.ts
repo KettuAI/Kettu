@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Caller } from '../artifacts/tools'
+import { guideText, kettuSkills } from '../guide/guide'
 import { INBOX_TOOLS, InboxTools, POST_INBOX_TOOL, type PostInboxRequest } from './tools'
 
 // Valid 1x1 PNG bytes.
@@ -192,12 +193,97 @@ describe('InboxTools (post_inbox)', () => {
     expect(posted.map((p) => p.renderKind)).toEqual(['report', 'approval', 'decision'])
   })
 
-  it('documents Inbox terminology and forbids routine turn-end recaps', () => {
+  it('documents Inbox terminology, forbids routine recaps, and does not claim finished turns auto-post', () => {
     const tool = INBOX_TOOLS.find((entry) => entry.name === POST_INBOX_TOOL)
     expect(tool).toBeDefined()
     expect(tool?.title).toContain('Inbox')
     expect(tool?.description).toContain('Inbox')
     expect(tool?.description).toContain('File Inbox')
     expect(tool?.description).toContain('NEVER')
+    expect(tool?.description).not.toMatch(/already post to Inbox automatically/i)
+
+    const guideFlags = {
+      computer: false,
+      market: false,
+      suggest: false,
+      memory: false,
+      passwords: false,
+    }
+    const sessionsGuide = guideText('sessions', guideFlags)
+    expect(sessionsGuide).toContain('post_inbox')
+    expect(sessionsGuide).not.toMatch(/already post to Inbox automatically/i)
+
+    const sessionsSkill = kettuSkills(guideFlags).find((skill) => skill.name === 'kettu-sessions')
+    expect(sessionsSkill?.text).toContain('post_inbox')
+    expect(sessionsSkill?.text).not.toMatch(/already post to Inbox automatically/i)
+    expect(tool?.description).toContain('items')
+    expect(sessionsGuide).toContain('items')
+  })
+
+  it('supports post_inbox with items while building legacy Markdown context and keeping non-item posts unchanged', async () => {
+    const dir = await makeTempDir()
+    const posted: PostInboxRequest[] = []
+    const tools = new InboxTools({
+      resolveArtifactFrame: async () => ({ error: 'not found' }),
+      post: (_sessionId, req) => {
+        posted.push(req)
+        return { id: `ibx-${posted.length}`, title: req.title, status: 'open' }
+      },
+    })
+    const caller: Caller = { sessionId: 'sess-1', project: dir, folder: dir }
+
+    // Without items: intro and items remain undefined, context stays verbatim.
+    const plain = await tools.call(caller, POST_INBOX_TOOL, {
+      kind: 'hand_off',
+      title: 'Rotate token',
+      context: 'Put the new token in Keychain.',
+    })
+    expect(plain.isError).toBeUndefined()
+    expect(posted[0]?.intro).toBeUndefined()
+    expect(posted[0]?.items).toBeUndefined()
+    expect(posted[0]?.context).toBe('Put the new token in Keychain.')
+
+    // With items: intro stores original prose, context contains full Markdown fallback for legacy clients.
+    const multi = await tools.call(caller, POST_INBOX_TOOL, {
+      kind: 'hand_off',
+      title: '2 feedback items for you',
+      context: 'Triaged 41 items; 2 need a call.',
+      items: [
+        {
+          id: 'dst',
+          title: 'DST reminder offset',
+          tag: 'User impact',
+          context: 'In `schedule.ts`.',
+          choices: [
+            { id: 'fix', title: 'Fix now', recommended: true },
+            { id: 'later', title: 'Move to 1.5' },
+          ],
+        },
+        {
+          id: 'week',
+          title: 'Weekly view on home',
+          choices: [
+            { id: 'opt', title: 'Setting', recommended: true },
+            { id: 'no', title: 'Skip' },
+          ],
+        },
+      ],
+    })
+    expect(multi.isError).toBeUndefined()
+    expect(posted[1]?.intro).toBe('Triaged 41 items; 2 need a call.')
+    expect(posted[1]?.items).toHaveLength(2)
+    expect(posted[1]?.context).toContain('Triaged 41 items; 2 need a call.')
+    expect(posted[1]?.context).toContain('1. **DST reminder offset** (User impact)')
+    expect(posted[1]?.context).toContain('Fix now (Recommended)')
+    expect(posted[1]?.context).toContain('2. **Weekly view on home**')
+
+    // Rejects mixing items and options in the same post.
+    const mixed = await tools.call(caller, POST_INBOX_TOOL, {
+      kind: 'hand_off',
+      title: 'Invalid mix',
+      options: [{ id: 'a', title: 'A' }],
+      items: [{ id: 'q1', title: 'Q1', choices: [{ id: 'c1', title: 'Yes' }] }],
+    })
+    expect(mixed.isError).toBe(true)
   })
 })

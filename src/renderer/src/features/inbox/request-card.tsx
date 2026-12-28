@@ -49,7 +49,7 @@ import { isCommandEcho } from '@renderer/features/session/entries/shell'
 import { WorkflowSuggestionCard } from '@renderer/features/session/entries/suggestion-card'
 import { ContentBlock } from '@renderer/features/session/entries/tool-parts'
 import { basename } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
 import { rowGlide } from '@renderer/lib/row-glide'
@@ -62,7 +62,7 @@ import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { InboxIdentityMark } from './inbox-mark'
 import { useInboxUiStore } from './inbox-store'
 import { sendInboxNote } from './send-note'
-import { openRequestSession, refreshSessionRequests } from './use-requests'
+import { dismissStaleRequest, openRequestSession, refreshSessionRequests } from './use-requests'
 import type { InboxEntryItem, InboxRequestItem } from './requests-model'
 
 const OPTS_GLIDE = rowGlide('.k-ib-opt', '[data-picked]')
@@ -505,6 +505,17 @@ function EntryRequestBody({
   // 4. Plan
   const isPlan = item.requestKind === 'plan' && Boolean(permission?.plan)
 
+  const handleSubmitError = (caught: unknown) => {
+    if (answeredBy(caught) !== undefined || errorCode(caught) === 'not_found') {
+      dismissStaleRequest(item.sessionId, item.entryId)
+      if (answeredBy(caught) === undefined) {
+        toast(errorMessage(caught))
+      }
+      return
+    }
+    toast(errorMessage(caught), undefined, { tone: 'warning' })
+  }
+
   const submitPermission = async (option: PermissionOption, label: string) => {
     if (!permission || busy) return
     setBusy(true)
@@ -520,11 +531,7 @@ function EntryRequestBody({
         label,
       })
     } catch (caught) {
-      if (answeredBy(caught) !== undefined) {
-        refreshSessionRequests(item.sessionId)
-      } else {
-        toast(errorMessage(caught), undefined, { tone: 'warning' })
-      }
+      handleSubmitError(caught)
     } finally {
       setBusy(false)
     }
@@ -549,11 +556,7 @@ function EntryRequestBody({
         label: answerText,
       })
     } catch (caught) {
-      if (answeredBy(caught) !== undefined) {
-        refreshSessionRequests(item.sessionId)
-      } else {
-        toast(errorMessage(caught), undefined, { tone: 'warning' })
-      }
+      handleSubmitError(caught)
     } finally {
       setBusy(false)
     }
@@ -579,7 +582,7 @@ function EntryRequestBody({
         label,
       })
     } catch (caught) {
-      toast(errorMessage(caught), undefined, { tone: 'warning' })
+      handleSubmitError(caught)
     } finally {
       setBusy(false)
     }

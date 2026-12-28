@@ -4,15 +4,18 @@ import {
   carriedEffort,
   clampConfigThoughtLevel,
   effectiveEffortOf,
+  effortRank,
   formatEffortLabel,
   isFastModeOption,
   loweredEffort,
   loweredLevel,
   lowestEffort,
   namedEffortLevel,
+  normalizeEffortOption,
   reconcileThoughtLevelForModelSwitch,
   rememberedEffortForModel,
   resolveSessionEffectiveEffortLabel,
+  stripEffortPrefix,
   supportedRememberedEffort,
 } from './effort'
 
@@ -38,6 +41,61 @@ describe('names Kettu gives agent options', () => {
     for (const text of ['none', 'ultra', 'default', 'on', 'high-thinking', '', null, undefined]) {
       expect(namedEffortLevel(text)).toBeNull()
     }
+  })
+
+  it('strips redundant Thinking prefixes from effort labels and normalizes option choices (#11044)', () => {
+    expect(stripEffortPrefix('Thinking Off')).toBe('Off')
+    expect(stripEffortPrefix('Thinking Low')).toBe('Low')
+    expect(stripEffortPrefix('Thinking Medium')).toBe('Medium')
+    expect(stripEffortPrefix('Thinking High')).toBe('High')
+    expect(stripEffortPrefix('Thinking Xhigh')).toBe('Xhigh')
+    expect(stripEffortPrefix('Thinking Extra High')).toBe('Extra High')
+    expect(stripEffortPrefix('Thinking Max')).toBe('Max')
+    expect(stripEffortPrefix('Thinking: high', 'Thinking')).toBe('high')
+    expect(stripEffortPrefix('Thinking')).toBe('Thinking')
+    expect(stripEffortPrefix('Thinking mode')).toBe('Thinking mode')
+
+    expect(formatEffortLabel('Thinking High')).toBe('High')
+    expect(formatEffortLabel('Thinking Max')).toBe('Max')
+    expect(formatEffortLabel('Thinking Xhigh')).toBe('Xhigh')
+
+    const kimiOption: ConfigOption = {
+      id: 'thinking',
+      name: 'Thinking',
+      category: 'thought_level',
+      type: 'select',
+      value: 'max',
+      choices: [
+        { value: 'off', name: 'Thinking Off' },
+        { value: 'low', name: 'Thinking Low' },
+        { value: 'medium', name: 'Thinking Medium' },
+        { value: 'high', name: 'Thinking High' },
+        { value: 'xhigh', name: 'Thinking Xhigh' },
+        { value: 'max', name: 'Thinking Max' },
+      ],
+    }
+    expect(normalizeEffortOption(kimiOption).choices).toEqual([
+      { value: 'off', name: 'Off' },
+      { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'high', name: 'High' },
+      { value: 'xhigh', name: 'Xhigh' },
+      { value: 'max', name: 'Max' },
+    ])
+
+    const alreadyClean: ConfigOption = {
+      id: 'thinking',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'high',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+        { value: 'max', name: 'Max' },
+      ],
+    }
+    expect(normalizeEffortOption(alreadyClean)).toBe(alreadyClean)
   })
 
   it('tells fast mode from other options', () => {
@@ -431,5 +489,37 @@ describe('effort selection helpers', () => {
     })
     expect(unsupported.config.find((o) => o.category === 'thought_level')).toBeUndefined()
     expect(unsupported.effortSync).toBeNull()
+  })
+
+  it('normalizes none/off synonyms and clamps Codex levels for DeepSeek Harness (#12813)', () => {
+    const deepseekLevels = ['off', 'low', 'high', 'max']
+    expect(carriedEffort(deepseekLevels, 'none')).toBe('off')
+    expect(carriedEffort(deepseekLevels, 'off')).toBe('off')
+    expect(carriedEffort(deepseekLevels, 'minimal')).toBe('off')
+    expect(carriedEffort(deepseekLevels, 'low')).toBe('low')
+    expect(carriedEffort(deepseekLevels, 'medium')).toBe('low')
+    expect(carriedEffort(deepseekLevels, 'high')).toBe('high')
+    expect(carriedEffort(deepseekLevels, 'xhigh')).toBe('high')
+    expect(carriedEffort(deepseekLevels, 'max')).toBe('max')
+    expect(carriedEffort(deepseekLevels, 'ultra')).toBe('max')
+    expect(carriedEffort(['none', 'low', 'high', 'max'], 'off')).toBe('none')
+    expect(carriedEffort(['low', 'high'], 'none')).toBeNull()
+  })
+
+  it('orders standard effort ranks consistently and treats none/off as equivalent (#12960)', () => {
+    expect(effortRank('none')).toBe(0)
+    expect(effortRank('off')).toBe(0)
+    expect(effortRank('minimal')).toBeGreaterThan(effortRank('off'))
+    expect(effortRank('low')).toBeGreaterThan(effortRank('minimal'))
+    expect(effortRank('medium')).toBeGreaterThan(effortRank('low'))
+    expect(effortRank('high')).toBeGreaterThan(effortRank('medium'))
+    expect(effortRank('xhigh')).toBeGreaterThan(effortRank('high'))
+    expect(effortRank('max')).toBeGreaterThan(effortRank('xhigh'))
+    expect(effortRank('ultra')).toBeGreaterThan(effortRank('max'))
+    expect(effortRank('persistent')).toBeGreaterThan(effortRank('ultra'))
+    expect(effortRank('HIGH')).toBe(effortRank('high'))
+    expect(effortRank('default')).toBe(-1)
+    expect(effortRank('custom')).toBe(-1)
+    expect(effortRank(null)).toBe(-1)
   })
 })

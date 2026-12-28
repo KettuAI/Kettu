@@ -437,7 +437,7 @@ const css = /* css */ `
   white-space: nowrap;
   color: var(--ui-tkc-ink);
   transition: color 160ms ease;
-  animation: ui-thinkc-in 420ms var(--ui-tkc-ease) both;
+  animation: ui-thinkc-in 420ms var(--ui-tkc-ease);
 }
 /* Hover: no fill – the words just lighten */
 .ui-thinkc__head:hover .ui-thinkc__title { color: var(--ui-tkc-muted); }
@@ -508,7 +508,7 @@ const css = /* css */ `
   grid-template-columns: 16px minmax(0, 1fr);
   gap: 10px;
   padding-bottom: 12px;
-  animation: ui-thinkc-in 520ms var(--ui-tkc-ease) both;
+  animation: ui-thinkc-in 520ms var(--ui-tkc-ease) backwards;
 }
 .ui-thinkc__item:not(:last-child)::before {
   content: "";

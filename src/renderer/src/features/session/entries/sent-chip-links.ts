@@ -68,6 +68,7 @@ export function chipLinks({ chips: known, githubRepo }: ChipLinkOptions) {
           chip.kind !== 'quote' &&
           chip.kind !== 'session' &&
           chip.kind !== 'model' &&
+          chip.kind !== 'host' &&
           splitLines(raw.slice(1)).name === token,
       )?.chip
       return found &&
@@ -76,9 +77,22 @@ export function chipLinks({ chips: known, githubRepo }: ChipLinkOptions) {
         found.kind !== 'link' &&
         found.kind !== 'quote' &&
         found.kind !== 'session' &&
-        found.kind !== 'model'
+        found.kind !== 'model' &&
+        found.kind !== 'host'
         ? found
         : null
+    },
+    resolveHost: (id) => {
+      const hit = known.find(({ chip }) => chip.kind === 'host' && chip.host.id === id)?.chip
+      return hit?.kind === 'host' ? hit.host : null
+    },
+    resolveModel: (id) => {
+      const hit = known.find(({ chip }) => chip.kind === 'model' && chip.model.id === id)?.chip
+      return hit?.kind === 'model' ? hit.model : null
+    },
+    resolveSession: (id) => {
+      const hit = known.find(({ chip }) => chip.kind === 'session' && chip.session.id === id)?.chip
+      return hit?.kind === 'session' ? hit.session : null
     },
   }
   const visit = (node: MdNode): void => {

@@ -213,31 +213,45 @@ link=$bin/kettu
 
 # A link of ours, or nothing: another program's kettu stays where it is.
 previous=''
-if [ -L "$link" ]; then
-  previous=$(readlink "$link")
-  case $previous in
-    */../* | */.. | */./* | */.)
-      fail "$link links to $previous, not to a Kettu daemon; move it and run this again"
-      ;;
-    "$versions"/*/bin/kettu)
-      previous=${previous%/bin/kettu}
-      ;;
-    /*/kettu/versions/[0-9]*.[0-9]*.[0-9]*/bin/kettu | /*/kettu/versions/current/bin/kettu)
-      # Upgrade in place when an existing Kettu install lives under a different XDG_DATA_HOME.
-      previous=${previous%/bin/kettu}
-      versions=${previous%/*}
-      ;;
-    *) fail "$link links to $previous, not to a Kettu daemon; move it and run this again" ;;
-  esac
-elif [ -e "$link" ]; then
-  fail "$link is not the Kettu daemon's; move it and run this again"
-fi
+inspect_existing_link() {
+  allow_versions_switch=$1
+  previous=''
+  if [ -L "$link" ]; then
+    previous=$(readlink "$link")
+    case $previous in
+      */../* | */.. | */./* | */.)
+        fail "$link links to $previous, not to a Kettu daemon; move it and run this again"
+        ;;
+      "$versions"/*/bin/kettu)
+        previous=${previous%/bin/kettu}
+        ;;
+      /*/kettu/versions/[0-9]*.[0-9]*.[0-9]*/bin/kettu | /*/kettu/versions/current/bin/kettu)
+        # Upgrade in place when an existing Kettu install lives under a different XDG_DATA_HOME.
+        previous=${previous%/bin/kettu}
+        if [ "$allow_versions_switch" = 1 ]; then
+          versions=${previous%/*}
+        elif [ "${previous%/*}" != "$versions" ]; then
+          fail "$link was updated to $previous during install; run this again"
+        fi
+        ;;
+      *) fail "$link links to $previous, not to a Kettu daemon; move it and run this again" ;;
+    esac
+  elif [ -e "$link" ]; then
+    fail "$link is not the Kettu daemon's; move it and run this again"
+  fi
+}
+inspect_existing_link 1
 
 mkdir -p "$versions"
 # Unpacked beside the versions, so the package moves into place with a rename.
 work=$(mktemp -d "$versions/.install.XXXXXX")
 target=''
 staged=0
+lock_dir=''
+lock_held=0
+reap_dir=''
+reap_held=0
+tmp_link=''
 rollback() {
   staged=0
   if [ -n "$target" ]; then
@@ -245,13 +259,135 @@ rollback() {
     if [ -e "$work/replaced" ] || [ -L "$work/replaced" ]; then mv "$work/replaced" "$target"; fi
   fi
 }
+release_lock() {
+  if [ "$reap_held" = 1 ] && [ -n "$reap_dir" ]; then
+    reap_held=0
+    rm -rf "$reap_dir"
+  fi
+  if [ "$lock_held" = 1 ] && [ -n "$lock_dir" ]; then
+    lock_held=0
+    rm -rf "$lock_dir"
+  fi
+}
 cleanup() {
+  set +e
+  if [ -n "$tmp_link" ]; then
+    rm -f "$tmp_link"
+    tmp_link=''
+  fi
   if [ "$staged" = 1 ]; then rollback; fi
-  rm -rf "$work"
+  if [ -n "$work" ]; then rm -rf "$work"; fi
+  release_lock
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+read_lock_pid() {
+  [ -f "$lock_dir/pid" ] || return 0
+  pid_val=$(sed -n '1p' "$lock_dir/pid" 2>/dev/null || true)
+  printf '%s' "$pid_val"
+}
+
+pid_alive() {
+  [ -n "$1" ] || return 1
+  case $1 in
+    *[!0-9]*) return 1 ;;
+  esac
+  if kill -0 "$1" 2>/dev/null; then
+    return 0
+  fi
+  kill_err=$(kill -0 "$1" 2>&1 || true)
+  case $kill_err in
+    *[Pp]ermission* | *[Oo]peration\ not\ permitted* | *EPERM*) return 0 ;;
+  esac
+  return 1
+}
+
+reap_stale_lock() {
+  expected_pid=$1
+  reap_dir=$versions/.install.lock.reap
+  if mkdir "$reap_dir" 2>/dev/null; then
+    reap_held=1
+    current_pid=$(read_lock_pid)
+    reap_ok=1
+    if [ "$current_pid" = "$expected_pid" ]; then
+      if [ -z "$current_pid" ] || ! pid_alive "$current_pid"; then
+        rm -rf "$lock_dir" 2>/dev/null || reap_ok=0
+      fi
+    fi
+    rm -rf "$reap_dir" 2>/dev/null || true
+    reap_held=0
+    [ "$reap_ok" = 1 ] || fail "Could not remove stale install lock $lock_dir; remove it manually and run this again (nothing was installed)"
+    return 0
+  fi
+  return 1
+}
+
+acquire_lock() {
+  lock_dir=$versions/.install.lock
+  reap_dir=$versions/.install.lock.reap
+  lock_timeout=${KETTU_INSTALL_LOCK_TIMEOUT:-60}
+  case $lock_timeout in
+    '' | *[!0-9]*) lock_timeout=60 ;;
+  esac
+  waited=0
+  warned=0
+  missing_pid_polls=0
+  reap_stuck_polls=0
+  while ! mkdir "$lock_dir" 2>/dev/null; do
+    if [ ! -d "$lock_dir" ]; then
+      if [ -e "$lock_dir" ] || [ -L "$lock_dir" ]; then
+        fail "Install lock path $lock_dir is not a directory; remove it and run this again (nothing was installed)"
+      fi
+      fail "Could not create install lock in $versions; check permissions and run this again (nothing was installed)"
+    fi
+    holder=$(read_lock_pid)
+    if [ -z "$holder" ]; then
+      # Allow a newly created lock a moment to finish writing its PID before treating it as stale.
+      missing_pid_polls=$((missing_pid_polls + 1))
+      if [ "$missing_pid_polls" -ge 2 ]; then
+        if reap_stale_lock ''; then
+          missing_pid_polls=0
+          reap_stuck_polls=0
+          continue
+        fi
+        reap_stuck_polls=$((reap_stuck_polls + 1))
+        if [ "$reap_stuck_polls" -ge 3 ]; then
+          rm -rf "$reap_dir" 2>/dev/null || true
+          reap_stuck_polls=0
+        fi
+      fi
+    elif ! pid_alive "$holder"; then
+      missing_pid_polls=0
+      if reap_stale_lock "$holder"; then
+        reap_stuck_polls=0
+        continue
+      fi
+      reap_stuck_polls=$((reap_stuck_polls + 1))
+      if [ "$reap_stuck_polls" -ge 3 ]; then
+        rm -rf "$reap_dir" 2>/dev/null || true
+        reap_stuck_polls=0
+      fi
+    else
+      missing_pid_polls=0
+      reap_stuck_polls=0
+      if [ "$waited" -ge "$lock_timeout" ]; then
+        fail "Another Kettu daemon install is already in progress (pid $holder); wait for it to finish and run this again (nothing was installed)"
+      fi
+      if [ "$warned" = 0 ]; then
+        say "Waiting for another Kettu daemon install (pid $holder) to finish..."
+        warned=1
+      fi
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  lock_held=1
+  if ! printf '%s\n' "$$" > "$lock_dir/pid.$$" || ! mv -f "$lock_dir/pid.$$" "$lock_dir/pid"; then
+    fail "Could not record install lock PID in $lock_dir; nothing was installed"
+  fi
+}
 
 file=kettu-daemon-$os-$arch.tar.gz
 # Set, even to nothing, the checksums are the caller's, who verified them; an empty list names no
@@ -381,11 +517,25 @@ if [ -n "$wanted" ] && [ "$version" != "$wanted" ]; then
   fail "The package for $wanted reports $version; nothing was installed"
 fi
 
-activate() {
-  mkdir -p "$bin"
-  ln -s "$target/bin/kettu" "$work/link"
-  mv -f "$work/link" "$link"
-  staged=0
+precheck_bin() {
+  if [ -e "$bin" ] && [ ! -d "$bin" ]; then
+    fail "$bin exists and is not a directory; fix it and run this again (nothing was installed)"
+  fi
+  if [ -L "$bin" ] && [ ! -d "$bin" ]; then
+    fail "$bin is a broken symlink; fix it and run this again (nothing was installed)"
+  fi
+  if ! mkdir -p "$bin" 2>/dev/null; then
+    fail "Could not create $bin; check permissions and run this again (nothing was installed)"
+  fi
+  probe=$bin/.kettu.install.probe.$$
+  rm -f "$probe" 2>/dev/null || true
+  if ! ln -s "$target/bin/kettu" "$probe" 2>/dev/null; then
+    fail "Cannot write to $bin to update $link; check permissions and run this again (nothing was installed)"
+  fi
+  rm -f "$probe" 2>/dev/null || true
+}
+
+preserve_previous() {
   keep_previous=''
   if [ -n "$previous" ] && [ "$previous" != "$target" ]; then
     keep_previous=$previous
@@ -393,22 +543,50 @@ activate() {
     if [ -n "$previous_version" ] && [ "$previous_version" != "$version" ]; then
       keep_previous=$versions/$previous_version
       if [ "$keep_previous" != "$target" ]; then
-        rm -rf "$keep_previous"
-        mv "$work/replaced" "$keep_previous"
+        if rm -rf "$keep_previous" && mv "$work/replaced" "$keep_previous"; then
+          :
+        else
+          say "Warning: could not keep previous version $previous_version in $keep_previous" >&2
+          keep_previous=''
+        fi
       else
         keep_previous=''
       fi
     fi
   fi
+}
+
+activate() {
+  mkdir -p "$bin" || return 1
+  if [ -d "$link" ] && [ ! -L "$link" ]; then
+    say "$link is a directory and cannot be replaced by a symlink" >&2
+    return 1
+  fi
+  tmp_link=$bin/.kettu.install.$$
+  rm -f "$tmp_link" 2>/dev/null || true
+  if ! ln -s "$target/bin/kettu" "$tmp_link"; then
+    rm -f "$tmp_link" 2>/dev/null || true
+    tmp_link=''
+    return 1
+  fi
+  if ! mv -f "$tmp_link" "$link"; then
+    rm -f "$tmp_link" 2>/dev/null || true
+    tmp_link=''
+    return 1
+  fi
+  tmp_link=''
+  staged=0
+  preserve_previous
   # The version before stays, to go back to; older ones go.
   if [ -n "$keep_previous" ]; then
     for dir in "$versions"/*; do
       case $dir in
         "$target" | "$keep_previous") ;;
-        *) if [ -d "$dir" ]; then rm -rf "$dir"; fi ;;
+        *) if [ -d "$dir" ]; then rm -rf "$dir" || true; fi ;;
       esac
     done
   fi
+  return 0
 }
 
 say_installed() {
@@ -422,6 +600,10 @@ say_installed() {
   esac
 }
 
+# Serialize staging, service setup, and activation so concurrent installs cannot corrupt each other.
+acquire_lock
+inspect_existing_link 0
+
 if [ "$os" = darwin ]; then
   # macOS TCC identifies standalone executables by their canonical realpath (resolving symlinks),
   # so keep the active macOS daemon in a real, versionless directory across upgrades.
@@ -429,6 +611,7 @@ if [ "$os" = darwin ]; then
 else
   target=$versions/$version
 fi
+precheck_bin
 previous_version=''
 if [ -n "$previous" ]; then
   if [ "$previous" = "$versions/current" ]; then
@@ -448,18 +631,28 @@ before_status=''
 if [ "$service" = 1 ] && [ -n "$previous" ] && [ -x "$link" ]; then
   before_status=$("$link" status 2>/dev/null | sed -n '1p' || true)
 fi
-if [ -e "$target" ] || [ -L "$target" ]; then mv "$target" "$work/replaced"; fi
+if [ -e "$target" ] || [ -L "$target" ]; then
+  mv "$target" "$work/replaced"
+  staged=1
+fi
 mv "$package" "$target"
 staged=1
 
 if [ "$service" = 1 ]; then
   # Set up the service before switching ~/.local/bin/kettu so a failed upgrade rolls back cleanly.
   if "$target/bin/kettu" service install; then
-    activate
-    say_installed
-    say 'Next steps:'
-    say '  • Connect from your phone (Linux-only): run `kettu login`, then `kettu pair`.'
-    say '  • Connect from Kettu Desktop: open Settings › Computers › Add computer › SSH.'
+    if activate; then
+      say_installed
+      say 'Next steps:'
+      say '  • Connect from your phone (Linux-only): run `kettu login`, then `kettu pair`.'
+      say '  • Connect from Kettu Desktop: open Settings › Computers › Add computer › SSH.'
+    else
+      # The running service now points to $target; keep $target intact instead of rolling it back.
+      staged=0
+      preserve_previous
+      say_installed
+      fail "The daemon service was updated and started from $target, but $link could not be updated; fix permissions on $bin and run this again"
+    fi
   else
     after_status=''
     if [ -n "$previous" ]; then
@@ -469,9 +662,15 @@ if [ "$service" = 1 ]; then
     case $after_status in
       "Kettu daemon $version is running as a service"*)
         if [ "$after_status" != "$before_status" ]; then
-          activate
-          say_installed
-          fail 'The daemon is installed and running, but its service setup reported a warning; see the output above'
+          if activate; then
+            say_installed
+            fail 'The daemon is installed and running, but its service setup reported a warning; see the output above'
+          else
+            staged=0
+            preserve_previous
+            say_installed
+            fail "The daemon is installed and running from $target (with a service setup warning), but $link could not be updated; fix permissions on $bin and run this again"
+          fi
         fi
         ;;
     esac
@@ -491,12 +690,18 @@ if [ "$service" = 1 ]; then
       esac
       fail "Could not set up the service for $version; kept ${previous_version:-$(basename "$previous")}"
     fi
-    activate
-    say_installed
-    fail 'The daemon is installed, but its service is not set up; run kettu service install again, or kettu run in the foreground'
+    if activate; then
+      say_installed
+      fail 'The daemon is installed, but its service is not set up; run kettu service install again, or kettu run in the foreground'
+    else
+      fail "Could not update $link and service setup failed; nothing was installed"
+    fi
   fi
 else
-  activate
-  say_installed
-  say 'Start it with kettu run, or set up its service with kettu service install.'
+  if activate; then
+    say_installed
+    say 'Start it with kettu run, or set up its service with kettu service install.'
+  else
+    fail "Could not update $link; nothing was installed"
+  fi
 fi

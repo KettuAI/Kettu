@@ -27,6 +27,7 @@ export function useBotViewHead({
   merged,
   pickHost,
   hostAway,
+  slotShown,
   onUnfold,
 }: {
   /** The computers shown, this computer being null. */
@@ -38,6 +39,8 @@ export function useBotViewHead({
   pickHost: boolean
   /** The one computer shown is offline, so nothing can be made on it. */
   hostAway: boolean
+  /** The empty view shows its own New Bot, so the heading leaves its + out. */
+  slotShown: boolean
   onUnfold: () => void
 }): BotViewHead {
   const { t } = useTranslation('bots')
@@ -59,7 +62,7 @@ export function useBotViewHead({
         align="end"
         onOpenChange={setMoreOpen}
       />
-      {pickHost ? (
+      {slotShown ? null : pickHost ? (
         <NewBotHostPickerButton
           hosts={hosts}
           buttonClassName="kettu-ab-tool"

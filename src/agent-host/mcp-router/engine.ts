@@ -8,6 +8,7 @@
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import type { Answers } from './answers'
+import { PROJECT_SERVER } from './tool-changes'
 import {
   DEFAULT_CACHE_SCOPE,
   DEFAULT_TTL_MS,
@@ -1454,11 +1455,13 @@ export class Link {
     if (typeof tool !== 'string') return null
     if (this.policy.toolOff(tool)) return `The tool ${tool} of ${name} is turned off in Kettu`
     const held = this.policy.heldCall?.(tool) ?? null
-    if (held === 'added') {
-      return `The tool ${tool} of ${name} is new; the user must accept it in Kettu's Marketplace before agents can use it`
-    }
-    if (held === 'changed') {
-      return `The tool ${tool} of ${name} changed since the user accepted it; the user must accept the change in Kettu's Marketplace before agents can use it`
+    if (held === 'added' || held === 'changed') {
+      const where = this.instance.options.serverId.startsWith(PROJECT_SERVER)
+        ? "this session's MCP panel in Kettu"
+        : "Kettu's Marketplace"
+      return held === 'added'
+        ? `The tool ${tool} of ${name} is new; the user must accept it in ${where} before agents can use it`
+        : `The tool ${tool} of ${name} changed since the user accepted it; the user must accept the change in ${where} before agents can use it`
     }
     return null
   }

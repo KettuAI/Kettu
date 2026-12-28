@@ -20,6 +20,7 @@ import {
   pruneTaskNeedDrafts,
   removeTaskNeedDraftAttachment,
   removeTaskStepDraftAttachment,
+  seedTaskNeedDraft,
   setTaskNeedDraftChoice,
   setTaskNeedDraftError,
   setTaskNeedDraftText,
@@ -107,6 +108,15 @@ interface TasksStore {
   removeStepDraftAttachment(taskId: string, stepId: string, attachmentId: string): void
   setStepDraftError(taskId: string, stepId: string, error: string | null): void
   clearStepDraft(taskId: string, stepId: string, options?: ClearTaskStepDraftOptions): void
+  seedNeedDraft(
+    taskId: string,
+    needKey: string,
+    initial: {
+      text: string
+      choice: string | null
+      attachments: readonly TaskStepAttachmentDraft[]
+    },
+  ): void
   setNeedDraftText(taskId: string, needKey: string, text: string): void
   setNeedDraftChoice(taskId: string, needKey: string, choice: string | null): void
   appendNeedDraftAttachments(
@@ -471,6 +481,12 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
         nextStepDraftTextVersion++,
       )
       return { stepDrafts, stepDraftVersions }
+    })
+  },
+  seedNeedDraft(taskId, needKey, initial) {
+    set((state) => {
+      const needDrafts = seedTaskNeedDraft(state.needDrafts, taskId, needKey, initial)
+      return needDrafts === state.needDrafts ? state : { needDrafts }
     })
   },
   setNeedDraftText(taskId, needKey, text) {

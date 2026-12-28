@@ -127,6 +127,17 @@ function styleIn(cell: ExcelJS.Cell): CellStyle {
   return style
 }
 
+function isErrorValue(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  const o = value as { richText?: unknown; text?: unknown; error?: unknown }
+  return (
+    !Array.isArray(o.richText) &&
+    o.text === undefined &&
+    typeof o.error === 'string' &&
+    o.error !== ''
+  )
+}
+
 function plain(value: unknown): CellValue {
   if (value === null || value === undefined) return null
   if (typeof value === 'number') return Number.isFinite(value) ? value : null
@@ -147,7 +158,7 @@ function plain(value: unknown): CellValue {
         .slice(0, SHEET_LIMITS.text)
     // A link's text, which may be rich text itself.
     if (o.text !== undefined) return plain(o.text)
-    if (typeof o.error === 'string') return o.error
+    if (typeof o.error === 'string') return o.error.slice(0, SHEET_LIMITS.text)
   }
   return null
 }
@@ -243,15 +254,18 @@ function sheetIn(
       }
       const formula =
         typeof cell.formula === 'string' && cell.formula !== '' ? renamed(cell.formula) : null
-      const value = formula ? plain(cell.result) : plain(cell.value)
+      const raw = formula ? cell.result : cell.value
+      const value = plain(raw)
+      const error = isErrorValue(raw)
       const style = styled(cell)
       if (value === null && formula === null && Object.keys(style).length === 0) return
       if (formula && formula.length >= SHEET_LIMITS.formula) left.formulas++
-      if (textLength(formula ? cell.result : cell.value) > SHEET_LIMITS.text) left.texts++
+      if (textLength(raw) > SHEET_LIMITS.text) left.texts++
       cells.push({
         row: rowNumber - 1,
         col: colNumber - 1,
         value,
+        ...(error && { error: true as const }),
         formula: formula && formula.length < SHEET_LIMITS.formula ? normalFormula(formula) : null,
         style,
       })
@@ -540,12 +554,16 @@ export async function workbookXlsx(title: string, workbook: Workbook): Promise<U
     }
     for (const cell of resolveCells(book, sheet)) {
       const target = worksheet.getCell(cellName(cell))
+      const value =
+        cell.error && typeof cell.value === 'string' && cell.value !== ''
+          ? ({ error: cell.value } as ExcelJS.CellErrorValue)
+          : cell.value
       if (cell.formula !== null) {
         target.value = {
           formula: cell.formula.slice(1),
-          ...(cell.value !== null && { result: cell.value }),
+          ...(value !== null && { result: value }),
         } as ExcelJS.CellFormulaValue
-      } else if (cell.value !== null) target.value = cell.value
+      } else if (value !== null) target.value = value
       styleOut(target, cell.style)
     }
     for (const merge of sheet.merges ?? []) worksheet.mergeCells(merge)

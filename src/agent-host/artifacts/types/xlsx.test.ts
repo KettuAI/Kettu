@@ -418,4 +418,67 @@ describe('what xlsxWorkbook says it left out', () => {
     })
     expect((await xlsxWorkbook(written)).lost).toEqual([])
   })
+
+  it('preserves native Excel error values distinct from same-text strings across round-trip', async () => {
+    const errors = ['#N/A', '#DIV/0!', '#REF!', '#VALUE!', '#NAME?', '#NUM!', '#NULL!'] as const
+    const source = new ExcelJS.Workbook()
+    const sheet = source.addWorksheet('Data')
+    errors.forEach((code, index) => {
+      sheet.getCell(`A${index + 1}`).value = { error: code }
+    })
+    // Same display text as A1, but stored as a plain string cell.
+    sheet.getCell('A8').value = '#N/A'
+    sheet.getCell('B1').value = { formula: 'ISERROR(A1)', result: true }
+    sheet.getCell('B2').value = { formula: '1/0', result: { error: '#DIV/0!' } }
+    sheet.getCell('B3').value = { formula: '"#DIV/0!"', result: '#DIV/0!' }
+
+    const initialBytes = new Uint8Array(await source.xlsx.writeBuffer())
+    const imported = await xlsxWorkbook(initialBytes)
+    expect(imported.lost).toEqual([])
+    expect(parseWorkbook(workbookText(imported.book))).toHaveProperty('book')
+    expect(imported.book.sheets[0]!.cells.A1).toEqual({ v: '#N/A', error: true })
+    expect(imported.book.sheets[0]!.cells.A8).toBe('#N/A')
+    expect(imported.book.sheets[0]!.cells.B2).toEqual({
+      v: '#DIV/0!',
+      f: '=1/0',
+      error: true,
+    })
+    expect(imported.book.sheets[0]!.cells.B3).toEqual({
+      v: '#DIV/0!',
+      f: '="#DIV/0!"',
+    })
+
+    // Edit an unrelated cell and export back to .xlsx.
+    const edited: Workbook = structuredClone(imported.book)
+    edited.sheets[0]!.cells.C1 = 'note'
+    const written = await workbookXlsx('Test', edited)
+
+    const reloaded = new ExcelJS.Workbook()
+    await reloaded.xlsx.load(written as unknown as ArrayBuffer)
+    const outSheet = reloaded.worksheets[0]!
+    errors.forEach((code, index) => {
+      const cell = outSheet.getCell(`A${index + 1}`)
+      expect(cell.type).toBe(ExcelJS.ValueType.Error)
+      expect(cell.value).toEqual({ error: code })
+    })
+    expect(outSheet.getCell('A8').type).toBe(ExcelJS.ValueType.String)
+    expect(outSheet.getCell('A8').value).toBe('#N/A')
+    expect(outSheet.getCell('B1').formula).toBe('ISERROR(A1)')
+    expect(outSheet.getCell('B1').result).toBe(true)
+    expect(outSheet.getCell('B2').formula).toBe('1/0')
+    expect(outSheet.getCell('B2').result).toEqual({ error: '#DIV/0!' })
+    expect(outSheet.getCell('B3').formula).toBe('"#DIV/0!"')
+    expect(outSheet.getCell('B3').result).toBe('#DIV/0!')
+    expect(outSheet.getCell('C1').value).toBe('note')
+
+    const xml = await (
+      await JSZip.loadAsync(written)
+    )
+      .file('xl/worksheets/sheet1.xml')!
+      .async('string')
+    expect(xml).toContain('<c r="A1" t="e"><v>#N/A</v></c>')
+    expect(xml).toMatch(/<c r="A8" t="s">/)
+    expect(xml).toContain('<c r="B2" t="e"><f>1/0</f><v>#DIV/0!</v></c>')
+    expect(xml).toContain('<c r="B3" t="str"><f>&quot;#DIV/0!&quot;</f><v>#DIV/0!</v></c>')
+  })
 })

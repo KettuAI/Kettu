@@ -1482,7 +1482,7 @@
   inset: 0;
   overflow: hidden;
   background: var(--card);
-  animation: k-vt-before-in var(--duration-card-in) ease-out both;
+  animation: k-vt-before-in var(--duration-card-in) ease-out backwards;
 }
 .k-vt-before iframe {
   display: block;
@@ -1515,6 +1515,10 @@
   from {
     opacity: 0;
     filter: blur(6px);
+  }
+  to {
+    opacity: 1;
+    filter: none;
   }
 }
 .k-vt-compare {

@@ -1,6 +1,6 @@
-import { cleanup, render } from '@testing-library/react'
-import { afterEach, describe, it } from 'vitest'
-import type { MigrationPlanPreview } from '@shared/migration-contract'
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { MigrationApplyResult, MigrationPlanPreview } from '@shared/migration-contract'
 import { ImportBotDialog } from '@renderer/features/migration/import-bot-dialog'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -8,8 +8,12 @@ import { useMigrationStore } from '@renderer/stores/migration'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { mountGuard, seedStores, settle } from './fixtures'
 
+const bridge = window.kettu as unknown as Record<string, unknown>
+
 afterEach(() => {
   cleanup()
+  delete bridge['agents']
+  vi.restoreAllMocks()
 })
 
 const DETECTED_ORCA_PREVIEW: MigrationPlanPreview = {
@@ -295,6 +299,153 @@ describe.each(['en', 'zh-CN'] as const)('ImportBotDialog mounts (%s)', (locale) 
       await settle()
       guard.expectNoCrash('ImportBotDialog (empty state)')
       emptyView.unmount()
+    } finally {
+      guard.restore()
+    }
+  })
+
+  it('surfaces a warning notice instead of closing when migration.apply returns skippedItems or warnings (#13014)', async () => {
+    applyLanguage(locale)
+    seedStores()
+    useBotsStore.setState({ byId: {}, homes: {} })
+
+    const baseResult: MigrationApplyResult = {
+      projectsAdded: 0,
+      projectsSkipped: 0,
+      sessionsImported: 0,
+      sessionsNativeImported: 0,
+      sessionsReplicaImported: 0,
+      sessionsSkipped: 0,
+      sessionsFailed: 0,
+      botsCreated: 1,
+      botMemoriesImported: 2,
+      botRoutinesCreatedPaused: 1,
+      repoInitScriptsSaved: 0,
+      skippedItems: [],
+      warnings: [],
+      cacheCleared: true,
+      errors: [],
+      createdBotIds: ['bot-created-1'],
+    }
+
+    const guard = mountGuard()
+    try {
+      // 1. Partial restore with skippedItems stays open and surfaces the skipped file and reason.
+      const onCloseSkipped = vi.fn()
+      bridge['agents'] = {
+        request: vi.fn(async (method: string) => {
+          if (method === 'migration.apply') {
+            return {
+              ...baseResult,
+              skippedItems: [
+                {
+                  source: 'orca',
+                  category: 'unsupported',
+                  label: 'Release Helper/space/sample.bin',
+                  reason: 'The file is larger than 2 MB.',
+                  path: 'sample.bin',
+                },
+              ],
+            } satisfies MigrationApplyResult
+          }
+          if (method === 'bots.list') return []
+          return null
+        }),
+      }
+      const skippedView = render(
+        <ImportBotDialog
+          open
+          hostId={null}
+          initialOffline={{
+            targetPath: '/Users/me/Downloads/release-helper.zip',
+            preview: ZIP_EXPORT_PREVIEW,
+          }}
+          disableAutoScan
+          onClose={onCloseSkipped}
+        />,
+        guard.rootOptions,
+      )
+      await settle()
+      fireEvent.click(within(document.body).getByTestId('import-bot-confirm'))
+      const warningsList = await within(document.body).findByTestId('import-bot-warnings')
+      expect(warningsList.textContent).toContain('Release Helper/space/sample.bin')
+      expect(warningsList.textContent).toContain('The file is larger than 2 MB.')
+      expect(onCloseSkipped).not.toHaveBeenCalled()
+      expect(within(document.body).queryByTestId('import-bot-confirm')).toBeNull()
+      fireEvent.click(within(document.body).getByTestId('import-bot-done'))
+      expect(onCloseSkipped).toHaveBeenCalledOnce()
+      guard.expectNoCrash('ImportBotDialog (apply skippedItems warning)')
+      skippedView.unmount()
+
+      // 2. Partial restore with warnings stays open and surfaces the warning message.
+      const onCloseWarn = vi.fn()
+      bridge['agents'] = {
+        request: vi.fn(async (method: string) => {
+          if (method === 'migration.apply') {
+            return {
+              ...baseResult,
+              warnings: [
+                {
+                  source: 'orca',
+                  code: 'bot_workspace_partial',
+                  label: 'Release Helper',
+                  message: 'Workspace files could not be restored.',
+                },
+              ],
+            } satisfies MigrationApplyResult
+          }
+          if (method === 'bots.list') return []
+          return null
+        }),
+      }
+      const warnView = render(
+        <ImportBotDialog
+          open
+          hostId={null}
+          initialOffline={{
+            targetPath: '/Users/me/Downloads/release-helper.zip',
+            preview: ZIP_EXPORT_PREVIEW,
+          }}
+          disableAutoScan
+          onClose={onCloseWarn}
+        />,
+        guard.rootOptions,
+      )
+      await settle()
+      fireEvent.click(within(document.body).getByTestId('import-bot-confirm'))
+      const warnList = await within(document.body).findByTestId('import-bot-warnings')
+      expect(warnList.textContent).toContain('Workspace files could not be restored.')
+      expect(onCloseWarn).not.toHaveBeenCalled()
+      guard.expectNoCrash('ImportBotDialog (apply warnings notice)')
+      warnView.unmount()
+
+      // 3. Clean apply (no skippedItems, no warnings) closes cleanly as before.
+      const onCloseClean = vi.fn()
+      bridge['agents'] = {
+        request: vi.fn(async (method: string) => {
+          if (method === 'migration.apply') return baseResult
+          if (method === 'bots.list') return []
+          return null
+        }),
+      }
+      const cleanView = render(
+        <ImportBotDialog
+          open
+          hostId={null}
+          initialOffline={{
+            targetPath: '/Users/me/Downloads/release-helper.zip',
+            preview: ZIP_EXPORT_PREVIEW,
+          }}
+          disableAutoScan
+          onClose={onCloseClean}
+        />,
+        guard.rootOptions,
+      )
+      await settle()
+      fireEvent.click(within(document.body).getByTestId('import-bot-confirm'))
+      await waitFor(() => expect(onCloseClean).toHaveBeenCalledOnce())
+      guard.expectNoCrash('ImportBotDialog (clean apply closes)')
+      cleanView.unmount()
     } finally {
       guard.restore()
     }

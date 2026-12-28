@@ -12,6 +12,7 @@ import {
 } from '../connection'
 import { HostError } from '../errors'
 import { t } from '../i18n'
+import { sessionGone } from '../resume-failure'
 import { newTurnScope } from '../session-updates'
 import type { Live } from './live'
 
@@ -104,6 +105,16 @@ export async function resumeOrAgyLoad(params: {
       }
       const checked = otherConfig(loadError)
       if (checked !== loadError) throw checked
+      // Preserve genuine missing-session AgentRequestError (e.g. `Session not found`) so
+      // `sessionGone()` can route the session cleanly through recovery/recreation instead of
+      // stranding it behind a HostError wrapper.
+      if (sessionGone(record.agentId, record.acpSessionId, loadError)) {
+        log(
+          'warn',
+          `Session ${live.id} (${record.agentId}): session/load fallback confirmed session is gone: ${loadError instanceof Error ? loadError.message : String(loadError)}`,
+        )
+        throw loadError
+      }
       const mapped = agentError(loadError)
       log(
         'warn',

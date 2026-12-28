@@ -1353,6 +1353,20 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
       id: 'req-passed',
       delivery: makeBotDelivery({ passedAt: 15_500 }),
     })
+    const triagingInChat = makeBotRequest({
+      id: 'req-triaging',
+      delivery: makeBotDelivery({
+        rule: 'Open PR and merge when CI is green',
+        steps: [
+          { kind: 'push', state: 'done' },
+          { kind: 'pr', state: 'done', pr: 13067 },
+          { kind: 'ci', state: 'failed' },
+          { kind: 'merge', state: 'todo', into: 'dev' },
+        ],
+        stoppedAt: 15_400,
+        triaging: true,
+      }),
+    })
     const rulelessPrDone = makeBotRequest({
       id: 'req-ruleless-pr',
       delivery: makeBotDelivery({
@@ -1411,6 +1425,7 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
       discarded,
       cleaned,
       passedInChat,
+      triagingInChat,
       rulelessPrDone,
       merged,
       autoRuleDone,

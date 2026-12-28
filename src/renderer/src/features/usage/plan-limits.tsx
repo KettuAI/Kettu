@@ -156,11 +156,14 @@ function formatUnit(unit: string, t: TFunction<'usage'>): string {
 const canSpendReset = (resets: UsageCard['resets']): boolean =>
   Boolean(resets?.each?.length) && (resets!.error === null || resets!.error === 'failed')
 
+const GOOGLE_VERIFY_FALLBACK_URL = 'https://myaccount.google.com/security'
+
 interface CardFailureSummary {
   kind: QuotaReadErrorKind | null
   summary: string
   title: string | null
   verifyUrl: string | null
+  verifyFallback: boolean
   learnMoreUrl: string | null
 }
 
@@ -175,6 +178,7 @@ function formatCardFailure(card: UsageCard, t: TFunction<'usage'>): CardFailureS
       summary: t('limits.failedNote'),
       title: null,
       verifyUrl: null,
+      verifyFallback: false,
       learnMoreUrl: null,
     }
   }
@@ -197,11 +201,21 @@ function formatCardFailure(card: UsageCard, t: TFunction<'usage'>): CardFailureS
         : t('limits.failedNote')
       break
   }
+  const isAntigravity = card.harnessId === 'antigravity'
+  const verifyUrl =
+    classified.kind === 'verify-account'
+      ? (classified.verifyUrl ?? (isAntigravity ? GOOGLE_VERIFY_FALLBACK_URL : null))
+      : null
+  const verifyFallback =
+    classified.kind === 'verify-account' &&
+    isAntigravity &&
+    verifyUrl === GOOGLE_VERIFY_FALLBACK_URL
   return {
     kind: classified.kind,
     summary,
     title: classified.detail,
-    verifyUrl: classified.verifyUrl,
+    verifyUrl,
+    verifyFallback,
     learnMoreUrl: classified.learnMoreUrl,
   }
 }
@@ -1695,9 +1709,21 @@ function failureHelp(
   if (failure.kind === 'verify-account') {
     if (failure.verifyUrl) {
       return (
-        <a href={failure.verifyUrl} target="_blank" rel="noreferrer" className="k-u-qfoot__link">
-          {t('quota.failure.verifyAction')}
-        </a>
+        <>
+          <a href={failure.verifyUrl} target="_blank" rel="noreferrer" className="k-u-qfoot__link">
+            {t('quota.failure.verifyAction')}
+          </a>
+          {failure.verifyFallback && (
+            <>
+              {' · '}
+              <Trans
+                t={t}
+                i18nKey="quota.failure.verifyFallbackHint"
+                components={{ code: <code className="k-code" /> }}
+              />
+            </>
+          )}
+        </>
       )
     }
     if (failure.learnMoreUrl) {

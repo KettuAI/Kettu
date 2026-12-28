@@ -2418,3 +2418,72 @@ describe('Instance.start() and stop() race conditions (#7546)', () => {
     expect(server.closed).toBe(true)
   })
 })
+
+describe('held-tool refusal guidance (#12663)', () => {
+  it('points project .mcp.json servers to the session MCP panel instead of Marketplace', async () => {
+    const projectInstance = new Instance({
+      serverId: 'project:0123456789abcdef01234567',
+      serverName: 'proj-db',
+      spec: SPEC,
+      sharing: 'session',
+      lazy: true,
+      idleMs: null,
+      startMs: 2_000,
+      open: async () => ({ transport: new FakeServer(legacyServer()), stderr: () => '' }),
+      answers: new Answers(null),
+      client: { name: 'kettu', version: '0.0.0' },
+      log: () => {},
+      ended: () => {},
+    })
+    instances.push(projectInstance)
+    const projectClient = new FakeClient()
+    new Link(projectInstance, projectClient, () => {}, {
+      toolOff: () => false,
+      serverOff: () => false,
+      heldCall: (name) =>
+        name === 'new_tool' ? 'added' : name === 'edited_tool' ? 'changed' : null,
+    })
+
+    projectClient.deliver(call(1, 'new_tool'))
+    projectClient.deliver(call(2, 'edited_tool'))
+    await settle()
+
+    const answerError = (msg: Message | undefined): string | undefined =>
+      msg && 'error' in msg ? msg.error?.message : undefined
+    const addedErr = answerError(projectClient.answer(1))
+    const changedErr = answerError(projectClient.answer(2))
+    expect(addedErr).toBe(
+      "The tool new_tool of proj-db is new; the user must accept it in this session's MCP panel in Kettu before agents can use it",
+    )
+    expect(changedErr).toBe(
+      "The tool edited_tool of proj-db changed since the user accepted it; the user must accept the change in this session's MCP panel in Kettu before agents can use it",
+    )
+    expect(addedErr).not.toContain('Marketplace')
+    expect(changedErr).not.toContain('Marketplace')
+  })
+
+  it('keeps pointing Marketplace/library servers to Marketplace', async () => {
+    const { link } = setup({ handler: legacyServer() })
+    const { client } = link({
+      toolOff: () => false,
+      serverOff: () => false,
+      heldCall: (name) =>
+        name === 'new_tool' ? 'added' : name === 'edited_tool' ? 'changed' : null,
+    })
+
+    client.deliver(call(1, 'new_tool'))
+    client.deliver(call(2, 'edited_tool'))
+    await settle()
+
+    const answerError = (msg: Message | undefined): string | undefined =>
+      msg && 'error' in msg ? msg.error?.message : undefined
+    const addedErr = answerError(client.answer(1))
+    const changedErr = answerError(client.answer(2))
+    expect(addedErr).toBe(
+      "The tool new_tool of fake is new; the user must accept it in Kettu's Marketplace before agents can use it",
+    )
+    expect(changedErr).toBe(
+      "The tool edited_tool of fake changed since the user accepted it; the user must accept the change in Kettu's Marketplace before agents can use it",
+    )
+  })
+})

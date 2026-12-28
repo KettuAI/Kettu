@@ -88,6 +88,7 @@ function makeNode(
     summary,
     children,
     subagents,
+    ...(nodeOverrides.sides ? { sides: nodeOverrides.sides } : {}),
     own,
     permissionCount:
       nodeOverrides.permissionCount ??
@@ -885,5 +886,90 @@ describe('sidebar collapse/expand all groups helpers', () => {
         false,
       ),
     ).toBeNull()
+  })
+})
+
+describe('collapsed folder side-chat aggregation (#12214)', () => {
+  it('surfaces side-chat waiting, running, and unread status on idle parent sessions', () => {
+    const withWaitingSide = makeNode(
+      { id: 'main-w', status: 'ready' },
+      {
+        sides: [
+          makeSession({
+            id: 'side-w',
+            status: 'awaiting_permission',
+            permissionCount: 1,
+            attention: 'permission',
+            side: { of: 'main-w', access: 'read', readAt: 1500 },
+          }),
+        ],
+      },
+    )
+    expect(classifyCollapsedFolderSession(withWaitingSide)).toBe('waiting')
+    expect(collectCollapsedFolderStatus([withWaitingSide])).toMatchObject({
+      kind: 'waiting',
+      hasWaiting: true,
+      hasRunning: false,
+      counts: { waiting: 1, running: 0, unread: 0 },
+    })
+
+    const withRunningSide = makeNode(
+      { id: 'main-r', status: 'ready' },
+      {
+        sides: [
+          makeSession({
+            id: 'side-r',
+            status: 'running',
+            phase: 'working',
+            side: { of: 'main-r', access: 'read', readAt: 1500 },
+          }),
+        ],
+      },
+    )
+    expect(classifyCollapsedFolderSession(withRunningSide)).toBe('running')
+    expect(collectCollapsedFolderStatus([withRunningSide])).toMatchObject({
+      kind: 'running',
+      hasWaiting: false,
+      hasRunning: true,
+      counts: { waiting: 0, running: 1, unread: 0 },
+    })
+
+    const withUnreadSide = makeNode(
+      { id: 'main-u', status: 'ready' },
+      {
+        sides: [
+          makeSession({
+            id: 'side-u',
+            status: 'ready',
+            attention: 'unread',
+            side: { of: 'main-u', access: 'read', readAt: 1500 },
+          }),
+        ],
+      },
+    )
+    expect(classifyCollapsedFolderSession(withUnreadSide)).toBe('unread')
+    expect(collectCollapsedFolderStatus([withUnreadSide])).toMatchObject({
+      kind: 'unread',
+      hasWaiting: false,
+      hasRunning: false,
+      counts: { waiting: 0, running: 0, unread: 1 },
+    })
+
+    // Archived side chats are ignored.
+    const withArchivedSide = makeNode(
+      { id: 'main-a', status: 'ready' },
+      {
+        sides: [
+          makeSession({
+            id: 'side-a',
+            status: 'running',
+            archivedAt: 5000,
+            side: { of: 'main-a', access: 'read', readAt: 1500 },
+          }),
+        ],
+      },
+    )
+    expect(classifyCollapsedFolderSession(withArchivedSide)).toBeNull()
+    expect(collectCollapsedFolderStatus([withArchivedSide])).toBeNull()
   })
 })

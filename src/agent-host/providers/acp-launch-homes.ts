@@ -315,7 +315,7 @@ function minimax(input: AcpProviderLaunchInput): AcpProviderLaunch {
 
 const KIMI_FOLDER = 'home'
 const KIMI_PROVIDER = 'kettu'
-const KIMI_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
+const KIMI_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
 const KIMI_DEFAULT_CONTEXT = 128_000
 const KIMI_TYPES = {
   chat: 'openai',

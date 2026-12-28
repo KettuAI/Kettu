@@ -60,6 +60,7 @@ export class TerminalHost {
     port: MessagePortMain
   }[] = []
   private readonly activeDevicePorts = new Set<number>()
+  private activeTerminals = 0
   private nextDevicePortId = 1
   private nextCall = 1
 
@@ -71,6 +72,7 @@ export class TerminalHost {
       serviceName: 'Kettu Terminal Host',
       execArgv: TERMINAL_HOST_EXEC_ARGV,
       idleTimeoutMs: TERMINAL_HOST_IDLE_MS,
+      allowIdleWithClients: true,
       isIdle: () => this.canIdleStop(),
       initMessage: () => ({
         type: 'terminal-host:init',
@@ -92,6 +94,7 @@ export class TerminalHost {
         deps.onReady?.()
       },
       onExit: (_clean, reason) => {
+        this.activeTerminals = 0
         for (const resolve of this.busyRequests.values()) {
           resolve({ ok: false, reason: 'unavailable' })
         }
@@ -262,6 +265,7 @@ export class TerminalHost {
   /** Checks that zero live terminals (busy or idle) remain before allowing idle shutdown. */
   private canIdleStop(): Promise<boolean> {
     if (
+      this.activeTerminals > 0 ||
       this.calls.size > 0 ||
       this.pending.length > 0 ||
       this.busyRequests.size > 0 ||
@@ -339,6 +343,13 @@ export class TerminalHost {
       const { sessionId, durationMs } = message
       if (typeof sessionId === 'string' && Number.isSafeInteger(durationMs) && durationMs >= 0) {
         deps.onHandedBack?.(sessionId, durationMs)
+      }
+      return
+    }
+    if (message.type === 'terminal-host:activity') {
+      if (Number.isSafeInteger(message.activeCount) && message.activeCount >= 0) {
+        this.activeTerminals = message.activeCount
+        this.host.touch()
       }
       return
     }

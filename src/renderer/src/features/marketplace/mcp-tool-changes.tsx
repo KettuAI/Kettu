@@ -33,7 +33,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { errorMessage } from '@renderer/lib/host'
 import { rowGlide } from '@renderer/lib/row-glide'
-import { useHostScope } from '@renderer/stores/host-scope'
+import { HostScopeContext, scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
 import { useMcpToolChanges } from './hooks'
 import {
   GlyphTile,
@@ -62,24 +62,34 @@ export function McpToolChangesTag({ changes }: { changes: McpToolChanges }) {
 export function McpToolChangesDialog({
   server,
   changes,
+  hostId,
   open,
   onOpenChange,
 }: {
   server: Pick<MarketServer, 'id' | 'title'>
   changes: McpToolChanges | null
+  /** Explicit host owning `server` when opened outside a `HostScopeContext` (e.g. a session popover). */
+  hostId?: string | null
   open: boolean
   onOpenChange(open: boolean): void
 }) {
+  const contextScope = useHostScope()
+  const scope =
+    !open || hostId === undefined || hostId === contextScope.hostId
+      ? contextScope
+      : scopeOfHost(hostId)
   return (
-    <MarketDialog
-      surface="install"
-      width="broad"
-      className="k-mcp-changes-dialog"
-      open={open}
-      onOpenChange={onOpenChange}
-    >
-      <ChangesForm server={server} changes={changes} onDone={() => onOpenChange(false)} />
-    </MarketDialog>
+    <HostScopeContext.Provider value={scope}>
+      <MarketDialog
+        surface="install"
+        width="broad"
+        className="k-mcp-changes-dialog"
+        open={open}
+        onOpenChange={onOpenChange}
+      >
+        <ChangesForm server={server} changes={changes} onDone={() => onOpenChange(false)} />
+      </MarketDialog>
+    </HostScopeContext.Provider>
   )
 }
 
@@ -146,14 +156,15 @@ function ChangesForm({
   // With the last tool accepted the server has no changes any more, and so no guard to name.
   const [firstGuard] = useState(changes?.guard ?? 'hold')
   const guard = changes?.guard ?? firstGuard
+  const serverId = changes?.serverId || server.id
   // The session's popover opens the window with the changes as they were then; the host tells of
   // every later one, and of a tool that changes once more while it waits.
-  const told = useMcpToolChanges(server.id)
+  const told = useMcpToolChanges(serverId)
   const [reads, readAgain] = useReducer((count: number) => count + 1, 0)
   const revision = JSON.stringify([changes, told, reads])
   useEffect(() => {
     let live = true
-    request('market.mcpToolDiff', { serverId: server.id })
+    request('market.mcpToolDiff', { serverId })
       .then((found) => {
         if (!live) return
         setReadError(null)
@@ -163,7 +174,7 @@ function ChangesForm({
     return () => {
       live = false
     }
-  }, [request, server.id, revision])
+  }, [request, serverId, revision])
 
   const groups = GROUPS.map((kind) => ({
     kind,
@@ -179,7 +190,7 @@ function ChangesForm({
     setError(null)
     try {
       await request('market.acceptMcpTools', {
-        serverId: server.id,
+        serverId,
         names,
         ...(shown.length > 0 ? { shown } : {}),
       })

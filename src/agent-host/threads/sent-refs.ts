@@ -3,6 +3,7 @@
 // the stored JSON without parsing it. Only messages hold them, so only those are read.
 
 import type { DatabaseSync } from 'node:sqlite'
+import { decodeStoredEntryRow } from './entry-codec'
 
 /** The sent copies a stretch of the sessions refers to; `after` starts the next, null at the end. */
 export interface SentRefsPage {
@@ -28,12 +29,17 @@ export function addSentHashes(text: string, into: Set<string>): void {
 
 function messagesNaming(db: DatabaseSync): (sessionId: string, into: Set<string>) => void {
   const messages = db.prepare(`
-    SELECT json FROM entries INDEXED BY entries_by_kind
-      WHERE session_id = ? AND kind = 'user' AND instr(json, '${FOLDER}') > 0
+    SELECT json, json_zstd FROM entries INDEXED BY entries_by_kind
+      WHERE session_id = ? AND kind = 'user'
+        AND (json_zstd IS NOT NULL OR instr(json, '${FOLDER}') > 0)
     UNION ALL
-    SELECT json FROM set_aside WHERE session_id = ? AND instr(json, '${FOLDER}') > 0`)
+    SELECT json, NULL AS json_zstd FROM set_aside
+      WHERE session_id = ? AND instr(json, '${FOLDER}') > 0`)
   return (sessionId, into) => {
-    for (const row of messages.iterate(sessionId, sessionId)) addSentHashes(String(row.json), into)
+    for (const row of messages.iterate(sessionId, sessionId)) {
+      const raw = decodeStoredEntryRow(row.json, row.json_zstd)
+      if (raw) addSentHashes(raw, into)
+    }
   }
 }
 

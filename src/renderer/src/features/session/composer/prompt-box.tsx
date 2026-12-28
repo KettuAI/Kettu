@@ -15,19 +15,14 @@ import {
   type ReactNode,
 } from 'react'
 import { Popover } from '@base-ui/react/popover'
-import { SparklesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
-import {
-  SESSION_MENTION_LIMIT,
-  type GrantedBotSessionRow,
-  type MentionableSessionRow,
-  type SessionBrowseScope,
-} from '@shared/bot-session-mentions'
+import { SESSION_MENTION_LIMIT, type SessionBrowseScope } from '@shared/bot-session-mentions'
 import {
   backspaceAttachmentStep,
   resolveVisibleAttachmentHiddenKeys,
 } from '@shared/composer-attachments'
+import { HOST_MENTION_LIMIT } from '@shared/host-mentions'
 import {
   clearMentionQuery,
   filterMentionableBots,
@@ -39,30 +34,20 @@ import {
   type MentionBrowseFolder,
   type MentionSpan,
 } from '@shared/mention-menu'
-import {
-  MODEL_MENTION_LIMIT,
-  type MatchedModelMentionCandidate,
-  type ModelMentionRef,
-} from '@shared/model-mentions'
+import { MODEL_MENTION_LIMIT, type ModelMentionRef } from '@shared/model-mentions'
 import { resolvePromptBoxBotId } from '@shared/sidebar-drafts'
-import { isSkillCommand, type AgentId, type SlashCommand } from '@shared/thread'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
+import type { AgentId, SlashCommand } from '@shared/thread'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
-import { Glyph } from '@renderer/features/shell/glyph'
-import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import '@renderer/features/swarm/swarm.css'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { basename } from '@renderer/lib/format'
 import { isWeb, menuCollisionPadding } from '@renderer/lib/platform'
-import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useWheelHighlight } from '@renderer/lib/use-wheel-highlight'
 import { useLiveHighlight } from '@renderer/lib/use-live-highlight'
 import { cn } from '@renderer/lib/utils'
 import { PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
-import type { ArtifactSummary } from '@shared/artifacts'
-import type { BotView } from '@shared/bots'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { parentOf } from '@renderer/features/session/new-session/host-folders'
 import { useSideChat } from '@renderer/features/side-window/side-context'
@@ -92,6 +77,7 @@ import { attachHostFiles, attachHostFolder, attachMention } from './attachments'
 import { BrowserAnnotationChips } from './browser-annotation-chips'
 import { DelegateAgentPickerPopover, DelegateRecipientChip } from './delegate-picker'
 import { setDraftDelegateTarget, type DelegateTarget } from './delegation'
+import { readDraft } from './drafts'
 import { ComposerEditor } from './editor'
 import {
   formatGitHubRefInsertion,
@@ -101,6 +87,8 @@ import {
   type GitHubRefRow,
 } from './github-picker'
 import { GitHubRefFooter, GitHubRefHeading, GitHubRefItem } from './github-ref-popover'
+import { addDraftHostMention, useMentionableHosts } from './host-mentions'
+import { BrowseHostsMentionItem, HostBrowseHeader, HostMentionItem } from './mention-hosts'
 import {
   ArtifactBrowseHeader,
   ArtifactMentionItem,
@@ -142,11 +130,53 @@ import {
   mentionAt,
   mentionInsertName,
   mentionShown,
-  moveHighlight,
   popoverKey,
   replaceMention,
   type MentionRow,
 } from './mentions'
+import {
+  ARTIFACT_BROWSE_PAGE_SIZE,
+  ARTIFACT_MATCHES,
+  ASSIGN_MODEL_ENTRY_ROW,
+  BROWSE_ARTIFACTS_ROW,
+  BROWSE_FILES_ROW,
+  firstSelectablePopoverIndex,
+  HOST_INLINE_LIMIT,
+  isArtifactRow,
+  isAssignModelEntryRow,
+  isBotRow,
+  isBrowseArtifactsRow,
+  isBrowseFilesRow,
+  isBrowseHostsRow,
+  isBrowseSessionsRow,
+  isBrowserTabRow,
+  isGitHubRefRow,
+  isHostRow,
+  isMentionRow,
+  isModelCandidateRow,
+  isPluginRow,
+  isProjectSessionRow,
+  moveSelectablePopoverHighlight,
+  NO_ARTIFACT_ROWS,
+  NO_KEYS,
+  popoverItemKey,
+  SESSION_BROWSE_PAGE_SIZE,
+  shownNote,
+  type ArtifactBrowseState,
+  type ArtifactMentionRow,
+  type BotMentionRow,
+  type BrowseArtifactsMentionRow,
+  type BrowseHostsMentionRow,
+  type BrowseSessionsMentionRow,
+  type HostMentionRow,
+  type MentionBrowseScope,
+  type MentionView,
+  type ModelCandidateMentionRow,
+  type PopoverItem,
+  type PopoverView,
+  type ProjectSessionMentionRow,
+  type SessionBrowseState,
+} from './prompt-box-items'
 import {
   POPOVER_SIDE_OFFSET,
   resolvePopoverPlacement,
@@ -156,7 +186,7 @@ import {
 } from './popover-position'
 import { usePromptChips } from './prompt-chips'
 import { ResizeGrip } from './resize-grip'
-import { commandSourceName } from './command-source'
+import { SlashItem } from './slash-item'
 import {
   applySlashChoice,
   isMultiAgentSlashCommand,
@@ -175,16 +205,11 @@ import {
   useRegularMentionableSessions,
 } from './session-mentions'
 import { useAttachmentRemoval } from './use-attachment-removal'
-import { useGitHubRefPicker, type GitHubRefPickerState } from './use-github-ref-picker'
-import { useMentionList, type MentionList } from './use-mention-list'
-import {
-  usePluginMentions,
-  type PluginMentionGroup,
-  type PluginMentions,
-  type PluginRow,
-} from './use-plugin-mentions'
+import { useGitHubRefPicker } from './use-github-ref-picker'
+import { useMentionList } from './use-mention-list'
+import { usePluginMentions, type PluginRow } from './use-plugin-mentions'
 import { useBoxText, type PromptBoxState } from './use-prompt-box'
-import { useSelectableArtifacts, type SelectableArtifactsNote } from './use-selectable-artifacts'
+import { useSelectableArtifacts } from './use-selectable-artifacts'
 import { usePanelProjectOwner } from '@renderer/stores/panel-owner'
 
 const HostFilePickerDialog = lazySoon(() =>
@@ -201,190 +226,8 @@ const HostFolderDialog = lazySoon(() =>
 // and `#` popovers and the attachments, kept in a draft, inside the Chat Composer's writing area.
 // What sends, and how, is each one's own.
 
-type BotMentionRow = { kind: 'bot'; bot: BotView }
-type AssignModelEntryRow = { kind: 'assign_model_entry' }
-type ModelCandidateMentionRow = { kind: 'model_candidate'; candidate: MatchedModelMentionCandidate }
-type BrowseSessionsMentionRow = {
-  kind: 'browse_sessions'
-  totalCount: number
-  moreCount?: number
-}
-type ProjectSessionMentionRow = {
-  kind: 'project_session'
-  session: GrantedBotSessionRow | MentionableSessionRow
-}
-type BrowseFilesMentionRow = { kind: 'browse_files' }
-/** `moreCount` is set on the row for the matches the first screen leaves out. */
-type BrowseArtifactsMentionRow = { kind: 'browse_artifacts'; moreCount?: number }
-type ArtifactMentionRow = { kind: 'artifact'; artifact: ArtifactSummary }
-const ASSIGN_MODEL_ENTRY_ROW: AssignModelEntryRow = { kind: 'assign_model_entry' }
-const BROWSE_FILES_ROW: BrowseFilesMentionRow = { kind: 'browse_files' }
-const BROWSE_ARTIFACTS_ROW: BrowseArtifactsMentionRow = { kind: 'browse_artifacts' }
-const SESSION_BROWSE_PAGE_SIZE = 40
-const ARTIFACT_BROWSE_PAGE_SIZE = 40
-/** Matching artifacts shown beside the other groups while a query is typed. */
-const ARTIFACT_MATCHES = 4
-const NO_ARTIFACT_ROWS: ArtifactMentionRow[] = []
-const NO_KEYS: (string | null)[] = []
-
-type PopoverItem =
-  | SlashCommand
-  | BotMentionRow
-  | AssignModelEntryRow
-  | ModelCandidateMentionRow
-  | BrowseSessionsMentionRow
-  | ProjectSessionMentionRow
-  | BrowseFilesMentionRow
-  | BrowseArtifactsMentionRow
-  | ArtifactMentionRow
-  | MentionRow
-  | BrowserTabMentionRow
-  | PluginRow
-  | GitHubRefRow
-
-/** What the `@` mention popover shows across inline model assignment, sessions, Bots, and workspace resources. */
-interface MentionView extends MentionList {
-  inBotChat: boolean
-  hasProject: boolean
-  currentProjectName: string | null
-  fileBrowseMode: boolean
-  sessionBrowseMode: boolean
-  sessionBrowseScope: SessionBrowseScope
-  showArchivedSessions: boolean
-  /** Hosts are still searching their archived sessions for the query. */
-  searchingArchived: boolean
-  totalSessionsCount: number
-  projectSessionsCount: number
-  browseFolder: MentionBrowseFolder | null
-  query: string
-  browseSessionsEntry: BrowseSessionsMentionRow | null
-  browseSessionsOverflow: BrowseSessionsMentionRow | null
-  projectSessions: ProjectSessionMentionRow[]
-  browseProjectSessions: ProjectSessionMentionRow[]
-  browseOtherSessions: ProjectSessionMentionRow[]
-  hasMoreBrowseSessions: boolean
-  showEmptySessionsNote: boolean
-  hasBotGrants: boolean
-  sessionLimitNotice: boolean
-  bots: BotMentionRow[]
-  hasModelAssignEntry: boolean
-  modelCandidates: ModelCandidateMentionRow[]
-  browseFiles: boolean
-  artifactBrowseMode: boolean
-  artifactsEntry: BrowseArtifactsMentionRow | null
-  artifacts: ArtifactMentionRow[]
-  hasMoreArtifacts: boolean
-  artifactsAvailable: number
-  artifactsNote: SelectableArtifactsNote | null
-  browserTabs: BrowserTabMentionRow[]
-  plugins: PluginMentions
-}
-
-interface MentionBrowseScope {
-  start: number
-  projectPath: string
-  folder: MentionBrowseFolder | null
-}
-
-interface SessionBrowseState {
-  start: number
-  scope: SessionBrowseScope
-  showArchived: boolean
-  visibleLimit: number
-}
-
-interface ArtifactBrowseState {
-  start: number
-  visibleLimit: number
-}
-
-type PopoverView =
-  'slash' | { kind: 'mention'; view: MentionView } | { kind: 'hash'; view: GitHubRefPickerState }
-
 /** Why there are no commands to list yet: none reported so far, or no project chosen. */
 export type SlashNote = 'loading' | 'chooseProject'
-
-const isBotRow = (item: PopoverItem): item is BotMentionRow => 'kind' in item && item.kind === 'bot'
-const isAssignModelEntryRow = (item: PopoverItem): item is AssignModelEntryRow =>
-  'kind' in item && item.kind === 'assign_model_entry'
-const isModelCandidateRow = (item: PopoverItem): item is ModelCandidateMentionRow =>
-  'kind' in item && item.kind === 'model_candidate'
-const isBrowseSessionsRow = (item: PopoverItem): item is BrowseSessionsMentionRow =>
-  'kind' in item && item.kind === 'browse_sessions'
-const isProjectSessionRow = (item: PopoverItem): item is ProjectSessionMentionRow =>
-  'kind' in item && item.kind === 'project_session'
-const isBrowseFilesRow = (item: PopoverItem): item is BrowseFilesMentionRow =>
-  'kind' in item && item.kind === 'browse_files'
-const isBrowseArtifactsRow = (item: PopoverItem): item is BrowseArtifactsMentionRow =>
-  'kind' in item && item.kind === 'browse_artifacts'
-const isArtifactRow = (item: PopoverItem): item is ArtifactMentionRow =>
-  'kind' in item && item.kind === 'artifact'
-const isMentionRow = (item: PopoverItem): item is MentionRow => 'positions' in item
-const isBrowserTabRow = (item: PopoverItem): item is BrowserTabMentionRow => 'browserTab' in item
-const isPluginRow = (item: PopoverItem): item is PluginRow => 'plugin' in item
-const isGitHubRefRow = (item: PopoverItem): item is GitHubRefRow => 'githubRef' in item
-
-function isSelectablePopoverItem(item: PopoverItem): boolean {
-  return !(isProjectSessionRow(item) && item.session.offline)
-}
-
-/** What a row is, whatever its place in the list; null for one that cannot be chosen. */
-function popoverItemKey(
-  item: PopoverItem,
-  plugins: PluginMentions | undefined,
-  commandKeys: ReadonlyMap<SlashCommand, string>,
-): string | null {
-  if (!isSelectablePopoverItem(item)) return null
-  if (isBotRow(item)) return `bot:${item.bot.id}`
-  if (isModelCandidateRow(item)) {
-    return `model:${item.candidate.agentId}:${item.candidate.modelId}`
-  }
-  if (isProjectSessionRow(item)) {
-    return `session:${item.session.clientHostId ?? ''}:${item.session.sessionId}`
-  }
-  if (isArtifactRow(item)) return `artifact:${item.artifact.id}`
-  if (isMentionRow(item)) {
-    return `${item.folder ? 'folder' : 'file'}:${item.rootPath ?? ''}\0${item.path}`
-  }
-  if (isBrowserTabRow(item)) return `tab:${item.id}`
-  if (isPluginRow(item)) {
-    const group = plugins?.groups[item.group]
-    return `plugin:${group?.source.pluginId}:${group?.decl.id}:${item.item.id}`
-  }
-  if (isGitHubRefRow(item)) {
-    return `ref:${item.item.owner}/${item.item.repo}:${item.item.kind}:${item.item.number}`
-  }
-  if (
-    isAssignModelEntryRow(item) ||
-    isBrowseSessionsRow(item) ||
-    isBrowseFilesRow(item) ||
-    isBrowseArtifactsRow(item)
-  ) {
-    return item.kind
-  }
-  return `command:${commandKeys.get(item)}`
-}
-
-function firstSelectablePopoverIndex(items: readonly PopoverItem[]): number {
-  return items.findIndex(isSelectablePopoverItem)
-}
-
-function moveSelectablePopoverHighlight(
-  items: readonly PopoverItem[],
-  current: number,
-  key: 'ArrowDown' | 'ArrowUp',
-): number {
-  if (items.length === 0) return -1
-  let next = current
-  for (let i = 0; i < items.length; i++) {
-    next = moveHighlight(next, items.length, key)
-    if (isSelectablePopoverItem(items[next]!)) return next
-  }
-  return current
-}
-
-/** A source with no items still shows a line when it is searching or failed. */
-const shownNote = (group: PluginMentionGroup) => group.error !== null || group.searching
 
 // Confine the portaled popup to the viewport instead of clipping ancestors such as New session's
 // ColumnScroller, which starts below the top bar.
@@ -663,6 +506,8 @@ export const PromptBox = memo(function PromptBox({
 
   // Tracks active "Reference files" browse mode and current drilled-in folder for this `@` trigger.
   const [browseScope, setBrowseScope] = useState<MentionBrowseScope | null>(null)
+  // Tracks second-level "Computers" browse mode when more than 4 computers exist.
+  const [hostBrowse, setHostBrowse] = useState<{ start: number } | null>(null)
   // Tracks second-level "Reference sessions" browse mode (resets every time `@` closes/reopens).
   const [sessionBrowse, setSessionBrowse] = useState<SessionBrowseState | null>(null)
   // Tracks second-level "Reference artifacts" browse mode, which resets the same way.
@@ -690,6 +535,9 @@ export const PromptBox = memo(function PromptBox({
   } else if (!shown && highlightTarget !== null) {
     setHighlightTarget(null)
   }
+  if (hostBrowse !== null && (!shown || mention?.start !== hostBrowse.start)) {
+    setHostBrowse(null)
+  }
   if (sessionBrowse !== null && (!shown || mention?.start !== sessionBrowse.start)) {
     setSessionBrowse(null)
   }
@@ -713,21 +561,30 @@ export const PromptBox = memo(function PromptBox({
     browseScope.start === mention.start &&
     browseScope.projectPath === projectPath
   const browseFolder = fileBrowseMode ? browseScope.folder : null
+  const hostBrowseMode =
+    shown &&
+    !fileBrowseMode &&
+    mention !== null &&
+    hostBrowse !== null &&
+    hostBrowse.start === mention.start
   const sessionBrowseMode =
     shown &&
     !fileBrowseMode &&
+    !hostBrowseMode &&
     mention !== null &&
     sessionBrowse !== null &&
     sessionBrowse.start === mention.start
   const artifactBrowseMode =
     shown &&
     !fileBrowseMode &&
+    !hostBrowseMode &&
     !sessionBrowseMode &&
     mention !== null &&
     artifactBrowse !== null &&
     artifactBrowse.start === mention.start
   // The first screen of the menu, with its groups, rather than a second-level list.
-  const firstScreen = shown && !fileBrowseMode && !sessionBrowseMode && !artifactBrowseMode
+  const firstScreen =
+    shown && !fileBrowseMode && !hostBrowseMode && !sessionBrowseMode && !artifactBrowseMode
   const sessionBrowseScope: SessionBrowseScope =
     sessionBrowseMode && hasSessionProject ? sessionBrowse.scope : 'all'
   const showArchivedSessions = sessionBrowseMode && !inBotChat ? sessionBrowse.showArchived : false
@@ -755,6 +612,7 @@ export const PromptBox = memo(function PromptBox({
   const [chipModePopover, setChipModePopover] = useState<{
     chipId: string
     targetAgentId: AgentId
+    targetHostId: string | null
     selectedModeId: string | null
     anchor: HTMLElement
   } | null>(null)
@@ -785,14 +643,74 @@ export const PromptBox = memo(function PromptBox({
     hostId,
   })
   const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
+  const mentionableHosts = useMentionableHosts({
+    enabled: shown && !fileBrowseMode && !sessionBrowseMode && !artifactBrowseMode,
+    composerHostId: hostId,
+    query:
+      shown && !fileBrowseMode && !sessionBrowseMode && !artifactBrowseMode ? mention!.query : null,
+  })
+  const { hostRows, browseHostsOverflow, browseHostRows } = useMemo(() => {
+    if (!mentionableHosts.hasMultipleHosts || !mention) {
+      return {
+        hostRows: [] as HostMentionRow[],
+        browseHostsOverflow: null as BrowseHostsMentionRow | null,
+        browseHostRows: [] as HostMentionRow[],
+      }
+    }
+    const matched = mentionableHosts.rows
+    if (hostBrowseMode) {
+      return {
+        hostRows: [] as HostMentionRow[],
+        browseHostsOverflow: null as BrowseHostsMentionRow | null,
+        browseHostRows: matched.map<HostMentionRow>((host) => ({ kind: 'host', host })),
+      }
+    }
+    const emptyQuery = mention.query.trim() === ''
+    if (emptyQuery) {
+      if (matched.length <= HOST_INLINE_LIMIT) {
+        return {
+          hostRows: matched.map<HostMentionRow>((host) => ({ kind: 'host', host })),
+          browseHostsOverflow: null as BrowseHostsMentionRow | null,
+          browseHostRows: [] as HostMentionRow[],
+        }
+      }
+      return {
+        hostRows: matched
+          .slice(0, HOST_INLINE_LIMIT - 1)
+          .map<HostMentionRow>((host) => ({ kind: 'host', host })),
+        browseHostsOverflow: {
+          kind: 'browse_hosts',
+          totalCount: mentionableHosts.totalCount,
+        } as const,
+        browseHostRows: [] as HostMentionRow[],
+      }
+    }
+    return {
+      hostRows: matched
+        .slice(0, HOST_INLINE_LIMIT)
+        .map<HostMentionRow>((host) => ({ kind: 'host', host })),
+      browseHostsOverflow:
+        matched.length > HOST_INLINE_LIMIT
+          ? ({
+              kind: 'browse_hosts',
+              totalCount: mentionableHosts.totalCount,
+              moreCount: matched.length - HOST_INLINE_LIMIT,
+            } as const)
+          : null,
+      browseHostRows: [] as HostMentionRow[],
+    }
+  }, [mentionableHosts, mention, hostBrowseMode])
   const grantedSessions = useBotGrantedSessions(
     activeBotId,
-    shown && !fileBrowseMode && !artifactBrowseMode ? mention!.query : null,
+    shown && !fileBrowseMode && !hostBrowseMode && !artifactBrowseMode ? mention!.query : null,
     box.sessionId,
   )
   const regularSessions = useRegularMentionableSessions({
-    enabled: shown && !inBotChat && !fileBrowseMode && !artifactBrowseMode,
-    query: shown && !inBotChat && !fileBrowseMode && !artifactBrowseMode ? mention!.query : null,
+    enabled: shown && !inBotChat && !fileBrowseMode && !hostBrowseMode && !artifactBrowseMode,
+    query:
+      shown && !inBotChat && !fileBrowseMode && !hostBrowseMode && !artifactBrowseMode
+        ? mention!.query
+        : null,
     excludeSessionId: box.sessionId,
     hostId,
     projectPath: hasSessionProject ? projectPath : null,
@@ -978,7 +896,7 @@ export const PromptBox = memo(function PromptBox({
   const files = useMentionList(
     draft,
     projectPath,
-    shown && !sessionBrowseMode && !artifactBrowseMode ? mention!.query : null,
+    shown && !hostBrowseMode && !sessionBrowseMode && !artifactBrowseMode ? mention!.query : null,
     fileBrowseMode,
     browseFolder,
     projectOwner,
@@ -1024,6 +942,7 @@ export const PromptBox = memo(function PromptBox({
       hasProject: hasSessionProject,
       currentProjectName,
       fileBrowseMode,
+      hostBrowseMode,
       sessionBrowseMode,
       sessionBrowseScope,
       showArchivedSessions,
@@ -1032,6 +951,9 @@ export const PromptBox = memo(function PromptBox({
       projectSessionsCount,
       browseFolder,
       query: shown && mention ? mention.query : '',
+      hosts: hostRows,
+      browseHostsOverflow,
+      browseHosts: browseHostRows,
       browseSessionsEntry,
       browseSessionsOverflow,
       projectSessions: projectSessionRows,
@@ -1060,6 +982,7 @@ export const PromptBox = memo(function PromptBox({
       hasSessionProject,
       currentProjectName,
       fileBrowseMode,
+      hostBrowseMode,
       sessionBrowseMode,
       sessionBrowseScope,
       showArchivedSessions,
@@ -1069,6 +992,9 @@ export const PromptBox = memo(function PromptBox({
       browseFolder,
       shown,
       mention,
+      hostRows,
+      browseHostsOverflow,
+      browseHostRows,
       browseSessionsEntry,
       browseSessionsOverflow,
       projectSessionRows,
@@ -1101,6 +1027,7 @@ export const PromptBox = memo(function PromptBox({
     shown &&
     modelAssignState === null &&
     (fileBrowseMode ||
+      hostBrowseMode ||
       sessionBrowseMode ||
       artifactBrowseMode ||
       artifactsEntry !== null ||
@@ -1108,6 +1035,8 @@ export const PromptBox = memo(function PromptBox({
       botRows.length > 0 ||
       hasModelAssignEntry ||
       modelCandidateRows.length > 0 ||
+      hostRows.length > 0 ||
+      browseHostsOverflow !== null ||
       browseSessionsEntry !== null ||
       browseSessionsOverflow !== null ||
       projectSessionRows.length > 0 ||
@@ -1171,6 +1100,7 @@ export const PromptBox = memo(function PromptBox({
     ? resolveMentionMenuLayout({
         inBotChat: listing.inBotChat,
         fileBrowseMode: listing.fileBrowseMode,
+        hostBrowseMode: listing.hostBrowseMode,
         sessionBrowseMode: listing.sessionBrowseMode,
         artifactBrowseMode: listing.artifactBrowseMode,
         hasBrowseArtifactsEntry: listing.artifactsEntry !== null,
@@ -1179,6 +1109,8 @@ export const PromptBox = memo(function PromptBox({
         agentCount: 0,
         hasModelAssignEntry: listing.hasModelAssignEntry,
         modelCandidateCount: listing.modelCandidates.length,
+        hasBrowseHostsEntry: listing.browseHostsOverflow !== null,
+        hostCount: listing.hostBrowseMode ? listing.browseHosts.length : listing.hosts.length,
         hasBrowseSessionsEntry:
           listing.browseSessionsEntry !== null || listing.browseSessionsOverflow !== null,
         sessionCount: listing.sessionBrowseMode
@@ -1200,27 +1132,31 @@ export const PromptBox = memo(function PromptBox({
     showing === 'slash'
       ? slashMatches
       : listing
-        ? listing.sessionBrowseMode
-          ? [...listing.browseProjectSessions, ...listing.browseOtherSessions]
-          : listing.fileBrowseMode
-            ? [...listing.rows]
-            : listing.artifactBrowseMode
-              ? listing.artifacts
-              : [
-                  ...(listing.hasModelAssignEntry ? [ASSIGN_MODEL_ENTRY_ROW] : []),
-                  ...listing.modelCandidates,
-                  ...(listing.browseSessionsEntry ? [listing.browseSessionsEntry] : []),
-                  ...listing.projectSessions,
-                  ...(listing.browseSessionsOverflow ? [listing.browseSessionsOverflow] : []),
-                  ...listing.bots,
-                  ...(listing.browseFiles ? [BROWSE_FILES_ROW] : []),
-                  ...(artifactsFirst ? [listing.artifactsEntry!] : []),
-                  ...listing.rows,
-                  ...listing.artifacts,
-                  ...(listing.artifactsEntry && !artifactsFirst ? [listing.artifactsEntry] : []),
-                  ...listing.browserTabs,
-                  ...listing.plugins.rows,
-                ]
+        ? listing.hostBrowseMode
+          ? listing.browseHosts
+          : listing.sessionBrowseMode
+            ? [...listing.browseProjectSessions, ...listing.browseOtherSessions]
+            : listing.fileBrowseMode
+              ? [...listing.rows]
+              : listing.artifactBrowseMode
+                ? listing.artifacts
+                : [
+                    ...(listing.hasModelAssignEntry ? [ASSIGN_MODEL_ENTRY_ROW] : []),
+                    ...listing.modelCandidates,
+                    ...listing.hosts,
+                    ...(listing.browseHostsOverflow ? [listing.browseHostsOverflow] : []),
+                    ...(listing.browseSessionsEntry ? [listing.browseSessionsEntry] : []),
+                    ...listing.projectSessions,
+                    ...(listing.browseSessionsOverflow ? [listing.browseSessionsOverflow] : []),
+                    ...listing.bots,
+                    ...(listing.browseFiles ? [BROWSE_FILES_ROW] : []),
+                    ...(artifactsFirst ? [listing.artifactsEntry!] : []),
+                    ...listing.rows,
+                    ...listing.artifacts,
+                    ...(listing.artifactsEntry && !artifactsFirst ? [listing.artifactsEntry] : []),
+                    ...listing.browserTabs,
+                    ...listing.plugins.rows,
+                  ]
         : hashListing
           ? hashListing.rows
           : []
@@ -1289,11 +1225,13 @@ export const PromptBox = memo(function PromptBox({
   }, [measurePlacement, scrollTick])
   // A list opens, and a new query or folder starts, on its first selectable row (or restored parent folder).
   const browseFolderKey = browseFolder ? `${browseFolder.rootPath ?? ''}\0${browseFolder.path}` : ''
-  const sessionBrowseKey = sessionBrowseMode
-    ? `:sessions:${sessionBrowseScope}:${showArchivedSessions ? '1' : '0'}`
-    : artifactBrowseMode
-      ? ':artifacts'
-      : ''
+  const sessionBrowseKey = hostBrowseMode
+    ? ':hosts'
+    : sessionBrowseMode
+      ? `:sessions:${sessionBrowseScope}:${showArchivedSessions ? '1' : '0'}`
+      : artifactBrowseMode
+        ? ':artifacts'
+        : ''
   // Named by what is typed even while nothing matches, so a list whose last row left is still known.
   const slashList = slash && slash.start !== slashDismissed ? `/${slash.start}:${slash.query}` : ''
   const mentionList =
@@ -1309,13 +1247,15 @@ export const PromptBox = memo(function PromptBox({
       ? rows.findIndex((item) =>
           highlightTarget === 'browse_files'
             ? isBrowseFilesRow(item)
-            : highlightTarget === 'browse_sessions'
-              ? isBrowseSessionsRow(item)
-              : highlightTarget === 'browse_artifacts'
-                ? isBrowseArtifactsRow(item)
-                : isMentionRow(item) &&
-                  item.folder &&
-                  mentionBrowseRestoreKey(item) === highlightTarget,
+            : highlightTarget === 'browse_hosts'
+              ? isBrowseHostsRow(item)
+              : highlightTarget === 'browse_sessions'
+                ? isBrowseSessionsRow(item)
+                : highlightTarget === 'browse_artifacts'
+                  ? isBrowseArtifactsRow(item)
+                  : isMentionRow(item) &&
+                    item.folder &&
+                    mentionBrowseRestoreKey(item) === highlightTarget,
         )
       : -1
   // Files match a moment after the typing, and are listed before artifacts, tabs and plugins.
@@ -1491,11 +1431,13 @@ export const PromptBox = memo(function PromptBox({
   const handleOpenModelChip = useCallback(
     (model: ModelMentionRef, element: HTMLElement, part?: string) => {
       if (!effectiveCanAssignModel) return
+      const targetHostId = model.clientHostId !== undefined ? model.clientHostId : hostId
       if (part === 'mode' && !inBotChat) {
         setModelAssignState(null)
         setChipModePopover({
           chipId: model.id,
           targetAgentId: model.agentId,
+          targetHostId,
           selectedModeId: model.mode ?? null,
           anchor: element,
         })
@@ -1511,11 +1453,41 @@ export const PromptBox = memo(function PromptBox({
           modelId: model.modelId,
           effort: model.effort ?? null,
           mode: model.mode ?? null,
+          targetHostId,
         },
       })
     },
-    [effectiveCanAssignModel, inBotChat],
+    [effectiveCanAssignModel, hostId, inBotChat],
   )
+  const chooseHost = (row: HostMentionRow) => {
+    if (!mention || !row.host.selectable) return
+    const liveText = editor.current?.text() ?? source.text
+    const token = addDraftHostMention(draft, liveText, {
+      hostId: row.host.hostId,
+      clientHostId: row.host.clientHostId,
+      name: row.host.name,
+      ...(row.host.hostName ? { hostName: row.host.hostName } : {}),
+      platform: row.host.platform,
+      status: row.host.status,
+    })
+    if (token === null) {
+      box.setError(t('mentions.computerLimit', { count: HOST_MENTION_LIMIT }))
+      return
+    }
+    setHostBrowse(null)
+    const before = `${liveText.slice(0, mention.start)}${token}`
+    const after = liveText.slice(mention.start + 1 + mention.query.length)
+    const nextText = after.startsWith(' ') ? `${before}${after}` : `${before} ${after}`
+    update(nextText, before.length + 1)
+  }
+  const chooseBrowseHosts = () => {
+    if (!mention) return
+    setHighlightTarget(null)
+    setBrowseScope(null)
+    setSessionBrowse(null)
+    setArtifactBrowse(null)
+    setHostBrowse({ start: mention.start })
+  }
   const chooseProjectSession = (row: ProjectSessionMentionRow) => {
     if (!mention || row.session.offline) return
     const liveText = editor.current?.text() ?? source.text
@@ -1599,6 +1571,8 @@ export const PromptBox = memo(function PromptBox({
     if (isGitHubRefRow(item)) chooseGitHubRef(item)
     else if (isAssignModelEntryRow(item)) openModelAssignPickerFromMention(null, 'rail')
     else if (isModelCandidateRow(item)) chooseModelCandidate(item)
+    else if (isHostRow(item)) chooseHost(item)
+    else if (isBrowseHostsRow(item)) chooseBrowseHosts()
     else if (isBrowseSessionsRow(item)) chooseBrowseSessions()
     else if (isBotRow(item)) chooseBot(item)
     else if (isProjectSessionRow(item)) chooseProjectSession(item)
@@ -1627,6 +1601,7 @@ export const PromptBox = memo(function PromptBox({
     if (mentionOpen && mention) {
       setMentionDismissed(mention.start)
       setBrowseScope(null)
+      setHostBrowse(null)
       setSessionBrowse(null)
       setArtifactBrowse(null)
       setSessionLimitNotice(null)
@@ -1677,6 +1652,11 @@ export const PromptBox = memo(function PromptBox({
     })
   }
 
+  const navigateBackFromHosts = () => {
+    setHighlightTarget('browse_hosts')
+    setHostBrowse(null)
+  }
+
   // Left arrow or back button exits the second-level session browser or steps up in folder browse mode.
   const navigateBackFromSessions = () => {
     setHighlightTarget('browse_sessions')
@@ -1690,6 +1670,10 @@ export const PromptBox = memo(function PromptBox({
   }
 
   const navigateUp = () => {
+    if (hostBrowse) {
+      navigateBackFromHosts()
+      return
+    }
     if (artifactBrowse) {
       navigateBackFromArtifacts()
       return
@@ -1779,6 +1763,17 @@ export const PromptBox = memo(function PromptBox({
         return true
       }
     }
+    if (mentionOpen && mention && hostBrowseMode && !modified && !composing) {
+      if (event.key === 'Tab' && rows.length === 0) {
+        event.preventDefault()
+        return true
+      }
+      if (event.key === 'Backspace' && mention.query === '') {
+        event.preventDefault()
+        navigateBackFromHosts()
+        return true
+      }
+    }
     // The artifact list has no scope for Tab to switch, so there it picks the row as elsewhere.
     if (mentionOpen && mention && artifactBrowseMode && !modified && !composing) {
       if (event.key === 'Tab' && rows.length === 0) {
@@ -1804,10 +1799,12 @@ export const PromptBox = memo(function PromptBox({
         caret: liveCaret,
         query: mention.query,
         fileBrowseMode,
+        hostBrowseMode,
         sessionBrowseMode,
         artifactBrowseMode,
         hasBrowseFolder: browseFolder !== null,
         activeIsBrowseFiles: Boolean(row && isBrowseFilesRow(row)),
+        activeIsBrowseHosts: Boolean(row && isBrowseHostsRow(row)),
         activeIsBrowseSessions: Boolean(row && isBrowseSessionsRow(row)),
         activeIsBrowseArtifacts: Boolean(row && isBrowseArtifactsRow(row)),
         activeIsFolder: Boolean(row && isMentionRow(row) && row.folder),
@@ -1826,6 +1823,11 @@ export const PromptBox = memo(function PromptBox({
         } else {
           openModelAssignPickerFromMention(null, 'rail')
         }
+        return true
+      }
+      if (arrowAction === 'enter_browse_hosts') {
+        event.preventDefault()
+        chooseBrowseHosts()
         return true
       }
       if (arrowAction === 'enter_browse_sessions') {
@@ -1872,7 +1874,7 @@ export const PromptBox = memo(function PromptBox({
       event.key === 'Enter' &&
       !modified &&
       mentionOpen &&
-      (fileBrowseMode || sessionBrowseMode || artifactBrowseMode) &&
+      (fileBrowseMode || hostBrowseMode || sessionBrowseMode || artifactBrowseMode) &&
       rows.length === 0
     ) {
       event.preventDefault()
@@ -1952,24 +1954,46 @@ export const PromptBox = memo(function PromptBox({
 
   const mentionModelAssignStart = 0
   const mentionModelAssignCount =
-    !listing || listing.fileBrowseMode || listing.sessionBrowseMode || listing.artifactBrowseMode
+    !listing ||
+    listing.fileBrowseMode ||
+    listing.hostBrowseMode ||
+    listing.sessionBrowseMode ||
+    listing.artifactBrowseMode
       ? 0
       : (listing.hasModelAssignEntry ? 1 : 0) + listing.modelCandidates.length
-  const mentionSessionsStart = mentionModelAssignStart + mentionModelAssignCount
+  const mentionHostsStart = mentionModelAssignStart + mentionModelAssignCount
+  const mentionHostsOverflowIndex = mentionHostsStart + (listing?.hosts.length ?? 0)
+  const mentionHostsTotal =
+    !listing ||
+    listing.fileBrowseMode ||
+    listing.hostBrowseMode ||
+    listing.sessionBrowseMode ||
+    listing.artifactBrowseMode
+      ? 0
+      : listing.hosts.length + (listing.browseHostsOverflow ? 1 : 0)
+  const mentionSessionsStart = mentionHostsStart + mentionHostsTotal
   const mentionSessionsRowsStart = mentionSessionsStart + (listing?.browseSessionsEntry ? 1 : 0)
   const mentionSessionsOverflowIndex =
     mentionSessionsRowsStart + (listing?.projectSessions.length ?? 0)
   const mentionSessionsTotal =
-    !listing || listing.fileBrowseMode || listing.sessionBrowseMode || listing.artifactBrowseMode
+    !listing ||
+    listing.fileBrowseMode ||
+    listing.hostBrowseMode ||
+    listing.sessionBrowseMode ||
+    listing.artifactBrowseMode
       ? 0
       : (listing.browseSessionsEntry ? 1 : 0) +
         listing.projectSessions.length +
         (listing.browseSessionsOverflow ? 1 : 0)
   const mentionBotsStart = mentionSessionsStart + mentionSessionsTotal
   const mentionTopCount =
-    !listing || listing.fileBrowseMode || listing.sessionBrowseMode || listing.artifactBrowseMode
+    !listing ||
+    listing.fileBrowseMode ||
+    listing.hostBrowseMode ||
+    listing.sessionBrowseMode ||
+    listing.artifactBrowseMode
       ? 0
-      : mentionModelAssignCount + mentionSessionsTotal + listing.bots.length
+      : mentionModelAssignCount + mentionHostsTotal + mentionSessionsTotal + listing.bots.length
   const mentionBrowseIndex = mentionTopCount
   const mentionBrowseEnd = mentionTopCount + (listing?.browseFiles ? 1 : 0)
   const mentionFilesStart = mentionBrowseEnd + (artifactsFirst ? 1 : 0)
@@ -1980,7 +2004,9 @@ export const PromptBox = memo(function PromptBox({
     mentionArtifactsEnd + (listing?.artifactsEntry && !artifactsFirst ? 1 : 0)
   const mentionPluginsBaseStart = mentionBrowserTabsStart + (listing?.browserTabs.length ?? 0)
 
-  const flatBrowse = Boolean(listing?.sessionBrowseMode || listing?.artifactBrowseMode)
+  const flatBrowse = Boolean(
+    listing?.hostBrowseMode || listing?.sessionBrowseMode || listing?.artifactBrowseMode,
+  )
   const artifactsEntryItem = listing?.artifactsEntry && (
     <BrowseArtifactsMentionItem
       id={optionId(mentionArtifactsEntryIndex)}
@@ -2065,6 +2091,7 @@ export const PromptBox = memo(function PromptBox({
           <ComposerEditor
             ref={editor}
             initialText={source.text}
+            readInitialText={() => readDraft(draft)}
             label={label}
             placeholder={placeholder}
             suggestion={suggestion}
@@ -2134,6 +2161,12 @@ export const PromptBox = memo(function PromptBox({
               >
                 {hashListing ? (
                   <GitHubRefHeading id={`${listId}-label`} picker={hashListing} />
+                ) : listing && listing.hostBrowseMode ? (
+                  <HostBrowseHeader
+                    id={`${listId}-label`}
+                    query={listing.query}
+                    onBack={navigateBackFromHosts}
+                  />
                 ) : listing && listing.sessionBrowseMode ? (
                   <SessionBrowseHeader
                     id={`${listId}-label`}
@@ -2199,6 +2232,7 @@ export const PromptBox = memo(function PromptBox({
                     showing === 'slash' ||
                     hashListing ||
                     Boolean(listing?.fileBrowseMode) ||
+                    Boolean(listing?.hostBrowseMode) ||
                     Boolean(listing?.sessionBrowseMode) ||
                     Boolean(listing?.artifactBrowseMode)
                       ? `${listId}-label`
@@ -2208,6 +2242,7 @@ export const PromptBox = memo(function PromptBox({
                     showing !== 'slash' &&
                     !hashListing &&
                     !listing?.fileBrowseMode &&
+                    !listing?.hostBrowseMode &&
                     !listing?.sessionBrowseMode &&
                     !listing?.artifactBrowseMode
                       ? label
@@ -2238,6 +2273,7 @@ export const PromptBox = memo(function PromptBox({
                       'grid auto-rows-max grid-cols-[fit-content(42%)_minmax(0,1fr)_auto] content-start',
                     rows.length === 0 &&
                       !listing?.showEmptySessionsNote &&
+                      !listing?.hostBrowseMode &&
                       !listing?.sessionBrowseMode &&
                       !listing?.artifactBrowseMode &&
                       !listing?.plugins.groups.some(shownNote) &&
@@ -2245,6 +2281,21 @@ export const PromptBox = memo(function PromptBox({
                   )}
                 >
                   <GlideHighlight className="-z-1 rounded-md" />
+                  {listing && mentionLayout && listing.hostBrowseMode && (
+                    <div role="group">
+                      {listing.browseHosts.map((row, i) => (
+                        <HostMentionItem
+                          key={row.host.key}
+                          id={optionId(i)}
+                          row={row.host}
+                          query={listing.query}
+                          highlighted={i === active}
+                          onHighlight={() => highlightRow(i)}
+                          onChoose={() => chooseHost(row)}
+                        />
+                      ))}
+                    </div>
+                  )}
                   {listing && mentionLayout && listing.sessionBrowseMode && (
                     <>
                       {listing.browseProjectSessions.length === 0 &&
@@ -2359,7 +2410,9 @@ export const PromptBox = memo(function PromptBox({
                           role="group"
                           aria-labelledby={`${listId}-model-assign`}
                           className={cn(
-                            (mentionLayout.showSessionsGroup || mentionLayout.showBotsGroup) &&
+                            (mentionLayout.showHostsGroup ||
+                              mentionLayout.showSessionsGroup ||
+                              mentionLayout.showBotsGroup) &&
                               'mb-1',
                           )}
                         >
@@ -2404,6 +2457,50 @@ export const PromptBox = memo(function PromptBox({
                               />
                             )
                           })}
+                        </div>
+                      )}
+                      {mentionLayout.showHostsGroup && (
+                        <div
+                          role="group"
+                          aria-labelledby={`${listId}-hosts`}
+                          className={cn(
+                            (mentionLayout.showSessionsGroup || mentionLayout.showBotsGroup) &&
+                              'mb-1',
+                          )}
+                        >
+                          <div
+                            id={`${listId}-hosts`}
+                            className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
+                          >
+                            <span className="shrink-0">{t('mentions.computers')}</span>
+                            <span className="min-w-0 truncate text-caption font-normal text-tertiary">
+                              {t('mentions.computersHint')}
+                            </span>
+                          </div>
+                          {listing.hosts.map((row, i) => {
+                            const index = mentionHostsStart + i
+                            return (
+                              <HostMentionItem
+                                key={row.host.key}
+                                id={optionId(index)}
+                                row={row.host}
+                                query={listing.query}
+                                highlighted={index === active}
+                                onHighlight={() => highlightRow(index)}
+                                onChoose={() => chooseHost(row)}
+                              />
+                            )
+                          })}
+                          {listing.browseHostsOverflow && (
+                            <BrowseHostsMentionItem
+                              id={optionId(mentionHostsOverflowIndex)}
+                              totalCount={listing.browseHostsOverflow.totalCount}
+                              moreCount={listing.browseHostsOverflow.moreCount}
+                              highlighted={mentionHostsOverflowIndex === active}
+                              onHighlight={() => highlightRow(mentionHostsOverflowIndex)}
+                              onChoose={chooseBrowseHosts}
+                            />
+                          )}
                         </div>
                       )}
                       {mentionLayout.showSessionsGroup && (
@@ -2673,6 +2770,8 @@ export const PromptBox = memo(function PromptBox({
                       ) : !isBotRow(item) &&
                         !isAssignModelEntryRow(item) &&
                         !isModelCandidateRow(item) &&
+                        !isHostRow(item) &&
+                        !isBrowseHostsRow(item) &&
                         !isBrowseSessionsRow(item) &&
                         !isProjectSessionRow(item) &&
                         !isBrowseFilesRow(item) &&
@@ -2721,7 +2820,8 @@ export const PromptBox = memo(function PromptBox({
                     more={
                       listing.fileBrowseMode
                         ? 0
-                        : mentionSessionsTotal +
+                        : mentionHostsTotal +
+                          mentionSessionsTotal +
                           listing.bots.length +
                           (listing.hasModelAssignEntry ? 1 : 0) +
                           listing.modelCandidates.length +
@@ -2819,12 +2919,17 @@ export const PromptBox = memo(function PromptBox({
             }
           }}
           anchor={chipModePopover?.anchor ?? null}
-          hostId={hostId}
+          hostId={chipModePopover?.targetHostId ?? hostId}
+          composerHostId={hostId}
           sessionId={box.sessionId}
           currentAgentId={agentId}
           targetAgentId={chipModePopover?.targetAgentId ?? null}
           selectedModeId={chipModePopover?.selectedModeId ?? null}
-          delegateById={assignAgents.delegateById}
+          delegateById={
+            (chipModePopover?.targetHostId ?? hostId) === hostId
+              ? assignAgents.delegateById
+              : undefined
+          }
           onSelectMode={(choice) => {
             if (!chipModePopover) return
             updateDraftModelMention(draft, chipModePopover.chipId, {
@@ -2887,109 +2992,3 @@ export const PromptBox = memo(function PromptBox({
     </>
   )
 })
-
-/**
- * A slash command's row: its name as the box draws it, what it does in the next column, and where
- * it comes from at the row's end: its plugin, Yours, Kettu, or the agent's mark for the agent's own.
- */
-function SlashItem({
-  id,
-  command,
-  agentId,
-  hostId,
-  highlighted,
-  onHighlight,
-  onChoose,
-}: {
-  id: string
-  command: SlashCommand
-  agentId: AgentId | null
-  hostId: string | null
-  highlighted: boolean
-  onHighlight: () => void
-  onChoose: () => void
-}) {
-  const skill = isSkillCommand(command)
-  const lower = command.name.trim().toLowerCase()
-  const isSwarmEntry = lower === 'swarm' || lower === 'swarm board'
-  return (
-    <div
-      role="option"
-      id={id}
-      aria-selected={highlighted}
-      data-highlighted={highlighted ? '' : undefined}
-      data-slash-kind={isSwarmEntry ? 'swarm' : skill ? 'skill' : 'command'}
-      // Pressing a row keeps the focus, and with it the caret, in the box.
-      onMouseDown={(event) => event.preventDefault()}
-      onMouseMove={onHighlight}
-      onClick={onChoose}
-      className="col-span-3 grid h-8 cursor-default grid-cols-subgrid items-center gap-x-5 rounded-md px-2 text-menu outline-none select-none"
-    >
-      <span className="flex min-w-0 items-center gap-1.5 font-medium text-primary">
-        {isSwarmEntry ? (
-          <Glyph icon={SWARM_ICON} className="size-3.25 shrink-0 text-control-on" />
-        ) : (
-          skill && <Glyph icon={SparklesIcon} className="size-3.25 shrink-0 text-control-on" />
-        )}
-        <span className="truncate">
-          <span className="text-tertiary">/</span>
-          {command.name}
-        </span>
-      </span>
-      <span className="truncate text-hint text-tertiary">{command.description}</span>
-      <SlashSource command={command} agentId={agentId} hostId={hostId} />
-    </div>
-  )
-}
-
-function SlashSource({
-  command,
-  agentId,
-  hostId,
-}: {
-  command: SlashCommand
-  agentId: AgentId | null
-  hostId: string | null
-}) {
-  const { t } = useTranslation('composer')
-  const swarmShortcut = useFormattedShortcut('toggleSwarm')
-  const name = commandSourceName(command.source, t)
-  const skill = isSkillCommand(command)
-  const lower = command.name.trim().toLowerCase()
-  const origin =
-    name === null ? (
-      agentId ? (
-        <AgentMark agent={agentId} size={14} hostId={hostId} />
-      ) : null
-    ) : (
-      <span className="max-w-32 truncate text-small text-tertiary">{name}</span>
-    )
-  if (lower === 'swarm board') {
-    return (
-      <span className="flex items-center gap-1.5">
-        <span className="ksw-badge ksw-badge--sm ksw-badge--accent">
-          {t('slash.swarmBoardBadge', { shortcut: swarmShortcut })}
-        </span>
-      </span>
-    )
-  }
-  if (lower === 'swarm') {
-    return (
-      <span className="flex items-center gap-1.5">
-        <span className="ksw-badge ksw-badge--sm ksw-badge--fox">
-          {t('slash.swarmPreviewBadge')}
-        </span>
-        {origin}
-      </span>
-    )
-  }
-  if (!skill) return origin ?? <span />
-  return (
-    <span className="flex items-center gap-1.5">
-      <span className="rounded bg-control-on-tint px-1.25 py-0.5 text-caption leading-none font-medium text-control-on">
-        {t('slash.skill')}
-      </span>
-      {origin}
-    </span>
-  )
-}

@@ -11,10 +11,17 @@
   --ui-ansc-text: var(--thread-muted);
 }
 /* A streaming reply grows at its own height: the height AI Answer writes and glides to would clip
-   its last line and lay out the thread on every frame. */
+   its last line and lay out the thread on every frame. Settled replies skip mounting AIAnswer and
+   share the same static layout rules here. */
 .ks-answer .ui-ansc__body {
+  overflow: visible clip;
+  margin: -4px 0;
   height: auto !important;
   transition: none;
+}
+.ks-answer .ui-ansc__inner {
+  display: flow-root;
+  padding: 4px 0;
 }
 .ks-answer .ui-ansc__card {
   position: relative;
@@ -49,6 +56,8 @@
 .ks-answer .ui-ansc__answer {
   font-size: inherit;
   line-height: inherit;
+  color: var(--ui-ansc-ink);
+  overflow-wrap: anywhere;
 }
 .ks-answer :is(.ui-ansc__card, .ui-ansc__body, .ui-ansc__inner, .ui-ansc__answer) {
   min-width: 0;

@@ -7,7 +7,7 @@ import { SUGGEST_MARKER_PROMPT } from '../next-message'
 import { PLAN_PROMPT } from '../plan-tool'
 import { sanitizePreviewText, sanitizeSnippet } from '../session-import/bounded-io'
 import { titleWithoutAhead, withoutAhead } from '../session-updates'
-import { guideBlock } from './guide'
+import { guideBlock, guidePrompt, type GuideFlags } from './guide'
 
 const HINT =
   'When a reply needs a diagram, write it as a fenced code block in Mermaid or SVG syntax, which ' +
@@ -136,5 +136,31 @@ describe('what an agent is told with every built-in tool off', () => {
     )
     expect(header(true, false)).toContain('Read earlier turns with the read_session_history tool')
     expect(header(true, false)).not.toContain('in full')
+  })
+
+  it('narrows the terminals trigger wording to a visible Kettu terminal tab and excludes one-shot shell commands (#12922)', () => {
+    const flags: GuideFlags = {
+      suggest: false,
+      market: false,
+      extensions: false,
+      computer: false,
+      passwords: false,
+      memory: false,
+    }
+    const withSkills = guidePrompt(flags, true, 'all')
+    expect(withSkills).toContain('a visible terminal tab in Kettu')
+    expect(withSkills).not.toContain('a terminal (')
+    expect(withSkills).toContain('Use your own shell for ordinary one-shot commands')
+    expect(withSkills).toContain('they do not need the kettu-terminals skill.')
+
+    const withGuideTool = guidePrompt(flags, false, 'all')
+    expect(withGuideTool).toContain('a visible terminal tab in Kettu')
+    expect(withGuideTool).toContain('Use your own shell for ordinary one-shot commands')
+    expect(withGuideTool).toContain('they do not need the terminals topic of read_kettu_guide.')
+
+    const withoutTerminals = guidePrompt({ ...flags, disabledGroups: ['terminal'] }, true, 'all')
+    expect(withoutTerminals).not.toContain('visible terminal tab')
+    expect(withoutTerminals).not.toContain('ordinary one-shot commands')
+    expect(withoutTerminals).not.toContain('kettu-terminals')
   })
 })

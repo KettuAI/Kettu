@@ -4,11 +4,29 @@ export const MINIMAX: AgentDefinition = {
   id: 'minimax',
   name: 'MiniMax Code',
   registryId: 'minimax-code',
-  // Every version needs better-sqlite3's binding, built only by its install script, so Kettu runs
-  // the user's own `mcode` instead of a script-free install of its own.
-  launch: { kind: 'binary', command: 'mcode', args: ['acp'] },
+  launch: {
+    kind: 'package',
+    package: '@minimax-ai/code-acp',
+    command: 'mcode',
+    args: ['acp'],
+    // Its official install script puts `mcode` in ~/.minimax-code/bin on macOS and Linux.
+    installedAt: ['.minimax-code/bin/mcode'],
+  },
   protocol: 'acp-providers',
-  install: { hint: 'detect.hint.minimax', url: 'https://agent.minimax.io' },
-  // The command its README lists, checked on 2026-11-15.
-  installs: { npm: '@minimax-ai/code' },
+  requiresNode: '>=22.19.0',
+  install: {
+    hint: 'detect.hint.node',
+    url: 'https://nodejs.org/en/download',
+    guide: 'https://agent.minimax.io',
+  },
+  // The official Unix install script (which manages its own compatible Node.js when needed) and
+  // global npm; the Windows PowerShell script writes a dynamic batch launcher that cannot unwrap
+  // without cmd.exe, so Windows uses Kettu's copy or npm.
+  installs: {
+    script: 'https://filecdn.minimax.chat/public/install.sh',
+    scriptBin: ['.minimax-code', 'bin'],
+    scriptHome: ['.minimax-code', 'bin'],
+    scriptFolderVariables: ['MCODE_INSTALL_DIR'],
+    npm: '@minimax-ai/code',
+  },
 }

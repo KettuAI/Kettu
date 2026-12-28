@@ -9,16 +9,21 @@ import {
   type SettingId,
 } from '@shared/settings-catalog'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SettingsContent } from '@renderer/features/settings/settings-page'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
 import { useClientParts, useSettingsSections } from '@renderer/features/settings/pages'
 import { hostScope, useSettingsHostStore } from '@renderer/stores/host-scope'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
+import { useAgentsStore } from '@renderer/stores/agents'
 import { hostSettingsPart } from '@shared/remote/host-admin'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import { useProjectsStore } from '@renderer/stores/projects'
+import { useProjectSettings } from '@renderer/features/project-settings/project-settings-model'
 import { receiveSshVault } from '@renderer/stores/ssh-vault'
 import {
+  openHarnessSettings,
   openSettings,
   openSettingsItem,
   openSettingsRow,
@@ -37,7 +42,7 @@ function SectionIds({ onIds }: { onIds: (ids: SettingsPart[]) => void }) {
 }
 
 describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (locale) => {
-  it('opens each of the 24 sections and legacy aliases without a crash', async () => {
+  it('opens each of the 25 sections and legacy aliases without a crash', async () => {
     applyLanguage(locale)
     seedStores()
 
@@ -45,7 +50,7 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
     const probe = render(<SectionIds onIds={(found) => (ids = found)} />)
     probe.unmount()
     expect(ids).toEqual([...SETTINGS_SECTIONS])
-    expect(ids).toHaveLength(24)
+    expect(ids).toHaveLength(25)
 
     // Opened as the section list opens one, starting from the first so no earlier run's choice
     // carries over.
@@ -60,7 +65,6 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
         guard.expectNoCrash(`Settings › ${id}`)
       }
       for (const [alias, expectedSection, expectedRow] of [
-        ['bots', 'workflows', 'bots-manage'],
         ['usage', 'storage', 'from-computer'],
         ['migration', 'storage', 'migration-orca'],
       ] as const) {
@@ -149,7 +153,8 @@ describe.each(['en', 'zh-CN'] as const)(
         const expectedBySection = [
           ['appearance', ['ui-size', 'zoom', 'text-size', 'code-size', 'terminal-size']],
           ['agents', ['started-working', 'started-reports', 'started-unarchived']],
-          ['workflows', ['workflow-steps', 'bots-max-concurrent']],
+          ['workflows', ['workflow-steps']],
+          ['bots', ['bots-max-concurrent']],
           ['devtools', ['autofix-max-failures']],
         ] as const
 
@@ -280,6 +285,14 @@ describe('Settings links', () => {
       render(<SettingsContent />, guard.rootOptions)
       for (const [from, row, section, item, shown] of [
         ['browser', 'proxy', 'advanced', null, 'browser-proxy'],
+        ['workflows', 'bots-manage', 'bots', null, 'bots-manage'],
+        [
+          'workflows',
+          'auto-archive-finished-bot-work',
+          'bots',
+          null,
+          'auto-archive-finished-bot-work',
+        ],
         ['workflows', 'workflow-custom-models', 'agents', 'codex', 'workflow-custom-models'],
         ['agents', 'workflow-custom-models', 'agents', 'codex', 'workflow-custom-models'],
         ['computer-use', 'no-allowed-apps', 'permissions', null, 'always-allow-apps'],
@@ -521,4 +534,223 @@ describe('Settings links', () => {
       guard.restore()
     }
   })
+
+  it('indexes the per-project Bots current-branch pointer in Settings search and opens Project settings > Worktrees (#12668)', async () => {
+    seedStores()
+    useSettingsHostStore.setState({ hostId: null })
+    useProjectSettings.setState({ shown: null })
+    useProjectsStore.setState({
+      projects: [
+        {
+          path: '/work/demo',
+          name: 'demo',
+          missing: false,
+          lastOpenedAt: 1,
+          repositories: [{ path: '/work/demo', name: 'demo', source: 'root', git: true }],
+        },
+      ],
+    })
+    useViewStore.setState({ projectPath: '/work/demo' })
+    openSettings('general')
+
+    const guard = mountGuard()
+    try {
+      applyLanguage('en')
+      const view = render(<SettingsContent />, guard.rootOptions)
+      await settle()
+      const search = view.baseElement.querySelector<HTMLInputElement>(
+        '.kettu-settings__search input',
+      )
+      expect(search).not.toBeNull()
+
+      for (const query of ['current branch', 'worktree', 'project worktree', 'bot']) {
+        act(() => {
+          fireEvent.change(search!, { target: { value: query } })
+        })
+        await settle()
+        const names = [...view.baseElement.querySelectorAll('.k-result b')].map(
+          (el) => el.textContent,
+        )
+        expect(names, `en query "${query}"`).toContain('Let Bots work on the current branch')
+      }
+
+      applyLanguage('zh-CN')
+      for (const query of ['当前分支', 'worktree', '项目工作树', 'Bot']) {
+        act(() => {
+          fireEvent.change(search!, { target: { value: query } })
+        })
+        await settle()
+        const names = [...view.baseElement.querySelectorAll('.k-result b')].map(
+          (el) => el.textContent,
+        )
+        expect(names, `zh-CN query "${query}"`).toContain('允许 Bot 直接改当前分支')
+      }
+
+      // Clicking the search result jumps to Developer tools › Worktrees where the pointer opens Project settings › Worktrees.
+      const matchButton = [
+        ...view.baseElement.querySelectorAll<HTMLButtonElement>('.k-result'),
+      ].find((btn) => btn.textContent?.includes('允许 Bot 直接改当前分支'))
+      expect(matchButton).not.toBeNull()
+      act(() => {
+        fireEvent.click(matchButton!)
+      })
+      await settle()
+      expect(useViewStore.getState().settings.section).toBe('devtools')
+      const row = view.baseElement.querySelector('[data-setting-row="bots-on-current-branch"]')
+      expect(row).not.toBeNull()
+      const openBtn = row!.querySelector('button')
+      expect(openBtn).not.toBeNull()
+      act(() => {
+        fireEvent.click(openBtn!)
+      })
+      await settle()
+      expect(useViewStore.getState().settings.open).toBe(false)
+      expect(useProjectSettings.getState().shown).toEqual({ path: '/work/demo', page: 'worktrees' })
+      guard.expectNoCrash('Settings › search › bots-on-current-branch')
+    } finally {
+      useProjectSettings.setState({ shown: null })
+      guard.restore()
+    }
+  })
+
+  it.each(['en', 'zh-CN'] as const)(
+    'mounts Settings › Harnesses and agent marks for Doubao CLI and GitLab Duo (%s)',
+    async (locale) => {
+      applyLanguage(locale)
+      seedStores()
+      const base = useAgentsStore.getState().byId['claude-code']!
+      const doubao = {
+        ...base,
+        id: 'doubao' as const,
+        harnessId: 'doubao' as const,
+        harnessName: 'Doubao CLI',
+        name: 'Doubao CLI',
+        launchCommand: 'doubao acp serve',
+        state: 'not-installed' as const,
+      }
+      const gitlabDuo = {
+        ...base,
+        id: 'gitlab-duo' as const,
+        harnessId: 'gitlab-duo' as const,
+        harnessName: 'GitLab Duo',
+        name: 'GitLab Duo',
+        launchCommand: 'duo acp',
+        state: 'not-installed' as const,
+      }
+      useAgentsStore.setState((s) => ({
+        byId: { ...s.byId, doubao, 'gitlab-duo': gitlabDuo },
+        order: [...s.order, 'doubao', 'gitlab-duo'],
+      }))
+      openSettings('harnesses')
+
+      const guard = mountGuard()
+      try {
+        render(
+          <>
+            <AgentMark agent="doubao" size={16} />
+            <AgentMark agent="doubao" size={16} mono />
+            <AgentMark agent="gitlab-duo" size={16} />
+            <AgentMark agent="gitlab-duo" size={16} mono />
+            <SettingsContent />
+          </>,
+          guard.rootOptions,
+        )
+        await settle()
+        guard.expectNoCrash(`Settings › harnesses (${locale})`)
+        for (const id of ['doubao', 'gitlab-duo'] as const) {
+          act(() => openSettingsItem('harnesses', id))
+          await settle()
+          guard.expectNoCrash(`Settings › harnesses › ${id} (${locale})`)
+        }
+      } finally {
+        guard.restore()
+      }
+    },
+  )
 })
+
+describe.each(['en', 'zh-CN'] as const)(
+  'Settings › Harnesses › DeepSeek Harness mounts cleanly (%s)',
+  (locale) => {
+    it('renders profile, active plugins, other-profile plugins, and warnings without crashing', async () => {
+      applyLanguage(locale)
+      seedStores()
+      const deepseekStatus = {
+        ...Object.values(useAgentsStore.getState().byId)[0]!,
+        id: 'deepseek' as const,
+        harnessId: 'deepseek' as const,
+        name: 'DeepSeek Harness',
+        harnessName: 'DeepSeek Harness',
+        version: '0.4.0-rc.1',
+        protocol: 'dsh-sdk' as const,
+      }
+      useAgentsStore.setState((state) => ({
+        byId: { ...state.byId, deepseek: deepseekStatus },
+        order: state.order.includes('deepseek') ? state.order : [...state.order, 'deepseek'],
+        details: {
+          ...state.details,
+          deepseek: {
+            cliVersion: null,
+            config: [],
+            dsh: {
+              profile: 'sdk-preset',
+              supportsPresets: true,
+              homeExists: true,
+              profileExists: true,
+              activePlugins: [
+                {
+                  name: 'dsh-rea',
+                  version: '0.5.1',
+                  title: 'DSH REA',
+                  description: 'MCP tool collection',
+                  status: 'enabled',
+                  source: 'bundle',
+                },
+                {
+                  name: '@local/custom-ui',
+                  version: '1.0.0',
+                  title: null,
+                  description: 'Custom panel plugin',
+                  status: 'disabled',
+                  source: 'bundle',
+                  hasClientUi: true,
+                },
+              ],
+              otherProfilePlugins: [
+                {
+                  name: 'dsh-pure',
+                  version: '1.2.0',
+                  title: 'DSH Pure',
+                  description: 'Custom modes and session panel',
+                  profiles: ['desktop', 'web'],
+                  enabledInOther: true,
+                  hasClientUi: true,
+                },
+              ],
+              otherProfiles: ['desktop', 'web'],
+              warnings: [
+                {
+                  plugin: 'dsh-broken',
+                  kind: 'incompatible',
+                  message: 'Plugin dsh-broken@0.1.0 is incompatible with dsh 0.4.0-rc.1',
+                  source: 'runtime',
+                },
+              ],
+              scannedAt: Date.now(),
+            },
+          },
+        },
+      }))
+
+      openHarnessSettings('deepseek')
+      const guard = mountGuard()
+      try {
+        render(<SettingsContent />, guard.rootOptions)
+        await settle()
+        guard.expectNoCrash(`Settings › Harnesses › DeepSeek Harness (${locale})`)
+      } finally {
+        guard.restore()
+      }
+    })
+  },
+)

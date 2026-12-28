@@ -53,6 +53,8 @@ export interface SidebarViewSessionNode<
   summary: TSummary
   children: readonly SidebarViewSessionNode<TSummary>[]
   subagents: readonly SidebarViewSessionSummary[]
+  /** Non-archived side chats of this session, aggregated for status filters and active-first ordering. */
+  sides?: readonly SidebarViewSessionSummary[]
   permissionCount: number
   running: boolean
   own?: {
@@ -231,6 +233,18 @@ export function sessionNodeStatusFlags(
       }
       if (isRunningTurn(agent)) running = true
       if (agent.status === 'starting') starting = true
+    }
+
+    if (current.sides) {
+      for (const side of current.sides) {
+        if (side.archivedAt != null) continue
+        if (side.permissionCount > 0 || side.folderAsk || hasWorkflowSessionWaiting(side)) {
+          waiting = true
+        }
+        if (isRunningTurn(side)) running = true
+        if (side.status === 'starting') starting = true
+        if (side.attention === 'unread') unread = true
+      }
     }
 
     for (const child of current.children) {

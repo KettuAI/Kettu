@@ -261,6 +261,108 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* Quick reply under a steered user message: left-aligned, softly framed so it stays distinct from
+   both the user bubble above it and the main turn's unframed prose below it. */
+.ks-quick-reply {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--spacing-scale));
+  align-self: flex-start;
+  max-width: min(100%, 85%);
+  min-width: 0;
+  margin-top: calc(2px * var(--spacing-scale));
+  padding: 8px 12px;
+  border: var(--border-width) solid var(--thread-line);
+  border-radius: var(--radius-card);
+  background: var(--bg-subtle);
+  color: var(--thread-prose);
+}
+.ks-quick-reply__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(12px * var(--spacing-scale));
+  min-width: 0;
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--thread-muted);
+}
+.ks-quick-reply__label {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  min-width: 0;
+  font-weight: var(--weight-medium);
+}
+.ks-quick-reply__status {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: var(--weight-normal);
+  color: var(--thread-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-quick-reply__interrupt {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+  height: calc(22px * var(--ui-scale));
+  padding: 0 7px;
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--thread-text);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-sm) ease,
+    border-color var(--duration-sm) ease,
+    color var(--duration-sm) ease;
+}
+.ks-quick-reply__interrupt:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--thread-ink);
+}
+.ks-quick-reply__interrupt:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.ks-quick-reply__interrupt:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-quick-reply__interrupt {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .ks-quick-reply__interrupt {
+  transition: none;
+}
+.ks-quick-reply__body {
+  min-width: 0;
+  font-size: calc(var(--prose-size) - 0.5px);
+  line-height: 1.55;
+  color: var(--thread-prose);
+  overflow-wrap: anywhere;
+}
+.ks-quick-reply__body p:first-child {
+  margin-top: 0;
+}
+.ks-quick-reply__body p:last-child {
+  margin-bottom: 0;
+}
+.ks-quick-reply__pending {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  font-size: var(--text-small);
+  color: var(--thread-muted);
+}
 .ks-user__meta {
   display: flex;
   align-items: center;

@@ -231,17 +231,6 @@ function valuesEqual(a: SQLOutputValue | undefined, b: SQLOutputValue | undefine
   return false
 }
 
-function rowsEqual(
-  baseRow: Record<string, SQLOutputValue>,
-  targetRow: Record<string, SQLOutputValue>,
-  columns: readonly string[],
-): boolean {
-  for (const col of columns) {
-    if (!valuesEqual(baseRow[col], targetRow[col])) return false
-  }
-  return true
-}
-
 interface TableSchema {
   name: string
   createSql: string
@@ -250,9 +239,18 @@ interface TableSchema {
   pkColumns: string[]
 }
 
+interface UpsertRow {
+  row: Record<string, SQLOutputValue>
+  /**
+   * Non-PK columns changed relative to `baseline` for an existing primary-key row, or `null` when
+   * the row is newly inserted (or has no baseline) and requires a full-row upsert.
+   */
+  changedColumns: string[] | null
+}
+
 interface TableDiff {
   schema: TableSchema
-  upserts: Record<string, SQLOutputValue>[]
+  upserts: UpsertRow[]
   deleteKeys: SQLInputValue[][]
   deleteRows: Record<string, SQLOutputValue>[]
 }
@@ -358,15 +356,25 @@ function computeDiffs(materializedPath: string, baselinePath: string | null): Ta
             baseByPk.set(encodeTuple(schema.pkColumns.map((col) => row[col])), row)
           }
         }
-        const sharedCols = schema.columns.filter((col) => baseColSet.has(col))
+        const pkSet = new Set(schema.pkColumns)
+        const nonPkSharedCols = schema.columns.filter(
+          (col) => !pkSet.has(col) && baseColSet.has(col),
+        )
         const targetKeys = new Set<string>()
-        const upserts: Record<string, SQLOutputValue>[] = []
+        const upserts: UpsertRow[] = []
         for (const row of targetRows) {
           const key = encodeTuple(schema.pkColumns.map((col) => row[col]))
           targetKeys.add(key)
           const prior = baseByPk.get(key)
-          if (!prior || !rowsEqual(prior, row, sharedCols)) {
-            upserts.push(row)
+          if (!prior) {
+            upserts.push({ row, changedColumns: null })
+          } else {
+            const changedColumns = nonPkSharedCols.filter(
+              (col) => !valuesEqual(prior[col], row[col]),
+            )
+            if (changedColumns.length > 0) {
+              upserts.push({ row, changedColumns })
+            }
           }
         }
         const deleteKeys: SQLInputValue[][] = []
@@ -400,11 +408,11 @@ function computeDiffs(materializedPath: string, baselinePath: string | null): Ta
           if (entry) entry.count++
           else targetCounts.set(key, { row, count: 1 })
         }
-        const upserts: Record<string, SQLOutputValue>[] = []
+        const upserts: UpsertRow[] = []
         const deleteRows: Record<string, SQLOutputValue>[] = []
         for (const [key, entry] of targetCounts) {
           const delta = entry.count - (baseCounts.get(key)?.count ?? 0)
-          for (let i = 0; i < delta; i++) upserts.push(entry.row)
+          for (let i = 0; i < delta; i++) upserts.push({ row: entry.row, changedColumns: null })
         }
         for (const [key, entry] of baseCounts) {
           const delta = entry.count - (targetCounts.get(key)?.count ?? 0)
@@ -462,7 +470,7 @@ function applyDiffsToSource(sourcePath: string, diffs: readonly TableDiff[]): vo
             const nonPkCols = commonCols.filter((col) => !pkSet.has(col))
             const colList = commonCols.map(quoteIdent).join(', ')
             const placeholders = commonCols.map(() => '?').join(', ')
-            const sql =
+            const fullUpsertSql =
               nonPkCols.length > 0
                 ? `INSERT INTO ${quotedTable} (${colList}) VALUES (${placeholders}) ` +
                   `ON CONFLICT (${schema.pkColumns.map(quoteIdent).join(', ')}) DO UPDATE SET ` +
@@ -470,9 +478,46 @@ function applyDiffsToSource(sourcePath: string, diffs: readonly TableDiff[]): vo
                     .map((col) => `${quoteIdent(col)} = excluded.${quoteIdent(col)}`)
                     .join(', ')
                 : `INSERT OR IGNORE INTO ${quotedTable} (${colList}) VALUES (${placeholders})`
-            const stmt = db.prepare(sql)
-            for (const row of diff.upserts) {
-              stmt.run(...commonCols.map((col) => row[col] as SQLInputValue))
+            let fullUpsertStmt: ReturnType<DatabaseSync['prepare']> | null = null
+            const getFullUpsert = () => (fullUpsertStmt ??= db.prepare(fullUpsertSql))
+
+            const pkWhere = schema.pkColumns.map((col) => `${quoteIdent(col)} IS ?`).join(' AND ')
+            const updateStmts = new Map<string, ReturnType<DatabaseSync['prepare']>>()
+            const getUpdateStmt = (cols: readonly string[]) => {
+              const cacheKey = cols.join('\0')
+              let stmt = updateStmts.get(cacheKey)
+              if (!stmt) {
+                const setClause = cols.map((col) => `${quoteIdent(col)} = ?`).join(', ')
+                stmt = db.prepare(`UPDATE ${quotedTable} SET ${setClause} WHERE ${pkWhere}`)
+                updateStmts.set(cacheKey, stmt)
+              }
+              return stmt
+            }
+
+            let insertMissingStmt: ReturnType<DatabaseSync['prepare']> | null = null
+            const getInsertMissing = () =>
+              (insertMissingStmt ??= db.prepare(
+                `INSERT INTO ${quotedTable} (${colList}) VALUES (${placeholders})`,
+              ))
+
+            for (const { row, changedColumns } of diff.upserts) {
+              if (changedColumns === null) {
+                getFullUpsert().run(...commonCols.map((col) => row[col] as SQLInputValue))
+                continue
+              }
+              const updateCols = changedColumns.filter(
+                (col) => sourceColSet.has(col) && !pkSet.has(col),
+              )
+              if (updateCols.length === 0) continue
+              const result = getUpdateStmt(updateCols).run(
+                ...updateCols.map((col) => row[col] as SQLInputValue),
+                ...schema.pkColumns.map((col) => row[col] as SQLInputValue),
+              )
+              // If the source row was deleted concurrently, insert the mirror's full row so the
+              // mirror's edit is not silently lost.
+              if (Number(result.changes) === 0) {
+                getInsertMissing().run(...commonCols.map((col) => row[col] as SQLInputValue))
+              }
             }
           }
           if (diff.deleteKeys.length > 0) {
@@ -489,7 +534,7 @@ function applyDiffsToSource(sourcePath: string, diffs: readonly TableDiff[]): vo
             const stmt = db.prepare(
               `INSERT INTO ${quotedTable} (${colList}) VALUES (${placeholders})`,
             )
-            for (const row of diff.upserts) {
+            for (const { row } of diff.upserts) {
               stmt.run(...commonCols.map((col) => row[col] as SQLInputValue))
             }
           }

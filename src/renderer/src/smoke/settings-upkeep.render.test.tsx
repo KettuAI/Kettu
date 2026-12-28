@@ -144,7 +144,7 @@ describe('Settings › idle sessions', () => {
     render(<SettingsContent />)
     await settle()
     expect(load).toHaveBeenCalledTimes(1)
-    expect(screen.getByText(/Memory is plentiful/)).toBeTruthy()
+    expect(screen.getByText(/Memory plentiful/)).toBeTruthy()
 
     act(() => openSettings('general'))
     await settle()
@@ -153,7 +153,7 @@ describe('Settings › idle sessions', () => {
     act(() => openSettings('agents'))
     await settle()
     expect(load).toHaveBeenCalledTimes(2)
-    expect(screen.getByText(/Memory is tight/)).toBeTruthy()
+    expect(screen.getByText(/Memory tight/)).toBeTruthy()
   })
 
   it('reveals configurable idle compaction parameters when enabled', async () => {

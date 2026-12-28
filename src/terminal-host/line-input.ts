@@ -605,6 +605,7 @@ export interface ExistingRunTarget {
     waiting: 'password' | null
   }
   pty: { readonly pid: number } | null
+  generation: number
   command: unknown
   lineInput: UnsubmittedInputTracker
   windowsBackground: ReadonlySet<number>
@@ -697,9 +698,14 @@ export function recheckExistingTerminalRun(
   return existingTerminalRunProblem(terminalId, target, readOnly, busy)
 }
 
+export type VerifiedErrorKind = 'gone' | 'restarted' | 'exited' | 'problem'
+
 export type VerifiedExistingRun<TResult> =
   | { kind: 'ok'; result: TResult }
-  | { kind: 'held'; processes?: readonly WindowsProcess[] | null }
+  | { kind: 'held'; waiting?: 'password'; processes?: readonly WindowsProcess[] | null }
+  | { kind: 'stopped'; processes?: readonly WindowsProcess[] | null }
+  | { kind: 'restarted'; processes?: readonly WindowsProcess[] | null }
+  | { kind: 'exited'; processes?: readonly WindowsProcess[] | null }
   | { kind: 'gone'; processes?: readonly WindowsProcess[] | null }
   | {
       kind: 'problem'
@@ -709,7 +715,9 @@ export type VerifiedExistingRun<TResult> =
 
 /**
  * Re-checks terminal eligibility after control is acquired and runs `run` synchronously with no
- * await between the final check and writing to the pty.
+ * await between the final check and writing to the pty. Captures `pty` and `generation` before
+ * any async Windows process sampling so a restart, exit, ownership revocation, turn end, or user
+ * takeover during sampling cannot write into the wrong shell.
  */
 export async function verifyAndRunExisting<TTarget extends ExistingRunTarget, TResult>(
   terminalId: string,
@@ -717,16 +725,37 @@ export async function verifyAndRunExisting<TTarget extends ExistingRunTarget, TR
   readOnly: boolean | undefined,
   env: ExistingRunCheckEnv & {
     refreshInfo: (target: TTarget) => void
-    hasControl: () => boolean
+    isLive: (target: TTarget) => boolean
+    controlKind: () => 'idle' | 'agent' | 'you' | 'asks'
   },
   run: (target: TTarget) => TResult,
 ): Promise<VerifiedExistingRun<TResult>> {
   const initial = getTarget()
+  if (!initial) return { kind: 'gone' }
+  const pty = initial.pty
+  if (!pty || initial.info.exitCode !== null) {
+    const problem = existingTerminalRunProblem(terminalId, initial, readOnly, false)
+    return problem ? { kind: 'problem', problem } : { kind: 'exited' }
+  }
+  const generation = initial.generation
   const processes =
-    initial && env.platform === 'win32' ? await sampleExistingRunProcesses(initial, env) : undefined
-  if (!env.hasControl()) return { kind: 'held', processes }
+    env.platform === 'win32' ? await sampleExistingRunProcesses(initial, env) : undefined
+  if (!env.isLive(initial)) return { kind: 'gone', processes }
+  if (initial.pty !== pty || initial.generation !== generation) {
+    return { kind: initial.pty ? 'restarted' : 'exited', processes }
+  }
+  if (initial.info.exitCode !== null) return { kind: 'exited', processes }
+  const control = env.controlKind()
+  if (control === 'you' || control === 'asks') {
+    return {
+      kind: 'held',
+      ...(initial.info.waiting === 'password' ? { waiting: 'password' as const } : {}),
+      processes,
+    }
+  }
+  if (control !== 'agent') return { kind: 'stopped', processes }
   const target = getTarget()
-  if (!target) return { kind: 'gone', processes }
+  if (target !== initial) return { kind: 'gone', processes }
   const problem = recheckExistingTerminalRun(
     terminalId,
     target,
@@ -736,6 +765,9 @@ export async function verifyAndRunExisting<TTarget extends ExistingRunTarget, TR
     processes,
   )
   if (problem) return { kind: 'problem', problem, processes }
+  if (target.pty !== pty || target.generation !== generation || target.info.exitCode !== null) {
+    return { kind: target.pty ? 'restarted' : 'exited', processes }
+  }
   return { kind: 'ok', result: run(target) }
 }
 
@@ -745,10 +777,10 @@ export async function runAgentInExisting<TTarget extends ExistingRunTarget>(
   terminalId: string,
   env: ExistingRunCheckEnv & {
     owned: () => TTarget
+    isLive: (target: TTarget) => boolean
     refreshInfo: (target: TTarget) => void
-    hasControl: () => boolean
-    exitedMessage: () => string
-    fail: (message: string) => Error
+    controlKind: () => 'idle' | 'agent' | 'you' | 'asks'
+    fail: (kind: VerifiedErrorKind, message?: string) => Error
     failure: (code: TerminalCallErrorCode, message: string) => TerminalCallAnswer
     agentAct: (
       act: () => Promise<Extract<TerminalCallAnswer, { result: unknown }>['result']>,
@@ -777,10 +809,10 @@ export async function runAgentInExisting<TTarget extends ExistingRunTarget>(
     )
     if (outcome.kind === 'ok') return outcome.result
     if (outcome.kind === 'held') {
-      const waiting = env.owned().info.waiting === 'password'
-      return { kind: 'held', ...(waiting ? { waiting: 'password' as const } : {}) }
+      return { kind: 'held', ...(outcome.waiting ? { waiting: outcome.waiting } : {}) }
     }
-    throw env.fail(outcome.kind === 'problem' ? outcome.problem.message : env.exitedMessage())
+    if (outcome.kind === 'stopped') throw new ControlWait('stopped')
+    throw env.fail(outcome.kind, outcome.kind === 'problem' ? outcome.problem.message : undefined)
   })
 }
 
@@ -791,7 +823,7 @@ export async function runReusedTerminal<TTarget extends ExistingRunTarget>(
     begin: () => Promise<() => void>
     getTarget: () => TTarget | null
     refreshInfo: (target: TTarget) => void
-    hasControl: () => boolean
+    controlKind: () => 'idle' | 'agent' | 'you' | 'asks'
     failure: (code: TerminalCallErrorCode, message: string) => TerminalCallAnswer
     execute: (target: TTarget) => Extract<TerminalCallAnswer, { result: unknown }>['result']
   },
@@ -813,12 +845,19 @@ export async function runReusedTerminal<TTarget extends ExistingRunTarget>(
       terminalId,
       env.getTarget,
       undefined,
-      env,
+      {
+        ...env,
+        isLive: (live) => env.getTarget() === live,
+      },
       env.execute,
     )
-    return outcome.kind === 'ok'
-      ? { answer: { result: outcome.result } }
-      : { answer: null, processes: outcome.processes }
+    if (outcome.kind === 'ok') return { answer: { result: outcome.result } }
+    if (outcome.kind === 'stopped') {
+      return {
+        answer: env.failure('stopped', 'The turn ended before the user handed the terminal back'),
+      }
+    }
+    return { answer: null, processes: outcome.processes }
   } finally {
     end()
   }

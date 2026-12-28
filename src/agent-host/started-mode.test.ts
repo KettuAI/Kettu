@@ -445,4 +445,32 @@ describe('the mode of a started session', () => {
     expect(safeUnrankedModeFrom(['build', 'plan'])).toBe('plan')
     expect(safeUnrankedModeFrom(['yolo', 'act'])).toBeNull()
   })
+
+  it('ranks Factory Droid autonomy_level modes without offering spec as startable or Full access (#12895)', () => {
+    expect(defaultMode('droid')).toBe('normal')
+    expect(fullAccessModeId('droid')).toBeNull()
+    expect(
+      ['spec', 'normal', 'auto-low', 'auto-medium', 'auto-high'].map((m) => modeRank('droid', m)),
+    ).toEqual([1, 1, 2, 2, 3])
+    expect(starterRank('droid', 'spec', true)).toBe(1)
+    expect(starterRank('droid', 'auto-high', false)).toBe(3)
+    expect(starterRank('droid', 'unknown', false)).toBe(1)
+    expect(startableModes('droid', 1)).toEqual(['normal'])
+    expect(startableModes('droid', 2)).toEqual(['normal', 'auto-low', 'auto-medium'])
+    expect(startableModes('droid', 3)).toEqual(['normal', 'auto-low', 'auto-medium', 'auto-high'])
+    expect(startableModes('droid', 4)).toEqual(['normal', 'auto-low', 'auto-medium', 'auto-high'])
+    expect(modeLabel('droid', 'auto-high').name).toBe('Auto (High)')
+    expect(modeLabel('droid', 'spec').name).toBe('Spec')
+    expect(startedMode('droid', 'spec', 3)).toBe('normal')
+    expect(startedMode('droid', 'full-access', 4)).toBe('normal')
+    expect(startedMode('droid', 'auto', 3)).toBe('auto-high')
+    expect(
+      started(
+        { harness: 'claude-code', mode: 'bypassPermissions' },
+        { harness: 'droid', mode: 'normal' },
+        undefined,
+        'same-scope',
+      ),
+    ).toBe('auto-high')
+  })
 })

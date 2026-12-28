@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StateCreator } from 'zustand'
-import type { BranchList, ChangedFile, CommitDetails, GitStatus, StashEntry } from '@shared/git'
+import type {
+  BranchList,
+  ChangedFile,
+  CommitDetails,
+  FileDiff,
+  GitStatus,
+  StashEntry,
+} from '@shared/git'
 
 interface EffectSlot {
   deps: readonly unknown[] | undefined
@@ -266,7 +273,10 @@ vi.mock('zustand', async () => {
 vi.mock('@renderer/lib/host', () => ({
   host: (method: string, params?: unknown) => hostMock(method, params),
   hostAt: vi.fn(() => new Promise(() => {})),
-  errorCode: () => undefined,
+  errorCode: (error: unknown) =>
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : undefined,
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }))
 
@@ -284,10 +294,18 @@ vi.mock('@renderer/stores/files', () => ({
     selector({ diffs: {} }),
 }))
 
+import { parseDiffFromFile } from '@pierre/diffs'
+import { extractDiffChangeRefs } from '@shared/diff-change'
 import {
+  beginRevertDiffChangeSelection,
+  beginUndoRevertDiffChangeSelection,
+  cancelRevertDiffChangeSelection,
   clearAllPartialForProject,
   collectPartialFileCommits,
+  completeRevertDiffChangeSelection,
   prunePartialSelections,
+  reconcilePartialSelections,
+  resolveExcludedKeysForSnapshot,
   restoreFileSelection,
   snapshotFileSelection,
   syncDiffSnapshot,
@@ -300,8 +318,11 @@ import { onHost } from '@renderer/lib/host-paths'
 import {
   clearPullRequestDraftRequests,
   clearPullRequestForm,
+  editCommitBoxMessage,
+  EMPTY_BOX,
   EMPTY_PULL_REQUEST_FORM,
   forgetHostGit,
+  generateCommitMessage,
   pullRequestDraftBranch,
   pullRequestDraftTarget,
   pullRequestFormKey,
@@ -310,6 +331,7 @@ import {
   requestPullRequestDraft,
   runGitOperation,
   setLeftOut,
+  updateCommitBox,
   updatePullRequestForm,
   useGitStore,
 } from '@renderer/stores/git'
@@ -335,8 +357,14 @@ import {
   changesRepoKey,
   clearChangesCache,
   clearCommitCaches,
+  clearFileDiffCache,
   currentRepoKey,
+  getCachedDiffBytesForTests,
+  loadCommitFileDiff,
+  loadFileDiff,
+  peekFileDiff,
   retryCommit,
+  setMaxCachedDiffBytesForTests,
   useBranches,
   useChanges,
   useCommit,
@@ -1744,6 +1772,708 @@ describe('git partial selection store (#11097)', () => {
     prunePartialSelections(repo, [changedFile('other.ts')], [])
     expect(collectPartialFileCommits(repo, ['src/app.ts'])).toEqual([])
   })
+
+  it('keeps an excluded later identical edit unticked when reverting an earlier identical edit (#11394)', async () => {
+    const baseIni = [
+      '[alpha]',
+      'enabled=false',
+      'alpha-end',
+      '[beta]',
+      'enabled=false',
+      'beta-end',
+      '[gamma]',
+      'level=0',
+      'gamma-end',
+      '',
+    ].join('\n')
+    const allEditedIni = [
+      '[alpha]',
+      'enabled=true',
+      'alpha-end',
+      '[beta]',
+      'enabled=true',
+      'beta-end',
+      '[gamma]',
+      'level=1',
+      'gamma-end',
+      '',
+    ].join('\n')
+    const afterAlphaRevertIni = [
+      '[alpha]',
+      'enabled=false',
+      'alpha-end',
+      '[beta]',
+      'enabled=true',
+      'beta-end',
+      '[gamma]',
+      'level=1',
+      'gamma-end',
+      '',
+    ].join('\n')
+    const headVer = 'a'.repeat(64)
+    const v1 = '1'.repeat(64)
+    const v2 = '2'.repeat(64)
+
+    const snap1 = buildSnapshotFromTexts('config.ini', baseIni, allEditedIni, headVer, v1)
+    const snap2 = buildSnapshotFromTexts('config.ini', baseIni, afterAlphaRevertIni, headVer, v2)
+    expect(snap1.changes).toHaveLength(3)
+    expect(snap1.changes[0]!.contentHash).toBe(snap1.changes[1]!.contentHash)
+    expect(snap2.changes).toHaveLength(2)
+
+    // Untick beta (index 1); alpha (0) and gamma (2) remain ticked -> [true, false, true].
+    toggleDiffChange(repo, snap1, 1)
+    const saved = snapshotFileSelection(repo, 'config.ini', null, {
+      snapshot: snap1,
+      changeIndex: 0,
+    })
+    expect(saved.revertedChange?.revertedExcluded).toBe(false)
+
+    // Begin revert of alpha (index 0): an in-flight background reconcile must not clobber beta.
+    const token = beginRevertDiffChangeSelection(repo, 'config.ini', {
+      oldVersion: headVer,
+      fromNewVersion: v1,
+      removedKey: saved.revertedChange!.revertedKey,
+    })
+    hostMock.mockImplementation(async () => {
+      throw new Error('should not fetch while revert is in flight')
+    })
+    await reconcilePartialSelections(repo, [changedFile('config.ini')], ['config.ini'])
+    expect(
+      useGitPartialSelectionStore.getState().byProject[repo]?.['config.ini']?.excludedKeys,
+    ).toEqual([`${snap1.changes[1]!.contentHash}:1`])
+
+    // Host confirms post-revert version v2. Pre-effect display helper immediately shows beta excluded.
+    completeRevertDiffChangeSelection(repo, 'config.ini', token, v2)
+    const snap2Keys = [`${snap2.changes[0]!.contentHash}:0`, `${snap2.changes[1]!.contentHash}:0`]
+    expect(
+      resolveExcludedKeysForSnapshot(
+        repo,
+        snap2,
+        snap2Keys,
+        useGitPartialSelectionStore.getState().byProject[repo]?.['config.ini'] ?? null,
+      ),
+    ).toEqual([`${snap2.changes[0]!.contentHash}:0`])
+
+    // Syncing the post-revert diff keeps beta unticked and leaves only gamma in the commit selection.
+    syncDiffSnapshot(repo, snap2)
+    const partial = collectPartialFileCommits(repo, ['config.ini'])
+    expect(partial).toHaveLength(1)
+    expect(partial[0]!.newVersion).toBe(v2)
+    expect(partial[0]!.changes).toEqual([snap2.changes[1]])
+  })
+
+  it('preserves intervening checkbox toggles when undoing a single-change revert (#11396)', async () => {
+    const baseIni = [
+      '[alpha]',
+      'enabled=false',
+      'alpha-end',
+      '[beta]',
+      'enabled=false',
+      'beta-end',
+      '[gamma]',
+      'level=0',
+      'gamma-end',
+      '',
+    ].join('\n')
+    const allEditedIni = [
+      '[alpha]',
+      'enabled=auto',
+      'alpha-end',
+      '[beta]',
+      'enabled=true',
+      'beta-end',
+      '[gamma]',
+      'level=1',
+      'gamma-end',
+      '',
+    ].join('\n')
+    const afterAlphaRevertIni = [
+      '[alpha]',
+      'enabled=false',
+      'alpha-end',
+      '[beta]',
+      'enabled=true',
+      'beta-end',
+      '[gamma]',
+      'level=1',
+      'gamma-end',
+      '',
+    ].join('\n')
+    const headVer = 'a'.repeat(64)
+    const v1 = '1'.repeat(64)
+    const v2 = '2'.repeat(64)
+
+    const snap1 = buildSnapshotFromTexts('config.ini', baseIni, allEditedIni, headVer, v1)
+    const snap2 = buildSnapshotFromTexts('config.ini', baseIni, afterAlphaRevertIni, headVer, v2)
+    expect(snap1.changes).toHaveLength(3)
+    expect(snap2.changes).toHaveLength(2)
+
+    // Start with all three changes ticked, revert alpha, then untick gamma while Undo bar is open.
+    const saved = snapshotFileSelection(repo, 'config.ini', null, {
+      snapshot: snap1,
+      changeIndex: 0,
+    })
+    const revertToken = beginRevertDiffChangeSelection(repo, 'config.ini', {
+      oldVersion: headVer,
+      fromNewVersion: v1,
+      removedKey: saved.revertedChange!.revertedKey,
+    })
+    completeRevertDiffChangeSelection(repo, 'config.ini', revertToken, v2)
+    syncDiffSnapshot(repo, snap2)
+
+    toggleDiffChange(repo, snap2, 1) // untick gamma -> [true, false]
+    expect(collectPartialFileCommits(repo, ['config.ini'])[0]?.changes).toEqual([snap2.changes[0]])
+
+    // Begin Undo guard: background reconcile during undo RPC must not mutate selection.
+    beginUndoRevertDiffChangeSelection(repo, 'config.ini')
+    hostMock.mockImplementation(async () => {
+      throw new Error('should not fetch while undo is in flight')
+    })
+    await reconcilePartialSelections(repo, [changedFile('config.ini')], ['config.ini'])
+
+    // Undo restores alpha (ticked) while keeping gamma unticked -> [true, true, false].
+    restoreFileSelection(repo, 'config.ini', null, saved)
+    const partial = collectPartialFileCommits(repo, ['config.ini'])
+    expect(partial).toHaveLength(1)
+    expect(partial[0]!.newVersion).toBe(v1)
+    expect(partial[0]!.changes).toEqual([snap1.changes[0], snap1.changes[1]])
+  })
+
+  it('merges identical-edit revert, intervening untick into leftOut, and undo (#11394 + #11396)', () => {
+    const baseIni = [
+      '[alpha]',
+      'enabled=false',
+      'alpha-end',
+      '[beta]',
+      'enabled=false',
+      'beta-end',
+      '[gamma]',
+      'level=0',
+      'gamma-end',
+      '',
+    ].join('\n')
+    const allEditedIni = [
+      '[alpha]',
+      'enabled=true',
+      'alpha-end',
+      '[beta]',
+      'enabled=true',
+      'beta-end',
+      '[gamma]',
+      'level=1',
+      'gamma-end',
+      '',
+    ].join('\n')
+    const afterAlphaRevertIni = [
+      '[alpha]',
+      'enabled=false',
+      'alpha-end',
+      '[beta]',
+      'enabled=true',
+      'beta-end',
+      '[gamma]',
+      'level=1',
+      'gamma-end',
+      '',
+    ].join('\n')
+    const headVer = 'a'.repeat(64)
+    const v1 = '1'.repeat(64)
+    const v2 = '2'.repeat(64)
+
+    const snap1 = buildSnapshotFromTexts('config.ini', baseIni, allEditedIni, headVer, v1)
+    const snap2 = buildSnapshotFromTexts('config.ini', baseIni, afterAlphaRevertIni, headVer, v2)
+
+    // Untick beta (identical to alpha), revert alpha -> beta stays unticked.
+    toggleDiffChange(repo, snap1, 1)
+    const saved = snapshotFileSelection(repo, 'config.ini', null, {
+      snapshot: snap1,
+      changeIndex: 0,
+    })
+    const revertToken = beginRevertDiffChangeSelection(repo, 'config.ini', {
+      oldVersion: headVer,
+      fromNewVersion: v1,
+      removedKey: saved.revertedChange!.revertedKey,
+    })
+    completeRevertDiffChangeSelection(repo, 'config.ini', revertToken, v2)
+    syncDiffSnapshot(repo, snap2)
+
+    // Untick gamma too: all remaining changes are unticked so the file moves to leftOut.
+    toggleDiffChange(repo, snap2, 1)
+    expect(useGitStore.getState().leftOut[repo]).toContain('config.ini')
+
+    // Click Undo: alpha returns ticked, file leaves leftOut, beta and gamma stay unticked.
+    restoreFileSelection(repo, 'config.ini', null, saved)
+    expect(useGitStore.getState().leftOut[repo] ?? []).not.toContain('config.ini')
+    const partial = collectPartialFileCommits(repo, ['config.ini'])
+    expect(partial).toHaveLength(1)
+    expect(partial[0]!.changes).toEqual([snap1.changes[0]])
+
+    // Cancelling a failed revert guard leaves no stuck state.
+    const failedToken = beginRevertDiffChangeSelection(repo, 'config.ini', {
+      oldVersion: headVer,
+      fromNewVersion: v1,
+      removedKey: saved.revertedChange!.revertedKey,
+    })
+    cancelRevertDiffChangeSelection(repo, 'config.ini', failedToken)
+  })
+})
+
+function buildSnapshotFromTexts(
+  path: string,
+  oldText: string | null,
+  newText: string | null,
+  oldVersion: string | null,
+  newVersion: string | null,
+  oldPath: string | null = null,
+): DiffChangeSnapshot {
+  const parsed = parseDiffFromFile(
+    oldText === null ? null : { name: path, contents: oldText },
+    newText === null ? null : { name: path, contents: newText },
+  )
+  return {
+    path,
+    oldPath,
+    oldVersion,
+    newVersion,
+    changes: extractDiffChangeRefs({
+      oldLines: parsed.deletionLines,
+      newLines: parsed.additionLines,
+      hunks: parsed.hunks,
+      isPartial: parsed.isPartial,
+    }),
+  }
+}
+
+describe('unmounted DiffPreview partial-selection reconciliation (#11555)', () => {
+  const repo = '/workspace/unmounted-partial-repo'
+  const oldVer = 'a'.repeat(64)
+  const v1 = '1'.repeat(64)
+  const v2 = '2'.repeat(64)
+  const v3 = '3'.repeat(64)
+
+  const baseText = [
+    'const one = 1',
+    'const pad1 = true',
+    'const pad2 = true',
+    'const pad3 = true',
+    'const pad4 = true',
+    'const two = 2',
+    'const pad5 = true',
+    'const pad6 = true',
+    'const pad7 = true',
+    'const pad8 = true',
+    'const three = 3',
+    '',
+  ].join('\n')
+
+  const v1Text = baseText
+    .replace('const one = 1', 'const one = 10')
+    .replace('const two = 2', 'const two = 20')
+
+  // Disk edit while DiffPreview is unmounted: keeps excluded hunk 2 verbatim and adds hunk 3.
+  const v2Text = v1Text.replace('const three = 3', 'const three = 30')
+
+  // Disk edit that reverts the ticked hunk 1 so only the unticked hunk 2 remains.
+  const onlyExcludedText = baseText.replace('const two = 2', 'const two = 20')
+
+  beforeEach(() => {
+    hostMock.mockReset()
+    useGitStore.setState({ status: {}, leftOut: {}, running: {}, failed: {}, box: {} })
+    useGitPartialSelectionStore.setState({ byProject: {} })
+  })
+
+  it('reconciles stale versions and preserves unticked hunks when edited with DiffPreview unmounted', async () => {
+    const initial = buildSnapshotFromTexts('a.ts', baseText, v1Text, oldVer, v1)
+    expect(initial.changes).toHaveLength(2)
+    toggleDiffChange(repo, initial, 1) // untick hunk 2 (const two = 20)
+    expect(collectPartialFileCommits(repo, ['a.ts'])[0]?.newVersion).toBe(v1)
+
+    hostMock.mockImplementation(async (method) => {
+      if (method === 'git.fileDiff') {
+        return {
+          path: 'a.ts',
+          oldText: baseText,
+          newText: v2Text,
+          binary: false,
+          tooLarge: false,
+          oldVersion: oldVer,
+          newVersion: v2,
+        }
+      }
+      throw new Error(`unexpected method: ${method}`)
+    })
+
+    const outcome = await reconcilePartialSelections(repo, [changedFile('a.ts')], ['a.ts'])
+    expect(outcome).toEqual({ reconciledPaths: ['a.ts'], movedToLeftOut: [], failedPaths: [] })
+
+    const updated = collectPartialFileCommits(repo, ['a.ts'])
+    expect(updated).toHaveLength(1)
+    expect(updated[0]!.newVersion).toBe(v2)
+    // Hunk 1 and newly added hunk 3 are ticked; hunk 2 remains unticked.
+    expect(updated[0]!.changes).toHaveLength(2)
+    expect(updated[0]!.changes.map((c) => c.contentHash)).not.toContain(
+      initial.changes[1]!.contentHash,
+    )
+    expect(updated[0]!.changes[0]!.contentHash).toBe(initial.changes[0]!.contentHash)
+  })
+
+  it('moves file to leftOut when only unticked changes remain after an unmounted disk edit', async () => {
+    const initial = buildSnapshotFromTexts('a.ts', baseText, v1Text, oldVer, v1)
+    toggleDiffChange(repo, initial, 1) // untick hunk 2
+
+    hostMock.mockImplementation(async (method) => {
+      if (method === 'git.fileDiff') {
+        return {
+          path: 'a.ts',
+          oldText: baseText,
+          newText: onlyExcludedText,
+          binary: false,
+          tooLarge: false,
+          oldVersion: oldVer,
+          newVersion: v2,
+        }
+      }
+      throw new Error(`unexpected method: ${method}`)
+    })
+
+    const outcome = await reconcilePartialSelections(repo, [changedFile('a.ts')], ['a.ts'])
+    expect(outcome).toEqual({
+      reconciledPaths: ['a.ts'],
+      movedToLeftOut: ['a.ts'],
+      failedPaths: [],
+    })
+    expect(collectPartialFileCommits(repo, ['a.ts'])).toEqual([])
+    expect(useGitStore.getState().leftOut[repo]).toContain('a.ts')
+  })
+
+  it('clears stale partial selection when file becomes binary or too large, and keeps it on diff error', async () => {
+    const initial = buildSnapshotFromTexts('a.ts', baseText, v1Text, oldVer, v1)
+    toggleDiffChange(repo, initial, 1)
+
+    hostMock.mockRejectedValueOnce(new Error('transient read error'))
+    const failed = await reconcilePartialSelections(repo, [changedFile('a.ts')], ['a.ts'])
+    expect(failed.failedPaths).toEqual(['a.ts'])
+    expect(collectPartialFileCommits(repo, ['a.ts'])).toHaveLength(1)
+
+    hostMock.mockResolvedValueOnce({
+      path: 'a.ts',
+      oldText: null,
+      newText: null,
+      binary: true,
+      tooLarge: false,
+      oldVersion: null,
+      newVersion: null,
+    })
+    const cleared = await reconcilePartialSelections(repo, [changedFile('a.ts')], ['a.ts'])
+    expect(cleared.reconciledPaths).toEqual(['a.ts'])
+    expect(collectPartialFileCommits(repo, ['a.ts'])).toEqual([])
+  })
+
+  it('ignores out-of-order fileDiff responses superseded by a newer toggle', async () => {
+    const initial = buildSnapshotFromTexts('a.ts', baseText, v1Text, oldVer, v1)
+    toggleDiffChange(repo, initial, 1)
+
+    const slowDiff = deferred<FileDiff>()
+    hostMock.mockImplementation((method) => {
+      if (method === 'git.fileDiff') return slowDiff.promise
+      throw new Error(`unexpected method: ${method}`)
+    })
+
+    const pending = reconcilePartialSelections(repo, [changedFile('a.ts')], ['a.ts'])
+    // User ticks hunk 2 back on while the older fileDiff is still in flight.
+    toggleDiffChange(repo, initial, 1)
+    expect(collectPartialFileCommits(repo, ['a.ts'])).toEqual([])
+
+    slowDiff.resolve({
+      path: 'a.ts',
+      oldText: baseText,
+      newText: v2Text,
+      binary: false,
+      tooLarge: false,
+      oldVersion: oldVer,
+      newVersion: v2,
+    })
+    await pending
+    expect(collectPartialFileCommits(repo, ['a.ts'])).toEqual([])
+  })
+
+  it('reconciles stale unmounted partial selections for AI commit message and retries mid-flight conflict', async () => {
+    const initial = buildSnapshotFromTexts('a.ts', baseText, v1Text, oldVer, v1)
+    toggleDiffChange(repo, initial, 1)
+
+    let diffVersion = v2
+    let diffText = v2Text
+    let commitMessageCalls = 0
+    const sentVersions: (string | null)[] = []
+
+    hostMock.mockImplementation(async (method, params) => {
+      if (method === 'git.changes') return [changedFile('a.ts'), changedFile('b.ts')]
+      if (method === 'git.fileDiff') {
+        return {
+          path: 'a.ts',
+          oldText: baseText,
+          newText: diffText,
+          binary: false,
+          tooLarge: false,
+          oldVersion: oldVer,
+          newVersion: diffVersion,
+        }
+      }
+      if (method === 'git.commitMessage') {
+        commitMessageCalls++
+        const partial = (params as { partialFiles?: { newVersion: string | null }[] }).partialFiles
+        sentVersions.push(partial?.[0]?.newVersion ?? null)
+        // Simulate a concurrent edit right before the first commitMessage call.
+        if (commitMessageCalls === 1) {
+          diffVersion = v3
+          diffText = v2Text.replace('const one = 10', 'const one = 100')
+          throw Object.assign(new Error('a.ts changed on disk'), { code: 'conflict' })
+        }
+        return 'feat: update selected hunks'
+      }
+      throw new Error(`unexpected method: ${method}`)
+    })
+
+    const ok = await generateCommitMessage(repo, ['a.ts', 'b.ts'])
+    expect(ok).toBe(true)
+    expect(sentVersions).toEqual([v2, v3])
+    expect(useGitStore.getState().box[repo]?.message).toBe('feat: update selected hunks')
+    expect(collectPartialFileCommits(repo, ['a.ts'])[0]?.newVersion).toBe(v3)
+  })
+
+  it('reconciles a renamed partially-selected file when called with the new path', async () => {
+    const initial = buildSnapshotFromTexts('old-a.ts', baseText, v1Text, oldVer, v1)
+    toggleDiffChange(repo, initial, 1)
+
+    hostMock.mockImplementation(async (method) => {
+      if (method === 'git.fileDiff') {
+        return {
+          path: 'a.ts',
+          oldText: baseText,
+          newText: v2Text,
+          binary: false,
+          tooLarge: false,
+          oldVersion: oldVer,
+          newVersion: v2,
+        }
+      }
+      throw new Error(`unexpected method: ${method}`)
+    })
+
+    const renamed: ChangedFile = {
+      path: 'a.ts',
+      oldPath: 'old-a.ts',
+      status: 'renamed',
+      insertions: 2,
+      deletions: 1,
+    }
+    const outcome = await reconcilePartialSelections(repo, [renamed], ['a.ts'])
+    expect(outcome).toEqual({ reconciledPaths: ['a.ts'], movedToLeftOut: [], failedPaths: [] })
+    const collected = collectPartialFileCommits(repo, ['a.ts'])
+    expect(collected).toHaveLength(1)
+    expect(collected[0]!.oldPath).toBe('old-a.ts')
+    expect(collected[0]!.newVersion).toBe(v2)
+    expect(collected[0]!.changes).toHaveLength(2)
+  })
+
+  it('reconciles unmounted partial selections in runPrGuide instead of deadlocking on stale conflicts', async () => {
+    const initial = buildSnapshotFromTexts('a.ts', baseText, v1Text, oldVer, v1)
+    toggleDiffChange(repo, initial, 1)
+
+    let branch = 'main'
+    let tree: ChangedFile[] = [changedFile('a.ts'), changedFile('b.ts')]
+    let diffVersion = v2
+    let diffText = v2Text
+    let commitAttempts = 0
+    const sentVersions: (string | null)[] = []
+
+    const statusNow = (): GitStatus => ({
+      ...makeStatus(repo, { unstaged: tree.length }),
+      head: { branch, oid: '1'.repeat(40), detached: false },
+      defaultBranch: 'main',
+      push: {
+        kind: 'remote',
+        remote: 'origin',
+        github: { owner: 'octo', repo: 'repo' },
+        branch,
+        setUpstream: branch !== 'main',
+      },
+    })
+
+    hostMock.mockImplementation(async (method, params) => {
+      if (method === 'git.changes') return tree
+      if (method === 'git.status') return statusNow()
+      if (method === 'git.currentPullRequest') return null
+      if (method === 'git.fileDiff') {
+        return {
+          path: 'a.ts',
+          oldText: baseText,
+          newText: diffText,
+          binary: false,
+          tooLarge: false,
+          oldVersion: oldVer,
+          newVersion: diffVersion,
+        }
+      }
+      if (method === 'git.switchBranch') {
+        branch = (params as { branch: string }).branch
+        return { status: statusNow(), log: '' }
+      }
+      if (method === 'git.commitChanges') {
+        commitAttempts++
+        const partial = (params as { partialFiles?: { newVersion: string | null }[] }).partialFiles
+        sentVersions.push(partial?.[0]?.newVersion ?? null)
+        // First commit hits a mid-flight edit on disk; recovery reconciles to v3 so retry succeeds.
+        if (commitAttempts === 1) {
+          diffVersion = v3
+          diffText = v2Text.replace('const one = 10', 'const one = 100')
+          throw Object.assign(new Error('a.ts is stale'), { code: 'conflict' })
+        }
+        tree = []
+        return { status: statusNow(), log: '' }
+      }
+      if (method === 'git.publishBranch') {
+        return { status: statusNow(), log: '' }
+      }
+      throw new Error(`unexpected method: ${method}`)
+    })
+
+    let progress = NO_PROGRESS
+    const run = () =>
+      runPrGuide({
+        status: statusNow(),
+        branch: 'feat/reconcile',
+        message: 'feat: reconcile partial selection',
+        shown: { ticked: tree, leftOut: [] },
+        progress,
+        onProgress: (next) => (progress = next),
+        onStep: () => {},
+        isAlive: () => true,
+      })
+
+    const first = await run()
+    expect(first).toMatchObject({ kind: 'failed', step: 'commit' })
+    expect(sentVersions).toEqual([v2])
+    // Recovery reconciled the unmounted partial selection to v3 before returning.
+    expect(collectPartialFileCommits(repo, ['a.ts'])[0]?.newVersion).toBe(v3)
+
+    const retry = await run()
+    expect(retry).toMatchObject({ kind: 'done' })
+    expect(sentVersions).toEqual([v2, v3])
+    expect(collectPartialFileCommits(repo, ['a.ts'])).toEqual([])
+  })
+})
+
+describe('generateCommitMessage with existing or cleared text (#11317)', () => {
+  const repo = '/workspace/commit-message-repo'
+
+  beforeEach(() => {
+    hostMock.mockReset()
+    useGitStore.setState({ status: {}, leftOut: {}, running: {}, failed: {}, box: {} })
+    useGitPartialSelectionStore.setState({ byProject: {} })
+  })
+
+  it('writes the generated message when the box is empty, cleared after typing, or already has text', async () => {
+    let generated = 'feat: first draft'
+    hostMock.mockImplementation(async (method) => {
+      if (method === 'git.changes') return [changedFile('a.ts')]
+      if (method === 'git.commitMessage') return generated
+      throw new Error(`unexpected method: ${method}`)
+    })
+
+    // 1. Empty box.
+    expect(await generateCommitMessage(repo, ['a.ts'])).toBe(true)
+    expect(useGitStore.getState().box[repo]).toMatchObject({
+      message: 'feat: first draft',
+      edited: false,
+      writing: false,
+      problem: null,
+    })
+
+    // 2. Typed text then deleted it all.
+    editCommitBoxMessage(repo, 'temporary text')
+    expect(useGitStore.getState().box[repo]?.edited).toBe(true)
+    editCommitBoxMessage(repo, '')
+    expect(useGitStore.getState().box[repo]?.edited).toBe(false)
+
+    generated = 'feat: after clearing'
+    expect(await generateCommitMessage(repo, ['a.ts'])).toBe(true)
+    expect(useGitStore.getState().box[repo]).toMatchObject({
+      message: 'feat: after clearing',
+      edited: false,
+      writing: false,
+    })
+
+    // 3. Text is still present in the box when AI write is triggered.
+    editCommitBoxMessage(repo, 'manual wip note')
+    expect(useGitStore.getState().box[repo]?.edited).toBe(true)
+
+    generated = 'fix: replace existing text'
+    expect(await generateCommitMessage(repo, ['a.ts'])).toBe(true)
+    expect(useGitStore.getState().box[repo]).toMatchObject({
+      message: 'fix: replace existing text',
+      edited: false,
+      amendHead: null,
+      writing: false,
+      problem: null,
+    })
+  })
+
+  it('discards a late response if the box is edited while generation is in flight', async () => {
+    const pending = deferred<string>()
+    hostMock.mockImplementation(async (method) => {
+      if (method === 'git.changes') return [changedFile('a.ts')]
+      if (method === 'git.commitMessage') return pending.promise
+      throw new Error(`unexpected method: ${method}`)
+    })
+
+    editCommitBoxMessage(repo, 'before')
+    const run = generateCommitMessage(repo, ['a.ts'])
+    await flushMicrotasks()
+    editCommitBoxMessage(repo, 'typed during generation')
+    pending.resolve('stale ai output')
+
+    expect(await run).toBe(false)
+    expect(useGitStore.getState().box[repo]).toMatchObject({
+      message: 'typed during generation',
+      edited: true,
+      writing: false,
+    })
+  })
+
+  it('preserves user-typed text and edited state when generation fails', async () => {
+    hostMock.mockImplementation(async (method) => {
+      if (method === 'git.changes') return [changedFile('a.ts')]
+      if (method === 'git.commitMessage') throw new Error('model unavailable')
+      throw new Error(`unexpected method: ${method}`)
+    })
+
+    editCommitBoxMessage(repo, 'keep my draft')
+    expect(await generateCommitMessage(repo, ['a.ts'])).toBe(false)
+    expect(useGitStore.getState().box[repo]).toMatchObject({
+      message: 'keep my draft',
+      edited: true,
+      writing: false,
+      problem: 'model unavailable',
+    })
+  })
+
+  it('discards a late response if the box is reset by a commit while generation is in flight', async () => {
+    const pending = deferred<string>()
+    hostMock.mockImplementation(async (method) => {
+      if (method === 'git.changes') return [changedFile('a.ts')]
+      if (method === 'git.commitMessage') return pending.promise
+      throw new Error(`unexpected method: ${method}`)
+    })
+
+    const run = generateCommitMessage(repo, ['a.ts'])
+    await flushMicrotasks()
+    updateCommitBox(repo, { ...EMPTY_BOX })
+    pending.resolve('late ai output')
+
+    expect(await run).toBe(false)
+    expect(useGitStore.getState().box[repo]?.message).toBe('')
+  })
 })
 
 describe('useBranches cross-repository isolation (#10131)', () => {
@@ -1806,5 +2536,61 @@ describe('useBranches cross-repository isolation (#10131)', () => {
     const before = currentRepoKey(repoA)
     receiveGitStatus(makeStatus(repoA, { repoRoot: `${repoA}/nested` }))
     expect(currentRepoKey(repoA)).not.toBe(before)
+  })
+})
+
+describe('file diff cache byte budget (C10)', () => {
+  const repo = '/workspace/diff-budget-repo'
+  const makeDiff = (path: string, charCount: number) => ({
+    path,
+    oldText: 'a'.repeat(charCount),
+    newText: 'b'.repeat(charCount),
+    binary: false,
+    tooLarge: false,
+  })
+  const makeFile = (
+    path: string,
+  ): Pick<ChangedFile, 'path' | 'oldPath' | 'status' | 'insertions' | 'deletions'> => ({
+    path,
+    oldPath: null,
+    status: 'modified',
+    insertions: 1,
+    deletions: 1,
+  })
+
+  afterEach(() => {
+    setMaxCachedDiffBytesForTests(null)
+    clearFileDiffCache()
+    clearCommitCaches()
+    hostMock.mockReset()
+  })
+
+  it('evicts oldest diffs across working-tree and commit caches to stay within the combined byte cap', async () => {
+    // Each diff has ~4000 UTF-16 chars (~8256 bytes); 20 KB budget holds at most 2 diffs.
+    setMaxCachedDiffBytesForTests(20_000)
+    hostMock.mockImplementation(async (_method, params) => {
+      const { path } = params as { path: string }
+      return makeDiff(path, 2_000)
+    })
+
+    await loadFileDiff(repo, makeFile('wt-1.ts'), 1)
+    await loadFileDiff(repo, makeFile('wt-2.ts'), 1)
+    expect(peekFileDiff(repo, makeFile('wt-1.ts'))).not.toBeNull()
+    expect(peekFileDiff(repo, makeFile('wt-2.ts'))).not.toBeNull()
+    expect(getCachedDiffBytesForTests()).toBeLessThanOrEqual(20_000)
+
+    // Loading a commit diff pushes combined bytes over budget and evicts the oldest working-tree diff.
+    await loadCommitFileDiff(repo, '1'.repeat(40), makeFile('commit-1.ts'))
+    expect(getCachedDiffBytesForTests()).toBeLessThanOrEqual(20_000)
+    expect(peekFileDiff(repo, makeFile('wt-1.ts'))).toBeNull()
+    expect(peekFileDiff(repo, makeFile('wt-2.ts'))).not.toBeNull()
+
+    // An oversized single diff resolves to its caller without evicting smaller cached entries.
+    hostMock.mockImplementationOnce(async () => makeDiff('huge.ts', 20_000))
+    const huge = await loadFileDiff(repo, makeFile('huge.ts'), 1)
+    expect(huge.path).toBe('huge.ts')
+    expect(peekFileDiff(repo, makeFile('huge.ts'))).toBeNull()
+    expect(peekFileDiff(repo, makeFile('wt-2.ts'))).not.toBeNull()
+    expect(getCachedDiffBytesForTests()).toBeLessThanOrEqual(20_000)
   })
 })

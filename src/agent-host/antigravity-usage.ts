@@ -158,6 +158,7 @@ export type AntigravityAuthFailureKind = 'confirmed' | 'prompt'
 const MAX_CLI_LOG_TAIL_BYTES = 32 * 1024
 const CLI_LOG_LOOKBACK_MS = 2_000
 const MAX_VERIFICATION_URL_LENGTH = 2_048
+export const GOOGLE_VALIDATION_URL_FALLBACK = 'https://myaccount.google.com/security'
 const GOOGLE_VALIDATION_LEARN_MORE_FALLBACK = 'https://support.google.com/accounts?p=al_alert'
 const AGY_ACCOUNT_VERIFICATION_RE = /\bVALIDATION_REQUIRED\b|verify\s+your\s+account/i
 const AGY_LOG_VERIFICATION_HINT_RE =
@@ -483,12 +484,12 @@ async function resolveAgyLimitsErrorAction(
     ? await recentAgyCliLogVerificationAction(home, platform, sinceMs)
     : null
   if (!inline && !fromLog) return null
-  const url = fromLog?.url ?? inline?.url
+  const url = fromLog?.url ?? inline?.url ?? GOOGLE_VALIDATION_URL_FALLBACK
   const learnMoreUrl =
     fromLog?.learnMoreUrl ?? inline?.learnMoreUrl ?? GOOGLE_VALIDATION_LEARN_MORE_FALLBACK
   return {
     kind: 'verify-account',
-    ...(url ? { url } : {}),
+    url,
     ...(learnMoreUrl ? { learnMoreUrl } : {}),
   }
 }

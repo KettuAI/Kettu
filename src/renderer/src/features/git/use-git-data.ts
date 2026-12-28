@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type {
-  BranchList,
-  ChangedFile,
-  CommitDetails,
-  FileDiff,
-  LogCommit,
-  StashEntry,
+import {
+  changedFileCount,
+  estimateFileDiffBytes,
+  type BranchList,
+  type ChangedFile,
+  type CommitDetails,
+  type FileDiff,
+  type LogCommit,
+  type StashEntry,
 } from '@shared/git'
 import { BoundedMap } from '@renderer/lib/bounded-map'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -40,16 +42,119 @@ export interface FileDiffState extends Loaded<FileDiff> {
 }
 
 // One git.changes request per project per git status update, shared across cards and side panes.
-const changesCache = new BoundedMap<string, { updatedAt: number; load: Promise<ChangedFile[]> }>(64)
+interface CachedChangesEntry {
+  updatedAt: number
+  load: Promise<ChangedFile[]>
+  value?: ChangedFile[]
+}
+const changesCache = new BoundedMap<string, CachedChangesEntry>(64)
 
-// One git.fileDiff request per working-tree file per status revision, bounded so large repos stay light.
+// One git.fileDiff request per working-tree file per status revision, bounded by both count and
+// total retained byte size so large diffs across working-tree and commit caches stay light.
 const MAX_CACHED_DIFFS = 64
+export const DESKTOP_MAX_CACHED_DIFF_BYTES = 16 * 1024 * 1024
+export const WEB_MAX_CACHED_DIFF_BYTES = 6 * 1024 * 1024
+
 interface CachedFileDiff {
   revision: string
   load: Promise<FileDiff>
   value?: FileDiff
+  bytes: number
+  touchedAt: number
 }
 const fileDiffCache = new Map<string, CachedFileDiff>()
+let diffCacheTouchSeq = 0
+let totalCachedDiffBytes = 0
+let maxCachedDiffBytesOverride: number | null = null
+
+function isWebClient(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    (window as { kettu?: { client?: string } }).kettu?.client === 'web'
+  )
+}
+
+function maxCachedDiffBytes(): number {
+  if (maxCachedDiffBytesOverride !== null) return maxCachedDiffBytesOverride
+  return isWebClient() ? WEB_MAX_CACHED_DIFF_BYTES : DESKTOP_MAX_CACHED_DIFF_BYTES
+}
+
+function deleteFileDiffEntry(key: string): void {
+  const existing = fileDiffCache.get(key)
+  if (!existing) return
+  totalCachedDiffBytes = Math.max(0, totalCachedDiffBytes - existing.bytes)
+  fileDiffCache.delete(key)
+}
+
+function deleteCommitFileDiffEntry(key: string): void {
+  const existing = commitFileDiffCache.get(key)
+  if (!existing) return
+  totalCachedDiffBytes = Math.max(0, totalCachedDiffBytes - existing.bytes)
+  commitFileDiffCache.delete(key)
+}
+
+function evictDiffCachesToByteBudget(
+  protectedCache: 'working' | 'commit',
+  protectedKey: string,
+): void {
+  const budget = maxCachedDiffBytes()
+  while (totalCachedDiffBytes > budget) {
+    let victimCache: 'working' | 'commit' | null = null
+    let victimKey: string | null = null
+    let victimTouch = Number.POSITIVE_INFINITY
+
+    for (const [k, entry] of fileDiffCache) {
+      if (entry.bytes <= 0) continue
+      if (protectedCache === 'working' && k === protectedKey) continue
+      if (entry.touchedAt < victimTouch) {
+        victimTouch = entry.touchedAt
+        victimCache = 'working'
+        victimKey = k
+      }
+      break
+    }
+    for (const [k, entry] of commitFileDiffCache) {
+      if (entry.bytes <= 0) continue
+      if (protectedCache === 'commit' && k === protectedKey) continue
+      if (entry.touchedAt < victimTouch) {
+        victimCache = 'commit'
+        victimKey = k
+      }
+      break
+    }
+    if (victimCache === null || victimKey === null) break
+    if (victimCache === 'working') deleteFileDiffEntry(victimKey)
+    else deleteCommitFileDiffEntry(victimKey)
+  }
+}
+
+function recordResolvedDiffBytes(
+  cache: 'working' | 'commit',
+  key: string,
+  entry: { value?: FileDiff; bytes: number; touchedAt: number },
+  value: FileDiff,
+): void {
+  const bytes = estimateFileDiffBytes(value)
+  if (bytes > maxCachedDiffBytes()) {
+    // Do not retain a single oversized diff in cache or let it wipe smaller cached entries.
+    if (cache === 'working') deleteFileDiffEntry(key)
+    else deleteCommitFileDiffEntry(key)
+    return
+  }
+  totalCachedDiffBytes = Math.max(0, totalCachedDiffBytes - entry.bytes) + bytes
+  entry.value = value
+  entry.bytes = bytes
+  entry.touchedAt = ++diffCacheTouchSeq
+  // Keep Map order aligned with ascending `touchedAt` so LRU scans inspect the oldest first.
+  if (cache === 'working') {
+    fileDiffCache.delete(key)
+    fileDiffCache.set(key, entry as CachedFileDiff)
+  } else {
+    commitFileDiffCache.delete(key)
+    commitFileDiffCache.set(key, entry as CachedCommitFileDiff)
+  }
+  evictDiffCachesToByteBudget(cache, key)
+}
 
 function fileDiffCacheKey(
   projectPath: string,
@@ -67,12 +172,19 @@ function fileDiffRevision(
 }
 
 function rememberFileDiff(key: string, entry: CachedFileDiff): void {
-  if (fileDiffCache.has(key)) fileDiffCache.delete(key)
+  const prev = fileDiffCache.get(key)
+  if (prev) {
+    if (prev !== entry) {
+      totalCachedDiffBytes = Math.max(0, totalCachedDiffBytes - prev.bytes)
+    }
+    fileDiffCache.delete(key)
+  }
+  entry.touchedAt = ++diffCacheTouchSeq
   fileDiffCache.set(key, entry)
   while (fileDiffCache.size > MAX_CACHED_DIFFS) {
     const oldest = fileDiffCache.keys().next().value
     if (oldest === undefined || oldest === key) break
-    fileDiffCache.delete(oldest)
+    deleteFileDiffEntry(oldest)
   }
 }
 
@@ -96,14 +208,16 @@ export function loadFileDiff(
     oldPath: file.oldPath,
     ref: null,
   })
-  const entry: CachedFileDiff = { revision, load }
+  const entry: CachedFileDiff = { revision, load, bytes: 0, touchedAt: 0 }
   rememberFileDiff(key, entry)
   load.then(
     (value) => {
-      if (fileDiffCache.get(key) === entry) entry.value = value
+      if (fileDiffCache.get(key) === entry) {
+        recordResolvedDiffBytes('working', key, entry, value)
+      }
     },
     () => {
-      if (fileDiffCache.get(key) === entry) fileDiffCache.delete(key)
+      if (fileDiffCache.get(key) === entry) deleteFileDiffEntry(key)
     },
   )
   return load
@@ -119,7 +233,20 @@ export function peekFileDiff(
 
 /** Clears cached working-tree file diffs; intended for tests. */
 export function clearFileDiffCache(): void {
+  for (const entry of fileDiffCache.values()) {
+    totalCachedDiffBytes = Math.max(0, totalCachedDiffBytes - entry.bytes)
+  }
   fileDiffCache.clear()
+}
+
+/** Returns current retained byte estimate across working-tree and commit diff caches; intended for tests. */
+export function getCachedDiffBytesForTests(): number {
+  return totalCachedDiffBytes
+}
+
+/** Overrides the combined diff cache byte budget; intended for tests. */
+export function setMaxCachedDiffBytesForTests(bytes: number | null): void {
+  maxCachedDiffBytesOverride = bytes
 }
 
 /**
@@ -198,10 +325,16 @@ function loadChanges(
   const cached = changesCache.get(cacheKey)
   if (cached && cached.updatedAt === updatedAt) return cached.load
   const load = host('git.changes', { projectPath })
-  load.catch(() => {
-    if (changesCache.get(cacheKey)?.load === load) changesCache.delete(cacheKey)
-  })
-  changesCache.set(cacheKey, { updatedAt, load })
+  const entry: CachedChangesEntry = { updatedAt, load }
+  changesCache.set(cacheKey, entry)
+  load.then(
+    (value) => {
+      if (changesCache.get(cacheKey) === entry) entry.value = value
+    },
+    () => {
+      if (changesCache.get(cacheKey) === entry) changesCache.delete(cacheKey)
+    },
+  )
   return load
 }
 
@@ -255,6 +388,136 @@ export function useChanges(projectPath: string, enabled: boolean): Loaded<Change
   const repoRoot = useGitStore((s) => s.status[projectPath]?.repo?.root ?? null)
   const key = changesRepoKey(projectPath, repoRoot)
   return useLive(projectPath, enabled, (updatedAt) => loadChanges(projectPath, key, updatedAt), key)
+}
+
+export interface RepoChangesTarget {
+  key: string
+  projectPath: string
+}
+
+export interface RepoChangesEntry {
+  data: ChangedFile[] | null
+  error: string | null
+}
+
+const EMPTY_REPO_CHANGES_MAP: Readonly<Record<string, RepoChangesEntry>> = {}
+
+/**
+ * Reads live working-tree change lists for one or more dirty Git repositories, sharing
+ * `changesCache` with `useChanges` and triggering zero requests for clean repositories.
+ */
+export function useRepoChangesMap(
+  targets: readonly RepoChangesTarget[],
+): Readonly<Record<string, RepoChangesEntry>> {
+  const planSig = useGitStore((s) => {
+    const items: [string, string, string, number][] = []
+    for (let i = 0; i < targets.length; i++) {
+      const target = targets[i]!
+      const status = s.status[target.projectPath]
+      if (!status?.repo || status.stale || changedFileCount(status.changes) === 0) continue
+      items.push([
+        target.key,
+        target.projectPath,
+        changesRepoKey(target.projectPath, status.repo.root),
+        status.updatedAt,
+      ])
+    }
+    return items.length === 0 ? '' : JSON.stringify(items)
+  })
+
+  const dirtyPlans = useMemo((): {
+    key: string
+    projectPath: string
+    cacheKey: string
+    updatedAt: number
+  }[] => {
+    if (!planSig) return []
+    const parsed = JSON.parse(planSig) as [string, string, string, number][]
+    return parsed.map(([key, projectPath, cacheKey, updatedAt]) => ({
+      key,
+      projectPath,
+      cacheKey,
+      updatedAt,
+    }))
+  }, [planSig])
+
+  const [loaded, setLoaded] = useState<
+    Record<
+      string,
+      { cacheKey: string; updatedAt: number; data: ChangedFile[] | null; error: string | null }
+    >
+  >({})
+
+  useEffect(() => {
+    if (dirtyPlans.length === 0) return
+    let live = true
+    for (const plan of dirtyPlans) {
+      loadChanges(plan.projectPath, plan.cacheKey, plan.updatedAt).then(
+        (data) => {
+          if (!live) return
+          setLoaded((prev) => {
+            const existing = prev[plan.key]
+            if (
+              existing &&
+              existing.cacheKey === plan.cacheKey &&
+              existing.updatedAt === plan.updatedAt &&
+              existing.data === data &&
+              existing.error === null
+            ) {
+              return prev
+            }
+            return {
+              ...prev,
+              [plan.key]: {
+                cacheKey: plan.cacheKey,
+                updatedAt: plan.updatedAt,
+                data,
+                error: null,
+              },
+            }
+          })
+        },
+        (error: unknown) => {
+          if (!live) return
+          const message = errorMessage(error)
+          setLoaded((prev) => {
+            const existing = prev[plan.key]
+            return {
+              ...prev,
+              [plan.key]: {
+                cacheKey: plan.cacheKey,
+                updatedAt: plan.updatedAt,
+                data: existing?.cacheKey === plan.cacheKey ? existing.data : null,
+                error: message,
+              },
+            }
+          })
+        },
+      )
+    }
+    return () => {
+      live = false
+    }
+  }, [dirtyPlans])
+
+  return useMemo(() => {
+    if (dirtyPlans.length === 0) return EMPTY_REPO_CHANGES_MAP
+    const out: Record<string, RepoChangesEntry> = {}
+    for (const plan of dirtyPlans) {
+      const cached = changesCache.get(plan.cacheKey)
+      if (cached && cached.updatedAt === plan.updatedAt && cached.value !== undefined) {
+        out[plan.key] = { data: cached.value, error: null }
+        continue
+      }
+      const entry = loaded[plan.key]
+      if (entry && entry.cacheKey === plan.cacheKey) {
+        out[plan.key] = { data: entry.data, error: entry.error }
+      } else {
+        out[plan.key] = { data: null, error: null }
+      }
+    }
+    return out
+  }, [dirtyPlans, loaded])
 }
 
 /** Loads commits on the upstream that HEAD does not have yet while `enabled`. */
@@ -376,12 +639,14 @@ export function useDeletedGitPaths(projectPath: string): ReadonlySet<string> {
 
 // 单个 commit 的详情缓存（限制 LRU 64 条，避免深度代码审查无限累积）。
 
-// Immutable commit file diffs, bounded so inspecting large histories stays light.
+// Immutable commit file diffs, bounded by both count and combined byte budget.
 interface CachedCommitFileDiff {
   /** How many encodings had been chosen when it was read. */
   choices: number
   load: Promise<FileDiff>
   value?: FileDiff
+  bytes: number
+  touchedAt: number
 }
 const commitFileDiffCache = new Map<string, CachedCommitFileDiff>()
 
@@ -395,12 +660,19 @@ function commitFileDiffKey(
 }
 
 function rememberCommitFileDiff(key: string, entry: CachedCommitFileDiff): void {
-  if (commitFileDiffCache.has(key)) commitFileDiffCache.delete(key)
+  const prev = commitFileDiffCache.get(key)
+  if (prev) {
+    if (prev !== entry) {
+      totalCachedDiffBytes = Math.max(0, totalCachedDiffBytes - prev.bytes)
+    }
+    commitFileDiffCache.delete(key)
+  }
+  entry.touchedAt = ++diffCacheTouchSeq
   commitFileDiffCache.set(key, entry)
   while (commitFileDiffCache.size > MAX_CACHED_DIFFS) {
     const oldest = commitFileDiffCache.keys().next().value
     if (oldest === undefined || oldest === key) break
-    commitFileDiffCache.delete(oldest)
+    deleteCommitFileDiffEntry(oldest)
   }
 }
 
@@ -426,14 +698,16 @@ export function loadCommitFileDiff(
     ref: oid,
     ...(baseRef ? { baseRef } : {}),
   })
-  const entry: CachedCommitFileDiff = { choices, load }
+  const entry: CachedCommitFileDiff = { choices, load, bytes: 0, touchedAt: 0 }
   rememberCommitFileDiff(key, entry)
   load.then(
     (value) => {
-      if (commitFileDiffCache.get(key) === entry) entry.value = value
+      if (commitFileDiffCache.get(key) === entry) {
+        recordResolvedDiffBytes('commit', key, entry, value)
+      }
     },
     () => {
-      if (commitFileDiffCache.get(key) === entry) commitFileDiffCache.delete(key)
+      if (commitFileDiffCache.get(key) === entry) deleteCommitFileDiffEntry(key)
     },
   )
   return load
@@ -442,6 +716,9 @@ export function loadCommitFileDiff(
 /** Clears cached commit details and commit file diffs; intended for tests. */
 export function clearCommitCaches(): void {
   commitEntries.clear()
+  for (const entry of commitFileDiffCache.values()) {
+    totalCachedDiffBytes = Math.max(0, totalCachedDiffBytes - entry.bytes)
+  }
   commitFileDiffCache.clear()
 }
 

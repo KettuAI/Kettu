@@ -88,7 +88,9 @@ export class BridgeCalls {
   callBots(call: BotRemoteCall): Promise<BotRemoteAnswer> {
     const callId = this.nextCall++
     const timeoutMs =
-      call.kind === 'list_targets' || call.kind === 'account_context'
+      call.kind === 'list_targets' ||
+      call.kind === 'list_remote_bots' ||
+      call.kind === 'account_context'
         ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
         : call.kind === 'dispatch_session' || call.kind === 'move_bot'
           ? HOST_BRIDGE_DISPATCH_TIMEOUT_MS

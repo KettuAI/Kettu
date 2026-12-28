@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { closeSync, openSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +12,7 @@ import {
   relaunchArguments,
   relaunchEnv,
   RELAUNCH_SCRIPT,
+  verifyCrashHandler,
 } from './appimage'
 
 const UID = process.getuid?.() || 1000
@@ -150,6 +151,78 @@ describe.skipIf(process.platform === 'win32')('AppImage mounts', () => {
   it('does nothing as root or outside an AppImage', async () => {
     expect((await clean([mountLine(2, OLD)], { env: {} })).unmounted).toEqual([])
     expect((await clean([mountLine(2, OLD, { uid: '0' })], { uid: 0 })).unmounted).toEqual([])
+  })
+
+  it('verifies /proc/<pid> start time, state, uid, and exe before signaling a crash handler (#12464)', async () => {
+    await addProcess(200, { exe: `${OLD}/chrome_crashpad_handler` })
+
+    expect(await verifyCrashHandler(proc, UID, OLD, { pid: 200, startTime: '2000' })).toBe(true)
+    expect(await verifyCrashHandler(proc, UID, OLD, { pid: 200, startTime: '9999' })).toBe(false)
+    expect(await verifyCrashHandler(proc, UID, OLD, { pid: 200, startTime: null })).toBe(false)
+    expect(await verifyCrashHandler(proc, UID + 1, OLD, { pid: 200, startTime: '2000' })).toBe(
+      false,
+    )
+    expect(await verifyCrashHandler(proc, UID, OLDER, { pid: 200, startTime: '2000' })).toBe(false)
+
+    // Zombie state must not be signaled.
+    await writeFile(join(proc, '200', 'stat'), `200 (handler) Z 1 ${'0 '.repeat(17)}2000 0 0`)
+    expect(await verifyCrashHandler(proc, UID, OLD, { pid: 200, startTime: '2000' })).toBe(false)
+  })
+
+  it('skips SIGTERM when a handler PID is reused or lacks /proc/<pid>/stat (#12464)', async () => {
+    // Handler 200 is legitimate; while ending 200, PID 201 exits and is reused by an unrelated
+    // user process with a newer start time, and PID 202 is reused with a newer start time even
+    // while pointing to the handler binary.
+    await addProcess(200, { exe: `${OLD}/chrome_crashpad_handler` })
+    await addProcess(201, { exe: `${OLD}/chrome_crashpad_handler` })
+    await addProcess(202, { exe: `${OLD}/chrome_crashpad_handler` })
+    const killed: number[] = []
+    let mounts = [mountLine(1, CURRENT), mountLine(2, OLD)]
+    await setMounts(...mounts)
+    const replacePidSync = (pid: number, exe: string, started: number): void => {
+      const dir = join(proc, String(pid))
+      rmSync(dir, { recursive: true, force: true })
+      mkdirSync(join(dir, 'fd'), { recursive: true })
+      symlinkSync(exe, join(dir, 'exe'))
+      symlinkSync('/', join(dir, 'cwd'))
+      symlinkSync('/', join(dir, 'root'))
+      writeFileSync(join(dir, 'cmdline'), exe)
+      writeFileSync(join(dir, 'stat'), statLine(pid, started))
+    }
+    await cleanStaleMounts({
+      env: ENV,
+      execPath: `${CURRENT}/kettu`,
+      uid: UID,
+      proc,
+      log: { info: vi.fn(), warn: vi.fn() },
+      kill: (pid) => {
+        killed.push(pid)
+        if (killed.length === 1) {
+          const [reusedOther, reusedSameExe] = [200, 201, 202].filter((id) => id !== pid)
+          replacePidSync(reusedOther!, '/usr/bin/vim', 99999)
+          replacePidSync(reusedSameExe!, `${OLD}/chrome_crashpad_handler`, 99998)
+        }
+      },
+      wait: async () => {
+        for (const pid of killed) {
+          await rm(join(proc, String(pid)), { recursive: true, force: true })
+        }
+      },
+      unmount: async (dir) => {
+        mounts = mounts.filter((line) => !line.includes(` ${dir} `))
+        await setMounts(...mounts)
+        return true
+      },
+    })
+    // Only the first verified handler is signaled; both reused PIDs (unrelated binary and same
+    // handler binary with a newer start time) are skipped.
+    expect(killed).toHaveLength(1)
+
+    // A handler whose /proc/<pid>/stat cannot be read must never be killed.
+    await addProcess(300, { exe: `${OLDER}/chrome_crashpad_handler` })
+    await rm(join(proc, '300', 'stat'))
+    const result = await clean([mountLine(1, CURRENT), mountLine(3, OLDER)])
+    expect(result).toEqual({ unmounted: [], killed: [] })
   })
 
   it('names the main process and only its own crash handlers for a restart', async () => {

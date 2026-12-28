@@ -552,6 +552,11 @@
     filter: blur(14px) saturate(1.12);
     transform: scale(1.035);
   }
+  to {
+    opacity: 1;
+    filter: none;
+    transform: none;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .ks-drawn__cloud,
@@ -1510,6 +1515,11 @@ button.ks-tool-file:hover .ks-tool-file__name {
     filter: blur(4px);
     transform: translateY(4px);
   }
+  to {
+    opacity: 1;
+    filter: none;
+    transform: none;
+  }
 }
 @keyframes ks-rise-plain {
   from {
@@ -1520,12 +1530,7 @@ button.ks-tool-file:hover .ks-tool-file__name {
 /* The message Search or the outline went to, marked for a moment; the item's top spacing stays
    unmarked. User messages mark their bubble (or card / attachment tiles when there is no bubble)
    instead of flooding the full-width row and its hidden hover actions. */
-.ks-thread__column
-  > [data-message-id][data-found]:where(
-    :not(
-      :has(> .ks-user :is(.ks-user__bubble, .ks-from, .ks-genui-action__row, .ks-user__attachments))
-    )
-  ) {
+.ks-thread__column > [data-message-id][data-found]:not([data-user-found-surface]) {
   border-radius: var(--radius-md);
   background-clip: content-box;
   background-color: var(--match);
@@ -1539,7 +1544,7 @@ button.ks-tool-file:hover .ks-tool-file__name {
   > .ks-genui-action__row,
 .ks-thread__column
   > [data-message-id][data-found]
-  > .ks-user:where(:not(:has(> :is(.ks-user__bubble, .ks-from, .ks-genui-action))))
+  > .ks-user[data-user-surface='attachments']
   .ks-user__attachments
   [data-attachment-tile] {
   --ks-found-bg: color-mix(in srgb, var(--attention-dot) 16%, var(--ks-found-base));
@@ -1566,14 +1571,14 @@ button.ks-tool-file:hover .ks-tool-file__name {
 }
 .ks-thread__column
   > [data-message-id][data-found]
-  > .ks-user:where(:not(:has(> :is(.ks-user__bubble, .ks-from, .ks-genui-action))))
+  > .ks-user[data-user-surface='attachments']
   .ks-user__attachments
   [data-attachment-tile='file'] {
   --ks-found-base: var(--bg-subtle);
 }
 .ks-thread__column
   > [data-message-id][data-found]
-  > .ks-user:where(:not(:has(> :is(.ks-user__bubble, .ks-from, .ks-genui-action))))
+  > .ks-user[data-user-surface='attachments']
   .ks-user__attachments
   [data-attachment-tile='image'] {
   --ks-found-base: transparent;

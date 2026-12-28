@@ -1,73 +1,199 @@
-// Render smoke test for the Inbox page and sidebar sender list:
-// opens cleanly with messages and without messages, in English and Chinese.
+// Render smoke tests for Inbox:
+// - Opens every message kind (multi-item, failed repeat, hand_off, default_chosen, report, Bot,
+//   due reminder, all-clear, empty, narrow) in English and Chinese.
+// - Verifies sidebar entry is hidden when there are no messages (even with blocking requests)
+//   and appears as soon as the first message arrives, returning to Sessions when the last is removed.
+// - Verifies partial multi-item send, 6-second Undo (cancel & failure rollback), and auto-advance.
 
-import { cleanup, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentInboxItem } from '@shared/agent-inbox'
 import type { SessionReminder } from '@shared/session-reminders'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import InboxPage from '@renderer/features/inbox/inbox-page'
 import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
-import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
-import { buildInboxSenders, resolveItemSender } from '@renderer/features/inbox/senders-model'
+import { inboxUndoQueue, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import {
+  buildInboxSenders,
+  inboxSenderHostKey,
+  resolveItemSender,
+} from '@renderer/features/inbox/senders-model'
+import { ActivityBar } from '@renderer/features/sidebar/activity-bar'
+import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
+import { useBotsStore } from '@renderer/stores/bots'
+import { useRemindersStore } from '@renderer/stores/reminders'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { openOverview, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 const ITEMS: AgentInboxItem[] = [
   {
-    id: 'msg-report',
+    id: 'msg-items',
     sessionId: 'running',
+    routineId: 'rt-triage',
+    sender: { kind: 'routine', id: 'rt-triage' },
     agentId: 'codex',
-    kind: 'report',
-    renderKind: 'report',
-    title: 'The grid follows your week setting',
-    context: 'Weeks without entries stay as empty rows, so the columns no longer jump.',
-    taskTitle: 'Weekly habit grid view',
-    createdAt: 1_770_000_200_000,
-    updatedAt: 1_770_000_200_000,
+    kind: 'hand_off',
+    renderKind: 'question',
+    title: '3 feedback items for you',
+    intro: 'Reviewed 41 items; 3 need a call.',
+    context:
+      'Reviewed 41 items; 3 need a call.\n\n1. **DST offset**\n2. **Import crash**\n3. **Weekly home**',
+    taskTitle: 'Feedback triage',
+    createdAt: 1_770_000_600_000,
+    updatedAt: 1_770_000_600_000,
     unread: true,
     status: 'open',
-    suggestions: ['Merge it', 'Show me the phone version'],
-    finished: {
-      steps: 41,
-      durationMs: 38 * 60_000,
-      pullRequests: [
-        { url: 'https://github.com/org/repo/pull/208', repo: 'org/repo', number: 208 },
-      ],
-    },
+    finished: { steps: 12, durationMs: 6 * 60_000 },
+    items: [
+      {
+        id: 'dst',
+        title: 'Reminder fires early after DST',
+        tag: 'Impact',
+        context: 'Uses `+24h` in `src/reminders/schedule.ts`.',
+        choices: [
+          { id: 'fix', title: 'Fix now', recommended: true },
+          { id: 'v15', title: 'Move to 1.5' },
+          { id: 'skip', title: 'Ignore' },
+        ],
+      },
+      {
+        id: 'crash',
+        title: 'Crash importing 5,000 rows',
+        tag: 'Screenshots',
+        context: 'Same OOM as `#212`.',
+        choices: [
+          { id: 'merge', title: 'Merge into #212', recommended: true },
+          { id: 'separate', title: 'Track separately' },
+        ],
+      },
+      {
+        id: 'weekly',
+        title: 'Weekly view on home',
+        tag: 'Product',
+        choices: [
+          { id: 'opt', title: 'Make it an option', recommended: true },
+          { id: 'default', title: 'Make default' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'msg-fail',
+    sessionId: 'waiting',
+    routineId: 'rt-store',
+    sender: { kind: 'routine', id: 'rt-store' },
+    agentId: 'claude-code',
+    kind: 'failed',
+    renderKind: 'question',
+    title: 'App Store Connect session expired',
+    context: 'Session expired on Dec 26 at 16:00 (HTTP 401). Sign in again to resume.',
+    taskTitle: 'Store review check',
+    times: 3,
+    createdAt: 1_770_000_500_000,
+    updatedAt: 1_770_000_500_000,
+    unread: true,
+    status: 'open',
+    link: { label: 'Open App Store Connect', url: 'https://appstoreconnect.apple.com' },
+    suggestions: ['Signed in, retry now', 'Pause for a week'],
   },
   {
     id: 'msg-handoff',
-    sessionId: 'waiting',
-    agentId: 'claude-code',
+    sessionId: 'finished',
+    routineId: 'rt-deps',
+    sender: { kind: 'routine', id: 'rt-deps' },
+    agentId: 'codex',
     kind: 'hand_off',
     renderKind: 'question',
-    title: 'Renew the npm token before Tuesday',
-    context: 'Put the new one in the keychain under the same name.',
+    title: 'Renew npm token before Tuesday',
+    context: '1. Create an Automation token\n2. Store as `npm-publish`\n3. Click Done',
     taskTitle: 'Dependency watch',
-    createdAt: 1_770_000_100_000,
-    updatedAt: 1_770_000_100_000,
+    createdAt: 1_770_000_400_000,
+    updatedAt: 1_770_000_400_000,
     unread: true,
     status: 'open',
-    link: { label: 'npmjs.com', url: 'https://www.npmjs.com', subtitle: 'Access tokens' },
+    link: { label: 'npmjs.com', url: 'https://www.npmjs.com', subtitle: 'Access Tokens' },
+  },
+  {
+    id: 'msg-report',
+    sessionId: 'pinned',
+    agentId: 'claude-code',
+    kind: 'report',
+    renderKind: 'report',
+    title: '11 dependencies can upgrade directly',
+    context:
+      '## Summary\n\n| Package | Now | Latest |\n|---|---|---|\n| charts | 3.8.1 | 4.0.2 |\n\n```ts\nconst ok = true\n```',
+    taskTitle: 'Weekly upgrade check',
+    createdAt: 1_770_000_300_000,
+    updatedAt: 1_770_000_300_000,
+    unread: true,
+    status: 'open',
+    suggestions: ['Merge the 11 upgrades', 'Upgrade charts too'],
+    artifacts: [{ id: 'art_upgrade', title: 'Upgrade checklist', kind: 'document', version: 2 }],
+    finished: {
+      steps: 41,
+      durationMs: 51 * 60_000,
+      pullRequests: [{ url: 'https://github.com/org/repo/pull/97', repo: 'org/repo', number: 97 }],
+    },
+  },
+  {
+    id: 'msg-chosen',
+    sessionId: 'child',
+    agentId: 'claude-code',
+    kind: 'default_chosen',
+    renderKind: 'pick',
+    title: 'Kept old setting keys until 1.5',
+    context: 'Renamed 14 settings and kept aliases so upgrades never lose state.',
+    taskTitle: 'Rename settings keys',
+    createdAt: 1_770_000_200_000,
+    updatedAt: 1_770_000_200_000,
+    unread: false,
+    status: 'open',
+    options: [
+      { id: 'keep', title: 'Keep until 1.5', summary: 'No lost settings', recommended: true },
+      { id: 'drop', title: 'Delete now', summary: 'Cleaner code' },
+    ],
   },
 ]
 
 beforeEach(() => {
   seedStores()
+  inboxUndoQueue.clearForTest()
   useInboxUiStore.setState({
     selectedSenderKey: null,
+    allClearShown: false,
     narrowOpened: false,
+    heldUnreadSenderKey: null,
+    heldNewsSenderKey: null,
+    seenCollapsed: false,
     sentReplies: {},
+    drafts: {},
+    itemPicks: {},
+    optimisticCommits: [],
+    undoBanner: null,
+    busyBySender: {},
     requestCardOpen: false,
     activeRequestKey: null,
     enlargedDecision: null,
     inboxToast: null,
   })
+  useAgentInboxStore.setState({
+    byId: {},
+    hosts: {},
+    mutedByHost: {},
+    loadedHosts: { local: true },
+    supportsV2ByHost: { local: true },
+    loaded: true,
+  })
+  useRemindersStore.setState({ byId: {}, openBySession: {} })
+  openOverview()
 })
 
 afterEach(() => {
+  inboxUndoQueue.clearForTest()
+  vi.restoreAllMocks()
   cleanup()
   useAgentInboxStore.setState({ byId: {}, hosts: {}, loadedHosts: {}, loaded: false })
 })
@@ -75,7 +201,6 @@ afterEach(() => {
 describe.each(['en', 'zh-CN'] as const)('Inbox (%s)', (locale) => {
   it('renders empty state without errors', async () => {
     applyLanguage(locale)
-    useAgentInboxStore.setState({ byId: {}, hosts: {}, loadedHosts: { local: true }, loaded: true })
     render(
       <TooltipProvider>
         <InboxSenderList variant="activity" />
@@ -86,15 +211,33 @@ describe.each(['en', 'zh-CN'] as const)('Inbox (%s)', (locale) => {
     expect(document.querySelector('[data-kettu-region="inbox-empty"]')).toBeTruthy()
   })
 
-  it('renders sender list and message view with items without errors', async () => {
+  it('opens every message kind (items, failed, hand_off, report, default_chosen, bot) without crashing', async () => {
     applyLanguage(locale)
+    const bot = useBotsStore.getState().byId['release-bot']!
+    const botItem: AgentInboxItem = {
+      id: 'msg-bot',
+      sessionId: bot.mainSessionId ?? 'bot-main',
+      botId: bot.id,
+      sender: { kind: 'bot', id: bot.id },
+      agentId: 'codex',
+      kind: 'report',
+      renderKind: 'report',
+      title: 'Import test flaked again',
+      taskTitle: bot.name,
+      createdAt: 1_770_000_250_000,
+      updatedAt: 1_770_000_250_000,
+      unread: true,
+      status: 'open',
+    }
+    const allItems = [...ITEMS, botItem]
     useAgentInboxStore.setState({
-      byId: Object.fromEntries(ITEMS.map((i) => [i.id, i])),
-      hosts: Object.fromEntries(ITEMS.map((i) => [i.id, null])),
+      byId: Object.fromEntries(allItems.map((i) => [i.id, i])),
+      hosts: Object.fromEntries(allItems.map((i) => [i.id, null])),
       loadedHosts: { local: true },
       supportsV2ByHost: { local: true },
       loaded: true,
     })
+
     render(
       <TooltipProvider>
         <InboxSenderList variant="activity" />
@@ -102,9 +245,186 @@ describe.each(['en', 'zh-CN'] as const)('Inbox (%s)', (locale) => {
       </TooltipProvider>,
     )
     await settle()
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toContain(
-      'The grid follows your week setting',
+
+    // 1. Multi-item message opens first in To do without duplicating fallback context.
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('3 feedback items for you')
+    expect(document.querySelectorAll('[data-sub-item]')).toHaveLength(3)
+    expect(document.querySelectorAll('.k-ib-open')).toHaveLength(1)
+
+    // 2. Failed repeat message renders error box and repeat suffix in list.
+    const failRow = document.querySelector<HTMLButtonElement>(
+      `[data-inbox-sender="${inboxSenderHostKey(null, { kind: 'routine', id: 'rt-store' })}"]`,
+    )!
+    fireEvent.click(failRow)
+    await settle()
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(
+      'App Store Connect session expired',
     )
+    expect(document.querySelector('[data-kettu-region="inbox-error"]')).toBeTruthy()
+
+    // 3. Hand-off message renders link in attachments and Done + Later in fixed dock.
+    const handRow = document.querySelector<HTMLButtonElement>(
+      `[data-inbox-sender="${inboxSenderHostKey(null, { kind: 'routine', id: 'rt-deps' })}"]`,
+    )!
+    fireEvent.click(handRow)
+    await settle()
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(
+      'Renew npm token before Tuesday',
+    )
+    expect(document.querySelector('[data-kettu-region="inbox-dock"]')).toBeTruthy()
+
+    // 4. Report message renders Markdown table, PR, and artifact rows.
+    const reportRow = document.querySelector<HTMLButtonElement>(
+      `[data-inbox-sender="${inboxSenderHostKey(null, { kind: 'session', id: 'pinned' })}"]`,
+    )!
+    fireEvent.click(reportRow)
+    await settle()
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(
+      '11 dependencies can upgrade directly',
+    )
+    expect(document.querySelectorAll('.k-ib-att')).toHaveLength(2)
+
+    // 5. default_chosen renders side-by-side cards.
+    const chosenRow = document.querySelector<HTMLButtonElement>(
+      `[data-inbox-sender="${inboxSenderHostKey(null, { kind: 'session', id: 'child' })}"]`,
+    )!
+    fireEvent.click(chosenRow)
+    await settle()
+    expect(document.querySelector('[data-kettu-region="inbox-chosen"]')).toBeTruthy()
+
+    // 6. Bot message opens Bot live chat directly (no "Open session" button).
+    const botRow = document.querySelector<HTMLButtonElement>(
+      `[data-inbox-sender="${inboxSenderHostKey(null, { kind: 'bot', id: bot.id })}"]`,
+    )!
+    fireEvent.click(botRow)
+    await settle()
+    expect(document.querySelector('.k-ib-open')).toBeNull()
+  })
+})
+
+describe('Inbox entry visibility, partial items, 6s undo, and auto-advance', () => {
+  it('hides Inbox entry in Activity bar and Classic nav when empty (even with blocking requests) and shows on first message', async () => {
+    applyLanguage('en')
+    // Seed a waiting permission request while keeping Inbox empty.
+    useSessionsStore.setState((s) => ({
+      byId: {
+        ...s.byId,
+        waiting: { ...s.byId['waiting']!, status: 'awaiting_permission', permissionCount: 1 },
+      },
+    }))
+
+    function ClassicNavProbe() {
+      const { nav } = useSidebarNav()
+      return <div data-testid="classic-nav">{nav?.map((item) => item.id).join(',')}</div>
+    }
+
+    const { container } = render(
+      <TooltipProvider delay={0}>
+        <ActivityBar />
+        <ClassicNavProbe />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    expect(container.querySelector('[data-ab-item="overview"]')).toBeNull()
+    expect(screen.getByTestId('classic-nav').textContent).not.toContain('overview')
+
+    // First message arrives -> Inbox entry appears in both Classic and Activity bar.
+    act(() => {
+      useAgentInboxStore.setState({
+        byId: { 'first-msg': ITEMS[1]! },
+        hosts: { 'first-msg': null },
+      })
+    })
+    await settle()
+
+    expect(container.querySelector('[data-ab-item="overview"]')).toBeTruthy()
+    expect(screen.getByTestId('classic-nav').textContent).toContain('overview')
+  })
+
+  it('returns to Sessions automatically when the last message is removed while viewing Inbox', async () => {
+    applyLanguage('en')
+    const solo = ITEMS[2]!
+    useAgentInboxStore.setState({
+      byId: { [solo.id]: solo },
+      hosts: { [solo.id]: null },
+      loadedHosts: { local: true },
+      supportsV2ByHost: { local: true },
+      loaded: true,
+    })
+
+    render(
+      <TooltipProvider>
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(useViewStore.getState().main.kind).toBe('overview')
+
+    act(() => {
+      useAgentInboxStore.setState({ byId: {}, hosts: {} })
+    })
+    await settle()
+    expect(useViewStore.getState().main.kind).not.toBe('overview')
+  })
+
+  it('supports partial multi-item send, Undo cancelling without sending, rollback on failure, and auto-advance to all-clear', async () => {
+    applyLanguage('en')
+    const multi = ITEMS[0]!
+    useAgentInboxStore.setState({
+      byId: { [multi.id]: multi },
+      hosts: { [multi.id]: null },
+      loadedHosts: { local: true },
+      supportsV2ByHost: { local: true },
+      loaded: true,
+    })
+
+    const answerSpy = vi.spyOn(useAgentInboxStore.getState(), 'answer').mockResolvedValue(multi)
+
+    render(
+      <TooltipProvider>
+        <InboxSenderList variant="activity" />
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    // Pick 2 of 3 items -> button changes to "Send 2 now".
+    fireEvent.click(screen.getByRole('radio', { name: /Fix now/ }))
+    fireEvent.click(screen.getByRole('radio', { name: /Merge into #212/ }))
+    const sendBtn = screen.getByRole('button', { name: 'Send 2 now' })
+    fireEvent.click(sendBtn)
+    await settle()
+
+    // Delayed 6s undo: nothing sent yet, 2 items locked read-only, 1 remains open, Undo bar visible.
+    expect(answerSpy).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-kettu-region="inbox-undo"]')).toBeTruthy()
+    expect(document.querySelectorAll('[data-locked]')).toHaveLength(2)
+
+    // Undo restores selections and cancels without ever sending.
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await settle()
+    expect(document.querySelector('[data-kettu-region="inbox-undo"]')).toBeNull()
+    expect(document.querySelectorAll('[data-locked]')).toHaveLength(0)
+    expect(screen.getByRole('button', { name: 'Send 2 now' })).toBeTruthy()
+    expect(answerSpy).not.toHaveBeenCalled()
+
+    // Pick the 3rd item and send all 3 -> auto-advances to All-Clear; failure rolls back to Todo with picks kept!
+    fireEvent.click(screen.getByRole('radio', { name: /Make it an option/ }))
+    answerSpy.mockRejectedValueOnce(new Error('Host offline'))
+    fireEvent.click(screen.getByRole('button', { name: 'Send answers' }))
+    await settle()
+    expect(document.querySelector('[data-kettu-region="inbox-clear"]')).toBeTruthy()
+
+    await act(async () => {
+      await useInboxUiStore.getState().flushPendingCommit()
+    })
+    await settle()
+
+    // Commit failed -> item returns to To do with picks restored.
+    expect(answerSpy).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[data-group="todo"]')).toBeTruthy()
+    expect(Object.keys(useInboxUiStore.getState().itemPicks[multi.id] ?? {})).toHaveLength(3)
   })
 })
 
@@ -171,7 +491,7 @@ describe('Inbox senders projection', () => {
     expect(badge).toEqual({ handOffs: 0, unread: 1 })
   })
 
-  it('separates hand-offs from unread and suppresses unread dots for muted senders', () => {
+  it('separates todos from unread news and suppresses badges for muted senders', () => {
     const handOff = makeItem({
       id: 'ibx-ho',
       sessionId: 'sess-ho',
@@ -216,7 +536,7 @@ describe('Inbox senders projection', () => {
     expect(badge).toEqual({ handOffs: 1, unread: 0 })
   })
 
-  it('surfaces due session reminders as hand-offs and resolves explicit sender identity', () => {
+  it('surfaces due session reminders as todos and resolves explicit sender identity', () => {
     const reminder: SessionReminder = {
       id: 'rem-1',
       sessionId: 'sess-rem',

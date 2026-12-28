@@ -37,10 +37,12 @@ import { DEEPSEEK } from './agents/deepseek'
 import { DEVIN } from './agents/devin'
 import { DIMCODE } from './agents/dimcode'
 import { DIRAC } from './agents/dirac'
+import { DOUBAO } from './agents/doubao'
 import { DROID } from './agents/droid'
 import { fakeAgent } from './agents/fake-agent'
 import { FAST_AGENT } from './agents/fast-agent'
 import { GEMINI } from './agents/gemini'
+import { GITLAB_DUO } from './agents/gitlab-duo'
 import { GLM } from './agents/glm'
 import { GOOSE } from './agents/goose'
 import { GROK } from './agents/grok'
@@ -453,6 +455,8 @@ export {
   KIRO,
   TRAE,
   DEVECO,
+  DOUBAO,
+  GITLAB_DUO,
 }
 
 /** The catalog; the fake agent exists only when main passes its path. */
@@ -508,6 +512,8 @@ export function buildCatalog(fakeAgentPath: string | null): AgentDefinition[] {
     KIRO,
     TRAE,
     DEVECO,
+    DOUBAO,
+    GITLAB_DUO,
   ]
   if (fakeAgentPath) {
     // Dev/test override: back listed built-in harnesses with the fake agent while keeping each
@@ -892,7 +898,8 @@ function routedDetection(
   ctx: Pick<DetectContext, 'nodeRuntime' | 'sessionRouterPath'>,
   display: CommandWords,
   env: Record<string, string>,
-): Detection {
+  version?: string,
+): Extract<Detection, { state: 'available' }> {
   const runtime = ctx.nodeRuntime
   const flag = sessionFlagArgs(launch.sessionFlag)
   const valueFlags = (launch.sessionArgs ?? []).map((name) => `${SESSION_ARG}${name}`)
@@ -912,6 +919,7 @@ function routedDetection(
       shell: false,
       display: { ...display, env },
       program,
+      ...(version ? { version } : {}),
     },
     adapter: null,
   }
@@ -1780,8 +1788,19 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
             if (!(await ctx.isExecutable(command))) continue
             const display = { command, args: installed.args, env }
             const { version, dir } = installed
+            const detected =
+              launch.perSession && ctx.sessionRouterPath
+                ? routedDetection(
+                    command,
+                    { ...launch, args: installed.args },
+                    ctx,
+                    display,
+                    env,
+                    version,
+                  )
+                : binaryDetection(command, installed.args, ctx.platform, display, env, version)
             return {
-              ...binaryDetection(command, installed.args, ctx.platform, display, env, version),
+              ...detected,
               release: { version, dir },
             }
           } catch {

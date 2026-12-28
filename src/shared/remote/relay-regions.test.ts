@@ -1587,6 +1587,101 @@ describe('relay region groups, 48-region list capacity, and multi-relay relay.ow
     expect(communityPlan.map((r) => r.id)).toEqual(['main', 'comm-1', 'legacy-comm'])
   })
 
+  it('retains at least one active non-draining domain official node when fastest official nodes are pinned (#11361)', () => {
+    const pin = v.list.regions[1]!.pin!
+    const mk = (id: string, extra: Partial<ListedRegion> = {}): ListedRegion => ({
+      id,
+      name: id,
+      country: 'CN',
+      url: `https://${id}.relay.kettu.sh`,
+      pin: null,
+      state: 'active',
+      group: 'official',
+      penaltyMs: 0,
+      ...extra,
+    })
+    const own: RegionList = {
+      serial: 20,
+      issuedAt: 2000,
+      place: { country: 'CN', asn: 4134 },
+      regions: [
+        mk('main', { url: MAIN, group: undefined }),
+        mk('sh-ip', { url: 'https://203.0.113.1:7443', pin, country: 'CN' }),
+        mk('gz-ip', { url: 'https://203.0.113.2:7443', pin, country: 'CN' }),
+        mk('hk-ip', { url: 'https://203.0.113.3:7443', pin, country: 'HK' }),
+        mk('probe-dom', { state: 'probe', country: 'CN' }),
+        mk('hz-dom', { country: 'CN' }),
+        mk('jp-dom', { country: 'JP' }),
+        mk('comm-dom', { group: 'community', country: 'CN' }),
+        mk('untrusted', { url: 'https://evil.example.com', country: 'CN' }),
+      ],
+      stun: [],
+    }
+    const rtts: Record<string, number> = {
+      'sh-ip': 10,
+      'gz-ip': 12,
+      'hk-ip': 18,
+      'probe-dom': 5,
+      'hz-dom': 40,
+      'jp-dom': 70,
+      'comm-dom': 8,
+      untrusted: 25,
+    }
+
+    const plan = hostRegions({
+      main: MAIN,
+      own,
+      preferred: [],
+      hostRtt: (r) => rtts[r.id] ?? null,
+      group: 'official',
+      includeMain: false,
+    })
+    expect(plan.map((r) => r.id)).toEqual(['sh-ip', 'gz-ip', 'hk-ip', 'hz-dom'])
+    expect(plan.some((r) => r.id === 'main' || r.id === 'comm-dom' || r.id === 'untrusted')).toBe(
+      false,
+    )
+
+    // Draining the fallback domain official node switches to the next active domain official node.
+    const drainedPlan = hostRegions({
+      main: MAIN,
+      own,
+      preferred: [],
+      draining: new Set(['https://hz-dom.relay.kettu.sh']),
+      hostRtt: (r) => rtts[r.id] ?? null,
+      group: 'official',
+      includeMain: false,
+    })
+    expect(drainedPlan.map((r) => r.id)).toEqual(['sh-ip', 'gz-ip', 'hk-ip', 'jp-dom'])
+
+    // Even when preferred fills MAX_REGIONS with pinned nodes, one domain official node is kept.
+    const pinnedPreferred = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'].map((id, i) =>
+      mk(id, { url: `https://203.0.113.${10 + i}:7443`, pin, country: 'US' }),
+    )
+    const cappedPlan = hostRegions({
+      main: MAIN,
+      own,
+      preferred: pinnedPreferred,
+      hostRtt: (r) => rtts[r.id] ?? null,
+      group: 'official',
+      includeMain: false,
+    })
+    expect(cappedPlan).toHaveLength(8)
+    expect(cappedPlan.some((r) => r.id === 'hz-dom' && !r.pin)).toBe(true)
+
+    // When no active non-draining domain official node exists, pinned official nodes stay intact
+    // without pulling in main or community nodes.
+    const allDomDraining = hostRegions({
+      main: MAIN,
+      own,
+      preferred: [],
+      draining: new Set(['https://hz-dom.relay.kettu.sh', 'https://jp-dom.relay.kettu.sh']),
+      hostRtt: (r) => rtts[r.id] ?? null,
+      group: 'official',
+      includeMain: false,
+    })
+    expect(allDomDraining.map((r) => r.id)).toEqual(['sh-ip', 'gz-ip', 'hk-ip'])
+  })
+
   it('parses extended relay.own messages with owns[], groups[], and policy', () => {
     const parsed = parseRelayOwn(
       {

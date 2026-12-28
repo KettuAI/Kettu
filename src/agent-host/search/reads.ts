@@ -139,6 +139,15 @@ export class IndexReads {
     this.opened = null
   }
 
+  /** Shrinks page cache on an already-open search handle without opening the file on demand. */
+  shrinkMemory(): void {
+    if (this.indexer) {
+      this.indexer.current()?.shrinkMemory()
+      return
+    }
+    this.opened?.index.shrinkMemory()
+  }
+
   /** Releases the read-only handle and refuses to reopen until `resume()` is called. */
   suspend(): void {
     this.suspended = true

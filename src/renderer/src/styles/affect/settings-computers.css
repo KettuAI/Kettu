@@ -565,7 +565,7 @@
   animation: k-load-wait calc(1100ms * var(--motion-scale)) ease-in-out infinite;
 }
 .k-load-menu__figure {
-  animation: k-load-figure-in calc(200ms * var(--motion-scale)) var(--ease-standard) both;
+  animation: k-load-figure-in calc(200ms * var(--motion-scale)) var(--ease-standard) backwards;
 }
 .k-load-menu__unit {
   margin-left: 1px;
@@ -589,5 +589,9 @@
   from {
     opacity: 0;
     filter: blur(2px);
+  }
+  to {
+    opacity: 1;
+    filter: none;
   }
 }

@@ -13,7 +13,7 @@ import type { DiscoveredHost, DiscoveredHosts } from '@shared/remote/discovery'
 import {
   hostDisplayName,
   hostOriginalName,
-  isHostOnDemandStandby,
+  isHostOnDemandWakeable,
   isHostOnline,
   resolveHostDisplayLabel,
   type HostConnection,
@@ -37,6 +37,7 @@ import { syncHostPlatforms } from './host-platforms'
 import { useSettingsStore } from './settings'
 import { mergeStructural } from './settings-store'
 import { reattachTerminals } from './terminals'
+import { registerOnDemandHostWaker } from './host-wake'
 import { THIS_COMPUTER, useViewStore } from './view'
 import { useWebHostStore } from './web-host'
 
@@ -533,17 +534,35 @@ export function isAway(connection: HostConnection | null): boolean {
   return connection !== null && connection.state !== 'online' && connection.state !== 'connecting'
 }
 
+const pendingWakes = new Map<string, Promise<unknown>>()
+
 /**
- * Transparently wakes an `on_demand` standby SSH or WSL host; returns true when a wake was started.
- * Never wakes `manual` hosts or hosts the user explicitly disconnected.
+ * Transparently wakes an `on_demand` SSH or WSL host (from idle standby or after a failed wake);
+ * returns true when a wake was started or is already in flight. Never wakes `manual` hosts or
+ * hosts the user explicitly disconnected.
  */
 export function wakeOnDemandHost(hostId: string | null | undefined): boolean {
   if (!hostId) return false
   const target = otherHosts(useHostsStore.getState()).find((h) => h.id === hostId)
-  if (!isHostOnDemandStandby(target)) return false
-  if (target!.wsl) void window.kettu.hosts.wakeWsl(hostId)
-  else void window.kettu.hosts.reconnect(hostId)
+  if (!isHostOnDemandWakeable(target)) return false
+  if (pendingWakes.has(hostId)) return true
+  const raw = target!.wsl
+    ? window.kettu.hosts.wakeWsl(hostId)
+    : window.kettu.hosts.reconnect(hostId)
+  const promise = Promise.resolve(raw)
+    .catch(() => undefined)
+    .finally(() => {
+      if (pendingWakes.get(hostId) === promise) pendingWakes.delete(hostId)
+    })
+  pendingWakes.set(hostId, promise)
   return true
+}
+
+registerOnDemandHostWaker(wakeOnDemandHost)
+
+/** In-flight wake promise started by `wakeOnDemandHost(hostId)`, or null when none is pending. */
+export function pendingHostWake(hostId: string | null | undefined): Promise<unknown> | null {
+  return hostId ? (pendingWakes.get(hostId) ?? null) : null
 }
 
 /**

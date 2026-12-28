@@ -495,16 +495,19 @@ export function shouldSuppressSubSessionAttention(
   )
 }
 
-/** Whether the user's settings keep the end of this Bot work or sub-session from notifying. */
+/** Whether the user's settings or active viewing keep this session attention event quiet. */
 export function endStaysQuiet(
   kind: 'permission' | 'turn-ended' | 'error',
-  sessions: Pick<SessionManager, 'isBotWork' | 'botRefOf' | 'sessionOrigin' | 'sessionInfo'>,
+  sessions: Pick<SessionManager, 'isBotWork' | 'botRefOf' | 'sessionOrigin' | 'sessionInfo'> & {
+    showingFocused?: (sessionId: string) => boolean
+  },
   sessionId: string,
   settings: Pick<HostSettings, 'botWorkNotifications' | 'subSessionNotifications'>,
+  focused?: boolean,
 ): boolean {
-  // The side chat's icon in its session shows that it has answered.
   const info = sessions.sessionInfo(sessionId)
-  if (kind === 'turn-ended' && info?.sideOf) return true
+  // Suppress side-chat notifications while the user is actively viewing that side chat.
+  if (info?.sideOf && (focused ?? sessions.showingFocused?.(sessionId) === true)) return true
   const isBotWork = sessions.isBotWork(sessionId) || sessions.botRefOf(sessionId)?.role === 'work'
   return (
     shouldSuppressBotWorkAttention(kind, isBotWork, settings.botWorkNotifications === true) ||

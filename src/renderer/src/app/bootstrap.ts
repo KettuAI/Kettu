@@ -47,6 +47,7 @@ import {
 import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { syncScrollbarStyles } from '@renderer/lib/conditional-styles'
+import { installFocusVisibleAncestors } from '@renderer/lib/focus-visible-ancestors'
 import { installScrollbars } from '@renderer/lib/scrollbars'
 import { isHosted, isWeb, multiHost, platform } from '@renderer/lib/platform'
 import {
@@ -1069,6 +1070,7 @@ export function bootstrap(): Promise<unknown> {
   document.documentElement.dataset.platform = platform
   syncScrollbarStyles()
   installScrollbars()
+  installFocusVisibleAncestors()
   document.documentElement.dataset.client = window.kettu.client
   registerRoutineNameReader((id) => useRoutinesStore.getState().byId[id]?.name)
   registerOpenFailed(openFailed)

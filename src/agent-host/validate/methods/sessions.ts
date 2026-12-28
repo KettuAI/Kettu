@@ -73,6 +73,7 @@ import {
 import type { RemoteStarterRef } from '@shared/host-dispatch'
 import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
 import { inspection, worktreeRequest } from '../git'
+import { isSessionGoalAction } from '@shared/session-goal'
 import {
   isSessionImportTier,
   MAX_DISCOVER_LIMIT,
@@ -734,6 +735,13 @@ export function sessionsValidators(
     },
     'sessions.attachEarly': session,
     'sessions.cancel': session,
+    'sessions.goalAction': (params) => {
+      const o = fields(params)
+      if (!isSessionGoalAction(o.action)) {
+        throw invalidParams('action must be pause, resume or cancel')
+      }
+      return { sessionId: sessionId(o), action: o.action }
+    },
     'sessions.runningWork': (params) => {
       const o = fields(params)
       if (!Array.isArray(o.sessionIds)) throw invalidParams('sessionIds must be a list')
@@ -1333,7 +1341,21 @@ export function sessionsValidators(
     },
     'sessions.restoreUnqueued': queueItem,
     'sessions.discardUnqueued': queueItem,
-    'sessions.steer': queueItem,
+    'sessions.steer': (params) => {
+      const o = fields(params)
+      if (o.quickReply !== undefined && o.quickReply !== true) {
+        throw invalidParams('quickReply must be true')
+      }
+      return {
+        sessionId: sessionId(o),
+        itemId: string(o, 'itemId', ID_CHARS),
+        ...(o.quickReply === true ? { quickReply: true as const } : {}),
+      }
+    },
+    'sessions.interruptSteer': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS) }
+    },
     'sessions.sendOriginal': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS) }

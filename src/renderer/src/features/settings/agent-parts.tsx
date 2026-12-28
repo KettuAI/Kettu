@@ -515,6 +515,7 @@ export function LogCopyButton({ task }: { task: AgentTask }) {
   )
 }
 
+const GOOGLE_VERIFY_FALLBACK_URL = 'https://myaccount.google.com/security'
 const GOOGLE_VERIFY_LEARN_MORE_URL = 'https://support.google.com/accounts?p=al_alert'
 const VERIFY_ACCOUNT_ERROR_RE = /\bVALIDATION_REQUIRED\b|verify\s+your\s+account/i
 
@@ -541,7 +542,12 @@ function resolveLimitsErrorAction(
   if (VERIFY_ACCOUNT_ERROR_RE.test(readError)) {
     return {
       kind: 'verify-account',
-      ...(status.harnessId === 'antigravity' ? { learnMoreUrl: GOOGLE_VERIFY_LEARN_MORE_URL } : {}),
+      ...(status.harnessId === 'antigravity'
+        ? {
+            url: GOOGLE_VERIFY_FALLBACK_URL,
+            learnMoreUrl: GOOGLE_VERIFY_LEARN_MORE_URL,
+          }
+        : {}),
     }
   }
   return null
@@ -558,7 +564,8 @@ function LimitsVerifyNotice({
 }) {
   const { t } = useTranslation('settings')
   const isAntigravity = status.harnessId === 'antigravity'
-  const verifyUrl = safeHttpsUrl(action.url)
+  const verifyUrl = safeHttpsUrl(action.url) ?? (isAntigravity ? GOOGLE_VERIFY_FALLBACK_URL : null)
+  const isFallbackVerify = isAntigravity && verifyUrl === GOOGLE_VERIFY_FALLBACK_URL
   const learnMoreUrl = safeHttpsUrl(action.learnMoreUrl)
   return (
     <Notice
@@ -591,7 +598,15 @@ function LimitsVerifyNotice({
         </p>
       }
     >
-      {t(isAntigravity ? 'agents.verifyAccount.antigravityBody' : 'agents.verifyAccount.body')}
+      <WithCode
+        text={t(
+          isAntigravity
+            ? isFallbackVerify
+              ? 'agents.verifyAccount.antigravityFallbackBody'
+              : 'agents.verifyAccount.antigravityBody'
+            : 'agents.verifyAccount.body',
+        )}
+      />
       {verifyUrl && learnMoreUrl && (
         <>
           {' '}

@@ -4,7 +4,7 @@
 // picked by the agent that hands off to it; the engine only checks that a pick holds.
 
 import { randomBytes } from 'node:crypto'
-import { realpath, stat } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { ContinuePausedInfo, SessionPinScope } from '@shared/agent-host'
 import { AGENT_INBOX_ARCHIVED_LABEL } from '@shared/agent-inbox'
@@ -90,14 +90,12 @@ import {
   type TaskPermissionPolicy,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
-import type { Platform } from '@shared/platform'
 import type { AgentId, SessionProviderView } from '@shared/thread'
 import { cutText } from '@shared/whole-text'
 import type { MaterializedStepAttachment } from '../attachments'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import type { ResolveAgentInboxOptions } from '../inbox/store'
-import { isInside, pathKey, samePath } from '../paths'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
 import type { LogFn, WorktreeRecord } from '../storage'
 import type { SessionStart } from '../turn-origin'
@@ -133,6 +131,7 @@ import type { MergeResult, TaskGit } from './git'
 import { parseWorkflow } from './format'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
 import { mergeWorkflowOptions } from './host-agents'
+import { combinePersonTriggerAttachments, resolvePersonTriggerInput } from './person-input'
 import type { ResolvedWorkflow, WorkflowLibrary } from './library'
 import {
   applyTaskPinAndArchive,
@@ -206,12 +205,31 @@ import { noteRemoteTurn, RemoteStopManager, resetRemoteTurnForSend } from './rem
 import { checkRoleUses, missingRolesText, type RoleHost, type RoleUse } from './role-check'
 import {
   isMultiRepoWorktree,
-  pathPlatformFor,
   recordStepFiles,
   repoKey,
   repoLabel,
   stepFilesOutside,
 } from './step-paths'
+import {
+  mergeTargetsFor,
+  relocateWorktreeFile,
+  resolveRealMappings,
+  scopeRepoPath,
+  worktreeKey,
+  worktreePathMappings,
+  worktreeRootsOf,
+  worktreeWorkDir,
+  type WorktreePathMapping,
+} from './worktree-paths'
+import {
+  applyStepSessionRemovedOrArchived,
+  findMissingLaneWorktrees,
+  reconcileAbandonedRoundsInEngine,
+  reconcileBootLocalRound,
+  repairMissingLaneWorktree,
+  resumeStuckRoundState,
+  type ReconcileRoundHost,
+} from './reconcile'
 import {
   canTakeOverStuckRound,
   dropRepeatedRounds,
@@ -299,6 +317,8 @@ export interface TaskSessions {
   pendingRequests?(sessionId: string): readonly PendingSessionRequest[]
   delete(sessionId: string): Promise<void>
   has(sessionId: string): boolean
+  /** Current session summary for reconciling archived, failed, or removed-worktree rounds. */
+  summary?(sessionId: string): SessionSummary | null
   /** Whether a step session lacks Kettu MCP and reports via a fenced JSON block. */
   usesStructuredReport?(sessionId: string): boolean
   /** Updates structured workflow step metadata (dynamic title, task title, round) on the session. */
@@ -568,6 +588,8 @@ export interface TaskSessionHooks {
       cancelled?: boolean
       /** 该回合是否因异常报错、进程崩溃或上下文溢出等真实错误中止。 */
       error?: string | null
+      /** True when the step session finished a turn without connecting to Kettu MCP and fell back to stdio. */
+      mcpDisconnected?: boolean
       limit?: StepLimit | null
       output?: string | null
       structuredReport?: boolean
@@ -589,6 +611,10 @@ export interface TaskSessionHooks {
     options: Record<string, string | boolean>,
   ): void
   sessionGone(sessionId: string): void
+  /** Called when a step session is archived so active rounds settle cleanly out of running. */
+  sessionArchived?(sessionId: string): void
+  /** Reconciles local working/picking rounds against archived/failed sessions and missing worktrees. */
+  reconcileAbandonedRounds?(): Promise<void>
   /** The session works for its step now, so its requests are answered in the step's scope. */
   working(sessionId: string): boolean
   /** Whether an automatic plan-limit account handoff to `(agentId, model)` stays inside this step's Auto pool. */
@@ -663,185 +689,6 @@ interface RemoteOutsideFiles extends OutsideFiles {
 }
 
 const MAX_UNCOMMITTED_LISTED = 50
-
-/** 返回 worktree 对应的实际工作目录，与会话层 `workDir` 保持一致。 */
-function worktreeWorkDir(worktree: WorktreeRecord): string {
-  return worktree.cwd ?? worktree.path
-}
-
-/** 生成用于锁外预检一致性核对的 worktree 键（多仓库包含所有子仓库路径）。 */
-function worktreeKey(worktree: WorktreeRecord): string {
-  if (!isMultiRepoWorktree(worktree)) return worktree.path
-  return `${worktree.path}\0${worktree.repositories.map((entry) => entry.path).join('\0')}`
-}
-
-function scopeRepoPath(containerPath: string, repoPath: string, file: string): string {
-  const prefix = repoLabel(containerPath, repoPath)
-  return prefix ? `${prefix}/${file}` : file
-}
-
-/** 列出目标 worktree 与来源 worktree 需要逐仓执行合并的子仓库工作树路径。 */
-function mergeTargetsFor(
-  into: WorktreeRecord,
-  source: WorktreeRecord,
-): { path: string; label: string }[] {
-  if (!isMultiRepoWorktree(into)) return [{ path: into.path, label: '' }]
-  const sourceRepos = isMultiRepoWorktree(source)
-    ? new Set(source.repositories.map((entry) => repoKey(entry.repo)))
-    : null
-  return into.repositories
-    .filter((entry) => sourceRepos === null || sourceRepos.has(repoKey(entry.repo)))
-    .map((entry) => ({ path: entry.path, label: repoLabel(into.path, entry.path) }))
-}
-
-interface WorktreePathMapping {
-  from: string
-  to: string | null
-  fromKey: string
-  platform: Platform
-}
-
-function pathApiFor(platform: Platform): path.PlatformPath {
-  return platform === 'win32' ? path.win32 : path.posix
-}
-
-/**
- * Pairs roots of a merged source worktree with their counterparts in the retained target worktree,
- * ordered deepest-first so nested or same-basename repositories resolve unambiguously by repo identity.
- */
-function worktreePathMappings(
-  source: WorktreeRecord,
-  target: WorktreeRecord,
-): WorktreePathMapping[] {
-  const out: WorktreePathMapping[] = []
-  const seenFrom = new Set<string>()
-  const push = (from: string, to: string | null) => {
-    if (!from) return
-    const platform = pathPlatformFor(from)
-    const fromKey = pathKey(from, platform)
-    if (seenFrom.has(fromKey)) return
-    if (to !== null && fromKey === pathKey(to, platform)) return
-    seenFrom.add(fromKey)
-    out.push({ from, to, fromKey, platform })
-  }
-
-  if (isMultiRepoWorktree(source)) {
-    const targetByRepo = isMultiRepoWorktree(target)
-      ? new Map(target.repositories.map((entry) => [repoKey(entry.repo), entry.path]))
-      : new Map<string, string>()
-    for (const entry of source.repositories) {
-      push(entry.path, targetByRepo.get(repoKey(entry.repo)) ?? null)
-    }
-  }
-  if (source.cwd && target.cwd) {
-    push(source.cwd, target.cwd)
-  }
-  push(source.path, target.path)
-
-  out.sort((a, b) => b.fromKey.length - a.fromKey.length)
-  return out
-}
-
-function mapUnderRoot(
-  filePath: string,
-  fromRoot: string,
-  toRoot: string,
-  platform: Platform,
-): string | null {
-  const p = pathApiFor(platform)
-  const resolvedFile = p.resolve(filePath)
-  const resolvedFrom = p.resolve(fromRoot)
-  if (samePath(resolvedFile, resolvedFrom, platform)) return p.resolve(toRoot)
-  if (!isInside(resolvedFile, resolvedFrom, platform)) return null
-  const rel = p.relative(resolvedFrom, resolvedFile)
-  if (!rel || rel.startsWith('..') || p.isAbsolute(rel)) return null
-  return p.join(p.resolve(toRoot), rel)
-}
-
-function matchWorktreeMapping(
-  filePath: string,
-  mappings: readonly WorktreePathMapping[],
-): { matched: true; path: string | null } | { matched: false } {
-  const filePlatform = pathPlatformFor(filePath)
-  for (const mapping of mappings) {
-    if (filePlatform !== mapping.platform) continue
-    const p = pathApiFor(mapping.platform)
-    const resolvedFile = p.resolve(filePath)
-    const resolvedFrom = p.resolve(mapping.from)
-    if (
-      !samePath(resolvedFile, resolvedFrom, mapping.platform) &&
-      !isInside(resolvedFile, resolvedFrom, mapping.platform)
-    ) {
-      continue
-    }
-    if (mapping.to === null) return { matched: true, path: null }
-    return {
-      matched: true,
-      path: mapUnderRoot(resolvedFile, resolvedFrom, mapping.to, mapping.platform),
-    }
-  }
-  return { matched: false }
-}
-
-function worktreeRootsOf(worktree: WorktreeRecord): WorktreePathMapping[] {
-  const out: WorktreePathMapping[] = []
-  const seen = new Set<string>()
-  const push = (root: string) => {
-    if (!root) return
-    const platform = pathPlatformFor(root)
-    const fromKey = pathKey(root, platform)
-    if (seen.has(fromKey)) return
-    seen.add(fromKey)
-    out.push({ from: root, to: null, fromKey, platform })
-  }
-  if (isMultiRepoWorktree(worktree)) {
-    for (const entry of worktree.repositories) push(entry.path)
-  }
-  if (worktree.cwd) push(worktree.cwd)
-  push(worktree.path)
-  return out
-}
-
-async function resolveRealMappings(
-  mappings: readonly WorktreePathMapping[],
-): Promise<WorktreePathMapping[]> {
-  const resolved: WorktreePathMapping[] = await Promise.all(
-    mappings.map(async (mapping) => {
-      if (mapping.platform !== process.platform) return mapping
-      const realFrom = await realpath(mapping.from).catch(() => mapping.from)
-      return {
-        ...mapping,
-        from: realFrom,
-        fromKey: pathKey(realFrom, mapping.platform),
-      }
-    }),
-  )
-  resolved.sort((a, b) => b.fromKey.length - a.fromKey.length)
-  return resolved
-}
-
-async function relocateWorktreeFile(
-  filePath: string,
-  mappings: readonly WorktreePathMapping[],
-  otherRoots: readonly WorktreePathMapping[],
-  getRealMappings: () => Promise<WorktreePathMapping[]>,
-): Promise<string | null> {
-  const direct = matchWorktreeMapping(filePath, mappings)
-  if (direct.matched) return direct.path
-
-  // Skip filesystem realpath I/O for files that already reside lexically in another lane's worktree.
-  if (otherRoots.length > 0 && matchWorktreeMapping(filePath, otherRoots).matched) {
-    return null
-  }
-
-  if (pathPlatformFor(filePath) !== process.platform) return null
-  const realFile = await realpath(filePath).catch(() => null)
-  if (!realFile) return null
-
-  const realMappings = await getRealMappings()
-  const resolved = matchWorktreeMapping(realFile, realMappings)
-  return resolved.matched ? resolved.path : null
-}
 
 interface ReportMetrics {
   docVerifyMs: number
@@ -1099,8 +946,13 @@ export class TaskEngine implements TaskSessionHooks {
       }
     }
     this.remoteDeferred = options?.deferRemote === true
+    const missingWorktrees = await findMissingLaneWorktrees(
+      this.tasks.values(),
+      this.deps.worktrees,
+    )
     const toReconcile: { taskId: string; roundId: string }[] = []
     await this.locked(async () => {
+      const reconcileHost = this.reconcileHost()
       for (const task of this.tasks.values()) {
         let changed = dropRepeatedRounds(task)
         if (task.outside === undefined && this.settleOrigin(task)) changed = true
@@ -1135,7 +987,18 @@ export class TaskEngine implements TaskSessionHooks {
             // Its session may not have been made before the restart; make it again.
             round.state = 'queued'
             changed = true
-          } else if ((round.state === 'working' || round.state === 'picking') && !round.limited) {
+          } else if (round.state === 'working' || round.state === 'picking') {
+            if (
+              !round.hostId &&
+              reconcileBootLocalRound(reconcileHost, task, round, {
+                sessions: this.deps.sessions,
+                missingWorktrees,
+              })
+            ) {
+              changed = true
+              continue
+            }
+            if (round.limited) continue
             const endMergeBoot = syncUserEndMergeOnBoot(
               task,
               round,
@@ -1146,7 +1009,6 @@ export class TaskEngine implements TaskSessionHooks {
               continue
             }
             if (!round.sessionId) {
-              // Interrupted before a step session was persisted; surface as stuck for explicit retry.
               this.stick(
                 round,
                 'start_failed',
@@ -1171,11 +1033,9 @@ export class TaskEngine implements TaskSessionHooks {
                 toReconcile.push({ taskId: task.id, roundId: round.id })
               }
             } else {
-              // A step a plan limit holds goes on when its session carries on, or the user retries.
               const interactiveWorking =
                 round.state === 'working' && isInteractiveStep(task, round.stepId)
               if (round.question || (interactiveWorking && round.awaitingUser === true)) {
-                // 步骤在重启前已处于等待用户回复态：保持存活静候用户输入，绝不误发催促续跑消息。
                 if (!this.deps.sessions.has(round.sessionId)) {
                   this.bySession.delete(round.sessionId)
                   round.sessionId = null
@@ -3683,6 +3543,24 @@ export class TaskEngine implements TaskSessionHooks {
         created: { projectPath: string; lane: LaneRecord; worktree: WorktreeRecord } | null
       }
   > {
+    const repaired = await repairMissingLaneWorktree({
+      taskId,
+      roundId,
+      task,
+      round,
+      mainLaneId: MAIN,
+      worktrees: this.deps.worktrees,
+      isGitRepo: (projectPath) => this.deps.git.isRepo(projectPath),
+      locked: (fn) => this.locked(fn),
+      isStartingRound: () => this.isStartingRound(taskId, roundId, task, round),
+      pauseStartingRoundOnBreaker: () => this.pauseStartingRoundOnBreaker(task, round),
+      save: () => this.save(task),
+      log: (level, message) => this.deps.log(level, message),
+    })
+    if (repaired.kind === 'abort') return { ok: false }
+    if (repaired.kind === 'recreated_main') {
+      return { ok: true, prepared: true, created: repaired.created }
+    }
     const plan = await this.locked(
       ():
         | { kind: 'abort' }
@@ -4140,30 +4018,22 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   private resumeStuck(round: RoundRecord, byUser: boolean): boolean {
-    if (isReportStuck(round) || (byUser && isPathsStuck(round))) {
-      const prev = round.stuck!
-      round.state = 'working'
-      round.stuck = null
-      round.limited = null
-      round.reminded = false
-      delete round.awaitingUser
-      if (byUser) this.resumedFromStuck.set(round.id, { ...prev })
-      else this.resumedFromStuck.delete(round.id)
-      return true
-    }
-    if (isPickStuck(round)) {
-      const prev = round.stuck!
-      round.state = 'picking'
-      round.stuck = null
-      round.limited = null
-      round.reminded = false
-      delete round.awaitingUser
-      round.picks!.refusals = 0
-      if (byUser) this.resumedFromStuck.set(round.id, { ...prev })
-      else this.resumedFromStuck.delete(round.id)
-      return true
-    }
-    return false
+    const next =
+      isReportStuck(round) || (byUser && isPathsStuck(round))
+        ? ('working' as const)
+        : isPickStuck(round)
+          ? ('picking' as const)
+          : null
+    if (!next) return false
+    const prev = round.stuck!
+    resumeStuckRoundState(round, next)
+    round.limited = null
+    round.reminded = false
+    delete round.awaitingUser
+    if (next === 'picking') round.picks!.refusals = 0
+    if (byUser) this.resumedFromStuck.set(round.id, { ...prev })
+    else this.resumedFromStuck.delete(round.id)
+    return true
   }
 
   turnEnded(
@@ -4172,6 +4042,7 @@ export class TaskEngine implements TaskSessionHooks {
       byUser: boolean
       cancelled?: boolean
       error?: string | null
+      mcpDisconnected?: boolean
       limit?: StepLimit | null
       output?: string | null
       structuredReport?: boolean
@@ -4214,6 +4085,10 @@ export class TaskEngine implements TaskSessionHooks {
           this.stick(round, reason, prior?.detail ?? null)
           this.save(task)
           this.pump()
+          return
+        }
+        if (turn.mcpDisconnected && !round.structuredReport && !turn.structuredReport) {
+          this.stickMcpDisconnected(task, round, turn.error)
           return
         }
         const interactiveWorking =
@@ -4299,6 +4174,13 @@ export class TaskEngine implements TaskSessionHooks {
     }
     const interactiveWorking = round.state === 'working' && isInteractiveStep(task, round.stepId)
     const structured = round.structuredReport === true || turn.structuredReport === true
+    if (turn.mcpDisconnected && !structured) {
+      // Kettu MCP never connected (stdio bridge fallback was armed): surface the connection failure
+      // immediately instead of sending a reminder to a session without report_step, and force Retry
+      // to open a fresh session using the fallback stdio bridge.
+      this.stickMcpDisconnected(task, round, turn.error)
+      return
+    }
     const reported =
       structured && round.state === 'working' && holdsWholeReport(turn.output, interactiveWorking)
     if (turn.error && !reported) {
@@ -4463,6 +4345,23 @@ export class TaskEngine implements TaskSessionHooks {
     })
   }
 
+  private stickMcpDisconnected(
+    task: TaskRecord,
+    round: RoundRecord,
+    error: string | null | undefined,
+  ): void {
+    this.pausedByQuestion.delete(round.id)
+    this.resumedFromStuck.delete(round.id)
+    this.stick(
+      round,
+      'start_failed',
+      error?.trim() ||
+        'Kettu MCP did not connect over HTTP in this session, so report_step was unavailable. Future sessions on this agent will use the stdio bridge; retry this step to open a fresh session.',
+    )
+    this.save(task)
+    this.pump()
+  }
+
   private finishUnreportedTurn(task: TaskRecord, round: RoundRecord, sessionId: string): void {
     const picking = round.state === 'picking'
     if (round.question) return
@@ -4510,10 +4409,7 @@ export class TaskEngine implements TaskSessionHooks {
       round.state === 'stuck' &&
       (round.stuck?.reason === 'no_report' || round.stuck?.reason === 'no_pick')
     if (round.state !== 'working' && round.state !== 'picking' && !stuckByTurn) return false
-    if (stuckByTurn) {
-      round.state = round.picks ? 'picking' : 'working'
-      round.stuck = null
-    }
+    if (stuckByTurn) resumeStuckRoundState(round, round.picks ? 'picking' : 'working')
     // The turn after the limit owes its report anew, so a reminder still comes once.
     this.resumedFromStuck.delete(round.id)
     delete round.awaitingUser
@@ -4618,24 +4514,62 @@ export class TaskEngine implements TaskSessionHooks {
     })
   }
 
-  sessionGone(sessionId: string): void {
+  private reconcileHost(): ReconcileRoundHost {
+    return {
+      bySession: this.bySession,
+      clearRoundTracking: (roundId) => {
+        this.pausedByQuestion.delete(roundId)
+        this.resumedFromStuck.delete(roundId)
+        this.pendingDispatch.delete(roundId)
+        this.deliveredDispatch.delete(roundId)
+      },
+      stick: (round, reason, detail) => this.stick(round, reason, detail),
+      now: () => this.now(),
+    }
+  }
+
+  private settleRemovedStepSession(sessionId: string, kind: 'gone' | 'archived'): void {
     void this.locked(() => {
       const found = this.roundOfSession(sessionId)
-      this.bySession.delete(sessionId)
-      if (!found) return
-      const { task, round } = found
-      this.pausedByQuestion.delete(round.id)
-      this.resumedFromStuck.delete(round.id)
-      this.pendingDispatch.delete(round.id)
-      this.deliveredDispatch.delete(round.id)
-      round.asking = false
-      if (task.status === 'running' && LIVE.has(round.state) && round.state !== 'reviewing') {
-        this.stick(round, 'session_gone', null)
+      if (!found) {
+        this.bySession.delete(sessionId)
+        return
       }
-      for (const r of task.rounds) if (r.sessionId === sessionId) r.sessionId = null
-      this.save(task)
-      this.pump()
+      if (
+        applyStepSessionRemovedOrArchived(
+          this.reconcileHost(),
+          found.task,
+          found.round,
+          sessionId,
+          kind,
+        )
+      ) {
+        this.save(found.task)
+        this.pump()
+      }
     })
+  }
+
+  sessionGone(sessionId: string): void {
+    this.settleRemovedStepSession(sessionId, 'gone')
+  }
+
+  sessionArchived(sessionId: string): void {
+    this.settleRemovedStepSession(sessionId, 'archived')
+  }
+
+  reconcileAbandonedRounds(): Promise<void> {
+    return reconcileAbandonedRoundsInEngine({
+      closed: this.closed,
+      tasks: this.tasks,
+      sessions: this.deps.sessions,
+      worktrees: this.deps.worktrees,
+      host: this.reconcileHost(),
+      locked: (fn) => this.locked(fn),
+      roundOf: (taskId, roundId) => this.roundOf(taskId, roundId),
+      save: (task) => this.save(task),
+      pump: () => this.pump(),
+    }).then(() => undefined)
   }
 
   // 跨主机步骤调度与远端会话事件追踪。
@@ -4863,12 +4797,21 @@ export class TaskEngine implements TaskSessionHooks {
         if (round.state !== 'working' && round.state !== 'starting' && !resumingInterrupted) return
         if (resumingInterrupted) {
           this.interruptedRemoteOnBoot.delete(round.id)
-          round.state = 'working'
-          round.stuck = null
+          resumeStuckRoundState(round, 'working')
           this.save(task)
         }
 
         const summary = event.summary
+        if (summary.archivedAt != null && LIVE.has(round.state) && round.state !== 'reviewing') {
+          this.interruptedRemoteOnBoot.delete(round.id)
+          this.byRemoteSession.delete(remoteSessionKey(event.hostId, summary.id))
+          this.remoteRuntime.delete(round.id)
+          this.stick(round, 'session_gone', 'Step session was archived.')
+          this.save(task)
+          this.syncRemoteEvents()
+          this.pump()
+          return
+        }
         const asking = summary.permissionCount > 0 || summary.status === 'awaiting_permission'
         if (round.asking !== asking) {
           round.asking = asking
@@ -5414,6 +5357,24 @@ export class TaskEngine implements TaskSessionHooks {
 
     const inspect = answer.data as RemoteSessionInspect
     const summary = inspect.summary
+    if (summary.archivedAt != null) {
+      await this.locked(() => {
+        const found = this.roundOf(taskId, roundId)
+        const rt = this.remoteRuntime.get(roundId)
+        if (rt) rt.inspecting = false
+        if (!found || found.task.status !== 'running') return
+        if (LIVE.has(found.round.state) && found.round.state !== 'reviewing') {
+          this.interruptedRemoteOnBoot.delete(found.round.id)
+          this.byRemoteSession.delete(remoteSessionKey(ref.hostId, ref.sessionId))
+          this.remoteRuntime.delete(roundId)
+          this.stick(found.round, 'session_gone', 'Step session was archived.')
+          this.save(found.task)
+          this.syncRemoteEvents()
+          this.pump()
+        }
+      })
+      return
+    }
     const asking = summary.permissionCount > 0 || summary.status === 'awaiting_permission'
     const active = ACTIVE_DISPATCH_STATUSES.has(summary.status) || asking
     // As for a local step, the question stays open however a turn ends that the user did not write in.
@@ -5429,8 +5390,7 @@ export class TaskEngine implements TaskSessionHooks {
         if (!found || found.task.status !== 'running') return
         let changed = false
         if (found.round.state === 'stuck' && this.interruptedRemoteOnBoot.delete(found.round.id)) {
-          found.round.state = 'working'
-          found.round.stuck = null
+          resumeStuckRoundState(found.round, 'working')
           changed = true
         }
         if (found.round.asking !== asking) {
@@ -5500,8 +5460,7 @@ export class TaskEngine implements TaskSessionHooks {
         const { task, round } = found
         if (resumingInterrupted) {
           this.interruptedRemoteOnBoot.delete(round.id)
-          round.state = 'working'
-          round.stuck = null
+          resumeStuckRoundState(round, 'working')
         }
         const step = stepOf(task.workflow, round.stepId)!
 
@@ -6411,8 +6370,7 @@ export class TaskEngine implements TaskSessionHooks {
       }
       if (round.question) return refuse(formatAskingRejection([], PICK_TOOL, round.question))
       if (isPickStuck(round)) {
-        round.state = 'picking'
-        round.stuck = null
+        resumeStuckRoundState(round, 'picking')
         round.limited = null
         round.reminded = false
         round.picks.refusals = 0
@@ -6888,6 +6846,7 @@ export class TaskEngine implements TaskSessionHooks {
 
   private stick(round: RoundRecord, reason: StuckReason, detail: string | null): void {
     round.state = 'stuck'
+    round.endedAt ??= this.now()
     round.stuck = { reason, detail: detail?.slice(0, 2_000) ?? null }
     this.leaveWorking(round)
   }
@@ -7316,13 +7275,17 @@ export class TaskEngine implements TaskSessionHooks {
         throw new HostError('conflict', t('tasks.notPerson'))
       }
       const step = stepOf(task.workflow, round.stepId)!
-      const text = params.text?.trim() || ''
-      const choice = params.choice?.trim() || null
-      const rawAttachments = params.attachments ?? []
-      if (step.input?.allowAttachments === false && rawAttachments.length > 0) {
+      const resolved = resolvePersonTriggerInput(round.userInput, params)
+      const { text, choice } = resolved
+      if (step.input?.allowAttachments === false && resolved.totalAttachmentCount > 0) {
         throw invalidParams(t('tasks.attachmentsNotAllowed'))
       }
-      if (step.input?.required === true && !text && !choice && rawAttachments.length === 0) {
+      if (
+        step.input?.required === true &&
+        !text &&
+        !choice &&
+        resolved.totalAttachmentCount === 0
+      ) {
         throw invalidParams(t('tasks.inputRequired'))
       }
       const outcome = params.outcome
@@ -7339,8 +7302,10 @@ export class TaskEngine implements TaskSessionHooks {
             : t('tasks.outcomeRequired', { step: step.name }),
         )
       }
-      const { materialized: attachments, releaseIds } =
-        await this.materializeInputAttachments(rawAttachments)
+      const { materialized: materializedNew, releaseIds } = await this.materializeInputAttachments(
+        resolved.newAttachments,
+      )
+      const attachments = combinePersonTriggerAttachments(resolved, materializedNew)
       const userInput: StepUserInput = {
         text: text || null,
         at: this.now(),
@@ -7694,7 +7659,7 @@ export class TaskEngine implements TaskSessionHooks {
         const outcome = outcomeOf(step, round.outcome ?? '')!
         const needed = this.picksNeeded(task, round, outcome)
         if (needed.length > 0) {
-          round.state = 'picking'
+          resumeStuckRoundState(round, 'picking')
           round.picks = { needed, made: [], refusals: 0 }
           if (round.sessionId) void this.message(round.sessionId, reminderPrompt(true))
         } else await this.afterReport(task, round)
@@ -7704,7 +7669,7 @@ export class TaskEngine implements TaskSessionHooks {
         reason === 'picks_refused' ||
         reason === 'paths_outside'
       ) {
-        round.state = round.picks ? 'picking' : 'working'
+        resumeStuckRoundState(round, round.picks ? 'picking' : 'working')
         round.reminded = false
         if (round.picks) round.picks.refusals = 0
         const interactive = round.state === 'working' && isInteractiveStep(task, round.stepId)
@@ -7750,6 +7715,10 @@ export class TaskEngine implements TaskSessionHooks {
         // Its session failed or is gone: retry while enforcing any locked Auto candidate pool.
         round.state = 'stopped'
         round.endedAt ??= this.now()
+        if (round.sessionId && !round.hostId && reason !== 'merge_failed') {
+          this.deleteBySessionIfMatch(round.sessionId, task.id, round.id)
+          this.deps.sessions.withdrawPending(round.sessionId)
+        }
         const step = stepOf(task.workflow, stepId)
         const pool = step !== undefined && !round.hostId ? this.poolFor(task, step) : null
         let retryBy = round.by ? { ...round.by } : null
@@ -8640,6 +8609,7 @@ export class TaskEngine implements TaskSessionHooks {
   /** Plan limits, agents or the host's tools changed: steps held by them may start now. */
   recheck(): void {
     if (this.closed) return
+    void this.reconcileAbandonedRounds()
     void this.locked(() => {
       if (this.closed) return
       for (const task of this.tasks.values()) {
@@ -8770,6 +8740,12 @@ export class TaskEngine implements TaskSessionHooks {
         this.bySession.delete(sessionId)
         round.sessionId = null
         this.stick(round, 'session_gone', null)
+      } else if (
+        error instanceof HostError &&
+        (error.data as { archived?: boolean } | undefined)?.archived === true
+      ) {
+        this.bySession.delete(sessionId)
+        this.stick(round, 'session_gone', 'Step session was archived.')
       } else {
         this.stick(round, 'start_failed', message)
       }
@@ -8891,12 +8867,13 @@ export class TaskEngine implements TaskSessionHooks {
     })
   }
 
-  /** Settles any overdue duration breakers before returning task snapshots to callers. */
-  syncCircuitBreakers(): Promise<void> {
-    if (this.closed || !hasOverdueDurationBreaker(this.tasks.values(), this.now())) {
-      return Promise.resolve()
+  /** Settles any overdue duration breakers and abandoned local rounds before returning task snapshots. */
+  async syncCircuitBreakers(): Promise<void> {
+    if (this.closed) return
+    await this.reconcileAbandonedRounds()
+    if (hasOverdueDurationBreaker(this.tasks.values(), this.now())) {
+      await this.checkCircuitBreakers()
     }
-    return this.checkCircuitBreakers()
   }
 
   /** Arms a bounded timer for the soonest active global duration deadline across running tasks. */

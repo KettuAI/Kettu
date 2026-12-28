@@ -1165,6 +1165,68 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     await realBridge.dispose()
   })
 
+  it('stops kettu-remote-desktop right after startup permission probe while preserving cached status and restarts on demand', async () => {
+    const fakeBridge = new MockPluginBridge()
+    fakeBridge.state = {
+      version: null,
+      hardwareEncoder: false,
+      permissions: { screenRecording: false, accessibility: false },
+      displays: [],
+    }
+    const probedState: RemoteDesktopPluginState = {
+      version: '1.0.0',
+      hardwareEncoder: true,
+      permissions: { screenRecording: true, accessibility: true },
+      displays: structuredClone(TEST_DISPLAYS),
+    }
+    let ensureStartCalls = 0
+    let stopCalls = 0
+    const origStop = fakeBridge.stop.bind(fakeBridge)
+    fakeBridge.ensureStarted = async () => {
+      ensureStartCalls += 1
+      fakeBridge.state = structuredClone(probedState)
+      fakeBridge.runState = { state: 'running' }
+      fakeBridge.events.emit('runState', fakeBridge.runState)
+      return structuredClone(probedState)
+    }
+    fakeBridge.stop = async () => {
+      stopCalls += 1
+      return origStop()
+    }
+
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      program: '/mock/kettu-remote-desktop',
+      bridge: fakeBridge,
+    })
+
+    await service.start()
+    expect(ensureStartCalls).toBe(1)
+    expect(stopCalls).toBe(1)
+    expect(fakeBridge.runState.state).toBe('off')
+
+    // Cached permissions & displays survive helper exit; status queries do not respawn it.
+    const status = service.getStatus()
+    expect(status.permissionsReady).toBe(true)
+    expect(status.displays).toEqual(TEST_DISPLAYS)
+
+    // Opening a real viewer restarts the helper on demand and keeps it running.
+    const localPort = createMemoryPortPair()
+    service.connectLocalPort(localPort.host)
+    const opened = (await localPort.rpc('remoteDesktop.open', {
+      mode: 'view',
+      displayIndex: 0,
+    })) as { viewerId: string }
+    expect(opened.viewerId).toBeTruthy()
+    expect(ensureStartCalls).toBe(2)
+    expect(fakeBridge.runState.state).toBe('running')
+
+    await service.dispose()
+  })
+
   it('falls back to bridge.probe() on first remoteDesktop.status when ensureStarted returns unprobed state', async () => {
     const socketDir = await makeTempDir()
     const realBridge = new LocalRemoteDesktopPluginBridge({

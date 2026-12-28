@@ -26,6 +26,9 @@ import {
   COMPUTER_APP_WAIT_MS,
   COMPUTER_SETUP_POLL_MS,
   COMPUTER_SETUP_WAIT_MS,
+  computerAppGrantKey,
+  computerAppIdFromGrantKey,
+  matchesComputerAppGrant,
   normalizeComputerAppId,
   sameComputerAppId,
 } from '@shared/computer-use'
@@ -50,6 +53,8 @@ import {
   type SelfApp,
 } from './policy'
 import { ComputerToolError, computerCall, tokenSnapshot, type ComputerCall } from './tools'
+import { createPublisherCache } from './publisher'
+import { readUserIdleMs } from './user-input'
 
 /** A session holds the computer this long after its last call, unless its turn ends first. */
 export const HOLD_IDLE_MS = 2 * 60_000
@@ -70,6 +75,13 @@ export const PAUSE_SETTLE_MS = 1_500
 export const FRAME_CALL_MS = 2_500
 /** Timeout for background pause-on-use frontmost app checks. */
 export const PAUSE_CHECK_MS = 5_000
+/**
+ * Maximum age of real user keyboard/mouse input before a foreground-change poll starts that still
+ * counts as user-initiated activation for pause-on-use.
+ */
+export const PAUSE_USER_INPUT_MS = 2_500
+/** Tolerance for user input just before the last background poll while an app activates. */
+const PAUSE_USER_INPUT_GRACE_MS = 1_000
 /** Acting driver crashes against one app in a turn before pausing window input for it. */
 export const APP_ACT_CRASH_LIMIT = 2
 
@@ -153,6 +165,10 @@ export interface ComputerUseDeps {
   strictPermissions?(): boolean
   /** Test seam for `os.release()`, used to detect macOS 14 (Darwin 23.x) crash guards. */
   osRelease?: string
+  /** Milliseconds since the last real user keyboard/mouse input, or null when unavailable. */
+  userIdleMs?(): Promise<number | null>
+  /** Optional publisher signature reader for executable approval binding on Windows/Linux. */
+  readPublisher?(launchPath: string, platform: Platform): Promise<string | null>
   log: LogFn
 }
 
@@ -199,6 +215,8 @@ interface PauseWatch {
   timer: ReturnType<typeof setTimeout> | null
   /** Whether the app was in front at the last check; null before a check counts. */
   front: boolean | null
+  /** When the app was last observed in the background, for bounding real user input. */
+  lastNotFrontAt: number | null
 }
 
 interface Bounds {
@@ -271,11 +289,14 @@ function asDriverApp(value: unknown): DriverApp | null {
   if (typeof value !== 'object' || value === null) return null
   const o = value as Record<string, unknown>
   if (typeof o.pid !== 'number' || typeof o.name !== 'string') return null
+  const rawPublisher =
+    typeof o.publisher === 'string' ? o.publisher : typeof o.signer === 'string' ? o.signer : null
   return {
     pid: o.pid,
     name: o.name,
     bundleId: typeof o.bundle_id === 'string' ? o.bundle_id : null,
     launchPath: typeof o.launch_path === 'string' ? o.launch_path : null,
+    ...(rawPublisher ? { publisher: rawPublisher } : {}),
   }
 }
 
@@ -362,8 +383,10 @@ export class ComputerUse {
   private permissionsSeen = false
   private poll: ReturnType<typeof setTimeout> | null = null
   private polling = false
+  private readonly publisherOf: (launchPath: string, platform: Platform) => Promise<string | null>
 
   constructor(private readonly deps: ComputerUseDeps) {
+    this.publisherOf = deps.readPublisher ?? createPublisherCache()
     this.controls = new SurfaceControls({
       changed: (sessionId, state) => {
         const hold = this.hold
@@ -595,9 +618,10 @@ export class ComputerUse {
     const blockedApps = current.blockedApps ?? []
     if (blockedApps.length > 0) {
       for (const [sessionId, apps] of [...this.granted]) {
-        for (const grantedId of [...apps]) {
+        for (const grantedKey of [...apps]) {
+          const grantedId = computerAppIdFromGrantKey(grantedKey)
           if (blockedApps.some((blocked) => sameComputerAppId(blocked.id, grantedId))) {
-            apps.delete(grantedId)
+            apps.delete(grantedKey)
           }
         }
         if (apps.size === 0) this.granted.delete(sessionId)
@@ -640,7 +664,10 @@ export class ComputerUse {
 
   /** Hand back: the calls that waited go on, and so does the agent. */
   handBack(sessionId: string): void {
-    if (this.hold?.sessionId === sessionId) this.controls.handBack(sessionId)
+    if (this.hold?.sessionId !== sessionId) return
+    // Reset the settle window so focus returning after hand-back does not immediately re-pause.
+    this.quietSince = Math.max(this.quietSince, Date.now())
+    this.controls.handBack(sessionId)
   }
 
   /** What the floating label and the stop shortcut ask for the session holding the computer. */
@@ -890,7 +917,7 @@ export class ComputerUse {
     }
     if (
       this.deps.strictPermissions?.() &&
-      !settings.allowedApps.some((allowed) => sameComputerAppId(allowed.id, app.id))
+      !settings.allowedApps.some((allowed) => matchesComputerAppGrant(allowed, app))
     ) {
       throw new ComputerToolError(
         'not_allowed',
@@ -1335,7 +1362,7 @@ export class ComputerUse {
       return
     }
     if (this.watch) return
-    this.watch = { timer: null, front: null }
+    this.watch = { timer: null, front: null, lastNotFrontAt: null }
     this.nextCheck(this.watch)
   }
 
@@ -1355,6 +1382,7 @@ export class ComputerUse {
     const hold = this.hold
     const driver = this.deps.driver
     if (!hold?.window || !driver) return
+    const checkStarted = Date.now()
     let front: boolean
     try {
       front =
@@ -1369,13 +1397,42 @@ export class ComputerUse {
     }
     if (this.watch !== watch || this.hold !== hold) return
     const before = watch.front
+    const lastNotFrontAt = watch.lastNotFrontAt
     watch.front = front
+    if (!front) watch.lastNotFrontAt = checkStarted
     const state = this.controls.state(hold.sessionId)
     const quiet = Date.now() - this.quietSince > PAUSE_SETTLE_MS
     if (before !== false || !front || state.kind !== 'agent' || state.acting || !quiet) return
+    if (!(await this.hasRecentUserInput(checkStarted, lastNotFrontAt))) return
+    if (this.watch !== watch || this.hold !== hold) return
+    const currentState = this.controls.state(hold.sessionId)
+    const stillQuiet = Date.now() - this.quietSince > PAUSE_SETTLE_MS
+    if (currentState.kind !== 'agent' || currentState.acting || !stillQuiet) return
     if (this.controls.takeOver(hold.sessionId) && !hold.remote) {
       this.deps.paused(hold.sessionId, hold.app ?? '')
     }
+  }
+
+  private async hasRecentUserInput(
+    checkStarted: number,
+    lastNotFrontAt: number | null,
+  ): Promise<boolean> {
+    let idleMs: number | null
+    try {
+      idleMs = this.deps.userIdleMs
+        ? await this.deps.userIdleMs()
+        : await readUserIdleMs(this.deps.platform)
+    } catch {
+      return true
+    }
+    if (idleMs === null || !Number.isFinite(idleMs) || idleMs < 0) return true
+    const lastInputAt = Date.now() - idleMs
+    if (lastInputAt <= this.quietSince) return false
+    const windowStart =
+      lastNotFrontAt === null
+        ? checkStarted - PAUSE_USER_INPUT_MS
+        : Math.max(lastNotFrontAt - PAUSE_USER_INPUT_GRACE_MS, checkStarted - PAUSE_USER_INPUT_MS)
+    return lastInputAt >= windowStart
   }
 
   /** Where an action lands in its window, as shares of the window, kept from the last one else. */
@@ -1423,19 +1480,19 @@ export class ComputerUse {
   /** The user's leave to use the app in the session, asking them on its first use. */
   private async approve(sessionId: string, app: ComputerApp, pid: number): Promise<void> {
     this.assertNotBlocked(app, pid)
-    if (this.deps.settings().allowedApps.some((allowed) => sameComputerAppId(allowed.id, app.id))) {
+    if (this.deps.settings().allowedApps.some((allowed) => matchesComputerAppGrant(allowed, app))) {
       return
     }
-    const appId = normalizeComputerAppId(app.id)
-    if (this.granted.get(sessionId)?.has(appId)) return
-    if (this.denied.get(sessionId)?.has(appId)) throw notAllowed(app, 'deny')
+    const grantKey = computerAppGrantKey(app)
+    if (this.granted.get(sessionId)?.has(grantKey)) return
+    if (this.denied.get(sessionId)?.has(grantKey)) throw notAllowed(app, 'deny')
     if (this.deps.allowAppsDirectly?.(sessionId)) {
       const apps = this.granted.get(sessionId) ?? new Set<string>()
-      apps.add(appId)
+      apps.add(grantKey)
       this.granted.set(sessionId, apps)
       return
     }
-    const key = `${sessionId}\n${appId}`
+    const key = `${sessionId}\n${grantKey}`
     let asking = this.asking.get(key)
     if (!asking) {
       asking = this.ask(sessionId, app).finally(() => this.asking.delete(key))
@@ -1465,18 +1522,18 @@ export class ComputerUse {
     this.waiting.delete(requestId)
     clearTimeout(waiting.timer)
     const { sessionId, app } = waiting
-    const appId = normalizeComputerAppId(app.id)
+    const grantKey = computerAppGrantKey(app)
     const blockedOverride =
       (answer === 'session' || answer === 'always') && this.blockReason(app, 0) !== null
     const effectiveAnswer: ComputerAppAnswer = blockedOverride ? 'deny' : answer
     if (effectiveAnswer === 'session' || effectiveAnswer === 'always') {
       const apps = this.granted.get(sessionId) ?? new Set<string>()
-      apps.add(appId)
+      apps.add(grantKey)
       this.granted.set(sessionId, apps)
       if (effectiveAnswer === 'always') this.deps.allowAlways(app)
     } else if (effectiveAnswer === 'deny' && recordDenial && !blockedOverride) {
       const apps = this.denied.get(sessionId) ?? new Set<string>()
-      apps.add(appId)
+      apps.add(grantKey)
       this.denied.set(sessionId, apps)
     }
     this.deps.settled(requestId, effectiveAnswer)
@@ -1510,8 +1567,18 @@ export class ComputerUse {
     pid: number,
   ): Promise<{ app: ComputerApp; path: string | null }> {
     const found = (await this.listedApps(driver)).find((app) => app.pid === pid)
-    const app = found ? appIdentity(found, this.deps.platform) : null
-    if (!found || !app) {
+    if (!found) {
+      throw new ComputerToolError(
+        'invalid',
+        `No running app has process id ${pid}. List the apps again with computer_list_apps.`,
+      )
+    }
+    let publisher = found.publisher ?? null
+    if (!publisher && this.deps.platform === 'win32' && found.launchPath) {
+      publisher = await this.publisherOf(found.launchPath, this.deps.platform)
+    }
+    const app = appIdentity(publisher ? { ...found, publisher } : found, this.deps.platform)
+    if (!app) {
       throw new ComputerToolError(
         'invalid',
         `No running app has process id ${pid}. List the apps again with computer_list_apps.`,

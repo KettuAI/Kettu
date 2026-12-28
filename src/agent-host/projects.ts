@@ -1029,12 +1029,13 @@ export class Projects {
     return this.records.find((record) => this.key(record.path) === key)
   }
 
-  /** Matches a project by its primary path or any of its associated source folders. */
+  /** Matches a project by its primary path, mapped drive path, or associated source folders. */
   find(value: string): ProjectRecord | undefined {
     const key = this.key(value)
     return (
-      this.records.find((record) => this.key(record.path) === key) ??
-      this.records.find((record) => record.folders?.some((folder) => this.key(folder) === key))
+      this.records.find(
+        (r) => this.key(r.path) === key || (!!r.drivePath && this.key(r.drivePath) === key),
+      ) ?? this.records.find((record) => record.folders?.some((folder) => this.key(folder) === key))
     )
   }
 

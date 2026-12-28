@@ -40,6 +40,21 @@ export class Ring<T> {
     return this.total
   }
 
+  /** Drops the oldest entries until tracked size is at most `maxSize` and compacts storage. */
+  trimToSize(maxSize: number): void {
+    const limit = Math.max(0, maxSize)
+    while (this.head < this.items.length && this.total > limit) {
+      const dropped = this.items[this.head]
+      if (!dropped) break
+      this.items[this.head++] = undefined
+      this.total -= dropped.size
+    }
+    if (this.head > 0) {
+      this.items = this.items.slice(this.head)
+      this.head = 0
+    }
+  }
+
   clear(): void {
     this.items = []
     this.head = 0

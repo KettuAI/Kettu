@@ -116,6 +116,17 @@ const OFF_TEXT = {
 } as const
 type OffReason = keyof typeof OFF_TEXT
 
+/** The same reasons in the few words a card has room for; the others are short as they are. */
+const OFF_SHORT = {
+  noProject: 'surfaces.cards.off.noProject',
+  firstMessage: 'surfaces.cards.off.firstMessage',
+  noDevices: 'surfaces.cards.off.noDevices',
+  otherHost: 'surfaces.cards.off.otherHost',
+} as const
+
+const offShortKey = (reason: OffReason) =>
+  reason in OFF_SHORT ? OFF_SHORT[reason as keyof typeof OFF_SHORT] : OFF_TEXT[reason]
+
 export interface SurfaceRow {
   id: SurfaceRowId
   icon: IconSvgElement
@@ -129,6 +140,8 @@ export interface SurfaceRow {
   open: boolean
   /** Why the row does not apply now; it is dimmed and cannot be picked. */
   off: string | null
+  /** The same in fewer words, for a card. */
+  offShort: string | null
   /** An agent uses it at this moment. */
   live: boolean
 }
@@ -228,6 +241,7 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
     label: t(`surfaces.list.${row.id}`),
     shortcut: row.id === 'swarm' ? swarmShortcut : null,
     off: reasons[row.id] ? t(OFF_TEXT[reasons[row.id]!]) : null,
+    offShort: reasons[row.id] ? t(offShortKey(reasons[row.id]!)) : null,
     live: (row.id === 'computer' && computer) || (row.id === 'swarm' && swarmActive),
     open: !!tabs?.some((tab) => tab === row.id),
   }))
@@ -293,6 +307,10 @@ export interface PluginPaneChoice {
   /** A tab of the panel already shows it, which picking the row selects. */
   open: boolean
 }
+
+/** Names a pane among all plugins' panes, as a theme's layout does. */
+export const pluginPaneKey = (pane: PluginPaneChoice): string =>
+  `${pane.plugin.pluginId}/${pane.viewId}`
 
 /**
  * The panes of the plugins that are on, on the host the panel's session runs on: only the views a

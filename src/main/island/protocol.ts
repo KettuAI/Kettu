@@ -3,7 +3,7 @@
 // back only what the user did, which main checks against what it sent before acting on it.
 
 import type { LimitLevel } from '@shared/plan-limits'
-import type { IslandStyle, ReduceMotion } from '@shared/settings'
+import type { IslandDisplay, IslandStyle, ReduceMotion } from '@shared/settings'
 import type { ToolKind } from '@shared/thread'
 
 /** Raised whenever either side's messages change in a way the other must know. */
@@ -174,6 +174,8 @@ export type MainToIsland =
       colorMode: ColorMode
       /** Cutout style preference; omitted on older main processes (helper defaults to `'auto'`). */
       style?: IslandStyle
+      /** Target display preference; omitted on older main processes (helper defaults to `follow`). */
+      display?: IslandDisplay
       /** Reduced-motion preference; omitted on older main processes (helper defaults to `'system'`). */
       reduceMotion?: ReduceMotion
       stuckAfterMs: number
@@ -212,6 +214,8 @@ export type MainToIsland =
   | { type: 'strings'; locale: string; strings: Record<string, string> }
   | { type: 'appearance'; colorMode: ColorMode; reduceMotion?: ReduceMotion }
   | { type: 'style'; style: IslandStyle }
+  | { type: 'display'; display: IslandDisplay }
+  | { type: 'windowDisplay'; displayId: number }
   | { type: 'quit' }
 
 export type IslandToMain =

@@ -5,6 +5,24 @@
 // user asks, which the same gateway runs.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import { harnessOf } from '@shared/agents'
+import type { AgentId } from '@shared/thread'
+import { versionAtLeast } from './versions'
+
+/**
+ * First Antigravity CLI version whose ACP server loads client MCP tools lazily via
+ * `call_mcp_tool` by default and honors per-tool `_meta["antigravity/alwaysLoad"]`.
+ */
+export const AGY_LAZY_MCP_VERSION = '1.5.26'
+
+/**
+ * Whether the agent version natively defers MCP tools behind `call_mcp_tool`, so Kettu can
+ * declare all built-in tools (with `antigravity/alwaysLoad` on entries) and hand library MCP
+ * servers directly to the agent instead of gating them behind `call_kettu_tool`.
+ */
+export function agySupportsLazyMcp(agentId: AgentId, version: string | null | undefined): boolean {
+  return harnessOf(agentId) === 'antigravity' && versionAtLeast(version, AGY_LAZY_MCP_VERSION)
+}
 
 /**
  * How Kettu's server lists its tools to an agent: `all` for one that declares MCP tools only as
@@ -115,7 +133,7 @@ export function declared(tool: Tool): { name: string; description?: string; inpu
 
 const AGY_ALWAYS_LOAD_META = { 'antigravity/alwaysLoad': true } as const
 
-function markAgyAlwaysLoad(tool: Tool): Tool {
+export function markAgyAlwaysLoad(tool: Tool): Tool {
   return {
     ...tool,
     _meta: { ...tool._meta, ...AGY_ALWAYS_LOAD_META },
@@ -207,21 +225,135 @@ function firstLine(text: string | undefined): string {
   return line.length > 160 ? `${line.slice(0, 160)}…` : line
 }
 
-/** The tools whose name or description has every word of the query, Kettu's first. */
+const FIND_STOP_WORDS: ReadonlySet<string> = new Set([
+  'a',
+  'an',
+  'and',
+  'by',
+  'for',
+  'from',
+  'in',
+  'of',
+  'on',
+  'or',
+  'the',
+  'to',
+  'with',
+])
+
+function splitSearchTokens(text: string): string[] {
+  return text
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[\s_./:,;()[\]{}|+-]+/)
+    .filter(Boolean)
+}
+
+interface SearchDoc {
+  item: Findable
+  index: number
+  server: string
+  serverTokens: string
+  name: string
+  nameTokens: string
+  title: string
+  description: string
+  full: string
+  normalized: string
+}
+
+function indexFindable(item: Findable, index: number): SearchDoc {
+  const server = (item.server ?? '').toLowerCase()
+  const serverTokens = splitSearchTokens(item.server ?? '').join(' ')
+  const name = item.tool.name.toLowerCase()
+  const nameTokens = splitSearchTokens(item.tool.name).join(' ')
+  const title = (item.tool.title ?? '').toLowerCase()
+  const description = (item.tool.description ?? '').toLowerCase()
+  const full = `${server} ${name} ${title} ${description}`
+  const normalized = splitSearchTokens(
+    `${item.server ?? ''} ${item.tool.name} ${item.tool.title ?? ''} ${item.tool.description ?? ''}`,
+  ).join(' ')
+  return {
+    item,
+    index,
+    server,
+    serverTokens,
+    name,
+    nameTokens,
+    title,
+    description,
+    full,
+    normalized,
+  }
+}
+
+function docHasWord(doc: SearchDoc, word: string): boolean {
+  return doc.full.includes(word) || doc.normalized.includes(word)
+}
+
+function scoreDoc(doc: SearchDoc, words: readonly string[], queryLower: string): number {
+  let score = 0
+  if (doc.name === queryLower) score += 100
+  if (doc.server !== '' && words.includes(doc.server)) score += 25
+  for (const word of words) {
+    if (doc.server.includes(word) || doc.serverTokens.includes(word)) score += 10
+    if (doc.name.includes(word) || doc.nameTokens.includes(word)) score += 10
+    else if (doc.title.includes(word)) score += 5
+    else if (doc.description.includes(word)) score += 2
+  }
+  return score
+}
+
+/**
+ * Finds tools matching `query` across server name, tool name, title and description.
+ * Prefers entries matching every token; for multi-word queries with no full match, falls back to
+ * ranked partial matches so natural-language lookups still find gated MCP tools.
+ */
 export function findTools(query: unknown, tools: readonly Findable[]): CallToolResult {
   if (typeof query !== 'string' || query.trim() === '') {
     return { content: [{ type: 'text', text: 'query must be words to look for.' }], isError: true }
   }
-  const words = query
-    .toLowerCase()
-    .split(/[\s_-]+/)
-    .filter(Boolean)
-  const found = tools.filter(({ tool }) => {
-    const text = `${tool.name} ${tool.description ?? ''}`.toLowerCase()
-    return words.every((word) => text.includes(word))
-  })
+  const trimmed = query.trim()
+  const queryLower = trimmed.toLowerCase()
+  const rawTerms = trimmed.split(/\s+/).filter(Boolean)
+  const words = splitSearchTokens(trimmed)
+  if (words.length === 0) {
+    return { content: [{ type: 'text', text: `No tool has ${trimmed}.` }] }
+  }
+  const docs = tools.map(indexFindable)
+  const exact = docs
+    .filter((doc) => words.every((word) => docHasWord(doc, word)))
+    .map((doc) => ({ doc, score: scoreDoc(doc, words, queryLower) }))
+    .sort((a, b) => b.score - a.score || a.doc.index - b.doc.index)
+    .map(({ doc }) => doc.item)
+
+  let found = exact
+  if (found.length === 0 && rawTerms.length >= 2) {
+    const filtered = words.filter((word) => !FIND_STOP_WORDS.has(word))
+    const terms = [...new Set(filtered.length > 0 ? filtered : words)]
+    found = docs
+      .map((doc) => {
+        const matched = terms.filter((word) => docHasWord(doc, word))
+        return {
+          doc,
+          matchedCount: matched.length,
+          score: matched.length > 0 ? scoreDoc(doc, matched, queryLower) : 0,
+        }
+      })
+      .filter((entry) => entry.matchedCount > 0)
+      .sort(
+        (a, b) => b.matchedCount - a.matchedCount || b.score - a.score || a.doc.index - b.doc.index,
+      )
+      .map(({ doc }) => doc.item)
+  }
+
   if (found.length === 0) {
-    return { content: [{ type: 'text', text: `No tool has ${words.join(' ')}.` }] }
+    const servers = [
+      ...new Set(tools.map((entry) => entry.server).filter((s): s is string => s !== null)),
+    ]
+    const hint = servers.length > 0 ? ` Available MCP servers: ${servers.join(', ')}.` : ''
+    return { content: [{ type: 'text', text: `No tool has ${words.join(' ')}.${hint}` }] }
   }
   const lines = found.slice(0, FOUND).map(({ server, tool }) => {
     const where =

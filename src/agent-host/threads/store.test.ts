@@ -1062,4 +1062,36 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     )
     expect(events).toContain('reader:resumeSearchReader')
   })
+
+  it('shrinks SQLite page caches on writer and reader workers and ignores closed handles safely', async () => {
+    const ops: string[] = []
+    const store = open((data) => {
+      const inner = inThreadWorker(data)
+      return {
+        ...inner,
+        postMessage(request) {
+          ops.push(`${data.reader ? 'reader' : 'writer'}:${request.op}`)
+          inner.postMessage(request)
+        },
+      }
+    })
+    await store.ready
+    await store.write('s-shrink', change('shrink-memory-check'))
+
+    // Wait for the reader worker to attach.
+    await vi.waitFor(async () => {
+      ops.length = 0
+      await store.page('s-shrink')
+      expect(ops).toContain('reader:page')
+    })
+    ops.length = 0
+
+    await store.shrinkMemory()
+    expect(ops).toContain('writer:shrinkMemory')
+    expect(ops).toContain('reader:shrinkMemory')
+
+    // Calling shrinkMemory after close is a safe no-op.
+    await store.close()
+    await expect(store.shrinkMemory()).resolves.toBeUndefined()
+  })
 })

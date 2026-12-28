@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import {
   ArrowDataTransferHorizontalIcon,
   Cancel01Icon,
   ComputerIcon,
+  Link01Icon,
   PinIcon,
   RotateLeft01Icon,
 } from '@hugeicons/core-free-icons'
@@ -16,8 +17,18 @@ import {
 import type { AgentId } from '@shared/thread'
 import { isLocalHostAlias, type StepPick, type WorkflowStep } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectSeparator,
+  SelectTrigger,
+  SelectValue,
+} from '@renderer/components/ui/select'
 import { ModelWords } from '@renderer/features/agents/model-words'
 import { pinOf, pinValues } from '@renderer/features/marketplace/workflow-model'
+import { MODE_GLYPH, modeLook } from '@renderer/features/session/composer/modes'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -365,12 +376,11 @@ export function WorkflowStepInspector({
           <span className="text-small font-medium text-tertiary">
             {t('newSession.workflow.stepPermissionLabel')}
           </span>
-          <select
-            aria-label={t('newSession.workflow.stepPermissionLabel')}
+          <Select
             value={stepPermission}
-            onChange={(event) => {
-              const raw = event.target.value
-              const next: WorkflowPermissionMode | '' = isWorkflowPermissionMode(raw) ? raw : ''
+            onValueChange={(raw) => {
+              const next: WorkflowPermissionMode | '' =
+                raw !== null && isWorkflowPermissionMode(raw) ? raw : ''
               setStepPermission(next)
               if (next !== '' && mode === 'follow') {
                 setMode('pin')
@@ -383,15 +393,59 @@ export function WorkflowStepInspector({
                 applyPin(agentId, values, targetHost, next)
               }
             }}
-            className="h-7.5 w-full rounded-lg bg-subtle px-2 text-small text-primary shadow-[inset_0_0_0_0.5px_var(--border-subtle)] outline-none focus-visible:ring-[1.5px] focus-visible:ring-(--focus)"
           >
-            <option value="">{t('newSession.workflow.stepPermissionFollow')}</option>
-            {WORKFLOW_PERMISSION_MODES.map((level) => (
-              <option key={level} value={level}>
-                {t(`workflow.permission.modes.${level}.name`)}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger
+              aria-label={t('newSession.workflow.stepPermissionLabel')}
+              className="w-full rounded-lg bg-subtle px-2.5 text-small text-primary shadow-[inset_0_0_0_0.5px_var(--border-subtle)] data-[size=default]:h-7.5"
+            >
+              <SelectValue className="min-w-0">
+                <Glyph
+                  icon={stepPermission === '' ? Link01Icon : MODE_GLYPH[modeLook(stepPermission)]}
+                  size={14}
+                  className={cn(
+                    'shrink-0',
+                    stepPermission === 'full-access' ? 'text-danger' : 'text-icon',
+                  )}
+                />
+                <span className={cn('truncate', stepPermission === 'full-access' && 'text-danger')}>
+                  {stepPermission === ''
+                    ? t('newSession.workflow.stepPermissionFollow')
+                    : t(`workflow.permission.modes.${stepPermission}.name`)}
+                </span>
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent className="min-w-48">
+              <SelectGroup>
+                <SelectItem value="">
+                  <Glyph icon={Link01Icon} size={14} className="shrink-0 text-icon" />
+                  <span className="truncate">{t('newSession.workflow.stepPermissionFollow')}</span>
+                </SelectItem>
+                <SelectSeparator />
+                {WORKFLOW_PERMISSION_MODES.map((level) => {
+                  const danger = level === 'full-access'
+                  return (
+                    <Fragment key={level}>
+                      {danger && <SelectSeparator />}
+                      <SelectItem
+                        value={level}
+                        data-variant={danger ? 'destructive' : undefined}
+                        className={danger ? 'text-danger focus:text-danger' : undefined}
+                      >
+                        <Glyph
+                          icon={MODE_GLYPH[modeLook(level)]}
+                          size={14}
+                          className={cn('shrink-0', danger ? 'text-danger' : 'text-icon')}
+                        />
+                        <span className="truncate">
+                          {t(`workflow.permission.modes.${level}.name`)}
+                        </span>
+                      </SelectItem>
+                    </Fragment>
+                  )
+                })}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
         </div>
 
         {/* 步骤提示预览（如有） */}

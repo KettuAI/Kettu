@@ -53,11 +53,18 @@ import type {
 import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
 import { USER_ROLES_DIR } from '../../agent-host/roles/service'
 import { computeHandoffSasCode } from '../../remote-host/sync-relay'
-import { readJsonFile, UnreadFileError, writeFileAtomic } from '../json-file'
+import { UnreadFileError, writeFileAtomic } from '../json-file'
+import { createLogger } from '../log'
 import { noteUnread } from '../unread-files'
 import type { IdentityCipher } from '../remote-identity'
 import { AutoSync, type AutoSyncEnvironment, type AutoSyncOutcome } from './auto-sync'
 import { KettuCloudSyncBackend } from './cloud-backend'
+import {
+  CONFIG_FILE_MODE,
+  defaultPersistedConfig,
+  loadSyncConfigFile,
+  type PersistedSyncConfig,
+} from './config-file'
 import { canKeepBoth } from './conflict-copy'
 import {
   encodeRecoveryCode,
@@ -75,48 +82,12 @@ import type { DesktopBotSyncContext } from './local-adapter'
 import type { LocalBotOwnerIdentity } from './provider'
 import { differingHostKeys } from './ssh-bookmarks'
 
-const CONFIG_FILE_VERSION = 1
-const CONFIG_FILE_MODE = 0o600
 const OFFICIAL_BACKEND_ID = OFFICIAL_SYNC_BACKEND_ID
 const FREE_DEFAULT_QUOTA_BYTES = 1 * 1024 * 1024 * 1024
 const PRO_DEFAULT_QUOTA_BYTES = 20 * 1024 * 1024 * 1024
 const HANDOFF_TTL_MS = 60_000
 const LOCAL_ACCOUNT_FALLBACK = LOCAL_SYNC_ACCOUNT_ID
-
-const DEFAULT_CORE_DOMAINS: Record<ConfigSyncCoreDomain, boolean> = {
-  settings: true,
-  themes: true,
-  skills: true,
-  mcp: true,
-  workflows: true,
-  'commands-roles': true,
-  plugins: true,
-  memory: true,
-  secrets: true,
-  'hosts-network': true,
-  'tasks-board': true,
-  'client-prefs': true,
-}
-
-const DEFAULT_SERVICE_OPTIONAL_DOMAINS: SyncOptionalDomains = {
-  botPersonas: true,
-  routines: true,
-  sshBookmarks: true,
-  modelProviders: true,
-}
-
-interface PersistedSyncConfig {
-  version: 1
-  enabled: boolean
-  coreDomains: Record<ConfigSyncCoreDomain, boolean>
-  optionalDomains: SyncOptionalDomains
-  botPersonasBackupOnly: boolean
-  relayPushEnabled: boolean
-  autoTrustPairedKeyHandoff: boolean
-  requireExecutableGate: boolean
-  backendId: string
-  lastKeyVerifiedAt: number | null
-}
+const defaultLog = createLogger('config-sync')
 
 /** Self-hosted relay zero-knowledge sync backend configuration (strictly isolated to its own key). */
 export interface OwnRelaySyncConfig {
@@ -307,21 +278,6 @@ interface PendingIncomingConfirm {
   timer: ReturnType<typeof setTimeout>
 }
 
-function defaultPersistedConfig(): PersistedSyncConfig {
-  return {
-    version: CONFIG_FILE_VERSION,
-    enabled: false,
-    coreDomains: { ...DEFAULT_CORE_DOMAINS },
-    optionalDomains: { ...DEFAULT_SERVICE_OPTIONAL_DOMAINS },
-    botPersonasBackupOnly: false,
-    relayPushEnabled: true,
-    autoTrustPairedKeyHandoff: true,
-    requireExecutableGate: false,
-    backendId: OFFICIAL_BACKEND_ID,
-    lastKeyVerifiedAt: null,
-  }
-}
-
 /** 判定账号在配置云同步中的档位（Pro / Free / SignedOut）。 */
 export function resolveConfigSyncPlan(
   accountStatus: AccountStatus,
@@ -434,6 +390,8 @@ export class ConfigSyncService {
   private managerKey: string | null = null
   private activeHandoff: ConfigSyncKeyHandoffRequest | null = null
   private pendingIncoming: PendingIncomingConfirm | null = null
+  private configLoadError: string | null = null
+  private configWriteBlockedReason: string | null = null
   private lastError: string | null = null
   private lastVaultGeneration = 0
   private syncing = false
@@ -817,6 +775,7 @@ export class ConfigSyncService {
     this.enableFreshInFlight = true
     try {
       await this.ensureLoaded()
+      this.assertConfigWritable()
       const plan = resolveConfigSyncPlan(this.deps.getAccountStatus(), this.deps.isCloudEnabled())
       if (this.config.backendId === OFFICIAL_BACKEND_ID && plan === 'signedOut') {
         throw new Error(
@@ -863,6 +822,7 @@ export class ConfigSyncService {
   /** 新设备输入格式化恢复码校验、写入安全存储、开启同步并立即拉取解密恢复。 */
   async restoreWithRecoveryCode(code: string): Promise<ConfigSyncState> {
     await this.ensureLoaded()
+    this.assertConfigWritable()
     const manager = await this.requireManager()
     await manager.importRecoveryCode(code)
     this.config.enabled = true
@@ -891,7 +851,9 @@ export class ConfigSyncService {
     const verifiedAt = this.config.lastKeyVerifiedAt ?? this.now()
     if (this.config.lastKeyVerifiedAt === null) {
       this.config.lastKeyVerifiedAt = verifiedAt
-      await this.saveConfig()
+      if (this.configLoadError === null && this.configWriteBlockedReason === null) {
+        await this.saveConfig()
+      }
     }
     return {
       recoveryCode,
@@ -904,6 +866,7 @@ export class ConfigSyncService {
   /** 新设备向在线已配对源主机发起 Noise 密钥转交（支持云账号与本地模式自建 Relay）。 */
   async requestKeyHandoff(targetHostId?: string): Promise<ConfigSyncState> {
     await this.ensureLoaded()
+    this.assertConfigWritable()
     const accountId = this.storageAccountId()
     if (this.config.backendId === OFFICIAL_BACKEND_ID && accountId === LOCAL_ACCOUNT_FALLBACK) {
       throw new Error('Sign in to your Kettu account before requesting a key handoff')
@@ -1006,7 +969,9 @@ export class ConfigSyncService {
       this.activeHandoff = { ...this.activeHandoff, status: 'approved' }
     }
     this.config.lastKeyVerifiedAt = this.now()
-    await this.saveConfig()
+    if (this.configLoadError === null && this.configWriteBlockedReason === null) {
+      await this.saveConfig()
+    }
     return this.emitChanged()
   }
 
@@ -1028,6 +993,7 @@ export class ConfigSyncService {
   /** 切换配置云同步总开关。 */
   async setEnabled(enabled: boolean): Promise<ConfigSyncState> {
     await this.ensureLoaded()
+    this.assertConfigWritable()
     if (enabled) {
       const unavailable = this.resolveConfiguredBackendUnavailableError()
       if (unavailable) {
@@ -1051,6 +1017,7 @@ export class ConfigSyncService {
   /** 切换核心域或可选扩展域中的单项开关（开启凭据库时自动联动开启模型服务商结构）。 */
   async setDomainEnabled(domain: ConfigSyncDomainKey, enabled: boolean): Promise<ConfigSyncState> {
     await this.ensureLoaded()
+    this.assertConfigWritable()
     if ((CONFIG_SYNC_CORE_DOMAINS as readonly string[]).includes(domain)) {
       this.config.coreDomains[domain as ConfigSyncCoreDomain] = enabled
       if (domain === 'secrets' && enabled && !this.config.optionalDomains.modelProviders) {
@@ -1073,6 +1040,7 @@ export class ConfigSyncService {
   /** Toggles backup-only mode for Bot personas (never auto-instantiates remote Bots locally). */
   async setBotPersonasBackupOnly(backupOnly: boolean): Promise<ConfigSyncState> {
     await this.ensureLoaded()
+    this.assertConfigWritable()
     this.config.botPersonasBackupOnly = backupOnly
     await this.saveConfig()
     if (!backupOnly) {
@@ -1152,6 +1120,7 @@ export class ConfigSyncService {
   /** 切换已配对设备高信任自动密钥转交策略（默认开启）。 */
   async setAutoTrustKeyHandoff(enabled: boolean): Promise<ConfigSyncState> {
     await this.ensureLoaded()
+    this.assertConfigWritable()
     this.config.autoTrustPairedKeyHandoff = enabled
     await this.saveConfig()
     return this.emitChanged()
@@ -1160,6 +1129,7 @@ export class ConfigSyncService {
   /** 切换新机可执行资产 S6 审批门禁（默认关闭，高信任直接放行）。 */
   async setRequireExecutableGate(enabled: boolean): Promise<ConfigSyncState> {
     await this.ensureLoaded()
+    this.assertConfigWritable()
     this.config.requireExecutableGate = enabled
     await this.saveConfig()
     this.manager?.setRequireExecutableGate(enabled)
@@ -1169,6 +1139,7 @@ export class ConfigSyncService {
   /** 切换在线设备中继热推开关（Free 与 Pro 账号均可独立开关）。 */
   async setRelayPushEnabled(enabled: boolean): Promise<ConfigSyncState> {
     await this.ensureLoaded()
+    this.assertConfigWritable()
     this.config.relayPushEnabled = enabled
     await this.saveConfig()
     this.reconcilePeerListening(this.manager)
@@ -1178,6 +1149,7 @@ export class ConfigSyncService {
   /** 切换离线密文存储后端（官方 Kettu Cloud、自建 Relay 或已安装的社区同步后端插件）。 */
   async setBackend(backendId: string): Promise<ConfigSyncState> {
     await this.ensureLoaded()
+    this.assertConfigWritable()
     if (isOwnRelaySyncBackendId(backendId)) {
       await this.ensureOwnRelayCapabilitiesIfNeeded()
     }
@@ -1253,6 +1225,7 @@ export class ConfigSyncService {
   /** 清空云端密文库并刷新加密代次（绝不删除本机现有配置文件）。 */
   async resetCloudVault(): Promise<ConfigSyncState> {
     await this.ensureLoaded()
+    this.assertConfigWritable()
     const manager = await this.requireManager()
     const prevGeneration = (await manager.getStatus()).vaultGeneration
     const prevConfig = {
@@ -1312,58 +1285,48 @@ export class ConfigSyncService {
     await this.loadPromise
   }
 
+  private assertConfigWritable(): void {
+    if (this.configWriteBlockedReason !== null) {
+      throw new Error(this.configWriteBlockedReason)
+    }
+  }
+
   private async loadConfigInternal(): Promise<void> {
-    const read = await readJsonFile(this.configPath)
-    if (read.kind === 'failed') {
+    const loaded = await loadSyncConfigFile(this.configPath, {
+      now: this.now,
+      log: this.deps.log ?? defaultLog,
+    })
+    if (loaded.kind === 'failed') {
       noteUnread(this.configPath, async () => {
         await this.ensureLoaded()
         await this.start()
         this.auto?.update()
         return true
       })
-      throw new UnreadFileError(this.configPath, read.reason)
+      throw new UnreadFileError(this.configPath, loaded.reason)
     }
-    if (read.kind === 'ok' && read.value && typeof read.value === 'object') {
-      const parsed = read.value as Partial<PersistedSyncConfig>
-      if (parsed.version === CONFIG_FILE_VERSION) {
-        this.config = {
-          version: CONFIG_FILE_VERSION,
-          enabled: parsed.enabled === true,
-          coreDomains: {
-            ...DEFAULT_CORE_DOMAINS,
-            ...(parsed.coreDomains && typeof parsed.coreDomains === 'object'
-              ? parsed.coreDomains
-              : {}),
-          },
-          optionalDomains: {
-            ...DEFAULT_SERVICE_OPTIONAL_DOMAINS,
-            ...(parsed.optionalDomains && typeof parsed.optionalDomains === 'object'
-              ? parsed.optionalDomains
-              : {}),
-          },
-          botPersonasBackupOnly: parsed.botPersonasBackupOnly === true,
-          relayPushEnabled: parsed.relayPushEnabled !== false,
-          autoTrustPairedKeyHandoff: parsed.autoTrustPairedKeyHandoff !== false,
-          requireExecutableGate: parsed.requireExecutableGate === true,
-          backendId:
-            typeof parsed.backendId === 'string' && parsed.backendId.length > 0
-              ? parsed.backendId
-              : OFFICIAL_BACKEND_ID,
-          lastKeyVerifiedAt:
-            typeof parsed.lastKeyVerifiedAt === 'number' &&
-            Number.isFinite(parsed.lastKeyVerifiedAt)
-              ? parsed.lastKeyVerifiedAt
-              : null,
-        }
-      }
+    this.config = loaded.config
+    if (loaded.kind === 'quarantined') {
+      this.configLoadError = loaded.notice
+      this.configWriteBlockedReason = null
+      return
     }
+    if (loaded.kind === 'corrupt-unquarantined') {
+      this.configLoadError = loaded.notice
+      this.configWriteBlockedReason = loaded.notice
+      return
+    }
+    this.configLoadError = null
+    this.configWriteBlockedReason = null
   }
 
   private async saveConfig(): Promise<void> {
+    this.assertConfigWritable()
     const serialized = `${JSON.stringify(this.config, null, 2)}\n`
     const run = async (): Promise<void> => {
       await mkdir(this.syncDir, { recursive: true, mode: 0o700 })
       await writeFileAtomic(this.configPath, serialized, CONFIG_FILE_MODE)
+      this.configLoadError = null
     }
     const next = this.saveQueue.then(run, run)
     this.saveQueue = next.catch(() => {})
@@ -1847,6 +1810,7 @@ export class ConfigSyncService {
       onlinePeers: this.deps.listOnlinePeers?.() ?? [],
       managePlanUrl,
       error:
+        this.configLoadError ??
         (this.config.enabled ? backendUnavailableError : null) ??
         (this.config.backendId === OFFICIAL_BACKEND_ID ? this.deps.officialUnavailable : null) ??
         this.lastError ??

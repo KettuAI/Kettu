@@ -7,10 +7,11 @@ import {
   type Shortcut,
   type ShortcutAction,
   type ShortcutGroupName,
+  type StopSessionShortcut,
 } from '@shared/shortcuts'
 import { HISTORY_SHORTCUTS } from '@renderer/app/history'
 import { i18n } from '@renderer/lib/i18n'
-import { formatShortcut, isMac, shortcutKeys } from '@renderer/lib/platform'
+import { formatShortcut, isMac, platform, shortcutKeys } from '@renderer/lib/platform'
 import { PROMPT_STASH_SHORTCUT } from '@renderer/stores/prompt-stash'
 
 export type { Shortcut, ShortcutAction, ShortcutGroupName }
@@ -23,6 +24,7 @@ export function shortcutList(
   overrides?: CustomShortcutOverrides | null,
   toggleWindow?: string,
   captureArea?: string,
+  stopSession?: StopSessionShortcut,
 ): Shortcut[] {
   return buildShortcutList({
     sendKey,
@@ -31,8 +33,10 @@ export function shortcutList(
     overrides,
     toggleWindow,
     captureArea,
+    stopSession,
     historyShortcuts: HISTORY_SHORTCUTS,
     stashPromptShortcut: PROMPT_STASH_SHORTCUT,
+    platform,
   })
 }
 
@@ -40,6 +44,7 @@ const KEY_RANGE = /^(\d)-(\d)$/
 
 /** One key cap per key: the platform's symbols on macOS, words elsewhere. */
 export function keyCaps(keys: string): string[] {
+  if (keys === 'Esc Esc') return ['Esc', 'Esc']
   return shortcutKeys(keys).flatMap((key) => {
     const range = KEY_RANGE.exec(key)
     if (range) return [`${range[1]}–${range[2]}`]

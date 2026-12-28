@@ -12,6 +12,7 @@ import {
   type AgentProvidersConfig,
 } from '@shared/agent-providers'
 import { harnessOf, type AgentId } from '@shared/agents'
+import type { Platform } from '@shared/platform'
 import {
   clampModelMentionMode,
   countModelMentionTokens,
@@ -42,6 +43,7 @@ import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { isDelegatableAgentStatus } from './delegation'
 import { readDraftModelMentions, writeDraftModelMentions } from './drafts'
+import { currentHostPerspective } from './host-mentions'
 import { dialStops, type SelectOption } from './levels'
 import { modelLists, nameParts } from './model-list'
 import { isSelect } from './options'
@@ -105,8 +107,15 @@ function nextModelTokenId(used: ReadonlySet<string>): string {
 }
 
 /** Splits a sent message for editing, with ids no chip already in the draft has. */
-export function splitEditableModelMentions(text: string): ParsedModelMentionsPrompt | null {
-  return splitModelMentionsPrompt(text, `${nextModelTokenId(new Set())}_`)
+export function splitEditableModelMentions(
+  text: string,
+  composerHostId: string | null = null,
+): ParsedModelMentionsPrompt | null {
+  return splitModelMentionsPrompt(
+    text,
+    `${nextModelTokenId(new Set())}_`,
+    currentHostPerspective(composerHostId),
+  )
 }
 
 export type AddModelMentionInput = Omit<ModelMentionRef, 'kind' | 'id'>
@@ -192,6 +201,12 @@ export function resolveModelMentionMetadata(input: {
   providers: readonly ModelProvider[]
   providerConfig: AgentProvidersConfig | undefined
   targetModes: TargetAgentModes
+  targetHost?: {
+    hostId: string | null
+    clientHostId: string | null
+    hostName: string
+    hostPlatform: Platform
+  } | null
 }): AddModelMentionInput {
   const {
     agent,
@@ -203,6 +218,7 @@ export function resolveModelMentionMetadata(input: {
     providers,
     providerConfig,
     targetModes,
+    targetHost,
   } = input
   const harnessId = harnessOf(agent.id)
   const modelChoices = agentOptions?.config?.find(isModelOption)?.choices ?? []
@@ -294,6 +310,14 @@ export function resolveModelMentionMetadata(input: {
     ...(clampedMode ? { mode: clampedMode.id, modeLabel: clampedMode.name } : {}),
     ...(providerId ? { providerId } : {}),
     ...(providerName ? { providerName } : {}),
+    ...(targetHost?.hostId
+      ? {
+          hostId: targetHost.hostId,
+          clientHostId: targetHost.clientHostId,
+          hostName: targetHost.hostName,
+          hostPlatform: targetHost.hostPlatform,
+        }
+      : {}),
   }
 }
 

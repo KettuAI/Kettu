@@ -888,4 +888,47 @@ describe('storage-cleanup', () => {
     })
     expect(byId.get('caches')?.error).toMatch(/EACCES/)
   })
+
+  it('includes state/blobs/ in protected session history when present, skips symlinks, and stays intact across cleanup', async () => {
+    const root = makeTempDir()
+    const userDataPath = path.join(root, 'userData')
+    const logsDir = path.join(root, 'logs')
+
+    const threadsBytes = writeSized(path.join(userDataPath, 'state', 'threads.db'), 't'.repeat(800))
+    const blob1Path = path.join(userDataPath, 'state', 'blobs', 'ab', `${'ab'.repeat(32)}`)
+    const blob2Path = path.join(userDataPath, 'state', 'blobs', 'cd', `${'cd'.repeat(32)}`)
+    const blob1Bytes = writeSized(blob1Path, '1'.repeat(1200))
+    const blob2Bytes = writeSized(blob2Path, '2'.repeat(2400))
+    const outsidePath = path.join(root, 'outside-secret.bin')
+    writeSized(outsidePath, 'x'.repeat(5000))
+    symlinkSync(outsidePath, path.join(userDataPath, 'state', 'blobs', 'ab', `${'ef'.repeat(32)}`))
+    writeSized(path.join(logsDir, 'main.1.log'), 'l'.repeat(300))
+
+    const service = createStorageCleanupService({
+      userDataPath,
+      logsDir: () => logsDir,
+      platform: 'darwin',
+      currentVersion: '0.1.58',
+      updaterCacheDir: null,
+      dmgFolder: null,
+    })
+
+    const scan = await service.scan()
+    const threads = scan.categories.find((c) => c.id === 'threads')
+    expect(threads).toEqual({
+      id: 'threads',
+      bytes: threadsBytes + blob1Bytes + blob2Bytes,
+      fileCount: 3,
+      protected: true,
+      cleanable: false,
+    })
+    expect(scan.protectedBytes).toBe(threadsBytes + blob1Bytes + blob2Bytes)
+
+    // Cleanup of cleanable categories never touches state/blobs/.
+    const clean = await service.clean(['rotatedLogs', 'caches'])
+    expect(clean.items.every((item) => item.ok)).toBe(true)
+    expect(existsSync(blob1Path)).toBe(true)
+    expect(existsSync(blob2Path)).toBe(true)
+    expect(clean.scan.protectedBytes).toBe(threadsBytes + blob1Bytes + blob2Bytes)
+  })
 })

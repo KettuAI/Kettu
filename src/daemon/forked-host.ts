@@ -491,7 +491,6 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     this.exited = null
     this.config.inspector?.(null)
     const clean = this.cleanStop
-    let renew = false
     // Transition status before invoking onExit so callbacks and immediate retries see the
     // non-ready state instead of a stale 'ready' with no child process.
     if (this.status === 'stopping' || this.shutDown) {
@@ -501,21 +500,19 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
       )
     } else if (this.renewing && clean) {
       this.config.log.info('Starting it again, as it asked')
-      renew = true
-      this.status = 'waiting'
+      this.scheduleRestart('renew')
     } else {
       this.config.log.error(`Exited unexpectedly with ${detail}`)
-      this.scheduleRestart()
+      this.scheduleRestart('crash')
     }
     try {
       this.config.onExit?.(clean)
     } catch (error) {
       this.config.log.error('Exit handler failed', error)
     }
-    if (renew && !this.shutDown) void this.spawn()
   }
 
-  private scheduleRestart(): void {
+  private scheduleRestart(reason: 'crash' | 'renew' = 'crash'): void {
     if (this.shutDown) {
       this.status = 'stopped'
       return
@@ -523,13 +520,22 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     const decision = this.policy.crashed(this.now())
     if (decision.kind === 'give-up') {
       this.status = 'failed'
-      this.config.log.error('Crashed too often; not restarting it')
+      this.config.log.error(
+        reason === 'renew'
+          ? 'Renewed too often; not restarting it'
+          : 'Crashed too often; not restarting it',
+      )
       this.rejectWaiters(this.stuck ?? FAILED)
       return
     }
     this.status = 'waiting'
     this.restartCount++
-    this.config.log.info(`Restarting in ${decision.delayMs} ms`)
+    this.config.log.info(
+      reason === 'renew'
+        ? `Restarting in ${decision.delayMs} ms, as it asked`
+        : `Restarting in ${decision.delayMs} ms`,
+    )
+    if (this.restartTimer) clearTimeout(this.restartTimer)
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null
       if (!this.shutDown) void this.spawn()

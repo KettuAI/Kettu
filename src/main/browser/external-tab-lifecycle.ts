@@ -366,6 +366,113 @@ export function pruneSessionTabsByLiveSet(
   }
 }
 
+export type DirectVisibilityProbe = 'visible' | 'hidden' | 'unknown' | 'error'
+
+export interface CloseTabGuard {
+  /** True for automatic temporary-tab cleanup (turn-end / shutdown), false for explicit closes. */
+  automatic?: boolean
+  /** True when the tab was created in the background, so user activation protects it from auto-close. */
+  wasBackgroundCreated?: boolean
+  /** Re-verified after detach during turn-end cleanup so a new turn or mode change cancels closing. */
+  turnEnd?: {
+    sessionId: string
+    expectedGeneration: number
+    expectedActivitySeq: number
+  }
+}
+
+export interface PostDetachCloseCheck {
+  referencedAnywhere: boolean
+  ungroupedInExtension: boolean
+  autoCloseEnabled: boolean
+  userProtected: boolean
+  activeOrVisible: boolean
+  turnEndStillValid: boolean
+}
+
+/**
+ * Re-verifies right after detaching a target whether closing the physical tab must be aborted.
+ */
+export function shouldAbortTabClose(check: PostDetachCloseCheck, guard?: CloseTabGuard): boolean {
+  if (check.referencedAnywhere || check.ungroupedInExtension) return true
+  if (!guard?.automatic) return false
+  if (!check.autoCloseEnabled || check.userProtected) return true
+  if (guard.wasBackgroundCreated && check.activeOrVisible) return true
+  if (guard.turnEnd && !check.turnEndStillValid) return true
+  return false
+}
+
+/**
+ * Probes an attached direct-Chrome page's real tab visibility (`document.visibilityState`).
+ * Unlike `document.hasFocus()`, Chromium keeps `visibilityState` as `'hidden'` for background tabs
+ * even while `Emulation.setFocusEmulationEnabled` is active, flipping to `'visible'` when the user
+ * selects the tab on Chrome's tab strip.
+ */
+export async function probeDirectTabVisibility(
+  target: CdpTarget,
+  timeoutMs: number,
+): Promise<DirectVisibilityProbe> {
+  if (target.isDestroyed()) return 'unknown'
+  let timer: ReturnType<typeof setTimeout> | null = null
+  try {
+    const result = await Promise.race([
+      target.sendCommand<{ result?: { value?: unknown } }>('Runtime.evaluate', {
+        expression:
+          "typeof document !== 'undefined' && typeof document.visibilityState === 'string' ? document.visibilityState : ''",
+        returnByValue: true,
+      }),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('visibility probe timed out')), timeoutMs)
+        timer.unref?.()
+      }),
+    ])
+    const value = result?.result?.value
+    if (value === 'visible') return 'visible'
+    if (value === 'hidden' || value === 'prerender') return 'hidden'
+    return 'unknown'
+  } catch (caught) {
+    if (target.isDestroyed()) return 'unknown'
+    const msg = caught instanceof Error ? caught.message : String(caught)
+    if (/no longer attached|target closed|no target with given id|session closed/i.test(msg)) {
+      return 'unknown'
+    }
+    return 'error'
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+/**
+ * Adopts a newly created direct-Chrome popup/tab whose opener belongs to `session`, inheriting
+ * `sharedTabs` or `keptTabs` protection so popups from user-shared or kept tabs are never
+ * auto-closed as temporary tabs.
+ */
+export function adoptDirectPopupTab(
+  session: ExternalTabLifecycleSession,
+  targetId: string,
+  openerId: string,
+  options?: { openerProtectedExternally?: boolean },
+): boolean {
+  const openerOwned = session.ownedTabs.includes(openerId)
+  const openerShared = session.sharedTabs.includes(openerId)
+  if (!openerOwned && !openerShared) return false
+  if (session.ownedTabs.includes(targetId) || session.sharedTabs.includes(targetId)) {
+    return false
+  }
+  if (openerShared && !openerOwned) {
+    session.sharedTabs.push(targetId)
+    if (session.allowedTabs.has(openerId)) {
+      session.allowedTabs.add(targetId)
+    }
+    return true
+  }
+  session.ownedTabs.push(targetId)
+  if (session.keptTabs.has(openerId) || openerShared || options?.openerProtectedExternally) {
+    session.keptTabs.add(targetId)
+  }
+  return true
+}
+
 export interface TabCleanupOutcome {
   toClose: string[]
   toDetach: string[]
@@ -375,14 +482,16 @@ export interface TabCleanupOutcome {
 
 /**
  * Resolves turn-end cleanup for `candidates` on `session`: promotes tabs dragged out of the Kettu
- * group, marks user-activated background tabs as kept, and separates remaining temporary tabs into
- * `toClose` (unreferenced elsewhere) vs `toDetach` (still referenced by another session).
+ * group, marks user-activated background tabs (both extension and direct Chrome) as kept, and
+ * separates remaining temporary tabs into `toClose` (unreferenced elsewhere) vs `toDetach` (still
+ * referenced by another session).
  */
 export function applyTurnEndTabCleanup(
   session: ExternalTabLifecycleSession,
   candidates: readonly string[],
   deps: {
     getExtensionTabInfo(tabId: string): ExternalTabGroupProbe | undefined
+    isTabActive?(tabId: string): boolean
     isReferencedElsewhere(tabId: string): boolean
     isActivelyReferenced(tabId: string): boolean
     onRemovedOwnedTab(tabId: string): void
@@ -396,14 +505,14 @@ export function applyTurnEndTabCleanup(
 
   for (const tabId of candidates) {
     if (!session.ownedTabs.includes(tabId) || session.keptTabs.has(tabId)) continue
-    const isExt = parseExtensionTabId(tabId) !== null
-    const extInfo = isExt ? deps.getExtensionTabInfo(tabId) : undefined
+    const extInfo = deps.getExtensionTabInfo(tabId)
 
-    if (isExt && extInfo && !extInfo.inKettuGroup) {
+    if (extInfo && !extInfo.inKettuGroup) {
       if (promoteUngroupedTabToUser(session, tabId)) changed = true
       continue
     }
-    if (isExt && extInfo && extInfo.active && session.backgroundCreatedTabs.has(tabId)) {
+    const active = extInfo?.active === true || deps.isTabActive?.(tabId) === true
+    if (active && session.backgroundCreatedTabs.has(tabId)) {
       session.keptTabs.add(tabId)
       continue
     }
@@ -450,9 +559,8 @@ export function applyCloseAllOwnedTabs(
 
   for (const targetId of owned) {
     deps.onRemovedOwnedTab(targetId)
-    const isExt = parseExtensionTabId(targetId) !== null
-    const extInfo = isExt ? deps.getExtensionTabInfo(targetId) : undefined
-    if (isExt && extInfo && !extInfo.inKettuGroup) {
+    const extInfo = deps.getExtensionTabInfo(targetId)
+    if (extInfo && !extInfo.inKettuGroup) {
       if (promoteUngroupedTabToUser(session, targetId)) changed = true
       continue
     }
@@ -481,41 +589,322 @@ export function applyCloseAllOwnedTabs(
   return { toClose, toDetach, changed, replacedAgentTab }
 }
 
+export interface ShutdownTabCollectionOptions {
+  getExtensionTabInfo(tabId: string): ExternalTabGroupProbe | undefined
+  /** Expands `tabId` to all equivalent physical tab IDs across transports (`ext:...` <-> CDP ID). */
+  getEquivalentTabIds?(tabId: string): readonly string[]
+  /** Returns whether `tabId` (direct or extension) is currently active/visible in the foreground. */
+  isTabActive?(tabId: string): boolean
+  /** Additional protected tab IDs outside session lists (e.g. pending shared or user-focused tabs). */
+  extraProtectedTabIds?: Iterable<string>
+}
+
 /**
  * Collects unkept temporary agent-owned tabs across all sessions for shutdown cleanup and removes
- * them from session state, preserving kept, shared, ungrouped, and user-activated tabs.
+ * them from session state, preserving kept, shared, ungrouped, and user-activated tabs across
+ * equivalent physical tab IDs on both extension and direct-Chrome transports.
  */
 export function collectShutdownTemporaryTabs(
   sessions: Iterable<ExternalTabLifecycleSession>,
-  getExtensionTabInfo: (tabId: string) => ExternalTabGroupProbe | undefined,
+  optionsOrProbe:
+    ShutdownTabCollectionOptions | ((tabId: string) => ExternalTabGroupProbe | undefined),
 ): string[] {
+  const options: ShutdownTabCollectionOptions =
+    typeof optionsOrProbe === 'function' ? { getExtensionTabInfo: optionsOrProbe } : optionsOrProbe
+  const expand = (tabId: string): readonly string[] =>
+    options.getEquivalentTabIds ? options.getEquivalentTabIds(tabId) : [tabId]
   const list = [...sessions]
-  const keptOrShared = new Set<string>()
-  const candidates = new Set<string>()
+  const protectedIds = new Set<string>()
+  const markProtected = (tabId: string): void => {
+    for (const eqId of expand(tabId)) protectedIds.add(eqId)
+  }
+
+  if (options.extraProtectedTabIds) {
+    for (const tabId of options.extraProtectedTabIds) markProtected(tabId)
+  }
   for (const session of list) {
-    for (const tabId of session.sharedTabs) keptOrShared.add(tabId)
-    for (const tabId of session.keptTabs) keptOrShared.add(tabId)
+    for (const tabId of session.sharedTabs) markProtected(tabId)
+    for (const tabId of session.keptTabs) markProtected(tabId)
   }
   for (const session of list) {
     for (const tabId of session.ownedTabs) {
-      if (keptOrShared.has(tabId)) continue
-      const extInfo = parseExtensionTabId(tabId) ? getExtensionTabInfo(tabId) : undefined
-      if (extInfo && !extInfo.inKettuGroup) continue
-      if (extInfo && extInfo.active && session.backgroundCreatedTabs.has(tabId)) continue
-      candidates.add(tabId)
+      const eqIds = expand(tabId)
+      if (eqIds.some((id) => protectedIds.has(id))) continue
+      const extInfo = options.getExtensionTabInfo(tabId)
+      if (extInfo && !extInfo.inKettuGroup) {
+        markProtected(tabId)
+        continue
+      }
+      const active = extInfo?.active === true || options.isTabActive?.(tabId) === true
+      if (active && session.backgroundCreatedTabs.has(tabId)) {
+        markProtected(tabId)
+      }
     }
   }
-  if (candidates.size === 0) return []
+
+  const candidates: string[] = []
+  const seenPhysical = new Set<string>()
+  const removedIds = new Set<string>()
   for (const session of list) {
-    session.ownedTabs = session.ownedTabs.filter((id) => !candidates.has(id))
-    for (const tabId of candidates) {
+    for (const tabId of session.ownedTabs) {
+      const eqIds = expand(tabId)
+      if (eqIds.some((id) => protectedIds.has(id))) continue
+      for (const eqId of eqIds) removedIds.add(eqId)
+      if (!eqIds.some((id) => seenPhysical.has(id))) {
+        candidates.push(tabId)
+        for (const eqId of eqIds) seenPhysical.add(eqId)
+      }
+    }
+  }
+  if (removedIds.size === 0) return []
+  for (const session of list) {
+    session.ownedTabs = session.ownedTabs.filter((id) => !removedIds.has(id))
+    for (const tabId of removedIds) {
       session.allowedTabs.delete(tabId)
       session.keptTabs.delete(tabId)
       session.backgroundCreatedTabs.delete(tabId)
     }
-    if (session.agentTab && candidates.has(session.agentTab)) {
+    if (session.agentTab && removedIds.has(session.agentTab)) {
       session.agentTab = session.ownedTabs[0] ?? session.sharedTabs[0] ?? null
     }
   }
-  return [...candidates]
+  return candidates
+}
+
+export interface TurnEndCleanupRunnerDeps {
+  sessionId: string
+  expectedGeneration: number
+  expectedActivitySeq: number
+  candidates: readonly string[]
+  getSession(): ExternalSession | undefined
+  isEligible(): boolean
+  getEquivalentTabIds(tabId: string): readonly string[]
+  refreshExtensionInstance(instanceId: string): Promise<boolean>
+  probeDirectTabForeground(tabId: string): Promise<DirectVisibilityProbe>
+  getExtensionTabInfo(tabId: string): ExternalTabGroupProbe | undefined
+  isTabActive(tabId: string): boolean
+  isReferencedElsewhere(tabId: string): boolean
+  isActivelyReferenced(tabId: string): boolean
+  onRemovedOwnedTab(tabId: string): void
+  setAgentTab(session: ExternalSession, next: string | null): void
+  clearIdleTimer(): void
+  detachTargetClean(tabId: string): Promise<void>
+  detachAndCloseTab(tabId: string, guard: CloseTabGuard): Promise<void>
+  onChanged(): void
+}
+
+/**
+ * Coordinates turn-end temporary tab cleanup with fail-closed extension refresh, direct Chrome
+ * foreground probing, pre-mutation detach, and post-detach re-verification.
+ */
+export async function runTurnEndTabCleanup(deps: TurnEndCleanupRunnerDeps): Promise<void> {
+  const extensionInstances = new Set<string>()
+  for (const tabId of deps.candidates) {
+    for (const eqId of deps.getEquivalentTabIds(tabId)) {
+      const extRef = parseExtensionTabId(eqId)
+      if (extRef) extensionInstances.add(extRef.instanceId)
+    }
+  }
+
+  const failedExtensionInstances = new Set<string>()
+  for (const instanceId of extensionInstances) {
+    const ok = await deps.refreshExtensionInstance(instanceId)
+    if (!ok) failedExtensionInstances.add(instanceId)
+  }
+
+  const unverifiedTabs = new Set<string>()
+  const sessionBeforeProbe = deps.getSession()
+  if (sessionBeforeProbe && deps.isEligible()) {
+    for (const tabId of deps.candidates) {
+      if (!sessionBeforeProbe.ownedTabs.includes(tabId) || sessionBeforeProbe.keptTabs.has(tabId)) {
+        continue
+      }
+      const eqIds = deps.getEquivalentTabIds(tabId)
+      if (
+        eqIds.some((eqId) => {
+          const extRef = parseExtensionTabId(eqId)
+          return extRef !== null && failedExtensionInstances.has(extRef.instanceId)
+        })
+      ) {
+        unverifiedTabs.add(tabId)
+        continue
+      }
+      if (
+        parseExtensionTabId(tabId) === null &&
+        sessionBeforeProbe.backgroundCreatedTabs.has(tabId)
+      ) {
+        const probe = await deps.probeDirectTabForeground(tabId)
+        if (probe === 'error') {
+          unverifiedTabs.add(tabId)
+        }
+      }
+    }
+  }
+
+  if (!deps.isEligible()) return
+  const session = deps.getSession()
+  if (!session) return
+
+  const verifiableCandidates = deps.candidates.filter((tabId) => {
+    if (unverifiedTabs.has(tabId)) return false
+    return !deps.getEquivalentTabIds(tabId).some((eqId) => {
+      const extRef = parseExtensionTabId(eqId)
+      return extRef !== null && failedExtensionInstances.has(extRef.instanceId)
+    })
+  })
+  if (verifiableCandidates.length === 0) return
+
+  // Detach closeable temporary tabs while they remain in `session.ownedTabs` so concurrent user
+  // actions (focus, drag out of Kettu group, share to another session, or a new turn) observe
+  // intact session ownership and can cancel closing safely.
+  const preDetachTargets: string[] = []
+  for (const tabId of verifiableCandidates) {
+    if (!session.ownedTabs.includes(tabId) || session.keptTabs.has(tabId)) continue
+    const extInfo = deps.getExtensionTabInfo(tabId)
+    if (extInfo && !extInfo.inKettuGroup) continue
+    const active = extInfo?.active === true || deps.isTabActive(tabId)
+    if (active && session.backgroundCreatedTabs.has(tabId)) continue
+    if (deps.isReferencedElsewhere(tabId)) continue
+    preDetachTargets.push(tabId)
+  }
+  if (preDetachTargets.length > 0) {
+    await Promise.allSettled(preDetachTargets.map((tabId) => deps.detachTargetClean(tabId)))
+  }
+
+  if (!deps.isEligible()) return
+  const currentSession = deps.getSession()
+  if (!currentSession || currentSession !== session) return
+
+  const backgroundCreatedSnapshot = new Set(currentSession.backgroundCreatedTabs)
+  const outcome = applyTurnEndTabCleanup(currentSession, verifiableCandidates, {
+    getExtensionTabInfo: (id) => deps.getExtensionTabInfo(id),
+    isTabActive: (id) => deps.isTabActive(id),
+    isReferencedElsewhere: (id) => deps.isReferencedElsewhere(id),
+    isActivelyReferenced: (id) => deps.isActivelyReferenced(id),
+    onRemovedOwnedTab: (id) => deps.onRemovedOwnedTab(id),
+    setAgentTab: (next) => deps.setAgentTab(currentSession, next),
+  })
+
+  if (currentSession.ownedTabs.length === 0 && currentSession.sharedTabs.length === 0) {
+    deps.clearIdleTimer()
+  }
+
+  await Promise.allSettled([
+    ...outcome.toClose.map((tabId) =>
+      deps.detachAndCloseTab(tabId, {
+        automatic: true,
+        wasBackgroundCreated: backgroundCreatedSnapshot.has(tabId),
+        turnEnd: {
+          sessionId: deps.sessionId,
+          expectedGeneration: deps.expectedGeneration,
+          expectedActivitySeq: deps.expectedActivitySeq,
+        },
+      }),
+    ),
+    ...outcome.toDetach.map((tabId) => deps.detachTargetClean(tabId)),
+  ])
+
+  if (outcome.changed) {
+    deps.onChanged()
+  }
+}
+
+/** Merges extension group/active metadata across all equivalent physical tab IDs (fail-safe). */
+export function resolveEquivalentExtensionTabInfo(
+  equivalentIds: readonly string[],
+  getKnown: (id: string) => ExternalTabGroupProbe | undefined,
+): ExternalTabGroupProbe | undefined {
+  let found = false
+  let inKettuGroup = true
+  let active = false
+  for (const id of equivalentIds) {
+    const info = getKnown(id)
+    if (!info) continue
+    found = true
+    if (!info.inKettuGroup) inKettuGroup = false
+    if (info.active) active = true
+  }
+  return found ? { inKettuGroup, active } : undefined
+}
+
+/** Probes a direct-Chrome tab's foreground visibility, briefly attaching if currently detached. */
+export async function probeDirectTargetForeground(
+  client: ExternalCdpClient | null,
+  targetId: string,
+  opts: {
+    timeoutMs: number
+    hasLiveTargetCleanup: () => boolean
+    isKnownPageTarget: () => boolean
+  },
+): Promise<DirectVisibilityProbe> {
+  if (!client?.isConnected()) return 'unknown'
+  const attached = client.attachedTarget(targetId)
+  if (attached && !attached.isDestroyed()) {
+    return probeDirectTabVisibility(attached, opts.timeoutMs)
+  }
+  if (!opts.isKnownPageTarget()) return 'unknown'
+  try {
+    const temp = await client.attachTarget(targetId)
+    try {
+      return await probeDirectTabVisibility(temp, opts.timeoutMs)
+    } finally {
+      if (!opts.hasLiveTargetCleanup()) {
+        await client.detachTarget(targetId).catch(() => {})
+      }
+    }
+  } catch (caught) {
+    const msg = caught instanceof Error ? caught.message : String(caught)
+    if (/no target with given id|target closed|not connected/i.test(msg)) return 'unknown'
+    return 'error'
+  }
+}
+
+/** Plans close, detach, and overlay-reconcile actions when ending one or more sessions. */
+export function planEndSessionsTabs(
+  ownedTabs: ReadonlySet<string>,
+  sharedTabs: ReadonlySet<string>,
+  controlledTabs: ReadonlySet<string>,
+  deps: {
+    getEquivalentTabIds(tabId: string): readonly string[]
+    getExtensionTabInfo(tabId: string): ExternalTabGroupProbe | undefined
+    isReferencedAnywhere(tabId: string): boolean
+    isActivelyReferenced(tabId: string): boolean
+  },
+): { toClose: string[]; toDetach: string[]; toReconcile: string[] } {
+  const sharedPhysical = new Set<string>()
+  for (const tabId of sharedTabs) {
+    for (const eqId of deps.getEquivalentTabIds(tabId)) sharedPhysical.add(eqId)
+  }
+  const toClose: string[] = []
+  const toDetach: string[] = []
+  const toReconcile: string[] = []
+  const scheduledClosePhysical = new Set<string>()
+
+  for (const tabId of ownedTabs) {
+    const eqIds = deps.getEquivalentTabIds(tabId)
+    const extInfo = deps.getExtensionTabInfo(tabId)
+    const protectedAsSharedOrUngrouped =
+      eqIds.some((id) => sharedPhysical.has(id)) || (extInfo !== undefined && !extInfo.inKettuGroup)
+    if (protectedAsSharedOrUngrouped) {
+      if (!deps.isActivelyReferenced(tabId)) toDetach.push(tabId)
+      else if (controlledTabs.has(tabId)) toReconcile.push(tabId)
+      continue
+    }
+    if (!deps.isReferencedAnywhere(tabId)) {
+      if (!eqIds.some((id) => scheduledClosePhysical.has(id))) {
+        toClose.push(tabId)
+        for (const eqId of eqIds) scheduledClosePhysical.add(eqId)
+      }
+    } else if (!deps.isActivelyReferenced(tabId)) {
+      toDetach.push(tabId)
+    } else if (controlledTabs.has(tabId)) {
+      toReconcile.push(tabId)
+    }
+  }
+  for (const tabId of sharedTabs) {
+    if (ownedTabs.has(tabId)) continue
+    if (!deps.isActivelyReferenced(tabId)) toDetach.push(tabId)
+    else if (controlledTabs.has(tabId)) toReconcile.push(tabId)
+  }
+  return { toClose, toDetach, toReconcile }
 }

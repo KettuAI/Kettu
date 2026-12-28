@@ -471,5 +471,66 @@ describe('sidebar-view helpers (#3380)', () => {
       const { rows: ordered } = orderSidebarRowsActiveFirst(noProjectRows, { enabled: true })
       expect(ordered.map((r) => r.id)).toEqual(['np-wait', 'np-run', 'np-start', 'np-idle'])
     })
+
+    it('includes active and unread side chats in sidebar status filters and active-first ordering (#12214)', () => {
+      const idleRow = makeSessionRow('idle')
+      const runningSideRow: SidebarViewRow = {
+        kind: 'session',
+        id: 'side-run',
+        node: {
+          ...makeNode('side-run'),
+          sides: [makeSummary('s-run', { status: 'running', phase: 'working' })],
+        },
+      }
+      const waitingSideRow: SidebarViewRow = {
+        kind: 'session',
+        id: 'side-wait',
+        node: {
+          ...makeNode('side-wait'),
+          sides: [
+            makeSummary('s-wait', {
+              status: 'awaiting_permission',
+              permissionCount: 1,
+              attention: 'permission',
+            }),
+          ],
+        },
+      }
+      const unreadSideRow: SidebarViewRow = {
+        kind: 'session',
+        id: 'side-unread',
+        node: {
+          ...makeNode('side-unread'),
+          sides: [makeSummary('s-unread', { status: 'ready', attention: 'unread' })],
+        },
+      }
+
+      expect(sessionNodeStatusFlags(waitingSideRow.node)).toEqual({
+        waiting: true,
+        running: false,
+        starting: false,
+        unread: false,
+      })
+      expect(sessionNodeStatusFlags(runningSideRow.node)).toEqual({
+        waiting: false,
+        running: true,
+        starting: false,
+        unread: false,
+      })
+      expect(sessionNodeStatusFlags(unreadSideRow.node)).toEqual({
+        waiting: false,
+        running: false,
+        starting: false,
+        unread: true,
+      })
+      expect(matchesSidebarStatusFilters(runningSideRow, ['running'])).toBe(true)
+      expect(matchesSidebarStatusFilters(waitingSideRow, ['waiting'])).toBe(true)
+      expect(matchesSidebarStatusFilters(unreadSideRow, ['unread'])).toBe(true)
+      const { rows: ordered } = orderSidebarRowsActiveFirst(
+        [idleRow, unreadSideRow, runningSideRow, waitingSideRow],
+        { enabled: true },
+      )
+      expect(ordered.map((r) => r.id)).toEqual(['side-wait', 'side-run', 'idle', 'side-unread'])
+    })
   })
 })

@@ -37,6 +37,7 @@ const UNTRIED: readonly HarnessId[] = [
   'deepseek',
   'deveco',
   'droid',
+  'gitlab-duo',
   'kiro',
   'mistral-vibe',
   'qoder',

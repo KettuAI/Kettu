@@ -26,11 +26,10 @@ import {
   openHostSettingsItem,
   openHostSettingsRow,
 } from '../settings/host-sections'
-import { useDiscoveredHosts, useRereadDiscovered } from '../settings/use-discovered'
 import { otherCenter, pathColor, relayName, remoteOffText, viaName, type T } from './labels'
 import { TopologyGraph, TopologyLegend } from './topology-graph'
 import { TopologyInspector } from './topology-inspector'
-import { useFleetTopology, useLocalTopology } from './use-topology'
+import { useLiveTopology } from './use-topology'
 
 const ZOOM_MIN = 0.7
 const ZOOM_MAX = 1.4
@@ -67,12 +66,7 @@ function Sheet() {
   const showStandby = useTopologyStore((s) => s.showStandby)
   const others = useOtherHosts()
   const fleet = scope === 'fleet'
-  const account = useDiscoveredHosts()
-  useRereadDiscovered()
-  const local = useLocalTopology(hostId, account)
-  const all = useFleetTopology(fleet, account)
-  const topology = fleet ? all : local
-  const remoteOn = scopeOfHost(hostId).useRemoteStore((s) => s.status?.state === 'on')
+  const { account, local, topology, remoteOn } = useLiveTopology(hostId, scope)
   const [zoom, setZoom] = useState(1)
   const toast = usePathToasts(topology, t, i18n.language)
   const select = (id: string | null): void =>

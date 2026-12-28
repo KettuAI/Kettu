@@ -29,6 +29,7 @@ export function useGeneralSection(): SectionDef {
   const { t } = useTranslation('settings')
   const input = group('input', t('general.groups.input'))
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
+  const runningSend = useSettingsStore((s) => s.settings.general.runningSend)
   // Devices reach the computer only while Kettu runs, so remote access keeps it running.
   const remoteOn = useSettingsStore((s) => s.settings.remote.enabled)
   const sessions = group('sessions', t('general.groups.sessions'), {
@@ -116,6 +117,13 @@ export function useGeneralSection(): SectionDef {
       {
         id: 'running-send',
         setting: 'general.running-send',
+        description: t(
+          runningSend === 'quickReply'
+            ? 'general.runningSend.descriptionQuickReply'
+            : runningSend === 'steer'
+              ? 'general.runningSend.descriptionSteer'
+              : 'general.runningSend.descriptionQueue',
+        ),
         group: input,
         render: () => <RunningSend />,
       },

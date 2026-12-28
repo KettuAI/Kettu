@@ -251,6 +251,7 @@ const theme = EditorView.theme({
 export function ComposerEditor({
   ref,
   initialText,
+  readInitialText,
   label,
   placeholder,
   suggestion = null,
@@ -270,6 +271,8 @@ export function ComposerEditor({
 }: {
   ref: Ref<ComposerEditorHandle>
   initialText: string
+  /** Live draft reader used when an Activity-kept editor re-mounts its CodeMirror view. */
+  readInitialText?: () => string
   label: string
   placeholder: string
   /** A guess at the next message, shown in place of the placeholder; Tab fills it in. */
@@ -305,16 +308,16 @@ export function ComposerEditor({
     undoHistory: new Compartment(),
   }))
   const beforeRecall = useRef<BeforeRecall | null>(null)
-  // What the first render had, which the editor starts with.
-  const initial = useRef({
-    initialText,
+  // Always reflects the latest live draft and props when Activity re-mounts the editor view.
+  const readInitial = useEffectEvent(() => ({
+    initialText: readInitialText ? readInitialText() : initialText,
     placeholder,
     suggestion,
     disabled,
     label,
     popover,
     chipContext,
-  })
+  }))
   // Tracks the last values applied to each compartment so mount-time effects skip redundant transactions.
   const applied = useRef<{
     placeholder: string
@@ -336,7 +339,7 @@ export function ComposerEditor({
   const composeEnded = useEffectEvent(onCompositionEnd)
 
   useLayoutEffect(() => {
-    const first = initial.current
+    const first = readInitial()
     const { doc, selection } = composerInitialStateConfig(first.initialText)
     const editor = new EditorView({
       parent: host.current!,
@@ -449,6 +452,7 @@ export function ComposerEditor({
       editor.destroy()
       view.current = null
       applied.current = null
+      beforeRecall.current = null
     }
   }, [parts])
 

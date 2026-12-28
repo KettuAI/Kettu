@@ -25,14 +25,36 @@ export async function flushDaemonSettings(settings: Pick<SettingsStore, 'flush'>
 }
 
 /**
- * Checks that `settings.json` is writable, applies `mutate`, maps validation errors to
+ * Ensures `settings.json` is writable and reloads any external edits on disk (refusing corrupt or
+ * newer-version files with `ControlError('unavailable', ...)`).
+ */
+export async function syncWritableDaemonSettings(
+  settings: Pick<SettingsStore, 'cannotSaveReason'> & Partial<Pick<SettingsStore, 'syncFromDisk'>>,
+): Promise<void> {
+  requireWritableDaemonSettings(settings)
+  if (!settings.syncFromDisk) return
+  try {
+    await settings.syncFromDisk({ strict: true })
+  } catch (error) {
+    throw new ControlError(
+      'unavailable',
+      `Could not save settings.json: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+  requireWritableDaemonSettings(settings)
+}
+
+/**
+ * Checks that `settings.json` is writable, reloads any external edits on disk (refusing corrupt or
+ * newer-version files before mutating memory), applies `mutate`, maps validation errors to
  * `ControlError('invalid_params')`, and flushes to disk before reporting success.
  */
 export async function saveDaemonSettings<T>(
-  settings: Pick<SettingsStore, 'cannotSaveReason' | 'flush'>,
+  settings: Pick<SettingsStore, 'cannotSaveReason' | 'flush'> &
+    Partial<Pick<SettingsStore, 'syncFromDisk'>>,
   mutate: () => T,
 ): Promise<T> {
-  requireWritableDaemonSettings(settings)
+  await syncWritableDaemonSettings(settings)
   let result: T
   try {
     result = mutate()

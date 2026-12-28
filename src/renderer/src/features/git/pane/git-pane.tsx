@@ -26,6 +26,7 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { platform } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
+import { useFilesStore } from '@renderer/stores/files'
 import { getCommitAction } from '@renderer/stores/git-commit-action'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
@@ -43,7 +44,10 @@ import {
   useGitStore,
   type GitPaneTab,
 } from '@renderer/stores/git'
-import { prunePartialSelections } from '@renderer/stores/git-partial-selection'
+import {
+  prunePartialSelections,
+  reconcilePartialSelections,
+} from '@renderer/stores/git-partial-selection'
 import {
   findProjectForRepoPath,
   formatRepoLocation,
@@ -534,6 +538,7 @@ export default function GitPane({
     [historyScrollKey],
   )
 
+  const filesRefreshTick = useFilesStore((s) => s.refreshTick[changesPath] ?? 0)
   // Files left out of the commit stay left out while they are staged, unstaged or renamed.
   useEffect(() => {
     if (!changes.data || changes.error !== null) return
@@ -541,7 +546,8 @@ export default function GitPane({
     const next = current ? followChanges(changes.data, current) : []
     if (current && next !== current) setLeftOut(changesPath, [...next])
     prunePartialSelections(changesPath, changes.data, next)
-  }, [changes, changesPath])
+    void reconcilePartialSelections(changesPath, changes.data)
+  }, [changes, changesPath, filesRefreshTick])
 
   // Load multi-repo summaries on demand when opening a task-folder worktree or multi-repo project.
   const shouldLoadSummaries =

@@ -4,6 +4,7 @@ import { DEFAULT_NOTIFICATION_SOUNDS } from '@shared/notification-sounds'
 import type { PendingPermission, PendingQuestion, ThreadState, ToolEntry } from '@shared/thread'
 import {
   allowOnceOption,
+  endStaysQuiet,
   liveQuickOptions,
   replySummary,
   requestParts,
@@ -297,5 +298,47 @@ describe('a request in a notification', () => {
       request: { id: 'r' },
       parts: { kind: 'run', agentWords: 'Clean up old files' },
     })
+  })
+})
+
+describe('side-chat attention suppression (#12214)', () => {
+  const makeSessions = (focused: boolean) => ({
+    isBotWork: () => false,
+    botRefOf: () => null,
+    sessionOrigin: () => 'user' as const,
+    sessionInfo: (id: string) =>
+      id === 'side-1'
+        ? {
+            id: 'side-1',
+            title: 'Side chat',
+            agentId: 'claude-code' as const,
+            status: 'ready' as const,
+            updatedAt: 2000,
+            createdAt: 1000,
+            parentId: 'main-1',
+            startedBy: null,
+            archived: false,
+            projectPath: '/work/app',
+            scratch: false,
+            sideOf: 'main-1',
+          }
+        : null,
+    showingFocused: (id: string) => focused && id === 'side-1',
+  })
+
+  it('notifies for side-chat turn-ended, error, and permission when not actively viewing that side chat', () => {
+    const sessions = makeSessions(false)
+    const settings = { botWorkNotifications: false, subSessionNotifications: false }
+    expect(endStaysQuiet('turn-ended', sessions, 'side-1', settings)).toBe(false)
+    expect(endStaysQuiet('permission', sessions, 'side-1', settings)).toBe(false)
+    expect(endStaysQuiet('error', sessions, 'side-1', settings)).toBe(false)
+  })
+
+  it('suppresses side-chat notifications when the user is actively viewing that side chat', () => {
+    const sessions = makeSessions(true)
+    const settings = { botWorkNotifications: false, subSessionNotifications: false }
+    expect(endStaysQuiet('turn-ended', sessions, 'side-1', settings)).toBe(true)
+    expect(endStaysQuiet('permission', sessions, 'side-1', settings)).toBe(true)
+    expect(endStaysQuiet('error', sessions, 'side-1', settings)).toBe(true)
   })
 })

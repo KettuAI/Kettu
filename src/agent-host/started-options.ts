@@ -21,6 +21,8 @@ export interface OfferedModel {
   id: string
   name: string
   efforts: string[] | null
+  /** Speed / service tiers offered by this model, when it exposes any. */
+  serviceTiers?: OfferedServiceTier[]
 }
 
 /** A speed / service tier an agent offers (e.g. Codex fast-mode or proxy service_tier). */
@@ -265,28 +267,45 @@ function isKnownUnsupportedChoice(
   })
 }
 
+function mergeOfferedServiceTiers(models: readonly OfferedModel[]): OfferedServiceTier[] | null {
+  const merged: OfferedServiceTier[] = []
+  const seen = new Set<string>()
+  for (const item of models) {
+    for (const tier of item.serviceTiers ?? []) {
+      const key = tier.id.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      merged.push(tier)
+    }
+  }
+  return merged.length > 0 ? merged : null
+}
+
 export function offered(options: AgentOptions | null): Offered {
   const model = modelOption(options)
-  const serviceTiers = offeredServiceTiers(options)
+  const defaultServiceTiers = offeredServiceTiers(options)
   if (!model?.choices?.length) {
     return {
       models: null,
       efforts: choicesOf(levelOf(options, undefined, null)),
-      serviceTiers,
+      serviceTiers: defaultServiceTiers,
     }
   }
+  const models: OfferedModel[] = model.choices.map((choice) => {
+    const level = levelOf(options, model, choice.value)
+    const modelTiers = offeredServiceTiers(options, choice.value)
+    return {
+      id: choice.value,
+      name: choice.name,
+      // Explicitly mark models known to lack effort levels as [] (distinct from unknown null).
+      efforts: level ? choicesOf(level) : isKnownUnsupportedChoice(options, choice) ? [] : null,
+      ...(modelTiers ? { serviceTiers: modelTiers } : {}),
+    }
+  })
   return {
-    models: model.choices.map((choice) => {
-      const level = levelOf(options, model, choice.value)
-      return {
-        id: choice.value,
-        name: choice.name,
-        // 明确已知无思考等级的模型返回空数组 []，区分于未知（null）。
-        efforts: level ? choicesOf(level) : isKnownUnsupportedChoice(options, choice) ? [] : null,
-      }
-    }),
+    models,
     efforts: null,
-    serviceTiers,
+    serviceTiers: defaultServiceTiers ?? mergeOfferedServiceTiers(models),
   }
 }
 
@@ -430,7 +449,7 @@ export function remotePickedValues(
   hostName: string,
 ): { options: Record<string, string | boolean> } | { error: string } {
   const options: Record<string, string | boolean> = {}
-  let chosenModel: { id: string; name: string; efforts: string[] | null } | undefined
+  let chosenModel: OfferedModel | undefined
 
   if (pick.model !== undefined) {
     let resolvedModel = pick.model
@@ -512,7 +531,35 @@ export function remotePickedValues(
   }
 
   if (pick.serviceTier !== undefined) {
-    if (agent.serviceTiers && agent.serviceTiers.length > 0) {
+    const hasPerModelTiers = Boolean(agent.models?.some((m) => (m.serviceTiers?.length ?? 0) > 0))
+    const modelTiers = chosenModel?.serviceTiers
+    if (chosenModel !== undefined && hasPerModelTiers) {
+      if (!modelTiers || modelTiers.length === 0) {
+        return {
+          error: `${agent.name}'s model ${chosenModel.id} on "${hostName}" offers no choice of service_tier. Leave service_tier out.`,
+        }
+      }
+      const matched = matchServiceTier(modelTiers, pick.serviceTier)
+      if (!matched) {
+        const labels = modelTiers.map((tier) =>
+          tier.name !== tier.id ? `${tier.id} (${tier.name})` : tier.id,
+        )
+        return {
+          error: `${agent.name}'s model ${chosenModel.id} on "${hostName}" has no service_tier ${pick.serviceTier}. Its service_tiers: ${labels.join(', ')}.`,
+        }
+      }
+      const sameAsAgent =
+        agent.serviceTiers &&
+        agent.serviceTierOptionId &&
+        agent.serviceTiers.length === modelTiers.length &&
+        agent.serviceTiers.every((t, i) => t.id === modelTiers[i]?.id)
+      if (sameAsAgent) {
+        options[agent.serviceTierOptionId!] =
+          agent.serviceTierOptionType === 'boolean' ? matched.id !== 'standard' : matched.id
+      } else {
+        options.service_tier = matched.id
+      }
+    } else if (agent.serviceTiers && agent.serviceTiers.length > 0) {
       const matched = matchServiceTier(agent.serviceTiers, pick.serviceTier)
       if (!matched) {
         const labels = agent.serviceTiers.map((tier) =>

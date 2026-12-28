@@ -1100,8 +1100,8 @@ const css = /* css */ `
 .ui-agc__tab[aria-selected="true"] { background: var(--ui-agc-card); box-shadow: inset 0 0 0 1px var(--ui-agc-stroke), 0 1px 2px rgba(0, 0, 0, 0.05); color: var(--ui-agc-ink); }
 :where(.dark, [data-theme="dark"]) .ui-agc__tab { background: rgba(255, 255, 255, 0.06); }
 /* A new view fades in softly */
-.ui-agc__text { animation: ui-agc-view 380ms var(--ui-agc-ease) both; }
-@keyframes ui-agc-view { from { opacity: 0; filter: blur(2px); transform: translateY(4px); } }
+.ui-agc__text { animation: ui-agc-view 380ms var(--ui-agc-ease) backwards; }
+@keyframes ui-agc-view { from { opacity: 0; filter: blur(2px); transform: translateY(4px); } to { opacity: 1; filter: none; transform: none; } }
 
 /* ----- Tables: like the library's Data Table – a bordered card, 40px rows, gray header ----- */
 .ui-agc__table-card { overflow: hidden; border-radius: 12px; box-shadow: inset 0 0 0 1px var(--ui-agc-line), 0 1px 2px rgba(0, 0, 0, 0.04); transition: height 420ms var(--ui-agc-ease); }

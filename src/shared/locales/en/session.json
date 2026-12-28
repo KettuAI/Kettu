@@ -1158,6 +1158,66 @@
       "done": "Done"
     }
   },
+  "goalChip": {
+    "title": "Goal",
+    "chipLabel": "Goal ({{status}}): {{objective}}",
+    "activeTurns": "Active · {{count}}t",
+    "objective": "Objective",
+    "criteria": "Completion criteria",
+    "criteriaProgress": "Criteria progress",
+    "criteriaCount": "{{done}}/{{total}}",
+    "criteriaMeterLabel": "{{done}} of {{total}} completion criteria met",
+    "turnsSummary_one": "{{count}} turn",
+    "turnsSummary_other": "{{count}} turns",
+    "status": {
+      "active": "Active",
+      "paused": "Paused",
+      "blocked": "Blocked",
+      "complete": "Complete"
+    },
+    "fact": {
+      "autoContinuing": "Auto-continuing",
+      "inherited": "Inherited",
+      "completed": "Goal met",
+      "overBudget": "Budget reached"
+    },
+    "actor": {
+      "user": "by user",
+      "model": "by agent",
+      "runtime": "by runtime",
+      "system": "by system"
+    },
+    "budget": {
+      "tokensTitle": "Token budget",
+      "tokensLabel": "Token budget: {{used}} of {{limit}} ({{percent}}%)",
+      "turnsTitle": "Turn budget",
+      "turnsLabel": "Turn budget: {{used}} of {{limit}} ({{percent}}%)",
+      "timeTitle": "Time budget",
+      "timeLabel": "Time budget: {{used}} of {{limit}} ({{percent}}%)",
+      "none": "No budget limit"
+    },
+    "metrics": {
+      "turns": "Turns",
+      "tokens": "Tokens",
+      "elapsed": "Elapsed"
+    },
+    "actions": {
+      "pause": "Pause goal",
+      "resume": "Resume goal",
+      "cancel": "Cancel goal",
+      "clear": "Clear goal"
+    }
+  },
+  "goalBar": {
+    "gapTitle": "Goal active · continuing next turn",
+    "gapMetrics": "{{turns}} turns · {{tokens}} tokens · {{elapsed}}",
+    "pause": "Pause goal",
+    "cancel": "Cancel",
+    "inheritedTitle": "Inherited goal paused",
+    "inheritedHint": "From an earlier session · won't auto-continue until resumed",
+    "resume": "Resume goal",
+    "clear": "Clear goal"
+  },
   "userActions": {
     "steered": "Steered",
     "copyMessage": "Copy message",
@@ -1165,6 +1225,12 @@
     "edit": "Edit from here",
     "editSteered": "Can't edit a steered message. Edit the one that started this turn.",
     "editShort": "Edit"
+  },
+  "quickReply": {
+    "label": "Quick reply",
+    "waitingMain": "Main task handles next",
+    "replying": "Replying…",
+    "interruptNow": "Interrupt now"
   },
   "editFrom": {
     "title": "Edit from here?",
@@ -1232,6 +1298,7 @@
     "undone": "Undone",
     "alreadyUndone": "This turn’s file changes were already undone",
     "undoBusy": "Wait until the session finishes running to undo",
+    "undoPartiallyCommitted": "Some files in this turn are already committed or reverted, so the whole turn cannot be undone",
     "review": "View diff",
     "reviewRepo": "View diff in {{repo}}",
     "commit": "Commit and open PR",
@@ -1345,7 +1412,8 @@
       "symlink_not_allowed": "Symbolic links cannot be modified or deleted by turn undo.",
       "directory_in_way": "A directory exists at this path.",
       "too_large": "This file is too large to verify safely.",
-      "unsupported_operation": "This file operation cannot be reversed automatically."
+      "unsupported_operation": "This file operation cannot be reversed automatically.",
+      "already_committed": "This file has already been committed or reverted in Git."
     }
   },
   "queue": {
@@ -1424,6 +1492,11 @@
     "couldntStart": "Couldn't start {{agent}}"
   },
   "newSession": {
+    "glow": {
+      "label": "Background glow",
+      "off": "Turn off background glow",
+      "on": "Turn on background glow"
+    },
     "title": "New session",
     "subSessionTitle": "New sub-session",
     "subSessionProject": "A sub-session works in its parent's project",

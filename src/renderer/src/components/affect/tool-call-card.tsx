@@ -1278,7 +1278,7 @@ const css = /* css */ `
   line-height: calc(16px * var(--ui-scale));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  animation: ui-tcc-in 360ms var(--ui-tcc-ease) both;
+  animation: ui-tcc-in 360ms var(--ui-tcc-ease);
 }
 .ui-tcc[data-status="error"] .ui-tcc__status { color: var(--ui-tcc-red); font-weight: 500; }
 .ui-tcc__status > svg { width: 14px; height: 14px; flex: none; fill: none; stroke-linecap: round; stroke-linejoin: round; }
@@ -1421,13 +1421,13 @@ const css = /* css */ `
   stroke-width: 1.4;
   stroke-linecap: round;
   stroke-linejoin: round;
-  transition: opacity 200ms ease, transform 320ms var(--ui-tcc-ease), filter 200ms ease;
+  transition: opacity 200ms ease, transform 320ms var(--ui-tcc-ease);
 }
 .ui-tcc__copy-icon rect { fill: currentColor; stroke: none; }
-.ui-tcc__copy-done { opacity: 0; transform: scale(0.6); filter: blur(2px); stroke-width: 1.7; }
+.ui-tcc__copy-done { opacity: 0; transform: scale(0.6); stroke-width: 1.7; }
 .ui-tcc__copy[data-copied] { color: var(--ui-tcc-accent); }
-.ui-tcc__copy[data-copied] .ui-tcc__copy-icon { opacity: 0; transform: scale(0.6); filter: blur(2px); }
-.ui-tcc__copy[data-copied] .ui-tcc__copy-done { opacity: 1; transform: none; filter: none; }
+.ui-tcc__copy[data-copied] .ui-tcc__copy-icon { opacity: 0; transform: scale(0.6); animation: ui-tcc-morph-out 200ms ease; }
+.ui-tcc__copy[data-copied] .ui-tcc__copy-done { opacity: 1; transform: none; animation: ui-tcc-morph-in 200ms ease; }
 
 /* Code: a faint panel with a 0.5px frame; wraps instead of scrolling sideways, capped blocks fade out */
 .ui-tcc__code {
@@ -1565,7 +1565,7 @@ const css = /* css */ `
   gap: 6px;
   min-width: 0;
   white-space: nowrap;
-  animation: ui-tcc-in 360ms var(--ui-tcc-ease) both;
+  animation: ui-tcc-in 360ms var(--ui-tcc-ease);
 }
 .ui-tcc-group__label {
   position: relative;
@@ -1622,6 +1622,8 @@ const css = /* css */ `
   from { opacity: 0; transform: translateY(3px); filter: blur(2px); }
   to { opacity: 1; transform: none; filter: none; }
 }
+@keyframes ui-tcc-morph-in { from { filter: blur(2px); } to { filter: none; } }
+@keyframes ui-tcc-morph-out { from { filter: none; } to { filter: blur(2px); } }
 @keyframes ui-tcc-pop {
   from { opacity: 0; transform: scale(0.6); }
   to { opacity: 1; transform: none; }

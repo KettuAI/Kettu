@@ -294,6 +294,27 @@ export function refreshSessionRequests(sessionId: string): void {
   useInboxRequestsStore.getState().invalidateSession(sessionId, { clearBucket: false })
 }
 
+/**
+ * Dismisses a stale request entry immediately when the host reports `not_found`, clearing it from
+ * the local inbox cache right away and refreshing the session bucket if it is still open and waiting.
+ */
+export function dismissStaleRequest(sessionId: string, entryId?: string): void {
+  const store = useInboxRequestsStore.getState()
+  const summary = useSessionsStore.getState().byId[sessionId]
+  const bucket = store.bySession[sessionId]
+  if (!summary || summary.archivedAt !== null || userWaitingCount(summary) <= 0 || !entryId) {
+    store.invalidateSession(sessionId, { clearBucket: true, bumpVersion: true })
+    return
+  }
+  if (bucket) {
+    const remaining = bucket.entries.filter((entry) => entry.id !== entryId)
+    if (remaining.length !== bucket.entries.length) {
+      store.setBucket(sessionId, { ...bucket, entries: remaining })
+    }
+  }
+  store.invalidateSession(sessionId, { clearBucket: false, bumpVersion: true })
+}
+
 function hostKeyFor(
   summary: SessionSummary,
   hostsStatus: ReturnType<typeof useHostsStore.getState>['status'],
@@ -438,6 +459,7 @@ export function useInboxRequests(language: string): InboxRequestItem[] {
                 )
               : null
           const workSummary = workId ? referencedSessions[workId] : undefined
+          if (liveEntry.kind === 'bot_work_request' && workSummary?.archivedAt != null) continue
           const item = entryToInboxItem(
             liveEntry,
             summary,
@@ -473,6 +495,7 @@ export function useInboxRequests(language: string): InboxRequestItem[] {
                 )
               : null
           const workSummary = workId ? referencedSessions[workId] : undefined
+          if (entry.kind === 'bot_work_request' && workSummary?.archivedAt != null) continue
           const item = entryToInboxItem(entry, summary, bucket?.askedAt[entry.id], workSummary)
           if (!item) continue
           seenKeys.add(item.key)

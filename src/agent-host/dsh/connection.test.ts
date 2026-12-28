@@ -25,9 +25,11 @@ import {
   serverName,
   turnError,
 } from './connection'
-import { configOptions } from './options'
+import { configOptions, listedModelChoices, modelChoices } from './options'
+import { listingRows, readListing } from './listing'
 import type { QuestionRequest } from './protocol'
 import { mergeRoutes } from './routes'
+import { extractDshStderrDetail } from './stderr'
 
 const ASK: QuestionRequest = {
   requestId: 'q1',
@@ -4843,6 +4845,620 @@ describe('dsh write-handle ownership serialization (#8278)', () => {
       expect((await afterEffort).stopReason).toBe('end_turn')
     } finally {
       for (const p of procs) p.finishExit(0)
+      connection.close()
+    }
+  })
+
+  it('clamps invalid medium, xhigh, and none efforts in modelChoices and listedModelChoices (#12813)', () => {
+    const routesWithMedium = mergeRoutes([
+      [
+        '- id: llm-deepseek',
+        '  config:',
+        '    reasoningEffort: medium',
+        '- id: agent-default-model',
+        '  config:',
+        '    provider: deepseek-official',
+        '    model: deepseek-flash',
+        '    reasoningEffort: xhigh',
+      ].join('\n'),
+    ])
+    const choices = modelChoices(routesWithMedium, 'deepseek-official')
+    expect(choices.find((c) => c.value === 'deepseek-flash')?.effort).toBe('high')
+    expect(choices.find((c) => c.value === 'deepseek-v4-pro')?.effort).toBe('low')
+
+    const routesWithNone = mergeRoutes([
+      [
+        '- id: agent-default-model',
+        '  config:',
+        '    provider: deepseek-official',
+        '    model: deepseek-flash',
+        '    reasoningEffort: none',
+      ].join('\n'),
+    ])
+    const listed = listedModelChoices(
+      [
+        {
+          provider: 'deepseek-official',
+          group: 'DeepSeek',
+          model: 'deepseek-flash',
+          name: 'DeepSeek V4.1 Flash',
+          efforts: [
+            { id: 'off', name: 'Off' },
+            { id: 'low', name: 'Low' },
+            { id: 'high', name: 'High' },
+            { id: 'max', name: 'Max' },
+          ],
+          effort: 'medium',
+        },
+      ],
+      routesWithNone,
+      'deepseek-official',
+    )
+    expect(listed[0]?.effort).toBe('off')
+
+    const listedFallback = listedModelChoices(
+      [
+        {
+          provider: 'deepseek-official',
+          group: 'DeepSeek',
+          model: 'deepseek-v4-pro',
+          name: 'DeepSeek V4 Pro',
+          efforts: [
+            { id: 'off', name: 'Off' },
+            { id: 'low', name: 'Low' },
+            { id: 'high', name: 'High' },
+            { id: 'max', name: 'Max' },
+          ],
+          effort: 'medium',
+        },
+      ],
+      routesWithNone,
+      'deepseek-official',
+    )
+    expect(listedFallback[0]?.effort).toBe('low')
+  })
+})
+
+describe('dsh 0.4.0 compatibility', () => {
+  const tempDirs: string[] = []
+
+  async function makeTempDir(prefix: string): Promise<string> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), prefix))
+    tempDirs.push(dir)
+    return dir
+  }
+
+  afterEach(async () => {
+    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  })
+
+  it('silences 0.4 log-only events such as environment/change without reporting them ignored', async () => {
+    const root = await makeTempDir('kettu-dsh-04-quiet-')
+    const ignored: string[] = []
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const stderr = new PassThrough()
+    const rawChild = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      stderr,
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      kill: () => {
+        if (rawChild.exitCode === null) {
+          rawChild.exitCode = 0
+          stdout.end()
+          rawChild.emit('exit', 0, null)
+        }
+        return true
+      },
+    })
+    let buf = ''
+    stdin.on('data', (chunk: Buffer) => {
+      buf += chunk.toString()
+      let nl: number
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        if (!line) continue
+        const msg = JSON.parse(line) as { id?: number; method?: string }
+        if (msg.id !== undefined) {
+          stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} })}\n`)
+        }
+      }
+    })
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: path.join(root, 'dsh') },
+      spawn: () => rawChild as unknown as ChildProcess,
+      hooks: {
+        log: () => {},
+        traffic: () => {},
+        ignored: (_sid, what) => ignored.push(what),
+        account: () => {},
+      },
+    })
+
+    try {
+      const opened = await connection.newSession(root, {
+        providerLaunch: {
+          env: {},
+          dshProvider: {
+            providerKey: 'kettu_custom',
+            displayName: 'Custom',
+            api: 'openai-completions',
+            baseUrl: 'https://example.com/v1',
+            model: 'gpt-5',
+            authKind: 'bearer',
+            apiKey: 'sk-test',
+            models: [{ id: 'gpt-5', name: 'GPT-5', input: ['text', 'image'] }],
+          },
+        },
+      })
+      let thread: ThreadState = threadFromSnapshot({
+        session: {
+          id: opened.sessionId,
+          agentId: 'deepseek',
+          projectPath: root,
+          acpSessionId: opened.sessionId,
+          status: 'ready',
+          title: null,
+          config: opened.config,
+          commands: [],
+          usage: null,
+          error: null,
+          turnStartedAt: null,
+          turnStartUsed: null,
+          createdAt: 0,
+          updatedAt: 0,
+          parentId: null,
+          origin: 'user',
+          subagent: null,
+          routine: null,
+          queue: [],
+          queuePaused: false,
+        },
+        entries: [],
+        seq: 0,
+      })
+      const scope = newTurnScope()
+      let seq = 0
+      connection.register(opened.sessionId, {
+        context: () => ({
+          thread,
+          replaying: false,
+          cancelling: false,
+          scope,
+          now: 1_000,
+          nextId: () => `e:${++seq}`,
+          sessionIdFor: () => null,
+        }),
+        apply: (output) => {
+          thread = applyPatches(thread, output.patches)
+        },
+        requestPermission: async () => 'cancelled',
+        send: () => {},
+        requeue: () => {},
+        startMode: () => null,
+      })
+
+      const turn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'hi' }])
+      await vi.waitFor(() => expect(rawChild.listenerCount('exit')).toBeGreaterThan(0))
+      const notifyEvent = (type: string, data: unknown) => {
+        stdout.write(
+          `${JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'session.event',
+            params: { sessionId: opened.sessionId, event: { type, seq: ++seq, time: 1, data } },
+          })}\n`,
+        )
+      }
+      notifyEvent('turn/start', { turn: 1 })
+      notifyEvent('environment/change', { id: 'env-1' })
+      notifyEvent('workspace-root/change', { cwd: root })
+      notifyEvent('compaction/prune', {
+        shadowedRange: { start: 1, end: 1 },
+        shadowedSeqs: [1],
+        shadowedTokenCount: 100,
+      })
+      notifyEvent('image/offload', { targets: [] })
+      notifyEvent('goal/change', { active: false })
+      notifyEvent('assistant/message', {
+        turn: 1,
+        step: 1,
+        message: { id: 'a-1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+      })
+      notifyEvent('turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+      expect((await turn).stopReason).toBe('end_turn')
+      expect(ignored).toEqual([])
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('extracts 0.4 startup credential failure details and surfaces them on initialize and listing exits', async () => {
+    const mode644Stderr = [
+      'dsh: startup failed: 1 required plugin did not activate',
+      '',
+      'Failed plugins (1):',
+      '  credentials (required)',
+      '    Package: @deepseek-ai/dsh-credentials-local',
+      '    Error: credentials-local: /tmp/home/.credentials.yaml is readable beyond its owner (mode 644); run "chmod 600 /tmp/home/.credentials.yaml" before starting again',
+      '        at assertOwnerOnly (file:///dsh-credentials-local/lib/index.js:97:8)',
+      '',
+      'Plugins waiting for services (3):',
+      '  Plugin            Missing services',
+      '  authorization     credentials',
+      '',
+      'Full diagnostics: /tmp/home/logs/startup-1.log',
+      '',
+    ].join('\n')
+
+    const badDocStderr = [
+      'dsh: startup failed: 1 required plugin did not activate',
+      '',
+      'Failed plugins (1):',
+      '  credentials (required)',
+      '    Package: @deepseek-ai/dsh-credentials-local',
+      '    CredentialsDocumentError: credentials-local: /tmp/home/.credentials.yaml declares version 99; this build reads version 1',
+      '    Fix the file, or rename it to start with no saved credentials; sign-ins and API keys then need to be set up again.',
+      '        at invalidCredentialsDocument (file:///dsh-credentials-local/lib/index.js:41:9)',
+      '',
+      'Full diagnostics: /tmp/home/logs/startup-2.log',
+      '',
+    ].join('\n')
+
+    const invalidYamlStderr = [
+      'dsh: startup failed: 1 required plugin did not activate',
+      '',
+      'Failed plugins (1):',
+      '  credentials (required)',
+      '    Package: @deepseek-ai/dsh-credentials-local',
+      '    CredentialsDocumentError: credentials-local: invalid document at /tmp/home/.credentials.yaml: BAD_INDENT at line 2, column 1',
+      '    Fix the file, or rename it to start with no saved credentials; sign-ins and API keys then need to be set up again.',
+      '        at invalidCredentialsDocument (file:///dsh-credentials-local/lib/index.js:41:9)',
+      '',
+    ].join('\n')
+
+    expect(extractDshStderrDetail(mode644Stderr, false)).toBe(
+      'Error: /tmp/home/.credentials.yaml is readable beyond its owner (mode 644); run "chmod 600 /tmp/home/.credentials.yaml" before starting again',
+    )
+    expect(extractDshStderrDetail(badDocStderr, false)).toBe(
+      'CredentialsDocumentError: /tmp/home/.credentials.yaml declares version 99; this build reads version 1\nFix the file, or rename it to start with no saved credentials; sign-ins and API keys then need to be set up again.',
+    )
+    expect(extractDshStderrDetail(invalidYamlStderr, false)).toBe(
+      'CredentialsDocumentError: invalid document at /tmp/home/.credentials.yaml: BAD_INDENT at line 2, column 1\nFix the file, or rename it to start with no saved credentials; sign-ins and API keys then need to be set up again.',
+    )
+    expect(
+      extractDshStderrDetail(
+        'CredentialsDocumentError: credentials-local: /tmp/home/.credentials.yaml declares version 99; this build reads version 1',
+        true,
+      ),
+    ).toBe(
+      'CredentialsDocumentError: /tmp/home/.credentials.yaml declares version 99; this build reads version 1',
+    )
+    expect(
+      extractDshStderrDetail(
+        'CredentialsDocumentError: credentials-local: failed for sk-secretkey1234567890abcdef',
+        true,
+      ),
+    ).toBe('CredentialsDocumentError: failed for <redacted>')
+
+    const root = await makeTempDir('kettu-dsh-04-cred-exit-')
+    const crashChild = (stderrText: string) => {
+      const stdin = new PassThrough()
+      const stdout = new PassThrough()
+      const stderr = new PassThrough()
+      const rawChild = Object.assign(new EventEmitter(), {
+        stdin,
+        stdout,
+        stderr,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        kill: () => true,
+      })
+      queueMicrotask(() => {
+        stderr.write(stderrText)
+        stderr.end()
+        rawChild.exitCode = 1
+        stdout.end()
+        rawChild.emit('exit', 1, null)
+        rawChild.emit('close', 1, null)
+      })
+      return rawChild as unknown as ChildProcess
+    }
+
+    // 1. readListing returns the redacted startup error from stderr on exit code 1.
+    const listing = await readListing({
+      cwd: root,
+      spawn: () => crashChild(mode644Stderr),
+    })
+    await listing.exited
+    expect(listing.models).toBeNull()
+    expect(listing.error).toContain('chmod 600 /tmp/home/.credentials.yaml')
+
+    // 2. DshConnection surfaces the credential startup error on hidden options probe and prompt initialize.
+    const logged: string[] = []
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: path.join(root, 'dsh') },
+      spawn: (req) => crashChild(req.args.includes('acp') ? badDocStderr : mode644Stderr),
+      hooks: {
+        log: (_level, msg) => logged.push(msg),
+        traffic: () => {},
+        ignored: () => {},
+        account: () => {},
+      },
+    })
+    try {
+      await connection.initialize()
+      await expect(connection.newSession(root, { hidden: 'options' })).rejects.toMatchObject({
+        kind: 'agent_error',
+        message: expect.stringContaining('declares version 99'),
+      })
+      expect(logged.some((entry) => entry.includes('declares version 99'))).toBe(true)
+
+      const opened = await connection.newSession(root, {
+        providerLaunch: {
+          env: {},
+          dshProvider: {
+            providerKey: 'kettu_custom',
+            displayName: 'Custom',
+            api: 'openai-completions',
+            baseUrl: 'https://example.com/v1',
+            model: 'gpt-5',
+            authKind: 'bearer',
+            apiKey: 'sk-test',
+            models: [{ id: 'gpt-5', name: 'GPT-5', input: ['text', 'image'] }],
+          },
+        },
+      })
+      await expect(
+        connection.prompt(opened.sessionId, [{ type: 'text', text: 'hello' }]),
+      ).rejects.toMatchObject({
+        kind: 'agent_error',
+        message: expect.stringContaining('chmod 600 /tmp/home/.credentials.yaml'),
+      })
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('isolates both session persistence and json storages in listingRows away from DSH_HOME', () => {
+    const own = path.join('/tmp', 'kettu-dsh-models-test')
+    const parsed = parseDocument(listingRows(own)).toJS() as Array<{
+      id: string
+      config: Record<string, unknown>
+    }>
+    expect(parsed).toEqual([
+      { id: 'acp', config: { provider: 'deepseek-official', model: 'kettu-model-list' } },
+      { id: 'session-persistence-jsonl', config: { root: path.join(own, 'sessions') } },
+      { id: 'storage-json', config: { root: path.join(own, 'storages') } },
+    ])
+  })
+
+  it('uses --profile sdk-preset on 0.4.0-rc.1, discovers built-in and custom presets, injects preset patch, locks after start, and preserves on resume', async () => {
+    const root = await makeTempDir('kettu-dsh-04-presets-')
+    const home = path.join(root, 'dsh')
+    await mkdir(path.join(home, 'profiles', 'sdk-preset'), { recursive: true })
+
+    let dumpYaml = `
+- id: agent-preset-registry
+  name: '@deepseek-ai/dsh-agent-preset-registry'
+  disabled: false
+  config:
+    default: standard
+- id: preset-standard
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    id: standard
+    order: 1
+    plugins: []
+- id: preset-ptc
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    id: ptc
+    order: 3
+    plugins: []
+`
+    const spawnedArgs: string[][] = []
+    const patchContents: string[] = []
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      cliVersion: '0.4.0-rc.1',
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: home },
+      spawn: (req) => {
+        spawnedArgs.push([...req.args])
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        const stderr = new PassThrough()
+        const rawChild = Object.assign(new EventEmitter(), {
+          stdin,
+          stdout,
+          stderr,
+          exitCode: null as number | null,
+          signalCode: null as NodeJS.Signals | null,
+          kill: () => {
+            if (rawChild.exitCode === null) {
+              rawChild.exitCode = 0
+              stdout.end()
+              rawChild.emit('exit', 0, null)
+              rawChild.emit('close', 0, null)
+            }
+            return true
+          },
+        })
+        if (req.args.includes('--dump-config')) {
+          queueMicrotask(() => {
+            stdout.write(dumpYaml)
+            stdout.end()
+            stderr.end()
+            rawChild.exitCode = 0
+            rawChild.emit('exit', 0, null)
+            rawChild.emit('close', 0, null)
+          })
+          return rawChild as unknown as ChildProcess
+        }
+        const patchIdx = req.args.indexOf('--patch')
+        if (patchIdx >= 0 && req.args[patchIdx + 1]) {
+          void readFile(req.args[patchIdx + 1]!, 'utf8')
+            .then((text) => patchContents.push(text))
+            .catch(() => {})
+        }
+        let buf = ''
+        stdin.on('data', (chunk: Buffer) => {
+          buf += chunk.toString()
+          let nl: number
+          while ((nl = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, nl).trim()
+            buf = buf.slice(nl + 1)
+            if (!line) continue
+            const msg = JSON.parse(line) as {
+              id?: number
+              method?: string
+              params?: { sessionId?: string }
+            }
+            if (msg.method === 'session/prompt' && msg.id !== undefined) {
+              stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} })}\n`)
+              const sid = msg.params?.sessionId ?? ''
+              for (const [idx, event] of [
+                { type: 'agent-preset/selected', data: { agentPreset: 'redteam' } },
+                { type: 'turn/start', data: { turn: 1 } },
+                {
+                  type: 'assistant/message',
+                  data: {
+                    turn: 1,
+                    step: 1,
+                    message: {
+                      id: 'a1',
+                      role: 'assistant',
+                      content: [{ type: 'text', text: 'ok' }],
+                    },
+                  },
+                },
+                { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+              ].entries()) {
+                stdout.write(
+                  `${JSON.stringify({
+                    jsonrpc: '2.0',
+                    method: 'session.event',
+                    params: { sessionId: sid, event: { ...event, seq: idx + 1, time: 1 } },
+                  })}\n`,
+                )
+              }
+            } else if (msg.id !== undefined) {
+              stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} })}\n`)
+            }
+          }
+        })
+        return rawChild as unknown as ChildProcess
+      },
+      hooks: {
+        log: () => {},
+        traffic: () => {},
+        ignored: () => {},
+        account: () => {},
+      },
+    })
+
+    const providerLaunch = {
+      env: {},
+      dshProvider: {
+        providerKey: 'kettu_custom',
+        displayName: 'Custom',
+        api: 'openai-completions' as const,
+        baseUrl: 'https://example.com/v1',
+        model: 'gpt-5',
+        authKind: 'bearer' as const,
+        apiKey: 'sk-test',
+        models: [{ id: 'gpt-5', name: 'GPT-5', input: ['text' as const] }],
+      },
+    }
+
+    try {
+      const opened = await connection.newSession(root, { providerLaunch })
+      // Permission mode and agent preset coexist as separate config options.
+      expect(opened.config.find((o) => o.id === 'mode')?.value).toBe('workspace-write')
+      const initialPreset = opened.config.find((o) => o.id === 'agent_preset')
+      expect(initialPreset?.value).toBe('standard')
+      expect(initialPreset?.locked).toBeUndefined()
+      expect(initialPreset?.choices?.map((c) => c.value)).toEqual(['standard', 'ptc'])
+
+      // Simulate user adding a custom preset without restarting Kettu.
+      dumpYaml += `
+- id: preset-redteam
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    id: redteam
+    name: Red Team
+    description: Custom red-team workflow
+    order: 10
+    plugins: []
+`
+      await writeFile(path.join(home, 'profiles', 'sdk-preset', 'cordis.patch.yml'), '# updated\n')
+
+      const updated = await connection.setConfigOption(opened.sessionId, 'agent_preset', 'redteam')
+      const presetOpt = updated.find((o) => o.id === 'agent_preset')
+      expect(presetOpt?.value).toBe('redteam')
+      expect(presetOpt?.choices).toContainEqual(
+        expect.objectContaining({
+          value: 'redteam',
+          name: 'Red Team',
+          description: 'Custom red-team workflow',
+        }),
+      )
+
+      const turn = await connection.prompt(opened.sessionId, [{ type: 'text', text: 'hi' }])
+      expect(turn.stopReason).toBe('end_turn')
+
+      // Launched with `--profile sdk-preset` and `--patch` selecting `default: "redteam"`.
+      const sessionSpawn = spawnedArgs.find(
+        (args) => args.includes('--profile') && !args.includes('--dump-config'),
+      )
+      expect(sessionSpawn).toContain('sdk-preset')
+      await vi.waitFor(() => expect(patchContents.length).toBeGreaterThan(0))
+      expect(patchContents[0]).toContain('id: agent-preset-registry')
+      expect(patchContents[0]).toContain('default: "redteam"')
+
+      // After start, switching to a different preset is rejected while keeping same preset is a no-op.
+      await expect(
+        connection.setConfigOption(opened.sessionId, 'agent_preset', 'ptc'),
+      ).rejects.toMatchObject({ kind: 'agent_error' })
+      const same = await connection.setConfigOption(opened.sessionId, 'agent_preset', 'redteam')
+      expect(same.find((o) => o.id === 'agent_preset')?.locked).toBe(true)
+
+      // Resuming with saved `agentPreset` preserves it and keeps it locked.
+      await connection.closeSession(opened.sessionId)
+      const resumed = await connection.resumeSession(opened.sessionId, root, {
+        providerLaunch,
+        agentPreset: 'redteam',
+      })
+      const resumedPreset = resumed.config.find((o) => o.id === 'agent_preset')
+      expect(resumedPreset?.value).toBe('redteam')
+      expect(resumedPreset?.locked).toBe(true)
+    } finally {
       connection.close()
     }
   })
