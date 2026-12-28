@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
-import { botDeliveryStuck, botDeliveryWaits } from '@shared/bot-delivery'
+import { botDeliveryCanAct, botDeliveryStuck, botDeliveryWaits } from '@shared/bot-delivery'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession, UserContent } from '@shared/thread'
 import { BotManager } from './manager'
@@ -600,5 +600,104 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     expect(recovered.delivery?.triaging).toBeUndefined()
     expect(botDeliveryStuck(recovered.delivery)).not.toBeNull()
     expect((await reloaded.get(bot.id)).needsYouCount).toBe(2)
+  })
+
+  it('keeps merge and discard actions executable after a follow-up message in Bot chat, until the work session is reworked (#13184)', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-delivery-13184-'))
+    cleanups.push(() => rm(tmp, { recursive: true, force: true }))
+    const h = makeHarness()
+    const mgr = await h.startManager(tmp)
+
+    const bot = await mgr.create({
+      name: 'Coder',
+      handle: 'coder',
+      agentId: 'codex',
+      grants: [{ kind: 'project', hostId: null, path: '/local/repo', level: 'full' }],
+    })
+    const mainSessionId = await mgr.ensureMainSession(bot.id)
+
+    const work = await mgr.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/local/repo',
+      title: 'Add feature',
+      prompt: 'Edit code in worktree',
+      source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+    })
+    await mgr.reportDelivery(work.sessionId!, {
+      summary: 'Implemented feature',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 1_000,
+      rule: null,
+      steps: [],
+    })
+    await mgr.onLocalSessionUpdate({
+      sessionId: work.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: h.tick(),
+      lastTurnReason: 'end_turn',
+    })
+    expect((await mgr.get(bot.id)).needsYouCount).toBe(1)
+
+    // User sends a follow-up message in the Bot chat without clicking Merge yet.
+    h.tick()
+    mgr.onMainUserMessage(mainSessionId)
+    await vi.waitFor(async () => expect((await mgr.get(bot.id)).needsYouCount).toBe(0))
+
+    const afterChatMsg = (await mgr.workOf(bot.id)).find((r) => r.id === work.id)!
+    expect(afterChatMsg.delivery?.passedAt).toBeDefined()
+    expect(afterChatMsg.delivery?.passedInChat).toBe(true)
+    expect(botDeliveryWaits(afterChatMsg.delivery)).toBe(false)
+    expect(botDeliveryCanAct(afterChatMsg.delivery)).toBe(true)
+
+    // Clicking Merge on the original delivery card STILL succeeds and sends merge instructions.
+    const mergedReq = await mgr.deliveryAction(work.id, 'merge')
+    expect(mergedReq.delivery?.choice).toBe('merge')
+    expect(mergedReq.delivery?.passedAt).toBeUndefined()
+    expect(mergedReq.delivery?.passedInChat).toBeUndefined()
+    expect(h.sent.some((m) => m.sessionId === work.sessionId && m.text.includes('merge'))).toBe(
+      true,
+    )
+
+    // A second delivery whose work session is directly reworked refuses stale card actions.
+    const work2 = await mgr.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/local/repo',
+      title: 'Second change',
+      prompt: 'Edit second file',
+      source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+    })
+    await mgr.reportDelivery(work2.sessionId!, {
+      summary: 'Second change done',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 1_000,
+      rule: null,
+      steps: [],
+    })
+    await mgr.onLocalSessionUpdate({
+      sessionId: work2.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: h.tick(),
+      lastTurnReason: 'end_turn',
+    })
+    h.tick()
+    mgr.onMainUserMessage(mainSessionId)
+    await vi.waitFor(async () => {
+      const latest = (await mgr.workOf(bot.id)).find((r) => r.id === work2.id)!
+      expect(latest.delivery?.passedInChat).toBe(true)
+    })
+    // Now user or Bot reworks the work session itself -> passedInChat clears and card refuses.
+    h.tick()
+    mgr.onMainUserMessage(work2.sessionId!)
+    await vi.waitFor(async () => {
+      const latest = (await mgr.workOf(bot.id)).find((r) => r.id === work2.id)!
+      expect(latest.delivery?.passedInChat).toBeUndefined()
+    })
+    await expect(mgr.deliveryAction(work2.id, 'merge')).rejects.toMatchObject({ why: 'reworked' })
   })
 })

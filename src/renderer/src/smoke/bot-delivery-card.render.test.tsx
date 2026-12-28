@@ -243,4 +243,39 @@ describe('Bot delivery card and Inbox pending-delivery guards', () => {
     expect(screen.getByRole('button', { name: /Merge into dev/i })).toBeTruthy()
     expect(screen.getByRole('button', { name: /Discard/i })).toBeTruthy()
   })
+
+  it('keeps Merge, Push & open PR, and Discard rendered after a Bot chat follow-up (passedInChat), while hiding them after genuine work-session rework (#13184)', () => {
+    const afterFollowUp: BotDelivery = {
+      summary: 'Fix auth token refresh',
+      checks: [{ name: 'Tests', ok: true, count: 12 }],
+      checksMs: 4_000,
+      rule: null,
+      steps: [],
+      base: 'main',
+      added: 18,
+      removed: 4,
+      files: 2,
+      passedAt: 2_500,
+      passedInChat: true,
+      reportedAt: 1_500,
+    }
+    const followUpView = mountDeliveryCard(makeRequest('r-followup', 'delivered', afterFollowUp))
+    // Attention ring clears when chat continues, yet the unsettled worktree stays actionable.
+    expect(followUpView.container.querySelector('[data-attn]')).toBeNull()
+    expect(screen.getByRole('button', { name: /Merge into main/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Discard/i })).toBeTruthy()
+    cleanup()
+
+    const reworked: BotDelivery = {
+      ...afterFollowUp,
+    }
+    delete reworked.passedInChat
+    const reworkedView = mountDeliveryCard(makeRequest('r-reworked', 'delivered', reworked))
+    expect(reworkedView.container.querySelector('[data-attn]')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Merge into main/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Discard/i })).toBeNull()
+    expect(screen.getByText(/Continued in chat/i)).toBeTruthy()
+  })
 })

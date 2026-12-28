@@ -2291,8 +2291,9 @@ export class SessionManager {
       blockingWaitingCount: (live) => this.blockingWaitingCount(live),
       hasOwedReports: (sessionId) => (this.reportsOwed.get(sessionId) ?? 0) > 0,
       oweReport: (starterId) => this.oweReport(starterId),
-      deliverReport: (starterId, text, from, isStillValid) =>
-        this.deliverReport(starterId, text, from, isStillValid),
+      deliverReport: (starterId, text, from, isStillValid, releaseOwed) =>
+        this.deliverReport(starterId, text, from, isStillValid, releaseOwed),
+      onReportDropped: (starterId) => this.notifyDroppedRoutineReport(starterId),
       saveRecord: (sessionId, writeNow) => {
         if (this.records.has(sessionId)) {
           this.saveIndex(sessionId)
@@ -7681,7 +7682,10 @@ export class SessionManager {
         .git()
         ?.fetch(record.projectPath)
         .catch(() => {})
-    else if (record.botDelivery?.passedAt !== undefined) {
+    else if (
+      record.botDelivery?.passedAt !== undefined &&
+      record.botDelivery.passedInChat !== true
+    ) {
       return refusedDiscard(new DeliveryGoesOnError('reworked'))
     }
     const outcome = await this.removeBotWorktree(sessionId, op.why, {
@@ -44079,6 +44083,11 @@ export class SessionManager {
     )
   }
 
+  private notifyDroppedRoutineReport(sessionId: string): void {
+    const target = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (target?.origin === 'routine') this.deps.routine?.current?.childWorkSettled?.(sessionId)
+  }
+
   /**
    * Delivers a child-session completion report over the independent inter-session channel, never
    * mixing it into the user's composer queue or letting `queuePaused` freeze it. Multiple reports
@@ -44090,10 +44099,11 @@ export class SessionManager {
     text: string,
     from: FromSession,
     isStillValid?: () => boolean,
+    releaseOwed?: () => void,
   ): Promise<boolean> {
     const notifyDropped = (): void => {
-      const target = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
-      if (target?.origin === 'routine') this.deps.routine?.current?.childWorkSettled?.(sessionId)
+      releaseOwed?.()
+      this.notifyDroppedRoutineReport(sessionId)
     }
     if (isStillValid && !isStillValid()) {
       notifyDropped()
@@ -44107,50 +44117,56 @@ export class SessionManager {
       notifyDropped()
       return false
     }
-    const delivered = await this.putReport(sessionId, (live) => {
-      if ((isStillValid && !isStillValid()) || pausedBefore()) return false
-      // Counted only here, so a report that never arrives uses up none of the limit.
-      const reportLimit = limitOf()
-      const rawSent = this.reportsSent.get(sessionId) ?? 0
-      const sent = rawSent === PAUSED ? 0 : rawSent
-      // A limit lowered below what already went pauses at the next report.
-      if (reportLimit !== null && sent >= reportLimit) {
-        this.reportsSent.set(sessionId, PAUSED)
-        this.emit(live, [
-          {
-            op: 'entry.add',
-            entry: {
-              kind: 'notice',
-              id: this.nextId(live),
-              severity: 'info',
-              title: t('notice.reportsPaused.title'),
-              description: t('notice.reportsPaused.description', { count: sent }),
-              cause: 'reports_paused',
-              after: agentEntryBefore(live.thread),
+    let delivered: boolean
+    try {
+      delivered = await this.putReport(sessionId, (live) => {
+        if ((isStillValid && !isStillValid()) || pausedBefore()) return false
+        // Counted only here, so a report that never arrives uses up none of the limit.
+        const reportLimit = limitOf()
+        const rawSent = this.reportsSent.get(sessionId) ?? 0
+        const sent = rawSent === PAUSED ? 0 : rawSent
+        // A limit lowered below what already went pauses at the next report.
+        if (reportLimit !== null && sent >= reportLimit) {
+          this.reportsSent.set(sessionId, PAUSED)
+          this.emit(live, [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'notice',
+                id: this.nextId(live),
+                severity: 'info',
+                title: t('notice.reportsPaused.title'),
+                description: t('notice.reportsPaused.description', { count: sent }),
+                cause: 'reports_paused',
+                after: agentEntryBefore(live.thread),
+              },
             },
-          },
-        ])
-        this.touch(live.id)
-        return false
-      }
-      this.reportsSent.set(sessionId, sent + 1)
-      this.enqueueInterSession(live, {
-        id: randomUUID(),
-        content: [{ type: 'text', text }],
-        at: this.now(),
-        from,
-        interSessionKind: 'notification',
+          ])
+          this.touch(live.id)
+          return false
+        }
+        this.reportsSent.set(sessionId, sent + 1)
+        this.enqueueInterSession(live, {
+          id: randomUUID(),
+          content: [{ type: 'text', text }],
+          at: this.now(),
+          from,
+          interSessionKind: 'notification',
+        })
+        this.scheduleInterSessionDelivery(live)
+        const { status } = live.thread.session
+        if (status === 'failed' || status === 'auth_required') {
+          this.deps.diagnostics.log(
+            'warn',
+            `A report to session ${sessionId} waits: the session could not start (${status})`,
+          )
+        }
+        return true
       })
-      this.scheduleInterSessionDelivery(live)
-      const { status } = live.thread.session
-      if (status === 'failed' || status === 'auth_required') {
-        this.deps.diagnostics.log(
-          'warn',
-          `A report to session ${sessionId} waits: the session could not start (${status})`,
-        )
-      }
-      return true
-    })
+    } catch (error) {
+      notifyDropped()
+      throw error
+    }
     if (!delivered) notifyDropped()
     return delivered
   }

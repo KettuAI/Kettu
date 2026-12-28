@@ -9,8 +9,8 @@ import {
   type BotView,
 } from '@shared/bots'
 import {
+  botDeliveryCanAct,
   botDeliveryMerged,
-  botDeliveryWaits,
   type BotDelivery,
   type BotDeliveryAction,
 } from '@shared/bot-delivery'
@@ -180,7 +180,9 @@ export class DeliveryActions {
     delivery: BotDelivery,
     action: BotDeliveryAction,
   ): void {
-    const reworked = delivery.passedAt !== undefined || delivery.triaging === true
+    const reworked =
+      (delivery.passedAt !== undefined && delivery.passedInChat !== true) ||
+      delivery.triaging === true
     const running =
       action === 'discard' &&
       (this.host.pendingRework.has(request.id) ||
@@ -264,7 +266,7 @@ export class DeliveryActions {
       }
       const choosing = action === 'push_pr' || action === 'merge'
       if (choosing) this.assertDecides(bot, request, delivery, action)
-      if (choosing && !botDeliveryWaits(delivery)) {
+      if (choosing && !botDeliveryCanAct(delivery)) {
         throw new HostError('conflict', 'This change already has a way to be delivered.')
       }
       if (action === 'merge' && request.worktree && request.sessionId) {

@@ -105,3 +105,50 @@ export function buildHandoffOutcome(
   ]
   return { status, summary: lines.join('\n') }
 }
+
+const FAILED_CHILD_STATUSES = new Set<BotRequest['status']>([
+  'failed',
+  'expired',
+  'approval_timeout',
+])
+
+/**
+ * Returns a synthesized failure outcome when a parent request has settled child handoffs and/or
+ * reportable direct child requests, none of them succeeded, and at least one failed.
+ */
+export function settledParentChildFailure(
+  parentId: string,
+  requests: Iterable<BotRequest>,
+  childHandoffs: readonly BotChildHandoffOutcome[] | undefined,
+  errorOf: (request: BotRequest) => string | null = (request) => request.error,
+): { status: 'failed'; error: string } | null {
+  const handoffs = childHandoffs ?? []
+  const directChildren: BotRequest[] = []
+  for (const candidate of requests) {
+    if (
+      candidate.parentRequestId === parentId &&
+      !candidate.supersededBy &&
+      candidate.source.reportPolicy !== 'never'
+    ) {
+      directChildren.push(candidate)
+    }
+  }
+  if (handoffs.length === 0 && directChildren.length === 0) return null
+  if (handoffs.some((child) => child.status === 'completed')) return null
+  if (directChildren.some((child) => child.status === 'delivered')) return null
+
+  const failedHandoffs = handoffs.filter((child) => child.status === 'failed')
+  const failedDirect = directChildren.filter((child) => FAILED_CHILD_STATUSES.has(child.status))
+  if (failedHandoffs.length === 0 && failedDirect.length === 0) return null
+
+  if (directChildren.length === 0) {
+    return {
+      status: 'failed',
+      error: formatChildHandoffOutcome([...handoffs], true).summary,
+    }
+  }
+  return {
+    status: 'failed',
+    error: buildHandoffOutcome(directChildren, [...handoffs], errorOf).summary,
+  }
+}

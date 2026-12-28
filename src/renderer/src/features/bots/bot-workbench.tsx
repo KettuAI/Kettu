@@ -170,14 +170,7 @@ import { hydrateSessionSummary, refreshHostSessions } from '@renderer/stores/arc
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
-import {
-  createTerminal,
-  finishTerminalLoad,
-  loadTerminals,
-  terminalPanel,
-  trackTerminalOpen,
-  useTerminalsStore,
-} from '@renderer/stores/terminals'
+import { createTerminal, terminalPanel, useTerminalsStore } from '@renderer/stores/terminals'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { guardMainNavigation } from '@renderer/stores/unsaved-guard'
 import {
@@ -193,6 +186,8 @@ import { BotAvatar } from './bot-avatar'
 import { BotBrowserDrawer } from './bot-browser-drawer'
 import { BotDiffDialog } from './bot-diff-dialog'
 import { BotSwarmDrawer } from './bot-swarm-drawer'
+import { BotTopBarTerminalButton } from './bot-terminal'
+import { useBotTerminalSync } from './use-bot-terminal-sync'
 import { SwarmHeaderChip } from '@renderer/features/swarm/swarm-header-chip'
 import { buildBotFirstPromptContent } from './bot-first-prompt'
 import { BotMemoryDocPage } from './bot-memory-doc'
@@ -594,31 +589,20 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     placeProjectPath ?? (folder?.botId === botId ? folder.path : null) ?? terminalProjectPath
 
   // Bottom-docked terminal support inside the Bot chat column.
-  const terminalAllowed = useTerminalAllowed(projectPath ?? '')
+  const terminalHostPath = projectPath ?? (homeHostId ? onHost(homeHostId, '/') : '')
+  const terminalAllowed = useTerminalAllowed(terminalHostPath)
   const bottomTerminalOpen = useViewStore((s) => s.bottomTerminalOpen[panel] === true)
   const showBottomTerminal =
     showColumnArea && bottomTerminalOpen && terminalAllowed && Boolean(projectPath)
-  const termPrev = useRef({ panel, open: showBottomTerminal })
-  const termOpening = useRef(false)
-
-  useEffect(() => {
-    const now = { panel, open: showBottomTerminal }
-    const tracked = trackTerminalOpen(termPrev.current, now, termOpening.current)
-    termOpening.current = tracked.opening
-    termPrev.current = now
-    if (!showBottomTerminal || !projectPath) return
-    let stale = false
-    void loadTerminals(projectPath, panel).then((loaded) => {
-      finishTerminalLoad(projectPath, panel, {
-        explicitOpen: tracked.explicitOpen,
-        stale,
-        loaded,
-      })
-    })
-    return () => {
-      stale = true
-    }
-  }, [panel, projectPath, showBottomTerminal])
+  useBotTerminalSync({
+    panel,
+    homeHostId,
+    projectPath,
+    showColumnArea,
+    offline,
+    terminalAllowed,
+    showBottomTerminal,
+  })
 
   useEffect(
     () =>
@@ -715,6 +699,9 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     <BotTopBar
       bot={bot}
       chatSessionId={chatSessionId}
+      terminalPanel={panel}
+      terminalAllowed={terminalAllowed}
+      terminalOpen={showBottomTerminal}
       browserOpen={browserOpen}
       onToggleBrowser={handleToggleBrowser}
       swarmOpen={swarmOpen}
@@ -1024,6 +1011,9 @@ function BotColumn(props: ComponentProps<typeof BotProfileColumn>) {
 export function BotTopBar({
   bot,
   chatSessionId = null,
+  terminalPanel: botTerminalPanel = null,
+  terminalAllowed = false,
+  terminalOpen = false,
   browserOpen = false,
   onToggleBrowser,
   swarmOpen = false,
@@ -1039,6 +1029,9 @@ export function BotTopBar({
 }: {
   bot: BotView
   chatSessionId?: string | null
+  terminalPanel?: string | null
+  terminalAllowed?: boolean
+  terminalOpen?: boolean
   browserOpen?: boolean
   onToggleBrowser?: () => void
   swarmOpen?: boolean
@@ -1114,6 +1107,14 @@ export function BotTopBar({
               />
             )}
             {own && chatSessionId && <BotTopBarFamilyMenu sessionId={chatSessionId} />}
+            {own && chatSessionId && botTerminalPanel && (
+              <BotTopBarTerminalButton
+                panel={botTerminalPanel}
+                sessionId={chatSessionId}
+                allowed={terminalAllowed}
+                open={terminalOpen}
+              />
+            )}
             {own && !isWeb && chatSessionId && onToggleBrowser && (
               <BotTopBarBrowserButton
                 sessionId={chatSessionId}

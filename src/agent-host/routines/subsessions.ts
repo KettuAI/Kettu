@@ -128,6 +128,13 @@ export function savedTurnRunEnd(saved: SavedRoutineTurn | null | undefined): {
   return { output: saved.output, usage: saved.usage, changedFiles: saved.changedFiles }
 }
 
+/** Final child/parent work outcome observed when settling an idle waiting routine run. */
+export interface SettledWaitingOutcome {
+  status: 'succeeded' | 'failed' | 'cancelled'
+  error?: string | null
+  output?: string | null
+}
+
 /**
  * Checks whether an idle routine run waiting on child work can now settle because no open
  * `report: true` child work remains (for example, when a child report was dropped).
@@ -137,22 +144,57 @@ export function settleWaitingRoutineRun(params: {
   intent: 'timed_out' | 'cancelled' | null
   sessionIdleOrGone: boolean
   sessionArchived: boolean
+  sessionStatus?: string | null
   hasOpenChildWork: boolean
+  childOutcome?: SettledWaitingOutcome | null
   lastTurn?: SavedRoutineTurn | null
 }): {
   status: RunStatus
-  end: ReturnType<typeof savedTurnRunEnd> & { stopReason?: RoutineRun['stopReason'] }
+  end: ReturnType<typeof savedTurnRunEnd> & {
+    stopReason?: RoutineRun['stopReason']
+    error?: RoutineRun['error']
+  }
 } | null {
   if (!params.waitingChildren || params.intent !== null || !params.sessionIdleOrGone) return null
   if (params.sessionArchived) {
     return { status: 'cancelled', end: savedTurnRunEnd(params.lastTurn) }
   }
   if (params.hasOpenChildWork) return null
+  const baseEnd = {
+    ...(params.lastTurn ? { stopReason: params.lastTurn.stopReason } : {}),
+    ...savedTurnRunEnd(params.lastTurn),
+  }
+  if (params.childOutcome?.status === 'failed') {
+    const message = params.childOutcome.error?.trim() || 'Delegated child work failed.'
+    return {
+      status: 'failed',
+      end: { ...baseEnd, error: { message } },
+    }
+  }
+  if (params.childOutcome?.status === 'cancelled') {
+    return { status: 'cancelled', end: baseEnd }
+  }
+  if (params.sessionStatus === 'failed' || params.sessionStatus === 'auth_required') {
+    return {
+      status: 'failed',
+      end: {
+        ...baseEnd,
+        error: {
+          message:
+            params.sessionStatus === 'auth_required'
+              ? 'Routine session requires authentication.'
+              : 'Routine session failed.',
+        },
+      },
+    }
+  }
   return {
     status: 'succeeded',
     end: {
-      ...(params.lastTurn ? { stopReason: params.lastTurn.stopReason } : {}),
-      ...savedTurnRunEnd(params.lastTurn),
+      ...baseEnd,
+      ...(baseEnd.output === undefined && params.childOutcome?.output !== undefined
+        ? { output: params.childOutcome.output }
+        : {}),
     },
   }
 }

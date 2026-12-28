@@ -193,6 +193,7 @@ import {
   type BotGrantTarget,
 } from '@shared/bot-grants'
 import {
+  botDeliveryCanAct,
   botDeliveryMerged,
   botDeliveryOver,
   botDeliveryStuck,
@@ -483,7 +484,11 @@ import {
 } from './webhook-fields'
 import { BotTargets, stillAway } from './bot-targets'
 import { handoffCard } from './handoff-card'
-import { buildHandoffOutcome, formatChildHandoffOutcome } from './handoff-outcome'
+import {
+  buildHandoffOutcome,
+  formatChildHandoffOutcome,
+  settledParentChildFailure,
+} from './handoff-outcome'
 import { formatMainContextPreamble } from './main-preamble'
 import type { RemoteStops } from '../sessions/remote-cascade'
 import { ChannelInbound } from './channel-inbound'
@@ -1234,6 +1239,7 @@ export class BotManager {
       channels: this.channels,
       bots: this.bots,
       requests: this.requests,
+      requestChildHandoffs: this.requestChildHandoffs,
       targets: this.targets,
       now: () => this.now(),
       globalSettings: () => this.globalSettings(),
@@ -2319,7 +2325,7 @@ export class BotManager {
       workReq.archivedAt === null &&
       !workReq.supersededBy &&
       workReq.delivery &&
-      (botDeliveryWaits(workReq.delivery) || workReq.delivery.triaging === true)
+      (botDeliveryCanAct(workReq.delivery) || workReq.delivery.triaging === true)
     ) {
       void this.deliveryTriage.settleWaitingRequest(workReq.id).catch((error: unknown) => {
         this.deps.log(
@@ -12648,7 +12654,7 @@ export class BotManager {
     // 重新开始运行的回合不再处于停滞或等待卡片选择状态，清除 stoppedAt 并标记已由后续指令接管。
     if (request.delivery) {
       let nextDelivery = request.delivery
-      if (botDeliveryWaits(nextDelivery) || nextDelivery.triaging === true) {
+      if (botDeliveryCanAct(nextDelivery) || nextDelivery.triaging === true) {
         nextDelivery = deliveryPassed(nextDelivery, rearmedUpdatedAt)
       } else if (nextDelivery.stoppedAt !== undefined) {
         nextDelivery = { ...nextDelivery }
@@ -13695,6 +13701,11 @@ export class BotManager {
   /** Whether a Bot-bound routine run still has open `report: true` child work. */
   hasOpenRoutineChildWork(botId: string, runId: string): boolean {
     return this.routineRuns.hasOpenRoutineChildWork(botId, runId)
+  }
+
+  /** Outcome derived from a Bot routine parent ledger or its settled child work. */
+  settledRoutineChildWorkOutcome(botId: string, runId: string) {
+    return this.routineRuns.settledChildWorkOutcome(botId, runId)
   }
 
   // ---------------------------------------------------------------------------
@@ -17721,6 +17732,7 @@ export class BotManager {
     delete reported.choice
     delete reported.cleanedAt
     delete reported.passedAt
+    delete reported.passedInChat
     delete reported.triaging
     // A newer report starts the steps afresh; this computer marks a turn that stopped short.
     delete reported.stoppedAt
@@ -17740,6 +17752,7 @@ export class BotManager {
       ...(previous?.held ? { held: true as const } : {}),
       ...(previous?.choice ? { choice: previous.choice } : {}),
       ...(keepPassed ? { passedAt: previous.passedAt } : {}),
+      ...(keepPassed && previous?.passedInChat === true ? { passedInChat: true as const } : {}),
       ...(keepTriaging ? { triaging: true as const } : {}),
     }
     if (resolvedBase && !latest.worktreeBase) latest.worktreeBase = resolvedBase
@@ -19065,19 +19078,25 @@ export class BotManager {
       this.refreshReleaseForRequest(this.bots.get(parent.botId) ?? bot, parent)
       this.drainAfter(parent)
       return
-    } else if (this.didChildHandoffsAllFail(parent)) {
-      const childOutcome = this.synthesizeChildHandoffOutcome(parent)
-      parent.status = 'failed'
-      parent.error = childOutcome?.summary ?? 'Delegated Bot handoff failed.'
-      parent.summary = null
-      parent.endedAt = now
     } else {
-      parent.status = 'delivered'
-      parent.error = null
-      parent.endedAt = now
-      const summary = await this.readWorkReply(parent)
-      if (this.disposed || parent.status !== 'delivered') return
-      parent.summary = summary
+      const failedChildren = settledParentChildFailure(
+        parent.id,
+        this.requests.values(),
+        this.requestChildHandoffs.get(parent.id),
+      )
+      if (failedChildren) {
+        parent.status = 'failed'
+        parent.error = failedChildren.error
+        parent.summary = null
+        parent.endedAt = now
+      } else {
+        parent.status = 'delivered'
+        parent.error = null
+        parent.endedAt = now
+        const summary = await this.readWorkReply(parent)
+        if (this.disposed || parent.status !== 'delivered') return
+        parent.summary = summary
+      }
     }
     parent.updatedAt = this.now()
     await this.finishRequest(bot, parent, prevStatus)
