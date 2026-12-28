@@ -120,8 +120,14 @@ export interface IslandLog {
 }
 
 export interface IslandBridgeDeps {
-  /** The switch in Settings › Notifications. */
+  /** The switch in Settings › Notifications (macOS notch-island helper). */
   enabled(): boolean
+  /**
+   * Whether the cross-platform sanitized JSON snapshot (`state/island-snapshot.json`) is enabled.
+   * Defaults to `true` whenever `snapshot` is provided so Windows and Linux export snapshots
+   * without enabling or spawning the macOS helper.
+   */
+  snapshotEnabled?: () => boolean
   /** Whether a kind's notification switch is on, which governs the island's pops too. */
   allowed(kind: HostAttention['kind'] | 'update'): boolean
   windowFocused(): boolean
@@ -344,7 +350,7 @@ export class IslandBridge {
   firstWindowShown(): void {
     this.windowShown = true
     this.apply()
-    if (this.snapshot && this.deps.enabled() && !this.quitting) {
+    if (this.snapshotActive()) {
       this.ensureHostsConnected()
       this.publishSnapshot()
     }
@@ -378,9 +384,14 @@ export class IslandBridge {
       this.changed()
     }
     this.appearanceChanged()
-    if (this.snapshot && this.windowShown && this.deps.enabled() && !this.quitting) {
+    if (this.windowShown && this.snapshotActive()) {
       this.ensureHostsConnected()
       this.publishSnapshot()
+    } else if (!this.snapshotActive()) {
+      this.snapshot?.cancel()
+      if ((this.phase === 'off' || this.phase === 'failed') && !this.trackingHosts()) {
+        this.disconnect()
+      }
     }
   }
 
@@ -413,8 +424,12 @@ export class IslandBridge {
   /** This computer's agent host is ready, at launch or after a restart. */
   localHostReady(): void {
     if (this.quitting || this.local) return
-    if (!this.deps.enabled()) return
-    if (!this.snapshot && (this.phase === 'off' || this.phase === 'failed')) return
+    if (
+      !this.trackingHosts() &&
+      !(this.deps.enabled() && this.phase !== 'off' && this.phase !== 'failed')
+    ) {
+      return
+    }
     this.connectLocal()
   }
 
@@ -1143,9 +1158,16 @@ export class IslandBridge {
     })
   }
 
+  private snapshotActive(): boolean {
+    return this.snapshot !== null && !this.quitting && (this.deps.snapshotEnabled?.() ?? true)
+  }
+
   private trackingHosts(): boolean {
-    if (this.quitting || !this.deps.enabled()) return false
-    return this.phase === 'running' || (this.windowShown && this.snapshot !== null)
+    if (this.quitting) return false
+    return (
+      (this.deps.enabled() && this.phase === 'running') ||
+      (this.windowShown && this.snapshotActive())
+    )
   }
 
   private syncRemoteHosts(): void {
@@ -1247,9 +1269,9 @@ export class IslandBridge {
   }
 
   private publishSnapshot(): void {
-    if (!this.snapshot || this.quitting || !this.deps.enabled()) return
+    if (!this.windowShown || !this.snapshotActive()) return
     this.snapshotWritten = true
-    this.snapshot.schedule(this.buildCurrentSnapshot)
+    this.snapshot!.schedule(this.buildCurrentSnapshot)
   }
 
   private buildOfflineSnapshot(): IslandSnapshot {
