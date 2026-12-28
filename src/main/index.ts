@@ -1316,8 +1316,7 @@ async function start(): Promise<void> {
   // Every host signed in to an account says its plan limit notices; this computer says each once.
   const repeatedNotices = new RepeatedNotices()
   const colorMode = (): 'light' | 'dark' => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
-  // The notch island: macOS only, managed as Tier 3 native plugin, started once the first window shows.
-  // The read-only sanitized JSON snapshot runs across all desktop platforms via the same multi-host feed.
+  // Notch island helper is macOS-only; sanitized JSON snapshot exports across all desktop platforms.
   const islandSnapshot = new IslandSnapshotWriter({
     filePath: islandSnapshotPath(userDataPath),
     log: islandLog,
@@ -1327,6 +1326,7 @@ async function start(): Promise<void> {
       process.platform === 'darwin' &&
       nativePlugins.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) &&
       settings.get().notifications.island,
+    snapshotEnabled: () => true,
     allowed: (kind) =>
       kind === 'update'
         ? settings.get().notifications.updates

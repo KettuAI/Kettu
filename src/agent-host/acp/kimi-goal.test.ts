@@ -3,7 +3,8 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { computeGoalBudget, type SessionGoal } from '@shared/session-goal'
 import type { SessionTarget } from '../connection'
 import type { MapperEffect } from '../session-updates'
 import {
@@ -16,7 +17,45 @@ import {
   parseKimiGoalNotification,
   parseKimiGoalPayload,
   readKimiWireGoal,
+  type KimiWireGoalSnapshot,
 } from './kimi-goal'
+
+interface Deferred<T> {
+  promise: Promise<T>
+  resolve: (value: T) => void
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
+function sampleGoal(overrides: Partial<SessionGoal> = {}): SessionGoal {
+  const turnsUsed = overrides.turnsUsed ?? 1
+  const tokensUsed = overrides.tokensUsed ?? 1_000
+  const wallClockMs = overrides.wallClockMs ?? 2_000
+  return {
+    goalId: 'g-1',
+    objective: 'Ship fix',
+    completionCriterion: 'All checks pass',
+    status: 'active',
+    turnsUsed,
+    tokensUsed,
+    wallClockMs,
+    wallClockResumedAt: 10_000,
+    budget: computeGoalBudget(
+      { tokenBudget: 50_000, turnBudget: 10, wallClockBudgetMs: null },
+      { tokensUsed, turnsUsed, wallClockMs },
+    ),
+    terminalReason: null,
+    actor: 'model',
+    updatedAt: 10_000,
+    ...overrides,
+  }
+}
 
 const tempDirs: string[] = []
 
@@ -318,6 +357,209 @@ describe('Kimi ACP goal parsing and tracker', () => {
       status: 'paused',
       terminalReason: 'Paused by user',
       actor: 'user',
+    })
+
+    tracker.forget('s1')
+  })
+
+  it('discards stale in-flight wire reads after a newer Goal is published and runs queued follow-up refresh (#13224)', async () => {
+    vi.useFakeTimers()
+    try {
+      const effects: MapperEffect[] = []
+      const target = {
+        apply: (result: { effects?: MapperEffect[] }) => {
+          if (result.effects) effects.push(...result.effects)
+        },
+      } as unknown as SessionTarget
+      const read1 = deferred<KimiWireGoalSnapshot | null>()
+      const read2 = deferred<KimiWireGoalSnapshot | null>()
+      const read3 = deferred<KimiWireGoalSnapshot | null>()
+      const reads = [read1, read2, read3]
+      let readCalls = 0
+      const wirePath = '/tmp/fake/wire.jsonl'
+
+      const tracker = new KimiGoalTracker({
+        now: () => 20_000,
+        targetOf: () => target,
+        findWireFile: async () => wirePath,
+        readWireGoal: async () => {
+          const next = reads[readCalls++]
+          return next ? next.promise : { goal: null, wirePath, turnActive: false }
+        },
+      })
+
+      // 1. Session opens and starts wire read #1, which will return a stale `goal: null`.
+      tracker.onSessionOpened('s1', '/workspace/app')
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(readCalls).toBe(1)
+
+      // 2. Before read #1 returns, CreateGoal publishes a new active Goal and triggers a concurrent sync.
+      tracker.onUpdate(
+        's1',
+        {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-create',
+          title: 'Creating a goal',
+          status: 'in_progress',
+          rawInput: { objective: 'New active goal', completionCriterion: 'Green CI' },
+        } as never,
+        target,
+        false,
+        true,
+      )
+      tracker.onUpdate(
+        's1',
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-create',
+          status: 'completed',
+          rawOutput: JSON.stringify({
+            goal: {
+              goalId: 'g-new',
+              objective: 'New active goal',
+              completionCriterion: 'Green CI',
+              status: 'active',
+              turnsUsed: 1,
+              tokensUsed: 500,
+              wallClockMs: 1_000,
+              budget: { tokenBudget: 50_000, turnBudget: 8, wallClockBudgetMs: null },
+            },
+          }),
+        } as never,
+        target,
+        false,
+        true,
+      )
+
+      // 3. Stale read #1 resolves with `goal: null` — must be discarded, never overwriting the new Goal.
+      read1.resolve({ goal: null, wirePath, turnActive: false })
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+
+      const goalEffectsAfterStale = effects.filter(
+        (e): e is Extract<MapperEffect, { kind: 'goal' }> => e.kind === 'goal',
+      )
+      expect(goalEffectsAfterStale).toHaveLength(1)
+      expect(goalEffectsAfterStale[0]?.goal?.objective).toBe('New active goal')
+      // Concurrent refresh triggered while syncing was NOT dropped: read #2 started automatically.
+      expect(readCalls).toBe(2)
+
+      // 4. Read #2 returns the persisted new Goal with updated usage from disk.
+      const diskGoal = sampleGoal({
+        goalId: 'g-new',
+        objective: 'New active goal',
+        turnsUsed: 2,
+        tokensUsed: 3_500,
+      })
+      read2.resolve({ goal: diskGoal, wirePath, turnActive: false })
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+
+      const goalEffectsAfterFresh = effects.filter(
+        (e): e is Extract<MapperEffect, { kind: 'goal' }> => e.kind === 'goal',
+      )
+      expect(goalEffectsAfterFresh).toHaveLength(2)
+      expect(goalEffectsAfterFresh[1]?.goal).toMatchObject({
+        goalId: 'g-new',
+        objective: 'New active goal',
+        status: 'active',
+        turnsUsed: 2,
+        tokensUsed: 3_500,
+      })
+
+      // 5. Polling remained alive because the stale null read never stopped it.
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(readCalls).toBe(3)
+      read3.resolve({ goal: diskGoal, wirePath, turnActive: false })
+      await Promise.resolve()
+
+      tracker.forget('s1')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not resurrect a cleared Goal when an older wire read settles late (#13224)', async () => {
+    const effects: MapperEffect[] = []
+    const target = {
+      apply: (result: { effects?: MapperEffect[] }) => {
+        if (result.effects) effects.push(...result.effects)
+      },
+    } as unknown as SessionTarget
+    const staleRead = deferred<KimiWireGoalSnapshot | null>()
+    const wirePath = '/tmp/fake/wire.jsonl'
+
+    const tracker = new KimiGoalTracker({
+      now: () => 30_000,
+      targetOf: () => target,
+      findWireFile: async () => wirePath,
+      readWireGoal: async () => staleRead.promise,
+    })
+
+    tracker.onSessionOpened('s1', '/workspace/app')
+    await Promise.resolve()
+    await Promise.resolve()
+
+    tracker.onNotification('s1', { kind: 'clear' })
+    staleRead.resolve({
+      goal: sampleGoal({ objective: 'Stale active goal' }),
+      wirePath,
+      turnActive: false,
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const goalEffects = effects.filter(
+      (e): e is Extract<MapperEffect, { kind: 'goal' }> => e.kind === 'goal',
+    )
+    expect(goalEffects).toHaveLength(1)
+    expect(goalEffects[0]?.goal).toBeNull()
+
+    tracker.forget('s1')
+  })
+
+  it('retries wire discovery when a concurrent refresh arrives while initial findWireFile returns null (#13224)', async () => {
+    const effects: MapperEffect[] = []
+    const target = {
+      apply: (result: { effects?: MapperEffect[] }) => {
+        if (result.effects) effects.push(...result.effects)
+      },
+    } as unknown as SessionTarget
+    const find1 = deferred<string | null>()
+    const find2 = deferred<string | null>()
+    let findCalls = 0
+    const wirePath = '/tmp/fake/created-later-wire.jsonl'
+    const goal = sampleGoal({ goalId: 'g-late', objective: 'Created after open' })
+
+    const tracker = new KimiGoalTracker({
+      now: () => 40_000,
+      targetOf: () => target,
+      findWireFile: async () => {
+        findCalls += 1
+        return findCalls === 1 ? find1.promise : find2.promise
+      },
+      readWireGoal: async () => ({ goal, wirePath, turnActive: false }),
+    })
+
+    tracker.onSessionOpened('s1', '/workspace/app')
+    const concurrent = tracker.syncFromWire('s1', 'event')
+    find1.resolve(null)
+    await vi.waitFor(() => expect(findCalls).toBe(2))
+
+    find2.resolve(wirePath)
+    await concurrent
+
+    const goalEffects = effects.filter(
+      (e): e is Extract<MapperEffect, { kind: 'goal' }> => e.kind === 'goal',
+    )
+    expect(goalEffects).toHaveLength(1)
+    expect(goalEffects[0]).toEqual({
+      kind: 'goal',
+      goal: expect.objectContaining({ goalId: 'g-late', objective: 'Created after open' }),
+      source: 'event',
     })
 
     tracker.forget('s1')

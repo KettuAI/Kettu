@@ -6,8 +6,12 @@ import { TOOL_LOOP_NUDGE_THRESHOLD } from '@shared/tool-loop-guard'
 import type { ThreadEntry } from '@shared/thread'
 import { t } from './i18n'
 
-/** Fields that differ per invocation even when a model repeats the exact same tool call/result. */
-const VOLATILE_KEYS = new Set([
+/**
+ * Top-level envelope fields that differ per invocation even when a model repeats the exact same
+ * tool call. Stripped only at depth 0 so nested business arguments and results keep their own
+ * `id`, `timestamp`, and correlation keys intact.
+ */
+const TOP_LEVEL_VOLATILE_KEYS = new Set([
   'id',
   'callId',
   'call_id',
@@ -17,38 +21,109 @@ const VOLATILE_KEYS = new Set([
   'timestamp',
 ])
 
-const MAX_INLINE_CHARS = 1_024
+type HashFrame =
+  | { kind: 'value'; value: unknown; depth: number }
+  | { kind: 'key'; key: string }
+  | { kind: 'close'; container: object; token: string }
 
-function canonicalize(value: unknown, depth = 0): unknown {
-  if (value === null || value === undefined) return null
-  if (typeof value === 'string') {
-    if (value.length <= MAX_INLINE_CHARS) return value
-    const digest = createHash('sha256').update(value).digest('hex')
-    return { __sha256: digest, length: value.length }
-  }
-  if (typeof value === 'number' || typeof value === 'boolean') return value
-  if (depth >= 8) return '[depth]'
-  if (Array.isArray(value)) {
-    return value.map((item) => canonicalize(item, depth + 1))
-  }
-  if (typeof value === 'object') {
-    const record = value as Record<string, unknown>
-    const out: Record<string, unknown> = {}
-    for (const key of Object.keys(record).sort()) {
-      if (VOLATILE_KEYS.has(key)) continue
-      const entry = record[key]
-      if (entry === undefined) continue
-      out[key] = canonicalize(entry, depth + 1)
-    }
-    return out
-  }
-  return String(value)
-}
-
-/** Deterministic SHA-256 digest of a tool invocation and its outcome, ignoring volatile IDs. */
+/**
+ * Deterministic SHA-256 digest of a tool invocation and its outcome. Ignores volatile envelope
+ * fields only at top level (depth 0), hashes arbitrarily deep payloads iteratively without
+ * collapsing deep leaves, and terminates safely on circular references.
+ */
 export function stableToolFingerprint(value: unknown): string {
-  const serialized = JSON.stringify(canonicalize(value))
-  return createHash('sha256').update(serialized).digest('hex')
+  const hash = createHash('sha256')
+  const ancestors = new Set<object>()
+  const stack: HashFrame[] = [{ kind: 'value', value, depth: 0 }]
+
+  while (stack.length > 0) {
+    const frame = stack.pop()!
+    if (frame.kind === 'close') {
+      ancestors.delete(frame.container)
+      hash.update(frame.token)
+      continue
+    }
+    if (frame.kind === 'key') {
+      hash.update(`K:${frame.key.length}:`)
+      hash.update(frame.key)
+      hash.update('=')
+      continue
+    }
+
+    const current = frame.value
+    if (current === null || current === undefined) {
+      hash.update('N;')
+      continue
+    }
+    if (typeof current === 'string') {
+      hash.update(`S:${current.length}:`)
+      hash.update(current)
+      hash.update(';')
+      continue
+    }
+    if (typeof current === 'number') {
+      const repr = Object.is(current, -0) ? '0' : String(current)
+      hash.update(`D:${repr};`)
+      continue
+    }
+    if (typeof current === 'boolean') {
+      hash.update(current ? 'B:1;' : 'B:0;')
+      continue
+    }
+    if (typeof current === 'bigint') {
+      hash.update(`I:${current.toString()};`)
+      continue
+    }
+    if (current instanceof Date) {
+      const time = current.getTime()
+      hash.update(`T:${Number.isNaN(time) ? 'NaN' : current.toISOString()};`)
+      continue
+    }
+    if (Array.isArray(current)) {
+      if (ancestors.has(current)) {
+        hash.update('C;')
+        continue
+      }
+      ancestors.add(current)
+      hash.update(`A:${current.length}[`)
+      stack.push({ kind: 'close', container: current, token: ']' })
+      const nextDepth = frame.depth + 1
+      for (let i = current.length - 1; i >= 0; i--) {
+        stack.push({ kind: 'value', value: current[i], depth: nextDepth })
+      }
+      continue
+    }
+    if (typeof current === 'object') {
+      if (ancestors.has(current)) {
+        hash.update('C;')
+        continue
+      }
+      const record = current as Record<string, unknown>
+      const keys = Object.keys(record)
+        .sort()
+        .filter((key) => {
+          if (frame.depth === 0 && TOP_LEVEL_VOLATILE_KEYS.has(key)) return false
+          return record[key] !== undefined
+        })
+      ancestors.add(current)
+      hash.update(`O:${keys.length}{`)
+      stack.push({ kind: 'close', container: current, token: '}' })
+      const nextDepth = frame.depth + 1
+      for (let i = keys.length - 1; i >= 0; i--) {
+        const key = keys[i]!
+        stack.push({ kind: 'value', value: record[key], depth: nextDepth })
+        stack.push({ kind: 'key', key })
+      }
+      continue
+    }
+
+    const fallback = String(current)
+    hash.update(`X:${fallback.length}:`)
+    hash.update(fallback)
+    hash.update(';')
+  }
+
+  return hash.digest('hex')
 }
 
 export interface ToolLoopObservation {
