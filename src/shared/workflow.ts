@@ -851,6 +851,26 @@ export interface TaskNote {
   text: string
 }
 
+/** One explicit workflow edge carried by `TaskSummary` so lists draw real flowcharts without `tasks.get`. */
+export interface TaskSummaryEdge {
+  /** Source step id matching `TaskSummary.steps[].id`. */
+  from: string
+  /** Raw outcome name declared in the workflow file (`WorkflowOutcome.name`). */
+  outcome: string
+  /** Localized outcome label in the host's locale when it differs from `outcome`. */
+  label?: string
+  /** Target step ids; multiple entries mean a parallel fork, empty array means an end edge. */
+  to: string[]
+  /** Task end reached by this edge (`done` or `dropped`); omitted or null for step targets. */
+  end?: TaskEnd | null
+  /** True when this edge points back to its own step or an earlier step (`isBackArrow`). */
+  back?: boolean
+  /** How many times this edge has been taken; 0 or omitted when not yet taken. */
+  taken?: number
+  /** Maximum send-back trips allowed on a back edge (`outcome.limit ?? workflow.sendBackLimit`). */
+  limit?: number | null
+}
+
 /** A distinct historical round session for a workflow step, preserved across retries and reviews. */
 export interface StepRoundSessionRef {
   roundId: string
@@ -867,6 +887,8 @@ export interface StepRoundSessionRef {
 export interface TaskStepSummary {
   id: string
   name: string
+  /** Localized step display name without numeric prefix when it differs from `name`. */
+  displayName?: string
   /** Immutable node prefix for this step (e.g. "02 Design"). */
   prefix?: string
   /** Canonical execution mode (`auto` | `input` | `collab` | `review`). */
@@ -889,6 +911,8 @@ export interface TaskStepSummary {
   /** 最新轮次在远端主机上的工作项目路径；本机步骤省略或为 null。 */
   projectPath?: string | null
   startedAt: number | null
+  /** Start timestamp of the latest round when a step ran more than once; falls back to `startedAt`. */
+  roundStartedAt?: number | null
   endedAt: number | null
 }
 
@@ -906,6 +930,10 @@ export interface TaskSummary {
   status: TaskStatus
   end: TaskEnd | null
   steps: TaskStepSummary[]
+  /** Explicit workflow edges with send-back trip counts and limits; absent from older hosts. */
+  edges?: TaskSummaryEdge[]
+  /** Workflow default send-back limit; absent from older hosts. */
+  sendBackLimit?: number
   /** The step furthest along the workflow that started, 1-based, for step/total; null before any. */
   at: number | null
   needsYou: boolean

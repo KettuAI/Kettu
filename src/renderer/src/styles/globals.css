@@ -21,6 +21,7 @@
 @import './genui.css';
 @import './decision.css';
 @import '../features/inbox/inbox.css';
+@import '../features/overview/overview.css';
 @import './answer-pause.css';
 @import './sync-settings.css';
 @import './session-import.css';
