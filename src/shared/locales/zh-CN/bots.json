@@ -1871,6 +1871,12 @@
     "newTab": "新建标签页",
     "closeTab": "关闭标签页"
   },
+  "terminal": {
+    "button": "终端",
+    "needsPassword": "终端 · 需输入密码",
+    "open": "打开终端",
+    "close": "收起终端（标签页保持后台运行）"
+  },
   "swarm": {
     "title": "Swarm 协作",
     "close": "收起 Swarm 面板",

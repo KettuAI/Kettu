@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   BOT_DELIVERY_ACTION_NOTE_SINCE,
+  botDeliveryCanAct,
   botDeliveryHasPr,
   botDeliveryHasSteps,
   botDeliveryMerged,
@@ -945,5 +946,45 @@ describe('Bot-chat triage and PR-preserving merge recovery for stuck deliveries'
       { kind: 'merge', state: 'todo', into: 'dev' },
       { kind: 'cleanup', state: 'todo' },
     ])
+  })
+
+  it('keeps unsettled worktree deliveries actionable after chat follow-up (passedInChat) while blocking genuine rework (#13184)', () => {
+    const waiting = deliveryFromReport(
+      undefined,
+      BASE_REPORT,
+      { base: 'main', added: 15, removed: 2, files: 2, uncommitted: 0 },
+      1000,
+    )
+    expect(botDeliveryWaits(waiting)).toBe(true)
+    expect(botDeliveryCanAct(waiting)).toBe(true)
+
+    // Follow-up message in Bot chat quiets attention but leaves the unsettled worktree actionable.
+    const chatPassed = deliveryPassed(waiting, 2000, { inChat: true })
+    expect(chatPassed.passedAt).toBe(2000)
+    expect(chatPassed.passedInChat).toBe(true)
+    expect(parseBotDelivery(chatPassed)?.passedInChat).toBe(true)
+    expect(botDeliveryWaits(chatPassed)).toBe(false)
+    expect(botDeliveryCanAct(chatPassed)).toBe(true)
+
+    // Syncing to/from remote work host preserves passedInChat, and acting clears both flags.
+    const synced = deliverySynced(waiting, chatPassed)
+    expect(synced.passedAt).toBe(2000)
+    expect(synced.passedInChat).toBe(true)
+    const afterMerge = deliveryAfterAction(chatPassed, 'merge')
+    expect(afterMerge.passedAt).toBeUndefined()
+    expect(afterMerge.passedInChat).toBeUndefined()
+    expect(afterMerge.choice).toBe('merge')
+    expect(botDeliveryCanAct(afterMerge)).toBe(false)
+
+    // Genuine rework on the work session clears passedInChat so stale card actions are refused.
+    const reworked = deliveryPassed(chatPassed, 3000)
+    expect(reworked.passedAt).toBe(3000)
+    expect(reworked.passedInChat).toBeUndefined()
+    expect(botDeliveryCanAct(reworked)).toBe(false)
+    expect(deliverySynced(synced, reworked).passedInChat).toBeUndefined()
+
+    // Merged or cleaned deliveries clear passedInChat too.
+    expect(deliveryMerged(chatPassed).passedInChat).toBeUndefined()
+    expect(deliveryCleaned(chatPassed, 4000, true).passedInChat).toBeUndefined()
   })
 })

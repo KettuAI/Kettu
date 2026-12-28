@@ -6,7 +6,7 @@
 //   fails/cancels, `triaging` clears so the card falls back to Waiting for you and notifies once.
 
 import type { Bot, BotRequest, BotView } from '@shared/bots'
-import { botDeliveryWaits } from '@shared/bot-delivery'
+import { botDeliveryCanAct, botDeliveryWaits } from '@shared/bot-delivery'
 import { deliveryEndTriage, deliveryPassed } from './delivery'
 import type { RequestLedger } from './request-ledger'
 
@@ -238,7 +238,7 @@ export class DeliveryTriage {
         continue
       }
       if (!req.delivery || req.delivery.triaging !== true) continue
-      const next = deliveryPassed(req.delivery, now)
+      const next = deliveryPassed(req.delivery, now, { inChat: true })
       if (next === req.delivery) continue
       req.delivery = next
       req.updatedAt = now
@@ -249,7 +249,8 @@ export class DeliveryTriage {
 
   /**
    * Marks waiting or triaging delivery cards belonging to `chatSessionId` as continued in chat so
-   * they stop showing the waiting ring and sidebar attention dot once the user replies via prompt.
+   * they stop showing the waiting ring and sidebar attention dot once the user replies via prompt,
+   * while preserving card merge/discard controls until the worktree is settled or reworked.
    */
   async settleWaitingInChat(botId: string, chatSessionId: string): Promise<void> {
     if (this.host.disposed()) return
@@ -264,7 +265,7 @@ export class DeliveryTriage {
       }
       if (this.host.chatSessionOfRequest(bot, req) !== chatSessionId) continue
       if (req.delivery.reportedAt > now) continue
-      const next = deliveryPassed(req.delivery, now)
+      const next = deliveryPassed(req.delivery, now, { inChat: true })
       if (next === req.delivery) continue
       this.clear(req.id)
       req.delivery = next
@@ -279,7 +280,8 @@ export class DeliveryTriage {
     if (this.host.disposed()) return
     const req = this.host.requests.get(requestId)
     if (!req || req.archivedAt !== null || req.supersededBy) return
-    if (!req.delivery || (!botDeliveryWaits(req.delivery) && req.delivery.triaging !== true)) return
+    if (!req.delivery || (!botDeliveryCanAct(req.delivery) && req.delivery.triaging !== true))
+      return
     const now = this.nowSafe()
     if (req.delivery.reportedAt > now) return
     const next = deliveryPassed(req.delivery, now)

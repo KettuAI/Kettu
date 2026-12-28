@@ -1950,6 +1950,12 @@
     "newTab": "New tab",
     "closeTab": "Close tab"
   },
+  "terminal": {
+    "button": "Terminal",
+    "needsPassword": "Terminal · Password",
+    "open": "Open terminal",
+    "close": "Hide terminal (keep tabs running)"
+  },
   "swarm": {
     "title": "Swarm",
     "close": "Close Swarm panel",

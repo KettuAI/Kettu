@@ -145,6 +145,8 @@ function setup(options?: {
   now?: () => number
   reportsBack?: boolean
   steering?: boolean
+  reportsLimit?: number | null
+  routine?: { current: { childWorkSettled?(sessionId: string): void } | null }
   botWorkReportsTo?: (workSessionId: string, callerSessionId: string) => boolean
 }) {
   const fake = createFakeConnection({
@@ -223,8 +225,13 @@ function setup(options?: {
     settings: () =>
       ({
         startModes: {},
-        startedSessions: { working: null, reports: null, unarchived: null },
+        startedSessions: {
+          working: null,
+          reports: options?.reportsLimit !== undefined ? options.reportsLimit : null,
+          unarchived: null,
+        },
       }) as never,
+    ...(options?.routine ? { routine: options.routine as never } : {}),
     ...(options?.now ? { now: options.now } : {}),
     ...(options?.botWorkReportsTo ? { botWorkReportsTo: options.botWorkReportsTo } : {}),
   })
@@ -995,5 +1002,79 @@ describe('sub-session completion reports while stuck in waitingBackground (#1183
     await vi.advanceTimersByTimeAsync(100)
     await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(4))
     expect(fx.fake.prompts[3]!.text).toContain(`session ${childId} for has ended.`)
+  })
+
+  it('releases oweReport before calling childWorkSettled when a child report to a routine is dropped (#13216)', async () => {
+    const settledChecks: Array<{ sessionId: string; openChildren: boolean }> = []
+    const ref: { sessions?: SessionManager } = {}
+    const fx = setup({
+      reportsLimit: 0,
+      routine: {
+        current: {
+          sessionCreated() {},
+          turnStarted() {},
+          waiting() {},
+          turnEnded() {},
+          sessionGone() {},
+          childWorkSettled(sessionId: string) {
+            settledChecks.push({
+              sessionId,
+              openChildren: ref.sessions!.hasOpenRoutineChildSessions(sessionId),
+            })
+          },
+        } as never,
+      },
+    })
+    ref.sessions = fx.sessions
+    await fx.sessions.load()
+
+    const routine = await fx.sessions.createRun({
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      options: {},
+      prompt: 'Coordinate child work',
+      title: 'Waiting Routine',
+      routine: { routineId: 'r-1', runId: 'run-1', trigger: 'manual', scheduledFor: null },
+      scope: { level: 'commands', web: false },
+      mode: null,
+      allowSubsessions: true,
+    })
+    // Finish Turn 1 of the routine so it sits idle waiting for its child report.
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(1))
+    fx.fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await fx.sessions.open(routine.id)).session.status).toBe('ready'),
+    )
+
+    // 1. First child finishes and hits reportsLimit (0) inside putReport -> dropped.
+    const child1Id = await fx.sessions.startFromTool(routine.id, {
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      title: 'Child 1',
+      prompt: 'Child 1 work',
+      options: {},
+      report: true,
+    })
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(2))
+    fx.fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(settledChecks).toHaveLength(1))
+    expect(settledChecks[0]).toEqual({ sessionId: routine.id, openChildren: false })
+    expect(fx.sessions.hasOpenRoutineChildSessions(routine.id)).toBe(false)
+
+    // 2. Second child finishes while reports are already PAUSED (synchronous pausedBefore() drop).
+    const child2Id = await fx.sessions.startFromTool(routine.id, {
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      title: 'Child 2',
+      prompt: 'Child 2 work',
+      options: {},
+      report: true,
+    })
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(3))
+    fx.fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(settledChecks).toHaveLength(2))
+    expect(settledChecks[1]).toEqual({ sessionId: routine.id, openChildren: false })
+    expect(fx.sessions.hasOpenRoutineChildSessions(routine.id)).toBe(false)
+    expect(child1Id).not.toBe(child2Id)
   })
 })
