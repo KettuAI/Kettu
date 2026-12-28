@@ -10,11 +10,13 @@ import type { ToolKind } from '@shared/thread'
 export const ISLAND_PROTOCOL = 4
 
 /**
- * What a helper may say in its `ready` that it can do. `wholeText`: it draws a request's whole text
- * however long, and takes an answer that allows it only once all of the text was on screen. A
- * helper that does not say so, as every one before this, is sent only what its card has room for.
+ * What a helper may say in its `ready` that it can do.
+ * - `wholeText`: draws a request's whole text however long, and takes an answer that allows it only
+ *   once all of the text was on screen.
+ * - `display`: supports `display` preference updates and `windowDisplay` focus hints.
  */
 export const WHOLE_TEXT_FEATURE = 'wholeText'
+export const DISPLAY_FEATURE = 'display'
 
 /** The longest line either side sends, in bytes of UTF-8, the newline excluded. */
 export const MAX_LINE_BYTES = 1024 * 1024
