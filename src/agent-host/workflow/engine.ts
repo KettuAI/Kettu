@@ -7803,6 +7803,7 @@ export class TaskEngine implements TaskSessionHooks {
           note: null,
           document: null,
           stuck: null,
+          limited: null,
           asking: false,
           reminded: false,
           turned: false,
