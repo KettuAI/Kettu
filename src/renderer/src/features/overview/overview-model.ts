@@ -8,14 +8,20 @@ import type { AgentInboxItem } from '@shared/agent-inbox'
 import { showsFailure, type SessionSummary } from '@shared/agent-host'
 import type { BotView } from '@shared/bots'
 import { getProjectOwnershipIndex } from '@shared/project-ownership'
+import { formatCjkBoundaries } from '@shared/overview-flow'
 import { FAILED_RUN_STATUSES, isActiveRun, type RoutineView } from '@shared/routines'
 import type { AgentId } from '@shared/thread'
 import type { TaskSummary } from '@shared/workflow'
+import type { InboxRequestItem } from '@renderer/features/inbox/requests-model'
 import {
   useInboxBadge,
   useInboxSenders,
   type InboxSenderRow,
 } from '@renderer/features/inbox/senders-model'
+import {
+  optimisticallyClearedSessions,
+  useInboxRequestsStore,
+} from '@renderer/features/inbox/use-requests'
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import {
@@ -27,7 +33,7 @@ import {
   useActivityCounts,
   useActivitySessions,
 } from '@renderer/features/sidebar/use-activity-sessions'
-import { routineHost } from '@renderer/lib/host'
+import { routineHost, routineKey } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -252,19 +258,29 @@ function mapSessionToWorkItem(
   projectName: string | null,
   bot: BotView | null,
   inboxSender: InboxSenderRow | null,
+  clearedSessionIds?: ReadonlySet<string>,
 ): OverviewWorkItem {
   const { node } = item
   const { summary } = node
-  const subsessions = collectSubsessions(node)
+  const subsessions = collectSubsessions(node).map((sub) =>
+    sub.state === 'wait' && clearedSessionIds?.has(sub.id)
+      ? { ...sub, state: 'run' as const }
+      : sub,
+  )
   const subWaiting = subsessions.some((sub) => sub.state === 'wait')
   const hasInboxWait = Boolean(inboxSender?.hasHandOff && !inboxSender.isMuted)
+  const ownWaiting = item.bucket === 'waiting' && !clearedSessionIds?.has(summary.id)
 
   let state: OverviewWorkState
-  if (item.bucket === 'waiting' || subWaiting || hasInboxWait) {
+  if (ownWaiting || subWaiting || hasInboxWait) {
     state = 'wait'
   } else if (item.bucket === 'interrupted' || showsFailure(summary)) {
     state = 'cut'
-  } else if (item.bucket === 'running' || item.bucket === 'background') {
+  } else if (
+    item.bucket === 'running' ||
+    item.bucket === 'background' ||
+    item.bucket === 'waiting'
+  ) {
     state = 'run'
   } else {
     state = 'done'
@@ -412,7 +428,7 @@ function mapRoutineToWorkItem(
   }
 }
 
-function rootSessionIdOf(
+export function rootSessionIdOf(
   sessionId: string,
   sessionsById: Readonly<Record<string, SessionSummary>>,
 ): string {
@@ -425,6 +441,70 @@ function rootSessionIdOf(
     cur = parentId
   }
   return cur
+}
+
+export function buildTaskStepSessionMap(
+  tasksById: Readonly<Record<string, TaskSummary>>,
+): Map<string, string> {
+  const map = new Map<string, string>()
+  for (const task of Object.values(tasksById)) {
+    if (task.archivedAt !== null) continue
+    for (const step of task.steps) {
+      if (step.sessionId) map.set(step.sessionId, task.id)
+      for (const ref of step.roundSessions ?? []) {
+        map.set(ref.sessionId, task.id)
+      }
+    }
+  }
+  return map
+}
+
+/**
+ * Resolves the canonical Overview/Inbox deduplication key for an `InboxSenderRow`
+ * (`task:<id>`, `routine:<id>`, `session:<rootId>`, or `inbox:<senderKey>`).
+ */
+export function canonicalWaitingKeyForSender(
+  sender: InboxSenderRow,
+  sessionsById: Readonly<Record<string, SessionSummary>>,
+  taskIdByStepSession: ReadonlyMap<string, string>,
+): string {
+  if (sender.sender.kind === 'task') {
+    return `task:${sender.task?.id ?? sender.sender.id}`
+  }
+  if (sender.sessionId) {
+    const owningTaskId = taskIdByStepSession.get(sender.sessionId)
+    if (owningTaskId) return `task:${owningTaskId}`
+  }
+  if (sender.sender.kind === 'routine') {
+    return `routine:${sender.routine?.id ?? routineKey(sender.hostId, sender.sender.id)}`
+  }
+  if (sender.sender.kind === 'bot') {
+    const mainSessionId = sender.bot?.mainSessionId ?? sender.sessionId
+    if (mainSessionId && sessionsById[mainSessionId]) {
+      return `session:${rootSessionIdOf(mainSessionId, sessionsById)}`
+    }
+    return `inbox:${sender.key}`
+  }
+  if (sender.sessionId && sessionsById[sender.sessionId]) {
+    return `session:${rootSessionIdOf(sender.sessionId, sessionsById)}`
+  }
+  return `inbox:${sender.key}`
+}
+
+/**
+ * Resolves the canonical Overview/Inbox deduplication key for a blocking `InboxRequestItem`.
+ */
+export function canonicalWaitingKeyForRequest(
+  req: InboxRequestItem,
+  sessionsById: Readonly<Record<string, SessionSummary>>,
+  taskIdByStepSession: ReadonlyMap<string, string>,
+): string {
+  if (req.source === 'task') return `task:${req.task.id}`
+  const owningTaskId = taskIdByStepSession.get(req.sessionId)
+  if (owningTaskId) return `task:${owningTaskId}`
+  const routineId = req.summary.routine?.routineId
+  if (routineId) return `routine:${routineKey(req.hostId, routineId)}`
+  return `session:${rootSessionIdOf(req.sessionId, sessionsById)}`
 }
 
 function indexSendersAndFailures(
@@ -495,6 +575,7 @@ export function collectOverviewWaitingKeys(input: {
   projects: ReturnType<typeof useProjectsStore.getState>['projects']
   hosts: readonly (string | null)[] | null
   awayHosts: ReadonlySet<string>
+  clearedSessionIds?: ReadonlySet<string>
 }): Set<string> {
   const {
     activityList,
@@ -506,18 +587,10 @@ export function collectOverviewWaitingKeys(input: {
     projects,
     hosts,
     awayHosts,
+    clearedSessionIds,
   } = input
   const ownership = getProjectOwnershipIndex(projects)
-  const taskIdByStepSession = new Map<string, string>()
-  for (const task of Object.values(tasksById)) {
-    if (task.archivedAt !== null) continue
-    for (const step of task.steps) {
-      if (step.sessionId) taskIdByStepSession.set(step.sessionId, task.id)
-      for (const ref of step.roundSessions ?? []) {
-        taskIdByStepSession.set(ref.sessionId, task.id)
-      }
-    }
-  }
+  const taskIdByStepSession = buildTaskStepSessionMap(tasksById)
   const { senderBySession, senderByTask, senderByRoutine, senderByBot, failedInboxByRoutine } =
     indexSendersAndFailures(inboxSenders, inboxById, sessionsById, taskIdByStepSession)
 
@@ -539,11 +612,9 @@ export function collectOverviewWaitingKeys(input: {
     const sender =
       senderBySession.get(summary.id) ??
       (summary.origin === 'bot_main' && entry.botId ? (senderByBot.get(entry.botId) ?? null) : null)
-    if (
-      entry.bucket === 'waiting' ||
-      subs.some((sub) => sub.state === 'wait') ||
-      Boolean(sender?.hasHandOff && !sender.isMuted)
-    ) {
+    const ownWaiting = entry.bucket === 'waiting' && !clearedSessionIds?.has(summary.id)
+    const subWaiting = subs.some((sub) => sub.state === 'wait' && !clearedSessionIds?.has(sub.id))
+    if (ownWaiting || subWaiting || Boolean(sender?.hasHandOff && !sender.isMuted)) {
       waitingKeys.add(`session:${summary.id}`)
     }
   }
@@ -584,6 +655,24 @@ export function collectOverviewWaitingKeys(input: {
     waitingKeys.add(`session:${summary.id}`)
   }
 
+  // Include any remaining unmuted open Inbox todo senders whose underlying routine/Bot/session
+  // is not currently listed above (e.g., idle Bot with pending delivery or unloaded routine).
+  for (const sender of inboxSenders) {
+    if (!sender.hasHandOff || sender.isMuted) continue
+    if (hosts ? !hosts.includes(sender.hostId) : sender.hostId !== null) continue
+    if (sender.hostId !== null && awayHosts.has(sender.hostId)) continue
+    if (sender.projectPath) {
+      const owner = ownership.ownerForPath(sender.projectPath)
+      if (owner && isProjectArchived(owner)) continue
+    }
+    if (sender.sender.kind === 'task') {
+      const task = sender.task ?? tasksById[sender.sender.id]
+      if (task?.status === 'cancelled' || task?.archivedAt != null) continue
+    }
+    const key = canonicalWaitingKeyForSender(sender, sessionsById, taskIdByStepSession)
+    waitingKeys.add(key)
+  }
+
   return waitingKeys
 }
 
@@ -607,6 +696,8 @@ export function useOverviewNavBadge(): {
   const sessionsById = useSessionsStore((s) => s.byId)
   const tasksById = useTasksStore((s) => s.summaries)
   const projects = useProjectsStore((s) => s.projects)
+  const answeredOptimistic = useInboxRequestsStore((s) => s.answeredOptimistic)
+  const requestBuckets = useInboxRequestsStore((s) => s.bySession)
   const others = useOtherHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
   const hostOrder = useViewStore((s) => s.hostOrder)
@@ -619,6 +710,10 @@ export function useOverviewNavBadge(): {
   const awayHosts = useMemo(
     () => new Set(others.filter((h) => isAway(h.connection)).map((h) => h.id)),
     [others],
+  )
+  const clearedSessionIds = useMemo(
+    () => optimisticallyClearedSessions(answeredOptimistic, sessionsById, requestBuckets),
+    [answeredOptimistic, sessionsById, requestBuckets],
   )
 
   const waiting = useMemo(
@@ -633,6 +728,7 @@ export function useOverviewNavBadge(): {
         projects,
         hosts,
         awayHosts,
+        clearedSessionIds,
       }).size,
     [
       activityList,
@@ -644,6 +740,7 @@ export function useOverviewNavBadge(): {
       projects,
       hosts,
       awayHosts,
+      clearedSessionIds,
     ],
   )
   const unread = inbox.unread + activity.unreadCompleted
@@ -668,6 +765,8 @@ export function useOverviewModel(
   const projects = useProjectsStore((s) => s.projects)
   const botsById = useBotsStore((s) => s.byId)
   const tasksById = useTasksStore((s) => s.summaries)
+  const answeredOptimistic = useInboxRequestsStore((s) => s.answeredOptimistic)
+  const requestBuckets = useInboxRequestsStore((s) => s.bySession)
   const others = useOtherHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
   const hostOrder = useViewStore((s) => s.hostOrder)
@@ -680,6 +779,10 @@ export function useOverviewModel(
   const awayHosts = useMemo(
     () => new Set(others.filter((h) => isAway(h.connection)).map((h) => h.id)),
     [others],
+  )
+  const clearedSessionIds = useMemo(
+    () => optimisticallyClearedSessions(answeredOptimistic, sessionsById, requestBuckets),
+    [answeredOptimistic, sessionsById, requestBuckets],
   )
 
   return useMemo(() => {
@@ -762,7 +865,9 @@ export function useOverviewModel(
       const sender =
         senderBySession.get(summary.id) ??
         (isBotMain && bot ? (senderByBot.get(bot.id) ?? null) : null)
-      activeItems.push(mapSessionToWorkItem(entry, proj.key, proj.name, bot, sender))
+      activeItems.push(
+        mapSessionToWorkItem(entry, proj.key, proj.name, bot, sender, clearedSessionIds),
+      )
     }
 
     for (const entry of activityList) pushActivityItem(entry)
@@ -867,6 +972,63 @@ export function useOverviewModel(
         idleSessions.push(mapped)
       }
     }
+
+    // Include any remaining unmuted open Inbox todo senders so Overview waiting rows,
+    // Away card counts, sidebar badge, and Inbox Waiting group stay strictly identical.
+    const seenActiveKeys = new Set(activeItems.map((item) => item.key))
+    for (const sender of inboxSenders) {
+      if (!sender.hasHandOff || sender.isMuted) continue
+      if (hosts ? !hosts.includes(sender.hostId) : sender.hostId !== null) continue
+      if (sender.hostId !== null && awayHosts.has(sender.hostId)) continue
+      if (sender.projectPath) {
+        const owner = ownership.ownerForPath(sender.projectPath)
+        if (owner && isProjectArchived(owner)) continue
+      }
+      if (sender.sender.kind === 'task') {
+        const task = sender.task ?? tasksById[sender.sender.id]
+        if (task?.status === 'cancelled' || task?.archivedAt != null) continue
+      }
+      const key = canonicalWaitingKeyForSender(sender, sessionsById, taskIdByStepSession)
+      if (seenActiveKeys.has(key)) continue
+      seenActiveKeys.add(key)
+      const proj =
+        sender.sender.kind === 'bot'
+          ? { key: NO_PROJECT_GROUP_KEY, name: null }
+          : resolveProject(sender.projectPath, !sender.projectPath)
+      const kind: OverviewWorkKind =
+        sender.sender.kind === 'routine'
+          ? 'time'
+          : sender.sender.kind === 'bot'
+            ? 'bot'
+            : sender.sender.kind === 'task'
+              ? 'flow'
+              : 'chat'
+      activeItems.push({
+        key,
+        id: sender.sender.id,
+        kind,
+        state: 'wait',
+        ended: false,
+        unread: sender.isUnread,
+        title: sender.name,
+        projectKey: proj.key,
+        projectName: proj.name,
+        projectPath: sender.projectPath,
+        hostId: sender.hostId,
+        updatedAt: sender.latestAt,
+        startedAt: sender.latest?.createdAt ?? sender.latestAt,
+        agentId: sender.agentId,
+        bot: sender.bot,
+        botName: sender.bot?.name ?? null,
+        stepProgress: null,
+        subsessions: [],
+        canStop: false,
+        canArchive: false,
+        canContinue: false,
+        routine: sender.routine ?? undefined,
+        inboxSender: sender,
+      })
+    }
     idleSessions.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
 
     // Counts per kind tab (strictly over active non-idle work items).
@@ -957,6 +1119,7 @@ export function useOverviewModel(
     tasksById,
     hosts,
     awayHosts,
+    clearedSessionIds,
     filter,
     keptDoneKeys,
     showHost,
@@ -1053,30 +1216,40 @@ export function overviewRowStatusLine(
       const runningCount = runningSteps.length
       if (first.question) {
         return runningCount > 0
-          ? t('overview.status.questionWithRunning', {
-              question: first.question,
-              count: runningCount,
-            })
+          ? formatCjkBoundaries((slot) =>
+              t('overview.status.questionWithRunning', {
+                question: slot(first.question!),
+                count: runningCount,
+              }),
+            )
           : first.question
       }
       if (first.state === 'error') {
-        return runningCount > 0
-          ? t('overview.status.stepErrorWithRunning', { step, count: runningCount })
-          : t('overview.status.stepError', { step })
+        return formatCjkBoundaries((slot) =>
+          runningCount > 0
+            ? t('overview.status.stepErrorWithRunning', { step: slot(step), count: runningCount })
+            : t('overview.status.stepError', { step: slot(step) }),
+        )
       }
       if (first.mode === 'review') {
-        return runningCount > 0
-          ? t('overview.status.stepReviewWithRunning', { step, count: runningCount })
-          : t('overview.status.stepReview', { step })
+        return formatCjkBoundaries((slot) =>
+          runningCount > 0
+            ? t('overview.status.stepReviewWithRunning', { step: slot(step), count: runningCount })
+            : t('overview.status.stepReview', { step: slot(step) }),
+        )
       }
-      return runningCount > 0
-        ? t('overview.status.stepWaitingWithRunning', { step, count: runningCount })
-        : t('overview.status.stepWaiting', { step })
+      return formatCjkBoundaries((slot) =>
+        runningCount > 0
+          ? t('overview.status.stepWaitingWithRunning', { step: slot(step), count: runningCount })
+          : t('overview.status.stepWaiting', { step: slot(step) }),
+      )
     }
     if (runningSteps.length > 0) {
-      return t('overview.status.stepsRunning', {
-        steps: runningSteps.map(labelOf).join(t('overview.away.sep')),
-      })
+      return formatCjkBoundaries((slot) =>
+        t('overview.status.stepsRunning', {
+          steps: runningSteps.map((s) => slot(labelOf(s))).join(t('overview.away.sep')),
+        }),
+      )
     }
     return t('overview.status.running')
   }
@@ -1112,9 +1285,11 @@ export function overviewRowStatusLine(
       if (summary.activity) {
         const target = summary.activity.detail || summary.activity.title
         if (target) {
-          return summary.activity.toolKind === 'execute'
-            ? t('overview.status.waitingRun', { target })
-            : t('overview.status.waitingApprove', { target })
+          return formatCjkBoundaries((slot) =>
+            summary.activity!.toolKind === 'execute'
+              ? t('overview.status.waitingRun', { target: slot(target) })
+              : t('overview.status.waitingApprove', { target: slot(target) }),
+          )
         }
       }
       return t('overview.status.waitingApproval')
@@ -1124,7 +1299,11 @@ export function overviewRowStatusLine(
     }
     if (summary.activity) {
       const target = summary.activity.detail || summary.activity.title
-      if (target) return t('overview.status.waitingApprove', { target })
+      if (target) {
+        return formatCjkBoundaries((slot) =>
+          t('overview.status.waitingApprove', { target: slot(target) }),
+        )
+      }
     }
     return t('overview.status.waitingDecision')
   }

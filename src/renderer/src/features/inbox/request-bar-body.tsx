@@ -58,59 +58,54 @@ export default function RequestBarBody({
 
   const shouldMountCard = open || hasUndo
 
-  if (requests.length === 0) {
-    if (!shouldMountCard) return null
-    return (
-      <PartBoundary>
-        <LazyRequestCard requests={requests} anchorRef={buttonRef} />
-      </PartBoundary>
-    )
-  }
+  if (requests.length === 0 && !shouldMountCard) return null
 
   return (
     <>
-      <div
-        className={cn(
-          'k-ib-bar-wrap',
-          variant === 'classic' && 'k-ib-bar-wrap--classic',
-          variant === 'narrow' && 'k-ib-bar-wrap--narrow',
-        )}
-        data-kettu-region="request-bar"
-      >
-        <button
-          ref={buttonRef}
-          type="button"
-          className="k-ib-bar"
-          data-on={open ? '' : undefined}
-          aria-expanded={open}
-          onClick={() => toggleRequestCard(requests[0]?.key ?? null)}
+      {requests.length > 0 && (
+        <div
+          className={cn(
+            'k-ib-bar-wrap',
+            variant === 'classic' && 'k-ib-bar-wrap--classic',
+            variant === 'narrow' && 'k-ib-bar-wrap--narrow',
+          )}
+          data-kettu-region="request-bar"
         >
-          <span className="k-ib-bar__marks" aria-hidden="true">
-            {marks.map((m) => (
-              <i key={m.key} className="k-ib-bar__mark">
-                {m.agentId ? (
-                  <AgentMark agent={m.agentId} size={14} hostId={m.hostId} />
-                ) : (
-                  <Icon icon={FlowIcon} size={13} />
-                )}
-              </i>
-            ))}
-          </span>
-          <span className="k-ib-bar__text">
-            <b className="k-ib-bar__title">
-              {t('inbox.requests.needYou', { count: requests.length })}
-            </b>
-            {namesSummary && (
-              <small className="k-ib-bar__sub" dir="auto">
-                {namesSummary}
-              </small>
-            )}
-          </span>
-          <span className="k-ib-bar__chev" aria-hidden="true">
-            <Icon icon={ArrowUp01Icon} size={14} stroke={2} />
-          </span>
-        </button>
-      </div>
+          <button
+            ref={buttonRef}
+            type="button"
+            className="k-ib-bar"
+            data-on={open ? '' : undefined}
+            aria-expanded={open}
+            onClick={() => toggleRequestCard(requests[0]?.key ?? null)}
+          >
+            <span className="k-ib-bar__marks" aria-hidden="true">
+              {marks.map((m) => (
+                <i key={m.key} className="k-ib-bar__mark">
+                  {m.agentId ? (
+                    <AgentMark agent={m.agentId} size={14} hostId={m.hostId} />
+                  ) : (
+                    <Icon icon={FlowIcon} size={13} />
+                  )}
+                </i>
+              ))}
+            </span>
+            <span className="k-ib-bar__text">
+              <b className="k-ib-bar__title">
+                {t('inbox.requests.needYou', { count: requests.length })}
+              </b>
+              {namesSummary && (
+                <small className="k-ib-bar__sub" dir="auto">
+                  {namesSummary}
+                </small>
+              )}
+            </span>
+            <span className="k-ib-bar__chev" aria-hidden="true">
+              <Icon icon={ArrowUp01Icon} size={14} stroke={2} />
+            </span>
+          </button>
+        </div>
+      )}
       {shouldMountCard && (
         <PartBoundary>
           <LazyRequestCard requests={requests} anchorRef={buttonRef} />

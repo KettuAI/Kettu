@@ -111,7 +111,7 @@
     "pinned": "已固定"
   },
   "review": {
-    "title": "{{step}} 在等你审阅",
+    "title": "{{step}}在等你审阅",
     "reported": "{{agent}} 上报了 {{outcome}}。",
     "version": "第 {{version}} 版 · 在右边打开",
     "versionOnly": "第 {{version}} 版",

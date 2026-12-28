@@ -96,8 +96,11 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean } =
   const heldUnreadSenderKey = useInboxUiStore((s) => s.heldUnreadSenderKey)
   const heldNewsSenderKey = useInboxUiStore((s) => s.heldNewsSenderKey)
   const seenCollapsed = useInboxUiStore((s) => s.seenCollapsed)
+  const undoBanner = useInboxUiStore((s) => s.undoBanner)
+  const optimisticCommitsCount = useInboxUiStore((s) => s.optimisticCommits.length)
   const selectSender = useInboxUiStore((s) => s.selectSender)
   const closeNarrowMessage = useInboxUiStore((s) => s.closeNarrowMessage)
+  const setReadingPaneState = useInboxUiStore((s) => s.setReadingPaneState)
   const botChatShown = useBotsStore((s) => s.chatShown)
   const replyInputRef = useRef<HTMLInputElement>(null)
   const hadSendersRef = useRef(false)
@@ -112,19 +115,21 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean } =
   )
   const visualOrder = grouped.ordered
 
-  // When standalone Inbox had messages and the last one is removed, return to Sessions automatically.
+  // When standalone Inbox had messages and the last one is removed, return to Sessions once any
+  // active 6-second Undo commit has settled so users never lose the Undo button.
   // Inside the Overview/Inbox switcher (`embedded`), stay on the Inbox empty state.
   useEffect(() => {
     if (senders.length > 0) {
       hadSendersRef.current = true
       return
     }
+    if (undoBanner !== null || optimisticCommitsCount > 0) return
     if (!embedded && hadSendersRef.current && loaded) {
       hadSendersRef.current = false
       selectSender(null, { narrowOpen: false, showAllClear: false })
       returnToSessionsView()
     }
-  }, [embedded, senders.length, loaded, selectSender])
+  }, [embedded, senders.length, loaded, undoBanner, optimisticCommitsCount, selectSender])
 
   const selectedSender = useMemo(() => {
     if (senders.length === 0) return null
@@ -133,9 +138,26 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean } =
       const found = senders.find((s) => s.key === selectedSenderKey)
       if (found) return found
     }
-    if (narrow && !narrowOpened) return null
+    if (narrow) return null
     return visualOrder[0] ?? senders[0]!
-  }, [senders, allClearShown, selectedSenderKey, narrow, narrowOpened, visualOrder])
+  }, [senders, allClearShown, selectedSenderKey, narrow, visualOrder])
+
+  // Clear stale narrow drill-in state whenever the opened sender disappears so later arrivals
+  // stay on the list instead of auto-opening and marking themselves read without a click.
+  useEffect(() => {
+    if (!narrow || !narrowOpened) return
+    if (selectedSenderKey && senders.some((s) => s.key === selectedSenderKey)) return
+    selectSender(null, { narrowOpen: false, showAllClear: false })
+  }, [narrow, narrowOpened, selectedSenderKey, senders, selectSender])
+
+  // Report the currently visible reading-pane sender so Back on narrow windows stops suppressing
+  // toasts for that sender.
+  const visibleReadingSenderKey =
+    (!narrow || narrowOpened) && selectedSender ? selectedSender.key : null
+  useLayoutEffect(() => {
+    setReadingPaneState(true, visibleReadingSenderKey)
+    return () => setReadingPaneState(false, null)
+  }, [visibleReadingSenderKey, setReadingPaneState])
 
   // Clear manual-unread and news-hold state when leaving Inbox so returning opens cleanly.
   useEffect(

@@ -59,6 +59,8 @@ export interface OverviewFlowNode {
   height: number
   /** Compact mode: shrunk to a small circle/icon dot when horizontal room is tight. */
   tiny: boolean
+  /** Vertical mode: true when the box is wide enough for its trailing agent/review icon. */
+  showIcon: boolean
   /** True when this step requires human review (`mode === 'review'`). */
   review: boolean
 }
@@ -194,6 +196,58 @@ export function overviewFlowStepState(
   }
 }
 
+const CJK_CHAR = /[\u3400-\u9FFF\uF900-\uFAFF]/
+const ASCII_ALNUM = /[A-Za-z0-9]/
+const CJK_SLOT_RE = /\uE000(\d+)\uE001/g
+
+function needsCjkLatinSpace(left: string, right: string): boolean {
+  if (!left || !right) return false
+  return (
+    (CJK_CHAR.test(left) && ASCII_ALNUM.test(right)) ||
+    (ASCII_ALNUM.test(left) && CJK_CHAR.test(right))
+  )
+}
+
+/**
+ * Formats a localized template by inserting a single space ONLY at the boundary between
+ * surrounding Chinese template copy and each inserted value — never altering a single character
+ * inside inserted commands, file paths, agent questions, step names, Bot names, or agent names.
+ */
+export function formatCjkBoundaries(render: (slot: (value: string) => string) => string): string {
+  const values: string[] = []
+  const rendered = render((value) => {
+    const idx = values.length
+    values.push(value)
+    return `\uE000${idx}\uE001`
+  })
+  if (values.length === 0) return rendered
+
+  let out = ''
+  let lastIndex = 0
+  CJK_SLOT_RE.lastIndex = 0
+  for (let match = CJK_SLOT_RE.exec(rendered); match !== null; match = CJK_SLOT_RE.exec(rendered)) {
+    const start = match.index
+    const end = start + match[0].length
+    const idx = Number(match[1])
+    const value = values[idx] ?? ''
+    out += rendered.slice(lastIndex, start)
+    if (value.length > 0) {
+      const prevChar = out.length > 0 ? out[out.length - 1]! : ''
+      if (needsCjkLatinSpace(prevChar, value[0]!)) {
+        out += ' '
+      }
+      out += value
+      const nextChar = end < rendered.length ? rendered[end]! : ''
+      if (nextChar !== '\uE000' && needsCjkLatinSpace(value[value.length - 1]!, nextChar)) {
+        out += ' '
+      }
+    }
+    lastIndex = end
+  }
+  out += rendered.slice(lastIndex)
+  return out
+}
+
 /** Display label of one summary step (localized name when present, else raw name). */
 export function summaryStepLabel(step: Pick<TaskStepSummary, 'name' | 'displayName'>): string {
   return step.displayName?.trim() || step.name
@@ -283,6 +337,22 @@ function compactNodeLength(
   return Math.ceil(
     19 + iconRoom + estimateTextWidth(label, 12.5) + (sub ? 5 + estimateTextWidth(sub, 12) : 0),
   )
+}
+
+function verticalNodeWidthNeed(
+  label: string,
+  state: OverviewFlowStepState,
+  rounds: number,
+  includeTrailIcon: boolean,
+  labels: OverviewFlowLabels,
+): number {
+  // 18px horizontal padding (9px each side) + leading glyph + 5px gap + bold 13px label
+  // + optional R2 badge + optional trailing 13px agent/review icon + 5px gap.
+  const leadW = state === 'todo' ? 0 : state === 'now' ? 21 : 18
+  const nameW = estimateTextWidth(label, 13.5)
+  const roundW = rounds > 1 ? 5 + estimateTextWidth(labels.shortRound(rounds), 11.5) : 0
+  const trailW = includeTrailIcon ? 19 : 0
+  return Math.ceil(20 + leadW + nameW + roundW + trailW)
 }
 
 interface PassThroughMeta {
@@ -583,6 +653,54 @@ export function buildOverviewFlow(params: {
   }
   const maxParallel = Math.max(1, ...rankCounts.values())
 
+  const hasVerticalTrailIcon = (step: TaskStepSummary, state: OverviewFlowStepState): boolean =>
+    state === 'todo' ? step.mode === 'review' : maxParallel <= 3 && Boolean(step.agentId)
+
+  const verticalBaseW =
+    maxParallel > 4
+      ? 76
+      : maxParallel > 3
+        ? 84
+        : maxParallel > 2
+          ? 104
+          : maxParallel > 1
+            ? 142
+            : 196
+
+  const verticalMaxNeedWithIcon =
+    mode === 'vertical'
+      ? Math.min(
+          220,
+          Math.max(
+            verticalBaseW,
+            ...steps.map((s) => {
+              const st = stateById.get(s.id)!
+              return verticalNodeWidthNeed(
+                labelById.get(s.id)!,
+                st,
+                s.rounds,
+                hasVerticalTrailIcon(s, st),
+                labels,
+              )
+            }),
+          ),
+        )
+      : verticalBaseW
+
+  const verticalMaxNeedNoIcon =
+    mode === 'vertical'
+      ? Math.min(
+          220,
+          Math.max(
+            maxParallel > 4 ? 72 : maxParallel > 3 ? 84 : 96,
+            ...steps.map((s) => {
+              const st = stateById.get(s.id)!
+              return verticalNodeWidthNeed(labelById.get(s.id)!, st, s.rounds, false, labels)
+            }),
+          ),
+        )
+      : verticalBaseW
+
   const metrics: FlowMetrics =
     mode === 'compact'
       ? { ...COMPACT_METRICS, ...(room < 600 ? { rowGap: 15 } : {}) }
@@ -590,16 +708,9 @@ export function buildOverviewFlow(params: {
         ? { ...EXPANDED_METRICS }
         : {
             ...VERTICAL_METRICS,
-            nodeW:
-              maxParallel > 4
-                ? 76
-                : maxParallel > 3
-                  ? 84
-                  : maxParallel > 2
-                    ? 104
-                    : maxParallel > 1
-                      ? 142
-                      : 196,
+            // Start wide enough for step labels + round badges + trailing icons; if 3+ parallel
+            // columns exceed the pane width, shrink cleanly below (dropping icons before truncating).
+            nodeW: verticalMaxNeedWithIcon,
           }
 
   const edgeWord = (edgeRef: Pick<FlowEdgeRef, 'from' | 'outcomes' | 'back'>): string => {
@@ -659,23 +770,26 @@ export function buildOverviewFlow(params: {
 
   let layout = runLayout()
 
-  // Vertical pane: slightly narrow node boxes if needed before scaling down (floor 0.72).
+  // Vertical pane: when boxes widened for icons overflow `room`, narrow boxes smoothly so 3+
+  // parallel columns stay legible (dropping trailing icons first, then truncating step names in CSS).
   if (mode === 'vertical' && layout.width > room) {
-    const minNodeW = maxParallel > 4 ? 72 : maxParallel > 3 ? 84 : 94
-    const maxNeeded = Math.max(
-      minNodeW,
-      ...steps.map((s) => {
-        const st = stateById.get(s.id)!
-        const nameW = estimateTextWidth(labelById.get(s.id)!, 13)
-        const leadW = st === 'todo' ? 0 : 18
-        const roundW = s.rounds > 1 ? 22 : 0
-        const trailW = st === 'todo' || maxParallel > 3 ? 0 : 18
-        return Math.ceil(18 + leadW + nameW + roundW + trailW)
-      }),
-    )
-    const shrunk = Math.floor(metrics.nodeW - (layout.width - room) / maxParallel)
-    metrics.nodeW = Math.max(minNodeW, Math.min(metrics.nodeW, Math.max(maxNeeded, shrunk)))
-    layout = runLayout()
+    const minNodeW = maxParallel > 4 ? 72 : maxParallel > 3 ? 84 : 96
+    const overhead = Math.max(0, layout.width - metrics.nodeW * maxParallel)
+    // Allow a gentle zoom (down to ~0.90) to preserve icons when almost fitting; otherwise drop
+    // icons and fit cleanly within gentle zoom before falling back to CSS truncation.
+    const maxWWithGentleZoom = Math.floor((room / 0.9 - overhead) / maxParallel)
+    let nextW: number
+    if (verticalMaxNeedWithIcon <= maxWWithGentleZoom) {
+      nextW = verticalMaxNeedWithIcon
+    } else if (verticalMaxNeedNoIcon <= maxWWithGentleZoom) {
+      nextW = Math.max(minNodeW, verticalMaxNeedNoIcon)
+    } else {
+      nextW = Math.max(minNodeW, Math.min(verticalMaxNeedNoIcon, maxWWithGentleZoom))
+    }
+    if (nextW !== metrics.nodeW) {
+      metrics.nodeW = nextW
+      layout = runLayout()
+    }
   }
 
   // Expanded horizontal chart in Workflows filter falls back to compact when it cannot fit cleanly.
@@ -842,17 +956,25 @@ export function buildOverviewFlow(params: {
   const nodes: OverviewFlowNode[] = realLayoutNodes.map((node) => {
     const entry = stepById.get(node.id)!
     const b = boxOf(node)
+    const label = labelById.get(node.id)!
+    const state = stateById.get(node.id)!
+    const showIcon =
+      mode !== 'vertical'
+        ? true
+        : hasVerticalTrailIcon(entry.step, state) &&
+          b.width >= verticalNodeWidthNeed(label, state, entry.step.rounds, true, labels)
     return {
       id: node.id,
       index: entry.index,
       step: entry.step,
-      label: labelById.get(node.id)!,
-      state: stateById.get(node.id)!,
+      label,
+      state,
       x: b.x - x0,
       y: b.y - y0,
       width: b.width,
       height: b.height,
       tiny: small.has(node.id),
+      showIcon,
       review: entry.step.mode === 'review',
     }
   })

@@ -11,11 +11,11 @@ import {
   CheckmarkCircle02Icon,
   Folder01Icon,
   StopCircleIcon,
+  Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
-import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   DropdownMenu,
@@ -37,6 +37,8 @@ import { rowGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { OverviewAwayCard } from './overview-away-card'
 import { OverviewDetailPane } from './overview-detail-pane'
+import { useOverviewInboxModel } from './overview-inbox-model'
+import { OverviewInboxView } from './overview-inbox-view'
 import {
   useOverviewAwayCard,
   useOverviewModel,
@@ -46,9 +48,6 @@ import {
 import { OverviewRow } from './overview-row'
 import { OverviewStopDialog } from './overview-stop-dialog'
 import { useOverviewUiStore, type OverviewFilterKind, type OverviewTab } from './overview-store'
-
-const LazyInboxPage = lazyPart(() => import('@renderer/features/inbox/inbox-page'))
-const LazyInboxSenderList = lazyPart(() => import('@renderer/features/inbox/inbox-sidebar-list'))
 
 const OVERVIEW_ROWS_GLIDE = rowGlide(
   '.k-ov-row',
@@ -65,6 +64,7 @@ export default function OverviewPage() {
 
   const tab = useOverviewUiStore((s) => s.tab)
   const kind = useOverviewUiStore((s) => s.kind)
+  const inboxProjectFilter = useOverviewUiStore((s) => s.inboxProjectFilter)
   const foldedProjects = useOverviewUiStore((s) => s.foldedProjects)
   const expandedSubs = useOverviewUiStore((s) => s.expandedSubs)
   const idleExpanded = useOverviewUiStore((s) => s.idleExpanded)
@@ -79,6 +79,7 @@ export default function OverviewPage() {
 
   const setTab = useOverviewUiStore((s) => s.setTab)
   const setKind = useOverviewUiStore((s) => s.setKind)
+  const setInboxProjectFilter = useOverviewUiStore((s) => s.setInboxProjectFilter)
   const toggleProject = useOverviewUiStore((s) => s.toggleProject)
   const toggleSubs = useOverviewUiStore((s) => s.toggleSubs)
   const setIdleExpanded = useOverviewUiStore((s) => s.setIdleExpanded)
@@ -93,7 +94,6 @@ export default function OverviewPage() {
   const [stopTargets, setStopTargets] = useState<OverviewWorkItem[] | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<OverviewWorkItem | null>(null)
   const [archivingBatch, setArchivingBatch] = useState(false)
-  const [triageWaiting, setTriageWaiting] = useState(false)
   // Keep finished unread items in place after opening them during this Overview visit
   // so marking them read clears their dot without yanking the row or closing the detail pane.
   const [visitedDoneKeys, setVisitedDoneKeys] = useState<ReadonlySet<string>>(() => new Set())
@@ -119,20 +119,8 @@ export default function OverviewPage() {
   const model = useOverviewModel(kind, visitedDoneKeys)
   const { badge: inboxBadge } = useInboxSenders()
   const requests = useInboxRequests(i18n.language)
+  const inboxModel = useOverviewInboxModel(model, requests, inboxProjectFilter)
   const awayCard = useOverviewAwayCard(model, awaySince, dismissedWatermark, dismissedAwayIds)
-
-  // Auto-advance through Overview waiting items while triaging from "Handle one by one".
-  useEffect(() => {
-    if (!triageWaiting) return
-    if (pickMode || tab !== 'overview' || !selectedKey) return
-    if (model.waitingItems.some((item) => item.key === selectedKey)) return
-    const nextWaiting = model.waitingItems[0]
-    if (nextWaiting) {
-      selectItem(nextWaiting.key)
-    } else {
-      selectItem(null)
-    }
-  }, [triageWaiting, pickMode, tab, selectedKey, model.waitingItems, selectItem])
 
   // If the selected filter kind empties out (except `chat` when idle sessions exist), reset to `all`.
   useEffect(() => {
@@ -185,7 +173,6 @@ export default function OverviewPage() {
 
   const handleSelectRow = useCallback(
     (item: OverviewWorkItem) => {
-      setTriageWaiting(false)
       if (selectedKey !== item.key) rememberDoneVisit(item)
       selectItem(selectedKey === item.key ? null : item.key)
     },
@@ -194,7 +181,6 @@ export default function OverviewPage() {
 
   const handleSelectStep = useCallback(
     (item: OverviewWorkItem, stepId: string) => {
-      setTriageWaiting(false)
       rememberDoneVisit(item)
       selectItem(item.key, stepId)
     },
@@ -203,27 +189,40 @@ export default function OverviewPage() {
 
   const handleOpenInboxSender = useCallback(
     (senderKey: string) => {
-      setTriageWaiting(false)
+      setInboxProjectFilter(null)
       useInboxUiStore.getState().selectSender(senderKey, {
         narrowOpen: true,
         showAllClear: false,
       })
       setTab('inbox')
     },
-    [setTab],
+    [setTab, setInboxProjectFilter],
   )
 
   const handleAwayWaiting = useCallback(() => {
-    const firstWaiting = model.waitingItems[0]
-    if (firstWaiting) {
-      setTriageWaiting(true)
-      selectItem(firstWaiting.key)
+    setInboxProjectFilter(null)
+    const firstInboxWaiting = inboxModel.waiting[0]
+    const firstWorkWaiting = model.waitingItems[0]
+    const firstKey = firstInboxWaiting?.key ?? firstWorkWaiting?.key ?? null
+    if (firstKey) {
+      const senderKey = firstInboxWaiting?.senderKey ?? firstWorkWaiting?.inboxSender?.key ?? null
+      useInboxUiStore.getState().selectInboxItem(firstKey, {
+        senderKey,
+        narrowOpen: true,
+        showAllClear: false,
+      })
+    } else {
+      useInboxUiStore.getState().selectInboxItem(null, {
+        senderKey: null,
+        narrowOpen: false,
+        showAllClear: false,
+      })
     }
-  }, [model.waitingItems, selectItem])
+    setTab('inbox')
+  }, [inboxModel.waiting, model.waitingItems, setInboxProjectFilter, setTab])
 
   const handleAwaySummary = useCallback(
     (summary: OverviewAwaySummaryItem) => {
-      setTriageWaiting(false)
       if (summary.itemKey && model.byKey.has(summary.itemKey)) {
         rememberDoneVisit(model.byKey.get(summary.itemKey))
         selectItem(summary.itemKey)
@@ -277,10 +276,19 @@ export default function OverviewPage() {
 
   const switchTab = (next: OverviewTab) => {
     if (next !== tab) {
-      setTriageWaiting(false)
       setTab(next)
     }
   }
+
+  const activeInboxProject =
+    inboxProjectFilter && inboxModel.projects.some((p) => p.key === inboxProjectFilter)
+      ? inboxModel.projects.find((p) => p.key === inboxProjectFilter)!
+      : null
+  const activeInboxProjectLabel = activeInboxProject
+    ? activeInboxProject.isNoProject
+      ? t('overview.noProject')
+      : (activeInboxProject.name ?? t('overview.noProject'))
+    : t('inbox.filter.allProjects')
 
   const hasAnySelectable = selectableItems.length > 0
   const allSelected =
@@ -307,9 +315,9 @@ export default function OverviewPage() {
               label: (
                 <span className="k-ov-seg__inbox">
                   <span>{t('overview.tabs.inbox')}</span>
-                  {inboxBadge.handOffs > 0 ? (
-                    <span className="k-ov-seg__pill">{inboxBadge.handOffs}</span>
-                  ) : inboxBadge.unread > 0 ? (
+                  {inboxModel.totalWaitingCount > 0 ? (
+                    <span className="k-ov-seg__pill">{inboxModel.totalWaitingCount}</span>
+                  ) : inboxModel.totalUnreadNewsCount > 0 || inboxBadge.unread > 0 ? (
                     <i className="k-ov-dot" aria-label={t('inbox.status.unread')} />
                   ) : null}
                 </span>
@@ -319,6 +327,61 @@ export default function OverviewPage() {
         />
 
         <span className="flex-1" />
+
+        {tab === 'inbox' && inboxModel.totalCount > 0 && (
+          <div className="k-ov-top__right app-region-no-drag">
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <button
+                    type="button"
+                    className="k-ov-pick"
+                    aria-label={t('inbox.filter.ariaLabel')}
+                    data-overview-inbox-project=""
+                  />
+                }
+              >
+                <span className="max-w-40 truncate" dir="auto">
+                  {activeInboxProjectLabel}
+                </span>
+                <Icon icon={ArrowDown01Icon} size={13} stroke={2} />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => setInboxProjectFilter(null)}>
+                  <span className="flex-1">{t('inbox.filter.allProjects')}</span>
+                  <span className="text-tertiary tabular-nums">{inboxModel.totalCount}</span>
+                  {activeInboxProject === null && (
+                    <span className="ml-1.5 inline-flex text-ink">
+                      <Icon icon={Tick02Icon} size={13} stroke={2.4} />
+                    </span>
+                  )}
+                </DropdownMenuItem>
+                {inboxModel.projects.map((proj) => {
+                  const label = proj.isNoProject
+                    ? t('overview.noProject')
+                    : (proj.name ?? t('overview.noProject'))
+                  const selected = activeInboxProject?.key === proj.key
+                  return (
+                    <DropdownMenuItem
+                      key={proj.key}
+                      onClick={() => setInboxProjectFilter(proj.key)}
+                    >
+                      <span className="flex-1 truncate" dir="auto">
+                        {label}
+                      </span>
+                      <span className="text-tertiary tabular-nums">{proj.count}</span>
+                      {selected && (
+                        <span className="ml-1.5 inline-flex text-ink">
+                          <Icon icon={Tick02Icon} size={13} stroke={2.4} />
+                        </span>
+                      )}
+                    </DropdownMenuItem>
+                  )
+                })}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        )}
 
         {tab === 'overview' && (
           <div className="k-ov-top__right app-region-no-drag">
@@ -380,26 +443,11 @@ export default function OverviewPage() {
       </TopBar>
 
       {tab === 'inbox' ? (
-        narrow ? (
-          <div className="k-ov-inbox-single">
-            <PartBoundary>
-              <LazyInboxPage embedded />
-            </PartBoundary>
-          </div>
-        ) : (
-          <div className="k-ov-two" data-kettu-region="overview-inbox">
-            <div className="k-ov-two__list">
-              <PartBoundary>
-                <LazyInboxSenderList variant="embedded" />
-              </PartBoundary>
-            </div>
-            <div className="k-ov-two__read">
-              <PartBoundary>
-                <LazyInboxPage embedded />
-              </PartBoundary>
-            </div>
-          </div>
-        )
+        <div className="k-ov-two" data-kettu-region="overview-inbox">
+          <PartBoundary>
+            <OverviewInboxView model={inboxModel} narrow={narrow} />
+          </PartBoundary>
+        </div>
       ) : (
         <div
           className="k-ov-main"
@@ -563,7 +611,6 @@ export default function OverviewPage() {
               requests={requests}
               onSelectStep={selectStep}
               onClose={() => {
-                setTriageWaiting(false)
                 selectItem(null)
               }}
               onOpenInboxSender={handleOpenInboxSender}

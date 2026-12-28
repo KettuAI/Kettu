@@ -9,6 +9,7 @@ import {
 import {
   buildOverviewFlow,
   defaultOverviewFlowStep,
+  formatCjkBoundaries,
   type OverviewFlowLabels,
 } from './overview-flow'
 
@@ -273,5 +274,81 @@ describe('buildOverviewFlow', () => {
         status: 'cancelled',
       }),
     ).toBe('b')
+  })
+
+  it('drops trailing vertical icons before truncating step names when three parallel columns hold long R2 steps', () => {
+    const steps: TaskStepSummary[] = [
+      makeStep('rule', 'Rules', 'done', { agentId: 'claude-code' }),
+      makeStep('api', 'Backend', 'done', { rounds: 2, agentId: 'claude-code' }),
+      makeStep('load', 'Load test', 'done', { rounds: 2, agentId: 'codex' }),
+      makeStep('web', 'Web checkout flow', 'needs_you', { mode: 'review', agentId: 'claude-code' }),
+      makeStep('app', 'Mobile client', 'running', { rounds: 2, agentId: 'claude-code' }),
+      makeStep('join', 'Integration', 'not_reached'),
+    ]
+    const edges: TaskSummaryEdge[] = [
+      { from: 'rule', outcome: 'Done', to: ['api', 'web', 'app'], back: false, taken: 1 },
+      { from: 'api', outcome: 'Done', to: ['load'], back: false, taken: 1 },
+      { from: 'load', outcome: 'Too slow', to: ['api'], back: true, taken: 1, limit: 3 },
+      { from: 'load', outcome: 'Fast', to: ['join'], back: false, taken: 1 },
+      { from: 'web', outcome: 'Done', to: ['join'], back: false, taken: 0 },
+      { from: 'app', outcome: 'Done', to: ['join'], back: false, taken: 0 },
+      { from: 'join', outcome: 'Mismatch', to: ['rule'], back: true, taken: 0, limit: 3 },
+      { from: 'join', outcome: 'Ship', to: [], end: 'done', back: false, taken: 0 },
+    ]
+    const layout = buildOverviewFlow({
+      steps,
+      edges,
+      sendBackLimit: 3,
+      taskStatus: 'running',
+      mode: 'vertical',
+      availableWidth: 392,
+      labels: LABELS,
+    })
+    expect(layout.kind).toBe('graph')
+    if (layout.kind !== 'graph') return
+    expect(layout.zoom).toBeGreaterThanOrEqual(0.72)
+    const loadNode = layout.nodes.find((n) => n.id === 'load')!
+    const webNode = layout.nodes.find((n) => n.id === 'web')!
+    const ruleNode = layout.nodes.find((n) => n.id === 'rule')!
+    // Long three-column nodes drop their trailing icon first so the label never escapes the box.
+    expect(loadNode.showIcon).toBe(false)
+    expect(webNode.showIcon).toBe(false)
+    // Short single-word step still has room for its icon.
+    expect(ruleNode.showIcon).toBe(true)
+  })
+
+  it('spaces CJK/Latin template boundaries without mutating commands, paths, questions, or names', () => {
+    expect(formatCjkBoundaries((slot) => `${slot('Web')}等你审阅`)).toBe('Web 等你审阅')
+    expect(formatCjkBoundaries((slot) => `${slot('Plan')}等你审阅`)).toBe('Plan 等你审阅')
+    expect(formatCjkBoundaries((slot) => `${slot('网页')}等你审阅`)).toBe('网页等你审阅')
+    expect(formatCjkBoundaries((slot) => `批准，进入${slot('Integration')}`)).toBe(
+      '批准，进入 Integration',
+    )
+    expect(formatCjkBoundaries((slot) => `批准，进入${slot('发布')}`)).toBe('批准，进入发布')
+    expect(formatCjkBoundaries((slot) => `正在做${slot('Backend')}、${slot('Mobile')}`)).toBe(
+      '正在做 Backend、Mobile',
+    )
+    expect(formatCjkBoundaries((slot) => `正在做${slot('服务端')}、${slot('手机')}`)).toBe(
+      '正在做服务端、手机',
+    )
+    expect(formatCjkBoundaries((slot) => `等${slot('Web')}、${slot('Mobile')}做完就开始。`)).toBe(
+      '等 Web、Mobile 做完就开始。',
+    )
+    expect(formatCjkBoundaries((slot) => `给「${slot('Web')}」补充要求并重跑…`)).toBe(
+      '给「Web」补充要求并重跑…',
+    )
+    // Inserted commands, file paths, agent questions, and mixed CJK+Latin names stay verbatim.
+    expect(formatCjkBoundaries((slot) => `等你同意运行 ${slot('rm 报告v2.md')}`)).toBe(
+      '等你同意运行 rm 报告v2.md',
+    )
+    expect(formatCjkBoundaries((slot) => `等你同意${slot('rm 报告v2.md')}`)).toBe(
+      '等你同意 rm 报告v2.md',
+    )
+    expect(formatCjkBoundaries((slot) => `${slot('用v2接口还是v3？')}，2 路还在做`)).toBe(
+      '用v2接口还是v3？，2 路还在做',
+    )
+    expect(formatCjkBoundaries((slot) => `${slot('前端v2')}等你审阅`)).toBe('前端v2 等你审阅')
+    expect(formatCjkBoundaries((slot) => `${slot('小橘v2')}派的活`)).toBe('小橘v2 派的活')
+    expect(formatCjkBoundaries((slot) => `${slot('Scout')}派的活`)).toBe('Scout 派的活')
   })
 })
