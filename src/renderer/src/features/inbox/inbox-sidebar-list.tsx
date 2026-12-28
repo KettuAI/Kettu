@@ -67,7 +67,7 @@ export function InboxSenderList({
   variant,
   onBackToSessions,
 }: {
-  variant: 'activity' | 'classic' | 'narrow'
+  variant: 'activity' | 'classic' | 'narrow' | 'embedded'
   onBackToSessions?: () => void
 }) {
   const { t, i18n } = useTranslation('overview')
@@ -220,8 +220,11 @@ export function InboxSenderList({
   }
 
   return (
-    <div className="k-ib-panel" data-kettu-region="inbox-list">
-      {variant !== 'narrow' && (
+    <div
+      className={cn('k-ib-panel', variant === 'embedded' && 'k-ib-panel--embedded')}
+      data-kettu-region="inbox-list"
+    >
+      {variant !== 'narrow' && variant !== 'embedded' && (
         <div className={cn('k-ib-head', variant === 'classic' && 'k-ib-head--classic')}>
           {variant === 'classic' ? (
             <>
@@ -243,6 +246,7 @@ export function InboxSenderList({
           'k-ib-list',
           variant === 'classic' && 'k-ib-list--classic',
           variant === 'narrow' && 'k-ib-list--narrow',
+          variant === 'embedded' && 'k-ib-list--embedded',
         )}
         role="region"
         aria-label={t('inbox.title')}

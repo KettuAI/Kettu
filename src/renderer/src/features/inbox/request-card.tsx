@@ -69,7 +69,7 @@ const OPTS_GLIDE = rowGlide('.k-ib-opt', '[data-picked]')
 const ROWS_GLIDE = rowGlide('.k-ib-att')
 const UNDO_DURATION_MS = 4_000
 
-interface UndoRecord {
+export interface RequestUndoRecord {
   key: string
   sessionId: string
   entryId: string | null
@@ -77,6 +77,8 @@ interface UndoRecord {
   title: string
   label: string
 }
+
+type UndoRecord = RequestUndoRecord
 
 function plainOptionName(name: string): string {
   return codeSpans(name)
@@ -376,7 +378,7 @@ export function RequestCard({
   )
 }
 
-function RequestCardBody({
+export function RequestCardBody({
   item,
   ts,
   onAnswered,
@@ -458,7 +460,7 @@ function RequestCardBody({
   )
 }
 
-function EntryRequestBody({
+export function EntryRequestBody({
   item,
   ts,
   onAnswered,

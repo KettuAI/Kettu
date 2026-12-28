@@ -152,7 +152,9 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
     a.unread !== b.unread ||
     a.manualUnread !== b.manualUnread ||
     a.updatedAt !== b.updatedAt ||
+    a.sendBackLimit !== b.sendBackLimit ||
     a.steps.length !== b.steps.length ||
+    (a.edges?.length ?? -1) !== (b.edges?.length ?? -1) ||
     a.agents.length !== b.agents.length
   ) {
     return false
@@ -162,10 +164,15 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
     const s2 = b.steps[i]!
     if (
       s1.id !== s2.id ||
+      s1.displayName !== s2.displayName ||
       s1.state !== s2.state ||
       s1.rounds !== s2.rounds ||
       s1.agentId !== s2.agentId ||
-      s1.sessionId !== s2.sessionId
+      s1.sessionId !== s2.sessionId ||
+      s1.startedAt !== s2.startedAt ||
+      s1.roundStartedAt !== s2.roundStartedAt ||
+      s1.endedAt !== s2.endedAt ||
+      s1.question !== s2.question
     ) {
       return false
     }
@@ -185,6 +192,27 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
         ) {
           return false
         }
+      }
+    }
+  }
+  if (a.edges && b.edges) {
+    for (let i = 0; i < a.edges.length; i++) {
+      const e1 = a.edges[i]!
+      const e2 = b.edges[i]!
+      if (
+        e1.from !== e2.from ||
+        e1.outcome !== e2.outcome ||
+        e1.label !== e2.label ||
+        e1.end !== e2.end ||
+        e1.back !== e2.back ||
+        e1.taken !== e2.taken ||
+        e1.limit !== e2.limit ||
+        e1.to.length !== e2.to.length
+      ) {
+        return false
+      }
+      for (let j = 0; j < e1.to.length; j++) {
+        if (e1.to[j] !== e2.to[j]) return false
       }
     }
   }
