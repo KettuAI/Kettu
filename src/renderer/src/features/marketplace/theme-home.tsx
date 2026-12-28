@@ -866,16 +866,18 @@ function ThemeHomeInner({
   const version = baseInstalled?.marketplace?.version ?? baseTheme?.version ?? null
   const maker: Maker | null = isBuiltIn
     ? KETTU_MAKER
-    : baseInstalled?.marketplace?.handle
-      ? listingMaker({
-          handle: baseInstalled.marketplace.handle,
-          official:
-            baseInstalled.marketplace.official === true ||
-            baseInstalled.marketplace.handle === KETTU_HANDLE,
-        })
-      : baseTheme?.author
-        ? { name: baseTheme.author, page: null, shape: 'person' }
-        : null
+    : listing
+      ? listingMaker(listing)
+      : baseInstalled?.marketplace?.handle
+        ? listingMaker({
+            handle: baseInstalled.marketplace.handle,
+            official:
+              baseInstalled.marketplace.official === true ||
+              baseInstalled.marketplace.handle === KETTU_HANDLE,
+          })
+        : baseTheme?.author
+          ? { name: baseTheme.author, page: null, shape: 'person' }
+          : null
   const source: MarketFact | null = isBuiltIn
     ? { label: t('market.facts.source'), value: t('settings:appearance.theme.builtIn') }
     : baseInstalled?.plugin

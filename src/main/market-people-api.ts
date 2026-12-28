@@ -341,6 +341,16 @@ type PeopleResult =
   | { author: MarketAuthor; listings: MarketListing[] }
 
 const GET = { method: 'GET' } as const
+const API_PREFIX = '/api/v1/marketplace'
+
+/**
+ * Strips the Marketplace API prefix when the service returned a full path
+ * (e.g. `/api/v1/marketplace/authors/<handle>/avatar?v=...`), because `api.bytes`
+ * already resolves relative to `/api/v1/marketplace`.
+ */
+function pictureApiPath(path: string): string {
+  return path.startsWith(`${API_PREFIX}/`) ? path.slice(API_PREFIX.length) : path
+}
 
 /** Asks the service one question of the people side; `call` came through `marketPeopleCallOf`. */
 export async function askPeople(
@@ -369,7 +379,7 @@ export async function askPeople(
     }
     case 'picture': {
       const { bytes, type } = await api.bytes(
-        call.path,
+        pictureApiPath(call.path),
         MARKET_PICTURE_TYPES.join(', '),
         MARKET_PEOPLE_LIMITS.picture,
       )

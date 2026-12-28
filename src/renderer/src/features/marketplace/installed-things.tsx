@@ -46,7 +46,6 @@ import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
 import { useInstalledPlugins } from './plugin-hooks'
 import { openPluginPage } from './plugin-landing'
-import { publisherItem } from './published-keys'
 import { useInstalledThemesForHost } from './theme-hooks'
 import {
   cardSubject,
@@ -138,7 +137,7 @@ export function useMakers() {
       if (item) return listingMaker(item)
       if (official || handle === KETTU_HANDLE || handle === 'kettu') return KETTU_MAKER
       return handle
-        ? { name: handle, page: publisherItem(handle), shape: 'person', key: handle }
+        ? listingMaker({ handle, official: false })
         : { name: t('community.source'), page: null, shape: 'org' }
     }
     const repository = (url: string): Maker => {
