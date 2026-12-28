@@ -44,7 +44,7 @@ import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openNewSession, openOverview, useViewStore } from '@renderer/stores/view'
+import { openNewSession, openOverview, openSession, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 function makeThreeWayTask(overrides?: Partial<TaskSummary>): TaskSummary {
@@ -1864,5 +1864,224 @@ describe('OverviewPage render smoke', () => {
         stubT,
       ),
     ).toBe('用v2接口还是v3？，1 路还在做')
+  })
+
+  it('aligns bottom-left RequestBar count and names with the sidebar badge, links remaining Inbox items, and stays hidden with zero inline requests', async () => {
+    applyLanguage('zh-CN')
+    resetInboxRequestsStore()
+    useInboxUiStore.setState({
+      requestCardOpen: false,
+      requestCardHasUndo: false,
+      activeRequestKey: null,
+    })
+    openSession('sess-viewed', '/work/kettu')
+
+    const base = Object.values(useSessionsStore.getState().byId)[0]!
+    useSessionsStore.setState({
+      byId: {
+        'sess-viewed': {
+          ...base,
+          id: 'sess-viewed',
+          projectPath: '/work/kettu',
+          title: '正在看的会话',
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          archivedAt: null,
+          pinnedAt: null,
+          empty: undefined,
+        },
+        'sess-inline-1': {
+          ...base,
+          id: 'sess-inline-1',
+          projectPath: '/work/kettu',
+          title: '订单表加退款字段',
+          status: 'awaiting_permission',
+          attention: 'permission',
+          permissionCount: 1,
+          archivedAt: null,
+          pinnedAt: null,
+          updatedAt: 1_770_000_400_000,
+          empty: undefined,
+        },
+        'sess-inline-2': {
+          ...base,
+          id: 'sess-inline-2',
+          projectPath: '/work/kettu',
+          title: '退款流程重构',
+          status: 'awaiting_permission',
+          attention: 'permission',
+          permissionCount: 1,
+          archivedAt: null,
+          pinnedAt: null,
+          updatedAt: 1_770_000_300_000,
+          empty: undefined,
+        },
+        'sess-handoff': {
+          ...base,
+          id: 'sess-handoff',
+          projectPath: '/work/kettu',
+          title: '写发布说明',
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          archivedAt: null,
+          pinnedAt: null,
+          updatedAt: 1_770_000_200_000,
+          empty: undefined,
+        },
+      },
+    })
+    useTasksStore.setState({ summaries: {}, views: {}, hosts: {} })
+    useRoutinesStore.setState({ byId: {}, order: [] })
+    useBotsStore.setState({ byId: {}, requestsById: {} })
+    useRemindersStore.setState({ byId: {}, openBySession: {} })
+    useAgentInboxStore.setState({
+      byId: {
+        'ibx-ho-1': {
+          id: 'ibx-ho-1',
+          sessionId: 'sess-handoff',
+          projectPath: '/work/kettu',
+          agentId: 'claude-code',
+          kind: 'hand_off',
+          renderKind: 'question',
+          title: '请核对两处价格',
+          taskTitle: '写发布说明',
+          createdAt: 1_770_000_200_000,
+          updatedAt: 1_770_000_200_000,
+          unread: true,
+          status: 'open',
+        },
+        'ibx-fail-1': {
+          id: 'ibx-fail-1',
+          sessionId: 'sess-routine-run',
+          routineId: 'rtn-backup',
+          projectPath: '/work/kettu',
+          agentId: 'codex',
+          kind: 'failed',
+          renderKind: 'question',
+          title: '夜间备份连续失败 3 次',
+          taskTitle: '夜间备份',
+          createdAt: 1_770_000_100_000,
+          updatedAt: 1_770_000_100_000,
+          unread: true,
+          status: 'open',
+        },
+      },
+      hosts: { 'ibx-ho-1': null, 'ibx-fail-1': null },
+      loaded: true,
+    })
+
+    const permEntry = (id: string, cmd: string) => ({
+      kind: 'tool' as const,
+      id,
+      callId: `c-${id}`,
+      toolKind: 'execute' as const,
+      title: `Run ${cmd}`,
+      description: `运行 ${cmd}？`,
+      rawInput: cmd,
+      locations: [],
+      content: [],
+      status: 'running' as const,
+      permission: {
+        requestId: `req-${id}`,
+        risk: 'safe' as const,
+        options: [
+          { id: 'allow-once', name: 'Allow once', kind: 'allow_once' as const },
+          { id: 'deny', name: 'Deny', kind: 'reject_once' as const },
+        ],
+      },
+    })
+
+    const origKettu = window.kettu
+    const mockRequest = vi.fn(async (method: string, params?: unknown) => {
+      if (method === 'sessions.requests') {
+        const sid = (params as { sessionId?: string })?.sessionId
+        if (sid === 'sess-inline-1') {
+          return {
+            entries: [permEntry('e-1', 'pnpm db:migrate')],
+            askedAt: { 'e-1': 1_770_000_400_000 },
+            suggestions: [],
+          }
+        }
+        if (sid === 'sess-inline-2') {
+          return {
+            entries: [permEntry('e-2', 'pnpm test')],
+            askedAt: { 'e-2': 1_770_000_300_000 },
+            suggestions: [],
+          }
+        }
+        return { entries: [], askedAt: {}, suggestions: [] }
+      }
+      return origKettu.agents.request(method as never, params as never)
+    })
+    Object.defineProperty(window, 'kettu', {
+      value: new Proxy(origKettu, {
+        get(target, prop) {
+          if (prop === 'agents') {
+            return new Proxy(target.agents, {
+              get(agentTarget, agentProp) {
+                if (agentProp === 'request') return mockRequest
+                return Reflect.get(agentTarget, agentProp)
+              },
+            })
+          }
+          return Reflect.get(target, prop)
+        },
+      }),
+      configurable: true,
+    })
+
+    let badgeCount = -1
+    function Harness() {
+      badgeCount = useOverviewNavBadge().waiting
+      return <RequestBar variant="activity" />
+    }
+
+    try {
+      const rendered = render(
+        <TooltipProvider>
+          <Harness />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      // 1. Sidebar badge = 4 AND RequestBar shows "4 件等你" with names from the same deduped list.
+      expect(badgeCount).toBe(4)
+      const bar = await screen.findByText('4 件等你')
+      const barBtn = bar.closest('button')!
+      expect(barBtn.textContent).toContain('订单表加退款字段')
+      expect(barBtn.textContent).toContain('写发布说明')
+
+      // 2. Opening RequestCard shows inline requests (1 / 2) AND bottom row "另外 2 件在收件箱".
+      fireEvent.click(barBtn)
+      await settle()
+      expect(await screen.findByText('1 / 2')).toBeTruthy()
+      const moreBtn = await screen.findByText('另外 2 件在收件箱')
+      fireEvent.click(moreBtn)
+      await settle()
+
+      expect(useInboxUiStore.getState().requestCardOpen).toBe(false)
+      expect(useViewStore.getState().main.kind).toBe('overview')
+      expect(useOverviewUiStore.getState().tab).toBe('inbox')
+      expect(useInboxUiStore.getState().selectedInboxItemKey).toBe('session:sess-inline-1')
+
+      // 3. When NO inline-answerable requests remain (only Inbox-only waiting items), RequestBar stays hidden.
+      openSession('sess-viewed', '/work/kettu')
+      act(() => {
+        useSessionsStore.setState((s) => ({
+          byId: {
+            'sess-viewed': s.byId['sess-viewed']!,
+            'sess-handoff': s.byId['sess-handoff']!,
+          },
+        }))
+      })
+      await settle()
+      expect(badgeCount).toBe(2)
+      expect(rendered.container.querySelector('[data-kettu-region="request-bar"]')).toBeNull()
+    } finally {
+      Object.defineProperty(window, 'kettu', { value: origKettu, configurable: true })
+      resetInboxRequestsStore()
+    }
   })
 })

@@ -320,6 +320,7 @@
     },
     "requests": {
       "needYou_other": "{{count}} 件等你",
+      "moreInInbox_other": "另外 {{count}} 件在收件箱",
       "dialogLabel": "等你处理",
       "previous": "上一件",
       "next": "下一件",

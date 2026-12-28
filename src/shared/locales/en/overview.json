@@ -349,6 +349,8 @@
     "requests": {
       "needYou_one": "{{count}} needs you",
       "needYou_other": "{{count}} need you",
+      "moreInInbox_one": "{{count}} more in Inbox",
+      "moreInInbox_other": "{{count}} more in Inbox",
       "dialogLabel": "Needs you",
       "previous": "Previous",
       "next": "Next",

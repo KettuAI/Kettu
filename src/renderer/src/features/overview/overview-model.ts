@@ -566,7 +566,24 @@ function indexSendersAndFailures(
  * target (`task:<id>`, `routine:<id>`, `session:<rootId>`). Shared between the sidebar Overview
  * badge, the "While you were away" card, and the Overview list so all three counts always match.
  */
-export function collectOverviewWaitingKeys(input: {
+export interface OverviewWaitingTarget {
+  /** Canonical dedup key (`session:<rootId>`, `task:<id>`, `routine:<id>`, `inbox:<senderKey>`). */
+  key: string
+  title: string
+  kind: OverviewWorkKind
+  agentId: AgentId | null
+  hostId: string | null
+  botId: string | null
+  updatedAt: number
+  senderKey: string | null
+}
+
+/**
+ * Pure helper computing the canonical deduplicated waiting list across active sessions,
+ * workflows, routines, and unmuted Inbox hand-offs/failures. Shared by the sidebar badge,
+ * the docked Request Bar, the Away card, Overview waiting rows, and the Inbox Waiting group.
+ */
+export function collectOverviewWaitingTargets(input: {
   activityList: readonly ActivityItem[]
   routines: readonly RoutineView[]
   inboxSenders: readonly InboxSenderRow[]
@@ -577,7 +594,7 @@ export function collectOverviewWaitingKeys(input: {
   hosts: readonly (string | null)[] | null
   awayHosts: ReadonlySet<string>
   clearedSessionIds?: ReadonlySet<string>
-}): Set<string> {
+}): OverviewWaitingTarget[] {
   const {
     activityList,
     routines,
@@ -595,8 +612,11 @@ export function collectOverviewWaitingKeys(input: {
   const { senderBySession, senderByTask, senderByRoutine, senderByBot, failedInboxByRoutine } =
     indexSendersAndFailures(inboxSenders, inboxById, sessionsById, taskIdByStepSession)
 
-  const waitingKeys = new Set<string>()
+  const byKey = new Map<string, OverviewWaitingTarget>()
   const activeSessionIds = new Set<string>()
+  const put = (target: OverviewWaitingTarget) => {
+    if (!byKey.has(target.key)) byKey.set(target.key, target)
+  }
 
   for (const entry of activityList) {
     if (entry.kind === 'task') {
@@ -604,7 +624,18 @@ export function collectOverviewWaitingKeys(input: {
       const taskWait =
         entry.task.status !== 'cancelled' &&
         (entry.bucket === 'waiting' || Boolean(sender?.hasHandOff && !sender.isMuted))
-      if (taskWait) waitingKeys.add(`task:${entry.task.id}`)
+      if (taskWait) {
+        put({
+          key: `task:${entry.task.id}`,
+          title: entry.task.title,
+          kind: 'flow',
+          agentId: entry.task.agents[0] ?? null,
+          hostId: entry.hostId,
+          botId: null,
+          updatedAt: entry.updatedAt,
+          senderKey: sender?.key ?? null,
+        })
+      }
       continue
     }
     const { summary } = entry.node
@@ -616,7 +647,16 @@ export function collectOverviewWaitingKeys(input: {
     const ownWaiting = entry.bucket === 'waiting' && !clearedSessionIds?.has(summary.id)
     const subWaiting = subs.some((sub) => sub.state === 'wait' && !clearedSessionIds?.has(sub.id))
     if (ownWaiting || subWaiting || Boolean(sender?.hasHandOff && !sender.isMuted)) {
-      waitingKeys.add(`session:${summary.id}`)
+      put({
+        key: `session:${summary.id}`,
+        title: sessionTitle(summary),
+        kind: entry.botRole !== null ? 'bot' : 'chat',
+        agentId: summary.agentId,
+        hostId: entry.hostId,
+        botId: summary.bot?.botId ?? sender?.bot?.id ?? null,
+        updatedAt: entry.updatedAt,
+        senderKey: sender?.key ?? null,
+      })
     }
   }
 
@@ -633,7 +673,21 @@ export function collectOverviewWaitingKeys(input: {
       hasOpenFail ||
       Boolean(sender?.hasHandOff && !sender.isMuted)
     ) {
-      waitingKeys.add(`routine:${routine.id}`)
+      put({
+        key: `routine:${routine.id}`,
+        title: routine.name,
+        kind: 'time',
+        agentId: routine.agentId ?? null,
+        hostId,
+        botId: routine.botId ?? sender?.bot?.id ?? null,
+        updatedAt: Math.max(
+          routine.activeRun?.startedAt ?? 0,
+          routine.lastRun?.endedAt ?? routine.lastRun?.startedAt ?? 0,
+          failedInbox?.updatedAt ?? 0,
+          routine.updatedAt,
+        ),
+        senderKey: sender?.key ?? null,
+      })
     }
   }
 
@@ -653,7 +707,16 @@ export function collectOverviewWaitingKeys(input: {
       const owner = ownership.ownerForSession(summary)
       if (owner && isProjectArchived(owner)) continue
     }
-    waitingKeys.add(`session:${summary.id}`)
+    put({
+      key: `session:${summary.id}`,
+      title: sessionTitle(summary),
+      kind: summary.origin === 'bot_main' || summary.origin === 'bot_work' ? 'bot' : 'chat',
+      agentId: summary.agentId,
+      hostId,
+      botId: summary.bot?.botId ?? sender.bot?.id ?? null,
+      updatedAt: Math.max(summary.updatedAt, sender.latestAt),
+      senderKey: sender.key,
+    })
   }
 
   // Include any remaining unmuted open Inbox todo senders whose underlying routine/Bot/session
@@ -671,28 +734,46 @@ export function collectOverviewWaitingKeys(input: {
       if (task?.status === 'cancelled' || task?.archivedAt != null) continue
     }
     const key = canonicalWaitingKeyForSender(sender, sessionsById, taskIdByStepSession)
-    waitingKeys.add(key)
+    put({
+      key,
+      title: sender.name,
+      kind:
+        sender.sender.kind === 'routine'
+          ? 'time'
+          : sender.sender.kind === 'bot'
+            ? 'bot'
+            : sender.sender.kind === 'task'
+              ? 'flow'
+              : 'chat',
+      agentId: sender.agentId,
+      hostId: sender.hostId,
+      botId: sender.bot?.id ?? null,
+      updatedAt: sender.latestAt,
+      senderKey: sender.key,
+    })
   }
 
-  return waitingKeys
+  return [...byKey.values()].sort((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
 }
 
 /**
- * Lightweight sidebar badge hook for the fixed Overview entry.
- * Deduplicates waiting items by canonical target (session / workflow / routine) so the sidebar
- * badge, the "While you were away" count, and the Overview list waiting rows always match.
+ * Pure helper computing the canonical deduplicated waiting keys across active sessions,
+ * workflows, routines, and unmuted Inbox hand-offs/failures.
  */
-export function useOverviewNavBadge(): {
-  waiting: number
-  unread: number
-  inboxWaiting: number
-  inboxUnread: number
-} {
-  const activity = useActivityCounts()
+export function collectOverviewWaitingKeys(
+  input: Parameters<typeof collectOverviewWaitingTargets>[0],
+): Set<string> {
+  return new Set(collectOverviewWaitingTargets(input).map((item) => item.key))
+}
+
+/**
+ * Shared deduplicated waiting targets list matching `useOverviewNavBadge().waiting` and
+ * `useOverviewModel().waitingItems` 1:1.
+ */
+export function useOverviewWaitingTargets(): OverviewWaitingTarget[] {
   const { items: activityList } = useActivitySessions()
   const routines = useShownRoutines()
   const { senders: inboxSenders } = useInboxSenders()
-  const inbox = useInboxBadge()
   const inboxById = useAgentInboxStore((s) => s.byId)
   const sessionsById = useSessionsStore((s) => s.byId)
   const tasksById = useTasksStore((s) => s.summaries)
@@ -717,9 +798,9 @@ export function useOverviewNavBadge(): {
     [answeredOptimistic, sessionsById, requestBuckets],
   )
 
-  const waiting = useMemo(
+  return useMemo(
     () =>
-      collectOverviewWaitingKeys({
+      collectOverviewWaitingTargets({
         activityList,
         routines,
         inboxSenders,
@@ -730,7 +811,7 @@ export function useOverviewNavBadge(): {
         hosts,
         awayHosts,
         clearedSessionIds,
-      }).size,
+      }),
     [
       activityList,
       routines,
@@ -744,6 +825,23 @@ export function useOverviewNavBadge(): {
       clearedSessionIds,
     ],
   )
+}
+
+/**
+ * Lightweight sidebar badge hook for the fixed Overview entry.
+ * Deduplicates waiting items by canonical target (session / workflow / routine) so the sidebar
+ * badge, the "While you were away" count, and the Overview list waiting rows always match.
+ */
+export function useOverviewNavBadge(): {
+  waiting: number
+  unread: number
+  inboxWaiting: number
+  inboxUnread: number
+} {
+  const activity = useActivityCounts()
+  const inbox = useInboxBadge()
+  const waitingTargets = useOverviewWaitingTargets()
+  const waiting = waitingTargets.length
   const unread = inbox.unread + activity.unreadCompleted
   return {
     waiting,

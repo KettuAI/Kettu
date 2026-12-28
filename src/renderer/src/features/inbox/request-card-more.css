@@ -1,0 +1,29 @@
+/* Footer row inside RequestCard pointing to Inbox-only waiting items (hand-offs / failures). */
+
+.k-ib-pop__more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: calc(100% + 28px);
+  margin: 13px -14px -14px;
+  padding: 10px 16px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 0 0 12px 12px;
+  background: transparent;
+  font-size: calc(12.5px * var(--ui-scale));
+  color: var(--thread-muted);
+  cursor: pointer;
+  text-align: left;
+}
+
+.k-ib-pop__more[data-has-undo] {
+  margin-bottom: 0;
+  border-radius: 0;
+}
+
+.k-ib-pop__more:hover {
+  background: var(--bg-hover);
+  color: var(--thread-ink);
+}
