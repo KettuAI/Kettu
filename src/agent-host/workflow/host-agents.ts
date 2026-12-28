@@ -8,6 +8,7 @@ import {
   effectiveDefaultSelection,
   encodeProviderModelChoice,
   isKettuManagedModelChoice,
+  isKettuManagedModelValue,
   providerEffortOptionId,
   resolveProviderRoute,
   supportsModelProviders,
@@ -535,6 +536,9 @@ export function workflowOptionsFromConfig(
 
   if (targetAgentId === sourceAgentId) {
     const isProviderSource = sourceModel !== null && decodeProviderModelChoice(sourceModel) !== null
+    if (!isProviderSource && sourceModel !== null && isKettuManagedModelValue(sourceModel)) {
+      return configuredFallbackOptions(targetOptions, targetFallback.fast)
+    }
     if (
       !isProviderSource &&
       sourceModel !== null &&

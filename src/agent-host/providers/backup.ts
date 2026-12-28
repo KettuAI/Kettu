@@ -5,9 +5,12 @@ import {
   maskKeyLast4,
   matchesEndpointMap,
   normalizeProtocolEndpointUrl,
+  providerModelsCleared,
   type ModelProvider,
   type ProviderProtocol,
 } from '@shared/providers'
+import { resolveProviderRoute, type AgentProviderBinding } from '@shared/agent-providers'
+import type { HarnessId } from '@shared/agents'
 import type { ProviderPresetHint } from './port'
 
 const MAX_URL_CHARS = 2048
@@ -195,4 +198,47 @@ export function managedProviderKey(providerId: string): string {
 
 export function isManagedProviderKey(value: unknown): value is string {
   return typeof value === 'string' && value.startsWith('kettu_')
+}
+
+/** Strips a redundant `${managedProviderKey(providerId)}/` prefix from a model ID, if present. */
+export function stripManagedProviderPrefix(providerId: string, modelId: string): string {
+  const trimmed = modelId.trim()
+  const prefix = `${managedProviderKey(providerId)}/`
+  if (trimmed.startsWith(prefix)) {
+    const bare = trimmed.slice(prefix.length).trim()
+    if (bare) return bare
+  }
+  return trimmed
+}
+
+/**
+ * Resolves a synthetic Kettu-managed model identifier (`kettu_<slug>/<model>`) against bound
+ * providers on `harnessId`, returning the matching `{ providerId, model }` when routable.
+ */
+export function resolveManagedModelBinding(input: {
+  harnessId: HarnessId
+  rawModel: string
+  bindings: readonly AgentProviderBinding[]
+  getProviderSync?: (providerId: string) => ModelProvider | null | undefined
+}): { providerId: string; model: string } | null {
+  const trimmed = input.rawModel.trim()
+  const slash = trimmed.indexOf('/')
+  if (slash <= 0 || !isManagedProviderKey(trimmed.slice(0, slash))) return null
+  const key = trimmed.slice(0, slash).toLowerCase()
+  const bare = trimmed.slice(slash + 1).trim()
+  if (!bare) return null
+  for (const binding of input.bindings) {
+    if (managedProviderKey(binding.providerId) !== key) continue
+    if (!input.getProviderSync) return { providerId: binding.providerId, model: bare }
+    const provider = input.getProviderSync(binding.providerId)
+    if (!provider || providerModelsCleared(provider)) continue
+    const modelMeta = provider.models.find((m) => m.id === bare) ?? null
+    if (
+      resolveProviderRoute(input.harnessId, provider, binding, modelMeta).kind === 'unavailable'
+    ) {
+      continue
+    }
+    return { providerId: binding.providerId, model: bare }
+  }
+  return null
 }

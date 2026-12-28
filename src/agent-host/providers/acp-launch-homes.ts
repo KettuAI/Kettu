@@ -227,7 +227,18 @@ function grok(input: AcpProviderLaunchInput): AcpProviderLaunch {
 // copy of the config leaves out the user's own providers and its account key.
 
 const MINIMAX_FOLDER = 'data'
+const MINIMAX_PROVIDER = 'kettu'
 const MINIMAX_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
+const MINIMAX_STRIPPED_CONFIG_KEYS: ReadonlySet<string> = new Set([
+  'minimax_api',
+  'custom_provider',
+  'provider',
+  'minimaxModelSource',
+  'defaultModelVariant',
+  'defaultModelThinking',
+  'defaultModelContextWindow',
+  'minimaxModelContextLimits',
+])
 const MINIMAX_APIS = {
   chat: 'openai-completions',
   responses: 'openai-responses',
@@ -237,25 +248,38 @@ const MINIMAX_APIS = {
 
 function minimax(input: AcpProviderLaunchInput): AcpProviderLaunch {
   const user = requireUser(input)
-  const id = `kettu-${randomBytes(4).toString('hex')}`
-  const efforts = (input.efforts ?? []).filter((level) => MINIMAX_EFFORT_LEVELS.includes(level))
-  const model: Record<string, unknown> = {
-    ...(input.contextWindow || input.maxOutputTokens
-      ? {
-          limit: {
-            ...(input.contextWindow ? { context: input.contextWindow } : {}),
-            ...(input.maxOutputTokens ? { output: input.maxOutputTokens } : {}),
-          },
-        }
-      : {}),
-    ...(efforts.length > 0
-      ? {
-          thinking: {
-            effortOptions: efforts,
-            defaultEffort: startingEffort(efforts) ?? efforts[0],
-          },
-        }
-      : {}),
+  const id = MINIMAX_PROVIDER
+  const declaredIds = [...new Set([input.model, ...input.modelIds.map((m) => m.trim())])].filter(
+    Boolean,
+  )
+  const models: Record<string, Record<string, unknown>> = {}
+  for (const modelId of declaredIds) {
+    const rawEfforts =
+      input.modelEfforts?.[modelId] ?? (modelId === input.model ? input.efforts : undefined) ?? []
+    const efforts = rawEfforts.filter((level) => MINIMAX_EFFORT_LEVELS.includes(level))
+    const isTarget = modelId === input.model
+    models[modelId] = {
+      enabled: true,
+      // Pin a single thinking mode per model so MiniMax Code 0.9.2+ never splits one model into
+      // `#thinking` / `#none-thinking` variants that diverge from `custom_provider:kettu/<model>`.
+      thinking_config: { mode: efforts.length > 0 ? 'forced_on' : 'forced_off' },
+      ...(isTarget && (input.contextWindow || input.maxOutputTokens)
+        ? {
+            limit: {
+              ...(input.contextWindow ? { context: input.contextWindow } : {}),
+              ...(input.maxOutputTokens ? { output: input.maxOutputTokens } : {}),
+            },
+          }
+        : {}),
+      ...(efforts.length > 0
+        ? {
+            thinking: {
+              effortOptions: efforts,
+              defaultEffort: startingEffort(efforts) ?? efforts[0],
+            },
+          }
+        : {}),
+    }
   }
   const provider = {
     enabled: true,
@@ -266,12 +290,15 @@ function minimax(input: AcpProviderLaunchInput): AcpProviderLaunch {
       baseURL: trimSlashes(input.baseUrl),
       ...(Object.keys(input.headers).length > 0 ? { headers: { ...input.headers } } : {}),
     },
-    models: { [input.model]: model },
+    models,
   }
   const source = user.configDir ?? path.join(user.home, '.minimax')
   return {
     env: {
       MINIMAX_DATA_DIR: `${PRIVATE_DIR_TOKEN}/${MINIMAX_FOLDER}`,
+      // Clear ambient MiniMax path/profile overrides so the mirrored data folder stays authoritative.
+      MAVIS_DATA_DIR: '',
+      MINIMAX_PROFILE: '',
       [KEY_VARIABLE]: keyOf(input),
       // Or it reaches its vendor for its catalog and its usage at every start.
       MCODE_OFFLINE: '1',
@@ -283,11 +310,9 @@ function minimax(input: AcpProviderLaunchInput): AcpProviderLaunch {
         at: MINIMAX_FOLDER,
         overlay: {
           'config.yaml': layered('yaml', (own) => {
-            // The account's key and the user's providers stay with the user.
+            // The account's key, user providers, and stale official/variant overrides stay out.
             const rest = Object.fromEntries(
-              Object.entries(own).filter(
-                ([name]) => !['minimax_api', 'custom_provider'].includes(name),
-              ),
+              Object.entries(own).filter(([name]) => !MINIMAX_STRIPPED_CONFIG_KEYS.has(name)),
             )
             return {
               ...rest,
