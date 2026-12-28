@@ -1,3 +1,7 @@
+## Contributor License Agreement (required)
+
+- [ ] I have read the [KettuAI CLA](https://github.com/KettuAI/.github/blob/main/CLA.md) and will sign it with a comment on this pull request. Without a signature it cannot be merged and may be closed. / 我已阅读 [KettuAI CLA](https://github.com/KettuAI/.github/blob/main/CLA.md)，并会在本 PR 下回复确认句完成签署；未签署的 PR 无法合并，并可能被关闭。
+
 ## Summary & How It Works
 
 <!-- Required for logic / behavior changes:
