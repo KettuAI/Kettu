@@ -11,6 +11,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentOptions } from '@shared/agent-host'
 import { effectiveBotRequestLevel } from '@shared/bot-grants'
+import { isBotRequestWaitingLimit } from '@shared/bots'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
@@ -397,6 +398,37 @@ describe('Resumable stop_session(cascade: false) and in-place full-grant elevati
       lastTurnReason: 'end_turn',
     })
     expect((await manager.workOf(bot.id, req.id))[0]?.status).toBe('delivered')
+  })
+
+  it('clears continuesAt when stopping limit-waiting work (#13417)', async () => {
+    const base = { targetHostId: null, projectPath: '/repo/app', prompt: 'Work' }
+    const bot = await manager.create({
+      name: 'LimitBot',
+      handle: 'limitbot',
+      agentId: 'codex',
+      grants: [{ kind: 'project', hostId: null, path: '/repo/app', level: 'full' }],
+    })
+    const { sessionId: mainId } = await manager.sendMain({ botId: bot.id, text: 'Start' })
+    const source = { kind: 'main' as const, sessionId: mainId, hostId: null }
+    const at = clock + 3_600_000
+    for (const cascade of [false, true]) {
+      const req = await manager.dispatch({ botId: bot.id, ...base, title: `${cascade}`, source })
+      const sessionIds = [req.sessionId!]
+      const limit = { sessionId: sessionIds[0]!, status: 'failed', permissionCount: 0 }
+      const turn = { lastTurnEndedAt: clock, lastTurnReason: 'limit' as const }
+      await manager.onLocalSessionUpdate({ ...limit, ...turn, lastTurnContinuesAt: at })
+      const waiting = (await manager.workOf(bot.id, req.id))[0]!
+      expect(waiting.continuesAt).toBe(at)
+      expect(isBotRequestWaitingLimit(waiting)).toBe(true)
+      const params = { callerSessionId: mainId, targetHostId: null, sessionIds, cascade }
+      await manager.finishSessionStop(params)
+      const stopped = (await manager.workOf(bot.id, req.id))[0]!
+      const status = cascade ? 'cancelled' : 'paused'
+      const endedAt = cascade ? clock : null
+      expect(stopped).toMatchObject({ status, endedAt })
+      expect('continuesAt' in stopped).toBe(false)
+      expect(isBotRequestWaitingLimit(stopped)).toBe(false)
+    }
   })
 
   it('elevates an in-flight read-only work order in place only when Bot holds an existing full grant', async () => {
