@@ -284,6 +284,8 @@ export class Slot {
   limitsReadVoid = false
   /** Kettu handed the harness an API key for this agent, which it never reads back. */
   apiKey = false
+  /** SHA-256 hash of the last observed GLM API key, to detect external key rotations and renewal. */
+  glmCredentialHash: string | null = null
   /** The capabilities of the last `initialize`, from this run or an earlier one. */
   initRecord: RememberedInit | null = null
   /** The account, limits and capabilities as last remembered, so only a change is written. */
