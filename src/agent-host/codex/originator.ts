@@ -8,10 +8,13 @@ import { readFile, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { parse as parseToml } from '@decimalturn/toml-patch'
+import type { AgentAccount } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { deleteEnv, getEnv, type Env } from '../find-command'
+import { t } from '../i18n'
 import { pathKey } from '../paths'
 import { isObject } from '../settings-file'
+import { chatGptPlanLabel } from './account'
 import { modeFromCodexConfig, type ModeId } from './config'
 
 export const CODEX_ORIGINATOR_ENV = 'CODEX_INTERNAL_ORIGINATOR_OVERRIDE'
@@ -144,6 +147,43 @@ export interface CodexOriginatorOptions {
   home?: string
   /** Agent-specific variables from the launch spec that merge on top of `env` when spawning. */
   specEnv?: Record<string, string>
+  /** Explicit Codex home directory (e.g. a configured per-account folder) overriding env lookup. */
+  codexHome?: string
+}
+
+/** Semantic state of Codex's local `$CODEX_HOME/auth.json` file. */
+export type CodexAuthStatus = 'missing' | 'invalid' | 'empty' | 'api_key' | 'chatgpt'
+
+/**
+ * Local credential snapshot parsed from `$CODEX_HOME/auth.json` and `config.toml`.
+ *
+ * `authKey` captures the semantic credential identity (account email / workspace / subject or API
+ * key hash) so normal same-account OAuth token rotations keep the same key while external account
+ * or auth-mode switches change it immediately.
+ */
+export interface CodexAuthSnapshot {
+  /** Resolved `$CODEX_HOME/auth.json` path. */
+  file: string
+  status: CodexAuthStatus
+  /**
+   * Semantic identity key (`missing`, `empty`, `store:<kind>`, `api_key:<hash>`, `chatgpt:<hash>`,
+   * or `chatgpt_opaque:<hash>`). Null when `status === 'invalid'` so transient mid-write parse
+   * errors never trigger false sign-outs or restarts.
+   */
+  authKey: string | null
+  /**
+   * SHA-256 hash of raw token/key material, used only to detect credential renewal on the same
+   * account after `credentialExpired` or `signIn === 'required'`.
+   */
+  credentialHash: string | null
+  /**
+   * Best-effort local account derived from `auth.json` (`account` for ChatGPT tokens with email
+   * or workspace metadata, `api_key` for `OPENAI_API_KEY`). Null when absent, invalid, empty, or
+   * backed by a non-file credential store (`keyring` / `ephemeral`).
+   */
+  account: AgentAccount | null
+  /** Whether `config.toml` explicitly selects a non-file credential store (`keyring` / `ephemeral`). */
+  nonFileStore: boolean
 }
 
 /**
@@ -275,6 +315,229 @@ async function statOrNull(file: string) {
   }
 }
 
+function sha256Hex(parts: readonly string[]): string {
+  return createHash('sha256').update(parts.join('\0')).digest('hex')
+}
+
+function decodeJwtPayload(token: unknown): Record<string, unknown> | null {
+  if (typeof token !== 'string') return null
+  const parts = token.split('.')
+  if (parts.length < 2 || !parts[1]) return null
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))
+    return isObject(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function configuredCredentialsStore(config: Record<string, unknown>): string | null {
+  const activeProfile = activeProfileTable(config)
+  const raw =
+    nonEmptyString(activeProfile?.cli_auth_credentials_store) ??
+    nonEmptyString(config.cli_auth_credentials_store)
+  return raw ? raw.toLowerCase() : null
+}
+
+function effectiveCodexHomeFor(env: Env, options: CodexOriginatorOptions): string {
+  const { platform, specEnv } = options
+  if (options.codexHome) return options.codexHome
+  const effectiveEnv = mergeEnv(env, specEnv, platform)
+  return resolveCodexHome(effectiveEnv, platform, options.home ?? os.homedir())
+}
+
+/**
+ * Reads Codex's local `$CODEX_HOME/auth.json` without spawning `codex app-server`.
+ * Respects `cli_auth_credentials_store` and Codex CLI's `auth_mode` / legacy `OPENAI_API_KEY`
+ * precedence, while computing the same `AgentAccount.id` hash as `readCodexAccountId`.
+ */
+export async function readCodexLocalAuth(
+  env: Env,
+  options: CodexOriginatorOptions & { config?: Record<string, unknown> },
+): Promise<CodexAuthSnapshot> {
+  const { platform } = options
+  const codexHome = effectiveCodexHomeFor(env, options)
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const config = options.config ?? (await readCodexConfig(p.join(codexHome, 'config.toml')))
+  const authPath = p.join(codexHome, 'auth.json')
+  const store = configuredCredentialsStore(config)
+  if (store === 'keyring' || store === 'ephemeral') {
+    return {
+      file: authPath,
+      status: 'missing',
+      authKey: `store:${store}`,
+      credentialHash: null,
+      account: null,
+      nonFileStore: true,
+    }
+  }
+
+  let text: string
+  try {
+    text = await readFile(authPath, 'utf8')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return {
+        file: authPath,
+        status: 'missing',
+        authKey: 'missing',
+        credentialHash: null,
+        account: null,
+        nonFileStore: false,
+      }
+    }
+    return {
+      file: authPath,
+      status: 'invalid',
+      authKey: null,
+      credentialHash: null,
+      account: null,
+      nonFileStore: false,
+    }
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return {
+      file: authPath,
+      status: 'invalid',
+      authKey: null,
+      credentialHash: null,
+      account: null,
+      nonFileStore: false,
+    }
+  }
+  if (!isObject(parsed)) {
+    return {
+      file: authPath,
+      status: 'invalid',
+      authKey: null,
+      credentialHash: null,
+      account: null,
+      nonFileStore: false,
+    }
+  }
+
+  const rawMode = nonEmptyString(parsed.auth_mode)?.toLowerCase() ?? null
+  const apiKey = nonEmptyString(parsed.OPENAI_API_KEY)
+  const tokens = isObject(parsed.tokens) ? parsed.tokens : null
+  const idToken = nonEmptyString(tokens?.id_token)
+  const accessToken = nonEmptyString(tokens?.access_token)
+  const refreshToken = nonEmptyString(tokens?.refresh_token)
+  const hasTokens = idToken !== null || accessToken !== null
+
+  const mode: 'api_key' | 'chatgpt' | 'empty' =
+    rawMode === 'apikey' || rawMode === 'api_key'
+      ? apiKey !== null
+        ? 'api_key'
+        : 'empty'
+      : rawMode === 'chatgpt' ||
+          rawMode === 'chatgptauthtokens' ||
+          rawMode === 'chatgpt_auth_tokens'
+        ? hasTokens
+          ? 'chatgpt'
+          : 'empty'
+        : apiKey !== null
+          ? 'api_key'
+          : hasTokens
+            ? 'chatgpt'
+            : 'empty'
+
+  if (mode === 'empty') {
+    return {
+      file: authPath,
+      status: 'empty',
+      authKey: 'empty',
+      credentialHash: null,
+      account: null,
+      nonFileStore: false,
+    }
+  }
+
+  if (mode === 'api_key' && apiKey !== null) {
+    return {
+      file: authPath,
+      status: 'api_key',
+      authKey: `api_key:${sha256Hex(['api_key', apiKey])}`,
+      credentialHash: sha256Hex(['api_key', apiKey]),
+      account: { kind: 'api_key', label: t('codex.account.apiKey'), email: null },
+      nonFileStore: false,
+    }
+  }
+
+  const idClaims = decodeJwtPayload(idToken)
+  const accessClaims = decodeJwtPayload(accessToken)
+  const idAuth =
+    idClaims && isObject(idClaims['https://api.openai.com/auth'])
+      ? idClaims['https://api.openai.com/auth']
+      : null
+  const accessAuth =
+    accessClaims && isObject(accessClaims['https://api.openai.com/auth'])
+      ? accessClaims['https://api.openai.com/auth']
+      : null
+  const idProfile =
+    idClaims && isObject(idClaims['https://api.openai.com/profile'])
+      ? idClaims['https://api.openai.com/profile']
+      : null
+  const accessProfile =
+    accessClaims && isObject(accessClaims['https://api.openai.com/profile'])
+      ? accessClaims['https://api.openai.com/profile']
+      : null
+
+  const email =
+    nonEmptyString(idClaims?.email) ??
+    nonEmptyString(idProfile?.email) ??
+    nonEmptyString(accessProfile?.email) ??
+    nonEmptyString(accessClaims?.email)
+  const workspace =
+    nonEmptyString(tokens?.account_id) ??
+    nonEmptyString(idAuth?.chatgpt_account_id) ??
+    nonEmptyString(accessAuth?.chatgpt_account_id)
+  const sub =
+    nonEmptyString(idClaims?.sub) ??
+    nonEmptyString(accessClaims?.sub) ??
+    nonEmptyString(idAuth?.chatgpt_user_id) ??
+    nonEmptyString(accessAuth?.chatgpt_user_id)
+  const planType =
+    nonEmptyString(idAuth?.chatgpt_plan_type) ?? nonEmptyString(accessAuth?.chatgpt_plan_type)
+
+  const authKey =
+    email !== null || workspace !== null || sub !== null
+      ? `chatgpt:${sha256Hex([email?.toLowerCase() ?? '', workspace ?? '', sub ?? ''])}`
+      : `chatgpt_opaque:${sha256Hex([idToken ?? '', accessToken ?? ''])}`
+  const credentialHash = sha256Hex([
+    'chatgpt',
+    accessToken ?? '',
+    idToken ?? '',
+    refreshToken ?? '',
+  ])
+  const accountId =
+    email !== null && workspace !== null
+      ? sha256Hex(['codex', email.toLowerCase(), workspace])
+      : undefined
+  const account: AgentAccount | null =
+    email !== null || workspace !== null
+      ? {
+          kind: 'account',
+          label: chatGptPlanLabel(planType),
+          email,
+          ...(accountId ? { id: accountId } : {}),
+        }
+      : null
+
+  return {
+    file: authPath,
+    status: 'chatgpt',
+    authKey,
+    credentialHash,
+    account,
+    nonFileStore: false,
+  }
+}
+
 /**
  * 计算 Codex `config.toml` 及其中 `model_catalog_json` 指向目录文件的轻量指纹。
  * 仅在 `config.toml` 存在时解析其路径引用，对目录文件本身只读 stat 元数据，避免加载大 JSON。
@@ -283,9 +546,8 @@ export async function fingerprintCodexCatalog(
   env: Env,
   options: CodexOriginatorOptions,
 ): Promise<CodexCatalogSnapshot> {
-  const { platform, specEnv } = options
-  const effectiveEnv = mergeEnv(env, specEnv, platform)
-  const codexHome = resolveCodexHome(effectiveEnv, platform, options.home ?? os.homedir())
+  const { platform } = options
+  const codexHome = effectiveCodexHomeFor(env, options)
   const p = platform === 'win32' ? path.win32 : path.posix
   const configPath = p.join(codexHome, 'config.toml')
 
