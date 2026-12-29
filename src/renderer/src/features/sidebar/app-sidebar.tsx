@@ -183,7 +183,7 @@ import { useBotGroupsStore } from '@renderer/stores/bot-groups'
 import { FoldedHostStatus, HostPinnedGroup } from './host-pinned-group'
 import { PinnedSection } from './pinned-section'
 import { usePinDragStore } from './pin-drag-drop'
-import { HostEmpty, HostHeading, HostStateText } from './host-groups'
+import { HostEmpty, HostHeading } from './host-groups'
 import { HostHover } from './host-hover'
 import { HostHoverContext } from './host-hover-context'
 import { useFlatCollapsibleScope } from './flat-scope'
@@ -503,6 +503,8 @@ export function SidebarList() {
     [nameHints, shownBotIds, importSessions, archiveProject, removeProject, createGroup],
   )
 
+  const isSingleHostView = !flatHosts && !(hosts && hosts.length > 1)
+  const singleHostAway = isSingleHostView && hosts?.[0] != null && away.includes(hosts[0])
   return (
     <div ref={listRef} className="kettu-side-list" role="presentation" onKeyDown={moveRowFocus}>
       <AutoFollowActiveSession />
@@ -520,6 +522,7 @@ export function SidebarList() {
       <div
         role="group"
         aria-label={t('nav.sessions')}
+        data-away={singleHostAway ? '' : undefined}
         className={cn(
           'flex flex-col',
           loaded &&
@@ -1280,11 +1283,7 @@ const SingleHostProjects = memo(function SingleHostProjects({
         )}
       </span>
       <FilterChip />
-      {showState ? (
-        <span className="kettu-projects-state">
-          <HostStateText host={remoteHost} />
-        </span>
-      ) : (
+      {showState ? null : (
         <span className="kettu-projects-tools">
           <ProjectsHeadingTools hosts={openHosts} menu={headingMenu} onOpenChange={setViewOpen} />
         </span>

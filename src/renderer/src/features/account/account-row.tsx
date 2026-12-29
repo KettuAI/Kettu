@@ -14,8 +14,8 @@ import { useAccountStore } from '@renderer/stores/account'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { setSettingsDot } from '@renderer/stores/updates'
 import { openSettings, useViewStore } from '@renderer/stores/view'
+import { ComputersButton } from './computers-button'
 import { LockButton } from './lock-button'
-import { RemoteButton } from './remote-button'
 import { identityOf } from './model'
 import { PlanRing } from './plan-ring'
 import { useSettingsAttention, useThisComputerName } from './use-account'
@@ -26,8 +26,7 @@ const AccountMenu = lazySoon(() =>
 
 /**
  * The sidebar's account row for App Shell: who you are on one line, which opens the account menu,
- * then the plan ring, remote access and the Settings gear, each with its own click. The host this
- * window controls is the switcher's at the sidebar's top.
+ * then the plan ring, computers / remote access button and the Settings gear.
  */
 export function useAccountShell(): Pick<
   AppShellProps,
@@ -120,7 +119,7 @@ const USER_TOOLS = (
     <InsecureMark />
     <LockButton />
     <PlanRing />
-    <RemoteButton />
+    <ComputersButton />
   </>
 )
 

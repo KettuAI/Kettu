@@ -55,10 +55,10 @@ import {
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { ComputersButton } from '@renderer/features/account/computers-button'
 import { LockButton } from '@renderer/features/account/lock-button'
 import { identityOf } from '@renderer/features/account/model'
 import { PlanRing } from '@renderer/features/account/plan-ring'
-import { RemoteButton } from '@renderer/features/account/remote-button'
 import { useSettingsAttention, useThisComputerName } from '@renderer/features/account/use-account'
 import { HostNoticeBarMark } from '@renderer/features/shell/host-notice-corner'
 import { useHasSessionDraft } from '@renderer/features/session/composer/drafts'
@@ -931,7 +931,7 @@ export function ActivityBar() {
         <InsecureMark placement="activity-bar" tabIndex={tabIndexOf('insecure')} />
         <LockButton placement="activity-bar" tabIndex={tabIndexOf('lockWeb')} />
         <PlanRing placement="activity-bar" tabIndex={tabIndexOf('planRing')} />
-        <RemoteButton placement="activity-bar" tabIndex={tabIndexOf('remoteAccess')} />
+        <ComputersButton placement="activity-bar" tabIndex={tabIndexOf('remoteAccess')} />
         <ActivityAccountButton tabIndex={tabIndexOf('account')} />
         <ActivitySettingsButton tabIndex={tabIndexOf('settings')} />
       </div>
