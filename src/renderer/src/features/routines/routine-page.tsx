@@ -81,6 +81,7 @@ import {
 } from '@renderer/features/session/new-session/start-options'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
+import { botPickerLevelsOn } from '@renderer/lib/bot-ui-state'
 import { basename } from '@renderer/lib/format'
 import { botHost, errorMessage, routineHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -786,9 +787,8 @@ function NewRoutineForm({
   )
   if (followed) {
     const { agentId: own, model, effort } = followed
-    const level = followedEntry?.config.find((o) => o.category === 'thought_level')?.id ?? 'effort'
-    const seed: OptionValues = effort ? { [level]: effort } : {}
-    const shown = applyMenuModelChoice(followedEntry, own, seed, model)
+    const level = botPickerLevelsOn(followedEntry, model ?? undefined)?.id ?? 'effort'
+    const shown = applyMenuModelChoice(followedEntry, own, effort ? { [level]: effort } : {}, model)
     if (agentId !== own || JSON.stringify(values) !== JSON.stringify(shown)) {
       setAgentId(own)
       setValues(shown)
