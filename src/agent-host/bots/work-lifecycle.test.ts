@@ -16,6 +16,12 @@ import type { AgentId } from '@shared/thread'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import { BotManager } from './manager'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
+import {
+  nextVisibilitySeq,
+  remoteEventWorkState,
+  syncRequestVisibility,
+  tagVis,
+} from './work-lifecycle'
 
 let tmpDir: string
 let manager: BotManager
@@ -484,5 +490,65 @@ describe('Resumable stop_session(cascade: false) and in-place full-grant elevati
     expect(effectiveBotRequestLevel((await manager.workOf(readBot.id, readReq.id))[0]!)).toBe(
       'read',
     )
+  })
+
+  it('orders visibility updates with numeric sequences, advances watermark on same value, and preserves clone sequences (#13808)', () => {
+    const req = {
+      id: 'req-vis-seq',
+      workspace: false,
+      visibility: 'bot_private',
+    } as unknown as Parameters<typeof syncRequestVisibility>[0]
+
+    expect(syncRequestVisibility(req, 'project', 2)).toBe(true)
+    expect(req.visibility).toBe('project')
+    // Lower sequence is ignored.
+    expect(syncRequestVisibility(req, 'bot_private', 1)).toBe(false)
+    expect(req.visibility).toBe('project')
+    // Higher sequence applies.
+    expect(syncRequestVisibility(req, 'bot_private', 3)).toBe(true)
+    expect(req.visibility).toBe('bot_private')
+    // Same-value update returns false but advances watermark to 5, blocking stale 4.
+    expect(syncRequestVisibility(req, 'bot_private', 5)).toBe(false)
+    expect(syncRequestVisibility(req, 'project', 4)).toBe(false)
+    expect(req.visibility).toBe('bot_private')
+
+    // Shallow clone tagged via tagVis retains the original object's sequence watermark.
+    const olderState = tagVis({ archivedAt: 1000 }, 4)
+    const clonedState = tagVis({ ...olderState, archivedAt: null }, olderState)
+    expect(syncRequestVisibility(req, 'project', clonedState)).toBe(false)
+    expect(req.visibility).toBe('bot_private')
+    const newerState = tagVis({ archivedAt: 2000 }, 6)
+    const newerClone = tagVis({ ...newerState, archivedAt: null }, newerState)
+    expect(syncRequestVisibility(req, 'project', newerClone)).toBe(true)
+    expect(req.visibility).toBe('project')
+
+    // nextVisibilitySeq() advances monotonically and remoteEventWorkState inherits the event tag.
+    // Use a fresh request so this block does not depend on prior hardcoded sequence numbers.
+    const eventReq = {
+      id: 'req-vis-event-seq',
+      workspace: false,
+      visibility: 'bot_private',
+    } as unknown as Parameters<typeof syncRequestVisibility>[0]
+    const olderEvent = {
+      kind: 'session_update' as const,
+      hostId: 'remote-box',
+      sessionId: 'sess-1',
+      status: 'running',
+      permissionCount: 0,
+      visibility: 'bot_private' as const,
+    }
+    tagVis(olderEvent)
+    const newerSeq = nextVisibilitySeq()
+    expect(syncRequestVisibility(eventReq, 'project', newerSeq)).toBe(true)
+    expect(syncRequestVisibility(eventReq, 'bot_private', remoteEventWorkState(olderEvent))).toBe(
+      false,
+    )
+    expect(eventReq.visibility).toBe('project')
+
+    const freshEvent = { ...olderEvent, visibility: 'bot_private' as const }
+    const freshState = remoteEventWorkState(freshEvent)
+    expect(freshState.visibility).toBe('bot_private')
+    expect(syncRequestVisibility(eventReq, freshState.visibility, freshState)).toBe(true)
+    expect(eventReq.visibility).toBe('bot_private')
   })
 })

@@ -15,18 +15,22 @@ import {
   botRequestChatSession,
   type Bot,
   type BotRemoteAnswer,
+  type BotRemoteCall,
   type BotRequest,
+  type BotSessionRef,
 } from '@shared/bots'
 import { botChannelKey } from '@shared/plugin-bot-channels'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromChannel, FromSession, ToolEntry, UserContent } from '@shared/thread'
 import type { Routine, RoutineReportPolicy, RoutineRun } from '@shared/routines'
 import type { InstalledBotChannel } from '../plugins/service'
+import { HostError } from '../errors'
 import { SessionManager } from '../sessions'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import { BotManager } from './manager'
 import { DELIVERY_CLEANUP_MAX_RETRIES, isPermanentDeliveryCleanupError } from './delivery-cleanup'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
+import { tagVis } from './work-lifecycle'
 import {
   BotStorage,
   type BotHandoffRecord,
@@ -3026,6 +3030,1095 @@ describe('BotManager auto-archive finished Bot work (#7038)', () => {
       lastTurnReason: 'end_turn',
     })
     expect(archivedIds).not.toContain('routine-sess-1')
+  })
+})
+
+describe('BotManager auto-archive visibility and race guards (#13808)', () => {
+  let tmpDir: string
+  let h: ReturnType<typeof createHarness>
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-auto-archive-vis-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  function makeAgentStatus(id: AgentId, name: string): AgentStatus {
+    return {
+      id,
+      name,
+      harnessId: id,
+      state: 'ready',
+      installed: true,
+      registered: true,
+      disabled: false,
+      kettuServer: { runs: true },
+      capabilities: { mcpHttp: true },
+    } as unknown as AgentStatus
+  }
+
+  async function setup(options?: {
+    onArchiveSession?: (sessionId: string) => Promise<void>
+    onWorkDelivery?: (call: Extract<BotRemoteCall, { kind: 'work_delivery' }>) => Promise<unknown>
+    onFindRequestSession?: (
+      call: Extract<BotRemoteCall, { kind: 'find_request_session' }>,
+    ) => Promise<unknown>
+    rejectRemoteArchive?: boolean
+  }) {
+    let clock = 1_700_000_300_000
+    let seq = 0
+    let failNextDispatch = false
+    let rejectRemoteArchive = options?.rejectRemoteArchive === true
+    let localArchiveAttempts = 0
+    let remoteArchiveAttempts = 0
+    const archivedIds: string[] = []
+    const remoteArchived: Array<{ hostId: string; sessionId: string }> = []
+    const botRefs = new Map<string, BotSessionRef>()
+    const worktreeStates = new Map<string, 'active' | 'removed' | 'none'>()
+
+    h.bridge.archiveSession = vi.fn(async (sessionId: string) => {
+      localArchiveAttempts += 1
+      if (options?.onArchiveSession) await options.onArchiveSession(sessionId)
+      archivedIds.push(sessionId)
+    })
+    h.bridge.createWorkSession = vi.fn(async (params) => {
+      const sessionId = `vis-work-${++seq}`
+      botRefs.set(sessionId, { ...params.bot })
+      worktreeStates.set(sessionId, params.worktree ? 'active' : 'none')
+      return {
+        sessionId,
+        branch: params.worktree ? `kettu/${sessionId}` : null,
+        worktree: params.worktree,
+      }
+    })
+    h.bridge.botRefOf = (sessionId) => botRefs.get(sessionId) ?? null
+    h.bridge.worktreeState = (sessionId) => worktreeStates.get(sessionId) ?? null
+    h.bridge.botWorkChange = vi.fn(async () => ({
+      base: 'dev',
+      added: 4,
+      removed: 1,
+      files: 1,
+      uncommitted: 0,
+    }))
+    h.bridge.removeBotWorktree = vi.fn(async (sessionId: string) => {
+      worktreeStates.set(sessionId, 'removed')
+      return 'removed' as const
+    })
+
+    const manager = h.makeManager({
+      now: () => clock,
+      reportDebounceMs: 5,
+      settings: () => ({ ...makeHostSettings(), autoArchiveFinishedBotWork: true }),
+      agents: () => [makeAgentStatus('claude-code', 'Claude Code')],
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'remote-box',
+                name: 'Remote Box',
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [{ path: '/srv/app', name: 'app' }],
+                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          if (failNextDispatch) {
+            failNextDispatch = false
+            return { ok: false, code: 'timeout', message: 'timed out' }
+          }
+          return {
+            ok: true,
+            data: {
+              sessionId: `remote-vis-${++seq}`,
+              branch: call.worktree ? 'kettu/remote' : null,
+              worktree: Boolean(call.worktree),
+            },
+          }
+        }
+        if (call.kind === 'find_request_session' && options?.onFindRequestSession) {
+          return { ok: true, data: await options.onFindRequestSession(call) }
+        }
+        if (call.kind === 'work_delivery' && options?.onWorkDelivery) {
+          return { ok: true, data: await options.onWorkDelivery(call) }
+        }
+        if (call.kind === 'read_session_reply') {
+          return { ok: true, data: 'Remote done.' }
+        }
+        if (call.kind === 'archive_session') {
+          remoteArchiveAttempts += 1
+          if (rejectRemoteArchive) {
+            return { ok: false, code: 'failed', message: 'conflict' }
+          }
+          remoteArchived.push({ hostId: call.hostId, sessionId: call.sessionId })
+          return { ok: true, data: null }
+        }
+        return { ok: true, data: null }
+      },
+    })
+    await manager.load()
+
+    const internal = manager as unknown as {
+      flushingReports: Map<string, number>
+      reportTimers: Map<string, ReturnType<typeof setTimeout>>
+      autoArchivingWork: Set<string>
+      deliveryActions: {
+        sweepDeliveries: () => Promise<void>
+        maybeAutoArchiveFinishedWork: (request: BotRequest) => Promise<boolean>
+      }
+      applySessionState: (request: BotRequest, update: unknown) => Promise<void>
+      requests: Map<string, BotRequest>
+    }
+    const finishLocal = (sessionId: string) =>
+      manager.onLocalSessionUpdate({
+        sessionId,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: (clock += 1000),
+        lastTurnReason: 'end_turn',
+      })
+    const finishRemote = (sessionId: string, visibility?: 'bot_private' | 'project') =>
+      manager.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'remote-box',
+        sessionId,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: (clock += 1000),
+        lastTurnReason: 'end_turn',
+        ...(visibility ? { visibility } : {}),
+      })
+    const waitReportsSettled = async (title: string) => {
+      await vi.waitFor(() => {
+        expect(h.sentMessages.some((m) => m.text.includes(title))).toBe(true)
+        expect(internal.reportTimers.size).toBe(0)
+        expect(internal.flushingReports.size).toBe(0)
+      })
+    }
+    const requestOf = async (botId: string, requestId: string) =>
+      (await manager.workOf(botId)).find((r) => r.id === requestId)
+
+    const privateBot = await manager.create({
+      name: 'PrivateBot',
+      handle: 'private-bot-vis',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' },
+        { kind: 'project', hostId: 'remote-box', path: '/srv/app', level: 'read' },
+      ],
+    })
+    const privateMain = await manager.ensureMainSession(privateBot.id)
+
+    const projectBot = await manager.create({
+      name: 'ProjectBot',
+      handle: 'project-bot-vis',
+      agentId: 'claude-code',
+      showWorkInProjects: true,
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' },
+        { kind: 'project', hostId: 'remote-box', path: '/srv/app', level: 'read' },
+      ],
+    })
+    const projectMain = await manager.ensureMainSession(projectBot.id)
+
+    return {
+      manager,
+      internal,
+      privateBot,
+      privateMain,
+      projectBot,
+      projectMain,
+      botRefs,
+      localArchiveAttempts: () => localArchiveAttempts,
+      remoteArchiveAttempts: () => remoteArchiveAttempts,
+      setRejectRemoteArchive: (value: boolean) => {
+        rejectRemoteArchive = value
+      },
+      failNextDispatch: () => {
+        failNextDispatch = true
+      },
+      archivedIds,
+      remoteArchived,
+      setClock: (ms: number) => {
+        clock = ms
+      },
+      finishLocal,
+      finishRemote,
+      waitReportsSettled,
+      requestOf,
+    }
+  }
+
+  it('auto-archives bot_private work (with or without worktree) and skips explicit project work (including worktree: false and report: false)', async () => {
+    const fx = await setup()
+    const mergedDelivery = {
+      summary: 'Merged fix',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 100,
+      rule: 'merge to dev',
+      steps: [{ kind: 'merge' as const, state: 'done' as const, into: 'dev' }],
+    }
+
+    const reqPrivateRead = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Private read-only',
+      prompt: 'Inspect',
+      level: 'read',
+      visibility: 'bot_private',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    await fx.finishLocal(reqPrivateRead.sessionId!)
+    await vi.waitFor(() => expect(fx.archivedIds).toContain(reqPrivateRead.sessionId!))
+
+    const reqPrivateWt = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Private cleaned worktree',
+      prompt: 'Fix bug',
+      worktree: true,
+      visibility: 'bot_private',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    await fx.manager.reportDelivery(reqPrivateWt.sessionId!, mergedDelivery)
+    await fx.finishLocal(reqPrivateWt.sessionId!)
+    await vi.waitFor(() => expect(fx.archivedIds).toContain(reqPrivateWt.sessionId!))
+
+    const reqProjectQuiet = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Project explicit quiet',
+      prompt: 'Audit',
+      level: 'read',
+      worktree: false,
+      report: false,
+      visibility: 'project',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    await fx.finishLocal(reqProjectQuiet.sessionId!)
+    await fx.internal.deliveryActions.sweepDeliveries()
+    expect(fx.archivedIds).not.toContain(reqProjectQuiet.sessionId!)
+    expect((await fx.requestOf(fx.privateBot.id, reqProjectQuiet.id))?.status).toBe('delivered')
+    expect((await fx.requestOf(fx.privateBot.id, reqProjectQuiet.id))?.archivedAt).toBeNull()
+
+    const reqProjectWt = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Project cleaned worktree',
+      prompt: 'Fix collaboratively',
+      worktree: true,
+      visibility: 'project',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    await fx.manager.reportDelivery(reqProjectWt.sessionId!, mergedDelivery)
+    await fx.finishLocal(reqProjectWt.sessionId!)
+    await fx.waitReportsSettled('Project cleaned worktree')
+    await fx.internal.deliveryActions.sweepDeliveries()
+    expect(fx.archivedIds).not.toContain(reqProjectWt.sessionId!)
+    expect((await fx.requestOf(fx.privateBot.id, reqProjectWt.id))?.archivedAt).toBeNull()
+  })
+
+  it('inherits project visibility from showWorkInProjects while keeping workspace tasks bot_private', async () => {
+    const fx = await setup()
+
+    const reqInherited = await fx.manager.dispatch({
+      botId: fx.projectBot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Inherited project visibility',
+      prompt: 'Inspect project',
+      source: { kind: 'main', sessionId: fx.projectMain },
+    })
+    await fx.finishLocal(reqInherited.sessionId!)
+    await fx.waitReportsSettled('Inherited project visibility')
+    expect(fx.archivedIds).not.toContain(reqInherited.sessionId!)
+    expect((await fx.requestOf(fx.projectBot.id, reqInherited.id))?.archivedAt).toBeNull()
+
+    const reqWorkspace = await fx.manager.dispatch({
+      botId: fx.projectBot.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'Workspace private task',
+      prompt: 'Run private scratch task',
+      source: { kind: 'main', sessionId: fx.projectMain },
+    })
+    await fx.finishLocal(reqWorkspace.sessionId!)
+    await vi.waitFor(() => expect(fx.archivedIds).toContain(reqWorkspace.sessionId!))
+    expect((await fx.requestOf(fx.projectBot.id, reqWorkspace.id))?.archivedAt).not.toBeNull()
+  })
+
+  it('skips auto-archive when switched in place to project without immediately archiving when switched back to bot_private', async () => {
+    const fx = await setup()
+
+    const reqToggled = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Toggled to project',
+      prompt: 'Check',
+      level: 'read',
+      visibility: 'bot_private',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    fx.botRefs.set(reqToggled.sessionId!, {
+      ...fx.botRefs.get(reqToggled.sessionId!)!,
+      visibility: 'project',
+    })
+    fx.manager.onWorkVisibilityChanged(reqToggled.sessionId!, 'project')
+    await fx.finishLocal(reqToggled.sessionId!)
+    await fx.waitReportsSettled('Toggled to project')
+    expect(fx.archivedIds).not.toContain(reqToggled.sessionId!)
+    expect((await fx.requestOf(fx.privateBot.id, reqToggled.id))?.archivedAt).toBeNull()
+
+    fx.botRefs.set(reqToggled.sessionId!, {
+      ...fx.botRefs.get(reqToggled.sessionId!)!,
+      visibility: 'bot_private',
+    })
+    fx.manager.onWorkVisibilityChanged(reqToggled.sessionId!, 'bot_private')
+    await fx.internal.deliveryActions.sweepDeliveries()
+    expect(fx.archivedIds).not.toContain(reqToggled.sessionId!)
+    expect((await fx.requestOf(fx.privateBot.id, reqToggled.id))?.archivedAt).toBeNull()
+
+    const reqLiveRefOnly = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Live ref project only',
+      prompt: 'Check',
+      level: 'read',
+      visibility: 'bot_private',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    fx.botRefs.set(reqLiveRefOnly.sessionId!, {
+      ...fx.botRefs.get(reqLiveRefOnly.sessionId!)!,
+      visibility: 'project',
+    })
+    await fx.finishLocal(reqLiveRefOnly.sessionId!)
+    await fx.waitReportsSettled('Live ref project only')
+    expect(fx.archivedIds).not.toContain(reqLiveRefOnly.sessionId!)
+  })
+
+  it('syncs remote visibility toggles via onWorkVisibilityChanged and remote session_update events', async () => {
+    const fx = await setup()
+
+    // Explicit and inherited remote project sessions stay unarchived.
+    const reqExplicit = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Remote explicit project',
+      prompt: 'Inspect remote',
+      visibility: 'project',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    await fx.finishRemote(reqExplicit.sessionId!)
+    await fx.waitReportsSettled('Remote explicit project')
+    expect(fx.remoteArchived).not.toContainEqual({
+      hostId: 'remote-box',
+      sessionId: reqExplicit.sessionId!,
+    })
+
+    const reqInherited = await fx.manager.dispatch({
+      botId: fx.projectBot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Remote inherited project',
+      prompt: 'Inspect remote',
+      source: { kind: 'main', sessionId: fx.projectMain },
+    })
+    await fx.finishRemote(reqInherited.sessionId!)
+    await fx.waitReportsSettled('Remote inherited project')
+    expect(fx.remoteArchived).not.toContainEqual({
+      hostId: 'remote-box',
+      sessionId: reqInherited.sessionId!,
+    })
+
+    // Remote bot_private -> project via onWorkVisibilityChanged stays unarchived.
+    const reqRemoteHookToggle = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Remote toggled via hook',
+      prompt: 'Inspect remote',
+      visibility: 'bot_private',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    fx.manager.onWorkVisibilityChanged(reqRemoteHookToggle.sessionId!, 'project', 'remote-box')
+    await fx.finishRemote(reqRemoteHookToggle.sessionId!)
+    await fx.waitReportsSettled('Remote toggled via hook')
+    expect(fx.remoteArchived).not.toContainEqual({
+      hostId: 'remote-box',
+      sessionId: reqRemoteHookToggle.sessionId!,
+    })
+    expect((await fx.requestOf(fx.privateBot.id, reqRemoteHookToggle.id))?.visibility).toBe(
+      'project',
+    )
+
+    // Remote bot_private -> project via session_update stays unarchived.
+    const reqRemoteEventToggle = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Remote toggled via event',
+      prompt: 'Inspect remote',
+      visibility: 'bot_private',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    await fx.finishRemote(reqRemoteEventToggle.sessionId!, 'project')
+    await fx.waitReportsSettled('Remote toggled via event')
+    expect(fx.remoteArchived).not.toContainEqual({
+      hostId: 'remote-box',
+      sessionId: reqRemoteEventToggle.sessionId!,
+    })
+    expect((await fx.requestOf(fx.privateBot.id, reqRemoteEventToggle.id))?.visibility).toBe(
+      'project',
+    )
+
+    // Remote project -> bot_private via session_update before turn end auto-archives.
+    const reqRemoteBackPrivate = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Remote switched back private',
+      prompt: 'Inspect remote',
+      visibility: 'project',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    await fx.finishRemote(reqRemoteBackPrivate.sessionId!, 'bot_private')
+    await vi.waitFor(() =>
+      expect(fx.remoteArchived).toContainEqual({
+        hostId: 'remote-box',
+        sessionId: reqRemoteBackPrivate.sessionId!,
+      }),
+    )
+    expect(
+      (await fx.requestOf(fx.privateBot.id, reqRemoteBackPrivate.id))?.archivedAt,
+    ).not.toBeNull()
+  })
+
+  it('does not mark request archived on rejection, clears autoArchivingWork, and succeeds on retry', async () => {
+    let rejectLocal = true
+    const fx = await setup({
+      onArchiveSession: async () => {
+        if (rejectLocal) {
+          throw new Error('Only idle private Bot work sessions can be auto-archived.')
+        }
+      },
+      rejectRemoteArchive: true,
+    })
+
+    const reqLocalReject = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Local archive rejected',
+      prompt: 'Check',
+      level: 'read',
+      visibility: 'bot_private',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    await fx.finishLocal(reqLocalReject.sessionId!)
+    await fx.waitReportsSettled('Local archive rejected')
+    expect(fx.localArchiveAttempts()).toBe(1)
+    expect(fx.internal.autoArchivingWork.size).toBe(0)
+    expect(fx.archivedIds).toEqual([])
+    expect((await fx.requestOf(fx.privateBot.id, reqLocalReject.id))?.archivedAt).toBeNull()
+
+    const reqRemoteReject = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Remote archive rejected',
+      prompt: 'Check',
+      visibility: 'bot_private',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    await fx.finishRemote(reqRemoteReject.sessionId!)
+    await fx.waitReportsSettled('Remote archive rejected')
+    expect(fx.remoteArchiveAttempts()).toBe(1)
+    expect(fx.internal.autoArchivingWork.size).toBe(0)
+    expect(fx.remoteArchived).toEqual([])
+    expect((await fx.requestOf(fx.privateBot.id, reqRemoteReject.id))?.archivedAt).toBeNull()
+
+    rejectLocal = false
+    fx.setRejectRemoteArchive(false)
+    expect(
+      await fx.internal.deliveryActions.maybeAutoArchiveFinishedWork(
+        fx.internal.requests.get(reqLocalReject.id)!,
+      ),
+    ).toBe(true)
+    expect(
+      await fx.internal.deliveryActions.maybeAutoArchiveFinishedWork(
+        fx.internal.requests.get(reqRemoteReject.id)!,
+      ),
+    ).toBe(true)
+    expect(fx.localArchiveAttempts()).toBe(2)
+    expect(fx.remoteArchiveAttempts()).toBe(2)
+    expect(fx.archivedIds).toContain(reqLocalReject.sessionId!)
+    expect(fx.remoteArchived).toContainEqual({
+      hostId: 'remote-box',
+      sessionId: reqRemoteReject.sessionId!,
+    })
+    expect((await fx.requestOf(fx.privateBot.id, reqLocalReject.id))?.archivedAt).not.toBeNull()
+    expect((await fx.requestOf(fx.privateBot.id, reqRemoteReject.id))?.archivedAt).not.toBeNull()
+  })
+
+  it('preserves newer remote visibility across out-of-order session_update deliveries in both directions', async () => {
+    let entered = Promise.withResolvers<void>()
+    let release = Promise.withResolvers<void>()
+    const fx = await setup({
+      onWorkDelivery: async (call) => {
+        if (call.op !== 'read') return { result: 'gone' }
+        entered.resolve()
+        await release.promise
+        return { delivery: null }
+      },
+    })
+
+    const wtBot = await fx.manager.create({
+      name: 'WtBot',
+      handle: 'wt-bot-vis',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: 'remote-box', path: '/srv/app', level: 'commands' }],
+    })
+    const wtMain = await fx.manager.ensureMainSession(wtBot.id)
+
+    // Case A: slow project update waits on pullRemoteDelivery; newer bot_private wins.
+    const reqA = await fx.manager.dispatch({
+      botId: wtBot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Out-of-order A',
+      prompt: 'Check',
+      level: 'commands',
+      visibility: 'bot_private',
+      source: { kind: 'main', sessionId: wtMain },
+    })
+    const slowA = fx.manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'remote-box',
+      sessionId: reqA.sessionId!,
+      status: 'running',
+      permissionCount: 0,
+      deliveryAt: 1000,
+      visibility: 'project',
+    })
+    await entered.promise
+    await fx.manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'remote-box',
+      sessionId: reqA.sessionId!,
+      status: 'running',
+      permissionCount: 0,
+      visibility: 'bot_private',
+    })
+    release.resolve()
+    await slowA
+    expect((await fx.requestOf(wtBot.id, reqA.id))?.visibility).toBe('bot_private')
+
+    // Case B: slow bot_private ready update waits on pullRemoteDelivery; newer project wins and skips auto-archive.
+    entered = Promise.withResolvers<void>()
+    release = Promise.withResolvers<void>()
+    const reqB = await fx.manager.dispatch({
+      botId: wtBot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Out-of-order B',
+      prompt: 'Check',
+      level: 'commands',
+      visibility: 'bot_private',
+      source: { kind: 'main', sessionId: wtMain },
+    })
+    const slowB = fx.manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'remote-box',
+      sessionId: reqB.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: 2000,
+      lastTurnReason: 'end_turn',
+      deliveryAt: 2000,
+      visibility: 'bot_private',
+    })
+    await entered.promise
+    await fx.manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'remote-box',
+      sessionId: reqB.sessionId!,
+      status: 'running',
+      permissionCount: 0,
+      visibility: 'project',
+    })
+    release.resolve()
+    await slowB
+    await fx.waitReportsSettled('Out-of-order B')
+    expect((await fx.requestOf(wtBot.id, reqB.id))?.visibility).toBe('project')
+    expect(fx.remoteArchived).not.toContainEqual({
+      hostId: 'remote-box',
+      sessionId: reqB.sessionId!,
+    })
+
+    // Case C: slow project ready update waits on pullRemoteDelivery; newer bot_private wins and auto-archives.
+    entered = Promise.withResolvers<void>()
+    release = Promise.withResolvers<void>()
+    const reqC = await fx.manager.dispatch({
+      botId: wtBot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Out-of-order C',
+      prompt: 'Check',
+      level: 'commands',
+      visibility: 'project',
+      source: { kind: 'main', sessionId: wtMain },
+    })
+    const slowC = fx.manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'remote-box',
+      sessionId: reqC.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: 3000,
+      lastTurnReason: 'end_turn',
+      deliveryAt: 3000,
+      visibility: 'project',
+    })
+    await entered.promise
+    await fx.manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'remote-box',
+      sessionId: reqC.sessionId!,
+      status: 'running',
+      permissionCount: 0,
+      visibility: 'bot_private',
+    })
+    release.resolve()
+    await slowC
+    expect((await fx.requestOf(wtBot.id, reqC.id))?.visibility).toBe('bot_private')
+    await vi.waitFor(() =>
+      expect(fx.remoteArchived).toContainEqual({
+        hostId: 'remote-box',
+        sessionId: reqC.sessionId!,
+      }),
+    )
+  })
+
+  it('does not settle BotManager.detachSession as archived when teardown throws conflict', async () => {
+    const fx = await setup()
+    h.bridge.detachSession = vi
+      .fn()
+      .mockRejectedValueOnce(new HostError('conflict', 'Session is archiving.'))
+      .mockResolvedValueOnce(true)
+
+    const req = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Detach during teardown',
+      prompt: 'Inspect',
+      level: 'read',
+      visibility: 'bot_private',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+
+    await expect(fx.manager.detachSession(req.sessionId!)).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    expect((await fx.requestOf(fx.privateBot.id, req.id))?.archivedAt).toBeNull()
+
+    await expect(fx.manager.detachSession(req.sessionId!)).resolves.toEqual({ ok: true })
+    expect((await fx.requestOf(fx.privateBot.id, req.id))?.archivedAt).not.toBeNull()
+  })
+
+  it('preserves newer remote visibility interleaved during find_request_session recovery', async () => {
+    let entered = Promise.withResolvers<void>()
+    let release = Promise.withResolvers<void>()
+    let nextMatch: unknown = null
+    const fx = await setup({
+      onFindRequestSession: async () => nextMatch,
+      onWorkDelivery: async (call) => {
+        if (call.op !== 'read') return { result: 'gone' }
+        entered.resolve()
+        await release.promise
+        return { delivery: null }
+      },
+    })
+
+    const wtBot = await fx.manager.create({
+      name: 'RecoverWtBot',
+      handle: 'recover-wt-bot-vis',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: 'remote-box', path: '/srv/app', level: 'commands' }],
+    })
+    const wtMain = await fx.manager.ensureMainSession(wtBot.id)
+
+    // Direction 1: stale bot_private snapshot with archivedAt vs newer interleaved project event.
+    fx.failNextDispatch()
+    const req1 = await fx.manager.dispatch({
+      botId: wtBot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Recover 1',
+      prompt: 'Check',
+      level: 'commands',
+      visibility: 'bot_private',
+      source: { kind: 'main', sessionId: wtMain },
+    })
+    expect(req1.status).toBe('waiting_host')
+    expect(req1.sessionId).toBeNull()
+    nextMatch = {
+      sessionId: 'recovered-1',
+      branch: 'kettu/recovered-1',
+      worktree: true,
+      createdAt: 1,
+      deliveryAt: 1000,
+      state: {
+        status: 'ready',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: 1000,
+        lastTurnReason: 'end_turn',
+        workPending: false,
+        archivedAt: 1500,
+        visibility: 'bot_private',
+      },
+    }
+    const resuming1 = fx.manager.retryPending(req1.id)
+    await entered.promise
+    await fx.manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'remote-box',
+      sessionId: 'recovered-1',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: 1000,
+      lastTurnReason: 'end_turn',
+      archivedAt: 1500,
+      visibility: 'project',
+    })
+    release.resolve()
+    await resuming1
+    const after1 = await fx.requestOf(wtBot.id, req1.id)
+    expect(after1?.visibility).toBe('project')
+    expect(after1?.archivedAt).toBe(1500)
+
+    // Direction 2: stale project snapshot with archivedAt vs newer interleaved bot_private event.
+    entered = Promise.withResolvers<void>()
+    release = Promise.withResolvers<void>()
+    nextMatch = null
+    fx.failNextDispatch()
+    const req2 = await fx.manager.dispatch({
+      botId: wtBot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Recover 2',
+      prompt: 'Check',
+      level: 'commands',
+      visibility: 'project',
+      source: { kind: 'main', sessionId: wtMain },
+    })
+    expect(req2.status).toBe('waiting_host')
+    expect(req2.sessionId).toBeNull()
+    nextMatch = {
+      sessionId: 'recovered-2',
+      branch: 'kettu/recovered-2',
+      worktree: true,
+      createdAt: 1,
+      deliveryAt: 2000,
+      state: {
+        status: 'ready',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: 2000,
+        lastTurnReason: 'end_turn',
+        workPending: false,
+        archivedAt: 1500,
+        visibility: 'project',
+      },
+    }
+    const resuming2 = fx.manager.retryPending(req2.id)
+    await entered.promise
+    await fx.manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'remote-box',
+      sessionId: 'recovered-2',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: 2000,
+      lastTurnReason: 'end_turn',
+      archivedAt: 1500,
+      visibility: 'bot_private',
+    })
+    release.resolve()
+    await resuming2
+    expect((await fx.requestOf(wtBot.id, req2.id))?.visibility).toBe('bot_private')
+  })
+
+  it('applies remote onWorkVisibilityChanged after an in-flight pre-change session_update and ignores older session_state probes', async () => {
+    const fx = await setup()
+
+    const reqPrivate = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Remote toggle after pre-change event',
+      prompt: 'Check',
+      visibility: 'bot_private',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    const olderProbeState = tagVis({
+      status: 'running',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: null,
+      workPending: false,
+      visibility: 'bot_private' as const,
+    })
+    await fx.manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'remote-box',
+      sessionId: reqPrivate.sessionId!,
+      status: 'running',
+      permissionCount: 0,
+      visibility: 'bot_private',
+    })
+    fx.manager.onWorkVisibilityChanged(reqPrivate.sessionId!, 'project', 'remote-box')
+    expect((await fx.requestOf(fx.privateBot.id, reqPrivate.id))?.visibility).toBe('project')
+
+    // An older session_state probe sampled before the toggle must not revert visibility.
+    await fx.internal.applySessionState(fx.internal.requests.get(reqPrivate.id)!, olderProbeState)
+    expect((await fx.requestOf(fx.privateBot.id, reqPrivate.id))?.visibility).toBe('project')
+    await fx.finishRemote(reqPrivate.sessionId!)
+    await fx.waitReportsSettled('Remote toggle after pre-change event')
+    expect(fx.remoteArchived).not.toContainEqual({
+      hostId: 'remote-box',
+      sessionId: reqPrivate.sessionId!,
+    })
+
+    const reqProject = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Remote private toggle after pre-change event',
+      prompt: 'Check',
+      visibility: 'project',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    const olderProjectProbe = tagVis({
+      status: 'running',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: null,
+      workPending: false,
+      visibility: 'project' as const,
+    })
+    await fx.manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'remote-box',
+      sessionId: reqProject.sessionId!,
+      status: 'running',
+      permissionCount: 0,
+      visibility: 'project',
+    })
+    fx.manager.onWorkVisibilityChanged(reqProject.sessionId!, 'bot_private', 'remote-box')
+    expect((await fx.requestOf(fx.privateBot.id, reqProject.id))?.visibility).toBe('bot_private')
+    await fx.internal.applySessionState(fx.internal.requests.get(reqProject.id)!, olderProjectProbe)
+    expect((await fx.requestOf(fx.privateBot.id, reqProject.id))?.visibility).toBe('bot_private')
+    await fx.finishRemote(reqProject.sessionId!)
+    await vi.waitFor(() =>
+      expect(fx.remoteArchived).toContainEqual({
+        hostId: 'remote-box',
+        sessionId: reqProject.sessionId!,
+      }),
+    )
+  })
+
+  it('delivers left-to-user waiting_user work when a ready update also changes visibility', async () => {
+    const fx = await setup()
+
+    // 1. Remote onRemoteEvent path (manager.ts:15364 -> 16924): bot_private -> project.
+    fx.setClock(100)
+    const reqRemoteProject = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Waiting remote project flip',
+      prompt: 'Check',
+      visibility: 'bot_private',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    const liveRemoteProject = fx.internal.requests.get(reqRemoteProject.id)!
+    liveRemoteProject.status = 'waiting_user'
+    liveRemoteProject.interruptions = 4
+    liveRemoteProject.updatedAt = 100
+
+    fx.setClock(300)
+    await fx.manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'remote-box',
+      sessionId: reqRemoteProject.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: 200,
+      lastTurnReason: 'end_turn',
+      visibility: 'project',
+    })
+    await fx.waitReportsSettled('Waiting remote project flip')
+    const afterRemoteProject = await fx.requestOf(fx.privateBot.id, reqRemoteProject.id)
+    expect(afterRemoteProject?.status).toBe('delivered')
+    expect(afterRemoteProject?.visibility).toBe('project')
+    expect(afterRemoteProject?.updatedAt).toBe(300)
+    expect(fx.remoteArchived).not.toContainEqual({
+      hostId: 'remote-box',
+      sessionId: reqRemoteProject.sessionId!,
+    })
+
+    // 2. Direct recordSessionState path (manager.ts:16924): project -> bot_private.
+    fx.setClock(100)
+    const reqStatePrivate = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Waiting state private flip',
+      prompt: 'Check',
+      visibility: 'project',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    const liveStatePrivate = fx.internal.requests.get(reqStatePrivate.id)!
+    liveStatePrivate.status = 'waiting_user'
+    liveStatePrivate.interruptions = 4
+    liveStatePrivate.updatedAt = 100
+
+    fx.setClock(300)
+    await fx.internal.applySessionState(liveStatePrivate, {
+      status: 'ready',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: 200,
+      lastTurnReason: 'end_turn',
+      workPending: false,
+      visibility: 'bot_private',
+    })
+    const afterStatePrivate = await fx.requestOf(fx.privateBot.id, reqStatePrivate.id)
+    expect(afterStatePrivate?.status).toBe('delivered')
+    expect(afterStatePrivate?.visibility).toBe('bot_private')
+    expect(afterStatePrivate?.updatedAt).toBe(300)
+    await vi.waitFor(() =>
+      expect(fx.remoteArchived).toContainEqual({
+        hostId: 'remote-box',
+        sessionId: reqStatePrivate.sessionId!,
+      }),
+    )
+
+    // 3. Explicit local and remote toggle calls still stamp updatedAt to now().
+    fx.setClock(100)
+    const reqToggle = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Explicit toggle timestamp',
+      prompt: 'Check',
+      level: 'read',
+      visibility: 'bot_private',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    fx.internal.requests.get(reqToggle.id)!.updatedAt = 100
+
+    fx.setClock(400)
+    fx.manager.onWorkVisibilityChanged(reqToggle.sessionId!, 'project')
+    expect((await fx.requestOf(fx.privateBot.id, reqToggle.id))?.updatedAt).toBe(400)
+
+    fx.setClock(100)
+    const reqRemoteToggle = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Explicit remote toggle timestamp',
+      prompt: 'Check',
+      visibility: 'bot_private',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    fx.internal.requests.get(reqRemoteToggle.id)!.updatedAt = 100
+
+    fx.setClock(500)
+    fx.manager.onWorkVisibilityChanged(reqRemoteToggle.sessionId!, 'project', 'remote-box')
+    expect((await fx.requestOf(fx.privateBot.id, reqRemoteToggle.id))?.updatedAt).toBe(500)
+  })
+
+  it('stamps onRemoteEvent before awaiting load() so synchronous onWorkVisibilityChanged wins', async () => {
+    const fx = await setup()
+
+    // Case 1: stale bot_private ready event yields at load(); sync project toggle wins and skips archive.
+    const reqProject = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Microtask race project',
+      prompt: 'Check',
+      visibility: 'bot_private',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    const stalePrivateEvent = fx.manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'remote-box',
+      sessionId: reqProject.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: 2_000,
+      lastTurnReason: 'end_turn',
+      visibility: 'bot_private',
+    })
+    fx.manager.onWorkVisibilityChanged(reqProject.sessionId!, 'project', 'remote-box')
+    await stalePrivateEvent
+    await fx.waitReportsSettled('Microtask race project')
+    expect((await fx.requestOf(fx.privateBot.id, reqProject.id))?.visibility).toBe('project')
+    expect(fx.remoteArchived).not.toContainEqual({
+      hostId: 'remote-box',
+      sessionId: reqProject.sessionId!,
+    })
+
+    // Case 2: stale project ready event yields at load(); sync bot_private toggle wins and auto-archives.
+    const reqPrivate = await fx.manager.dispatch({
+      botId: fx.privateBot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Microtask race private',
+      prompt: 'Check',
+      visibility: 'project',
+      source: { kind: 'main', sessionId: fx.privateMain },
+    })
+    const staleProjectEvent = fx.manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'remote-box',
+      sessionId: reqPrivate.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: 3_000,
+      lastTurnReason: 'end_turn',
+      visibility: 'project',
+    })
+    fx.manager.onWorkVisibilityChanged(reqPrivate.sessionId!, 'bot_private', 'remote-box')
+    await staleProjectEvent
+    expect((await fx.requestOf(fx.privateBot.id, reqPrivate.id))?.visibility).toBe('bot_private')
+    await vi.waitFor(() =>
+      expect(fx.remoteArchived).toContainEqual({
+        hostId: 'remote-box',
+        sessionId: reqPrivate.sessionId!,
+      }),
+    )
   })
 })
 

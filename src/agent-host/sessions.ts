@@ -3572,6 +3572,9 @@ export class SessionManager {
       deps: this.deps,
       isArchived: (record) => this.isArchived(record),
       isBotWorkReadOnly: (sessionId) => this.isBotWorkReadOnly(sessionId),
+      isScratchRecord: (record) => this.isScratchRecord(record),
+      isInBotWorkspaceSync: (folder) => this.isInBotWorkspaceSync(folder),
+      findRegisteredProjectOf: (record) => this.findRegisteredProjectOf(record),
       assertRegistered: (sessionId) => this.assertRegistered(sessionId),
       recordOf: (sessionId) => this.recordOf(sessionId),
       live: this.live,
@@ -7658,7 +7661,11 @@ export class SessionManager {
         samePath(record.projectPath, spaceDir, platform) ||
         isInside(record.projectPath, spaceDir, platform)
       if (record.origin === 'bot_work' && !inSpace) {
-        this.detachSession(record.id)
+        try {
+          await this.detachAfterTeardown(record.id)
+        } catch {
+          // Ignore sessions already gone during concurrent cleanup.
+        }
         continue
       }
       try {
@@ -7703,10 +7710,27 @@ export class SessionManager {
     this.botWorkAccess.assertUserDeletable(sessionId)
   }
 
-  botWorkVisibilityOf(record: Pick<SessionSummary, 'origin' | 'bot'>): BotWorkVisibility {
+  botWorkVisibilityOf(
+    record: Pick<SessionSummary, 'origin' | 'bot'> &
+      Partial<Pick<SessionSummary, 'id' | 'projectPath' | 'projectOwner' | 'scratch'>>,
+  ): BotWorkVisibility {
     return this.botWorkAccess.botWorkVisibilityOf(record)
   }
 
+  beginAutoArchiveBotWork(sessionId: string, recheck?: boolean): () => void {
+    const record = this.recordOf(sessionId)
+    const allowed =
+      !this.isArchived(record) &&
+      record.pinnedAt == null &&
+      this.checkAgentArchiveAllowed(sessionId).allowed &&
+      this.isBotWorkReadOnly(sessionId) &&
+      (recheck || !this.isTeardownPending(sessionId)) &&
+      !this.isWorkSessionActive(sessionId)
+    if (!allowed) {
+      throw new HostError('conflict', 'Only idle private Bot work sessions can be auto-archived.')
+    }
+    return recheck ? () => {} : this.enterTeardown(sessionId)
+  }
   /** Whether a local `bot_work` session is read-only to the user (`bot_private`); `project` visibility allows collaboration. */
   isBotWorkReadOnly(sessionId: string): boolean {
     const record = this.records.get(sessionId) ?? this.live.get(sessionId)?.record
@@ -7720,6 +7744,7 @@ export class SessionManager {
    */
   setBotWorkVisibility(sessionId: string, visibility: BotWorkVisibility): void {
     this.assertRegistered(sessionId)
+    if (this.isTeardownPending(sessionId)) throw new HostError('conflict', 'Session is archiving.')
     const record = this.recordOf(sessionId)
     if (record.origin !== 'bot_work' || !record.bot) {
       throw new HostError('restricted', 'Only Bot work sessions support changing visibility.')
@@ -7824,10 +7849,15 @@ export class SessionManager {
     return out
   }
 
+  async detachAfterTeardown(sessionId: string): Promise<boolean> {
+    while (this.isTeardownPending(sessionId)) await this.teardownEnd(sessionId)
+    return this.detachSession(sessionId)
+  }
   /** Detaches a single Bot work session and promotes it to a regular user project session. */
   detachSession(sessionId: string): boolean {
     const record = this.records.get(sessionId)
     if (!record || record.origin !== 'bot_work') return false
+    if (this.isTeardownPending(sessionId)) throw new HostError('conflict', 'Session is archiving.')
     const wasSearchExcluded = this.threadPages.isSearchIndexExcluded(record)
     this.keepStart(record, sessionId)
     record.origin = 'user'

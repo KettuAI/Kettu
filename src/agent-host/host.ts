@@ -1714,6 +1714,8 @@ export class AgentHost {
       sessions: () => ({
         has: (id) => this.sessions.has(id),
         inboxSessionMeta: (id) => this.sessions.inboxSessionMeta(id),
+        beginAutoArchiveBotWork: (id, recheck) =>
+          this.sessions.beginAutoArchiveBotWork(id, recheck),
         buildAutoArchiveFinished: (id, fallbackMs) =>
           this.sessions.buildAutoArchiveFinished(id, fallbackMs),
         noteTurnPostedFailedInbox: (id) => this.sessions.noteTurnPostedFailedInbox(id),
@@ -3123,6 +3125,9 @@ export class AgentHost {
         setBotWorkVisibility: (sessionId, visibility) => {
           this.sessions.setBotWorkVisibility(sessionId, visibility)
         },
+        onRemoteBotWorkVisibilityChanged: (hostId, sessionId, visibility) => {
+          this.bots.onWorkVisibilityChanged(sessionId, visibility, hostId)
+        },
         botFolderWork: (sessionId) => this.bots.isFolderWorkSession(sessionId),
         botFolderWorkLevel: (sessionId, botId) => this.bots.folderWorkLevel(sessionId, botId),
         botCanElevateWork: (callerId, targetHostId, sessionId) =>
@@ -4166,7 +4171,8 @@ export class AgentHost {
       },
       botWorkRequestAnswered: (mainSessionId, requestId, answer, device) =>
         this.bots.answerEscalatedWorkRequest(mainSessionId, requestId, answer, device),
-      botDefaultWorkVisibility: (botId) => this.bots?.defaultWorkVisibility(botId) ?? 'bot_private',
+      botDefaultWorkVisibility: (botId, sessionId) =>
+        this.bots?.defaultWorkVisibility(botId, sessionId) ?? 'bot_private',
       onBotWorkVisibilityChanged: (workSessionId, visibility) => {
         this.bots?.onWorkVisibilityChanged(workSessionId, visibility)
       },
@@ -4546,6 +4552,11 @@ export class AgentHost {
           this.sessions.has(sessionId) ? this.sessions.nativeCallerLevel(sessionId) : null,
         pluginCeiling: (id, agentId) => this.sessions.steering.ceiling(id, agentId, null),
         botRefOf: (sessionId) => this.sessions.botRefOf(sessionId),
+        botWorkVisibility: (sessionId) => {
+          if (!this.sessions.has(sessionId)) return null
+          const summary = this.sessions.summary(sessionId)
+          return summary.origin === 'bot_work' ? this.sessions.botWorkVisibilityOf(summary) : null
+        },
         syncBotModelOptions: (sessionId, changes) =>
           this.sessions.syncBotModelOptions(sessionId, changes),
         addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
@@ -4633,7 +4644,7 @@ export class AgentHost {
           return deleted
         },
         botChatTurns: (botId) => this.sessions.botChatTurns(botId),
-        detachSession: (sessionId) => this.sessions.detachSession(sessionId),
+        detachSession: (sessionId) => this.sessions.detachAfterTeardown(sessionId),
         cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
         copyBotWorkSession: (sessionId) => this.sessions.copyBotWorkSession(sessionId),
         addBotWorkRequestEntry: (mainSessionId, entry) =>
@@ -11947,7 +11958,7 @@ export class AgentHost {
       'sessions.toolArchive': ({ sessionId, subSessions, summary }) =>
         summary
           ? this.inboxController.archiveWithBotWorkSummary(sessionId, summary, (inboxItemId) =>
-              sessions.archiveFromTool(sessionId, subSessions ?? true, {
+              sessions.archive(sessionId, subSessions ?? true, {
                 autoArchive: { inboxItemId },
               }),
             )
