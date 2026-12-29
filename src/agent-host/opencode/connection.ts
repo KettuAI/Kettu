@@ -658,6 +658,10 @@ export class OpenCodeConnection implements AgentConnection {
     return this.done
   }
 
+  get accountApi(): ServerApi | undefined {
+    return this.done || this.exiting ? undefined : this.server?.api
+  }
+
   /** Whether this server runs the session, a subagent's included. */
   has(sessionId: string): boolean {
     return this.sessions.has(sessionId)

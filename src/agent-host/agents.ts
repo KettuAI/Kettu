@@ -7510,7 +7510,9 @@ export class AgentManager {
 
   private openCodeClient(slot: Slot): OpenCodeClient {
     const { command, env } = this.openCodeProgram(slot)
+    const connection = slot.stopping ? null : slot.runtime?.connection
     return new OpenCodeClient({
+      api: connection instanceof OpenCodeFolders ? connection.accountApi : undefined,
       program: command,
       env: { ...this.deps.env.agentEnv(slot.id), ...env },
       platform: this.deps.platform,

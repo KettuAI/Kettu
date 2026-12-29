@@ -17,6 +17,7 @@ import {
   unsupportedUsage,
   type ProviderUsage,
 } from './provider-usage'
+import { ServerError, type ServerApi } from './server'
 
 const READ_TIMEOUT = 30_000
 const ACTION_TIMEOUT = 30_000
@@ -50,6 +51,7 @@ export interface OpenCodeClientOptions {
   program: string
   env: Env
   platform: Platform
+  api?: Pick<ServerApi, 'request'>
   runProgram?(options: ProgramOptions): Promise<ProgramRun>
   /** Injected by tests; the host's goes through the proxy `env` names. */
   fetch?: typeof globalThis.fetch
@@ -520,7 +522,17 @@ export class OpenCodeClient {
   }
 
   private async get(path: string): Promise<Answer> {
-    const run = await this.runTool(['api', 'get', path])
+    if (this.options.api) {
+      try {
+        const signal = AbortSignal.timeout(READ_TIMEOUT)
+        const value = await this.options.api.request('GET', path, undefined, signal)
+        return { kind: 'ok', value }
+      } catch (error) {
+        return { kind: error instanceof ServerError && error.status === 404 ? 'missing' : 'error' }
+      }
+    }
+    // The CLI otherwise starts a shared background service that survives the host.
+    const run = await this.runTool(['api', 'get', path, '--standalone'])
     if (run.error !== undefined || run.timedOut || run.aborted) return { kind: 'error' }
     if (run.code !== 0) {
       return /HTTP 404\b/.test(run.output.toString()) ? { kind: 'missing' } : { kind: 'error' }

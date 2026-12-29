@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ProgramOptions, ProgramRun } from '../adapter-install'
 import { TextRing } from '../ring'
 import { OpenCodeClient } from './client'
+import { ServerError } from './server'
 
 function run(stdout = '', code: number | null = 0, stderr = ''): ProgramRun {
   const output = new TextRing(4096)
@@ -36,8 +37,11 @@ function runner(routes: Routes): {
   return {
     calls,
     run: async (options) => {
-      calls.push(options)
       const [command, method, path] = options.args
+      if (command === 'api' && method === 'get') {
+        expect(options.args.slice(3)).toEqual(['--standalone'])
+        calls.push({ ...options, args: options.args.slice(0, 3) })
+      } else calls.push(options)
       if (command === 'api' && method === 'get' && path === '/api/integration') {
         return run(list(routes.integrations))
       }
@@ -107,6 +111,23 @@ const OPENROUTER = {
 }
 
 describe('OpenCodeClient.providers', () => {
+  it('reads providers, limits and credentials on the running server without starting a CLI', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ data: [OPENCODE] })
+      .mockRejectedValueOnce(new ServerError(404, null, 'missing'))
+      .mockResolvedValueOnce({ data: [] })
+    const runProgram = vi.fn()
+    const cli = { program: 'opencode', env: {}, platform: 'win32' } as const
+    await new OpenCodeClient({ ...cli, api: { request }, runProgram }).providers()
+    expect(request.mock.calls.map(([, path]) => path)).toEqual([
+      '/api/integration',
+      '/api/experimental/usage/limits',
+      '/api/credential',
+    ])
+    expect(runProgram).not.toHaveBeenCalled()
+  })
+
   it('lists integrations with their methods and safe connections', async () => {
     const routes = runner({
       integrations: [
