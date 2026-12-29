@@ -1,5 +1,6 @@
 // The example routines offered on the empty Routines page and at the top of New routine.
 
+import { localClockOfInstant } from '@shared/routine-schedule-editor'
 import type { PermissionScope, Schedule } from '@shared/routines'
 import { i18n } from '@renderer/lib/i18n'
 
@@ -72,18 +73,28 @@ export function routineExample(id: RoutineExampleId): RoutineExample {
   }
 }
 
+function sameEveryAnchor(
+  a: Extract<Schedule, { kind: 'every' }>,
+  b: Extract<Schedule, { kind: 'every' }>,
+): boolean {
+  if (a.minutes !== b.minutes) return false
+  if (localClockOfInstant(a.from) !== localClockOfInstant(b.from)) return false
+  const intervalMs = a.minutes * 60_000
+  if (intervalMs <= 0) return a.from === b.from
+  return (((a.from - b.from) % intervalMs) + intervalMs) % intervalMs === 0
+}
+
 function sameExampleSchedule(a: Schedule, b: Schedule): boolean {
   if (a.kind !== b.kind) return false
   switch (a.kind) {
-    case 'weekly':
-      return (
-        b.kind === 'weekly' &&
-        a.time === b.time &&
-        a.days.length === b.days.length &&
-        a.days.every((day, index) => day === b.days[index])
-      )
+    case 'weekly': {
+      if (b.kind !== 'weekly' || a.time !== b.time || a.days.length !== b.days.length) return false
+      const left = [...a.days].sort((x, y) => x - y)
+      const right = [...b.days].sort((x, y) => x - y)
+      return left.every((day, index) => day === right[index])
+    }
     case 'every':
-      return b.kind === 'every' && a.minutes === b.minutes
+      return b.kind === 'every' && sameEveryAnchor(a, b)
     case 'once':
       return b.kind === 'once' && a.at === b.at
     case 'cron':

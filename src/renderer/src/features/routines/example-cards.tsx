@@ -127,6 +127,7 @@ function ExampleCard({
     <button
       type="button"
       data-selected={selected || undefined}
+      aria-pressed={actionLabel === 'fill' ? selected : undefined}
       aria-label={t(actionLabel === 'fill' ? 'examples.fill' : 'examples.open', {
         name: example.name,
       })}
