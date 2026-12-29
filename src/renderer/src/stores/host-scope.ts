@@ -1063,7 +1063,14 @@ function createScope(hostId: string): OtherScope {
           done(admin('settings.setAgentColor', { agentId, color })),
         setAgentSharedConfig: (agentId, sharedConfig) =>
           done(admin('settings.setAgentSharedConfig', { agentId, sharedConfig })),
-        removeAgent: (agentId, trash) => done(admin('settings.removeAgent', { agentId, trash })),
+        removeAgent: (agentId, trash, options) =>
+          done(
+            admin('settings.removeAgent', {
+              agentId,
+              trash,
+              ...(options?.permanent ? { permanent: true } : {}),
+            }),
+          ),
       },
       remote: remoteApi,
       dialogs: {

@@ -3,7 +3,7 @@
 
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
-import { REPLY_CARD_KINDS } from '@shared/reply-cards'
+import { BUILT_IN_REPLY_CARD_KINDS } from '@shared/reply-cards'
 import { OwnCardDialog } from './card-sample'
 import { useShownCard } from './installed-card-shown'
 import type { HereThing } from './installed-things'
@@ -19,7 +19,7 @@ export function CardsBeside({ things }: { things: readonly HereThing[] }) {
     <>
       <Shelf title={t('cards.builtIn')} note={t('cards.builtInText')}>
         <ul className="mkt-kept">
-          {REPLY_CARD_KINDS.map((kind) => (
+          {BUILT_IN_REPLY_CARD_KINDS.map((kind) => (
             <li key={kind}>{t(`cards.names.${kind}`)}</li>
           ))}
         </ul>

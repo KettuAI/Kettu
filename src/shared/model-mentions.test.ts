@@ -282,6 +282,39 @@ describe('model-mentions', () => {
     })
     expect(authoritative.allowedModes.map((m) => m.id)).toEqual(['read-only'])
     expect(authoritative.inheritedMode?.id).toBe('read-only')
+
+    // Kimi Code (#13529): filter out Kimi's Full access `auto` below rank 4 while keeping `yolo`.
+    const kimiConfig: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+          { value: 'yolo', name: 'YOLO' },
+          { value: 'auto', name: 'Auto' },
+        ],
+      },
+    ]
+    const kimiUnderAcceptEdits = resolveTargetAgentModes({
+      targetAgentId: 'kimi',
+      targetConfig: kimiConfig,
+      parentAgentId: 'claude-code',
+      parentConfig,
+    })
+    expect(kimiUnderAcceptEdits.allowedModes.map((m) => m.id)).toEqual(['default', 'plan', 'yolo'])
+
+    const fullParentConfig: ConfigOption[] = [{ ...parentConfig[0]!, value: 'bypassPermissions' }]
+    const kimiUnderFull = resolveTargetAgentModes({
+      targetAgentId: 'kimi',
+      targetConfig: kimiConfig,
+      parentAgentId: 'claude-code',
+      parentConfig: fullParentConfig,
+    })
+    expect(kimiUnderFull.allowedModes.map((m) => m.id)).toEqual(['default', 'plan', 'yolo', 'auto'])
   })
 
   it('serializes and round-trips remote target host coordinates on model assignment chips', () => {

@@ -42,6 +42,7 @@ import { ProjectConfigSkippedBanner } from './project-config-banner'
 import { RestartBanner } from './restart-banner'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { errorMessage, host, resolveSessionHost } from '@renderer/lib/host'
+import { dispatchGoalAction } from '@renderer/lib/remote-session-compat'
 import { scheduleAfterPaintIdle } from '@renderer/lib/idle-defer'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
@@ -780,7 +781,8 @@ function SessionBody({
                         )
                       ) : isBotWork ? (
                         <BotWorkBar summary={summary} />
-                      ) : sessionIsArchived ? (
+                      ) : sessionIsArchived &&
+                        (archivedBar !== undefined || summary.botMoved === true) ? (
                         archivedBar !== undefined ? (
                           archivedBar
                         ) : (
@@ -793,7 +795,12 @@ function SessionBody({
                         <WorktreeGoneComposer />
                       ) : session ? (
                         // Its menus and its tray, grown upward, open over the thread above it.
-                        <div className="relative z-10 flex min-h-0 flex-col has-aria-expanded:z-20">
+                        // Keeping <Composer key={sessionId}> mounted across auto-archive and manual
+                        // archive preserves half-typed drafts and prevents scroll/focus jumps.
+                        <div className="relative z-10 flex min-h-0 flex-col gap-2 has-aria-expanded:z-20">
+                          {sessionIsArchived && summary.autoArchived == null && (
+                            <ArchivedComposer key="archived-bar" sessionId={sessionId} />
+                          )}
                           {/* An agent removed or turned off: the session goes on with another one. */}
                           {hasCustomComposer ? (
                             composer
@@ -803,8 +810,9 @@ function SessionBody({
                               sessionId={sessionId}
                               agentName={name}
                               mustSwitch={agentRemoved || agentOff}
+                              archivedRestore={sessionIsArchived}
                               swarmWorker={swarmDirect && swarmMember ? swarmMember : undefined}
-                              trayState={stateRow}
+                              trayState={sessionIsArchived ? null : stateRow}
                               trayAgentId={summary.agentId}
                               trayHostId={hostId}
                               trayShowComputer={computer}
@@ -1008,7 +1016,7 @@ function useEscapeToCancel({
       // One Stop key does one thing: this one is not also taken as leaving the sidebar's Activity.
       event.preventDefault()
       if (activeGoal && useSessionsStore.getState().byId[sessionId]?.goal?.status === 'active') {
-        void host('sessions.goalAction', { sessionId, action: 'pause' }).catch(onError)
+        void dispatchGoalAction(sessionId, 'pause').catch(onError)
         return
       }
       if (!running) return

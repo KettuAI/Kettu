@@ -1,13 +1,19 @@
-import { describe, expect, it } from 'vitest'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import type { ChildProcess } from 'node:child_process'
+import { describe, expect, it, vi } from 'vitest'
 import {
   buildWindowsLastInputScript,
+  buildWindowsLastInputWorkerScript,
   parseLinuxIdleMs,
   parseMacHidIdleMs,
   parseWindowsIdleMs,
   readUserIdleMs,
   resolveWindowsPowerShellPath,
   USER_IDLE_PROBE_MS,
+  WindowsIdleWorker,
   type UserIdleExecFile,
+  type UserIdleSpawn,
 } from './user-input'
 
 describe('user-input idle probe (#12657)', () => {
@@ -108,5 +114,62 @@ describe('user-input idle probe (#12657)', () => {
     // Without an injected execFile, mismatched hostPlatform skips spawning foreign binaries.
     await expect(readUserIdleMs('win32', { hostPlatform: 'linux' })).resolves.toBeNull()
     await expect(readUserIdleMs('darwin', { hostPlatform: 'win32' })).resolves.toBeNull()
+  })
+
+  it('reuses a warm persistent Windows PowerShell worker across probes instead of recompiling Add-Type each time (#13186)', async () => {
+    expect(buildWindowsLastInputWorkerScript()).toContain('READY')
+    expect(buildWindowsLastInputWorkerScript()).toContain('ReadLine')
+
+    const answers = ['4200', '150', '9800']
+    let spawns = 0
+    const spawnFake: UserIdleSpawn = () => {
+      spawns += 1
+      const stdin = new PassThrough()
+      const stdout = new PassThrough()
+      const proc = Object.assign(new EventEmitter(), {
+        stdin,
+        stdout,
+        killed: false,
+        exitCode: null as number | null,
+        unref: vi.fn(),
+        kill: vi.fn(() => {
+          proc.killed = true
+          proc.exitCode = 0
+          proc.emit('exit', 0, null)
+          return true
+        }),
+      })
+      stdin.setEncoding('utf8')
+      stdin.on('data', (chunk: string) => {
+        for (const line of chunk.split(/\r?\n/)) {
+          if (line === 'q') {
+            proc.exitCode = 0
+            proc.emit('exit', 0, null)
+            return
+          }
+          const next = answers.shift()
+          if (next !== undefined) stdout.write(`${next}\r\n`)
+        }
+      })
+      queueMicrotask(() => stdout.write('READY\r\n'))
+      return proc as unknown as ChildProcess
+    }
+
+    const worker = new WindowsIdleWorker(spawnFake, 60_000)
+    try {
+      await expect(
+        readUserIdleMs('win32', { windowsWorker: worker, hostPlatform: 'win32' }),
+      ).resolves.toBe(4200)
+      await expect(
+        readUserIdleMs('win32', { windowsWorker: worker, hostPlatform: 'win32' }),
+      ).resolves.toBe(150)
+      await expect(
+        readUserIdleMs('win32', { windowsWorker: worker, hostPlatform: 'win32' }),
+      ).resolves.toBe(9800)
+      // All three probes reused the single pre-warmed worker process.
+      expect(spawns).toBe(1)
+    } finally {
+      worker.dispose()
+    }
   })
 })

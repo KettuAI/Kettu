@@ -79,6 +79,12 @@ export interface BotDelivery {
    * convergence or a newer `report_delivery`.
    */
   passedAt?: number
+  /**
+   * True when `passedAt` was set only by continuing in the Bot chat (without reworking the work
+   * session itself), so the unsettled worktree stays actionable (Merge / Push & PR / Discard) on
+   * its delivery card while clearing attention dots and Inbox nagging.
+   */
+  passedInChat?: true
   reportedAt: number
 }
 
@@ -190,6 +196,7 @@ export function parseBotDelivery(raw: unknown): BotDelivery | null {
     ...(typeof o.stoppedAt === 'number' ? { stoppedAt: o.stoppedAt } : {}),
     ...(o.triaging === true ? { triaging: true as const } : {}),
     ...(typeof o.passedAt === 'number' ? { passedAt: o.passedAt } : {}),
+    ...(o.passedInChat === true ? { passedInChat: true as const } : {}),
     reportedAt: o.reportedAt,
   }
 }
@@ -271,6 +278,29 @@ export function botDeliveryWaits(delivery: BotDelivery | null | undefined): bool
     delivery.cleanedAt === undefined &&
     !botDeliveryHasSteps(delivery)
   return awaitingChoice || botDeliveryStuck(delivery) !== null
+}
+
+/**
+ * Whether a delivery's worktree can still be acted on from its card (Merge / Push & PR / Discard):
+ * either currently waiting for a decision (`botDeliveryWaits`), or quieted only by a follow-up
+ * message in the Bot chat (`passedInChat: true`) without the worktree being merged, discarded,
+ * cleaned up, or reworked.
+ */
+export function botDeliveryCanAct(delivery: BotDelivery | null | undefined): boolean {
+  if (!delivery || delivery.empty === true) return false
+  if (
+    delivery.cleanedAt !== undefined ||
+    delivery.choice === 'discard' ||
+    delivery.triaging === true ||
+    botDeliveryMerged(delivery)
+  ) {
+    return false
+  }
+  if (botDeliveryWaits(delivery)) return true
+  if (delivery.passedAt !== undefined && delivery.passedInChat === true) {
+    return !delivery.steps.some((step) => step.state === 'running')
+  }
+  return false
 }
 
 /** The pull request a delivery opened, from its `pr` step. */

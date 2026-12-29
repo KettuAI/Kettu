@@ -15,15 +15,30 @@ startHostInspector()
 const parentPort = process.parentPort
 
 function channel(port: MessagePortMain): PortChannel {
+  let closed = false
+  const close = (): void => {
+    if (closed) return
+    closed = true
+    port.removeAllListeners('message')
+    port.removeAllListeners('close')
+    port.close()
+  }
   return {
-    send: (message) => port.postMessage(message),
+    send: (message) => {
+      if (!closed) port.postMessage(message)
+    },
     // The port queues what arrives until it starts, so nothing is lost before the listener.
     onMessage: (listener) => {
       port.on('message', (event) => listener(event.data))
       port.start()
     },
-    onClose: (listener) => port.on('close', listener),
-    close: () => port.close(),
+    onClose: (listener) => {
+      port.once('close', () => {
+        close()
+        listener()
+      })
+    },
+    close,
   }
 }
 

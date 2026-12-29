@@ -39,7 +39,10 @@ export function loadCards(hostId: string | null, maxAge = 0): Promise<void> {
   if (running) return running
   const read = hostAt(hostId, 'cards.list', undefined)
     .then(
-      ({ cards, waiting }) => ({ cards, waiting: waiting ?? null }),
+      (res) => ({
+        cards: Array.isArray(res?.cards) ? res.cards : NO_CARDS,
+        waiting: Array.isArray(res?.waiting) ? res.waiting : null,
+      }),
       // An older host has none, and one that is away keeps what it had.
       () => known ?? { cards: NO_CARDS, waiting: null },
     )

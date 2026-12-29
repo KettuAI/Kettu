@@ -169,4 +169,41 @@ describe('what the grid does not show', () => {
       B1: { f: '=1/0', v: '#DIV/0!', error: true },
     })
   })
+
+  it('keeps 256-char filter values intact and omits over-limit filter columns instead of truncating (#13405)', () => {
+    const long256 = 'a'.repeat(256)
+    const withLongFilter: Workbook = {
+      sheets: [
+        {
+          name: 'Data',
+          cells: { A1: 'Code', A2: long256, A3: '12' },
+          filter: { range: 'A1:A3', columns: { A: { values: ['12', long256] } } },
+        },
+      ],
+    }
+    const data = univerData(withLongFilter, FACE) as IWorkbookData
+    const keptMap = new Map(
+      withLongFilter.sheets.map((sheet, i) => [sheetId(i), keptOfSheet(sheet)]),
+    )
+    const roundTripped = workbookOf(data, withLongFilter, FACE, keptMap)
+    expect(roundTripped.sheets[0]!.filter).toEqual(withLongFilter.sheets[0]!.filter)
+    expect(parseWorkbook(workbookText(roundTripped))).toHaveProperty('book')
+
+    // Over-limit filter values in grid resources omit that column criterion rather than truncating.
+    const tooLong = 'b'.repeat(SHEET_LIMITS.filterValue + 1)
+    const overLimitData = structuredClone(data)
+    overLimitData.resources = [
+      {
+        name: 'SHEET_FILTER_PLUGIN',
+        data: JSON.stringify({
+          'sheet-0': {
+            ref: { startRow: 0, endRow: 2, startColumn: 0, endColumn: 0 },
+            filterColumns: [{ colId: 0, filters: { filters: ['12', tooLong] } }],
+          },
+        }),
+      },
+    ]
+    const readOverLimit = workbookOf(overLimitData, withLongFilter, FACE, keptMap)
+    expect(readOverLimit.sheets[0]!.filter).toEqual({ range: 'A1:A3' })
+  })
 })

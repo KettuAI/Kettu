@@ -16,7 +16,7 @@
   "nav": {
     "label": "项目和会话",
     "newSession": "新建会话",
-    "overview": "收件箱",
+    "overview": "总览",
     "search": "搜索",
     "activity": "活动",
     "activityBack": "再次点击回到项目列表",
@@ -74,7 +74,7 @@
     "collapseAllProjects": "折叠全部项目",
     "expandAllProjects": "展开全部项目",
     "signals": {
-      "overviewWaiting_other": "{{count}} 件要你做",
+      "overviewWaiting_other": "{{count}} 件等你处理",
       "overviewUnread_other": "{{count}} 条未读",
       "routinesRunning_other": "{{count}} 个在跑",
       "routinesWaiting_other": "{{count}} 个待批准",

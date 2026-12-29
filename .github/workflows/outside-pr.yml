@@ -1,0 +1,16 @@
+name: Outside pull request
+
+# Tells the author of a pull request from a fork how to sign the CLA. It runs from the default
+# branch with a token that can write, so it must never check out or run the pull request's code.
+on:
+  pull_request_target:
+    types: [opened]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  outside-pr:
+    uses: KettuAI/.github/.github/workflows/outside-pr.yml@main

@@ -189,7 +189,8 @@ function buildPartialBytes(
         selectedRaw.push(newRaw.lines[j]!)
       }
     }
-    const partialBytes = Buffer.concat([newRaw.bom, ...selectedRaw])
+    const partialBytes =
+      selectedRaw.length === 0 ? EMPTY_BYTES : Buffer.concat([newRaw.bom, ...selectedRaw])
     if (partialBytes.byteLength > DIFF_SIDE_LIMIT) {
       throw PARTIAL_ERRORS.tooLarge(relPath)
     }
@@ -207,7 +208,8 @@ function buildPartialBytes(
   // Deleted file (`!hasNew`): every remaining line comes straight from HEAD.
   if (!hasNew) {
     const keptRaw = applyChangesInLines(oldRaw.lines, [], changes)
-    const partialBytes = Buffer.concat([oldRaw.bom, ...keptRaw])
+    const partialBytes =
+      keptRaw.length === 0 ? EMPTY_BYTES : Buffer.concat([oldRaw.bom, ...keptRaw])
     if (partialBytes.byteLength > DIFF_SIDE_LIMIT) {
       throw PARTIAL_ERRORS.tooLarge(relPath)
     }

@@ -54,8 +54,11 @@ export const CUT_GRACE_MS = 2 * 60_000
 /** A webhook call is answered by then, before the connector's 10 seconds run out. */
 export const WEBHOOK_ANSWER_MS = 7_000
 
-/** How long a Kettu signature is remembered, so the same signed call opens no second session. */
+/** How long a timestamped webhook signature (Kettu/Gitee) is remembered for replay dedup. */
 export const WEBHOOK_SEEN_MS = 10 * 60_000
+
+/** How long an untimestamped GitHub webhook signature is remembered to prevent replay. */
+export const GITHUB_WEBHOOK_SEEN_MS = 30 * 24 * 60 * 60_000
 
 /** Waits before each further try of a callback; there are as many tries as waits plus one. */
 export const WEBHOOK_CALLBACK_RETRY_MS = [2_000, 10_000]

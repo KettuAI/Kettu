@@ -2209,7 +2209,7 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => {
               // Do not pollute `byId` with live updates for non-open archived sessions.
               continue
             }
-            if (!isOpen || (prev && !prev.archivedAt)) {
+            if (!isOpen || (prev && !prev.archivedAt && !next.autoArchived)) {
               toEvict.push(next.id)
             }
           } else if (lazyHost && next.archivedAt === null && (!prev || prev.archivedAt !== null)) {

@@ -8,10 +8,15 @@ import {
   formatAgentInboxFollowUpPrompt,
   shouldNotifySessionOnInboxAnswer,
   type AgentInboxAnswer,
+  type AgentInboxArtifact,
+  type AgentInboxFact,
+  type AgentInboxFinished,
   type AgentInboxItem,
+  type AgentInboxLink,
   type AgentInboxSender,
 } from '@shared/agent-inbox'
 import type { HostParams } from '@shared/agent-host'
+import type { AutoArchiveSummaryPayload } from '@shared/session-auto-archive'
 import type { FromDevice, FromKettuEvent } from '@shared/thread'
 import { HostError } from '../errors'
 import type { InboxSessionMeta } from '../inbox/auto-report'
@@ -20,9 +25,24 @@ import type { PostInboxRequest, PostInboxResult } from '../inbox/tools'
 import type { PortHub } from '../rpc'
 import type { StoredBlob } from '../threads/model'
 
+export interface AutoArchiveSummaryInput {
+  title: string
+  context: string
+  notDone?: string
+  facts?: AgentInboxFact[]
+  artifacts?: AgentInboxArtifact[]
+  link?: AgentInboxLink
+  suggestions?: string[]
+  finished?: AgentInboxFinished
+}
+
 export interface HostInboxSessions {
   has(sessionId: string): boolean
   inboxSessionMeta(sessionId: string): InboxSessionMeta | null
+  buildAutoArchiveFinished?(
+    sessionId: string,
+    fallbackDurationMs?: number,
+  ): Promise<AgentInboxFinished | undefined>
   noteTurnPostedFailedInbox?(sessionId: string): void
   storeSessionBlobs(sessionId: string, blobs: readonly StoredBlob[]): boolean
   deliverInboxAnswer(
@@ -31,6 +51,7 @@ export interface HostInboxSessions {
     event: FromKettuEvent,
     portId?: string,
     device?: FromDevice,
+    options?: { unarchive?: boolean },
   ): Promise<boolean>
   isMarkedUnread(sessionId: string): boolean
   markUnread(sessionId: string, unread: boolean, byUser?: boolean): void
@@ -194,6 +215,65 @@ export class HostInboxController {
     return { id: created.id, title: created.title, status: 'open' }
   }
 
+  async postAutoArchiveSummary(
+    sessionId: string,
+    req: AutoArchiveSummaryInput,
+    options?: { botWork?: boolean },
+  ): Promise<AgentInboxItem> {
+    const sessions = this.deps.sessions()
+    const meta = sessions.inboxSessionMeta(sessionId)
+    if (!meta) {
+      throw new HostError('not_found', `Session "${sessionId}" is not available for Inbox summary.`)
+    }
+    return this.deps.store.upsertAutoArchiveSummary(
+      {
+        ...meta,
+        // Keep each Bot work summary as its own session-scoped row (displaying the Bot avatar via
+        // `botId` and work title via `taskTitle`) instead of collapsing into the Bot's main chat.
+        ...(options?.botWork ? { sender: { kind: 'session', id: sessionId } } : {}),
+        kind: 'report',
+        renderKind: 'report',
+        title: req.title,
+        context: req.context,
+        ...(req.notDone !== undefined ? { notDone: req.notDone } : {}),
+        ...(req.facts && req.facts.length > 0 ? { facts: req.facts } : {}),
+        ...(req.artifacts && req.artifacts.length > 0 ? { artifacts: req.artifacts } : {}),
+        ...(req.link ? { link: req.link } : {}),
+        ...(req.suggestions && req.suggestions.length > 0 ? { suggestions: req.suggestions } : {}),
+        ...(req.finished ? { finished: req.finished } : {}),
+        autoArchiveSummary: true,
+        sessionArchived: false,
+        unread: true,
+      },
+      options?.botWork ? { reuseOpenSessionItem: true } : undefined,
+    )
+  }
+
+  /** Writes a Bot work auto-archive summary durably first, then runs `doArchive`; never archives on write failure. */
+  async archiveWithBotWorkSummary(
+    sessionId: string,
+    summary: AutoArchiveSummaryPayload,
+    doArchive: (inboxItemId: string) => Promise<void>,
+  ): Promise<void> {
+    const finished = await this.deps
+      .sessions()
+      .buildAutoArchiveFinished?.(sessionId, summary.durationMs)
+    const posted = await this.postAutoArchiveSummary(
+      sessionId,
+      {
+        title: summary.title,
+        context: summary.context,
+        ...(summary.notDone !== undefined ? { notDone: summary.notDone } : {}),
+        ...(summary.facts ? { facts: summary.facts } : {}),
+        ...(summary.link ? { link: summary.link } : {}),
+        ...(summary.suggestions ? { suggestions: summary.suggestions } : {}),
+        ...(finished ? { finished } : {}),
+      },
+      { botWork: true },
+    )
+    await doArchive(posted.id)
+  }
+
   async answer(
     params: { id: string; answer: AgentInboxAnswer; label?: string },
     portId?: string,
@@ -211,7 +291,7 @@ export class HostInboxController {
           : params.answer === 'decline'
             ? 'Declined'
             : AGENT_INBOX_ARCHIVED_LABEL
-    const item = this.deps.store.markAnswered(params.id, params.answer, {
+    let item = this.deps.store.markAnswered(params.id, params.answer, {
       label: resolvedLabel,
       outcome,
     })
@@ -233,7 +313,9 @@ export class HostInboxController {
       try {
         delivered = await this.deps
           .sessions()
-          .deliverInboxAnswer(open.sessionId, prompt, event, portId, device)
+          .deliverInboxAnswer(open.sessionId, prompt, event, portId, device, {
+            unarchive: requireDelivery,
+          })
       } catch (error) {
         if (requireDelivery) {
           this.deps.store.restoreSnapshot(open)
@@ -247,6 +329,7 @@ export class HostInboxController {
           'Could not deliver your answer because the session is no longer available.',
         )
       }
+      item = this.deps.store.get(params.id) ?? item
     }
     return { item }
   }

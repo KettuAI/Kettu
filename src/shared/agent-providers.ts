@@ -1080,7 +1080,9 @@ export function isKettuManagedModelValue(value: string): boolean {
     lower === 'custom:kettu' ||
     lower === KIMI_KETTU_MODEL ||
     lower.startsWith(HERMES_KETTU_MODEL_PREFIX) ||
-    lower.startsWith('custom:kettu-')
+    lower.startsWith('custom:kettu-') ||
+    lower.startsWith('custom_provider:kettu/') ||
+    lower.startsWith('custom_provider:kettu-')
   )
 }
 

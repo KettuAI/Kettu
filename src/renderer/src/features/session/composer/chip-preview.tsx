@@ -255,8 +255,10 @@ function ModelChipPreview({
   const dot = useAgentDot(chip.model.agentId, targetHostId)
   const modeId = chip.model.mode ?? null
   const modeLabel = chip.model.modeLabel ?? modeId
-  const look = modeId ? modeLook(modeId) : null
-  const modeIsFull = Boolean(modeId && (look === 'full' || isFullAccessMode(modeId)))
+  const look = modeId ? modeLook(modeId, chip.model.agentId) : null
+  const modeIsFull = Boolean(
+    modeId && (look === 'full' || isFullAccessMode(modeId, chip.model.agentId)),
+  )
   return (
     <div className="flex w-76 max-w-full flex-col gap-1.5 p-2.5">
       <div className="flex items-center gap-2 text-small">

@@ -98,6 +98,7 @@ function harness(
     directSwitch?: boolean
     tier?: AccessTier
     detectSignIn?: (url: string) => Promise<McpOAuth | null>
+    catalog?: readonly CatalogServer[]
   },
 ) {
   let servers = start
@@ -151,7 +152,8 @@ function harness(
       detectedUrls.push(url)
       return options?.detectSignIn ? await options.detectSignIn(url) : null
     },
-    catalogServer: async (id) => (id === CATALOG.id ? CATALOG : null),
+    catalogServer: async (id) =>
+      (options?.catalog ?? [CATALOG]).find((entry) => entry.id === id) ?? null,
     put: async (next) => {
       puts.push(next)
       const byId = new Map(servers.map((server) => [server.id, server]))
@@ -606,5 +608,55 @@ describe('pre-approval outbound probe boundary for add_mcp_server', () => {
     expect(h.puts).toHaveLength(1)
     expect(h.recorded).toHaveLength(1)
     await vi.waitFor(() => expect(h.checkedServers).toHaveLength(1))
+  })
+
+  it('names <vendor>/mcp and <vendor>/mcp-server registry installs after title/vendor instead of mcp (#13474)', async () => {
+    const notion: CatalogServer = {
+      ...CATALOG,
+      id: 'com.notion/mcp',
+      title: 'Notion',
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://mcp.notion.com/mcp',
+        headers: [],
+        oauth: { flow: 'browser' },
+      },
+    }
+    const stripe: CatalogServer = {
+      ...CATALOG,
+      id: 'com.stripe/mcp',
+      title: 'Stripe',
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://mcp.stripe.com/mcp',
+        headers: [],
+        oauth: { flow: 'browser' },
+      },
+    }
+    const miro: CatalogServer = {
+      ...CATALOG,
+      id: 'io.github.miroapp/mcp-server',
+      title: 'Miro',
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://mcp.miro.com/mcp',
+        headers: [],
+        oauth: { flow: 'browser' },
+      },
+    }
+
+    const h = harness([], INSIGHT, { tier: 'full', catalog: [notion, stripe, miro] })
+    await h.tools.call(CALLER, ADD_MCP_SERVER, { catalog: notion.id })
+    await h.tools.call(CALLER, ADD_MCP_SERVER, { catalog: stripe.id })
+    await h.tools.call(CALLER, ADD_MCP_SERVER, { catalog: miro.id })
+
+    expect(h.servers().map((server) => ({ id: server.id, name: server.name }))).toEqual([
+      { id: 'com.notion/mcp', name: 'notion' },
+      { id: 'com.stripe/mcp', name: 'stripe' },
+      { id: 'io.github.miroapp/mcp-server', name: 'miro' },
+    ])
   })
 })

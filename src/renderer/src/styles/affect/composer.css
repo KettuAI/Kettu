@@ -805,6 +805,23 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
     clip-path: inset(50%);
   }
 }
+/* Touch's wider buttons leave the name no room on a phone, where the row would push Send out. */
+@media (pointer: coarse) {
+  @container (max-width: 380px) {
+    .kettu-composer .ui-ccc__approval:not(.kettu-option) {
+      width: 28px;
+      min-width: 28px;
+      padding: 0;
+      justify-content: center;
+    }
+    .kettu-composer .ui-ccc__approval:not(.kettu-option) .ui-ccc__approval-text {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      clip-path: inset(50%);
+    }
+  }
+}
 /* Last, over the rules above: every name whole, to see whether the row has room for them. */
 .kettu-composer[data-options='measure']
   :is(.ui-ccc__group, .ui-ccc__swap, .ui-ccc__approval, .kettu-model-picker) {

@@ -14,6 +14,7 @@ import {
   OPTION_IDS as CLAUDE_OPTION_IDS,
 } from './claude/config'
 import { EFFORT_ID as CODEX_EFFORT_ID } from './codex/config'
+import { isManagedProviderKey, managedProviderKey } from './providers/backup'
 import { modelOption } from './workflow/host-agents'
 
 /** A model an agent offers; `efforts` is null when Kettu has not yet seen the ones it offers. */
@@ -336,6 +337,35 @@ export function pickedValues(
       return { error: `${agent.name} offers no choice of model here. Leave model out.` }
     }
     let resolvedModel: string | null = choices.includes(pick.model) ? pick.model : null
+    if (resolvedModel === null) {
+      const slash = pick.model.indexOf('/')
+      if (slash > 0 && isManagedProviderKey(pick.model.slice(0, slash))) {
+        const key = pick.model.slice(0, slash).toLowerCase()
+        const bare = pick.model.slice(slash + 1).trim()
+        if (bare) {
+          const providerMatch = choiceList.find((choice) => {
+            const decoded = decodeProviderModelChoice(choice.value)
+            return (
+              decoded !== null &&
+              managedProviderKey(decoded.providerId) === key &&
+              decoded.modelId === bare
+            )
+          })
+          if (providerMatch) {
+            resolvedModel = providerMatch.value
+          } else {
+            const nativeMatches = choiceList.filter(
+              (choice) =>
+                decodeProviderModelChoice(choice.value) === null &&
+                (choice.modelId === bare ||
+                  choice.value === bare ||
+                  choice.value.endsWith(`/${bare}`)),
+            )
+            if (nativeMatches.length === 1) resolvedModel = nativeMatches[0]!.value
+          }
+        }
+      }
+    }
     if (resolvedModel === null) {
       const bareMatches = choiceList.filter(
         (choice) => decodeProviderModelChoice(choice.value)?.modelId === pick.model,

@@ -487,11 +487,13 @@ function WorkflowCard({ entry, view }: { entry: WireWorkflowEntry; view: EntryVi
   const steps = entry.workflow ? localSteps(entry.workflow, i18n.language) : []
   const maker: Maker = kettuPublisher(entry)
     ? KETTU_MAKER
-    : {
-        name: entry.origin?.kind === 'community' ? entry.origin.handle : t('workflow.by.you'),
-        page: null,
-        shape: 'person',
-      }
+    : entry.origin?.kind === 'community'
+      ? listingMaker({ handle: entry.origin.handle, official: entry.origin.official === true })
+      : {
+          name: t('workflow.by.you'),
+          page: null,
+          shape: 'person',
+        }
   return (
     <MarketCard
       {...view}

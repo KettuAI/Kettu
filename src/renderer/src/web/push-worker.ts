@@ -41,6 +41,17 @@ function commandOf(content: WebPushContent): AppCommand {
     case 'device-joined':
       return { kind: 'open-settings', section: 'remote' }
     default:
+      if (
+        content.kind === 'turn-ended' &&
+        typeof content.inboxItemId === 'string' &&
+        content.inboxItemId
+      ) {
+        return {
+          kind: 'open-inbox-item',
+          itemId: content.inboxItemId,
+          sessionId: content.sessionId,
+        }
+      }
       return { kind: 'open-session', sessionId: content.sessionId }
   }
 }

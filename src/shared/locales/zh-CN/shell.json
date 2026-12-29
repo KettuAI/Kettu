@@ -116,7 +116,7 @@
     "addFiles": "添加文件或照片",
     "addMenu": "打开 + 菜单",
     "captureArea": "截取区域到输入框",
-    "stashPrompt": "暂存草稿或展开暂存列表",
+    "stashPrompt": "暂存草稿或打开暂存箱",
     "toggleTerminal": "显示或隐藏终端",
     "newTerminal": "新建终端",
     "askSelection": "询问选中的内容",
@@ -154,7 +154,7 @@
       "search": "搜索",
       "activity": "活动",
       "new-session": "新建会话",
-      "overview": "收件箱",
+      "overview": "总览",
       "all-history": "历史记录",
       "terminal": "终端",
       "settings": "设置"
@@ -173,7 +173,7 @@
     },
     "places": {
       "newSession": "新建会话",
-      "overview": "收件箱",
+      "overview": "总览",
       "usage": "用量",
       "routines": "定时任务",
       "newRoutine": "新建定时任务",

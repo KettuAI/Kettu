@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# First review of community pull requests. It comments only; the maintainer approves.
+reviews:
+  profile: chill
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - '^dev$'
+    ignore_usernames:
+      - Amigoer
+      - dependabot[bot]
+  path_instructions:
+    - path: '**/*'
+      instructions: >-
+        Report only defects that matter: crashes, data loss, races, security problems, behavior that
+        does not match the description, and changes outside its scope. Skip style and naming.
+        Call out any change to workflows, dependencies, signing, updates, permissions, remote access
+        or licenses, and any code that looks copied from another project.

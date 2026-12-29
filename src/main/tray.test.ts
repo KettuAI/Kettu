@@ -369,3 +369,102 @@ describe('KettuTray macOS menu accelerators', () => {
     }
   })
 })
+
+describe('KettuTray Windows context menu reliability (#13483)', () => {
+  it('pops up the Windows tray menu on demand on right-click without static setContextMenu churn', async () => {
+    execFileMock.mockImplementation((_cmd, _args, _opts, cb: ExecFileCallback) => {
+      cb(null, '    SystemUsesLightTheme    REG_DWORD    0x0\r\n', '')
+    })
+    const reloadWindow = vi.fn()
+    const restart = vi.fn()
+    const deps = { ...makeDeps('win32'), reloadWindow, restart }
+    const tray = new KettuTray(deps)
+
+    try {
+      tray.start()
+      await flushMicrotasks()
+      const nativeTray = trayInstances[0]!
+      expect(nativeTray.setContextMenu).not.toHaveBeenCalled()
+
+      // Background busy/remote updates must not rebuild or replace a static Windows HMENU.
+      const buildsBefore = buildFromTemplateMock.mock.calls.length
+      tray.setBusy({ running: 2, waiting: 1 })
+      tray.setRemote({ state: 'on', online: ['p1'] })
+      expect(nativeTray.setContextMenu).not.toHaveBeenCalled()
+      expect(buildFromTemplateMock.mock.calls.length).toBe(buildsBefore)
+
+      // Right-clicking builds fresh state and pops up the menu on demand.
+      nativeTray.emit('right-click')
+      expect(nativeTray.popUpContextMenu).toHaveBeenCalledTimes(1)
+      const template = buildFromTemplateMock.mock.lastCall?.[0] ?? []
+      expect(template.some((item) => item.label === 'Reload window')).toBe(true)
+      expect(template.some((item) => item.label === 'Restart Kettu')).toBe(true)
+      expect(template.some((item) => item.label === 'Quit Kettu')).toBe(true)
+    } finally {
+      tray.stop()
+    }
+  })
+
+  it('falls back to a minimal recovery menu when shortcut/menu building throws or popUpContextMenu fails', () => {
+    execFileMock.mockImplementation((_cmd, _args, _opts, cb: ExecFileCallback) => {
+      cb(null, '', '')
+    })
+    const deps = {
+      ...makeDeps('win32'),
+      reloadWindow: vi.fn(),
+      restart: vi.fn(),
+      shortcuts: () => {
+        throw new Error('settings store locked')
+      },
+    }
+    const tray = new KettuTray(deps)
+
+    try {
+      tray.start()
+      const nativeTray = trayInstances[0]!
+      nativeTray.popUpContextMenu.mockImplementationOnce(() => {
+        throw new Error('primary HMENU rejected')
+      })
+
+      nativeTray.emit('right-click')
+
+      // Primary popUpContextMenu failed, so KettuTray retried with the guaranteed recovery menu.
+      expect(nativeTray.popUpContextMenu).toHaveBeenCalledTimes(2)
+      const recoveryTemplate = buildFromTemplateMock.mock.lastCall?.[0] ?? []
+      const labels = recoveryTemplate.map((item) => item.label).filter(Boolean)
+      expect(labels).toEqual(['Open Kettu', 'Reload window', 'Restart Kettu', 'Quit Kettu'])
+
+      // Clicking Quit in the recovery menu still executes cleanly.
+      const quitItem = recoveryTemplate.find((item) => item.label === 'Quit Kettu')
+      quitItem?.click?.({} as Electron.MenuItem, undefined, {} as Electron.KeyboardEvent)
+      expect(deps.quit).toHaveBeenCalledTimes(1)
+    } finally {
+      tray.stop()
+    }
+  })
+
+  it('guards against re-entrant right-click popUpContextMenu calls while a modal menu is open', () => {
+    execFileMock.mockImplementation((_cmd, _args, _opts, cb: ExecFileCallback) => {
+      cb(null, '', '')
+    })
+    const tray = new KettuTray(makeDeps('win32'))
+
+    try {
+      tray.start()
+      const nativeTray = trayInstances[0]!
+      nativeTray.popUpContextMenu.mockImplementationOnce(() => {
+        // Simulate a re-entrant right-click arriving while the OS popup menu is modal.
+        nativeTray.emit('right-click')
+      })
+
+      nativeTray.emit('right-click')
+      expect(nativeTray.popUpContextMenu).toHaveBeenCalledTimes(1)
+
+      // Once the modal popup unwinds, subsequent right-clicks work normally.
+      nativeTray.emit('right-click')
+      expect(nativeTray.popUpContextMenu).toHaveBeenCalledTimes(2)
+    } finally {
+      tray.stop()
+    }
+  })
+})

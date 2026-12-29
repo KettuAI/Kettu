@@ -2,7 +2,9 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test } from 'vitest'
+import type { Theme } from '@shared/themes'
 import { Graphics, parseGraphics } from './graphics'
+import { resolveWindowMaterial } from './theme-window'
 
 let folder = ''
 beforeEach(async () => {
@@ -63,5 +65,29 @@ test('saves the choice and the closed notice at the same time', async () => {
   expect(parseGraphics(await readFile(join(folder, 'graphics.json'), 'utf8'))).toEqual({
     acceleration: false,
     crashedAt: null,
+  })
+})
+
+test('forces opaque Windows window material when hardware acceleration is disabled (#13483)', () => {
+  const acrylicTheme = {
+    window: { material: 'acrylic' },
+  } as unknown as Theme
+  const micaTheme = {
+    window: { material: 'mica' },
+  } as unknown as Theme
+
+  expect(resolveWindowMaterial(acrylicTheme, 'dark', 'win32', false, true)).toEqual({
+    kind: 'material',
+    material: 'acrylic',
+  })
+  expect(resolveWindowMaterial(micaTheme, 'dark', 'win32', false, true)).toEqual({
+    kind: 'material',
+    material: 'mica',
+  })
+  expect(resolveWindowMaterial(acrylicTheme, 'dark', 'win32', false, false)).toEqual({
+    kind: 'opaque',
+  })
+  expect(resolveWindowMaterial(micaTheme, 'dark', 'win32', false, false)).toEqual({
+    kind: 'opaque',
   })
 })

@@ -66,42 +66,103 @@ const OPERATOR_IN: Record<string, FilterOperator> = {
   lessThanOrEqual: '<=',
 }
 
-function filterIn(node: XmlNode): SheetFilter | null {
+export interface FilterLimits {
+  filterValues: number
+  filterValue: number
+}
+
+export interface ParsedAutoFilter {
+  filter: SheetFilter | null
+  lostColumns: number
+}
+
+/**
+ * Parses an `<autoFilter>` element into a `SheetFilter` and counts any `<filterColumn>` entries
+ * whose criteria cannot be represented losslessly within `limits`. A column that exceeds the
+ * limits or uses unsupported criteria is omitted whole rather than truncated so rows matching the
+ * dropped criteria are never hidden.
+ */
+export function parseAutoFilter(
+  node: XmlNode,
+  limits: FilterLimits = SHEET_LIMITS,
+): ParsedAutoFilter {
   const ref = node.attrs.ref
   const range = ref ? parseRange(ref) : null
-  if (!range || range.r2 >= SHEET_LIMITS.rows || range.c2 >= SHEET_LIMITS.columns) return null
+  if (!range || range.r2 >= SHEET_LIMITS.rows || range.c2 >= SHEET_LIMITS.columns) {
+    return { filter: null, lostColumns: 0 }
+  }
   const columns: Record<string, FilterColumn> = {}
+  let lostColumns = 0
   for (const column of children(node, 'filterColumn')) {
+    if (column.children.length === 0) continue
     const offset = Number(column.attrs.colId)
-    if (!Number.isSafeInteger(offset) || offset < 0 || range.c1 + offset > range.c2) continue
+    if (!Number.isSafeInteger(offset) || offset < 0 || range.c1 + offset > range.c2) {
+      lostColumns++
+      continue
+    }
     const letters = columnName(range.c1 + offset)
     const filters = child(column, 'filters')
     const custom = child(column, 'customFilters')
-    if (filters) {
-      const values = children(filters, 'filter')
-        .map((f) => f.attrs.val ?? '')
-        .filter((v) => v.length <= SHEET_LIMITS.filterValue)
-        .slice(0, SHEET_LIMITS.filterValues)
+    if (filters && column.children.length === 1) {
+      if (filters.children.some((c) => c.name !== 'filter')) {
+        lostColumns++
+        continue
+      }
+      const items = children(filters, 'filter')
+      if (items.length > limits.filterValues) {
+        lostColumns++
+        continue
+      }
+      const values = items.map((f) => f.attrs.val ?? '')
+      if (values.some((v) => v.length > limits.filterValue)) {
+        lostColumns++
+        continue
+      }
       const blank = filters.attrs.blank === '1' || filters.attrs.blank === 'true'
       columns[letters] = blank ? { values, blank } : { values }
-    } else if (custom) {
-      const rules: FilterRule[] = children(custom, 'customFilter')
-        .slice(0, 2)
-        .flatMap((f) => {
-          const op = OPERATOR_IN[f.attrs.operator ?? 'equal']
-          const raw = f.attrs.val ?? ''
-          if (!op || raw.length > SHEET_LIMITS.filterValue) return []
-          const n = Number(raw)
-          return [{ op, value: raw.trim() !== '' && Number.isFinite(n) ? n : raw }]
-        })
-      if (rules.length === 0) continue
+    } else if (custom && column.children.length === 1) {
+      if (custom.children.some((c) => c.name !== 'customFilter')) {
+        lostColumns++
+        continue
+      }
+      const items = children(custom, 'customFilter')
+      if (items.length === 0 || items.length > 2) {
+        lostColumns++
+        continue
+      }
+      const rules: FilterRule[] = []
+      let valid = true
+      for (const f of items) {
+        const op = OPERATOR_IN[f.attrs.operator ?? 'equal']
+        const raw = f.attrs.val ?? ''
+        if (!op || raw.length > limits.filterValue) {
+          valid = false
+          break
+        }
+        const n = Number(raw)
+        rules.push({ op, value: raw.trim() !== '' && Number.isFinite(n) ? n : raw })
+      }
+      if (!valid) {
+        lostColumns++
+        continue
+      }
       const and = custom.attrs.and === '1' || custom.attrs.and === 'true'
       columns[letters] = and ? { rules, and } : { rules }
+    } else {
+      lostColumns++
     }
   }
-  return Object.keys(columns).length > 0
-    ? { range: rangeOf(range), columns }
-    : { range: rangeOf(range) }
+  return {
+    filter:
+      Object.keys(columns).length > 0
+        ? { range: rangeOf(range), columns }
+        : { range: rangeOf(range) },
+    lostColumns,
+  }
+}
+
+function filterIn(node: XmlNode): SheetFilter | null {
+  return parseAutoFilter(node).filter
 }
 
 function rangeOf(range: CellRange): string {

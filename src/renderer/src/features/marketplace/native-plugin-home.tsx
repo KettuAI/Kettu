@@ -359,19 +359,16 @@ function NativePage({ plugin, back }: { plugin: NativePluginRecord; back: ItemBa
         }}
         action={action}
         menu={<MoreMenu name={name} actions={actions} />}
-        state={
-          status && (
-            <>
-              {status}
-              {!onDemand && (
-                <SettingSwitch
-                  label={t('listing.switch', { name })}
-                  checked={plugin.enabled}
-                  disabled={off}
-                  onChange={turn}
-                />
-              )}
-            </>
+        state={status}
+        toggle={
+          status &&
+          !onDemand && (
+            <SettingSwitch
+              label={t('listing.switch', { name })}
+              checked={plugin.enabled}
+              disabled={off}
+              onChange={turn}
+            />
           )
         }
         facts={[

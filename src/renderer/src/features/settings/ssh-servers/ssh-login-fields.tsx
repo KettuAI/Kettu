@@ -38,6 +38,7 @@ import {
   type SshLoginDraft,
   type SshLoginMethod,
 } from './ssh-login-draft'
+import { formatCredentialOriginSummary } from './ssh-format'
 import { SshSelect } from './ssh-select'
 
 /** A password field with show / hide. */
@@ -134,7 +135,9 @@ export function SavedLoginMenu({
               />
               <span className="ss-mi-text">
                 <b>{cred.name}</b>
-                <small>{loginUsersText(users, t)}</small>
+                <small>
+                  {formatCredentialOriginSummary(cred, t)} · {loginUsersText(users, t)}
+                </small>
               </span>
               {users.length === 0 && (
                 <button

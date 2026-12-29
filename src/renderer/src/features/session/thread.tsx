@@ -61,6 +61,7 @@ import { resetTurnStepsExpanded } from './entries/turn-steps-model'
 import { FindInSession } from './find/find-in-session'
 import { JumpToLatest } from './jump-to-latest'
 import { LimitReachedNotice } from './limit-reached-part'
+import { AutoArchivedThreadBar } from './session-states'
 import { useSideChat } from '@renderer/features/side-window/side-context'
 import { SideMarks } from '@renderer/features/side-window/side-marks'
 import { MessageOutline } from './outline/message-outline'
@@ -2325,6 +2326,7 @@ export const Thread = memo(function Thread({
               <SwarmThreadApprovals sessionId={sessionId} />
               <LimitReachedNotice sessionId={sessionId} agentName={agentName} locked={locked} />
               <BotLastSyncLine sessionId={sessionId} />
+              <AutoArchivedThreadBar sessionId={sessionId} />
               <ReplyMarks
                 sessionId={sessionId}
                 viewport={viewport}

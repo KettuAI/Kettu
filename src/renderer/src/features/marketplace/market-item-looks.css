@@ -268,10 +268,6 @@ p.mkt-under > button {
   margin-left: auto;
   font-weight: 400;
 }
-/* with no main button, the menu stands over the state */
-.mkt-side__go:has(> .mkt-side__none):has(+ .mkt-state-row) {
-  translate: 0 -3px;
-}
 /* a face straight on the ground of its pack */
 .mkt-face-tile > .mx-ap-tile[data-mode='fullBleed'] {
   --ap-sz: 100% !important;

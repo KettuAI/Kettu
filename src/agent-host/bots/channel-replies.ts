@@ -269,11 +269,27 @@ export class ChannelReplies {
       return
     }
     if (!this.armed.has(sessionId)) return
-    this.forgetTurn(sessionId)
     // Read before anything waits: a queued message may start the next turn right after this one.
     const turn = this.host.sessions.chatTurn?.(sessionId) ?? null
+    if (update.lastTurnReason === 'cancelled') {
+      // An intermediate cancel from a `promptRequired` steer fallback may arrive while the
+      // follow-up turn is already running: keep this chat armed and preserve attached files.
+      if (this.host.sessions.isSessionRunning(sessionId)) return
+      const completedAfterSteer =
+        turn !== null &&
+        (turn.stopReason === 'end_turn' ||
+          (turn.steered === true &&
+            turn.repliedAfterSteer !== false &&
+            Boolean(turn.reply?.trim())))
+      if (!completedAfterSteer) {
+        this.forgetTurn(sessionId)
+        this.files.take(sessionId)
+        return
+      }
+    }
+    this.forgetTurn(sessionId)
     const files = this.files.take(sessionId)
-    if (!turn || turn.origin.kind === 'kettu' || update.lastTurnReason === 'cancelled') return
+    if (!turn || turn.origin.kind === 'kettu') return
     const text = turn.reply?.trim() ?? ''
     await this.answerTurn(bot, chat, sessionId, turn.origin, {
       failed: status === 'failed' || update.lastTurnReason === 'failed' || Boolean(update.error),

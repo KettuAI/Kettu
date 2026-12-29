@@ -6,6 +6,7 @@ import { BotIcon, Folder01Icon, UserMultipleIcon } from '@hugeicons/core-free-ic
 import { useTranslation } from 'react-i18next'
 import { botToolOf, isForChosenBots } from '@shared/bot-tools'
 import type { BotView } from '@shared/bots'
+import { DropdownMenuSeparator } from '@renderer/components/ui/dropdown-menu'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
@@ -30,10 +31,6 @@ function useAgentsWord(): (agents: AgentChoice) => string {
     }
     return nameList(agents.map((agent) => agentName(agent)))
   }
-}
-
-function MenuLine() {
-  return <div className="mkt-menu-line" role="separator" />
 }
 
 /** The agents that have it: all, those added later too, or the ones picked. */
@@ -69,7 +66,7 @@ export function AgentsPick({
               onChange('all')
             }}
           />
-          {agents.length > 0 && <MenuLine />}
+          {agents.length > 0 && <DropdownMenuSeparator />}
           {agents.map((agent) => {
             const on = picked.includes(agent.id)
             return (
@@ -166,7 +163,7 @@ function SessionsPick({ onProjects, ...of }: ProjectsOf & { onProjects: () => vo
           )}
           {bots.length > 0 && (
             <>
-              <MenuLine />
+              <DropdownMenuSeparator />
               <div className="mkt-menu-head">{t('marketplace:market.item.onlyBots')}</div>
               {bots.map((bot) => {
                 const on = chosen && having.some((other) => other.id === bot.id)

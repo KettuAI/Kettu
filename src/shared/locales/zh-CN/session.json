@@ -1959,7 +1959,9 @@
     "agentTurnedOff": "{{agent}} 已停用",
     "openAgent": "打开智能体",
     "botMovedComposer": "这个 Bot 已移到另一台电脑。这段对话留在这里，只能查看。",
-    "archivedComposer": "这个会话已归档，不能再发消息。",
+    "archivedComposer": "这个会话已归档。",
+    "autoArchivedLine": "总结已发到收件箱，会话已归档",
+    "archivedReplyPlaceholder": "说一句就恢复，接着干…",
     "archivedProjectComposer": "此会话所属的项目（{{project}}）已归档，不能再发消息。",
     "restore": "恢复",
     "restoreProject": "恢复项目",
@@ -1997,6 +1999,11 @@
     "off": "不会自动继续",
     "cancel": "取消自动继续",
     "cancelFailed": "没能取消自动继续"
+  },
+  "remoteCompat": {
+    "hostTooOld": "那台电脑上的 Kettu 需要升级到 {{version}} 或更高版本才能使用此功能，请更新后重试。",
+    "hostTooOldNamed": "请将「{{host}}」上的 Kettu 更新到 {{version}} 或更高版本后再使用此功能。",
+    "hostTooOldNamedVersion": "「{{host}}」当前运行的是 Kettu {{currentVersion}}，暂不支持此功能。请将「{{host}}」上的 Kettu 更新到 {{version}} 或更高版本。"
   },
   "continueTurn": {
     "continue": "继续",

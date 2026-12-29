@@ -161,12 +161,15 @@ export function resolveTargetAgentModes(input: {
   }
 
   const allowedModes = allFromOptions.filter((choice) => {
-    if (ceilingRank === null || !isRankedHarness(targetHarness)) return true
+    if (ceilingRank === null) return true
+    if (!isRankedHarness(targetHarness)) {
+      return ceilingRank >= 4 || !isFullAccessMode(choice.id, targetAgentId)
+    }
     if (isUnrestrictedSandboxMode(choice.id)) {
       return ceilingRank >= 4 || parentMode?.value === choice.id
     }
     const rank = permissionModeRank(targetHarness, choice.id)
-    if (rank === null) return !isFullAccessMode(choice.id)
+    if (rank === null) return !isFullAccessMode(choice.id, targetAgentId)
     return rank <= ceilingRank
   })
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CoalescedSaveQueue } from './theme-tweak-queue'
+import { CoalescedSaveQueue, FrameCoalescer } from './theme-tweak-queue'
 
 interface FakeTimerHost {
   schedule: (callback: () => void, delayMs: number) => number
@@ -250,5 +250,46 @@ describe('CoalescedSaveQueue', () => {
     timers.advance(500)
     await Promise.resolve()
     expect(saved).toEqual([])
+  })
+})
+
+describe('FrameCoalescer (#12897)', () => {
+  it('coalesces rapid continuous edits into one commit per animation frame and supports flush/cancel', () => {
+    let nextId = 1
+    const frames = new Map<number, () => void>()
+    const committed: string[] = []
+    const coalescer = new FrameCoalescer<string>({
+      commit: (val) => committed.push(val),
+      requestFrame: (cb) => {
+        const id = nextId++
+        frames.set(id, cb)
+        return id
+      },
+      cancelFrame: (handle) => {
+        if (typeof handle === 'number') frames.delete(handle)
+      },
+    })
+
+    coalescer.schedule('#111111')
+    coalescer.schedule('#222222')
+    coalescer.schedule('#333333')
+    expect(frames.size).toBe(1)
+    expect(committed).toEqual([])
+
+    for (const [id, cb] of [...frames]) {
+      frames.delete(id)
+      cb()
+    }
+    expect(committed).toEqual(['#333333'])
+
+    coalescer.schedule('#444444')
+    coalescer.flush('#555555')
+    expect(frames.size).toBe(0)
+    expect(committed).toEqual(['#333333', '#555555'])
+
+    coalescer.schedule('#666666')
+    coalescer.cancel()
+    expect(frames.size).toBe(0)
+    expect(committed).toEqual(['#333333', '#555555'])
   })
 })

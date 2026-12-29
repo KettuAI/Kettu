@@ -4,12 +4,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotRequest } from '@shared/bots'
 import { DeliveryActions } from './delivery-actions'
 import { HeldCleanups } from './held-cleanups'
+import { HELD_CLEANUP_CHECK_MS } from './manager-timings'
 
 const MINUTE = 60_000
 const DAY = 24 * 60 * MINUTE
 
 beforeEach(() => void vi.useFakeTimers())
 afterEach(() => void vi.useRealTimers())
+
+/**
+ * Moves the clock one check at a time and lets each check finish. The async timers of Vitest wait
+ * for a real timer at every step: a day is 17,280 of them, over 15 s on a busy machine.
+ */
+async function advance(ms: number): Promise<void> {
+  for (let passed = 0; passed < ms; passed += HELD_CLEANUP_CHECK_MS) {
+    vi.advanceTimersByTime(HELD_CLEANUP_CHECK_MS)
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  }
+}
 
 function setup() {
   const request = {
@@ -55,11 +67,11 @@ describe('a held cleanup', () => {
     const h = setup()
     if (what === 'session') h.request.sessionId = null
     else h.state.worktree = false
-    await vi.advanceTimersByTimeAsync(MINUTE)
+    await advance(MINUTE)
     expect(h.heldCleanups.snapshot()).toEqual([])
     expect(h.remove).not.toHaveBeenCalled()
     const checks = h.disposed.mock.calls.length
-    await vi.advanceTimersByTimeAsync(DAY)
+    await advance(DAY)
     expect(h.disposed).toHaveBeenCalledTimes(checks)
     expect(h.remove).not.toHaveBeenCalled()
   })
@@ -67,20 +79,20 @@ describe('a held cleanup', () => {
   it('is looked at ever less often while something goes on in it, and then goes', async () => {
     const h = setup()
     h.state.goesOn = true
-    await vi.advanceTimersByTimeAsync(DAY)
+    await advance(DAY)
     expect(h.goesOn.mock.calls.length).toBeLessThan(110)
     expect(h.heldCleanups.snapshot()).toEqual(['req-1'])
     expect(h.remove).not.toHaveBeenCalled()
     h.state.goesOn = false
     h.remove.mockResolvedValue('merged_kept')
-    await vi.advanceTimersByTimeAsync(16 * MINUTE)
+    await advance(16 * MINUTE)
     expect(h.remove).toHaveBeenCalledOnce()
   })
 
   it('waits while another cleanup of it runs', async () => {
     const h = setup()
     h.deliveryCleaning.add('req-1')
-    await vi.advanceTimersByTimeAsync(MINUTE)
+    await advance(MINUTE)
     expect(h.heldCleanups.snapshot()).toEqual(['req-1'])
     expect(h.remove).not.toHaveBeenCalled()
   })
@@ -94,11 +106,11 @@ describe('a held cleanup', () => {
         if (how === 'throws') throw new Error('git did not answer')
         return 'kept'
       })
-      await vi.advanceTimersByTimeAsync(DAY)
+      await advance(DAY)
       expect(h.heldCleanups.snapshot()).toEqual(['req-1'])
       expect(h.remove.mock.calls.length).toBeLessThan(110)
       h.remove.mockResolvedValue('kept')
-      await vi.advanceTimersByTimeAsync(16 * MINUTE)
+      await advance(16 * MINUTE)
       expect(h.heldCleanups.snapshot()).toEqual([])
     },
   )
@@ -118,11 +130,11 @@ it('never comes sooner than set, and backs off when a look changes nothing', asy
   })
   for (let i = 0; i < 6; i++) held.wait('req-1', true)
   held.wait('req-1', false)
-  await vi.advanceTimersByTimeAsync(2 * MINUTE)
+  await advance(2 * MINUTE)
   expect(cleanUp).not.toHaveBeenCalled()
-  await vi.advanceTimersByTimeAsync(MINUTE)
+  await advance(MINUTE)
   expect(cleanUp).toHaveBeenCalledOnce()
-  await vi.advanceTimersByTimeAsync(DAY)
+  await advance(DAY)
   expect(cleanUp.mock.calls.length).toBeLessThan(110)
   held.stop()
 })

@@ -19,7 +19,11 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { CopyButton } from '@renderer/features/git/copy-button'
 import { limitPhrase, resetTime } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
+import {
+  dispatchCancelContinue,
+  remoteSessionActionError,
+} from '@renderer/lib/remote-session-compat'
 import { cn } from '@renderer/lib/utils'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { openProvidersSettings } from '@renderer/stores/agent-providers'
@@ -179,8 +183,17 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
     : t('continueLimit.off')
   const stop = (): void => {
     setStopping(true)
-    host('sessions.cancelContinue', { sessionId })
-      .catch(() => toast(t('continueLimit.cancelFailed')))
+    dispatchCancelContinue(sessionId)
+      .catch((error: unknown) =>
+        toast(
+          remoteSessionActionError(
+            'sessions.cancelContinue',
+            sessionId,
+            error,
+            t('continueLimit.cancelFailed'),
+          ),
+        ),
+      )
       .finally(() => setStopping(false))
   }
   return (

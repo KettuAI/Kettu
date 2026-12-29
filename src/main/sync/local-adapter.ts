@@ -46,7 +46,7 @@ import { unreadFiles } from '../unread-files'
 import type { MarketKeys } from '../market-keys'
 import type { SettingsStore } from '../settings'
 import type { SshSecretsStore } from '../ssh-secrets'
-import type { SshVault } from '../ssh-vault'
+import { SshCredentialSourceConflictError, type SshVault } from '../ssh-vault'
 import type { ThemeStore } from '../themes'
 import {
   assertSyncRollbackSucceeded,
@@ -57,6 +57,7 @@ import {
   type SyncRestoreContext,
 } from './manager'
 import { computeSyncChecksum } from './merge'
+import { resolveSyncedBookmarkCredential } from './ssh-bookmarks'
 import {
   applySyncedCustomSkillUpserts,
   applySyncedMcpServerUpserts,
@@ -2196,15 +2197,27 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             })
             upsertOutcomes.push({ domain, itemId, status: 'applied' })
           } catch (error: unknown) {
-            this.deps.log?.warn(
-              `Failed to apply synced SSH credential "${item.id}": ${errorMessage(error)}`,
-            )
-            upsertOutcomes.push({
-              domain,
-              itemId,
-              status: 'failed',
-              reason: errorMessage(error),
-            })
+            if (error instanceof SshCredentialSourceConflictError) {
+              this.deps.log?.warn(
+                `Deferred synced SSH credential "${item.id}" due to local credential type conflict (${error.existingAuthType})`,
+              )
+              upsertOutcomes.push({
+                domain,
+                itemId,
+                status: 'deferred',
+                reason: error.code,
+              })
+            } else {
+              this.deps.log?.warn(
+                `Failed to apply synced SSH credential "${item.id}": ${errorMessage(error)}`,
+              )
+              upsertOutcomes.push({
+                domain,
+                itemId,
+                status: 'failed',
+                reason: errorMessage(error),
+              })
+            }
           }
         }
       }
@@ -2257,33 +2270,12 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           try {
             const snap = this.deps.sshVault.snapshot()
             const existingServer = snap.servers.find((s) => s.id === item.id)
-            const existingCred = existingServer?.credentialId
-              ? snap.credentials.find((c) => c.id === existingServer.credentialId)
-              : undefined
-            const existingIsPortable =
-              existingCred?.authType === 'managed_key' ||
-              existingCred?.authType === 'managed_password'
-
-            let resolvedSignIn = item.signIn
-            let resolvedCredentialId: string | null | undefined = undefined
-            let missingCredential = false
-
-            if (item.signIn === 'ssh_config') {
-              resolvedSignIn = 'ssh_config'
-              resolvedCredentialId = null
-            } else if (item.credentialId) {
-              if (snap.credentials.some((c) => c.id === item.credentialId)) {
-                resolvedSignIn = item.signIn ?? 'credential'
-                resolvedCredentialId = item.credentialId
-              } else {
-                // Keep the bookmark applied even if its portable credential arrives in a later batch.
-                resolvedSignIn = item.signIn ?? 'credential'
-                resolvedCredentialId = existingIsPortable ? null : undefined
-                missingCredential = !deletedCredIds.has(item.credentialId)
-              }
-            } else {
-              resolvedCredentialId = existingIsPortable ? null : undefined
-            }
+            const resolved = resolveSyncedBookmarkCredential({
+              item,
+              existingServer,
+              credentials: snap.credentials,
+              deletedCredentialIds: deletedCredIds,
+            })
 
             await this.deps.sshVault.upsertServer(
               {
@@ -2295,10 +2287,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
                 groups: item.groups,
                 tier: item.tier,
                 note: item.note,
-                ...(resolvedSignIn !== undefined ? { signIn: resolvedSignIn } : {}),
-                ...(resolvedCredentialId !== undefined
-                  ? { credentialId: resolvedCredentialId }
+                ...(resolved.signIn !== undefined ? { signIn: resolved.signIn } : {}),
+                ...(resolved.credentialId !== undefined
+                  ? { credentialId: resolved.credentialId }
                   : {}),
+                syncCredentialIssue: resolved.syncCredentialIssue,
                 jumpServerId: item.jumpServerId ?? null,
               },
               {
@@ -2306,8 +2299,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
                 ...(item.hostKey ? { hostKey: item.hostKey, replaceHostKey: replaces } : {}),
               },
             )
-            const outcome: SyncApplyItemOutcome = missingCredential
-              ? { domain, itemId, status: 'deferred', reason: 'missing_ssh_credential' }
+            const outcome: SyncApplyItemOutcome = resolved.deferredReason
+              ? { domain, itemId, status: 'deferred', reason: resolved.deferredReason }
               : { domain, itemId, status: 'applied' }
             applied.set(itemId, { checksum, outcome })
             upsertOutcomes.push(outcome)

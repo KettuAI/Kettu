@@ -20,7 +20,7 @@ export function codexToolCallFingerprint(item: ThreadItem): ToolLoopObservation 
       const label = item.tool?.trim() || 'collaboration'
       return {
         toolLabel: label,
-        signature: stableToolFingerprint({ type: item.type, item }),
+        signature: stableToolFingerprint(item),
       }
     }
     case 'mcpToolCall': {
@@ -111,7 +111,7 @@ export function codexToolCallFingerprint(item: ThreadItem): ToolLoopObservation 
       if (!name) return null
       return {
         toolLabel: name,
-        signature: stableToolFingerprint({ type: item.type, item }),
+        signature: stableToolFingerprint(item),
       }
     }
     default:

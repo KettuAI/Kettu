@@ -77,7 +77,7 @@ function sourceOf(server: CatalogServer): MarketServer['source'] {
 
 /** The name agents call a server by, from its registry name, or its title for a listing's. */
 function nameOf(server: CatalogServer, kept: MarketServer[]): string {
-  return serverName(listingIdOf(server.id) ? server.title : server.id, kept)
+  return serverName(listingIdOf(server.id) ? server.title : server.id, kept, server.title)
 }
 
 export function keptServers(scope: HostScope): MarketServer[] {

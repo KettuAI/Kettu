@@ -8,6 +8,7 @@ import { harnessOf } from '@shared/agents'
 import { pluginProvider } from '@shared/plugin-additions'
 import { PLUGIN_MODEL_DELTA_EVENT } from '@shared/plugin-events'
 import { PLUGIN_MODEL_WAIT_MS } from '@shared/plugin-host'
+import { isModelAskReadyProvider, NON_CHAT_MODEL_RE } from '@shared/plugin-model-ask'
 import {
   defaultProviderModelId,
   offeredProviderModels,
@@ -29,7 +30,6 @@ import {
 import { modelRefusal, RefusedLightModels } from '../light-refusals'
 import { askSmallModelWithModel, SMALL_MODEL, SMALL_MODELS_ASKED } from '../outline-titles'
 import { providerOwner } from '../providers/light-launches'
-import { NON_CHAT_MODEL_RE } from '../providers/probe'
 import { recordHidden } from '../usage/record'
 import { flag, oneOf, options, optionalText, whole } from './args'
 import type { PluginCallContext } from './call'
@@ -246,10 +246,7 @@ function lightModels(provider: ModelProvider, refused: ReadonlySet<string>): Pro
   return [...new Set([...small.slice(0, SMALL_MODELS_ASKED), ...models.slice(0, 1)])]
 }
 
-function ready(provider: ModelProvider): boolean {
-  if (provider.disabled || provider.key.unconfirmed) return false
-  return provider.key.set || provider.authKind === 'none' || provider.isLocal
-}
+const ready = isModelAskReadyProvider
 
 export class ModelAsk {
   private readonly turns = new Turns()

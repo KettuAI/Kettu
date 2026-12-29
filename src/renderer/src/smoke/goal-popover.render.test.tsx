@@ -4,6 +4,7 @@
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PortRequestError } from '@shared/port-rpc'
 import { computeGoalBudget, type SessionGoal } from '@shared/session-goal'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { GoalComposerBar, GoalStopButton } from '@renderer/features/session/composer/goal-bar'
@@ -206,5 +207,63 @@ describe('Kimi Code native Goal desktop UI', () => {
     fireEvent.click(document.querySelector('[data-testid="goal-stop-option-cancel"]')!)
     expect(onCancelGoal).toHaveBeenCalledTimes(1)
     guard.expectNoCrash('GoalStopButton')
+  })
+
+  it('falls back to sessions.cancel on v0.1.111 unknown_method for Goal pause and shows an upgrade prompt for resume (#13486)', async () => {
+    Object.assign(window.kettu, {
+      agents: {
+        ...originalAgents,
+        request: vi.fn(async (method: string, params: unknown) => {
+          rpcCalls.push({ method, params })
+          if (method === 'sessions.goalAction') {
+            throw new PortRequestError({
+              code: 'unknown_method',
+              message: 'Unknown method "sessions.goalAction"',
+            })
+          }
+          return null
+        }),
+      },
+    })
+
+    const onError = vi.fn()
+    const activeGoal = makeGoal({ status: 'active' })
+    const { getByTestId, rerender } = render(
+      <TooltipProvider>
+        <GoalComposerBar sessionId="s-kimi" goal={activeGoal} running={false} onError={onError} />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    // Pause degrades seamlessly to sessions.cancel with no error banner.
+    fireEvent.click(getByTestId('goal-gap-pause'))
+    await waitFor(() => {
+      expect(rpcCalls).toContainEqual({
+        method: 'sessions.cancel',
+        params: { sessionId: 's-kimi' },
+      })
+    })
+    expect(onError).not.toHaveBeenCalled()
+
+    // Resume on an older host shows a clear upgrade prompt mentioning 0.1.112 instead of raw Unknown method.
+    const inheritedGoal = makeGoal({ status: 'paused', inherited: true })
+    rerender(
+      <TooltipProvider>
+        <GoalComposerBar
+          sessionId="s-kimi"
+          goal={inheritedGoal}
+          running={false}
+          onError={onError}
+        />
+      </TooltipProvider>,
+    )
+    fireEvent.click(getByTestId('goal-inherited-resume'))
+    await waitFor(() => {
+      expect(onError).toHaveBeenCalledTimes(1)
+    })
+    expect(onError.mock.calls[0]![0]).toContain('0.1.112')
+    expect(onError.mock.calls[0]![0]).not.toContain('Unknown method')
+    guard.expectNoCrash('GoalComposerBar cross-version fallback')
   })
 })

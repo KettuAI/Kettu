@@ -34,18 +34,21 @@ export function watchWindowDisplay(
 ): void {
   if (process.platform !== 'darwin') return
   let lastDisplayId: number | null = null
-  window.on('moved', () => {
-    if (window.isDestroyed() || !window.isFocused()) return
+  const report = (force = false): void => {
+    if (window.isDestroyed()) return
+    if (!force && !window.isFocused()) return
     const nextId = screen.getDisplayMatching(window.getBounds()).id
-    if (nextId !== lastDisplayId) {
+    if (force || nextId !== lastDisplayId) {
       lastDisplayId = nextId
       onDisplayChanged(nextId)
     }
-  })
-  window.on('focus', () => {
-    if (window.isDestroyed()) return
-    const nextId = screen.getDisplayMatching(window.getBounds()).id
-    lastDisplayId = nextId
-    onDisplayChanged(nextId)
-  })
+  }
+  window.on('moved', () => report(false))
+  window.on('resize', () => report(false))
+  window.on('enter-full-screen', () => report(false))
+  window.on('leave-full-screen', () => report(false))
+  window.on('focus', () => report(true))
+  if (!window.isDestroyed() && window.isFocused()) {
+    report(true)
+  }
 }

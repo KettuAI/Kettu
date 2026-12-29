@@ -449,6 +449,9 @@ function McpServerRow({
           : 'idle'
   const starting = !server.off && state.state === 'starting'
   const heavyTokens = server.tokens !== null && server.tokens >= 20_000
+  const label = server.title || server.name
+  const tooltip =
+    server.title && server.title !== server.name ? `${server.title} (${server.name})` : label
   return (
     <li className="kettu-ctx__mcp-row" data-off={server.off ? '' : undefined}>
       <ItemTile
@@ -457,14 +460,14 @@ function McpServerRow({
         subject={{
           kind: 'mcp',
           id: server.serverId,
-          name: server.name,
+          name: label,
           brand: null,
           site: server.site,
         }}
       />
       <span className="kettu-ctx__mcp-name">
-        <span className="kettu-ctx__mcp-title" title={server.title}>
-          <span className="kettu-ctx__mcp-title-text">{server.name}</span>
+        <span className="kettu-ctx__mcp-title" title={tooltip}>
+          <span className="kettu-ctx__mcp-title-text">{label}</span>
           {server.project && (
             <span className="kettu-ctx__mcp-project">{t('usage.mcp.project')}</span>
           )}
@@ -512,7 +515,7 @@ function McpServerRow({
               <button
                 type="button"
                 className="kettu-ctx__mcp-more"
-                aria-label={t('usage.mcp.more', { name: server.name })}
+                aria-label={t('usage.mcp.more', { name: label })}
               />
             }
           >

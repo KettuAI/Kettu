@@ -11,14 +11,20 @@ import { sendSessionMessage } from '@renderer/features/session/send-with-switch'
 export async function sendInboxNote(
   sessionId: string,
   text: string,
-  onArrived?: (text: string) => void,
+  onArrivedOrOptions?:
+    ((text: string) => void) | { onArrived?: (text: string) => void; unarchive?: boolean },
 ): Promise<void> {
+  const onArrived =
+    typeof onArrivedOrOptions === 'function' ? onArrivedOrOptions : onArrivedOrOptions?.onArrived
+  const unarchive =
+    typeof onArrivedOrOptions === 'object' ? onArrivedOrOptions.unarchive : undefined
   const result = await sendSessionMessage({
     sessionId,
     content: [{ type: 'text', text }],
     method: 'queue',
     place: 'overview',
     sent: text,
+    ...(unarchive !== undefined ? { unarchive } : {}),
     onArrived: () => onArrived?.(text),
   })
   if (result?.itemId) {

@@ -561,4 +561,52 @@ describe('ComputerOverlay', () => {
       overlay.setHold(null)
     })
   })
+
+  it('avoids redundant setBounds and label state IPC spam during window frame polling (#13186)', async () => {
+    vi.useFakeTimers()
+    try {
+      const control = vi.fn()
+      const frame = vi.fn(async () => ({
+        bounds: { x: 200, y: 120, width: 800, height: 600 },
+        visible: true,
+        title: 'Explorer',
+      }))
+      const overlay = new ComputerOverlay({
+        control,
+        frame,
+        appIcon: vi.fn(async () => null),
+        settings: () => structuredClone(DEFAULT_SETTINGS),
+        themes: () => ({ builtIn: [], user: [], active: 'default' }) as never,
+        systemLocale: 'en',
+      })
+
+      overlay.setHold({
+        ...makeHold(),
+        control: 'you',
+        window: { pid: 42, id: 7, title: 'Explorer' },
+      })
+      const labelWin = mocks.createdWindows[0]!
+      labelWin.webContents.emit('did-finish-load')
+      mocks.ipcEmitter.emit(CHANNELS.resize, makeEvent(labelWin), 420, 60)
+
+      // Initial resize sets bounds once; repeated identical resize does not churn setBounds.
+      expect(labelWin.setBounds).toHaveBeenCalledTimes(1)
+      mocks.ipcEmitter.emit(CHANNELS.resize, makeEvent(labelWin), 420, 60)
+      expect(labelWin.setBounds).toHaveBeenCalledTimes(1)
+
+      // Run several frame-follow ticks: label window must not be spammed with state updates.
+      labelWin.webContents.send.mockClear()
+      await vi.advanceTimersByTimeAsync(1_200)
+      expect(frame.mock.calls.length).toBeGreaterThanOrEqual(2)
+      expect(labelWin.webContents.send).not.toHaveBeenCalled()
+
+      // Clicking Hand back on the label dispatches immediately.
+      mocks.ipcEmitter.emit(CHANNELS.action, makeEvent(labelWin), 'hand-back')
+      expect(control).toHaveBeenCalledWith('sess-1', 'hand-back')
+
+      overlay.setHold(null)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

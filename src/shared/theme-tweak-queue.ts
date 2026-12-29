@@ -132,3 +132,95 @@ export class CoalescedSaveQueue<T> {
     return lastOk
   }
 }
+
+export interface FrameCoalescerOptions<T> {
+  /** Invoked at most once per animation frame with the most recent scheduled value. */
+  commit: (value: T) => void
+  /** Frame scheduler hook (defaults to global requestAnimationFrame / microtask fallback). */
+  requestFrame?: (callback: () => void) => unknown
+  /** Frame cancellation hook (defaults to global cancelAnimationFrame). */
+  cancelFrame?: (handle: unknown) => void
+}
+
+interface AnimationFrameHost {
+  requestAnimationFrame?: (callback: () => void) => number
+  cancelAnimationFrame?: (handle: number) => void
+}
+
+/**
+ * Coalesces high-frequency continuous UI edits (color pickers, range sliders) to at most one
+ * commit per animation frame while supporting synchronous immediate commits for discrete controls.
+ */
+export class FrameCoalescer<T> {
+  private readonly commit: (value: T) => void
+  private readonly requestFrame: (callback: () => void) => unknown
+  private readonly cancelFrame: (handle: unknown) => void
+  private handle: unknown = null
+  private hasValue = false
+  private pendingValue: T | undefined = undefined
+
+  constructor(options: FrameCoalescerOptions<T>) {
+    this.commit = options.commit
+    const frameHost = globalThis as unknown as AnimationFrameHost
+    this.requestFrame =
+      options.requestFrame ??
+      ((callback) =>
+        typeof frameHost.requestAnimationFrame === 'function'
+          ? frameHost.requestAnimationFrame(callback)
+          : setTimeout(callback, 16))
+    this.cancelFrame =
+      options.cancelFrame ??
+      ((handle) => {
+        if (typeof frameHost.cancelAnimationFrame === 'function') {
+          frameHost.cancelAnimationFrame(handle as number)
+        } else {
+          clearTimeout(handle as ReturnType<typeof setTimeout>)
+        }
+      })
+  }
+
+  /** Queues `value` for the next animation frame, replacing any earlier unrendered frame value. */
+  schedule(value: T): void {
+    this.pendingValue = value
+    this.hasValue = true
+    if (this.handle !== null) return
+    this.handle = this.requestFrame(() => {
+      this.handle = null
+      if (!this.hasValue) return
+      const next = this.pendingValue as T
+      this.hasValue = false
+      this.pendingValue = undefined
+      this.commit(next)
+    })
+  }
+
+  /** Cancels any pending frame and commits `value` (or the pending value) synchronously. */
+  flush(value?: T): void {
+    this.cancelHandle()
+    if (value !== undefined) {
+      this.hasValue = false
+      this.pendingValue = undefined
+      this.commit(value)
+      return
+    }
+    if (!this.hasValue) return
+    const next = this.pendingValue as T
+    this.hasValue = false
+    this.pendingValue = undefined
+    this.commit(next)
+  }
+
+  /** Drops any pending frame update without invoking `commit`. */
+  cancel(): void {
+    this.cancelHandle()
+    this.hasValue = false
+    this.pendingValue = undefined
+  }
+
+  private cancelHandle(): void {
+    if (this.handle === null) return
+    const current = this.handle
+    this.handle = null
+    this.cancelFrame(current)
+  }
+}

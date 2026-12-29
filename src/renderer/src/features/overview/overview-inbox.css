@@ -1,0 +1,453 @@
+/* Main-area 3-group Inbox inside the Overview/Inbox switcher (prefix k-oi-).
+   Uses strictly semantic theme tokens from tokens.css (zero color literals). */
+
+.k-oi-empty-wrap {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.k-oi-two {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* ---------- Left 344px 3-group list ---------- */
+.k-oi-box {
+  flex: none;
+  width: 344px;
+  min-height: 0;
+  overflow-y: auto;
+  border-right: 1px solid var(--border-subtle);
+  scrollbar-width: none;
+}
+
+.k-oi-box::-webkit-scrollbar {
+  display: none;
+}
+
+.k-oi-box[data-narrow] {
+  flex: 1 1 auto;
+  width: auto;
+  border-right: 0;
+}
+
+.k-oi-box__in {
+  position: relative;
+  isolation: isolate;
+  padding: 10px 10px 32px;
+}
+
+.k-oi-g + .k-oi-g {
+  margin-top: 14px;
+}
+
+.k-oi-g__head {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 32px;
+  margin: 0;
+  padding: 0 10px;
+  background: var(--bg-surface);
+  font-size: calc(12.5px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--thread-muted);
+}
+
+.k-oi-g[data-tone='wait'] .k-oi-g__head,
+.k-oi-g[data-tone='wait'] .k-oi-g__count {
+  color: var(--attention);
+}
+
+.k-oi-g__label,
+.k-oi-g__fold {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  font-weight: inherit;
+  color: inherit;
+}
+
+.k-oi-g__fold {
+  cursor: default;
+  transition: color var(--duration-sm) ease;
+}
+
+.k-oi-g__fold:hover {
+  color: var(--thread-ink);
+}
+
+.k-oi-g__fold svg {
+  transition: rotate 160ms ease;
+}
+
+.k-oi-g__fold[aria-expanded='false'] svg {
+  rotate: -90deg;
+}
+
+.k-oi-g__count {
+  font-style: normal;
+  font-weight: var(--weight-normal);
+  font-variant-numeric: tabular-nums;
+  color: var(--thread-faint);
+}
+
+.k-oi-g__action {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  font-size: calc(12.5px * var(--ui-scale));
+  font-weight: var(--weight-normal);
+  color: var(--thread-muted);
+  cursor: default;
+  transition: color var(--duration-sm) ease;
+}
+
+.k-oi-g__action:hover {
+  color: var(--thread-ink);
+}
+
+/* Override generic .k-ib-row padding/layout for the 56px main-area 2-line Inbox row. */
+.k-oi-row.k-ib-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 8px 10px;
+  border-radius: 10px;
+}
+
+.k-oi-row__who {
+  display: grid;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  color: var(--thread-muted);
+}
+
+.k-oi-row__m {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.k-oi-row__top,
+.k-oi-row__bot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.k-oi-row__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(13.5px * var(--ui-scale));
+  font-weight: var(--weight-normal);
+  line-height: 19px;
+  color: var(--thread-text);
+}
+
+.k-oi-row:is([data-wait], [data-new]) .k-oi-row__title {
+  font-weight: var(--weight-semibold);
+  color: var(--thread-ink);
+}
+
+.k-oi-row[aria-current='true'] .k-oi-row__title {
+  color: var(--thread-ink);
+}
+
+.k-oi-row__time {
+  flex: none;
+  font-size: calc(12px * var(--ui-scale));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--thread-faint);
+}
+
+.k-oi-row__sub {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: 17px;
+  color: var(--thread-muted);
+}
+
+.k-oi-dot {
+  display: block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--status-dot-unread);
+}
+
+.k-oi-dot[data-tone='wait'] {
+  background: var(--attention-dot);
+}
+
+.k-oi-mute {
+  display: inline-flex;
+  flex: none;
+  color: var(--thread-faint);
+}
+
+/* ---------- Right single-item reading pane ---------- */
+.k-oi-read {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.k-oi-from {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 48px;
+  padding: 0 14px 0 24px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: calc(13px * var(--ui-scale));
+}
+
+.k-oi-two[data-narrow] .k-oi-from {
+  padding-left: 12px;
+}
+
+/* Keep the project/context subtitle visible on narrow reading panes, truncating gracefully. */
+.k-oi-two[data-narrow] .k-oi-from .k-ib-top__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.k-oi-two[data-narrow] .k-oi-from .k-ib-top__sub {
+  display: inline;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.k-oi-turn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  font-size: calc(12.5px * var(--ui-scale));
+  font-variant-numeric: tabular-nums;
+  color: var(--thread-muted);
+}
+
+.k-oi-turn button:first-of-type {
+  margin-left: 4px;
+}
+
+/* Unified reading column geometry across every Inbox item type (permission, question, hand-off,
+   failure, workflow review, news, seen) so paging never shifts the timestamp, H1, or body. */
+.k-oi-read .k-ib-read {
+  max-width: 640px;
+  padding: 28px 40px 48px;
+}
+
+.k-oi-read .k-ib-read:has(+ .k-oi-dock) {
+  padding-bottom: 0;
+}
+
+.k-oi-two[data-narrow] .k-oi-read .k-ib-read {
+  padding: 20px 18px 48px;
+}
+
+.k-oi-two[data-narrow] .k-oi-read .k-ib-read:has(+ .k-oi-dock) {
+  padding-bottom: 0;
+}
+
+/* Inline-when-short / sticky-when-long reply dock inside embedded Inbox reading pane. */
+.k-oi-read .k-oi-dock {
+  position: sticky;
+  z-index: 5;
+  bottom: 0;
+  margin-top: 20px;
+  border-top: 1px solid transparent;
+  background: var(--bg-surface);
+  transition: border-color var(--duration-sm) ease;
+}
+
+.k-oi-read .k-oi-dock[data-stuck] {
+  border-top-color: var(--border-subtle);
+}
+
+.k-oi-read .k-oi-dock .k-ib-dock__in {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 0 40px 28px;
+}
+
+.k-oi-read .k-oi-dock[data-stuck] .k-ib-dock__in {
+  padding-top: 12px;
+  padding-bottom: 16px;
+}
+
+.k-oi-two[data-narrow] .k-oi-read .k-oi-dock .k-ib-dock__in {
+  padding-inline: 18px;
+}
+
+.k-oi-read-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+  font-size: calc(12.5px * var(--ui-scale));
+  color: var(--thread-faint);
+}
+
+.k-oi-arch {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--thread-muted);
+}
+
+.k-oi-prompt {
+  margin: 8px 0 0;
+  font-size: calc(14px * var(--ui-scale));
+  line-height: 1.65;
+  color: var(--thread-text);
+}
+
+.k-oi-big {
+  margin-top: 20px;
+}
+
+.k-oi-say-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.k-oi-say-line .k-ib-reply {
+  flex: 1 1 auto;
+}
+
+.k-oi-more {
+  margin-top: 32px;
+}
+
+.k-oi-more > h2 {
+  margin: 0 0 8px;
+  font-size: calc(12.5px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--thread-muted);
+}
+
+.k-oi-more .k-ib-rows {
+  margin-top: 8px;
+}
+
+.k-ib-notdone {
+  margin: 18px 0 0;
+  font-size: calc(14px * var(--ui-scale));
+  line-height: 1.65;
+  color: var(--thread-ink);
+}
+
+.k-ib-notdone strong {
+  font-weight: var(--weight-semibold);
+  margin-inline-end: 8px;
+}
+
+/* ---------- Centered floating Undo pill ---------- */
+.k-oi-undo {
+  position: absolute;
+  z-index: 20;
+  bottom: 20px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 32px);
+  height: 40px;
+  padding: 0 6px 0 14px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  box-shadow:
+    0 0 0 1px var(--border-default),
+    var(--elevation-float);
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--thread-ink);
+}
+
+.k-oi-undo__icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--success);
+}
+
+.k-oi-undo__label {
+  display: inline-flex;
+  align-items: baseline;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.k-oi-undo__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--thread-ink);
+}
+
+.k-oi-undo__action {
+  flex: none;
+  margin-left: 8px;
+  color: var(--thread-muted);
+}
+
+.k-oi-undo__btn {
+  flex: none;
+  height: 28px;
+  margin-left: 4px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-weight: var(--weight-semibold);
+  color: var(--thread-ink);
+  cursor: default;
+  transition: background-color var(--duration-sm) ease;
+}
+
+.k-oi-undo__btn:hover {
+  background: var(--bg-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .k-oi-g__fold svg {
+    transition: none;
+  }
+}

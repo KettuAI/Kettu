@@ -95,8 +95,13 @@ const FULL_ACCESS_MODE_ALIASES: ReadonlySet<string> = new Set([
   'always_approve',
 ])
 
-function isFullAccessModeString(value: string): boolean {
-  return isFullAccessMode(value) || FULL_ACCESS_MODE_ALIASES.has(value.toLowerCase())
+function isFullAccessModeString(value: string, agentId?: AgentId): boolean {
+  const lower = value.toLowerCase()
+  if (agentId !== undefined && harnessOf(agentId) === 'kimi') {
+    if (lower === 'auto') return true
+    if (lower === 'yolo') return false
+  }
+  return isFullAccessMode(value, agentId) || FULL_ACCESS_MODE_ALIASES.has(lower)
 }
 
 /**
@@ -125,11 +130,12 @@ export function requestedModeGrantLevel(
   const harness = harnessOf(agentId)
   if (isRankedHarness(harness)) {
     const normalized = normalizeModeAlias(harness, trimmed)
-    if (isFullAccessModeString(normalized) || isUnrestrictedSandboxMode(normalized)) return 'full'
+    if (isFullAccessModeString(normalized, agentId) || isUnrestrictedSandboxMode(normalized))
+      return 'full'
     const rank = permissionModeRank(harness, normalized)
     if (rank !== null) return grantLevelOfModeRank(rank)
   }
-  if (isFullAccessModeString(trimmed) || isUnrestrictedSandboxMode(trimmed)) return 'full'
+  if (isFullAccessModeString(trimmed, agentId) || isUnrestrictedSandboxMode(trimmed)) return 'full'
   if (
     lower === 'accept-edits' ||
     lower === 'accept_edits' ||
@@ -140,7 +146,9 @@ export function requestedModeGrantLevel(
   ) {
     return 'write'
   }
-  if (lower === 'auto' || lower === 'agent') return 'commands'
+  if (lower === 'auto' || lower === 'agent' || (harness === 'kimi' && lower === 'yolo')) {
+    return 'commands'
+  }
   return null
 }
 
@@ -213,7 +221,7 @@ export function botWorkExecutionLevel(
     requestedLevel === null &&
     typeof request?.requestedMode === 'string' &&
     request.requestedMode.trim() !== '' &&
-    !isFullAccessModeString(request.requestedMode.trim()) &&
+    !isFullAccessModeString(request.requestedMode.trim(), agentId) &&
     !isRankedHarness(harnessOf(agentId))
   ) {
     requestLevel = 'commands'
@@ -676,6 +684,15 @@ export function entryCeiling(entry: BotEntry): BotGrantLevel {
 /** Whether a request source is the owner speaking, as opposed to someone else's text. */
 export function isOwnerBotSource(kind: BotRequestSourceKind): boolean {
   return kind === 'main' || kind === 'mention' || kind === 'routine'
+}
+
+/**
+ * Whether a Bot work source originates from a trusted owner-owned execution path (`main`,
+ * `handoff`, or `routine`) rather than an external channel or webhook. Callers must still pair
+ * this with outside/untrusted-origin checks so outside-held sessions never bypass scope gates.
+ */
+export function isTrustedBotWorkSource(kind: BotRequestSourceKind | undefined): boolean {
+  return kind === 'main' || kind === 'handoff' || kind === 'routine'
 }
 
 /**

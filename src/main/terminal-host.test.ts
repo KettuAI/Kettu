@@ -77,12 +77,13 @@ class FakeUtilityHost {
   postSilent(message: MainToTerminalHost, transfer: FakeMessagePortMain[] = []): boolean {
     if (this.state !== 'starting' && this.state !== 'ready') return false
     this.silentPosted.push({ message, transfer })
-    const port1 = transfer[0]
-    if (port1) {
-      port1.on('message', ({ data }: { data: { type?: string; id?: number; method?: string } }) => {
-        if (data?.type === 'request' && data.method === 'terminals.list') {
-          port1.postMessage({ type: 'response', id: data.id, result: this.probeResult })
-        }
+    if (message.type === 'terminal-host:idle-check') {
+      queueMicrotask(() => {
+        this.emit({
+          type: 'terminal-host:idle-status',
+          requestId: message.requestId,
+          idle: this.probeResult.length === 0,
+        })
       })
     }
     return true
@@ -222,12 +223,20 @@ describe('TerminalHost remote device port idle-shutdown tracking (#8317)', () =>
     await expect(host.config.isIdle?.()).resolves.toBe(false)
     expect(host.silentPosted).toHaveLength(0)
 
-    // Once activeCount returns to 0, idle timer resets and probe confirms zero terminals.
+    // Once activeCount returns to 0, idle timer resets and probe confirms zero terminals
+    // over the control channel without allocating a MessageChannelMain pair (#13187).
     host.emit({ type: 'terminal-host:activity', activeCount: 0 })
     expect(host.touchCount).toBe(touchesBefore + 2)
     host.probeResult = []
     await expect(host.config.isIdle?.()).resolves.toBe(true)
     expect(host.silentPosted).toHaveLength(1)
+    expect(host.silentPosted[0]?.message).toMatchObject({ type: 'terminal-host:idle-check' })
+    expect(host.silentPosted[0]?.transfer).toEqual([])
+    expect(host.config.execArgv).toContain('--expose-gc')
+    expect(host.config.alive).toEqual({
+      ask: { type: 'terminal-host:alive' },
+      answer: 'terminal-host:alive',
+    })
   })
 })
 

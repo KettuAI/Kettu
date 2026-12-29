@@ -116,6 +116,8 @@
     "title": "{{step}} is waiting for your review",
     "reported": "{{agent}} reported {{outcome}}.",
     "version": "Version {{version}} · Opens on the right",
+    "versionOnly": "Version {{version}}",
+    "viewFull": "View full document",
     "commentsSingle": "Your comment on the document goes back to {{agent}} with a send back",
     "comments_one": "Your comment on the document goes back to {{agent}} with a send back",
     "comments_other": "Your {{count}} comments on the document go back to {{agent}} with a send back",

@@ -24,6 +24,7 @@ import { Trans } from '@renderer/components/trans'
 import type { TFunction } from 'i18next'
 import type { BotDelivery, BotDeliveryAction, BotDeliveryStep } from '@shared/bot-delivery'
 import {
+  botDeliveryCanAct,
   botDeliveryHasPr,
   botDeliveryMerged,
   botDeliveryStuck,
@@ -75,6 +76,7 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
   // Do not show waiting/stuck prompts while the work session is still actively running.
   const stuck = activeWork ? null : botDeliveryStuck(delivery)
   const waits = activeWork ? false : botDeliveryWaits(delivery)
+  const canAct = activeWork ? false : botDeliveryCanAct(delivery)
   const discarded = delivery.choice === 'discard'
   const merged = botDeliveryMerged(delivery)
   const settled = discarded || delivery.cleanedAt !== undefined
@@ -252,10 +254,10 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
               </Button>
             )}
           </>
-        ) : waits ? (
+        ) : canAct ? (
           <>
             <ViewChanges onClick={() => openWork('git')} disabled={!entry.sessionId} />
-            {stuck && entry.sessionId && (
+            {(stuck || passed) && entry.sessionId && (
               <Button variant="ghost" size="dialog" onClick={() => openWork()}>
                 <Glyph icon={ViewIcon} size={14} />
                 {t('delivery.openSession')}

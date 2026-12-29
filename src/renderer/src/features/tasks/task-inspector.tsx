@@ -549,10 +549,11 @@ function StepDetailBody({
   const effectivePermissionLevel = stepPermissionOverride ?? taskPermissionLevel
   const effectivePermissionLook = effectivePermissionLevel
     ? modeLook(effectivePermissionLevel)
-    : modeLook(view.permission?.mode)
+    : modeLook(view.permission?.mode, view.permission?.agentId)
   const effectivePermissionFull =
     effectivePermissionLevel === 'full-access' ||
-    (effectivePermissionLevel === null && isFullAccessMode(view.permission?.mode))
+    (effectivePermissionLevel === null &&
+      isFullAccessMode(view.permission?.mode, view.permission?.agentId))
   const permissionText = stepPermissionOverride
     ? t('inspector.permissionStepOverride', {
         mode: t(`session:workflow.permission.modes.${stepPermissionOverride}.name`),

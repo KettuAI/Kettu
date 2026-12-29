@@ -118,4 +118,46 @@ describe('the thinking levels the provider extension gives OMP', () => {
   ])('registers the models as before when the catalog %s', async (_case, catalog) => {
     expect(await registered('19.8.11', [model('house', listed)], catalog)).toEqual([model('house')])
   })
+
+  it('re-registers providers when OMP invokes the extension again after env deletion (#13482)', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'kettu-extension-rebind-'))
+    roots.push(root)
+    const file = path.join(root, 'node_modules/kettu', PROVIDER_EXTENSION_FILE)
+    await mkdir(path.dirname(file), { recursive: true })
+    await writeFile(file, PROVIDER_EXTENSION_SOURCE)
+    const url = pathToFileURL(file).href
+    const { default: extension } = (await import(/* @vite-ignore */ url)) as { default: Extension }
+    const payload = {
+      providerKey: 'kettu_magpie-1234',
+      name: 'Magpie',
+      baseUrl: 'https://magpie.example.com/v1',
+      apiKey: 'KETTU_PROVIDER_KEY',
+      api: 'openai-completions',
+      models: [model('auto/deepseek-flash')],
+    }
+    vi.stubEnv(PROVIDER_EXTENSION_VARIABLE, JSON.stringify([payload]))
+
+    const first = vi.fn<(key: string, config: { apiKey: string; models: Model[] }) => void>()
+    await extension({ registerProvider: first, pi: { VERSION: '19.8.15' } })
+    expect(process.env[PROVIDER_EXTENSION_VARIABLE]).toBeUndefined()
+    expect(first).toHaveBeenCalledOnce()
+    expect(first.mock.calls[0]![0]).toBe('kettu_magpie-1234')
+    expect(first.mock.calls[0]![1].apiKey).toBe('KETTU_PROVIDER_KEY')
+
+    // Second invocation (subagent/fork/reload) and cache-busted re-import still register the key.
+    const second = vi.fn<(key: string, config: { apiKey: string; models: Model[] }) => void>()
+    await extension({ registerProvider: second, pi: { VERSION: '19.8.15' } })
+    expect(second).toHaveBeenCalledOnce()
+    expect(second.mock.calls[0]![0]).toBe('kettu_magpie-1234')
+    expect(second.mock.calls[0]![1].apiKey).toBe('KETTU_PROVIDER_KEY')
+
+    const { default: reloaded } = (await import(/* @vite-ignore */ `${url}?reload=1`)) as {
+      default: Extension
+    }
+    const third = vi.fn<(key: string, config: { apiKey: string; models: Model[] }) => void>()
+    await reloaded({ registerProvider: third, pi: { VERSION: '19.8.15' } })
+    expect(third).toHaveBeenCalledOnce()
+    expect(third.mock.calls[0]![0]).toBe('kettu_magpie-1234')
+    expect(third.mock.calls[0]![1].apiKey).toBe('KETTU_PROVIDER_KEY')
+  })
 })

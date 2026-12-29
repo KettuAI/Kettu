@@ -121,8 +121,21 @@ function suggestionPreviewText(suggestion: string): string {
   return suggestion.replace(/\s+/g, ' ').trim()
 }
 
-/** What an empty box shows: the placeholder, or the suggestion with the key that takes it. */
-function emptyBox(placeholder: string, suggestion: string | null): Extension {
+/**
+ * What an empty box shows: the placeholder, the suggestion with the key that takes it, or a stashed
+ * draft being pointed at.
+ */
+function emptyBox(
+  placeholder: string,
+  suggestion: string | null,
+  preview: string | null,
+): Extension {
+  if (preview) {
+    const text = document.createElement('span')
+    text.className = 'cm-stash-preview'
+    text.textContent = preview
+    return placeholderText(text)
+  }
   if (!suggestion) return placeholderText(placeholder)
   const wrap = document.createElement('span')
   wrap.className = 'cm-suggestion'
@@ -255,6 +268,7 @@ export function ComposerEditor({
   label,
   placeholder,
   suggestion = null,
+  preview = null,
   disabled,
   chipContext,
   size,
@@ -277,6 +291,8 @@ export function ComposerEditor({
   placeholder: string
   /** A guess at the next message, shown in place of the placeholder; Tab fills it in. */
   suggestion?: string | null
+  /** A stashed draft shown in place of both while it is pointed at. */
+  preview?: string | null
   disabled: boolean
   /** What the chips resolve against, and what they report. */
   chipContext: ChipHooks
@@ -313,6 +329,7 @@ export function ComposerEditor({
     initialText: readInitialText ? readInitialText() : initialText,
     placeholder,
     suggestion,
+    preview,
     disabled,
     label,
     popover,
@@ -322,6 +339,7 @@ export function ComposerEditor({
   const applied = useRef<{
     placeholder: string
     suggestion: string | null
+    preview: string | null
     disabled: boolean
     chipContext: ChipHooks
     label: string
@@ -417,7 +435,7 @@ export function ComposerEditor({
           EditorView.lineWrapping,
           EditorView.cursorScrollMargin.of({ x: 5, y: 16 }),
           theme,
-          parts.placeholder.of(emptyBox(first.placeholder, first.suggestion)),
+          parts.placeholder.of(emptyBox(first.placeholder, first.suggestion, first.preview)),
           parts.editable.of(editability(first.disabled)),
           parts.attributes.of(attributes(first.label, first.popover)),
           chips(),
@@ -442,6 +460,7 @@ export function ComposerEditor({
     applied.current = {
       placeholder: first.placeholder,
       suggestion: first.suggestion,
+      preview: first.preview,
       disabled: first.disabled,
       chipContext: first.chipContext,
       label: first.label,
@@ -459,15 +478,23 @@ export function ComposerEditor({
   // Reconfigure before paint so clearing the editor on send never flashes the previous suggestion.
   useLayoutEffect(() => {
     const prev = applied.current
-    if (prev && prev.placeholder === placeholder && prev.suggestion === suggestion) return
+    if (
+      prev &&
+      prev.placeholder === placeholder &&
+      prev.suggestion === suggestion &&
+      prev.preview === preview
+    ) {
+      return
+    }
     if (prev) {
       prev.placeholder = placeholder
       prev.suggestion = suggestion
+      prev.preview = preview
     }
     view.current?.dispatch({
-      effects: parts.placeholder.reconfigure(emptyBox(placeholder, suggestion)),
+      effects: parts.placeholder.reconfigure(emptyBox(placeholder, suggestion, preview)),
     })
-  }, [parts, placeholder, suggestion])
+  }, [parts, placeholder, suggestion, preview])
   useEffect(() => {
     const prev = applied.current
     if (prev && prev.disabled === disabled) return

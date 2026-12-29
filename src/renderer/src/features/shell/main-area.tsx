@@ -2,11 +2,12 @@ import { memo, useDeferredValue, useEffect, useMemo, type ReactNode } from 'reac
 import { useShallow } from 'zustand/react/shallow'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
-import { ErrorBoundary } from '@renderer/components/ui/error-boundary'
+import { ErrorBoundary, ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
 import { LaunchState } from '@renderer/features/shell/launch-state'
 import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SHEET } from '@renderer/features/shell/sheet'
 import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
+import { TopBar } from '@renderer/features/shell/top-bar'
 import { SplitView } from '@renderer/features/split/split-view'
 import { allPanes, focusedPane, type Layout } from '@renderer/features/split/layout'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -41,7 +42,7 @@ import { useTasksStore } from '@renderer/stores/tasks'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSessionFolder } from '@renderer/lib/session-folder'
 
-const OverviewPage = lazyPart(() => import('@renderer/features/inbox/inbox-page'))
+const OverviewPage = lazyPart(() => import('@renderer/features/overview/overview-page'))
 const UsagePage = lazyPart(() => import('@renderer/features/usage/usage-page'))
 const RoutinesPage = lazyPart(() => import('@renderer/features/routines/routines-page'))
 const RoutinePage = lazyPart(() => import('@renderer/features/routines/routine-page'))
@@ -116,8 +117,19 @@ export function MainArea() {
     <ErrorBoundary
       label="main-area"
       resetKey={mainResetKey(deferred.main)}
-      onRecover={() => openNewSession(null, null)}
-      className={cn('h-full', SHEET)}
+      fallback={({ error, reset }) => (
+        <PageSheet>
+          <div className="flex h-full min-h-0 flex-col">
+            <TopBar>{null}</TopBar>
+            <ErrorBoundaryFallback
+              error={error}
+              onRetry={reset}
+              onRecover={() => openNewSession(null, null)}
+              className="min-h-0 flex-1"
+            />
+          </div>
+        </PageSheet>
+      )}
     >
       <MainAreaContent
         main={deferred.main}
@@ -365,7 +377,7 @@ const MainAreaContent = memo(function MainAreaContent({
   }
   if (main.kind === 'bot') {
     return (
-      <PartBoundary fallback={<PageSheet>{null}</PageSheet>}>
+      <PartBoundary fallback={<EmptySheet />}>
         <BotWorkbench key={main.botId} botId={main.botId} />
       </PartBoundary>
     )
@@ -374,7 +386,7 @@ const MainAreaContent = memo(function MainAreaContent({
     // A Bot is managed in its dialog; an older history step naming one shows its page.
     if (main.botId !== null) {
       return (
-        <PartBoundary fallback={<PageSheet>{null}</PageSheet>}>
+        <PartBoundary fallback={<EmptySheet />}>
           <BotWorkbench key={main.botId} botId={main.botId} />
         </PartBoundary>
       )
@@ -429,7 +441,7 @@ const MainAreaContent = memo(function MainAreaContent({
   }
   if (main.kind === 'workflow-editor') {
     return (
-      <PartBoundary fallback={<PageSheet>{null}</PageSheet>}>
+      <PartBoundary fallback={<EmptySheet />}>
         <WorkflowEditorPage
           key={`${main.hostId ?? ''}:${main.workflowId ?? 'new'}`}
           workflowId={main.workflowId}
@@ -476,7 +488,7 @@ const MainAreaContent = memo(function MainAreaContent({
   }
   if (main.kind === 'task') {
     const page = (
-      <PartBoundary fallback={<PageSheet>{null}</PageSheet>}>
+      <PartBoundary fallback={<EmptySheet />}>
         {/* view.ts 通过省略 flow 字段表示时间线视图，因此仅在显式 flow === true 时进入流程图。 */}
         <TaskPage key={main.taskId} taskId={main.taskId} flow={main.flow === true} />
       </PartBoundary>
@@ -525,5 +537,16 @@ function PageSheet({ children }: { children: ReactNode }) {
     <div data-kettu-region="sheet" className={cn('h-full', SHEET)}>
       {children}
     </div>
+  )
+}
+
+/** Empty sheet placeholder that keeps the title row draggable while a lazy page loads. */
+function EmptySheet() {
+  return (
+    <PageSheet>
+      <div className="flex h-full flex-col">
+        <TopBar>{null}</TopBar>
+      </div>
+    </PageSheet>
   )
 }

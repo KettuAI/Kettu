@@ -1,18 +1,207 @@
 {
-  "title": "Inbox",
+  "title": "Overview",
   "badge": {
-    "waiting_one": "{{count}} item for you to do",
-    "waiting_other": "{{count}} items for you to do",
-    "unread_one": "{{count}} unread message",
-    "unread_other": "{{count}} unread messages"
+    "waiting_one": "{{count}} item waiting for you",
+    "waiting_other": "{{count}} items waiting for you",
+    "unread_one": "{{count}} unread item",
+    "unread_other": "{{count}} unread items"
+  },
+  "overview": {
+    "switcherLabel": "Switch between Overview and Inbox",
+    "tabs": {
+      "overview": "Overview",
+      "inbox": "Inbox"
+    },
+    "filters": {
+      "ariaLabel": "Filter by kind",
+      "all": "All",
+      "flow": "Workflows",
+      "chat": "Sessions",
+      "bot": "Bots",
+      "time": "Routines"
+    },
+    "noProject": "No project",
+    "idleSessions": "Quiet sessions",
+    "quietProjects_one": "{{count}} other quiet project",
+    "quietProjects_other": "{{count}} other quiet projects",
+    "empty": {
+      "title": "All quiet right now",
+      "body": "Nothing is running, waiting on you, or unread."
+    },
+    "group": {
+      "waiting_one": "{{count}} waiting",
+      "waiting_other": "{{count}} waiting",
+      "running_one": "{{count}} running",
+      "running_other": "{{count}} running"
+    },
+    "tag": {
+      "waiting": "Waiting",
+      "stopped": "Stopped"
+    },
+    "row": {
+      "subsessions_one": "{{count}} sub-session",
+      "subsessions_other": "{{count}} sub-sessions"
+    },
+    "time": {
+      "justNow": "now",
+      "minutes_one": "{{count}}m",
+      "minutes_other": "{{count}}m",
+      "hours_one": "{{count}}h",
+      "hours_other": "{{count}}h"
+    },
+    "actions": {
+      "select": "Select",
+      "cancelSelect": "Cancel",
+      "stop": "Stop",
+      "archive": "Archive",
+      "continue": "Continue",
+      "more": "More actions"
+    },
+    "menu": {
+      "openFlow": "Open task",
+      "openSession": "Open session",
+      "openRoutine": "Open routine",
+      "newSubsession": "New sub-session",
+      "continue": "Continue",
+      "stopFlow": "Stop task…"
+    },
+    "status": {
+      "workflowStopped": "Stopped",
+      "workflowDone_one": "Done, {{count}} step",
+      "workflowDone_other": "Done, {{count}} steps",
+      "workflowDropped": "Dropped",
+      "stepError": "{{step}} needs attention",
+      "stepErrorWithRunning_one": "{{step}} needs attention, {{count}} branch running",
+      "stepErrorWithRunning_other": "{{step}} needs attention, {{count}} branches running",
+      "stepReview": "{{step}} ready for review",
+      "stepReviewWithRunning_one": "{{step}} ready for review, {{count}} branch running",
+      "stepReviewWithRunning_other": "{{step}} ready for review, {{count}} branches running",
+      "stepWaiting": "{{step}} waiting on you",
+      "stepWaitingWithRunning_one": "{{step}} waiting on you, {{count}} branch running",
+      "stepWaitingWithRunning_other": "{{step}} waiting on you, {{count}} branches running",
+      "questionWithRunning_one": "{{question}} ({{count}} branch running)",
+      "questionWithRunning_other": "{{question}} ({{count}} branches running)",
+      "stepsRunning": "Running {{steps}}",
+      "waitingRun": "Waiting to run {{target}}",
+      "waitingApprove": "Waiting to approve {{target}}",
+      "waitingFolder": "Waiting for folder access",
+      "waitingAsking": "Asking: {{question}}",
+      "waitingApproval": "Waiting for approval",
+      "waitingDecision": "Waiting for you",
+      "subsessionWaiting": "Sub-session \"{{title}}\" waiting on you",
+      "failedTimes_one": "Failed {{count}} time",
+      "failedTimes_other": "Failed {{count}} times in a row",
+      "interrupted": "Interrupted",
+      "failed": "Failed",
+      "starting": "Starting",
+      "running": "Running",
+      "done": "Finished",
+      "idle": "Quiet"
+    },
+    "away": {
+      "title": "While you were away",
+      "duration": "Away {{duration}}",
+      "dismiss": "Got it",
+      "waitingCount_one": "{{count}} item waiting for you",
+      "waitingCount_other": "{{count}} items waiting for you",
+      "handleOneByOne": "Review one by one",
+      "readSummary": "Read summary",
+      "sep": ", "
+    },
+    "flow": {
+      "waitingReview": "Review",
+      "round": "Round {{n}}",
+      "shortRound": "R{{n}}",
+      "stopped": "Stopped",
+      "error": "Error",
+      "running": "Working",
+      "reviewAfter": "Waits for review",
+      "endDone": "Done",
+      "endDropped": "Dropped",
+      "sentBackByYou": "Sent back by you: ",
+      "sentBackByStep": "Sent back: ",
+      "sentBackDefault": "Changes requested.",
+      "notReachedStopped": "Not reached before this task was stopped.",
+      "waitingOnSteps": "Starts once {{steps}} finish.",
+      "waitingPrev": "Starts once earlier steps finish.",
+      "stepStopped": "This step was stopped.",
+      "stepDone": "This step finished.",
+      "stepRunning": "This step is running.",
+      "openStepSession": "Open step session"
+    },
+    "detail": {
+      "openFlow": "Open task",
+      "openSession": "Open session",
+      "openRoutine": "Open routine",
+      "moreWaiting_one": "{{count}} request waiting",
+      "moreWaiting_other": "{{count}} requests waiting",
+      "handleInInbox": "Handle in Inbox",
+      "interruptedHint": "This run was interrupted and can continue.",
+      "you": "You",
+      "completedSteps_one": "Completed {{count}} step",
+      "completedSteps_other": "Completed {{count}} steps",
+      "propFlow": "Workflow",
+      "propStatus": "Status",
+      "propWho": "Who",
+      "propWhere": "Where",
+      "propStarted": "Started",
+      "unknown": "Unknown",
+      "stateWaiting": "Waiting",
+      "stateInterrupted": "Interrupted",
+      "stateRunning": "Running",
+      "stateDone": "Finished",
+      "stateIdle": "Quiet",
+      "stepsHeading": "Progress",
+      "recentRuns": "Recent runs",
+      "subsessionsHeading": "Sub-sessions",
+      "outputsHeading": "Outputs",
+      "pastDecisions": "Earlier decisions",
+      "notePlaceholder": "Add a note…",
+      "stepNotePlaceholder": "Add a note for \"{{step}}\"…",
+      "stepRetriggerPlaceholder": "Send instructions to re-run \"{{step}}\"…",
+      "promptExpand": "Show more",
+      "promptCollapse": "Show less"
+    },
+    "batch": {
+      "hint": "Select rows to act on",
+      "selected_one": "{{count}} selected",
+      "selected_other": "{{count}} selected",
+      "selectAll": "Select all",
+      "clearAll": "Clear selection",
+      "stopCount_one": "Stop {{count}}",
+      "stopCount_other": "Stop {{count}}",
+      "archiveCount_one": "Archive {{count}}",
+      "archiveCount_other": "Archive {{count}}"
+    },
+    "stopDialog": {
+      "singleFlowTitle": "Stop \"{{title}}\"?",
+      "singleFlowBody": "Running steps will stop and this task cannot resume. Step sessions, worktrees, and branches stay on disk.",
+      "singleSessionTitle": "Stop \"{{title}}\"?",
+      "manyTitle_one": "Stop {{count}} item?",
+      "manyTitle_other": "Stop {{count}} items?",
+      "mixedBody": "Sessions can continue later, while workflows stop permanently. Sessions, worktrees, and branches stay on disk.",
+      "manyFlowsBody": "Running steps will stop permanently. Step sessions, worktrees, and branches stay on disk.",
+      "manySessionsBody": "Active turns will stop and can continue later.",
+      "keepGoing": "Keep running"
+    },
+    "toast": {
+      "sent": "Sent",
+      "partialStopFailed": "Stopped {{done}} of {{total}}. Failed: {{names}}",
+      "stopFailed": "Could not stop ({{names}}): {{error}}"
+    }
   },
   "inbox": {
     "title": "Inbox",
     "groups": {
+      "waiting": "Waiting",
       "todo": "To do",
       "news": "New",
       "later": "Later",
       "seen": "Seen"
+    },
+    "filter": {
+      "ariaLabel": "Filter by project",
+      "allProjects": "All projects"
     },
     "list": {
       "sessions": "Sessions",
@@ -25,10 +214,15 @@
       "handOff": "Needs your action",
       "unread": "Unread",
       "muted": "Muted",
-      "working": "Got it, working on it"
+      "working": "Got it, working on it",
+      "restoredWorking": "Session restored, {{activity}}",
+      "restoredIdle": "Session restored, working on it"
     },
     "meta": {
       "routine": "Routine",
+      "botWork": "From {{name}}",
+      "archived": "Archived",
+      "sessionArchived": "Session archived",
       "sep": ", ",
       "took": ", took {{duration}}"
     },
@@ -67,23 +261,45 @@
       "tonight": "Tonight",
       "tomorrowMorning": "Tomorrow morning",
       "nextMonday": "Next Monday",
-      "pickTime": "Pick a time…"
+      "pickTime": "Pick a time…",
+      "badge": "Later · {{when}}"
     },
     "undo": {
       "sentItems_one": "{{name}}: sent {{count}} answer",
       "sentItems_other": "{{name}}: sent {{count}} answers",
       "replied": "{{name}}: replied \"{{text}}\"",
       "done": "{{name}}: done",
-      "later": "{{name}}: remind {{when}}"
+      "later": "{{name}}: remind {{when}}",
+      "actionSentItems_one": "Sent {{count}} answer",
+      "actionSentItems_other": "Sent {{count}} answers",
+      "actionReplied": "Replied \"{{text}}\"",
+      "actionDone": "Done",
+      "actionLater": "Remind {{when}}"
     },
     "attachments": {
       "pullRequest": "Pull request #{{number}}",
+      "merged": "Merged",
       "artifact": "Artifact",
-      "openSession": "Open session"
+      "openSession": "Open session",
+      "fullSession": "Full session",
+      "thisRun": "This run",
+      "steps_one": "{{count}} step",
+      "steps_other": "{{count}} steps"
+    },
+    "summary": {
+      "notDone": "Not done"
+    },
+    "routineRuns": {
+      "lastNight": "Last night's run",
+      "today": "Today's run",
+      "latestFailed": "Latest run",
+      "lastSucceeded": "Last succeeded",
+      "ranDuration": "{{time}}, ran {{duration}}"
     },
     "reply": {
       "placeholder": "Reply",
       "followUpPlaceholder": "Add a follow-up",
+      "archivedPlaceholder": "Reply to restore and keep going…",
       "ariaLabel": "Reply to {{name}}",
       "send": "Send"
     },
@@ -124,15 +340,21 @@
     },
     "empty": {
       "title": "No messages yet",
-      "body": "When an agent has something for you or a routine fails, it lands here."
+      "body": "When an agent needs a decision or sends a summary when done, it lands here."
+    },
+    "thisWork": {
+      "heading": "This work",
+      "stoppedAt": "Paused at step {{done}} of {{total}}"
     },
     "requests": {
       "needYou_one": "{{count}} needs you",
       "needYou_other": "{{count}} need you",
+      "moreInInbox_one": "{{count}} more in Inbox",
+      "moreInInbox_other": "{{count}} more in Inbox",
       "dialogLabel": "Needs you",
       "previous": "Previous",
       "next": "Next",
-      "pager": "{{current}} of {{total}}",
+      "pager": "{{current}} / {{total}}",
       "risky": "Risky",
       "destructive": "Destructive",
       "allowOnce": "Allow once",
@@ -146,11 +368,24 @@
       "sendBack": "Send back",
       "recommended": "Recommended",
       "somethingElse": "Something else…",
+      "tellOtherWay": "Or tell it another way…",
       "enlargeCompare": "Enlarge to compare",
       "planReady": "Plan ready for approval",
       "viewFullPlan": "Read full plan in session",
       "openSession": "Open session",
       "openTask": "Open task",
+      "openRoutine": "Open routine",
+      "retryLoad": "Retry",
+      "loadFailed": "Could not load request details",
+      "toolKind": {
+        "execute": "Run command",
+        "edit": "Edit file",
+        "move": "Move file",
+        "delete": "Delete file",
+        "read": "Read file",
+        "search": "Search",
+        "other": "Run action"
+      },
       "undoPrompt": "Undo my last response and pause before continuing.",
       "undoneToast": "Asked the session to undo"
     }

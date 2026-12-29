@@ -712,6 +712,7 @@ export class HostAdmin {
           : {}),
         ...(message.allowOnce ? { allowOnce: message.allowOnce } : {}),
         ...(message.reminder ? { reminder: message.reminder, soundScenario: 'approval' } : {}),
+        ...(message.inboxItemId ? { inboxItemId: message.inboxItemId } : {}),
       }
     }
     this.deps.send({ type: 'attention', attention }, null)
@@ -917,8 +918,12 @@ export class HostAdmin {
         return null
       }
       case 'settings.removeAgent': {
-        const { agentId, trash } = fields(params)
-        await agentFolders.remove(agentId, trash)
+        const { agentId, trash, permanent } = fields(params)
+        await agentFolders.remove(
+          agentId,
+          trash,
+          permanent === undefined ? undefined : { permanent },
+        )
         return null
       }
       case 'settings.setAgentBinary': {

@@ -29,6 +29,7 @@ import {
   terminalFontFamily,
 } from './terminal-size'
 import { MODERN_UNICODE_PROVIDER, MODERN_UNICODE_VERSION } from './unicode-provider'
+import { sharedWebglPolicy } from './webgl-policy'
 
 // 终端实例注册表：保留当前可见终端及最近使用的一小批隐藏 xterm.js 实例，避免频繁切标签页时重复重放；
 // 超出离屏 LRU 上限的非 stale 实例会主动 detach 宿主数据流并释放内存，再次切回时通过宿主 replay 恢复。
@@ -36,6 +37,55 @@ import { MODERN_UNICODE_PROVIDER, MODERN_UNICODE_VERSION } from './unicode-provi
 /** Maximum live WebGL2 contexts retained in the pool (well below Chromium's ~16 context limit). */
 const MAX_WEBGL_CONTEXTS = 4
 const webglPool: Instance[] = []
+let graphicsCheck: Promise<boolean> | null = null
+
+function checkHardwareAcceleration(): Promise<boolean> {
+  if (sharedWebglPolicy.isDisabledForSession()) return Promise.resolve(false)
+  graphicsCheck ??= (async () => {
+    try {
+      const status = await window.kettu?.graphics?.get?.()
+      if (status && status.active === false) {
+        sharedWebglPolicy.disableForSession('hardware-acceleration-disabled')
+        setWebglAvailable(false)
+        return false
+      }
+    } catch {
+      // Non-desktop or unavailable graphics IPC: keep WebGL enabled until proven unstable.
+    }
+    return true
+  })()
+  return graphicsCheck
+}
+
+function refreshVisibleDomTerminals(): void {
+  for (const instance of ready.values()) {
+    if (instance.disposed || !instance.visible) continue
+    fitNow(instance)
+    if (typeof instance.term.refresh === 'function' && instance.term.rows > 0) {
+      instance.term.refresh(0, instance.term.rows - 1)
+    }
+  }
+}
+
+/**
+ * Disables WebGL for all terminals for the rest of this renderer session and cleanly falls back
+ * any active WebGL terminals to xterm's DOM renderer (#13187).
+ */
+export function disableTerminalWebgl(reason = 'webgl-fallback'): void {
+  sharedWebglPolicy.disableForSession(reason)
+  setWebglAvailable(false)
+  for (const instance of [...webglPool]) {
+    releaseWebgl(instance, { skipLoseContext: true })
+  }
+  refreshVisibleDomTerminals()
+}
+
+sharedWebglPolicy.onDisabled(() => {
+  setWebglAvailable(false)
+  for (const instance of [...webglPool]) {
+    releaseWebgl(instance, { skipLoseContext: true })
+  }
+})
 
 /** 允许同时驻留内存的隐藏（离屏）xterm.js 实例上限，超出时按 LRU 释放并取消宿主数据订阅。 */
 export const MAX_HIDDEN_INSTANCES = 6
@@ -563,7 +613,7 @@ export function mount(instance: Instance, container: HTMLElement, webgl: boolean
   instance.visible = true
   removeFromHiddenPool(instance.id)
   clearActivity(instance.id)
-  if (webgl) {
+  if (webgl && sharedWebglPolicy.isAllowed()) {
     if (instance.webgl) {
       touchWebglPool(instance)
       finishMount(instance, container, scroll)
@@ -651,22 +701,45 @@ function evictWebglIfFull(): void {
 }
 
 async function loadWebgl(instance: Instance): Promise<void> {
-  if (instance.disposed || !instance.visible || instance.webgl) return
+  if (instance.disposed || !instance.visible || instance.webgl || !sharedWebglPolicy.isAllowed()) {
+    return
+  }
+  const accelerated = await checkHardwareAcceleration()
+  if (!accelerated || instance.disposed || !instance.visible || instance.webgl) return
+  if (!sharedWebglPolicy.isAllowed()) return
   const m = await loadModules()
-  // Disposed, hidden again, or another call loaded it while the modules loaded.
-  if (instance.disposed || !instance.visible || instance.webgl) return
+  // Disposed, hidden again, disabled, or another call loaded it while the modules loaded.
+  if (instance.disposed || !instance.visible || instance.webgl || !sharedWebglPolicy.isAllowed()) {
+    return
+  }
   evictWebglIfFull()
   const screen = instance.term.element
   const before = new Set(screen?.querySelectorAll('canvas'))
+  const contextGeneration = sharedWebglPolicy.currentGeneration()
   try {
     const addon = new m.WebglAddon()
-    // On a lost context, xterm.js falls back to its DOM renderer and keeps the buffer; the next
-    // time the terminal shows, it tries WebGL again.
+    // On a lost context, xterm.js falls back to its DOM renderer and keeps the buffer. Repeated
+    // context losses (or a GPU process crash) permanently latch DOM fallback for this session so
+    // terminals never keep triggering consecutive GPU crashes (#13187).
     addon.onContextLoss(() => {
-      addon.dispose()
+      try {
+        addon.dispose()
+      } catch {
+        // Ignore teardown errors on an already-lost context.
+      }
       if (instance.webgl?.addon === addon) {
         instance.webgl = null
         removeFromWebglPool(instance)
+      }
+      const disabled = sharedWebglPolicy.recordContextLoss(contextGeneration)
+      if (disabled) {
+        console.warn('Repeated WebGL context loss; keeping terminals on the DOM renderer')
+        refreshVisibleDomTerminals()
+      } else if (!instance.disposed && instance.visible) {
+        fitNow(instance)
+        if (typeof instance.term.refresh === 'function' && instance.term.rows > 0) {
+          instance.term.refresh(0, instance.term.rows - 1)
+        }
       }
     })
     instance.term.loadAddon(addon)
@@ -679,12 +752,13 @@ async function loadWebgl(instance: Instance): Promise<void> {
     setWebglAvailable(true)
     touchWebglPool(instance)
   } catch (error) {
+    sharedWebglPolicy.disableForSession('webgl-init-failed')
     setWebglAvailable(false)
     console.warn('WebGL renderer unavailable; using the DOM renderer', error)
   }
 }
 
-function releaseWebgl(instance: Instance): void {
+function releaseWebgl(instance: Instance, options?: { skipLoseContext?: boolean }): void {
   removeFromWebglPool(instance)
   const webgl = instance.webgl
   if (!webgl) return
@@ -694,10 +768,14 @@ function releaseWebgl(instance: Instance): void {
   } catch {
     // Ignore errors when the renderer has already detached from its canvas.
   }
+  if (options?.skipLoseContext) return
   // A disposed renderer leaves its context to the garbage collector, which the page's limit on
   // live contexts still counts until then.
   try {
-    webgl.canvas?.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext()
+    const gl = webgl.canvas?.getContext('webgl2')
+    if (gl && !gl.isContextLost()) {
+      gl.getExtension('WEBGL_lose_context')?.loseContext()
+    }
   } catch {
     // Ignore context-loss failures if the canvas context is already gone.
   }

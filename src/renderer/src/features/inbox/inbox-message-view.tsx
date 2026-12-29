@@ -6,16 +6,21 @@
 // - Fixed bottom dock: suggested chips, reply/note field, "Later" upward menu, and primary action
 //   ("Done" / "Send answers" / "Send N now") wired to 6-second Undo and auto-advance for todos.
 
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
+  Archive03Icon,
+  ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
+  ArrowUp01Icon,
   ArrowUp02Icon,
   ArrowUpRight01Icon,
   BubbleChatIcon,
+  CheckmarkCircle02Icon,
   Clock01Icon,
   Delete02Icon,
+  File02Icon,
   GitPullRequestIcon,
   Globe02Icon,
   InformationCircleIcon,
@@ -29,6 +34,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import type { SessionPullRequest } from '@shared/agent-host'
 import { isActivelyRunning } from '@shared/agent-host'
 import {
   AGENT_INBOX_LIMITS,
@@ -43,6 +49,8 @@ import {
 import type { DecisionOption } from '@shared/decision'
 import { createImeCompositionGuard, shouldSubmitOnEnterKeyDown } from '@shared/ime-guard'
 import { isTodoInboxItem, partitionInboxSenders } from '@shared/inbox-groups'
+import { formatCjkBoundaries } from '@shared/overview-flow'
+import type { RoutineRun } from '@shared/routines'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   DropdownMenu,
@@ -52,6 +60,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { showToast, toast } from '@renderer/components/ui/toast'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { askCustomTime, openTimeMenu, sessionTimeAsk } from '@renderer/features/reminders/model'
 import { DecisionPreviewMedia } from '@renderer/features/session/decision/decision-preview'
 import { SafeMarkdown } from '@renderer/features/session/markdown/safe-markdown'
@@ -59,25 +68,35 @@ import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { BarGroup, TopBar } from '@renderer/features/shell/top-bar'
-import { errorMessage, routineKey } from '@renderer/lib/host'
+import { errorMessage, host, routineKey } from '@renderer/lib/host'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { sendErrorMessage } from '@renderer/lib/send-once'
 import { useNow } from '@renderer/lib/use-now'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useOtherHosts } from '@renderer/stores/hosts'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { completeReminder, setReminder } from '@renderer/stores/reminders'
 import { markSessionUnread } from '@renderer/stores/sessions'
 import { openArtifact, openRoutine, openSession, openTask } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { InboxSubItemsList } from './inbox-items-list'
 import { InboxSenderMark } from './inbox-mark'
+import { InboxOptionsList } from './inbox-options-list'
 import { useInboxUiStore, type InboxSubItemPick } from './inbox-store'
 import { inboxLaterPresets, type InboxLaterPresetId } from './later-presets'
+import { buildRoutineFailureRunSpecs } from './routine-runs-model'
 import { sendInboxNote } from './send-note'
-import { useInboxSenders, userReplyTextOfItem, type InboxSenderRow } from './senders-model'
+import {
+  isInboxItemSessionArchived,
+  useInboxSenders,
+  userReplyTextOfItem,
+  type InboxSenderRow,
+} from './senders-model'
 import {
   formatEarlierTime,
   formatInboxClock,
+  formatInboxDetailTime,
   formatInboxDuration,
   formatInboxTime,
   formatLaterTime,
@@ -92,6 +111,69 @@ function linkHostOf(url: string): string {
   } catch {
     return url
   }
+}
+
+const GITHUB_PR_URL_RE = /^https?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i
+const EMBEDDED_GITHUB_PR_URL_RE = /https?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/i
+const PLAIN_PR_REF_RE = /^(?:(?:合并请求|pull\s*request|pr)\s*)?#(\d+)$/i
+const REPO_REF_RE = /\b([a-z0-9_.-]+\/[a-z0-9_.-]+)(?:#(\d+))?\b/i
+
+function parseGithubPrUrl(
+  url: string,
+): { key: string; repo: string; number: number; canonicalUrl: string } | null {
+  const m = GITHUB_PR_URL_RE.exec(url.trim())
+  if (!m) return null
+  const repo = m[1]!
+  const number = Number(m[2])
+  if (!Number.isSafeInteger(number) || number <= 0) return null
+  return {
+    key: `${repo.toLowerCase()}#${number}`,
+    repo,
+    number,
+    canonicalUrl: `https://github.com/${repo.toLowerCase()}/pull/${number}`,
+  }
+}
+
+function matchSessionPullRequest(
+  pr: { url: string; repo: string; number: number },
+  sessionPrs: readonly SessionPullRequest[],
+): SessionPullRequest | undefined {
+  const parsed = parseGithubPrUrl(pr.url)
+  const targetUrl = parsed?.canonicalUrl ?? pr.url.trim().toLowerCase()
+  const targetRepo = (parsed?.repo ?? pr.repo).trim().toLowerCase()
+  return sessionPrs.find((p) => {
+    const pParsed = parseGithubPrUrl(p.url)
+    const pUrl = pParsed?.canonicalUrl ?? p.url.trim().toLowerCase()
+    if (pUrl === targetUrl) return true
+    const pRepo = `${p.owner}/${p.repo}`.toLowerCase()
+    return targetRepo !== '' && pRepo === targetRepo && p.number === pr.number
+  })
+}
+
+function factDuplicatesKnownPr(
+  label: string,
+  value: string,
+  knownPrs: readonly { key: string; repo: string; number: number }[],
+): boolean {
+  if (knownPrs.length === 0) return false
+  for (const text of [label, value]) {
+    const urlMatch = EMBEDDED_GITHUB_PR_URL_RE.exec(text)
+    if (urlMatch) {
+      const key = `${urlMatch[1]!.toLowerCase()}#${Number(urlMatch[2])}`
+      if (knownPrs.some((pr) => pr.key === key)) return true
+    }
+  }
+  const numMatch = PLAIN_PR_REF_RE.exec(label.trim())
+  if (!numMatch) return false
+  const num = Number(numMatch[1])
+  const sameNum = knownPrs.filter((pr) => pr.number === num)
+  if (sameNum.length === 0) return false
+  const repoMatch = REPO_REF_RE.exec(value)
+  if (repoMatch) {
+    const mentionedRepo = repoMatch[1]!.toLowerCase()
+    return sameNum.some((pr) => pr.repo.toLowerCase() === mentionedRepo)
+  }
+  return sameNum.length === 1
 }
 
 function toPreviewOption(
@@ -133,15 +215,26 @@ function clampLabel(text: string): string {
   return `${trimmed.slice(0, AGENT_INBOX_LIMITS.maxLabelChars - 1)}…`
 }
 
+export interface InboxWaitingPager {
+  current: number
+  total: number
+  onPrev: () => void
+  onNext: () => void
+}
+
 /** Shared top bar for both message reading view and Bot chat inside Inbox. */
 export function InboxSenderTopBar({
   sender,
   narrow,
+  embedded = false,
+  pager,
   extraEnd,
   onAfterRemove,
 }: {
   sender: InboxSenderRow
   narrow: boolean
+  embedded?: boolean
+  pager?: InboxWaitingPager | null
   extraEnd?: ReactNode
   onAfterRemove: () => void
 }) {
@@ -149,13 +242,29 @@ export function InboxSenderTopBar({
   const now = useNow()
   const hostName = useHostName()
   const otherHosts = useOtherHosts()
+  const projects = useProjectsStore((s) => s.projects)
+  const botsById = useBotsStore((s) => s.byId)
   const closeNarrowMessage = useInboxUiStore((s) => s.closeNarrowMessage)
   const [menuOpen, setMenuOpen] = useState(false)
 
+  const sessionBot = useMemo(() => {
+    if (sender.bot) return null
+    const botId = sender.session?.bot?.botId
+    return botId ? (botsById[botId] ?? null) : null
+  }, [sender.bot, sender.session?.bot?.botId, botsById])
+
   const subtitle = useMemo(() => {
     const parts: string[] = []
-    if (sender.placeLabel === 'routine') {
+    const sessionBotName = sessionBot?.name ?? sender.session?.bot?.botName ?? null
+    if (sessionBotName) {
+      parts.push(
+        formatCjkBoundaries((slot) => t('inbox.meta.botWork', { name: slot(sessionBotName) })),
+      )
+    } else if (sender.placeLabel === 'routine') {
       parts.push(t('inbox.meta.routine'))
+    } else if (sender.projectPath) {
+      const matched = projects.find((p) => p.path === sender.projectPath)
+      parts.push(matched?.name || sender.placeLabel || '')
     } else if (sender.placeLabel) {
       parts.push(sender.placeLabel)
     }
@@ -163,8 +272,18 @@ export function InboxSenderTopBar({
       const hName = hostName(sender.hostId)
       if (hName) parts.push(hName)
     }
-    return parts.join(t('inbox.meta.sep'))
-  }, [sender.placeLabel, sender.hostId, otherHosts.length, hostName, t])
+    return parts.filter(Boolean).join(t('inbox.meta.sep'))
+  }, [
+    sessionBot?.name,
+    sender.session?.bot?.botName,
+    sender.placeLabel,
+    sender.projectPath,
+    sender.hostId,
+    projects,
+    otherHosts.length,
+    hostName,
+    t,
+  ])
 
   const timeMeta = useMemo(() => {
     const at = formatInboxTime(
@@ -242,8 +361,8 @@ export function InboxSenderTopBar({
     }
   }, [sender, onAfterRemove, t])
 
-  return (
-    <TopBar className="k-ib-top">
+  const headerContent = (
+    <>
       {narrow && (
         <button
           type="button"
@@ -256,7 +375,16 @@ export function InboxSenderTopBar({
         </button>
       )}
       <span className="k-ib-top__mark">
-        <InboxSenderMark sender={sender} size={17} botSize={22} />
+        {sessionBot ? (
+          <BotAvatar
+            avatar={sessionBot.avatar}
+            name={sessionBot.name}
+            botId={sessionBot.id}
+            size={22}
+          />
+        ) : (
+          <InboxSenderMark sender={sender} size={17} botSize={22} />
+        )}
       </span>
       <span className="k-ib-top__name" dir="auto">
         {sender.name}
@@ -266,11 +394,34 @@ export function InboxSenderTopBar({
           {subtitle}
         </span>
       )}
-      {timeMeta && <time className="k-ib-top__time">{timeMeta}</time>}
+      {!embedded && timeMeta && <time className="k-ib-top__time">{timeMeta}</time>}
       <span className="flex-1" />
       <BarGroup>
         {extraEnd}
-        {canOpenSession && (
+        {pager && pager.total > 1 && (
+          <span className="k-oi-turn" data-kettu-region="inbox-waiting-pager">
+            <span>{t('inbox.requests.pager', { current: pager.current, total: pager.total })}</span>
+            <button
+              type="button"
+              className="ui-as-icon-btn app-region-no-drag"
+              aria-label={t('inbox.requests.previous')}
+              title={t('inbox.requests.previous')}
+              onClick={pager.onPrev}
+            >
+              <Icon icon={ArrowUp01Icon} size={15} stroke={2} />
+            </button>
+            <button
+              type="button"
+              className="ui-as-icon-btn app-region-no-drag"
+              aria-label={t('inbox.requests.next')}
+              title={t('inbox.requests.next')}
+              onClick={pager.onNext}
+            >
+              <Icon icon={ArrowDown01Icon} size={15} stroke={2} />
+            </button>
+          </span>
+        )}
+        {!embedded && canOpenSession && (
           <button
             type="button"
             className="k-ib-open app-region-no-drag"
@@ -312,8 +463,14 @@ export function InboxSenderTopBar({
           </DropdownMenuContent>
         </DropdownMenu>
       </BarGroup>
-    </TopBar>
+    </>
   )
+
+  if (embedded) {
+    return <header className="k-oi-from">{headerContent}</header>
+  }
+
+  return <TopBar className="k-ib-top">{headerContent}</TopBar>
 }
 
 interface AttachmentRowSpec {
@@ -354,13 +511,19 @@ function laterPresetLabelKey(id: InboxLaterPresetId): InboxLaterLabelKey {
 export function InboxMessageView({
   sender,
   narrow,
+  embedded = false,
+  pager,
   replyInputRef,
   onAfterRemove,
+  onAfterTodoAdvance,
 }: {
   sender: InboxSenderRow
   narrow: boolean
+  embedded?: boolean
+  pager?: InboxWaitingPager | null
   replyInputRef: React.RefObject<HTMLInputElement | null>
   onAfterRemove: () => void
+  onAfterTodoAdvance?: (settledKind: 'item' | 'reminder', sameSenderHasMore: boolean) => void
 }) {
   const { t, i18n } = useTranslation('overview')
   const now = useNow()
@@ -369,12 +532,65 @@ export function InboxMessageView({
   const [busyReminderId, setBusyReminderId] = useState<string | null>(null)
   const [earlierOpenFor, setEarlierOpenFor] = useState<string | null>(null)
   const [laterMenuFor, setLaterMenuFor] = useState<string | null>(null)
+  const [routineRunsState, setRoutineRunsState] = useState<{
+    routineId: string
+    runs: RoutineRun[]
+  } | null>(null)
+  const [dockStuck, setDockStuck] = useState(false)
   const snoozeRef = useRef<HTMLButtonElement>(null)
+  const talkRef = useRef<HTMLDivElement>(null)
 
   const latest = sender.latest
   const messageKey = latest?.id ?? sender.key
   const earlierOpen = earlierOpenFor === messageKey
   const laterMenuOpen = laterMenuFor === messageKey
+
+  const routineIdForRuns =
+    embedded && latest?.kind === 'failed' && sender.routine ? sender.routine.id : null
+  useEffect(() => {
+    if (!routineIdForRuns) return
+    let live = true
+    void host('routines.runs', { routineId: routineIdForRuns })
+      .then((res) => {
+        if (live) setRoutineRunsState({ routineId: routineIdForRuns, runs: res.runs })
+      })
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [routineIdForRuns])
+  const routineRuns =
+    routineIdForRuns && routineRunsState?.routineId === routineIdForRuns
+      ? routineRunsState.runs
+      : null
+
+  // Track scroll overflow so the embedded dock sits right below short content and sticks at bottom
+  // with a top hairline whenever content exceeds the scroll viewport.
+  useEffect(() => {
+    if (!embedded) return
+    const el = talkRef.current
+    if (!el) return
+    const update = () => {
+      const hasOverflow = el.scrollHeight > el.clientHeight + 2
+      const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2
+      setDockStuck(hasOverflow && !atBottom)
+    }
+    const rafId = requestAnimationFrame(update)
+    el.addEventListener('scroll', update, { passive: true })
+    let ro: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(update)
+      ro.observe(el)
+      if (el.firstElementChild) ro.observe(el.firstElementChild)
+    }
+    window.addEventListener('resize', update)
+    return () => {
+      cancelAnimationFrame(rafId)
+      el.removeEventListener('scroll', update)
+      ro?.disconnect()
+      window.removeEventListener('resize', update)
+    }
+  }, [embedded, messageKey])
 
   const draft = useInboxUiStore((s) => s.drafts[messageKey] ?? '')
   const rawPicks = useInboxUiStore((s) => s.itemPicks[messageKey] ?? EMPTY_PICKS)
@@ -400,6 +616,7 @@ export function InboxMessageView({
     [localReplyEntries],
   )
   const expectsOptimisticWork = localReplyEntries.some((entry) => entry.expectsWork !== false)
+  const restoredByReply = localReplyEntries.some((entry) => entry.restored === true)
 
   const answerLabels = useMemo(
     () => ({
@@ -457,10 +674,13 @@ export function InboxMessageView({
   const sessionRunning = Boolean(
     sender.session && (isActivelyRunning(sender.session) || sender.session.status === 'starting'),
   )
-  const liveDoingText =
-    sender.session?.activity?.title?.trim() ||
-    sender.session?.activity?.detail?.trim() ||
-    t('inbox.status.working')
+  const rawLiveActivity =
+    sender.session?.activity?.title?.trim() || sender.session?.activity?.detail?.trim() || ''
+  const liveDoingText = restoredByReply
+    ? rawLiveActivity
+      ? t('inbox.status.restoredWorking', { activity: rawLiveActivity })
+      : t('inbox.status.restoredIdle')
+    : rawLiveActivity || t('inbox.status.working')
 
   // default_chosen side-by-side cards (chosen vs alternative(s)).
   const chosenSplit = useMemo(() => {
@@ -473,6 +693,23 @@ export function InboxMessageView({
     return { chosen, alternatives }
   }, [latest])
 
+  // Single-decision options rendered as clickable cards/buttons (e.g. hand_off + decision + options).
+  const hasDecisionOptions = Boolean(
+    latest &&
+    !chosenSplit &&
+    (!latest.items || latest.items.length === 0) &&
+    latest.options &&
+    latest.options.length > 0,
+  )
+
+  const selectedOptionId = useMemo(() => {
+    const answer = latest?.done?.answer
+    if (typeof answer === 'object' && answer !== null && typeof answer.option === 'string') {
+      return answer.option
+    }
+    return null
+  }, [latest])
+
   // Suggested reply chips shown in the dock before a user replies.
   const chips = useMemo<Array<{ label: string; optionId?: string }>>(() => {
     if (hasReplied || !latest || hasUnansweredItems) return []
@@ -482,7 +719,7 @@ export function InboxMessageView({
     if (latest.suggestions && latest.suggestions.length > 0) {
       for (const s of latest.suggestions) out.push({ label: s })
     }
-    if (out.length === 0 && latest.status === 'open') {
+    if (out.length === 0 && latest.status === 'open' && !hasDecisionOptions) {
       if (chosenSplit) {
         for (const alt of chosenSplit.alternatives) {
           out.push({
@@ -501,32 +738,77 @@ export function InboxMessageView({
       }
     }
     return out
-  }, [hasReplied, latest, hasUnansweredItems, chosenSplit, t])
+  }, [hasReplied, latest, hasUnansweredItems, hasDecisionOptions, chosenSplit, t])
 
   const previewOption = useMemo(() => {
+    if (hasDecisionOptions) return null
     const opt = latest?.options?.find((o) => Boolean(o.preview))
     return opt && opt.preview ? toPreviewOption(opt, opt.preview) : null
-  }, [latest])
+  }, [hasDecisionOptions, latest])
 
-  // Attachments card: PRs, artifacts, link (unless already shown inside failure box), facts.
-  // "Open session" lives exclusively in the top bar.
+  // Attachments card: PRs, artifacts, link, facts, plus in embedded main-area Inbox:
+  // routine failure runs ("Last night's run" + "Last succeeded"), routine result ("This run"),
+  // or clickable "Open session" row so every reader type keeps the same minimal top bar.
   const attachments = useMemo<AttachmentRowSpec[]>(() => {
     const rows: AttachmentRowSpec[] = []
     if (!latest) return rows
 
-    if (latest.finished?.pullRequests) {
-      for (const pr of latest.finished.pullRequests) {
+    if (embedded && latest.kind === 'failed' && sender.routine) {
+      const runSpecs = buildRoutineFailureRunSpecs(
+        sender.routine,
+        routineRuns,
+        i18n.language,
+        now,
+        t,
+      )
+      for (const spec of runSpecs) {
         rows.push({
-          key: `pr:${pr.url}`,
-          icon: GitPullRequestIcon,
-          title: t('inbox.attachments.pullRequest', { number: pr.number }),
-          detail: pr.repo,
-          tone: 'ok',
+          key: `run:${spec.id}`,
+          icon: spec.tone === 'bad' ? Clock01Icon : CheckmarkCircle02Icon,
+          title: spec.label,
+          detail: spec.detail,
+          tone: spec.tone,
           chevron: 'up-right',
-          href: pr.url,
-          sessionId: latest.sessionId,
+          onClick: () =>
+            spec.sessionId
+              ? openSession(spec.sessionId, sender.routine!.projectPath ?? '')
+              : openRoutine(sender.routine!.id),
         })
       }
+    }
+
+    const sessionPrs = sender.session?.prs ?? []
+    const knownPrs: Array<{ key: string; repo: string; number: number }> = []
+    const seenPrKeys = new Set<string>()
+    const pushPrRow = (pr: {
+      url: string
+      repo: string
+      number: number
+      state?: 'open' | 'draft' | 'merged' | 'closed' | null
+    }) => {
+      const parsed = parseGithubPrUrl(pr.url)
+      const repo = (parsed?.repo ?? pr.repo).trim()
+      const key = parsed?.key ?? `${repo.toLowerCase()}#${pr.number}`
+      if (seenPrKeys.has(key)) return
+      seenPrKeys.add(key)
+      knownPrs.push({ key, repo, number: pr.number })
+      const matched = matchSessionPullRequest({ url: pr.url, repo, number: pr.number }, sessionPrs)
+      const effectiveState = matched?.state ?? pr.state ?? null
+      const isMerged = effectiveState === 'merged'
+      rows.push({
+        key: `pr:${key}`,
+        icon: GitPullRequestIcon,
+        title: t('inbox.attachments.pullRequest', { number: pr.number }),
+        detail: isMerged ? t('inbox.attachments.merged') : repo,
+        tone: isMerged ? 'merged' : 'ok',
+        chevron: 'up-right',
+        href: pr.url,
+        sessionId: latest.sessionId,
+      })
+    }
+
+    if (latest.finished?.pullRequests) {
+      for (const pr of latest.finished.pullRequests) pushPrRow(pr)
     }
 
     if (latest.artifacts) {
@@ -545,32 +827,140 @@ export function InboxMessageView({
       }
     }
 
-    if (latest.link && latest.kind !== 'failed') {
-      rows.push({
-        key: `link:${latest.link.url}`,
-        icon: Globe02Icon,
-        title: latest.link.label,
-        detail: latest.link.subtitle || linkHostOf(latest.link.url),
-        chevron: 'up-right',
-        href: latest.link.url,
-        sessionId: latest.sessionId,
-      })
-    }
-
-    if (latest.facts) {
-      for (let i = 0; i < latest.facts.length; i++) {
-        const fact = latest.facts[i]!
+    if (latest.link && (embedded || latest.kind !== 'failed')) {
+      const linkPr = parseGithubPrUrl(latest.link.url)
+      if (linkPr) {
+        pushPrRow({ url: latest.link.url, repo: linkPr.repo, number: linkPr.number })
+      } else {
+        const host = linkHostOf(latest.link.url)
+        const detail = latest.link.subtitle || (host !== latest.link.label ? host : undefined)
         rows.push({
-          key: `fact:${i}:${fact.label}`,
-          icon: InformationCircleIcon,
-          title: fact.label,
-          detail: fact.value,
+          key: `link:${latest.link.url}`,
+          icon: Globe02Icon,
+          title: latest.link.label,
+          ...(detail ? { detail } : {}),
+          chevron: 'up-right',
+          href: latest.link.url,
+          sessionId: latest.sessionId,
         })
       }
     }
 
+    if (latest.facts) {
+      const isAutoSummary = latest.autoArchiveSummary === true
+      for (let i = 0; i < latest.facts.length; i++) {
+        const fact = latest.facts[i]!
+        if (fact.url) {
+          const factPr = parseGithubPrUrl(fact.url)
+          if (factPr) {
+            pushPrRow({ url: fact.url, repo: factPr.repo, number: factPr.number })
+            continue
+          }
+          const host = linkHostOf(fact.url)
+          const detail = fact.value || (host !== fact.label ? host : undefined)
+          rows.push({
+            key: `fact:${i}:${fact.url}`,
+            icon: Globe02Icon,
+            title: fact.label,
+            ...(detail ? { detail } : {}),
+            chevron: 'up-right',
+            href: fact.url,
+            sessionId: latest.sessionId,
+          })
+          continue
+        }
+        if (factDuplicatesKnownPr(fact.label, fact.value, knownPrs)) continue
+        rows.push({
+          key: `fact:${i}:${fact.label}`,
+          icon: isAutoSummary ? File02Icon : InformationCircleIcon,
+          title: fact.label,
+          ...(fact.value ? { detail: fact.value } : {}),
+          ...(isAutoSummary && sender.sessionId
+            ? {
+                chevron: 'up-right' as const,
+                onClick: () => openSenderTarget(sender),
+              }
+            : {}),
+        })
+      }
+    }
+
+    if (embedded && sender.sender.kind === 'routine' && latest.kind !== 'failed') {
+      const detailParts: string[] = []
+      const steps = latest.finished?.steps
+      const durMs = latest.finished?.durationMs
+      if (typeof steps === 'number' && steps > 0) {
+        detailParts.push(t('inbox.attachments.steps', { count: steps }))
+      }
+      if (typeof durMs === 'number' && durMs > 0) {
+        detailParts.push(formatInboxDuration(durMs, i18n.language))
+      }
+      if (detailParts.length > 0) {
+        rows.push({
+          key: 'routine:this-run',
+          icon: BubbleChatIcon,
+          title: t('inbox.attachments.thisRun'),
+          detail: detailParts.join(t('inbox.meta.sep')),
+          chevron: 'up-right',
+          onClick: () => openSenderTarget(sender),
+        })
+      } else if (sender.sessionId || sender.routine) {
+        rows.push({
+          key: 'routine:open-session',
+          icon: BubbleChatIcon,
+          title: t('inbox.attachments.openSession'),
+          chevron: 'up-right',
+          onClick: () => openSenderTarget(sender),
+        })
+      }
+    } else if (embedded && sender.sender.kind === 'routine' && latest.kind === 'failed') {
+      if (rows.length === 0 && (sender.sessionId || sender.routine)) {
+        rows.push({
+          key: 'routine:open-routine',
+          icon: TimeScheduleIcon,
+          title: t('inbox.requests.openRoutine'),
+          chevron: 'up-right',
+          onClick: () => openSenderTarget(sender),
+        })
+      }
+    } else if (
+      embedded &&
+      sender.sender.kind !== 'bot' &&
+      Boolean(sender.sessionId || sender.sender.kind === 'task')
+    ) {
+      const detailParts: string[] = []
+      const steps = latest.finished?.steps
+      const durMs = latest.finished?.durationMs
+      const plan = sender.session?.plan
+      if (typeof steps === 'number' && steps > 0) {
+        detailParts.push(t('inbox.attachments.steps', { count: steps }))
+      }
+      if (typeof durMs === 'number' && durMs > 0) {
+        detailParts.push(formatInboxDuration(durMs, i18n.language))
+      }
+      if (detailParts.length === 0 && plan && plan.total > 0 && plan.done < plan.total) {
+        detailParts.push(
+          t('inbox.thisWork.stoppedAt', {
+            done: Math.min(plan.total, plan.done + 1),
+            total: plan.total,
+          }),
+        )
+      }
+      rows.push({
+        key: 'session:open',
+        icon: BubbleChatIcon,
+        title:
+          latest.autoArchiveSummary === true
+            ? t('inbox.attachments.fullSession')
+            : t('inbox.attachments.openSession'),
+        detail: detailParts.length > 0 ? detailParts.join(t('inbox.meta.sep')) : undefined,
+        chevron: 'up-right',
+        onClick: () => openSenderTarget(sender),
+      })
+    }
+
     return rows
-  }, [latest, t])
+  }, [latest, embedded, sender, routineRuns, i18n.language, now, t])
 
   // Advances to the next waiting sender (or stays on the same sender if it has more todos).
   const advanceAfterTodo = useCallback(
@@ -581,6 +971,10 @@ export function InboxMessageView({
             sender.dueReminder !== null ||
             sender.pendingDeliveries.length > 0
           : sender.activeTodoCount > 0 || sender.pendingDeliveries.length > 0
+      if (onAfterTodoAdvance) {
+        onAfterTodoAdvance(settledKind, sameSenderHasMore)
+        return
+      }
       if (sameSenderHasMore) return
 
       if (narrow) {
@@ -613,6 +1007,7 @@ export function InboxMessageView({
       closeNarrowMessage,
       senders,
       selectSender,
+      onAfterTodoAdvance,
     ],
   )
 
@@ -639,9 +1034,11 @@ export function InboxMessageView({
           ? shouldNotifySessionOnInboxAnswer(latest, answer)
           : Boolean(sender.sessionId && (trimmedText || optionLabel))
 
+      const wasArchived = isInboxItemSessionArchived(sender.session, latest)
       setSenderBusy(targetSenderKey, true)
       const replyId = recordReply(targetSenderKey, targetMessageKey, bubbleText, {
         expectsWork: willWakeSession,
+        restored: wasArchived && willWakeSession,
       })
       setDraft(targetMessageKey, '')
       try {
@@ -652,7 +1049,9 @@ export function InboxMessageView({
         } else if (sender.sessionId) {
           const fallbackText = trimmedText || optionLabel || ''
           if (fallbackText) {
-            await sendInboxNote(sender.sessionId, fallbackText)
+            await sendInboxNote(sender.sessionId, fallbackText, {
+              unarchive: wasArchived || !sender.session,
+            })
           }
         }
         if (sender.sessionId) {
@@ -691,6 +1090,7 @@ export function InboxMessageView({
       const bubbleText = trimmedText || optionLabel || optionId || ''
       const shortReply = bubbleText.length > 28 ? `${bubbleText.slice(0, 27)}…` : bubbleText
       const bannerLabel = t('inbox.undo.replied', { name: sender.name, text: shortReply })
+      const bannerDetail = t('inbox.undo.actionReplied', { text: shortReply })
       const savedDraft = draft
       setDraft(targetMessageKey, '')
 
@@ -700,6 +1100,8 @@ export function InboxMessageView({
           senderKey: targetSenderKey,
           messageKey: targetMessageKey,
           bannerLabel,
+          bannerTitle: sender.name,
+          bannerDetail,
           bannerKind: 'done',
           overlay: { kind: 'reminder_done', reminderId: rem.id, sessionId: rem.sessionId },
           savedDraft,
@@ -728,6 +1130,8 @@ export function InboxMessageView({
         senderKey: targetSenderKey,
         messageKey: targetMessageKey,
         bannerLabel,
+        bannerTitle: sender.name,
+        bannerDetail,
         bannerKind: 'done',
         overlay: { kind: 'done', itemId, answer, label, at: Date.now() },
         savedDraft,
@@ -810,13 +1214,15 @@ export function InboxMessageView({
       ...(trimmedNote ? { text: trimmedNote } : {}),
     }
 
+    const shortNote = trimmedNote.length > 28 ? `${trimmedNote.slice(0, 27)}…` : trimmedNote
     const bannerLabel =
       orderedAnswers.length > 0
         ? t('inbox.undo.sentItems', { name: sender.name, count: orderedAnswers.length })
-        : t('inbox.undo.replied', {
-            name: sender.name,
-            text: trimmedNote.length > 28 ? `${trimmedNote.slice(0, 27)}…` : trimmedNote,
-          })
+        : t('inbox.undo.replied', { name: sender.name, text: shortNote })
+    const bannerDetail =
+      orderedAnswers.length > 0
+        ? t('inbox.undo.actionSentItems', { count: orderedAnswers.length })
+        : t('inbox.undo.actionReplied', { text: shortNote })
 
     const itemId = latest.id
     const overlay = isPartial
@@ -837,6 +1243,8 @@ export function InboxMessageView({
       senderKey: targetSenderKey,
       messageKey: targetMessageKey,
       bannerLabel,
+      bannerTitle: sender.name,
+      bannerDetail,
       bannerKind: 'done',
       overlay,
       savedDraft,
@@ -874,6 +1282,7 @@ export function InboxMessageView({
     const targetSenderKey = sender.key
     const targetMessageKey = messageKey
     const bannerLabel = t('inbox.undo.done', { name: sender.name })
+    const bannerDetail = t('inbox.undo.actionDone')
 
     if (isReminderOnly && sender.dueReminder) {
       const rem = sender.dueReminder
@@ -881,6 +1290,8 @@ export function InboxMessageView({
         senderKey: targetSenderKey,
         messageKey: targetMessageKey,
         bannerLabel,
+        bannerTitle: sender.name,
+        bannerDetail,
         bannerKind: 'done',
         overlay: { kind: 'reminder_done', reminderId: rem.id, sessionId: rem.sessionId },
         commit: async () => {
@@ -900,6 +1311,8 @@ export function InboxMessageView({
       senderKey: targetSenderKey,
       messageKey: targetMessageKey,
       bannerLabel,
+      bannerTitle: sender.name,
+      bannerDetail,
       bannerKind: 'done',
       overlay: { kind: 'done', itemId, answer: 'approve', label: doneLabel, at: Date.now() },
       commit: async () => {
@@ -917,6 +1330,7 @@ export function InboxMessageView({
       const targetSenderKey = sender.key
       const targetMessageKey = messageKey
       const bannerLabel = t('inbox.undo.later', { name: sender.name, when: whenLabel })
+      const bannerDetail = t('inbox.undo.actionLater', { when: whenLabel })
 
       if (isReminderOnly && sender.dueReminder) {
         const rem = sender.dueReminder
@@ -924,6 +1338,8 @@ export function InboxMessageView({
           senderKey: targetSenderKey,
           messageKey: targetMessageKey,
           bannerLabel,
+          bannerTitle: sender.name,
+          bannerDetail,
           bannerKind: 'later',
           overlay: {
             kind: 'reminder_later',
@@ -952,6 +1368,8 @@ export function InboxMessageView({
         senderKey: targetSenderKey,
         messageKey: targetMessageKey,
         bannerLabel,
+        bannerTitle: sender.name,
+        bannerDetail,
         bannerKind: 'later',
         overlay: { kind: 'later', itemId, until },
         commit: async () => {
@@ -1064,12 +1482,172 @@ export function InboxMessageView({
     </DropdownMenu>
   ) : null
 
+  const isArchivedSession = isInboxItemSessionArchived(sender.session, latest)
+  const readTimeLabel = embedded
+    ? formatInboxDetailTime(
+        sender.latest ? sender.latest.createdAt : sender.latestAt,
+        i18n.language,
+        now,
+      )
+    : formatInboxTime(sender.latest ? sender.latest.createdAt : sender.latestAt, i18n.language, now)
+
+  const dockElement = (
+    <footer
+      className={embedded ? 'k-ib-dock k-oi-dock' : 'k-ib-dock'}
+      data-stuck={embedded && dockStuck ? '' : undefined}
+      data-kettu-region="inbox-dock"
+    >
+      <div className="k-ib-dock__in">
+        {chips.length > 0 && (
+          <div className="k-ib-chips">
+            {chips.map((chip) => (
+              <button
+                key={chip.optionId ?? chip.label}
+                type="button"
+                className="k-ib-chip"
+                disabled={busy}
+                onClick={() =>
+                  handleSubmitReply(
+                    chip.optionId
+                      ? {
+                          kind: 'option',
+                          optionId: chip.optionId,
+                          optionLabel: chip.label,
+                          noteText: draft,
+                        }
+                      : { kind: 'text', text: chip.label },
+                  )
+                }
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="k-ib-dock__r">
+          {hasUnansweredItems ? (
+            <>
+              <label className="k-ib-reply">
+                <input
+                  ref={replyInputRef}
+                  type="text"
+                  className="k-ib-reply__input"
+                  value={draft}
+                  disabled={busy}
+                  placeholder={t('inbox.items.notePlaceholder')}
+                  aria-label={t('inbox.reply.ariaLabel', { name: sender.name })}
+                  dir="auto"
+                  onChange={(e) => setDraft(messageKey, e.target.value)}
+                  onBlur={() => ime.reset()}
+                  onCompositionStart={() => ime.onCompositionStart()}
+                  onCompositionEnd={() => ime.onCompositionEnd()}
+                  onKeyDown={(e) => {
+                    if (shouldSubmitOnEnterKeyDown(e, { imeGuard: ime }) && !itemsSendDisabled) {
+                      e.preventDefault()
+                      handleSubmitItems()
+                    }
+                  }}
+                />
+              </label>
+              {laterButton}
+              <button
+                type="button"
+                className="k-ib-btn"
+                data-kind="main"
+                disabled={busy || itemsSendDisabled}
+                onClick={handleSubmitItems}
+              >
+                {itemsSendLabel}
+              </button>
+            </>
+          ) : (
+            <>
+              <label className="k-ib-reply">
+                <input
+                  ref={replyInputRef}
+                  type="text"
+                  className="k-ib-reply__input"
+                  value={draft}
+                  disabled={busy}
+                  placeholder={
+                    isArchivedSession && !hasReplied
+                      ? t('inbox.reply.archivedPlaceholder')
+                      : embedded
+                        ? t('inbox.reply.placeholder')
+                        : hasReplied
+                          ? t('inbox.reply.followUpPlaceholder')
+                          : t('inbox.reply.placeholder')
+                  }
+                  aria-label={t('inbox.reply.ariaLabel', { name: sender.name })}
+                  dir="auto"
+                  onChange={(e) => setDraft(messageKey, e.target.value)}
+                  onBlur={() => ime.reset()}
+                  onCompositionStart={() => ime.onCompositionStart()}
+                  onCompositionEnd={() => ime.onCompositionEnd()}
+                  onKeyDown={(e) => {
+                    if (shouldSubmitOnEnterKeyDown(e, { imeGuard: ime }) && draft.trim()) {
+                      e.preventDefault()
+                      handleSubmitReply({ kind: 'text', text: draft })
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="k-ib-reply__send"
+                  data-ready={draft.trim().length > 0 ? '' : undefined}
+                  disabled={busy}
+                  aria-label={t('inbox.reply.send')}
+                  onClick={() => {
+                    if (draft.trim()) handleSubmitReply({ kind: 'text', text: draft })
+                    else replyInputRef.current?.focus()
+                  }}
+                >
+                  <Icon icon={ArrowUp02Icon} size={15} stroke={2.1} />
+                </button>
+              </label>
+              {laterButton}
+              {((isHandOffTodo && !hasDecisionOptions) || isReminderOnly) && (
+                <button
+                  type="button"
+                  className="k-ib-btn"
+                  data-kind="main"
+                  disabled={busy}
+                  onClick={handleMarkDone}
+                >
+                  {t('inbox.actions.done')}
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </footer>
+  )
+
   return (
     <div className="k-ib-sheet" data-kettu-region="inbox-message">
-      <InboxSenderTopBar sender={sender} narrow={narrow} onAfterRemove={onAfterRemove} />
+      <InboxSenderTopBar
+        sender={sender}
+        narrow={narrow}
+        embedded={embedded}
+        pager={pager}
+        onAfterRemove={onAfterRemove}
+      />
 
-      <div className="k-ib-talk">
+      <div ref={talkRef} className="k-ib-talk">
         <article key={messageKey} className="k-ib-read">
+          {(embedded || isArchivedSession) && (readTimeLabel || isArchivedSession) && (
+            <div className="k-oi-read-meta">
+              {readTimeLabel && <time>{readTimeLabel}</time>}
+              {isArchivedSession && (
+                <span className="k-oi-arch" data-kettu-region="inbox-archived-notice">
+                  <Icon icon={Archive03Icon} size={13} stroke={1.8} />
+                  <span>{t('inbox.meta.sessionArchived')}</span>
+                </span>
+              )}
+            </div>
+          )}
           {hasSeparateReminder && sender.dueReminder && (
             <section
               className="k-ib-reminder"
@@ -1119,7 +1697,7 @@ export function InboxMessageView({
             {headingText}
           </h1>
 
-          {latest?.kind === 'failed' ? (
+          {latest?.kind === 'failed' && !embedded ? (
             <div className="k-ib-err" data-kettu-region="inbox-error">
               <span className="k-ib-err__icon" aria-hidden="true">
                 <Icon icon={Alert02Icon} size={17} stroke={1.8} />
@@ -1182,6 +1760,24 @@ export function InboxMessageView({
               picks={rawPicks}
               disabled={busy}
               onPick={(subId, pick) => setItemPick(messageKey, subId, pick)}
+            />
+          )}
+
+          {hasDecisionOptions && latest?.options && (
+            <InboxOptionsList
+              options={latest.options}
+              sessionId={latest.sessionId}
+              selectedOptionId={selectedOptionId}
+              interactive={latest.status === 'open' && !hasReplied}
+              disabled={busy}
+              onSelect={(opt) =>
+                handleSubmitReply({
+                  kind: 'option',
+                  optionId: opt.id,
+                  optionLabel: opt.title,
+                  noteText: draft,
+                })
+              }
             />
           )}
 
@@ -1266,6 +1862,18 @@ export function InboxMessageView({
             </div>
           )}
 
+          {latest?.notDone && (
+            <p
+              className="k-ib-notdone"
+              dir="auto"
+              data-selectable=""
+              data-kettu-region="inbox-not-done"
+            >
+              <strong>{t('inbox.summary.notDone')}</strong>
+              <span>{latest.notDone}</span>
+            </p>
+          )}
+
           {hasReplied && (
             <div className="k-ib-mine">
               {shownReplies.map((text, idx) => (
@@ -1317,131 +1925,10 @@ export function InboxMessageView({
             </section>
           )}
         </article>
+        {embedded && dockElement}
       </div>
 
-      <footer className="k-ib-dock" data-kettu-region="inbox-dock">
-        <div className="k-ib-dock__in">
-          {chips.length > 0 && (
-            <div className="k-ib-chips">
-              {chips.map((chip) => (
-                <button
-                  key={chip.optionId ?? chip.label}
-                  type="button"
-                  className="k-ib-chip"
-                  disabled={busy}
-                  onClick={() =>
-                    handleSubmitReply(
-                      chip.optionId
-                        ? {
-                            kind: 'option',
-                            optionId: chip.optionId,
-                            optionLabel: chip.label,
-                            noteText: draft,
-                          }
-                        : { kind: 'text', text: chip.label },
-                    )
-                  }
-                >
-                  {chip.label}
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="k-ib-dock__r">
-            {hasUnansweredItems ? (
-              <>
-                <label className="k-ib-reply">
-                  <input
-                    ref={replyInputRef}
-                    type="text"
-                    className="k-ib-reply__input"
-                    value={draft}
-                    disabled={busy}
-                    placeholder={t('inbox.items.notePlaceholder')}
-                    aria-label={t('inbox.reply.ariaLabel', { name: sender.name })}
-                    dir="auto"
-                    onChange={(e) => setDraft(messageKey, e.target.value)}
-                    onBlur={() => ime.reset()}
-                    onCompositionStart={() => ime.onCompositionStart()}
-                    onCompositionEnd={() => ime.onCompositionEnd()}
-                    onKeyDown={(e) => {
-                      if (shouldSubmitOnEnterKeyDown(e, { imeGuard: ime }) && !itemsSendDisabled) {
-                        e.preventDefault()
-                        handleSubmitItems()
-                      }
-                    }}
-                  />
-                </label>
-                {laterButton}
-                <button
-                  type="button"
-                  className="k-ib-btn"
-                  data-kind="main"
-                  disabled={busy || itemsSendDisabled}
-                  onClick={handleSubmitItems}
-                >
-                  {itemsSendLabel}
-                </button>
-              </>
-            ) : (
-              <>
-                <label className="k-ib-reply">
-                  <input
-                    ref={replyInputRef}
-                    type="text"
-                    className="k-ib-reply__input"
-                    value={draft}
-                    disabled={busy}
-                    placeholder={
-                      hasReplied
-                        ? t('inbox.reply.followUpPlaceholder')
-                        : t('inbox.reply.placeholder')
-                    }
-                    aria-label={t('inbox.reply.ariaLabel', { name: sender.name })}
-                    dir="auto"
-                    onChange={(e) => setDraft(messageKey, e.target.value)}
-                    onBlur={() => ime.reset()}
-                    onCompositionStart={() => ime.onCompositionStart()}
-                    onCompositionEnd={() => ime.onCompositionEnd()}
-                    onKeyDown={(e) => {
-                      if (shouldSubmitOnEnterKeyDown(e, { imeGuard: ime }) && draft.trim()) {
-                        e.preventDefault()
-                        handleSubmitReply({ kind: 'text', text: draft })
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="k-ib-reply__send"
-                    data-ready={draft.trim().length > 0 ? '' : undefined}
-                    disabled={busy}
-                    aria-label={t('inbox.reply.send')}
-                    onClick={() => {
-                      if (draft.trim()) handleSubmitReply({ kind: 'text', text: draft })
-                      else replyInputRef.current?.focus()
-                    }}
-                  >
-                    <Icon icon={ArrowUp02Icon} size={15} stroke={2.1} />
-                  </button>
-                </label>
-                {laterButton}
-                {(isHandOffTodo || isReminderOnly) && (
-                  <button
-                    type="button"
-                    className="k-ib-btn"
-                    data-kind="main"
-                    disabled={busy}
-                    onClick={handleMarkDone}
-                  >
-                    {t('inbox.actions.done')}
-                  </button>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-      </footer>
+      {!embedded && dockElement}
     </div>
   )
 }

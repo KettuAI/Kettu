@@ -36,6 +36,7 @@ import {
   botWorktreeForLevel,
   grantLevelOfScope,
   grantLevelOfWorkflowPermission,
+  isTrustedBotWorkSource,
   minGrantLevel,
   requestedModeGrantLevel,
   scopeLevelOf,
@@ -301,7 +302,8 @@ export async function dispatchRemoteBotSession(params: {
   const { call, host, callHost } = params
   const hostLabel = host ? hostDisplayName(host) : call.hostId
 
-  const isTrustedBotSource = call.bot.sourceKind === 'main' || call.bot.sourceKind === 'handoff'
+  const isTrustedBotSource =
+    call.from?.outside !== true && isTrustedBotWorkSource(call.bot.sourceKind)
   const modeLevel = isTrustedBotSource ? requestedModeGrantLevel(call.agentId, call.mode) : null
   const explicitReadOnly = modeLevel === 'read'
   const rawOwnerTier = explicitReadOnly
@@ -715,6 +717,7 @@ export async function archiveRemoteBotSession(params: {
     await callHost(call.hostId, 'sessions.toolArchive', {
       sessionId: call.sessionId,
       subSessions: true,
+      ...(call.summary ? { summary: call.summary } : {}),
     })
   } catch (error) {
     if (!isUnknownRemoteMethod(error)) throw error

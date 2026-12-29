@@ -589,7 +589,9 @@
     "botRoleEdit": "想修改 Bot「{{name}}」的职责",
     "botTargetAccess": "「{{bot}}」请求访问电脑「{{host}}」",
     "botHandoffAsk": "「{{bot}}」想把一件事交给「{{to}}」",
-    "botSshAccess": "「{{bot}}」请求访问服务器「{{server}}」"
+    "botSshAccess": "「{{bot}}」请求访问服务器「{{server}}」",
+    "notDone": "没做的：{{text}}",
+    "changedFiles_other": "改了 {{count}} 个文件"
   },
   "routines": {
     "busy": "此定时任务已经有一个运行正在工作",

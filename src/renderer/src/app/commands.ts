@@ -15,7 +15,7 @@ import { openBotChat, openSessionHome } from '@renderer/features/bots/open-bot-c
 import { runGitMenuAction } from '@renderer/features/git/git-menu'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
 import { openMarketplaceLink } from '@renderer/features/marketplace/open-link'
-import { openInboxRequest } from '@renderer/features/inbox/inbox-store'
+import { openInboxItem, openInboxRequest } from '@renderer/features/inbox/inbox-store'
 import { pickSide } from '@renderer/features/side-window/side-actions'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
@@ -69,6 +69,7 @@ import {
 import { newSession, newSessionNoProject, openProjectDialog } from './actions'
 import { takeAreaCaptures } from './area-capture'
 import { setWindowHidden } from './bootstrap'
+import { disableTerminalWebgl } from '@renderer/features/terminal/xterm-registry'
 import { closeCurrent } from './close'
 import { navigateHistory, toggleHistory } from './history'
 import { hostListed, hostListsFailed, subscribeHostLists } from './host-sessions'
@@ -380,6 +381,10 @@ export function useAppCommands(): void {
             Boolean(command.enlarge),
           )
           break
+        case 'open-inbox-item':
+          coordinator.cancel()
+          openInboxItem(command.itemId, command.hostId ?? null, command.sessionId)
+          break
         case 'open-routines':
           coordinator.cancel()
           openRoutines()
@@ -445,10 +450,13 @@ export function useAppCommands(): void {
           confirmDebugRestart()
           break
         case 'window-hidden':
-          setWindowHidden(true)
+          setWindowHidden(true, command.blurredOnly ? { blurredOnly: true } : undefined)
           break
         case 'window-shown':
           setWindowHidden(false)
+          break
+        case 'gpu-crashed':
+          disableTerminalWebgl('gpu-process-crashed')
           break
         case 'import-provider':
           coordinator.cancel()

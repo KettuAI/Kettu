@@ -31,10 +31,12 @@ import {
 } from '@shared/routines'
 import type { ConfigOption } from '@shared/thread'
 import type { BotChannelManager } from './channels/manager'
-import type { BotStorage, BotRoleSnapshot } from './storage'
+import type { BotChildHandoffOutcome, BotStorage, BotRoleSnapshot } from './storage'
 import type { BotManagerDeps } from './manager-deps'
 import { makeId, cleanText } from './chat-text'
 import type { BotTargets } from './bot-targets'
+import { settledParentChildFailure } from './handoff-outcome'
+import type { SettledWaitingOutcome } from '../routines/subsessions'
 
 /** What it needs of the Bot manager. */
 export interface BotRoutineRunsHost {
@@ -43,6 +45,7 @@ export interface BotRoutineRunsHost {
   readonly channels: BotChannelManager
   readonly bots: Map<string, Bot>
   readonly requests: Map<string, BotRequest>
+  readonly requestChildHandoffs: ReadonlyMap<string, BotChildHandoffOutcome[]>
   readonly targets: BotTargets
   now(): number
   globalSettings(): BotGlobalSettings
@@ -543,6 +546,30 @@ export class BotRoutineRuns {
     return false
   }
 
+  /**
+   * Derives the settled outcome for a waiting Bot-bound routine run from its parent Bot ledger row
+   * or, if the routine settles before `settleWorkAfterDroppedHandoff` finishes, directly from its
+   * settled child handoffs and child requests.
+   */
+  settledChildWorkOutcome(botId: string, runId: string): SettledWaitingOutcome | null {
+    const parent = this.findRoutineRequest(botId, runId)
+    if (!parent) return null
+    if (
+      parent.status === 'failed' ||
+      parent.status === 'expired' ||
+      parent.status === 'approval_timeout'
+    ) {
+      return { status: 'failed', error: parent.error ?? 'Delegated child work failed.' }
+    }
+    if (parent.status === 'cancelled') return { status: 'cancelled' }
+    if (parent.status === 'delivered') return { status: 'succeeded', output: parent.summary }
+    return settledParentChildFailure(
+      parent.id,
+      this.host.requests.values(),
+      this.host.requestChildHandoffs.get(parent.id),
+    )
+  }
+
   /** Notifies RoutinesManager when a waiting routine parent settles after a dropped child report. */
   onDroppedRoutineParent(parent: BotRequest): void {
     if (
@@ -560,18 +587,24 @@ export class BotRoutineRuns {
     const bot = this.host.bots.get(botId)
     if (!bot) return
     const req = this.findRoutineRequest(botId, run.id)
+    let preserveFailed = false
     if (req) {
       const prevStatus = req.status
-      if (run.status === 'succeeded') {
-        req.status = 'delivered'
-        req.summary = run.output ?? null
-        req.error = null
-      } else if (run.status === 'cancelled') {
-        req.status = 'cancelled'
-      } else {
-        req.status = 'failed'
-        req.error = run.error?.message ?? `Routine ${run.status}`
-        req.summary = run.output ?? null
+      preserveFailed =
+        run.status === 'succeeded' &&
+        (req.status === 'failed' || req.status === 'expired' || req.status === 'approval_timeout')
+      if (!preserveFailed) {
+        if (run.status === 'succeeded') {
+          req.status = 'delivered'
+          req.summary = run.output ?? null
+          req.error = null
+        } else if (run.status === 'cancelled') {
+          req.status = 'cancelled'
+        } else {
+          req.status = 'failed'
+          req.error = run.error?.message ?? req.error ?? `Routine ${run.status}`
+          req.summary = run.output ?? null
+        }
       }
       req.endedAt = run.endedAt ?? this.host.now()
       req.updatedAt = this.host.now()
@@ -598,12 +631,16 @@ export class BotRoutineRuns {
     }
 
     // A Routine with a chat of its own says it there and nowhere else.
-    if (!routine.deliverTo && (run.status === 'failed' || run.status === 'timed_out')) {
-      const reason = run.error?.message ?? `Routine ${run.status}`
+    if (
+      !routine.deliverTo &&
+      (run.status === 'failed' || run.status === 'timed_out' || preserveFailed)
+    ) {
+      const reason =
+        (preserveFailed ? req?.error : null) ?? run.error?.message ?? `Routine ${run.status}`
       await this.host.channels.notifyOwnerAlert(
         botId,
         `Routine failed: ${routine.name}`,
-        `Scheduled routine "${routine.name}" ended with ${run.status}: ${reason}\n\nOpen Kettu to inspect the session.`,
+        `Scheduled routine "${routine.name}" ended with ${preserveFailed ? 'failed' : run.status}: ${reason}\n\nOpen Kettu to inspect the session.`,
       )
     }
   }

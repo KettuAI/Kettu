@@ -1,7 +1,7 @@
 // Pure per-agent quota-exhausted rules, takeover target selection, and wait-target resolution.
 // Shared across main, agent-host, and renderer without Node or DOM dependencies.
 
-import { harnessOf, isAgentId, type AgentId } from './agents'
+import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
 import type { AgentState, AgentStatus, LastTurn, PlanLimit } from './agent-host'
 import { carriedLevel } from './effort'
 import {
@@ -14,10 +14,14 @@ import {
 import {
   effectiveModeOf,
   FULL_ACCESS_RANK,
+  isPlanMode,
   isRankedHarness,
+  isSafeUnrankedModeValue,
   modeOptionIdFor,
   permissionModeRank,
   resolveInheritedParentMode,
+  safeUnrankedModeValue,
+  widestAllowedRankedMode,
   type ModeRank,
 } from './permission-modes'
 import {
@@ -575,19 +579,27 @@ function effectiveRankOf(
   agentId: AgentId,
   config: readonly ConfigOption[] | undefined,
   fallbackMode?: string | null,
+  options?: { failClosedWhenMissing?: boolean },
 ): ModeRank | undefined {
   const harness = harnessOf(agentId)
-  if (!isRankedHarness(harness)) return undefined
   const mode = config ? effectiveModeOf(agentId, config) : null
+  if (!isRankedHarness(harness)) {
+    const rawValue = mode?.value ?? fallbackMode ?? null
+    if (rawValue === null) {
+      return options?.failClosedWhenMissing ? 1 : undefined
+    }
+    if (mode?.planning || isPlanMode(harness, rawValue)) return 1
+    return isFullAccessMode(rawValue, agentId) ? FULL_ACCESS_RANK : 1
+  }
   if (mode) {
     if (mode.planning) return 1
     return permissionModeRank(harness, mode.value) ?? 1
   }
   if (fallbackMode) {
-    if (fallbackMode === 'plan') return 1
+    if (isPlanMode(harness, fallbackMode)) return 1
     return permissionModeRank(harness, fallbackMode) ?? 1
   }
-  return undefined
+  return options?.failClosedWhenMissing ? 1 : undefined
 }
 
 function buildStepChoice(input: {
@@ -636,7 +648,9 @@ function buildStepChoice(input: {
     input.homeConfig,
     input.currentAgentId === home.agentId,
   )
-  const homeRank = effectiveRankOf(home.agentId, homeModeConfig, home.mode)
+  const homeRank = effectiveRankOf(home.agentId, homeModeConfig, home.mode, {
+    failClosedWhenMissing: !isRankedHarness(harnessOf(home.agentId)),
+  })
   const currentRank =
     input.currentAgentId !== home.agentId
       ? effectiveRankOf(input.currentAgentId, input.currentConfig)
@@ -652,6 +666,10 @@ function buildStepChoice(input: {
 
   let modeOptionId: string | null = null
   let modeValue: string | null = null
+  const targetHarness = harnessOf(step.agent)
+  const targetModeOpt =
+    candidate.config?.find((o) => o.category === 'mode' && o.type === 'select') ?? null
+
   if (homeModeConfig) {
     const inherited = resolveInheritedParentMode({
       parentAgentId: home.agentId,
@@ -661,9 +679,67 @@ function buildStepChoice(input: {
       allowFullAccess: allowFull,
     })
     if (inherited) {
+      let resolvedValue = inherited.value
+      if (maxRank !== undefined && isRankedHarness(targetHarness)) {
+        const inheritedRank = isPlanMode(targetHarness, resolvedValue)
+          ? 1
+          : (permissionModeRank(targetHarness, resolvedValue) ?? 1)
+        if (
+          inheritedRank > maxRank ||
+          (!allowFull && isFullAccessMode(resolvedValue, step.agent))
+        ) {
+          const clamped = widestAllowedRankedMode(targetHarness, maxRank, allowFull, targetModeOpt)
+          if (clamped !== null) resolvedValue = clamped
+        }
+      }
       modeOptionId = inherited.optionId
-      modeValue = inherited.value
-      options[inherited.optionId] = inherited.value
+      modeValue = resolvedValue
+      options[inherited.optionId] = resolvedValue
+    }
+  }
+
+  if (modeValue === null && maxRank !== undefined) {
+    if (isRankedHarness(targetHarness)) {
+      const optionId = targetModeOpt?.id ?? modeOptionIdFor(step.agent)
+      const currentTargetValue =
+        typeof targetModeOpt?.value === 'string' ? targetModeOpt.value : null
+      const currentTargetRank =
+        currentTargetValue !== null
+          ? isPlanMode(targetHarness, currentTargetValue)
+            ? 1
+            : (permissionModeRank(targetHarness, currentTargetValue) ?? 1)
+          : null
+      const mustClamp =
+        maxRank < FULL_ACCESS_RANK ||
+        (currentTargetRank !== null && currentTargetRank > maxRank) ||
+        (currentTargetValue !== null &&
+          !allowFull &&
+          isFullAccessMode(currentTargetValue, step.agent))
+      if (optionId !== null && mustClamp) {
+        const limit =
+          currentTargetRank !== null ? (Math.min(maxRank, currentTargetRank) as ModeRank) : maxRank
+        const clamped = widestAllowedRankedMode(targetHarness, limit, allowFull, targetModeOpt)
+        if (clamped !== null) {
+          modeOptionId = optionId
+          modeValue = clamped
+          options[optionId] = clamped
+        }
+      }
+    } else if (maxRank < FULL_ACCESS_RANK && targetModeOpt) {
+      const currentTargetValue =
+        typeof targetModeOpt.value === 'string' ? targetModeOpt.value : null
+      const targetSafe =
+        currentTargetValue !== null &&
+        !isFullAccessMode(currentTargetValue, step.agent) &&
+        isSafeUnrankedModeValue(currentTargetValue)
+      const safe = targetSafe
+        ? currentTargetValue
+        : safeUnrankedModeValue(targetModeOpt.choices?.map((choice) => choice.value) ?? [])
+      if (safe !== null) {
+        modeOptionId = targetModeOpt.id
+        modeValue = safe
+        options[targetModeOpt.id] = safe
+      }
     }
   }
 

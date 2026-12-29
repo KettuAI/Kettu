@@ -374,8 +374,10 @@ function ModelBody({
   const dot = useAgentDot(chip.model.agentId, targetHostId)
   const modeId = chip.model.mode ?? null
   const modeLabel = chip.model.modeLabel ?? modeId
-  const look = modeId ? modeLook(modeId) : null
-  const modeIsFull = Boolean(modeId && (look === 'full' || isFullAccessMode(modeId)))
+  const look = modeId ? modeLook(modeId, chip.model.agentId) : null
+  const modeIsFull = Boolean(
+    modeId && (look === 'full' || isFullAccessMode(modeId, chip.model.agentId)),
+  )
   const levelName = useLevelName()
   const effort = chip.model.effort ?? chip.model.effortLabel
   const effortLabel = effort ? levelName(effort, chip.model.effortLabel) : null
