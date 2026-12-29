@@ -52,8 +52,10 @@ import type {
   MigratedTranscriptTurn,
   MigrationApplyOptions,
   MigrationApplyParams,
+  MigrationApplyPhase,
   MigrationApplyResult,
   MigrationCacheStatus,
+  MigrationCancelApplyParams,
   MigrationCancelScanParams,
   MigrationDetectResult,
   MigrationImportTier,
@@ -82,8 +84,10 @@ export type {
   MigratedTranscriptTurn,
   MigrationApplyOptions,
   MigrationApplyParams,
+  MigrationApplyPhase,
   MigrationApplyResult,
   MigrationCacheStatus,
+  MigrationCancelApplyParams,
   MigrationCancelScanParams,
   MigrationDetectResult,
   MigrationImportTier,
@@ -5285,6 +5289,7 @@ export interface HostContract
     result: MigrationPlanPreview
   }
   'migration.apply': { params: MigrationApplyParams; result: MigrationApplyResult }
+  'migration.cancelApply': { params: MigrationCancelApplyParams; result: { cancelled: boolean } }
 }
 
 export type HostMethod = keyof HostContract
@@ -6066,6 +6071,7 @@ export const HOST_METHODS = [
   'migration.cancelScan',
   'migration.inspectOffline',
   'migration.apply',
+  'migration.cancelApply',
 ] as const satisfies readonly HostMethod[]
 
 /** `sessions.list({ since })` 返回的修订号增量同步结果。 */

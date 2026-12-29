@@ -1,4 +1,39 @@
+import { useLayoutEffect, type RefObject } from 'react'
+import { attachGlideFill, supportsFineHover } from '@renderer/lib/glide-fill'
 import type { PickerModel } from './model-picker'
+
+const SETTINGS_GLIDE_ROW = '.kettu-assign-mode-row, .ui-mdpc__toggle'
+const SETTINGS_GLIDE_OPEN_ROW =
+  '.kettu-assign-mode-row[data-open], .kettu-assign-mode-row[aria-expanded="true"]'
+
+/** Glides one shared hover fill across clickable rows in the model picker's bottom settings area. */
+export function useModelPickerSettingsGlide(
+  settingsRef: RefObject<HTMLElement | null>,
+  active: boolean,
+  resetKey: string,
+): void {
+  useLayoutEffect(() => {
+    const box = settingsRef.current
+    if (!active || !box || !supportsFineHover()) return
+    return attachGlideFill(box, {
+      resolve: (target) => {
+        const row = target.closest(SETTINGS_GLIDE_ROW)
+        if (row && box.contains(row)) {
+          return row.matches(':disabled, [aria-disabled="true"]') ? null : row
+        }
+        if (target.closest('.ui-mdpc__effort-slot, .ui-mdpc__effort, .ui-mdpc__fold')) {
+          return null
+        }
+        if (target === box || target.classList.contains('ui-mdpc__toggle-row')) {
+          return undefined
+        }
+        return null
+      },
+      rest: () => box.querySelector(SETTINGS_GLIDE_OPEN_ROW),
+      followFocus: true,
+    })
+  }, [settingsRef, active, resetKey])
+}
 
 /** How many models outside the menu a search lists; a longer word narrows them down. */
 const SEARCH_MORE_ROWS = 6

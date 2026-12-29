@@ -1,6 +1,8 @@
 // Shared auth/limits refresh helpers: bounded RPC timeouts, cross-kind account-switch detection,
 // and CLI-only usage/status probes that avoid needlessly cold-starting persistent ACP runtimes.
 
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { AgentAccount } from '@shared/agent-host'
@@ -21,9 +23,10 @@ import {
 import { readAuggieAccount } from '../vendor-usage/auggie'
 import type { VendorUsage } from '../vendor-usage/common'
 import { readCopilotStatus, sanitizeCopilotStderr } from '../vendor-usage/copilot'
-import { readKiloProfile } from '../vendor-usage/kilo'
+import { KiloProfileRefused, readKiloProfile } from '../vendor-usage/kilo'
 import { readQoderStatus } from '../vendor-usage/qoder'
 import { StdioRpcError } from '../vendor-usage/stdio-rpc'
+import { SignInMissingError } from '../vendor-usage/stored-sign-in'
 import { compareVersions, versionAtLeast } from '../versions'
 import { throughGateway } from './accounts'
 import type { AgentRuntime } from './deps'
@@ -231,10 +234,30 @@ export async function readStandaloneCliLimits(slot: Slot, host: CliLimitsProbeHo
     throw host.limitsError(slot, new Error(t('agent.unknownAccountReply', { agent: slot.name })))
   }
 
-  const usage: VendorUsage | null =
-    slot.def.id === 'kilo'
-      ? await readKiloProfile(command.command, args, env, { platform: host.platform })
-      : await readAuggieAccount(command.command, args, env, os.homedir(), now)
+  let usage: VendorUsage | null
+  try {
+    usage =
+      slot.def.id === 'kilo'
+        ? await readKiloProfile(command.command, args, env, { platform: host.platform })
+        : await readAuggieAccount(
+            command.command,
+            args,
+            env,
+            os.homedir(),
+            now,
+            host.runProgram ? { run: host.runProgram } : undefined,
+          )
+  } catch (error) {
+    if (
+      error instanceof SignInMissingError ||
+      (error instanceof KiloProfileRefused && error.status === 401)
+    ) {
+      host.clearLimitsError(slot)
+      host.signedOut(slot, { error })
+      return
+    }
+    throw error
+  }
   if (!usage) {
     throw host.limitsError(slot, new Error(t('agent.unknownAccountReply', { agent: slot.name })))
   }
@@ -311,9 +334,20 @@ export async function syncZCodeSignIn(
   const credsFile = zcodeCredentialsFile(env, home, platform)
   const kettuDir = path.join(host.adaptersDir, EXTENSIONS_FOLDER, slot.def.id)
   const cacheFile = zcodeAccountCacheFile(kettuDir, credsFile, platform)
-  const state = await inspectZCodeSignIn({ env, home, platform, cacheFile })
+  const [state, rawCreds] = await Promise.all([
+    inspectZCodeSignIn({ env, home, platform, cacheFile }),
+    readFile(credsFile).catch(() => null),
+  ])
+  const credsDigest = rawCreds ? createHash('sha256').update(rawCreds).digest('hex') : 'missing'
+  const nextKey =
+    state.signedIn && state.account
+      ? `signed-in:${state.account.kind}:${state.account.id ?? ''}:${state.account.email ?? ''}:${state.account.label}:${credsDigest}`
+      : `signed-out:${credsDigest}`
+  const prevKey = slot.zcodeCredentialKey
+  slot.zcodeCredentialKey = nextKey
+  const credChanged = prevKey !== null && prevKey !== nextKey
   if (state.signedIn && state.account) {
-    if (options?.afterSignIn) slot.credentialExpired = false
+    if (options?.afterSignIn || credChanged) slot.credentialExpired = false
     host.setAccount(slot, state.account)
   } else {
     host.signedOut(slot, { localOnly: true })

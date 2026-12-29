@@ -21,8 +21,7 @@ export function adoptModelData(data: PublicModelData): void {
   known = indexed(data)
 }
 
-function lookUp<T>(data: ReadonlyMap<string, T>, id: string): T | null {
-  const key = modelFactKey(id)
+function lookUpKey<T>(data: ReadonlyMap<string, T>, key: string): T | null {
   // Services write a version as `4-5` or `4.5`.
   return (
     data.get(key) ??
@@ -30,6 +29,20 @@ function lookUp<T>(data: ReadonlyMap<string, T>, id: string): T | null {
     data.get(key.replace(/(\d)\.(?=\d)/g, '$1-')) ??
     null
   )
+}
+
+function lookUp<T>(data: ReadonlyMap<string, T>, id: string): T | null {
+  const key = modelFactKey(id)
+  const direct = lookUpKey(data, key)
+  if (direct !== null) return direct
+  // Routed relay ids like `cn:deepseek-v4.1-flash` carry a channel prefix before `:`.
+  let colon = key.indexOf(':')
+  while (colon > 0 && colon < key.length - 1) {
+    const hit = lookUpKey(data, key.slice(colon + 1))
+    if (hit !== null) return hit
+    colon = key.indexOf(':', colon + 1)
+  }
+  return null
 }
 
 /** The context length public data gives for a model, or null when it does not know the name. */
@@ -102,6 +115,10 @@ export function storedModel(model: ProviderModel): ProviderModel {
   const kept = { ...model }
   delete kept.makerFacts
   delete kept.codexKeepsWindow
+  if (kept.source === 'custom') {
+    delete kept.missingUpstream
+    delete kept.missingSince
+  }
   return withPublicContext(kept)
 }
 

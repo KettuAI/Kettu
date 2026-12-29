@@ -13,6 +13,38 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 const OUT_DIR = join(ROOT, 'assets', 'sponsors')
 const PROVIDER_ASSETS = join(ROOT, 'src', 'renderer', 'src', 'assets', 'providers')
 
+/** @param {string} raw @param {string} placementAttrs */
+function rewriteEmbeddedSvgTag(raw, placementAttrs) {
+  if (!raw.startsWith('<svg')) {
+    throw new Error('Expected embedded SVG asset to start with <svg')
+  }
+  return raw.replace(/^<svg\b([^>]*)>/, (_match, rawAttrs) => {
+    const preserved = rawAttrs
+      .replace(/\s+(?:xmlns|x|y|width|height)=(?:"[^"]*"|'[^']*')/g, '')
+      .trim()
+    return `<svg ${placementAttrs}${preserved ? ` ${preserved}` : ''}>`
+  })
+}
+
+/** @param {string} svg @param {string} filename */
+function assertNoDuplicateTagAttributes(svg, filename) {
+  for (const tagMatch of svg.matchAll(/<([a-zA-Z][\w:-]*)(\s[^>]*?)\/?>/g)) {
+    const tagName = tagMatch[1]
+    const attrs = tagMatch[2]
+    if (!tagName || !attrs) continue
+    /** @type {Set<string>} */
+    const seen = new Set()
+    for (const attrMatch of attrs.matchAll(/\s([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"[^"]*"|'[^']*')/g)) {
+      const name = attrMatch[1]
+      if (!name) continue
+      if (seen.has(name)) {
+        throw new Error(`${filename}: duplicate attribute "${name}" on <${tagName}>`)
+      }
+      seen.add(name)
+    }
+  }
+}
+
 /** @param {string} filename @param {string} idSuffix */
 function embedProviderIcon(filename, idSuffix) {
   let raw = readFileSync(join(PROVIDER_ASSETS, filename), 'utf8').trim()
@@ -22,10 +54,7 @@ function embedProviderIcon(filename, idSuffix) {
       .replaceAll(`id="${id}"`, `id="${id}_${idSuffix}"`)
       .replaceAll(`url(#${id})`, `url(#${id}_${idSuffix})`)
   }
-  return raw.replace(
-    '<svg xmlns="http://www.w3.org/2000/svg"',
-    '  <svg x="12" y="12" width="24" height="24"',
-  )
+  return `  ${rewriteEmbeddedSvgTag(raw, 'x="12" y="12" width="24" height="24"')}`
 }
 const CARD_W = 260
 const CARD_H = 84
@@ -400,7 +429,7 @@ function renderStripSvg(sponsor, locale, narrow) {
     `      <rect width="${w}" height="${h}" fill="#04161d"/>`,
     `      <image x="${w - skyW}" width="${skyW}" height="${h}" href="data:image/webp;base64,${SKY}"/>`,
     '    </g>',
-    `    ${lockup.replace('<svg ', `<svg x="${lockupX}" y="${lockupY}" width="${lockupW}" height="${lockupH}" `)}`,
+    `    ${rewriteEmbeddedSvgTag(lockup, `x="${lockupX}" y="${lockupY}" width="${lockupW}" height="${lockupH}"`)}`,
     ...(narrow
       ? []
       : [`    <rect x="${textX - 21}" y="16" width="1" height="36" fill="#ffffff" opacity=".2"/>`]),
@@ -431,12 +460,18 @@ const LOCALES = ['zh', 'en']
 /** @type {readonly Theme[]} */
 const THEMES = ['light', 'dark']
 
+/** @param {string} filename @param {string} svg */
+function writeValidatedSvg(filename, svg) {
+  assertNoDuplicateTagAttributes(svg, filename)
+  writeFileSync(join(OUT_DIR, filename), svg, 'utf8')
+}
+
 let count = 0
 for (const sponsor of SPONSORS) {
   for (const locale of LOCALES) {
     for (const theme of THEMES) {
       const filename = `${sponsor.slug}-card-${locale}-${theme}.svg`
-      writeFileSync(join(OUT_DIR, filename), renderCardSvg(sponsor, locale, theme), 'utf8')
+      writeValidatedSvg(filename, renderCardSvg(sponsor, locale, theme))
       count += 1
     }
   }
@@ -445,7 +480,7 @@ for (const sponsor of STRIPS) {
   for (const locale of LOCALES) {
     for (const narrow of [false, true]) {
       const filename = `${sponsor.slug}-strip-${locale}${narrow ? '-narrow' : ''}.svg`
-      writeFileSync(join(OUT_DIR, filename), renderStripSvg(sponsor, locale, narrow), 'utf8')
+      writeValidatedSvg(filename, renderStripSvg(sponsor, locale, narrow))
       count += 1
     }
   }

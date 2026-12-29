@@ -12,6 +12,7 @@ import {
 } from '@shared/hook-failure'
 import { WORKFLOW_CARD_TOOLS, workflowToolOfCall } from '@shared/mcp-call'
 import type { Platform } from '@shared/platform'
+import { isAgentBuiltinSource } from '@shared/slash'
 import {
   isSkillCommand,
   isToolContent,
@@ -834,6 +835,19 @@ export function isAcpCommandSkill(
   )
 }
 
+/** Whether an ACP command carries metadata marking it as built into the agent itself. */
+export function isAcpCommandBuiltin(command: { readonly _meta?: unknown }): boolean {
+  const meta = command._meta
+  if (typeof meta !== 'object' || meta === null) return false
+  const record = meta as Record<string, unknown>
+  return (
+    record.builtin === true ||
+    record.isBuiltin === true ||
+    isAgentBuiltinSource(record.source) ||
+    isAgentBuiltinSource(record.origin)
+  )
+}
+
 /** Each name once, the first sent: agy sends a skill once for each folder it found it in. */
 export function mapCommands(
   commands: readonly acp.AvailableCommand[],
@@ -843,10 +857,13 @@ export function mapCommands(
   const listed = new Map<string, SlashCommand>()
   for (const command of commands) {
     const isSkill = isAcpCommandSkill(command, skills)
+    const agentBuiltin = !isSkill && isAcpCommandBuiltin(command)
     const existing = listed.get(command.name)
     if (existing) {
       if (isSkill && existing.kind !== 'skill') {
-        listed.set(command.name, { ...existing, kind: 'skill' })
+        const next: SlashCommand = { ...existing, kind: 'skill' }
+        delete next.agentBuiltin
+        listed.set(command.name, next)
       }
       continue
     }
@@ -855,6 +872,7 @@ export function mapCommands(
       description: command.description,
       ...(command.input?.hint ? { inputHint: command.input.hint } : {}),
       ...(isSkill ? { kind: 'skill' as const } : {}),
+      ...(agentBuiltin ? { agentBuiltin: true } : {}),
     })
   }
   return markStackable([...listed.values()], stackable)

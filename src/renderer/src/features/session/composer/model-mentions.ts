@@ -27,18 +27,30 @@ import {
   type ParsedModelMentionsPrompt,
   type TargetAgentModes,
 } from '@shared/model-mentions'
+import { effectiveModeOf } from '@shared/permission-modes'
 import { offeredProviderModels, type ModelProvider } from '@shared/providers'
 import { randomId } from '@shared/random-id'
-import type { ConfigOption } from '@shared/thread'
+import type { ConfigOption, SessionProviderView, SessionRoleView } from '@shared/thread'
 import {
   listedOrigins,
   originText,
   providerModelOrigin,
 } from '@renderer/features/agents/model-origins'
+import {
+  preparedConfig,
+  sameHarnessSwitchFallback,
+  startConfig,
+} from '@renderer/features/session/new-session/start-options'
+import { useStartConfig } from '@renderer/features/session/new-session/use-start-config'
 import { host } from '@renderer/lib/host'
 import { botPickerLevelsOn, resolveSavedModel } from '@renderer/lib/bot-ui-state'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { usableBoundProvidersFor, useHostModelProviders } from '@renderer/stores/agent-providers'
+import {
+  isPendingSwitchSatisfied,
+  useAgentSwitchStore,
+  type PendingSwitch,
+} from '@renderer/stores/agent-switch'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { isDelegatableAgentStatus } from './delegation'
@@ -325,6 +337,15 @@ const NO_AGENTS: readonly AgentStatus[] = []
 const NO_DELEGATE_ROWS: readonly DelegateTargetAgent[] = []
 const NO_CANDIDATES: readonly MatchedModelMentionCandidate[] = []
 
+function effectiveModeCacheKey(
+  agentId: AgentId | null,
+  config: readonly ConfigOption[] | null,
+): string {
+  if (!agentId || !config || config.length === 0) return ''
+  const mode = effectiveModeOf(agentId, config)
+  return mode ? `${mode.optionId}:${mode.value}:${mode.planning ? '1' : '0'}` : ''
+}
+
 /**
  * Loads authoritative per-agent permission modes when inside an existing session (via
  * `sessions.delegateAgents`), and provides the list of enabled assignable agents on `hostId`.
@@ -342,19 +363,52 @@ export function useModelAssignAgents({
   delegateById: ReadonlyMap<AgentId, DelegateTargetAgent>
 } {
   const hostAgents = useAgentsStore((s) => (enabled ? agentsOn(s, hostId) : null))
+  const sessionConfig = useThreadsStore((s) =>
+    enabled && sessionId ? (s.replicas[sessionId]?.state?.session.config ?? null) : null,
+  )
+  const sessionAgentId = useThreadsStore((s) =>
+    enabled && sessionId ? (s.replicas[sessionId]?.state?.session.agentId ?? null) : null,
+  )
+  const sessionProvider = useThreadsStore((s) =>
+    enabled && sessionId ? (s.replicas[sessionId]?.state?.session.provider ?? null) : null,
+  )
+  const sessionRole = useThreadsStore((s) =>
+    enabled && sessionId ? (s.replicas[sessionId]?.state?.session.role ?? null) : null,
+  )
+  const pendingSwitch = useAgentSwitchStore((s) =>
+    enabled && sessionId ? (s.pending[sessionId] ?? null) : null,
+  )
+  const hasPendingSwitch = Boolean(
+    pendingSwitch &&
+    (!sessionAgentId ||
+      !isPendingSwitchSatisfied(pendingSwitch, {
+        agentId: sessionAgentId,
+        provider: sessionProvider,
+        role: sessionRole,
+      })),
+  )
+  const modeKey = useMemo(
+    () =>
+      enabled && sessionId && !hasPendingSwitch
+        ? effectiveModeCacheKey(sessionAgentId, sessionConfig)
+        : '',
+    [enabled, sessionId, hasPendingSwitch, sessionAgentId, sessionConfig],
+  )
   const [delegateState, setDelegateState] = useState<{
     sessionId: string
+    modeKey: string
     rows: readonly DelegateTargetAgent[]
   } | null>(null)
 
   useEffect(() => {
-    if (!enabled || !sessionId) return
+    if (!enabled || !sessionId || hasPendingSwitch) return
     let cancelled = false
     host('sessions.delegateAgents', { sessionId })
       .then((res) => {
         if (cancelled) return
         setDelegateState({
           sessionId,
+          modeKey,
           rows: res.canDelegate ? res.agents : NO_DELEGATE_ROWS,
         })
       })
@@ -364,7 +418,7 @@ export function useModelAssignAgents({
     return () => {
       cancelled = true
     }
-  }, [enabled, sessionId])
+  }, [enabled, sessionId, hasPendingSwitch, modeKey])
 
   const agents = useMemo<readonly AgentStatus[]>(() => {
     if (!enabled || !hostAgents) return NO_AGENTS
@@ -379,11 +433,16 @@ export function useModelAssignAgents({
 
   const delegateById = useMemo(() => {
     const map = new Map<AgentId, DelegateTargetAgent>()
-    if (delegateState && delegateState.sessionId === sessionId) {
+    if (
+      !hasPendingSwitch &&
+      delegateState &&
+      delegateState.sessionId === sessionId &&
+      delegateState.modeKey === modeKey
+    ) {
       for (const row of delegateState.rows) map.set(row.id, row)
     }
     return map
-  }, [delegateState, sessionId])
+  }, [hasPendingSwitch, delegateState, sessionId, modeKey])
 
   return { agents, delegateById }
 }
@@ -487,7 +546,90 @@ export function useModelMentionCandidates({
   }, [active, agents, hostOptions, hostProviders, hostProviderConfigs, query])
 }
 
-/** Reads the current session's live config options (or New session's cached options) for ceiling calculation. */
+/**
+ * Resolves the effective parent `(agentId, config)` governing `@` model assignment permission
+ * ceilings:
+ * - Existing session: follows any unsatisfied staged agent/mode switch (`pendingSwitch`), else the
+ *   session's live `sessionConfig`.
+ * - New session (`sessionId === null`): uses `newSessionConfig` (from `useStartConfig`), which
+ *   matches the composer's own precedence across `prepared.config`, `startMode`, `remembered`, and
+ *   unsettled `picks`.
+ */
+export function resolveParentPermissionContext(input: {
+  sessionId: string | null
+  agentId: AgentId | null
+  sessionAgentId: AgentId | null
+  sessionConfig: readonly ConfigOption[] | null
+  sessionProvider?: SessionProviderView | null
+  sessionRole?: SessionRoleView | null
+  pendingSwitch?: PendingSwitch | null
+  pendingEntry?: AgentOptions | undefined
+  newSessionConfig: readonly ConfigOption[] | null
+}): { parentAgentId: AgentId | null; parentConfig: readonly ConfigOption[] | null } {
+  const {
+    sessionId,
+    agentId,
+    sessionAgentId,
+    sessionConfig,
+    sessionProvider,
+    sessionRole,
+    pendingSwitch,
+    pendingEntry,
+    newSessionConfig,
+  } = input
+  if (sessionId) {
+    const activePending =
+      pendingSwitch &&
+      (!sessionAgentId ||
+        !isPendingSwitchSatisfied(pendingSwitch, {
+          agentId: sessionAgentId,
+          provider: sessionProvider,
+          role: sessionRole,
+        }))
+        ? pendingSwitch
+        : null
+    if (activePending) {
+      if (
+        sessionAgentId &&
+        activePending.agentId === sessionAgentId &&
+        sessionConfig &&
+        sessionConfig.length > 0
+      ) {
+        const merged =
+          Object.keys(activePending.values).length > 0
+            ? preparedConfig(
+                sessionConfig,
+                pendingEntry?.levels ?? {},
+                activePending.values,
+                pendingEntry?.noLevels,
+                pendingEntry?.speeds,
+                pendingEntry?.noSpeeds,
+                pendingEntry?.rememberedEfforts,
+              )
+            : sessionConfig
+        return { parentAgentId: activePending.agentId, parentConfig: merged }
+      }
+      if (pendingEntry) {
+        const fallback =
+          sessionAgentId && sessionConfig
+            ? sameHarnessSwitchFallback(sessionAgentId, activePending.agentId, sessionConfig)
+            : undefined
+        return {
+          parentAgentId: activePending.agentId,
+          parentConfig: startConfig(pendingEntry, activePending.values, {
+            startMode: true,
+            fallback,
+          }),
+        }
+      }
+      return { parentAgentId: activePending.agentId, parentConfig: null }
+    }
+    return { parentAgentId: sessionAgentId ?? agentId, parentConfig: sessionConfig }
+  }
+  return { parentAgentId: agentId, parentConfig: newSessionConfig }
+}
+
+/** Reads the active session's live config options (or New session's effective start config) for ceiling calculation. */
 export function useParentPermissionContext({
   sessionId,
   agentId,
@@ -503,30 +645,43 @@ export function useParentPermissionContext({
   const sessionAgentId = useThreadsStore((s) =>
     sessionId ? (s.replicas[sessionId]?.state?.session.agentId ?? null) : null,
   )
-  const cachedOptions = useAgentOptionsStore((s) =>
-    !sessionId && agentId ? optionsOn(s, hostId)[agentId] : undefined,
+  const sessionProvider = useThreadsStore((s) =>
+    sessionId ? (s.replicas[sessionId]?.state?.session.provider ?? null) : null,
   )
-  const picks = useAgentOptionsStore((s) => {
-    if (sessionId || !agentId) return undefined
-    const key = `${hostId ?? ''}\0${agentId}`
-    return s.picks[key]
-  })
+  const sessionRole = useThreadsStore((s) =>
+    sessionId ? (s.replicas[sessionId]?.state?.session.role ?? null) : null,
+  )
+  const pendingSwitch = useAgentSwitchStore((s) =>
+    sessionId ? (s.pending[sessionId] ?? null) : null,
+  )
+  const pendingEntry = useAgentOptionsStore((s) =>
+    sessionId && pendingSwitch ? optionsOn(s, hostId)[pendingSwitch.agentId] : undefined,
+  )
+  const newSessionConfig = useStartConfig(sessionId ? null : agentId, undefined, hostId)
 
-  return useMemo(() => {
-    if (sessionId) {
-      return { parentAgentId: sessionAgentId ?? agentId, parentConfig: sessionConfig }
-    }
-    if (!agentId || !cachedOptions?.config) {
-      return { parentAgentId: agentId, parentConfig: null }
-    }
-    if (!picks || Object.keys(picks).length === 0) {
-      return { parentAgentId: agentId, parentConfig: cachedOptions.config }
-    }
-    return {
-      parentAgentId: agentId,
-      parentConfig: cachedOptions.config.map((opt) =>
-        opt.id in picks ? { ...opt, value: picks[opt.id]! } : opt,
-      ),
-    }
-  }, [sessionId, sessionAgentId, sessionConfig, agentId, cachedOptions, picks])
+  return useMemo(
+    () =>
+      resolveParentPermissionContext({
+        sessionId,
+        agentId,
+        sessionAgentId,
+        sessionConfig,
+        sessionProvider,
+        sessionRole,
+        pendingSwitch,
+        pendingEntry,
+        newSessionConfig,
+      }),
+    [
+      sessionId,
+      agentId,
+      sessionAgentId,
+      sessionConfig,
+      sessionProvider,
+      sessionRole,
+      pendingSwitch,
+      pendingEntry,
+      newSessionConfig,
+    ],
+  )
 }

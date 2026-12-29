@@ -6020,4 +6020,79 @@ describe('DualAcpConnection protocol negotiation', () => {
       conn.close()
     }
   })
+
+  it('replays bare /compact as a compaction divider with pending usage in agy v2', async () => {
+    const app = v2Agent({ name: 'antigravity-v2-replay-compact' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'antigravity', version: '2.0.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.resume, async (ctx) => {
+        await ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: ctx.params.sessionId,
+          update: {
+            sessionUpdate: 'user_message',
+            messageId: 'u-1',
+            content: [{ type: 'text', text: 'First question' }],
+          },
+        })
+        await ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: ctx.params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            messageId: 'a-1',
+            content: { type: 'text', text: 'First answer' },
+          },
+        })
+        await ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: ctx.params.sessionId,
+          update: {
+            sessionUpdate: 'user_message',
+            messageId: 'u-compact',
+            content: [{ type: 'text', text: '/compact' }],
+          },
+        })
+        await ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: ctx.params.sessionId,
+          update: {
+            sessionUpdate: 'usage_update',
+            used: 492_000,
+            size: 1_048_576,
+          },
+        })
+        await ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: ctx.params.sessionId,
+          update: { sessionUpdate: 'replay_complete' },
+        })
+        return {}
+      })
+      .onRequest(v2Methods.agent.session.close, () => ({}))
+
+    let replaying = true
+    const state = makeTarget()
+    const origCtx = state.target.context.bind(state.target)
+    state.target.context = () => ({ ...origCtx(), replaying })
+    const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    try {
+      await conn.initialize('2.0.0')
+      conn.register('agy-v2-compact-1', state.target)
+      await conn.loadSession('agy-v2-compact-1', '/repo')
+      replaying = false
+      expect(state.entries().map((entry) => entry.kind)).toEqual(['user', 'agent', 'compaction'])
+      expect(state.entries()[2]).toMatchObject({
+        kind: 'compaction',
+        status: 'completed',
+        summary: '',
+      })
+      expect(state.target.context().thread.session.usage).toMatchObject({
+        used: 0,
+        size: 1_048_576,
+        pending: true,
+      })
+    } finally {
+      conn.close()
+    }
+  })
 })

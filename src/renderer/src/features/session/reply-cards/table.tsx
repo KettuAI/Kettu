@@ -27,7 +27,7 @@ export function DataTable({ card, plain = false }: { card: ReplyCard; plain?: bo
       return descending ? -order : order
     })
   }, [card.rows, sort, kinds, i18n.language])
-  if (!card.head) return card.done ? null : <WaitRows count={3} height={40} />
+  if (!card.head) return card.done ? null : <WaitRows count={3} height={32} />
 
   const press = (column: number) =>
     remember({
@@ -107,7 +107,7 @@ export function DataTable({ card, plain = false }: { card: ReplyCard; plain?: bo
             ))}
           </tbody>
         </table>
-        {!card.done && <WaitRows count={Math.max(0, 2 - card.rows.length)} height={40} />}
+        {!card.done && <WaitRows count={Math.max(0, 2 - card.rows.length)} height={32} />}
       </GlideList>
       {folds && card.done && (
         <More
