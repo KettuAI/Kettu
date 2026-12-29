@@ -5,6 +5,9 @@
   position: absolute;
   inset: 0;
   overflow: auto;
+  /* Room for the bar at all times: a page fitted to the width gets shorter when the bar shows,
+     which hides the bar, which makes the page taller again, and so on. */
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
   outline: none;
 }
