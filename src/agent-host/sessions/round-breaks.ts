@@ -1,12 +1,11 @@
 // Where a round of an agent's own begins: background work ended, or an extension spoke, after the
 // agent had given its reply. Such a round can come inside the run that gave the reply, so the
-// protocol ends no turn between the two. The thread then gets the end the reply lacks, and a line
-// that says background work ended.
+// protocol ends no turn between the two. The thread then gets the turn end the reply lacks so the
+// finished reply stays unfolded without inserting a visible divider line.
 
 import { harnessOf } from '@shared/agents'
 import type { Patch, ThreadEntry, ThreadState } from '@shared/thread'
 import { agentEntryBefore } from '../artifacts/entries'
-import { t } from '../i18n'
 import type { MapperEffect, MapperOutput } from '../session-updates'
 import { resetWaitSegment, type Live, type Turn } from './live'
 
@@ -91,52 +90,42 @@ export class RoundBreaks {
     const own = named && !state.next?.background
     const patches =
       at !== -1 && state.next && !own
-        ? output.patches.toSpliced(at, 0, ...this.take(live, state, state.next.background))
+        ? output.patches.toSpliced(at, 0, ...this.take(live, state))
         : output.patches
     return patches === output.patches && effects.length === output.effects.length
       ? output
       : { ...output, patches, effects }
   }
 
-  private take(live: Live, state: State, background: boolean): Patch[] {
+  private take(live: Live, state: State): Patch[] {
     state.next = null
     state.ended = null
     const tail = tailOf(live.thread)
     if (!tail) return []
-    const patches: Patch[] = []
     const now = this.deps.now()
     const turn = live.turn && !live.turn.ended ? live.turn : null
     const open = !tail.ended && !tail.marked
     if (open && turn?.hadOutput && !live.replaying) {
-      patches.push(segmentEnd(live, turn, this.deps.nextId(live), now))
+      const patch = segmentEnd(live, turn, this.deps.nextId(live), now)
       resetWaitSegment(turn, now, { spontaneous: true })
-    } else if (open && live.replaying && !background) {
+      return [patch]
+    }
+    if (open && live.replaying) {
       // History does not say how long the reply took.
-      patches.push({
-        op: 'entry.add',
-        entry: {
-          kind: 'turn_end',
-          id: this.deps.nextId(live),
-          stopReason: 'end_turn',
-          durationMs: 0,
-          after: agentEntryBefore(live.thread),
+      return [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'turn_end',
+            id: this.deps.nextId(live),
+            stopReason: 'end_turn',
+            durationMs: 0,
+            after: agentEntryBefore(live.thread),
+          },
         },
-      })
+      ]
     }
-    if (background && !tail.marked) {
-      patches.push({
-        op: 'entry.add',
-        entry: {
-          kind: 'notice',
-          id: this.deps.nextId(live),
-          severity: 'info',
-          title: t('notice.backgroundEnded'),
-          backgroundEnded: true,
-          after: agentEntryBefore(live.thread),
-        },
-      })
-    }
-    return patches
+    return []
   }
 
   /** Takes in what an effect says of rounds; true when it says itself why the agent goes on. */

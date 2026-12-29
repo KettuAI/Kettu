@@ -1428,7 +1428,7 @@ export type ThreadEntry =
       dismissed?: boolean
       /** The user restarted the session here: a small line, its description how the tools differ. */
       restarted?: true
-      /** Background work ended here and set off the round below: a small line that opens it. */
+      /** Legacy persisted marker from a background-resumed round: hidden from display, kept for round boundaries. */
       backgroundEnded?: true
       /** The session's model provider changed here, null for the agent's own sign-in: a small line. */
       runsOn?: { providerId: string | null }
