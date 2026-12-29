@@ -460,6 +460,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     id: string | null,
     draft: MemoryDraft,
     source: MemorySource,
+    at?: number,
   ): Promise<{ entry: MemoryEntry; existing: boolean; before: string | null; after: string }> {
     return inLayerTurn(layer, async () => {
       const { entries, existing, before } = await this.checkWrite(layer, id, draft)
@@ -481,7 +482,8 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
       }
       const taken = await this.occupiedIds(layer)
       for (const other of entries) taken.add(other.id)
-      const { entry, text } = await this.createEntryFile(layer, draft, source, taken)
+      const dates = { createdAt: at, updatedAt: at }
+      const { entry, text } = await this.createEntryFile(layer, draft, source, taken, dates)
       await this.writeIndex(layer, [...entries, entry])
       return { entry, existing: false, before: null, after: text }
     })

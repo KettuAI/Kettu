@@ -59,6 +59,7 @@ import { notFound } from '../errors'
 import { getEnv } from '../find-command'
 import { t } from '../i18n'
 import { cut, hasEntryHeader, oneLine, parseEntry } from '../memory/entry-file'
+import { MemoryError } from '../memory/errors'
 import { canonicalPath, pathKey } from '../paths'
 import { canonicalizeConfigDir, primaryConfigDirFor } from '../session-import/config-dirs'
 import type { DiskReplicaTurn } from '../session-import/reader-types'
@@ -156,6 +157,8 @@ export interface MigrationServiceDeps {
     id: string | null,
     draft: MemoryDraft,
     by: MemorySource,
+    /** When a new entry counts as written; entries are listed by it, the latest first. */
+    at?: number,
   ) => Promise<unknown>
   createRoutine: (draft: RoutineDraft) => Promise<RoutineView>
   onProgress?: (event: MigrationProgressEvent) => void
@@ -225,9 +228,15 @@ function buildRoleWithSkills(bot: MigratedBot): string {
   return base ? `${base}\n\n${section}\n` : `${section}\n`
 }
 
-const UP_TO_BODY = `[^]{1,${MEMORY_BODY_CHARS}}`
-const MEMORY_PART = new RegExp(`${UP_TO_BODY}(?=\\n|$)|${UP_TO_BODY}`, 'gu')
+// A part ends before a line break in its second half, or else at the limit, so that none is only
+// a few lines, such as a heading before one very long fact.
+const MEMORY_PART = new RegExp(
+  `[^]{${MEMORY_BODY_CHARS / 2},${MEMORY_BODY_CHARS}}(?=\\n|$)|[^]{1,${MEMORY_BODY_CHARS}}`,
+  'gu',
+)
+/** Headings and the instruction line of an Orca `MEMORY.md` say nothing about what a file holds. */
 const NOT_A_DESCRIPTION = /^(#|One line per fact, newest first\.)/
+
 function memoryDraftFromFile(filename: string, content: string): MemoryDraft {
   const base = path.basename(filename, path.extname(filename)) || 'Memory'
   if (hasEntryHeader(content)) {
@@ -239,7 +248,7 @@ function memoryDraftFromFile(filename: string, content: string): MemoryDraft {
     }
   }
   const headingMatch = /^#\s+(.+)$/m.exec(content)
-  const title = (headingMatch?.[1]?.trim() || base).slice(0, 120)
+  const title = headingMatch?.[1]?.trim() || base
   const firstLine =
     content
       .split(/\r?\n/)
@@ -247,27 +256,36 @@ function memoryDraftFromFile(filename: string, content: string): MemoryDraft {
       .find((line) => line && !NOT_A_DESCRIPTION.test(line)) ?? `Imported from ${filename}`
   return {
     title,
-    description: firstLine.slice(0, 200),
+    description: cut(oneLine(firstLine), MEMORY_DESCRIPTION_CHARS),
     body: content.trim(),
   }
 }
 
-/** A memory too long for one entry, in numbered parts, the last first so that part 1 is newest. */
-function splitLongMemory(file: MigratedBotMemory): (MigratedBotMemory & { draft?: MemoryDraft })[] {
-  const parts = file.content.trim().match(MEMORY_PART)
-  if (!parts || parts.length < 2 || hasEntryHeader(file.content)) return [file]
-  // A file with a secret stays whole, so that the scan below skips all of it.
-  if (scanMigrationTextForSecrets(file.content)) return [file]
-  const { title, description } = memoryDraftFromFile(file.filename, file.content)
-  return parts.reverse().map((body, index) => {
-    const part = parts.length - index
-    const draft = {
-      title: `${cut(title, 70)} (${part})`,
-      description: part === 1 ? description : cut(oneLine(body), MEMORY_DESCRIPTION_CHARS),
-      body,
-    }
-    return { ...file, content: body, draft }
-  })
+/** `name`, cut to fit a title, and numbered until no other entry in `taken` has it. */
+function freeTitle(name: string, numbered: boolean, taken: Set<string>): string {
+  for (let n = 1; ; n++) {
+    const suffix = numbered || n > 1 ? ` (${n})` : ''
+    const title = `${cut(name, MEMORY_TITLE_CHARS - suffix.length)}${suffix}`
+    if (taken.has(title.toLowerCase())) continue
+    taken.add(title.toLowerCase())
+    return title
+  }
+}
+
+/** The entries a Bot's memory file becomes: one, or its parts in order when too long for one. */
+function memoryDraftsFromFile(file: MigratedBotMemory, taken: Set<string>): MemoryDraft[] {
+  const whole = memoryDraftFromFile(file.filename, file.content)
+  const name = oneLine(whole.title)
+  // A file with Kettu's header is an entry already.
+  const parts = hasEntryHeader(file.content)
+    ? []
+    : (file.content.trim().match(MEMORY_PART) ?? []).filter((part) => part.trim())
+  if (parts.length < 2) return [{ ...whole, title: freeTitle(name, false, taken) }]
+  return parts.map((body, index) => ({
+    title: freeTitle(name, true, taken),
+    description: index ? cut(oneLine(body), MEMORY_DESCRIPTION_CHARS) : whole.description,
+    body,
+  }))
 }
 
 /** Whether a Bot has `space/` files that only the package it was read from can give back. */
@@ -1067,8 +1085,11 @@ export class MigrationService {
               }
             }
 
-            // Import clean Bot memories (defense-in-depth secret scan per entry).
-            for (const mem of bot.memories.flatMap(splitLongMemory)) {
+            // Import clean Bot memories (defense-in-depth secret scan per whole file). All entries
+            // are prepared first, so that a full memory can say what it leaves out.
+            const titles = new Set<string>()
+            const entries: { filename: string; draft: MemoryDraft }[] = []
+            for (const mem of bot.memories) {
               const secret = scanMigrationTextForSecrets(mem.content)
               if (secret) {
                 skippedItems.push({
@@ -1081,21 +1102,35 @@ export class MigrationService {
                 continue
               }
               if (!mem.content.trim()) continue
+              for (const draft of memoryDraftsFromFile(mem, titles)) {
+                entries.push({ filename: mem.filename, draft })
+              }
+            }
+            // Written in order, so that a full memory keeps the first ones, and each dated before
+            // the last, so that they are listed in that order.
+            const writtenAt = this.now()
+            for (const [index, { filename, draft }] of entries.entries()) {
               try {
                 await this.deps.saveBotMemory(
                   { layer: 'bot', botId: created.id },
                   null,
-                  mem.draft ?? memoryDraftFromFile(mem.filename, mem.content),
+                  draft,
                   { agentId: botAgentId, sessionId: null },
+                  writtenAt - index,
                 )
                 botMemoriesImported += 1
               } catch (memError) {
+                const full = memError instanceof MemoryError && memError.code === 'full'
+                const left = { count: entries.length - index, title: draft.title }
                 warnings.push({
                   source: bot.source,
-                  code: 'bot_memory_skipped',
-                  label: `${bot.name}/${mem.filename}`,
-                  message: errorText(memError),
+                  code: full ? 'bot_memory_full' : 'bot_memory_skipped',
+                  label: `${bot.name}/${filename}`,
+                  message: full
+                    ? t('migration.memoryFull', left)
+                    : `${draft.title}: ${errorText(memError)}`,
                 })
+                if (full) break
               }
             }
 
