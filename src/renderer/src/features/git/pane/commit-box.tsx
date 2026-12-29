@@ -228,9 +228,11 @@ export function CommitBox({
           setBusyState((prev) => (prev?.projectPath === projectPath ? null : prev))
         }
       }
+      const kept = () =>
+        keptCommitBox(box.message, useGitStore.getState().box[projectPath]?.message)
       const refuse = (why: string): void => {
         settle()
-        updateCommitBox(projectPath, { problem: why })
+        updateCommitBox(projectPath, { ...kept(), problem: why })
       }
       const leftOutNow = (): readonly string[] =>
         useGitStore.getState().leftOut[projectPath] ?? NO_PATHS
@@ -276,7 +278,6 @@ export function CommitBox({
             },
         { quietFailure: true, noNext: action === 'push' || action === 'pr' },
       )
-      const kept = keptCommitBox(box.message, useGitStore.getState().box[projectPath]?.message)
       if (!done) {
         if (partialFiles.length > 0) {
           refreshFiles(projectPath)
@@ -285,7 +286,7 @@ export function CommitBox({
         }
         settle()
         updateCommitBox(projectPath, {
-          ...kept,
+          ...kept(),
           problem: useGitStore.getState().failed[projectPath]?.log ?? '',
         })
         return
@@ -296,7 +297,7 @@ export function CommitBox({
       if (remembered === 'amend' && action === 'commit') {
         setCommitAction(projectPath, 'commit')
       }
-      updateCommitBox(projectPath, kept ?? { ...EMPTY_BOX })
+      updateCommitBox(projectPath, kept() ?? { ...EMPTY_BOX })
       clearPartialForFiles(projectPath, paths)
       setLeftOut(projectPath, afterCommit(now, leftOutNow(), paths))
       refreshFiles(projectPath)
