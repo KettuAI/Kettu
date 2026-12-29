@@ -6,13 +6,12 @@ import type { AgentId } from '@shared/thread'
 import type { Slot } from './slot'
 
 const REFRESH_SETTLE_TIMEOUT_MS = 5_000
-const removalTokens = new WeakMap<Slot, number>()
+const holds = new WeakMap<Slot, { epoch: number; released: number; run: Promise<void> | null }>()
 
 export interface PrepareRemoveDeps {
   cancelAgyLogin(agentId: AgentId): void
   stopProcess(slot: Slot): Promise<void>
   cancelAntigravityUsage(slot: Slot): Promise<void>
-  release?: boolean
 }
 
 function inFlightRefreshes(slot: Slot): Promise<unknown>[] {
@@ -53,29 +52,37 @@ async function settleWithin(promises: readonly Promise<unknown>[], ms: number): 
  * login/usage reads, and waits briefly for in-flight account/usage refreshes to settle.
  */
 export async function prepareSlotForRemoval(deps: PrepareRemoveDeps, slot: Slot): Promise<void> {
-  const token = (removalTokens.get(slot) ?? 0) + 1
-  removalTokens.set(slot, token)
   slot.removing = true
+  const s = holds.get(slot) ?? holds.set(slot, { epoch: 0, released: 0, run: null }).get(slot)!
+  const run = runRemoval(deps, slot).finally(() => (s.run === run ? (s.run = null) : undefined))
+  return (s.run = run)
+}
+async function runRemoval(deps: PrepareRemoveDeps, slot: Slot): Promise<void> {
+  const s = holds.get(slot)!
+  const [epoch, prev] = [++s.epoch, s.run]
+  if (prev) await prev.catch(() => {})
+  if (s.released > epoch) return
   deps.cancelAgyLogin(slot.id)
   if (slot.resetsRetry) {
     clearTimeout(slot.resetsRetry)
     slot.resetsRetry = null
   }
   await Promise.allSettled([deps.stopProcess(slot), deps.cancelAntigravityUsage(slot)])
-  if (!slot.removing || removalTokens.get(slot) !== token) return
+  if (s.released > epoch) return
   await settleWithin(inFlightRefreshes(slot), REFRESH_SETTLE_TIMEOUT_MS)
-  if (!slot.removing || removalTokens.get(slot) !== token) return
+  if (s.released > epoch) return
   // Stop once more in case an in-flight refresh raced a spawn right before `slot.removing` flipped.
   if (slot.launched || slot.starting || slot.stopping) {
     await deps.stopProcess(slot).catch(() => {})
   }
-  if (deps.release && removalTokens.get(slot) === token) slot.removing = false
 }
 
 /** Clears the removal hold when folder deletion fails so the still-registered agent stays usable. */
-export function releaseSlotRemoval(slot: Slot): void {
-  removalTokens.set(slot, (removalTokens.get(slot) ?? 0) + 1)
-  slot.removing = false
+export async function releaseSlotRemoval(slot: Slot): Promise<void> {
+  const s = holds.get(slot)
+  const epoch = s ? (s.released = ++s.epoch) : 0
+  if (s?.run) await s.run.catch(() => {})
+  if (!s || s.epoch === epoch) slot.removing = false
 }
 
 /** Tracks an in-flight `refreshAccount` promise on `slot` so folder removal can wait for it. */
