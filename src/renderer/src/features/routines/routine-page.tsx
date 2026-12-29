@@ -24,6 +24,7 @@ import {
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
 import type { Project } from '@shared/agent-host'
 import { botRoutineGrantLevel } from '@shared/bot-routine-workspace'
 import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
@@ -57,7 +58,7 @@ import {
   type TimeLimitMinutes,
 } from '@shared/routines'
 import type { ScheduleProblem } from '@shared/schedule'
-import type { AgentId } from '@shared/thread'
+import { harnessOf, type AgentId } from '@shared/thread'
 import { backTo } from '@renderer/app/history'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -757,10 +758,12 @@ function NewRoutineForm({
   const [values, setValues] = useState<OptionValues>(initial.form.values)
   const [carried, setCarried] = useState(initial.form.carried)
   const unfollow = () => setCarried((kept) => kept && { ...kept, inheritBotAgent: false })
+  const [botId, setBotId] = useState<string | null>(initial.form.botId)
+  const follows = carried?.inheritBotAgent === true && botId !== null
   const agentAvailability = useAgentsStore((s) =>
     agentId === null ? true : checkHostAgentAvailability(s, agentId, hostId),
   )
-  if (!carried?.inheritBotAgent && agentId !== null && agentAvailability === false) {
+  if (!follows && agentId !== null && agentAvailability === false) {
     const nextAgent = resolvedDefaultAgent === agentId ? null : resolvedDefaultAgent
     setUserPickedAgent(false)
     setAgentId(nextAgent)
@@ -778,16 +781,17 @@ function NewRoutineForm({
     initial.form.permissionMode,
   )
   const [allowSubsessions, setAllowSubsessions] = useState(initial.form.allowSubsessions)
-  const [botId, setBotId] = useState<string | null>(initial.form.botId)
-  // While the copy follows its Bot, the form shows the agent, model and effort the Bot has now.
-  const follows = carried?.inheritBotAgent === true && botId !== null
+  // Until it is sent, a copy that follows its Bot shows the agent, model and effort the Bot has.
   const followed = useBotsStore((s) => (follows ? s.byId[botId] : undefined))
   const followedEntry = useAgentOptionsStore(
     (s) => followed && optionsOn(s, hostId)[followed.agentId],
   )
-  if (followed) {
+  if (followed && !creating) {
     const { agentId: own, model, effort } = followed
-    const level = botPickerLevelsOn(followedEntry, model ?? undefined)?.id ?? 'effort'
+    const level =
+      (decodeProviderModelChoice(model ?? '') && providerEffortOptionId(harnessOf(own))) ||
+      botPickerLevelsOn(followedEntry, model ?? undefined)?.id ||
+      'effort'
     const shown = applyMenuModelChoice(followedEntry, own, effort ? { [level]: effort } : {}, model)
     if (agentId !== own || JSON.stringify(values) !== JSON.stringify(shown)) {
       setAgentId(own)

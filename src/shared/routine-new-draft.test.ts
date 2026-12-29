@@ -683,7 +683,7 @@ describe('routine-new-draft single-host and all-hosts compatibility', () => {
 
 describe('routine-new-draft copy (duplicate) mode', () => {
   it('preserves full configuration for same-host duplicate (single-host and all-hosts)', () => {
-    const copyA = makeDuplicate(HOST_A)
+    const copyA = makeDuplicate(HOST_A, { inheritBotAgent: true, reportPolicy: 'on_error' })
 
     for (const fixedHost of [HOST_A, undefined] as const) {
       const resolved = resolveInitialNewRoutineForm({
@@ -706,6 +706,7 @@ describe('routine-new-draft copy (duplicate) mode', () => {
       expect(resolved.form.values).toEqual({ model: 'custom-model', effort: 'high' })
       expect(resolved.form.readRoots).toEqual(['/var/log/audit'])
       expect(resolved.form.botId).toBe(BOT_A)
+      expect(resolved.form.carried).toEqual({ inheritBotAgent: true, reportPolicy: 'on_error' })
       expect(resolved.form.permissionMode).toBe('accept-edits')
       expect(resolved.form.allowSubsessions).toBe(true)
       expect(resolved.form.timeLimit).toBe(30)
@@ -714,22 +715,8 @@ describe('routine-new-draft copy (duplicate) mode', () => {
     }
   })
 
-  it('keeps following the Bot and the report policy, but follows no Bot it dropped', () => {
-    const copy = makeDuplicate(HOST_A, { inheritBotAgent: true, reportPolicy: 'on_error' })
-    const on = (fixedHost: string) =>
-      resolveInitialNewRoutineForm({
-        fixedHost,
-        savedDraft: null,
-        copy,
-        resolveDefaultAgent,
-        resolveInitialValues,
-      }).form.carried
-    expect(on(HOST_A)).toEqual({ inheritBotAgent: true, reportPolicy: 'on_error' })
-    expect(on(HOST_B)).toEqual({ inheritBotAgent: false, reportPolicy: 'on_error' })
-  })
-
   it('strips Host A project/agent/options/readRoots/botId when duplicating onto Host B', () => {
-    const copyA = makeDuplicate(HOST_A)
+    const copyA = makeDuplicate(HOST_A, { inheritBotAgent: true })
     const resolved = resolveInitialNewRoutineForm({
       fixedHost: HOST_B,
       savedDraft: null,
@@ -749,6 +736,7 @@ describe('routine-new-draft copy (duplicate) mode', () => {
     expect(resolved.form.values).toEqual({ model: `${HOST_B}:codex:default` })
     expect(resolved.form.readRoots).toEqual([])
     expect(resolved.form.botId).toBeNull()
+    expect(resolved.form.carried).toEqual({ inheritBotAgent: false })
     expect(resolved.form.scope).toEqual({ level: 'edit', web: true })
     expect(resolved.form.schedule).toEqual({ kind: 'weekly', days: [1, 3, 5], time: '09:30' })
   })
