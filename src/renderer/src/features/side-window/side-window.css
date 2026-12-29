@@ -21,16 +21,77 @@
   border-radius: calc(var(--radius) * 8 / 3);
   background: var(--bg-raised);
   box-shadow:
-    0 0 0 1px var(--border-subtle),
+    0 0 0 1px var(--border-default),
     var(--elevation-dialog);
   outline: none;
   pointer-events: auto;
   transform-origin: 100% 100%;
   animation: ks-side-in var(--duration-base) var(--ease) backwards;
 }
+.ks-side-window[data-active] {
+  box-shadow:
+    0 0 0 1px var(--border-strong),
+    var(--elevation-dialog);
+}
+.ks-side-window[data-back] {
+  overflow: hidden;
+  cursor: pointer;
+}
+.ks-side-window[data-back] .ks-side__head--back {
+  height: calc(42px * var(--ui-scale));
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.ks-side-window[data-back]:hover .ks-side__head--back {
+  background: var(--bg-hover);
+}
+.ks-side__body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+.ks-side-window[data-back] .ks-side__body {
+  pointer-events: none;
+}
 .ks-side-window[data-dragging] {
   user-select: none;
   cursor: grabbing;
+}
+.ks-side-area[data-narrow] .ks-side-window {
+  inset: 0;
+  width: auto;
+  height: auto;
+  max-height: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+.ks-side-area[data-narrow] .ks-side-window .ks-session {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+}
+.ks-side-area[data-narrow] .ks-side-window .ks-side__head {
+  cursor: default;
+}
+.ks-side-drop {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  bottom: 8px;
+  width: min(300px, calc(100% - 16px));
+  z-index: 15;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: min(150px, 28%);
+  border: 1.5px dashed var(--control-on);
+  border-radius: calc(var(--radius) * 2);
+  background: color-mix(in srgb, var(--control-on) 9%, transparent);
+  color: var(--control-on);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-medium);
+  pointer-events: none;
 }
 @keyframes ks-side-in {
   from {
@@ -175,6 +236,30 @@ button.ks-side__name:is(:hover, [aria-expanded='true']),
   height: 7px;
   border-radius: 50%;
   background: var(--attention-dot);
+}
+.ks-side__back-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 8px;
+  font-size: var(--text-ui);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+.ks-side__status {
+  flex: none;
+  padding-right: 6px;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.ks-side__status--wait {
+  color: var(--attention);
+}
+.ks-side__tool-off {
+  opacity: 0.35;
+  cursor: default;
 }
 
 /* Its edges and corners, a little outside it. */

@@ -119,11 +119,7 @@ export function SurfaceCards({
       if (doc.kind === 'side') open.add(doc.id)
     }
     if (openFloatState) {
-      if ('floats' in openFloatState && Array.isArray(openFloatState.floats)) {
-        for (const id of openFloatState.floats as readonly string[]) open.add(id)
-      } else if (openFloatState.open && openFloatState.shown) {
-        open.add(openFloatState.shown)
-      }
+      for (const id of openFloatState.floats) open.add(id)
     }
     return askedSides.filter((side) => !open.has(side.id)).slice(0, RESUME_SIDE_LIMIT)
   }, [canSideChat, askedSides, openPanelSides, openFloatState])

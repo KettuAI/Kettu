@@ -859,19 +859,20 @@ function SessionBody({
   )
 }
 
-const SideWindow = lazyPart(() => import('@renderer/features/side-window/side-window'))
+const SideFloats = lazyPart(() => import('@renderer/features/side-window/side-floats'))
 
-/** The side chats of the session on screen, and their window while it is open. */
+/** The side chats of the session on screen, and their floating windows while any are open. */
 function SideChats({ sessionId, connected }: { sessionId: string; connected: boolean }) {
   useLoadedSides(sessionId, connected)
-  const open = useSideWindow(sessionId, (window) => window.open)
-  if (!open) return null
+  const hasOpen = useSideWindow(
+    sessionId,
+    (window) => window.floats.length > 0 || window.pending.length > 0 || window.cannotAskOpen,
+  )
+  if (!hasOpen) return null
   return (
-    <div className="ks-side-area">
-      <PartBoundary>
-        <SideWindow sessionId={sessionId} />
-      </PartBoundary>
-    </div>
+    <PartBoundary>
+      <SideFloats sessionId={sessionId} />
+    </PartBoundary>
   )
 }
 
