@@ -815,6 +815,7 @@ export class MarketCommunityService {
       for (const state of pack.states) {
         const key = states[state]
         if (!key) continue
+        if (/[^\w.~/-]/.test(key)) throw refuse(t('marketCommunity.badPath', { path: key }))
         const { sha256 } = byPath.get(key)!
         assets[state] = { url: base + key, sha256, type: pack.mimeByPath[key]! }
       }
