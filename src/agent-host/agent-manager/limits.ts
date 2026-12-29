@@ -103,7 +103,14 @@ import { hasContextReport, limitsReport, runReport, type LimitsReport } from '..
 import { coverWithExtraUsage, mergeReadLimits } from '../session-updates'
 import { withHome } from '../shell-env'
 import { compareVersions, versionAtLeast } from '../versions'
-import { type Harness, type Slot, runningVersion, type ZCodeConfigCheck } from './slot'
+import {
+  type CodexLocalSyncOptions,
+  type CodexLocalSyncResult,
+  type Harness,
+  type Slot,
+  runningVersion,
+  type ZCodeConfigCheck,
+} from './slot'
 import type { AgentTimings, AgentSessionHooks, AgentManagerDeps, AgentRuntime } from './deps'
 import {
   throughGateway,
@@ -116,6 +123,7 @@ import {
   sameLimitsErrorAction,
   sameEmail,
 } from './accounts'
+import { prepareCodexLimitsRead } from './codex-auth-sync'
 import { liveSessionCount, runInHiddenSession, withHiddenSession } from './hidden-activity'
 import {
   accountMoved,
@@ -160,10 +168,7 @@ export interface UsageLimitsHost {
   stopProcess(slot: Slot): Promise<void>
   setAccount(slot: Slot, account: AgentAccount, options?: { skipClaudeProfile?: boolean }): void
   syncClaudeConfiguredAccount(slot: Slot): Promise<AgentAccount | null>
-  syncCodexConfiguredAccount(
-    slot: Slot,
-    options?: { clearWhenRemoved?: boolean },
-  ): Promise<AgentAccount | null>
+  syncCodexLocalAccount(slot: Slot, options?: CodexLocalSyncOptions): Promise<CodexLocalSyncResult>
   readClaudeAuthStatus(
     slot: Slot,
     options?: { force?: boolean; reportSignedOut?: boolean },
@@ -265,9 +270,7 @@ export class UsageLimits {
       // 外部重新启用第三方 API（如 Magpie 或编辑 settings.json/settings.local.json）后，先轻量同步配置以自愈。
       await this.host.syncClaudeConfiguredAccount(slot)
     }
-    if (slot.def.id === 'codex' && slot.signIn === 'required') {
-      await this.host.syncCodexConfiguredAccount(slot)
-    }
+    if (slot.def.id === 'codex' && !slot.limitsRun && (await this.prepareCodexRead(slot))) return
     if (!force && slot.signIn === 'required') {
       this.clearAntigravityLimitsDeferred(slot)
       return
@@ -287,6 +290,7 @@ export class UsageLimits {
       await slot.limitsRun.catch(() => {})
       if (this.host.stopped() || !this.host.has(agentId) || this.host.isDisabled(agentId)) return
       if (slot.limitsRun) return slot.limitsRun
+      if (slot.def.id === 'codex' && (await this.prepareCodexRead(slot))) return
     }
     let now = Date.now()
     let expired = this.hasExpiredLimits(slot, now)
@@ -568,25 +572,8 @@ export class UsageLimits {
         }
       }
     }
-    if (
-      slot.def.id === 'codex' &&
-      (!slot.runtime ||
-        slot.signIn === 'required' ||
-        slot.account === null ||
-        slot.account.kind === 'none' ||
-        slot.account.kind === 'gateway')
-    ) {
-      const configured = await this.host.syncCodexConfiguredAccount(slot)
-      if (configured) {
-        slot.limitsReadAt = Date.now()
-        this.clearLimitsError(slot)
-        slot.limits.clear()
-        slot.resets = null
-        slot.resetsError = null
-        this.host.emit(slot)
-        return
-      }
-    }
+    if (slot.def.id === 'codex' && (await this.prepareCodexRead(slot, true))) return
+    const wasRunning = Boolean(slot.runtime && !slot.runtime.connection.isClosed)
     const runtime = await this.host.ensureReady(slot.id)
     const { connection } = runtime
     if (slot.def.id === 'grok') return this.readGrokLimits(slot, runtime, force)
@@ -758,8 +745,8 @@ export class UsageLimits {
       this.host.emit(slot)
       return
     }
-    if (slot.def.id === 'codex' && probePlan && connection.readAuthStatus) {
-      // 强制刷新限额时顺带主动刷新 Codex 账号令牌，确保订阅套餐变更后名称立即更新。
+    if (slot.def.id === 'codex' && probePlan && wasRunning && connection.readAuthStatus) {
+      // 强制刷新已运行实例时刷新令牌以同步套餐变更；冷启/重启实例已在 launch() 读取最新凭据。
       try {
         await connection.readAuthStatus({ force: true })
       } catch (error) {
@@ -824,6 +811,17 @@ export class UsageLimits {
         void this.readResets(slot)
       }
     }
+  }
+
+  private prepareCodexRead(slot: Slot, skipIdleApiKey = false): Promise<boolean> {
+    return prepareCodexLimitsRead(slot, {
+      syncCodexLocalAccount: (s, opts) => this.host.syncCodexLocalAccount(s, opts),
+      clearLimitsError: (s) => this.clearLimitsError(s),
+      resetCodexCreditsTracking: (s) => this.host.resetCodexCreditsTracking(s),
+      emit: (s) => this.host.emit(s),
+      runsOnOldAccount,
+      skipIdleApiKey,
+    })
   }
 
   /** Where Codex keeps its ChatGPT sign-in; null for another agent or an unchecked version. */
