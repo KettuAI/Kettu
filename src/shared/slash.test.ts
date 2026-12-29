@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { KettuCommand } from './agent-host'
 import {
   parseCommandInvocation,
@@ -7,18 +7,26 @@ import {
   type SlashCommand,
 } from './thread'
 import {
+  activeSideChatCommands,
   applySlashChoice,
   botDraftSlashCommands,
   isMultiAgentSlashCommand,
   keepsCompletedSlash,
   leadingCommands,
+  leadingNames,
   mergeCommands,
   nextSlashPopoverState,
   orderSlashMatches,
+  parseSideChatCommand,
+  runRunningQueueAction,
+  SIDE_CHAT_ALIAS,
+  SIDE_CHAT_COMMAND,
   slashAt,
   slashKeys,
+  slashMatchName,
   slashPopoverAt,
   SlashPopoverTracker,
+  type RunningQueueAction,
   type SlashPopoverTrackerState,
 } from './slash'
 
@@ -481,5 +489,260 @@ describe('commands whose name holds a space', () => {
     ])
     expect(shown('').map(([name]) => name)).toEqual(['swarm board', 'swarm', 'btw', 'debug'])
     expect(shown('none')).toEqual([])
+  })
+})
+
+describe('side-chat command aliases (/btw and /side) and running-turn interception', () => {
+  const BUILTIN_SIDE: SlashCommand = {
+    name: SIDE_CHAT_COMMAND,
+    aliases: [SIDE_CHAT_ALIAS],
+    description: 'Ask in a side chat',
+    source: { kind: 'kettu' },
+  }
+  const PLUGIN_ORIGIN: CommandOrigin = {
+    kind: 'plugin',
+    id: 'p111111111111',
+    name: 'kit',
+    title: 'Kit',
+  }
+
+  it('parses /btw and /side with empty, single-line, and multiline questions while ignoring longer names', () => {
+    expect(parseSideChatCommand('/btw')).toEqual({ command: 'btw', question: '' })
+    expect(parseSideChatCommand('/side')).toEqual({ command: 'side', question: '' })
+    expect(parseSideChatCommand('  /side   ')).toEqual({ command: 'side', question: '' })
+    expect(parseSideChatCommand('/btw why did this fail?')).toEqual({
+      command: 'btw',
+      question: 'why did this fail?',
+    })
+    expect(parseSideChatCommand('/side quick check')).toEqual({
+      command: 'side',
+      question: 'quick check',
+    })
+    expect(parseSideChatCommand('/side\nfirst line\nsecond line')).toEqual({
+      command: 'side',
+      question: 'first line\nsecond line',
+    })
+    expect(parseSideChatCommand('  /btw line 1\n\nline 2  ')).toEqual({
+      command: 'btw',
+      question: 'line 1\n\nline 2',
+    })
+
+    // Longer words sharing a prefix are never side-chat commands.
+    expect(parseSideChatCommand('/sidebar')).toBeNull()
+    expect(parseSideChatCommand('/sidebar open')).toBeNull()
+    expect(parseSideChatCommand('/side-by-side')).toBeNull()
+    expect(parseSideChatCommand('/side-by-side diff')).toBeNull()
+    expect(parseSideChatCommand('/btw2 check')).toBeNull()
+    expect(parseSideChatCommand('ask /side now')).toBeNull()
+
+    // When /side yields to a user command, only /btw is accepted.
+    expect(parseSideChatCommand('/side check', [SIDE_CHAT_COMMAND])).toBeNull()
+    expect(parseSideChatCommand('/btw check', [SIDE_CHAT_COMMAND])).toEqual({
+      command: 'btw',
+      question: 'check',
+    })
+  })
+
+  it('yields /side to user, project, plugin, skill, and unknown-origin commands while overriding agent built-ins', () => {
+    // Agent built-in /side does not claim the alias and is replaced by Kettu's side chat.
+    const agentBuiltinSide: SlashCommand = {
+      name: 'side',
+      description: 'Agent built-in side',
+      agentBuiltin: true,
+    }
+    expect(activeSideChatCommands([], [agentBuiltinSide])).toEqual(['btw', 'side'])
+    const withAgentBuiltin = mergeCommands({
+      builtin: [BUILTIN_SIDE],
+      kettu: [],
+      agent: [agentBuiltinSide, { name: 'compact', description: 'Compact' }],
+    })
+    expect(withAgentBuiltin.map((c) => c.name)).toEqual(['btw', 'compact'])
+    expect(withAgentBuiltin[0]?.aliases).toEqual(['side'])
+
+    // User folder command keeps its bare name `side` (no prefix) and claims /side.
+    const userSide: KettuCommand = {
+      name: 'side',
+      description: 'My side command',
+      origin: { kind: 'user' },
+    }
+    expect(activeSideChatCommands([userSide], [agentBuiltinSide])).toEqual(['btw'])
+    const withUserSide = mergeCommands({
+      builtin: [BUILTIN_SIDE],
+      kettu: [userSide],
+      agent: [agentBuiltinSide],
+    })
+    expect(withUserSide.map((c) => c.name)).toEqual(['btw', 'side'])
+    expect(withUserSide[0]?.aliases).toBeUndefined()
+    expect(withUserSide[1]?.source).toEqual({ kind: 'user' })
+
+    // Plugin command keeps its bare name `side` (no prefix) and claims /side.
+    const pluginSide: KettuCommand = {
+      name: 'side',
+      description: 'Plugin side command',
+      origin: PLUGIN_ORIGIN,
+    }
+    expect(activeSideChatCommands([pluginSide], [])).toEqual(['btw'])
+    const withPluginSide = mergeCommands({
+      builtin: [BUILTIN_SIDE],
+      kettu: [pluginSide],
+      agent: [],
+    })
+    expect(withPluginSide.map((c) => c.name)).toEqual(['btw', 'side'])
+    expect(withPluginSide[0]?.aliases).toBeUndefined()
+    expect(withPluginSide[1]?.source).toEqual(PLUGIN_ORIGIN)
+
+    // Agent-reported skill or unknown-origin command named `side` counts as user-owned.
+    const agentSkillSide: SlashCommand = { name: 'side', description: 'Side skill', kind: 'skill' }
+    const agentUnknownSide: SlashCommand = { name: 'side', description: 'Project side command' }
+    for (const candidate of [agentSkillSide, agentUnknownSide]) {
+      expect(activeSideChatCommands([], [candidate])).toEqual(['btw'])
+      const merged = mergeCommands({
+        builtin: [BUILTIN_SIDE],
+        kettu: [],
+        agent: [candidate],
+      })
+      expect(merged.map((c) => c.name)).toEqual(['btw', 'side'])
+      expect(merged[0]?.aliases).toBeUndefined()
+    }
+
+    // /btw keeps its existing precedence: Kettu owns /btw and user `btw` is qualified.
+    const userBtw: KettuCommand = {
+      name: 'btw',
+      description: 'User btw',
+      origin: { kind: 'user' },
+    }
+    const withUserBtw = mergeCommands({
+      builtin: [BUILTIN_SIDE],
+      kettu: [userBtw],
+      agent: [{ name: 'btw', description: 'Agent btw' }],
+    })
+    expect(withUserBtw.map((c) => c.name)).toEqual(['btw', 'user:btw'])
+    expect(withUserBtw[0]?.aliases).toEqual(['side'])
+  })
+
+  it('keeps user /side while omitting side-chat commands in new sessions, Bot drafts, and side chats', () => {
+    const userSide: KettuCommand = {
+      name: 'side',
+      description: 'User side',
+      origin: { kind: 'user' },
+    }
+    const agentBuiltinSide: SlashCommand = {
+      name: 'side',
+      description: 'Agent built-in side',
+      agentBuiltin: true,
+    }
+    const agentBtw: SlashCommand = { name: 'btw', description: 'Agent btw' }
+    const projectSide: SlashCommand = { name: 'side', description: 'Project side' }
+
+    // Bot draft omits /btw and agent built-in /side, but keeps user /side unprefixed.
+    expect(
+      botDraftSlashCommands({
+        kettu: [userSide],
+        agent: [agentBtw, agentBuiltinSide, { name: 'compact', description: 'Compact' }],
+      }).map((c) => c.name),
+    ).toEqual(['side', 'compact'])
+
+    // New session / side-chat merge (`omitSideChat`) omits /btw and agent built-in /side,
+    // while keeping user/project/skill /side intact.
+    expect(
+      mergeCommands({
+        builtin: [],
+        kettu: [],
+        agent: [agentBtw, agentBuiltinSide],
+        omitSideChat: true,
+      }),
+    ).toEqual([])
+    expect(
+      mergeCommands({
+        builtin: [],
+        kettu: [],
+        agent: [agentBtw, projectSide],
+        omitSideChat: true,
+      }).map((c) => c.name),
+    ).toEqual(['side'])
+  })
+
+  it('shows one slash menu row switching between /btw and /side and highlights /side like /btw', () => {
+    const list: SlashCommand[] = [BUILTIN_SIDE, { name: 'status', description: 'Status' }]
+    expect(orderSlashMatches(list, '').map((c) => slashMatchName(c, ''))).toEqual(['btw', 'status'])
+    expect(orderSlashMatches(list, 'b').map((c) => slashMatchName(c, 'b'))).toEqual(['btw'])
+    expect(orderSlashMatches(list, 's').map((c) => slashMatchName(c, 's'))).toEqual([
+      'side',
+      'status',
+    ])
+    expect(orderSlashMatches(list, 'si').map((c) => slashMatchName(c, 'si'))).toEqual(['side'])
+
+    // Choosing the row when matching `side` inserts `/side `.
+    const matched = orderSlashMatches(list, 'si')[0]!
+    const applied = applySlashChoice('/si', { start: 0, query: 'si' }, matched, list)
+    expect(applied.text).toBe('/side ')
+    expect(applied.name).toBe('side')
+
+    // Highlighting and popover boundary rules recognize `/side` but not `/sidebar`.
+    const { names } = leadingNames(list)
+    expect(leadingCommands('/side hello', names).map((t) => t.name)).toEqual(['side'])
+    expect(leadingCommands('/sidebar hello', names)).toEqual([])
+    expect(leadingCommands('/side-by-side hello', names)).toEqual([])
+    expect(slashPopoverAt('/side hello', 5, list)).toBeNull()
+  })
+
+  it('intercepts /btw and /side across Queue, Steer, and QuickReply buttons during a running turn (#14023)', () => {
+    const actions: RunningQueueAction[] = ['queue', 'steer', 'quickReply']
+
+    for (const draft of ['/btw check this', '/btw', '/side check this', '/side']) {
+      for (const action of actions) {
+        const opened: string[] = []
+        const queue = vi.fn()
+        const blockedByHandoff = vi.fn(() => true)
+        const outcome = runRunningQueueAction(action, {
+          interceptLocal: () => {
+            const parsed = parseSideChatCommand(draft)
+            if (!parsed) return false
+            opened.push(`${parsed.command}:${parsed.question}`)
+            return true
+          },
+          blockedByHandoff,
+          queue,
+          hasPendingModelSwitch: false,
+        })
+        expect(outcome).toBe('intercepted')
+        expect(opened).toHaveLength(1)
+        expect(queue).not.toHaveBeenCalled()
+        expect(blockedByHandoff).not.toHaveBeenCalled()
+      }
+    }
+
+    // Normal prompts (and /side when yielded to a user command) still queue/steer/quickReply as usual.
+    const normalModes: [RunningQueueAction, boolean, boolean | 'quickReply'][] = [
+      ['queue', false, false],
+      ['steer', false, true],
+      ['steer', true, false],
+      ['quickReply', false, 'quickReply'],
+      ['quickReply', true, false],
+    ]
+    for (const [action, hasPendingModelSwitch, expectedMode] of normalModes) {
+      const queue = vi.fn()
+      const outcome = runRunningQueueAction(action, {
+        interceptLocal: () => parseSideChatCommand('/side user cmd', [SIDE_CHAT_COMMAND]) !== null,
+        blockedByHandoff: () => false,
+        queue,
+        hasPendingModelSwitch,
+      })
+      expect(outcome).toBe('queued')
+      expect(queue).toHaveBeenCalledWith(expectedMode)
+    }
+
+    // Staged provider handoff blocks non-local prompts across all three actions.
+    for (const action of actions) {
+      const queue = vi.fn()
+      const outcome = runRunningQueueAction(action, {
+        interceptLocal: () => false,
+        blockedByHandoff: () => true,
+        queue,
+        hasPendingModelSwitch: false,
+      })
+      expect(outcome).toBe('blocked')
+      expect(queue).not.toHaveBeenCalled()
+    }
   })
 })
