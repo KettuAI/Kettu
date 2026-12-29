@@ -192,8 +192,8 @@ function useUpdateWord(): (update: HereUpdate) => string {
 }
 
 /**
- * How a thing is doing and the button beside it: off, waiting for the user, a newer version, or
- * what the kind itself has to say.
+ * A pending action comes first, then an update for an enabled item or either kind of plugin.
+ * Otherwise show Off for disabled items and the kind's own status for enabled ones.
  */
 function useRowState(
   { thing, work }: RowOf,
@@ -211,7 +211,7 @@ function useRowState(
     }
   }
   const update = work.updates.get(thing.key)
-  if (update && (!off || thing.is === 'plugin')) {
+  if (update && (!off || thing.kind === 'plugins')) {
     return {
       off,
       state: { tone: 'new', text: updateWord(update) },
