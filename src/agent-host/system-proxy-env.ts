@@ -33,10 +33,9 @@ const SECURE_HOSTS = [
 ]
 const PLAIN_HOST = 'http://example.com/'
 
-/** This computer and the networks around it. `[::1]` is what npm reads, `::1` what the rest do. */
+/** This computer and the networks around it. */
 const LOCAL_NO_PROXY = [
   '127.0.0.0/8',
-  '[::1]',
   '10.0.0.0/8',
   '172.16.0.0/12',
   '192.168.0.0/16',
@@ -86,6 +85,8 @@ export function noProxyEntry(entry: string): string | null {
     const address = [...parts, '0', '0', '0'].slice(0, 4).join('.')
     return `${address}${short[3] ?? `/${parts.length * 8}`}`
   }
+  // Bare bracketed IPv6 (e.g. `[::1]`) breaks standard NO_PROXY parsers such as Python httpx.
+  if (classifyHost(plain).bracketed) return plain.slice(1, -1)
   const name = plain.replace(/^\*+/, '')
   return name === '' || name === '.' || name.includes('*') ? null : name
 }
@@ -99,9 +100,7 @@ function localHosts(addresses: Iterable<string | undefined>): string[] {
     if (!address || !/^(?:https?|wss?):\/\//i.test(address)) continue
     const host = URL.parse(address)?.hostname.replace(/\.$/, '')
     if (host && LOCAL_KINDS.has(classifyHost(host).kind)) {
-      const bare = host.replace(/^\[|\]$/g, '')
-      hosts.add(bare)
-      if (bare !== host) hosts.add(host)
+      hosts.add(host.replace(/^\[|\]$/g, ''))
     }
   }
   return [...hosts]
