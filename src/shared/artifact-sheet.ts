@@ -917,14 +917,14 @@ export function resolveCells(book: Workbook, sheet: WorkbookSheet): ResolvedCell
 
 /** The cells a sheet's content reaches, empty ones inside it included; null when it has none. */
 export function usedRange(cells: readonly ResolvedCell[]): CellRange | null {
-  const filled = cells.filter((cell) => cell.value !== null || cell.formula !== null)
-  if (filled.length === 0) return null
-  return {
-    r1: 0,
-    c1: 0,
-    r2: Math.max(...filled.map((cell) => cell.row)),
-    c2: Math.max(...filled.map((cell) => cell.col)),
+  let range: CellRange | null = null
+  for (const cell of cells) {
+    if (cell.value === null && cell.formula === null) continue
+    range ??= { r1: 0, c1: 0, r2: 0, c2: 0 }
+    range.r2 = Math.max(range.r2, cell.row)
+    range.c2 = Math.max(range.c2, cell.col)
   }
+  return range
 }
 
 function sortedKeys(style: CellStyle): CellStyle {
