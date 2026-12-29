@@ -534,6 +534,10 @@ describe('createValidators', () => {
       sessionId: 's',
       access: 'follow',
     })
+    expect(posix['sessions.sideAccess']({ sessionId: 's', access: 'ask' })).toEqual({
+      sessionId: 's',
+      access: 'ask',
+    })
     rejects(() => posix['sessions.sideAccess']({ sessionId: 's', access: 'all' }))
     rejects(() => posix['sessions.sideAccess']({ sessionId: 's' }))
     const passage = { entryId: 'e1', start: 0, end: 4 }

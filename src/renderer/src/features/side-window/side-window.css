@@ -392,9 +392,112 @@ button.ks-side__name:is(:hover, [aria-expanded='true']),
   content: '';
 }
 .ks-side__error {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
   padding: 6px 12px 7px;
   font-size: var(--text-small);
   color: var(--danger);
+}
+.ks-side__error > span {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+:is(.ks-side-window, .ks-side-pane) .ui-ccc {
+  position: relative;
+  z-index: 2;
+}
+/* Pre-send model / agent cost strip tucked on the top edge of the side chat composer. */
+.ks-side-cost {
+  position: relative;
+  z-index: 1;
+  container-type: inline-size;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: calc(40px * var(--ui-scale));
+  margin: 0 8px -8px;
+  padding: 5px 6px 13px 10px;
+  border-radius: calc(var(--radius) * 11 / 6) calc(var(--radius) * 11 / 6) 0 0;
+  background: color-mix(in srgb, var(--tone-amber-dot) 9%, var(--bg-raised));
+  box-shadow: 0 0 0 1px var(--border-default);
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: 1.35;
+  color: var(--text-secondary);
+}
+.ks-side-cost[data-two] {
+  align-items: flex-start;
+  padding-top: 7px;
+}
+.ks-side-cost__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--tone-amber);
+}
+.ks-side-cost[data-two] .ks-side-cost__icon {
+  margin-top: 1px;
+}
+.ks-side-cost__body {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+.ks-side-cost__line {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.ks-side-cost__lead {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-side-cost__num {
+  flex: none;
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.ks-side-cost__tail {
+  flex: 0 9999 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-side-cost__sub {
+  display: block;
+  margin-top: 1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-hint);
+  color: var(--text-tertiary);
+}
+.ks-side-cost__back {
+  flex: none;
+  height: calc(24px * var(--ui-scale));
+  padding: 0 8px;
+  border-radius: var(--radius);
+  font-size: calc(12.5px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--control-on);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ks-side-cost__back:hover {
+  background: var(--bg-hover);
+}
+@container (max-width: 336px) {
+  .ks-side-cost__tail {
+    display: none;
+  }
 }
 .ks-side-held {
   display: flex;
@@ -424,23 +527,12 @@ button.ks-side__name:is(:hover, [aria-expanded='true']),
   padding: 0 7px;
   border-radius: var(--radius);
   color: var(--text-secondary);
+  white-space: nowrap;
 }
 .ks-side-put:hover {
   background: var(--thread-hover);
   color: var(--text-primary);
 }
-.kettu-composer .ks-side-model {
-  gap: 6px;
-  padding: 0 6px;
-  border-radius: calc(var(--radius) - 1px);
-  font-weight: var(--weight-medium);
-  color: var(--composer-text);
-}
-.kettu-composer .ks-side-model:is(:hover, [aria-expanded='true'], [data-popup-open]) {
-  background: var(--composer-hover-fill);
-  color: var(--composer-ink);
-}
-
 /* Header side-chat dropdown menu: past-chat hover actions and default-home segmented switch. */
 .ks-side-menu {
   width: 318px;

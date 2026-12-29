@@ -985,8 +985,8 @@ export function sessionsValidators(
     'sessions.sideAccess': (params) => {
       const o = fields(params)
       const { access } = o
-      if (access !== 'read' && access !== 'follow') {
-        throw invalidParams('access must be "read" or "follow"')
+      if (access !== 'read' && access !== 'ask' && access !== 'follow') {
+        throw invalidParams('access must be "read", "ask", or "follow"')
       }
       return { sessionId: sessionId(o), access }
     },

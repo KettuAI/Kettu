@@ -14,7 +14,7 @@ import { PaneContext as SplitPaneContext } from '@renderer/features/split/pane-c
 import { clockTime, daysBefore, monthDayTime } from '@renderer/lib/format'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { sideAsked, useSidesStore, useSideWindow } from '@renderer/stores/sides'
-import { docKey, popDocTab } from '@renderer/stores/view'
+import { docKey, popDocTab, shownDoc, useViewStore } from '@renderer/stores/view'
 import { asksHere, loadSides, popSideToFloat } from './side-actions'
 import { sumUpSide } from './side-window-actions'
 import { SideChatContext } from './side-context'
@@ -79,7 +79,11 @@ function SideChatSessionPane({
   }, [sideId])
   useEffect(() => leave, [leave])
 
-  useSideArrival(side?.id ?? null)
+  const paneOpen = useViewStore((s) => {
+    const doc = shownDoc(s, panel)
+    return s.sidePane[panel] === 'side' && doc?.kind === 'side' && doc.id === sideId
+  })
+  useSideArrival(side?.id ?? null, { place: 'panel', blocked: !paneOpen })
 
   const here = useMemo(
     () => (side ? { sideId: side.id, mainId: sessionId, place: 'panel' as const } : null),

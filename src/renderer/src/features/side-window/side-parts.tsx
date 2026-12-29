@@ -32,6 +32,7 @@ import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useSideWindow } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { heldPassage, keepSide } from './side-actions'
+import { useSideBlankChanged } from './side-model-state'
 import { askInSide, deleteSide, openApart } from './side-window-actions'
 
 const SUGGESTED = ['progress', 'files', 'missed'] as const
@@ -106,6 +107,7 @@ export function SideBlank({ sessionId, side }: { sessionId: string; side: Sessio
   const setup = useSideWindow(sessionId, (window) => window.setup)
   const quoted = (side.side?.passages?.length ?? 0) > 0
   const agent = agentName(side.agentId, hostOfSession(side))
+  const switched = useSideBlankChanged(sessionId, side.id)
   return (
     <div className="ks-side__blank">
       <p>{t('side.blank')}</p>
@@ -123,7 +125,7 @@ export function SideBlank({ sessionId, side }: { sessionId: string; side: Sessio
           ))}
         </div>
       )}
-      {setup?.way === 'uncached' && (
+      {setup?.way === 'uncached' && !switched && (
         <p className="ks-side__cost">
           <Glyph icon={InformationCircleIcon} size={15} />
           <span>

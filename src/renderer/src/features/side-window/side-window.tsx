@@ -142,7 +142,7 @@ export function SideFloatWindow({
   }, [pending, sessionId, itemKey])
 
   const focus = useSideFocus(sessionId, itemKey, side?.id ?? null, frame, closeSelf)
-  useSideArrival(side?.id ?? null)
+  useSideArrival(side?.id ?? null, { place: 'float', blocked: isBack })
 
   const here = useMemo(
     () => (side ? { sideId: side.id, mainId: sessionId, place: 'float' as const } : null),
