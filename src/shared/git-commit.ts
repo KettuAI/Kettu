@@ -155,6 +155,19 @@ function amendAvailability(status: GitStatus): CommitActionAvailability {
 }
 
 /**
+ * What a commit of `committed` leaves of the commit box: null to empty it, or, when it was written
+ * in while the commit ran, what to reset around the text that stays. Even an emptied box counts as
+ * edited, so Amend does not fill it again.
+ */
+export function keptCommitBox(
+  committed: string,
+  current: string | undefined,
+): { amendHead: null; drafted: false; edited: true } | null {
+  if (current === undefined || current === committed) return null
+  return { amendHead: null, drafted: false, edited: true }
+}
+
+/**
  * Decides which commit actions are enabled right now, why any disabled action is unavailable,
  * and which action the main split button displays and triggers.
  */
