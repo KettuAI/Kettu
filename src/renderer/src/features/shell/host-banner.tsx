@@ -33,7 +33,7 @@ export function HostBanner() {
   const { t } = useTranslation('shell')
   const phone = usePhoneWindow()
   const notice = useHostNotice()
-  const recording = useReportStore((s) => s.recording)
+  const hasRecording = useReportStore((s) => Boolean(s.recording || s.perfRecording))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // A browser is never told of a host that hangs.
@@ -145,7 +145,7 @@ export function HostBanner() {
           </motion.div>
         )}
       </AnimatePresence>
-      {recording && (
+      {hasRecording && (
         <PartBoundary>
           <RecordingPill />
         </PartBoundary>

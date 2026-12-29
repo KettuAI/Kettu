@@ -3941,6 +3941,16 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'action',
   },
+  'advanced.record-perf': {
+    section: 'advanced',
+    row: 'record-perf',
+    group: 'advanced.groups.data',
+    name: 'advanced.perfRecord.name',
+    description: 'advanced.perfRecord.description',
+    keywords: 'advanced.perfRecord.keywords',
+    part: 'host',
+    kind: 'action',
+  },
   'advanced.detailed-records': {
     section: 'advanced',
     row: 'detailed-records',

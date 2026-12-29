@@ -135,6 +135,7 @@ const onConfirmQuitResolved = subscribe('app:confirm-quit-resolved')
 const onDebugChanged = subscribe('debug:changed')
 const onRecordingChanged = subscribe('report:recording-changed')
 const onPerfSamplingChanged = subscribe('perf:sampling-changed')
+const onPerfRecordingChanged = subscribe('perf:recording-changed')
 const onShortcut = subscribe('app:shortcut')
 const onAttention = subscribe('app:attention')
 const onArtifactBlocked = subscribe('artifact:blocked')
@@ -554,6 +555,9 @@ const api: KettuApi = {
     recordPerf: (records) => send('perf:records', records),
     isPerfSampling: () => invoke('perf:get-sampling'),
     onPerfSamplingChanged,
+    perfRecording: () => invoke('perf:recording'),
+    recordPerfSession: (on) => invoke('perf:record', on),
+    onPerfRecording: onPerfRecordingChanged,
   },
   storage: {
     scan: () => invoke('storage:scan'),

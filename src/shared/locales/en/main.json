@@ -280,6 +280,7 @@
     "noDiagnostics": "This host does not expose diagnostics",
     "noStorage": "This host does not support storage cleanup",
     "noRecording": "This host cannot record steps to reproduce",
+    "noPerfRecording": "This host cannot record performance diagnostics",
     "noRestartNormally": "This host cannot be restarted from here",
     "verboseStillOn": "Turn detailed records off before deleting them",
     "updateNotAllowed": "This device no longer has permission to update this host",

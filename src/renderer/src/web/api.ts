@@ -1035,12 +1035,34 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       recordPerf: (records) => pushWebPerfRecords(records),
       isPerfSampling: async () => {
         const status = await readDiagnostics()
-        return Boolean(status && (status.debug.on || status.recording !== null))
+        return Boolean(
+          status && (status.debug.on || status.recording !== null || status.perfRecording != null),
+        )
       },
       onPerfSamplingChanged: (listener) =>
         adminEvent('diagnostics.changed', (event) =>
-          listener(Boolean(event.status.debug.on || event.status.recording !== null)),
+          listener(
+            Boolean(
+              event.status.debug.on ||
+              event.status.recording !== null ||
+              event.status.perfRecording != null,
+            ),
+          ),
         ),
+      perfRecording: async () => (await readDiagnostics())?.perfRecording ?? null,
+      recordPerfSession: async (on) => {
+        if (on) {
+          const status = await admin('diagnostics.startPerfRecording')
+          await syncWebDiagnostics(status)
+          return status.perfRecording ?? null
+        }
+        const result = await admin('diagnostics.stopPerfRecording')
+        await syncWebDiagnostics(result.status)
+        if (result.span) open({ kind: 'report-problem', span: result.span, perf: true })
+        return null
+      },
+      onPerfRecording: (listener) =>
+        adminEvent('diagnostics.changed', (event) => listener(event.status.perfRecording ?? null)),
     },
     storage: {
       scan: () => admin('storage.scan'),

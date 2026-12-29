@@ -4,7 +4,10 @@
 
 import { app, powerMonitor, screen } from 'electron'
 import os from 'node:os'
-import { PERF_THRESHOLDS } from '@shared/perf'
+import type { DebugStatus } from '@shared/debug'
+import { PERF_THRESHOLDS, type PerfRecording } from '@shared/perf'
+import type { DiagnosticsStatus, RecordedSpan } from '@shared/remote/host-admin'
+import { RECORDING_MAX_MS } from '@shared/report'
 import {
   PerfWindowAggregator,
   startNodePerfMonitor,
@@ -18,6 +21,7 @@ import {
   writePerfRecord,
 } from '@shared/log/process-log'
 import { broadcast } from './events'
+import type { AdminDiagnostics } from './host-admin'
 import { hasVisibleAppWindow } from './window'
 
 const MB = 1024 * 1024
@@ -26,6 +30,10 @@ const GB = 1024 * MB
 let debugActive = false
 let cliPerfActive = false
 let recordingActive = false
+let perfSession: { startedAt: number; endsAt: number; source: 'local' | 'remote' } | null = null
+let perfSessionTimer: NodeJS.Timeout | null = null
+let perfRecordingChange: ((recording: PerfRecording | null) => void) | null = null
+let perfRecorded: ((span: RecordedSpan) => void) | null = null
 let monitor: NodePerfMonitorHandle | null = null
 let ipcAggregator: PerfWindowAggregator | null = null
 let startupEmitted = false
@@ -38,7 +46,7 @@ function round1(value: number): number {
 }
 
 function desiredSampling(): boolean {
-  return debugActive || cliPerfActive || recordingActive
+  return debugActive || cliPerfActive || recordingActive || perfSession !== null
 }
 
 function syncSampling(): void {
@@ -178,7 +186,7 @@ export function initMainPerf(options: { debug: boolean; perfLog: boolean }): voi
   ipcAggregator ??= new PerfWindowAggregator({ target: 'main', cat: 'ipc.win' })
   monitor ??= startNodePerfMonitor({
     name: 'main',
-    isIdle: () => !recordingActive && !hasVisibleAppWindow(),
+    isIdle: () => !recordingActive && perfSession === null && !hasVisibleAppWindow(),
     extra: () => ({
       visible: hasVisibleAppWindow(),
       appMetrics: collectAppMetrics(),
@@ -196,11 +204,140 @@ export function initMainPerf(options: { debug: boolean; perfLog: boolean }): voi
   })
 }
 
+/** Current independent performance recording window, or null when idle. */
+export function perfRecordingState(): PerfRecording | null {
+  if (!perfSession) return null
+  return { startedAt: perfSession.startedAt, endsAt: perfSession.endsAt }
+}
+
+/** Registers callbacks fired when independent perf recording starts, stops, or finishes locally. */
+export function setPerfRecordingCallbacks(callbacks: {
+  onChange?: (recording: PerfRecording | null) => void
+  onRecorded?: (span: RecordedSpan) => void
+}): void {
+  perfRecordingChange = callbacks.onChange ?? null
+  perfRecorded = callbacks.onRecorded ?? null
+}
+
+function clearPerfSessionTimer(): void {
+  if (perfSessionTimer) {
+    clearTimeout(perfSessionTimer)
+    perfSessionTimer = null
+  }
+}
+
+/**
+ * Starts independent local performance recording (max 30 min, no verbose records, no debug ports).
+ * Returns null if reproduction recording is already active (L1 perf sampling is already on).
+ */
+export function startPerfRecordingSession(
+  source: 'local' | 'remote' = 'local',
+): PerfRecording | null {
+  if (recordingActive) return null
+  if (perfSession) return perfRecordingState()
+  const startedAt = Date.now()
+  const endsAt = startedAt + RECORDING_MAX_MS
+  perfSession = { startedAt, endsAt, source }
+  writePerfRecord('main', 'recording', { state: 'start', source })
+  clearPerfSessionTimer()
+  perfSessionTimer = setTimeout(() => {
+    stopPerfRecordingSession('timeout')
+  }, RECORDING_MAX_MS)
+  perfSessionTimer.unref()
+  syncSampling()
+  const state = perfRecordingState()
+  broadcast('perf:recording-changed', state)
+  perfRecordingChange?.(state)
+  return state
+}
+
+/**
+ * Stops independent local performance recording, turns off L1 sampling when no other trigger holds
+ * it on, and opens the local report dialog when stopped locally (or when a local run times out).
+ */
+export function stopPerfRecordingSession(
+  source: 'local' | 'remote' | 'timeout' = 'local',
+): RecordedSpan | null {
+  const active = perfSession
+  if (!active) return null
+  clearPerfSessionTimer()
+  perfSession = null
+  const now = Date.now()
+  writePerfRecord('main', 'recording', { state: 'stop', source })
+  syncSampling()
+  broadcast('perf:recording-changed', null)
+  perfRecordingChange?.(null)
+  const span: RecordedSpan = { from: active.startedAt, to: now }
+  if (source === 'local' || (source === 'timeout' && active.source === 'local')) {
+    perfRecorded?.(span)
+  }
+  return span
+}
+
 /** Toggles L1 sampling dynamically when the user starts or stops recording steps to reproduce. */
 export function setPerfRecording(on: boolean): void {
+  if (on && perfSession) {
+    // Steps recording supersedes independent perf recording seamlessly without dropping L1 sampling.
+    clearPerfSessionTimer()
+    perfSession = null
+    broadcast('perf:recording-changed', null)
+    perfRecordingChange?.(null)
+  }
   if (recordingActive === on) return
   recordingActive = on
   syncSampling()
+}
+
+/** Builds desktop diagnostics status and host-admin RPC handlers for `main/index.ts`. */
+export function createMainDiagnostics(deps: {
+  reports: {
+    recordingState(): PerfRecording | null
+    startRecording(source: 'local' | 'remote'): PerfRecording
+    stopRecording(source: 'local' | 'remote' | 'timeout'): RecordedSpan | null
+  }
+  debugStatus(): DebugStatus
+  clearVerbose(): Promise<void>
+  restartNormally(): void
+  onChanged(status: DiagnosticsStatus): void
+  onPerfRecorded(span: RecordedSpan): void
+}): { status: () => DiagnosticsStatus; admin: AdminDiagnostics } {
+  const status = (): DiagnosticsStatus => ({
+    recording: deps.reports.recordingState(),
+    perfRecording: perfRecordingState(),
+    debug: deps.debugStatus(),
+    canRecord: true,
+    canPerfRecord: true,
+    canClearVerbose: true,
+    canRestartNormally: true,
+  })
+  setPerfRecordingCallbacks({
+    onChange: () => deps.onChanged(status()),
+    onRecorded: deps.onPerfRecorded,
+  })
+  return {
+    status,
+    admin: {
+      status,
+      startRecording: () => {
+        deps.reports.startRecording('remote')
+        return status()
+      },
+      stopRecording: () => {
+        const span = deps.reports.stopRecording('remote')
+        return { status: status(), span }
+      },
+      startPerfRecording: () => {
+        startPerfRecordingSession('remote')
+        return status()
+      },
+      stopPerfRecording: () => {
+        const span = stopPerfRecordingSession('remote')
+        return { status: status(), span }
+      },
+      clearVerbose: deps.clearVerbose,
+      restartNormally: deps.restartNormally,
+    },
+  }
 }
 
 /** Records a cold-start milestone once; emits `perf.startup` when `firstInteractive` arrives. */

@@ -141,9 +141,19 @@ export type RendererPerfRecord =
   | RendererPatchRecord
   | RendererWorkerRecord
 
+/** An active independent local performance recording session (no verbose or debug ports). */
+export interface PerfRecording {
+  startedAt: number
+  endsAt: number
+}
+
 export interface PerfInvokes {
   /** Whether L1 performance sampling is active in this run. */
   'perf:get-sampling': { args: []; result: boolean }
+  /** Active independent local performance recording, or null when idle. */
+  'perf:recording': { args: []; result: PerfRecording | null }
+  /** Starts or stops independent local performance recording (max 30 min, no verbose/debug). */
+  'perf:record': { args: [on: boolean]; result: PerfRecording | null }
 }
 
 export interface PerfSends {
@@ -154,6 +164,8 @@ export interface PerfSends {
 export interface PerfEvents {
   /** Notifies windows when L1 performance sampling turns on or off. */
   'perf:sampling-changed': boolean
+  /** Notifies windows when independent local performance recording starts or stops. */
+  'perf:recording-changed': PerfRecording | null
 }
 
 const MAX_BATCH = 64
