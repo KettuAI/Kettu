@@ -96,7 +96,7 @@ export function createHostMigration(wiring: HostMigrationWiring): HostMigrationB
     listBots: async () => (await wiring.bots.list()).bots,
     createBot: (draft) => wiring.bots.create(draft),
     writeBotWorkspaceFiles: (botId, files) => wiring.bots.importWorkspaceFiles(botId, files),
-    saveBotMemory: (scope, id, draft, by) => wiring.memory.save(scope, id, draft, by),
+    saveBotMemory: (scope, id, draft, by, at) => wiring.memory.save(scope, id, draft, by, at),
     createRoutine: (draft) => wiring.routines.create(draft),
     onProgress: wiring.onProgress,
     log,
