@@ -1,4 +1,4 @@
-// The example routines the empty Routines page offers; each opens New routine filled in.
+// The example routines offered on the empty Routines page and at the top of New routine.
 
 import type { PermissionScope, Schedule } from '@shared/routines'
 import { i18n } from '@renderer/lib/i18n'
@@ -70,4 +70,45 @@ export function routineExample(id: RoutineExampleId): RoutineExample {
     schedule: scheduleOf(id),
     scope: scopeOf(id),
   }
+}
+
+function sameExampleSchedule(a: Schedule, b: Schedule): boolean {
+  if (a.kind !== b.kind) return false
+  switch (a.kind) {
+    case 'weekly':
+      return (
+        b.kind === 'weekly' &&
+        a.time === b.time &&
+        a.days.length === b.days.length &&
+        a.days.every((day, index) => day === b.days[index])
+      )
+    case 'every':
+      return b.kind === 'every' && a.minutes === b.minutes
+    case 'once':
+      return b.kind === 'once' && a.at === b.at
+    case 'cron':
+      return b.kind === 'cron' && a.expression === b.expression
+  }
+}
+
+/** Returns the example id whose fields match the current New routine form, or `null`. */
+export function matchingRoutineExampleId(fields: {
+  name: string
+  prompt: string
+  schedule: Schedule
+  scope: PermissionScope
+}): RoutineExampleId | null {
+  for (const id of ROUTINE_EXAMPLES) {
+    const example = routineExample(id)
+    if (
+      fields.name === example.name &&
+      fields.prompt === example.prompt &&
+      fields.scope.level === example.scope.level &&
+      fields.scope.web === example.scope.web &&
+      sameExampleSchedule(fields.schedule, example.schedule)
+    ) {
+      return id
+    }
+  }
+  return null
 }

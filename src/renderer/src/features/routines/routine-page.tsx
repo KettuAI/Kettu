@@ -39,6 +39,7 @@ import {
 } from '@shared/routine-editing-draft'
 import {
   applyNewRoutineProjectChange,
+  cloneRoutineSchedule,
   newRoutineDraftKey,
   newRoutineHostScope,
   resolveInitialNewRoutineForm,
@@ -128,7 +129,8 @@ import {
 import { duplicateRoutine, openActiveRun } from './actions'
 import { DeliveryField } from './delivery-field'
 import { DeleteRoutineDialog } from './delete-routine-dialog'
-import { routineExample, type RoutineExampleId } from './examples'
+import { NewRoutineExamples } from './example-cards'
+import { matchingRoutineExampleId, routineExample, type RoutineExampleId } from './examples'
 import { parseKeptRuns, useKeptRuns, useKeptRunsOptions, type KeptRunsOptions } from './kept-runs'
 import { Head, Notice, Row, Select, SettingsStyles, Toggle } from './kit'
 import {
@@ -778,13 +780,35 @@ function NewRoutineForm({
   const [botId, setBotId] = useState<string | null>(initial.form.botId)
   const [deliverTo, setDeliverTo] = useState<RoutineDelivery | null>(initial.form.deliverTo ?? null)
   const [schedule, setSchedule] = useState<Schedule>(initial.form.schedule)
+  const [scheduleResetSeq, setScheduleResetSeq] = useState(0)
   const [scheduleProblem, setScheduleProblem] = useState<ScheduleProblem | null>(null)
   const [scheduleValidatedAt, setScheduleValidatedAt] = useState<number | undefined>(undefined)
   const now = useNow()
   const previewNow = scheduleValidatedAt !== undefined ? Math.max(now, scheduleValidatedAt) : now
+  const activeExampleId = matchingRoutineExampleId({ name, prompt, schedule, scope })
 
   const markDirty = () => {
     dirtyRef.current = true
+  }
+
+  const applyExample = (id: RoutineExampleId) => {
+    const chosen = routineExample(id)
+    markDirty()
+    dirtyBeforeNameEditRef.current = true
+    nameCancelledRef.current = false
+    nameBeforeEditRef.current = chosen.name
+    setName(chosen.name)
+    setPrompt(chosen.prompt)
+    setScope({ ...chosen.scope })
+    setSchedule(cloneRoutineSchedule(chosen.schedule))
+    setScheduleResetSeq((seq) => seq + 1)
+    setScheduleProblem(null)
+    setScheduleValidatedAt(undefined)
+    setError((current) =>
+      current === t('routine.createMissingSchedule') || current === t('routine.createMissingPrompt')
+        ? null
+        : current,
+    )
   }
 
   const currentDraft: NewRoutineFormDraft = {
@@ -872,13 +896,13 @@ function NewRoutineForm({
     if (copy) {
       const input = nameField.current
       if (!input) return
-      input.focus()
+      input.focus({ preventScroll: true })
       input.select()
       return
     }
     const field = promptField.current
     if (!field) return
-    field.focus()
+    field.focus({ preventScroll: true })
     field.setSelectionRange(field.value.length, field.value.length)
   }, [copy])
 
@@ -1119,6 +1143,7 @@ function NewRoutineForm({
         </Notice>
       )}
       <AwayContent away={away}>
+        <NewRoutineExamples activeId={activeExampleId} onSelect={applyExample} />
         <div className="k-routine__grid">
           <RoutineFields
             isNew
@@ -1228,6 +1253,7 @@ function NewRoutineForm({
             }}
             schedule={schedule}
             savedSchedule={null}
+            scheduleResetKey={scheduleResetSeq}
             {...(scheduleValidatedAt !== undefined ? { scheduleValidatedAt } : {})}
             onSchedule={(nextSchedule) => {
               markDirty()
@@ -1349,6 +1375,7 @@ function RoutineFields({
   onDeliverTo,
   schedule,
   savedSchedule,
+  scheduleResetKey,
   scheduleValidatedAt,
   done = false,
   timeZone,
@@ -1401,6 +1428,7 @@ function RoutineFields({
   onDeliverTo: (to: RoutineDelivery | null) => void
   schedule: Schedule
   savedSchedule: Schedule | null
+  scheduleResetKey?: number
   scheduleValidatedAt?: number
   /** A one-time routine that has run. */
   done?: boolean
@@ -1543,6 +1571,7 @@ function RoutineFields({
       </div>
       <Head title={t('routine.schedule')} note={t('routine.scheduleHint')} />
       <ScheduleField
+        key={scheduleResetKey}
         schedule={schedule}
         saved={savedSchedule}
         done={done}
