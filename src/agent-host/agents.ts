@@ -425,6 +425,8 @@ export class AgentManager {
   private readonly slots = new Map<AgentId, Slot>()
   /** Processes their stop did not end, kept listed and reaped at quit until they exit. */
   private readonly givenUp = new Map<AgentRun, Slot>()
+  private readonly accountServers = new Map<SpawnedAgent, Slot>()
+  private readonly accountAbort = new AbortController()
   private readonly timings: AgentTimings
   private detected: Promise<void> | null = null
   /** The sign-in commands each agent's last status named. */
@@ -2366,20 +2368,23 @@ export class AgentManager {
   }
 
   /** How a run in the host records and stops the processes it spawns, as the agent's own. */
-  private hostedHooks(slot: Slot): HostedRunHooks {
+  private hostedHooks(slot: Slot, account = false): HostedRunHooks {
     const { diagnostics } = this.deps
     const agentId = slot.id
     return {
       stderr: (text) => this.onStderr(slot, text),
       event: (event, detail) => diagnostics.event(agentId, event, detail),
       spawned: (child) => {
+        if (account) this.accountServers.set(child, slot)
         if (child.pid !== null) {
           this.deps.trees?.launched({ pid: child.pid, startedAt: child.startedAt })
         }
         this.emitProcesses()
       },
       exited: (child, info, aborted) => {
+        this.accountServers.delete(child)
         if (
+          !account &&
           !slot.intentionalStop &&
           !aborted &&
           (info.code !== 0 || info.signal !== null || info.error !== undefined)
@@ -5283,6 +5288,7 @@ export class AgentManager {
    */
   async stopAll(): Promise<void> {
     this.stopped = true
+    this.accountAbort.abort(QUIT_REASON)
     this.agyLogin.dispose()
     this.updateChecksScheduled = false
     if (this.updateTimer) clearTimeout(this.updateTimer)
@@ -5324,6 +5330,7 @@ export class AgentManager {
         this.stop(slot.id).then(() => this.pluginTrees?.stopped(slot.id, { quitting: true })),
       ),
       ...slots.map((slot) => this.usageLimits.cancelAntigravityUsage(slot, QUIT_REASON)),
+      ...[...this.accountServers].map(([child, slot]) => this.stopChild(slot, child, this.tools())),
       ...[...this.givenUp].map(([launched, slot]) => this.reapTree(slot, launched)),
     ]).then(() => true)
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -5333,10 +5340,11 @@ export class AgentManager {
     const stopped = await Promise.race([stops, late])
     clearTimeout(timer)
     if (stopped) return
-    const running = [...slots.map((slot) => [slot.launched, slot] as const), ...this.givenUp]
+    const running = new Map<AgentRun, Slot>([...this.givenUp, ...this.accountServers])
+    for (const slot of slots) if (slot.launched) running.set(slot.launched, slot)
     await Promise.all(
-      running.map(([launched, slot]) => {
-        if (!launched || launched.hasExited) return
+      [...running].map(([launched, slot]) => {
+        if (launched.hasExited) return
         this.deps.diagnostics.log(
           'warn',
           `${slot.name} had not stopped ${this.timings.quitStopMs / 1000} s into the quit; killing it`,
@@ -7513,8 +7521,9 @@ export class AgentManager {
         platform: this.deps.platform,
         fetch: this.network.fetchFor(slot.id),
         runProgram: this.deps.runProgram,
+        signal: this.accountAbort.signal,
       },
-      protocol === 'opencode-server' ? this.hostedHooks(slot) : null,
+      protocol === 'opencode-server' ? this.hostedHooks(slot, true) : null,
     )
   }
 
@@ -10178,7 +10187,7 @@ export class AgentManager {
   }
 
   processes(): AgentProcess[] {
-    const running = new Map<AgentRun, Slot>()
+    const running = new Map<AgentRun, Slot>(this.accountServers)
     for (const slot of this.slots.values()) {
       for (const run of this.processesOf(slot)) running.set(run, slot)
     }

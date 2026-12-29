@@ -208,6 +208,42 @@ describe('OpenCodeClient.providers', () => {
     ])
   })
 
+  it('cancels an account request on quit without starting a fallback CLI', async () => {
+    const { startServer, request, stop } = privateServer()
+    const quit = new AbortController()
+    const runProgram = vi.fn()
+    request.mockImplementation(async (_method, _path, _body, signal: AbortSignal) => {
+      quit.abort()
+      signal.throwIfAborted()
+      return { data: [{ id: 'anthropic' }] }
+    })
+    const client = new OpenCodeClient({ ...cli, startServer, runProgram, signal: quit.signal })
+    await expect(client.providers()).rejects.toThrow()
+    expect(stop).toHaveBeenCalledOnce()
+    expect(runProgram).not.toHaveBeenCalled()
+  })
+
+  it('cancels the usage lookup still holding a temporary server at quit', async () => {
+    const { startServer, request, stop } = privateServer()
+    request.mockResolvedValueOnce({ data: [DEEPSEEK] })
+    const quit = new AbortController()
+    const fetch = vi.fn(async (_input: unknown, init?: RequestInit) => {
+      quit.abort()
+      init?.signal?.throwIfAborted()
+      return json({})
+    })
+    const client = new OpenCodeClient({
+      ...cli,
+      env: { DEEPSEEK_API_KEY: 'test' },
+      fetch,
+      startServer,
+      signal: quit.signal,
+    })
+    await client.providers()
+    expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+    expect(stop).toHaveBeenCalledOnce()
+  })
+
   it('waits for cold integrations and batches a refresh on one short-lived server', async () => {
     const { startServer, request, stop } = privateServer()
     request

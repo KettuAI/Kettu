@@ -52,6 +52,8 @@ export interface OpenCodeClientOptions {
   program: string
   env: Env
   platform: Platform
+  /** A quit must not let a failed server request start a new CLI process. */
+  signal?: AbortSignal
   /** Read on each request, as the private server can stop or restart between calls. */
   api?: Pick<ServerApi, 'request'>
   /** A checked OpenCode version can serve the whole operation in one private process. */
@@ -231,6 +233,7 @@ export class OpenCodeClient {
   }
 
   private async withAccountServer<T>(use: (client: OpenCodeClient) => Promise<T>): Promise<T> {
+    this.options.signal?.throwIfAborted()
     if (this.options.api || !this.options.startServer) return use(this)
     const server = await this.options.startServer().catch(() => null)
     if (!server) return use(this)
@@ -334,7 +337,7 @@ export class OpenCodeClient {
     // A cold server can answer before it activates even the built-in integrations. Give
     // that same process time to finish instead of clearing the user's saved accounts.
     for (const wait of [0, 100, 200, 400, 800, 1600, 2000]) {
-      if (wait) await delay(wait)
+      if (wait) await delay(wait, undefined, { signal: this.options.signal })
       const answer = await this.request('GET', '/api/integration')
       if (answer.kind !== 'ok') break
       const data = list(payloadOf(answer.value))
@@ -410,6 +413,7 @@ export class OpenCodeClient {
               key: choice.key,
               now,
               fetch: this.fetchImpl,
+              signal: this.options.signal,
             }),
           )
         }),
@@ -456,6 +460,7 @@ export class OpenCodeClient {
       key: access.token,
       now,
       fetch: this.fetchImpl,
+      signal: this.options.signal,
       ...(access.orgID ? { headers: { 'x-opencode-org-id': access.orgID } } : {}),
       forbidden: 'unsupported',
     })
@@ -558,18 +563,27 @@ export class OpenCodeClient {
   }
 
   private async request(method: 'GET' | 'POST' | 'DELETE', path: string): Promise<Answer> {
+    const { signal } = this.options
+    if (signal?.aborted) return { kind: 'error' }
     const timeoutMs = method === 'GET' ? READ_TIMEOUT : ACTION_TIMEOUT
     const api = this.options.api
     if (api) {
       try {
-        const value = await api.request(method, path, undefined, AbortSignal.timeout(timeoutMs))
+        const timeout = AbortSignal.timeout(timeoutMs)
+        const value = await api.request(
+          method,
+          path,
+          undefined,
+          signal ? AbortSignal.any([signal, timeout]) : timeout,
+        )
         return { kind: 'ok', value }
       } catch (error) {
         if (error instanceof ServerError) {
           return { kind: error.status === 404 ? 'missing' : 'error' }
         }
         // Retry only a read whose server went away. A lost response can hide a completed write.
-        if (method !== 'GET' || this.options.api === api) return { kind: 'error' }
+        if (method !== 'GET' || signal?.aborted || this.options.api === api)
+          return { kind: 'error' }
       }
     }
     const run = await this.runTool(['api', method.toLowerCase(), path], undefined, timeoutMs)
@@ -590,6 +604,7 @@ export class OpenCodeClient {
     input: string | undefined,
     timeoutMs: number,
   ): Promise<ProgramRun> {
+    this.options.signal?.throwIfAborted()
     return this.run({
       program: this.options.program,
       // The CLI otherwise starts a shared background service that survives the host.
@@ -597,6 +612,7 @@ export class OpenCodeClient {
       cwd: this.cwd,
       env: this.options.env,
       platform: this.options.platform,
+      signal: this.options.signal,
       timeoutMs,
       input,
     })

@@ -16,6 +16,7 @@ import { AgentManager } from './agents'
 import { agentError } from './agent-manager/errors'
 import { processLauncher, type AgentLauncher, type AgentManagerDeps } from './agent-manager/deps'
 import { signInCommandsIn } from './agent-manager/slot'
+import * as agentProcess from './agent-process'
 import type { ExitInfo, SpawnedAgent, SpawnImpl } from './agent-process'
 import { sleepWithAbort } from './spawn-retry'
 import {
@@ -3492,6 +3493,68 @@ describe('Harn retirement from active catalog (#7461)', () => {
 })
 
 describe('OpenCode account requests', () => {
+  it.each([false, true])('owns a starting account server through quit (hung: %s)', async (hung) => {
+    const runProgram = vi.fn()
+    const { agents } = await createManager({
+      catalog: [OPENCODE],
+      settings: () => makeSettings({ agents: { opencode: { enabled: true } } }),
+      detect: async () => availableBinaryDetection('opencode'),
+      runProgram,
+    })
+    const slot = agents['slot']('opencode')
+    slot.h.detection = availableBinaryDetection('opencode')
+    slot.h.binaryVersion = '2.6.7'
+    agents['timings'].quitStopMs = 50
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+    })
+    let ended = false
+    let finish!: (info: ExitInfo) => void
+    const exited = new Promise<ExitInfo>((resolve) => (finish = resolve))
+    const exit = (): void => {
+      if (ended) return
+      ended = true
+      child.emit('exit', 0)
+      child.emit('close', 0)
+      finish({ code: 0, signal: null })
+    }
+    const stop = vi.fn(() => {
+      if (!hung) exit()
+      return exited
+    })
+    const kill = vi.fn(async () => exit())
+    const spawn = vi.spyOn(agentProcess, 'spawnAgent').mockReturnValue({
+      child: child as unknown as ChildProcess,
+      pid: 123,
+      startedAt: 456,
+      get hasExited() {
+        return ended
+      },
+      exited,
+      stop,
+      kill,
+      transport: { kind: 'stdio', stdin: child.stdin, stdout: child.stdout },
+    })
+    try {
+      const client = agents['openCodeClient'](slot)
+      const reading = client.providers().catch((error: unknown) => error)
+      expect(agents.processes()).toEqual([{ agentId: slot.id, pid: 123, startedAt: 456 }])
+      await agents.stopAll()
+      expect(stop).toHaveBeenCalledWith({ quitting: true })
+      expect(kill).toHaveBeenCalledTimes(hung ? 1 : 0)
+      expect(await reading).toBeInstanceOf(Error)
+      expect(agents.processes()).toEqual([])
+      await expect(client.providers()).rejects.toThrow()
+      expect(spawn).toHaveBeenCalledOnce()
+      expect(runProgram).not.toHaveBeenCalled()
+    } finally {
+      exit()
+      spawn.mockRestore()
+      await agents.stopAll()
+    }
+  })
+
   it('skips a stopping or restarting server even when the client already exists', async () => {
     const server = new FakeServer()
     server.on('GET', /^\/api\/integration$/, () => ({ data: [{ id: 'anthropic' }] }))
