@@ -217,6 +217,7 @@ export function CommitBox({
       if (!commitPlan.canCommit || busy || writing || !files || changesError !== null) return
       if (!actionPlan.items[action].enabled) return
       if (action === 'amend' && !status.head.oid) return
+      const atClick = useGitStore.getState().box[projectPath]?.message
       setBusyState({ projectPath, action })
       updateCommitBox(projectPath, { problem: null })
       const settle = (): void => {
@@ -290,7 +291,9 @@ export function CommitBox({
       if (remembered === 'amend' && action === 'commit') {
         setCommitAction(projectPath, 'commit')
       }
-      updateCommitBox(projectPath, { ...EMPTY_BOX })
+      // What was written while the commit ran is not in it, so it stays in the box.
+      const untouched = useGitStore.getState().box[projectPath]?.message === atClick
+      updateCommitBox(projectPath, untouched ? EMPTY_BOX : { amendHead: null, drafted: false })
       clearPartialForFiles(projectPath, paths)
       setLeftOut(projectPath, afterCommit(now, leftOutNow(), paths))
       refreshFiles(projectPath)
