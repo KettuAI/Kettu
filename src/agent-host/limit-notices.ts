@@ -2,6 +2,7 @@
 // used up, each said once. Windows are followed by account, so two agents signed in to the same
 // account say it once, and every host words the key alike, so main can drop another host's copy.
 
+import { createHash } from 'node:crypto'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
 import { planAccountKey, sharesEmailAcrossWorkspaces } from '@shared/plan-accounts'
 import {
@@ -43,11 +44,15 @@ function levelOf(limit: PlanLimit, now: number): Level {
 
 /**
  * The account the agent is signed in to, the same text on every host when the vendor's id for it
- * or its email, plan label and tier are known. Agents without either stay keyed by their own agent
- * id so distinct unidentified agents never collide or suppress each other's plan-limit notices.
+ * or its email, plan and tier are known (hashed above 200 chars so `attentionTarget` accepts it).
  */
-function accountKey(status: AgentStatus): string {
-  return planAccountKey(status) ?? `${harnessOf(status.id)}:${status.id}`
+function noticeKey(status: AgentStatus, window: string): string {
+  const account = planAccountKey(status) ?? `${harnessOf(status.id)}:${status.id}`
+  const raw = `${account}:${window}`
+  if (raw.length <= 200) return raw
+  const sha = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 32)
+  const compact = `${harnessOf(status.id)}\nh:${sha(account)}:${window}`
+  return compact.length <= 200 ? compact : `${harnessOf(status.id)}\nh:${sha(raw)}`
 }
 
 export class LimitNotices {
@@ -70,7 +75,7 @@ export class LimitNotices {
       ? `${label} · ${status.name}`
       : label
     for (const limit of status.limits) {
-      const key = `${accountKey(status)}:${limit.window}`
+      const key = noticeKey(status, limit.window)
       if (limit.extraUsage) {
         // Extra usage covers this window: suppress "reached" notices without falsely announcing "reset".
         const before = this.seen.get(key)
