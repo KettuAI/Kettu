@@ -33,15 +33,14 @@ const SECURE_HOSTS = [
 ]
 const PLAIN_HOST = 'http://example.com/'
 
-/** This computer and the networks around it. */
+// IPv6 CIDRs (fc00::/7, fe80::/10) and bracketed IPv6 literals crash standard NO_PROXY parsers
+// such as Python httpx 0.28+; concrete local IPv6 hosts are still added via `localHosts()`.
 const LOCAL_NO_PROXY = [
   '127.0.0.0/8',
   '10.0.0.0/8',
   '172.16.0.0/12',
   '192.168.0.0/16',
   '169.254.0.0/16',
-  'fc00::/7',
-  'fe80::/10',
   '.local',
 ]
 
@@ -85,8 +84,9 @@ export function noProxyEntry(entry: string): string | null {
     const address = [...parts, '0', '0', '0'].slice(0, 4).join('.')
     return `${address}${short[3] ?? `/${parts.length * 8}`}`
   }
-  // Bare bracketed IPv6 (e.g. `[::1]`) breaks standard NO_PROXY parsers such as Python httpx.
+  // Bare bracketed IPv6 and IPv6 CIDRs break standard NO_PROXY parsers such as Python httpx.
   if (classifyHost(plain).bracketed) return plain.slice(1, -1)
+  if (/^\[?[0-9a-f:]+:[0-9a-f:.]*\]?\/\d{1,3}$/.test(plain.replace(/^\[(.*)\]$/, '$1'))) return null
   const name = plain.replace(/^\*+/, '')
   return name === '' || name === '.' || name.includes('*') ? null : name
 }

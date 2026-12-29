@@ -99,6 +99,7 @@ describe.each(PLATFORMS)('the variables of what the host starts, on %s', (platfo
         '100.64.*',
         '169.254/16',
         '[::1]',
+        'fe80::/10',
         'intra.test',
       ],
       services: () => [
@@ -134,12 +135,12 @@ describe.each(PLATFORMS)('the variables of what the host starts, on %s', (platfo
       expect(direct(`https://${host}/`), host).toBe(false)
     }
     const entries = NO_PROXY!.split(',')
-    // Standard HTTP clients (such as Python httpx) reject bracketed IPv6 literals in NO_PROXY.
+    // Standard HTTP clients (such as Python httpx) reject bracketed IPv6 and IPv6 CIDRs.
     expect(entries).toEqual(
       expect.arrayContaining(['127.0.0.1', '::1', '192.168.1.20', 'fd00::5', 'nas']),
     )
-    expect(entries).not.toContain('[::1]')
-    expect(entries).not.toContain('[fd00::5]')
+    expect(entries.filter((entry) => /[[\]]/.test(entry))).toEqual([])
+    expect(entries.filter((entry) => entry.includes(':') && entry.includes('/'))).toEqual([])
     // Codex, git and npm pass over these.
     expect(entries.filter((entry) => /[*<>\s]/.test(entry))).toEqual([])
   })
@@ -286,6 +287,8 @@ it.each([
   ['[::1]', '::1'],
   ['[FD00::1]', 'fd00::1'],
   ['[::1]:8080', '[::1]:8080'],
+  ['fc00::/7', null],
+  ['fe80::/10', null],
   ['<local>', null],
   ['*', null],
   ['a*b.test', null],
