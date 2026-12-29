@@ -343,3 +343,137 @@ describe('moved cards: Marketplace resolution and legacy fallback', () => {
     expect(marketDraft.rows).toEqual([['Shipping today.']])
   })
 })
+
+describe('#12177 trailing table after settings-only card block', () => {
+  it('joins a table written right after a finished settings-only card block and reads it in plain output', () => {
+    const markdown = [
+      '```ui kettu-labs/waterfall',
+      'title: Splitting the editor cut 420 KB',
+      'unit: KB',
+      '```',
+      '',
+      '| Step | Change |',
+      '|---|---|',
+      '| Before | 1800 |',
+      '| Split the editor | -420 |',
+      '',
+      'After the card.',
+    ].join('\n')
+
+    const joined = joinCodeNotes(markdown)
+    const [fence] = replyCardFences(joined.split('\n'))
+    expect(fence).toBeDefined()
+    const card = parseReplyCard('kettu-labs/waterfall', fence!.source, true)
+    expect(card.set).toEqual({
+      title: 'Splitting the editor cut 420 KB',
+      unit: 'KB',
+    })
+    expect(card.head).toEqual(['Step', 'Change'])
+    expect(card.rows).toEqual([
+      ['Before', '1800'],
+      ['Split the editor', '-420'],
+    ])
+    expect(joined).toContain('```\n\nAfter the card.')
+    expect(withoutReplyCards(markdown)).toBe(
+      [
+        '**Splitting the editor cut 420 KB**',
+        '',
+        '| Step | Change |',
+        '|---|---|',
+        '| Before | 1800 |',
+        '| Split the editor | -420 |',
+        '',
+        'After the card.',
+      ].join('\n'),
+    )
+  })
+
+  it('works for built-in table cards and CRLF line endings', () => {
+    const crlf = [
+      '```ui stats',
+      'title: Build',
+      '```',
+      '',
+      '| Metric | Value |',
+      '|---|---|',
+      '| Size | 420 KB |',
+    ].join('\r\n')
+    const joined = joinCodeNotes(crlf)
+    const [fence] = replyCardFences(joined.split('\n'))
+    const card = parseReplyCard('stats', fence!.source, true)
+    expect(card.rows).toEqual([['Size', '420 KB']])
+    expect(withoutReplyCards(crlf)).toBe(
+      '**Build**\n\n| Metric | Value |\n|---|---|\n| Size | 420 KB |',
+    )
+
+    const singleCol = [
+      '```ui todo',
+      'title: Next',
+      '```',
+      '',
+      '| Task |',
+      '|---|',
+      '| Ship fix |',
+    ].join('\n')
+    expect(withoutReplyCards(singleCol)).toBe('**Next**\n\n| Task |\n|---|\n| Ship fix |')
+  })
+
+  it('keeps a table as plain Markdown when other text lies between the block and the table', () => {
+    const markdown = [
+      '```ui kettu-labs/waterfall',
+      'title: Splitting the editor cut 420 KB',
+      'unit: KB',
+      '```',
+      '',
+      'Here is a separate breakdown:',
+      '',
+      '| Step | Change |',
+      '|---|---|',
+      '| Before | 1800 |',
+    ].join('\n')
+
+    expect(joinCodeNotes(markdown)).toBe(markdown)
+  })
+
+  it('does not attach trailing tables to blocks that already have rows, lack settings, stay open, or are raw cards', () => {
+    const withRows = [
+      '```ui stats',
+      'title: Build',
+      '| Metric | Value |',
+      '|---|---|',
+      '| Time | 4s |',
+      '```',
+      '',
+      '| Other | Value |',
+      '|---|---|',
+      '| Extra | 1 |',
+    ].join('\n')
+    expect(joinCodeNotes(withRows)).toBe(withRows)
+
+    const noSettings = ['```ui table', '```', '', '| A | B |', '|---|---|', '| 1 | 2 |'].join('\n')
+    expect(joinCodeNotes(noSettings)).toBe(noSettings)
+
+    const unclosed = [
+      '```ui stats',
+      'title: Build',
+      '',
+      '| A | B |',
+      '|---|---|',
+      '| 1 | 2 |',
+    ].join('\n')
+    expect(joinCodeNotes(unclosed)).toBe(unclosed)
+
+    for (const rawKind of ['code', 'draft', 'app']) {
+      const rawCard = [
+        `\`\`\`ui ${rawKind}`,
+        'title: Sample',
+        '```',
+        '',
+        '| Step | Change |',
+        '|---|---|',
+        '| Before | 1800 |',
+      ].join('\n')
+      expect(joinCodeNotes(rawCard)).toBe(rawCard)
+    }
+  })
+})
