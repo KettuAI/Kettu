@@ -849,10 +849,30 @@ describe('botChannel.reply listeners (#12949)', () => {
       `for (const name of ['botChannel.reply', 'botChannel.send']) {
         kettu.on(name, () => new Promise(() => {}))
         kettu.on(name, async () => { throw new Error('refused') })
+        kettu.on(name, () => { throw new Error('at once') })
       }`,
     )
-    await expect(hook(manager)).resolves.toEqual({ answers: [], errors: ['Error: refused'] })
+    const errors = ['Error: at once', 'Error: refused']
+    await expect(hook(manager)).resolves.toEqual({ answers: [], errors })
     expect(await code(hook(manager, 'botChannel.send'))).toBe('timeout')
+  })
+
+  it('bounds the failures kept when the script replaces what bounds them', async () => {
+    const { manager, wake } = setup({}, { answerMs: 50 })
+    await wake(
+      'chat',
+      `String.prototype.slice = function () { return String(this) }
+      const push = Array.prototype.push
+      Array.prototype.push = function (item) {
+        return typeof item === 'string' ? 0 : push.call(this, item)
+      }
+      kettu.on('botChannel.reply', () => new Promise(() => {}))
+      for (let i = 0; i < 20; i++) {
+        kettu.on('botChannel.reply', async () => { throw new Error('x'.repeat(10000)) })
+      }`,
+    )
+    const { errors } = await hook(manager)
+    expect(errors.map((text) => text.length)).toEqual([500, 500, 500, 500, 500])
   })
 
   it('times out when no listener has failed', async () => {

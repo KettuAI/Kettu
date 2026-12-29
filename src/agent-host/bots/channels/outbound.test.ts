@@ -61,6 +61,17 @@ describe('a reply the plugin is waited for', () => {
     expect(sent.payload.body).toBe('Ready\n\n2 files could not be sent.')
   })
 
+  it('waits for a channel that sends no files too, and says what stays behind', async () => {
+    const { outbox, hookReply } = setup()
+    const channel = { ...item.channel, capabilities: { outboundFiles: false } }
+    await outbox.reply({ ...item, channel } as InstalledBotChannel, event, {
+      ...confirmed,
+      ready: [file],
+    })
+    const payload = { body: 'Ready\n\n1 file could not be sent.' }
+    expect(hookReply.mock.calls[0]?.slice(3)).toEqual([{ payload }, 'action'])
+  })
+
   it('lends the files, and does not count one still uploading as sent', async () => {
     const files = { ...confirmed, ready: [file] }
     const { outbox, hookReply } = setup()

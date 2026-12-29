@@ -1,6 +1,6 @@
 // One plugin's script in an engine of its own. The script sees no host object: it gets `kettu`,
 // `console`, `setTimeout`, `clearTimeout`, `module` and `exports`, which the bootstrap below
-// builds inside the engine over five host functions that take and return only numbers and
+// builds inside the engine over six host functions that take and return only numbers and
 // strings. Every value crosses as JSON text of a bounded size, and every entry into the script
 // runs against a deadline.
 
@@ -701,8 +701,13 @@ export class PluginEnvironment {
     }
   }
 
+  // Bounded here too: the script can replace what the bootstrap's own bounds are built from.
   private noteFailure(id: number, text: string): void {
-    this.calls.get(id)?.failures.push(text)
+    if (this.interrupted || this.outOfMemory) return
+    const call = this.calls.get(id)
+    if (!call || call.failures.length >= HOOK_ERRORS_KEPT) return
+    // Copied, since a slice alone keeps the whole of a long text alive.
+    call.failures.push(structuredClone(text.slice(0, HOOK_ERROR_CHARS)))
   }
 
   private startTimer(id: number, ms: number): void {
