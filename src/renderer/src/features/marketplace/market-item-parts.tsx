@@ -53,33 +53,27 @@ export function AskShelf({
 
 /** The publisher's own pictures, in the order they gave them. */
 export function ShotsShelf({ images }: { images: readonly { src: string; alt: string }[] }) {
-  if (images.length === 0) return null
+  const imageUrl = /^data:(image\/[\w.+-]+);base64,([A-Za-z0-9+/]+={0,2})$/
+  const items = images.flatMap(({ src, alt }, index) => {
+    const [, mimeType, data] = imageUrl.exec(src) ?? []
+    if (!mimeType || !data || data.length % 4 !== 0) return []
+    const source = { kind: 'bytes', media: 'image', mimeType, data } as const
+    return [{ key: `market-shot:${index}:${alt}`, name: null, alt, src, source }]
+  })
+  if (items.length === 0) return null
   return (
     <div className="mkt-shots">
-      {images.map(({ src, alt }) => (
+      {items.map((item) => (
         <button
-          key={alt}
+          key={item.key}
+          data-viewer-key={item.key}
           type="button"
           className="focus-ring"
-          onClick={(event) => {
-            const header = /^data:(image\/[^;]+);base64,/.exec(src)
-            if (!header) return
-            const data = src.slice(header[0].length)
-            openViewer({
-              sessionId: null,
-              projectPath: null,
-              draft: null,
-              from: event.currentTarget,
-              item: {
-                key: `market-shot:${alt}`,
-                name: null,
-                alt,
-                source: { kind: 'bytes', media: 'image', mimeType: header[1]!, data },
-              },
-            })
-          }}
+          onClick={({ currentTarget: from }) =>
+            openViewer({ sessionId: null, projectPath: null, draft: null, item, items, from })
+          }
         >
-          <img src={src} alt={alt} draggable={false} />
+          <img src={item.src} alt={item.alt} draggable={false} />
         </button>
       ))}
     </div>

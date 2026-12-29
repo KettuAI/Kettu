@@ -10,6 +10,9 @@
 }
 .mkt-shots button {
   min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
   border-radius: 16px;
   cursor: zoom-in;
 }
