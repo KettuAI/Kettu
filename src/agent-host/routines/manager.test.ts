@@ -3075,6 +3075,23 @@ describe('the runs the user has seen', () => {
     expect(h.shown.get(ID)?.unseen).toEqual({ failed: 0, ended: 0 })
     await h.manager.shutdown()
   })
+
+  it('clears unseen failed and ended counts when a routine is turned off manually', async () => {
+    const h = setup()
+    h.manager.hooks.turnEnded(await h.running(), {
+      ...ENDED,
+      stopReason: null,
+      error: { message: 'boom' },
+    })
+    await settle()
+    expect(h.shown.get(ID)?.unseen).toEqual({ failed: 1, ended: 1 })
+
+    const updated = await h.manager.update(ID, { enabled: false })
+    expect(updated.state).toBe('off')
+    expect(updated.unseen).toEqual({ failed: 0, ended: 0 })
+    expect(h.shown.get(ID)?.unseen).toEqual({ failed: 0, ended: 0 })
+    await h.manager.shutdown()
+  })
 })
 
 describe('the notice of an ended run', () => {
