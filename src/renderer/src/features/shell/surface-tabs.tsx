@@ -12,12 +12,14 @@ import { AlertDialog as AlertDialogPrimitive } from '@base-ui/react/alert-dialog
 import { DragDropProvider, type DragEndEvent } from '@dnd-kit/react'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
 import {
+  AddSquareIcon,
   ArrowDown01Icon,
   ArrowExpand01Icon,
   ArrowRight01Icon,
   ArrowShrink01Icon,
   Cancel01Icon,
   CancelCircleIcon,
+  Chatting01Icon,
   GitCompareIcon,
   Layout2ColumnIcon,
   LayoutBottomIcon,
@@ -44,7 +46,6 @@ import type { SurfaceControl } from '@shared/control'
 import { countSwarmActivity } from '@shared/swarm'
 import { terminalTabTooltip } from '@shared/terminal-tab-tooltip'
 import type { AgentId } from '@shared/thread'
-import { SESSION_DEVICE_LIMIT, type DeviceInfo } from '@shared/device-host'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { surfaceMention } from '@renderer/features/session/composer/chips'
@@ -66,9 +67,6 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -88,22 +86,15 @@ import { addressText } from '@renderer/features/browser/address'
 import { BrowserMark } from '@renderer/features/browser/sign-in-parts'
 import { browserMarkId, shortBrowserName } from '@renderer/features/browser/sign-in-text'
 import { SiteMark } from '@renderer/features/browser/site-mark'
-import { markOf, rowOf, statusOf, useAddable } from '@renderer/features/devices/device-marks'
-import { DeviceRow } from '@renderer/features/devices/device-row'
+import { markOf, statusOf } from '@renderer/features/devices/device-marks'
 import { markSwarmAutoOpenDismissed } from '@renderer/features/swarm/swarm-store'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { useSwarmApprovals } from '@renderer/features/swarm/use-swarm-approvals'
-import { runSessionMenuAccelerator } from '@renderer/features/sidebar/session-menu-model'
 import { requestCloseAllTerminals } from '@renderer/features/terminal/close-all-terminals-model'
-import { TerminalFolderSubmenu } from '@renderer/features/terminal/terminal-folder-menu'
-import {
-  openTerminalForFolder,
-  type TerminalFolderOption,
-} from '@renderer/features/terminal/terminal-folders'
 import { toast } from '@renderer/components/ui/toast'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
-import { isMac, isWeb } from '@renderer/lib/platform'
+import { isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { resolveInlineRenameValue } from '@shared/inline-rename'
 import { pressPoint, useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
@@ -119,7 +110,6 @@ import {
   closeDevice,
   devicesOf,
   selectDevice,
-  useDevicePolling,
   useDevicesStore,
 } from '@renderer/stores/devices'
 import {
@@ -144,7 +134,6 @@ import {
   type TabKind,
 } from '@renderer/stores/surface-tabs'
 import {
-  createTerminal,
   forgetTerminal,
   isRunningTerminal,
   killTerminal,
@@ -157,6 +146,7 @@ import {
 } from '@renderer/stores/terminals'
 import {
   closeDoc,
+  closeNewTab,
   closeSidePanel,
   docKey,
   isDocKind,
@@ -164,9 +154,11 @@ import {
   isNewSessionPanel,
   keepDoc,
   leaveEmptySidePanel,
+  NEW_TAB_KEY,
   newSessionPanelHost,
   newSessionPanelPath,
   noteSelectedTab,
+  openNewTab,
   panelBrowserSession,
   panelSession,
   isBoardFloatingNow,
@@ -174,26 +166,16 @@ import {
   selectDoc,
   shownFileTab,
   toggleSidePane,
-  toggleTerminal,
   useViewStore,
   type DocTab,
 } from '@renderer/stores/view'
+import { useNewTabStore } from '@renderer/stores/view-side-tabs'
 import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import { useCaptioned, useCornered } from './corner'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { moveTerminalPlacement } from './open-surfaces'
-import { SurfaceList, SurfaceMenuItems } from './surface-list'
-import {
-  focusSurfaceList,
-  startArtifact,
-  startPluginPane,
-  startSurface,
-  SURFACE_ICON,
-  useArtifactChoices,
-  usePluginPaneChoices,
-  useSurfaceRows,
-  type SurfaceRowId,
-} from './surface-rows'
+import { SurfaceList } from './surface-list'
+import { focusSurfaceList, requestSurfaceListFocus, SURFACE_ICON } from './surface-rows'
 import { PaneBody, PaneEmpty, PaneIcon, PaneSpinner, PanelButton } from './panel-button'
 import { TabMark } from './tab-mark'
 import { useTabRowFit } from './tab-row-fit'
@@ -202,9 +184,6 @@ import { BarRoom, CaptionSpace, CornerControlsSpace } from './top-bar'
 
 // The row of tabs at the top of a session's side panel: every terminal, page, device and pane the
 // session has open there.
-
-/** Only a start that takes a while shows its Starting tab, so a quick one shows its tab at once. */
-const SLOW_START_MS = 400
 
 type Tone = 'fox' | 'live' | 'info' | 'warning' | 'neutral' | 'danger'
 
@@ -415,6 +394,17 @@ function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
           dot: null,
         }
       }
+      if (tab.kind === 'side') {
+        const name = t('shell:surfaces.list.side')
+        return {
+          ...item,
+          name,
+          note: '',
+          title: name,
+          icon: <PaneIcon icon={Chatting01Icon} size={14} />,
+          dot: null,
+        }
+      }
       const path = tab.path
       const name = nameOf(path)
       const note = names.get(`diff:${name}`)! > 1 ? nameOf(folderOf(path)) : ''
@@ -582,6 +572,7 @@ function useSurfaceItems(
   // Read on each thread change from the end only, where a card that waits sits.
   const askingTabs = useThreadsStore(() => askedTabs(sessionId))
   const order = useViewStore((s) => s.sideOrder[panel])
+  const blankTabOpen = useNewTabStore((s) => s.byPanel[panel] === true)
   const singles = useSingleItems(panel, hostId, includeBoard)
   const docs = useDocItems(panel, hostId)
 
@@ -762,6 +753,27 @@ function useSurfaceItems(
       }
     }
     list.push(...singles, ...docs)
+    if (shown === 'surfaces' || blankTabOpen) {
+      const name = t('shell:surfaces.newTab')
+      list.push({
+        key: NEW_TAB_KEY,
+        kind: 'surfaces',
+        id: '',
+        name,
+        ...NOT_A_DOC,
+        title: name,
+        selected: shown === 'surfaces',
+        control: null,
+        icon: <PaneIcon icon={AddSquareIcon} size={14} />,
+        dot: null,
+        code: null,
+        needs: 0,
+        dim: false,
+        terminal: null,
+        agent: '',
+        shared: false,
+      })
+    }
     const byKey = new Map(list.map((item) => [item.key, item]))
     return arrangeSurfaceKeys(
       order,
@@ -775,6 +787,7 @@ function useSurfaceItems(
     sessionId,
     sessionAgent,
     shown,
+    blankTabOpen,
     terminals,
     activeId,
     rightId,
@@ -821,16 +834,18 @@ const CONTROL_NOTE = {
 function selectSurface(panel: string, item: Pick<SurfaceItem, 'kind' | 'id' | 'key'>): void {
   const sessionId = panelSession(panel)
   const browserSessionId = panelBrowserSession(panel)
-  if (isDocKind(item.kind)) return selectDoc(panel, item.key)
-  toggleSidePane(panel, item.kind, true)
-  if (item.kind === 'terminal') showTerminal(panel, item.id)
+  if (isDocKind(item.kind)) return selectDoc(panel, item.key, { keepNewTab: true })
+  toggleSidePane(panel, item.kind, true, { keepNewTab: true })
+  if (item.kind === 'surfaces') {
+    requestSurfaceListFocus(panel)
+  } else if (item.kind === 'terminal') showTerminal(panel, item.id)
   else if (item.kind === 'browser') {
     if (browserSessionId && item.id === EXTERNAL_BROWSER_TAB_ID) {
       useBrowserStore.getState().setExternalTabOpen(browserSessionId, true)
     } else if (browserSessionId) {
       void window.kettu.browser.selectTab(browserSessionId, item.id)
     }
-  } else if (sessionId) selectDevice(sessionId, item.id)
+  } else if (item.kind === 'devices' && sessionId) selectDevice(sessionId, item.id)
 }
 
 /** Whether closing the tab ends something that runs, which asks first. */
@@ -887,7 +902,6 @@ export function SurfaceTabs({
   const browserEngine = effectiveBrowserPanelEngine(externalBrowser, readOnly)
   // Tabs whose close waits for the user's answer, the first one asked about.
   const [closing, setClosing] = useState<SurfaceItem[]>([])
-  const [starting, setStarting] = useState(false)
   const sheetRef = useRef<HTMLElement | null>(null)
   const signature = items
     .map(
@@ -895,7 +909,7 @@ export function SurfaceTabs({
         `${item.key}|${item.name}|${item.note}|${item.preview}|${item.selected}|${item.control}|${item.dot?.tone}|${item.code}|${item.needs}`,
     )
     .join('\n')
-  const { stripRef, tight } = useTabRowFit(`${signature}|${starting}`)
+  const { stripRef, tight } = useTabRowFit(signature)
   const shown = useViewStore((s) => s.sidePane[panel])
   const builtinPages = items.filter(
     (item) => item.kind === 'browser' && item.id !== EXTERNAL_BROWSER_TAB_ID,
@@ -969,7 +983,9 @@ export function SurfaceTabs({
         else void window.kettu.browser.close(browserSessionId)
       } else if (item.kind === 'devices') {
         if (sessionId) void closeDevice(sessionId, item.id)
-      } else if (item.doc?.kind === 'artifact' || item.doc?.kind === 'plugin') {
+      } else if (item.kind === 'surfaces') {
+        closeNewTab(panel)
+      } else if (item.doc?.kind === 'artifact' || item.doc?.kind === 'plugin' || item.doc?.kind === 'side') {
         closeDoc(panel, item.key)
       } else if (item.doc) {
         if (projectPath) closeFileDoc(panel, projectPath, item.doc)
@@ -1019,6 +1035,7 @@ export function SurfaceTabs({
   // unsaved changes.
   const requestClose = useCallback(
     (item: SurfaceItem) => {
+      if (item.kind === 'surfaces' && itemsRef.current.length <= 1) return
       if (readOnly && isSurfaceKind(item.kind)) return
       if (endsRun(item)) setClosing((waiting) => [...waiting, item])
       else if (item.kind === 'file' && projectPath && asksBeforeClose(panel, projectPath, item.id))
@@ -1105,33 +1122,6 @@ export function SurfaceTabs({
     [items, readOnly, requestClose, panel, projectPath],
   )
 
-  const newTerminal = () => {
-    if (readOnly || !projectPath) return
-    toggleTerminal(panel, true)
-    if (terminalInBottom) {
-      void createTerminal(projectPath, panel)
-      return
-    }
-    const slow = window.setTimeout(() => setStarting(true), SLOW_START_MS)
-    void createTerminal(projectPath, panel).finally(() => {
-      window.clearTimeout(slow)
-      setStarting(false)
-    })
-  }
-
-  const newTerminalInFolder = (option: TerminalFolderOption) => {
-    if (readOnly || !projectPath) return
-    if (terminalInBottom) {
-      void openTerminalForFolder(option, projectPath, panel)
-      return
-    }
-    const slow = window.setTimeout(() => setStarting(true), SLOW_START_MS)
-    void openTerminalForFolder(option, projectPath, panel).finally(() => {
-      window.clearTimeout(slow)
-      setStarting(false)
-    })
-  }
-
   const dragEnded = (event: DragEndEvent) => {
     if (event.canceled) return
     const source = event.operation.source ?? null
@@ -1185,6 +1175,7 @@ export function SurfaceTabs({
                 item={item}
                 index={index}
                 readOnly={readOnly}
+                soleBlank={items.length === 1 && item.kind === 'surfaces'}
                 onSelect={() => selectSurface(panel, item)}
                 onClose={() => requestClose(item)}
                 onCloseOthers={
@@ -1215,25 +1206,9 @@ export function SurfaceTabs({
                 }
               />
             ))}
-            {starting && (
-              <span className="kp-stab">
-                <span className="kp-stab__btn">
-                  <span className="kp-stab__icon">
-                    <PaneSpinner />
-                  </span>
-                  <span className="kp-stab__name">{t('terminal:panel.starting')}</span>
-                </span>
-              </span>
-            )}
           </div>
         </DragDropProvider>
-        <AddMenu
-          panel={panel}
-          projectPath={projectPath}
-          listShown={shown === 'surfaces'}
-          onTerminal={newTerminal}
-          onTerminalFolder={newTerminalInFolder}
-        />
+        <NewTabButton panel={panel} listShown={shown === 'surfaces'} />
         {/* The tools' own padding after it is the rest of the room. */}
         <BarRoom fixed className="-mr-2.5" />
       </div>
@@ -1303,6 +1278,7 @@ function SurfaceTab({
   item,
   index,
   readOnly,
+  soleBlank,
   onSelect,
   onClose,
   onCloseOthers,
@@ -1315,6 +1291,8 @@ function SurfaceTab({
   item: SurfaceItem
   index: number
   readOnly: boolean
+  /** True when this is the blank tab and the only tab in the row, so it has no close button. */
+  soleBlank: boolean
   onSelect: () => void
   onClose: () => void
   /** Null where the row has no other tab, or none after this one. */
@@ -1369,7 +1347,7 @@ function SurfaceTab({
     item.kind === 'devices'
       ? t('devices:actions.disconnect', { name: item.name })
       : t('browser:actions.closeTab', { name: item.name })
-  const surfaceLocked = readOnly && isSurfaceKind(item.kind)
+  const surfaceLocked = (readOnly && isSurfaceKind(item.kind)) || soleBlank
   const mention = !readOnly && isSurfaceKind(item.kind) ? MENTION_OF[item.kind] : null
   const hasTopMenuActions =
     (terminal && (!readOnly || !!onMoveTerminalToBottom)) ||
@@ -1391,7 +1369,7 @@ function SurfaceTab({
         if (!terminal) keepDoc(panel, item.key)
         else if (!readOnly) startRename(pressPoint(event))
       }}
-      onAuxClick={(event) => event.button === 1 && onClose()}
+      onAuxClick={(event) => !surfaceLocked && event.button === 1 && onClose()}
       className="kp-stab__btn"
       style={editing ? { visibility: 'hidden' } : undefined}
     >
@@ -1676,163 +1654,36 @@ function TabNameInput({
   )
 }
 
-/** 侧边面板 + 菜单项列表，含本机移动设备子菜单。 */
-function SurfaceMenu({
-  panel,
-  projectPath,
-  onTerminal,
-  onTerminalFolder,
-}: {
-  panel: string
-  projectPath: string | null
-  /** Starts a terminal in the list's place, where the row shows one that takes a while. */
-  onTerminal?: () => void
-  onTerminalFolder?: (option: TerminalFolderOption) => void
-}) {
-  const sessionId = panelSession(panel)
-  const rows = useSurfaceRows(panel, projectPath)
-  const artifacts = useArtifactChoices(panel)
-  const panes = usePluginPaneChoices(panel, projectPath)
-  const open = useDevicesStore((s) => devicesOf(s.devices, sessionId).length)
-  const full = open >= SESSION_DEVICE_LIMIT
-  const devicesOn = rows.some((row) => row.id === 'devices' && !row.off)
-  // 菜单打开并展示移动设备入口时按需开启设备轮询，菜单关闭即停止。
-  useDevicePolling(devicesOn)
-  return (
-    <SurfaceMenuItems
-      rows={rows}
-      artifacts={artifacts}
-      panes={panes}
-      onPick={(id: SurfaceRowId) =>
-        id === 'terminal' && onTerminal ? onTerminal() : startSurface(panel, projectPath, id)
-      }
-      onArtifact={(id) => startArtifact(panel, id)}
-      onPane={(pane) => startPluginPane(panel, pane)}
-      afterTerminal={
-        projectPath ? (
-          <TerminalFolderSubmenu
-            projectPath={projectPath}
-            panel={panel}
-            onPick={(option) =>
-              onTerminalFolder
-                ? onTerminalFolder(option)
-                : void openTerminalForFolder(option, projectPath, panel)
-            }
-          />
-        ) : null
-      }
-      devices={(row) =>
-        sessionId && (
-          <DropdownMenuSub key={row.id}>
-            <DropdownMenuSubTrigger data-accelerator={row.key ?? undefined}>
-              <PaneIcon icon={row.icon} size={16} />
-              {row.label}
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent className="min-w-64">
-              <DeviceItems sessionId={sessionId} open={open} full={full} panel={panel} />
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-        )
-      }
-    />
-  )
-}
-
-/** **+**: the side panel's list. While the panel shows the list, **+** only takes the focus to it. */
-function AddMenu({
-  panel,
-  projectPath,
-  listShown,
-  onTerminal,
-  onTerminalFolder,
-}: {
-  panel: string
-  projectPath: string | null
-  /** The panel shows the list itself, with the same rows. */
-  listShown: boolean
-  onTerminal: () => void
-  onTerminalFolder: (option: TerminalFolderOption) => void
-}) {
+/** **+**: opens or selects the panel's blank tab, never a dropdown menu. */
+function NewTabButton({ panel, listShown }: { panel: string; listShown: boolean }) {
   const { t } = useTranslation('shell')
-  const trigger = (
-    <button
-      type="button"
-      aria-label={t('surfaces.add')}
-      className="kp-tool kp-tool--sm app-region-no-drag"
-      onClick={listShown ? () => focusSurfaceList(panel) : undefined}
-    />
-  )
   return (
-    <DropdownMenu>
-      <Tooltip>
-        <TooltipTrigger render={listShown ? trigger : <DropdownMenuTrigger render={trigger} />}>
-          <PaneIcon icon={PlusSignIcon} size={14} />
-        </TooltipTrigger>
-        <TooltipContent>{t('surfaces.add')}</TooltipContent>
-      </Tooltip>
-      <DropdownMenuContent
-        align="start"
-        className="w-68"
-        onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            aria-label={t('surfaces.newTab')}
+            className="kp-tool kp-tool--sm app-region-no-drag"
+            onClick={() => {
+              if (listShown) {
+                focusSurfaceList(panel)
+              } else {
+                openNewTab(panel)
+                requestSurfaceListFocus(panel)
+              }
+            }}
+          />
+        }
       >
-        <SurfaceMenu
-          panel={panel}
-          projectPath={projectPath}
-          onTerminal={onTerminal}
-          onTerminalFolder={onTerminalFolder}
-        />
-      </DropdownMenuContent>
-    </DropdownMenu>
+        <PaneIcon icon={PlusSignIcon} size={14} />
+      </TooltipTrigger>
+      <TooltipContent>{t('surfaces.newTab')}</TooltipContent>
+    </Tooltip>
   )
 }
 
-function DeviceItems({
-  panel,
-  sessionId,
-  open,
-  full,
-}: {
-  panel: string
-  sessionId: string
-  open: number
-  full: boolean
-}) {
-  const { t } = useTranslation('devices')
-  const groups = useAddable(sessionId)
-  const pick = (device: DeviceInfo) => {
-    toggleSidePane(panel, 'devices', true)
-    void rowOf(device).act(sessionId)
-  }
-  return (
-    <>
-      <DropdownMenuGroup>
-        <DropdownMenuLabel>
-          {t('add.title', { open, limit: SESSION_DEVICE_LIMIT })}
-        </DropdownMenuLabel>
-      </DropdownMenuGroup>
-      {groups.length === 0 && (
-        <div className="px-2 py-1.5 text-hint text-secondary">{t('picker.none')}</div>
-      )}
-      {groups.map((group) => (
-        <DropdownMenuGroup key={group.title}>
-          <DropdownMenuLabel>{group.title}</DropdownMenuLabel>
-          {group.devices.map((device) => (
-            <DropdownMenuItem
-              key={device.id}
-              disabled={full}
-              className={cn(device.sessionId !== null && 'h-auto items-start py-1.5')}
-              onClick={() => pick(device)}
-            >
-              <DeviceRow device={device} />
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuGroup>
-      ))}
-    </>
-  )
-}
-
-const KIND_ORDER = ['terminal', 'browser', 'devices', 'panes'] as const
+const KIND_ORDER = ['terminal', 'browser', 'devices', 'side', 'panes'] as const
 
 /** The count at the row's end while only icons fit: every tab by kind, the shown one checked. */
 function CountMenu({
@@ -1864,7 +1715,9 @@ function CountMenu({
         </DropdownMenuGroup>
         {KIND_ORDER.map((kind) => {
           const own = items.filter((item) =>
-            kind === 'panes' ? !isSurfaceKind(item.kind) : item.kind === kind,
+            kind === 'panes'
+              ? !isSurfaceKind(item.kind) && item.kind !== 'side'
+              : item.kind === kind,
           )
           if (own.length === 0) return null
           return (

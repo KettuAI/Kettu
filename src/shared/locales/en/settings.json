@@ -6964,8 +6964,12 @@
         "description": "Move keyboard focus back to the message input."
       },
       "sideChat": {
-        "name": "Toggle side chat",
-        "description": "Open the side chat window, or hide it."
+        "name": "Hide or restore side chat windows",
+        "description": "Hide all floating side chats, or bring them back."
+      },
+      "newSideChat": {
+        "name": "New side chat",
+        "description": "Open a new side chat in your default placement."
       },
       "toggleTerminal": {
         "name": "Show or hide terminal",

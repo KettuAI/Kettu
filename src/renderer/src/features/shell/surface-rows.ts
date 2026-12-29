@@ -1,6 +1,7 @@
 import type { IconSvgElement } from '@hugeicons/react'
 import {
   BrowserIcon,
+  Chatting01Icon,
   ComputerIcon,
   ComputerPhoneSyncIcon,
   ComputerTerminal01Icon,
@@ -36,12 +37,22 @@ import { useDevicesStore } from '@renderer/stores/devices'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { usePluginSurfaces, type PluginSurface } from '@renderer/stores/plugin-surfaces'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { hasSideChats } from '@renderer/stores/sides'
+import {
+  finishSurfaceRestore,
+  replaceSurfaceKey,
+  stageSurfaceKeys,
+  surfaceKey,
+} from '@renderer/stores/surface-tabs'
 import { createTerminal } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { openSideInPanel } from '@renderer/features/side-window/side-actions'
 import {
   botOfPanel,
   isBoardFloatingNow,
   isNewSessionPanel,
+  isTaskPanel,
+  NEW_TAB_KEY,
   newSessionPanelHost,
   panelBrowserSession,
   panelSession,
@@ -59,6 +70,7 @@ import { usePhoneWindow } from './narrow'
 export type SurfaceRowId =
   | 'terminal'
   | 'browser'
+  | 'side'
   | 'devices'
   | 'files'
   | 'git'
@@ -72,6 +84,7 @@ export type SurfaceRowId =
 export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
   terminal: ComputerTerminal01Icon,
   browser: BrowserIcon,
+  side: Chatting01Icon,
   devices: ComputerPhoneSyncIcon,
   files: FILES_ICON,
   git: GitBranchIcon,
@@ -89,6 +102,7 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
 const ROWS: { id: SurfaceRowId; key: string | null; group: 0 | 1 }[] = [
   { id: 'terminal', key: 'T', group: 0 },
   { id: 'browser', key: 'P', group: 0 },
+  { id: 'side', key: 'S', group: 0 },
   { id: 'devices', key: 'D', group: 0 },
   { id: 'files', key: 'F', group: 1 },
   { id: 'git', key: 'G', group: 1 },
@@ -160,7 +174,7 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
         ? newSessionPanelHost(panel)
         : null
   const remote = hostId !== null
-  const { isLocalSummary, agentId, origin, botId, botVisibility } = useSessionsStore(
+  const { isLocalSummary, agentId, origin, botId, botVisibility, canSideChat } = useSessionsStore(
     useShallow((s) => {
       const summary = sessionId ? s.byId[sessionId] : undefined
       return {
@@ -169,6 +183,7 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
         origin: summary?.origin,
         botId: summary?.bot?.botId,
         botVisibility: summary?.bot?.visibility,
+        canSideChat: hasSideChats(summary),
       }
     }),
   )
@@ -207,12 +222,16 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
         : { showWorkInProjects: botWorkShowInProjects },
     ) === 'bot_private'
   const bot = botOfPanel(panel) !== null || origin === 'bot_main'
+  const newSession = isNewSessionPanel(panel)
+  const task = isTaskPanel(panel)
+  const showSide = !bot && !subagent && !botWork && !task && (newSession || canSideChat)
   // Bot main chats always dock Board in the side panel.
   const boardFloating = useViewStore((s) => !bot && isBoardFloatingNow(s, panel, phone))
 
   const reasons: Record<SurfaceRowId, OffReason | null> = {
     terminal: !hasProject ? 'noProject' : terminal ? null : 'terminal',
     browser: isWeb ? 'webBrowser' : browserSessionId ? null : 'firstMessage',
+    side: !sessionId ? 'firstMessage' : null,
     devices: !sessionId
       ? 'firstMessage'
       : remote
@@ -231,6 +250,7 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
   const swarmShortcut = useFormattedShortcut('toggleSwarm')
   return ROWS.filter(
     (row) =>
+      (row.id !== 'side' || showSide) &&
       (row.id !== 'swarm' || swarm.hasSwarm) &&
       (!subagent || row.id !== 'board') &&
       (!botWork || (row.id !== 'terminal' && row.id !== 'browser' && row.id !== 'devices')) &&
@@ -353,16 +373,24 @@ export function startArtifact(panel: string, id: string): void {
   openArtifactTab(panel, id, { preview: true })
 }
 
-/** Opens the row: a new terminal or page, the devices tab's list, or the kind's one tab. */
+/** Opens the row: a new terminal, page or side chat, devices, or the kind's one tab. */
 export function startSurface(panel: string, projectPath: string | null, id: SurfaceRowId): void {
   const sessionId = panelSession(panel)
   const summary = sessionId ? useSessionsStore.getState().byId[sessionId] : undefined
   const botWork = isSummaryBotWorkReadOnly(summary)
   const botMain = botOfPanel(panel) !== null || summary?.origin === 'bot_main'
+  const fromBlank = useViewStore.getState().sidePane[panel] === 'surfaces'
   if (id === 'terminal') {
     if (botWork || !projectPath) return
+    const staged = fromBlank ? stageSurfaceKeys(panel, [NEW_TAB_KEY]) : []
     toggleTerminal(panel, true)
-    void createTerminal(projectPath, panel)
+    void createTerminal(projectPath, panel).then((info) => {
+      if (info && staged[0]) replaceSurfaceKey(panel, staged[0], surfaceKey('terminal', info.id))
+      finishSurfaceRestore(panel, staged)
+    })
+  } else if (id === 'side') {
+    if (!sessionId || !hasSideChats(summary)) return
+    openSideInPanel(sessionId)
   } else if (id === 'files' || id === 'git') {
     if (!projectPath) return
     toggleSidePane(panel, id, true)
@@ -376,10 +404,15 @@ export function startSurface(panel: string, projectPath: string | null, id: Surf
       toggleSidePane(panel, 'browser', true)
       return
     }
+    const staged = fromBlank ? stageSurfaceKeys(panel, [NEW_TAB_KEY]) : []
     toggleSidePane(panel, 'browser', true)
     void window.kettu.browser
       .newTab(browserSessionId)
+      .then((tabId) => {
+        if (tabId && staged[0]) replaceSurfaceKey(panel, staged[0], surfaceKey('browser', tabId))
+      })
       .catch((error: unknown) => console.error('Could not open a tab', error))
+      .finally(() => finishSurfaceRestore(panel, staged))
   } else if (id === 'devices' || id === 'requests' || id === 'computer' || id === 'swarm') {
     if (sessionId) toggleSidePane(panel, id, true)
   } else if (id === 'board') {

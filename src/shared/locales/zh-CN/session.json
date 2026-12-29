@@ -3096,7 +3096,8 @@
     "placeholder": {
       "first": "问点什么",
       "more": "接着问",
-      "running": "排队一条 · Esc 收起"
+      "running": "排队一条 · Esc 收起",
+      "runningPanel": "排队一条"
     },
     "model": {
       "label": "模型：{{model}}",
@@ -3110,7 +3111,26 @@
     "heldBack": "只看不改",
     "held": "这段侧聊只看不改",
     "allow": "允许修改",
-    "allowed": "现在可以改了，再说一次就行。"
+    "allowed": "现在可以改了，再说一次就行。",
+    "addFloat": "再开一个侧聊",
+    "maxFloats": "最多同时开 4 个浮窗",
+    "maxFloatsToast": "最多同时开 4 个浮窗，先收起一个",
+    "dockToPanel": "移到侧边面板",
+    "popToFloat": "变成浮窗",
+    "dropToDock": "松手，变成标签",
+    "notAsked": "还没问过",
+    "homeFloat": "浮窗",
+    "homePanel": "侧边面板",
+    "openInLabel": "新侧聊打开在",
+    "openGroup": "打开着",
+    "earlierGroup": "之前的",
+    "openAsFloat": "开成浮窗",
+    "openInPanel": "放到侧边面板",
+    "openAsNewFloat": "开成新浮窗",
+    "addToCurrent": "接到「{{name}}」",
+    "chooseSidePlace": "选择侧聊打开位置",
+    "tidy": "排整齐",
+    "hideAll": "全部收起"
   },
   "sideChat": {
     "step": {

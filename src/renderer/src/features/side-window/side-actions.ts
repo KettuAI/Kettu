@@ -28,7 +28,7 @@ import {
   type SideSetup,
 } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openSession } from '@renderer/stores/view'
+import { openDoc, openSession } from '@renderer/stores/view'
 
 /** A passage of the main conversation, as its selection gives it. */
 export type AskedPassage = DraftQuoteInput & SidePassage
@@ -188,6 +188,32 @@ export function pickSide(sessionId: string, sideId: string): void {
   if (!useSessionsStore.getState().byId[sideId]) {
     void loadSides(sessionId).catch(() => {})
   }
+}
+
+/** Opens an existing side chat or starts a new blank one as a tab in the session's side panel. */
+export function openSideInPanel(sessionId: string, sideId?: string): void {
+  if (sideId) {
+    openDoc(sessionId, { kind: 'side', id: sideId }, { preview: false })
+    useSidesStore.setState({ arriving: { id: sideId, send: false } })
+    return
+  }
+  const seq = nextOpenSeq(sessionId)
+  void (async () => {
+    try {
+      const setup = sideWindowOf(sessionId).setup ?? (await loadSides(sessionId))
+      if (openSeq.get(sessionId) !== seq) return
+      if (!asksHere(setup)) {
+        openSide(sessionId, { fresh: true })
+        return
+      }
+      const id = await openBlank(sessionId)
+      if (openSeq.get(sessionId) !== seq) return
+      openDoc(sessionId, { kind: 'side', id }, { preview: false })
+      useSidesStore.setState({ arriving: { id, send: false } })
+    } catch (error) {
+      tell(error)
+    }
+  })()
 }
 
 const tell = (error: unknown): void => toast(errorMessage(error), undefined, { tone: 'warning' })

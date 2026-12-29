@@ -140,6 +140,7 @@ const SIDE_PANE_ATTR: Record<SidePane, string> = {
   plugin: 'plugin',
   board: 'board',
   swarm: 'swarm',
+  side: 'side-chat',
 }
 
 // The content and the panel share one minimum width.
@@ -1003,7 +1004,7 @@ export function SidePanelArea({
                           <ArtifactsListPane panel={renderPanel} projectPath={renderProjectPath} />
                         ) : held === 'plugin' ? (
                           <PluginPane panel={renderPanel} projectPath={renderProjectPath} />
-                        ) : (
+                        ) : held === 'side' ? null : (
                           artifactId && (
                             <ArtifactViewer
                               key={artifactId}

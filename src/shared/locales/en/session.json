@@ -3234,7 +3234,8 @@
     "placeholder": {
       "first": "Ask anything",
       "more": "Ask a follow-up",
-      "running": "Queue a message · Esc to hide"
+      "running": "Queue a message · Esc to hide",
+      "runningPanel": "Queue a message"
     },
     "model": {
       "label": "Model: {{model}}",
@@ -3249,7 +3250,26 @@
     "heldBack": "Read only",
     "held": "This side chat only reads",
     "allow": "Let it edit",
-    "allowed": "It may edit now. Ask it again."
+    "allowed": "It may edit now. Ask it again.",
+    "addFloat": "Open another side chat",
+    "maxFloats": "Up to 4 floating windows at once",
+    "maxFloatsToast": "Up to 4 floating windows at once — hide one first",
+    "dockToPanel": "Move to side panel",
+    "popToFloat": "Pop out",
+    "dropToDock": "Drop to make a tab",
+    "notAsked": "Not asked yet",
+    "homeFloat": "Float",
+    "homePanel": "Side panel",
+    "openInLabel": "Open new side chats in",
+    "openGroup": "Open",
+    "earlierGroup": "Earlier",
+    "openAsFloat": "Open as float",
+    "openInPanel": "Open in side panel",
+    "openAsNewFloat": "Open in new float",
+    "addToCurrent": "Add to “{{name}}”",
+    "chooseSidePlace": "Choose where to open side chat",
+    "tidy": "Arrange windows",
+    "hideAll": "Hide all"
   },
   "sideChat": {
     "step": {
