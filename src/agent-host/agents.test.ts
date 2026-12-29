@@ -6176,6 +6176,20 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     await agents.settingsChanged(disabledSettings, currentSettings)
     expect(agents.status('claude-code').disabled).toBe(false)
     expect(emitted.at(-1)).toMatchObject({ id: 'claude-code', disabled: false })
+    // Remove and re-enable a default agent -> slot.removing clears before emit (#13945).
+    const on = makeSettings({ agents: { 'claude-code': { enabled: true } } })
+    const off = makeSettings({ agents: { 'claude-code': { enabled: false } } })
+    currentSettings = off
+    await agents.settingsChanged(on, off)
+    expect(agents.isDisabled('claude-code')).toBe(false)
+    await agents.prepareRemove('claude-code')
+    emitted.length = 0
+    currentSettings = on
+    await agents.settingsChanged(off, on)
+    expect(emitted[0]).toMatchObject({ id: 'claude-code', registered: true, disabled: false })
+    await agents.prepareRemove('claude-code')
+    await agents.settingsChanged({ ...on, disabledAgents: ['claude-code'] }, on)
+    expect(agents.isDisabled('claude-code')).toBe(false)
   })
 
   it('tracks Codex credit-overage extraUsage across successful turns, rolling updates, and limit rejections (#6812)', async () => {

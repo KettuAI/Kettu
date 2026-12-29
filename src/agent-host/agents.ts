@@ -618,12 +618,14 @@ export class AgentManager {
     else await this.stopSlotForRemoval(slot)
   }
 
-  private stopSlotForRemoval(slot: Slot): Promise<void> {
+  private stopSlotForRemoval(slot: Slot, release = false): Promise<void> {
+    if (release && this.has(slot.id)) return Promise.resolve()
     return prepareSlotForRemoval(
       {
         cancelAgyLogin: (id) => this.agyLogin.cancel(id),
         stopProcess: (target) => this.stopProcess(target),
         cancelAntigravityUsage: (target) => this.usageLimits.cancelAntigravityUsage(target),
+        release,
       },
       slot,
     )
@@ -1250,6 +1252,7 @@ export class AgentManager {
       // A newly added default instance shows at once; its slot already exists for the harness.
       else if (!before && after) {
         const home = this.home(h)
+        releaseSlotRemoval(home)
         if (h.def.id === 'glm') await this.readGlmSignIn(home)
         if (h.def.id === 'zcode') await this.readZCodeSignIn(home)
         if (h.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(home)
@@ -1258,7 +1261,7 @@ export class AgentManager {
       }
     }
     const removedSlots = removed.map((id) => previousSlots.get(id)).filter((s): s is Slot => !!s)
-    await Promise.all(removedSlots.map((slot) => this.stopSlotForRemoval(slot)))
+    await Promise.all(removedSlots.map((slot) => this.stopSlotForRemoval(slot, !slot.added)))
     for (const agentId of removed) this.deps.removed?.(agentId)
     // Refresh file-backed token state for newly added or reconfigured accounts.
     for (const added of next.addedAgents) {
@@ -1282,6 +1285,9 @@ export class AgentManager {
     }
     // Turning an agent off stops its process and deletes nothing.
     const turnedOff = next.disabledAgents.filter((id) => !previous.disabledAgents.includes(id))
+    for (const id of previous.disabledAgents) {
+      if (!next.disabledAgents.includes(id) && this.has(id)) releaseSlotRemoval(this.slot(id))
+    }
     const offSlots = turnedOff.map((id) => this.slots.get(id)).filter((s): s is Slot => !!s)
     await Promise.all(
       offSlots.map((s) =>

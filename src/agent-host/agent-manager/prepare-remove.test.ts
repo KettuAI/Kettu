@@ -64,5 +64,18 @@ describe('prepareSlotForRemoval (#12892)', () => {
 
     releaseSlotRemoval(slot)
     expect(slot.removing).toBe(false)
+    // Releasing mid-flight skips the post-settle stop; release=true clears removing on finish.
+    const { promise, resolve } = Promise.withResolvers<void>()
+    slot.limitsRun = promise
+    const deps = { cancelAgyLogin, stopProcess, cancelAntigravityUsage }
+    const pending = prepareSlotForRemoval(deps, slot)
+    await new Promise((r) => setTimeout(r, 0))
+    releaseSlotRemoval(slot)
+    slot.starting = {} as never
+    resolve()
+    await pending
+    expect(stopProcess).toHaveBeenCalledTimes(2)
+    await prepareSlotForRemoval({ ...deps, release: true }, slot)
+    expect(slot.removing).toBe(false)
   })
 })
