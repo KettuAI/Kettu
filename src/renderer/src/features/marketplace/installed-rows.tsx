@@ -210,15 +210,15 @@ function useRowState(
       fix: waits.action,
     }
   }
-  if (off) return { off, state: { tone: 'off', text: t('market.is.off') }, fix: null }
   const update = work.updates.get(thing.key)
-  if (update) {
+  if (update && (!off || thing.is === 'plugin')) {
     return {
       off,
       state: { tone: 'new', text: updateWord(update) },
       fix: <UpdateButton update={update} work={work} />,
     }
   }
+  if (off) return { off, state: { tone: 'off', text: t('market.is.off') }, fix: null }
   return { off, state: fine.state, fix: fine.fix ?? null }
 }
 
