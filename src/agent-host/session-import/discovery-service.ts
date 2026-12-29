@@ -30,12 +30,14 @@ import {
 } from '@shared/session-import'
 import type { HostSettings } from '@shared/settings'
 import type { AgentConnection, AgentInit, ListedSession } from '../connection'
+import { withHiddenSession } from '../agent-manager/hidden-activity'
 import type { Env } from '../find-command'
 import { limiter, mapLimit } from '../map-limit'
 import { claudeEntrypoint } from '../claude/entrypoint'
 import { HostError } from '../errors'
 import { findHolder, readLastRequest } from '../outside-sessions'
 import { normalizeLocalPath, pathKey, samePath } from '../paths'
+import { currentSessionImportBatch, type DiscoveryTargetSnapshot } from './batch-cache'
 import { toIsoTimestamp } from './bounded-io'
 import {
   canonicalizeConfigDir,
@@ -73,6 +75,7 @@ export interface DiscoveryAgentInfo {
 export interface DiscoveryRuntime {
   init: AgentInit
   connection: AgentConnection
+  beginHiddenSession?(): () => void
 }
 
 export interface ImportedLookupMatch {
@@ -214,6 +217,8 @@ function markVersions(entries: Iterable<CachedDiscoveryEntry>): void {
 export class SessionImportDiscoveryService {
   /** Bounded host-side metadata cache keyed by canonical dedupeKey (never persisted, never holds bodies). */
   private readonly cache = new Map<string, CachedDiscoveryEntry>()
+  /** Bounded set of internal/subagent dedupeKeys seen on disk, excluded from native hot-resume. */
+  private readonly knownInternal = new Set<string>()
   private readonly now: () => number
   /** Titles read after a listing, by dedupeKey, so that later listings have them at once. */
   private readonly titles = new Map<string, ImportableTitle>()
@@ -256,6 +261,55 @@ export class SessionImportDiscoveryService {
       }
     }
     return null
+  }
+
+  private rememberInternalIds(
+    harnessId: HarnessId,
+    canonicalConfigDir: string,
+    userSessions: readonly DiskSessionRecord[],
+    internalSessionIds?: readonly string[],
+  ): void {
+    for (const raw of userSessions) {
+      const key = sessionImportDedupeKey(
+        harnessId,
+        canonicalConfigDir,
+        raw.nativeSessionId,
+        this.deps.platform,
+      )
+      this.knownInternal.delete(key)
+    }
+    if (!internalSessionIds?.length) return
+    const limit = CACHE_LIMIT * 2
+    for (const id of internalSessionIds) {
+      const key = sessionImportDedupeKey(harnessId, canonicalConfigDir, id, this.deps.platform)
+      this.knownInternal.delete(key)
+      this.knownInternal.add(key)
+      if (this.knownInternal.size > limit) {
+        const oldest = this.knownInternal.values().next().value
+        if (oldest !== undefined) this.knownInternal.delete(oldest)
+      }
+    }
+  }
+
+  /** True when the last disk scan confirmed this session is an internal/subagent rollout. */
+  isKnownInternal(input: {
+    harnessId: HarnessId
+    canonicalConfigDir: string
+    nativeSessionId: string
+  }): boolean {
+    const batch = currentSessionImportBatch()
+    if (batch) {
+      const scanKey = `${input.harnessId}\0${input.canonicalConfigDir}`
+      const snapshot = batch.resolvedDiskScans.get(scanKey)
+      if (snapshot?.internalIds.has(input.nativeSessionId)) return true
+    }
+    const key = sessionImportDedupeKey(
+      input.harnessId,
+      input.canonicalConfigDir,
+      input.nativeSessionId,
+      this.deps.platform,
+    )
+    return this.knownInternal.has(key)
   }
 
   private rememberEntry(entry: CachedDiscoveryEntry): void {
@@ -358,6 +412,12 @@ export class SessionImportDiscoveryService {
       now: this.now,
       ownPids: this.deps.ownPids,
     })
+    this.rememberInternalIds(
+      target.harnessId,
+      target.canonicalConfigDir,
+      listResult.sessions,
+      listResult.internalSessionIds,
+    )
 
     const byKey = new Map<string, CachedDiscoveryEntry>()
     for (const raw of listResult.sessions) {
@@ -495,6 +555,12 @@ export class SessionImportDiscoveryService {
       for (const w of result.warnings ?? []) {
         warnings.push({ harnessId: target.harnessId, agentId: target.agentId, message: w })
       }
+      this.rememberInternalIds(
+        target.harnessId,
+        target.canonicalConfigDir,
+        result.sessions,
+        result.internalSessionIds,
+      )
       if (result.unreadable) {
         const known = unreadable.get(target.harnessId) ?? 0
         unreadable.set(target.harnessId, known + result.unreadable)
@@ -940,11 +1006,22 @@ export class SessionImportDiscoveryService {
     configDir?: string | null
     nativeSessionId: string
   }): Promise<CachedDiscoveryEntry | null> {
-    const env = await this.deps.env()
-    const settings = this.deps.settings()
-    const allAgents = this.deps.listAgents()
     const source = await this.resolveSource(input)
     const { configDir, canonicalConfigDir } = source
+    const batch = currentSessionImportBatch()
+    const scanKey = `${input.harnessId}\0${canonicalConfigDir}`
+
+    // Inside a bulk import batch, reuse the single scan snapshot per (harness, configDir) so
+    // cache misses and large directories (> CACHE_LIMIT) never trigger O(N*M) disk rescans.
+    if (batch) {
+      const existingScan = batch.diskScans.get(scanKey)
+      if (existingScan) {
+        const snapshot = await existingScan
+        const hit = snapshot?.byId.get(input.nativeSessionId) ?? null
+        if (hit) await this.fillTitle(hit)
+        return hit
+      }
+    }
 
     const cached = this.getCached({
       harnessId: input.harnessId,
@@ -960,54 +1037,85 @@ export class SessionImportDiscoveryService {
     if (!reader || !configDir) return null
     if (!(await this.isKnownSource(input.harnessId, source))) return null
 
-    const targets = await discoverConfigTargetsForHarness({
-      harnessId: input.harnessId,
-      env,
-      home: this.deps.home,
-      platform: this.deps.platform,
-      settings,
-      extraConfigDirs: [configDir],
-      includeUnregistered: true,
-    })
-    const target = targets.find((t) => t.canonicalConfigDir === canonicalConfigDir) ?? targets[0]
-    if (!target) return null
-
-    const result = await reader
-      .list({
-        configDir: target.configDir,
+    const scanTarget = async (): Promise<DiscoveryTargetSnapshot | null> => {
+      const env = await this.deps.env()
+      const settings = this.deps.settings()
+      const allAgents = this.deps.listAgents()
+      const targets = await discoverConfigTargetsForHarness({
+        harnessId: input.harnessId,
         env,
         home: this.deps.home,
         platform: this.deps.platform,
-        now: this.now,
-        ownPids: this.deps.ownPids,
+        settings,
+        extraConfigDirs: [configDir],
+        includeUnregistered: true,
       })
-      .catch(() => ({ sessions: [] as DiskSessionRecord[] }))
+      const target = targets.find((t) => t.canonicalConfigDir === canonicalConfigDir) ?? targets[0]
+      if (!target) return null
 
-    const attribute = createWorktreeAttributor(this.deps.platform)
-    let matched: CachedDiscoveryEntry | null = null
-    for (const raw of result.sessions) {
-      let built: CachedDiscoveryEntry
-      try {
-        built = await this.buildDiscoveredSession(
-          raw,
-          target,
-          target.agentId ? (allAgents.find((a) => a.id === target.agentId) ?? null) : null,
-          attribute,
-        )
-      } catch {
-        writeLog('warn', 'session-import', 'Skipped unreadable session during candidate lookup', {
-          harnessId: target.harnessId,
+      const result = await reader
+        .list({
+          configDir: target.configDir,
+          env,
+          home: this.deps.home,
+          platform: this.deps.platform,
+          now: this.now,
+          ownPids: this.deps.ownPids,
         })
-        continue
+        .catch(() => ({ sessions: [] as DiskSessionRecord[], internalSessionIds: undefined }))
+
+      this.rememberInternalIds(
+        target.harnessId,
+        target.canonicalConfigDir,
+        result.sessions,
+        result.internalSessionIds,
+      )
+
+      const attribute = createWorktreeAttributor(this.deps.platform)
+      const byId = new Map<string, CachedDiscoveryEntry>()
+      const agentInfo = target.agentId
+        ? (allAgents.find((a) => a.id === target.agentId) ?? null)
+        : null
+      for (const raw of result.sessions) {
+        let built: CachedDiscoveryEntry
+        try {
+          built = await this.buildDiscoveredSession(raw, target, agentInfo, attribute)
+        } catch {
+          writeLog('warn', 'session-import', 'Skipped unreadable session during candidate lookup', {
+            harnessId: target.harnessId,
+          })
+          continue
+        }
+        this.rememberEntry(built)
+        byId.set(built.session.acpSessionId, built)
+        if (built.session.remoteSessionId) byId.set(built.session.remoteSessionId, built)
       }
-      this.rememberEntry(built)
-      if (
-        built.session.acpSessionId === input.nativeSessionId ||
-        built.session.remoteSessionId === input.nativeSessionId
-      ) {
-        matched = built
+      return {
+        byId,
+        internalIds: new Set(result.internalSessionIds ?? []),
       }
     }
+
+    if (batch) {
+      const scanPromise = scanTarget().then(
+        (snapshot) => {
+          batch.resolvedDiskScans.set(scanKey, snapshot)
+          return snapshot
+        },
+        (error) => {
+          batch.diskScans.delete(scanKey)
+          throw error
+        },
+      )
+      batch.diskScans.set(scanKey, scanPromise)
+      const snapshot = await scanPromise
+      const hit = snapshot?.byId.get(input.nativeSessionId) ?? null
+      if (hit) await this.fillTitle(hit)
+      return hit
+    }
+
+    const snapshot = await scanTarget()
+    const matched = snapshot?.byId.get(input.nativeSessionId) ?? null
     if (matched) await this.fillTitle(matched)
     return matched
   }
@@ -1054,21 +1162,25 @@ export class SessionImportDiscoveryService {
     runtime: DiscoveryRuntime,
     cwd: string | null,
   ): Promise<ListedSession[]> {
-    const out: ListedSession[] = []
-    const seenCursors = new Set<string | null>()
-    let cursor: string | null = null
-    for (let step = 0; step < PROTOCOL_MAX_PAGES; step++) {
-      if (seenCursors.has(cursor)) break
-      seenCursors.add(cursor)
-      const page = await runtime.connection.listSessions(cwd, cursor)
-      for (const item of page.sessions) {
-        const normalizedCwd = item.cwd ? normalizeLocalPath(item.cwd, this.deps.platform) : item.cwd
-        out.push(normalizedCwd === item.cwd ? item : { ...item, cwd: normalizedCwd })
+    return withHiddenSession(runtime, async () => {
+      const out: ListedSession[] = []
+      const seenCursors = new Set<string | null>()
+      let cursor: string | null = null
+      for (let step = 0; step < PROTOCOL_MAX_PAGES; step++) {
+        if (seenCursors.has(cursor)) break
+        seenCursors.add(cursor)
+        const page = await runtime.connection.listSessions(cwd, cursor)
+        for (const item of page.sessions) {
+          const normalizedCwd = item.cwd
+            ? normalizeLocalPath(item.cwd, this.deps.platform)
+            : item.cwd
+          out.push(normalizedCwd === item.cwd ? item : { ...item, cwd: normalizedCwd })
+        }
+        if (!page.nextCursor) break
+        cursor = page.nextCursor
       }
-      if (!page.nextCursor) break
-      cursor = page.nextCursor
-    }
-    return out
+      return out
+    })
   }
 
   private async buildDiscoveredSession(

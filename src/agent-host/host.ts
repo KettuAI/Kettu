@@ -13494,6 +13494,7 @@ export class AgentHost {
       'migration.cancelScan': ({ scanId }) => this.migration.cancelScan(scanId),
       'migration.inspectOffline': (params) => this.migration.inspectOffline(params),
       'migration.apply': (params) => this.migration.apply(params),
+      'migration.cancelApply': ({ applyId }) => this.migration.cancelApply(applyId),
     }
   }
 }

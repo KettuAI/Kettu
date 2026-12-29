@@ -756,7 +756,16 @@ export const codexDiskReader: DiskSessionReader = {
         }
       },
     )
-    return { sessions, ...(unreadable > 0 ? { unreadable } : {}) }
+    const userIds = new Set(sessions.map((item) => item.nativeSessionId))
+    const internalIds = new Set<string>()
+    for (const item of readable) {
+      if (item.internal && !userIds.has(item.sessionId)) internalIds.add(item.sessionId)
+    }
+    return {
+      sessions,
+      ...(unreadable > 0 ? { unreadable } : {}),
+      ...(internalIds.size > 0 ? { internalSessionIds: [...internalIds] } : {}),
+    }
   },
 
   async preview(

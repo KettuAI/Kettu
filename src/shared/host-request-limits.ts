@@ -873,6 +873,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'migration.cancelScan': HOST_MS,
   'migration.inspectOffline': AGENT_MS,
   'migration.apply': NONE,
+  'migration.cancelApply': HOST_MS,
 }
 
 /** How long to wait for `method`'s answer; null to wait as long as it takes. */
