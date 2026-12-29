@@ -5,7 +5,7 @@ import { useCard } from './card-context'
 import { px } from './measure'
 import { CardText, CopyValue, StateCell, WaitRows } from './parts'
 
-const GAP = 40
+const GAP = 28
 
 /** One thing and what is known about it, in two columns where there is room. */
 export function Facts({ card }: { card: ReplyCard }) {
@@ -23,15 +23,9 @@ export function Facts({ card }: { card: ReplyCard }) {
   const nameCap = Math.max(80, Math.min(220, Math.floor(width * 0.42)))
   const names = Math.min(nameCap, measuredNames)
   const room = (width - GAP) / 2 - names - 30
-  const whole = facts.map(({ value }) => two && measure(plainCell(value), 13.5) > room)
-  // The facts of the last line have no rule under them.
-  const last = new Set<number>()
-  let filled = 0
-  facts.forEach((_, i) => {
-    if (whole[i] || filled === 0) last.clear()
-    last.add(i)
-    filled = whole[i] || !two ? 0 : (filled + 1) % 2
-  })
+  const whole = facts.map(
+    ({ value }) => two && measure(plainCell(value), value.includes('`') ? 15.5 : 13.5) > room,
+  )
   return (
     <dl
       className="rc-facts"
@@ -43,7 +37,7 @@ export function Facts({ card }: { card: ReplyCard }) {
         const state = value.length < 14 && stateOf(value) !== null
         const copies = !state && (/^`[^`]+`$/.test(value) || /^\S*\d\S{5,}$/.test(text))
         return (
-          <div key={i} data-whole={whole[i] || undefined} data-last={last.has(i) || undefined}>
+          <div key={i} data-whole={whole[i] || undefined}>
             <dt>{name}</dt>
             <dd>
               {state ? (

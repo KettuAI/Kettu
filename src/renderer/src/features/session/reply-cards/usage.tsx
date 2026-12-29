@@ -77,7 +77,7 @@ export function Usage({ card }: { card: ReplyCard }) {
           </div>
         )
       })}
-      {!card.done && <WaitRows count={Math.max(0, 3 - card.rows.length)} height={36} />}
+      {!card.done && <WaitRows count={Math.max(0, 3 - card.rows.length)} height={30} />}
     </div>
   )
 }

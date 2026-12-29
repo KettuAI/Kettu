@@ -54,7 +54,7 @@ export function Points({ card }: { card: ReplyCard }) {
       {!card.done &&
         Array.from({ length: Math.max(0, 3 - card.rows.length) }, (_, i) => (
           <li key={`wait-${i}`} data-wait="">
-            <WaitRows count={1} height={44} />
+            <WaitRows count={1} height={38} />
           </li>
         ))}
     </ol>

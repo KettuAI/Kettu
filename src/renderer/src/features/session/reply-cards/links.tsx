@@ -1,5 +1,4 @@
 import {
-  ArrowUpRight01Icon,
   CheckmarkCircle02Icon,
   FigmaIcon,
   GitCommitIcon,
@@ -170,7 +169,6 @@ export function Links({ card }: { card: ReplyCard }) {
                       <CardText>{name}</CardText>
                     </span>
                   )}
-                  {target?.url && <Icon icon={ArrowUpRight01Icon} size={13} />}
                 </span>
                 {(target?.place || detail) && (
                   <span className="rc-detail">
@@ -189,7 +187,7 @@ export function Links({ card }: { card: ReplyCard }) {
             </div>
           )
         })}
-        {!done && <WaitRows count={Math.max(0, 3 - rows.length)} height={52} />}
+        {!done && <WaitRows count={Math.max(0, 3 - rows.length)} height={30} />}
       </GlideList>
       {folds && (
         <More
