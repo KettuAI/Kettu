@@ -329,7 +329,6 @@ import { openFailed } from './open-failed'
 import { showUnreadableNotices } from './unreadable-notices'
 import { watchUnreadFiles } from './unread-files'
 import { reportPageLoad } from './page-load'
-import { startRendererPerfMonitor } from '@renderer/lib/perf-monitor'
 import { reportWindowContent } from './window-content'
 import { followWindowTitle } from './window-title'
 import { followRunningBeat } from './running-beat'
@@ -1346,7 +1345,9 @@ export function bootstrap(): Promise<unknown> {
     followWindowTitle()
     reportWindowContent()
     reportPageLoad()
-    startRendererPerfMonitor()
+    void import('@renderer/lib/perf-monitor')
+      .then(({ startRendererPerfMonitor }) => startRendererPerfMonitor())
+      .catch((error: unknown) => console.warn('Could not start perf monitor', error))
   }
   if (isHosted) void initAccount()
   initTerminals()
