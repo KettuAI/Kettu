@@ -1537,6 +1537,24 @@ describe('memories of a Bot export (#8872)', () => {
       { filename: 'memory/MEMORY.md', content: 'Tag releases after CI passes.' },
     ])
   })
+
+  it('keeps all of a long MEMORY.md, in parts described by their facts', async () => {
+    const dir = await realpath(await makeTempDir())
+    const note = 'One line per fact, newest first. Longer notes go in memory/<topic>.md.'
+    const facts = Array.from({ length: 200 }, (_, i) => `- Made-up fact ${i}: ${'x'.repeat(50)}`)
+    const text = ['# Memory', note, ...facts].join('\n')
+    const folder = await botFolder(dir, 'long', {})
+    await writeFile(path.join(folder, 'MEMORY.md'), text)
+    const saved: MemoryDraft[] = []
+    const save = async (_scope: unknown, _id: unknown, draft: MemoryDraft) => saved.unshift(draft)
+    const { service } = testService(dir, { saveBotMemory: save })
+    const { plan } = await service.inspectOffline({ scanId: 'long', targetPath: folder })
+    await service.apply({ plan, options: BOTS_ONLY })
+    expect(saved.map((draft) => draft.body).join('')).toBe(text)
+    expect(saved.map((draft) => draft.title)).toEqual(['Memory (1)', 'Memory (2)'])
+    expect(saved[0]?.description).toBe(facts[0])
+    expect(saved[1]?.description).toMatch(/^- Made-up fact \d+:/)
+  })
 })
 
 describe('what a migration could not import (#8873)', () => {

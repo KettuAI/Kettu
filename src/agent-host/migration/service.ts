@@ -41,6 +41,7 @@ import {
   type MigrationScanParams,
   type MigrationWarning,
   type MigratedBot,
+  type MigratedBotMemory,
   type MigratedSession,
   type SkippedItem,
 } from '@shared/migration-contract'
@@ -57,7 +58,7 @@ import { configLocations } from '../agent-details'
 import { notFound } from '../errors'
 import { getEnv } from '../find-command'
 import { t } from '../i18n'
-import { cut, hasEntryHeader, parseEntry } from '../memory/entry-file'
+import { cut, hasEntryHeader, oneLine, parseEntry } from '../memory/entry-file'
 import { canonicalPath, pathKey } from '../paths'
 import { canonicalizeConfigDir, primaryConfigDirFor } from '../session-import/config-dirs'
 import type { DiskReplicaTurn } from '../session-import/reader-types'
@@ -224,6 +225,9 @@ function buildRoleWithSkills(bot: MigratedBot): string {
   return base ? `${base}\n\n${section}\n` : `${section}\n`
 }
 
+const UP_TO_BODY = `[^]{1,${MEMORY_BODY_CHARS}}`
+const MEMORY_PART = new RegExp(`${UP_TO_BODY}(?=\\n|$)|${UP_TO_BODY}`, 'gu')
+const NOT_A_DESCRIPTION = /^(#|One line per fact, newest first\.)/
 function memoryDraftFromFile(filename: string, content: string): MemoryDraft {
   const base = path.basename(filename, path.extname(filename)) || 'Memory'
   if (hasEntryHeader(content)) {
@@ -240,12 +244,30 @@ function memoryDraftFromFile(filename: string, content: string): MemoryDraft {
     content
       .split(/\r?\n/)
       .map((line) => line.trim())
-      .find((line) => line.length > 0 && !line.startsWith('#')) ?? `Imported from ${filename}`
+      .find((line) => line && !NOT_A_DESCRIPTION.test(line)) ?? `Imported from ${filename}`
   return {
     title,
     description: firstLine.slice(0, 200),
-    body: content.trim().slice(0, 8_000),
+    body: content.trim(),
   }
+}
+
+/** A memory too long for one entry, in numbered parts, the last first so that part 1 is newest. */
+function splitLongMemory(file: MigratedBotMemory): (MigratedBotMemory & { draft?: MemoryDraft })[] {
+  const parts = file.content.trim().match(MEMORY_PART)
+  if (!parts || parts.length < 2 || hasEntryHeader(file.content)) return [file]
+  // A file with a secret stays whole, so that the scan below skips all of it.
+  if (scanMigrationTextForSecrets(file.content)) return [file]
+  const { title, description } = memoryDraftFromFile(file.filename, file.content)
+  return parts.reverse().map((body, index) => {
+    const part = parts.length - index
+    const draft = {
+      title: `${cut(title, 70)} (${part})`,
+      description: part === 1 ? description : cut(oneLine(body), MEMORY_DESCRIPTION_CHARS),
+      body,
+    }
+    return { ...file, content: body, draft }
+  })
 }
 
 /** Whether a Bot has `space/` files that only the package it was read from can give back. */
@@ -1046,7 +1068,7 @@ export class MigrationService {
             }
 
             // Import clean Bot memories (defense-in-depth secret scan per entry).
-            for (const mem of bot.memories) {
+            for (const mem of bot.memories.flatMap(splitLongMemory)) {
               const secret = scanMigrationTextForSecrets(mem.content)
               if (secret) {
                 skippedItems.push({
@@ -1063,7 +1085,7 @@ export class MigrationService {
                 await this.deps.saveBotMemory(
                   { layer: 'bot', botId: created.id },
                   null,
-                  memoryDraftFromFile(mem.filename, mem.content),
+                  mem.draft ?? memoryDraftFromFile(mem.filename, mem.content),
                   { agentId: botAgentId, sessionId: null },
                 )
                 botMemoriesImported += 1
