@@ -12,7 +12,7 @@ import { isSelect } from '@renderer/features/session/composer/options'
 import { preparedConfig, startConfig, withOwnModels } from './start-options'
 
 /** The prepared session's config once its agent answered, else the cached options. */
-function resolveStartConfig(
+export function resolveStartConfig(
   entry: AgentOptions | undefined,
   picks: OptionValues | undefined,
   prepared: { config: readonly ConfigOption[] } | undefined,

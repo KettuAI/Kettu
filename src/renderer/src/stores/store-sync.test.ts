@@ -18325,6 +18325,174 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const draft = h.drafts.newSessionDraftId({ projectPath: '/code/chips' })
       expect(h.read(draft)).toBe('请让 <new> 检查 new')
     })
+
+    it('derives New session @ model permission ceiling from prepared config, startMode, remembered mode, and picks', async () => {
+      const { ANTIGRAVITY_FULL_ACCESS } = await import('@shared/agents')
+      const { resolveParentPermissionContext, resolveTargetAgentModes } =
+        await import('@renderer/features/session/composer/model-mentions')
+      const { resolveStartConfig } =
+        await import('@renderer/features/session/new-session/use-start-config')
+      type AgentOptions = import('@shared/agent-host').AgentOptions
+
+      const modeOpt: ConfigOption = {
+        id: 'mode',
+        name: 'Permission mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'plan', name: 'Plan' },
+          { value: ANTIGRAVITY_FULL_ACCESS, name: 'Full access' },
+        ],
+      }
+      const cachedEntry: AgentOptions = {
+        agentId: 'antigravity',
+        config: [modeOpt],
+        levels: {},
+        remembered: {},
+        observedAt: 1,
+      }
+
+      // 1. Prepared session settled to full access while picks is empty and cached config still says default.
+      const preparedFullConfig = resolveStartConfig(cachedEntry, undefined, {
+        config: [{ ...modeOpt, value: ANTIGRAVITY_FULL_ACCESS }],
+      })
+      const ctxPrepared = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: preparedFullConfig,
+      })
+      const modesPrepared = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxPrepared.parentAgentId,
+        parentConfig: ctxPrepared.parentConfig,
+      })
+      expect(modesPrepared.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+        ANTIGRAVITY_FULL_ACCESS,
+      ])
+      expect(modesPrepared.inheritedMode?.id).toBe(ANTIGRAVITY_FULL_ACCESS)
+
+      // 2. Before prepared answers, startMode in Settings > Agents still governs the ceiling.
+      const startModeEntry: AgentOptions = { ...cachedEntry, startMode: ANTIGRAVITY_FULL_ACCESS }
+      const ctxStartMode = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: resolveStartConfig(startModeEntry, undefined, undefined),
+      })
+      const modesStartMode = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxStartMode.parentAgentId,
+        parentConfig: ctxStartMode.parentConfig,
+      })
+      expect(modesStartMode.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+        ANTIGRAVITY_FULL_ACCESS,
+      ])
+      expect(modesStartMode.inheritedMode?.id).toBe(ANTIGRAVITY_FULL_ACCESS)
+
+      // 3. Before prepared answers, remembered permission mode from prior sessions governs the ceiling.
+      const rememberedEntry: AgentOptions = { ...cachedEntry, remembered: { mode: 'auto' } }
+      const ctxRemembered = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: resolveStartConfig(rememberedEntry, undefined, undefined),
+      })
+      const modesRemembered = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxRemembered.parentAgentId,
+        parentConfig: ctxRemembered.parentConfig,
+      })
+      expect(modesRemembered.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+      ])
+      expect(modesRemembered.inheritedMode?.id).toBe('auto')
+
+      // 4. Unsettled pick on top of prepared config narrows ceiling immediately.
+      const ctxPicked = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: resolveStartConfig(
+          cachedEntry,
+          { mode: 'accept-edits' },
+          { config: [{ ...modeOpt, value: ANTIGRAVITY_FULL_ACCESS }] },
+        ),
+      })
+      const modesPicked = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxPicked.parentAgentId,
+        parentConfig: ctxPicked.parentConfig,
+      })
+      expect(modesPicked.allowedModes.map((m) => m.id)).toEqual(['default', 'accept-edits'])
+      expect(modesPicked.inheritedMode?.id).toBe('accept-edits')
+
+      // 5. Existing session with an unsatisfied staged agent/mode switch follows the staged config.
+      const ctxPendingSwitch = resolveParentPermissionContext({
+        sessionId: 'sess-1',
+        agentId: 'claude-code',
+        sessionAgentId: 'claude-code',
+        sessionConfig: [
+          {
+            id: 'mode',
+            name: 'Permission mode',
+            category: 'mode',
+            type: 'select',
+            value: 'default',
+            choices: [
+              { value: 'default', name: 'Default' },
+              { value: 'bypassPermissions', name: 'Full access' },
+            ],
+          },
+        ],
+        pendingSwitch: {
+          agentId: 'antigravity',
+          values: { mode: ANTIGRAVITY_FULL_ACCESS },
+          summarize: false,
+        },
+        pendingEntry: cachedEntry,
+        newSessionConfig: null,
+      })
+      expect(ctxPendingSwitch.parentAgentId).toBe('antigravity')
+      const modesPendingSwitch = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxPendingSwitch.parentAgentId,
+        parentConfig: ctxPendingSwitch.parentConfig,
+      })
+      expect(modesPendingSwitch.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+        ANTIGRAVITY_FULL_ACCESS,
+      ])
+      expect(modesPendingSwitch.inheritedMode?.id).toBe(ANTIGRAVITY_FULL_ACCESS)
+    })
   })
 
   describe('a returned draft edited while its message is retried (#10791)', () => {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ANTIGRAVITY_FULL_ACCESS } from './agents'
 import {
   clampModelMentionMode,
   countModelMentionTokens,
@@ -315,6 +316,117 @@ describe('model-mentions', () => {
       parentConfig: fullParentConfig,
     })
     expect(kimiUnderFull.allowedModes.map((m) => m.id)).toEqual(['default', 'plan', 'yolo', 'auto'])
+  })
+
+  it('excludes unstartable plan modes on ranked harnesses while preserving full-access ceilings', () => {
+    const agyConfig: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Permission mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'plan', name: 'Plan' },
+          { value: ANTIGRAVITY_FULL_ACCESS, name: 'Full access' },
+        ],
+      },
+    ]
+
+    const fullParentConfig: ConfigOption[] = [{ ...agyConfig[0]!, value: ANTIGRAVITY_FULL_ACCESS }]
+    const underFull = resolveTargetAgentModes({
+      targetAgentId: 'antigravity',
+      targetConfig: agyConfig,
+      parentAgentId: 'antigravity',
+      parentConfig: fullParentConfig,
+    })
+    expect(underFull.allModes.map((m) => m.id)).toEqual([
+      'default',
+      'accept-edits',
+      'auto',
+      ANTIGRAVITY_FULL_ACCESS,
+    ])
+    expect(underFull.allowedModes.map((m) => m.id)).toEqual([
+      'default',
+      'accept-edits',
+      'auto',
+      ANTIGRAVITY_FULL_ACCESS,
+    ])
+    expect(underFull.inheritedMode?.id).toBe(ANTIGRAVITY_FULL_ACCESS)
+
+    // Authoritative delegate rows exclude `plan` too, so `allModes` and `allowedModes` match at rank 4.
+    const underFullAuthoritative = resolveTargetAgentModes({
+      targetAgentId: 'antigravity',
+      targetConfig: agyConfig,
+      delegateRow: {
+        modes: [
+          { id: 'default', name: 'Default' },
+          { id: 'accept-edits', name: 'Accept edits' },
+          { id: 'auto', name: 'Auto' },
+          { id: ANTIGRAVITY_FULL_ACCESS, name: 'Full access' },
+        ],
+        inheritedMode: { id: ANTIGRAVITY_FULL_ACCESS, name: 'Full access' },
+      },
+      parentAgentId: 'antigravity',
+      parentConfig: fullParentConfig,
+    })
+    expect(underFullAuthoritative.allModes.map((m) => m.id)).toEqual([
+      'default',
+      'accept-edits',
+      'auto',
+      ANTIGRAVITY_FULL_ACCESS,
+    ])
+    expect(underFullAuthoritative.allowedModes).toHaveLength(4)
+
+    // When parent is in Plan mode, ceiling narrows to rank 1 and inherited falls back to `default`.
+    const planParentConfig: ConfigOption[] = [{ ...agyConfig[0]!, value: 'plan' }]
+    const underPlan = resolveTargetAgentModes({
+      targetAgentId: 'antigravity',
+      targetConfig: agyConfig,
+      parentAgentId: 'antigravity',
+      parentConfig: planParentConfig,
+    })
+    expect(underPlan.allowedModes.map((m) => m.id)).toEqual(['default'])
+    expect(underPlan.inheritedMode?.id).toBe('default')
+
+    // Droid's plan equivalent (`spec`) is also excluded from startable ranked target modes.
+    const droidConfig: ConfigOption[] = [
+      {
+        id: 'autonomy_level',
+        name: 'Autonomy',
+        category: 'mode',
+        type: 'select',
+        value: 'normal',
+        choices: [
+          { value: 'normal', name: 'Normal' },
+          { value: 'auto-low', name: 'Auto low' },
+          { value: 'auto-medium', name: 'Auto medium' },
+          { value: 'spec', name: 'Spec' },
+          { value: 'auto-high', name: 'Auto high' },
+        ],
+      },
+    ]
+    const droidUnderFull = resolveTargetAgentModes({
+      targetAgentId: 'droid',
+      targetConfig: droidConfig,
+      parentAgentId: 'antigravity',
+      parentConfig: fullParentConfig,
+    })
+    expect(droidUnderFull.allModes.map((m) => m.id)).toEqual([
+      'normal',
+      'auto-low',
+      'auto-medium',
+      'auto-high',
+    ])
+    expect(droidUnderFull.allowedModes.map((m) => m.id)).toEqual([
+      'normal',
+      'auto-low',
+      'auto-medium',
+      'auto-high',
+    ])
   })
 
   it('serializes and round-trips remote target host coordinates on model assignment chips', () => {
