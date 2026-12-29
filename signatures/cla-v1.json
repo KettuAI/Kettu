@@ -181,6 +181,19 @@
       "created_at": "2026-12-29T15:35:35.455Z",
       "commentId": 8190697517,
       "commentUrl": "https://github.com/KettuAI/Kettu/pull/13994#issuecomment-8190697517"
+    },
+    {
+      "name": "feuvan",
+      "id": 7534,
+      "repository": "KettuAI/Kettu",
+      "pullRequestNo": 13990,
+      "prHeadSha": "757166f3bea31804c3ed36f4530b45bac3482fad",
+      "claVersion": "1.1",
+      "claCommitSha": "e51d3510aecb945fd29e456481221956ea204487",
+      "claDocumentSha": "e45f6b73deb7070b6e14f18135a88ef92bc91b7a",
+      "created_at": "2026-12-29T15:49:13.095Z",
+      "commentId": 8191101102,
+      "commentUrl": "https://github.com/KettuAI/Kettu/pull/13990#issuecomment-8191101102"
     }
   ]
 }
