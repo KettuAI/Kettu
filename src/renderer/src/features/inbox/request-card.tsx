@@ -825,7 +825,11 @@ export function EntryRequestBody({
             <span className="k-ib-ask__icon" aria-hidden="true">
               <Icon icon={toolIconOf(toolLike.toolKind)} size={16} stroke={1.7} />
             </span>
-            <span className="k-ib-ask__label" dir="auto">
+            <span
+              className="k-ib-ask__label"
+              data-inline-cmd={inlineCmd ? '' : undefined}
+              dir="auto"
+            >
               {preferToolNameHeading ? toolKindLabel(toolLike.toolKind, t) : headline || item.title}
             </span>
             {(isRisky || isDestructive) && (

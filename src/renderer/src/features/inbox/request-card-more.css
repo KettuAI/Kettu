@@ -35,9 +35,12 @@
 }
 
 .k-ib-ask__label {
+  overflow-wrap: anywhere;
+}
+
+.k-ib-ask__label:not([data-inline-cmd]) {
   display: -webkit-box;
   overflow: hidden;
-  overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
 }
