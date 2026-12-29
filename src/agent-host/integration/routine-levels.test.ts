@@ -649,6 +649,14 @@ describe('a Routine of the owner', () => {
     sandbox: 'dangerFullAccess',
   }
 
+  it('stays off when created disabled through the host (#12253)', async () => {
+    const h = await startHost()
+    const id = await ownRoutine(h, { enabled: false })
+    expect(await h.routines()).toMatchObject([
+      { id, enabled: false, state: 'off', nextRunAt: null },
+    ])
+  })
+
   it('runs as they set it when their session made it, without a card', async () => {
     const h = await startHost()
     const run = await made(h, await ownSession(h), wide(h))

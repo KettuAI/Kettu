@@ -3107,7 +3107,8 @@
     "fileTooLarge": "文件超过 {{mb}} MB。",
     "scheduleUnsupported": "Kettu 不支持它的定时规则：{{schedule}}",
     "scriptProjectMissing": "它所属的项目不在 Kettu 中：{{path}}",
-    "scriptInvalid": "Kettu 无法保存这个脚本：{{reason}}"
+    "scriptInvalid": "Kettu 无法保存这个脚本：{{reason}}",
+    "memoryFull_other": "这个 Bot 的记忆已满，从“{{title}}”起有 {{count}} 条未导入。"
   },
   "bot": {
     "external": {

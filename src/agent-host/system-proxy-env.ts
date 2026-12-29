@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { classifyHost } from '@shared/network-host'
 import type { Platform } from '@shared/platform'
-import { bypassEntries } from '@shared/proxy-bypass'
+import { bypassEntries, isBypassRange, parseBypassSubnet } from '@shared/proxy-bypass'
 import { getEnv, type Env } from './find-command'
 import {
   clearOsProxyCache,
@@ -33,16 +33,13 @@ const SECURE_HOSTS = [
 ]
 const PLAIN_HOST = 'http://example.com/'
 
-/** This computer and the networks around it. `[::1]` is what npm reads, `::1` what the rest do. */
+// Omit IPv6 CIDRs and bracketed IPv6; they break httpx 0.28+ (`localHosts()` adds concrete hosts).
 const LOCAL_NO_PROXY = [
   '127.0.0.0/8',
-  '[::1]',
   '10.0.0.0/8',
   '172.16.0.0/12',
   '192.168.0.0/16',
   '169.254.0.0/16',
-  'fc00::/7',
-  'fe80::/10',
   '.local',
 ]
 
@@ -73,10 +70,11 @@ interface SystemProxy {
 const isSocks = (url: string | null): boolean => url !== null && /^socks/i.test(url)
 
 /** An entry of the system's list as NO_PROXY has it, or null for one no program could read. */
-export function noProxyEntry(entry: string): string | null {
+export function noProxyEntry(entry: string): string | string[] | null {
   const plain = entry
     .trim()
     .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+    .replace(/\/+$/, '')
     .toLowerCase()
   if (plain === '' || plain === '*' || plain === '<local>' || plain === '<-loopback>') return null
   // `192.168.*` and macOS's `169.254/16` are ranges with their last zeros left out.
@@ -87,7 +85,15 @@ export function noProxyEntry(entry: string): string | null {
     return `${address}${short[3] ?? `/${parts.length * 8}`}`
   }
   const name = plain.replace(/^\*+/, '')
-  return name === '' || name === '.' || name.includes('*') ? null : name
+  if (name === '' || name === '.' || name.includes('*')) return null
+  // Bracketed IPv6 and IPv6 CIDRs break standard NO_PROXY parsers such as Python httpx.
+  if (isBypassRange(name))
+    return parseBypassSubnet(name)?.address.includes(':') === false ? name : null
+  const { bracketed, family, canonicalIp } = classifyHost(name)
+  // httpx matches the mapped IPv6 literal and its embedded IPv4 address separately.
+  if (bracketed && family === 4 && canonicalIp) return [name.slice(1, -1), canonicalIp]
+  if (bracketed) return canonicalIp
+  return /[[\]]/.test(name) ? null : name
 }
 
 const LOCAL_KINDS = new Set(['loopback', 'private-lan', 'link-local', 'cgnat', 'private-hostname'])
@@ -99,9 +105,7 @@ function localHosts(addresses: Iterable<string | undefined>): string[] {
     if (!address || !/^(?:https?|wss?):\/\//i.test(address)) continue
     const host = URL.parse(address)?.hostname.replace(/\.$/, '')
     if (host && LOCAL_KINDS.has(classifyHost(host).kind)) {
-      const bare = host.replace(/^\[|\]$/g, '')
-      hosts.add(bare)
-      if (bare !== host) hosts.add(host)
+      hosts.add(host.replace(/^\[|\]$/g, ''))
     }
   }
   return [...hosts]

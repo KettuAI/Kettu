@@ -121,7 +121,7 @@ export function elapsedCancelMs(start: number, end: number): number {
 export function resetWaitSegment(
   turn: Turn,
   now: number,
-  options?: { spontaneous?: boolean },
+  options?: { spontaneous?: boolean; ownerReportTurn?: boolean },
 ): void {
   turn.segmentStartedAt = now
   turn.settledByWait = false
@@ -129,7 +129,10 @@ export function resetWaitSegment(
   turn.reportedByWait = false
   turn.waitingTurnEndId = null
   turn.hadOutput = false
-  if (options?.spontaneous !== true) turn.userAttended = false
+  if (options?.spontaneous !== true) {
+    turn.userAttended = false
+    turn.ownerReportTurn = options?.ownerReportTurn === true
+  }
   turn.waitSpontaneousWake =
     options?.spontaneous === true && (turn.waitReported?.size ?? 0) > 0 ? true : undefined
 }
@@ -257,6 +260,8 @@ export interface Turn {
   hadOutput: boolean
   /** True once the human user directly steered a message in Kettu during this turn. */
   userAttended?: boolean
+  /** True when this turn was woken by a completion report from the owner's own work/subsession. */
+  ownerReportTurn?: boolean
   /** True once this turn explicitly posted a `failed` item via `post_inbox`. */
   postedFailedInbox?: boolean
   /** Told once it has ended, as an edit from a message waits for the turn it stops. */

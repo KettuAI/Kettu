@@ -559,7 +559,7 @@ export function routinesSummary(routines: readonly RoutineView[]): TrayRoutinesS
     }
     if (routine.activeRun?.status === 'waiting') waitingCount++
     if (routine.activeRun?.status === 'running') running.push(routine)
-    if (routine.unseen.failed > 0) {
+    if (routine.state !== 'off' && routine.unseen.failed > 0) {
       failedCount += routine.unseen.failed
       failedName ??= routine.name
     }

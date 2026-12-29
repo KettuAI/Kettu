@@ -582,13 +582,28 @@ export function codeHighlight(highlight: Highlight): Extension {
     name: 'kdCode',
     addProseMirrorPlugins() {
       let view: EditorView | null = null
-      const again = () => view?.dispatch(view.state.tr.setMeta(codeKey, true))
+      let frame = 0
+      // Each pass adds a callback to every block still waiting, so recoloring once per callback
+      // doubles the passes with each block. One pass per frame serves them all.
+      const again = () => {
+        if (frame) return
+        frame = requestAnimationFrame(() => {
+          frame = 0
+          view?.dispatch(view.state.tr.setMeta(codeKey, true))
+        })
+      }
       return [
         new Plugin({
           key: codeKey,
           view: (editorView) => {
             view = editorView
-            return { destroy: () => (view = null) }
+            return {
+              destroy: () => {
+                cancelAnimationFrame(frame)
+                frame = 0
+                view = null
+              },
+            }
           },
           state: {
             init: (_, state) => codeColors(state.doc, highlight, again),

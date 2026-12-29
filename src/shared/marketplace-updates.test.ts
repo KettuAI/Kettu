@@ -326,6 +326,278 @@ describe('deriveMarketplaceUpdateSummary & deriveSidebarMarketplaceSignal', () =
     expect(summary.byKind.workflows).toEqual({ attention: 1, updates: 1 })
     expect(deriveSidebarMarketplaceSignal(summary)).toEqual({ kind: 'attention', count: 3 })
   })
+
+  it('excludes disabled extensions, never-connected OAuth MCPs, orphaned tool changes, inactive themes, and skipped versions', () => {
+    const summary = deriveMarketplaceUpdateSummary({
+      includeLocalNative: true,
+      includeLocalThemes: true,
+      activeThemeIds: ['theme-active'],
+      nativePlugins: [
+        // Disabled native plugin with update + failed runState + recall while previously off
+        makeNativePlugin({
+          id: 'sh.kettu.remote-desktop',
+          enabled: false,
+          updateAvailable: true,
+          runState: { state: 'failed', reason: 'crashed', detail: 'Exited' },
+          recall: {
+            id: 'r-off',
+            reason: { en: 'Bad', 'zh-CN': '坏' },
+            recalledAt: 1,
+            stopped: true,
+            wasEnabled: false,
+          },
+        }),
+        // Enabled native plugin whose update version was explicitly skipped
+        makeNativePlugin({
+          id: 'sh.kettu.dynamic-island',
+          manifest: {
+            ...makeNativePlugin().manifest,
+            id: 'sh.kettu.dynamic-island',
+            name: 'Dynamic Island',
+            version: '1.5.0',
+          },
+          enabled: true,
+          latestVersion: '1.5.0',
+          updateAvailable: true,
+        }),
+      ],
+      plugins: [
+        // Disabled Kettu plugin with held + availableUpdate + recall while previously off
+        makePlugin({
+          id: 'p000000000001',
+          enabled: false,
+          held: {
+            version: '2.0.0',
+            revision: '2.0.0',
+            script: true,
+            permissions: ['tools'],
+            foundAt: 2,
+          },
+          availableUpdate: { version: '1.2.0', revision: '1.2.0', foundAt: 2 },
+          recall: {
+            id: 'r-off-plugin',
+            reason: { en: 'Bad', 'zh-CN': '坏' },
+            recalledAt: 1,
+            stopped: true,
+            wasEnabled: false,
+          },
+        }),
+      ],
+      keptSkills: [
+        {
+          id: 'skill-off',
+          name: 'disabled-skill',
+          description: 'Disabled',
+          source: 'catalog',
+          origin: 'official',
+          version: '1.0.0',
+          agents: 'all',
+          on: false,
+        },
+        {
+          id: 'skill-skipped',
+          name: 'skipped-skill',
+          description: 'Skipped',
+          source: 'catalog',
+          origin: 'official',
+          version: '1.0.0',
+          agents: 'all',
+          on: true,
+        },
+      ],
+      skillUpdates: {
+        'skill-off': { id: 'skill-off', current: '1.0.0', latest: 'sha-new', hasUpdate: true },
+        'skill-skipped': {
+          id: 'skill-skipped',
+          current: '1.0.0',
+          latest: 'sha-skip',
+          hasUpdate: true,
+        },
+      },
+      servers: [
+        // Disabled community MCP with update + error + toolChanges
+        {
+          id: 'kettu:mcp-off',
+          name: 'mcp-off',
+          title: 'Disabled MCP',
+          source: 'kettu',
+          version: '1.0.0',
+          spec: {
+            type: 'http',
+            url: 'https://off.example.com',
+            transport: 'streamable-http',
+            headers: [],
+          },
+          agents: 'all',
+          on: false,
+        },
+        // Enabled OAuth MCP that was never signed in (disconnected) + skipped community update
+        {
+          id: 'kettu:mcp-never',
+          name: 'mcp-never',
+          title: 'Never Connected MCP',
+          source: 'kettu',
+          version: '1.0.0',
+          spec: {
+            type: 'http',
+            url: 'https://never.example.com',
+            transport: 'streamable-http',
+            headers: [],
+            oauth: { flow: 'browser' },
+          },
+          agents: 'all',
+          on: true,
+        },
+        // Enabled OAuth MCP that is connected despite a stale needs-sign-in check
+        {
+          id: 'mcp-connected',
+          name: 'mcp-connected',
+          title: 'Connected MCP',
+          source: 'registry',
+          version: '1.0.0',
+          spec: {
+            type: 'http',
+            url: 'https://ok.example.com',
+            transport: 'streamable-http',
+            headers: [],
+            oauth: { flow: 'browser' },
+          },
+          agents: 'all',
+          on: true,
+        },
+      ],
+      mcpChecks: {
+        'kettu:mcp-off': { state: 'error', reason: 'cannot-connect', detail: 'down' },
+        'kettu:mcp-never': { state: 'needs-sign-in' },
+        'mcp-connected': { state: 'needs-sign-in' },
+      },
+      connections: {
+        'kettu:mcp-never': { state: 'disconnected' },
+        'mcp-connected': { state: 'connected', account: 'alice' },
+      },
+      toolChanges: {
+        'kettu:mcp-off': {
+          serverId: 'kettu:mcp-off',
+          guard: 'hold',
+          added: [],
+          removed: [],
+          changed: [],
+          since: 1,
+        },
+        'mcp-deleted-orphan': {
+          serverId: 'mcp-deleted-orphan',
+          guard: 'hold',
+          added: [],
+          removed: [],
+          changed: [],
+          since: 1,
+        },
+      },
+      workflows: [
+        makeWorkflowEntry({ id: 'wf-off', enabled: false, approval: 'pending' }),
+        makeWorkflowEntry({ id: 'wf-skipped', enabled: true, approval: 'approved' }),
+      ],
+      installedThemes: [
+        {
+          id: 'theme-inactive',
+          name: 'Inactive Theme',
+          marketplace: { listingId: 'theme-listing-1', version: '1.0.0' },
+        },
+        {
+          id: 'theme-active',
+          name: 'Active Skipped Theme',
+          marketplace: { listingId: 'theme-listing-2', version: '1.0.0' },
+        },
+      ],
+      standings: {
+        'mcp-off': { state: 'listed', current: '2.0.0', versions: ['1.0.0', '2.0.0'] },
+        'mcp-never': { state: 'listed', current: '1.1.0', versions: ['1.0.0', '1.1.0'] },
+        'wf-listing-1': { state: 'listed', current: '1.3.0', versions: ['1.2.0', '1.3.0'] },
+        'theme-listing-1': { state: 'listed', current: '1.1.0', versions: ['1.0.0', '1.1.0'] },
+        'theme-listing-2': { state: 'listed', current: '1.2.0', versions: ['1.0.0', '1.2.0'] },
+      },
+      skippedUpdates: {
+        'native:sh.kettu.dynamic-island': '1.5.0',
+        'skill:skill-skipped': 'sha-skip',
+        'mcp:kettu:mcp-never': '1.1.0',
+        'wf:wf-skipped': '1.3.0',
+        'theme:theme-active': '1.2.0',
+      },
+    })
+
+    expect(summary.attentionCount).toBe(0)
+    expect(summary.updateCount).toBe(0)
+    expect(summary.mcpSignIn).toBe(0)
+    expect(summary.mcpToolChanges).toBe(0)
+    expect(summary.themesUpdates).toBe(0)
+    expect(deriveSidebarMarketplaceSignal(summary)).toBeNull()
+  })
+
+  it('still surfaces active recalls (wasEnabled true/omitted), expired OAuth MCPs, and newer versions past a skipped one', () => {
+    const summary = deriveMarketplaceUpdateSummary({
+      includeLocalNative: true,
+      includeLocalThemes: true,
+      activeThemeIds: ['theme-active'],
+      plugins: [
+        makePlugin({
+          id: 'p000000000002',
+          enabled: false,
+          recall: {
+            id: 'r-on',
+            reason: { en: 'Malicious', 'zh-CN': '恶意' },
+            recalledAt: 1,
+            stopped: true,
+            wasEnabled: true,
+          },
+        }),
+      ],
+      servers: [
+        {
+          id: 'mcp-expired',
+          name: 'mcp-expired',
+          title: 'Expired MCP',
+          source: 'registry',
+          version: '1.0.0',
+          spec: {
+            type: 'http',
+            url: 'https://exp.example.com',
+            transport: 'streamable-http',
+            headers: [],
+            oauth: { flow: 'browser' },
+          },
+          agents: 'all',
+          on: true,
+        },
+      ],
+      connections: {
+        'mcp-expired': { state: 'needs-reconnect', reason: 'expired' },
+      },
+      installedThemes: [
+        {
+          id: 'theme-active',
+          name: 'Active Theme',
+          marketplace: { listingId: 'theme-listing-2', version: '1.0.0' },
+        },
+      ],
+      standings: {
+        'theme-listing-2': {
+          state: 'listed',
+          current: '1.3.0',
+          versions: ['1.0.0', '1.2.0', '1.3.0'],
+        },
+      },
+      skippedUpdates: {
+        'theme:theme-active': '1.2.0',
+      },
+    })
+
+    expect(summary.pluginsError).toBe(1)
+    expect(summary.mcpSignIn).toBe(1)
+    expect(summary.attentionCount).toBe(2)
+    expect(summary.themesUpdates).toBe(1)
+    expect(summary.updateCount).toBe(1)
+    expect(deriveSidebarMarketplaceSignal(summary)).toEqual({ kind: 'attention', count: 2 })
+  })
 })
 
 describe('batch update outcome aggregation', () => {
