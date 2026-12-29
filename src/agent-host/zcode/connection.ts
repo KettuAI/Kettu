@@ -351,11 +351,12 @@ export class ZCodeConnection implements AgentConnection {
         : getEnv(context.env, 'HOME', this.platform)
       )?.trim() ||
         os.homedir())
-    const credsFile = zcodeCredentialsFile(context.env, this.home, this.platform)
+    const configEnv = this.configEnv()
+    const credsFile = zcodeCredentialsFile(configEnv, this.home, this.platform)
     this.cacheFile = context.kettuDir
       ? zcodeAccountCacheFile(context.kettuDir, credsFile, this.platform)
       : null
-    const dataBaseDir = zcodeDataBaseDir(context.env, this.home, this.platform)
+    const dataBaseDir = zcodeDataBaseDir(configEnv, this.home, this.platform)
     const sessionMapFile = context.kettuDir
       ? zcodeSessionMapFile(context.kettuDir, dataBaseDir, this.platform)
       : null
@@ -364,6 +365,15 @@ export class ZCodeConnection implements AgentConnection {
     )
     this.closed = new Promise<void>((resolve) => {
       this.resolveClosed = resolve
+    })
+  }
+
+  private configEnv(): Env {
+    return resolveZCodeConfigEnv({
+      env: this.context.env,
+      specEnv: this.context.spec.env,
+      home: this.home,
+      platform: this.platform,
     })
   }
 
@@ -745,7 +755,7 @@ export class ZCodeConnection implements AgentConnection {
   async readAuthStatus(): Promise<void> {
     this.assertOpen()
     const state = await inspectZCodeSignIn({
-      env: this.context.env,
+      env: this.configEnv(),
       home: this.home,
       platform: this.platform,
       cacheFile: this.cacheFile,

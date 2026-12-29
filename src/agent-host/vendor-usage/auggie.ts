@@ -1,7 +1,12 @@
 import type { PlanLimit } from '@shared/agent-host'
 import { amountLimit, number, object, type VendorUsage } from './common'
-import { runProgram } from '../adapter-install'
+import { runProgram, type ProgramOptions, type ProgramRun } from '../adapter-install'
 import { t } from '../i18n'
+import { isTransientOrProxyNetworkError } from '../proxy-health'
+import { SignInMissingError } from './stored-sign-in'
+
+const AUGGIE_AUTH_RE =
+  /\b(not logged in|not authenticated|unauthenticated|unauthorized|401|sign in|login required|no credentials)\b/i
 
 export function parseAuggieAccount(value: unknown, now: number): VendorUsage | null {
   const body = object(value)
@@ -33,8 +38,9 @@ export async function readAuggieAccount(
   env: NodeJS.ProcessEnv,
   cwd: string,
   now: number,
+  options?: { run?: (opts: ProgramOptions) => Promise<ProgramRun> },
 ): Promise<VendorUsage | null> {
-  const run = await runProgram({
+  const run = await (options?.run ?? runProgram)({
     program: command,
     args: [...args.filter((arg) => arg !== '--acp'), 'account', 'status', '--json'],
     cwd,
@@ -42,6 +48,23 @@ export async function readAuggieAccount(
     platform: process.platform,
     timeoutMs: 15_000,
   })
-  if (run.code !== 0 || run.error || run.timedOut) throw new Error(t('usageRead.auggieFailed'))
-  return parseAuggieAccount(JSON.parse(run.stdout), now)
+  if (run.code !== 0 || run.error || run.timedOut) {
+    const combined = `${run.stdout}\n${run.output.toString()}`
+    if (
+      !run.error &&
+      !run.timedOut &&
+      AUGGIE_AUTH_RE.test(combined) &&
+      !isTransientOrProxyNetworkError(combined)
+    ) {
+      throw new SignInMissingError('Auggie')
+    }
+    throw new Error(t('usageRead.auggieFailed'))
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(run.stdout)
+  } catch {
+    return null
+  }
+  return parseAuggieAccount(parsed, now)
 }
