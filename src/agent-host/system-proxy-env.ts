@@ -90,7 +90,8 @@ export function noProxyEntry(entry: string): string | null {
   if (isBypassRange(name))
     return parseBypassSubnet(name)?.address.includes(':') === false ? name : null
   const host = classifyHost(name)
-  if (host.bracketed) return host.canonicalIp ?? name.slice(1, -1)
+  // httpx matches mapped IPv6 by its literal spelling, not the embedded IPv4 address.
+  if (host.bracketed) return host.family === 4 ? name.slice(1, -1) : host.canonicalIp
   return /[[\]]/.test(name) ? null : name
 }
 
