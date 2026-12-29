@@ -2,8 +2,8 @@ import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } fro
 import type { IconSvgElement } from '@hugeicons/react'
 import {
   ArrowDown01Icon,
-  BubbleChatQuestionIcon,
   Cancel01Icon,
+  Chatting01Icon,
   MoreHorizontalIcon,
   SidebarRightIcon,
 } from '@hugeicons/core-free-icons'
@@ -25,7 +25,11 @@ import { summaryParts } from '@renderer/features/board/board-model'
 import { useBoardActivity, useBoardNews } from '@renderer/features/board/use-board-activity'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { useSwarmApprovals } from '@renderer/features/swarm/use-swarm-approvals'
-import { toggleSide } from '@renderer/features/side-window/side-actions'
+import { toggleAllFloats } from '@renderer/features/side-window/side-actions'
+import {
+  SideHeaderButton,
+  type SideToolState,
+} from '@renderer/features/side-window/side-header-menu'
 import { useSideTool } from '@renderer/features/side-window/use-sides'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { usePane } from '@renderer/features/split/pane-context'
@@ -63,7 +67,7 @@ import {
 } from '@renderer/stores/view'
 import { usePhoneWindow } from './narrow'
 import { reopenSidePanel } from './open-surfaces'
-import { requestSurfaceListFocus, SURFACE_ICON } from './surface-rows'
+import { requestSurfaceListFocus, SURFACE_ICON } from './surface-icons'
 import { PaneIcon } from './panel-button'
 import { BarGroup } from './top-bar'
 import {
@@ -157,21 +161,33 @@ export function HeaderTools({
           menu={menu}
         />
       )}
-      {buttons.map((tool) => (
-        <BarButton
-          key={tool.id}
-          id={tool.id}
-          label={tool.label}
-          icon={tool.icon}
-          mark={tool.dot}
-          shortcut={tool.shortcut}
-          running={tool.running}
-          pressed={tool.open}
-          onClick={tool.onSelect}
-        >
-          {tool.dot && <span aria-hidden data-tool={tool.id} className={dotClass(tool.dot)} />}
-        </BarButton>
-      ))}
+      {buttons.map((tool) =>
+        tool.id === 'side' && sessionId && tool.sideState ? (
+          <SideHeaderButton
+            key={tool.id}
+            sessionId={sessionId}
+            side={tool.sideState}
+            shortcut={tool.shortcut}
+            onFocusPane={() => {
+              if (pane && !pane.focused) focusPane(pane.paneId)
+            }}
+          />
+        ) : (
+          <BarButton
+            key={tool.id}
+            id={tool.id}
+            label={tool.label}
+            icon={tool.icon}
+            mark={tool.dot}
+            shortcut={tool.shortcut}
+            running={tool.running}
+            pressed={tool.open}
+            onClick={tool.onSelect}
+          >
+            {tool.dot && <span aria-hidden data-tool={tool.id} className={dotClass(tool.dot)} />}
+          </BarButton>
+        ),
+      )}
       <ClosePaneButton />
       <SidePanelButton panel={panel} projectPath={projectPath} hiddenTools={hidden} />
     </BarGroup>
@@ -190,6 +206,8 @@ interface Tool {
   shortcut?: string
   /** Draws running dots in place of its icon. */
   running?: boolean
+  /** Extra state carried for the side chat header menu button. */
+  sideState?: SideToolState
   onSelect: () => void
 }
 
@@ -313,12 +331,13 @@ function useBarTools({
   if (side && sessionId) {
     tools.push({
       id: 'side',
-      icon: BubbleChatQuestionIcon,
+      icon: Chatting01Icon,
       ...side,
+      sideState: side,
       shortcut: sideShortcut,
       onSelect: () => {
         if (context && !context.focused) focusPane(context.paneId)
-        toggleSide(sessionId)
+        toggleAllFloats(sessionId)
       },
     })
   }

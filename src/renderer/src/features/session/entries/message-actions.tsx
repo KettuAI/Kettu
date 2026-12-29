@@ -283,7 +283,8 @@ export const ReplyFooter = memo(
         setForking(false)
       }
     }
-    const inSide = useSideChat() !== null
+    const sideChat = useSideChat()
+    const inSide = sideChat !== null
     const showFork = forkAt !== null && session?.origin === 'user' && !inSide
     const blocked = session?.blocked ?? false
     const forkLabel = forking
@@ -354,7 +355,11 @@ export const ReplyFooter = memo(
         )}
         <div className={cn('ks-reply-foot', animation)} data-shown={shown ? '' : undefined}>
           <div className="ks-reply-foot__actions">
-            {inSide && <BringBack onClick={() => bringBack(sessionId, replyText(), 'answer')} />}
+            {sideChat && (
+              <BringBack
+                onClick={() => bringBack(sessionId, replyText(), 'answer', sideChat.place)}
+              />
+            )}
             <MessageActions
               quiet={false}
               onCopy={() => copyOrTell(replyText())}

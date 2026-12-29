@@ -6839,8 +6839,12 @@
         "description": "将键盘焦点切回会话消息输入框。"
       },
       "sideChat": {
-        "name": "开关侧聊",
-        "description": "打开侧聊小窗，已打开时收起。"
+        "name": "收起或放回侧聊浮窗",
+        "description": "收起全部侧聊浮窗，再按一次原样放回。"
+      },
+      "newSideChat": {
+        "name": "新侧聊",
+        "description": "在默认位置新开一段侧聊。"
       },
       "toggleTerminal": {
         "name": "显示或隐藏终端",

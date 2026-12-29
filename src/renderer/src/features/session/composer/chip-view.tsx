@@ -4,7 +4,7 @@ import {
   Alert02Icon,
   BrowserIcon,
   BubbleChatIcon,
-  BubbleChatQuestionIcon,
+  Chatting01Icon,
   Cancel01Icon,
   ComputerTerminal01Icon,
   SmartPhone01Icon,
@@ -200,7 +200,7 @@ function QuoteBody({ chip }: { chip: Extract<Chip, { kind: 'quote' }> }) {
   return (
     <>
       <Glyph
-        icon={chip.quote.side ? BubbleChatQuestionIcon : QuoteDownIcon}
+        icon={chip.quote.side ? Chatting01Icon : QuoteDownIcon}
         className="size-3 shrink-0 text-tertiary"
       />
       <span className="min-w-0 truncate">{chip.label}</span>
