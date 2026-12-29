@@ -11,7 +11,24 @@ const ESCAPES = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\
 const LOCAL_URL =
   /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{1,5}(?!\d)(?:[/?#][^\s"'<>`\x00-\x1f\x7f]*)?/gi
 /* eslint-enable no-control-regex */
-const TRAILING_PUNCTUATION = /[.,;:!?'")\]}]+$/
+const TRAILING_PUNCTUATION = /[.,;:!?'")\]}]/
+
+/** Drops the punctuation after a URL, but not a closing bracket that pairs with one inside it. */
+function trimUrl(url: string): string {
+  // How many more of each closing bracket the URL has than opening ones.
+  const spare: Record<string, number> = {}
+  for (const [open, close] of ['()', '[]', '{}']) {
+    spare[close!] = url.split(close!).length - url.split(open!).length
+  }
+  let end = url.length
+  for (; TRAILING_PUNCTUATION.test(url.charAt(end - 1)); end--) {
+    const left = spare[url.charAt(end - 1)]
+    if (left === undefined) continue
+    if (left <= 0) break
+    spare[url.charAt(end - 1)] = left - 1
+  }
+  return url.slice(0, end)
+}
 
 /**
  * The last address on this computer with a port in a terminal's output, such as a dev server's
@@ -21,7 +38,7 @@ export function findLocalUrl(text: string): string | null {
   let found: string | null = null
   for (const match of text.replace(ESCAPES, '').matchAll(LOCAL_URL)) found = match[0]
   if (!found) return null
-  return found.replace(TRAILING_PUNCTUATION, '').replace(/^(https?:\/\/)0\.0\.0\.0/i, '$1localhost')
+  return trimUrl(found).replace(/^(https?:\/\/)0\.0\.0\.0/i, '$1localhost')
 }
 
 /** One line as it ends up on screen: a carriage return starts it over, a backspace erases. */
