@@ -17,8 +17,12 @@ const DURATION = /^[\d.,]+\s*(?:ms|s|sec|min|m|秒|毫秒|分|分钟|小时)$/i
 const PART = /(\d+)\s*\/\s*(\d+)/
 const IS_PART = /(?:^|\s)\d+\s*\/\s*\d+(?:\s*(?:项|个|条|tests?|checks?))?(?:$|[，,\s])/i
 
-const withoutPart = (cell: string): string =>
-  cell.replace(PART, '').replace(/^\s*(?:项|个|条|tests?|checks?)?[\s，,]*/i, '')
+const partLabel = (part: RegExpExecArray): CardState | null =>
+  stateOf(
+    part.input
+      .slice(part.index + part[0].length)
+      .replace(/^\s*(?:项|个|条|tests?|checks?)?[\s，,]*/i, ''),
+  )
 
 export function readChecks(card: ReplyCard): Check[] {
   const head = card.head ?? []
@@ -39,9 +43,10 @@ export function readChecks(card: ReplyCard): Check[] {
     const partCell = [said, ...rest].find((cell) => IS_PART.test(cell))
     const part = PART.exec(partCell ?? '')
     const [got, of] = part ? [Number(part[1]), Number(part[2])] : [0, 0]
-    let state = stateOf(said) ?? stateOf(withoutPart(said))
-    // Only a failure label in the fraction's own state cell makes the numerator a failure count.
-    const countsFailures = partCell === said && state === 'bad'
+    // A leading failure mark describes the row, even when the fraction says "8/10 passed".
+    const label = part && partLabel(part)
+    let state = stateOf(said) ?? (partCell === said ? label : null)
+    const countsFailures = label === 'bad'
     const lost = countsFailures ? Math.min(got, of) : Math.max(0, of - got)
     if (countsFailures && got === 0 && of > 0) state = 'ok'
     if (lost > 0 && (state === null || state === 'ok')) state = 'bad'

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { parseReplyCard, REPLY_CARD_KINDS } from '@shared/reply-cards'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { Markdown } from '@renderer/features/session/markdown'
+import { countChecks, readChecks } from '@renderer/features/session/reply-cards/read-checks'
 import { readCode } from '@renderer/features/session/reply-cards/read-code'
 import ReplyCardView from '@renderer/features/session/reply-cards/reply-card'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -294,6 +295,30 @@ describe('#12081 turning reply cards Off preserves draft bodies, code, and app s
     expect(container.textContent).toContain('before.png')
     expect(container.textContent).toContain('after.png')
     guard.expectNoCrash('compare images plain')
+  })
+})
+
+describe('checks count the label on the fraction (#12077)', () => {
+  it.each([
+    ['10/10 failed', '', 0, 10, 'bad'],
+    ['10/10 失败', '', 0, 10, 'bad'],
+    ['8/10 failed', '', 2, 8, 'bad'],
+    ['2/10 failed', '', 8, 2, 'bad'],
+    ['0/10 failed', '', 10, 0, 'ok'],
+    ['0/0 failed', '', 0, 0, 'bad'],
+    ['12/10 failed', '', 0, 10, 'bad'],
+    ['8/10', '', 8, 2, 'bad'],
+    ['10/10 passed', '', 10, 0, 'ok'],
+    ['❌ 0/10 passed', '', 0, 10, 'bad'],
+    ['❌ 8/10 passed', '', 8, 2, 'bad'],
+    ['failed 0/10', '', 0, 10, 'bad'],
+    ['failed', '8/10', 8, 2, 'bad'],
+    ['failed', '10/10 failed', 0, 10, 'bad'],
+  ])('reads %s with detail "%s"', (label, detail, passed, lost, state) => {
+    const source = `| Name | State | Detail |\n|---|---|---|\n| API | ${label} | ${detail} |`
+    const checks = readChecks(parseReplyCard('checks', source, true))
+    expect(checks).toMatchObject([{ state, parts: { passed, lost } }])
+    expect(countChecks(checks)).toEqual({ ok: passed, bad: lost, warn: 0, wait: 0 })
   })
 })
 
