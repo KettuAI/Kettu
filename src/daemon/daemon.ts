@@ -30,8 +30,7 @@ import {
   setVerboseRecords,
   verboseRecords,
 } from '@shared/log/process-log'
-import { clearDaemonVerboseFiles, DaemonPerfController } from './perf'
-import type { DiagnosticsStatus } from '@shared/remote/host-admin'
+import { clearDaemonVerboseFiles, createDaemonDiagnostics, DaemonPerfController } from './perf'
 import { matchLocale, resolveLocale } from '@shared/locale'
 import type { MarketAccount, MarketCall } from '@shared/market-publish'
 import { parsePluginSyncBackendId } from '@shared/plugin-sync'
@@ -1093,15 +1092,16 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     }
 
     let admin: HostAdmin | null = null
-    const daemonDiagnosticsStatus = (
-      debug: DebugStatus = debugPorts?.status() ?? DEBUG_OFF,
-    ): DiagnosticsStatus => ({
-      recording: null,
-      debug,
-      canRecord: false,
-      canClearVerbose: logFolder() !== null,
-      canRestartNormally: false,
+    const daemonDiagnostics = createDaemonDiagnostics({
+      perf: () => perfControl,
+      debug: () => debugPorts?.status() ?? DEBUG_OFF,
+      canClearVerbose: () => logFolder() !== null,
+      clearVerbose: async () => {
+        const folder = logFolder()
+        if (folder) await clearDaemonVerboseRecords(folder)
+      },
     })
+    const daemonDiagnosticsStatus = daemonDiagnostics.status
     // Taken once the socket is this run's, so a second `kettu run` leaves the service's marker be.
     const marked = await takeDebugRun(options.dataPath).catch((error: unknown) => {
       log.warn(`Could not read the debug marker: ${(error as Error).message}`)
@@ -1845,18 +1845,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         account,
         log,
       }),
-      diagnostics: {
-        status: () => daemonDiagnosticsStatus(),
-        clearVerbose: async () => {
-          const folder = logFolder()
-          if (folder) await clearDaemonVerboseRecords(folder)
-        },
-      },
+      diagnostics: daemonDiagnostics.admin,
       storage: storageCleanup,
     })
     perfControl = new DaemonPerfController((perf) => {
       const verbose = verboseRecords()
       running.setLogLevel(verbose || debugPorts ? 'debug' : 'info', verbose, perf)
+      admin?.diagnosticsChanged(daemonDiagnosticsStatus())
     })
     /** Applies the detailed records setting to the daemon and its agent host, until it ends. */
     const applyVerbose = (): void => {

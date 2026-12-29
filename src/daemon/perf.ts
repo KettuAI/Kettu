@@ -3,8 +3,13 @@
 
 import { readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
+import type { DebugStatus } from '@shared/debug'
+import type { PerfRecording } from '@shared/perf'
+import type { DiagnosticsStatus, RecordedSpan } from '@shared/remote/host-admin'
+import { RECORDING_MAX_MS } from '@shared/report'
 import { startNodePerfMonitor, type NodePerfMonitorHandle } from '@shared/log/perf-node'
-import { setPerfSampling, VERBOSE_PREFIX } from '@shared/log/process-log'
+import { setPerfSampling, VERBOSE_PREFIX, writePerfRecord } from '@shared/log/process-log'
+import type { AdminDiagnostics } from '../main/host-admin'
 
 export const DEFAULT_PERF_MINUTES = 30
 export const MAX_PERF_MINUTES = 24 * 60
@@ -21,6 +26,7 @@ export interface DaemonPerfResult {
 
 export class DaemonPerfController {
   private readonly monitor: NodePerfMonitorHandle
+  private manualStartedAt: number | null = null
   private manualUntil: number | null = null
   private timer: NodeJS.Timeout | null = null
   private debugOn = false
@@ -39,6 +45,7 @@ export class DaemonPerfController {
 
   private effective(): boolean {
     if (this.manualUntil !== null && this.manualUntil <= Date.now()) {
+      this.manualStartedAt = null
       this.manualUntil = null
       this.clearTimer()
     }
@@ -49,6 +56,18 @@ export class DaemonPerfController {
     const perf = this.effective()
     setPerfSampling(perf)
     this.onSync(perf)
+  }
+
+  /** Active manual or remote performance recording window, or null when idle. */
+  recordingState(): PerfRecording | null {
+    if (this.manualStartedAt === null || this.manualUntil === null) return null
+    if (this.manualUntil <= Date.now()) {
+      this.manualStartedAt = null
+      this.manualUntil = null
+      this.clearTimer()
+      return null
+    }
+    return { startedAt: this.manualStartedAt, endsAt: this.manualUntil }
   }
 
   /** Updates debug / verbose state that independently enables L1 perf sampling. */
@@ -66,14 +85,18 @@ export class DaemonPerfController {
     if (on) {
       const clamped = Math.max(1, Math.min(MAX_PERF_MINUTES, Math.round(minutes)))
       const durationMs = clamped * MINUTE_MS
-      this.manualUntil = Date.now() + durationMs
+      const now = Date.now()
+      this.manualStartedAt = now
+      this.manualUntil = now + durationMs
       this.timer = setTimeout(() => {
         this.timer = null
+        this.manualStartedAt = null
         this.manualUntil = null
         this.sync()
       }, durationMs)
       this.timer.unref()
     } else {
+      this.manualStartedAt = null
       this.manualUntil = null
     }
     this.sync()
@@ -84,10 +107,79 @@ export class DaemonPerfController {
     }
   }
 
+  /** Starts a remote-initiated local performance recording session (max 30 min, no verbose). */
+  startRecording(maxMs = RECORDING_MAX_MS): PerfRecording {
+    const existing = this.recordingState()
+    if (existing) return existing
+    const now = Date.now()
+    const durationMs = Math.max(1_000, Math.min(MAX_PERF_MINUTES * MINUTE_MS, Math.round(maxMs)))
+    this.clearTimer()
+    this.manualStartedAt = now
+    this.manualUntil = now + durationMs
+    writePerfRecord('daemon', 'recording', { state: 'start', source: 'remote' })
+    this.timer = setTimeout(() => {
+      this.timer = null
+      this.manualStartedAt = null
+      this.manualUntil = null
+      writePerfRecord('daemon', 'recording', { state: 'stop', source: 'timeout' })
+      this.sync()
+    }, durationMs)
+    this.timer.unref()
+    this.sync()
+    return { startedAt: this.manualStartedAt, endsAt: this.manualUntil }
+  }
+
+  /** Stops an active manual/remote performance recording and returns its recorded span. */
+  stopRecording(): RecordedSpan | null {
+    const existing = this.recordingState()
+    if (!existing) return null
+    this.clearTimer()
+    this.manualStartedAt = null
+    this.manualUntil = null
+    const now = Date.now()
+    writePerfRecord('daemon', 'recording', { state: 'stop', source: 'remote' })
+    this.sync()
+    return { from: existing.startedAt, to: now }
+  }
+
   stop(): void {
     this.clearTimer()
+    this.manualStartedAt = null
     this.manualUntil = null
     this.monitor.stop()
+  }
+}
+
+/** Builds daemon diagnostics status and host-admin RPC handlers for `daemon.ts`. */
+export function createDaemonDiagnostics(deps: {
+  perf(): DaemonPerfController | null
+  debug(): DebugStatus
+  canClearVerbose(): boolean
+  clearVerbose(): Promise<void>
+}): { status: (debug?: DebugStatus) => DiagnosticsStatus; admin: AdminDiagnostics } {
+  const status = (debug: DebugStatus = deps.debug()): DiagnosticsStatus => ({
+    recording: null,
+    perfRecording: deps.perf()?.recordingState() ?? null,
+    debug,
+    canRecord: false,
+    canPerfRecord: true,
+    canClearVerbose: deps.canClearVerbose(),
+    canRestartNormally: false,
+  })
+  return {
+    status,
+    admin: {
+      status: () => status(),
+      startPerfRecording: () => {
+        deps.perf()?.startRecording()
+        return status()
+      },
+      stopPerfRecording: () => {
+        const span = deps.perf()?.stopRecording() ?? null
+        return { status: status(), span }
+      },
+      clearVerbose: deps.clearVerbose,
+    },
   }
 }
 

@@ -1687,6 +1687,14 @@
       "recording": "录制中…",
       "stop": "结束并报告"
     },
+    "perfRecord": {
+      "name": "性能记录",
+      "description": "免重启在本地采样帧率、事件循环与切换耗时，最长 30 分钟；不开调试端口、不录对话和代码，绝不自动上报。",
+      "keywords": "性能 卡顿 慢 帧率 诊断 采样 performance perf stutter lag slow",
+      "start": "开始记录",
+      "stop": "结束并报告",
+      "includedInSteps": "已随复现步骤记录"
+    },
     "logs": {
       "name": "日志",
       "description": "Kettu 做过什么，保留 14 天，密钥已隐去，不含对话内容。",
