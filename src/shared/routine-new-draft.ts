@@ -469,7 +469,10 @@ export function resolveInitialNewRoutineForm(
         botId,
         deliverTo: botId === null ? null : (scopedDraft.deliverTo ?? null),
         schedule: cloneRoutineSchedule(scopedDraft.schedule),
-        carried: scopedDraft.carried,
+        carried: scopedDraft.carried && {
+          ...scopedDraft.carried,
+          inheritBotAgent: botId !== null && scopedDraft.carried.inheritBotAgent,
+        },
       },
     }
   }

@@ -758,12 +758,10 @@ function NewRoutineForm({
   const [values, setValues] = useState<OptionValues>(initial.form.values)
   const [carried, setCarried] = useState(initial.form.carried)
   const unfollow = () => setCarried((kept) => kept && { ...kept, inheritBotAgent: false })
-  const [botId, setBotId] = useState<string | null>(initial.form.botId)
-  const follows = carried?.inheritBotAgent === true && botId !== null
   const agentAvailability = useAgentsStore((s) =>
     agentId === null ? true : checkHostAgentAvailability(s, agentId, hostId),
   )
-  if (!follows && agentId !== null && agentAvailability === false) {
+  if (!carried?.inheritBotAgent && agentId !== null && agentAvailability === false) {
     const nextAgent = resolvedDefaultAgent === agentId ? null : resolvedDefaultAgent
     setUserPickedAgent(false)
     setAgentId(nextAgent)
@@ -781,7 +779,9 @@ function NewRoutineForm({
     initial.form.permissionMode,
   )
   const [allowSubsessions, setAllowSubsessions] = useState(initial.form.allowSubsessions)
+  const [botId, setBotId] = useState<string | null>(initial.form.botId)
   // Until it is sent, a copy that follows its Bot shows the agent, model and effort the Bot has.
+  const follows = carried?.inheritBotAgent === true && botId !== null
   const followed = useBotsStore((s) => (follows ? s.byId[botId] : undefined))
   const followedEntry = useAgentOptionsStore(
     (s) => followed && optionsOn(s, hostId)[followed.agentId],
@@ -974,7 +974,8 @@ function NewRoutineForm({
           projectPath,
           ...(readRoots.length > 0 ? { readRoots } : {}),
           options: follows ? [] : routineOptions(entry, values, agentId),
-          ...carried,
+          ...(follows ? { inheritBotAgent: true } : {}),
+          ...(carried?.reportPolicy ? { reportPolicy: carried.reportPolicy } : {}),
           trigger: { kind: 'schedule', schedule },
           scope,
           ...(permissionMode !== null ? { permissionMode } : {}),
@@ -1186,6 +1187,7 @@ function NewRoutineForm({
                 setValues(next.values)
                 setReadRoots(next.readRoots)
                 setBotId(next.botId)
+                unfollow()
                 setDeliverTo(null)
               }
             }}
@@ -1246,7 +1248,7 @@ function NewRoutineForm({
             onBotId={(nextBotId) => {
               if (nextBotId !== null && resolveBotHome(nextBotId) !== hostId) return
               markDirty()
-              unfollow()
+              if (nextBotId !== botId) unfollow()
               setBotId(nextBotId)
               setDeliverTo(null)
             }}
