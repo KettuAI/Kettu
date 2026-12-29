@@ -331,6 +331,9 @@ export class DecisionCards {
       await this.host.sendWithOptionalUnarchive(sessionId, true, send)
       return true
     }
+    // A reply is the user's own, so it calls off an archive due at the end of the running turn.
+    const turn = this.host.live.get(sessionId)?.turn
+    if (turn && !turn.ended) turn.userInterrupted = true
     try {
       await send()
       return true
