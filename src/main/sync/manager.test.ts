@@ -7381,4 +7381,35 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
       })
     }
   })
+
+  it('deduplicates skipped local/dev plugin warnings across syncs (#13365)', async () => {
+    const adapter = new InMemoryHostAdapter()
+    const warnings: string[] = []
+    const localPlugin = (id: string) =>
+      ({ id, source: { kind: 'local' }, development: true }) as unknown as InstalledKettuPlugin
+    adapter.plugins.set('local:a', localPlugin('p-local-a'))
+    adapter.plugins.set('local:a-dup', localPlugin('p-local-a'))
+    const manager = new ConfigSyncManager({
+      accountId: 'acc-13365',
+      deviceId: 'dev-a',
+      dataDir: await makeTempDir('kettu-sync-13365-'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: new FakeSyncVaultServer('kettu-cloud'),
+      adapter,
+      enabledDomains: ['plugins'],
+      requireExecutableGate: false,
+      log: { warn: (msg) => warnings.push(msg) },
+    })
+    await manager.initializeNewKey()
+    await manager.sync()
+    adapter.plugins.set('local:b', localPlugin('p-local-b'))
+    await manager.sync()
+    expect(warnings.filter((w) => w.includes('p-local-a'))).toHaveLength(1)
+    expect(warnings.filter((w) => w.includes('p-local-b'))).toHaveLength(1)
+    adapter.plugins.clear()
+    await manager.sync()
+    adapter.plugins.set('local:a', localPlugin('p-local-a'))
+    await manager.sync()
+    expect(warnings.filter((w) => w.includes('p-local-a'))).toHaveLength(2)
+  })
 })
