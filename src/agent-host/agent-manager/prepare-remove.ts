@@ -10,6 +10,7 @@ const REFRESH_SETTLE_TIMEOUT_MS = 5_000
 export interface PrepareRemoveDeps {
   cancelAgyLogin(agentId: AgentId): void
   stopProcess(slot: Slot): Promise<void>
+  stopAccountServers(slot: Slot): Promise<void>
   cancelAntigravityUsage(slot: Slot): Promise<void>
 }
 
@@ -20,6 +21,7 @@ function inFlightRefreshes(slot: Slot): Promise<unknown>[] {
     slot.optionsRun,
     slot.firstOptionsRun,
     slot.providersRun,
+    slot.providerActionRun,
     slot.balanceRun,
     slot.claudeAuthStatusRun,
     slot.grokIdentityRun,
@@ -57,7 +59,11 @@ export async function prepareSlotForRemoval(deps: PrepareRemoveDeps, slot: Slot)
     clearTimeout(slot.resetsRetry)
     slot.resetsRetry = null
   }
-  await Promise.allSettled([deps.stopProcess(slot), deps.cancelAntigravityUsage(slot)])
+  await Promise.allSettled([
+    deps.stopProcess(slot),
+    deps.stopAccountServers(slot),
+    deps.cancelAntigravityUsage(slot),
+  ])
   await settleWithin(inFlightRefreshes(slot), REFRESH_SETTLE_TIMEOUT_MS)
   // Stop once more in case an in-flight refresh raced a spawn right before `slot.removing` flipped.
   if (slot.launched || slot.starting || slot.stopping) {

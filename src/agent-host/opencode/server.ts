@@ -242,8 +242,11 @@ type ServerLaunch = Pick<HostedContext, 'def' | 'spec' | 'env' | 'spawn'>
 export const startServer: StartServer = (context, signal) => launch(context, signal, false)
 
 /** An account operation has no session to stop its process if it ignores EOF. */
-export function startAccountServer(context: ServerLaunch): Promise<RunningServer> {
-  return launch(context, undefined, true)
+export function startAccountServer(
+  context: ServerLaunch,
+  signal?: AbortSignal,
+): Promise<RunningServer> {
+  return launch(context, signal, true)
 }
 
 /**
@@ -255,6 +258,7 @@ async function launch(
   signal: AbortSignal | undefined,
   temporary: boolean,
 ): Promise<RunningServer> {
+  signal?.throwIfAborted()
   const { spec, env } = context
   const password = randomBytes(32).toString('base64url')
   addLogSecret(password)
@@ -271,7 +275,8 @@ async function launch(
       command: spec.command,
       args: [...prefix, 'serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0'],
       env: { ...env, ...spec.env, OPENCODE_PASSWORD: password },
-      signal: signal ? AbortSignal.any([signal, abandoned.signal]) : abandoned.signal,
+      // The manager stops account children itself and waits for their process trees.
+      signal: signal && !temporary ? AbortSignal.any([signal, abandoned.signal]) : abandoned.signal,
     })
   } catch (error) {
     removeLogSecret(password)

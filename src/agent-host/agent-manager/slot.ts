@@ -260,6 +260,8 @@ export class Slot {
   providersNextReadAt = 0
   modelProviders: ModelProvider[] | null = null
   providerActionRun: Promise<void> | null = null
+  /** Invalidate account clients before replacing the CLI or removing this agent's folder. */
+  openCodeAccountAbort: AbortController | null = null
   /** DeepSeek Harness's balance at DeepSeek, on an API key or a DeepSeek account. */
   balance: ProviderUsage | null = null
   /** The DeepSeek Harness sign-in route the balance was read for. */

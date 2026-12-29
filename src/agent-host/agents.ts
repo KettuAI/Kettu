@@ -258,7 +258,7 @@ import { RefusedLightModels } from './light-refusals'
 import { installOffer, npmConfigKeys, parseNpmConfig, type NpmConfig } from './install-offer'
 import { CliVersions, type CliProbeOptions, type CliVersion } from './installed-cli'
 import { installManifestBinary, manifestUpdateCommand } from './manifest-binary-update'
-import { openCodeClientFor } from './agent-manager/opencode'
+import { openCodeClientFor, stopOpenCodeAccounts } from './agent-manager/opencode'
 import type { OpenCodeClient } from './opencode/client'
 import { fingerprintOpenCodeUserConfig } from './opencode/config-fingerprint'
 import { OpenCodeFolders } from './opencode/folders'
@@ -639,6 +639,7 @@ export class AgentManager {
       {
         cancelAgyLogin: (id) => this.agyLogin.cancel(id),
         stopProcess: (target) => this.stopProcess(target),
+        stopAccountServers: (target) => this.stopAccountServers([target]),
         cancelAntigravityUsage: (target) => this.usageLimits.cancelAntigravityUsage(target),
       },
       slot,
@@ -2401,6 +2402,12 @@ export class AgentManager {
       },
       stop: (child, tools) => this.stopChild(slot, child, tools),
     }
+  }
+
+  private stopAccountServers(slots: Slot[]): Promise<void> {
+    return stopOpenCodeAccounts(slots, this.accountServers, this.deps.platform, (slot, child) =>
+      this.stopChild(slot, child, this.tools()),
+    )
   }
 
   /** Stops a process a run in the host spawned as `stopProcess` stops an agent's own. */
@@ -4227,12 +4234,12 @@ export class AgentManager {
    */
   private async stopRunningForWindowsCliUpdate(h: Harness): Promise<void> {
     const agents = this.agentsOf(h)
+    const accounts = new Set(this.accountServers.values())
     const hasRunning = agents.some((slot) =>
-      Boolean(slot.launched || slot.starting || this.givenUpRuns(slot)),
+      Boolean(slot.launched || slot.starting || accounts.has(slot) || this.givenUpRuns(slot)),
     )
-    if (!hasRunning) return
-    const busyCountOf = (slot: Slot): number => busySessionCount(slot, this.hooks)
-    if (agents.some((slot) => busyCountOf(slot) > 0)) {
+    if (!hasRunning) return this.stopAccountServers(agents)
+    if (agents.some((slot) => busySessionCount(slot, this.hooks) > 0)) {
       throw new HostError('busy', t('agent.closeSessionsFirst', { agent: h.def.name }))
     }
     for (const slot of agents) {
@@ -4248,6 +4255,7 @@ export class AgentManager {
     }
     await this.stopAutoUpdate(h)
     await Promise.all(agents.map((slot) => this.stopProcess(slot)))
+    await this.stopAccountServers(agents)
     if (agents.some((slot) => this.givenUpRuns(slot))) {
       throw new HostError('busy', t('agent.stillRunning', { agent: h.def.name }))
     }
