@@ -4,10 +4,11 @@
 
 import type { SessionSummary } from './agent-host'
 import { harnessOf, isExternalAgent } from './agents'
-import type { AgentId } from './thread'
+import { isRankedHarness, safeUnrankedModeValue } from './permission-modes'
+import type { AgentId, ConfigOption } from './thread'
 
-/** What its agent may do: only look, or what the session it belongs to lets it do. */
-export type SideAccess = 'read' | 'follow'
+/** What its agent may do: only look, ask before edits, or what the session it belongs to lets it do. */
+export type SideAccess = 'read' | 'ask' | 'follow'
 
 /** A passage of the session a side chat was asked about, which the session's thread marks. */
 export interface SidePassage {
@@ -24,6 +25,10 @@ export interface SideSession {
   access: SideAccess
   /** When its agent last read the main conversation; null until its first question. */
   readAt: number | null
+  /** Whether this side chat's own agent can be held to read-only. */
+  readOnly?: boolean
+  /** Whether this side chat's own agent has an asking mode when it cannot be held to read-only. */
+  canAsk?: boolean
   passages?: SidePassage[]
 }
 
@@ -63,6 +68,25 @@ export function lookingMode(agentId: AgentId): string | null {
     default:
       return null
   }
+}
+
+/** Whether Kettu can hold `agentId` to read-only in a side chat. */
+export function canHoldSideReadOnly(agentId: AgentId): boolean {
+  return stopsTools(agentId) || lookingMode(agentId) !== null
+}
+
+/**
+ * Whether `agentId` has an asking permission mode when it cannot be held to read-only.
+ * Ranked harnesses always offer a rank-1 asking mode; unranked harnesses depend on their offered
+ * mode choices.
+ */
+export function canAskBeforeEdit(agentId: AgentId, config?: readonly ConfigOption[]): boolean {
+  if (canHoldSideReadOnly(agentId)) return true
+  if (isRankedHarness(harnessOf(agentId))) return true
+  if (!config || config.length === 0) return false
+  const mode = config.find((option) => option.category === 'mode' && option.type === 'select')
+  if (!mode || !mode.choices?.length) return false
+  return safeUnrankedModeValue(mode.choices.map((choice) => choice.value)) !== null
 }
 
 export function sideWay(agentId: AgentId, forks: boolean): SideWay {

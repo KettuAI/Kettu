@@ -1895,6 +1895,7 @@
     "roleClearedTitle": "{{agent}} 退出角色「{{role}}」",
     "roleClearedCarried_other": "{{agent}} 退出角色「{{role}}」· 带上前面 {{count}} 轮",
     "omitted_other": "带过去的内容。还有 {{count}} 轮没带，它能用读历史的工具取回。",
+    "omittedShort_other": "省掉了 {{count}} 轮",
     "whole": "带过去的内容。",
     "summarize": "已要求它先总结前面的对话再接着做",
     "atLimit": {
@@ -3090,6 +3091,9 @@
       "read": "只看不改",
       "readNote": "能读文件、搜索、跑只读命令",
       "cannotHold": "{{agent}} 不能限制成只看不改",
+      "ask": "改动前先问",
+      "askNote": "动文件或跑命令前会先问你",
+      "cannotAskNote": "用工具前不会先问你",
       "follow": "跟随主对话",
       "followNote": "现在：{{mode}}"
     },
@@ -3101,8 +3105,21 @@
     },
     "model": {
       "label": "模型：{{model}}",
-      "same": "模型跟主对话一样，才用得上它的缓存。",
-      "keepToChange": "转为独立会话再换模型"
+      "mainUsing": "主对话在用",
+      "tooLong": "放不下这段对话",
+      "revert": "换回",
+      "costLead": "用不上缓存，这一问重读",
+      "costAmount": "约 {{tokens}} token",
+      "costTail": "，只这一次",
+      "costUnknown": "用不上缓存，这一问重读整段对话，只这一次",
+      "costTip": "换成 {{model}} 以后，这一问按它的价钱把对话重读一遍，追问就读得到缓存了。换回 {{back}} 就不用重读。",
+      "costTipNoBack": "换成 {{model}} 以后，这一问按它的价钱把对话重读一遍，追问就读得到缓存了。",
+      "takeover": "由 {{agent}} 接手，用它的额度重读一遍",
+      "takeoverTip": "主对话和这段侧聊会以文字带给 {{agent}}，它从头读一遍，用的是它自己的额度。",
+      "roleChange": "从下一问起切换为角色「{{role}}」",
+      "roleClear": "从下一问起退出角色「{{role}}」",
+      "cannotHoldAsk": "它不能限制成只看不改，动文件前会先问你",
+      "cannotHoldNoAsk": "它不能限制成只看不改，用工具前也不会问你"
     },
     "read": "已读到主对话 {{time}}",
     "readOn_other": "主对话多了 {{count}} 轮，已读到 {{time}}",
