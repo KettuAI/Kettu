@@ -353,13 +353,31 @@ function selectorFunction(sourceCode, raw) {
  * @typedef {{ node: any; noun: string; where: string }} ShallowHit
  */
 
+/** @param {any} sc @param {any} call @param {Set<any>} seen */
+function helperFn(sc, call, seen) {
+  if (call.callee?.type !== 'Identifier' || seen.size >= 4) return null
+  const fn = selectorFunction(sc, call.callee)
+  return fn && !seen.has(fn) ? fn : null
+}
+
+/** @param {any} expr @param {any} sc @param {Set<any>} seen @returns {boolean} */
+function helperReturnsFresh(expr, sc, seen) {
+  const inner = unwrapExpression(expr)
+  if (findUnstableReturn(inner)) return true
+  const fn = inner?.type === 'CallExpression' ? helperFn(sc, inner, seen) : null
+  if (!fn) return false
+  const next = new Set([...seen, fn])
+  return returnedExpressions(fn, sc.visitorKeys).some((ret) => helperReturnsFresh(ret, sc, next))
+}
+
 /**
  * Looks one level inside what a useShallow selector returns, where useShallow compares with
  * Object.is, for references the selector allocates on every call.
  * @param {import('eslint').SourceCode} sourceCode
  * @param {any} selector the selector function
+ * @param {Set<any>} [seenFns]
  */
-function shallowChecker(sourceCode, selector) {
+function shallowChecker(sourceCode, selector, seenFns = new Set([selector])) {
   const visitorKeys = sourceCode.visitorKeys
   /** @type {Set<any>} */
   const seenAsResult = new Set()
@@ -471,7 +489,10 @@ function shallowChecker(sourceCode, selector) {
         return newReference(expr.expressions.at(-1), where)
       case 'CallExpression': {
         const label = allocatingCall(expr)
-        return label ? { node: expr, noun: label, where } : null
+        if (label) return { node: expr, noun: label, where }
+        const fresh =
+          expr.callee?.type === 'Identifier' && helperReturnsFresh(expr, sourceCode, seenFns)
+        return fresh ? { node: expr, noun: `${expr.callee.name}()`, where } : null
       }
       case 'Identifier': {
         const found = local(expr, seenAsValue)
@@ -658,8 +679,18 @@ function shallowChecker(sourceCode, selector) {
         return null
       case 'ArrayExpression':
         return elementsHit(expr.elements)
-      case 'CallExpression':
-        return callResultHit(expr)
+      case 'CallExpression': {
+        const hit = callResultHit(expr)
+        if (hit) return hit
+        const fn = helperFn(sourceCode, expr, seenFns)
+        if (!fn) return null
+        const nested = shallowChecker(sourceCode, fn, new Set([...seenFns, fn]))
+        return (
+          returnedExpressions(fn, visitorKeys)
+            .map((r) => nested.resultHit(r))
+            .find(Boolean) ?? null
+        )
+      }
       case 'Identifier':
         return localResultHit(expr)
       default:
