@@ -44,7 +44,7 @@ function levelOf(limit: PlanLimit, now: number): Level {
 
 /**
  * The account the agent is signed in to, the same text on every host when the vendor's id for it
- * or its email, plan and tier are known (hashed above 200 chars so `attentionTarget` accepts it).
+ * or its email, plan & tier are known; hashes above 200 chars (full raw key if `window` overflows).
  */
 function noticeKey(status: AgentStatus, window: string): string {
   const account = planAccountKey(status) ?? `${harnessOf(status.id)}:${status.id}`

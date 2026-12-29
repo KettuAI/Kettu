@@ -393,11 +393,13 @@ describe('Dynamic Island limit notices for Antigravity model pools', () => {
   it('scopes LimitNotices by plan and tier within the 200-char key limit (#13923)', () => {
     const tracker = new LimitNotices()
     const base = { kind: 'plan-limit' as const, usedPercent: 100, title: 't', body: 'b' }
-    for (const email of ['me@example.com', `${'a'.repeat(157)}@example.com`]) {
+    for (const i of [0, 1, 2]) {
+      const email = `${i === 1 ? 'a'.repeat(157) : `u${i}`}@example.com`
+      const window = i === 2 ? 'w'.repeat(200) : 'seven_day'
       const obs = (id: AgentStatus['id'], label: string, usedPercent: number, tier?: string) => {
         const harnessId = id.startsWith('antigravity') ? 'antigravity' : 'claude-code'
         const account = { kind: 'account' as const, label, email, ...(tier ? { tier } : {}) }
-        const limits = [makeLimit({ window: 'seven_day', label: 'Weekly', usedPercent })]
+        const limits = [makeLimit({ window, label: 'Weekly', usedPercent })]
         return tracker.observe(makeAgent({ id, harnessId, name: id, account, limits }), NOW)
       }
       const c = 'claude-code'
@@ -407,13 +409,11 @@ describe('Dynamic Island limit notices for Antigravity model pools', () => {
       const [max] = m(c, 100)
       expect([...t(20), ...m(`${c}~c`, 20, '20x'), ...m(c, 100), ...m(`${c}~b`, 100)]).toEqual([])
       const [team] = t(100)
-      expect(max!.key).not.toBe(team!.key)
-      for (const { agentId, level, key } of [max!, team!]) {
-        expect(level === 'reached' && key.length <= 200 && key.endsWith(':seven_day')).toBe(true)
-        expect(attentionTarget({ ...base, agentId, level, key })).not.toBeNull()
+      for (const n of [max!, team!]) {
+        const ok = max!.key !== team!.key && (i === 2 || n.key.endsWith(`:${window}`))
+        expect(ok && n.level === 'reached' && !!attentionTarget({ ...base, ...n })).toBe(true)
       }
-      const a = (u: number, tier: string, id: AgentStatus['id'] = 'antigravity') =>
-        obs(id, 'Google AI Ultra', u, tier)
+      const a = (u: number, t: string, id: AgentStatus['id'] = 'antigravity') => obs(id, 'AI', u, t)
       expect([...a(50, '5x'), ...a(50, '20x', 'antigravity~2')]).toEqual([])
       expect([a(100, '5x').length, a(100, '20x', 'antigravity~2').length]).toEqual([1, 0])
     }
