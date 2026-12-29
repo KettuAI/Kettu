@@ -1522,6 +1522,13 @@ describe('a client that is checking (#13794)', () => {
     }
   })
 
+  it('is running while a host still looks up the release of a download it accepted', () => {
+    const summary = summarize([node('remote', { ...check, phase: 'accepted' }), updated])
+    expect(summary).toMatchObject({ overallPhase: 'running', progressPercent: 50 })
+    expect(summary.counts.active).toBe(1)
+    expect(view(summary)).toMatchObject({ overallPhase: 'running', progressPercent: 50 })
+  })
+
   it('lists and counts an update of one host outside a batch from its check on', () => {
     const single = node('remote', check, { inBatch: false, updating: true })
     const summary = summarize([single], false, false)

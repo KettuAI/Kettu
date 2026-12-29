@@ -2620,7 +2620,8 @@ export async function cancelFleetBatch(): Promise<void> {
     (n) =>
       n.phase === 'downloading' ||
       n.phase === 'waiting_idle' ||
-      n.phase === 'awaiting_confirmation',
+      n.phase === 'awaiting_confirmation' ||
+      (n.phase === 'checking' && n.status?.phase === 'accepted'),
   )
   deferredRemoteRestarts.clear()
   stopFleetHarnessBatch()

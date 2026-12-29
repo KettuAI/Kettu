@@ -315,7 +315,7 @@ export interface FleetNodeSnapshot {
   inPrimaryList: boolean
   /** True when this host is actively participating in a batch initiated from this client. */
   inBatch?: boolean
-  /** True while this client is starting an update of this host: its check, then its download. */
+  /** True while an update of this host is starting, before its download. */
   updating?: boolean
   updatedFrom: string | null
 }
@@ -1255,14 +1255,18 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
 
   // 9. Base updater states.
   switch (effectiveStatus.state.kind) {
-    case 'checking':
+    case 'checking': {
+      // A host that accepted a download can still be looking up the release.
+      const updating = input.updating === true || phase === 'accepted'
       return {
         ...base,
         channel,
         phase: 'checking',
         canTrigger: false,
-        inPrimaryList: inBatch || input.updating === true,
+        updating,
+        inPrimaryList: inBatch || updating,
       }
+    }
     case 'moving':
       return {
         ...base,
