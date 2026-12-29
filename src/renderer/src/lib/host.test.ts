@@ -1407,10 +1407,11 @@ describe('dispatchShowOnHosts', () => {
 })
 
 describe('remote Agent inbox routing and qualification', () => {
-  it('qualifies projectPath, routes agentInbox.* by item id, and never mistakes item id for sessionId', () => {
+  it('qualifies projectPath and routineId, routes agentInbox.* by item id, and never mistakes item id for sessionId', () => {
     const remoteItem = {
       id: 'ibx-remote000001',
       sessionId: 'sess-remote-inbox-1',
+      routineId: 'daily-sync',
       projectPath: '/work/remote-repo',
       agentId: 'claude-code' as const,
       agentName: 'Claude Code',
@@ -1431,11 +1432,17 @@ describe('remote Agent inbox routing and qualification', () => {
     }) as { items: (typeof remoteItem)[] }
 
     expect(listed.items[0]?.projectPath).toBe(onHost(HOST_A, '/work/remote-repo'))
+    expect(listed.items[0]?.routineId).toBe(routineKey(HOST_A, 'daily-sync'))
     expect(agentInboxHost(remoteItem.id)).toBe(HOST_A)
     expect(sessionHost(remoteItem.sessionId)).toBe(HOST_A)
     // Critical: item.id must NOT be registered as a sessionId even though item also carries agentId.
     expect(sessionHost(remoteItem.id)).toBeNull()
     expect(artifactHost(id(9))).toBe(HOST_A)
+
+    const answered = fromHost(HOST_A, 'agentInbox.answer', {
+      item: structuredClone(remoteItem),
+    }) as { item: typeof remoteItem }
+    expect(answered.item.routineId).toBe(routineKey(HOST_A, 'daily-sync'))
 
     expect(routeOf('agentInbox.answer', { id: remoteItem.id, answer: 'archive' })).toBe(HOST_A)
     expect(routeOf('agentInbox.markRead', { id: remoteItem.id })).toBe(HOST_A)
@@ -1450,6 +1457,9 @@ describe('remote Agent inbox routing and qualification', () => {
     })
     expect(changed.type === 'agentInbox.changed' && changed.item?.projectPath).toBe(
       onHost(HOST_A, '/work/remote-repo'),
+    )
+    expect(changed.type === 'agentInbox.changed' && changed.item?.routineId).toBe(
+      routineKey(HOST_A, 'daily-sync'),
     )
     expect(agentInboxHost('ibx-remote000002')).toBe(HOST_A)
 

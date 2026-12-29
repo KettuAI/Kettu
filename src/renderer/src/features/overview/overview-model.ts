@@ -417,6 +417,7 @@ export function useOverviewModel(
   const routines = useShownRoutines()
   const { senders: inboxSenders } = useInboxSenders()
   const inboxById = useAgentInboxStore((s) => s.byId)
+  const inboxHosts = useAgentInboxStore((s) => s.hosts)
   const sessionsById = useSessionsStore((s) => s.byId)
   const projects = useProjectsStore((s) => s.projects)
   const botsById = useBotsStore((s) => s.byId)
@@ -481,7 +482,13 @@ export function useOverviewModel(
     const claimedStepSessionIds = new Set<string>(taskIdByStepSession.keys())
 
     const { senderBySession, senderByTask, senderByRoutine, senderByBot, failedInboxByRoutine } =
-      indexSendersAndFailures(inboxSenders, inboxById, sessionsById, taskIdByStepSession)
+      indexSendersAndFailures(
+        inboxSenders,
+        inboxById,
+        sessionsById,
+        taskIdByStepSession,
+        inboxHosts,
+      )
 
     const activeItems: OverviewWorkItem[] = []
     const activeSessionIds = new Set<string>()
@@ -753,6 +760,7 @@ export function useOverviewModel(
     routines,
     inboxSenders,
     inboxById,
+    inboxHosts,
     sessionsById,
     projects,
     botsById,
