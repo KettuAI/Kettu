@@ -6,11 +6,13 @@ export function useWideEnough(box: HTMLElement | null, width: number, watch = tr
   const [wide, setWide] = useState(false)
   useEffect(() => {
     if (!box || !watch) return
-    const sync = () => setWide(box.clientWidth >= width)
-    const resizeDefer = createShellResizeDeferrer(box, sync)
-    const observer = new ResizeObserver(() => {
+    const sync = (inlineWidth?: number) => setWide((inlineWidth ?? box.clientWidth) >= width)
+    const resizeDefer = createShellResizeDeferrer(box, () => sync())
+    const observer = new ResizeObserver((entries) => {
       if (resizeDefer.defer()) return
-      sync()
+      const entry = entries[entries.length - 1]
+      const inlineWidth = entry?.contentBoxSize?.[0]?.inlineSize ?? entry?.contentRect.width
+      sync(inlineWidth)
     })
     observer.observe(box)
     return () => {

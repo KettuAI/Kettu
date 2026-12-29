@@ -71,11 +71,28 @@ const tableInlineSizes = new Map<Element, ObservedInlineSize>()
 const tableContainerListeners = new Set<() => void>()
 const hostPadXCache = new WeakMap<HTMLElement, { envKey: string; padX: number }>()
 const frameFontSizeCache = new WeakMap<HTMLElement, { envKey: string; fontSizePx: number }>()
+const hostFontSizeCache = new WeakMap<HTMLElement, { envKey: string; fontSizePx: number }>()
+const scopeFontSizeCache = new Map<string, number>()
+let lastTableMetrics: { envKey: string; width: number; fontSizePx: number } | null = null
 let sharedTableObserver: ResizeObserver | null = null
 const deferredTableMeasures = new Set<() => void>()
+const pendingInitialTableTicks = new Set<() => void>()
+let initialTableTickRaf = 0
 let stopTableResizeWatch: (() => void) | null = null
 let tableThemeVersion = 0
 let stopThemeStyleWatch: (() => void) | null = null
+
+function scheduleInitialTableTick(cb: () => void): void {
+  pendingInitialTableTicks.add(cb)
+  if (initialTableTickRaf !== 0) return
+  initialTableTickRaf = requestAnimationFrame(() => {
+    initialTableTickRaf = 0
+    if (pendingInitialTableTicks.size === 0) return
+    const batch = [...pendingInitialTableTicks]
+    pendingInitialTableTicks.clear()
+    for (const fn of batch) fn()
+  })
+}
 
 function tableEnvSignature(): string {
   if (typeof document === 'undefined') return ''
@@ -97,6 +114,8 @@ function subscribeTableTheme(cb: () => void): () => void {
   tableContainerListeners.add(cb)
   stopThemeStyleWatch ??= onThemeStyleChange(() => {
     tableThemeVersion += 1
+    scopeFontSizeCache.clear()
+    lastTableMetrics = null
     for (const listener of [...tableContainerListeners]) listener()
   })
   return () => {
@@ -147,15 +166,20 @@ function observeTable(targets: Element[], onResize: () => void): () => void {
       listeners = new Set()
       tableMeasures.set(target, listeners)
       sharedTableObserver.observe(target)
-    } else {
-      // Already observed by a sibling table sharing this host; schedule an initial read for this one.
+    } else if (tableInlineSizes.has(target)) {
+      // Only tick when ResizeObserver has already delivered this target's size; otherwise the
+      // pending initial observation will notify all sibling listeners in one batch without DOM reads.
       needsInitialTick = true
     }
     listeners.add(onResize)
   }
-  const initialRaf = needsInitialTick ? requestAnimationFrame(onResize) : 0
+  if (needsInitialTick) scheduleInitialTableTick(onResize)
   return () => {
-    if (initialRaf !== 0) cancelAnimationFrame(initialRaf)
+    pendingInitialTableTicks.delete(onResize)
+    if (pendingInitialTableTicks.size === 0 && initialTableTickRaf !== 0) {
+      cancelAnimationFrame(initialTableTickRaf)
+      initialTableTickRaf = 0
+    }
     deferredTableMeasures.delete(onResize)
     for (const target of targets) {
       const listeners = tableMeasures.get(target)
@@ -186,22 +210,61 @@ function cachedPadX(el: HTMLElement, envKey: string): number {
   return padX
 }
 
-function measureContentWidth(el: HTMLElement, envKey: string): number {
+function measureContentWidth(el: HTMLElement, envKey: string): number | null {
   const observed = tableInlineSizes.get(el)
-  if (observed && observed.content > 0) {
+  if (observed) {
+    // Hidden/collapsed hosts (e.g. offscreen kept slots) report 0; ignore without forcing layout.
+    if (observed.content <= 0) return null
     return Math.max(240, Math.floor(observed.content))
   }
-  return Math.max(240, Math.floor(el.clientWidth - cachedPadX(el, envKey)))
+  if (typeof ResizeObserver === 'function') return null
+  const width = el.clientWidth - cachedPadX(el, envKey)
+  return width > 0 ? Math.max(240, Math.floor(width)) : null
 }
 
-function measureCellFontSize(frame: HTMLElement, envKey: string): number {
-  const cached = frameFontSizeCache.get(frame)
-  if (cached && cached.envKey === envKey) return cached.fontSizePx
+function tableFontScope(frame: HTMLElement): string | null {
+  if (
+    typeof document !== 'undefined' &&
+    document.documentElement.hasAttribute('data-installed-theme')
+  ) {
+    return null
+  }
+  if (frame.closest('[data-table-modal-body]')) return 'modal'
+  if (frame.closest('.kd-prose')) return 'doc'
+  if (frame.closest('.ks-thread')) return 'thread'
+  return null
+}
+
+function measureCellFontSize(frame: HTMLElement, host: HTMLElement, envKey: string): number {
+  const cachedFrame = frameFontSizeCache.get(frame)
+  if (cachedFrame && cachedFrame.envKey === envKey) return cachedFrame.fontSizePx
+  const cachedHost = hostFontSizeCache.get(host)
+  if (cachedHost && cachedHost.envKey === envKey) {
+    frameFontSizeCache.set(frame, cachedHost)
+    return cachedHost.fontSizePx
+  }
+  const scope = tableFontScope(frame)
+  const scopeKey = scope ? `${envKey}|${scope}` : null
+  if (scopeKey) {
+    const cachedScope = scopeFontSizeCache.get(scopeKey)
+    if (cachedScope !== undefined) {
+      const entry = { envKey, fontSizePx: cachedScope }
+      hostFontSizeCache.set(host, entry)
+      frameFontSizeCache.set(frame, entry)
+      return cachedScope
+    }
+  }
   const proseSize = Number.parseFloat(getComputedStyle(frame).fontSize)
   const fontSizePx = Number.isFinite(proseSize)
     ? Math.max(10.5, proseSize - 1.5)
     : DEFAULT_CELL_FONT_SIZE
-  frameFontSizeCache.set(frame, { envKey, fontSizePx })
+  const entry = { envKey, fontSizePx }
+  hostFontSizeCache.set(host, entry)
+  frameFontSizeCache.set(frame, entry)
+  if (scopeKey && Number.isFinite(proseSize)) {
+    if (scopeFontSizeCache.size > 16) scopeFontSizeCache.clear()
+    scopeFontSizeCache.set(scopeKey, fontSizePx)
+  }
   return fontSizePx
 }
 
@@ -214,10 +277,20 @@ function useContainerMetrics(frameRef: React.RefObject<HTMLDivElement | null>): 
   fontSizePx: number
   measured: boolean
 } {
-  const [metrics, setMetrics] = useState({
-    width: DEFAULT_CONTAINER_WIDTH,
-    fontSizePx: DEFAULT_CELL_FONT_SIZE,
-    measured: false,
+  const [metrics, setMetrics] = useState(() => {
+    const envKey = tableEnvSignature()
+    if (lastTableMetrics && lastTableMetrics.envKey === envKey) {
+      return {
+        width: lastTableMetrics.width,
+        fontSizePx: lastTableMetrics.fontSizePx,
+        measured: false,
+      }
+    }
+    return {
+      width: DEFAULT_CONTAINER_WIDTH,
+      fontSizePx: DEFAULT_CELL_FONT_SIZE,
+      measured: false,
+    }
   })
   useEffect(() => {
     const frame = frameRef.current
@@ -226,7 +299,11 @@ function useContainerMetrics(frameRef: React.RefObject<HTMLDivElement | null>): 
     const measure = () => {
       const envKey = tableEnvSignature()
       const nextWidth = measureContentWidth(host, envKey)
-      const nextFont = measureCellFontSize(frame, envKey)
+      if (nextWidth === null) return
+      const nextFont = measureCellFontSize(frame, host, envKey)
+      if (!frame.closest('[data-table-modal-body]')) {
+        lastTableMetrics = { envKey, width: nextWidth, fontSizePx: nextFont }
+      }
       setMetrics((prev) =>
         prev.measured &&
         Math.abs(prev.width - nextWidth) < 4 &&
@@ -266,7 +343,9 @@ function useOverflow(ref: React.RefObject<HTMLElement | null>, depsKey: string):
       const elSize = tableInlineSizes.get(el)
       const childSize = child ? tableInlineSizes.get(child) : undefined
       let next: Overflow
-      if (!forceDomRead && !isModal && elSize && (!child || childSize)) {
+      if (!forceDomRead && !isModal && typeof ResizeObserver === 'function') {
+        if (!elSize || (child && !childSize)) return
+        if (elSize.content <= 0) return
         const clientWidth = Math.round(elSize.content)
         const scrollWidth = childSize
           ? Math.max(clientWidth, Math.round(childSize.border))
