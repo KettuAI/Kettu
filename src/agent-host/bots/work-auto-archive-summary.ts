@@ -3,12 +3,27 @@
 import { AGENT_INBOX_LIMITS, isSafeAgentInboxUrl } from '@shared/agent-inbox'
 import type { BotRequest } from '@shared/bots'
 import { githubReferenceOf } from '@shared/git'
-import type { AutoArchiveSummaryPayload } from '@shared/session-auto-archive'
+import {
+  normalizeArchiveNotDone,
+  type AutoArchiveSummaryPayload,
+} from '@shared/session-auto-archive'
 import { cutText } from '@shared/whole-text'
 import { t } from '../i18n'
 
-const NOT_DONE_LINE_RE =
-  /^(?:[-*•]\s*)?(?:\*\*)?(?:没做的|未完成|未做|不在本次范围|not\s+done|remaining|out\s+of\s+scope)(?:\*\*)?\s*[:：]\s*(.+)$/i
+const NOT_DONE_LABELS =
+  '(?:没做的|未完成|未做|不在本次范围|not\\s+done|remaining|out\\s+of\\s+scope)'
+
+// Match bold markers that wrap the colon (e.g. "**没做的：** 首屏图片…") before the plain form
+// so trailing bold delimiters are never left inside the captured text while genuine inline bold
+// inside the text (e.g. "没做的：**首屏图片**还在抖") stays intact.
+const NOT_DONE_BOLD_COLON_RE = new RegExp(
+  `^(?:[-*•]\\s*)?(?:\\*\\*|__)\\s*${NOT_DONE_LABELS}\\s*[:：]\\s*(?:\\*\\*|__)\\s*(.+)$`,
+  'i',
+)
+const NOT_DONE_LINE_RE = new RegExp(
+  `^(?:[-*•]\\s*)?(?:(?:\\*\\*|__)\\s*)?${NOT_DONE_LABELS}(?:\\s*(?:\\*\\*|__))?\\s*[:：]\\s*(.+)$`,
+  'i',
+)
 
 const URL_RE = /\bhttps?:\/\/[^\s<>()[\]"'`]+/gi
 
@@ -31,9 +46,11 @@ function extractNotDone(raw: string): { body: string; notDone?: string } {
   const kept: string[] = []
   const notDoneParts: string[] = []
   for (const line of lines) {
-    const m = NOT_DONE_LINE_RE.exec(line.trim())
+    const trimmed = line.trim()
+    const m = NOT_DONE_BOLD_COLON_RE.exec(trimmed) ?? NOT_DONE_LINE_RE.exec(trimmed)
     if (m && m[1]?.trim()) {
-      notDoneParts.push(m[1].trim())
+      const normalized = normalizeArchiveNotDone(m[1])
+      if (normalized) notDoneParts.push(normalized)
     } else {
       kept.push(line)
     }

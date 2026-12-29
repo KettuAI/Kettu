@@ -793,16 +793,32 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
     expect(payload.notDone).toBe('英文版文档尚未更新。')
     expect(payload.facts?.[0]?.value).toBe('+42 -5')
 
-    // Bold markdown title line without delivery.summary is extracted instead of treated as a bullet.
+    // Bold markdown title line and colon-inside-bold "**没做的：** ..." strip delimiters cleanly.
     const boldTitlePayload = buildBotWorkAutoArchiveSummary({
       ...request,
       delivery: null,
       summary:
-        '**退款文档补齐了，加了两个例子**\n\n补充了满减券部分退款示例。\n\n没做的：英文版未更新。',
+        '**退款文档补齐了，加了两个例子**\n\n补充了满减券部分退款示例。\n\n**没做的：** 首屏图片还有一点抖。',
     } as unknown as BotRequest)
     expect(boldTitlePayload.title).toBe('退款文档补齐了，加了两个例子')
     expect(boldTitlePayload.context).toBe('补充了满减券部分退款示例。')
-    expect(boldTitlePayload.notDone).toBe('英文版未更新。')
+    expect(boldTitlePayload.notDone).toBe('首屏图片还有一点抖。')
+
+    // Sentinel "no remaining work" phrases ("无", "没有", "None", "N/A") are treated as omitted.
+    for (const emptyPhrase of [
+      '**没做的：** 无',
+      '没做的：没有。',
+      '**Not done:** None.',
+      'Not done: N/A',
+    ]) {
+      const noLeftover = buildBotWorkAutoArchiveSummary({
+        ...request,
+        delivery: null,
+        summary: `**退款文档补齐了**\n\n已补全全部章节。\n\n${emptyPhrase}`,
+      } as unknown as BotRequest)
+      expect(noLeftover.notDone).toBeUndefined()
+      expect(noLeftover.context).toBe('已补全全部章节。')
+    }
 
     // Existing open Inbox message posted by the Bot work session gets updated in place (no duplicate).
     const existing = fx.inboxController.postFromTool(created.id, {

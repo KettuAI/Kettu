@@ -159,14 +159,14 @@ export default function RequestBarBody({
   const handleOpenInboxFirst = useCallback(() => {
     closeRequestCard()
     useOverviewUiStore.getState().setTab('inbox')
-    const first = waitingTargets[0] ?? null
+    const first = orderedWaiting.inboxOnly[0] ?? waitingTargets[0] ?? null
     useInboxUiStore.getState().selectInboxItem(first?.key ?? null, {
       senderKey: first?.senderKey ?? null,
       narrowOpen: first !== null,
       showAllClear: false,
     })
     openOverview()
-  }, [closeRequestCard, waitingTargets])
+  }, [closeRequestCard, orderedWaiting.inboxOnly, waitingTargets])
 
   const shouldMountCard = open || hasUndo
 

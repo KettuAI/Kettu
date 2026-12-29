@@ -12,6 +12,7 @@ import {
   type AgentInboxFact,
   type AgentInboxLink,
 } from '@shared/agent-inbox'
+import { normalizeArchiveNotDone } from '@shared/session-auto-archive'
 import { cutText } from '@shared/whole-text'
 import type { Caller } from '../artifacts/tools'
 import { invalid, SessionToolError } from './errors'
@@ -206,10 +207,12 @@ export async function parseArchiveSummary(
     throw invalid('summary.outputs must be a string or an array.')
   }
 
+  const normalizedNotDone = normalizeArchiveNotDone(notDoneCheck.value)
+
   return {
     title: titleCheck.value,
     context: doneCheck.value,
-    ...(notDoneCheck.value !== undefined ? { notDone: notDoneCheck.value } : {}),
+    ...(normalizedNotDone !== undefined ? { notDone: normalizedNotDone } : {}),
     ...(facts.length > 0 ? { facts } : {}),
     ...(artifacts.length > 0 ? { artifacts } : {}),
     ...(link ? { link } : {}),

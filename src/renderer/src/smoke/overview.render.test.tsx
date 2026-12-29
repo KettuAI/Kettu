@@ -2064,7 +2064,8 @@ describe('OverviewPage render smoke', () => {
       expect(useInboxUiStore.getState().requestCardOpen).toBe(false)
       expect(useViewStore.getState().main.kind).toBe('overview')
       expect(useOverviewUiStore.getState().tab).toBe('inbox')
-      expect(useInboxUiStore.getState().selectedInboxItemKey).toBe('session:sess-inline-1')
+      // Clicking "另外 2 件在收件箱" opens the first Inbox-only waiting target, NOT the inline request already shown in the card.
+      expect(useInboxUiStore.getState().selectedInboxItemKey).toBe('session:sess-handoff')
 
       // 3. When NO inline-answerable requests remain (only Inbox-only waiting items), RequestBar stays hidden.
       openSession('sess-viewed', '/work/kettu')

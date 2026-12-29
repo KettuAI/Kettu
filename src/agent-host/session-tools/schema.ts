@@ -632,14 +632,21 @@ export const SESSION_TOOLS: Tool[] = [
   {
     name: 'archive_session',
     title: 'Archive session',
+    // Kept concise: archive_session is a core tool under the 16,800-byte declaration budget; args.ts validates id/host and parseArchiveSummary validates summary.
     description:
-      'Archive this session after turn or an idle one now. Top-level self-archive only if user asked, with summary.',
+      'Archive after turn or idle; refuses if local background work runs. Top-level self-archive only if user asked, with summary.',
     inputSchema: object({
-      id: OPTIONAL_ID,
-      host: HOST,
+      id: { type: 'string' },
+      host: { type: 'string' },
       summary: {
         type: 'object',
-        description: '{title,done,outputs,not_done}',
+        properties: {
+          title: { type: 'string' },
+          done: { type: 'string' },
+          outputs: { type: 'array', items: { type: 'string' } },
+          not_done: { type: 'string' },
+        },
+        required: ['title', 'done', 'outputs', 'not_done'],
       },
     }),
     outputSchema: output(

@@ -10,6 +10,25 @@ export interface SessionAutoArchived {
   inboxItemId?: string
 }
 
+const EMPTY_NOT_DONE_RE =
+  /^(?:无|暂无|无遗留|无未完成|没有|没有了|无未做|none|nothing(?:\s+(?:left|remaining|else))?|n\/a|na|nil|[-–—]+)$/i
+
+/**
+ * Normalizes a summary's `not_done` / "没做的" text, treating empty or sentinel phrases such as
+ * "无", "没有", "None", or "N/A" as omitted so the UI never displays "没做的 无".
+ */
+export function normalizeArchiveNotDone(raw: string | null | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw
+    .trim()
+    .replace(/^(?:\*\*|__)(.*)(?:\*\*|__)$/, '$1')
+    .trim()
+  if (!trimmed) return undefined
+  const bare = trimmed.replace(/[.。!！;；]+$/g, '').trim()
+  if (!bare || EMPTY_NOT_DONE_RE.test(bare)) return undefined
+  return trimmed
+}
+
 /** Optional auto-archive summary payload passed when archiving a Bot work session remotely. */
 export interface AutoArchiveSummaryPayload {
   title: string

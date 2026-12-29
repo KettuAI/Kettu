@@ -739,6 +739,22 @@ describe('archive_session', () => {
     expect(postedStrUrls?.facts).toEqual([
       { label: '预览文档', value: '', url: 'https://docs.example.com/theme-fix' },
     ])
+
+    // Sentinel empty not_done phrases ("无", "没有", "None", "N/A") are omitted instead of showing "没做的 无".
+    for (const emptyNotDone of ['无', '没有。', 'None', 'N/A']) {
+      postAutoArchiveSummary.mockClear()
+      postAutoArchiveSummary.mockResolvedValueOnce({ id: `ibx-empty-${emptyNotDone}` })
+      const res = await t.call(caller, 'archive_session', {
+        summary: {
+          title: '全部完成',
+          done: '改动已验证。',
+          outputs: ['a.ts'],
+          not_done: emptyNotDone,
+        },
+      })
+      expect(res.isError).toBeUndefined()
+      expect(postAutoArchiveSummary.mock.calls[0]?.[1]?.notDone).toBeUndefined()
+    }
   })
 
   it('refuses to archive the caller while its background work runs, and names it', async () => {
