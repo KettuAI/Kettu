@@ -6,7 +6,6 @@ import type { AgentId } from '@shared/thread'
 import type { Slot } from './slot'
 
 const REFRESH_SETTLE_TIMEOUT_MS = 5_000
-const holds = new WeakMap<Slot, { epoch: number; released: number; run?: Promise<void> }>()
 
 export interface PrepareRemoveDeps {
   cancelAgyLogin(agentId: AgentId): void
@@ -53,22 +52,20 @@ async function settleWithin(promises: readonly Promise<unknown>[], ms: number): 
  */
 export async function prepareSlotForRemoval(deps: PrepareRemoveDeps, slot: Slot): Promise<void> {
   slot.removing = true
-  const s = holds.get(slot) ?? holds.set(slot, { epoch: 0, released: 0 }).get(slot)!
-  return (s.run = runRemoval(deps, slot, ++s.epoch))
+  return (slot.removalRun = runRemoval(deps, slot))
 }
-async function runRemoval(deps: PrepareRemoveDeps, slot: Slot, epoch: number): Promise<void> {
-  const s = holds.get(slot)!
-  await s.run?.catch(() => {})
-  if (s.released > epoch) return
+async function runRemoval(deps: PrepareRemoveDeps, slot: Slot, released = slot.releasedRemoval) {
+  await slot.removalRun?.catch(() => {})
+  if (slot.releasedRemoval !== released) return
   deps.cancelAgyLogin(slot.id)
   if (slot.resetsRetry) {
     clearTimeout(slot.resetsRetry)
     slot.resetsRetry = null
   }
   await Promise.allSettled([deps.stopProcess(slot), deps.cancelAntigravityUsage(slot)])
-  if (s.released > epoch) return
+  if (slot.releasedRemoval !== released) return
   await settleWithin(inFlightRefreshes(slot), REFRESH_SETTLE_TIMEOUT_MS)
-  if (s.released > epoch) return
+  if (slot.releasedRemoval !== released) return
   // Stop once more in case an in-flight refresh raced a spawn right before `slot.removing` flipped.
   if (slot.launched || slot.starting || slot.stopping) {
     await deps.stopProcess(slot).catch(() => {})
@@ -77,10 +74,9 @@ async function runRemoval(deps: PrepareRemoveDeps, slot: Slot, epoch: number): P
 
 /** Clears the removal hold when folder deletion fails so the still-registered agent stays usable. */
 export async function releaseSlotRemoval(slot: Slot): Promise<void> {
-  const s = holds.get(slot)
-  const epoch = s ? (s.released = ++s.epoch) : 0
-  await s?.run?.catch(() => {})
-  if (s && s.epoch !== epoch) return
+  const run = (slot.releasedRemoval = slot.removalRun)
+  await run?.catch(() => {})
+  if (slot.removalRun !== run) return
   slot.removing = false
 }
 

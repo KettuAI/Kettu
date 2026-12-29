@@ -214,6 +214,8 @@ export class Slot {
   launchAbort: AbortController | null = null
   /** True while main/daemon is removing this agent's managed folder; blocks starts and refreshes. */
   removing = false
+  removalRun?: Promise<void>
+  releasedRemoval: Promise<void> | undefined
   /** In-flight `refreshAccount` runs for this slot, awaited before trashing its managed folder. */
   accountRefreshRuns = new Set<Promise<void>>()
   intentionalStop = false

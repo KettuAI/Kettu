@@ -6308,7 +6308,7 @@ export class AgentHost {
       void this.agentProviders.refreshAddedCodexConfigs().catch(() => {})
     }
     const turnedOff = next.disabledAgents.filter((id) => !previous.disabledAgents.includes(id))
-    const gone = [...removed, ...turnedOff]
+    const gone = [...removed, ...turnedOff.filter((a) => this.settings.disabledAgents.includes(a))]
     if (gone.length > 0) await this.sessions.agentsRemoved(gone)
   }
 
