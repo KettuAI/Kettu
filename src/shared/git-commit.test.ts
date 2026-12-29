@@ -182,6 +182,7 @@ describe('keptCommitBox', () => {
   it('empties a box left as it was committed, typed or filled for Amend', () => {
     expect(keptCommitBox('fix: retry\n\nbody', 'fix: retry\n\nbody')).toBeNull()
     expect(keptCommitBox('fix: retry', undefined)).toBeNull()
+    expect(keptCommitBox(' fix ', ' fix ')).toBeNull()
   })
 
   it('keeps what was written or emptied while the commit ran', () => {

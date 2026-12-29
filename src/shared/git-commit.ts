@@ -159,7 +159,10 @@ function amendAvailability(status: GitStatus): CommitActionAvailability {
  * in while the commit ran, what to reset around the text that stays. Even an emptied box counts as
  * edited, so Amend does not fill it again.
  */
-export function keptCommitBox(committed: string, current: string | undefined) {
+export function keptCommitBox(
+  committed: string,
+  current: string | undefined,
+): { amendHead: null; drafted: false; edited: true } | null {
   if (current === undefined || current === committed) return null
   return { amendHead: null, drafted: false, edited: true }
 }

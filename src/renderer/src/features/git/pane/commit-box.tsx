@@ -4,7 +4,6 @@ import {
   useImperativeHandle,
   useLayoutEffect,
   useRef,
-  useState,
   type ClipboardEvent,
   type KeyboardEvent,
   type Ref,
@@ -114,12 +113,7 @@ export function CommitBox({
   const pr = useGitStore((s) => s.currentPr[projectPath] ?? null)
   const running = useGitStore((s) => s.running[projectPath] ?? null)
   const remembered = useCommitAction(projectPath)
-  const [busyState, setBusyState] = useState<{ projectPath: string; action: CommitAction } | null>(
-    null,
-  )
-  // A remount forgets `busyState` while the commit still runs, which the store knows.
-  const committing = running?.kind === 'commit' || running?.kind === 'amend' ? running.kind : null
-  const busy = busyState?.projectPath === projectPath ? busyState.action : committing
+  const busy = box.busy ?? null
   const { writing, problem } = box
   const alive = useRef(true)
   const subjectRef = useRef<HTMLInputElement>(null)
@@ -157,9 +151,9 @@ export function CommitBox({
   // Keep HEAD's commit message synced when active action is `amend`, and clear an unedited
   // auto-filled amend message if the active action moves away (e.g. after pushing HEAD).
   useEffect(() => {
+    if (busy) return
     if (actionPlan.active === 'amend') {
       if (
-        !busy &&
         status.head.oid &&
         !box.edited &&
         !box.writing &&
@@ -221,13 +215,8 @@ export function CommitBox({
       if (!commitPlan.canCommit || busy || writing || !files || changesError !== null) return
       if (!actionPlan.items[action].enabled) return
       if (action === 'amend' && !status.head.oid) return
-      setBusyState({ projectPath, action })
-      updateCommitBox(projectPath, { problem: null })
-      const settle = (): void => {
-        if (alive.current) {
-          setBusyState((prev) => (prev?.projectPath === projectPath ? null : prev))
-        }
-      }
+      updateCommitBox(projectPath, { busy: action, problem: null })
+      const settle = () => updateCommitBox(projectPath, { busy: null })
       const kept = () =>
         keptCommitBox(box.message, useGitStore.getState().box[projectPath]?.message)
       const refuse = (why: string): void => {
