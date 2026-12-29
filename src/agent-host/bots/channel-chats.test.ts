@@ -345,6 +345,9 @@ describe('channel chats of a Bot', () => {
   /** What the sessions of handed-out work say of themselves. */
   let refs: Map<string, BotSessionRef>
   let proactiveSendHandler: ((payload: Record<string, unknown>) => Promise<PluginHookReply>) | null
+  /** What a reply's listeners answer, and how each reply reached the plugin. */
+  let replyAnswer: PluginHookReply
+  let replyWays: ('deliver' | 'hook')[]
   let proactiveSentPayloads: Record<string, unknown>[]
   /** Whether the Telegram plugin declares that it sends files, and those it was given. */
   let sendsFiles: boolean
@@ -413,6 +416,7 @@ describe('channel chats of a Bot', () => {
         deliver: async (_pluginId, _trigger, event, payload) => {
           if (event === PLUGIN_BOT_CHANNEL_EVENTS.reply) {
             delivered.push(payload as Record<string, unknown>)
+            replyWays.push('deliver')
           }
         },
         hook: async (_pluginId, _trigger, event, payload) => {
@@ -433,7 +437,8 @@ describe('channel chats of a Bot', () => {
           }
           if (event === PLUGIN_BOT_CHANNEL_EVENTS.reply) {
             delivered.push(payload as Record<string, unknown>)
-            return { answers: [], errors: [] }
+            replyWays.push('hook')
+            return replyAnswer
           }
           return {
             answers: [{ ok: true, identity: { id: '111', label: 'Dev bot' } }],
@@ -466,6 +471,8 @@ describe('channel chats of a Bot', () => {
     logged = []
     proactiveSendHandler = null
     proactiveSentPayloads = []
+    replyAnswer = { answers: [], errors: [] }
+    replyWays = []
     sendsFiles = true
     lent = []
     manager = makeManager()
@@ -865,6 +872,53 @@ describe('channel chats of a Bot', () => {
     expect(entries.get(entryId)).toMatchObject({ state: 'sent', by: 'owner', edited: true })
     expect((await manager.get(botId)).channelReplies).toHaveLength(0)
     await expect(manager.answerChannelReply(botId, card.replyId, 'send')).rejects.toBeDefined()
+  })
+
+  it('keeps a reply the plugin refused for the owner to send again', async () => {
+    const ctx = await joinedGroup()
+    const { botId, chat } = ctx
+    const opening = await askedByLi(ctx)
+    const sessionId = chat.sessionId!
+    turns.set(sessionId, {
+      origin: { kind: 'channel', channel: opening.channel!, text: 'look at staging', at: now },
+      reply: 'Staging is up.',
+    })
+    await turnEnds(sessionId)
+    const [entryId, card] = [...entries.entries()].at(-1)!
+    replyWays = []
+
+    replyAnswer = { answers: [], errors: ['Channel unavailable'] }
+    for (let press = 0; press < 2; press++) {
+      // The second press reaches the plugin again: the first one did not stay "being sent".
+      await expect(manager.answerChannelReply(botId, card.replyId, 'send')).rejects.toThrow(
+        'Channel unavailable',
+      )
+    }
+    expect(entries.get(entryId)).toMatchObject({
+      state: 'waiting',
+      error: expect.stringContaining('Channel unavailable'),
+    })
+    expect((await manager.get(botId)).channelReplies).toHaveLength(1)
+
+    replyAnswer = { answers: [], errors: [] }
+    await manager.answerChannelReply(botId, card.replyId, 'send')
+    expect(replyWays).toEqual(['hook', 'hook', 'hook'])
+    expect(entries.get(entryId)).toMatchObject({ state: 'sent', by: 'owner', error: undefined })
+    expect((await manager.get(botId)).channelReplies).toHaveLength(0)
+  })
+
+  it('only hands a reply over to the plugin when nobody reviewed it', async () => {
+    const { botId, chat } = await joinedGroup()
+    await manager.bindChannel(botId, TG_KEY, { replyMode: 'auto' })
+    const sessionId = chat.sessionId!
+    const opening = sent.find((item) => item.sessionId === sessionId)!
+    replyWays = []
+    turns.set(sessionId, {
+      origin: { kind: 'channel', channel: opening.channel!, text: 'look at staging', at: now },
+      reply: 'Staging is up.',
+    })
+    await turnEnds(sessionId)
+    expect(replyWays).toEqual(['deliver'])
   })
 
   it("quotes the message a group's reply answers, even its latest", async () => {

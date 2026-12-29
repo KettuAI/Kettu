@@ -36,7 +36,6 @@ import { inspectKiroTokenState, type KiroTokenState } from './vendor-usage/kiro'
 import { cursorPoolOf } from './vendor-usage/cursor'
 import { codexFatalRuntimeStderr } from './codex/fatal-stderr'
 import {
-  configuredCodexAccount,
   isExhaustedPlanLimit,
   isIncludedPlanLimit,
   pruneStaleCodexSpendLimits,
@@ -185,13 +184,7 @@ import {
 import { clearCodebuddyLocalCredentials } from './codebuddy/credentials'
 import { readCodebuddySite, shellOverrides, writeCodebuddySite } from './codebuddy/user-settings'
 import { readAutoCompact, writeAutoCompact, type CompactPlace } from './auto-compact/settings'
-import {
-  fingerprintCodexCatalog,
-  readCodexConfig,
-  readCodexDefaultMode,
-  resolveCodexHome,
-  withCodexOriginator,
-} from './codex/originator'
+import { readCodexDefaultMode, resolveCodexHome, withCodexOriginator } from './codex/originator'
 import type { CodexRequest } from './codex/rpc'
 import { holderText, threadHolder } from './codex/thread-holder'
 import { takesSkills } from './marketplace/skill-tools'
@@ -283,7 +276,8 @@ import { RefusedLightModels } from './light-refusals'
 import { installOffer, npmConfigKeys, parseNpmConfig, type NpmConfig } from './install-offer'
 import { CliVersions, type CliProbeOptions, type CliVersion } from './installed-cli'
 import { installManifestBinary, manifestUpdateCommand } from './manifest-binary-update'
-import { OpenCodeClient } from './opencode/client'
+import { openCodeClientFor } from './agent-manager/opencode'
+import type { OpenCodeClient } from './opencode/client'
 import { fingerprintOpenCodeUserConfig } from './opencode/config-fingerprint'
 import { OpenCodeFolders } from './opencode/folders'
 import type { OpenCodeSessions } from './model-requests/opencode'
@@ -328,6 +322,8 @@ import { resolveWindowsNvmProxyTarget } from './windows-nvm-proxy'
 import {
   Harness,
   Slot,
+  type CodexLocalSyncOptions,
+  type CodexLocalSyncResult,
   type UpdateCheck,
   InstallCancelled,
   exitText,
@@ -416,6 +412,15 @@ import {
   trackHiddenSession,
 } from './agent-manager/hidden-activity'
 import { ConfigWatch } from './agent-manager/config-watch'
+import {
+  applyCodexLaunchState,
+  captureCodexLaunchState,
+  reconcileCodexAfterLogout,
+  recordCodexRuntimeAuth as recordCodexRuntimeAuthHelper,
+  syncCodexBeforeAccountRefresh,
+  syncCodexLocalAccount as syncCodexLocalAccountHelper,
+  type CodexAuthSyncHost,
+} from './agent-manager/codex-auth-sync'
 import { optionsFreshnessOf, type OptionsFreshnessCheck } from './agent-manager/options-freshness'
 
 export class AgentManager {
@@ -424,6 +429,8 @@ export class AgentManager {
   private readonly slots = new Map<AgentId, Slot>()
   /** Processes their stop did not end, kept listed and reaped at quit until they exit. */
   private readonly givenUp = new Map<AgentRun, Slot>()
+  private readonly accountServers = new Map<SpawnedAgent, Slot>()
+  private readonly accountAbort = new AbortController()
   private readonly timings: AgentTimings
   private detected: Promise<void> | null = null
   /** The sign-in commands each agent's last status named. */
@@ -506,7 +513,7 @@ export class AgentManager {
       stopProcess: (slot) => this.stopProcess(slot),
       setAccount: (slot, account, options) => this.setAccount(slot, account, options),
       syncClaudeConfiguredAccount: (slot) => this.syncClaudeConfiguredAccount(slot),
-      syncCodexConfiguredAccount: (slot, options) => this.syncCodexConfiguredAccount(slot, options),
+      syncCodexLocalAccount: (slot, options) => this.syncCodexLocalAccount(slot, options),
       readClaudeAuthStatus: (slot, options) => this.readClaudeAuthStatus(slot, options),
       isOfficialDisabled: (agentId) => this.isOfficialDisabled(agentId),
       resetCodexCreditsTracking: (slot) => this.resetCodexCreditsTracking(slot),
@@ -554,6 +561,8 @@ export class AgentManager {
       afterOpenings: (slot) => this.afterOpenings(slot),
       refreshProviders: (slot, force) => this.refreshProviders(slot, force),
       chosenFolder: (slot) => this.chosenFolder(slot),
+      codexHome: (slot, env) => this.codexHome(slot, env),
+      syncCodexLocalAccount: (slot, options) => this.syncCodexLocalAccount(slot, options),
       readZCodeSignIn: (slot) => this.readZCodeSignIn(slot),
       emit: (slot) => this.emit(slot),
     })
@@ -944,7 +953,7 @@ export class AgentManager {
     }
     if (!uninstalled && h.def.id === 'codex' && effective.state === 'available') {
       for (const slot of this.agentsOf(h)) {
-        if (this.has(slot.id)) await this.syncCodexConfiguredAccount(slot)
+        if (this.has(slot.id)) await this.syncCodexLocalAccount(slot)
       }
     }
     this.emit(this.home(h))
@@ -1163,15 +1172,10 @@ export class AgentManager {
             (slot.account.email !== null || slot.account.tier !== undefined)))
       ) {
         configuredChecks.push(this.syncClaudeConfiguredAccount(slot))
-      } else if (
-        slot.def.id === 'codex' &&
-        (!slot.runtime ||
-          slot.signIn === 'required' ||
-          slot.signIn === 'unknown' ||
-          slot.account === null ||
-          slot.account.kind === 'none')
-      ) {
-        configuredChecks.push(this.syncCodexConfiguredAccount(slot))
+      } else if (slot.def.id === 'codex') {
+        configuredChecks.push(
+          this.syncCodexLocalAccount(slot, { reconcileRuntime: true, ignoreHidden: true }),
+        )
       }
     }
     if (configuredChecks.length > 0) await Promise.all(configuredChecks)
@@ -1253,7 +1257,7 @@ export class AgentManager {
         if (h.def.id === 'glm') await this.readGlmSignIn(home)
         if (h.def.id === 'zcode') await this.readZCodeSignIn(home)
         if (h.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(home)
-        if (h.def.id === 'codex') await this.syncCodexConfiguredAccount(home)
+        if (h.def.id === 'codex') await this.syncCodexLocalAccount(home)
         this.emit(home)
       }
     }
@@ -1274,7 +1278,7 @@ export class AgentManager {
       } else if (slot.def.id === 'claude-code' && (!prev || prev.configDir !== added.configDir)) {
         await this.syncClaudeConfiguredAccount(slot)
       } else if (slot.def.id === 'codex' && (!prev || prev.configDir !== added.configDir)) {
-        await this.syncCodexConfiguredAccount(slot)
+        await this.syncCodexLocalAccount(slot)
       } else if (slot.def.id === 'zcode' && (!prev || prev.configDir !== added.configDir)) {
         slot.zcodeConfigFingerprint = null
         await this.readZCodeSignIn(slot)
@@ -1705,14 +1709,13 @@ export class AgentManager {
             platform: this.deps.platform,
           })
         : null
-    const codexStartSnapshot =
-      slot.def.id === 'codex'
-        ? await fingerprintCodexCatalog(env, {
-            platform: this.deps.platform,
-            home: this.configWatch.openCodeHome(openCodeStartEnv),
-            specEnv: spec.env,
-          })
-        : null
+    const codexStartState = await captureCodexLaunchState(
+      this.codexAuthSyncHost(),
+      slot,
+      env,
+      openCodeStartEnv,
+      spec.env,
+    )
     const claudeStartSnapshot =
       slot.def.id === 'claude-code'
         ? await fingerprintClaudeUserConfig({
@@ -1890,11 +1893,7 @@ export class AgentManager {
             slot.openCodeRestartPending = false
             slot.openCodeProbedFingerprint = null
           }
-          if (codexStartSnapshot) {
-            slot.codexRuntimeFingerprint = codexStartSnapshot.fingerprint
-            slot.codexRestartPending = false
-            slot.codexProbedFingerprint = null
-          }
+          applyCodexLaunchState(slot, codexStartState)
           if (claudeStartSnapshot) {
             slot.claudeRuntimeFingerprint = claudeStartSnapshot.fingerprint
             slot.claudeRuntimeConfigDir = claudeStartSnapshot.configDir
@@ -2365,20 +2364,23 @@ export class AgentManager {
   }
 
   /** How a run in the host records and stops the processes it spawns, as the agent's own. */
-  private hostedHooks(slot: Slot): HostedRunHooks {
+  private hostedHooks(slot: Slot, account = false): HostedRunHooks {
     const { diagnostics } = this.deps
     const agentId = slot.id
     return {
-      stderr: (text) => this.onStderr(slot, text),
+      stderr: (text) => (account ? diagnostics.stderr(agentId, text) : this.onStderr(slot, text)),
       event: (event, detail) => diagnostics.event(agentId, event, detail),
       spawned: (child) => {
+        if (account) this.accountServers.set(child, slot)
         if (child.pid !== null) {
           this.deps.trees?.launched({ pid: child.pid, startedAt: child.startedAt })
         }
         this.emitProcesses()
       },
       exited: (child, info, aborted) => {
+        this.accountServers.delete(child)
         if (
+          !account &&
           !slot.intentionalStop &&
           !aborted &&
           (info.code !== 0 || info.signal !== null || info.error !== undefined)
@@ -5282,6 +5284,7 @@ export class AgentManager {
    */
   async stopAll(): Promise<void> {
     this.stopped = true
+    this.accountAbort.abort(QUIT_REASON)
     this.agyLogin.dispose()
     this.updateChecksScheduled = false
     if (this.updateTimer) clearTimeout(this.updateTimer)
@@ -5323,6 +5326,7 @@ export class AgentManager {
         this.stop(slot.id).then(() => this.pluginTrees?.stopped(slot.id, { quitting: true })),
       ),
       ...slots.map((slot) => this.usageLimits.cancelAntigravityUsage(slot, QUIT_REASON)),
+      ...[...this.accountServers].map(([child, slot]) => this.stopChild(slot, child, this.tools())),
       ...[...this.givenUp].map(([launched, slot]) => this.reapTree(slot, launched)),
     ]).then(() => true)
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -5332,10 +5336,11 @@ export class AgentManager {
     const stopped = await Promise.race([stops, late])
     clearTimeout(timer)
     if (stopped) return
-    const running = [...slots.map((slot) => [slot.launched, slot] as const), ...this.givenUp]
+    const running = new Map<AgentRun, Slot>([...this.givenUp, ...this.accountServers])
+    for (const slot of slots) if (slot.launched) running.set(slot.launched, slot)
     await Promise.all(
-      running.map(([launched, slot]) => {
-        if (!launched || launched.hasExited) return
+      [...running].map(([launched, slot]) => {
+        if (launched.hasExited) return
         this.deps.diagnostics.log(
           'warn',
           `${slot.name} had not stopped ${this.timings.quitStopMs / 1000} s into the quit; killing it`,
@@ -5361,13 +5366,19 @@ export class AgentManager {
           if (run.pid != null) this.deps.trees?.active({ pid: run.pid, startedAt: run.startedAt })
         }
       },
-      account: (account) => this.setAccount(slot, account),
+      account: (account) => {
+        if (slot.runGeneration !== generation) return
+        if (slot.def.id === 'codex' && (slot.codexRestartPending || runsOnOldAccount(slot))) return
+        this.setAccount(slot, account)
+      },
       gatewayModels: async () => (await this.deps.gateways?.offered(agentId)) ?? null,
       balances: (balances) => {
         if (
+          slot.runGeneration !== generation ||
           throughGateway(slot) ||
           codexWithoutChatGptAuth(slot) ||
           runsOnOldAccount(slot) ||
+          (slot.def.id === 'codex' && slot.codexRestartPending) ||
           this.isOfficialDisabled(agentId)
         ) {
           return
@@ -5379,8 +5390,11 @@ export class AgentManager {
       codexCredits: (state, observedAt) => {
         if (
           slot.def.id !== 'codex' ||
+          slot.runGeneration !== generation ||
           throughGateway(slot) ||
           codexWithoutChatGptAuth(slot) ||
+          runsOnOldAccount(slot) ||
+          slot.codexRestartPending ||
           this.isOfficialDisabled(agentId)
         ) {
           return
@@ -5510,7 +5524,7 @@ export class AgentManager {
   private setAccount(
     slot: Slot,
     account: AgentAccount,
-    options?: { skipClaudeProfile?: boolean },
+    options?: { skipClaudeProfile?: boolean; skipAutoLimitsRefresh?: boolean },
   ): void {
     if (account.kind === 'none') {
       this.guardAuthFlip(slot, () => this.applyAccount(slot, account, options))
@@ -5524,7 +5538,7 @@ export class AgentManager {
   private applyAccount(
     slot: Slot,
     account: AgentAccount,
-    options?: { skipClaudeProfile?: boolean },
+    options?: { skipClaudeProfile?: boolean; skipAutoLimitsRefresh?: boolean },
   ): void {
     const beforeSnapshot = accountSnapshot(slot)
     const wasRequired = slot.signIn === 'required'
@@ -5616,7 +5630,7 @@ export class AgentManager {
     // Limits are the account's: another one starts without them, whichever agent it is.
     const moved = settleLimitsOwner(slot)
     if (moved) processMoved(slot, this.hooks)
-    if (codexWorkspaceChanged) {
+    if (codexWorkspaceChanged || (slot.def.id === 'codex' && moved)) {
       slot.limits.clear()
       slot.limitsReadAt = 0
       slot.balances = []
@@ -5626,7 +5640,13 @@ export class AgentManager {
       this.resetCodexCreditsTracking(slot)
     }
     this.emit(slot)
-    if (moved) this.usageLimits.refreshLimits(slot.id).catch(() => {})
+    if (
+      moved &&
+      !options?.skipAutoLimitsRefresh &&
+      !(slot.def.id === 'codex' && (slot.codexRestartPending || runsOnOldAccount(slot)))
+    ) {
+      this.usageLimits.refreshLimits(slot.id).catch(() => {})
+    }
     if (identityChanged) {
       void this.hooks.accountChanged(slot.id)
     }
@@ -5813,42 +5833,27 @@ export class AgentManager {
     if (this.hooks.liveSessions(agentId) > 0) await this.hooks.dropPrepared?.(agentId)
   }
 
-  /**
-   * Re-evaluates a Codex slot's account from its effective `config.toml` (e.g. a custom provider
-   * section with `requires_openai_auth = false`) without spawning `codex app-server`.
-   */
-  private async syncCodexConfiguredAccount(
+  private codexAuthSyncHost(): CodexAuthSyncHost {
+    return {
+      platform: this.deps.platform,
+      settings: this.deps.settings,
+      configWatch: this.configWatch,
+      usageLimits: this.usageLimits,
+      codexHome: (slot, env) => this.codexHome(slot, env),
+      setAccount: (slot, account, options) => this.setAccount(slot, account, options),
+      emit: (slot) => this.emit(slot),
+    }
+  }
+
+  private recordCodexRuntimeAuth(slot: Slot): Promise<void> {
+    return recordCodexRuntimeAuthHelper(this.codexAuthSyncHost(), slot)
+  }
+
+  private syncCodexLocalAccount(
     slot: Slot,
-    options?: { clearWhenRemoved?: boolean },
-  ): Promise<AgentAccount | null> {
-    if (slot.def.id !== 'codex') return null
-    if (slot.h.detection !== null && slot.h.detection.state !== 'available') return null
-    if (this.deps.settings().agents.codex?.uninstalled === true) return null
-    const p = this.deps.platform === 'win32' ? path.win32 : path.posix
-    const codexHome = this.codexHome(slot, this.startEnv(slot))
-    const config = await readCodexConfig(p.join(codexHome, 'config.toml'))
-    const configured = configuredCodexAccount(config)
-    if (!configured) {
-      if (options?.clearWhenRemoved && slot.account?.kind === 'gateway') {
-        slot.account = null
-        slot.signIn = 'unknown'
-        this.emit(slot)
-      }
-      return null
-    }
-    const current = slot.account
-    const unchanged =
-      current?.kind === configured.kind &&
-      current.label === configured.label &&
-      current.email === configured.email &&
-      slot.signIn === 'signed-in' &&
-      slot.limits.size === 0 &&
-      slot.limitsError === null
-    if (!unchanged) {
-      slot.credentialExpired = false
-      this.setAccount(slot, configured)
-    }
-    return configured
+    options?: CodexLocalSyncOptions,
+  ): Promise<CodexLocalSyncResult> {
+    return syncCodexLocalAccountHelper(this.codexAuthSyncHost(), slot, options)
   }
 
   /**
@@ -5865,19 +5870,10 @@ export class AgentManager {
       return
     }
     if (slot.def.id !== 'codex') return
-    const configured = await this.syncCodexConfiguredAccount(slot, {
-      clearWhenRemoved: cleared,
+    await this.syncCodexLocalAccount(slot, {
+      clearGatewayWhenRemoved: cleared,
+      reconcileRuntime: true,
     })
-    if (slot.runtime) {
-      const check = await this.configWatch.inspectCodexConfig(slot)
-      if (check.runtimeStale || (cleared && configured === null)) {
-        await this.configWatch.reconcileCodexRuntime(slot, {
-          ...check,
-          runtimeStale: true,
-          stale: true,
-        })
-      }
-    }
   }
 
   /**
@@ -7132,19 +7128,17 @@ export class AgentManager {
     }
     const wasRequired = slot.signIn === 'required'
     const hadAuthStatus = slot.runtime?.init.capabilities.authStatus === true
+    let codexSync: CodexLocalSyncResult | null = null
     if (afterSignIn && shouldRestartIdleSlotAfterSignIn(slot, this.hooks.liveSessions(slot.id))) {
       await this.stopProcess(slot)
-    } else if (afterSignIn && slot.def.id === 'codex' && slot.runtime) {
-      // app-server reads auth.json only at start; ignore hidden sessions on the old credentials.
-      const check = await this.configWatch.inspectCodexConfig(slot)
-      await this.configWatch.reconcileCodexRuntime(
-        slot,
-        { ...check, runtimeStale: true, stale: true },
-        { ignoreHidden: true },
-      )
+    } else if (slot.def.id === 'codex') {
+      codexSync = await syncCodexBeforeAccountRefresh(this.codexAuthSyncHost(), slot, afterSignIn)
     }
     let authStatusRead = false
+    const skipStaleCodexAuthStatus =
+      slot.def.id === 'codex' && (slot.codexRestartPending || runsOnOldAccount(slot))
     if (
+      !skipStaleCodexAuthStatus &&
       slot.runtime &&
       !slot.runtime.connection.isClosed &&
       slot.runtime.init.capabilities.authStatus &&
@@ -7283,20 +7277,19 @@ export class AgentManager {
       return
     }
     await this.detectAll()
-    if (
-      slot.def.id === 'codex' &&
-      (!authStatusRead ||
-        slot.signIn === 'required' ||
-        slot.account === null ||
-        slot.account.kind === 'none')
-    ) {
-      const configured = await this.syncCodexConfiguredAccount(slot)
-      if (configured) {
-        if (slot.runtime) {
-          const check = await this.configWatch.inspectCodexConfig(slot)
-          if (check.runtimeStale) await this.configWatch.reconcileCodexRuntime(slot, check)
-        }
+    if (slot.def.id === 'codex') {
+      const sync =
+        codexSync ??
+        (await this.syncCodexLocalAccount(slot, {
+          reconcileRuntime: true,
+          ignoreHidden: true,
+          skipAutoLimitsRefresh: true,
+        }))
+      if (sync.gateway) {
         this.usageLimits.limitsReadEnded(slot, null)
+        return
+      }
+      if ((slot.codexRestartPending || runsOnOldAccount(slot)) && slot.runtime) {
         return
       }
     }
@@ -7343,7 +7336,7 @@ export class AgentManager {
         (!slot.runtime || slot.runtime.connection.isClosed) &&
         !authStatusRead &&
         canStart &&
-        ((afterSignIn && hadAuthStatus) ||
+        (((afterSignIn || codexSync?.runtimeRestarted) && hadAuthStatus) ||
           (slot.def.id === 'cline' && (force || afterSignIn || slot.account === null)))
       ) {
         const started = await this.ensureReady(agentId)
@@ -7497,30 +7490,27 @@ export class AgentManager {
       : this.openCodeClient(slot)
   }
 
-  private openCodeProgram(slot: Slot): { command: string; env?: Env } {
-    const detection = slot.h.detection
-    if (detection?.state === 'available') {
-      const running = slot.state === 'ready' || slot.state === 'starting' ? slot.launchSpec : null
-      const spec = running ?? detection.spec
-      if (spec) return { command: spec.command, env: spec.env }
-      if (detection.cli?.path) return { command: detection.cli.path }
-    }
-    return { command: this.display(slot).command }
-  }
-
   private openCodeClient(slot: Slot): OpenCodeClient {
-    const { command, env } = this.openCodeProgram(slot)
-    return new OpenCodeClient({
-      program: command,
-      env: { ...this.deps.env.agentEnv(slot.id), ...env },
-      platform: this.deps.platform,
-      fetch: this.network.fetchFor(slot.id),
-      ...(this.deps.runProgram ? { runProgram: this.deps.runProgram } : {}),
-    })
+    const version = this.programVersion(slot.h)
+    const rule = this.programRule(slot.h)
+    const protocol = preferredProtocol(slot.def, version, rule, slot.preferredFailed)
+    return openCodeClientFor(
+      slot,
+      {
+        program: this.display(slot).command,
+        env: this.deps.env.agentEnv(slot.id),
+        platform: this.deps.platform,
+        fetch: this.network.fetchFor(slot.id),
+        runProgram: this.deps.runProgram,
+        signal: this.accountAbort.signal,
+      },
+      protocol === 'opencode-server' ? this.hostedHooks(slot, true) : null,
+    )
   }
 
   private async refreshProviders(slot: Slot, force: boolean): Promise<void> {
     await this.detectAll()
+    if (!slot.runtime) await slot.h.binaryVersionAsked
     if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return
     if (slot.providersRun) return slot.providersRun
     if (!force && Date.now() < slot.providersNextReadAt) {
@@ -7709,6 +7699,7 @@ export class AgentManager {
     if (slot.providerActionRun) throw new HostError('busy', t('agent.providerBusy'))
     const run = async (): Promise<void> => {
       await this.detectAll()
+      if (!slot.runtime) await slot.h.binaryVersionAsked
       const detection = slot.h.detection
       if (detection?.state !== 'available' || !detection.spec) {
         throw new HostError(
@@ -8015,7 +8006,7 @@ export class AgentManager {
       void this.syncClaudeConfiguredAccount(slot)
     }
     if (slot.def.id === 'codex' && slot.account === null) {
-      void this.syncCodexConfiguredAccount(slot)
+      void this.syncCodexLocalAccount(slot)
     }
   }
 
@@ -8095,6 +8086,9 @@ export class AgentManager {
     slot.credentialExpired = false
     slot.accountRefused = false
     await this.usageLimits.syncAntigravityIdentity(slot)
+    if (slot.def.id === 'codex') {
+      await this.recordCodexRuntimeAuth(slot)
+    }
     if (runtime.init.capabilities.authStatus && runtime.connection.readAuthStatus) {
       await runtime.connection.readAuthStatus().catch((error: unknown) => {
         this.deps.diagnostics.log(
@@ -8274,6 +8268,9 @@ export class AgentManager {
     this.usageLimits.clearAntigravityLimitsDeferred(slot)
     slot.answeredSignIn = null
     slot.signInAnswered = false
+    if (slot.def.id === 'codex') {
+      slot.codexLastAuthCredHash = null
+    }
     if (slot.def.id === 'antigravity') {
       slot.agyStateEpoch++
       slot.agyUsesFileStorage = false
@@ -8290,6 +8287,8 @@ export class AgentManager {
     await this.hooks.accountChanged(agentId)
     if (slot.def.id === 'antigravity') {
       await this.stopIdleAgyAfterRelease(slot)
+    } else if (slot.def.id === 'codex') {
+      await reconcileCodexAfterLogout(this.codexAuthSyncHost(), slot)
     }
   }
 
@@ -8661,7 +8660,7 @@ export class AgentManager {
     if (slot.def.id === 'opencode' && slot.runtime) await this.stopOrDeferOpenCode(slot)
     if (slot.def.id === 'glm') await this.readGlmSignIn(slot, { wasRequired })
     if (slot.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(slot)
-    if (slot.def.id === 'codex') await this.syncCodexConfiguredAccount(slot)
+    if (slot.def.id === 'codex') await this.syncCodexLocalAccount(slot, { reconcileRuntime: true })
   }
 
   private async stopOrDeferOpenCode(slot: Slot): Promise<void> {
@@ -10179,7 +10178,7 @@ export class AgentManager {
   }
 
   processes(): AgentProcess[] {
-    const running = new Map<AgentRun, Slot>()
+    const running = new Map<AgentRun, Slot>(this.accountServers)
     for (const slot of this.slots.values()) {
       for (const run of this.processesOf(slot)) running.set(run, slot)
     }

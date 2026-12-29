@@ -80,6 +80,7 @@ import {
 } from './item-scopes'
 import { MemoryVersions, replacedVersions, type KnownMemoryVersions } from './memory-versions'
 import { SyncPayloads, type DeviceNames } from './payloads'
+import { logExportWarnings } from './export-warnings'
 import { formatQuotaExceededError } from './quota-error'
 import {
   assertNoSensitiveLeak,
@@ -776,6 +777,7 @@ export class ConfigSyncManager {
   private readonly gate: ExecutableApprovalGate
   private readonly backupStore: SyncBackupStore<ExportedSyncItems>
   private readonly seenHandoffNonces = new Set<string>()
+  private seenLocal = new Set<string>()
   private readonly now: () => number
   private readonly maxConflictRetries: number
   private readonly enabledDomains: Set<ConfigSyncDomain>
@@ -2147,9 +2149,7 @@ export class ConfigSyncManager {
       })
       if (replacedAgents) rawLocal = await this.options.adapter.readLocalInput()
       let exportedLocal = exportPortableWorkspace(rawLocal, this.providerOptions)
-      for (const warning of exportedLocal.warnings) {
-        this.options.log?.warn(`Config sync export warning: ${warning}`)
-      }
+      this.seenLocal = logExportWarnings(exportedLocal.warnings, this.seenLocal, this.options.log)
       const recovery = await this.recoverPendingSettingsApplies(
         exportedLocal.settings,
         draftState,

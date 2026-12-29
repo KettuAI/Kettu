@@ -76,6 +76,8 @@ export const INTEGRATION_TESTS = [
   'src/renderer/src/smoke/find-marks.test.ts',
   // Changes the process's time zone, which only takes effect outside a worker thread.
   'src/renderer/src/stores/usage-isolation.test.ts',
+  // A worker thread's larger stack can hide an argument overflow when exporting 150,000 cells.
+  'src/shared/sheet-csv.test.ts',
   'src/terminal-host/shell.test.ts',
 ]
 
