@@ -46,11 +46,7 @@ import type {
 } from '@shared/thread'
 import type { ProtocolBridgeSupervisor } from '../bridge'
 import type { AgentProviderManager } from '../providers/manager'
-import type {
-  AgentInboxFinished,
-  AgentInboxItem,
-  AgentInboxKind,
-} from '@shared/agent-inbox'
+import type { AgentInboxFinished, AgentInboxItem, AgentInboxKind } from '@shared/agent-inbox'
 import type { CreateAgentInboxItemInput, ResolveAgentInboxOptions } from '../inbox/store'
 import type { AgentOptionsStore } from '../agent-options'
 import type { Attachments } from '../attachments'

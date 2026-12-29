@@ -1,7 +1,6 @@
 // The session tools' definitions, and which of them a session gets.
 
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
-import { AGENT_INBOX_LIMITS } from '@shared/agent-inbox'
 import { START_MODE_CHARS } from '@shared/agents'
 import { BOT_FOLDER_ACCESS_LEVELS, BOT_GRANT_LEVELS, type BotGrantLevel } from '@shared/bots'
 import { HISTORY_TOOL } from '../carried-context'
@@ -634,95 +633,13 @@ export const SESSION_TOOLS: Tool[] = [
     name: 'archive_session',
     title: 'Archive session',
     description:
-      'Archives your session after its turn, or an idle local/remote session now. Refuses if local background work still runs. ' +
-      'For self-archiving a top-level user session (omitting id or passing your own id): ONLY call this when the user explicitly ' +
-      'asked in this conversation to archive the session once finished (and "Allow agents to archive sessions" is enabled), and you ' +
-      'MUST include `summary` with three parts: what was done (`title` + `done`), deliverables/outputs (`outputs`), and what was not done (`not_done`). ' +
-      'Sub-session summaries go only to the parent session and never to the user Inbox; archiving an idle sub-session you started needs no `summary`.',
+      'Archive this session after turn or an idle one now. Top-level self-archive only if user asked, with summary.',
     inputSchema: object({
       id: OPTIONAL_ID,
       host: HOST,
       summary: {
         type: 'object',
-        description:
-          'Required when self-archiving a top-level user session (only when the user explicitly asked to archive when done). ' +
-          'Must cover what was done, deliverables/outputs, and what was not done.',
-        properties: {
-          title: {
-            type: 'string',
-            minLength: 1,
-            maxLength: AGENT_INBOX_LIMITS.maxTitleChars,
-            description: 'Concise one-line headline of what was completed.',
-          },
-          done: {
-            type: 'string',
-            minLength: 1,
-            maxLength: AGENT_INBOX_LIMITS.maxContextChars,
-            description: 'What was done and verified.',
-          },
-          outputs: {
-            description:
-              'Deliverables/outputs produced (PRs, files changed, artifacts, links, or a short note such as "None" / [] when there are no files).',
-            oneOf: [
-              { type: 'string', maxLength: AGENT_INBOX_LIMITS.maxContextChars },
-              {
-                type: 'array',
-                maxItems: AGENT_INBOX_LIMITS.maxFacts,
-                items: {
-                  oneOf: [
-                    {
-                      type: 'string',
-                      minLength: 1,
-                      maxLength: AGENT_INBOX_LIMITS.maxFactValueChars,
-                    },
-                    {
-                      type: 'object',
-                      properties: {
-                        label: {
-                          type: 'string',
-                          minLength: 1,
-                          maxLength: AGENT_INBOX_LIMITS.maxFactLabelChars,
-                        },
-                        value: {
-                          type: 'string',
-                          maxLength: AGENT_INBOX_LIMITS.maxFactValueChars,
-                        },
-                        url: {
-                          type: 'string',
-                          maxLength: AGENT_INBOX_LIMITS.maxLinkUrlChars,
-                        },
-                        artifactId: {
-                          type: 'string',
-                          maxLength: AGENT_INBOX_LIMITS.maxIdChars,
-                        },
-                      },
-                      required: ['label'],
-                      additionalProperties: false,
-                    },
-                  ],
-                },
-              },
-            ],
-          },
-          not_done: {
-            type: 'string',
-            maxLength: AGENT_INBOX_LIMITS.maxNotDoneChars,
-            description:
-              'What was explicitly left out or not done (use empty string "" only if nothing remains).',
-          },
-          suggestions: {
-            type: 'array',
-            maxItems: AGENT_INBOX_LIMITS.maxSuggestions,
-            items: {
-              type: 'string',
-              minLength: 1,
-              maxLength: AGENT_INBOX_LIMITS.maxSuggestionChars,
-            },
-            description: 'Optional follow-up reply suggestions for the Inbox summary.',
-          },
-        },
-        required: ['title', 'done', 'outputs', 'not_done'],
-        additionalProperties: false,
+        description: '{title,done,outputs,not_done}',
       },
     }),
     outputSchema: output(
