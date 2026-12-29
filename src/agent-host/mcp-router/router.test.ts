@@ -650,6 +650,143 @@ describe('routingHeaders', () => {
     )
     expect(legacyNotif.get('mcp-method')).toBeNull()
   })
+
+  it('projects x-mcp-header primitive arguments as Mcp-Param-* with safe encoding (#13363)', () => {
+    const tools = [
+      {
+        name: 'repo_info',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            owner: { type: 'string', 'x-mcp-header': 'owner' },
+            repo: { type: ['string', 'null'], 'x-mcp-header': 'repo' },
+            page: { type: 'integer', 'x-mcp-header': 'Page' },
+            draft: { type: 'boolean', 'x-mcp-header': 'Draft' },
+            note: { type: 'string', 'x-mcp-header': 'Note' },
+            nonAscii: { type: 'string', 'x-mcp-header': 'NonAscii' },
+            leading: { type: 'string', 'x-mcp-header': 'Leading' },
+            trailing: { type: 'string', 'x-mcp-header': 'Trailing' },
+            empty: { type: 'string', 'x-mcp-header': 'Empty' },
+            token: { type: 'string' },
+            score: { type: 'number', 'x-mcp-header': 'Score' },
+            meta: { type: 'object', 'x-mcp-header': 'Meta' },
+            mixed: { type: ['string', 'object'], 'x-mcp-header': 'Mixed' },
+            badName: { type: 'string', 'x-mcp-header': 'bad: name' },
+            dupA: { type: 'string', 'x-mcp-header': 'Dup' },
+            dupB: { type: 'string', 'x-mcp-header': 'dup' },
+            toString: { type: 'string', 'x-mcp-header': 'Proto' },
+          },
+        },
+      },
+    ]
+    const modern = new Headers({ 'Mcp-Protocol-Version': MODERN_VERSION })
+    routingHeaders(
+      modern,
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'repo_info',
+          arguments: {
+            owner: 'octocat',
+            repo: null,
+            page: 0,
+            draft: false,
+            note: ' hi\r\nX-Evil: 1',
+            nonAscii: 'café',
+            leading: ' hi',
+            trailing: 'hi ',
+            empty: '',
+            token: 'secret-value',
+            score: 1.5,
+            meta: { a: 1 },
+            mixed: 'ignored',
+            badName: 'ignored',
+            dupA: 'one',
+            dupB: 'two',
+          },
+        },
+      }),
+      tools,
+    )
+    expect(modern.get('mcp-param-owner')).toBe('octocat')
+    expect(modern.get('mcp-param-repo')).toBeNull()
+    expect(modern.get('mcp-param-page')).toBe('0')
+    expect(modern.get('mcp-param-draft')).toBe('false')
+    expect(modern.get('mcp-param-note')).toBe(
+      `=?base64?${Buffer.from(' hi\r\nX-Evil: 1').toString('base64')}?=`,
+    )
+    expect(modern.get('mcp-param-nonascii')).toBe(
+      `=?base64?${Buffer.from('café').toString('base64')}?=`,
+    )
+    expect(modern.get('mcp-param-leading')).toBe(
+      `=?base64?${Buffer.from(' hi').toString('base64')}?=`,
+    )
+    expect(modern.get('mcp-param-trailing')).toBe(
+      `=?base64?${Buffer.from('hi ').toString('base64')}?=`,
+    )
+    expect(modern.get('mcp-param-empty')).toBe('')
+    for (const omitted of ['token', 'score', 'meta', 'mixed', 'dup', 'proto']) {
+      expect(modern.get(`mcp-param-${omitted}`)).toBeNull()
+    }
+    expect([...modern.keys()].filter((key) => key.startsWith('mcp-param-bad'))).toEqual([])
+    expect([...modern.keys()].sort()).toEqual([
+      'mcp-method',
+      'mcp-name',
+      'mcp-param-draft',
+      'mcp-param-empty',
+      'mcp-param-leading',
+      'mcp-param-nonascii',
+      'mcp-param-note',
+      'mcp-param-owner',
+      'mcp-param-page',
+      'mcp-param-trailing',
+      'mcp-protocol-version',
+    ])
+
+    const legacy = new Headers()
+    routingHeaders(
+      legacy,
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'repo_info', arguments: { owner: 'octocat' } },
+      }),
+      tools,
+    )
+    expect(legacy.get('mcp-param-owner')).toBeNull()
+
+    const encoded = new Headers({ 'Mcp-Protocol-Version': MODERN_VERSION })
+    routingHeaders(
+      encoded,
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'repo_info', arguments: { owner: '=?base64?ZmFrZQ==?=', page: 1.5 } },
+      }),
+      tools,
+    )
+    expect(encoded.get('mcp-param-owner')).toBe(
+      `=?base64?${Buffer.from('=?base64?ZmFrZQ==?=').toString('base64')}?=`,
+    )
+    expect(encoded.get('mcp-param-page')).toBeNull()
+
+    const unsafe = new Headers({ 'Mcp-Protocol-Version': MODERN_VERSION })
+    routingHeaders(
+      unsafe,
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'repo_info', arguments: { page: Number.MAX_SAFE_INTEGER + 1 } },
+      }),
+      tools,
+    )
+    expect(unsafe.get('mcp-param-page')).toBeNull()
+  })
 })
 
 describe("a terminal's bridge", () => {
@@ -1119,6 +1256,71 @@ describe('remoteFetch SSRF, redirect, and secret-header isolation (#6382)', () =
     expect(res.status).toBe(200)
     expect(seen).toEqual([{ url: FIGMA_LOCAL_MCP_URL, redirect: 'manual' }])
     await expect(fetcher('http://127.0.0.1:9999/mcp')).rejects.toThrow(/changed origin/i)
+  })
+
+  it('forwards cached x-mcp-header arguments via remoteFetch without leaking undeclared fields (#13363)', async () => {
+    const seen: Headers[] = []
+    const mockFetch = (async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      seen.push(new Headers(init?.headers))
+      return new Response('{}', { status: 200 })
+    }) as typeof fetch
+    const server = httpServer('https://mcp.example.com/mcp', {
+      id: 'io.github.github/github-mcp-server',
+      name: 'github',
+      source: 'registry',
+    })
+    const answers = new Answers(null)
+    const digest = specDigest(server.spec)
+    answers.opened(server.id, digest, 'modern', {})
+    answers.listed(server.id, digest, 'tools/list', {
+      tools: [
+        {
+          name: 'get_file',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              owner: { type: 'string', 'x-mcp-header': 'owner' },
+              repo: { type: 'string', 'x-mcp-header': 'repo' },
+              path: { type: 'string' },
+            },
+          },
+        },
+      ],
+    })
+    const router = new McpRouter({
+      servers: () => [server],
+      command: () => 'unused',
+      headers: () => ({ 'X-API-Key': 'vault-key' }),
+      signsIn: () => false,
+      token: async () => null,
+      refused: async () => null,
+      answers,
+      appVersion: '0.0.0',
+      home: tmpdir(),
+      log: () => {},
+      publicFetch: mockFetch,
+      processes: { platform: process.platform as Platform },
+    })
+    closers.push(() => router.close())
+    const fetcher = router.remoteFetch(server)
+    await fetcher('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'Mcp-Protocol-Version': MODERN_VERSION },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'get_file',
+          arguments: { owner: 'KettuAI', repo: 'Kettu', path: 'README.md' },
+        },
+      }),
+    })
+    expect(seen).toHaveLength(1)
+    expect(seen[0]!.get('mcp-param-owner')).toBe('KettuAI')
+    expect(seen[0]!.get('mcp-param-repo')).toBe('Kettu')
+    expect(seen[0]!.get('mcp-param-path')).toBeNull()
+    expect(seen[0]!.get('x-api-key')).toBe('vault-key')
   })
 })
 
