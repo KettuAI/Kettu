@@ -270,6 +270,8 @@ export type AppShellProps = {
   userAction?: { icon: IconSvgElement; label: string; shortcut?: string; onClick: () => void; /** A small dot on the button, while something there needs you */ dot?: boolean };
   /** More buttons at the account row's end, before userAction */
   userTools?: ReactNode;
+  /** Optional fixed header directly above the scrolling session list (scrolls with nav in short windows) */
+  listHead?: ReactNode;
   /** Your own list under the menu in place of Projects and the chats, e.g. one that groups them by host */
   list?: ReactNode;
   /** Custom sidebar body under the head (used by Activity bar layout to replace switcher, nav, list and foot) */
@@ -354,6 +356,7 @@ export function AppShell({
   userMenu,
   userAction,
   userTools,
+  listHead,
   list,
   sidebarBody,
   sidebarStyle = "classic",
@@ -913,6 +916,7 @@ export function AppShell({
               return item.wrap ? <Fragment key={`${i}-${item.label}`}>{item.wrap(row)}</Fragment> : row;
             })}
           </div>
+          {listHead}
           <div className="ui-as-side__list">
           {list ? list : groups ? (
             groups.map((group, gi) => (

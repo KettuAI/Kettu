@@ -78,6 +78,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
@@ -91,7 +93,6 @@ import { HostNoticeCard } from '@renderer/features/shell/host-notice-card'
 import { useHostNotice } from '@renderer/features/shell/use-host-notice'
 import { BetaVerifyCard } from '@renderer/features/updates/beta-verify-card'
 import { UpdateCardView } from '@renderer/features/updates/update-card'
-import { FleetSidebarCard } from '@renderer/features/updates/fleet-sidebar-card'
 import { NoticeCard } from '@renderer/features/updates/update-notice'
 import { useUpdates } from '@renderer/features/updates/use-updates'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
@@ -183,7 +184,7 @@ import { useBotGroupsStore } from '@renderer/stores/bot-groups'
 import { FoldedHostStatus, HostPinnedGroup } from './host-pinned-group'
 import { PinnedSection } from './pinned-section'
 import { usePinDragStore } from './pin-drag-drop'
-import { HostEmpty, HostHeading, HostStateText } from './host-groups'
+import { HostEmpty, HostHeading } from './host-groups'
 import { HostHover } from './host-hover'
 import { HostHoverContext } from './host-hover-context'
 import { useFlatCollapsibleScope } from './flat-scope'
@@ -245,6 +246,11 @@ import { RowHostName } from './row-host-name'
 import { UnreadHosts } from './unread-hosts'
 
 // Not among the code that every start reads.
+const FleetSidebarCard = lazySoon(() =>
+  import('@renderer/features/updates/fleet-sidebar-card').then((module) => ({
+    default: module.FleetSidebarCard,
+  })),
+)
 
 const EMPTY_DRAFTED_IDS: ReadonlySet<string> = new Set()
 const EMPTY_PROJECT_GROUPS: readonly ProjectGroupModel[] = []
@@ -1280,11 +1286,7 @@ const SingleHostProjects = memo(function SingleHostProjects({
         )}
       </span>
       <FilterChip />
-      {showState ? (
-        <span className="kettu-projects-state">
-          <HostStateText host={remoteHost} />
-        </span>
-      ) : (
+      {showState ? null : (
         <span className="kettu-projects-tools">
           <ProjectsHeadingTools hosts={openHosts} menu={headingMenu} onOpenChange={setViewOpen} />
         </span>
@@ -2517,7 +2519,9 @@ export function SidebarNotices() {
       {showBetaCard ? (
         <BetaVerifyCard onHoldChange={setBetaHolding} />
       ) : fleet ? (
-        <FleetSidebarCard fleet={fleet} />
+        <PartBoundary>
+          <FleetSidebarCard fleet={fleet} />
+        </PartBoundary>
       ) : card ? (
         <UpdateCardView card={card} items={items} batch={batch} />
       ) : (
