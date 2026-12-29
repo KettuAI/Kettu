@@ -22,7 +22,12 @@ import {
   shouldAutoConfirmRemote,
   type FleetNodeInput,
 } from './fleet-updates'
-import { deriveFleetCombinedView, deriveFleetHarnessSummary } from './fleet-harness-updates'
+import {
+  deriveFleetCombinedView,
+  deriveFleetHarnessSummary,
+  fleetHarnessKey,
+  type FleetHarnessBatchEntry,
+} from './fleet-harness-updates'
 
 const NOW = 1_700_000_000_000
 
@@ -1487,10 +1492,45 @@ describe('a client that is checking (#13794)', () => {
     }
   })
 
-  it('leaves a finished batch finished', () => {
-    const summary = summarize([node('remote', check), updated])
+  it('leaves a finished batch finished while an updated host is checked', () => {
+    const summary = summarize([node('remote', check, { completedToVersion: '0.1.67' }), updated])
     expect(summary.overallPhase).toBe('done')
-    expect(view(summary)).toMatchObject({ overallPhase: 'done', progressPercent: 100 })
+    expect(view(summary)).toMatchObject({ overallPhase: 'done', canSettle: true })
+  })
+
+  it('does not count a client as updated because it is being checked', () => {
+    const summary = summarize([node('remote', check), updated])
+    expect(summary.overallPhase).toBe('idle')
+    expect(view(summary)).toMatchObject({ overallPhase: 'idle', canSettle: false })
+  })
+
+  it('does not finish a batch with an updated program while its client is checked', () => {
+    const program: FleetHarnessBatchEntry = {
+      key: fleetHarnessKey('remote', 'codex'),
+      hostId: 'remote',
+      hostName: 'Remote',
+      agentId: 'codex',
+      harnessId: 'codex',
+      name: 'Codex',
+      from: '0.1.0',
+      to: '0.2.0',
+      command: null,
+      ended: 'updated',
+    }
+    const harnesses = deriveFleetHarnessSummary({
+      hosts: [],
+      waiting: [],
+      queued: [],
+      installing: [],
+      batch: [program],
+    })
+    const combined = (summary: ReturnType<typeof summarize>) =>
+      deriveFleetCombinedView(summary, harnesses, { dismissedKey: null, batchActive: true })
+    expect(combined(summarize([updated])).overallPhase).toBe('done')
+    expect(combined(summarize([node('remote', check)]))).toMatchObject({
+      overallPhase: 'idle',
+      canSettle: false,
+    })
   })
 
   it('leaves a ready restart task up during a check', () => {
@@ -1503,6 +1543,11 @@ describe('a client that is checking (#13794)', () => {
       remainingAutoTriggerable: 0,
     })
     expect(plan.remoteRestartHostIds).toEqual(['ready'])
+  })
+
+  it('offers no second update of a client whose update is starting', () => {
+    expect(summarize([node('remote', offer)]).counts.triggerable).toBe(1)
+    expect(summarize([node('remote', offer, { updating: true })]).counts.triggerable).toBe(0)
   })
 
   it('is running while the check is a step of an update, up to the download', () => {

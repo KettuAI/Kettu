@@ -186,7 +186,9 @@ function collectPrograms(
   const programs: FleetProgramDetail[] = []
 
   const kettuNodes = [
-    ...summary.primaryNodes.filter((n) => includeUpdated || n.phase !== 'updated'),
+    ...summary.primaryNodes.filter(
+      (n) => (includeUpdated || n.phase !== 'updated') && (n.phase !== 'checking' || n.updating),
+    ),
     ...summary.skippedNodes.filter(
       (n) => isActionableManualSkipReason(n.skipReason) && n.targetVersion,
     ),

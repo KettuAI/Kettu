@@ -675,13 +675,6 @@ function isStartingFleetUpdate(node: FleetNodeSnapshot): boolean {
   return node.updating === true && (node.phase === 'checking' || node.phase === 'available')
 }
 
-/** Whether nothing is left to update. A check on its own does not reopen a finished update. */
-export function allFleetClientsUpdated(nodes: readonly FleetNodeSnapshot[]): boolean {
-  return nodes.every(
-    (node) => node.phase === 'updated' || (node.phase === 'checking' && !node.updating),
-  )
-}
-
 /**
  * Whether a primary Kettu client node is actively participating in an update (or in the current
  * fleet batch), rather than merely advertising an unstarted update (`available` or non-batch
@@ -1575,6 +1568,8 @@ export function deriveFleetSummary(
 
   // Promote self `ready` into `ready_self_hold` whenever a batch is active so self never restarts first.
   const nodes = rawNodes.map((node): FleetNodeSnapshot => {
+    // An update that is starting is not offered a second time.
+    if (node.canTrigger && isStartingFleetUpdate(node)) return { ...node, canTrigger: false }
     if (node.isSelf && options.batchActive && node.phase === 'ready') {
       return { ...node, phase: 'ready_self_hold', canTrigger: false, inPrimaryList: true }
     }
@@ -1640,7 +1635,7 @@ export function deriveFleetSummary(
     overallPhase = 'running'
   } else if (remotePendingRestartInBatch) {
     overallPhase = 'attention'
-  } else if (updated > 0 && allFleetClientsUpdated(primaryNodes)) {
+  } else if (primaryNodes.length > 0 && updated === primaryNodes.length) {
     overallPhase = 'done'
   } else if (triggerable > 0) {
     overallPhase = 'available'

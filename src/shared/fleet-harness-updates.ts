@@ -7,7 +7,6 @@ import { browserExtensionDismissId } from './browser-extension-updates'
 import type { Platform } from './platform'
 import { harnessOf, isDefaultAgent, type AgentId, type HarnessId } from './thread'
 import {
-  allFleetClientsUpdated,
   fleetClientProgressWeight,
   isActionableManualSkipReason,
   isTrackedFleetClientNode,
@@ -166,6 +165,8 @@ export interface FleetCombinedView {
   /** Stable per-task/per-offer IDs active in this view, used for subset-based anti-bounce dismissal. */
   activeDismissIds: string[]
   hasRemoteParticipation: boolean
+  /** False while a listed client is being checked, so what is left of it is not known yet. */
+  canSettle: boolean
   totalTriggerable: number
   totalFailed: number
   totalAttention: number
@@ -899,7 +900,8 @@ export function deriveFleetCombinedView(
     trackedHarnesses.length > 0 &&
     trackedHarnesses.every((item) => item.phase === 'updated') &&
     totalTriggerable === 0
-  const allClientsDone = allFleetClientsUpdated(clients.primaryNodes)
+  const allClientsDone =
+    clients.primaryNodes.length > 0 && clients.counts.updated === clients.primaryNodes.length
 
   let overallPhase: FleetOverallPhase = 'idle'
   if (clients.overallPhase === 'checking') {
@@ -911,7 +913,7 @@ export function deriveFleetCombinedView(
   } else if (totalActive > 0 || totalWaiting > 0 || clients.overallPhase === 'running') {
     overallPhase = 'running'
   } else if (
-    allClientsDone &&
+    (allClientsDone || clients.primaryNodes.length === 0) &&
     (allHarnessesDone || trackedHarnesses.length === 0) &&
     totalUpdated > 0
   ) {
@@ -1005,6 +1007,7 @@ export function deriveFleetCombinedView(
     dismissKey,
     activeDismissIds,
     hasRemoteParticipation,
+    canSettle: !clients.primaryNodes.some((node) => node.phase === 'checking'),
     totalTriggerable,
     totalFailed,
     totalAttention,
