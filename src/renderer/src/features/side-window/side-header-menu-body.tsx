@@ -186,6 +186,7 @@ export function SideHeaderMenuBody({
                       render={
                         <button
                           type="button"
+                          tabIndex={-1}
                           className="kp-tool kp-tool--sm"
                           aria-label={t('session:side.openAsFloat')}
                           onPointerDown={(event) => event.stopPropagation()}
@@ -206,6 +207,7 @@ export function SideHeaderMenuBody({
                       render={
                         <button
                           type="button"
+                          tabIndex={-1}
                           className="kp-tool kp-tool--sm"
                           aria-label={t('session:side.openInPanel')}
                           onPointerDown={(event) => event.stopPropagation()}

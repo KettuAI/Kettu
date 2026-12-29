@@ -126,15 +126,19 @@ export function quoteInto(draft: string, quote: DraftQuoteInput, emit = true, fo
   if (emit) emitAppEvent({ kind: 'draft-written', draft, ...(focus ? { focus: true } : {}) })
 }
 
-/** Attaches a passage and/or initial question into a side chat's draft. */
+const hasPayload = (payload: SideOpenPayload): boolean =>
+  Boolean(payload.passage || payload.question)
+
+/** Attaches a passage and/or initial question into a side chat's draft without overwriting existing text. */
 function applyPayload(
   sessionId: string,
   sideId: string,
   payload: SideOpenPayload,
   alreadyMounted: boolean,
+  focus = true,
 ): void {
   if (payload.passage) {
-    quoteInto(sideId, { ...payload.passage, sessionId }, alreadyMounted, true)
+    quoteInto(sideId, { ...payload.passage, sessionId }, alreadyMounted, focus)
     const { entryId, start, end } = payload.passage
     host('sessions.sideMark', { sessionId: sideId, passage: { entryId, start, end } }).catch(
       () => {},
@@ -144,6 +148,25 @@ function applyPayload(
     const draft = readDraft(sideId).trimEnd()
     writeDraft(sideId, draft ? `${draft}\n\n${payload.question}` : payload.question)
     if (alreadyMounted) emitAppEvent({ kind: 'draft-written', draft: sideId })
+  }
+}
+
+/** Saves an abandoned open's question/passage into the blank side chat's draft without sending or focusing. */
+function stashInBlankSide(sessionId: string, sideId: string, payload: SideOpenPayload): void {
+  const mounted =
+    sideWindowOf(sessionId).floats.includes(sideId) || panelSideIdsOf(sessionId).includes(sideId)
+  applyPayload(sessionId, sideId, payload, mounted, false)
+}
+
+/** Appends a failed/abandoned open's question/passage back to the main draft without overwriting or stealing focus. */
+function restoreToMainDraft(sessionId: string, payload: SideOpenPayload): void {
+  if (payload.passage) {
+    quoteInto(sessionId, { ...payload.passage, sessionId }, true, false)
+  }
+  if (payload.question) {
+    const draft = readDraft(sessionId).trimEnd()
+    writeDraft(sessionId, draft ? `${draft}\n\n${payload.question}` : payload.question)
+    emitAppEvent({ kind: 'draft-written', draft: sessionId })
   }
 }
 
@@ -357,11 +380,18 @@ export async function finishPendingFloat(
   token: string,
   options: OpenSideOptions,
 ): Promise<void> {
+  const slotGone = (): boolean => !sideWindowOf(sessionId).pending.some((p) => p.token === token)
   try {
     const setup = sideWindowOf(sessionId).setup ?? (await loadSides(sessionId))
-    if (!sideWindowOf(sessionId).pending.some((p) => p.token === token)) return
-    if (!asksHere(setup)) {
+    if (slotGone()) {
+      if (!hasPayload(options)) return
+      if (!asksHere(setup)) {
+        restoreToMainDraft(sessionId, options)
+        return
+      }
+    } else if (!asksHere(setup)) {
       if (options.passage) heldPassages.set(sessionId, options.passage)
+      if (options.question) restoreToMainDraft(sessionId, { question: options.question })
       updateSideWindow(sessionId, (current) => ({
         ...stripKey(current, token),
         cannotAskHome: 'float',
@@ -369,9 +399,13 @@ export async function finishPendingFloat(
       return
     }
     const sideId = await openBlank(sessionId)
-    // Race guard (#12451): if the user closed or switched this slot while waiting, do not hijack UI.
+    // Race guard (#12451): if the user closed or switched this slot while waiting, do not hijack UI,
+    // yet preserve any question or passage in the blank side chat's draft without sending it.
     const latest = sideWindowOf(sessionId)
-    if (!latest.pending.some((p) => p.token === token)) return
+    if (!latest.pending.some((p) => p.token === token)) {
+      if (hasPayload(options)) stashInBlankSide(sessionId, sideId, options)
+      return
+    }
     // Host may reuse an existing unasked blank side chat: uphold single-home strictly.
     const alreadyFloating = latest.floats.includes(sideId)
     if (!alreadyFloating) removeFromPanel(sessionId, sideId)
@@ -404,6 +438,7 @@ export async function finishPendingFloat(
       arriving: { id: sideId, send: Boolean(options.question) },
     })
   } catch (error) {
+    if (hasPayload(options)) restoreToMainDraft(sessionId, options)
     updateSideWindow(sessionId, (current) => {
       if (!current.pending.some((p) => p.token === token)) return current
       return {
@@ -460,16 +495,26 @@ async function finishNewPanelSide(
     panelMovedAway(start, readPanelOpenState(sessionId))
   try {
     const setup = sideWindowOf(sessionId).setup ?? (await loadSides(sessionId))
-    if (aborted()) return
-    if (!asksHere(setup)) {
+    if (aborted()) {
+      if (!hasPayload(options)) return
+      if (!asksHere(setup)) {
+        restoreToMainDraft(sessionId, options)
+        return
+      }
+    } else if (!asksHere(setup)) {
       if (options.passage) heldPassages.set(sessionId, options.passage)
+      if (options.question) restoreToMainDraft(sessionId, { question: options.question })
       updateSideWindow(sessionId, (current) => ({ ...current, cannotAskHome: 'panel' }))
       openSideNotice(sessionId)
       return
     }
     const sideId = await openBlank(sessionId)
-    // Race guard (#12451): ignore if the user switched tabs, closed the panel, or started another action.
-    if (aborted()) return
+    // Race guard (#12451): ignore UI switch if the user moved away, yet keep any question or
+    // passage in the blank side chat's draft without sending it.
+    if (aborted()) {
+      if (hasPayload(options)) stashInBlankSide(sessionId, sideId, options)
+      return
+    }
     const alreadyInPanel = panelSideIdsOf(sessionId).includes(sideId)
     // Single-home invariant: if host returned a blank chat currently open as a float, move it.
     updateSideWindow(sessionId, (current) => stripKey(current, sideId))
@@ -480,6 +525,7 @@ async function finishNewPanelSide(
       arriving: { id: sideId, send: Boolean(options.question) },
     })
   } catch (error) {
+    if (hasPayload(options)) restoreToMainDraft(sessionId, options)
     if (aborted()) return
     tell(error)
   } finally {

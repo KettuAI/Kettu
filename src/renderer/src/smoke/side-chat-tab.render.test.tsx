@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { draftQuotes } from '@renderer/features/session/composer/draft-quotes'
 import { readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { SurfaceTabs } from '@renderer/features/shell/surface-tabs'
 import {
@@ -231,6 +232,163 @@ describe('side chat tabs and blank tab smoke', () => {
     expect(
       (useViewStore.getState().sideDocs[mainId] ?? []).some((d) => d.id === 'late-panel-2'),
     ).toBe(false)
+  })
+
+  it('preserves question and passage in draft without sending when panel open is aborted or fails', async () => {
+    seedStores()
+    const mainId = 'running'
+    writeDraft(mainId, '')
+    setSideWindow(mainId, {
+      floats: [],
+      pending: [],
+      away: null,
+      front: {},
+      free: {},
+      zOrder: [],
+      setup: null,
+      cannotAskHome: null,
+      digesting: [],
+    })
+
+    let resolveSides!: (res: {
+      sides: SessionSummary[]
+      way: 'cached'
+      readOnly: true
+      rereads: null
+    }) => void
+    let resolveOpen!: (summary: SessionSummary) => void
+    let failNextOpen = false
+    Object.assign(window.kettu, {
+      agents: {
+        ...originalAgents,
+        request: vi.fn((method: string) => {
+          if (method === 'sessions.sides') {
+            return new Promise((resolve) => {
+              resolveSides = resolve
+            })
+          }
+          if (method === 'sessions.sideOpen') {
+            if (failNextOpen) return Promise.reject(new Error('network down'))
+            return new Promise<SessionSummary>((resolve) => {
+              resolveOpen = resolve
+            })
+          }
+          return Promise.resolve(undefined)
+        }),
+      },
+    })
+
+    // 1. Aborted during loadSides -> continues opening blank chat and stashes question + passage without hijacking UI or sending.
+    openNewTab(mainId)
+    openNewSide(mainId, {
+      home: 'panel',
+      question: 'Why did this fail?',
+      passage: { text: 'Error trace', entryId: 'e-1', start: 0, end: 11 },
+    })
+    toggleSidePane(mainId, 'files', true)
+    expect(useViewStore.getState().sidePane[mainId]).toBe('files')
+
+    await act(async () => {
+      resolveSides({ sides: [], way: 'cached', readOnly: true, rereads: null })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    await act(async () => {
+      resolveOpen(
+        makeSide('stashed-panel-1', mainId, { side: { of: mainId, access: 'read', readAt: null } }),
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(useViewStore.getState().sidePane[mainId]).toBe('files')
+    expect(
+      (useViewStore.getState().sideDocs[mainId] ?? []).some((d) => d.id === 'stashed-panel-1'),
+    ).toBe(false)
+    expect(readDraft('stashed-panel-1')).toContain('Why did this fail?')
+    expect(draftQuotes('stashed-panel-1').some((q) => q.text === 'Error trace')).toBe(true)
+    expect(useSidesStore.getState().arriving).toBeNull()
+
+    // 2. Request failure restores question to main composer without overwriting what the user typed meanwhile.
+    failNextOpen = true
+    writeDraft(mainId, 'User kept typing')
+    openNewSide(mainId, { home: 'panel', question: 'Keep this question too' })
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(readDraft(mainId)).toContain('User kept typing')
+    expect(readDraft(mainId)).toContain('Keep this question too')
+    expect(useSidesStore.getState().arriving).toBeNull()
+  })
+
+  it('preserves question and passage in draft without sending when float open is hidden or fails', async () => {
+    seedStores()
+    const mainId = 'running'
+    writeDraft(mainId, '')
+    setSideWindow(mainId, {
+      floats: [],
+      pending: [],
+      away: null,
+      front: {},
+      free: {},
+      zOrder: [],
+      setup: { way: 'cached', readOnly: true, rereads: null },
+      cannotAskHome: null,
+      digesting: [],
+    })
+
+    let resolveOpen!: (summary: SessionSummary) => void
+    let failNextOpen = false
+    Object.assign(window.kettu, {
+      agents: {
+        ...originalAgents,
+        request: vi.fn((method: string) => {
+          if (method === 'sessions.sideOpen') {
+            if (failNextOpen) return Promise.reject(new Error('host offline'))
+            return new Promise<SessionSummary>((resolve) => {
+              resolveOpen = resolve
+            })
+          }
+          return Promise.resolve(undefined)
+        }),
+      },
+    })
+
+    // 1. User starts opening a float with question + passage, then hides all floats via Mod+J before sideOpen returns.
+    openNewSide(mainId, {
+      home: 'float',
+      question: 'Check timezone math',
+      passage: { text: 'UTC midnight', entryId: 'e-2', start: 0, end: 12 },
+    })
+    expect(sideWindowOf(mainId).pending).toHaveLength(1)
+    toggleAllFloats(mainId)
+    expect(sideWindowOf(mainId).pending).toEqual([])
+    expect(sideWindowOf(mainId).floats).toEqual([])
+
+    await act(async () => {
+      resolveOpen(
+        makeSide('stashed-float-1', mainId, { side: { of: mainId, access: 'read', readAt: null } }),
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    // Floats stay closed, question + passage are stashed in the blank side chat draft, and nothing auto-sends.
+    expect(sideWindowOf(mainId).floats).toEqual([])
+    expect(readDraft('stashed-float-1')).toContain('Check timezone math')
+    expect(draftQuotes('stashed-float-1').some((q) => q.text === 'UTC midnight')).toBe(true)
+    expect(useSidesStore.getState().arriving).toBeNull()
+
+    // 2. Request failure preserves question in main draft without overwriting newly typed text.
+    failNextOpen = true
+    writeDraft(mainId, 'New main text')
+    openNewSide(mainId, { home: 'float', question: 'Survive error' })
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(readDraft(mainId)).toContain('New main text')
+    expect(readDraft(mainId)).toContain('Survive error')
+    expect(useSidesStore.getState().arriving).toBeNull()
   })
 
   it('restores free positions, front stack choice, and zOrder on Mod+J, dropping moved/deleted chats and clamping to area', () => {

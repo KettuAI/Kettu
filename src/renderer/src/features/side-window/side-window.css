@@ -462,18 +462,23 @@ button.ks-side__name:is(:hover, [aria-expanded='true']),
   align-items: center;
   gap: 1px;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
   translate: 0 -50%;
-  transition: opacity var(--duration-fast) ease;
+  transition: none;
 }
 .ks-side-menu__past:is(:hover, :focus-within) .ks-side-menu__ops,
 .ks-side-menu__past:has([data-highlighted]) .ks-side-menu__ops {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
+  transition: opacity var(--duration-fast) ease;
 }
 .ks-side-menu__past:is(:hover, :focus-within) .ks-side-menu__meta,
 .ks-side-menu__past:has([data-highlighted]) .ks-side-menu__meta {
   opacity: 0;
+  visibility: hidden;
+  transition: none;
 }
 .ks-side-menu__home {
   display: flex;
