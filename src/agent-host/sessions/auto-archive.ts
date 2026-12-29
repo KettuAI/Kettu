@@ -4,7 +4,7 @@ import { backgroundTaskCount, type StillRunning } from '@shared/agent-host'
 import type { AgentInboxFinished, AgentInboxFinishedPullRequest } from '@shared/agent-inbox'
 import { isWorktreeUnreadable } from '@shared/git'
 import type { SessionAutoArchived } from '@shared/session-auto-archive'
-import { threadEntries, type StopReason, type ThreadEntry } from '@shared/thread'
+import { threadEntries, type QueuedPrompt, type StopReason, type ThreadEntry } from '@shared/thread'
 import { turnEndedNotice, turnEndedSoundScenario } from '../attention'
 import { HostError, invalidParams } from '../errors'
 import type { GitServiceApi } from '../git/api'
@@ -52,6 +52,13 @@ export interface AutoArchiveSessionHost {
   syncSessionBusy(sessionId: string): void
   syncSessionIndex(record: SessionRecord): void
   saveRecord(sessionId: string): void
+}
+
+/** Whether a queued message is the user's own: typed in the session, or an answer to a card or an Inbox item. */
+function isUserFollowUp(item: QueuedPrompt): boolean {
+  const event = item.from?.event?.kind
+  if (event === 'inbox_answer' || event === 'decision_answer') return true
+  return !item.approval && !item.kettu && !item.from
 }
 
 /** Archives `sessionId` when its running turn ends cleanly, or immediately if idle. */
@@ -132,8 +139,7 @@ export function settlePendingTurnEndArchive(
   const { byAgent, inboxItemId } = pendingArchive
   const policy = host.checkAgentArchiveAllowed(live.id)
   const userIntervened =
-    turn.userInterrupted === true ||
-    live.thread.session.queue.some((item) => !item.approval && !item.kettu && !item.from)
+    turn.userInterrupted === true || live.thread.session.queue.some(isUserFollowUp)
   const cleanEnd = stopReason === 'end_turn' && !turn.cancelRequested
   const hasWaiting =
     host.blockingWaitingCount(live) > 0 ||
