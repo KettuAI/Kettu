@@ -67,7 +67,7 @@ import {
 } from '@renderer/stores/view'
 import { usePhoneWindow } from './narrow'
 import { reopenSidePanel } from './open-surfaces'
-import { requestSurfaceListFocus, SURFACE_ICON } from './surface-rows'
+import { requestSurfaceListFocus, SURFACE_ICON } from './surface-icons'
 import { PaneIcon } from './panel-button'
 import { BarGroup } from './top-bar'
 import {

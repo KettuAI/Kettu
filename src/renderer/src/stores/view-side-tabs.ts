@@ -180,6 +180,9 @@ export function validDocTab(value: unknown): value is DocTab {
 /** The key the blank tab holds in `sideOrder` while open. */
 export const NEW_TAB_KEY = 'surfaces:'
 
+/** The ephemeral key a side-chat notice tab holds in `sideOrder` when an agent cannot side-chat. */
+export const SIDE_NOTICE_KEY = 'side:'
+
 interface NewTabStore {
   /** Panels whose tab strip explicitly holds a blank "New tab" alongside other tabs (ephemeral). */
   byPanel: Record<string, true>
@@ -243,9 +246,58 @@ export function withNewTabAppended(
   sideOrder: Record<string, string[]>,
   panel: string,
 ): Record<string, string[]> {
+  return withOrderKeyAppended(sideOrder, panel, NEW_TAB_KEY)
+}
+
+/** Returns an updated `sideOrder` map with `key` appended if absent. */
+export function withOrderKeyAppended(
+  sideOrder: Record<string, string[]>,
+  panel: string,
+  key: string,
+): Record<string, string[]> {
   const current = sideOrder[panel] ?? []
-  if (current.includes(NEW_TAB_KEY)) return sideOrder
-  return { ...sideOrder, [panel]: [...current, NEW_TAB_KEY] }
+  if (current.includes(key)) return sideOrder
+  return { ...sideOrder, [panel]: [...current, key] }
+}
+
+/** Returns an updated `sideOrder` map with `key` removed from `panel`. */
+export function withoutOrderKey(
+  sideOrder: Record<string, string[]>,
+  panel: string,
+  key: string,
+): Record<string, string[]> {
+  const order = sideOrder[panel]
+  if (!order || !order.includes(key)) return sideOrder
+  const next = order.filter((other) => other !== key)
+  const out = { ...sideOrder }
+  if (next.length > 0) out[panel] = next
+  else delete out[panel]
+  return out
+}
+
+// Per panel, the key of the tab its row shows as selected, which a tab opened from a list in the
+// panel goes after. The row says, since a terminal, page or device is chosen in its own store.
+const selectedKeys = new Map<string, string>()
+
+/** The row's word on which of its tabs is selected. */
+export function noteSelectedTab(panel: string, key: string | null): void {
+  if (key) selectedKeys.set(panel, key)
+  else selectedKeys.delete(panel)
+}
+
+/** Last selected tab key reported by `SurfaceTabs` for `panel`. */
+export const selectedTabKey = (panel: string): string | undefined => selectedKeys.get(panel)
+
+/** Replaces `panel`'s doc list in `all`, removing the entry when empty. */
+export function withDocs(
+  all: Record<string, DocTab[]>,
+  panel: string,
+  docs: DocTab[],
+): Record<string, DocTab[]> {
+  const next = { ...all }
+  delete next[panel]
+  if (docs.length > 0) next[panel] = docs
+  return next
 }
 
 /** Fallback tab when moving a kind or tab out of a side panel that may still hold other tabs. */

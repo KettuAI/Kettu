@@ -866,7 +866,8 @@ function SideChats({ sessionId, connected }: { sessionId: string; connected: boo
   useLoadedSides(sessionId, connected)
   const hasOpen = useSideWindow(
     sessionId,
-    (window) => window.floats.length > 0 || window.pending.length > 0 || window.cannotAskOpen,
+    (window) =>
+      window.floats.length > 0 || window.pending.length > 0 || window.cannotAskHome === 'float',
   )
   if (!hasOpen) return null
   return (

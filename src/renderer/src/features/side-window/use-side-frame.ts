@@ -94,9 +94,11 @@ export function useSideFrame({
     const area = areaOf()
     if (!el || !area || area.clientWidth === 0) return null
     const size = { width: area.clientWidth, height: area.clientHeight }
-    el.style.width = `${Math.min(next.width, Math.max(0, size.width - 2 * SIDE_MARGIN))}px`
-    el.style.height = next.height === null ? '' : `${next.height}px`
-    const most = Math.max(SIDE_MIN.height, size.height - 2 * SIDE_MARGIN)
+    const maxW = Math.max(0, size.width - 2 * SIDE_MARGIN)
+    const maxH = Math.max(0, size.height - 2 * SIDE_MARGIN)
+    el.style.width = `${Math.min(next.width, maxW)}px`
+    el.style.height = next.height === null ? '' : `${Math.min(next.height, maxH)}px`
+    const most = Math.max(Math.min(SIDE_MIN.height, maxH), maxH)
     el.style.maxHeight = `${next.height === null ? Math.min(SIDE_MAX_HEIGHT, most) : most}px`
     const fit = placeWithin(next, size, el.offsetHeight)
     el.style.right = `${fit.right}px`

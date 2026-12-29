@@ -15,14 +15,34 @@ import { clockTime, daysBefore, monthDayTime } from '@renderer/lib/format'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { sideAsked, useSidesStore, useSideWindow } from '@renderer/stores/sides'
 import { docKey, popDocTab } from '@renderer/stores/view'
-import { asksHere, loadSides, popSideToFloat, sumUpSide } from './side-actions'
+import { asksHere, loadSides, popSideToFloat } from './side-actions'
+import { sumUpSide } from './side-window-actions'
 import { SideChatContext } from './side-context'
 import { SideBlank, SideCannotAsk, SideMoreMenu } from './side-parts'
 import { useSideArrival, useSidePaneContext } from './use-side-pane'
 import './side-window.css'
 
-/** Full-height side chat living as a tab inside the side panel. */
+/** Full-height side chat living as a tab inside the side panel (or the cannot-ask notice when `sideId` is null). */
 export default function SideChatPane({
+  panel,
+  sessionId,
+  sideId,
+}: {
+  panel: string
+  sessionId: string
+  sideId: string | null
+}) {
+  if (sideId === null) {
+    return (
+      <PaneBody className="ks-side-pane">
+        <SideCannotAsk sessionId={sessionId} />
+      </PaneBody>
+    )
+  }
+  return <SideChatSessionPane panel={panel} sessionId={sessionId} sideId={sideId} />
+}
+
+function SideChatSessionPane({
   panel,
   sessionId,
   sideId,

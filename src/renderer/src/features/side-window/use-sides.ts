@@ -38,7 +38,7 @@ export function useSideTool(sessionId: string | null) {
   const sides = useAskedSides(sessionId ?? '')
   const floats = useSideWindow(sessionId ?? '', (window) => window.floats)
   const pendingCount = useSideWindow(sessionId ?? '', (window) => window.pending.length)
-  const cannotAskOpen = useSideWindow(sessionId ?? '', (window) => window.cannotAskOpen)
+  const cannotAskOpen = useSideWindow(sessionId ?? '', (window) => window.cannotAskHome === 'float')
   const freeCount = useSideWindow(sessionId ?? '', (window) => Object.keys(window.free).length)
   const narrow = useSideNarrow()
   const projects = useProjectsStore((s) => s.projects)

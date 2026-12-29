@@ -165,7 +165,8 @@
   gap: 5px;
   font-size: var(--text-small);
 }
-.ks-side-pane .ks-side__blank {
+.ks-side-pane .ks-side__blank,
+.ks-side-pane .ks-side__cannot {
   padding-top: 20px;
 }
 

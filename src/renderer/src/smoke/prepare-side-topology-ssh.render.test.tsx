@@ -17,11 +17,10 @@ import {
 import { connectionText } from '@renderer/features/settings/host-text'
 import {
   openInFloat,
-  openSide,
-  hideSide,
-  sumUpSide,
-  switchFloatSide,
+  openNewSide,
+  toggleAllFloats,
 } from '@renderer/features/side-window/side-actions'
+import { sumUpSide, switchFloatSide } from '@renderer/features/side-window/side-window-actions'
 import SideFloats from '@renderer/features/side-window/side-floats'
 import { TopologyCard } from '@renderer/features/topology/topology-card'
 import { onHost } from '@renderer/lib/host-paths'
@@ -184,12 +183,12 @@ describe('Prepare suppression, SideWindow fresh open, TopologyCard live sync, an
     setSideWindow(mainId, {
       floats: [],
       pending: [],
-      away: [],
+      away: null,
       front: {},
       free: {},
       zOrder: [],
       setup: { way: 'cached', readOnly: false, rereads: null },
-      cannotAskOpen: false,
+      cannotAskHome: null,
       digesting: [],
     })
 
@@ -222,7 +221,7 @@ describe('Prepare suppression, SideWindow fresh open, TopologyCard live sync, an
     })
 
     act(() => {
-      openSide(mainId, {
+      openNewSide(mainId, {
         home: 'float',
         passage: { text: 'Selected excerpt', entryId: 'e-1', start: 0, end: 16 },
       })
@@ -251,7 +250,7 @@ describe('Prepare suppression, SideWindow fresh open, TopologyCard live sync, an
     expect(seenDraftOnFloatAdd).toHaveLength(1)
     expect(seenDraftOnFloatAdd[0]).not.toBe('')
 
-    hideSide(mainId)
+    toggleAllFloats(mainId)
     guard.expectNoCrash('SideFloats fresh open')
   })
 
@@ -264,12 +263,12 @@ describe('Prepare suppression, SideWindow fresh open, TopologyCard live sync, an
     setSideWindow(mainId, {
       floats: [],
       pending: [],
-      away: [],
+      away: null,
       front: {},
       free: {},
       zOrder: [],
       setup: { way: 'cached', readOnly: false, rereads: null },
-      cannotAskOpen: false,
+      cannotAskHome: null,
       digesting: [],
     })
 
@@ -294,7 +293,7 @@ describe('Prepare suppression, SideWindow fresh open, TopologyCard live sync, an
 
     // 1. Start opening a fresh float, then switch that pending slot to sideB before sideOpen finishes.
     act(() => {
-      openSide(mainId, { home: 'float' })
+      openNewSide(mainId, { home: 'float' })
     })
     const pendingToken = sideWindowOf(mainId).pending[0]!.token
     act(() => {
@@ -326,7 +325,7 @@ describe('Prepare suppression, SideWindow fresh open, TopologyCard live sync, an
     expect(sideWindowOf(mainId).floats).toContain(sideB.id)
     expect(useSidesStore.getState().active).toBe(sideB.id)
 
-    hideSide(mainId)
+    toggleAllFloats(mainId)
     guard.expectNoCrash('late sideOpen and sideDigest race guards')
   })
 

@@ -1,14 +1,13 @@
-// What the user does with side chats: opening floats or side-panel tabs, swapping homes,
-// asking in a specific chat, bringing answers back to the main conversation, and promoting one.
+// Core startup actions for side chats: opening floats or side-panel tabs, toggling floats,
+// quoting passages, and bringing answers back to the main conversation.
+// Window-only and menu-only actions live in `./side-window-actions` to keep startup lean.
 
 import type { SessionSummary } from '@shared/agent-host'
-import { splitLeadingThinking } from '@shared/leading-thinking'
 import type { SideQuote } from '@shared/prompt-stash'
 import type { SideAccess, SidePassage } from '@shared/side-sessions'
-import type { ThreadState } from '@shared/thread'
-import { deleteSession, renameSession } from '@renderer/app/actions'
+import { renameSession } from '@renderer/app/actions'
 import { emitAppEvent } from '@renderer/app/events'
-import { toast, undoToast } from '@renderer/components/ui/toast'
+import { toast } from '@renderer/components/ui/toast'
 import {
   addDraftQuote,
   hydrateDraftQuotes,
@@ -16,7 +15,6 @@ import {
   type DraftQuoteInput,
 } from '@renderer/features/session/composer/draft-quotes'
 import { readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
-import { userText } from '@renderer/features/session/entries/user-text'
 import { liveFallbackExcludingKey } from '@renderer/features/shell/open-surfaces'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
@@ -30,22 +28,39 @@ import {
   topFloatId,
   updateSideWindow,
   useSidesStore,
+  type AwayFloats,
   type SessionSides,
   type SideHome,
   type SidePlace,
   type SideSetup,
 } from '@renderer/stores/sides'
-import { useThreadsStore } from '@renderer/stores/threads'
-import { docKey, openDoc, openSession, popDocTab } from '@renderer/stores/view'
+import {
+  closeSideNotice,
+  docKey,
+  isDocKind,
+  openDoc,
+  openSession,
+  openSideNotice,
+  popDocTab,
+  selectedTabKey,
+  SIDE_NOTICE_KEY,
+  useViewStore,
+  type SidePane,
+} from '@renderer/stores/view'
 import type { SidePlaceKind } from './side-context'
 
 /** A passage of the main conversation, as its selection gives it. */
 export type AskedPassage = DraftQuoteInput & SidePassage
 
-/** How long a deleted side chat can be brought back. */
-const UNDO_MS = 6_000
-/** The most of a whole side chat that its chip carries. */
-const WHOLE_CHARS = 60_000
+/** Optional initial content passed when opening or focusing a side chat. */
+export interface SideOpenPayload {
+  passage?: AskedPassage
+  question?: string
+}
+
+export interface OpenSideOptions extends SideOpenPayload {
+  home?: SideHome
+}
 
 export const sideName = (side: SessionSummary | undefined): string =>
   side?.title || i18n.t('session:side.new')
@@ -53,6 +68,9 @@ export const sideName = (side: SessionSummary | undefined): string =>
 /** Whether a session of this way is asked in a side chat itself. */
 export const asksHere = (setup: SideSetup | null): boolean =>
   setup?.way === 'cached' || setup?.way === 'uncached'
+
+export const tell = (error: unknown): void =>
+  toast(errorMessage(error), undefined, { tone: 'warning' })
 
 const loading = new Map<string, Promise<SideSetup | null>>()
 const panelOpenSeq = new Map<string, number>()
@@ -98,7 +116,7 @@ export const heldPassage = (sessionId: string): AskedPassage | undefined =>
   heldPassages.get(sessionId)
 
 /** Puts a quote after what a draft holds, and notifies its composer if mounted. */
-function quoteInto(draft: string, quote: DraftQuoteInput, emit = true, focus = true): void {
+export function quoteInto(draft: string, quote: DraftQuoteInput, emit = true, focus = true): void {
   hydrateDraftQuotes(draft)
   const text = readDraft(draft)
   const added = addDraftQuote(draft, text, quote)
@@ -112,7 +130,7 @@ function quoteInto(draft: string, quote: DraftQuoteInput, emit = true, focus = t
 function applyPayload(
   sessionId: string,
   sideId: string,
-  payload: { passage?: AskedPassage; question?: string },
+  payload: SideOpenPayload,
   alreadyMounted: boolean,
 ): void {
   if (payload.passage) {
@@ -130,18 +148,48 @@ function applyPayload(
 }
 
 /** Removes a side chat tab from the session's side panel, collapsing the panel if it was the last tab. */
-function removeFromPanel(sessionId: string, sideId: string): boolean {
+export function removeFromPanel(sessionId: string, sideId: string): boolean {
   if (!panelSideIdsOf(sessionId).includes(sideId)) return false
   const key = docKey({ kind: 'side', id: sideId })
   popDocTab(sessionId, key, liveFallbackExcludingKey(sessionId, { key }))
   return true
 }
 
+/** Removes `key` from a saved `AwayFloats` snapshot, returning null when nothing remains. */
+export function stripFromAway(away: AwayFloats | null, key: string): AwayFloats | null {
+  if (!away) return null
+  const floats = away.floats.filter((id) => id !== key)
+  if (floats.length === 0) return null
+  const zOrder = away.zOrder.filter((id) => id !== key)
+  let free = away.free
+  if (key in away.free) {
+    const nextFree = { ...away.free }
+    delete nextFree[key]
+    free = nextFree
+  }
+  let front = away.front
+  if (away.front[0] === key || away.front[1] === key) {
+    const nextFront: Partial<Record<0 | 1, string>> = { ...away.front }
+    if (nextFront[0] === key) delete nextFront[0]
+    if (nextFront[1] === key) delete nextFront[1]
+    front = nextFront
+  }
+  if (
+    floats.length === away.floats.length &&
+    zOrder.length === away.zOrder.length &&
+    free === away.free &&
+    front === away.front
+  ) {
+    return away
+  }
+  return { floats, front, free, zOrder }
+}
+
 /** Strips a float key (sideId or pending token) from all per-float fields of `win`. */
-function stripKey(win: SessionSides, key: string): SessionSides {
+export function stripKey(win: SessionSides, key: string): SessionSides {
   const floats = win.floats.filter((id) => id !== key)
   const pending = win.pending.filter((item) => item.token !== key)
-  const away = win.away.filter((id) => id !== key)
+  const away = stripFromAway(win.away, key)
   const zOrder = win.zOrder.filter((id) => id !== key)
   let free = win.free
   if (key in win.free) {
@@ -160,7 +208,7 @@ function stripKey(win: SessionSides, key: string): SessionSides {
 }
 
 /** Moves `key` to the top of `zOrder`. */
-function raiseZ(zOrder: readonly string[], key: string): string[] {
+export function raiseZ(zOrder: readonly string[], key: string): string[] {
   return [...zOrder.filter((id) => id !== key), key]
 }
 
@@ -191,61 +239,20 @@ export function canOpenNewSide(sessionId: string): boolean {
   return true
 }
 
-/** Brings an already-open floating window to the front of its column and raises its z-order. */
-export function bringFloatToFront(
-  sessionId: string,
-  key: string,
-  column?: 0 | 1,
-  focusComposer = true,
-): void {
-  updateSideWindow(sessionId, (win) => {
-    const nextFront = column !== undefined ? { ...win.front, [column]: key } : win.front
-    return {
-      ...win,
-      front: nextFront,
-      zOrder: raiseZ(win.zOrder, key),
-    }
-  })
-  if (focusComposer) {
-    useSidesStore.setState({ active: key, arriving: { id: key, send: false } })
-  }
+/** Whether `pickSide(sessionId, sideId)` can open or focus `sideId` without hitting the float cap. */
+export function canPickSide(sessionId: string, sideId: string): boolean {
+  const win = sideWindowOf(sessionId)
+  if (win.floats.includes(sideId) || panelSideIdsOf(sessionId).includes(sideId)) return true
+  if (useSidesStore.getState().defaultHome === 'panel') return true
+  return canAddFloat(sessionId, sideId)
 }
 
-/** Raises a float in z-order (e.g., on pointer down / focus) without changing auto columns. */
-export function focusFloat(sessionId: string, key: string): void {
-  updateSideWindow(sessionId, (win) => {
-    if (win.zOrder.at(-1) === key) return win
-    return { ...win, zOrder: raiseZ(win.zOrder, key) }
-  })
-}
-
-/** Commits a dragged or resized position for one floating window, opting it out of auto-layout. */
-export function setFloatFree(sessionId: string, key: string, place: SidePlace): void {
-  updateSideWindow(sessionId, (win) => ({
-    ...win,
-    free: { ...win.free, [key]: place },
-    zOrder: raiseZ(win.zOrder, key),
-  }))
-}
-
-/** Returns one free floating window back into automatic layout. */
-export function resetFloatFree(sessionId: string, key: string): void {
-  updateSideWindow(sessionId, (win) => {
-    if (!(key in win.free)) return win
-    const free = { ...win.free }
-    delete free[key]
-    return { ...win, free }
-  })
-}
-
-/** Returns all floating windows of `sessionId` into neat automatic column/stack layout. */
-export function tidyFloats(sessionId: string): void {
-  updateSideWindow(sessionId, (win) => ({
-    ...win,
-    free: {},
-    front: {},
-    zOrder: [...win.floats, ...win.pending.map((p) => p.token)],
-  }))
+function clearColumnFrontContaining(
+  front: Readonly<Partial<Record<0 | 1, string>>>,
+  sideId: string,
+): Readonly<Partial<Record<0 | 1, string>>> {
+  if (front[0] === sideId || front[1] === sideId) return front
+  return {}
 }
 
 /**
@@ -253,11 +260,7 @@ export function tidyFloats(sessionId: string): void {
  * Enforces single-home: if it currently lives in the side panel, its panel tab is removed first.
  * Returns false (showing a toast) when 4 floats are already open.
  */
-export function openInFloat(
-  sessionId: string,
-  sideId: string,
-  payload?: { passage?: AskedPassage; question?: string },
-): boolean {
+export function openInFloat(sessionId: string, sideId: string, payload?: SideOpenPayload): boolean {
   const win = sideWindowOf(sessionId)
   if (win.floats.includes(sideId)) {
     if (payload) applyPayload(sessionId, sideId, payload, true)
@@ -283,7 +286,7 @@ export function openInFloat(
       floats: [...cleaned.floats, sideId],
       zOrder: raiseZ(cleaned.zOrder, sideId),
       front: {},
-      cannotAskOpen: false,
+      cannotAskHome: current.cannotAskHome === 'float' ? null : current.cannotAskHome,
     }
   })
   useSidesStore.setState({
@@ -296,14 +299,6 @@ export function openInFloat(
   return true
 }
 
-function clearColumnFrontContaining(
-  front: Readonly<Partial<Record<0 | 1, string>>>,
-  sideId: string,
-): Readonly<Partial<Record<0 | 1, string>>> {
-  if (front[0] === sideId || front[1] === sideId) return front
-  return {}
-}
-
 /**
  * Opens an existing side chat as a tab in the session's side panel, or starts a new blank side
  * chat tab when `sideId` is omitted. Enforces single-home by removing any matching float first.
@@ -311,7 +306,7 @@ function clearColumnFrontContaining(
 export function openSideInPanel(
   sessionId: string,
   sideId?: string,
-  payload?: { passage?: AskedPassage; question?: string },
+  payload?: SideOpenPayload,
 ): boolean {
   if (sideId) {
     nextPanelOpenSeq(sessionId)
@@ -332,14 +327,6 @@ export function openSideInPanel(
   return openNewSide(sessionId, { home: 'panel', ...payload })
 }
 
-export interface OpenSideOptions {
-  home?: SideHome
-  /** Kept for compatibility; `openNewSide` always opens a new side chat. */
-  fresh?: boolean
-  passage?: AskedPassage
-  question?: string
-}
-
 /**
  * Opens a brand-new side chat in `options.home` (or the user's saved default home).
  * Checks the 4-float limit synchronously and returns false (with toast) before touching anything.
@@ -355,7 +342,7 @@ export function openNewSide(sessionId: string, options: OpenSideOptions = {}): b
       pending: [...current.pending, { token, error: null }],
       zOrder: raiseZ(current.zOrder, token),
       front: {},
-      cannotAskOpen: false,
+      cannotAskHome: current.cannotAskHome === 'float' ? null : current.cannotAskHome,
     }))
     void finishPendingFloat(sessionId, token, options)
     return true
@@ -365,7 +352,7 @@ export function openNewSide(sessionId: string, options: OpenSideOptions = {}): b
   return true
 }
 
-async function finishPendingFloat(
+export async function finishPendingFloat(
   sessionId: string,
   token: string,
   options: OpenSideOptions,
@@ -377,7 +364,7 @@ async function finishPendingFloat(
       if (options.passage) heldPassages.set(sessionId, options.passage)
       updateSideWindow(sessionId, (current) => ({
         ...stripKey(current, token),
-        cannotAskOpen: true,
+        cannotAskHome: 'float',
       }))
       return
     }
@@ -409,7 +396,7 @@ async function finishPendingFloat(
         free,
         front: {},
         zOrder,
-        cannotAskOpen: false,
+        cannotAskHome: current.cannotAskHome === 'float' ? null : current.cannotAskHome,
       }
     })
     useSidesStore.setState({
@@ -429,22 +416,60 @@ async function finishPendingFloat(
   }
 }
 
+interface PanelOpenState {
+  pane: SidePane | undefined
+  doc: string | undefined
+  selected: string | undefined
+}
+
+function readPanelOpenState(sessionId: string): PanelOpenState {
+  const view = useViewStore.getState()
+  return {
+    pane: view.sidePane[sessionId],
+    doc: view.sideDoc[sessionId],
+    selected: selectedTabKey(sessionId),
+  }
+}
+
+function panelMovedAway(start: PanelOpenState, now: PanelOpenState): boolean {
+  if (now.pane !== start.pane) return true
+  if (now.pane && isDocKind(now.pane) && now.doc !== start.doc) return true
+  if (
+    start.selected !== undefined &&
+    now.selected !== undefined &&
+    now.selected !== start.selected
+  ) {
+    return true
+  }
+  return false
+}
+
 async function finishNewPanelSide(
   sessionId: string,
   seq: number,
   options: OpenSideOptions,
 ): Promise<void> {
+  const start = readPanelOpenState(sessionId)
+  let movedAway = false
+  const unsub = useViewStore.subscribe(() => {
+    if (panelMovedAway(start, readPanelOpenState(sessionId))) movedAway = true
+  })
+  const aborted = (): boolean =>
+    panelOpenSeq.get(sessionId) !== seq ||
+    movedAway ||
+    panelMovedAway(start, readPanelOpenState(sessionId))
   try {
     const setup = sideWindowOf(sessionId).setup ?? (await loadSides(sessionId))
-    if (panelOpenSeq.get(sessionId) !== seq) return
+    if (aborted()) return
     if (!asksHere(setup)) {
       if (options.passage) heldPassages.set(sessionId, options.passage)
-      updateSideWindow(sessionId, (current) => ({ ...current, cannotAskOpen: true }))
+      updateSideWindow(sessionId, (current) => ({ ...current, cannotAskHome: 'panel' }))
+      openSideNotice(sessionId)
       return
     }
     const sideId = await openBlank(sessionId)
-    // Race guard (#12451): ignore if the user started another action while waiting.
-    if (panelOpenSeq.get(sessionId) !== seq) return
+    // Race guard (#12451): ignore if the user switched tabs, closed the panel, or started another action.
+    if (aborted()) return
     const alreadyInPanel = panelSideIdsOf(sessionId).includes(sideId)
     // Single-home invariant: if host returned a blank chat currently open as a float, move it.
     updateSideWindow(sessionId, (current) => stripKey(current, sideId))
@@ -455,131 +480,57 @@ async function finishNewPanelSide(
       arriving: { id: sideId, send: Boolean(options.question) },
     })
   } catch (error) {
-    if (panelOpenSeq.get(sessionId) !== seq) return
+    if (aborted()) return
     tell(error)
+  } finally {
+    unsub()
   }
 }
 
-/** Retries a failed pending float slot. */
-export function retryPendingFloat(sessionId: string, token: string): void {
-  updateSideWindow(sessionId, (current) => ({
-    ...current,
-    pending: current.pending.map((p) => (p.token === token ? { ...p, error: null } : p)),
-  }))
-  void finishPendingFloat(sessionId, token, { home: 'float' })
-}
-
-/** Dismisses a pending (loading or errored) float slot. */
-export function dismissPendingFloat(sessionId: string, token: string): void {
-  const wasActive = useSidesStore.getState().active === token
-  updateSideWindow(sessionId, (current) => stripKey(current, token))
-  if (wasActive) refocusAfterFloatHide(sessionId)
-}
-
-/** Dismisses the CannotAsk notice float. */
-export function closeCannotAsk(sessionId: string): void {
+/** Dismisses the CannotAsk notice (float or side-panel tab). */
+export function closeCannotAsk(sessionId: string, focusMain = true): void {
+  const wasHome = sideWindowOf(sessionId).cannotAskHome
   heldPassages.delete(sessionId)
-  updateSideWindow(sessionId, (current) => ({ ...current, cannotAskOpen: false }))
+  updateSideWindow(sessionId, (current) =>
+    current.cannotAskHome === null ? current : { ...current, cannotAskHome: null },
+  )
+  if (wasHome === 'panel') {
+    closeSideNotice(sessionId, liveFallbackExcludingKey(sessionId, { key: SIDE_NOTICE_KEY }))
+  }
   if (useSidesStore.getState().active === sessionId) {
     useSidesStore.setState({ active: null })
-    emitAppEvent({ kind: 'focus-composer', sessionId })
+    if (focusMain) emitAppEvent({ kind: 'focus-composer', sessionId })
   }
-}
-
-/**
- * Compatibility entry point used by `/btw`, selection pills and tests.
- * Opens a new side chat in `options.home` (defaulting to the user's saved default home).
- */
-export function openSide(sessionId: string, options: OpenSideOptions = {}): boolean {
-  return openNewSide(sessionId, options)
-}
-
-export function newSide(sessionId: string): boolean {
-  return openNewSide(sessionId, { home: 'float' })
 }
 
 /**
  * Opens or focuses an existing side chat: if it is already open (as a float or a side-panel tab),
  * jumps to it where it lives; otherwise opens it in the user's default home.
  */
-export function pickSide(sessionId: string, sideId: string): boolean {
+export function pickSide(sessionId: string, sideId: string, payload?: SideOpenPayload): boolean {
   const win = sideWindowOf(sessionId)
   if (win.floats.includes(sideId)) {
-    return openInFloat(sessionId, sideId)
+    return openInFloat(sessionId, sideId, payload)
   }
   if (panelSideIdsOf(sessionId).includes(sideId)) {
-    return openSideInPanel(sessionId, sideId)
+    return openSideInPanel(sessionId, sideId, payload)
   }
   return useSidesStore.getState().defaultHome === 'panel'
-    ? openSideInPanel(sessionId, sideId)
-    : openInFloat(sessionId, sideId)
+    ? openSideInPanel(sessionId, sideId, payload)
+    : openInFloat(sessionId, sideId, payload)
 }
 
-/**
- * Switches one floating window slot (`fromKey`, a sideId or pending token) to `toSideId`:
- * if `toSideId` is already open in a float or panel tab, jumps there instead; otherwise replaces
- * `fromKey` in place (preserving column/free geometry).
- */
-export function switchFloatSide(sessionId: string, fromKey: string, toSideId: string): void {
-  if (fromKey === toSideId) return
-  const win = sideWindowOf(sessionId)
-  if (win.floats.includes(toSideId)) {
-    openInFloat(sessionId, toSideId)
-    return
-  }
-  if (panelSideIdsOf(sessionId).includes(toSideId)) {
-    openSideInPanel(sessionId, toSideId)
-    return
-  }
-  updateSideWindow(sessionId, (current) => {
-    const floatIndex = current.floats.indexOf(fromKey)
-    const pendingIndex = current.pending.findIndex((p) => p.token === fromKey)
-    if (floatIndex < 0 && pendingIndex < 0) return current
-    const floats =
-      floatIndex >= 0
-        ? current.floats.map((id, i) => (i === floatIndex ? toSideId : id))
-        : [...current.floats, toSideId]
-    const pending =
-      pendingIndex >= 0 ? current.pending.filter((p) => p.token !== fromKey) : current.pending
-    const free = { ...current.free }
-    if (fromKey in free) {
-      free[toSideId] = free[fromKey]!
-      delete free[fromKey]
-    }
-    const front: Partial<Record<0 | 1, string>> = { ...current.front }
-    if (front[0] === fromKey) front[0] = toSideId
-    if (front[1] === fromKey) front[1] = toSideId
-    const zOrder = raiseZ(
-      current.zOrder.filter((id) => id !== fromKey),
-      toSideId,
-    )
-    const away = current.away.filter((id) => id !== toSideId)
-    return { ...current, floats, pending, free, front, zOrder, away }
-  })
-  useSidesStore.setState({ active: toSideId, arriving: { id: toSideId, send: false } })
-  if (!useSessionsStore.getState().byId[toSideId]) {
-    void loadSides(sessionId).catch(() => {})
-  }
-}
-
-/** Appends a selected passage to an existing open side chat and brings it into focus. */
+/** Appends a selected passage to an existing side chat and brings it into focus. */
 export function appendPassageToSide(
   sessionId: string,
   sideId: string,
   passage: AskedPassage,
 ): boolean {
-  const win = sideWindowOf(sessionId)
-  if (win.floats.includes(sideId)) {
-    return openInFloat(sessionId, sideId, { passage })
-  }
-  if (panelSideIdsOf(sessionId).includes(sideId)) {
-    return openSideInPanel(sessionId, sideId, { passage })
-  }
-  return pickSide(sessionId, sideId)
+  return pickSide(sessionId, sideId, { passage })
 }
 
 /** Moves focus to the next remaining float, or back to the main session composer if none remain. */
-function refocusAfterFloatHide(sessionId: string): void {
+export function refocusAfterFloatHide(sessionId: string): void {
   const next = topFloatId(sideWindowOf(sessionId))
   if (next) {
     useSidesStore.setState({ active: next, arriving: { id: next, send: false } })
@@ -589,33 +540,40 @@ function refocusAfterFloatHide(sessionId: string): void {
   }
 }
 
-/** Hides one floating side chat window without affecting other floats or side-panel tabs. */
-export function hideFloat(sessionId: string, sideId: string): void {
-  const win = sideWindowOf(sessionId)
-  if (win.pending.some((p) => p.token === sideId)) {
-    dismissPendingFloat(sessionId, sideId)
-    return
+/** Captures asked open floats with their exact free/front/zOrder layout for verbatim Mod+J restore. */
+function snapshotAwayFloats(win: SessionSides, askedIds: readonly string[]): AwayFloats | null {
+  if (askedIds.length === 0) return null
+  const kept = new Set(askedIds)
+  const free: Record<string, SidePlace> = {}
+  for (const [id, place] of Object.entries(win.free)) {
+    if (kept.has(id)) free[id] = place
   }
-  if (!win.floats.includes(sideId)) return
-  const wasActive = useSidesStore.getState().active === sideId
-  updateSideWindow(sessionId, (current) => stripKey(current, sideId))
-  if (wasActive) refocusAfterFloatHide(sessionId)
+  const front: Partial<Record<0 | 1, string>> = {}
+  if (win.front[0] && kept.has(win.front[0])) front[0] = win.front[0]
+  if (win.front[1] && kept.has(win.front[1])) front[1] = win.front[1]
+  const zOrder = win.zOrder.filter((id) => kept.has(id))
+  for (const id of askedIds) {
+    if (!zOrder.includes(id)) zOrder.push(id)
+  }
+  return { floats: askedIds, front, free, zOrder }
 }
 
 /** Hides all open floating windows into `away` (so Mod+J can bring them back), returning focus to main. */
-function putFloatsAway(sessionId: string, focusMain = true): void {
+export function putFloatsAway(sessionId: string, focusMain = true): void {
   const win = sideWindowOf(sessionId)
   const { byId } = useSessionsStore.getState()
+  const active = useSidesStore.getState().active
   const hadFocusInFloat =
-    useSidesStore.getState().active !== null &&
-    (win.floats.includes(useSidesStore.getState().active!) ||
-      win.pending.some((p) => p.token === useSidesStore.getState().active) ||
-      useSidesStore.getState().active === sessionId)
-  const savedAway = win.floats.filter((id) => {
+    active !== null &&
+    (win.floats.includes(active) ||
+      win.pending.some((p) => p.token === active) ||
+      active === sessionId)
+  const askedIds = win.floats.filter((id) => {
     const summary = byId[id]
     return summary !== undefined && sideAsked(summary)
   })
-  heldPassages.delete(sessionId)
+  const savedAway = snapshotAwayFloats(win, askedIds)
+  if (win.cannotAskHome === 'float') heldPassages.delete(sessionId)
   updateSideWindow(sessionId, (current) => ({
     ...current,
     floats: [],
@@ -624,7 +582,7 @@ function putFloatsAway(sessionId: string, focusMain = true): void {
     front: {},
     free: {},
     zOrder: [],
-    cannotAskOpen: false,
+    cannotAskHome: current.cannotAskHome === 'float' ? null : current.cannotAskHome,
   }))
   if (hadFocusInFloat || focusMain) {
     if (hadFocusInFloat) useSidesStore.setState({ active: null })
@@ -632,56 +590,52 @@ function putFloatsAway(sessionId: string, focusMain = true): void {
   }
 }
 
-/** Compatibility helper: hides all floats of `sessionId`. */
-export function hideSide(sessionId: string): void {
-  const win = sideWindowOf(sessionId)
-  if (win.floats.length === 0 && win.pending.length === 0 && !win.cannotAskOpen) return
-  putFloatsAway(sessionId, true)
-}
-
 /**
  * `Mod+J` / Hide all: only manages floating windows, never touching side-panel tabs.
- * If any float is open, hides them all into `away`; if none are open and `away` has chats,
- * restores them; otherwise opens a new floating side chat.
+ * If any float is open, hides them all into `away` (keeping free positions, front choices and
+ * z-order); if none are open and `away` has chats, restores them verbatim (dropping any deleted
+ * or moved to the side panel); otherwise opens a new floating side chat.
  */
 export function toggleAllFloats(sessionId: string): void {
   const win = sideWindowOf(sessionId)
-  if (win.floats.length > 0 || win.pending.length > 0 || win.cannotAskOpen) {
+  if (win.floats.length > 0 || win.pending.length > 0 || win.cannotAskHome === 'float') {
     putFloatsAway(sessionId, true)
     return
   }
-  if (win.away.length > 0) {
+  if (win.away && win.away.floats.length > 0) {
     const { byId } = useSessionsStore.getState()
     const { leaving } = useSidesStore.getState()
     const inPanel = new Set(panelSideIdsOf(sessionId))
-    const restored = win.away
+    const restored = win.away.floats
       .filter((id) => !leaving.includes(id) && !inPanel.has(id) && Boolean(byId[id]?.side))
       .slice(0, SIDE_MAX_FLOATS)
+    const kept = new Set(restored)
+    const free: Record<string, SidePlace> = {}
+    for (const [id, place] of Object.entries(win.away.free)) {
+      if (kept.has(id)) free[id] = place
+    }
+    const front: Partial<Record<0 | 1, string>> = {}
+    if (win.away.front[0] && kept.has(win.away.front[0])) front[0] = win.away.front[0]
+    if (win.away.front[1] && kept.has(win.away.front[1])) front[1] = win.away.front[1]
+    const zOrder = win.away.zOrder.filter((id) => kept.has(id))
+    for (const id of restored) {
+      if (!zOrder.includes(id)) zOrder.push(id)
+    }
     updateSideWindow(sessionId, (current) => ({
       ...current,
       floats: restored,
-      away: [],
-      front: {},
-      free: {},
-      zOrder: restored,
+      away: null,
+      front,
+      free,
+      zOrder,
     }))
     if (restored.length > 0) {
-      const top = restored[restored.length - 1]!
+      const top = topFloatId({ ...win, floats: restored, zOrder }) ?? restored[restored.length - 1]!
       useSidesStore.setState({ active: top, arriving: { id: top, send: false } })
       return
     }
   }
   openNewSide(sessionId, { home: 'float' })
-}
-
-/** Compatibility alias for `toggleAllFloats`. */
-export function toggleSide(sessionId: string): void {
-  toggleAllFloats(sessionId)
-}
-
-/** Moves a floating side chat into a tab in the session's side panel. */
-export function dockSideToPanel(sessionId: string, sideId: string): void {
-  openSideInPanel(sessionId, sideId)
 }
 
 /**
@@ -693,33 +647,9 @@ export function popSideToFloat(sessionId: string, sideId: string): boolean {
   return openInFloat(sessionId, sideId)
 }
 
-/** Sends a suggested question directly into a specific side chat. */
-export function askInSide(_sessionId: string, sideId: string, question: string): void {
-  const draft = readDraft(sideId).trimEnd()
-  writeDraft(sideId, draft ? `${draft}\n\n${question}` : question)
-  emitAppEvent({ kind: 'draft-written', draft: sideId })
-  useSidesStore.setState({ arriving: { id: sideId, send: true } })
-}
-
-const tell = (error: unknown): void => toast(errorMessage(error), undefined, { tone: 'warning' })
-
 export function nameSide(sideId: string, title: string): void {
   const name = title.trim()
   if (name) renameSession(sideId, name).catch(tell)
-}
-
-export async function setSideAccess(sideId: string, access: SideAccess): Promise<void> {
-  const { byId, upsert } = useSessionsStore.getState()
-  const before = byId[sideId]
-  if (!before?.side || before.side.access === access) return
-  upsert({ ...before, side: { ...before.side, access } })
-  try {
-    await host('sessions.sideAccess', { sessionId: sideId, access })
-  } catch (error) {
-    const now = useSessionsStore.getState().byId[sideId]
-    if (now?.side) upsert({ ...now, side: { ...now.side, access: before.side.access } })
-    tell(error)
-  }
 }
 
 /** Makes the side chat a session of its own, which the main area opens. */
@@ -736,54 +666,24 @@ export async function keepSide(sessionId: string, sideId: string): Promise<void>
   }
 }
 
-/** Opens a session given the conversation as text, for an agent that cannot answer beside it. */
-export async function openApart(sessionId: string): Promise<void> {
-  const passage = heldPassages.get(sessionId)
-  const apart = await host('sessions.sideApart', { sessionId })
-  useSessionsStore.getState().upsert(apart)
-  if (passage) quoteInto(apart.id, { ...passage, sessionId })
-  heldPassages.delete(sessionId)
-  updateSideWindow(sessionId, (current) => ({ ...current, cannotAskOpen: false }))
-  openSession(apart.id, apart.projectPath)
+export async function setSideAccess(sideId: string, access: SideAccess): Promise<void> {
+  const { byId, upsert } = useSessionsStore.getState()
+  const before = byId[sideId]
+  if (!before?.side || before.side.access === access) return
+  upsert({ ...before, side: { ...before.side, access } })
+  try {
+    await host('sessions.sideAccess', { sessionId: sideId, access })
+  } catch (error) {
+    const now = useSessionsStore.getState().byId[sideId]
+    if (now?.side) upsert({ ...now, side: { ...now.side, access: before.side.access } })
+    tell(error)
+  }
 }
 
-/** Deletes a side chat once it can no longer be brought back, remembering its home for Undo. */
-export function deleteSide(sessionId: string, sideId: string): void {
-  const { byId } = useSessionsStore.getState()
-  const wasInPanel = panelSideIdsOf(sessionId).includes(sideId)
-  const wasInFloat = sideWindowOf(sessionId).floats.includes(sideId)
-  const back = (): void =>
-    useSidesStore.setState((s) => ({ leaving: s.leaving.filter((id) => id !== sideId) }))
-  useSidesStore.setState((s) => ({ leaving: [...s.leaving, sideId] }))
-  if (wasInPanel) removeFromPanel(sessionId, sideId)
-  if (wasInFloat) hideFloat(sessionId, sideId)
-  else updateSideWindow(sessionId, (current) => stripKey(current, sideId))
-  let kept = false
-  undoToast(
-    { title: i18n.t('session:side.deleted', { name: sideName(byId[sideId]) }) },
-    {
-      label: i18n.t('common:actions.undo'),
-      onClick: () => {
-        kept = true
-        back()
-        if (wasInPanel) openSideInPanel(sessionId, sideId)
-        else if (wasInFloat) openInFloat(sessionId, sideId)
-        else pickSide(sessionId, sideId)
-      },
-    },
-    {
-      duration: UNDO_MS,
-      onDismiss: () => {
-        if (kept) return
-        deleteSession(sideId).catch(tell).finally(back)
-      },
-    },
-  )
-}
-
-// Back to the main conversation.
-
-const side = (sideId: string, rest: Pick<SideQuote, 'what' | 'other'>): SideQuote => ({
+export const sideQuoteOf = (
+  sideId: string,
+  rest: Pick<SideQuote, 'what' | 'other'>,
+): SideQuote => ({
   sessionId: sideId,
   name: sideName(useSessionsStore.getState().byId[sideId]),
   ...rest,
@@ -800,10 +700,10 @@ export function bringBack(
   what: 'passage' | 'answer',
   place: SidePlaceKind = 'float',
 ): void {
-  putIntoMain(sideId, { text, side: side(sideId, { what }) }, place, true)
+  putIntoMain(sideId, { text, side: sideQuoteOf(sideId, { what }) }, place, true)
 }
 
-function putIntoMain(
+export function putIntoMain(
   sideId: string,
   quote: DraftQuoteInput,
   place: SidePlaceKind,
@@ -816,64 +716,5 @@ function putIntoMain(
     quoteInto(mainId, quote, true, true)
   } else {
     quoteInto(mainId, quote, true, mayHideFloats)
-  }
-}
-
-/** What was said in a side chat, each question marked as one. */
-function wholeOf(state: ThreadState): string {
-  const parts = state.order.flatMap((id) => {
-    const entry = state.byId[id]
-    if (entry?.kind === 'user') {
-      const text = userText(entry.content).trim()
-      return text ? [`${i18n.t('session:side.asked')} ${text}`] : []
-    }
-    const text = entry?.kind === 'agent' ? splitLeadingThinking(entry.markdown).body.trim() : ''
-    return text ? [text] : []
-  })
-  return parts.join('\n\n').slice(0, WHOLE_CHARS)
-}
-
-/** Has a side chat summed up, and puts that into the main conversation's composer. */
-export async function sumUpSide(
-  sessionId: string,
-  sideId: string,
-  place: SidePlaceKind = 'float',
-): Promise<void> {
-  if (sideWindowOf(sessionId).digesting.includes(sideId)) return
-  updateSideWindow(sessionId, (current) => ({
-    ...current,
-    digesting: [...current.digesting, sideId],
-  }))
-  try {
-    const { text } = await host('sessions.sideDigest', {
-      sessionId: sideId,
-      ...(i18n.language ? { language: i18n.language } : {}),
-    })
-    const state = useThreadsStore.getState().replicas[sideId]?.state
-    const whole = state ? wholeOf(state) : ''
-    // Race guard (#12451): if the user switched focus to a different side chat while waiting,
-    // still add the summary chip to the main draft without hiding or stealing focus from them.
-    const activeNow = useSidesStore.getState().active
-    const winNow = sideWindowOf(sessionId)
-    const stillHere =
-      place === 'panel'
-        ? activeNow === null || activeNow === sideId
-        : winNow.floats.includes(sideId) && (activeNow === null || activeNow === sideId)
-    putIntoMain(
-      sideId,
-      {
-        text,
-        side: side(sideId, { what: 'summary', ...(whole ? { other: whole } : {}) }),
-      },
-      place,
-      stillHere,
-    )
-  } catch (error) {
-    tell(error)
-  } finally {
-    updateSideWindow(sessionId, (current) => ({
-      ...current,
-      digesting: current.digesting.filter((id) => id !== sideId),
-    }))
   }
 }

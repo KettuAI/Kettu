@@ -31,7 +31,8 @@ import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useSideWindow } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { askInSide, deleteSide, heldPassage, keepSide, openApart } from './side-actions'
+import { heldPassage, keepSide } from './side-actions'
+import { askInSide, deleteSide, openApart } from './side-window-actions'
 
 const SUGGESTED = ['progress', 'files', 'missed'] as const
 

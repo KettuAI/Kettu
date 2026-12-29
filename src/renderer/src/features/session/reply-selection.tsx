@@ -31,6 +31,7 @@ import {
   appendPassageToSide,
   bringBack,
   canAddFloat,
+  canPickSide,
   notifyMaxFloats,
   openNewSide,
   sideName,
@@ -323,6 +324,11 @@ export function ReplyToSelection({
 
   const askAsideAppend = () => {
     if (!passage || !appendTargetId) return
+    if (!canPickSide(sessionId, appendTargetId)) {
+      notifyMaxFloats()
+      setSideMenuOpen(false)
+      return
+    }
     const quote = takeQuote()
     if (quote) appendPassageToSide(sessionId, appendTargetId, quote)
   }

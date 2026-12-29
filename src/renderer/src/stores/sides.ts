@@ -34,13 +34,21 @@ export interface SidePlace {
   height: number | null
 }
 
+/** Floating windows hidden together by Mod+J / Hide all, with their layout kept for restore. */
+export interface AwayFloats {
+  floats: readonly string[]
+  front: Readonly<Partial<Record<0 | 1, string>>>
+  free: Readonly<Record<string, SidePlace>>
+  zOrder: readonly string[]
+}
+
 export interface SessionSides {
   /** Open floating side chat ids, in the order they were opened. */
   floats: readonly string[]
   /** Pending new floats currently waiting on `sessions.sideOpen` or showing an error. */
   pending: readonly PendingFloat[]
-  /** Asked floats hidden together by Mod+J / Hide all, restored on the next Mod+J. */
-  away: readonly string[]
+  /** Asked floats hidden together by Mod+J / Hide all, restored verbatim on the next Mod+J. */
+  away: AwayFloats | null
   /** Front float key per auto-layout column (0 = right column, 1 = left column). */
   front: Readonly<Partial<Record<0 | 1, string>>>
   /** Floats dragged or resized out of automatic layout, keyed by sideId or pending token. */
@@ -48,14 +56,11 @@ export interface SessionSides {
   /** Stack order of floating windows, most recently focused/clicked last. */
   zOrder: readonly string[]
   setup: SideSetup | null
-  /** True while showing the CannotAsk notice float for an agent without side chats. */
-  cannotAskOpen: boolean
+  /** Where the CannotAsk notice is shown for an agent without side chats, or null when closed. */
+  cannotAskHome: SideHome | null
   /** Side chat ids whose summaries are currently being written. */
   digesting: readonly string[]
 }
-
-/** Compatibility alias for selectors reading a session's side-chat state. */
-export type SideWindow = SessionSides
 
 export const SIDE_MAX_FLOATS = 4
 export const SIDE_WIDTH = 420
@@ -85,12 +90,12 @@ export const SIDE_HOME: SidePlace = {
 const EMPTY: SessionSides = {
   floats: [],
   pending: [],
-  away: [],
+  away: null,
   front: {},
   free: {},
   zOrder: [],
   setup: null,
-  cannotAskOpen: false,
+  cannotAskHome: null,
   digesting: [],
 }
 

@@ -408,13 +408,19 @@ import {
   isSidePane,
   isSingleTab,
   NEW_TAB_KEY,
+  noteSelectedTab,
+  SIDE_NOTICE_KEY,
   pluginPaneId,
   RETIRED_PANES,
+  selectedTabKey,
   setNewTabOpen,
   undockKindFromSaved,
   validDocTab,
+  withDocs,
   withNewTabAppended,
   withNewTabReplaced,
+  withOrderKeyAppended,
+  withoutOrderKey,
   type DocKind,
   type DocTab,
   type DocTarget,
@@ -430,7 +436,10 @@ export {
   isDocKind,
   isSingleTab,
   NEW_TAB_KEY,
+  noteSelectedTab,
+  SIDE_NOTICE_KEY,
   pluginPaneId,
+  selectedTabKey,
   setNewTabOpen,
   type DocKind,
   type DocTab,
@@ -844,7 +853,8 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
   const migratePane = (pane: SidePane): SidePane =>
     pane === 'file' ? 'files' : (pane as string) === 'gitGraph' ? 'git' : pane
   // A Bot's work and memory moved from side panel tabs to the Bot page's own panel.
-  const retired = (pane: string) => RETIRED_PANES.has(pane) || pane === NEW_TAB_KEY
+  const retired = (pane: string) =>
+    RETIRED_PANES.has(pane) || pane === NEW_TAB_KEY || pane === SIDE_NOTICE_KEY
   for (const [panel, order] of Object.entries(sideOrder)) {
     if (
       order.some((key) => retired(key) || (isNewSessionPanel(panel) && key.startsWith('browser:')))
@@ -4305,7 +4315,7 @@ export function openSingleTab(
     if (replaceBlank) consumedNewTab = true
     const order = s.sideOrder[panel] ?? []
     const after =
-      !alreadyOpen && !replaceBlank && fromPanel ? order.indexOf(selectedKeys.get(panel) ?? '') : -1
+      !alreadyOpen && !replaceBlank && fromPanel ? order.indexOf(selectedTabKey(panel) ?? '') : -1
     const dockedBoard =
       tab === 'board' && !isBoardFloatingNow(s, panel) && !isBotBoardPanel(s, panel)
     const sidePane = withPane(s.sidePane, panel, tab)
@@ -4413,14 +4423,65 @@ export interface ArtifactPageRequest {
 
 let pageRequests = 0
 
-// Per panel, the key of the tab its row shows as selected, which a tab opened from a list in the
-// panel goes after. The row says, since a terminal, page or device is chosen in its own store.
-const selectedKeys = new Map<string, string>()
+function applySideFallback(
+  s: ViewStore,
+  panel: string,
+  fallback: SidePanelFallback,
+  sideDoc: Record<string, string>,
+): Partial<ViewStore> {
+  if (!fallback) {
+    const sidePane = withPane(s.sidePane, panel, null)
+    return {
+      sidePane,
+      sidePaneMaximized: shownPanel(s) === panel ? false : s.sidePaneMaximized,
+      ...clearedRetained(s, panel, false),
+      ...withFloatingBoardAutoHide(s, sidePane, { panels: [panel] }),
+    }
+  }
+  if (typeof fallback === 'object') {
+    const kind = fallback.docKey.slice(0, fallback.docKey.indexOf(':')) as SidePane
+    return {
+      sidePane: withPane(s.sidePane, panel, kind),
+      sideDoc: { ...sideDoc, [panel]: fallback.docKey },
+    }
+  }
+  return { sidePane: withPane(s.sidePane, panel, fallback) }
+}
 
-/** The row's word on which of its tabs is selected. */
-export function noteSelectedTab(panel: string, key: string | null): void {
-  if (key) selectedKeys.set(panel, key)
-  else selectedKeys.delete(panel)
+/** Opens the ephemeral side-chat notice in `panel` when an agent cannot answer beside a session. */
+export function openSideNotice(panel: string): void {
+  let consumedNewTab = false
+  useViewStore.setState((s) => {
+    const replaceBlank = s.sidePane[panel] === 'surfaces'
+    if (replaceBlank) consumedNewTab = true
+    const sidePane = withPane(s.sidePane, panel, 'side')
+    const sideDoc = { ...s.sideDoc }
+    delete sideDoc[panel]
+    const sideOrder = replaceBlank
+      ? withNewTabReplaced(s.sideOrder, panel, SIDE_NOTICE_KEY)
+      : withOrderKeyAppended(s.sideOrder, panel, SIDE_NOTICE_KEY)
+    return {
+      sidePane,
+      sideDoc,
+      ...(sideOrder !== s.sideOrder ? { sideOrder } : {}),
+      sidePaneMaximized: s.sidePane[panel] ? s.sidePaneMaximized : false,
+      ...clearedRetained(s, panel, true),
+      ...withFloatingBoardAutoHide(s, sidePane, { panels: [panel] }),
+    }
+  })
+  if (consumedNewTab) setNewTabOpen(panel, false)
+}
+
+/** Closes the ephemeral side-chat notice in `panel`, switching to `fallback` or collapsing if shown. */
+export function closeSideNotice(panel: string, fallback: SidePanelFallback = null): void {
+  useViewStore.setState((s) => {
+    const sideOrder = withoutOrderKey(s.sideOrder, panel, SIDE_NOTICE_KEY)
+    const orderPatch = sideOrder !== s.sideOrder ? { sideOrder } : {}
+    if (s.sidePane[panel] !== 'side' || shownDoc(s, panel)) {
+      return sideOrder === s.sideOrder ? s : orderPatch
+    }
+    return { ...orderPatch, ...applySideFallback(s, panel, fallback, s.sideDoc) }
+  })
 }
 
 export interface OpenDocOptions {
@@ -4428,17 +4489,6 @@ export interface OpenDocOptions {
   preview?: boolean
   /** Opened from a list in the panel, so it goes right after the selected tab instead of last. */
   fromPanel?: boolean
-}
-
-function withDocs(
-  all: Record<string, DocTab[]>,
-  panel: string,
-  docs: DocTab[],
-): Record<string, DocTab[]> {
-  const next = { ...all }
-  delete next[panel]
-  if (docs.length > 0) next[panel] = docs
-  return next
 }
 
 /**
@@ -4503,7 +4553,7 @@ export function openDoc(
         ...(nextOrder !== s.sideOrder ? { sideOrder: nextOrder } : {}),
       }
     }
-    const after = fromPanel ? order.indexOf(selectedKeys.get(panel) ?? '') : -1
+    const after = fromPanel ? order.indexOf(selectedTabKey(panel) ?? '') : -1
     return {
       ...shown,
       sideDocs: withDocs(s.sideDocs, panel, [...docs, added]),
@@ -4734,18 +4784,8 @@ export function popDocTab(panel: string, key: string, fallback: SidePanelFallbac
     if (!docs || !tab) return s
     const left = docs.filter((other) => other !== tab)
     const sideDocs = withDocs(s.sideDocs, panel, left)
-    const order = s.sideOrder[panel]
-    const nextOrder = order?.filter((other) => other !== key)
-    const sideOrder =
-      order && nextOrder && nextOrder.length !== order.length
-        ? nextOrder.length > 0
-          ? { ...s.sideOrder, [panel]: nextOrder }
-          : (() => {
-              const out = { ...s.sideOrder }
-              delete out[panel]
-              return out
-            })()
-        : s.sideOrder
+    const sideOrder = withoutOrderKey(s.sideOrder, panel, key)
+    const orderPatch = sideOrder !== s.sideOrder ? { sideOrder } : {}
     const wasSelected = s.sidePane[panel] === tab.kind && s.sideDoc[panel] === key
     const sideDoc = { ...s.sideDoc }
     if (sideDoc[panel] === key) delete sideDoc[panel]
@@ -4753,45 +4793,9 @@ export function popDocTab(panel: string, key: string, fallback: SidePanelFallbac
     if (sideLast[panel] === tab.kind && !left.some((other) => other.kind === tab.kind)) {
       delete sideLast[panel]
     }
-    if (!wasSelected) {
-      return {
-        sideDocs,
-        sideDoc,
-        sideLast,
-        ...(sideOrder !== s.sideOrder ? { sideOrder } : {}),
-      }
-    }
-    if (!fallback) {
-      const sidePane = withPane(s.sidePane, panel, null)
-      return {
-        sideDocs,
-        sideDoc,
-        sideLast,
-        ...(sideOrder !== s.sideOrder ? { sideOrder } : {}),
-        sidePane,
-        sidePaneMaximized: shownPanel(s) === panel ? false : s.sidePaneMaximized,
-        ...clearedRetained(s, panel, false),
-        ...withFloatingBoardAutoHide(s, sidePane, { panels: [panel] }),
-      }
-    }
-    if (typeof fallback === 'object') {
-      const pane = fallback.docKey.slice(0, fallback.docKey.indexOf(':')) as SidePane
-      sideDoc[panel] = fallback.docKey
-      return {
-        sideDocs,
-        sideDoc,
-        sideLast,
-        ...(sideOrder !== s.sideOrder ? { sideOrder } : {}),
-        sidePane: withPane(s.sidePane, panel, pane),
-      }
-    }
-    return {
-      sideDocs,
-      sideDoc,
-      sideLast,
-      ...(sideOrder !== s.sideOrder ? { sideOrder } : {}),
-      sidePane: withPane(s.sidePane, panel, fallback),
-    }
+    const base = { sideDocs, sideDoc, sideLast, ...orderPatch }
+    if (!wasSelected) return base
+    return { ...base, ...applySideFallback(s, panel, fallback, sideDoc) }
   })
 }
 

@@ -56,7 +56,7 @@ import {
   type SidePanelFallback,
   type TerminalPlacement,
 } from '@renderer/stores/view'
-import { requestSurfaceListFocus } from './surface-rows'
+import { requestSurfaceListFocus } from './surface-icons'
 
 /**
  * Opens a closed side panel on the tab it showed last when the row still has it, else on any tab

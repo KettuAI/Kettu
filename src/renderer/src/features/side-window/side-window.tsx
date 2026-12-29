@@ -49,23 +49,19 @@ import {
 } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
+import { asksHere, closeCannotAsk, nameSide, openNewSide, sideName } from './side-actions'
 import {
-  asksHere,
   bringFloatToFront,
-  closeCannotAsk,
   dismissPendingFloat,
   dockSideToPanel,
   focusFloat,
   hideFloat,
-  nameSide,
-  openNewSide,
   resetFloatFree,
   retryPendingFloat,
   setFloatFree,
-  sideName,
   sumUpSide,
   switchFloatSide,
-} from './side-actions'
+} from './side-window-actions'
 import { SideChatContext } from './side-context'
 import type { FloatPlacement } from './side-layout'
 import { SideBlank, SideCannotAsk, SideMark, SideMoreMenu } from './side-parts'

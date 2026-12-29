@@ -1,6 +1,7 @@
 // Pure layout engine for multiple floating side chat windows inside a session's main area.
 
 import {
+  placeWithin,
   SIDE_COL_GAP,
   SIDE_EDGE,
   SIDE_MARGIN,
@@ -198,17 +199,31 @@ export function computeFloatLayout({
 
   for (const key of free) {
     const place = freeMap[key]!
+    const hasArea = areaWidth > 0 && areaHeight > 0
+    const fit = hasArea
+      ? placeWithin(
+          place,
+          { width: areaWidth, height: areaHeight },
+          measuredHeights[key] ?? place.height ?? 320,
+        )
+      : place
+    const maxFreeHeight = hasArea
+      ? Math.max(
+          Math.min(SIDE_MIN.height, Math.max(0, areaHeight - 2 * SIDE_MARGIN)),
+          Math.min(SIDE_MAX_HEIGHT, Math.max(0, areaHeight - 2 * SIDE_MARGIN)),
+        )
+      : SIDE_MAX_HEIGHT
     const zIndex = 10 + (rankMap.get(key) ?? 1) * 5
     result.set(key, {
       key,
       column: null,
       back: false,
       level: 0,
-      right: place.right,
-      bottom: place.bottom,
-      width: place.width,
-      height: place.height,
-      maxHeight: place.height === null ? SIDE_MAX_HEIGHT : null,
+      right: fit.right,
+      bottom: fit.bottom,
+      width: fit.width,
+      height: fit.height,
+      maxHeight: fit.height === null ? maxFreeHeight : null,
       zIndex,
     })
   }

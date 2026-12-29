@@ -3,7 +3,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SIDE_MAX_FLOATS, topFloatId, useSideNarrow, useSideWindow } from '@renderer/stores/sides'
-import { dockSideToPanel } from './side-actions'
+import { dockSideToPanel } from './side-window-actions'
 import { computeFloatLayout } from './side-layout'
 import { CannotAskFloat, SideFloatWindow } from './side-window'
 
@@ -19,7 +19,7 @@ export default function SideFloats({ sessionId }: { sessionId: string }) {
   const free = useSideWindow(sessionId, (window) => window.free)
   const front = useSideWindow(sessionId, (window) => window.front)
   const zOrder = useSideWindow(sessionId, (window) => window.zOrder)
-  const cannotAskOpen = useSideWindow(sessionId, (window) => window.cannotAskOpen)
+  const cannotAskOpen = useSideWindow(sessionId, (window) => window.cannotAskHome === 'float')
   const win = useSideWindow(sessionId, (window) => window)
   const isNarrow = useSideNarrow()
 

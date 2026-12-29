@@ -71,7 +71,6 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { lazyPart } from '@renderer/components/lazy-part'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { ThemedControl } from '@renderer/features/theme-components/themed-control'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
@@ -118,9 +117,14 @@ import {
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { usePluginSurfaces } from '@renderer/stores/plugin-surfaces'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
-import { sideAsked } from '@renderer/stores/sides'
+import { sideAsked, useSideWindow } from '@renderer/stores/sides'
 import { TurnDots } from '@renderer/features/session/turn-dots'
-import { nameSide, popSideToFloat, sideName } from '@renderer/features/side-window/side-actions'
+import {
+  closeCannotAsk,
+  nameSide,
+  popSideToFloat,
+  sideName,
+} from '@renderer/features/side-window/side-actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   arrangeSurfaceKeys,
@@ -158,12 +162,15 @@ import {
   newSessionPanelPath,
   noteSelectedTab,
   openNewTab,
+  openSideNotice,
   panelBrowserSession,
   panelSession,
   isBoardFloatingNow,
   removeSideTab,
   selectDoc,
+  shownDoc,
   shownFileTab,
+  SIDE_NOTICE_KEY,
   toggleSidePane,
   useViewStore,
   type DocTab,
@@ -173,9 +180,8 @@ import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import { useCaptioned, useCornered } from './corner'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { moveTerminalPlacement } from './open-surfaces'
-import { SurfaceList } from './surface-list'
-import { focusSurfaceList, requestSurfaceListFocus, SURFACE_ICON } from './surface-rows'
-import { PaneBody, PaneEmpty, PaneIcon, PaneSpinner, PanelButton } from './panel-button'
+import { focusSurfaceList, requestSurfaceListFocus, SURFACE_ICON } from './surface-icons'
+import { PaneIcon, PaneSpinner, PanelButton } from './panel-button'
 import { TabMark } from './tab-mark'
 import { useTabRowFit } from './tab-row-fit'
 import { SHEET_HEAD } from './sheet'
@@ -597,6 +603,11 @@ function useSurfaceItems(
   // Read on each thread change from the end only, where a card that waits sits.
   const askingTabs = useThreadsStore(() => askedTabs(sessionId))
   const order = useViewStore((s) => s.sideOrder[panel])
+  const selectedSideDoc = useViewStore((s) => shownDoc(s, panel)?.kind === 'side')
+  const cannotAskInPanel = useSideWindow(
+    sessionId ?? '',
+    (window) => window.cannotAskHome === 'panel',
+  )
   const blankTabOpen = useNewTabStore((s) => s.byPanel[panel] === true)
   const singles = useSingleItems(panel, hostId, includeBoard)
   const docs = useDocItems(panel, hostId)
@@ -778,6 +789,27 @@ function useSurfaceItems(
       }
     }
     list.push(...singles, ...docs)
+    if (cannotAskInPanel) {
+      const name = t('shell:surfaces.list.side')
+      list.push({
+        key: SIDE_NOTICE_KEY,
+        kind: 'side',
+        id: '',
+        name,
+        ...NOT_A_DOC,
+        title: name,
+        selected: shown === 'side' && !selectedSideDoc,
+        control: null,
+        icon: <PaneIcon icon={Chatting01Icon} size={14} />,
+        dot: null,
+        code: null,
+        needs: 0,
+        dim: false,
+        terminal: null,
+        agent: '',
+        shared: false,
+      })
+    }
     if (shown === 'surfaces' || blankTabOpen) {
       const name = t('shell:surfaces.newTab')
       list.push({
@@ -812,6 +844,8 @@ function useSurfaceItems(
     sessionId,
     sessionAgent,
     shown,
+    selectedSideDoc,
+    cannotAskInPanel,
     blankTabOpen,
     terminals,
     activeId,
@@ -859,6 +893,7 @@ const CONTROL_NOTE = {
 function selectSurface(panel: string, item: Pick<SurfaceItem, 'kind' | 'id' | 'key'>): void {
   const sessionId = panelSession(panel)
   const browserSessionId = panelBrowserSession(panel)
+  if (item.key === SIDE_NOTICE_KEY) return openSideNotice(panel)
   if (isDocKind(item.kind)) return selectDoc(panel, item.key, { keepNewTab: true })
   toggleSidePane(panel, item.kind, true, { keepNewTab: true })
   if (item.kind === 'surfaces') {
@@ -1010,6 +1045,8 @@ export function SurfaceTabs({
         if (sessionId) void closeDevice(sessionId, item.id)
       } else if (item.kind === 'surfaces') {
         closeNewTab(panel)
+      } else if (item.key === SIDE_NOTICE_KEY) {
+        if (sessionId) closeCannotAsk(sessionId, false)
       } else if (
         item.doc?.kind === 'artifact' ||
         item.doc?.kind === 'plugin' ||
@@ -1349,7 +1386,8 @@ function SurfaceTab({
     [handleRef],
   )
   const terminal = item.terminal
-  const sideSessionId = item.kind === 'side' ? panelSession(panel) : null
+  const realSide = item.kind === 'side' && Boolean(item.doc)
+  const sideSessionId = realSide ? panelSession(panel) : null
   const split = useTerminalsStore((s) => (terminal ? !!s.split[panel] : false))
 
   // A full row scrolls; a tab selected out of sight, such as one an agent opens, comes into view.
@@ -1369,18 +1407,18 @@ function SurfaceTab({
   }
 
   useEffect(() => {
-    if (item.kind !== 'side' || readOnly) return
+    if (!realSide || readOnly) return
     return onAppEvent((event) => {
       if (event.kind === 'rename-side-tab' && event.panel === panel && event.sideId === item.id) {
         requestAnimationFrame(() => startRename(null))
       }
     })
-  }, [item.kind, item.id, panel, readOnly])
+  }, [realSide, item.id, panel, readOnly])
 
   const finishRename = (value: string | null, restoreFocus: boolean) => {
     if (value !== null) {
       if (terminal) void renameTerminal(terminal.id, value)
-      else if (item.kind === 'side') nameSide(item.id, value)
+      else if (realSide) nameSide(item.id, value)
     }
     refocus.current = restoreFocus
     setEditing(false)
@@ -1394,7 +1432,7 @@ function SurfaceTab({
   const mention = !readOnly && isSurfaceKind(item.kind) ? MENTION_OF[item.kind] : null
   const hasTopMenuActions =
     (terminal && (!readOnly || !!onMoveTerminalToBottom)) ||
-    item.kind === 'side' ||
+    realSide ||
     !!mention ||
     (!readOnly && item.shared) ||
     item.preview
@@ -1410,9 +1448,9 @@ function SurfaceTab({
       title={item.title}
       onClick={onSelect}
       onDoubleClick={(event) => {
-        if (terminal || item.kind === 'side') {
+        if (terminal || realSide) {
           if (!readOnly) startRename(pressPoint(event))
-        } else {
+        } else if (item.doc) {
           keepDoc(panel, item.key)
         }
       }}
@@ -1517,7 +1555,7 @@ function SurfaceTab({
           <TabNameInput
             caretAt={caretAt}
             initial={item.name}
-            label={item.kind === 'side' ? t('session:side.name') : t('terminal:tab.nameLabel')}
+            label={realSide ? t('session:side.name') : t('terminal:tab.nameLabel')}
             onFinish={finishRename}
           />
         ) : !surfaceLocked && !themed ? (
@@ -1542,7 +1580,7 @@ function SurfaceTab({
         ) : null}
       </ContextMenuTrigger>
       <ContextMenuContent>
-        {item.kind === 'side' && (
+        {realSide && (
           <>
             {!readOnly && (
               <ContextMenuItem
@@ -1849,44 +1887,5 @@ function EndTerminal({
         </AlertDialogPrimitive.Popup>
       </AlertDialogPrimitive.Portal>
     </AlertDialog>
-  )
-}
-
-const SurfaceCards = lazyPart(() =>
-  import('./surface-cards').then((m) => ({ default: m.SurfaceCards })),
-)
-
-/** The side panel's list in the panel itself, while its row has no tab selected. */
-export function SurfacesPane({
-  panel,
-  projectPath,
-}: {
-  panel: string
-  projectPath: string | null
-}) {
-  const { t } = useTranslation(['shell'])
-  // A theme that draws the list's rows keeps the list: its template is made for a row.
-  const themed = useThemeComponent('panel.launcher')
-  if (!themed) {
-    return (
-      <PaneBody>
-        <SurfaceCards panel={panel} projectPath={projectPath} />
-      </PaneBody>
-    )
-  }
-  return (
-    <PaneBody>
-      <div className="kp-body">
-        <PaneEmpty
-          icon={<PaneIcon icon={SidebarRightIcon} size={20} />}
-          title={t('shell:surfaces.empty.title')}
-          text={t('shell:surfaces.empty.text')}
-        >
-          <div className="mt-4">
-            <SurfaceList panel={panel} projectPath={projectPath} />
-          </div>
-        </PaneEmpty>
-      </div>
-    </PaneBody>
   )
 }
