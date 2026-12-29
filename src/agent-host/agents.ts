@@ -141,21 +141,12 @@ import {
   writeApiKey as writeDshKey,
 } from './dsh/credentials'
 import { dshDetailsContext } from './dsh/plugins'
-import {
-  GLM_API_KEY_VAR,
-  clearGlmKey,
-  glmCredentialsFile,
-  readGlmSignInState,
-  writeGlmKey,
-} from './glm/credentials'
+import { clearGlmKey, glmCredentialsFile, writeGlmKey } from './glm/credentials'
+import { forgetKeychainRefusal } from './vendor-usage/cursor'
 import { hasModelOption } from './agent-options'
 import {
   ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
   applyZCodeEnvCompat,
-  ensureZCodeIsolatedSecret,
-  inspectZCodeSignIn,
-  zcodeAccountCacheFile,
-  zcodeCredentialsFile,
   zcodeProviderConfigFile,
 } from './zcode/credentials'
 import { zcodeAuthMethods } from './zcode/auth'
@@ -411,6 +402,13 @@ import {
   liveSessionCount,
   trackHiddenSession,
 } from './agent-manager/hidden-activity'
+import {
+  isAccountIdentitySwitch,
+  syncGlmSignIn,
+  syncZCodeSignIn,
+  withOperationTimeout,
+  type LocalKeySignInHost,
+} from './agent-manager/auth-refresh'
 import { ConfigWatch } from './agent-manager/config-watch'
 import {
   applyCodexLaunchState,
@@ -5629,7 +5627,12 @@ export class AgentManager {
     }
     // Limits are the account's: another one starts without them, whichever agent it is.
     const moved = settleLimitsOwner(slot)
-    if (moved) processMoved(slot, this.hooks)
+    if (!moved && isAccountIdentitySwitch(before, slot.account)) {
+      accountMoved(slot)
+      processMoved(slot, this.hooks)
+    } else if (moved) {
+      processMoved(slot, this.hooks)
+    }
     if (codexWorkspaceChanged || (slot.def.id === 'codex' && moved)) {
       slot.limits.clear()
       slot.limitsReadAt = 0
@@ -7120,12 +7123,13 @@ export class AgentManager {
     }
     if (slot.def.id === 'zcode') {
       await this.detectAll()
-      await this.readZCodeSignIn(slot)
+      await this.readZCodeSignIn(slot, { afterSignIn })
       if (slot.signIn !== 'required' && (await this.configWatch.hasStaleConfigOptions(agentId))) {
         void this.readOptions(agentId)
       }
       return
     }
+    if (slot.def.id === 'cursor' && (force || afterSignIn)) forgetKeychainRefusal()
     const wasRequired = slot.signIn === 'required'
     const hadAuthStatus = slot.runtime?.init.capabilities.authStatus === true
     let codexSync: CodexLocalSyncResult | null = null
@@ -7145,7 +7149,11 @@ export class AgentManager {
       slot.runtime.connection.readAuthStatus
     ) {
       try {
-        await slot.runtime.connection.readAuthStatus(force ? { force: true } : undefined)
+        await withOperationTimeout(
+          slot.runtime.connection.readAuthStatus(force ? { force: true } : undefined),
+          this.timings.accountReadMs,
+          `auth/status timed out after ${this.timings.accountReadMs}ms`,
+        )
         if (!slot.runtime.connection.isClosed) authStatusRead = true
       } catch (error) {
         this.deps.diagnostics.log(
@@ -7248,8 +7256,9 @@ export class AgentManager {
       if (force && wasRequired && slot.signIn === 'required') {
         if ((await this.checkSignIn(slot)) === 'verified') signInVerified = true
       }
-      // A stored sign-in that was missing may be there now, which only reading it again shows.
-      const readAgain = afterSignIn || (force && slot.storedSignInMissing)
+      // A stored sign-in that was missing or expired may have been renewed externally, which only reading it again shows.
+      const readAgain =
+        afterSignIn || (force && (slot.storedSignInMissing || slot.credentialExpired))
       if (this.usageLimits.hasLimits(agentId) && (readAgain || slot.signIn !== 'required')) {
         if (afterSignIn) slot.limitsReadAt = 0
         await this.usageLimits
@@ -7355,8 +7364,9 @@ export class AgentManager {
         (slot.def.id === 'cline' && slot.account?.kind === 'api_key')
       ) {
         if (slot.def.id === 'codex') slot.limitsUnsupported = true
-        if (slot.limits.size > 0 || slot.limitsError !== null) {
+        if (slot.limits.size > 0 || slot.balances.length > 0 || slot.limitsError !== null) {
           slot.limits.clear()
+          slot.balances = []
           this.usageLimits.clearLimitsError(slot)
           this.emit(slot)
         }
@@ -7371,14 +7381,16 @@ export class AgentManager {
         // A freshly started process already ran readCodebuddySignIn in startProcess; only re-read
         // when reusing an existing process.
         if (wasRunning && !signsInWithKeyOnly(agentId)) {
-          await this.usageLimits
-            .readCodebuddySignIn(slot, runtime.connection)
-            .catch((error: unknown) => {
-              this.deps.diagnostics.log(
-                'warn',
-                `${slot.name}: its user info read failed: ${(error as Error).message}`,
-              )
-            })
+          await withOperationTimeout(
+            this.usageLimits.readCodebuddySignIn(slot, runtime.connection),
+            this.timings.accountReadMs,
+            `user info read timed out after ${this.timings.accountReadMs}ms`,
+          ).catch((error: unknown) => {
+            this.deps.diagnostics.log(
+              'warn',
+              `${slot.name}: its user info read failed: ${(error as Error).message}`,
+            )
+          })
         }
         if (slot.signIn === 'required' || slot.apiKey || throughGateway(slot)) {
           if (slot.limits.size > 0 || slot.balances.length > 0 || slot.limitsError !== null) {
@@ -7460,6 +7472,10 @@ export class AgentManager {
     await slot.firstOptionsRun?.catch(() => {})
     const log = (message: string): void =>
       this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
+    // Recycle an idle process holding expired credentials so the probe reads renewed auth files.
+    if (slot.credentialExpired && slot.runtime && liveSessionCount(slot, this.hooks) === 0) {
+      await this.stopProcess(slot)
+    }
     try {
       const runtime = await this.ensureReady(slot.id)
       if (!runtime.connection.unpromptedSessions) return 'unsupported'
@@ -7469,6 +7485,9 @@ export class AgentManager {
       if (error instanceof AgentRequestError && error.kind === 'auth_required') return 'verified'
       if (error instanceof HostError && error.code === 'auth_required') return 'verified'
       throw agentError(error)
+    }
+    if (slot.credentialExpired && !this.usageLimits.hasLimits(slot.id)) {
+      this.signedIn(slot.id, { verified: true })
     }
     if (slot.signIn === 'signed-in') {
       await this.hooks.accountChanged(slot.id)
@@ -7681,6 +7700,12 @@ export class AgentManager {
       if (token) read = await readAccountBalance({ token, now, fetch: agentNet })
     }
     if (this.isOfficialDisabled(slot.id)) return
+    if (read?.usage.state === 'ready' && route) {
+      slot.credentialExpired = false
+      if (slot.account?.kind !== routeAccount(route).kind || slot.signIn !== 'signed-in') {
+        this.setAccount(slot, routeAccount(route))
+      }
+    }
     const previous = slot.balanceRoute === route ? slot.balance : null
     // A failed read keeps the last balance of the same route, marked as old by its time; an
     // expired sign-in keeps none, since only signing in again shows it.
@@ -8090,7 +8115,11 @@ export class AgentManager {
       await this.recordCodexRuntimeAuth(slot)
     }
     if (runtime.init.capabilities.authStatus && runtime.connection.readAuthStatus) {
-      await runtime.connection.readAuthStatus().catch((error: unknown) => {
+      await withOperationTimeout(
+        runtime.connection.readAuthStatus(),
+        this.timings.accountReadMs,
+        `auth/status timed out after ${this.timings.accountReadMs}ms`,
+      ).catch((error: unknown) => {
         this.deps.diagnostics.log(
           'warn',
           `${slot.name}: auth/status failed: ${(error as Error).message}`,
@@ -8099,25 +8128,29 @@ export class AgentManager {
     }
     if (slot.def.id === 'grok') {
       slot.grokIdentityCache = null
-      await this.usageLimits
-        .readGrokSignIn(slot, runtime.connection, runtime.init, false)
-        .catch((error: unknown) => {
-          this.deps.diagnostics.log(
-            'warn',
-            `${slot.name}: its sign-in read failed: ${(error as Error).message}`,
-          )
-        })
+      await withOperationTimeout(
+        this.usageLimits.readGrokSignIn(slot, runtime.connection, runtime.init, false),
+        this.timings.accountReadMs,
+        `sign-in read timed out after ${this.timings.accountReadMs}ms`,
+      ).catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `${slot.name}: its sign-in read failed: ${(error as Error).message}`,
+        )
+      })
     }
     this.usageLimits.acceptSharedAccount(slot)
     if (slot.def.id === 'codebuddy' && !signsInWithKeyOnly(agentId)) {
-      await this.usageLimits
-        .readCodebuddySignIn(slot, runtime.connection)
-        .catch((error: unknown) => {
-          this.deps.diagnostics.log(
-            'warn',
-            `${slot.name}: its user info read failed: ${(error as Error).message}`,
-          )
-        })
+      await withOperationTimeout(
+        this.usageLimits.readCodebuddySignIn(slot, runtime.connection),
+        this.timings.accountReadMs,
+        `user info read timed out after ${this.timings.accountReadMs}ms`,
+      ).catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `${slot.name}: its user info read failed: ${(error as Error).message}`,
+        )
+      })
     }
     this.emit(slot)
     await this.hooks.accountChanged(agentId)
@@ -8694,68 +8727,32 @@ export class AgentManager {
    * Reads GLM Agent's sign-in state from `Z_AI_API_KEY` or `credentials.json` without launching
    * the process. Stops an idle running process when credentials change so the next turn uses them.
    */
-  private async readGlmSignIn(
-    slot: Slot,
-    options?: { afterSignIn?: boolean; wasRequired?: boolean },
-  ): Promise<void> {
-    const env = this.deps.env.agentEnv(slot.id)
-    const hasEnvKey = this.deps.envKeyIsSet?.(slot.id, GLM_API_KEY_VAR) === true
-    const state = await readGlmSignInState({
-      env,
-      home: os.homedir(),
+  private localKeySignInHost(): LocalKeySignInHost {
+    return {
       platform: this.deps.platform,
-      hasEnvKey,
-    })
-    const prevFileKey = slot.apiKey
-    const prevSignIn = slot.signIn
-    slot.apiKey = state.fileKey
-    // Only count user sessions: hidden sessions run on the old key.
-    if (
-      (options?.afterSignIn || prevFileKey !== state.fileKey) &&
-      slot.runtime &&
-      this.hooks.liveSessions(slot.id) === 0
-    ) {
-      await this.stopProcess(slot)
-    }
-    if (state.signedIn) {
-      this.setAccount(slot, { kind: 'api_key', label: t('glm.account.apiKey'), email: null })
-      if (options?.wasRequired && prevSignIn !== 'required') {
-        this.hooks.signedIn(slot.id)
-      }
-    } else {
-      this.usageLimits.signedOut(slot, { localOnly: true })
+      adaptersDir: this.deps.adaptersDir,
+      homeDir: this.deps.homeDir,
+      agentEnv: (id) => this.deps.env.agentEnv(id),
+      envKeyIsSet: this.deps.envKeyIsSet,
+      liveSessions: (id) => this.hooks.liveSessions(id),
+      stopProcess: (s) => this.stopProcess(s),
+      setAccount: (s, acct) => this.setAccount(s, acct),
+      signedOut: (s, opts) => this.usageLimits.signedOut(s, opts),
+      signedInHook: (id) => this.hooks.signedIn(id),
+      logWarn: (message) => this.deps.diagnostics.log('warn', message),
+      zcodeConfigContext: (s) => this.usageLimits.zcodeConfigContext(s),
     }
   }
 
-  /**
-   * 零解密探测 ZCode 的 OAuth/个人配置登录态，并在多账号隔离目录首次登录前排他初始化受管密钥文件。
-   */
-  private async readZCodeSignIn(slot: Slot): Promise<void> {
-    const { env, home, platform } = this.usageLimits.zcodeConfigContext(slot)
-    await ensureZCodeIsolatedSecret({
-      env,
-      home,
-      platform,
-    }).catch((error: unknown) => {
-      this.deps.diagnostics.log(
-        'warn',
-        `${slot.name}: isolated credential secret setup failed: ${(error as Error).message}`,
-      )
-    })
-    const credsFile = zcodeCredentialsFile(env, home, platform)
-    const kettuDir = path.join(this.deps.adaptersDir, EXTENSIONS_FOLDER, slot.def.id)
-    const cacheFile = zcodeAccountCacheFile(kettuDir, credsFile, platform)
-    const state = await inspectZCodeSignIn({
-      env,
-      home,
-      platform,
-      cacheFile,
-    })
-    if (state.signedIn && state.account) {
-      this.setAccount(slot, state.account)
-    } else {
-      this.usageLimits.signedOut(slot, { localOnly: true })
-    }
+  private readGlmSignIn(
+    slot: Slot,
+    options?: { afterSignIn?: boolean; wasRequired?: boolean },
+  ): Promise<void> {
+    return syncGlmSignIn(this.localKeySignInHost(), slot, options)
+  }
+
+  private readZCodeSignIn(slot: Slot, options?: { afterSignIn?: boolean }): Promise<void> {
+    return syncZCodeSignIn(this.localKeySignInHost(), slot, options)
   }
 
   /**

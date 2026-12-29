@@ -2,6 +2,7 @@
 // bonus credits and paid overage, with the access token the CLI keeps in its SQLite database. The
 // database is opened read-only, and an expired token is never renewed.
 
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { PlanLimit, ProviderBalance } from '@shared/agent-host'
 import { withAgySqliteReadOnly } from '../acp/agy-sqlite'
@@ -274,5 +275,11 @@ export async function readKiroUsage(place: SignInPlace): Promise<VendorUsage> {
   }
   const usage = parseKiroUsage(reply, place.now)
   if (!usage) throw new UsageReadError(t('usageRead.noPlanUsage', { vendor: VENDOR }))
-  return usage
+  const identity = profile?.arn ?? text(token.start_url) ?? text(token.client_id)
+  return identity
+    ? {
+        ...usage,
+        accountId: createHash('sha256').update(['kiro', identity].join('\0')).digest('hex'),
+      }
+    : usage
 }
