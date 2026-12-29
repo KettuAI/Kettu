@@ -13,6 +13,7 @@ import {
   type ThemeRegistrationAny,
 } from 'shiki'
 import { createJavaScriptRegexEngine } from 'shiki/engine/javascript'
+import { recordWorkerTask } from '@renderer/lib/perf-spans'
 import { tooLargeForHighlight } from '@shared/code-highlight-limit'
 import { normalizeCodeLanguage } from '@shared/code-language'
 import type {
@@ -92,6 +93,8 @@ interface WorkerPendingJob {
   dark: string
   themes: [ThemeInput, ThemeInput]
   callbacks: Set<(result: HighlightResult) => void>
+  enqueuedAt: number
+  sentAt: number
 }
 
 const engine = createJavaScriptRegexEngine({ forgiving: true })
@@ -464,6 +467,12 @@ function getWorker(): Worker | null {
       if (!job) return
       workerJobsById.delete(id)
       workerJobsByKey.delete(job.key)
+      const doneAt = nowMs()
+      recordWorkerTask(
+        'highlight',
+        Math.max(0, job.sentAt - job.enqueuedAt),
+        Math.max(0, doneAt - job.sentAt),
+      )
       if (result) {
         setCached(job.key, job.code, result)
         for (const cb of job.callbacks) cb(result)
@@ -511,6 +520,7 @@ function dispatchWorkerJob(worker: Worker, job: WorkerPendingJob): void {
     })
     const id = nextWorkerJobId++
     job.id = id
+    job.sentAt = nowMs()
     workerJobsById.set(id, job)
     const payload: CodeHighlightJob = {
       id,
@@ -584,6 +594,7 @@ function offloadCallbacksToWorker(
     for (const cb of callbacks) existing.callbacks.add(cb)
     return true
   }
+  const enqueuedAt = nowMs()
   const job: WorkerPendingJob = {
     id: null,
     key,
@@ -593,6 +604,8 @@ function offloadCallbacksToWorker(
     dark,
     themes: [themes[0], themes[1]],
     callbacks: new Set(callbacks),
+    enqueuedAt,
+    sentAt: enqueuedAt,
   }
   workerJobsByKey.set(key, job)
   dispatchWorkerJob(worker, job)
@@ -643,7 +656,10 @@ export function createCodePlugin(options: CodePluginOptions = {}): CodeHighlight
       const dark = themeName(themes[1])
       const key = cacheKey(code, lang, light, dark)
       const cached = getCached(key)
-      if (cached) return cached
+      if (cached) {
+        recordWorkerTask('highlight', 0, 0, true)
+        return cached
+      }
 
       // Offload large static blocks or overflow cache-miss blocks after the per-task sync budget is spent.
       if (

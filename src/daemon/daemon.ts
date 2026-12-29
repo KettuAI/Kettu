@@ -10,7 +10,7 @@ import {
   type ConfigSyncBackendOption,
 } from '@shared/config-sync'
 import { bundleForDevice, ReportShelf } from '@shared/log/report-bundle'
-import { chmod, readdir, rm } from 'node:fs/promises'
+import { chmod } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DEBUG_OFF, DEBUG_PORTS_FILE, type DebugStatus } from '@shared/debug'
@@ -22,16 +22,15 @@ import {
   openInspector,
   removePortsFile,
 } from '@shared/log/debug-inspector'
-import { startNodePerfMonitor } from '@shared/log/perf-node'
 import {
   logEnvironment,
   logFolder,
   setLogLevel,
   setPerfSampling,
   setVerboseRecords,
-  VERBOSE_PREFIX,
   verboseRecords,
 } from '@shared/log/process-log'
+import { clearDaemonVerboseFiles, DaemonPerfController } from './perf'
 import type { DiagnosticsStatus } from '@shared/remote/host-admin'
 import { matchLocale, resolveLocale } from '@shared/locale'
 import type { MarketAccount, MarketCall } from '@shared/market-publish'
@@ -309,13 +308,7 @@ async function startDebugMode(
 }
 
 async function clearDaemonVerboseRecords(folder: string): Promise<void> {
-  const names = await readdir(folder).catch(() => [] as string[])
-  await Promise.all(
-    names
-      .filter((name) => name.startsWith(VERBOSE_PREFIX))
-      .map((name) => rm(path.join(folder, name), { force: true }).catch(() => undefined)),
-  )
-  log.info('Detailed records deleted')
+  await clearDaemonVerboseFiles(folder, (msg) => log.info(msg))
 }
 
 export interface CollectDaemonBusyWorkOptions {
@@ -464,6 +457,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       service: options.env[SERVICE_ENV] === '1',
     })
 
+  let perfControl: DaemonPerfController | null = null
   const handlers: ControlHandlers = {
     status: async () => status(),
     'busy.get': async (params) => collectBusyWork(2_000, params?.excludePids),
@@ -770,6 +764,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         diagnostics: { verboseUntil: on ? Date.now() + VERBOSE_MS : null },
       })
       return { until: settings.get().diagnostics.verboseUntil }
+    },
+    'perf.set': async ({ on, minutes }) => {
+      starting()
+      if (!perfControl) throw new ControlError('unavailable', 'Daemon is still starting')
+      return perfControl.setManual(on, minutes)
     },
     'account.reload': async () => {
       if (accountProblem !== null) {
@@ -1855,6 +1854,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       },
       storage: storageCleanup,
     })
+    perfControl = new DaemonPerfController((perf) => {
+      const verbose = verboseRecords()
+      running.setLogLevel(verbose || debugPorts ? 'debug' : 'info', verbose, perf)
+    })
     /** Applies the detailed records setting to the daemon and its agent host, until it ends. */
     const applyVerbose = (): void => {
       if (verboseTimer) clearTimeout(verboseTimer)
@@ -1869,12 +1872,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       const verbose = until !== null
       // A debug run logs at the debug level whether or not detailed records are on.
       const level = verbose || debugPorts ? 'debug' : 'info'
-      const perf = Boolean(debugPorts) || verbose
       if (verbose !== verboseRecords())
         log.info(verbose ? 'Detailed records on' : 'Detailed records off')
       setLogLevel(level)
       setVerboseRecords(verbose)
-      setPerfSampling(perf)
+      const perf = perfControl?.setContext(Boolean(debugPorts), verbose) ?? false
       running.setLogLevel(level, verbose, perf)
       if (until !== null) {
         verboseTimer = setTimeout(applyVerbose, Math.min(until - now, MAX_TIMER_MS))
@@ -1882,7 +1884,6 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       }
     }
     applyVerbose()
-    const daemonPerf = startNodePerfMonitor({ name: 'daemon' })
     recovery.onChange((_, changed) => {
       if (changed.has('diagnostics')) applyVerbose()
       if (changed.has('remote')) void account?.syncClientName()
@@ -1943,7 +1944,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
             verboseTimer = null
           }
           clockJump.stop()
-          daemonPerf.stop()
+          perfControl?.stop()
           updater.stop()
           stopWatchingThemes()
           await runBoundedDaemonStop(
@@ -1992,6 +1993,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         {
           syncStops: [
             ['clock-jump watcher', () => clockJumpRef?.stop()],
+            ['perf controller', () => perfControl?.stop()],
             ['updater', () => updaterRef?.stop()],
             ['config sync', () => configSync?.stop()],
             ['relay token', () => relayToken?.stop()],
