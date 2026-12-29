@@ -58,7 +58,7 @@ import { configLocations } from '../agent-details'
 import { notFound } from '../errors'
 import { getEnv } from '../find-command'
 import { t } from '../i18n'
-import { cut, hasEntryHeader, oneLine, parseEntry } from '../memory/entry-file'
+import { cut, hasEntryHeader, normalizeBody, oneLine, parseEntry } from '../memory/entry-file'
 import { MemoryError } from '../memory/errors'
 import { canonicalPath, pathKey } from '../paths'
 import { canonicalizeConfigDir, primaryConfigDirFor } from '../session-import/config-dirs'
@@ -228,14 +228,24 @@ function buildRoleWithSkills(bot: MigratedBot): string {
   return base ? `${base}\n\n${section}\n` : `${section}\n`
 }
 
-// A part ends before a line break in its second half, or else at the limit, so that none is only
-// a few lines, such as a heading before one very long fact.
+// A part ends at a line break in its second half, or else at the limit, so that none is only
+// a few lines, such as a heading before one very long fact. The line break is not counted.
 const MEMORY_PART = new RegExp(
-  `[^]{${MEMORY_BODY_CHARS / 2},${MEMORY_BODY_CHARS}}(?=\\n|$)|[^]{1,${MEMORY_BODY_CHARS}}`,
+  `[^]{${MEMORY_BODY_CHARS / 2},${MEMORY_BODY_CHARS}}(?:\\n|$)|[^]{1,${MEMORY_BODY_CHARS}}`,
   'gu',
 )
+/** A part that is one heading and nothing under it. */
+const LONE_HEADING = /^#{1,6}[ \t][^\n]{0,200}$/
 /** Headings and the instruction line of an Orca `MEMORY.md` say nothing about what a file holds. */
 const NOT_A_DESCRIPTION = /^(#|One line per fact, newest first\.)/
+
+/** The first line that says something about what a file or a part of it holds. */
+function firstFact(text: string): string | undefined {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line && !NOT_A_DESCRIPTION.test(line))
+}
 
 function memoryDraftFromFile(filename: string, content: string): MemoryDraft {
   const base = path.basename(filename, path.extname(filename)) || 'Memory'
@@ -248,12 +258,8 @@ function memoryDraftFromFile(filename: string, content: string): MemoryDraft {
     }
   }
   const headingMatch = /^#\s+(.+)$/m.exec(content)
-  const title = headingMatch?.[1]?.trim() || base
-  const firstLine =
-    content
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find((line) => line && !NOT_A_DESCRIPTION.test(line)) ?? `Imported from ${filename}`
+  const title = oneLine(headingMatch?.[1] ?? '') || oneLine(base) || 'Memory'
+  const firstLine = firstFact(content) ?? `Imported from ${filename}`
   return {
     title,
     description: cut(oneLine(firstLine), MEMORY_DESCRIPTION_CHARS),
@@ -261,31 +267,47 @@ function memoryDraftFromFile(filename: string, content: string): MemoryDraft {
   }
 }
 
-/** `name`, cut to fit a title, and numbered until no other entry in `taken` has it. */
-function freeTitle(name: string, numbered: boolean, taken: Set<string>): string {
-  for (let n = 1; ; n++) {
-    const suffix = numbered || n > 1 ? ` (${n})` : ''
-    const title = `${cut(name, MEMORY_TITLE_CHARS - suffix.length)}${suffix}`
-    if (taken.has(title.toLowerCase())) continue
-    taken.add(title.toLowerCase())
-    return title
+/** Titles for one Bot's entries: a name, cut to fit, and numbered until no other entry has it. */
+function titleGiver(): (name: string, numbered: boolean) => string {
+  const taken = new Set<string>()
+  // Where the numbering of a name goes on, so that many parts do not each count from 1.
+  const last = new Map<string, number>()
+  return (name, numbered) => {
+    const key = `${numbered} ${name.toLowerCase()}`
+    for (let n = last.get(key) ?? 1; ; n++) {
+      const suffix = numbered || n > 1 ? ` (${n})` : ''
+      const title = `${cut(name, MEMORY_TITLE_CHARS - suffix.length)}${suffix}`
+      if (taken.has(title.toLowerCase())) continue
+      taken.add(title.toLowerCase())
+      last.set(key, n)
+      return title
+    }
   }
 }
 
 /** The entries a Bot's memory file becomes: one, or its parts in order when too long for one. */
-function memoryDraftsFromFile(file: MigratedBotMemory, taken: Set<string>): MemoryDraft[] {
+function memoryDraftsFromFile(
+  file: MigratedBotMemory,
+  freeTitle: ReturnType<typeof titleGiver>,
+): MemoryDraft[] {
   const whole = memoryDraftFromFile(file.filename, file.content)
-  const name = oneLine(whole.title)
+  // Cut once here, so that numbering works on a short text however long the heading is.
+  const name = cut(whole.title, MEMORY_TITLE_CHARS)
   // A file with Kettu's header is an entry already.
   const parts = hasEntryHeader(file.content)
     ? []
-    : (file.content.trim().match(MEMORY_PART) ?? []).filter((part) => part.trim())
-  if (parts.length < 2) return [{ ...whole, title: freeTitle(name, false, taken) }]
-  return parts.map((body, index) => ({
-    title: freeTitle(name, true, taken),
-    description: index ? cut(oneLine(body), MEMORY_DESCRIPTION_CHARS) : whole.description,
-    body,
-  }))
+    : (normalizeBody(file.content).match(MEMORY_PART) ?? []).filter((part) => {
+        const text = part.trim()
+        return text !== '' && !LONE_HEADING.test(text)
+      })
+  if (parts.length === 0) return [{ ...whole, title: freeTitle(name, false) }]
+  const numbered = parts.length > 1
+  return parts.map((body, index) => {
+    const description = index
+      ? cut(oneLine(firstFact(body) ?? name), MEMORY_DESCRIPTION_CHARS)
+      : whole.description
+    return { title: freeTitle(name, numbered), description, body }
+  })
 }
 
 /** Whether a Bot has `space/` files that only the package it was read from can give back. */
@@ -1087,7 +1109,7 @@ export class MigrationService {
 
             // Import clean Bot memories (defense-in-depth secret scan per whole file). All entries
             // are prepared first, so that a full memory can say what it leaves out.
-            const titles = new Set<string>()
+            const freeTitle = titleGiver()
             const entries: { filename: string; draft: MemoryDraft }[] = []
             for (const mem of bot.memories) {
               const secret = scanMigrationTextForSecrets(mem.content)
@@ -1102,7 +1124,7 @@ export class MigrationService {
                 continue
               }
               if (!mem.content.trim()) continue
-              for (const draft of memoryDraftsFromFile(mem, titles)) {
+              for (const draft of memoryDraftsFromFile(mem, freeTitle)) {
                 entries.push({ filename: mem.filename, draft })
               }
             }

@@ -482,9 +482,18 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
       }
       const taken = await this.occupiedIds(layer)
       for (const other of entries) taken.add(other.id)
-      const dates = { createdAt: at, updatedAt: at }
+      const dates = Number.isFinite(at) ? { createdAt: at, updatedAt: at } : undefined
       const { entry, text } = await this.createEntryFile(layer, draft, source, taken, dates)
-      await this.writeIndex(layer, [...entries, entry])
+      try {
+        await this.writeIndex(layer, [...entries, entry])
+      } catch (error) {
+        // The save is reported as failed, so the entry must not stay listed.
+        const file = path.join(layer.dir, `${entry.id}.md`)
+        await this.unlinkEntry(file).catch((left: unknown) => {
+          this.deps.log('warn', `Could not remove ${file}: ${(left as Error).message}`)
+        })
+        throw error
+      }
       return { entry, existing: false, before: null, after: text }
     })
   }

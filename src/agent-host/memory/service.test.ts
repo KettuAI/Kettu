@@ -465,6 +465,12 @@ describe('MemoryService store', () => {
     expect((await memory.get(GLOBAL, 'occupied-2'))?.body).toBe('From project.')
   })
 
+  it('dates a new entry now when the time given for it is no number', async () => {
+    const draft = { title: 'Dated', description: '', body: 'A fact.' }
+    const { entry } = await service().save(GLOBAL, null, draft, USER, Number.NaN)
+    expect([entry.createdAt, entry.updatedAt]).toEqual([now, now])
+  })
+
   it('never overwrites a temporarily unreadable same-name file when creating an entry (#7561)', async () => {
     const driver = new BuiltinMarkdownDriver({
       root,

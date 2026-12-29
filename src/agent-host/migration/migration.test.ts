@@ -1549,7 +1549,7 @@ describe('a Bot memory too long for one entry (#12959)', () => {
   /** Imports these files of a Bot into the real store, under a clock that stands still. */
   async function importMemories(
     files: Record<string, string>,
-    { held = 0, refuse = 0 }: { held?: number; refuse?: number } = {},
+    { held = 0, refuse = 0, noIndex = false } = {},
   ) {
     const folder = await botFolder(await realpath(await makeTempDir()), 'long', {})
     await mkdir(path.join(folder, 'memory'))
@@ -1567,6 +1567,8 @@ describe('a Bot memory too long for one entry (#12959)', () => {
     const layer = path.join(folder, 'store', 'bots', 'bot-1')
     await mkdir(layer, { recursive: true })
     for (let i = 0; i < held; i++) await writeFile(path.join(layer, `held-${i}.md`), 'Held.')
+    // A folder where the index goes, so that writing the index fails after the entry's file.
+    if (noIndex) await mkdir(path.join(layer, 'MEMORY.md'))
     let tried = 0
     const { service } = testService(folder, {
       now,
@@ -1627,6 +1629,31 @@ describe('a Bot memory too long for one entry (#12959)', () => {
     expect(gap.entries.map((entry) => entry.title)).toEqual(['MEMORY (1)', 'MEMORY (2)'])
   })
 
+  it('takes no line break into a part, also a Windows one', async () => {
+    const lines = ['a'.repeat(8_000), 'b'.repeat(8_000)]
+    for (const newline of ['\n', '\r\n']) {
+      const { bodies } = await importMemories({ 'MEMORY.md': lines.join(newline) })
+      expect(bodies).toEqual(lines)
+    }
+  })
+
+  it('drops a heading with nothing under it at a split', async () => {
+    const fact = `- ${'z'.repeat(7_998)}`
+    const { bodies } = await importMemories({ 'MEMORY.md': `${fact}\n## Empty section` })
+    expect(bodies).toEqual([fact])
+  })
+
+  it('describes a later part by its first fact, not by a heading', async () => {
+    const text = `${'y'.repeat(7_990)}\n## Made-up section\n- Later fact.\n- Another.`
+    const { entries } = await importMemories({ 'MEMORY.md': text })
+    expect(entries[1]?.description).toBe('- Later fact.')
+  })
+
+  it('falls back to the file name under a heading of only control characters', async () => {
+    const { entries } = await importMemories({ 'memory/notes.md': '# \u0001\nA fact.' })
+    expect(entries.map((entry) => entry.title)).toEqual(['notes'])
+  })
+
   it("leaves a long file with Kettu's header as one entry", async () => {
     const header = '---\ntitle: Kept\ndescription: As it was\nagent: null\nsession: null\n---\n'
     const { entries } = await importMemories({ 'memory/kept.md': header + facts(100) })
@@ -1653,6 +1680,18 @@ describe('a Bot memory too long for one entry (#12959)', () => {
     expect(receipt.warnings.map((warning) => warning.code)).toEqual(['bot_memory_full'])
     expect(receipt.warnings[0]?.message).toContain(`${total - 5} entries`)
     expect(receipt.warnings[0]?.message).toContain('MEMORY (6)')
+  })
+
+  it('leaves nothing behind of a part whose index could not be written', async () => {
+    const { receipt, entries } = await importMemories(
+      { 'MEMORY.md': facts(300) },
+      { noIndex: true },
+    )
+    expect(entries).toEqual([])
+    expect(receipt.botMemoriesImported).toBe(0)
+    expect(new Set(receipt.warnings.map((warning) => warning.code))).toEqual(
+      new Set(['bot_memory_skipped']),
+    )
   })
 
   it('names the part that could not be saved, and goes on', async () => {
